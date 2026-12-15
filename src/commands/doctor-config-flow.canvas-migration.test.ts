@@ -58,7 +58,6 @@ function migrate(scenario: "blind" | "env-root" | "canonical-alias" | "legacy-ro
         const saved = await repair(configPath);
         expect.soft(saved.plugins.entries.canvas.config.host.root).toBe(configuredRoot);
         if (scenario === "env-root") {
-          // A committed partial repair must retain the root but remove the obsolete port.
           expect.soft(saved.plugins.entries.canvas.config.host).not.toHaveProperty("port");
         }
         const warnings = note.mock.calls
@@ -94,7 +93,6 @@ function migrate(scenario: "blind" | "env-root" | "canonical-alias" | "legacy-ro
   });
 }
 
-// Windows and root ignore chmod(0); alias and legacy-root cases still run there.
 it
   .skipIf(process.platform === "win32" || process.getuid?.() === 0)
   .each(["blind", "env-root"] as const)(

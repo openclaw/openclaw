@@ -108,7 +108,6 @@ describe("applyPluginNodeInvokePolicy", () => {
   });
 
   afterEach(async () => {
-    // Vitest aborts its wrapper before the fixture finishes; join before resetting policy state.
     await Promise.allSettled(authorityScenario ? [authorityScenario] : []);
     authorityScenario = undefined;
     resetPluginRuntimeStateForTest();
@@ -460,8 +459,6 @@ describe("applyPluginNodeInvokePolicy", () => {
   );
 
   it("routes approvals for a synthetic requester", async (testContext) => {
-    // The carried connection is turn provenance, never this approval's
-    // presenter, so it stays eligible as a reviewer for both provenance shapes.
     const visibleConnIds = new Set(["conn-owner-approval", "conn-requester"]);
     const getApprovalClientConnIds = createApprovalClientLookup([
       createOperatorClient(),

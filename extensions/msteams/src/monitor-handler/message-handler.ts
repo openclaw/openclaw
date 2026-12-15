@@ -221,7 +221,6 @@ export function createMSTeamsMessageHandler(deps: MSTeamsMessageHandlerDeps) {
       context.activity.channelData?.team?.aadGroupId?.trim() || undefined;
     const conversationTeamId = isChannel ? teamId : undefined;
     let teamGroupIdPromise: Promise<string | undefined> | undefined;
-    // The first caller's deadline bounds the shared lookup; later callers reuse its result.
     const resolveTeamAadGroupId = async (
       deadline: MSTeamsRequestDeadline,
     ): Promise<string | undefined> => {
@@ -375,6 +374,13 @@ export function createMSTeamsMessageHandler(deps: MSTeamsMessageHandlerDeps) {
     let combinedBody = body;
     const isRoomish = !isDirectMessage;
     const historyKey = isRoomish ? facts.historyKey : undefined;
+    const capturedHistory =
+      isRoomish && historyKey && historyLimit > 0
+        ? createChannelHistoryWindow({ historyMap: conversationHistories }).capture({
+            historyKey,
+            limit: historyLimit,
+          })
+        : [];
     if (isRoomish && historyKey) {
       const channelHistory = createChannelHistoryWindow({ historyMap: conversationHistories });
       combinedBody = channelHistory.buildPendingContext({
@@ -417,13 +423,9 @@ export function createMSTeamsMessageHandler(deps: MSTeamsMessageHandlerDeps) {
               }).allowed,
           })
         : true;
-    // Teams channel actions need both the AAD group and Graph channel ids.
     const nativeChannelId =
       isChannel && teamAadGroupId ? `${teamAadGroupId}/${graphChannelId}` : undefined;
-    // The listener config is intentionally account-scoped. If routing ever crosses
-    // accounts, re-read policy from the full config or sibling authorization can leak.
     const senderAccessCfg = route.accountId === accountId ? readConfig() : dispatchAccountPolicyCfg;
-    // Thread routing owns the final session key, so mint the bound result at dispatch preparation.
     const boundIngress = await resolveMSTeamsSenderAccess({
       cfg: senderAccessCfg,
       accountId: route.accountId,
@@ -452,8 +454,6 @@ export function createMSTeamsMessageHandler(deps: MSTeamsMessageHandlerDeps) {
       channel: "msteams",
       contextVisibility: contextVisibilityMode,
       supplemental: {
-        // The capped Graph thread slice supplements the pending channel backlog;
-        // it cannot claim to replace that history or become sender command text.
         channelStructuredContext: threadContext.length
           ? [
               {
@@ -498,11 +498,7 @@ export function createMSTeamsMessageHandler(deps: MSTeamsMessageHandlerDeps) {
       },
       reply: {
         to: teamsTo,
-        // A user target is a mutable lookup alias; the conversation id is the
-        // authoritative route for message-tool reply suppression.
         originatingTo: `conversation:${conversationId}`,
-        // Channel-only thread root (facts.threadId) so messaging-tool evidence matches
-        // session/origin thread ids; keep replyToId as parent. Undefined for DM/group.
         messageThreadId: facts.threadId,
         replyToId: activity.replyToId,
         nativeChannelId,
@@ -583,6 +579,7 @@ export function createMSTeamsMessageHandler(deps: MSTeamsMessageHandlerDeps) {
               isGroup: isRoomish,
               historyKey,
               historyMap: conversationHistories,
+              capturedEntries: capturedHistory,
               limit: historyLimit,
             },
             dispatcherOptions,
@@ -603,9 +600,7 @@ export function createMSTeamsMessageHandler(deps: MSTeamsMessageHandlerDeps) {
       }
       try {
         await context.sendActivity("⚠️ Something went wrong. Please try again.");
-      } catch {
-        // Best effort.
-      }
+      } catch {}
     }
   };
 
@@ -702,8 +697,6 @@ export function createMSTeamsMessageHandler(deps: MSTeamsMessageHandlerDeps) {
     });
     await inboundDebouncer.enqueue(entry);
     if (turnAdoptionLifecycle) {
-      // Keep the durable claim held across the debounce window. The merged
-      // flush completes it only when the reply lane adopts (or terminally skips).
       return { kind: "deferred" } as const;
     }
     return undefined;

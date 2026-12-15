@@ -30,7 +30,6 @@ describe("sortAndLimitBy", () => {
       return a.rank - b.rank;
     });
     expect(selected).toEqual(entries.toSorted((a, b) => a.rank - b.rank).slice(0, 100));
-    // Allow binary insertion while filling the page, then linear work along either run.
     expect(comparisons).toBeLessThan(entries.length + 100 * 8);
   });
 
@@ -42,7 +41,6 @@ describe("sortAndLimitBy", () => {
       return a.rank - b.rank;
     });
     expect(selected).toEqual(entries.toSorted((a, b) => a.rank - b.rank).slice(0, 200));
-    // Two endpoint comparisons plus at most eight comparisons within a 200-row window.
     expect(comparisons).toBeLessThanOrEqual(entries.length * 10);
   });
 

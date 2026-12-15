@@ -16,16 +16,11 @@ const activePane = ".chat-pane-cache__pane--active";
 const composerSelector = `${activePane} .agent-chat__composer-combobox textarea`;
 
 export type EngineScenario = Omit<InteractionScenario, "run"> & {
-  /** Some actions (such as creating a split pane) are desktop-only product controls. */
   viewports?: readonly ("desktop" | "mobile")[];
-  /** A fresh context stays unnavigated until the measured action starts. */
   navigation?: "measured" | "reload";
-  /** Standalone documents have no app preferences, shell roster or route preload manifest. */
   standaloneDocument?: boolean;
-  /** Append to the mock Gateway's init script, preserving WebSocket wrapper order. */
   initScript?: string;
   settings?: Partial<UiSettings>;
-  /** Opt-in post-GC checkpoints; excluded from latency comparisons. */
   memory?: boolean;
   run: (
     page: Page,
@@ -43,7 +38,6 @@ export function createEngineTranscript(messages: number) {
   }));
 }
 
-/** Browser-local sampling excludes the driver's polling delay from boot readiness. */
 function installEngineBootReadiness(transcriptSelector = ".chat-virtual-row .chat-text") {
   const milestones = { transcriptMs: 0, composerMs: 0, readyMs: 0 };
   Reflect.set(window, "__engineBootReadiness", milestones);
@@ -149,7 +143,6 @@ export async function waitForEngineTranscript(
       ["css", /\.css$/u],
       ["font", /\.(?:woff2?|ttf|otf)$/u],
     ] as const) {
-      // ResourceTiming exposes completed requests, not in-flight preloads at readiness.
       const completed = resources.filter(
         (entry) =>
           entry.responseEnd <= milestones.readyMs && extension.test(new URL(entry.name).pathname),
@@ -345,7 +338,6 @@ export function createEngineBootScenarios(
       navigation: "reload",
       route,
       expected: "A same-context reload restores the persisted transcript and enabled composer.",
-      // Persist a credential-admitted boot record so reload can prewarm the stored transcript.
       fixtureOverrides: () => ({ authMethod: "trusted-proxy" }),
       initScript: bootScript,
       prepare: async (page) => {

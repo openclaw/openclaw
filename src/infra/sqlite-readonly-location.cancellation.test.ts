@@ -212,7 +212,6 @@ it.skipIf(process.platform === "win32")(
     });
     const closed = once(child, "close");
     try {
-      // The copy deliberately blocks its event loop, so a socket receipt cannot flush.
       await withinTest(waitForFixtureFile(ready, closed), signal);
       const { pid: snapshotPid, partial } = JSON.parse(fs.readFileSync(ready, "utf8"));
       expect(fs.existsSync(partial)).toBe(true);
@@ -361,7 +360,6 @@ it.each(["sync", "async", "scoped"] as const)(
     const executeFile = processMocks.execFile.getMockImplementation()!;
     let childClosed: Promise<void> | undefined;
     let closeSignal: NodeJS.Signals | null | undefined;
-    // Exercise native termination and cleanup without waiting out the production budget.
     if (mode === "scoped") {
       const schedule = globalThis.setTimeout;
       vi.spyOn(globalThis, "setTimeout").mockImplementation((callback, delay, ...args) =>
@@ -404,7 +402,6 @@ it.each(["sync", "async", "scoped"] as const)(
     try {
       await expect(
         run().finally(() => {
-          // Check at settlement, before the finally block joins for failed-test cleanup.
           expect(mode === "scoped" ? inspectionChild("session")?.signalCode : closeSignal).toBe(
             "SIGKILL",
           );

@@ -1,6 +1,3 @@
-/**
- * Tests secret input parsing, normalization, and configured secret resolution.
- */
 import { describe, expect, it } from "vitest";
 import { withEnv } from "../test-utils/env.js";
 import {

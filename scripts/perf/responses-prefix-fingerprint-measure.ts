@@ -1,15 +1,3 @@
-/**
- * Exact Responses prefix hashing over published replay entries, 20 interleaved sessions.
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/responses-prefix-fingerprint-measure.ts
- *   --entries 50|500|2000 --baseline packages/ai/src/transports/.responses-prefix-baseline.ts
- * Preserve a baseline owner beside its source with git show before editing; both owners
- * consume identical production-converted/sanitized fixtures. Five counterbalanced A/A
- * pairs per owner. CPU and GC-inclusive allocation are separate.
- * Warm calls append one entry per session; cold calls use fresh immutable identities.
- * This isolates fingerprint cost; conversion, transport, database and network are excluded.
- * Accept exact legacy digests, suffix-only canonical encoding, lower warm CPU/allocation,
- * and disclose cold/retained-state cost. Do not infer Gateway latency or prompt-cache hits.
- */
 import assert from "node:assert/strict";
 import { hash } from "node:crypto";
 import { readFileSync } from "node:fs";

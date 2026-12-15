@@ -24,6 +24,7 @@ import {
 import type { ChatPageHost } from "./chat-state-host.ts";
 import { makeCapabilities, makeMenu } from "./components/chat-composer-menu.test-support.ts";
 import { ChatComposerPlusMenu } from "./components/chat-composer-plus-menu.tsx";
+import { ComposerLibrarySession } from "./composer-library-session.ts";
 
 function createContext(configSnapshot: ConfigSnapshot | null): ApplicationContext {
   return {
@@ -56,7 +57,7 @@ function capabilityHarness(
   request: ReturnType<typeof vi.fn>,
   snapshot: ConfigSnapshot | null = { appliedConfigHash: "config-a", runtimeConfig: {} },
 ) {
-  const host = new ChatComposerCapabilityHost();
+  const host = new ChatComposerCapabilityHost(ComposerLibrarySession);
   const context = createContext(snapshot);
   const state = createState();
   state.client = { request } as unknown as GatewayBrowserClient;
@@ -207,7 +208,7 @@ function createAddServerHarness(options: {
   sessions.refresh = refresh;
   sessions.patch = patch;
   state.sessions = sessions;
-  const host = new ChatComposerCapabilityHost();
+  const host = new ChatComposerCapabilityHost(ComposerLibrarySession);
   const container = mountDialogs(host, context, state, session);
   const query = (selector: string) => container.querySelector(selector);
   host.props(context, state, session, "main").onAddServer?.();
@@ -408,7 +409,7 @@ describe("ChatComposerCapabilityHost", () => {
   });
 
   it("keeps Everywhere selectable while a missing session row blocks session submit", async () => {
-    const host = new ChatComposerCapabilityHost();
+    const host = new ChatComposerCapabilityHost(ComposerLibrarySession);
     const context = createContext({ runtimeConfig: {} });
     const state = createState();
     host.props(context, state, undefined, "main").onAddServer?.();

@@ -34,7 +34,6 @@ const fixtureResources = new AsyncLocalStorage<AsyncDisposableStack>();
 const activeObservations = new Set<DoctorFixtureObservation>();
 let nextObservation = 0;
 
-/** Keep transferred preflight inventories alive through assertions, then retire with the home. */
 export function trackDoctorPreflightCache<T extends { pluginCache?: AsyncDisposable }>(
   result: T,
 ): T {
@@ -81,7 +80,6 @@ function reportFixtureObservation(observation: DoctorFixtureObservation, event: 
   );
 }
 
-/** Observe the original promise without supplying cancellation or changing its deadline. */
 export async function observeDoctorConfigStep<T>(
   name: string,
   run: () => T | Promise<T>,
@@ -110,7 +108,6 @@ export async function observeDoctorConfigStep<T>(
   }
 }
 
-/** Retain inspection imports across repair and reread within each temporary home. */
 export function useDoctorConfigPreflightHome(diagnostic?: DoctorFixtureObservation["suite"]) {
   return <T>(run: (home: string) => Promise<T>): Promise<T> => {
     if (!diagnostic) {
@@ -163,7 +160,6 @@ export function useDoctorConfigPreflightHome(diagnostic?: DoctorFixtureObservati
   };
 }
 
-/** Keep real preflight fixtures from provisioning plugins for the developer's credentials. */
 export async function withDoctorConfigPreflightHome<T>(
   run: (home: string) => Promise<T>,
 ): Promise<T> {
@@ -197,7 +193,6 @@ export async function withDoctorConfigPreflightHome<T>(
         try {
           await workers.run(async () => {
             await resources.disposeAsync();
-            // Setup artifacts own worker captures until their inventory retires.
             clearPluginMetadataLifecycleCaches();
             expect((await waitForPluginCacheRetirement()).failures).toEqual([]);
             await cleanupSessionStateForTest({
@@ -208,7 +203,6 @@ export async function withDoctorConfigPreflightHome<T>(
         } finally {
           await workers.close();
         }
-        // Rehearsals put the broker socket under this home; retire it before removal.
         const source = captureRetainedNativeWorkerSource({ runtimeGeneration: undefined });
         expect(
           await retireIdleOpenClawStateReadWorkers(source),

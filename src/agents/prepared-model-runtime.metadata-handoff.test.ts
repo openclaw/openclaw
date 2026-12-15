@@ -1,4 +1,3 @@
-// Preserve module setup before modules that consume it.
 // oxfmt-ignore
 import { usePreparedModelRuntimeHarness } from "./prepared-model-runtime.test-harness.js";
 import { describe, expect, it, vi } from "vitest";
@@ -161,7 +160,6 @@ describe("auth replacement publication", () => {
         return operation;
       },
       async [Symbol.asyncDispose]() {
-        // Release gates before joining producers; listeners observe their final publication.
         for (const release of releases) {
           release();
         }

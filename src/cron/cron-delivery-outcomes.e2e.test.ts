@@ -319,7 +319,6 @@ describe("cron delivery outcomes", { concurrent: false }, () => {
                   resolveCronAgent: () => ({ agentId: "work", cfg: {} as never }),
                 });
               if (failure === "admission") {
-                // Without a live parent, a detached alert must respect the restart fence.
                 markGatewayRestartDraining();
                 delivery = runOutsideGatewayRootWorkAdmission(send);
               } else {

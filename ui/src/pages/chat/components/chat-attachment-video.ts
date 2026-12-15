@@ -7,8 +7,6 @@ export type VideoCompressionResponse =
   | { type: "ready"; file: File }
   | { type: "error"; reason: VideoCompressionError };
 
-// Serialize encoders, not the composer. Each job owns a worker; termination also
-// releases native codec resources when a draft is replaced or a file is removed.
 let queue = Promise.resolve();
 
 export function compressChatAttachmentVideo(
@@ -42,8 +40,6 @@ export function compressChatAttachmentVideo(
         }
       };
       const abort = () => finish();
-      // Encoding is not a FileReader operation: allow slow codec initialization
-      // and reset this stall watchdog on progress, rather than a 15-second total.
       const armWatchdog = () => {
         clearTimeout(timer);
         timer = setTimeout(() => finish(), 120_000);

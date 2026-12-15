@@ -445,7 +445,6 @@ it("fails closed for unsupported Gemini 3.8 model ids", async () => {
 });
 
 it("strips the Gemini 3.8 WAV container for telephony", async () => {
-  // Minimal mono PCM WAV containing the four-byte PCM fixture.
   const wav = Buffer.from(
     "UklGRigAAABXQVZFZm10IBAAAAABAAEAAAAAAAAAAAAAAAAAZGF0YQQAAAABAAIA",
     "base64",

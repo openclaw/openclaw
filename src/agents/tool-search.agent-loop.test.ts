@@ -24,7 +24,6 @@ async function callThroughToolSearch(target: AnyAgentTool) {
     createToolSearchTools({ catalogRef }).find((tool) => tool.name === TOOL_CALL_RAW_TOOL_NAME),
     "tool_call control",
   );
-  // The embedded runner registers controls as definitions, then wraps them back for the loop.
   const tools = toToolDefinitions([control]).map((definition) => wrapToolDefinition(definition));
   const agent = new Agent({
     initialState: { model: toolSearchTestModel, tools },

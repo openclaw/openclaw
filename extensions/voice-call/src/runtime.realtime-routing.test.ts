@@ -46,7 +46,6 @@ function createOwner(agentId: string, id: string, model: string) {
   };
 }
 
-// A timed-out callback can still be closing its runtime when Vitest enters afterEach.
 let fixtureCleanup: Promise<void> | undefined;
 const tempDirs = useAutoCleanupTempDirTracker((cleanup) =>
   afterEach(async () => {

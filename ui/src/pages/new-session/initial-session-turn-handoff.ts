@@ -17,7 +17,6 @@ import type { StartedSessionNavigation } from "./started-session-navigation.ts";
 
 registerModelControlsEnglish();
 
-/** Transfer accepted or rejected first-turn display through the existing owners. */
 type InitialTurn = {
   context: ApplicationContext;
   client: NonNullable<ApplicationContext["gateway"]["snapshot"]["client"]>;
@@ -25,7 +24,6 @@ type InitialTurn = {
   result: SessionCreateOutcome;
   turn: Parameters<typeof buildInitialChatSubmission>[1] & {
     attachments: ChatAttachment[];
-    /** The turn came from an agent-authored widget prompt; retries keep command suppression. */
     widgetPrompt?: true;
   };
 };
@@ -50,7 +48,6 @@ function retainInitialSessionTurn(options: InitialTurn, retryAfter?: Promise<boo
   return handedOffAttachments;
 }
 
-/** Settle only the captured draft and publish under the still-current route owner. */
 export async function completeInitialSessionTurn(
   options: InitialTurn & {
     instant: InstantThreadHandoff | undefined;
@@ -66,8 +63,6 @@ export async function completeInitialSessionTurn(
 ) {
   const { context, client, agentId, result, instant } = options;
   const { key, initialRun } = result;
-  // Capture attachment display bytes before consuming the accepted draft. Lazy
-  // preview navigation must not keep sent input in the new-session cache.
   const acceptedSubmission =
     initialRun.status === "started"
       ? buildInitialChatSubmission(key, options.turn, client, initialRun.runId)
@@ -86,8 +81,6 @@ export async function completeInitialSessionTurn(
     await Promise.all([instant?.waitForReady(), clearing]);
   }
   if (!options.isCurrent() || (instant && !instant.isCurrent())) {
-    // A confirmed send retires its captured draft, but never publishes a first
-    // turn into a different authenticated or navigation owner.
     return;
   }
   const restriction =
@@ -136,7 +129,6 @@ export async function completeInitialSessionTurn(
         context.gateway.snapshot.hello === snapshot.hello &&
         areUiSessionKeysEquivalent(context.gateway.snapshot.sessionKey, key);
       try {
-        // Load consent only for refused first turns, after capturing the navigation owner.
         const { confirmNativeRuntimePermissionRecovery } =
           await import("../chat/chat-native-runtime-recovery.ts");
         const recovered = await confirmNativeRuntimePermissionRecovery(

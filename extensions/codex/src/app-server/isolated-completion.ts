@@ -17,7 +17,6 @@ type AgentHarnessIsolatedCompletionResult = Awaited<
   ReturnType<NonNullable<AgentHarnessV2["runIsolatedCompletionV2"]>>
 >;
 
-/** Runs prompt-only Codex inference on an ephemeral, ring-zero native thread. */
 export async function runCodexIsolatedCompletion(
   params: CodexIsolatedCompletionParams,
   options: CodexBoundedTurnOptions,
@@ -34,8 +33,6 @@ export async function runCodexIsolatedCompletion(
   let supportedReasoningEfforts: readonly string[] | undefined;
   if (authorization.owner === "host") {
     const { model, auth } = authorization;
-    // The host resolved this exact endpoint and credential. Never reinterpret
-    // an OAuth token as an API key or fall back to ambient native authentication.
     if (model.api !== "openai-responses" || auth.mode !== "api-key" || !auth.apiKey) {
       throw new Error(
         "Codex native isolated completion requires prepared Responses API-key auth or a harness-owned OAuth profile.",
@@ -51,7 +48,6 @@ export async function runCodexIsolatedCompletion(
     modelId = model.id;
     authRequirement = "api-key";
     preparedAuth = { kind: "api-key", apiKey: auth.apiKey };
-    // Codex's own listing may omit `none`; the route row decides, as on main turns.
     supportedReasoningEfforts = readCodexSupportedReasoningEfforts(model.compat);
   } else {
     authRequirement = authorization.plan.modelRoute?.authRequirement;
@@ -74,8 +70,12 @@ export async function runCodexIsolatedCompletion(
   }
   params.assertCurrent?.();
   const outputSchema = isJsonObject(params.outputSchema) ? params.outputSchema : undefined;
+  const streamParams =
+    params.streamParamsMode === "preferred" && isCodexResponsesOAuth(preparedAuth)
+      ? undefined
+      : params.streamParams;
   const hasStreamParams =
-    params.streamParams?.maxTokens !== undefined || params.streamParams?.temperature !== undefined;
+    streamParams?.maxTokens !== undefined || streamParams?.temperature !== undefined;
   if (hasStreamParams && isCodexResponsesOAuth(preparedAuth)) {
     throw new Error(
       "ChatGPT token sharing does not support explicit token or temperature limits; select an API-key model.",
@@ -108,7 +108,7 @@ export async function runCodexIsolatedCompletion(
     timeoutMs: params.timeoutMs,
     thinkLevel: params.thinkLevel,
     supportedReasoningEfforts,
-    streamParams: params.streamParams,
+    streamParams,
     signal: params.abortSignal,
     assertCurrent: params.assertCurrent,
     agentDir: params.agentDir,

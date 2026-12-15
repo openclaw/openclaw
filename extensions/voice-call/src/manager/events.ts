@@ -37,12 +37,10 @@ export type ProcessEventResult =
       waiterResolved: boolean;
     };
 
-/** Decides whether a call may be live under the current config: at its first webhook and on restore. */
 export function isCallAdmitted(
   config: CallManagerContext["config"],
   call: { direction?: CallRecord["direction"]; from?: string; isCallback: boolean },
 ): boolean {
-  // Outbound calls come from the Gateway or from whoever controls the webhook URL.
   if (call.direction !== "inbound" || (call.isCallback && callbacksAdmitted(config))) {
     return true;
   }
@@ -87,7 +85,6 @@ async function endDetectedCall(
   }
 }
 
-/** Realtime speech owns voicemail when connected; carrier Say/Hangup is the fallback. */
 async function playDetectedCallMessage(
   ctx: CallManagerContext,
   call: CallRecord,
@@ -179,7 +176,6 @@ export async function processEvent(
             callIdOrProviderCallId: event.providerCallId,
           })
         : undefined);
-    // Bridge close emits final transcripts through this same queue, so drain outside it.
     if (call && ctx.beforeCallEnd) {
       try {
         await ctx.beforeCallEnd(call);
@@ -215,7 +211,6 @@ async function processEventInQueue(
     if (!retained && providerCallId && providerCallId !== event.callId) {
       retained = await findCallInStore(ctx.storePath, providerCallId, ctx.stateRuntime);
     }
-    // A policy rejection records an attempt, not confirmed carrier termination.
     if (retained && retained.metadata?.rejectionReason !== "inbound-policy") {
       call = ctx.activeCalls.get(retained.callId);
       if (!call) {
@@ -230,14 +225,10 @@ async function processEventInQueue(
       providerCallId === event.callId && retained
         ? retained
         : await findCallInStore(ctx.storePath, providerCallId, ctx.stateRuntime);
-    // Known aliases cannot replace the live owner's newer provider ID.
     if (providerOwner?.callId === call.callId) {
       providerCallId = call.providerCallId;
     }
   }
-  // Auto-register untracked calls arriving via webhook. This covers both
-  // true inbound calls and externally-initiated outbound-api calls (e.g. calls
-  // placed directly via the Twilio REST API pointing at our webhook URL).
   if (!call && providerCallId && event.direction) {
     const callback =
       event.direction === "inbound" ? await findRecentOutboundCallback(ctx, event.from) : undefined;
@@ -340,7 +331,6 @@ async function processEventInQueue(
     ctx.activeCalls.set(callId, call);
     ctx.providerCallIdMap.set(providerCallId, callId);
     log.info(`Created ${event.direction} call record: ${callId} caller=${redactIdentifier(from)}`);
-    // Normalize event to internal ID for downstream consumers.
     event.callId = call.callId;
   }
 
@@ -553,7 +543,6 @@ async function processEventInQueue(
     case "call.error":
     case "call.ended":
       if (event.type === "call.error" && event.retryable) {
-        // Retryable provider errors remain uncommitted for a later redelivery.
         result = { kind: "processed", replayable: true };
         break;
       }
@@ -585,7 +574,6 @@ async function processEventInQueue(
       return { kind: "processed" };
   }
 
-  // Persist reversible call mutations before publishing dedupe, timers, or waiters.
   await persistCallRecord(ctx.storePath, activeCall, ctx.stateRuntime);
   Object.assign(call, activeCall);
   publishProviderCallId();

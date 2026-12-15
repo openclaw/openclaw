@@ -565,7 +565,6 @@ describe("Browser panel streaming", () => {
     expect(resizes()).toHaveLength(2);
     expect(resizes()[1]?.[1]).toMatchObject({ body: { width: 640, height: 480 } });
 
-    // Repeated frames from a browser that ignores the correction must settle.
     for (let frame = 0; frame < 4; frame += 1) {
       socket.receive(screencastFrame(PAGE_URL, 1300, 800));
       await vi.advanceTimersByTimeAsync(300);

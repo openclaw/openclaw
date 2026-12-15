@@ -33,7 +33,6 @@ export async function waitForLiveQaGatewayConfigApplied(params: {
         configRevisionHash: status.configRevisionHash,
         hash: status.hash,
       };
-      // The persisted raw-config hash and normalized runtime revision use different encodings.
       if (
         status.hash === params.expectedHash &&
         typeof status.configRevisionHash === "string" &&
@@ -41,9 +40,7 @@ export async function waitForLiveQaGatewayConfigApplied(params: {
       ) {
         return;
       }
-    } catch {
-      // A restart can disconnect the control client before the new Gateway is ready.
-    }
+    } catch {}
     await sleep(Math.min(250, Math.max(1, deadline - Date.now())));
   }
   throw new Error(
@@ -72,7 +69,6 @@ export async function patchLiveQaGatewayConfig(params: {
     timeoutMs: number;
   }) => Promise<void>;
 }) {
-  // The suite owns this Gateway's config; concurrent operator writes fail visibly.
   const snapshot = await readLiveQaGatewayConfig(params.gateway);
   const patchResult =
     ((await params.gateway.call(
@@ -93,8 +89,6 @@ export async function patchLiveQaGatewayConfig(params: {
     if (!patchResult.hash) {
       throw new Error("live QA config patch returned no persisted hash");
     }
-    // Restart-required writes acknowledge before SIGUSR2 completes. The old
-    // Gateway can still look healthy, so require the active runtime revision.
     await waitForLiveQaGatewayConfigApplied({
       expectedHash: patchResult.hash,
       gateway: params.gateway,

@@ -247,7 +247,6 @@ describe("node execution target resolution", () => {
     ],
   ])("refuses with both next steps when node.list fails on %s", async (_name, error) => {
     callGatewayToolMock.mockRejectedValueOnce(error);
-    // Exact text: no credential advice or transport detail when no Gateway answers.
     await expect(
       resolveNodeExecutionTarget({ ...createDirectNodeRun().request, requestedNode: "unknown" }),
     ).rejects.toMatchObject({

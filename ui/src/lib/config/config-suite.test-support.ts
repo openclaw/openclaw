@@ -55,7 +55,6 @@ export function createPatchServer() {
       }
       if (method === "config.patch") {
         const snapshot = (await store.request("config.get")) as ConfigSnapshot;
-        // Shallow patches only; the store owns persistence and revisions.
         const config = { ...snapshot.config, ...(JSON.parse(raw) as Config) };
         if (JSON.stringify(config) === JSON.stringify(snapshot.config)) {
           return { noop: true, config };

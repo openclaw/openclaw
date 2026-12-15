@@ -129,7 +129,7 @@ function initializeWith(
 it("completes an unavailable catalog without requests or diagnostics for a limited connection", async () => {
   const request = vi.fn();
   const context = connectedContext(clientFor(request));
-  context.gateway.snapshot.hello!.auth!.scopes = ["operator.sessions.read"];
+  context.gateway.snapshot.hello!.auth!.scopes = ["operator.approvals"];
   const runtime = runtimeFor(context);
   runtime.start();
   await runtime.refresh();
@@ -137,11 +137,12 @@ it("completes an unavailable catalog without requests or diagnostics for a limit
   expect(runtime).toMatchObject({ registryStatus: "complete", errors: [], hasPlugins: false });
 });
 
-it("reactivates plugin views when the first recovery account becomes ready", async () => {
+function startRecoveryRuntime() {
+  const request = vi.fn(async (method: string) =>
+    method === "plugins.controlUi.list" ? catalog([pluginDescriptor()]) : { ok: true },
+  );
   const client = {
-    ...clientFor(async (method) =>
-      method === "plugins.controlUi.list" ? catalog([pluginDescriptor()]) : { ok: true },
-    ),
+    ...clientFor(request),
     recoveryScope: "account-a",
     recoveryScopeReady: false,
   };
@@ -156,18 +157,35 @@ it("reactivates plugin views when the first recovery account becomes ready", asy
   });
   const runtime = runtimeFor(context);
   runtime.start();
+  return { runtime, client, request, sync: () => onConnection(context.gateway.snapshot) };
+}
+
+it("keeps the pending catalog when recovery becomes ready but replaces it on account change", async () => {
+  const { runtime, client, request, sync } = startRecoveryRuntime();
+  client.recoveryScopeReady = true;
+  sync();
+  expect(request).toHaveBeenCalledTimes(1);
+  client.recoveryScope = "account-b";
+  sync();
+  expect(request).toHaveBeenCalledTimes(2);
+  await vi.waitFor(() => expect(runtime.registrations("navigation")).toHaveLength(1));
+  expect(runtime.registrations("navigation")[0]?.host.recoveryStorage?.version).toBe(1);
+});
+
+it("reactivates plugin views when the first recovery account becomes ready", async () => {
+  const { runtime, client, sync } = startRecoveryRuntime();
   await vi.waitFor(() => expect(runtime.registrations("navigation")).toHaveLength(1));
   const first = runtime.registrations("navigation")[0]!;
   expect(first.host.recoveryStorage).toBeNull();
 
   client.recoveryScopeReady = true;
-  onConnection(context.gateway.snapshot);
+  sync();
   expect(first.signal.aborted).toBe(true);
   await vi.waitFor(() => expect(runtime.registrations("navigation")).toHaveLength(1));
   const second = runtime.registrations("navigation")[0]!;
   expect(second.signal.aborted).toBe(false);
   expect(second.host.recoveryStorage?.version).toBe(1);
-  onConnection(context.gateway.snapshot);
+  sync();
   expect(runtime.registrations("navigation")[0]?.signal).toBe(second.signal);
 });
 
@@ -270,6 +288,39 @@ it.each([false, true])(
   },
 );
 
+it("bounds descriptor reads on a warm refresh and reports duplicates in catalog order", async () => {
+  const ids = Array.from({ length: 32 }, (_, index) => `plugin-${index}`);
+  let reads = 0;
+  const descriptors = ids.map((id) => ({
+    ...pluginDescriptor(),
+    get pluginId() {
+      reads += 1;
+      return id;
+    },
+  }));
+  const request = vi.fn(async (method: string, _params: unknown) =>
+    method === "plugins.controlUi.list" ? catalog(descriptors) : { ok: true },
+  );
+  initializeWith((host) => {
+    host.ui.registerNavigation(navigation());
+  });
+  const runtime = runtimeForRequest(request);
+  runtime.start();
+  await runtime.refresh();
+  expect(runtime.registrations("navigation")).toHaveLength(ids.length);
+
+  descriptors.reverse();
+  descriptors.push(descriptors[0]!);
+  reads = 0;
+  await runtime.refresh();
+  expect(reads).toBeLessThanOrEqual(6 * descriptors.length);
+  expect(controlUiLoader.initializeControlUiPlugin).toHaveBeenCalledTimes(ids.length);
+  expect(request.mock.calls.at(-1)).toEqual([
+    "plugins.controlUi.report",
+    { reports: [...ids.toReversed(), ids.at(-1)!].map((id) => activationReport(id)) },
+  ]);
+});
+
 it.each(["cross-origin", "authenticated HTTP", "pending import"])(
   "loads only the matching distribution and retires same-revision eligibility loss: %s",
   async (scenario) => {
@@ -283,10 +334,11 @@ it.each(["cross-origin", "authenticated HTTP", "pending import"])(
       imports: [],
     };
     packaged.push(distribution);
-    let descriptor: PluginsControlUiCatalog["plugins"][number] = {
+    const descriptor = {
       ...distribution,
       entryUrl: "/untrusted-gateway-path.js",
     };
+    let descriptors: PluginsControlUiCatalog["plugins"] = [descriptor];
     const pending = createDeferred();
     const started = createDeferred();
     const owners: Parameters<typeof controlUiLoader.initializeControlUiPlugin>[2][] = [];
@@ -296,7 +348,7 @@ it.each(["cross-origin", "authenticated HTTP", "pending import"])(
       gatewayUrl: scenario === "authenticated HTTP" ? localGateway() : "ws://gateway.example",
       request: async (method: string, params: unknown) => {
         if (method === "plugins.controlUi.list") {
-          return catalog([descriptor]);
+          return catalog(descriptors);
         }
         reports.push(params);
         return { ok: true };
@@ -327,8 +379,16 @@ it.each(["cross-origin", "authenticated HTTP", "pending import"])(
       if (scenario !== "pending import") {
         await vi.waitFor(() => expect(runtime.registrations("navigation")).toHaveLength(1));
       }
-      // Same revision, package fields and code; only the loaded owner lost eligibility.
-      descriptor = { ...descriptor, bundledDistribution: undefined };
+      const gateway = { ...descriptor, bundledDistribution: undefined };
+      if (scenario === "cross-origin") {
+        descriptors = [descriptor, gateway];
+        await runtime.refresh();
+        expect(owners[0]?.abort.signal.aborted).toBe(false);
+        expect(reports.at(-1)).toEqual({
+          reports: [expect.objectContaining({ status: "failed", pluginId: "workboard" })],
+        });
+      }
+      descriptors = scenario === "cross-origin" ? [gateway, descriptor] : [gateway];
       await runtime.refresh();
       pending.resolve();
       expect(owners[0]?.abort.signal.aborted).toBe(true);

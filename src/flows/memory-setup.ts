@@ -12,7 +12,6 @@ import {
   type WizardPrompter,
 } from "../wizard/prompts.js";
 
-// Local HTTP providers may load an already-downloaded model before embedding.
 const PROBE_TIMEOUT_MS = 150_000;
 const CLOSE_TIMEOUT_MS = 1_000;
 
@@ -25,12 +24,9 @@ async function closeProvider(provider: EmbeddingProvider): Promise<void> {
       Promise.resolve().then(() => provider.close?.()),
       CLOSE_TIMEOUT_MS,
     );
-  } catch {
-    // Cleanup cannot turn a failed readiness check into a surfaced provider error.
-  }
+  } catch {}
 }
 
-/** Optional, non-indexing embedding setup. The caller owns persistence. */
 export async function runMemorySetupFlow(
   config: OpenClawConfig,
   prompter: WizardPrompter,
@@ -253,7 +249,6 @@ export async function runMemorySetupFlow(
         if (!search || (!ownsRemote && !inheritsRemote)) {
           continue;
         }
-        // Include disabled agents: enabling one later must not reroute its saved credential.
         const effective = resolveMemorySearchConfig(
           {
             ...config,
@@ -282,7 +277,6 @@ export async function runMemorySetupFlow(
               ...search,
               provider: effective.provider,
               model: effective.model,
-              // Empty overrides retain absence after JSON persistence instead of inheriting new auth.
               remote: {
                 ...search.remote,
                 baseUrl: baseUrl ?? "",
@@ -295,7 +289,6 @@ export async function runMemorySetupFlow(
       }
       candidateConfig = { ...candidateConfig, agents: { ...config.agents, entries } };
     }
-    // Validate shared defaults without letting a per-agent override mask incompatibility.
     const resolvedSearches = [
       resolveMemorySearchConfig({ ...candidateConfig, agents: undefined }, "main"),
       ...Object.keys(config.agents?.entries ?? {}).map((agentId) =>
@@ -390,7 +383,6 @@ export async function runMemorySetupFlow(
       ...createOptions,
       model: probeAdapter.normalizeModel?.(createOptions) ?? createOptions.model,
     });
-    // Creation has no abort contract; release a late result without embedding.
     if (controller.signal.aborted) {
       if (result.provider) {
         await closeProvider(result.provider);

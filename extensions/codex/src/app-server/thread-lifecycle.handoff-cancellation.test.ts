@@ -124,7 +124,6 @@ it("cancels a closed owner handoff and admits a successor without releasing the 
       expect(fixture.old.process.exitCode).toBe(0);
     }),
   );
-  // Observe rejection immediately, even if an assertion fails before cleanup joins it.
   void next.catch(() => {});
   try {
     await setImmediate();
@@ -137,7 +136,6 @@ it("cancels a closed owner handoff and admits a successor without releasing the 
 
     expect(firstOutcome).toBe(reason);
     expect(successorEntered).toBe(true);
-    // The admitted successor owns a different binding lease and waits independently.
     expect(fixture.bindingLease()?.token).toBeDefined();
     expect(fixture.bindingLease()?.token).not.toBe(firstLeaseToken);
     expect(fixture.entry.activeLeases).toBe(1);
@@ -157,7 +155,6 @@ it("cancels a closed owner handoff and admits a successor without releasing the 
     ]);
     expect(fixture.bindingLease()).toBeUndefined();
   } finally {
-    // Genuine exit also drains the unfixed baseline; never clear an active queue tail.
     fixture.old.emitExit();
     await Promise.allSettled([first, next]);
     fixture.cleanup();
@@ -206,7 +203,6 @@ it.each(["before", "during"] as const)(
     const handoff = fixture.handoff(controller.signal);
     try {
       if (when === "during") {
-        // The async retain has acquired its lease synchronously, before delivering it.
         expect(fixture.entry.activeLeases).toBe(2);
         controller.abort(reason);
       }
@@ -377,7 +373,6 @@ it("keeps waiting for the retired process exit when its passive status read fail
   try {
     await setImmediate();
     expect(fixture.old.client.getPendingRequestMethods()).toContain("thread/read");
-    // Closing rejects pending requests before the transport reports exit.
     fixture.old.client.close();
     await setImmediate();
     expect(outcome).toBe("pending");

@@ -1,6 +1,3 @@
-/**
- * Converts inline provider model config into runtime model definitions.
- */
 import { normalizeResolvedPricing, omitNullRequestHeaders } from "@openclaw/llm-core";
 import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import { normalizeOptionalLowercaseString } from "@openclaw/normalization-core/string-coerce";
@@ -24,9 +21,6 @@ import {
   sanitizeConfiguredModelProviderRequest,
 } from "../provider-request-config.js";
 
-/**
- * Normalizes inline `models.providers` config into runtime model entries.
- */
 export type InlineModelEntry = Omit<ModelDefinitionConfig, "api" | "contextWindow" | "input"> & {
   api?: Api;
   contextWindow?: number;
@@ -50,14 +44,12 @@ export type InlineProviderConfig = {
   localService?: ModelProviderConfig["localService"];
 };
 
-/** Returns a supported transport API id from raw config values. */
 export function normalizeResolvedTransportApi(
   api: unknown,
 ): ModelDefinitionConfig["api"] | undefined {
   return isStringOption(api, MODEL_APIS) ? api : undefined;
 }
 
-/** Sanitizes configured provider/model headers before they enter runtime model metadata. */
 export function sanitizeModelHeaders(headers: unknown): Record<string, string> | undefined {
   if (!headers || typeof headers !== "object" || Array.isArray(headers)) {
     return undefined;
@@ -65,8 +57,6 @@ export function sanitizeModelHeaders(headers: unknown): Record<string, string> |
   const next: Record<string, string> = {};
   for (const [headerName, headerValue] of Object.entries(headers)) {
     if (typeof headerValue !== "string" || isSecretRefHeaderValueMarker(headerValue)) {
-      // Catalog/runtime model records are inspectable. Secret-ref markers are resolved later during
-      // auth setup, so inline provider discovery must not expose them as literal headers.
       continue;
     }
     next[headerName] = headerValue;
@@ -92,7 +82,6 @@ function isLegacyFoundryVisionModelCandidate(params: {
   );
 }
 
-/** Resolves model input modalities with Foundry legacy vision-model compatibility. */
 export function resolveProviderModelInput(params: {
   provider?: string;
   modelId?: string;
@@ -125,7 +114,6 @@ export function buildInlineProviderModels(
     }
     const providerHeaders = sanitizeModelHeaders(entry?.headers);
     const providerRequest = sanitizeConfiguredModelProviderRequest(entry?.request);
-    // Provider defaults must not mask omissions before exact duplicate rows merge.
     const models = resolveMergedModelProviderModels({
       models: projectOmlxModelDefaults(trimmed, entry, options.useListing === true).models,
       normalizeModelId: (modelId) => modelId.trim(),
@@ -185,7 +173,6 @@ export function buildInlineProviderModels(
   });
 }
 
-/** Completes captured inline definitions with the same contract used by static catalogs. */
 export function completeInlineProviderModel(
   model: InlineModelEntry,
   providerConfig: ModelProviderConfig,

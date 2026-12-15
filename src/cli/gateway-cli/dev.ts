@@ -1,4 +1,3 @@
-// Dev gateway bootstrap for a local loopback config and seeded dev workspace.
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -21,7 +20,6 @@ const DEV_IDENTITY_EMOJI = "🤖";
 const DEV_AGENT_WORKSPACE_SUFFIX = "dev";
 
 async function loadDevTemplate(name: string, fallback: string): Promise<string> {
-  // Template frontmatter is metadata only; workspace files receive the body content.
   try {
     const templateDirs = await resolveWorkspaceTemplateSearchDirs();
     for (const templateDir of templateDirs) {
@@ -119,8 +117,6 @@ export async function ensureDevGatewayConfig(opts: { reset?: boolean }) {
       },
     },
     afterWrite: { mode: "auto" },
-    // An absent config resolves to the implicit legacy agent before this full
-    // replacement. Declare only that synthetic deletion; authored rosters stay protected.
     writeOptions: { allowedAgentRosterRemovals: [LEGACY_IMPLICIT_AGENT_ID] },
   });
   defaultRuntime.log(`Dev config ready: ${displayPath(configPath)}`);

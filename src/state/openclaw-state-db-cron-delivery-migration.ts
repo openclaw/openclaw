@@ -1,7 +1,6 @@
 import type { DatabaseSync } from "node:sqlite";
 import { ensureColumn, tableExists } from "./openclaw-state-db-schema-helpers.js";
 
-/** Absence of old delivery evidence cannot prove that a completion was never sent. */
 export function migrateCronDeliveryAttemptState(
   db: DatabaseSync,
   previousVersion: number,

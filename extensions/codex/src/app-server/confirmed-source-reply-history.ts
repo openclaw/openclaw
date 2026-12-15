@@ -12,8 +12,6 @@ import {
 type Turn = { receipts: Map<string, string>; rendered: Set<string> };
 
 function callAuthoredText({ arguments: args }: ToolCall, text: string): boolean {
-  // The receipt establishes what reached the source. Only expose text also present
-  // in the model's message arguments, never arbitrary tool input or receipt content.
   const fields =
     args.action === "poll"
       ? [args.pollQuestion, args.poll_question]
@@ -21,7 +19,6 @@ function callAuthoredText({ arguments: args }: ToolCall, text: string): boolean 
   return fields.some((value) => typeof value === "string" && value.trim() === text);
 }
 
-/** Match delivered text to its original model call. Receipt rows themselves are never replayed. */
 export function confirmedSourceReplyTexts(messages: readonly AgentMessage[]): Map<object, string> {
   const turns = new Map<string, Turn>();
   const confirmed = new Map<object, string>();

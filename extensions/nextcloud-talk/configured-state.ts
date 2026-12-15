@@ -32,7 +32,6 @@ export function hasConfiguredNextcloudAccount(
   );
 }
 
-/** Require a Nextcloud server plus its account-owned bot credential. */
 export function hasConfiguredNextcloudTalkChannelState(params: {
   cfg: OpenClawConfig;
   env?: NodeJS.ProcessEnv;

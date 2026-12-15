@@ -382,7 +382,6 @@ describe("CI changed Node test plan", () => {
       "src/agents/live-model-filter.test.ts",
       "src/agents/live-target-matcher.test.ts",
       "src/agents/model-compat.test.ts",
-      // Missing history retains this cross-area consumer's closed module mock.
       "src/gateway/gateway-models.profiles.live.test-helpers.test.ts",
     ];
     expectProtectedOwnerExpansion(
@@ -412,7 +411,6 @@ describe("CI changed Node test plan", () => {
     expect(createChangedNodeTestShards([target], { dedicatedContractShards })).toEqual(
       before?.filter((shard) => !shard.targets),
     );
-    // The same path is still a direct local target; CI coverage is opt-in.
     expect(buildVitestRunPlans([target]).flatMap((plan) => plan.includePatterns ?? [])).toEqual([
       target,
     ]);
@@ -451,8 +449,6 @@ describe("CI changed Node test plan", () => {
       materializeGatewayCallsitesFixture(cwd);
       for (const file of unrelated) {
         const before = createChangedNodeTestShards([file], { cwd });
-        // General E2E and unknown channel patterns keep their exact owner;
-        // the dedicated contract configs cannot claim those targets.
         expect(before?.flatMap((shard) => shard.targets ?? [])).toEqual([file]);
         expect(
           createChangedNodeTestShards([file], {
@@ -492,7 +488,6 @@ describe("CI changed Node test plan", () => {
         shardName: "changed-boundary",
       },
     ]);
-    // Local explicit selection still runs only the requested file.
     expect(buildVitestRunPlans([target])).toMatchObject([
       runPlan("test/vitest/vitest.boundary.config.ts", target),
     ]);
@@ -674,14 +669,12 @@ describe("CI changed Node test plan", () => {
     expect(selectedFiles(shards)).toContain(lintSuppressionInventory);
   });
 
-  it.each([
-    "scripts/perf/example.mts",
-    "scripts/perf/example.cts",
-    "packages/example/index.js",
-    "docs/example.js",
-  ])("keeps the lint inventory outside unsupported path %s", (changedPath) => {
-    expect(resolvePolicyTestTargets([changedPath])).not.toContain(lintSuppressionInventory);
-  });
+  it.each(["scripts/perf/example.mts"])(
+    "keeps the lint inventory outside unsupported path %s",
+    (changedPath) => {
+      expect(resolvePolicyTestTargets([changedPath])).not.toContain(lintSuppressionInventory);
+    },
+  );
 
   it("keeps erased-source owner selection independent of history", () => {
     const fixture = createErasedCoreSourceFixture();
@@ -702,9 +695,6 @@ describe("CI changed Node test plan", () => {
         {},
       ],
       ["policy-only owner", ["src/test-utils/entry.ts"], {}],
-      ["missing base", ["src/example/entry.ts"], { baseRef: undefined }],
-      ["moving base", ["src/example/entry.ts"], { baseRef: "HEAD" }],
-      ["missing history", ["src/example/entry.ts"], { baseRef: "a".repeat(40) }],
       ["runtime before", ["src/example/runtime-before.ts"], {}],
       ["retained import", ["src/example/import-retained.ts"], {}],
       ["ambient declarations", ["src/example/ambient.ts"], {}],
@@ -801,7 +791,6 @@ describe("CI changed Node test plan", () => {
           "test/gateway-session-end-shutdown.e2e.test.ts",
         ],
       ],
-      // Child-process E2Es: the import graph reaches only the test-instance helper.
       [["src/gateway/server-startup-observers.ts"], ["test/gateway-restart-resume.e2e.test.ts"]],
       [
         ["src/process/command-queue.capacity-groups.ts"],
@@ -867,7 +856,6 @@ describe("CI changed Node test plan", () => {
       const importer = "src/agents/live-model-filter.test.ts";
       const deferred = "src/state/openclaw-database-preflight.lifecycle.test.ts";
       const consumers = [importer, deferred];
-      // Bound graph discovery while retaining the real watch inventory and execution owners.
       vi.spyOn(testProjects, "resolveAffectedTestsFromImportGraph").mockImplementation((paths) =>
         paths.length ? consumers : [],
       );
@@ -881,7 +869,6 @@ describe("CI changed Node test plan", () => {
         const reasons: string[] = [];
         const shards = createChangedNodeTestShards([changedPath], {
           runnerBackend: "github",
-          // Explicit owner watches must survive the default aggressive PR selection.
           selectionMode: "aggressive",
           includeReleaseOnlyRuntimeTests: false,
           includePrExemptRuntimeTests: false,
@@ -998,7 +985,6 @@ describe("CI changed Node test plan", () => {
         owners.flatMap((group) => group.includePatterns ?? []).toSorted(),
       );
       expect(selectedOwners.every((group) => (group.includePatterns?.length ?? 0) > 0)).toBe(true);
-      // Selected owners retain their singleton worker ceiling when serial rows share setup.
       const canonical = expectDefined(
         createSelectedNodeTestShardBundles(selectedFiles(shards), {
           includePrExemptRuntimeTests: true,

@@ -6,9 +6,10 @@ import { createPluginModuleGenerationTestHarness } from "./plugin-module-generat
 
 const { fixture, host } = createPluginModuleGenerationTestHarness();
 
-it("preserves nested native package libraries across generations", async () => {
+it.each(["nested", "hoisted"])("retains %s native libraries on reload", async (layout) => {
   const addon = "node_modules/native-addon";
-  const library = `${addon}/node_modules/native-library/lib/value.dat`;
+  const dependency = layout === "nested" ? "node_modules/native-library" : "../native-library";
+  const library = `${addon}/${dependency}/lib/value.dat`;
   const root = fixture({
     "package.json": '{"dependencies":{"native-addon":"1.0.0"}}',
     "entry.cjs": "module.exports = require('native-addon');",
@@ -20,10 +21,9 @@ it("preserves nested native package libraries across generations", async () => {
       exports.read = () => {
         const native = fs.realpathSync(path.join(__dirname, 'build/Release/addon.node'));
         return fs.readFileSync(path.join(path.dirname(native),
-          '../../node_modules/native-library/lib/value.dat'), 'utf8');
+          '../../${dependency}/lib/value.dat'), 'utf8');
       };`,
-    [`${addon}/node_modules/native-library/package.json`]:
-      '{"name":"native-library","version":"1.0.0"}',
+    [`${addon}/${dependency}/package.json`]: '{"name":"native-library","version":"1.0.0"}',
     [library]: "before",
   });
   type Addon = { read(): string };

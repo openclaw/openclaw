@@ -1,10 +1,3 @@
-// Speech-to-text rows for the Talk page. The Talk row reports how Talk listens,
-// which the Gateway decides (talk.catalog `source`), and links to the setting
-// that chose it. The Voice notes row edits the shared media-understanding audio
-// config (`tools.media.models` + `tools.media.audio.preferredModel`), the same
-// keys the AI Agents → Tools schema editor exposes; Talk also uses that model
-// when nothing else chooses Talk's provider. Provider keys stay on
-// Settings → Models; a provider that is not ready links there.
 import type { TalkCatalogResult } from "@openclaw/gateway-protocol";
 import { asOptionalRecord as readRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeNullableString as readTrimmedString } from "@openclaw/normalization-core/string-coerce";
@@ -33,7 +26,6 @@ type TalkTranscriptionCatalog = TalkCatalogResult["transcription"];
 
 type AudioModelEntry = { provider: string; model: string };
 
-/** Audio-tagged `tools.media.models` entries plus the preferred pick, from the config draft. */
 function resolveTalkTranscriptionSelection(configObject: Record<string, unknown>) {
   const media = readRecord(readRecord(configObject.tools)?.media);
   const rawModels = Array.isArray(media?.models) ? media.models : [];
@@ -55,7 +47,6 @@ function resolveTalkTranscriptionSelection(configObject: Record<string, unknown>
   };
 }
 
-/** `provider/model`, split at the first slash (OpenRouter model ids contain slashes). */
 function splitModelRef(ref: string): AudioModelEntry | null {
   const match = /^([^\s/]+)\/(\S+)$/.exec(ref);
   return match ? { provider: match[1]!, model: match[2]! } : null;
@@ -64,23 +55,15 @@ function splitModelRef(ref: string): AudioModelEntry | null {
 type TranscriptionProps = {
   configObject: Record<string, unknown>;
   catalog: TalkTranscriptionCatalog | "loading" | "unavailable" | { failed: unknown };
-  /** Providers Settings → Models can add a key for; undefined when unknown. */
   modelKeyProviders?: readonly string[];
   configBusy: boolean;
-  /** Provider and Speech locale: Talk's own listening, used in Speech to text + voice mode. */
   showTalkRows: boolean;
-  /** The voice notes model row; it applies in both modes. */
   showVoiceNotes: boolean;
-  /** The Gateway's config schema knows `talk.transcription.provider`. */
   providerWritable: boolean;
 };
 
 const MEDIA_UNDERSTANDING = "media-understanding";
 
-/**
- * Provider picker for `talk.transcription.provider`. Default clears the key, so Talk keeps the
- * Gateway's own selection order; the media option names the local audio models.
- */
 function TalkProviderPicker(props: {
   catalog: CatalogState;
   configObject: Record<string, unknown>;
@@ -136,7 +119,6 @@ function TalkProviderPicker(props: {
     ];
   });
   return (
-    // Without a catalog there is no provider list; keep the saved id editable as text.
     <Show
       when={loaded()}
       fallback={
@@ -166,14 +148,6 @@ function TalkProviderPicker(props: {
   );
 }
 
-/**
- * Picking a model makes it the preferred audio entry; a `provider/model` ref
- * with no matching entry is appended as an audio-tagged entry first, so the
- * runtime can resolve it. Automatic clears only the preference: the entries
- * stay and the runtime tries them in configured order. A ref that is not
- * `provider/model` is rejected without touching the saved preference, since
- * the runtime could never match it. Returns whether the value was accepted.
- */
 function changeTranscriptionModel(
   runtimeConfig: ReturnType<typeof useApplication>["runtimeConfig"],
   configObject: Record<string, unknown>,
@@ -212,15 +186,8 @@ function loadedCatalog(catalog: CatalogState) {
   return typeof catalog === "object" && !("failed" in catalog) ? catalog : undefined;
 }
 
-// Every streaming transcription provider reads its key from the Voice Call
-// streaming config; only some also accept a Models key, so Talk's setup and
-// change links go there rather than to Models.
 type TalkLink = "voice-call" | "voice-model";
 
-/**
- * How Talk listens, in user terms, plus the one place a user changes it.
- * `preferredProviderId` is the provider of the picked voice-notes model.
- */
 function talkRowState(
   catalog: CatalogState,
   preferredProviderId: string | undefined,
@@ -249,8 +216,6 @@ function talkRowState(
   };
   const provider = loaded.activeProvider ? providerDisplayLabel(loaded.activeProvider) : null;
   if (loaded.source === "media-understanding") {
-    // Another audio model can serve Talk while the picked one is not ready:
-    // name the provider in use rather than point at the picked model.
     const fallback =
       provider && preferredProviderId && loaded.activeProvider !== preferredProviderId;
     return {
@@ -275,8 +240,6 @@ function talkRowState(
         };
   }
   if (!loaded.source || loaded.source === "talk") {
-    // Callers without operator.read are not told which setting chose the provider;
-    // a Talk-named provider is changed in the Talk transcription setting itself.
     return {
       ...status,
       description: t("talkPage.transcription.talkUses", { provider }),
@@ -343,14 +306,6 @@ function TalkRow(props: { catalog: CatalogState; preferredProviderId: string | u
   );
 }
 
-/**
- * The catalog entry for the preferred model's provider, whose `configured`
- * flag is the picked model's readiness. `configured: false` covers a missing
- * credential and a provider with no transcription support alike, so the hint
- * names both causes. When Talk uses another path, the picked model still
- * serves voice notes, so it is looked up in `mediaProviders` rather than that
- * path's providers.
- */
 function preferredProviderEntry(catalog: CatalogState, preferredModel: string | null) {
   const loaded = loadedCatalog(catalog);
   if (!loaded || !preferredModel) {
@@ -369,8 +324,6 @@ export function TalkTranscriptionSection(props: TranscriptionProps) {
   const preferredProvider = createMemo(() =>
     preferredProviderEntry(props.catalog, selection().preferredModel),
   );
-  // Media-only providers keep their key in the Gateway's environment or
-  // config, which Models cannot edit, so only listed providers link there.
   const keyInModels = () => {
     const provider = preferredProvider();
     return (

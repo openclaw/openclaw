@@ -67,7 +67,6 @@ export type MatrixSnapshotStateReader = {
   openKeyedStoreV2: <T>(options: OpenKeyedStoreOptions) => Pick<PluginStateKeyedStore<T>, "lookup">;
 };
 
-/** Snapshot reads and sealing use bounded stores, including Doctor's narrow state adapter. */
 export type MatrixSnapshotStateAccess = {
   openKeyedStoreV2: <T>(
     options: OpenKeyedStoreOptions,
@@ -145,7 +144,6 @@ export async function readMatrixIdbSnapshotJson(
   );
   const meta = await store.lookup(idbMetaKey());
   if (meta === undefined) {
-    // Chunks without metadata can be an interrupted first publication, not a fresh account.
     if ((await store.entries()).length !== 0) {
       throw new MatrixIdbSnapshotInvalidError("metadata is missing");
     }
@@ -186,7 +184,6 @@ export async function readMatrixIdbSnapshotOwnerGeneration(
   return meta.cleanOwnerGeneration;
 }
 
-/** Publish last, after the final snapshot and clean sync cursor have settled. */
 export async function sealMatrixIdbSnapshotOwnerGeneration(
   storageRootDir: string,
   generation: string,
@@ -227,7 +224,6 @@ export async function writeMatrixIdbSnapshotJson(params: {
   await writeMatrixStateChunks(store, rows, idbChunkKeyPrefix());
 }
 
-/** An unchanged snapshot still retries cleanup interrupted after metadata publication. */
 export async function pruneMatrixIdbSnapshotChunks(
   storageRootDir: string,
   stateRuntime: MatrixSnapshotStateRuntime,
@@ -265,9 +261,7 @@ export async function scoreMatrixCryptoStateInStore(storageRootDir: string): Pro
     ) {
       score += 3;
     }
-  } catch {
-    // Storage root scoring must stay best-effort; unreadable state should not block startup.
-  }
+  } catch {}
   try {
     if (
       await readMatrixRecoveryKeyStateForPathAsync(
@@ -277,16 +271,12 @@ export async function scoreMatrixCryptoStateInStore(storageRootDir: string): Pro
     ) {
       score += 2;
     }
-  } catch {
-    // Storage root scoring must stay best-effort; unreadable state should not block startup.
-  }
+  } catch {}
   try {
     if (await hasMatrixIdbSnapshotState(storageRootDir)) {
       score += 2;
     }
-  } catch {
-    // Storage root scoring must stay best-effort; unreadable state should not block startup.
-  }
+  } catch {}
   return score;
 }
 

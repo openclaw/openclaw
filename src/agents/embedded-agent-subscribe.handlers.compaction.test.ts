@@ -112,7 +112,6 @@ describe("compaction handlers", () => {
           sql.restore();
         }
         await vi.dynamicImportSettled();
-        // Join the writer queue without advancing the seeded floor.
         await reconcileSessionStoreCompactionCountAfterSuccess({
           sessionKey,
           agentId,

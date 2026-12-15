@@ -8,7 +8,6 @@ type CauseInput = {
   facts: readonly { code: string; npmErrorCode?: string }[];
 };
 
-// Exact codes first; the prefix rules below cover each code family.
 const CODE_CAUSES: Readonly<Record<string, UpdateRunCause>> = {
   "node-runtime-preflight": "node-unsupported",
   "preflight-node-runtime-incompatible": "node-unsupported",
@@ -89,11 +88,6 @@ function causeOf(code: string | null | undefined): UpdateRunCause | undefined {
 
 const MACHINE_CAUSES = new Set<UpdateRunCause>(["disk-full", "permission-denied", "network"]);
 
-/**
- * Maps a finished attempt to one cause. Machine facts (disk, permissions, network) win;
- * then the most specific of the reason and its facts, since site codes such as
- * global-install-failed name where an update failed, not why.
- */
 export function classifyUpdateRunCause(input: CauseInput): UpdateRunCause {
   if (input.status === "succeeded" || input.status === "skipped") {
     return "none";

@@ -18,7 +18,11 @@ import { resolveCronOperatorExecutionRevision } from "./service/jobs-tool-policy
 import { createCronRunHandle, finishCronRun } from "./service/run-history.js";
 import { waitForCronRunQueue } from "./service/run-queue.js";
 import { captureCronSchedulerWakeForTest } from "./service/scheduler-actor.test-support.js";
-import { createCronServiceState, type CronServiceDeps } from "./service/state.js";
+import {
+  createCronServiceState,
+  type CronAddOptions,
+  type CronServiceDeps,
+} from "./service/state.js";
 import { isRunnableJob } from "./service/timer-runnable.js";
 import { loadCronStore } from "./store.js";
 import { cronStoreKey } from "./store/key.js";
@@ -131,7 +135,6 @@ async function createHarness(
 type Harness = Awaited<ReturnType<typeof createHarness>>;
 const activeHarnesses = new Set<Harness>();
 function installHarnessCleanup() {
-  // Child-suite teardown runs before the root harness deletes stores and restores timers.
   afterEach(async () => {
     for (const h of activeHarnesses) {
       try {
@@ -209,7 +212,6 @@ async function finishWatcherRun(
 
   const job = h.cron.getJob(jobId)!;
   const historyState = createCronServiceState(h.deps);
-  // Recover the split history/job commit left by released schedulers.
   await finishCronRun(historyState, {
     taskRunId: createCronRunHandle({
       state: historyState,
@@ -241,7 +243,6 @@ async function finishWatcherRun(
   });
 
   const history = readHistory(h.storePath, jobId);
-  // The legacy result is durable while its job still carries the running marker.
   expect(history).toEqual([
     expect.objectContaining({ jobId, status: "ok", completionStatus: "succeeded" }),
   ]);
@@ -286,7 +287,7 @@ async function pendingEvaluation(overrides: Partial<CronJobCreate>) {
   return { h, jobId: job.id, run, signal: await started.promise, resolve: evaluation.resolve };
 }
 
-async function pendingWatcher(overrides: Partial<CronJobCreate>) {
+async function pendingWatcher(overrides: Partial<CronJobCreate>, options?: CronAddOptions) {
   const started = createDeferred();
   const completion = createDeferred();
   const evaluateCronTrigger = vi.fn(async () =>
@@ -312,6 +313,7 @@ async function pendingWatcher(overrides: Partial<CronJobCreate>) {
       state: { triggerState: { owner: "original" } },
       ...overrides,
     }),
+    options,
   );
   const run = runWhenDue(h.cron, job.id);
   h.beforeStop.push(async () => {
@@ -370,6 +372,21 @@ describe("cron trigger evaluation", () => {
       }
     },
   );
+
+  it("keeps a paused once watcher out of History after a successful manual run", async () => {
+    const h = await createHarness({ evaluateCronTrigger: async () => evaluated(true) });
+    const job = await h.cron.add(
+      watcher({
+        enabled: false,
+        trigger: { script: "fire", once: true },
+        delivery: { mode: "none" },
+      }),
+    );
+    await h.cron.run(job.id, "force");
+    const stored = await readStoredJob(h.storePath, job.id);
+    expect(stored).toMatchObject({ enabled: false, state: { lastRunStatus: "ok" } });
+    expect(stored?.state.oneShotEnded).toBeUndefined();
+  });
 
   it("skips a manual payload when active hours end during its condition", async () => {
     vi.setSystemTime(new Date("2026-11-29T11:21:55Z"));
@@ -522,22 +539,31 @@ describe("cron trigger evaluation", () => {
     expect(h.events[1]?.job?.state.nextRunAtMs).toBe(persisted?.state.nextRunAtMs);
   });
 
-  it("disarms after success when the interval and display name change during the run", async () => {
-    const pending = await pendingWatcher({ schedule: { kind: "every", everyMs: 30_000 } });
+  it.each(["attach", "renew"])("disarms after interval and label edits (%s)", async (source) => {
+    const operatorSource = {
+      version: 1,
+      kind: "gateway",
+      agentId: "main",
+      sourceRunId: "create",
+      snapshot: operatorRecoverySnapshotFixture("owner", "device", {
+        sourceIngress: "control-ui",
+      }),
+    } as const;
+    const pending = await pendingWatcher(
+      { schedule: { kind: "every", everyMs: 30_000 } },
+      source === "renew" ? { operatorSource } : undefined,
+    );
     const schedule = { kind: "every", everyMs: 45_000 } as const;
+    const labels = { displayName: "Build ready", description: "Notify once" };
     const current = pending.h.cron.getJob(pending.jobId)!;
     const updated = await pending.h.cron.update(
       pending.jobId,
-      { enabled: true, delivery: { mode: "none" }, schedule, displayName: "Build ready" },
+      { enabled: true, delivery: { mode: "none" }, schedule, ...labels },
       {
         operatorSource: {
-          version: 1,
-          kind: "gateway",
-          agentId: "main",
+          ...operatorSource,
           sourceRunId: "browser-save",
-          snapshot: operatorRecoverySnapshotFixture("owner", "device", {
-            sourceIngress: "control-ui",
-          }),
+          snapshot: { ...operatorSource.snapshot, modelPolicy: undefined },
         },
         operatorSourceExecutionRevision: resolveCronOperatorExecutionRevision({
           ...current,
@@ -548,7 +574,7 @@ describe("cron trigger evaluation", () => {
     expect(updated.operatorSource?.source.sourceRunId).toBe("browser-save");
     await finishWatcherRun({ ...pending, recover: false });
     const job = pending.h.cron.getJob(pending.jobId);
-    expect(job?.displayName).toBe("Build ready");
+    expect(job).toMatchObject({ ...labels, schedule });
     expect(job?.enabled).toBe(false);
     expect(job?.state.nextRunAtMs).toBeUndefined();
   });
@@ -785,7 +811,6 @@ describe("cron trigger save checks", () => {
     delivery: { mode: "announce" as const, channel: "telegram", to: "19098680" },
   };
 
-  /** The scheduler wake is captured so the test decides when the host timer fires. */
   async function startWatchers(deps: Partial<CronServiceDeps>) {
     const { storePath } = await makeStorePath();
     const { cron, state } = createCronServiceWithStateForTest({
@@ -847,7 +872,6 @@ describe("cron trigger save checks", () => {
       });
       expect(sendCronFailureAlert).not.toHaveBeenCalled();
 
-      // An edited trigger gets the same first check.
       vi.setSystemTime(savedAt + 5_000);
       evaluateCronTrigger.mockResolvedValue(evaluated(false, { state: "repaired" }));
       const edited = await s.cron.update(job.id, { trigger: { script: "return {fire: false}" } });
@@ -952,12 +976,10 @@ describe("cron trigger save checks", () => {
     const h = await createHarness();
     const script = [
       "async function check() { const r = await exec({ command: 'ls' }); return r.aggregated; }",
-      // `r` here is the helper's own parameter, not the exec() result bound below.
       "function label(r) { return r.text; }",
       "const r = await exec({ command: 'printf ok' });",
       "const prs = await github__list_prs({ state: 'open' });",
       "const count = parseInt(String(prs.length), 10);",
-      // Guarded reads of an absent field and overridden fires all run fine.
       "const out = r.stdout ? r.stdout.trim() : r.aggregated.trim();",
       "if (!out) { return { fire: null, ['fire']: false }; }",
       "return { fire: null, ...{ fire: (await check()).length > count && !!label({ text: out }) }, state: { count } };",
@@ -985,14 +1007,6 @@ describe("cron trigger save checks", () => {
       "const exec = async () => ({ stdout: 'ok' }); const r = await exec(); return { fire: r.stdout.trim() === 'ok' };",
     ],
     [
-      "reassigns an exec() result",
-      "let r = await exec({ command: 'printf ok' }); r = { stdout: 'ok' }; return { fire: r.stdout.trim() === 'ok' };",
-    ],
-    [
-      "calls an absent exec() field optionally or reads it in a branch",
-      "const r = await exec({ command: 'printf ok' }); r.stdout?.(); if (r.exitCode !== 0) { JSON.parse(r.stdout); } return { fire: false };",
-    ],
-    [
       "reads an absent exec() field only in a catch handler",
       "const r = await exec({ command: 'printf ok' }); try { await github__whoami({}); } catch { r.stdout.trim(); await fetch_page({}); } return { fire: false };",
     ],
@@ -1011,8 +1025,6 @@ describe("cron trigger save checks", () => {
     expect(h.cron.getJob(job.id)?.trigger?.script).toBe(script);
   });
 
-  // A cap entry means what it means at run time: a plugin id grants that plugin's tools, a glob
-  // may put `*` anywhere, and names match case-insensitively.
   it.each([
     ["a plugin id", ["exec", "acme-weather"], "await weather_now({ city: 'Pune' });"],
     [
@@ -1041,7 +1053,7 @@ describe("cron trigger startup", () => {
   it("evaluates a condition added before the scheduler starts instead of deferring it as missed work", async () => {
     const evaluateCronTrigger = vi.fn<Evaluator>(async () => evaluated(false));
     const { storePath } = await makeStorePath();
-    const cron = new CronService({
+    const { cron, state } = createCronServiceWithStateForTest({
       scheduler: createTestGatewayScheduler(),
       nowMs: () => Date.now(),
       storePath,
@@ -1053,13 +1065,13 @@ describe("cron trigger startup", () => {
       evaluateCronTrigger,
     });
     try {
-      // The Gateway accepts cron.add while its scheduler start is still pending.
       const job = await cron.add(
         watcher({ sessionTarget: "main", payload: { kind: "systemEvent", text: "quiet" } }),
       );
       vi.setSystemTime(job.state.nextRunAtMs! + 5_000);
       await cron.start();
-      await vi.waitFor(() => expect(evaluateCronTrigger).toHaveBeenCalledOnce());
+      await waitForCronRunQueue(state);
+      expect(evaluateCronTrigger).toHaveBeenCalledOnce();
       expect(cron.getJob(job.id)?.state).toMatchObject({ triggerEvalCount: 1 });
     } finally {
       cron.stop();

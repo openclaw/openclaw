@@ -23,16 +23,11 @@ type ModelPolicyWildcardRef = {
   provider: string;
 };
 
-/**
- * Parse and canonicalize a model-policy wildcard: a segment prefix ("provider/*",
- * "provider/namespace/*") or a model-name prefix ("provider/family-*").
- */
 export function parseModelPolicyWildcardRef(raw: string): ModelPolicyWildcardRef | null {
   const trimmed = raw.trim();
   if (!trimmed.endsWith("*")) {
     return null;
   }
-  // Segment padding is normalized; a model-name prefix keeps its exact characters.
   const parts = trimmed.slice(0, -1).split("/");
   const namePrefix = (parts.pop() ?? "").trimStart();
   const segments = parts.map((segment) => segment.trim());
@@ -46,21 +41,15 @@ export function parseModelPolicyWildcardRef(raw: string): ModelPolicyWildcardRef
   return { key: `${[provider, ...segments.slice(1), namePrefix].join("/")}*`, provider };
 }
 
-/**
- * True when a canonical wildcard key from parseModelPolicyWildcardRef covers a provider/model key.
- * `*` may match nothing, so `provider/family-v1*` also covers `provider/family-v1`.
- */
 export function modelPolicyWildcardMatches(wildcardKey: string, key: string): boolean {
   return key.startsWith(wildcardKey.slice(0, -1));
 }
 
-/** True for a syntactically valid exact provider/model policy reference. */
 function isValidExactModelPolicyRef(raw: string): boolean {
   const parsed = parseModelCatalogRef(raw);
   return Boolean(parsed && hasValidSegments([parsed.provider, ...parsed.modelId.split("/")], 2));
 }
 
-/** Share policy grammar and owner-scoped aliases between validation and migration. */
 export function createModelPolicyRefValidator(
   ...modelMaps: Array<Record<string, { alias?: string }> | undefined>
 ): (raw: string) => boolean {

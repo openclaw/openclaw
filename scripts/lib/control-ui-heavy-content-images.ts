@@ -9,14 +9,13 @@ function pngChunk(type: string, data: Buffer): Buffer {
   return chunk;
 }
 
-/** Distinct 1-megapixel images expose decode memory hidden by repeated tiny URLs. */
 export function createHeavyContentImageSources(): string[] {
   const side = 1_024;
   const header = Buffer.alloc(13);
   header.writeUInt32BE(side, 0);
   header.writeUInt32BE(side, 4);
   header[8] = 8;
-  header[9] = 2; // RGB, with one PNG filter byte before each scanline.
+  header[9] = 2;
   return Array.from({ length: 40 }, (_, image) => {
     const pixels = Buffer.alloc((side * 3 + 1) * side);
     for (let y = 0; y < side; y++) {

@@ -91,7 +91,6 @@ describe("utility completion with an unavailable implicit harness", () => {
       [Symbol.asyncDispose]: async () => {},
     });
     runtimeMocks.runEmbeddedAttempt.mockReset();
-    // Keep routing and the built-in zero-tool execution real; isolate only auth and transport.
     vi.spyOn(runtime, "prepareSimpleCompletionModel").mockImplementation(
       async ({ provider, modelId: id }) => ({
         model: makeProviderModelFixture({

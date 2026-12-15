@@ -20,6 +20,7 @@ import { formatUiError } from "../../lib/format-error.ts";
 import { isSessionRunVisuallyActive } from "../../lib/session-run-state.ts";
 import { areUiSessionKeysEquivalent } from "../../lib/sessions/session-key.ts";
 import { showToast } from "../../lib/toast.ts";
+import { projectChatFailureRetirements } from "./chat-failure-retirement.ts";
 import { getChatHistoryLoadState } from "./chat-history-state.ts";
 import {
   buildPendingInputQueueItems,
@@ -57,8 +58,11 @@ export type ChatProps = Omit<
   | "runWorking"
   | "runFinalizing"
   | "startupLabel"
+  | "fallbackModel"
+  | "fallbackWaiting"
   | "retryAt"
   | "failureActionsRunId"
+  | "failureRetirement"
   | "questionPrompts"
   | "agents"
   | "queuedMessageAction"
@@ -91,7 +95,6 @@ export type ChatProps = Omit<
     onConversationFrameRef?: (element: HTMLElement) => void | (() => void);
     onFooterElementRef?: (element: HTMLElement) => void | (() => void);
     onCompanionStageAttachment?: (attachment: ChatAttachment, sourceSessionKey: string) => boolean;
-    /** Presentation custody, not send authority. */
     ownsComposer?: boolean;
     transcript: ChatTranscript;
     asyncQuestionStorage?:
@@ -103,13 +106,14 @@ export type ChatProps = Omit<
       sourceMessageId?: string,
     ) => Promise<boolean>;
     getQueue?: () => readonly ChatQueueItem[];
+    hasFreeTierFailureRecovery?: (
+      notice: import("../../../../src/shared/run-failure-notice.js").RunFailureNotice,
+    ) => boolean;
     historyState?: ChatState;
-    /** Session access presentation for dismissing retired inputs; independent of model availability. */
     canDismissPendingInputs?: boolean;
     canSteerNow?: boolean;
     environmentStartStatus?: import("../../../../packages/gateway-protocol/src/schema/environments.js").WorkerEnvironmentStartStatus;
     providerPolicyNotice?: ProviderPolicyNotice | null;
-    // Resolve after the first pane frame prepares the Solid owner's permission facts.
     readProviderReview?: () => ChatProviderReviewOwner | undefined;
     error: string | null;
     errorDetail?: unknown;
@@ -161,8 +165,6 @@ export type ChatProps = Omit<
     hideComposerSessionCards?: boolean;
   };
 
-// The view frame refreshes on each pane render and the chat-item cache keys the queue by
-// identity; reuse the appended copy until the outbox publishes a new array.
 const placementQueues = new WeakMap<
   readonly ChatQueueItem[],
   { initialTurn: ChatQueueItem; queue: ChatQueueItem[] }
@@ -174,7 +176,6 @@ export function createChatViewFrame(
   asyncQuestions: AsyncQuestionPresentation,
   presentation?: () => ChatProps,
 ) {
-  // The request session hosts the card; only sourceSessionKey names the requester.
   const approvalSourceSessionKey = props.inlineApproval?.sourceSessionKey;
   const approvalSourceSession = approvalSourceSessionKey
     ? props.sessions?.sessions.find((row) =>
@@ -263,11 +264,11 @@ export function createChatViewFrame(
     }
     queue = cached.queue;
   }
-  // Placement is visible work, but does not own an abortable model run yet.
   const runWorking = Boolean(placementStartup) || isChatRunWorking(props);
   const startupLabel = createMemo(() =>
     chatStartupStatusLabel(props.startupStatus, placementStartup, props.environmentStartStatus),
   );
+  const retiredFailures = createMemo(() => projectChatFailureRetirements(props, queue));
   const threadProps: ChatThreadProps = merge(presentation ?? props, {
     asyncQuestions,
     loading: props.loading && !placementStartup,
@@ -282,14 +283,22 @@ export function createChatViewFrame(
     get startupLabel() {
       return startupLabel();
     },
+    fallbackModel: props.startupStatus?.fallbackModel,
+    fallbackWaiting:
+      props.startupStatus?.phase === "waiting_for_model" ||
+      props.startupStatus?.phase === "starting_model",
     retryAt: props.startupStatus?.phase === "retrying" ? props.startupStatus.retryAt : undefined,
-    failureActionsRunId: chatFailureRunId(props.runError, props.selectedSession),
+    failureActionsRunId: props.runActive
+      ? undefined
+      : chatFailureRunId(props.runError, props.selectedSession),
+    failureRetirement: (runId) => retiredFailures()(runId),
     questionPrompts: props.gatewayQuestionPrompts,
     agents: props.agentsList?.agents,
     onOpenImage: openImage,
     queuedMessageAction: props.placementStartup?.initialTurn
       ? {
           id: props.placementStartup.initialTurn.id,
+          waitingForPlacement: props.placementStartup.phase !== "sending",
           onAction: props.connected ? props.onRetrySessionPlacementStartup : undefined,
           onDiscard: props.onDiscardSessionPlacementStartup,
         }
@@ -353,7 +362,6 @@ export function createChatViewFrame(
               widget,
             )
         : undefined,
-    // Portaled menus can outlive a render; resolve focus from the current session owner.
     onFocusComposer: () => focusComposer(true),
   } satisfies Partial<ChatThreadProps>);
   questionState.transcriptRenderContext.onAsyncQuestionSubmit = props.onAsyncQuestionSubmit;

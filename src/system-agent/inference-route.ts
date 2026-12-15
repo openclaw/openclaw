@@ -24,7 +24,6 @@ import { SYSTEM_AGENT_ID } from "./agent-id.js";
 
 export type SystemAgentConfiguredRoute = {
   modelTarget?: "utility";
-  /** Unprojected input, kept separate from prepared execution credentials. */
   sourceConfig: OpenClawConfig;
   runConfig: OpenClawConfig;
   modelLabel: string;
@@ -42,11 +41,9 @@ export type SystemAgentConfiguredRoute = {
 );
 
 export type SystemAgentConfiguredRouteDeps = {
-  /** Explicit role selection; primary callers must not use setup-only utility inference. */
   modelTarget?: "primary" | "utility";
   pluginMetadataPlugins?: PluginMetadataSnapshot["plugins"];
 };
-/** The canonical source and default-materialized view from one authoritative read. */
 export type SystemAgentConfigSnapshot = Pick<
   ConfigFileSnapshot,
   "sourceConfig" | "runtimeConfig" | "config"
@@ -81,8 +78,6 @@ function projectSystemAgentExecutionConfig(
   const retainedAgents = agents.filter((agent) => normalizeAgentId(agent.id) !== SYSTEM_AGENT_ID);
   const projectedAgents = [
     ...retainedAgents,
-    // Primary preflight runs before agent creation. Admit its empty candidate
-    // only in this isolated execution view; source config stays authoritative.
     ...(allowProspectiveAgent && !routeAgent && routeAgentId !== SYSTEM_AGENT_ID
       ? [{ id: routeAgentId }]
       : []),
@@ -109,10 +104,6 @@ export async function resolveSystemAgentConfiguredRouteFromConfig(
   deps: SystemAgentConfiguredRouteDeps = {},
   configSnapshot?: SystemAgentConfigSnapshot,
 ): Promise<SystemAgentConfiguredRoute | null> {
-  // Match before adding the reserved execution agent changes the source shape.
-  // Gateway publication owns the canonical source, not the default-materialized
-  // view. Only that exact view may use its paired source; a staged candidate must
-  // match on its own, even when its caller still holds the original snapshot.
   const source =
     configSnapshot && runConfig === (configSnapshot.runtimeConfig ?? configSnapshot.config)
       ? configSnapshot.sourceConfig
@@ -137,8 +128,6 @@ export async function resolveSystemAgentConfiguredRouteFromConfig(
   const selection = simpleCompletion.resolveSimpleCompletionSelectionForAgent({
     cfg: runConfig,
     agentId: modelOwnerAgentId,
-    // Catalog IDs can contain @ without naming an auth profile. Keep implicit
-    // selection on the completion resolver's structured provider/model path.
     modelRef: configuredSelection.implicitPrimary ? undefined : configuredSelection.modelRef,
     manifestPlugins: deps.pluginMetadataPlugins,
   });
@@ -243,7 +232,6 @@ function projectRelevantModelMap(params: {
   return Object.keys(relevant).length > 0 ? relevant : undefined;
 }
 
-/** Project every config input that can change one configured agent route. */
 export async function projectInferenceRoute(
   config: OpenClawConfig,
   requestedAgentId?: string,
@@ -288,9 +276,6 @@ export async function projectInferenceRoute(
   const modelProviders = Object.fromEntries(
     Object.entries(config.models?.providers ?? {})
       .filter(([provider]) => providerIds.has(normalizeProviderId(provider)))
-      // Provider model arrays are replaced as a unit by config patches. Keep
-      // the whole active provider so concurrent catalog additions cannot be
-      // silently erased, including hierarchical model ids.
       .map(([provider, providerConfig]) => [provider, structuredClone(providerConfig)] as const),
   );
   const rawModel =
@@ -370,8 +355,6 @@ export async function projectInferenceRoute(
       : {}),
     env: structuredClone(config.env),
     secrets: structuredClone(config.secrets),
-    // Plugin schema defaults can change when setup installs a provider. Guard
-    // complete authored policy while resolving execution from runtime config.
     plugins: structuredClone(sourceConfig.plugins),
     tools: structuredClone(config.tools),
   };

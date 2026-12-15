@@ -60,7 +60,6 @@ it("checks the target Git lock without resolving paths for 800 unrelated run lea
     },
     { env },
   );
-  // Fix Git listing order so the target is last on every filesystem.
   vi.spyOn(worktreeGit, "listGitWorktrees").mockResolvedValue([
     ...peers.map((peer) => ({ path: peer.path, lockedReason: `openclaw pid=${process.pid}` })),
     ...registrations,

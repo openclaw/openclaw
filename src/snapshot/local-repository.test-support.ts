@@ -22,7 +22,6 @@ export function interceptPublication(
 ) {
   const publish = directoryDurability.publishFileExclusive;
   vi.spyOn(directoryDurability, "publishFileExclusive").mockImplementation(async (options) => {
-    // Keep a replaced source inode live through publication so its ID cannot be reused.
     const heldSource = holdSource ? await fs.open(options.sourcePath, "r") : undefined;
     try {
       if (!after) {

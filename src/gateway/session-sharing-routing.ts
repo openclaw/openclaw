@@ -25,7 +25,6 @@ export function captureSessionMutationRouting(
   }
   return (current: OpenClawConfig) => {
     const next = runtimeConfigPublication.current;
-    // The config owner advances this revision before publishing same-object edits.
     if (next && next.config === current && next.revision === publication?.revision) {
       return;
     }

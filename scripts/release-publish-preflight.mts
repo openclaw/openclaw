@@ -1,5 +1,4 @@
 #!/usr/bin/env node
-// Publication admission; only an explicit --workflow-sha tooling-tag mint mutates state.
 import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
@@ -182,7 +181,6 @@ export async function runReleasePublishPreflight(
       }
     },
   );
-  // Unsafe identifiers must not be interpolated into API paths or Git expressions.
   if (rows.some((row) => row.status === "FAIL")) {
     return {
       rows,
@@ -559,8 +557,6 @@ export async function runReleasePublishPreflight(
       );
     }
   }
-  // Sealed FRV npm decisions predate publication, so resume discovery reads the
-  // live core version alongside the current selector.
   let corePublished = false;
   const npmEvidence =
     evidenceRequired && sourceSha && SHA.test(toolingSha)
@@ -637,7 +633,6 @@ export async function runReleasePublishPreflight(
             toolingSha,
             toolingRoot: pinnedNotesRoot,
             retiredLineReason: options.retiredLinePublicationReason,
-            // Only successful full-evidence npm admission can report build-only.
             dependencyEvidenceRequired: npmEvidence?.buildOnly !== true,
             runGh,
           }),

@@ -169,7 +169,6 @@ it("hydrates live-parent descendants and rejects changed topology", async () => 
 
 it("keeps fresh descendants after a refused update", async () => {
   persist(memory);
-  // A foreign commit must beat the old resident snapshot, even after a refused local write.
   const foreign = { ...entry, task: "foreign committed task" };
   save(rows(foreign));
   const prepare = () => prepareSessions(rows(), [entry.requesterSessionKey]);

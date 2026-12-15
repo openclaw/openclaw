@@ -41,7 +41,6 @@ function loadAgentModelIds(): string[] {
   return Array.from(ids);
 }
 
-/** Handle OpenAI-compatible model list/detail requests, returning false for unrelated paths. */
 export async function handleOpenAiModelsHttpRequest(
   req: IncomingMessage,
   res: ServerResponse,
@@ -63,7 +62,6 @@ export async function handleOpenAiModelsHttpRequest(
   }
 
   const requestedScopes = resolveSharedSecretHttpOperatorScopes(req, requestAuth);
-  // The compatibility catalog exposes global agent targets and keeps its general read floor.
   if (!operatorScopeSatisfied(READ_SCOPE, requestedScopes)) {
     sendMissingScopeForbidden(res, READ_SCOPE);
     return true;

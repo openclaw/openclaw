@@ -353,7 +353,6 @@ it("preserves alias identity across interruption after config save and retries w
   });
   const repaired = repairStaleAgentModelRefs(cfg, { env: state.env, modelReplacements: [choice] });
   await state.writeConfig(repaired.config);
-  // Simulate process loss here: the old alias snapshot is no longer available.
   await maybeRepairCodexSessionRoutes({
     cfg: repaired.config,
     env: state.env,

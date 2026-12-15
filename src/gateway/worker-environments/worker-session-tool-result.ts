@@ -38,7 +38,6 @@ export class WorkerSessionToolOutcomeUnknownError extends Error {
   }
 }
 
-/** Retry only the same idempotent operation; callers revalidate authority on each attempt. */
 export async function executeWorkerSessionToolWithReplay<T>(
   execute: (replay: boolean) => Promise<T>,
 ): Promise<T> {
@@ -93,7 +92,6 @@ export function boundWorkerMcpRefusal(
       return denied;
     }
   }
-  // Even a large hook receipt must convey the trusted denial to the guest.
   return { ...workerSessionToolErrorResult(new Error(mcpBlockedReason)), mcpBlockedReason };
 }
 
@@ -108,7 +106,6 @@ export function boundWorkerToolResult(
         return payload;
       }
     }
-    // A large private snapshot must not hide an otherwise deliverable tool receipt.
     if (fitsWorkerToolResponse(result)) {
       return result;
     }

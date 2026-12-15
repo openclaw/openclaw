@@ -41,7 +41,6 @@ export async function requestChatSend(
     sessionId?: string;
     replyToId?: string;
     expectedLeafEntryId?: string | null;
-    /** Text came from an agent-authored widget prompt; commands are never interpreted. */
     widgetPrompt?: true;
   },
 ): Promise<ChatSendAck> {
@@ -123,8 +122,6 @@ export async function requestChatSend(
         idempotencyKey: params.runId,
         attachments,
       },
-      // Audio transcription precedes admission; cancellation and connection lifetime
-      // still own that wait. Text retains the bounded startup admission deadline.
       {
         timeoutMs: hasAudio ? null : GATEWAY_STARTUP_ADMISSION_WAIT_MS,
         signal: request.signal,

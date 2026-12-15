@@ -84,7 +84,6 @@ function prepareBody(scenario: BodyScenario = {}, parentEnv: NodeJS.ProcessEnv =
     GIT_COMMITTER_NAME: "Maintainer",
     GIT_COMMITTER_EMAIL: "maintainer@example.com",
   });
-  // Preserve the newline-normalized messages produced by the former porcelain fixture.
   const commit: typeof commitTree = (contents, parents, message, author, signed) =>
     commitTree(contents, parents, `${(message ?? "").trimEnd()}\n`, author, signed);
   git(["init", "-q"]);
@@ -146,8 +145,6 @@ function prepareBody(scenario: BodyScenario = {}, parentEnv: NodeJS.ProcessEnv =
     "Unprepared change\n\nCo-authored-by: Unprepared <unprepared@example.com>",
   );
   git(["update-ref", "HEAD", unprepared]);
-  // Match the native worktree: Git setup may change cwd when the temp root
-  // itself is inside another repository, so the body belongs in sourceRepo.
   mkdirSync(join(sourceRepo, ".local"));
   writeFileSync(authorTrace, "");
   writeFileSync(failureTrace, "");
@@ -346,8 +343,6 @@ describePosix("native squash attribution", () => {
         scenario.localFixup = { message: "Local fixup\n\n" + trailers, author: contributor };
         expected = "Reviewed repair\n\n" + credit + "\n" + maintainerTrailer + "\n";
       } else if (field === "authors") {
-        // Repeated valid identities keep final credit small while the independently
-        // qualified commit-author inventory crosses the exec argument boundary.
         const author = person('Élodie "Quoted" '.repeat(700).trim(), "elodie@example.com");
         const commits = Array.from({ length: 128 }, (_, i) => source("Repair " + i, author));
         expect(Buffer.byteLength(JSON.stringify(commits.map(() => author)))).toBeGreaterThan(
@@ -984,8 +979,6 @@ describePosix("native squash attribution", () => {
   });
 
   it("refuses queue admission when a human source trailer is missing from the preview", () => {
-    // merge.sh already stops queue PRs that carry any source trailer; the
-    // composer must hold the same contract on its own.
     const result = spawnSync(
       process.execPath,
       [join(process.cwd(), "scripts/pr-lib/merge-body.mjs"), "compose"],

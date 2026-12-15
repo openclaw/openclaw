@@ -1,4 +1,3 @@
-/** Synthetic, opt-in browser-route compatibility and sampled process-tree benchmark. */
 import assert from "node:assert/strict";
 import { spawn, type ChildProcess } from "node:child_process";
 import { once } from "node:events";
@@ -151,7 +150,6 @@ async function treeMemory(rootPid: number): Promise<{ rssKiB: number; pssKiB: nu
       if (pid === rootPid || !vanished) {
         return null;
       }
-      // Descendants can exit between process discovery and their sample.
     }
   }
   return { rssKiB, pssKiB };
@@ -276,8 +274,6 @@ async function main() {
             engine === "lightpanda"
               ? ["serve", "--host", "127.0.0.1", "--port", String(port)]
               : [
-                  // Match OpenClaw's managed headless launch defaults, with a
-                  // scratch profile and the container-friendly no-sandbox flag.
                   "--headless=new",
                   "--disable-gpu",
                   "--no-sandbox",
@@ -311,7 +307,6 @@ async function main() {
                 : {}),
               ...(process.env.SystemRoot ? { SystemRoot: process.env.SystemRoot } : {}),
             },
-            // The benchmark owns this group so failed runs also clean up browser descendants.
             detached: process.platform !== "win32",
             stdio: ["ignore", "ignore", "pipe"],
           });
@@ -372,9 +367,7 @@ async function main() {
               } finally {
                 await fetched.release();
               }
-            } catch {
-              // Only engine startup readiness retries; workflow actions never replay.
-            }
+            } catch {}
             await delay(50, undefined, { signal: startupDeadline });
           }
           startupMs = performance.now() - started;
@@ -430,7 +423,6 @@ async function main() {
         let targetId = "";
         closeOwnedContext = async () => {
           try {
-            // External Chromium outlives this run; remove only the tab we created.
             if (engine !== "lightpanda" && targetId) {
               await ctx.forProfile().closeTab(targetId, { exactTargetId: true });
             }
@@ -470,8 +462,6 @@ async function main() {
           assert.equal(submissions, before + 1, "Submission must occur exactly once");
           return { durationMs: performance.now() - start, snapshotBytes: Buffer.byteLength(text) };
         };
-        // The first task includes CDP attachment and initial page open. Warm tasks
-        // all include navigation and use the same remaining route sequence.
         const first = await task(0, true);
         const coldStartToFirstCompletionMs = proc ? performance.now() - started : null;
         const tasks = [];

@@ -45,7 +45,6 @@ describe("permanent portals", () => {
     expect(warn).not.toHaveBeenCalled();
     await first.closeAll();
 
-    // A restarted Gateway reopens the same entry with a new bearer link.
     const second = makeService({ permanent }).service;
     startPermanent(second);
     await vi.waitFor(() => expect(second.list()).toHaveLength(1));
@@ -122,11 +121,9 @@ describe("permanent portals", () => {
     await service.close(`p${target.port}`);
     await vi.advanceTimersByTimeAsync(60_000);
     expect(service.list()).toEqual([]);
-    // The Control UI lists it as closed so a person can reopen it without a restart.
     expect(service.listClosedPermanent()).toEqual([
       { name: "app", title: "App", port: target.port, description: "Notes" },
     ]);
-    // The direct listener is gone, so the copied link no longer reaches the app.
     await expect(requestText(url!)).rejects.toThrow("ECONNREFUSED");
     httpBindHosts.pop();
     await expect(service.open({ targetPort: target.port })).rejects.toThrow("listener must start");
@@ -145,7 +142,6 @@ describe("permanent portals", () => {
     });
     startPermanent(service);
     await vi.waitFor(() => expect(service.list()).toHaveLength(1));
-    // On every summary, so portal.list and portal.changed agree.
     expect(service.list()[0]?.permanent).toEqual({ name: "app", icon });
     await service.close(`p${target.port}`);
     await vi.advanceTimersByTimeAsync(60_000);

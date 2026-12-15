@@ -30,7 +30,6 @@ import {
 import type { SessionDeliveryWorkerOperations } from "./session-delivery-queue.worker.js";
 import { createSqliteWorkerWriteAdmission } from "./sqlite-worker-store.js";
 
-/** Configured locator only; incarnation and actor admission remain separate checks. */
 export function sessionDeliveryRequesterMatchesConfiguredStore(
   binding: Pick<SessionDeliveryRequesterBinding, "agentId" | "storePath">,
   env: NodeJS.ProcessEnv,
@@ -42,7 +41,6 @@ export function sessionDeliveryRequesterMatchesConfiguredStore(
   );
 }
 
-/** Queue publication and continuation deletion share the existing session lifecycle owner. */
 export async function withSessionDeliveryEnqueueAdmission<T>(
   payload: QueuedSessionDeliveryPayload,
   context: OpenClawStateWorkerContext,
@@ -100,6 +98,7 @@ export async function withSessionDeliveryEnqueueAdmission<T>(
   let lease: Awaited<ReturnType<typeof beginSessionEffect>> | undefined;
   try {
     lease = await beginSessionEffect({
+      producer: "session-delivery-queue",
       target: captureSessionTarget({
         storeScope: storePath,
         sessionKey,
@@ -142,7 +141,6 @@ function executeSessionDelivery<Key extends keyof SessionDeliveryWorkerOperation
   context: OpenClawStateWorkerContext,
   command: { type: Key; input: SessionDeliveryWorkerOperations[Key]["input"] },
 ): Promise<SessionDeliveryWorkerOperations[Key]["output"]> {
-  // A settled write remains authoritative if its captured owner closes while returning the result.
   return runOpenClawStateWorkerOperation(context, (scope) => scope.execute(command));
 }
 
@@ -150,7 +148,6 @@ function prepareEntry(
   entry: QueuedSessionDelivery,
   mode: "insert" | "update",
 ): ReturnType<typeof bindDeliveryQueueEntry> {
-  // Preserve the JSON persistence boundary before the transport serializes its input.
   return bindDeliveryQueueEntry({
     queueName: SESSION_DELIVERY_QUEUE_NAME,
     entry,
@@ -173,8 +170,6 @@ function publishSessionDelivery<
         context.admission.databasePath,
       ]),
     });
-  // Retaining already-produced bytes grants no wake or delivery authority. A reset
-  // may remove the requester while accepted work still owes its original result.
   if (entry.kind === "mediaCandidate") {
     return publish(() => context.admission.assertCurrent());
   }
@@ -222,7 +217,6 @@ export async function setSessionDeliveryMediaReview(
         ]),
       },
     );
-  // Suppression retains data only; approval still needs the original requester.
   return disposition === "superseded"
     ? write(() => context.admission.assertCurrent())
     : withSessionDeliveryEnqueueAdmission(entry, context, write);

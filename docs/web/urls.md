@@ -300,7 +300,8 @@ The browser uses its session token or paired-device credential; passwords remain
 in memory only. This also works on loopback HTTP, which permits public readers. Chat links remain
 reloadable during Gateway updates; the temporary recovery marker is removed when
 the app starts. In-app session-key, preferred-face, and composer-focus hints also
-survive reload. The pathname still determines the conversation and its access
+survive reload. Links to individual messages keep their target when opened in another
+tab or reloaded. The pathname still determines the conversation and its access
 checks; a hint cannot select another conversation or grant access.
 With Tailscale Serve identity authentication enabled, the same-origin handoff
 verifies the viewer through Tailscale and checks access to the requested conversation.

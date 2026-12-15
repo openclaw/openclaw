@@ -47,7 +47,6 @@ function selectedRequest(
   );
 }
 
-/** Preserve canonical snapshot normalization without rewriting unchanged rows. */
 function writeChanges(database: OpenClawStateDatabase, channel: string, snapshot: Snapshot) {
   const db = getNodeSqliteKysely<PairingDatabase>(database.db);
   const requests = snapshot.state.requests.flatMap((value) => {
@@ -74,7 +73,6 @@ function writeChanges(database: OpenClawStateDatabase, channel: string, snapshot
     throw new Error("Duplicate normalized channel pairing request");
   }
   const removedRequests = snapshot.requestRows.filter((row) => !newRequests.has(requestKey(row)));
-  // Bound each statement independently of the number of configured channel accounts.
   for (let offset = 0; offset < removedRequests.length; offset += 100) {
     const removed = removedRequests.slice(offset, offset + 100);
     executeSqliteQuerySync(
@@ -205,7 +203,6 @@ export const channelPairingOperations = {
     { channel, mutation }: Input,
     context: WorkerWriteOperationContext,
   ): Output => {
-    // Only a definite pre-write race can restart preparation. Accepted writes are never replayed.
     for (;;) {
       let prepared: PairingRequestRecord | undefined;
       let normalizedApproval = "";
@@ -219,7 +216,6 @@ export const channelPairingOperations = {
         );
         prepared = selectedRequest(pruned.requests, mutation.accountId, mutation.selector);
         if (!prepared && !pruned.removed) {
-          // A fresh absence has no write to settle, but still requires current write authority.
           context.open();
           requestSqliteWorkerOperationAdmission({
             stage: "commit",

@@ -13,7 +13,6 @@ const stateRepositoryDiskAuthorityMigration = {
     if (previousVersion >= 38) {
       return false;
     }
-    // NULL preserves accepted mirror semantics; absent first-use repository storage stays absent.
     const repository = ensureColumn(
       db,
       "session_repository_workspaces",
@@ -34,7 +33,6 @@ export const stateWorkerDiskMigrations = [
   stateRepositoryDiskAuthorityMigration,
 ] as const;
 
-/** Exact predecessor shape for PostgreSQL migration admission and backup restoration. */
 export function withLegacyRepositoryDiskAuthority(schema: string): string {
   return schema.replace(
     /\n {2}(?:(?:disk_authority_json|repository_disk_authority_json) TEXT|"(?:disk_authority_json|repository_disk_authority_json)" text COLLATE "C"),/gu,

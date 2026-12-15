@@ -8,7 +8,6 @@ type MarkdownCodeRegion = {
   fence?: { openEnd: number; closeStart?: number };
 };
 
-/** Read exact original UTF-16 code ranges without building a Markdown tree. */
 export function findMarkdownCodeRegions(
   text: string,
   options?: { includeFenceBounds?: boolean },
@@ -38,7 +37,6 @@ export function findMarkdownCodeRegions(
         region.fence = { openEnd: token.end.offset };
       }
     }
-    // Resolved image labels become alt text, so their inline code is not protected.
     if (
       phase === "enter" &&
       imageDepth === 0 &&

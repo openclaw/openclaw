@@ -173,7 +173,6 @@ describe("session sharing policy", () => {
             })?.(scope.sessionKey, row.entry),
           ).toBe(true);
           expect((await mutation(member)).error).toMatchObject({ code: "FORBIDDEN" });
-          // The generic owner must not subtract an independently admitted capability.
           expect(
             await authorizeResolvedSessionMutationAsync({ cfg, client: member, ...scope }),
           ).toBeNull();
@@ -183,7 +182,6 @@ describe("session sharing policy", () => {
           expect(owned.authorization).toBeDefined();
           expect(() => owned.authorization?.assertCurrent()).not.toThrow();
 
-          // A later scope upgrade or account switch must not release the captured own-row boundary.
           owner.connect.scopes = ["operator.write"];
           owner.authenticatedUserProfile = member.authenticatedUserProfile;
           expect(() => owned.authorization?.assertCurrent()).toThrow(
@@ -927,7 +925,6 @@ describe("session sharing policy", () => {
         [outsider, "progressCard.get", { sessionKey: "global", agentId: "main" }, true],
         [outsider, "progressCard.put", { sessionKey: "global", agentId: "main" }, true],
         [client({}), "chat.send", { sessionKey: "agent:main:solo-draft" }, true],
-        // A meeting plugin routes the call to another agent; the requester keeps its own agent.
         [
           client({}),
           "voicecall.start",

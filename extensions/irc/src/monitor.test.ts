@@ -74,7 +74,6 @@ async function withIngressQueue<T>(
 function observeIngressCompletion(queue: IrcIngressQueue): Promise<string> {
   const completed = createDeferred<string>();
   const complete = queue.complete.bind(queue);
-  // An empty pending list also hides active claims; observe the real terminal write.
   queue.complete = async (idOrClaim, ...args) => {
     const result = await complete(idOrClaim, ...args);
     if (result) {
@@ -209,7 +208,6 @@ function installMonitorRuntime(debug = vi.fn(), verbose = false) {
   });
   vi.mocked(core.channel.reply.dispatchReplyWithBufferedBlockDispatcher).mockImplementation(
     async ({ replyOptions }) => {
-      // Let the real ingress lifecycle complete the claim at reply-lane adoption.
       await replyOptions?.turnAdoptionLifecycle?.onAdopted();
       return { queuedFinal: false, counts: { tool: 0, block: 0, final: 0 } };
     },
@@ -514,8 +512,6 @@ describe("irc monitor reconnect", () => {
         expect(completedId).toBe(enqueueSpy.mock.calls[0]?.[0]);
         expect(await ingressQueue.listPending({ limit: "all" })).toEqual([]);
         expect(await ingressQueue.listClaims()).toEqual([]);
-        // Let the delayed send finish before shutdown can suppress it.
-        // Peer-observed QUIT follows any reply bytes queued on the replacement socket.
         await monitor.stop();
         await withTimeout(server.replacementQuitReceived, 3000, "replacement IRC QUIT");
         expect(
@@ -628,7 +624,6 @@ describe("irc monitor inbound target", () => {
         await withinTest(completed, signal);
         const ctx = dispatch.mock.calls.at(-1)?.[0].ctx;
         expect(ctx).toMatchObject({ SenderName: nick, SenderId: `${nick}!ident@example.org` });
-        // Resolve through the plugin hook core consults, using the sender facts the monitor produced.
         policies[nick] = ircPlugin.groups?.resolveToolPolicy?.({
           cfg: config as never,
           groupId: ctx?.GroupSubject,

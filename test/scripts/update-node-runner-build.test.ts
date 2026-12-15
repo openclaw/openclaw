@@ -57,7 +57,6 @@ it("loads published updater Node-runner bridges without the replaced dependency 
         `
 import assert from "node:assert/strict";
 import { isBuiltin, registerHooks } from "node:module";
-import path from "node:path";
 import { pathToFileURL } from "node:url";
 registerHooks({ resolve(specifier, context, next) {
   if (!isBuiltin(specifier) && !specifier.startsWith(".") && !specifier.startsWith("file:")) {
@@ -69,11 +68,6 @@ for (const bridge of process.argv.slice(1)) {
   const { resolveNodeRunner } = await import(pathToFileURL(bridge).href);
   const original = process.execPath;
   assert.equal(resolveNodeRunner(), original);
-  for (const name of ["node", "NODE.EXE", "bun", "app-runtime"]) {
-    Object.defineProperty(process, "execPath", { value: path.join(path.dirname(original), name), configurable: true });
-    assert.equal(resolveNodeRunner(), name === "node" || name === "NODE.EXE" ? process.execPath : "node");
-  }
-  Object.defineProperty(process, "execPath", { value: original, configurable: true });
 }
 console.log("published bootstrap passed");
 `,

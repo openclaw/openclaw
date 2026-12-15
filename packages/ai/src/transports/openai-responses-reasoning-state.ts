@@ -5,7 +5,10 @@ import {
   responsesContinuationRequestFingerprint,
   type ResponsesContinuationRequest,
 } from "./openai-responses-continuation.js";
-import { readResponsesInputReplayState } from "./openai-responses-input-replay.js";
+import {
+  readResponsesInputReplayState,
+  recordResponsesTiming,
+} from "./openai-responses-input-replay.js";
 import {
   isConfigurationUpdate,
   replayResponsesReasoningUpdates,
@@ -20,7 +23,6 @@ import {
 
 type ReplayIdentity = NonNullable<Parameters<typeof buildProviderReplayContext>[1]>;
 
-/** Save only admitted settings and hashes, never another copy of the conversation. */
 export function recordResponsesReasoningState(
   message: AssistantMessage,
   model: Model,
@@ -28,9 +30,16 @@ export function recordResponsesReasoningState(
   request: ResponsesContinuationRequest,
   output: readonly unknown[],
 ): void {
+  if (!isRecord(request.reasoning)) {
+    return;
+  }
+  const context = buildProviderReplayContext(model, identity);
+  if (isRecord(request.reasoning.experimental) && request.reasoning.experimental.persistent) {
+    recordResponsesTiming(message, context, output);
+    return;
+  }
   if (
     !supportsResponsesReasoningUpdate(request) ||
-    !isRecord(request.reasoning) ||
     !request.input ||
     request.previous_response_id ||
     message.providerReplay
@@ -38,7 +47,7 @@ export function recordResponsesReasoningState(
     return;
   }
   const reasoning = {
-    ...buildProviderReplayContext(model, identity),
+    ...context,
     effort: request.reasoning.effort,
     controls: request.input.reduce<Array<{ index: number; item: ResponsesConfigurationUpdate }>>(
       (controls, item, index) => {
@@ -59,7 +68,6 @@ export function recordResponsesReasoningState(
   });
 }
 
-/** A cold transport can replay controls, but cannot resurrect a server response handle. */
 export function restoreResponsesReasoningState(
   context: Context,
   model: Model,

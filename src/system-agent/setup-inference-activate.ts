@@ -214,7 +214,6 @@ async function withSetupInferenceErrorRedaction<T>(
     if (error instanceof SetupInferenceCancelledError) {
       throw new SetupInferenceCancelledError();
     }
-    // Original causes and stacks can contain the submitted secret.
     const RedactedError =
       [
         WizardCancelledError,
@@ -226,7 +225,6 @@ async function withSetupInferenceErrorRedaction<T>(
   }
 }
 
-/** Save credentials once, confirm the candidate in memory, then commit its config. */
 export async function activateSetupInference(
   params: ActivateSetupInferenceParams,
 ): Promise<ActivateSetupInferenceResult> {
@@ -272,8 +270,6 @@ async function activateCandidate(
   callerParams: ActivateSetupInferenceParams,
 ): Promise<ActivateSetupInferenceResult> {
   const effects = { credentialsSaved: false, configPersisted: false };
-  // Like cancellation, caller authority governs activation until its config is persisted;
-  // a saved activation then completes like any other committed config write.
   const params: ActivateSetupInferenceParams = {
     ...callerParams,
     assertCurrent: () => {
@@ -289,7 +285,6 @@ async function activateCandidate(
   }
   const cfg = snapshot.runtimeConfig ?? snapshot.config;
   const routeAgentId = resolveAmbientOwnerAgentId(cfg, params.agentId);
-  // Use the same baseline as the commit guard, even if setup started after a config change.
   if (params.requireUnconfiguredPrimary && resolveNativeModelPrimary(cfg, routeAgentId)) {
     throw new SetupInferenceOwnerDriftError(
       "The agent already has a default model. Open Models to choose a different one.",
@@ -313,7 +308,6 @@ async function activateCandidate(
     },
   };
   const staged = await stageCandidate(ctx);
-  // Each error is a complete sentence; a saved credential adds only that fact.
   const failure = (result: Extract<ActivateSetupInferenceResult, { ok: false }>) => ({
     ...result,
     ...(ctx.effects.credentialsSaved ? { error: `Your sign-in is saved. ${result.error}` } : {}),
@@ -417,7 +411,6 @@ async function verifyAndActivateCandidate(
   };
   const candidate = buildCandidate(cfg);
   const sourceCandidate = buildCandidate(source);
-  // Verify the candidate's route without persisting a new primary model for access-only sign-in.
   const candidateRouteConfig = (config: OpenClawConfig) =>
     params.selectModel === false ? selectModel(config, config) : config;
   const { generation, metadata } = await prepareSetupVerificationGeneration(
@@ -432,7 +425,6 @@ async function verifyAndActivateCandidate(
     pluginMetadataPlugins: metadata.plugins,
   };
   const requestedAgentId = params.agentId ? routeAgentId : undefined;
-  // Saved model rows stay sparse; compare the same runtime defaults before and after writing.
   const project = async (config: OpenClawConfig, sourceConfig: OpenClawConfig) => {
     const projection = await projectInferenceRoute(
       materializeRuntimeConfig(config, { manifestRegistry: { plugins: [...metadata.plugins] } }),
@@ -484,7 +476,6 @@ async function verifyAndActivateCandidate(
   params.onPreparationComplete?.();
   throwIfSetupInferenceCancelled(params);
   const progress = params.prompter?.progress("Testing your AI connection…");
-  // A silent spinner reads as a hang once a provider is slow; show the wait and the way out.
   const checkStarted = Date.now();
   const elapsed = progress
     ? setInterval(() => {
@@ -647,7 +638,6 @@ async function verifyAndActivateCandidate(
     if (!staged.authProfileId || !savedCredential?.setup) {
       return undefined;
     }
-    // Commit moves pending installs into the plugin index; access-only sides use the verification model.
     const committedRoute = await projectRoute(
       candidate,
       stripPendingPluginInstallRecords(sourceCandidate),
@@ -702,12 +692,10 @@ async function verifyAndActivateCandidate(
             throwIfSetupInferenceCancelled(params);
             params.onCommitStarted?.(current);
             const nextConfig = buildCandidate(current);
-            // Covers a write that fails after persisting; success replaces it below.
             captureFileUndo(context.snapshot, nextConfig);
             return { nextConfig };
           },
         });
-        // Undo what reached disk: the write pipeline adds metadata the candidate lacks.
         captureFileUndo(
           committed.snapshot,
           committed.persistedSourceConfig ?? committed.nextConfig,
@@ -717,7 +705,6 @@ async function verifyAndActivateCandidate(
       },
     };
     await commitSetupInferenceActivation({
-      // Access-only setup leaves the primary route intact and may reload its new runtime plugin.
       preserveWorkingConnection: Boolean(
         savedCredential?.setup?.replacement ||
         (params.selectModel !== false &&

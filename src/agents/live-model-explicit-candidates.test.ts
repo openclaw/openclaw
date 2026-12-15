@@ -38,7 +38,6 @@ const fetchMock = vi.fn(() => {
 });
 
 beforeEach(() => {
-  // Model selection uses empty auth data; credential storage is outside this contract.
   vi.spyOn(authProfileStore, "loadAuthProfileStoreForRuntimeAsync").mockResolvedValue({
     version: 1,
     profiles: {},
