@@ -608,6 +608,7 @@
 ["appsPage.ctaOpenPlugins","Open plugins","플러그인 열기","2026-11-04T16:22:58.436Z"]
 ["appsPage.ctaPlayStore","Google Play","Google Play","2026-09-04T08:01:58.682Z"]
 ["appsPage.havePhone","Already have the app?","이미 앱이 있나요?","2026-09-04T08:01:58.682Z"]
+["appsPage.missingApp","This app isn’t available in this chat. If a local plugin needs an account, sign in on its page in Settings and open the link in a new chat.","이 채팅에서는 이 앱을 사용할 수 없습니다. 로컬 플러그인에 계정이 필요한 경우 설정의 해당 플러그인 페이지에서 로그인한 후 새 채팅에서 링크를 여세요.","2026-12-15T12:49:51.737Z"]
 ["appsPage.pairDevice","Pair your device","기기 페어링","2026-09-04T08:01:58.682Z"]
 ["appsPage.sectionBrowser","In your browser","브라우저에서","2026-09-04T08:01:58.682Z"]
 ["appsPage.sectionDesktop","On your desktop","데스크톱에서","2026-09-04T08:01:58.682Z"]

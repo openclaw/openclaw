@@ -619,6 +619,7 @@
 ["appsPage.ctaOpenPlugins","Open plugins","Obre els connectors","2026-11-04T17:04:08.912Z"]
 ["appsPage.ctaPlayStore","Google Play","Google Play","2026-10-31T20:52:02.934Z"]
 ["appsPage.havePhone","Already have the app?","Ja tens l'aplicació?","2026-10-31T20:51:59.309Z"]
+["appsPage.missingApp","This app isn’t available in this chat. If a local plugin needs an account, sign in on its page in Settings and open the link in a new chat.","Aquesta aplicació no està disponible en aquest xat. Si un connector local necessita un compte, inicia la sessió a la seva pàgina de Configuració i obre l’enllaç en un xat nou.","2026-12-15T12:50:19.650Z"]
 ["appsPage.pairDevice","Pair your device","Aparella el teu dispositiu","2026-10-31T20:51:59.309Z"]
 ["appsPage.sectionBrowser","In your browser","Al navegador","2026-10-31T20:51:59.309Z"]
 ["appsPage.sectionDesktop","On your desktop","A l'ordinador","2026-10-31T20:51:59.309Z"]

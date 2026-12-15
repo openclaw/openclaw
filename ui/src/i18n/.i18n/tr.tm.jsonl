@@ -611,6 +611,7 @@
 ["appsPage.ctaOpenPlugins","Open plugins","Eklentileri aç","2026-11-04T16:34:16.164Z"]
 ["appsPage.ctaPlayStore","Google Play","Google Play","2026-09-04T08:51:43.136Z"]
 ["appsPage.havePhone","Already have the app?","Uygulama zaten yüklü mü?","2026-09-04T08:51:43.136Z"]
+["appsPage.missingApp","This app isn’t available in this chat. If a local plugin needs an account, sign in on its page in Settings and open the link in a new chat.","Bu uygulama bu sohbette kullanılamıyor. Yerel bir eklenti hesap gerektiriyorsa Ayarlar'daki sayfasından oturum açın ve bağlantıyı yeni bir sohbette açın.","2026-12-15T12:50:03.318Z"]
 ["appsPage.pairDevice","Pair your device","Cihazınızı eşleştirin","2026-09-04T08:51:43.136Z"]
 ["appsPage.sectionBrowser","In your browser","Tarayıcınızda","2026-09-04T08:51:43.136Z"]
 ["appsPage.sectionDesktop","On your desktop","Masaüstünüzde","2026-09-04T08:51:43.136Z"]

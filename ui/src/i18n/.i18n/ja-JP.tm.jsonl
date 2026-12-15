@@ -618,6 +618,7 @@
 ["appsPage.ctaPlayStore","Google Play","Google Play","2026-09-04T08:03:37.052Z"]
 ["appsPage.havePhone","Already have the app?","すでにアプリをお持ちですか？","2026-09-04T08:03:37.052Z"]
 ["appsPage.linkDiscord","Discord community","Discordコミュニティ","2026-09-04T08:03:45.807Z"]
+["appsPage.missingApp","This app isn’t available in this chat. If a local plugin needs an account, sign in on its page in Settings and open the link in a new chat.","このアプリはこのチャットでは利用できません。ローカルプラグインでアカウントが必要な場合は、設定内のプラグインのページでサインインし、新しいチャットでリンクを開いてください。","2026-12-15T12:49:50.255Z"]
 ["appsPage.pairDevice","Pair your device","デバイスをペアリング","2026-09-04T08:03:37.052Z"]
 ["appsPage.sectionBrowser","In your browser","ブラウザで","2026-09-04T08:03:37.052Z"]
 ["appsPage.sectionDesktop","On your desktop","デスクトップで","2026-09-04T08:03:37.052Z"]

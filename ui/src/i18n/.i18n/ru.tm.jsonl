@@ -608,6 +608,7 @@
 ["appsPage.ctaOpenPlugins","Open plugins","Открыть плагины","2026-11-04T16:56:16.086Z"]
 ["appsPage.ctaPlayStore","Google Play","Google Play","2026-09-04T10:35:12.410Z"]
 ["appsPage.havePhone","Already have the app?","Уже есть приложение?","2026-09-04T10:35:12.410Z"]
+["appsPage.missingApp","This app isn’t available in this chat. If a local plugin needs an account, sign in on its page in Settings and open the link in a new chat.","Это приложение недоступно в этом чате. Если для локального плагина нужна учётная запись, войдите в неё на странице плагина в настройках и откройте ссылку в новом чате.","2026-12-15T12:50:16.448Z"]
 ["appsPage.pairDevice","Pair your device","Подключить устройство","2026-09-04T10:35:12.410Z"]
 ["appsPage.sectionBrowser","In your browser","В браузере","2026-09-04T10:35:12.410Z"]
 ["appsPage.sectionDesktop","On your desktop","На компьютере","2026-09-04T10:35:12.410Z"]

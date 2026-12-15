@@ -615,6 +615,7 @@
 ["appsPage.ctaOpenPlugins","Open plugins","باز کردن افزونه‌ها","2026-11-04T16:54:47.621Z"]
 ["appsPage.ctaPlayStore","Google Play","Google Play","2026-09-04T10:30:54.625Z"]
 ["appsPage.havePhone","Already have the app?","از قبل برنامه را دارید؟","2026-09-04T10:30:54.625Z"]
+["appsPage.missingApp","This app isn’t available in this chat. If a local plugin needs an account, sign in on its page in Settings and open the link in a new chat.","این برنامه در این گفتگو در دسترس نیست. اگر افزونه‌ای محلی به حساب کاربری نیاز دارد، در صفحهٔ آن در تنظیمات وارد حساب شوید و پیوند را در گفتگویی جدید باز کنید.","2026-12-15T12:50:15.013Z"]
 ["appsPage.pairDevice","Pair your device","دستگاه خود را جفت کنید","2026-09-04T10:30:54.625Z"]
 ["appsPage.sectionBrowser","In your browser","در مرورگر شما","2026-09-04T10:30:54.625Z"]
 ["appsPage.sectionCommunity","Community","جامعهٔ کاربران","2026-09-04T10:30:54.625Z"]

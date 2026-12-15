@@ -608,6 +608,7 @@
 ["appsPage.ctaPlayStore","Google Play","Google Play","2026-09-04T10:27:15.830Z"]
 ["appsPage.ctaSetupGuide","Setup guide","Installatiehandleiding","2026-09-04T10:27:15.830Z"]
 ["appsPage.havePhone","Already have the app?","Heb je de app al?","2026-09-04T10:27:15.830Z"]
+["appsPage.missingApp","This app isn’t available in this chat. If a local plugin needs an account, sign in on its page in Settings and open the link in a new chat.","Deze app is niet beschikbaar in deze chat. Als een lokale plug-in een account vereist, meld je dan aan op de pagina van de plug-in in Instellingen en open de link in een nieuwe chat.","2026-12-15T12:50:13.646Z"]
 ["appsPage.pairDevice","Pair your device","Koppel je apparaat","2026-09-04T10:27:15.830Z"]
 ["appsPage.sectionBrowser","In your browser","In je browser","2026-09-04T10:27:15.830Z"]
 ["appsPage.sectionDesktop","On your desktop","Op je desktop","2026-09-04T10:27:15.830Z"]

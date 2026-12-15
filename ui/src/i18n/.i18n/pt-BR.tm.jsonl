@@ -613,6 +613,7 @@
 ["appsPage.ctaPlayStore","Google Play","Google Play","2026-09-04T07:17:08.268Z"]
 ["appsPage.havePhone","Already have the app?","Já tem o aplicativo?","2026-09-04T07:17:08.268Z"]
 ["appsPage.linkDiscord","Discord community","Comunidade no Discord","2026-09-04T07:17:16.045Z"]
+["appsPage.missingApp","This app isn’t available in this chat. If a local plugin needs an account, sign in on its page in Settings and open the link in a new chat.","Este app não está disponível nesta conversa. Se um plugin local precisar de uma conta, entre na sua conta pela página dele em Configurações e abra o link em uma nova conversa.","2026-12-15T12:49:44.826Z"]
 ["appsPage.pairDevice","Pair your device","Parear seu dispositivo","2026-09-04T07:17:08.268Z"]
 ["appsPage.sectionBrowser","In your browser","No seu navegador","2026-09-04T07:17:08.268Z"]
 ["appsPage.sectionDesktop","On your desktop","No seu computador","2026-09-04T07:17:08.268Z"]

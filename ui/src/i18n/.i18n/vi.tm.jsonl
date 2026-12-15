@@ -612,6 +612,7 @@
 ["appsPage.ctaOpenPlugins","Open plugins","Mở plugin","2026-11-04T16:54:02.562Z"]
 ["appsPage.ctaPlayStore","Google Play","Google Play","2026-09-04T10:21:38.331Z"]
 ["appsPage.havePhone","Already have the app?","Bạn đã có ứng dụng?","2026-09-04T10:21:38.330Z"]
+["appsPage.missingApp","This app isn’t available in this chat. If a local plugin needs an account, sign in on its page in Settings and open the link in a new chat.","Ứng dụng này không khả dụng trong cuộc trò chuyện này. Nếu một plugin cục bộ yêu cầu tài khoản, hãy đăng nhập trên trang của plugin đó trong phần Cài đặt rồi mở liên kết trong một cuộc trò chuyện mới.","2026-12-15T12:50:11.996Z"]
 ["appsPage.pairDevice","Pair your device","Ghép nối thiết bị của bạn","2026-09-04T10:21:38.330Z"]
 ["appsPage.sectionBrowser","In your browser","Trong trình duyệt của bạn","2026-09-04T10:21:38.330Z"]
 ["appsPage.sectionDesktop","On your desktop","Trên máy tính của bạn","2026-09-04T10:21:38.330Z"]

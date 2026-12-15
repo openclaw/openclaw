@@ -617,6 +617,7 @@
 ["appsPage.ctaOpenPlugins","Open plugins","فتح الإضافات","2026-11-04T16:32:35.362Z"]
 ["appsPage.ctaPlayStore","Google Play","Google Play","2026-09-04T08:48:09.410Z"]
 ["appsPage.havePhone","Already have the app?","هل لديك التطبيق بالفعل؟","2026-09-04T08:48:09.410Z"]
+["appsPage.missingApp","This app isn’t available in this chat. If a local plugin needs an account, sign in on its page in Settings and open the link in a new chat.","هذا التطبيق غير متاح في هذه المحادثة. إذا كانت إحدى الإضافات المحلية تتطلب حسابًا، فسجّل الدخول من صفحتها في الإعدادات وافتح الرابط في محادثة جديدة.","2026-12-15T12:49:57.872Z"]
 ["appsPage.pairDevice","Pair your device","إقران جهازك","2026-09-04T08:48:09.410Z"]
 ["appsPage.sectionBrowser","In your browser","في متصفحك","2026-09-04T08:48:09.410Z"]
 ["appsPage.sectionDesktop","On your desktop","على حاسوبك","2026-09-04T08:48:09.410Z"]

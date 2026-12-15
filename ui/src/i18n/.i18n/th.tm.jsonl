@@ -618,6 +618,7 @@
 ["appsPage.ctaOpenPlugins","Open plugins","เปิดปลั๊กอิน","2026-11-04T16:45:51.880Z"]
 ["appsPage.ctaPlayStore","Google Play","Google Play","2026-09-04T09:43:01.972Z"]
 ["appsPage.havePhone","Already have the app?","มีแอปอยู่แล้ว?","2026-09-04T09:43:01.972Z"]
+["appsPage.missingApp","This app isn’t available in this chat. If a local plugin needs an account, sign in on its page in Settings and open the link in a new chat.","แอปนี้ไม่พร้อมใช้งานในแชตนี้ หากปลั๊กอินในเครื่องต้องใช้บัญชี ให้ลงชื่อเข้าใช้ในหน้าของปลั๊กอินนั้นในการตั้งค่า แล้วเปิดลิงก์ในแชตใหม่","2026-12-15T12:50:09.706Z"]
 ["appsPage.pairDevice","Pair your device","จับคู่อุปกรณ์ของคุณ","2026-09-04T09:43:01.972Z"]
 ["appsPage.sectionBrowser","In your browser","ในเบราว์เซอร์ของคุณ","2026-09-04T09:43:01.972Z"]
 ["appsPage.sectionDesktop","On your desktop","บนเดสก์ท็อปของคุณ","2026-09-04T09:43:01.972Z"]

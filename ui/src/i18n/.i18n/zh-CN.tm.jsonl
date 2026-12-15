@@ -610,6 +610,7 @@
 ["appsPage.ctaOpenPlugins","Open plugins","打开插件","2026-11-04T16:13:55.217Z"]
 ["appsPage.ctaPlayStore","Google Play","Google Play","2026-09-04T07:17:24.511Z"]
 ["appsPage.havePhone","Already have the app?","已有应用？","2026-09-04T07:17:24.511Z"]
+["appsPage.missingApp","This app isn’t available in this chat. If a local plugin needs an account, sign in on its page in Settings and open the link in a new chat.","此应用在当前聊天中不可用。如果本地插件需要登录账号，请前往“设置”中的插件页面登录，然后在新聊天中打开链接。","2026-12-15T12:49:39.873Z"]
 ["appsPage.pairDevice","Pair your device","配对设备","2026-09-04T07:17:24.511Z"]
 ["appsPage.sectionBrowser","In your browser","在浏览器中","2026-09-04T07:17:24.511Z"]
 ["appsPage.sectionDesktop","On your desktop","在桌面上","2026-09-04T07:17:24.511Z"]

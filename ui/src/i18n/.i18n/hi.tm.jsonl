@@ -616,6 +616,7 @@
 ["appsPage.ctaPlayStore","Google Play","Google Play","2026-09-04T08:47:56.906Z"]
 ["appsPage.ctaSetupGuide","Setup guide","सेटअप मार्गदर्शिका","2026-09-04T08:47:56.906Z"]
 ["appsPage.havePhone","Already have the app?","क्या आपके पास पहले से ऐप है?","2026-09-04T08:47:56.906Z"]
+["appsPage.missingApp","This app isn’t available in this chat. If a local plugin needs an account, sign in on its page in Settings and open the link in a new chat.","यह ऐप इस चैट में उपलब्ध नहीं है। अगर किसी स्थानीय प्लगइन के लिए खाते की ज़रूरत है, तो सेटिंग में उसके पेज पर साइन इन करें और लिंक को नई चैट में खोलें।","2026-12-15T12:49:55.755Z"]
 ["appsPage.pairDevice","Pair your device","अपना डिवाइस पेयर करें","2026-09-04T08:47:56.906Z"]
 ["appsPage.sectionBrowser","In your browser","आपके ब्राउज़र में","2026-09-04T08:47:56.906Z"]
 ["appsPage.sectionDesktop","On your desktop","आपके डेस्कटॉप पर","2026-09-04T08:47:56.906Z"]

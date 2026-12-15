@@ -615,6 +615,7 @@
 ["appsPage.ctaPlayStore","Google Play","Google Play","2026-10-19T23:40:16.631Z"]
 ["appsPage.havePhone","Already have the app?","Har du redan appen?","2026-10-19T23:40:10.965Z"]
 ["appsPage.linkDiscord","Discord community","Discord-gemenskap","2026-10-19T23:40:16.631Z"]
+["appsPage.missingApp","This app isn’t available in this chat. If a local plugin needs an account, sign in on its page in Settings and open the link in a new chat.","Den här appen är inte tillgänglig i den här chatten. Om ett lokalt insticksprogram kräver ett konto loggar du in på dess sida i Inställningar och öppnar länken i en ny chatt.","2026-12-15T12:50:18.066Z"]
 ["appsPage.pairDevice","Pair your device","Parkoppla din enhet","2026-10-19T23:40:16.631Z"]
 ["appsPage.sectionBrowser","In your browser","I webbläsaren","2026-10-19T23:40:16.631Z"]
 ["appsPage.sectionDesktop","On your desktop","På datorn","2026-10-19T23:40:16.631Z"]

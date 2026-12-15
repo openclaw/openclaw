@@ -614,6 +614,7 @@
 ["appsPage.ctaOpenPlugins","Open plugins","開啟外掛程式","2026-11-04T16:14:41.305Z"]
 ["appsPage.ctaPlayStore","Google Play","Google Play","2026-09-04T07:19:15.023Z"]
 ["appsPage.havePhone","Already have the app?","已經有應用程式了？","2026-09-04T07:19:15.023Z"]
+["appsPage.missingApp","This app isn’t available in this chat. If a local plugin needs an account, sign in on its page in Settings and open the link in a new chat.","此應用程式無法在這個對話中使用。如果本機外掛程式需要帳號，請前往「設定」中的外掛程式頁面登入，並在新對話中開啟連結。","2026-12-15T12:49:42.955Z"]
 ["appsPage.pairDevice","Pair your device","配對你的裝置","2026-09-04T07:19:15.023Z"]
 ["appsPage.sectionBrowser","In your browser","在瀏覽器中","2026-09-04T07:19:15.023Z"]
 ["appsPage.sectionDesktop","On your desktop","在桌面上","2026-09-04T07:19:15.023Z"]

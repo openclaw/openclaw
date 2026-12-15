@@ -612,6 +612,7 @@
 ["appsPage.ctaOpenPlugins","Open plugins","Buka plugin","2026-11-04T16:43:44.376Z"]
 ["appsPage.ctaPlayStore","Google Play","Google Play","2026-09-04T09:34:40.513Z"]
 ["appsPage.havePhone","Already have the app?","Sudah memiliki aplikasinya?","2026-09-04T09:34:40.513Z"]
+["appsPage.missingApp","This app isn’t available in this chat. If a local plugin needs an account, sign in on its page in Settings and open the link in a new chat.","Aplikasi ini tidak tersedia di chat ini. Jika plugin lokal memerlukan akun, masuk di halamannya di Pengaturan lalu buka tautannya di chat baru.","2026-12-15T12:50:06.907Z"]
 ["appsPage.pairDevice","Pair your device","Sandingkan perangkat Anda","2026-09-04T09:34:40.513Z"]
 ["appsPage.sectionBrowser","In your browser","Di browser Anda","2026-09-04T09:34:40.513Z"]
 ["appsPage.sectionDesktop","On your desktop","Di desktop Anda","2026-09-04T09:34:40.513Z"]
