@@ -37,6 +37,7 @@ import {
 import { fixtureCatalog } from "../../agent-bundle-mcp-fixture.test-support.js";
 import { buildBundleMcpToolsFromCatalog } from "../../agent-bundle-mcp-materialize.js";
 import { gateAgentToolExecution } from "../../agent-tool-availability.js";
+import { toToolDefinitions } from "../../agent-tool-definition-adapter.js";
 import { createOpenClawCodingToolsInternal } from "../../agent-tools.js";
 import { buildCodeModeCatalogPrompt } from "../../code-mode.js";
 import { resolveConversationCapabilityProfile } from "../../conversation-capability-profile.js";
@@ -60,6 +61,7 @@ import {
 } from "../../sessions/session-manager-view-types.js";
 import { SessionManager } from "../../sessions/session-manager.js";
 import { wrapToolDefinition } from "../../sessions/tools/tool-definition-wrapper.js";
+import { buildConfiguredAgentSystemPrompt } from "../../system-prompt-config.js";
 import {
   createClientToolDefinition,
   createMcpStubTool,
@@ -783,6 +785,22 @@ describe("prepareEmbeddedAttemptSessionRuntime", () => {
         toolSearchCatalogRef: catalogRef,
         fixedListing: true,
       });
+      const direct = createMcpStubTool("research", "search");
+      fixture.input.toolCatalog.effectiveTools = [direct];
+      const originalPrompt = fixture.input.prepareSystemPrompt;
+      let refreshedPrompt = "";
+      fixture.input.prepareSystemPrompt = async (...args) => ({
+        ...(await originalPrompt(...args)),
+        prepareToolPrompt: async (promptTools = []) => {
+          refreshedPrompt = await buildConfiguredAgentSystemPrompt({
+            workspaceDir: "/workspace",
+            tools: promptTools,
+            capabilityToolNames: [],
+            promptMode: "minimal",
+          });
+          return (prompt: string) => prompt;
+        },
+      });
       const refreshTools = vi.fn();
       Object.assign(fixture.agentSession, { refreshTools });
       const runtime = await fixture.prepare();
@@ -805,7 +823,14 @@ describe("prepareEmbeddedAttemptSessionRuntime", () => {
         getSessionId: () => "history-session",
         appendCustomEntryAsync: vi.fn(async () => "checkpoint"),
       });
-      Object.assign(fixture.activeSession, { agent: { state: { messages: [] } } });
+      Object.assign(fixture.activeSession, {
+        agent: {
+          state: {
+            messages: [],
+            tools: toToolDefinitions([direct]).map((definition) => wrapToolDefinition(definition)),
+          },
+        },
+      });
       await runtime.prepareSystemPromptUpdate!("unchanged");
       expect(refreshTools).not.toHaveBeenCalled();
       Object.assign(fixture.sessionManager, {
@@ -815,6 +840,7 @@ describe("prepareEmbeddedAttemptSessionRuntime", () => {
       mocks.readToolUsage.mockResolvedValueOnce(usage("granola__op_399"));
       await runtime.prepareSystemPromptUpdate!("unchanged");
       expect(refreshTools).toHaveBeenCalledOnce();
+      expect(refreshedPrompt).toContain(`- ${direct.name}`);
       expect(searchDescription(pinTools(tools))).toBe(description);
     },
   );

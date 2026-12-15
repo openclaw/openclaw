@@ -350,9 +350,7 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
             sessionTools.refresh?.();
           }
           if (usageRanking !== previousRanking && systemPrompt.prepareToolPrompt) {
-            const refresh = await systemPrompt.prepareToolPrompt(
-              resources.session?.agent.state.tools ?? effectiveTools,
-            );
+            const refresh = await systemPrompt.prepareToolPrompt(effectiveTools);
             preparedPrompt = refresh(nextPrompt);
             wasFreshlyRendered = true;
           }
