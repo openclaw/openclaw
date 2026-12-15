@@ -1,5 +1,9 @@
 import { formatEmbeddedAgentExecutionPhase } from "../../agents/embedded-agent-runner/execution-phase.js";
-import { renderStorageFailureSummary } from "../../agents/failover/assistant-request-failure-copy.js";
+import {
+  appendProviderFailureDetail,
+  renderStorageFailureSummary,
+} from "../../agents/failover/assistant-request-failure-copy.js";
+import { resolveReplyFailoverFacts } from "../../agents/failover/request-error-facts.js";
 import { extractErrorCode, formatErrorMessageWithCode } from "../../infra/errors.js";
 import { classifyGatewayStorageFailure } from "../../infra/sqlite-error-diagnostics.js";
 import {
@@ -73,5 +77,6 @@ export function normalizeCronRunErrorText(err: unknown): string {
   ) {
     return resolveCronAbortReasonText(err) ?? timeoutErrorMessage();
   }
-  return formatErrorMessageWithCode(err);
+  const message = formatErrorMessageWithCode(err);
+  return appendProviderFailureDetail(message, resolveReplyFailoverFacts(err, message));
 }

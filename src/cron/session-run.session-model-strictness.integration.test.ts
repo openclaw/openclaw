@@ -46,6 +46,15 @@ import { createCronAgentWatchdog } from "./service/agent-watchdog.js";
 import { runCronSessionTurn } from "./session-run.js";
 import type { CronStoredJob } from "./types.js";
 
+function expectPinnedProviderFailure(text: string | undefined, summary: string) {
+  expect(text?.split("\n\nProvider detail: ")[0]).toBe(summary);
+  const detail = text?.replaceAll("\\", "");
+  expect(detail).toContain("pinned/model-x");
+  expect(detail).toContain("HTTP 401");
+  expect(detail).toContain("invalid_api_key");
+  expect(detail).toContain("Incorrect API key provided.");
+}
+
 const admission = vi.hoisted(() => ({
   beforeOperation: undefined as (() => () => void) | undefined,
   beforeTargetPreparation: undefined as
@@ -667,7 +676,7 @@ describe("stored session model selections in scheduled session turns", () => {
       });
       expect(requests).toEqual(["pinned/model-x"]);
       expect(result?.status).toBe("error");
-      expect(result?.error).toBe(invalidApiKeyMessage);
+      expectPinnedProviderFailure(result?.error, invalidApiKeyMessage);
     },
   );
 
@@ -761,7 +770,7 @@ describe("stored session model selections in scheduled session turns", () => {
         });
         expect(requests).toEqual(["primary/model-a", "pinned/model-x"]);
         expect(result?.status).toBe("error");
-        expect(result?.error).toBe(invalidApiKeyMessage);
+        expectPinnedProviderFailure(result?.error, invalidApiKeyMessage);
       },
     );
   });

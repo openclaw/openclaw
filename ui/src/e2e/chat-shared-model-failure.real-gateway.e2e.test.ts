@@ -3,6 +3,7 @@ import { createServer } from "node:http";
 import { createRequire } from "node:module";
 import path from "node:path";
 import { buffer } from "node:stream/consumers";
+import type { Page } from "playwright";
 import { expect, it } from "vitest";
 import { buildControlUiSessionEntryUrl } from "../../../src/gateway/control-ui-session-entry-path.js";
 import { reserveTestPortListener } from "../../../src/test-utils/port-claims.js";
@@ -21,7 +22,22 @@ let instance: OpenClawTestInstance;
 let inferenceRequests = 0;
 let webhookUrl: string;
 const deliveries: string[] = [];
-const reason = "fixture does not support Ultrafast. Choose a supported speed.";
+const model = "gpt-6.3-astra";
+const route = `openai/${model}`;
+const reason = `${model} does not support Ultrafast. Choose a supported speed.`;
+
+async function captureFailure(page: Page, destination: string) {
+  const notice = await page.locator(".chat-run-failure").boundingBox();
+  if (!notice) {
+    throw new Error("Expected a visible failure card to capture");
+  }
+  await writeFile(
+    `${destination}.frame.json`,
+    JSON.stringify({ viewport: page.viewportSize(), scale: 1, notice }),
+  );
+  await page.screenshot({ path: destination, animations: "disabled" });
+}
+
 const suite = createControlUiE2eSuite({
   name: "Shared and scheduled model failure reasons",
   startServerBeforeBrowser: true,
@@ -73,11 +89,11 @@ globalThis.__OPENCLAW_TEST_UNDICI_RUNTIME_DEPS__ = { ...undici, fetch: globalThi
         memory: { search: { enabled: false } },
         agents: {
           defaults: {
-            model: "openai/fixture",
+            model: route,
             utilityModel: "",
-            modelPolicy: { allow: ["openai/fixture"] },
+            modelPolicy: { allow: [route] },
             models: {
-              "openai/fixture": {
+              [route]: {
                 agentRuntime: { id: "openclaw" },
                 params: { transport: "sse", serviceTier: "ultrafast" },
               },
@@ -92,9 +108,7 @@ globalThis.__OPENCLAW_TEST_UNDICI_RUNTIME_DEPS__ = { ...undici, fetch: globalThi
               api: "openai-responses",
               apiKey: "fixture-key",
               baseUrl: "https://api.openai.com/v1",
-              models: [
-                { id: "fixture", name: "Fixture", compat: { supportedServiceTiers: ["default"] } },
-              ],
+              models: [],
             },
           },
         },
@@ -120,12 +134,15 @@ globalThis.__OPENCLAW_TEST_UNDICI_RUNTIME_DEPS__ = { ...undici, fetch: globalThi
 suite.define(() => {
   it("shows a local unsupported-speed reason in a shared Control UI session and after reload", async () => {
     const key = "agent:main:shared-failure";
-    await callGateway(instance, "sessions.create", {
-      key,
-      agentId: "main",
-      visibility: "shared",
-      model: "openai/fixture",
-    });
+    const created: unknown = JSON.parse(
+      await callGateway(instance, "sessions.create", {
+        key,
+        agentId: "main",
+        visibility: "shared",
+        model: route,
+      }),
+    );
+    expect(created).toMatchObject({ key, entry: { visibility: "shared" } });
     await suite.withPage({ locale: "en-US", serviceWorkers: "block" }, async ({ page }) => {
       await pairFixture(page, instance);
       const chatUrl = new URL(controlUiSessionUrl(suite.server.baseUrl, key));
@@ -137,14 +154,21 @@ suite.define(() => {
         .fill("Read the overview.");
       await page.getByRole("button", { name: "Send message", exact: true }).click();
       const notice = page.locator(".chat-run-failure");
-      await expect.poll(() => notice.textContent(), { timeout: 90_000 }).toContain(reason);
-      expect(await notice.textContent()).toContain("openai/fixture");
+      try {
+        await expect.poll(() => notice.textContent(), { timeout: 90_000 }).toContain(reason);
+      } finally {
+        if (process.env.OPENCLAW_E2E_SHOT) {
+          await captureFailure(page, `${process.env.OPENCLAW_E2E_SHOT}.initial.png`);
+        }
+      }
+      expect(await notice.textContent()).toContain(route);
+      expect(await notice.textContent()).not.toMatch(/\bHTTP \d{3}\b/u);
       expect(inferenceRequests).toBe(0);
       await page.reload();
       await waitForControlUiGatewayReady(page);
       await expect.poll(() => notice.textContent()).toContain(reason);
       if (process.env.OPENCLAW_E2E_SHOT) {
-        await page.screenshot({ path: process.env.OPENCLAW_E2E_SHOT, animations: "disabled" });
+        await captureFailure(page, process.env.OPENCLAW_E2E_SHOT);
       }
     });
   });
@@ -158,14 +182,21 @@ suite.define(() => {
         payload: {
           kind: "agentTurn",
           message: "Read the scheduled overview.",
-          model: "openai/fixture",
+          model: route,
         },
         delivery: { mode: "webhook", to: webhookUrl },
       }),
     );
     await callGateway(instance, "cron.run", { id: job.id, mode: "force" });
-    await expect.poll(() => deliveries.join("\n"), { timeout: 90_000 }).toContain(reason);
-    expect(deliveries.join("\n")).toContain("openai/fixture");
+    const deliveredErrors = () =>
+      deliveries
+        .map((body) => {
+          const event: { status?: unknown; error?: unknown } = JSON.parse(body);
+          return event.status === "error" && typeof event.error === "string" ? event.error : "";
+        })
+        .join("\n");
+    await expect.poll(deliveredErrors, { timeout: 90_000 }).toContain(reason);
+    expect(deliveredErrors().replaceAll("\\", "")).toContain(route);
     expect(inferenceRequests).toBe(0);
   });
 });

@@ -1,4 +1,5 @@
 import { RETRY_AFTER_TEXT_RE, parseRetryAfterTextSeconds } from "@openclaw/ai/internal/retry-after";
+import { UNSUPPORTED_SERVICE_TIER_ERROR_CODE } from "@openclaw/llm-core/types";
 import { redactSensitiveUrlLikeString } from "@openclaw/net-policy/redact-sensitive-url";
 import { safeParseJsonRecord } from "@openclaw/normalization-core/json-coercion";
 import { asPositiveSafeInteger } from "@openclaw/normalization-core/number-coercion";
@@ -88,7 +89,11 @@ export function appendProviderFailureDetail(
     suffixRequestId ? raw.slice(0, raw.lastIndexOf("; request ID: ")) : raw
   ).replace(/; Retry-After: (?:\d+(?:\.\d+)?(?:e[+-]?\d+)?|Infinity) seconds$/iu, "");
   const response = extractErrorHttpStatus(diagnostic);
-  const status = response?.code ?? facts.status;
+  const localValidation = facts.code === UNSUPPORTED_SERVICE_TIER_ERROR_CODE;
+  const status =
+    localValidation || (facts.reason === "timeout" && facts.status === 408 && !response)
+      ? undefined
+      : (response?.code ?? facts.status);
   const rest = response?.rest || diagnostic;
   const parsed = parseApiErrorInfo(rest);
   const requestId = suffixRequestId ?? parsed?.requestId;
@@ -109,8 +114,13 @@ export function appendProviderFailureDetail(
         limit,
       ),
     );
-  const removeTimedInstruction = (instruction: string, delay: string) =>
-    parseRetryAfterTextSeconds(delay.trim()) !== undefined ? "" : instruction;
+  const removeTimedInstruction = (instruction: string, delay: string) => {
+    const duration = /^(?:\d+(?:\.\d+)?|Infinity)\s*[a-z]*\b[.!]?\s*/iu.exec(delay);
+    if (duration && parseRetryAfterTextSeconds(duration[0]) !== undefined) {
+      return delay.slice(duration[0].length);
+    }
+    return parseRetryAfterTextSeconds(delay.trim()) !== undefined ? "" : instruction;
+  };
   const message = /^(?:unknown (?:provider )?error)(?: \(no error details in response\))?$/iu.test(
     plain,
   )
@@ -129,7 +139,11 @@ export function appendProviderFailureDetail(
       ? undefined
       : facts.code);
   const detail = [
-    status !== undefined ? `HTTP ${status}` : undefined,
+    localValidation
+      ? "Local request validation"
+      : status !== undefined
+        ? `HTTP ${status}`
+        : undefined,
     code && code !== String(status) && /^[\w.:-]{1,128}$/u.test(code)
       ? `Code ${safe(code, 80)}`
       : undefined,

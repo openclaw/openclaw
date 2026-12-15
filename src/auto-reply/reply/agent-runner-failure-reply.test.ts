@@ -296,6 +296,50 @@ it("still forwards provider-authored usage-limit guidance", () => {
   ).toBe(`⚠️ ${hint}`);
 });
 describe.each(["openai", "fixture-proxy"])("%s channel failure diagnostics", (provider) => {
+  it.each(["in", "after"])("keeps the reason after timed retry advice (%s)", (preposition) => {
+    const text = knownReply(
+      new FailoverError("Rate-limit recovery is disabled", {
+        provider,
+        model: "fixture",
+        reason: "rate_limit",
+        status: 429,
+        rateLimitRetriesExhausted: 0,
+        rawError: `429 Please try again ${preposition} 30 seconds. Tokens per minute quota exhausted.`,
+      }),
+    )?.text?.replaceAll("\\", "");
+    expect(text).toContain("Tokens per minute quota exhausted.");
+    expect(text?.split("\n\nProvider detail: ")[1]).not.toContain("30 seconds");
+  });
+
+  it.each([
+    {
+      reason: "format" as const,
+      status: 400,
+      code: "openclaw_unsupported_service_tier",
+      message: "fixture does not support Ultrafast. Choose a supported speed.",
+    },
+    {
+      reason: "timeout" as const,
+      status: 408,
+      code: "ETIMEDOUT",
+      message: "Request timed out after 120s without a response.",
+    },
+  ])("does not invent an HTTP response for $code", ({ reason, status, code, message }) => {
+    const text = knownReply(
+      new FailoverError(message, {
+        provider,
+        model: "fixture",
+        reason,
+        status,
+        code,
+        rawError: message,
+      }),
+    )?.text?.replaceAll("\\", "");
+    expect(text).toContain(message);
+    expect(text).toContain(code);
+    expect(text).not.toMatch(/\bHTTP \d{3}\b/u);
+  });
+
   it.each(
     ["1 day", "0.5 days", "1 msec", "30 seconds", "Infinity milliseconds"].flatMap((delay) =>
       ["in", "after"].map((preposition) => ({ delay, preposition })),

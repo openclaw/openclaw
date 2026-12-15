@@ -207,9 +207,12 @@ describe("executeAgentTurn: authentication failures", () => {
 
     expect(result.kind).toBe("final");
     if (result.kind === "final") {
-      expect(result.payload.text).toBe(
+      expect(result.payload.text?.split("\n\nProvider detail: ")[0]).toBe(
         "⚠️ Your model provider needs a new login. Send /login from a private chat or the OpenClaw app.",
       );
+      const detail = result.payload.text?.replaceAll("\\", "");
+      expect(detail).toContain("claude-cli/claude-opus-5");
+      expect(detail).toContain("OAuth session expired and could not be refreshed");
       expect(result.payload.presentation).toEqual(providerLoginPresentation("/login"));
     }
   });

@@ -3107,10 +3107,17 @@ describe("runReplyAgent typing", () => {
       expect(onBlockReply).toHaveBeenCalledOnce();
       expect(onBlockReply).toHaveBeenCalledWith(
         expect.objectContaining({
-          text: "LLM request rejected: Synthetic provider failure for delivery proof\\.",
+          text: expect.stringContaining(
+            "LLM request rejected: Synthetic provider failure for delivery proof\\.",
+          ),
           isError: true,
         }),
       );
+      const deliveredText = onBlockReply.mock.calls[0]?.[0].text;
+      expect(deliveredText?.split("\n\nProvider detail: ")[0]).toBe(
+        "LLM request rejected: Synthetic provider failure for delivery proof\\.",
+      );
+      expect(deliveredText?.replaceAll("\\", "")).toContain("openai/test-model");
       expect(state.runEmbeddedAgentMock).toHaveBeenCalledTimes(2);
     } finally {
       finishHelper.resolve();
