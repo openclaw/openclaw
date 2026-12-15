@@ -102,7 +102,7 @@ type AutomationNoticeOwner = {
       assertCurrent: () => void,
       transportAtMs?: number,
     ) => Promise<void>;
-    restore: (keys: readonly string[], assertCurrent: () => void) => Promise<void>;
+    restore: (keys: readonly string[], assertCurrent: () => void) => Promise<void | false>;
   };
   onSettled?: (adopted: boolean) => void;
   assertCurrent: () => void;
@@ -680,9 +680,14 @@ export async function prepareAutomationSystemEvents(
           }
         : undefined,
     async restoreUnsubmitted() {
-      if (first && awaitingSubmission) {
-        await first.handoff.restore(awaitingSubmission, assertCurrent);
+      if (
+        first &&
+        awaitingSubmission &&
+        (await first.handoff.restore(awaitingSubmission, assertCurrent)) === false
+      ) {
+        return runAtMs;
       }
+      return undefined;
     },
     assertCurrent,
     release,

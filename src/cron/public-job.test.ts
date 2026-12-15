@@ -30,6 +30,7 @@ describe("toPublicCronJob", () => {
       runningReceiptId: "pending-receipt",
       startupCatchupAtMs: 2_000,
       restartRetryConsumed: true as const,
+      unsubmittedNoticeAtMs: 1_900,
       pacedNextRunAtMs: 2_000,
       forcePreservedNextRunAtMs: 2_000,
       runningScheduleChangeId: "pending-run-edit",

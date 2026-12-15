@@ -375,12 +375,13 @@ export async function runCronSessionTurn(
         : true,
     });
     const result = await receipt.settled;
-    if (exposure && !noticesStarted) {
-      await exposure.then(
-        () => notices.restoreUnsubmitted(),
-        () => undefined,
-      );
-    }
+    const unsubmittedNoticeAtMs =
+      exposure && !noticesStarted
+        ? await exposure.then(
+            () => notices.restoreUnsubmitted(),
+            () => undefined,
+          )
+        : undefined;
     const confirmedNoticeFailure =
       result.status === "failed" && !result.executionStarted ? noticePreflightFailure : undefined;
     const failureClassification =
@@ -392,6 +393,7 @@ export async function runCronSessionTurn(
       : result.delivered || conversationDelivered;
     return {
       ...result.automationResult,
+      ...(unsubmittedNoticeAtMs !== undefined && { unsubmittedNoticeAtMs }),
       status: result.admissionDeferred ? "skipped" : result.status === "completed" ? "ok" : "error",
       admissionDeferred: result.admissionDeferred,
       admissionDeferredReason: result.admissionDeferredReason,

@@ -104,11 +104,19 @@ function conversationFor(
 }
 
 function interruptedNotice(job: Pick<CronJob, "state">, notice: Notice) {
+  if (notice.custody?.kind !== "scheduled") {
+    return false;
+  }
+  const { transportAtMs, pendingHandoff } = notice.custody;
+  if (transportAtMs !== undefined) {
+    return (
+      transportAtMs !== job.state.runningAtMs && transportAtMs !== job.state.unsubmittedNoticeAtMs
+    );
+  }
   return (
-    notice.custody?.kind === "scheduled" &&
+    !pendingHandoff &&
     job.state.lastError === STARTUP_INTERRUPTED_ERROR &&
-    (job.state.lastRunAtMs ?? -1) >= notice.notBeforeRunAtMs &&
-    (!notice.custody.pendingHandoff || notice.custody.transportAtMs === job.state.lastRunAtMs)
+    (job.state.lastRunAtMs ?? -1) >= notice.notBeforeRunAtMs
   );
 }
 
@@ -538,6 +546,7 @@ export function createGatewayCronTargetResolver(
                             { jobId: job.id },
                             "cron: could not clear the notice transport reservation",
                           );
+                          return false as const;
                         }),
                     }
                   : undefined,

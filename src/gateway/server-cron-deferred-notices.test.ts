@@ -19,6 +19,7 @@ import { CronService } from "../cron/service.js";
 import { markInterruptedStartupRun } from "../cron/service/startup-run-repair.js";
 import { createCronServiceState } from "../cron/service/state.js";
 import { executeJobCore } from "../cron/service/timer-execution.js";
+import { applyJobResult } from "../cron/service/timer-outcomes.js";
 import { resolveDefaultCronStorePath } from "../cron/store/paths.js";
 import { prepareAutomationSystemEvents, resetSystemEventsForTest } from "../infra/system-events.js";
 import { readVisibleSessionTranscriptMessageEntries } from "../plugin-sdk/session-transcript-runtime.js";
@@ -374,21 +375,24 @@ it.each([
   "overlap",
   "handed off",
   "transport pending",
+  "transport followed by a skipped check",
   "batch refused",
 ] as const)(
   "retries a queued one-shot webhook after interruption only before handoff (%s)",
   async (handoff) => {
     const due = Date.now();
     const freshMain = handoff === "first main" || handoff === "overlap";
+    const skippedCheck = handoff === "transport followed by a skipped check";
+    const watcher = handoff === "trigger once" || skippedCheck;
+    const transport = handoff === "transport pending" || skippedCheck;
     const job = cronTestJob({
       ...receiver,
       sessionTarget: freshMain ? "main" : receiver.sessionTarget,
       id: "one-shot",
-      schedule:
-        handoff === "trigger once"
-          ? { kind: "every", everyMs: 60_000 }
-          : { kind: "at", at: new Date(due).toISOString() },
-      ...(handoff === "trigger once" && {
+      schedule: watcher
+        ? { kind: "every", everyMs: 60_000 }
+        : { kind: "at", at: new Date(due).toISOString() },
+      ...(watcher && {
         trigger: { script: "return { fire: true };", once: true },
       }),
       state: { nextRunAtMs: due },
@@ -426,23 +430,37 @@ it.each([
           db.exec("DROP TRIGGER refuse_second_notice");
         }
       } else {
-        await notices.markExposure!(
-          notices.assertCurrent,
-          handoff === "transport pending" ? "transport" : undefined,
-        );
+        await notices.markExposure!(notices.assertCurrent, transport ? "transport" : undefined);
       }
       notices.release();
     }
     resetSystemEventsForTest();
+    const state = createCronServiceState(
+      cronTestDeps({ storePath: "unused", nowMs: () => due + 3 }),
+    );
     markInterruptedStartupRun({
-      state: createCronServiceState(cronTestDeps({ storePath: "unused" })),
+      state,
       job,
       runningAtMs: job.state.runningAtMs,
       nowMs: due + 2,
       restartRetryAtMs: due + 3,
     });
+    if (skippedCheck) {
+      job.state.runningAtMs = due + 3;
+      job.activeHours = { start: "00:00", end: "00:00" };
+      const result = await executeJobCore(state, job, undefined, { migrationPending: false });
+      expect(result.admissionDeferredReason).toBe("active-hours");
+      delete job.activeHours;
+      applyJobResult(
+        state,
+        job,
+        { ...result, startedAt: due + 3, endedAt: due + 4, errorReason: undefined },
+        { deferredNotifications: [] },
+      );
+      expect(job.state.nextRunAtMs).toBeGreaterThan(due + 4);
+    }
     expect(await occurrenceNotices(job, job.state.nextRunAtMs!)).toEqual(
-      handoff === "handed off" || handoff === "transport pending" ? [] : texts,
+      handoff === "handed off" || transport ? [] : texts,
     );
   },
 );

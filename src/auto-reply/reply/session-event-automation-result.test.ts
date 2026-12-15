@@ -65,6 +65,7 @@ import {
 import { applyJobResult } from "../../cron/service/timer-outcomes.js";
 import { resolveDeferredReceiverRunAt } from "../../cron/service/wake.js";
 import { runCronSessionTurn } from "../../cron/session-run.js";
+import { projectCronJobThroughStorageCodec } from "../../cron/store/row-codec.js";
 import type { CronStoredJob } from "../../cron/types.js";
 import { createChatAbortSignalReason } from "../../gateway/chat-abort.js";
 import * as nodeCli from "../../gateway/node-agent-cli-runtime.js";
@@ -815,7 +816,9 @@ it.for(noticeExposureCases)(
           restartRetryAtMs: now + 2,
         });
       }
-      const recovered = await cron.update(job.id, { state: edited.state });
+      const recovered = restoreFailure
+        ? projectCronJobThroughStorageCodec(edited)
+        : await cron.update(job.id, { state: edited.state });
       const retry = read ? await cron.update(job.id, { schedule }) : recovered;
       retry.state.runningAtMs = retry.state.nextRunAtMs!;
       const restored = createGatewayCronTargetResolver(state.env, { warn() {} });

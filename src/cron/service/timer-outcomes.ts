@@ -124,6 +124,9 @@ export function applyJobResult(
   job.state.pacedNextRunAtMs = undefined;
   job.state.forcePreservedNextRunAtMs = undefined;
   job.state.lastRunAtMs = result.startedAt;
+  if (result.unsubmittedNoticeAtMs !== undefined) {
+    job.state.unsubmittedNoticeAtMs = result.unsubmittedNoticeAtMs;
+  }
   job.state.lastRunStatus = result.status;
   job.state.lastStatus = result.status;
   job.state.lastDurationMs = Math.max(0, result.endedAt - result.startedAt);
