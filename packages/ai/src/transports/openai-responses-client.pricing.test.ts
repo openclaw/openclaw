@@ -289,6 +289,27 @@ describe("managed Responses transport service-tier pricing", () => {
     expect(result.usage.cost.total).toBe(12);
   });
 
+  it.each(["managed", "simple"])("observes the raw scale tier on %s", async (route) => {
+    sseState.outcomes.push(completedResponse("default"));
+    const observed: ResponsesServiceTierObservation[] = [];
+    const options = {
+      apiKey: "test-key",
+      transport: "sse" as const,
+      onPayload: (payload: unknown) => ({
+        ...(payload as Record<string, unknown>),
+        service_tier: "scale",
+      }),
+    };
+    responsesServiceTierObserver.set(options, (value) => observed.push(value));
+    const streamFn =
+      route === "simple" ? streamSimpleOpenAIResponses : createOpenAIResponsesTransportStreamFn();
+    const result = await (await streamFn(model, { messages: [] }, options)).result();
+    expect(result.stopReason).toBe("stop");
+    expect(observed).toEqual([
+      expect.objectContaining({ requestedTier: "scale", responseTier: "default" }),
+    ]);
+  });
+
   it.each([
     { route: "managed", ttl: "30m", expectedWrite: 2.5 },
     { route: "managed", ttl: "12h", expectedWrite: 5 },

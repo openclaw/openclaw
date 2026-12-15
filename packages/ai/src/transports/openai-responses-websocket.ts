@@ -32,11 +32,7 @@ import {
   responsesInputFingerprint,
   type ResponsesInputReplay,
 } from "./openai-responses-input-replay.js";
-import {
-  normalizeOpenAIWireServiceTier,
-  readOpenAIRequestServiceTier,
-  type OpenAIWireServiceTier,
-} from "./openai-responses-payload-policy.js";
+import { readOpenAIRequestServiceTier } from "./openai-responses-payload-policy.js";
 import { createResponsesSteering, omitAcceptedSteering } from "./openai-responses-steering.js";
 import type { OpenAIResponsesWebSocketMode } from "./openai-responses-websocket-options.js";
 import { transportAbortError } from "./transport-stream-shared.js";
@@ -68,7 +64,7 @@ type SteeringContinuation = {
   steering: ReturnType<typeof createResponsesSteering>;
   instructions: unknown;
   tools: unknown;
-  requestServiceTier: OpenAIWireServiceTier | undefined;
+  requestServiceTier: string | undefined;
 };
 
 type OpenAIResponsesWebSocketStream = {
@@ -79,7 +75,7 @@ type OpenAIResponsesWebSocketStream = {
   continuationStatus: ResponsesContinuationStatus | "socket_not_cached";
   inputReplay?: ResponsesInputReplay;
   readonly hasActiveResponse: boolean;
-  readonly requestServiceTier: OpenAIWireServiceTier | undefined;
+  readonly requestServiceTier: string | undefined;
   finish: (options?: { keep?: boolean }) => void;
 };
 
@@ -463,9 +459,7 @@ export function createOpenAIResponsesWebSocketStream(params: {
       throw new OpenAIResponsesWebSocketPostDispatchError(error);
     }
   }
-  let requestServiceTier = resumedSteering
-    ? resumedSteering.requestServiceTier
-    : normalizeOpenAIWireServiceTier(prepared.request.service_tier);
+  let requestServiceTier: string | undefined = resumedSteering?.requestServiceTier;
   const sendRequest = () => {
     const json = JSON.stringify({ ...prepared.request, type: "response.create" });
     requestServiceTier = readOpenAIRequestServiceTier(json);

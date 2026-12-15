@@ -49,7 +49,6 @@ import {
   readCompatPayloadBoolean,
   resolveOpenAIResponsesPayloadPolicy,
   resolveOpenAIRequestTierForPricing,
-  type OpenAIWireServiceTier,
 } from "./openai-responses-payload-policy.js";
 import { createResponsesPromptEgressObserver } from "./openai-responses-prompt-observer-internal.js";
 import {
@@ -388,7 +387,7 @@ function createResponsesTransportExecutor(config: {
         const responseModelTracker = createResponseModelTracker(isOpenAICodexResponsesModel(model));
         let continuationBaseline: ResponsesContinuationRequest | undefined;
         let dispatchedPreviousResponseId: string | undefined;
-        let getRequestedTier: () => OpenAIWireServiceTier | undefined = () => undefined;
+        let getRequestedTier: () => string | undefined = () => undefined;
         let responseHeaders: Headers | undefined;
         const createSseStream = async (
           initialRequest = (persistentClaim?.request ??

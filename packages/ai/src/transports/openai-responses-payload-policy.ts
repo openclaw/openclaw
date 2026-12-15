@@ -172,18 +172,18 @@ export function normalizeOpenAIWireServiceTier(value: unknown): OpenAIWireServic
   return value === "fast" ? value : normalizeOpenAIServiceTier(value);
 }
 
-export function readOpenAIRequestServiceTier(
-  body: string | Uint8Array,
-): OpenAIWireServiceTier | undefined {
+export function readOpenAIRequestServiceTier(body: string | Uint8Array): string | undefined {
   const json = typeof body === "string" ? body : new TextDecoder().decode(body);
-  return normalizeOpenAIWireServiceTier(readSerializedModelRequestProperty(json, "service_tier"));
+  const tier = readSerializedModelRequestProperty(json, "service_tier");
+  return typeof tier === "string" ? tier : undefined;
 }
 
 export function resolveOpenAIRequestTierForPricing(
-  tier: OpenAIWireServiceTier | undefined,
+  value: unknown,
   model: { provider: string; api: string; baseUrl?: string },
   baseUrl = model.baseUrl,
 ): OpenAIWireServiceTier | undefined {
+  const tier = normalizeOpenAIWireServiceTier(value);
   if (tier !== "fast") {
     return tier;
   }

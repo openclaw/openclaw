@@ -17,8 +17,8 @@ import { responsesPromptObserver } from "../transports/openai-responses-contract
 import { ResponsesStreamFailure } from "../transports/openai-responses-debug.js";
 import {
   readOpenAIRequestServiceTier,
+  normalizeOpenAIWireServiceTier,
   resolveOpenAIResponsesNativePricing,
-  type OpenAIWireServiceTier,
 } from "../transports/openai-responses-payload-policy.js";
 import { createResponsesPromptEgressObserver } from "../transports/openai-responses-prompt-observer-internal.js";
 import {
@@ -130,7 +130,7 @@ type ObserveResponsesPromptEgress = NonNullable<
 >;
 type ProcessCodexStream = (
   events: AsyncIterable<unknown>,
-  requestServiceTier: OpenAIWireServiceTier | undefined,
+  requestServiceTier: string | undefined,
   options?: OpenAICodexResponsesOptions,
   activitySignal?: AbortSignal,
 ) => ReturnType<typeof processResponsesStream>;
@@ -252,7 +252,7 @@ export const streamOpenAICodexResponses: StreamFunction<
       ) =>
         processResponsesStream(events, output, stream, model, {
           serviceTier: resolveOpenAIResponsesNativePricing(model)
-            ? requestServiceTier
+            ? normalizeOpenAIWireServiceTier(requestServiceTier)
             : streamOptions?.serviceTier,
           firstEventTimeoutMs: getFirstStreamEventTimeoutMs(streamOptions),
           abortFirstEventStream: firstEventAbort?.abort,
@@ -261,7 +261,8 @@ export const streamOpenAICodexResponses: StreamFunction<
           reasoningReplayMetadata: buildOpenAIResponsesReasoningReplayMetadata(model, {
             sessionId: streamOptions?.sessionId,
           }),
-          resolveServiceTier: resolveCodexServiceTier,
+          resolveServiceTier: (responseTier, requestedTier) =>
+            resolveCodexServiceTier(responseTier, requestedTier, streamOptions?.serviceTier),
           applyServiceTierPricing: (usage, serviceTier) =>
             applyResponsesServiceTierPricing(usage, serviceTier, model),
         });
@@ -399,7 +400,7 @@ export const streamOpenAICodexResponses: StreamFunction<
       }
 
       let response: Response | undefined;
-      let dispatchedServiceTier: OpenAIWireServiceTier | undefined;
+      let dispatchedServiceTier: string | undefined;
       while (true) {
         const activeAttempt = semanticAttempt;
         response = undefined;
@@ -591,12 +592,13 @@ export const streamSimpleOpenAICodexResponses: StreamFunction<
 function resolveCodexServiceTier(
   responseServiceTier: ResponseCreateParamsStreaming["service_tier"] | undefined,
   requestServiceTier: ResponseCreateParamsStreaming["service_tier"] | undefined,
+  configuredServiceTier: ResponseCreateParamsStreaming["service_tier"] | undefined,
 ): ResponseCreateParamsStreaming["service_tier"] | undefined {
   if (
     responseServiceTier === "default" &&
-    (requestServiceTier === "flex" || requestServiceTier === "priority")
+    (configuredServiceTier === "flex" || configuredServiceTier === "priority")
   ) {
-    return requestServiceTier;
+    return configuredServiceTier;
   }
   return responseServiceTier ?? requestServiceTier;
 }

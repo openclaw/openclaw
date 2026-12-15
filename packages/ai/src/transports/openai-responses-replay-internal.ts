@@ -18,11 +18,7 @@ import {
   recordOpenAIResponsesItemRecovery,
   type OpenAIResponsesReplayMode,
 } from "./openai-responses-item-recovery.js";
-import {
-  readOpenAIRequestServiceTier,
-  normalizeOpenAIWireServiceTier,
-  type OpenAIWireServiceTier,
-} from "./openai-responses-payload-policy.js";
+import { readOpenAIRequestServiceTier } from "./openai-responses-payload-policy.js";
 import type { createResponsesPromptEgressObserver } from "./openai-responses-prompt-observer-internal.js";
 import { stripEncryptedReasoningContentFields } from "./openai-responses-replay-messages-internal.js";
 import {
@@ -205,7 +201,7 @@ export async function createResponsesStreamWithRecovery(params: {
     stream: AsyncIterable<unknown>;
     response: Response;
     attempt: ResponsesEncryptedContentAttempt<OpenAIResponsesRequestParams>;
-    requestServiceTier: OpenAIWireServiceTier | undefined;
+    requestServiceTier: string | undefined;
   }) => AsyncIterable<unknown> | Promise<AsyncIterable<unknown>>;
   buildFullHistoryRequest: () =>
     | OpenAIResponsesRequestParams
@@ -400,7 +396,9 @@ export async function createResponsesStreamWithRecovery(params: {
       const { serializedValue, ...bodyOptions } = encoded;
       const requestServiceTier =
         "serializedValue" in encoded
-          ? normalizeOpenAIWireServiceTier(serializedValue)
+          ? typeof serializedValue === "string"
+            ? serializedValue
+            : undefined
           : readOpenAIRequestServiceTier(bodyOptions.body);
       let responseAccepted = false;
       try {

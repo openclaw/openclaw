@@ -269,6 +269,34 @@ describe("streamOpenAICodexResponses transport", () => {
     { transport: "websocket", configured: "fast", dispatched: "fast", expected: 0.024 },
     {
       transport: "sse",
+      configured: "default",
+      dispatched: "priority",
+      served: "default",
+      expected: 0.012,
+    },
+    {
+      transport: "websocket",
+      configured: "default",
+      dispatched: "priority",
+      served: "default",
+      expected: 0.012,
+    },
+    {
+      transport: "sse",
+      configured: "priority",
+      dispatched: "priority",
+      served: "default",
+      expected: 0.024,
+    },
+    {
+      transport: "websocket",
+      configured: "priority",
+      dispatched: "priority",
+      served: "default",
+      expected: 0.024,
+    },
+    {
+      transport: "sse",
       configured: "fast",
       dispatched: "fast",
       expected: 0.024,
@@ -330,6 +358,9 @@ describe("streamOpenAICodexResponses transport", () => {
       const serializeWithoutTier =
         "serializeWithoutTier" in scenario && scenario.serializeWithoutTier;
       const event = completion();
+      if ("served" in scenario) {
+        Object.assign(event.response, { service_tier: scenario.served });
+      }
       event.response.usage = { input_tokens: 1_000, output_tokens: 1_000, total_tokens: 2_000 };
       let request: Record<string, unknown> | undefined;
       if (transport === "websocket") {
