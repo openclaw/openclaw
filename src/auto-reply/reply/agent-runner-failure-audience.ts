@@ -9,6 +9,7 @@ import {
 } from "../../agents/failover-error.js";
 import {
   API_KEY_EXPIRED_ERROR_CODE,
+  appendFailoverErrorDetail,
   renderSharedProviderFailureCopy,
 } from "../../agents/failover/assistant-request-failure-copy.js";
 import { CLI_LIVE_SESSION_REFUSAL_TEXT } from "../../agents/failover/error.js";
@@ -31,6 +32,20 @@ type ExternalFailureConversationContext = Pick<
 export function isNonDirectConversationContext(ctx: ExternalFailureConversationContext): boolean {
   const chatType = normalizeLowercaseStringOrEmpty(ctx.ChatType);
   return chatType === "group" || chatType === "channel";
+}
+
+export function appendAudienceFailureDetail(
+  text: string,
+  error: unknown,
+  ctx: ExternalFailureConversationContext,
+  config?: OpenClawConfig,
+): string {
+  if (!isNonDirectConversationContext(ctx)) {
+    return appendFailoverErrorDetail(text, error);
+  }
+  return config?.messages?.groupChat?.providerErrorDetails === true
+    ? appendFailoverErrorDetail(text, error, true)
+    : text;
 }
 
 function formatSharedRetryTime(
