@@ -9,7 +9,7 @@ const localOnly = resolveGlobalSingleton(
 );
 
 export class LocalOnlyGitTransportError extends Error {
-  readonly code = "OPENCLAW_GIT_TRANSPORT_REQUIRED";
+  readonly code = "ERR_WORKTREE_GIT_TRANSPORT_REQUIRED";
 
   constructor() {
     super(

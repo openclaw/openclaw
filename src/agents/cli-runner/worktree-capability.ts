@@ -39,7 +39,7 @@ function nativeWorktreeRefusal(error: unknown): unknown {
     return new CliBackendWorktreeRefusalError(
       error.reason === "unborn"
         ? "repository-empty"
-        : extractErrorCode(error) === "OPENCLAW_GIT_NOT_CHECKOUT"
+        : extractErrorCode(error) === "ERR_WORKTREE_GIT_NOT_CHECKOUT"
           ? "repository-required"
           : "repository-denied",
       { cause: error },
@@ -48,9 +48,9 @@ function nativeWorktreeRefusal(error: unknown): unknown {
   if (
     collectNestedErrorCandidates(error).some((candidate) =>
       [
-        "OPENCLAW_GIT_TRANSPORT_REQUIRED",
-        "OPENCLAW_GIT_OBJECTS_MISSING",
-        "OPENCLAW_GIT_METADATA_UNAVAILABLE",
+        "ERR_WORKTREE_GIT_TRANSPORT_REQUIRED",
+        "ERR_WORKTREE_GIT_OBJECTS_MISSING",
+        "ERR_WORKTREE_GIT_METADATA_UNAVAILABLE",
       ].includes(String(extractErrorCode(candidate))),
     )
   ) {

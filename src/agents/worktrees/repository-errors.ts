@@ -1,11 +1,11 @@
 import { WorktreeRepositoryError } from "./errors.js";
 
 export class WorktreeNotGitError extends WorktreeRepositoryError {
-  readonly code = "OPENCLAW_GIT_NOT_CHECKOUT";
+  readonly code = "ERR_WORKTREE_GIT_NOT_CHECKOUT";
 }
 
 export class WorktreeMetadataUnavailableError extends Error {
-  readonly code = "OPENCLAW_GIT_METADATA_UNAVAILABLE";
+  readonly code = "ERR_WORKTREE_GIT_METADATA_UNAVAILABLE";
 
   constructor(message: string) {
     super(message);
@@ -14,7 +14,7 @@ export class WorktreeMetadataUnavailableError extends Error {
 }
 
 export class WorktreeObjectsUnavailableError extends Error {
-  readonly code = "OPENCLAW_GIT_OBJECTS_MISSING";
+  readonly code = "ERR_WORKTREE_GIT_OBJECTS_MISSING";
 
   constructor(message: string) {
     super(message);
