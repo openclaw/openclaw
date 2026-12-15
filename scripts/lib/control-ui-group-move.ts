@@ -228,6 +228,7 @@ declare global {
   }
 }
 function installTraffic({ selected, hold, expanded }: Options & { selected: string }) {
+  localStorage.setItem("openclaw:sidebar:sessions:sort-mode", "created");
   localStorage.setItem("openclaw:sidebar:sessions:grouping", "category");
   localStorage.setItem(
     "openclaw:sidebar:sessions:collapsed-sections",
@@ -316,6 +317,7 @@ function installTraffic({ selected, hold, expanded }: Options & { selected: stri
 function observe({
   key,
   selected,
+  fixture,
   from,
   to,
   composer,
@@ -327,6 +329,7 @@ function observe({
 }: Options & {
   key: string;
   selected: string;
+  fixture: string[];
   from: string;
   to: string;
   composer: string;
@@ -400,21 +403,23 @@ function observe({
     throw new Error("Other sidebar workload mismatch before " + from + " drag");
   }
   const order = (items: HTMLElement[]) => items.map((el) => el.dataset.sessionKey!);
-  const unaffected = (ids: string[]) => ids.filter((id) => id !== key).join(",");
+  const planning = fixture.slice(0, 2).toReversed();
+  const ready = fixture.slice(2).toReversed();
+  const remaining = planning.filter((id) => id !== key);
+  const moved = [...ready, key];
+  const outbound = to === "Ready";
   const sourceBefore = order(rows(from));
   const initialRows = rows(to);
   const destinationBefore = order(initialRows);
-  const expectedSource = unaffected(sourceBefore);
-  const neighbors = destinationBefore.join(",");
+  const expectedSource = (outbound ? remaining : ready).join(",");
+  const expectedDestination = (outbound ? moved : planning).join(",");
   const correctOrder = (sourceIds: string[], destinationIds: string[]) =>
-    sourceIds.join(",") === expectedSource &&
-    destinationIds.length === destinationBefore.length + 1 &&
-    unaffected(destinationIds) === neighbors;
+    sourceIds.join(",") === expectedSource && destinationIds.join(",") === expectedDestination;
   const leases = () => Array.from(traffic.leases.values());
   const startLeases = leases();
   if (
-    destinationBefore.length !== (to === "Ready" ? 3 : 1) ||
-    sourceBefore.length + destinationBefore.length !== 5 ||
+    sourceBefore.join(",") !== (outbound ? planning : moved).join(",") ||
+    destinationBefore.join(",") !== (outbound ? ready : remaining).join(",") ||
     !initialRows.every(visible)
   ) {
     failures.add("destination");
@@ -581,7 +586,7 @@ function observe({
           growthFrames = growth >= 72 ? growthFrames + 1 : 0;
         }
         offBottom = lastBottom > 24 ? offBottom + 1 : 0;
-        if (offBottom >= 3) {
+        if (offBottom >= 2) {
           followError = Math.max(followError, lastBottom);
         }
       } else if (lastBottom <= 8) {
@@ -804,6 +809,7 @@ async function gesture(page: Page, options: Options, warm: boolean, key: string,
   const probe = await page.evaluateHandle(observe, {
     key,
     selected: foreground,
+    fixture: keys.slice(0, 5),
     from,
     to,
     composer: editor,
