@@ -6,7 +6,6 @@ import type { GetReplyOptions, MsgContext } from "openclaw/plugin-sdk/reply-runt
 import { expect, vi } from "vitest";
 import { createMonitorContext } from "../auto-reply/monitor/monitor.test-support.js";
 import { createWebOnMessageHandler } from "../auto-reply/monitor/on-message.js";
-import { serializeWhatsAppDurableInboundMessage } from "./durable-payload.js";
 import {
   createWhatsAppIngressMonitor,
   createWhatsAppDurableInboundMessageId,
@@ -88,12 +87,12 @@ export async function requeueWhatsAppQuestion(
         sender: { id: `+${sender}` },
       },
     });
+  if (checkpoint || editScenario === "retry-checkpoint") {
+    vi.useFakeTimers();
+  }
   let afterWithdrawal: MsgContext | undefined;
   for (const round of editScenario === "retry-checkpoint" ? [0, 1, 2] : [0, 1]) {
     const restart = round > 0;
-    if (checkpoint || (restart && editScenario === "retry-checkpoint")) {
-      vi.useFakeTimers();
-    }
     if (restart && mappingPath) {
       if (policy?.mapping === "removed") {
         await fs.rm(mappingPath);
@@ -101,7 +100,7 @@ export async function requeueWhatsAppQuestion(
         await fs.writeFile(mappingPath, JSON.stringify("+222"));
       }
     }
-    if ((checkpoint && restart) || round === 2) {
+    if (checkpoint && restart) {
       await vi.advanceTimersByTimeAsync(1_000);
     }
     const context = createMonitorContext();
@@ -177,6 +176,12 @@ export async function requeueWhatsAppQuestion(
         };
       },
     });
+    const admit = (id: string, conversation: string, receiveOrder?: number) =>
+      monitor.admit({
+        message: { key: { remoteJid: group, id }, message: { conversation } },
+        receivedAt: Date.now(),
+        receiveOrder,
+      });
     try {
       monitor.start();
       if (!restart) {
@@ -189,45 +194,36 @@ export async function requeueWhatsAppQuestion(
         if (policy) {
           await handler(inbound("receipt", "Bring the receipt.", "222"));
         } else {
-          const batchedMessages = [
+          const deliverBatch = (
+            batchedMessages: { id: string; body: string; timestamp?: number }[],
+          ) => {
+            const msg = inbound(
+              batchedMessages.at(-1)!.id,
+              batchedMessages.map((part) => part.body).join("\n"),
+            );
+            msg.group = { ...msg.group, batchedMessages };
+            return handler(msg);
+          };
+          await deliverBatch([
             { id: "dock", body: `Dock 6 ${"d".repeat(500)}` },
             { id: "manifest", body: "a".repeat(1_000) },
             { id: "route", body: "omitted-route" },
             { id: "gate", timestamp: 1_700_000_000_000, body: "omitted-middle" },
             { id: "receipt", body: `${"z".repeat(1_000)} Bring the receipt.` },
-          ];
-          const folded = inbound("receipt", batchedMessages.map((part) => part.body).join("\n"));
-          folded.group = { ...folded.group, batchedMessages };
-          await handler(folded);
-          const temperatures = [
+          ]);
+          await deliverBatch([
             { id: "forecast", body: "a".repeat(1_300) },
             { id: "low", body: `-5°C${"x".repeat(792)}` },
-          ];
-          const forecast = inbound("low", temperatures.map((part) => part.body).join("\n"));
-          forecast.group = { ...forecast.group, batchedMessages: temperatures };
-          await handler(forecast);
+          ]);
         }
         if (checkpoint?.batched) {
-          await monitor.admit({
-            message: {
-              key: { remoteJid: group, id: "part" },
-              message: { conversation: "Which day" },
-            },
-            receivedAt: 1,
-            receiveOrder: 1,
-          });
+          await admit("part", "Which day", 1);
         }
-        await monitor.admit({
-          message: {
-            key: { remoteJid: group, id: "ask" },
-            message: { conversation: checkpoint?.batched ? "@123?" : "Which day @123?" },
-          },
-          receivedAt: checkpoint?.batched ? 2 : 1,
-          receiveOrder: 2,
-        });
+        await admit("ask", checkpoint?.batched ? "@123?" : "Which day @123?", 2);
       }
       await monitor.waitForIdle();
       if (round === 2) {
+        expect(onError).not.toHaveBeenCalled();
         expect(afterWithdrawal?.InboundHistory?.[1]).toMatchObject({
           messageId: "gate",
           timestamp: 1_700_000_000_000,
@@ -257,20 +253,7 @@ export async function requeueWhatsAppQuestion(
           expect(await queue.listClaims()).toEqual([]);
           expect(await queue.listPending()).toEqual([]);
           for (const id of checkpoint.batched ? ["part", "ask"] : ["ask"]) {
-            expect(
-              (
-                await queue.enqueue(
-                  createWhatsAppDurableInboundMessageId({ remoteJid: group, id }),
-                  {
-                    message: serializeWhatsAppDurableInboundMessage({
-                      key: { remoteJid: group, id },
-                      message: { conversation: "duplicate" },
-                    }),
-                    receivedAt: 1,
-                  },
-                )
-              ).kind,
-            ).toBe("completed");
+            expect((await admit(id, "duplicate")).queueResult?.kind).toBe("completed");
           }
         }
         continue;
@@ -285,14 +268,7 @@ export async function requeueWhatsAppQuestion(
         continue;
       }
       if (!restart && policy?.blockRecovered === "queued") {
-        await monitor.admit({
-          message: {
-            key: { remoteJid: group, id: "ask-next" },
-            message: { conversation: "Remind me @123?" },
-          },
-          receivedAt: 2,
-          receiveOrder: 3,
-        });
+        await admit("ask-next", "Remind me @123?", 3);
         await monitor.waitForIdle();
         expect(await queue.listClaims()).toHaveLength(2);
         continue;
@@ -324,13 +300,7 @@ export async function requeueWhatsAppQuestion(
           for (const id of ["edit", "withdraw"]) {
             failCheckpoint = true;
             const before = await snapshot();
-            await monitor.admit({
-              message: {
-                key: { remoteJid: group, id },
-                message: { conversation: id === "edit" ? "The delivery is Friday." : "" },
-              },
-              receivedAt: Date.now(),
-            });
+            await admit(id, id === "edit" ? "The delivery is Friday." : "");
             await monitor.waitForIdle();
             const eventId = createWhatsAppDurableInboundMessageId({ remoteJid: group, id });
             const [retry] = await queue.listPending();
@@ -354,9 +324,7 @@ export async function requeueWhatsAppQuestion(
     } finally {
       await Promise.allSettled(context.backgroundTasks);
       await monitor.stop();
-      if (!checkpoint || restart) {
-        vi.useRealTimers();
-      }
     }
   }
+  vi.useRealTimers();
 }

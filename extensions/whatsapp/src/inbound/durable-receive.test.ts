@@ -317,6 +317,12 @@ describe("WhatsApp durable receive", () => {
       await debouncer.drain();
     }
   });
+  const mixedReplay = {
+    holdBeforeOwner: true,
+    batches: [["A1", "A2"], ["legacy-2"], ["C2"]],
+    uncheckpointed: ["legacy-2", "C2"],
+    live: ["A1\nA2", "legacy-2", "C2"],
+  };
   it.each([
     {
       scenario: "a replay deadline with long backoff, a terminal member and a new arrival",
@@ -324,8 +330,6 @@ describe("WhatsApp durable receive", () => {
         ["A1", "A2"],
         ["B1", "B2"],
       ],
-      tied: true,
-      checkpoint: true,
       longBackoff: true,
       live: ["A1\nA2", "B1\nB2"],
       replay: ["A1\nA2", "B1", "C"],
@@ -333,11 +337,8 @@ describe("WhatsApp durable receive", () => {
     {
       scenario: "a saved member in retry backoff",
       batches: [["A1", "A2"]],
-      tied: true,
-      checkpoint: true,
       retryBefore: "A2",
       live: ["A1\nA2"],
-      replay: ["A1\nA2"],
     },
     {
       scenario: "older complete batch before a newer missing member",
@@ -345,11 +346,8 @@ describe("WhatsApp durable receive", () => {
         ["A1", "A2"],
         ["B1", "B2-2"],
       ],
-      tied: true,
-      checkpoint: true,
       beforeReceipt: "B2-2",
       live: ["A1\nA2", "B1\nB2-2"],
-      replay: ["A1\nA2", "B1\nB2-2"],
     },
     {
       scenario: "mentioned correction behind an ordinary receipt",
@@ -357,66 +355,36 @@ describe("WhatsApp durable receive", () => {
         ["A1", "B"],
         ["C2", "A2"],
       ],
-      tied: true,
-      checkpoint: true,
       uncheckpointed: ["C2", "A2"],
       debounceOnRestart: true,
       mentionedEdit: "A2",
       sameSender: true,
       live: ["A1\nB", "C2", "A2"],
-      replay: ["A1\nB", "C2", "A2"],
     },
-    {
-      scenario: "mixed replay with debounce disabled",
-      holdBeforeOwner: true,
-      batches: [["A1", "A2"], ["legacy-2"], ["C2"]],
-      tied: true,
-      checkpoint: true,
-      uncheckpointed: ["legacy-2", "C2"],
-      live: ["A1\nA2", "legacy-2", "C2"],
-      replay: ["A1\nA2", "legacy-2", "C2"],
-    },
-    {
-      scenario: "mixed replay with debounce enabled",
-      holdBeforeOwner: true,
-      batches: [["A1", "A2"], ["legacy-2"], ["C2"]],
-      tied: true,
-      checkpoint: true,
-      uncheckpointed: ["legacy-2", "C2"],
-      debounceOnRestart: true,
-      live: ["A1\nA2", "legacy-2", "C2"],
-      replay: ["A1\nA2", "legacy-2", "C2"],
-    },
+    { ...mixedReplay, scenario: "mixed replay with debounce disabled" },
+    { ...mixedReplay, scenario: "mixed replay with debounce enabled", debounceOnRestart: true },
     {
       scenario: "three interleaved turns at the same millisecond with debounce disabled on restart",
       batches: [["A1", "A2"], ["B"], ["C2"]],
-      tied: true,
-      checkpoint: true,
       live: ["A1\nA2", "B", "C2"],
-      replay: ["A1\nA2", "B", "C2"],
     },
     {
       scenario: "a second restart with a reset listener counter",
       batches: [["A"], ["B"]],
       restartBefore: "B",
       tied: false,
-      checkpoint: true,
       live: ["A", "B"],
-      replay: ["A", "B"],
     },
     {
       scenario: "a folded edit with ad context and crossed timestamps",
       batches: [["part", "first", "revision"], ["next"]],
       tied: false,
-      checkpoint: true,
       live: ["revision\nfirst", "next"],
-      replay: ["revision\nfirst", "next"],
     },
     {
       scenario: "a quiet correction beside an unrelated question",
       batches: [["ask"], ["b", "Friday"], ["Saturday"]],
       tied: false,
-      checkpoint: true,
       live: ["ask", "Friday", "b", "Saturday"],
       replay: ["ask", "b"],
     },
@@ -426,10 +394,9 @@ describe("WhatsApp durable receive", () => {
       tied: false,
       checkpoint: false,
       live: ["legacy1\nlegacy2"],
-      replay: ["legacy1\nlegacy2"],
     },
   ])("replays only the queued turns after $scenario", async (scenario) => {
-    const { batches, tied, checkpoint, live, replay } = scenario;
+    const { batches, tied = true, checkpoint = true, live, replay = live } = scenario;
     const bodies: string[] = [];
     const recoveredIds: string[] = [];
     const recoveredTurns: unknown[] = [];

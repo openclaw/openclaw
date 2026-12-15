@@ -80,7 +80,16 @@ afterEach(async () => {
   await fs.rm(stateDir, { recursive: true, force: true });
 });
 
-async function prepareRun(ctx: MsgContext, opts: GetReplyOptions) {
+function queueFollowup(key: string, run: FollowupRun) {
+  const settings = { mode: "followup", cap: 2, debounceMs: 0 } as const;
+  expect(enqueueFollowupRun(key, run, settings, "none", undefined, false)).toBe(true);
+}
+
+async function prepareRun(
+  ctx: MsgContext,
+  opts: GetReplyOptions,
+  execution: Partial<FollowupRun["run"]> = {},
+) {
   const context = finalizeInboundContext(ctx);
   const prepared = await prepareReplyRunContext(
     baseParams({ ctx: context, sessionCtx: context, isNewSession: false, opts }),
@@ -94,7 +103,7 @@ async function prepareRun(ctx: MsgContext, opts: GetReplyOptions) {
       prompt: envelope.prefixedCommandBody,
       currentInboundContext: envelope.currentInboundContext,
     },
-    { sessionKey: ctx.SessionKey },
+    { sessionKey: ctx.SessionKey, ...execution },
   );
   bindQueuedGroupHistory(run, envelope.pendingGroupHistory);
   return run;
@@ -188,34 +197,21 @@ describe("WhatsApp ingress recovery into model input", () => {
                 dispatcher,
                 replyOptions: opts,
                 replyResolver: async (input, options) => {
-                  const run = await prepareRun(input, options ?? {});
-                  Object.assign(run, {
-                    messageId: input.MessageSid,
-                    turnAdoptionLifecycle: options?.turnAdoptionLifecycle,
-                    originatingChannel: "whatsapp",
-                    originatingTo: input.To,
-                    originatingChatId: input.From,
-                    originatingChatType: "group",
-                  });
-                  Object.assign(run.run, {
+                  const run = await prepareRun(input, options ?? {}, {
                     agentId: "main",
                     sessionId,
-                    sessionKey: key,
                     config: cfg,
                     workspaceDir: state.workspaceDir,
                   });
+                  run.messageId = input.MessageSid;
+                  run.turnAdoptionLifecycle = options?.turnAdoptionLifecycle;
+                  run.originatingChannel = "whatsapp";
+                  run.originatingTo = input.To;
+                  run.originatingChatId = input.From;
+                  run.originatingChatType = "group";
                   bindReplySourceToFollowup(options, run);
                   runs.push(run);
-                  expect(
-                    enqueueFollowupRun(
-                      key,
-                      run,
-                      { mode: "followup", cap: 5, debounceMs: 0 },
-                      "none",
-                      undefined,
-                      false,
-                    ),
-                  ).toBe(true);
+                  queueFollowup(key, run);
                   recordReplyFollowupAdmission(resolveReplyOperationRunState(options), {
                     explicitFollowup: true,
                     requesterMismatch: false,
@@ -318,16 +314,7 @@ describe("WhatsApp ingress recovery into model input", () => {
               await capturePendingGroupHistory(run);
               return;
             }
-            expect(
-              enqueueFollowupRun(
-                key,
-                run,
-                { mode: "followup", cap: 2, debounceMs: 0 },
-                "none",
-                undefined,
-                false,
-              ),
-            ).toBe(true);
+            queueFollowup(key, run);
             queued = run;
           },
           undefined,
