@@ -30,7 +30,7 @@ export async function identityFixture(
     updatedAt: original.updatedAt + 1_000,
   };
   const gateway = await installMockGateway(page, {
-    deferredMethods: kind === "group" ? ["sessions.groups.put", method] : [method],
+    deferredMethods: kind === "group" ? ["sessions.groups.create", method] : [method],
     methodResponses: {
       "sessions.list": sessionsListResponse(kind === "group" ? [original, survivor] : [original]),
     },
@@ -41,7 +41,7 @@ export async function identityFixture(
   );
   const row =
     surface === "sessions"
-      ? page.locator(".sessions-table tbody tr", { hasText: original.key })
+      ? page.locator(`.session-list .session-row[data-session-key="${original.key}"]`)
       : page.locator(`.sidebar-recent-session[data-session-key="${original.key}"]`);
   await row.waitFor({ state: "visible" });
   const replace = async (visibleName = row) => {

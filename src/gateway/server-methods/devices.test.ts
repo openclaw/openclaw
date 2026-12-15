@@ -63,12 +63,10 @@ it("marks live device connections in the pairing list", async () => {
   ]);
 });
 
-// OpenClaw ID browsers are managed on the Access page; nodes and unbound pairings are not.
 it("marks only OpenClaw ID operator browsers and forgets bindings of a removed pairing", async () => {
   const bindings = new Map([
     ["ocid-browser:operator", "iroh:browser"],
     ["tunnel-node:node", "iroh:node"],
-    // A node host whose node role was removed first keeps its operator row: still a node host.
     ["node-host:operator", "iroh:host"],
   ]);
   const cleanupEntered = createDeferredCore();
@@ -96,7 +94,6 @@ it("marks only OpenClaw ID operator browsers and forgets bindings of a removed p
     const host = {
       deviceId: "node-host",
       publicKey: "pk-h",
-      // Approval keeps the latest request's UI mode after the node role is removed.
       clientId: "openclaw-macos",
       clientMode: "ui",
       role: "operator",

@@ -106,8 +106,6 @@ export function rememberRecoveredOwnerStartEventCutoffs(
     return;
   }
   for (const ownerRef of ownerRefs) {
-    // Exact owner teardown can precede its async start. The watermark
-    // prevents that already-sequenced event from recreating stale activity.
     activity.recoveredOwnerStartEventCutoffs.set(
       ownerRef,
       Math.max(
@@ -116,7 +114,6 @@ export function rememberRecoveredOwnerStartEventCutoffs(
       ),
     );
   }
-  // After this queue prefix drains, no future start can carry one of its sequences.
   queueRecoveryCutoffCleanup(activity);
 }
 

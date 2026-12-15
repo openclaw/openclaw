@@ -1,4 +1,3 @@
-/** Canonical configured-MCP mutations with OAuth credential lifecycle cleanup. */
 import { isDeepStrictEqual } from "node:util";
 import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
 import { mcpConfigInternal } from "../config/mcp-config.js";
@@ -40,17 +39,12 @@ async function clearReplacedMcpOAuth(mutation: {
     await Promise.all([import("./mcp-oauth-identity.js"), import("./mcp-oauth.js")]);
   const identity = operatorMcpOAuthIdentity(mutation.name, previous.url);
   if (sameServerUrl && wasRequester) {
-    // The operator row becomes the shared destination; only requester rows are stale.
     await clearMcpOAuthRequesters(identity);
     return;
   }
   await clearMcpOAuthServer(identity);
 }
 
-/**
- * Clear OAuth credentials that a committed config change retired. Every writer reaches the
- * Gateway's committed reload, including direct system-agent writes and hand edits.
- */
 export async function clearRetiredMcpOAuth(
   previousServers: Record<string, Record<string, unknown>> | undefined,
   nextServers: Record<string, Record<string, unknown>> | undefined,
@@ -76,7 +70,6 @@ async function withMcpLifecycleCoordination<
     assertCurrentAsync?: () => Promise<void>;
   },
 >(params: Params, run: (current: Params) => Promise<T>): Promise<T> {
-  // Template Add already holds this non-reentrant lease.
   const name = params.name.trim();
   if (!name || params.skipLifecycleLease) {
     return run(params);

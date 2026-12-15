@@ -315,7 +315,6 @@ describe("runMessageAction media behavior", () => {
         mediaPlugin("attachmentchat", ["sendAttachment"], handleAction),
         "attachmentchat",
       );
-      // A mocked fetch skips DNS, so this stays offline while hostname policy still runs.
       const fetchMock = vi.fn(async () => new Response(onePixelPng));
       vi.stubGlobal("fetch", fetchMock);
       const cfg = {
@@ -339,8 +338,6 @@ describe("runMessageAction media behavior", () => {
   });
 
   describe("reply hydration", () => {
-    // Regression #79864: hydrate reply paths before plugin dispatch, enforcing
-    // media policy without synthesizing attachment captions from reply text.
     const handleActionMock = vi.fn();
     const replyPlugin = mediaPlugin("replychat", ["reply"], async ({ params }) => {
       handleActionMock(params);
@@ -395,7 +392,6 @@ describe("runMessageAction media behavior", () => {
             throw new Error("Reply settled before the media loader started");
           }),
         ]);
-        // Observe the held loader after a scheduler turn, without a wall-clock delay.
         await new Promise<void>((resolve) => {
           setImmediate(resolve);
         });
@@ -418,7 +414,6 @@ describe("runMessageAction media behavior", () => {
         });
         expect(payload.caption).toBeUndefined();
       } finally {
-        // Release and join even when an ordering assertion fails before resolution.
         loaded.resolve(remoteMedia);
         await settled;
       }

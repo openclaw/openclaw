@@ -49,7 +49,7 @@ it("admits session-only artifact readers with current session visibility and pre
     };
     const entry = {
       sessionId: scope.sessionId,
-      updatedAt: 1,
+      updatedAt: Date.now(),
       visibility: "shared" as const,
       createdActor: { type: "human" as const, source: "profile" as const, id: "owner" },
     };
@@ -173,11 +173,15 @@ it("admits session-only artifact readers with current session visibility and pre
         );
       }
     }
-    expect(prepare).not.toHaveBeenCalled();
+    expect(prepare).toHaveBeenCalledTimes(3 * rounds);
     const readArtifacts = artifactReads.readSessionArtifacts;
     vi.spyOn(artifactReads, "readSessionArtifacts").mockImplementationOnce(async (...args) => {
       const result = await readArtifacts(...args);
-      await replaceSessionEntry(scope, { ...entry, visibility: "draft", updatedAt: 2 });
+      await replaceSessionEntry(scope, {
+        ...entry,
+        visibility: "draft",
+        updatedAt: entry.updatedAt + 1,
+      });
       return result;
     });
     const revoked = await request("artifacts.download", { artifactId });

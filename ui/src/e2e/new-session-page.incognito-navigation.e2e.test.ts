@@ -13,7 +13,6 @@ import {
   waitForCommittedNewSessionDraft,
 } from "./new-session-page.test-support.ts";
 
-// Query-only navigation reuses the page; Settings navigation exercises the teardown handoff.
 const suite = createControlUiE2eSuite({ name: "New Session draft navigation" });
 suite.define(() => {
   it("preserves route-owned drafts through Back without persisting Incognito input", async () => {

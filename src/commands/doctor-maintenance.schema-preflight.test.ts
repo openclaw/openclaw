@@ -197,7 +197,6 @@ it("preserves audit rows and missing deletion history through index repair", asy
     expectRetained();
     expect(output).toContain("recorded a Doctor receipt");
 
-    // Model a committed REINDEX whose quarantine finalization was interrupted.
     closeOpenClawStateDatabaseForTest();
     quarantine();
     runtime.exit.mockClear();

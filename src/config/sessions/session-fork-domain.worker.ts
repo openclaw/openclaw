@@ -11,7 +11,6 @@ import {
   readParentForkSource,
 } from "./session-parent-fork.worker.js";
 
-/** The domain lends the canonical executor's connection and admission, never a second writer. */
 export function bindSqliteWorkerBackend(
   input: { agentId: string },
   bound: SessionWorkerDatabaseBinding,

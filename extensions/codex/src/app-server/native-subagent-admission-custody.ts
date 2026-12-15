@@ -23,10 +23,7 @@ export function releaseCompletionCustody(holder: {
   holder.completionCustody = undefined;
 }
 
-/** Own retained assignment authority while native evidence waits for its exact parent turn. */
 export class CodexNativeSubagentAdmissionCustody {
-  // Notifications can precede turn/start's response. Binding selects the parent;
-  // custody must remain with that evidence until it is consumed or discarded.
   private readonly pending = new Map<string, NativeChildAdmissionEvidence[]>();
 
   constructor(
@@ -51,8 +48,6 @@ export class CodexNativeSubagentAdmissionCustody {
     }
     const pending = this.pending.get(turnId) ?? [];
     if (evidence.kind === "interaction" && !evidence.nativeTurnId) {
-      // Interrupted continuations leave the receipt queue before their
-      // interaction can arrive. Keep pairing against the observed starts.
       const nativeTurn = [
         ...(this.dependencies.knownChildren.get(evidence.childThreadId)?.observedTurns ?? []),
       ].find(

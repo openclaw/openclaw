@@ -3,7 +3,7 @@ import { mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { withTestTimeout } from "../../test/helpers/promise.js";
-import { reloadSharedAuthStoreOwnership } from "../agents/auth-profiles/path-resolve.js";
+import { reloadSharedAuthStoreOwnership } from "../agents/auth-profiles/path-resolve.async.js";
 import { loadAuthProfileStoreForRuntime } from "../agents/auth-profiles/store-runtime.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { resolveRuntimeProcessEntrypointUrl } from "../infra/runtime-process-url.js";
@@ -22,7 +22,6 @@ export function createIdempotentCleanup(cleanup: () => Promise<void>) {
   return () => (cleanupPromise ??= cleanup());
 }
 
-// Register before setup starts so a timed-out test still owns partial resources.
 export function registerIdempotentCleanup(
   registerCleanup: CleanupRegistrar,
   cleanup: () => Promise<void>,
@@ -44,8 +43,6 @@ export async function startGatewayCaseControlClient(params: {
   client.onConnected = () => {
     connected = true;
   };
-  // A timed-out RPC drops its pending response while leaving the socket open.
-  // Case-local ownership prevents that late work from crossing into the next test.
   const cleanup = registerIdempotentCleanup(registerCleanup, async () => {
     releaseResponse();
     try {
@@ -80,8 +77,6 @@ type ObservedChatTerminal = {
   state: "aborted" | "error" | "final";
 };
 
-// A completed-history assertion must wait for the run's terminal event first.
-// Polling history during the run can consume the RPC deadline and leak that run.
 export function createChatTerminalObserver() {
   const terminals = new Map<string, ObservedChatTerminal>();
   const keyFor = (sessionKey: string, runId: string) => `${sessionKey}\u0000${runId}`;
@@ -181,8 +176,6 @@ export async function createFreshSession(run: PtyRun, newSessionPrefix: string) 
       new Error(`timed out creating a fresh session after one submission\n${run.output()}`),
   });
   const newSessionOffset = run.visibleOutput().lastIndexOf(newSessionPrefix);
-  // Wait for the accepted session's own idle redraw; older PTY frames can
-  // replay busy messages and must never cause a second session creation.
   await waitForOutputAfter(run, "| idle", newSessionOffset);
 }
 
@@ -196,7 +189,6 @@ export async function cleanupStartedFixture(
   try {
     fixture = await startup;
   } catch {
-    // The setup hook already reports startup failures. Teardown only owns cleanup.
     return;
   }
   await fixture.cleanup();
@@ -267,8 +259,6 @@ export function readLocalShellControlFloodPids(rolePidPath: string, commandPidPa
   }
   const entries = new Map<string, number>();
   const records = [rolePidPath, commandPidPath].map((file) => readFileSync(file, "utf8"));
-  // The command writes both rows after its descendant's IPC-ready acknowledgement.
-  // Do not consume a partial write as a complete process ownership receipt.
   if (records.some((record) => !record.endsWith("\n"))) {
     return null;
   }
@@ -395,7 +385,6 @@ export default {
   };
 }
 
-/** Complete a local provider login after exercising cancellation and retry in the same PTY. */
 export async function signInToLocalPtyProvider(
   run: PtyRun,
   {
@@ -423,7 +412,6 @@ export async function signInToLocalPtyProvider(
   await run.waitForOutput(`auth flow finished for ${providerId}`);
 }
 
-/** Reopen the CLI's isolated store in the test process after the PTY exits. */
 export async function readLocalPtyAuthProfile(stateDir: string, profileId: string) {
   await reloadSharedAuthStoreOwnership({ ...process.env, OPENCLAW_STATE_DIR: stateDir });
   return withEnv(

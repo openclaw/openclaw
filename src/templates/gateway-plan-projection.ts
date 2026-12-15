@@ -18,7 +18,7 @@ import {
   projectTemplateConfiguredAccess,
 } from "./gateway-disclosure.js";
 import { projectTemplateManifestDisclosure } from "./gateway-manifest-disclosure.js";
-import { digestTemplateMcpServer } from "./mcp.js";
+import { digestTemplateMcpServer, templateMcpServerCollisionMessage } from "./mcp.js";
 import { templatePluginAllowlistReviewMessage } from "./plugin-allowlist-blocker.js";
 import { isSafeTemplateRelativePath } from "./schema-portability.js";
 import { mcpServerSchema } from "./schema.js";
@@ -234,12 +234,13 @@ export function plansMatchAcrossSourceRoots(params: {
   );
 }
 
-/** Gateway reviews keep local diagnostics private; allowlist blockers name only the runtime id. */
 function projectPlanBlockerMessage(diagnostic: TemplateAddPlan["blockers"][number]): string {
+  if (diagnostic.code === "mcp_server_collision" && diagnostic.mcpServerName) {
+    return templateMcpServerCollisionMessage(diagnostic.mcpServerName);
+  }
   if (diagnostic.code !== "plugin_disabled") {
     return "Resolve this OpenClaw state conflict before continuing.";
   }
-  // Preflight sets this field only after displayableTemplatePluginId accepted the id.
   return diagnostic.allowlistPluginId
     ? templatePluginAllowlistReviewMessage(diagnostic.allowlistPluginId)
     : "This plugin is disabled. Enable it in Plugins; reinstall it there first if needed.";

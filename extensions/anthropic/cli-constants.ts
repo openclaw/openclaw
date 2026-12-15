@@ -1,21 +1,14 @@
 import manifest from "./openclaw.plugin.json" with { type: "json" };
 
 export const CLAUDE_CLI_BACKEND_ID = "claude-cli";
-/** Retired OpenClaw auth profile replaced by Claude CLI's native login. */
+export const CLAUDE_CLI_COMMAND = "claude";
 export const CLAUDE_CLI_PROFILE_ID = `anthropic:${CLAUDE_CLI_BACKEND_ID}`;
-/** Explicit thinking opt-out for Claude CLI routes unsupported by Claude Code. */
 export const CLAUDE_CLI_OFF_THINKING_PROFILE = {
   levels: [{ id: "off" }],
   defaultLevel: "off",
 } as const;
-/** Non-secret marker telling OpenClaw that the installed Claude CLI owns auth. */
 export const CLAUDE_CLI_NATIVE_AUTH_MARKER = ["openclaw", "claude-cli-native-auth"].join(":");
 
-// Claude Code honors provider-routing, auth, and config-root env before
-// consulting its local login state, so inherited shell overrides must not
-// steer OpenClaw-managed Claude CLI runs toward a different provider,
-// endpoint, token source, plugin source, or telemetry bootstrap mode. Claude's
-// config directory remains inherited because it owns the selected native login.
 export const CLAUDE_CLI_CLEAR_ENV = [
   "ANTHROPIC_API_KEY",
   "ANTHROPIC_API_KEY_OLD",
@@ -25,13 +18,9 @@ export const CLAUDE_CLI_CLEAR_ENV = [
   "ANTHROPIC_CUSTOM_HEADERS",
   "ANTHROPIC_OAUTH_TOKEN",
   "ANTHROPIC_UNIX_SOCKET",
-  // Re-injected per run from OpenClaw's canonical context budget.
   "CLAUDE_CODE_AUTO_COMPACT_WINDOW",
-  // Re-injected only for 200K runs. Claude's user settings `env` block has
-  // higher precedence than the spawned process environment by design.
   "CLAUDE_CODE_DISABLE_1M_CONTEXT",
   "CLAUDE_CODE_DISABLE_ADAPTIVE_THINKING",
-  // Re-injected per run from OpenClaw's effective thinking level.
   "MAX_THINKING_TOKENS",
   "CLAUDE_CODE_API_KEY_FILE_DESCRIPTOR",
   "CLAUDE_CODE_ENTRYPOINT",
@@ -68,14 +57,7 @@ export const CLAUDE_CLI_DEFAULT_MODEL_REF = `${CLAUDE_CLI_BACKEND_ID}/claude-opu
 const CLAUDE_CLI_CANONICAL_DEFAULT_MODEL_ID = CLAUDE_CLI_DEFAULT_MODEL_REF.slice(
   CLAUDE_CLI_BACKEND_ID.length + 1,
 );
-/** Canonical model ref routed to the Claude CLI backend by Anthropic setup. */
 export const CLAUDE_CLI_CANONICAL_DEFAULT_MODEL_REF = `anthropic/${CLAUDE_CLI_CANONICAL_DEFAULT_MODEL_ID}`;
-/**
- * Claude CLI model ids probed when detecting an existing CLI route, canonical
- * default first. Route detection must not depend on which model is currently
- * the default: existing configs route older Claude models, so probing only the
- * default would stop advertising session creation after a default bump.
- */
 export const CLAUDE_CLI_ROUTE_PROBE_MODEL_IDS = [
   ...new Set([
     CLAUDE_CLI_CANONICAL_DEFAULT_MODEL_ID,
@@ -83,7 +65,6 @@ export const CLAUDE_CLI_ROUTE_PROBE_MODEL_IDS = [
   ]),
 ];
 
-/** Provider-owned aliases shared by setup, pricing, and native CLI selectors. */
 export const CLAUDE_MODEL_ID_ALIASES: ReadonlyMap<string, string> = new Map(
   Object.entries(manifest.modelIdNormalization.providers.anthropic.aliases),
 );
@@ -104,5 +85,4 @@ export const CLAUDE_CLI_SESSION_ID_FIELDS = [
   "conversationId",
 ] as const;
 
-/** Claude Code registers bundled OpenClaw MCP tools under this name prefix. */
 export const OPENCLAW_MCP_TOOL_PREFIX = "mcp__openclaw__";

@@ -44,7 +44,6 @@ it.each(routes)(
       await fs.writeFile(path.join(project, "README.md"), "project\n");
       await requireGit(project, ["add", "."]);
       await requireGit(project, [...commit, "-q", "-m", "Project base"]);
-      // A private repository elsewhere on the host that shares the project's history.
       const victim = path.join(state.root, "victim");
       await requireGit(state.root, ["clone", "-q", project, victim]);
       await fs.writeFile(path.join(victim, "secret.txt"), "host secret\n");
@@ -62,7 +61,6 @@ it.each(routes)(
       } else if (route === "alternates") {
         await requireGit(state.workspaceDir, ["clone", "-q", "--shared", victim, checkout]);
       } else if (route === "symlinked objects and refs") {
-        // A real .git folder in the workspace whose objects and refs live elsewhere.
         const dotGit = path.join(checkout, ".git");
         await fs.mkdir(dotGit, { recursive: true });
         await fs.symlink(path.join(victim, ".git", "objects"), path.join(dotGit, "objects"));
@@ -70,7 +68,6 @@ it.each(routes)(
         await fs.writeFile(path.join(dotGit, "HEAD"), "ref: refs/heads/main\n");
         await requireGit(checkout, ["reset", "-q", "--hard"]);
       } else {
-        // Git data that cannot be walked cannot be shown to be the conversation's own.
         await requireGit(state.workspaceDir, ["clone", "-q", victim, checkout]);
         locked = path.join(checkout, ".git", "locked");
         await fs.mkdir(locked, { mode: 0o000 });
@@ -90,13 +87,11 @@ it.each(routes)(
         await expect(
           requireGit(project, ["cat-file", "-e", `${secret}^{commit}`]),
         ).rejects.toThrow();
-        // The move dialog does not list it, and one such checkout does not break the list.
         expect(
           await listCarryCheckouts({ kind: "host", workspaceDir: state.workspaceDir }),
         ).toEqual([]);
         expect(await requireGit(victim, ["count-objects"])).toBe(victimObjects);
       } finally {
-        // The test state is removed next, which needs the folder readable again.
         if (locked) {
           await fs.chmod(locked, 0o755);
         }

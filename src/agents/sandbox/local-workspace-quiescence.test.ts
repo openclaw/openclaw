@@ -326,7 +326,6 @@ it.each(["inspect", "pause", "resume-inspect", "unpause"])(
       if (phase === "resume-inspect" && action === "unpause" && fail) {
         return { code: 1, stdout: "", stderr: "temporary engine fault" };
       }
-      // The engine may accept a mutation before its client stops responding.
       const result = apply();
       if (fail && action === phase) {
         fail = false;

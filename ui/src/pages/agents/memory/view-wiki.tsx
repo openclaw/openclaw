@@ -12,13 +12,9 @@ import { DiaryEmpty, formatCompactDateTime } from "./view-shared.tsx";
 import type { DreamingProps } from "./view-types.ts";
 
 function formatWikiCount(
-  kind: "page" | "claimRow" | "openQuestion" | "contradiction",
+  kind: "page" | "claimRow" | "openQuestion" | "contradiction" | "chat" | "signal",
   count: number,
 ): string {
-  return t(`dreaming.wiki.counts.${kind}${count === 1 ? "One" : "s"}`, { count: String(count) });
-}
-
-function formatImportCount(kind: "chat" | "signal", count: number): string {
   return t(`dreaming.wiki.counts.${kind}${count === 1 ? "One" : "s"}`, { count: String(count) });
 }
 
@@ -198,7 +194,6 @@ function renderWikiInsightBody(card: WikiInsightCard) {
   );
 }
 
-/** Title, one-line gist and what needs a look; everything else is one press away. */
 function WikiInsightRow(props: { owner: DreamingProps; card: WikiInsightCard }) {
   const owner = () => props.owner;
   const item = () => props.card.item;
@@ -242,6 +237,7 @@ function WikiInsightRow(props: { owner: DreamingProps; card: WikiInsightCard }) 
     >
       <button
         type="button"
+        data-settings-info
         class="settings-row settings-row--nav dreams-review__row"
         aria-expanded={opensDirectly() ? undefined : expanded() ? "true" : "false"}
         onClick={() => {
@@ -332,12 +328,12 @@ export function ImportedInsightsContent(props: {
   const heading = (current: WikiImportInsights["clusters"][number]) =>
     [
       current.label,
-      formatImportCount("chat", current.itemCount),
+      formatWikiCount("chat", current.itemCount),
       ...(current.highRiskCount > 0
         ? [t("dreaming.wiki.counts.sensitive", { count: String(current.highRiskCount) })]
         : []),
       ...(current.preferenceSignalCount > 0
-        ? [formatImportCount("signal", current.preferenceSignalCount)]
+        ? [formatWikiCount("signal", current.preferenceSignalCount)]
         : []),
     ].join(" · ");
   const note = (current: WikiImportInsights["clusters"][number]) =>

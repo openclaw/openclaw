@@ -1,14 +1,3 @@
-/**
- * Cron's real synchronous scheduling/receipt owner, with synthetic deferral results.
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/cron-deferred-admission-measure.ts \
- *   --output /absolute/proof/candidate.json [--revision <baseline-sha>] [--profile]
- * Run five alternating baseline/candidate pairs and A/A controls. Imports, schema
- * admission, fixture construction and cleanup are outside the episode measurement.
- * Acceptance: fewer launches and receipt writes, one retained deferral receipt,
- * lower owner CPU/allocation; preserve the original unconsumed occurrence.
- * This measures the cron worker kernel, not transport, model work, or Gateway latency.
- * Agent transcript bytes/workspace files are outside this owner's read set.
- */
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
@@ -49,7 +38,6 @@ const environment = {
   OPENCLAW_SUPERVISOR_MODE: undefined,
 };
 process.env = environment;
-// Load historical owners intact; all unchanged imports keep the checkout's identities.
 const owners = [
   "src/cron/service/admission-deferred.ts",
   "src/cron/service/jobs-scheduling.ts",
@@ -155,7 +143,6 @@ try {
   let launches = 0;
   let schedulerTicks = 0;
   let nextWake = started.nextWakeAtMs!;
-  // A timer wake is rounded to the reported two-second observation cadence.
   for (let offset = 0; offset < 10 * minute; offset += 2_000) {
     const atMs = dueAt + offset;
     if (nextWake > atMs) {

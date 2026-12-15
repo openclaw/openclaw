@@ -6,11 +6,9 @@ import type { UserProfileMutationContext } from "./user-profile-mutation.js";
 import { type UserProfileRow, userProfilesDb } from "./user-profiles-internal.js";
 import { UserProfileOwnerError } from "./user-profiles-schema.js";
 
-// A dot keeps the local owner outside Tailscale's provider-suffix namespace.
 const OWNER_PROVIDER = "gateway.local";
 const OWNER_SUBJECT = "owner";
 
-/** Read raw rows: the shared owner must never inherit a person through a merge. */
 export function readGatewayOwnerProfileRows(db: EngineConnection) {
   const kysely = userProfilesDb(db);
   const rows = executeSqliteQuerySync(
@@ -53,7 +51,6 @@ export function readGatewayOwnerProfileForEnsure(db: EngineConnection) {
   return { existing: owner ?? identified, identified };
 }
 
-/** Queue roster invalidation only for actual changes, after the owning transaction commits. */
 export function ensureGatewayOwnerProfileRow(
   db: EngineConnection,
   displayName: string | null,

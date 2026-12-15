@@ -36,10 +36,8 @@ function matchesRun(
   );
 }
 
-/** Details consumes current observer digests without reading child history. */
 export function ChatSubagentActivity(props: SubagentActivityProps) {
   const context = useOptionalApplication();
-  // The cache retains only digests belonging to the currently displayed runs.
   const [digests, setDigests] = createStore<Record<string, SessionObserverDigest>>(
     (draft: Record<string, SessionObserverDigest>) => {
       const rows = props.rows;
@@ -50,7 +48,6 @@ export function ChatSubagentActivity(props: SubagentActivityProps) {
       }
     },
     Object.create(null),
-    // Digests arrive as complete immutable records; retain their raw identity.
     { shallow: true },
   );
   onSettled(() => {
@@ -59,7 +56,6 @@ export function ChatSubagentActivity(props: SubagentActivityProps) {
     }
     const gateway = context.gateway;
     let connection = gateway.snapshot.hello;
-    // Clear prior-connection digests before the next observer frame can be accepted.
     const unsubscribe = gateway.subscribe(() => {
       if (connection !== gateway.snapshot.hello) {
         connection = gateway.snapshot.hello;
@@ -109,7 +105,6 @@ export function ChatSubagentActivity(props: SubagentActivityProps) {
       return {
         ...row,
         activity: digest?.headline.trim() || row.activity,
-        // Session rows omit plan steps, so only a winning live digest carries them.
         progress:
           live && digest === live && live.planProgress?.total ? live.planProgress : undefined,
       };

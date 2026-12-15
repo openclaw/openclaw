@@ -1,14 +1,11 @@
 import { createMemo, For, Show } from "solid-js";
 import { registerChatComposerEnglish } from "../../../i18n/locales/en-chat-composer.ts";
-import { registerChatQuestionsEnglish } from "../../../i18n/locales/en-chat-questions.ts";
 import { registerChatSessionEnglish } from "../../../i18n/locales/en-chat-session.ts";
 import { registerEnglishCatalog, t } from "../../../lib/reactive/i18n.ts";
 import { isChatSendReconnecting } from "../chat-send-presentation.ts";
 import { parseGeneratedAsyncAnswer } from "./chat-async-question-content.ts";
 import type { AsyncQuestionPresentation, AsyncQuestions } from "./chat-async-question.types.ts";
 import { questionDraftValues } from "./chat-question-answer-controls.ts";
-
-registerEnglishCatalog(registerChatQuestionsEnglish);
 
 registerEnglishCatalog(registerChatSessionEnglish);
 
@@ -54,9 +51,8 @@ export function AsyncQuestionSummary(props: {
     };
   });
   return (
-    <div class="chat-question-summary">
-      {/* The announcement region holds text only: focusable controls inside a live region
-          get re-announced and interrupt the reader, so the action buttons stay outside it. */}
+    <div class="chat-question-summary chat-question-summary--async">
+      {}
       <div class="chat-question-summary__announcement" role="status" aria-live="polite">
         <Show
           when={state().unparsedText}
@@ -89,9 +85,7 @@ export function AsyncQuestionSummary(props: {
       <Show when={state().deliveryLabel}>
         {(label) => (
           <div class="chat-question-summary__delivery">
-            {/* Each delivery text keeps its own live region so the label and the error stay
-                announced, while the Retry control between them stays outside every region and
-                keeps the inline placement it has always had. */}
+            {}
             <span role="status" aria-live="polite">
               {label()}
             </span>

@@ -17,7 +17,6 @@ describe("inference relay WebSocket handshake deadline clock domain", () => {
   it("expires with 504 on elapsed time when the wall clock rewinds before arming", async () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
 
-    // Shift after the deadline seed, before its remaining budget is calculated.
     const rewoundAt = realDateNow() - 120_000;
     let seeded = false;
     Date.now = () => {
@@ -28,7 +27,6 @@ describe("inference relay WebSocket handshake deadline clock domain", () => {
       return rewoundAt;
     };
 
-    // Hold DNS while the relay timeout expires.
     const started = createDeferred<void>();
     const dns = createDeferred<{ lookup: undefined }>();
     transport.resolve.mockImplementationOnce(() => {

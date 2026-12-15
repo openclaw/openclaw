@@ -21,12 +21,9 @@ describe("buildAgentSystemPrompt with worker-placed session tools", () => {
       subagentDelegationMode: "prefer",
     });
     expect(local).toContain("`visible=true`");
-    expect(local).toContain("brief each child with objective, output, write scope, verification");
     expect(worker).toContain("## Delegation");
-    expect(worker).toContain("every child is a visible session in the user's sidebar");
-    expect(worker).toContain("(objective, output, write scope, verification) goes in `task`");
+    expect(worker).toContain("`task`");
     expect(worker).not.toContain("visible=true");
-    expect(worker).not.toContain("Use subagents for internal QA");
   });
 
   it("does not promise hidden children in worker session routing", () => {

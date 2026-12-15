@@ -77,7 +77,6 @@ export function retireUpdateTarget(
     onUpdateScheduleChange?: (schedule: UpdateScheduleState) => void;
   },
 ): void {
-  // Retire first so clear() cannot republish its old target; always cancel on publication failure.
   try {
     setUpdateAvailableCache({
       next: null,

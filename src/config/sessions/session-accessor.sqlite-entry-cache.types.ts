@@ -17,7 +17,6 @@ export type SessionEntryCacheReadOptions = {
   cache: boolean;
   latest?: boolean;
   projection?: "full" | "list";
-  /** Topology admits metadata first; its worker owns participant hydration. Never cache this view. */
   deferParticipants?: true;
 };
 
@@ -52,6 +51,7 @@ function selectSessionSharingEntry(entry: InternalSessionEntry) {
     sandboxMode: entry.sandboxMode,
     execHost: entry.execHost,
     execCwd: entry.execCwd,
+    authProfileOverride: entry.authProfileOverride,
     providerOverride: entry.providerOverride,
     modelOverride: entry.modelOverride,
     modelOverrideSource: entry.modelOverrideSource,
@@ -94,7 +94,13 @@ function selectSessionSharingEntry(entry: InternalSessionEntry) {
 }
 
 export function projectSessionSharingEntry(entry: InternalSessionEntry) {
-  return structuredClone(selectSessionSharingEntry(entry));
+  const selected = selectSessionSharingEntry(entry);
+  for (const value of Object.values(selected)) {
+    if (typeof value === "object" || typeof value === "function" || typeof value === "symbol") {
+      return structuredClone(selected);
+    }
+  }
+  return selected;
 }
 
 export type SessionEntryPlaceholder = Readonly<{ sessionId: string }>;
@@ -110,37 +116,41 @@ export type SessionTranscriptInitializationPublication = {
 const creationBrand = Symbol("sessionEntryCreation");
 export type SessionEntryCreationOperation = Readonly<{ [creationBrand]: true }>;
 
-/** Allocate an opaque token; the publication owner's WeakMap alone grants live custody. */
 export function createSessionEntryCreationOperation(): SessionEntryCreationOperation {
   return Object.freeze({ [creationBrand]: true });
 }
 
-/** Timestamp-only progress does not change retained sharing authority. */
 export function sessionSharingEntriesEqual(
   previous: InternalSessionEntry | undefined,
   current: InternalSessionEntry | undefined,
   scope: "sharing" | "session-access" = "sharing",
 ): boolean {
-  if (!previous || !current) {
+  if (!previous || !current || !Object.is(previous.archivedAt, current.archivedAt)) {
     return false;
   }
   const { updatedAt: _previousUpdatedAt, ...before } = selectSessionSharingEntry(previous);
   const { updatedAt: _currentUpdatedAt, ...after } = selectSessionSharingEntry(current);
   if (scope === "session-access") {
-    // A person's access does not depend on which run currently owns transcript writes.
     const {
       lifecycleRunId: _beforeRun,
       activeWriterRunId: _beforeWriter,
+      sessionStartedAt: _beforeStartedAt,
+      clientCapabilities: _beforeCapabilities,
       ...beforeAccess
     } = before;
-    const { lifecycleRunId: _afterRun, activeWriterRunId: _afterWriter, ...afterAccess } = after;
+    const {
+      lifecycleRunId: _afterRun,
+      activeWriterRunId: _afterWriter,
+      sessionStartedAt: _afterStartedAt,
+      clientCapabilities: _afterCapabilities,
+      ...afterAccess
+    } = after;
     return isDeepStrictEqual(beforeAccess, afterAccess);
   }
   return isDeepStrictEqual(before, after);
 }
 
 export type SessionEntryPublicationSource = {
-  /** The anchor routes receipts; null marks PostgreSQL capture without an admitted store. */
   admission?: Pick<
     PostgresPhysicalFacts,
     "engine" | "namespace" | "storeId" | "admissionId"
@@ -151,7 +161,6 @@ export type SessionEntryPublicationSource = {
   filename: string;
   canonicalPath?: string;
   revision?: number;
-  /** Complete postimages may be reused only at this committing writer's physical revision. */
   writeToken?: string;
 };
 
@@ -171,10 +180,8 @@ export type SessionEntryProjectionFacts = {
 };
 
 export type SessionEntryReplacementPublication = {
-  /** Required patch response facts survive optional full-snapshot receipt bounding. */
   patchDiffBaselines?: ReadonlyMap<string, NonNullable<SessionEntry["sessionDiffBaseline"]>>;
   conversationPublication?: readonly import("./session-accessor.sqlite-conversation-publication.js").ConversationPublication[];
-  /** Removed aliases preserved transcript contents, visibility, and logical-agent attribution. */
   transcriptInventoryUnchanged?: true;
   maintenancePlans?: readonly SessionMaintenancePreservationPlan[];
   kind: "session-entry-replacements";
@@ -182,11 +189,8 @@ export type SessionEntryReplacementPublication = {
   pendingArchiveRecovery: boolean;
   previous: Map<string, Pick<SessionEntry, "sessionId" | "lifecycleRevision">>;
   current: Map<string, SessionEntry>;
-  /** Full snapshots belong to bounded entry readers, not resident display rows. */
   fullEntries?: ReadonlyMap<string, SessionEntry>;
-  /** Closed entry patches preserve the resident actor's unchanged custody and transcript facts. */
   actorPostimages?: ReadonlyMap<string, SessionActorHotState>;
-  /** Canonical metadata is committed, but these entries lack a valid display projection. */
   unavailableParticipantKeys?: readonly string[];
   ageChanges: SessionEntryMaintenanceAgeChange[];
   source?: SessionEntryPublicationSource;
@@ -245,7 +249,6 @@ export type SessionEntryPublicationRecord = {
       sharingChange: "changed" | "unchanged";
       previous?: Pick<SessionEntry, "sessionId" | "lifecycleRevision">;
       prepared: PreparedSessionEntryChanges;
-      /** Row delivery rechecks and folds synchronous writes made by earlier listeners. */
       readCurrent?: (sessionKey: string) =>
         | {
             entry?: SessionEntry;
@@ -264,15 +267,12 @@ export type PendingSessionEntryPublication = {
   superseded: Set<string>;
   membershipInvalidated: Set<string>;
   sharingUnchanged: Set<string>;
-  /** Planned metadata under the writer lock; matching fields survive COMMIT or rollback. */
   entryPostimages?: ReadonlyMap<string, SessionEntry>;
   fullEntryPostimages?: ReadonlyMap<string, SessionEntry>;
-  /** An undefined value records a participant command with no projection change. */
   participantProjections?: ReadonlyMap<
     string,
     Pick<InternalSessionEntry, "participants" | "participantCount"> | undefined
   >;
-  /** Keys whose committed sessionId and lifecycleRevision are unchanged by this publication. */
   generationUnchanged: Set<string>;
   settled: boolean;
   completion: Promise<void>;

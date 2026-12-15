@@ -25,7 +25,6 @@ export function captureRemoteModelCatalogWorkerTransfer(
     return null;
   }
   const publication = startupPublication();
-  // Only the publisher's exact object owns these bytes. Independent scoped snapshots travel as-is.
   return publication?.catalog === catalog && publication.bytes
     ? {
         sourceUrl: catalog.sourceUrl,
@@ -42,7 +41,6 @@ export function decodeRemoteModelCatalogWorkerBytes(
   return JSON.parse(Buffer.from(bytes).toString("utf8")) as ActiveRemoteModelCatalog;
 }
 
-/** Workers inherit shared bytes; only catalog readers materialize the snapshot. */
 export function readRemoteModelCatalogStartupPublication(
   match?: CatalogIdentity,
 ): ActiveRemoteModelCatalog | null | undefined {
@@ -52,7 +50,6 @@ export function readRemoteModelCatalogStartupPublication(
     (match &&
       (publication.sourceUrl !== match.sourceUrl || publication.revision !== match.revision))
   ) {
-    // The worker can outlive the publication it inherited. Leave unrelated bytes untouched.
     return undefined;
   }
   if (publication.catalog !== undefined) {
@@ -61,8 +58,6 @@ export function readRemoteModelCatalogStartupPublication(
   const catalog = publication.bytes
     ? decodeRemoteModelCatalogWorkerBytes(publication.bytes.buffer)
     : null;
-  // Non-enumerable data stays local, including when this worker spawns another.
-  // All source/built copies in this isolate share the publication's exact identity.
   Object.defineProperty(publication, "catalog", { value: catalog });
   return catalog;
 }
@@ -72,12 +67,11 @@ export function publishRemoteModelCatalogStartupPublication(
 ): void {
   let bytes: Publication["bytes"] = null;
   if (catalog !== null) {
-    const encoded = Buffer.from(JSON.stringify(catalog));
-    bytes = new Uint8Array(new SharedArrayBuffer(encoded.byteLength));
-    bytes.set(encoded);
+    const json = JSON.stringify(catalog);
+    bytes = new Uint8Array(new SharedArrayBuffer(Buffer.byteLength(json)));
+    new TextEncoder().encodeInto(json, bytes);
   }
   const publication = { bytes, sourceUrl: catalog?.sourceUrl, revision: catalog?.revision };
-  // Preserve the publisher's identity for compare-and-publish and scoped readers.
   Object.defineProperty(publication, "catalog", { value: catalog });
   setEnvironmentData(STARTUP_SNAPSHOT_KEY, publication);
 }

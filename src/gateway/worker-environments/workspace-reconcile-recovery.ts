@@ -14,7 +14,7 @@ import {
   stagedInputPathDirectory,
 } from "../../media/staged-inputs.js";
 import { openCommandStdinFile } from "../../process/command-stdin-file.js";
-import { runCommandBuffered, runCommandWithTimeout, runExec } from "../../process/exec.js";
+import { runCommandWithTimeout, runExec } from "../../process/exec.js";
 import { WorkspaceResultLimitError } from "./workspace-inventory-limits.js";
 import { sameEntry } from "./workspace-manifest-comparison.js";
 import type {
@@ -87,7 +87,6 @@ async function writeRawWorkspaceTree(params: {
   entries: readonly WorkerWorkspaceManifestEntry[];
   source: WorkspaceManifestValueInputs["workspace.manifest.tree-input"]["source"];
 }): Promise<string> {
-  // A working-tree/index snapshot would apply user encodings and clean filters.
   const root = params.repositoryRoot;
   const ref = `refs/heads/openclaw-snapshot-${randomBytes(16).toString("hex")}`;
   const inputPath = path.join(root, ".git", "snapshot-input");
@@ -105,68 +104,72 @@ async function writeRawWorkspaceTree(params: {
   }
 }
 
-export async function readWorkspacePatch(
-  root: string,
-  baseTree: string,
-  currentTree: string,
-): Promise<Uint8Array<ArrayBuffer>> {
-  const patchPath = path.join(root, ".git", "workspace.patch");
-  const output = await fs.open(patchPath, "wx", 0o600);
+async function writeWorkspaceGitOutput(params: {
+  root: string;
+  args: string[];
+  outputPath: string;
+  maxBytes: number;
+  limitError: string;
+  input?: Uint8Array;
+}) {
+  const output = await fs.open(params.outputPath, "wx", 0o600);
   let bytes = 0;
   let limitExceeded = false;
   try {
-    const diff = await runCommandWithTimeout(
-      [
-        "git",
-        "-C",
-        root,
-        "diff",
-        "--binary",
-        "--full-index",
-        "--no-renames",
-        baseTree,
-        currentTree,
-        "--",
-      ],
-      {
-        timeoutMs: PATCH_TIMEOUT_MS,
-        killProcessTree: true,
-        outputCapture: { stdout: "discard", stderr: "head" },
-        maxOutputBytes: { stdout: MAX_RECONCILIATION_TOTAL_BYTES, stderr: 1024 * 1024 },
-        terminateOnOutputLimit: true,
-        onOutputChunk: (chunk, stream) => {
-          if (stream !== "stdout") {
-            return true;
-          }
-          if (bytes + chunk.byteLength > MAX_RECONCILIATION_TOTAL_BYTES) {
-            limitExceeded = true;
-            return false;
-          }
-          // The observer is synchronous: finish each bounded write before accepting
-          // more output, and join Git before closing its destination.
-          let offset = 0;
-          while (offset < chunk.byteLength) {
-            const written = fsSync.writeSync(output.fd, chunk, offset, chunk.byteLength - offset);
-            if (written === 0) {
-              throw new Error("Cloud workspace patch write made no progress");
-            }
-            offset += written;
-          }
-          bytes += chunk.byteLength;
+    const result = await runCommandWithTimeout(["git", "-C", params.root, ...params.args], {
+      input: params.input,
+      timeoutMs: PATCH_TIMEOUT_MS,
+      killProcessTree: true,
+      outputCapture: { stdout: "discard", stderr: "head" },
+      maxOutputBytes: { stdout: params.maxBytes, stderr: 1024 * 1024 },
+      terminateOnOutputLimit: true,
+      onOutputChunk: (chunk, stream) => {
+        if (stream !== "stdout") {
           return true;
-        },
+        }
+        if (bytes + chunk.byteLength > params.maxBytes) {
+          limitExceeded = true;
+          return false;
+        }
+        let offset = 0;
+        while (offset < chunk.byteLength) {
+          const written = fsSync.writeSync(output.fd, chunk, offset, chunk.byteLength - offset);
+          if (written === 0) {
+            throw new Error("Cloud workspace Git output write made no progress");
+          }
+          offset += written;
+        }
+        bytes += chunk.byteLength;
+        return true;
       },
-    );
+    });
     if (limitExceeded) {
-      throw new WorkspaceResultLimitError("Cloud workspace patch exceeds its byte limit");
+      throw new WorkspaceResultLimitError(params.limitError);
     }
-    if (diff.termination !== "exit" || diff.code !== 0) {
-      throw new Error(diff.stderr.trim() || "git diff failed");
+    if (result.termination !== "exit" || result.code !== 0) {
+      throw new Error(result.stderr.trim() || `git ${params.args[0]} failed`);
     }
   } finally {
     await output.close();
   }
-  return ownedWorkerBytes(await fs.readFile(patchPath));
+}
+
+async function writeWorkspacePatch(root: string, baseTree: string, currentTree: string) {
+  const outputPath = path.join(root, ".git", "workspace.patch");
+  await writeWorkspaceGitOutput({
+    root,
+    args: ["diff", "--binary", "--full-index", "--no-renames", baseTree, currentTree, "--"],
+    outputPath,
+    maxBytes: MAX_RECONCILIATION_TOTAL_BYTES,
+    limitError: "Cloud workspace patch exceeds its byte limit",
+  });
+  return outputPath;
+}
+
+export async function readWorkspacePatch(root: string, baseTree: string, currentTree: string) {
+  return ownedWorkerBytes(
+    await fs.readFile(await writeWorkspacePatch(root, baseTree, currentTree)),
+  );
 }
 
 export async function createWorkspacePatch(params: {
@@ -180,8 +183,6 @@ export async function createWorkspacePatch(params: {
     path.join(resolvePreferredOpenClawTmpDir(), "openclaw-workspace-patch-"),
   );
   try {
-    // Rollback journals have a fixed SHA-1 object-id contract. Do not inherit
-    // user or process defaults that can switch temporary repositories to SHA-256.
     await requireGit(temporary, ["init", "--quiet", "--object-format=sha1"]);
     let bytes = 0;
     for (const entry of params.baseEntries) {
@@ -202,43 +203,32 @@ export async function createWorkspacePatch(params: {
       entries: params.baseEntries,
       source: { root: params.root },
     });
-    const packed = await runCommandBuffered(
-      ["git", "-C", temporary, "pack-objects", "--stdout", "--revs"],
-      {
-        input: Buffer.from(`${baseTree}\n`),
-        timeoutMs: PATCH_TIMEOUT_MS,
-        maxOutputBytes: {
-          stdout: MAX_RECONCILIATION_PACK_BYTES + 1,
-          stderr: 1024 * 1024,
-        },
-      },
-    );
-    if (packed.stdout.byteLength > MAX_RECONCILIATION_PACK_BYTES) {
-      throw new WorkspaceResultLimitError(
-        "Cloud workspace recovery snapshot exceeds its byte limit",
-      );
-    }
-    if (packed.termination !== "exit" || packed.code !== 0) {
-      throw new Error(packed.stderr.toString("utf8").trim() || "git pack-objects failed");
-    }
-    const snapshot = {
-      baseTree,
-      basePack: ownedWorkerBytes(packed.stdout),
-      // Publication consumes this copy; rollback retains the original pack through acceptance.
-      publicationPack: params.publicationCopy ? new Uint8Array(packed.stdout) : undefined,
-      basePackSha256: createHash("sha256").update(packed.stdout).digest("hex"),
-    };
-    // Directory-only and fully conflicted reconciliations share the empty tree.
-    if (params.baseEntries.length === 0 && params.appliedEntries.length === 0) {
-      return { ...snapshot, patch: new Uint8Array() };
-    }
-    const appliedTree = await writeRawWorkspaceTree({
-      repositoryRoot: temporary,
-      entries: params.appliedEntries,
-      source: { root: params.stagingRoot },
+    const packPath = path.join(temporary, "base.pack");
+    await writeWorkspaceGitOutput({
+      root: temporary,
+      args: ["pack-objects", "--stdout", "--revs"],
+      input: Buffer.from(`${baseTree}\n`),
+      outputPath: packPath,
+      maxBytes: MAX_RECONCILIATION_PACK_BYTES,
+      limitError: "Cloud workspace recovery snapshot exceeds its byte limit",
     });
-    const patch = await readWorkspacePatch(temporary, baseTree, appliedTree);
-    return { ...snapshot, patch };
+    let patch = new Uint8Array();
+    if (params.baseEntries.length > 0 || params.appliedEntries.length > 0) {
+      const appliedTree = await writeRawWorkspaceTree({
+        repositoryRoot: temporary,
+        entries: params.appliedEntries,
+        source: { root: params.stagingRoot },
+      });
+      patch = await readWorkspacePatch(temporary, baseTree, appliedTree);
+    }
+    const basePack = ownedWorkerBytes(await fs.readFile(packPath));
+    return {
+      baseTree,
+      basePack,
+      publicationPack: params.publicationCopy ? basePack : undefined,
+      basePackSha256: createHash("sha256").update(basePack).digest("hex"),
+      patch,
+    };
   } finally {
     await fs.rm(temporary, { recursive: true, force: true });
   }
@@ -252,9 +242,6 @@ export async function applyWorkspacePatch(params: {
   if (params.patch.byteLength === 0) {
     return;
   }
-  // Run no-index with discovery disabled so workspace .gitattributes and
-  // repository filters cannot reinterpret authenticated bytes. Disable inherited
-  // autocrlf too: no-index still runs Git's working-tree newline conversion.
   const temporary = await fs.mkdtemp(
     path.join(resolvePreferredOpenClawTmpDir(), "openclaw-no-git-"),
   );
@@ -308,8 +295,6 @@ async function createWorkspaceRecoveryPatch(params: WorkspaceRecoveryContext): P
         const baseEntry = baseByPath.get(entryPath);
         const appliedEntry = appliedByPath.get(entryPath);
         if (baseEntry && appliedEntry) {
-          // A missing replacement path is ambiguous: Git may have removed the
-          // old entry mid-apply, or the user may have deleted it afterward.
           throw workspaceRecoveryConflict(entryPath);
         }
         continue;
@@ -371,7 +356,6 @@ async function assertWorkspaceRecoveryBase(params: WorkspaceRecoveryContext): Pr
   const appliedEntries = params.journal.appliedEntries;
   await assertWorkspaceMatchesManifest({
     root: params.root,
-    manifest: { version: 1, baseCommit: null, entries: params.journal.baseEntries },
     entries: baseEntries,
   });
   const baseDirectoryPaths = new Set(params.journal.baseDirectories ?? []);
@@ -542,8 +526,6 @@ export async function recoverWorkerWorkspaceReconciliation(params: {
   const retained = buildCacheInputPaths(params.buildCacheInputs);
   const journalEntries = [...params.journal.baseEntries, ...params.journal.appliedEntries];
   const stagedInputDirectories = stagedInputDirectoriesFromEntries(journalEntries);
-  // A delta omits unchanged markers; changed markers may instead be in the journal
-  // while their live file is absent during recovery. Both bind the same producer bytes.
   const journalPaths = [
     ...journalEntries.map((entry) => entry.path),
     ...(params.journal.baseDirectories ?? []),
@@ -597,9 +579,7 @@ export async function recoverWorkerWorkspaceReconciliation(params: {
   try {
     await assertWorkspaceRecoveryBase(recovery);
     return;
-  } catch {
-    // The journal may be persisted before, during, or after the multi-file apply.
-  }
+  } catch {}
   await assertWorkspaceRecoveryDirectoriesRecoverable(recovery);
   const recoveryPatch = await createWorkspaceRecoveryPatch(recovery);
   await prepareNonDirectoryTargets(

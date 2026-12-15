@@ -22,7 +22,6 @@ suite.define(() => {
   it.each(["before", "main", "bookmark"])("cold required worker chat: %s", async (route) => {
     await suite.withPage({ locale: "en-US", serviceWorkers: "block" }, async ({ page }) => {
       const sessionKey = route === "bookmark" ? "agent:main:saved-worker" : "agent:main:main";
-      // Backend projection is covered by chat-metadata-runtime.required-worker.test.ts.
       const models: ModelCatalogEntry[] = route === "before" ? hostModels : [model];
       const gateway = await installMockGateway(page, {
         subscriptionInitialHistory: false,

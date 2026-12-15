@@ -1,4 +1,3 @@
-// Slack plugin module owns authenticated installation identity state.
 import { normalizeAccountId } from "openclaw/plugin-sdk/account-resolution";
 import { resolveGlobalMap } from "openclaw/plugin-sdk/global-singleton";
 
@@ -55,7 +54,6 @@ export function getSlackInstallationTeamId(accountId: string): string | undefine
   return state?.kind === "workspace" ? state.teamId : undefined;
 }
 
-/** Retain the authenticated monitor owner, not just its current installation label. */
 export function captureSlackWorkspaceInstallation(accountId: string) {
   const key = normalizeAccountId(accountId);
   const captured = slackInstallationStates.get(key);

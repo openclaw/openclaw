@@ -1,5 +1,3 @@
-// Live subagent announce E2E tests exercise real gateway, session, and provider
-// flows for subagent completion delivery.
 import { randomBytes, randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
