@@ -3,6 +3,7 @@ import { getGatewayToolCallerIdentity } from "../../agents/tools/gateway-caller-
 import { selectLiveRuntimeConfig } from "../../config/runtime-snapshot.js";
 import {
   getActiveAgentRunDelegatedAuthority,
+  isAgentRunApprovalAuthorityToolCancelled,
   validateAgentRunDelegatedAuthority,
 } from "../../infra/agent-run-registry.js";
 import type { ExecApprovalDecision } from "../../infra/exec-approvals.js";
@@ -204,6 +205,8 @@ export async function prepareDelegatedSystemAgentApproval(params: {
   // checked separately by assertApprovalCurrent.
   const isApprovalCancelled = (): boolean =>
     callerIdentity?.approvalSignals?.some((signal) => signal.aborted) === true ||
+    (trustedAgentRuntime !== undefined &&
+      isAgentRunApprovalAuthorityToolCancelled(trustedAgentRuntime.delegatedAuthority)) ||
     (approvalRunId !== undefined &&
       params.context.chatRunState?.hasAbortMarker?.(approvalRunId) === true);
   // Admission still requires live run authority: a decision may only be taken while the

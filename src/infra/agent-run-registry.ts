@@ -481,10 +481,34 @@ export function claimAgentRunApprovalAuthority(
   if (!context?.delegatedAuthority || !validateAgentRunDelegatedAuthority(parent)) {
     throw new Error("The approval scope ended. Start a new turn to retry.");
   }
-  const leases = (context.approvalLeases ??= new AgentRunApprovalLeases((authority, reason) =>
-    notifyDelegatedAuthorityClosed(state, authority, reason),
+  const leases = (context.approvalLeases ??= new AgentRunApprovalLeases(
+    (authority, reason) => notifyDelegatedAuthorityClosed(state, authority, reason),
+    (authority) => {
+      const cancelled = (state.toolCancelledApprovalClaimIds ??= new Set());
+      cancelled.add(authority.claimId);
+      if (cancelled.size > 256) {
+        const oldest = cancelled.values().next().value;
+        if (oldest !== undefined) {
+          cancelled.delete(oldest);
+        }
+      }
+    },
   ));
   return leases.claim(context.delegatedAuthority, parent, inputSignals);
+}
+
+export function isAgentRunApprovalAuthorityToolCancelled(
+  authority: AgentRunDelegatedAuthority,
+): boolean {
+  const state = getAgentRunRegistryState();
+  if (state.toolCancelledApprovalClaimIds?.has(authority.claimId)) {
+    return true;
+  }
+  return (
+    state.contexts
+      .get(authority.operationalRunInstance.runId)
+      ?.approvalLeases?.isSignalAborted(authority.claimId) === true
+  );
 }
 
 export function releaseAgentRunDelegatedAuthority(authority: AgentRunDelegatedAuthority): boolean {
@@ -745,6 +769,7 @@ export function resetAgentRunRegistryForTest(): void {
   resetAgentRunUsageForTest();
   state.contexts.clear();
   state.owners.clear();
+  state.toolCancelledApprovalClaimIds?.clear();
   state.queuedRunContextLeases = undefined;
   if (hadRunContexts) {
     bumpAgentRunIndexVersion();

@@ -97,6 +97,8 @@ export type AgentRunRegistryState = {
   delegatedAuthorityClosedHandlers?: Set<
     (authority: AgentRunDelegatedAuthority, approvalReason?: AgentRunApprovalClosureReason) => void
   >;
+  /** Claims whose bound tool signal fired, retained so an admitted write cannot outlive its call. */
+  toolCancelledApprovalClaimIds?: Set<string>;
   version: number;
 };
 
