@@ -77,11 +77,11 @@ export function restoreResponsesReasoningState(
   model: Model,
   identity: ReplayIdentity | undefined,
   request: ResponsesContinuationRequest,
-): ResponsesContinuationRequest {
+) {
   const latest = context.messages.findLast((message) => message.role === "assistant");
   const state = latest ? readResponsesInputReplayState(latest)?.reasoning : undefined;
   if (!isRecord(state)) {
-    return request;
+    return undefined;
   }
   const { effort, inputLength, outputLength, controls, prefixHash, requestHash } = state;
   if (
@@ -104,7 +104,7 @@ export function restoreResponsesReasoningState(
     controls.length > inputLength ||
     inputLength + outputLength > request.input.length + controls.length
   ) {
-    return request;
+    return undefined;
   }
   const previousInput = request.input.slice(0, inputLength - controls.length);
   let lastIndex = -1;
@@ -117,7 +117,7 @@ export function restoreResponsesReasoningState(
       control.index > previousInput.length ||
       !isConfigurationUpdate(control.item)
     ) {
-      return request;
+      return undefined;
     }
     previousInput.splice(control.index, 0, control.item);
     lastIndex = control.index;
@@ -128,7 +128,7 @@ export function restoreResponsesReasoningState(
     input: previousInput,
   };
   if (responsesContinuationRequestFingerprint(previous) !== requestHash) {
-    return request;
+    return undefined;
   }
   const prepared = replayResponsesReasoningUpdates(previous, request, outputLength);
   if (
@@ -136,7 +136,7 @@ export function restoreResponsesReasoningState(
       (prepared.input ?? []).slice(0, inputLength + outputLength),
     ) !== prefixHash
   ) {
-    return request;
+    return undefined;
   }
-  return prepared;
+  return { request: prepared, baselineLength: inputLength + outputLength };
 }

@@ -343,10 +343,11 @@ function createResponsesTransportExecutor(config: {
               request,
               restoreRequest,
             });
-            fullHistory = continuationClaim?.fullRequest;
-            baselineLength = continuationClaim?.baselineLength;
+            const restored = continuationClaim ? undefined : restoreRequest();
+            fullHistory = continuationClaim?.fullRequest ?? restored?.request;
+            baselineLength = continuationClaim?.baselineLength ?? restored?.baselineLength;
             // SAFETY: Restoration preserves SDK parameters and adds validated reasoning input controls.
-            params = (continuationClaim?.fullRequest ?? restoreRequest()) as typeof params;
+            params = (fullHistory ?? params) as typeof params;
           } else if (source) {
             const chained = readOpenAIResponsesHttpContinuation({
               ...identity,

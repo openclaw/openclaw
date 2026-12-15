@@ -501,7 +501,12 @@ export function recoverResponsesHistory(
   baselineLength: number | undefined,
 ) {
   const input = rebuilt.input;
-  if (!Array.isArray(original) || !Array.isArray(input) || !Array.isArray(previous.input)) {
+  if (
+    baselineLength === undefined ||
+    !Array.isArray(original) ||
+    !Array.isArray(input) ||
+    !Array.isArray(previous.input)
+  ) {
     return rebuilt;
   }
   let baseline = previous.input.slice(0, baselineLength);
@@ -1101,7 +1106,9 @@ export function claimOpenAIResponsesHttpContinuation(
   params: HttpContinuationIdentity & {
     scope: ProviderStateScope;
     request: ResponsesContinuationRequest;
-    restoreRequest?: () => ResponsesContinuationRequest;
+    restoreRequest?: () =>
+      | { request: ResponsesContinuationRequest; baselineLength: number }
+      | undefined;
   },
 ) {
   const { sessionId } = params.scope;
@@ -1114,7 +1121,8 @@ export function claimOpenAIResponsesHttpContinuation(
   if (previous) {
     deleteHttpContinuationIfOwned(key, previous);
   }
-  const request = previous ? params.request : (params.restoreRequest?.() ?? params.request);
+  const restored = previous ? undefined : params.restoreRequest?.();
+  const request = restored?.request ?? params.request;
   const resolved = resolveResponsesContinuationRequest(previous?.state, request);
   const fullRequest = resolved.fullRequest ?? request;
   const continuationRequest = params.request.store === false ? fullRequest : resolved.request;
@@ -1123,7 +1131,7 @@ export function claimOpenAIResponsesHttpContinuation(
   return {
     request: continuationRequest,
     fullRequest,
-    baselineLength: resolved.baselineLength,
+    baselineLength: resolved.baselineLength ?? restored?.baselineLength,
     commit: (
       effectiveRequest: ResponsesContinuationRequest,
       response: ContinuationResponse,

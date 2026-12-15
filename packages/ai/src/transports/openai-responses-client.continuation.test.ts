@@ -1671,52 +1671,89 @@ describe("native OpenAI Responses SSE continuation", () => {
     });
   });
 
-  it("restores effort changes after a runtime update but rejects edited transcripts", async () => {
-    vi.useFakeTimers();
-    const messages: Context["messages"] = [];
-    async function send(host: string, reasoningEffort: "low" | "high" | "medium") {
-      const systemPrompt = `Shared instructions.${SYSTEM_PROMPT_RELOCATABLE_BOUNDARY}Runtime: host=${host}${SYSTEM_PROMPT_RELOCATABLE_BOUNDARY_END}`;
-      sseState.outcomes.push(sdkCompletion(`resp_${messages.length}`, "answer"));
-      const transcript = JSON.stringify(messages);
-      const answer = await run(
-        { messages: JSON.parse(transcript), systemPrompt },
-        {
-          transport: "websocket-cached",
-          reasoningEffort,
-          onPayload: (payload) => ({ ...payload, store: false }),
-        },
-        astra,
+  it.each(["sse", "websocket-cached"] as const)(
+    "restores effort changes through %s item recovery but rejects edited transcripts",
+    async (transport) => {
+      vi.useFakeTimers();
+      const messages: Context["messages"] = [];
+      async function send(host: string, reasoningEffort: "low" | "high" | "medium") {
+        const systemPrompt = `Shared instructions.${SYSTEM_PROMPT_RELOCATABLE_BOUNDARY}Runtime: host=${host}${SYSTEM_PROMPT_RELOCATABLE_BOUNDARY_END}`;
+        sseState.outcomes.push(sdkCompletion(`resp_${messages.length}`, "answer"));
+        const transcript = JSON.stringify(messages);
+        const answer = await run(
+          { messages: JSON.parse(transcript), systemPrompt },
+          {
+            transport,
+            reasoningEffort,
+            onPayload: (payload) => {
+              if (sseState.requests.length === 4 && Array.isArray(payload.input)) {
+                return {
+                  ...payload,
+                  store: transport === "sse",
+                  input: [...payload.input.slice(0, -1), { role: "user", content: "retry edit" }],
+                };
+              }
+              return { ...payload, store: transport === "sse" };
+            },
+          },
+          astra,
+        );
+        expect(answer.stopReason).toBe("stop");
+        return answer;
+      }
+      messages.push(userMessage("first", 1));
+      messages.push(await send("alpha", "low"), userMessage("second", 2));
+      messages.push(await send("beta", "low"), userMessage("third", 3));
+      messages.push(await send("beta", "high"), userMessage("fourth", 4));
+      expect(sseState.requests[2]).toHaveProperty("previous_response_id", "resp_3");
+      vi.advanceTimersByTime(91 * 60 * 1000);
+      sseState.outcomes.push(
+        sdkEvents({
+          type: "response.failed",
+          response: {
+            id: "resp_rejected",
+            status: "failed",
+            error: {
+              code: "item_conflict",
+              message: "Item already exists with different content.",
+            },
+          },
+        }),
       );
-      expect(answer.stopReason).toBe("stop");
-      return answer;
-    }
-    messages.push(userMessage("first", 1));
-    messages.push(await send("alpha", "low"), userMessage("second", 2));
-    messages.push(await send("beta", "low"), userMessage("third", 3));
-    messages.push(await send("beta", "high"), userMessage("fourth", 4));
-    expect(sseState.requests[2]).toHaveProperty("previous_response_id", "resp_3");
-    vi.advanceTimersByTime(5 * 60 * 1000 + 1);
-    await send("beta", "medium");
-    const restored = sseState.requests[3];
-    expect(restored).not.toHaveProperty("previous_response_id");
-    expect(restored?.reasoning).toMatchObject({ effort: "low" });
-    expect(restored?.input).toMatchObject([
-      { role: "user" },
-      { role: "assistant" },
-      { role: "user" },
-      { role: "assistant" },
-      { type: "configuration_update", reasoning: { effort: "high" } },
-      { role: "user" },
-      { role: "assistant" },
-      { type: "configuration_update", reasoning: { effort: "medium" } },
-      { role: "user" },
-    ]);
-    messages[0] = userMessage("edited", 1);
-    vi.advanceTimersByTime(5 * 60 * 1000 + 1);
-    await send("beta", "medium");
-    expect(sseState.requests[4]?.reasoning).toMatchObject({ effort: "medium" });
-    expect(sseState.requests[4]?.input).toHaveLength(7);
-  });
+      await send("beta", "medium");
+      const restored = sseState.requests[3];
+      expect(restored).not.toHaveProperty("previous_response_id");
+      expect(restored?.reasoning).toMatchObject({ effort: "low" });
+      expect(restored?.input).toMatchObject([
+        { role: "user" },
+        { role: "assistant" },
+        { role: "user" },
+        { role: "assistant" },
+        { type: "configuration_update", reasoning: { effort: "high" } },
+        { role: "user" },
+        { role: "assistant" },
+        { type: "configuration_update", reasoning: { effort: "medium" } },
+        { role: "user" },
+      ]);
+      const retry = sseState.requests[4];
+      expect(retry?.reasoning).toMatchObject({ effort: "low" });
+      expect(retry?.input).toContainEqual({
+        type: "configuration_update",
+        reasoning: { effort: "high" },
+      });
+      expect(retry?.input).toContainEqual({
+        type: "configuration_update",
+        reasoning: { effort: "medium" },
+      });
+      expect(retry?.input).toContainEqual({ role: "user", content: "retry edit" });
+      messages[0] = userMessage("edited", 1);
+      cleanupSessionResources();
+      vi.advanceTimersByTime(91 * 60 * 1000);
+      await send("beta", "medium");
+      expect(sseState.requests[5]?.reasoning).toMatchObject({ effort: "medium" });
+      expect(sseState.requests[5]?.input).toHaveLength(7);
+    },
+  );
 
   it.each([{ transport: "websocket-cached", reset: "expiry" }] as const)(
     "preserves effort controls through $transport $reset and transcript reload",

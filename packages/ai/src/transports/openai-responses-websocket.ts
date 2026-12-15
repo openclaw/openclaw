@@ -340,7 +340,9 @@ function readServerEvent(
 export function createOpenAIResponsesWebSocketStream(params: {
   client: OpenAI;
   request: Record<string, unknown>;
-  restoreRequest?: (request: ResponsesContinuationRequest) => ResponsesContinuationRequest;
+  restoreRequest?: (
+    request: ResponsesContinuationRequest,
+  ) => { request: ResponsesContinuationRequest; baselineLength: number } | undefined;
   mode: OpenAIResponsesWebSocketMode;
   providerState?: ProviderStateScope;
   headers?: ModelRequestHeaders;
@@ -394,8 +396,10 @@ export function createOpenAIResponsesWebSocketStream(params: {
       lease.entry.continuation = undefined;
       prepared = resolveResponsesContinuationRequest(continuation, fullRequest, steeringMode);
     } else {
-      fullRequest = params.restoreRequest?.(fullRequest) ?? fullRequest;
+      const restored = params.restoreRequest?.(fullRequest);
+      fullRequest = restored?.request ?? fullRequest;
       prepared = {
+        baselineLength: restored?.baselineLength,
         request: fullRequest,
         continuationStatus: lease.entry ? "no_previous_response" : "socket_not_cached",
       };
