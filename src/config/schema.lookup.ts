@@ -13,6 +13,7 @@ import {
   lookupSchemaType,
   mergeLookupProjections,
   resolveLookupSchemaNode,
+  type LookupExpansionBudget,
   type LookupSchemaNode,
 } from "./schema.lookup-refs.js";
 import {
@@ -102,10 +103,11 @@ function findLookupChild<T>(
   resolveChild: (child: unknown) => T | null,
   resolveVariants: (variants: JsonSchemaObject[]) => T | null,
   resolveMatches: (matches: unknown[]) => T | null = ([first]) => resolveChild(first),
+  arrayItem?: boolean,
 ): T | null {
-  const properties = schema.properties;
+  const properties = arrayItem ? undefined : schema.properties;
   const matches = properties && Object.hasOwn(properties, segment) ? [properties[segment]] : [];
-  for (const [pattern, child] of Object.entries(schema.patternProperties ?? {})) {
+  for (const [pattern, child] of Object.entries((!arrayItem && schema.patternProperties) || {})) {
     try {
       if (new RegExp(pattern).test(segment)) {
         matches.push(child);
@@ -117,7 +119,7 @@ function findLookupChild<T>(
   }
 
   const itemIndex = parseConfigPathArrayIndex(segment);
-  const items = resolveItemsSchema(schema, itemIndex);
+  const items = arrayItem === false ? null : resolveItemsSchema(schema, itemIndex);
   if ((segment === "*" || itemIndex !== undefined) && items) {
     return resolveChild(items);
   }
@@ -134,7 +136,11 @@ function findLookupChild<T>(
     return resolved;
   }
 
-  if (schema.additionalProperties && typeof schema.additionalProperties === "object") {
+  if (
+    !arrayItem &&
+    schema.additionalProperties &&
+    typeof schema.additionalProperties === "object"
+  ) {
     return resolveChild(schema.additionalProperties);
   }
 
@@ -147,19 +153,75 @@ function declaresLookupProperty(node: LookupSchemaNode, segment: string): boolea
   );
 }
 
-function closesLookupProperty(node: LookupSchemaNode, segment: string): boolean {
+// Object keywords constrain object keys, and `items` constrains array elements.
+// An index or `*` is read as an array item when a conjunct declares `items` and
+// no conjunct's type rules out arrays, and as an object key when a conjunct's
+// type does. Otherwise, lookup checks both.
+function readsLookupArrayItem(node: LookupSchemaNode, segment: string): boolean | undefined {
+  if (segment !== "*" && parseConfigPathArrayIndex(segment) === undefined) {
+    return undefined;
+  }
+  if (node.parts.some(({ schema }) => schema.type && ![schema.type].flat().includes("array"))) {
+    return false;
+  }
+  return node.parts.some(({ schema }) => resolveItemsSchema(schema)) || undefined;
+}
+
+// An `additionalProperties: false` conjunct does not close an index or `*` segment
+// that a conjunct can read as an array item, directly or through nested union
+// branches, unless any conjunct's type rules out arrays.
+function readsLookupItemsThroughUnions(
+  node: LookupSchemaNode,
+  segment: string,
+  budget: LookupExpansionBudget,
+  seen = new Set<JsonSchemaObject>(),
+): boolean {
+  const itemIndex = parseConfigPathArrayIndex(segment);
+  if (
+    (segment !== "*" && itemIndex === undefined) ||
+    seen.has(node.identity) ||
+    readsLookupArrayItem(node, segment) === false
+  ) {
+    return false;
+  }
+  const visited = new Set(seen).add(node.identity);
+  return node.parts.some(
+    ({ schema, referenceRoot }) =>
+      resolveItemsSchema(schema, itemIndex) !== null ||
+      LOOKUP_SCHEMA_COMPOSITION_KEYS.some((key) =>
+        schema[key]?.some((branch) => {
+          const branchNode = resolveLookupSchemaNode(branch, referenceRoot, budget);
+          return (
+            branchNode !== null &&
+            readsLookupItemsThroughUnions(branchNode, segment, budget, visited)
+          );
+        }),
+      ),
+  );
+}
+
+function closesLookupProperty(
+  node: LookupSchemaNode,
+  segment: string,
+  budget: LookupExpansionBudget,
+  arrayItem = readsLookupArrayItem(node, segment),
+): boolean {
   return (
     lookupSchemaRejectsAll(node) ||
-    node.parts.some(
-      ({ schema }) =>
-        schema.additionalProperties === false &&
-        !findLookupChild(
-          schema,
-          segment,
-          () => true,
-          () => null,
-        ),
-    )
+    (!arrayItem &&
+      node.parts.some(
+        ({ schema }) =>
+          schema.additionalProperties === false &&
+          !findLookupChild(
+            schema,
+            segment,
+            () => true,
+            () => null,
+            undefined,
+            arrayItem,
+          ),
+      ) &&
+      !readsLookupItemsThroughUnions(node, segment, budget))
   );
 }
 
@@ -168,11 +230,13 @@ function resolveLookupChildNode(
   segment: string,
   seen = new Set<JsonSchemaObject>(),
   budget = createLookupExpansionBudget(),
+  inArrayItem?: boolean,
 ): LookupSchemaNode | null {
   if (seen.has(node.identity) || lookupSchemaRejectsAll(node)) {
     return null;
   }
   const visited = new Set(seen).add(node.identity);
+  const arrayItem = inArrayItem ?? readsLookupArrayItem(node, segment);
   let unresolved = false;
   const children = node.parts.map(({ schema, referenceRoot }) => {
     const resolveChild = (child: unknown) => {
@@ -191,12 +255,16 @@ function resolveLookupChildNode(
         let closed = branches.filter((branch: unknown) => branch === false).length;
         const resolveVariant = (variantNode: LookupSchemaNode | null) => {
           const resolved =
-            variantNode && resolveLookupChildNode(variantNode, segment, visited, budget);
+            variantNode && resolveLookupChildNode(variantNode, segment, visited, budget, arrayItem);
           if (resolved && lookupSchemaRejectsAll(resolved)) {
             forbidden.push(resolved);
             return null;
           }
-          if (!resolved && variantNode && closesLookupProperty(variantNode, segment)) {
+          if (
+            !resolved &&
+            variantNode &&
+            closesLookupProperty(variantNode, segment, budget, arrayItem)
+          ) {
             closed += 1;
           }
           return resolved;
@@ -221,10 +289,11 @@ function resolveLookupChildNode(
         return forbidden.length + closed === branches.length ? (forbidden[0] ?? null) : null;
       },
       (matches) => combineLookupSchemaNodes(matches.map(resolveChild)),
+      arrayItem,
     );
   });
   const child = unresolved ? null : combineLookupSchemaNodes(children);
-  return child && closesLookupProperty(node, segment)
+  return child && closesLookupProperty(node, segment, budget, arrayItem)
     ? { ...child, parts: [...child.parts, { schema: { not: {} }, referenceRoot: null }] }
     : child;
 }
@@ -390,6 +459,11 @@ export function classifyConfigSchemaPathSegment(
   return current ? classifyLookupChildSchema(current, segment, undefined, budget) : null;
 }
 
+// Boolean subschemas stay in projections: `true` becomes `{}` and `false` becomes `{ not: {} }`.
+function isLookupSubschema(value: unknown): boolean {
+  return typeof value === "boolean" || (value !== null && typeof value === "object");
+}
+
 function stripSchemaForLookup(
   node: LookupSchemaNode,
   nestedFormDepth = 0,
@@ -440,7 +514,7 @@ function stripSchemaForLookup(
   const { schema, referenceRoot } = part;
   const visited = new Set(seen).add(node.identity);
   const next: JsonSchemaNode = {};
-  const stripChild = (childSchema: JsonSchemaObject) => {
+  const stripChild = (childSchema: unknown) => {
     const remaining = referencedNodes.remaining;
     const child = resolveLookupSchemaNode(childSchema, referenceRoot, referencedNodes);
     const viaReference = insideReference || referencedNodes.remaining < remaining;
@@ -523,7 +597,7 @@ function stripSchemaForLookup(
   }
   if (Array.isArray(schema.items)) {
     next.items = schema.items.map(stripChild);
-  } else if (schema.items && typeof schema.items === "object") {
+  } else if (isLookupSubschema(schema.items)) {
     next.items = stripChild(schema.items);
   }
   if (nestedFormDepth <= LOOKUP_SCHEMA_NESTED_FORM_DEPTH) {
@@ -532,9 +606,7 @@ function stripSchemaForLookup(
       if (!Array.isArray(variants)) {
         continue;
       }
-      next[key] = variants
-        .filter((variant) => variant && typeof variant === "object")
-        .map(stripChild);
+      next[key] = variants.filter(isLookupSubschema).map(stripChild);
     }
   }
 
@@ -579,20 +651,21 @@ function buildLookupChildren(
   }
 
   const wildcardBudget = createLookupExpansionBudget();
+  const arrayItems = readsLookupArrayItem(node, "*") === true;
   const wildcards = node.parts.map(({ schema, referenceRoot }) => {
-    const wildcardSchema =
-      (schema.additionalProperties &&
-      typeof schema.additionalProperties === "object" &&
-      !Array.isArray(schema.additionalProperties)
+    const wildcardSchema = arrayItems
+      ? resolveItemsSchema(schema)
+      : schema.additionalProperties &&
+          typeof schema.additionalProperties === "object" &&
+          !Array.isArray(schema.additionalProperties)
         ? schema.additionalProperties
-        : null) ?? resolveItemsSchema(schema);
+        : null;
     return wildcardSchema
       ? resolveLookupSchemaNode(wildcardSchema, referenceRoot, wildcardBudget)
       : null;
   });
-  const closed = node.parts.some(
-    (part, index) => !wildcards[index] && part.schema.additionalProperties === false,
-  );
+  const closed =
+    !arrayItems && node.parts.some(({ schema }) => schema.additionalProperties === false);
   pushChild("*", closed ? null : combineLookupSchemaNodes(wildcards), false);
 
   return children;

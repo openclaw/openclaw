@@ -753,4 +753,88 @@ describe("plugin config schema lookup", () => {
     });
     expect(JSON.stringify(lookupConfigSchema(wide, "wide")).length).toBeLessThan(100_000);
   });
+
+  it("does not apply object keywords from another conjunct to array items", () => {
+    const strings = { type: "array", items: { type: "string" } };
+    const response = schemaResponse({
+      $defs: { strings },
+      properties: {
+        closed: { allOf: [strings, { additionalProperties: false }] },
+        record: { allOf: [strings, { additionalProperties: { type: "number" } }] },
+        pattern: { allOf: [strings, { patternProperties: { "^[0-9]+$": { type: "number" } } }] },
+        referenced: { $ref: "#/$defs/strings", additionalProperties: false },
+        nested: {
+          allOf: [{ anyOf: [strings, { type: "null" }] }, { additionalProperties: false }],
+        },
+        nestedRef: {
+          allOf: [
+            { oneOf: [{ type: "null" }, { $ref: "#/$defs/strings" }] },
+            { additionalProperties: false },
+          ],
+        },
+        keys: {
+          allOf: [
+            { type: "object", additionalProperties: { type: "string" } },
+            { additionalProperties: false },
+          ],
+        },
+        typed: {
+          allOf: [
+            { type: "object", additionalProperties: { type: "number" } },
+            { items: { type: "string" } },
+          ],
+        },
+      },
+    });
+
+    for (const path of ["closed", "record", "pattern", "referenced"]) {
+      expect(lookupConfigSchema(response, `${path}.0`)?.schema).toEqual({ type: "string" });
+      expect(lookupConfigSchema(response, `${path}.*`)?.schema).toEqual({ type: "string" });
+      expect(lookupConfigSchema(response, path)?.children).toEqual([
+        expect.objectContaining({ key: "*", type: "string" }),
+      ]);
+    }
+    for (const path of ["nested", "nestedRef"]) {
+      expect(lookupConfigSchema(response, `${path}.0`)?.schema).toEqual({ type: "string" });
+      expect(lookupConfigSchema(response, `${path}.*`)?.schema).toEqual({ type: "string" });
+    }
+    expect(lookupConfigSchema(response, "keys.0")?.schema).toEqual({ type: "string", not: {} });
+    expect(lookupConfigSchema(response, "keys")?.children).toEqual([]);
+    expect(lookupConfigSchema(response, "typed.0")?.schema).toEqual({ type: "number" });
+  });
+
+  it("keeps boolean subschemas in projected unions and items", () => {
+    const response = schemaResponse({
+      $defs: {
+        choice: { oneOf: [true, { type: "string" }] },
+        never: { allOf: [false, { type: "string" }] },
+        settings: {
+          type: "object",
+          properties: {
+            inline: { anyOf: [false, { type: "string" }] },
+            empty: { type: "array", items: false },
+          },
+        },
+      },
+      properties: {
+        referenced: { $ref: "#/$defs/choice" },
+        blocked: { $ref: "#/$defs/never" },
+        settings: { $ref: "#/$defs/settings" },
+      },
+    });
+
+    expect(lookupConfigSchema(response, "referenced")?.schema).toEqual({
+      oneOf: [{}, { type: "string" }],
+    });
+    expect(lookupConfigSchema(response, "settings.inline")?.schema).toEqual({
+      anyOf: [{ not: {} }, { type: "string" }],
+    });
+    expect(lookupConfigSchema(response, "blocked")?.schema).toEqual({
+      allOf: [{ not: {} }, { type: "string" }],
+    });
+    expect(lookupConfigSchema(response, "settings.empty")?.schema).toEqual({
+      type: "array",
+      items: { not: {} },
+    });
+  });
 });
