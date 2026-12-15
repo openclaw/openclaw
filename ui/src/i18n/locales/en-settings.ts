@@ -1170,6 +1170,11 @@ const enSettings = {
       saveFailed:
         "OpenClaw couldn’t confirm your cloud device settings were saved. Check what’s saved before trying again.",
       deleteFailed: "Couldn’t delete the profile. Reload the page and try again.",
+      poolNotStarted: "Saving the pool limit didn’t start. Try again.",
+      retentionNotStarted: "Saving the snapshot retention policy didn’t start. Try again.",
+      repositoryNotStarted: "Changing this repository’s default profile didn’t start. Try again.",
+      profileSaveNotStarted: "Saving the cloud device profile didn’t start. Try again.",
+      profileDeleteNotStarted: "Deleting {profile} didn’t start. Try again.",
     },
   },
   modelProviders: {
@@ -1365,7 +1370,8 @@ const enSettings = {
       outsideOrderHelp: "Learn more about including this key in Account priority",
       verified: "API key saved and verified.",
       checking: "Checking…",
-      checkFailed: "The provider didn’t accept this key. Enter a different one.",
+      checkFailed:
+        "OpenClaw couldn’t verify access with this key. Check the key and its permissions.",
       checkBillingFailed:
         "API key saved, but the account couldn’t be used. {reason} Check the provider’s billing or quota, then use Test access to try again.",
       checkInconclusive:

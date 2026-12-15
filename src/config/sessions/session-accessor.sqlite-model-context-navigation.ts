@@ -36,6 +36,7 @@ import type { ContextEntry } from "./session-model-context-window.js";
 import { SessionTranscriptColdError } from "./session-transcript-cold-error.js";
 import { sameSessionTranscriptContextVersion } from "./session-transcript-context-version.js";
 import type { SessionTranscriptContextVersion } from "./session-transcript-context-version.types.js";
+import type { TranscriptEntryAnchor } from "./transcript-entry-anchor.js";
 import { parseSessionTranscriptTreeEntry } from "./transcript-tree.js";
 
 export const MODEL_CONTEXT_PAYLOAD_BATCH_SIZE = 400;
@@ -49,14 +50,14 @@ function readCompactedModelContextPageSequences(
   database: Pick<OpenClawAgentDatabase, "db">,
   sessionId: string,
   prefixLength: number,
-  indexedSeq: number,
+  lastSeq: number,
   window: readonly { event_seq: number }[],
 ): number[] {
   const db = getActiveTranscriptKysely(database);
   const events = db
     .selectFrom("session_transcript_active_events")
     .where("session_id", "=", sessionId);
-  const maxPages = Math.floor(indexedSeq / MODEL_CONTEXT_PAGE_SIZE) + 1;
+  const maxPages = Math.floor(lastSeq / MODEL_CONTEXT_PAGE_SIZE) + 1;
   if (prefixLength <= maxPages) {
     const prefixPages = events
       .select((eb) => eb.fn.min<number>("event_seq").as("seq"))
@@ -68,7 +69,9 @@ function readCompactedModelContextPageSequences(
     ];
   }
 
-  const first = events.select((eb) => eb.fn.min<number | null>("event_seq").as("seq"));
+  const first = events
+    .where("event_seq", "<=", lastSeq)
+    .select((eb) => eb.fn.min<number | null>("event_seq").as("seq"));
   const pages = db
     .withRecursive("occupied_pages", (query) =>
       first.unionAll(
@@ -101,15 +104,11 @@ export function readCompactedModelContextNavigation(
     end: number,
     sequences?: number[],
   ) => Iterable<ModelContextNavigationRow>,
-  options: { kind: "model" | "messages"; throughEntryId?: string },
+  { kind, through }: { kind: "model" | "messages"; through?: TranscriptEntryAnchor },
 ) {
   try {
     const result = readCurrentProjectionSnapshot(database, resolved, (projection) => {
-      if (
-        projection.hasUnindexedPrefix ||
-        (options.throughEntryId !== undefined &&
-          projection.state.leafEventId !== options.throughEntryId)
-      ) {
+      if (projection.hasUnindexedPrefix) {
         return undefined;
       }
       const boundary = readLatestActiveBoundaryMetadata(projection, "context");
@@ -122,19 +121,28 @@ export function readCompactedModelContextNavigation(
       }
       const sessionId = resolved.sessionId;
       const keepId = boundaryRow.entry.firstKeptEntryId;
-      const start =
-        keepId === undefined
-          ? boundary.active_position
-          : executeSqliteQueryTakeFirstSync(
-              database.db,
-              selectActiveTranscriptIdentityRows(database)
-                .select("active.active_position")
-                .where("identity.session_id", "=", sessionId)
-                .where("identity.event_id", "=", keepId),
-            )?.active_position;
-      if (start === undefined || start > boundary.active_position) {
+      const positionOf = (id: string, seq?: number) =>
+        executeSqliteQueryTakeFirstSync(
+          database.db,
+          selectActiveTranscriptIdentityRows(database)
+            .select("active.active_position")
+            .where("identity.session_id", "=", sessionId)
+            .where("identity.event_id", "=", id)
+            .$if(seq !== undefined, (q) => q.where("active.event_seq", "=", seq!)),
+        )?.active_position;
+      const start = keepId === undefined ? boundary.active_position : positionOf(keepId);
+      const end = through
+        ? positionOf(through.entryId, through.rawSeq)
+        : projection.state.activeEventCount - 1;
+      if (
+        start === undefined ||
+        start > boundary.active_position ||
+        end === undefined ||
+        end < boundary.active_position
+      ) {
         return undefined;
       }
+      const lastSeq = through?.rawSeq ?? projection.state.indexedSeq;
       const db = getActiveTranscriptKysely(database);
       const activeRows = db
         .selectFrom("session_transcript_active_events as active")
@@ -154,11 +162,17 @@ export function readCompactedModelContextNavigation(
       const window = Array.from(
         iterateSqliteQuerySync(
           database.db,
-          activeRows.where("active.active_position", ">=", start),
+          activeRows
+            .where("active.active_position", ">=", start)
+            .where("active.active_position", "<=", end)
+            .where("active.event_seq", "<=", lastSeq),
         ),
       );
+      if (window.length !== end - start + 1) {
+        return undefined;
+      }
       const token =
-        options.kind === "messages" &&
+        kind === "messages" &&
         projection.version.generation !== null &&
         !hasUncommittedSqliteWrites(database.db)
           ? readSqliteDatabaseScopedWriteToken(database.db, [sqliteSessionIdWriteScope(sessionId)])
@@ -185,6 +199,7 @@ export function readCompactedModelContextNavigation(
           .where("active.active_position", "<", start)
           .where((eb) =>
             eb.or([
+              eb("active.event_seq", ">", lastSeq),
               eb("identity.event_type", "is", null),
               eb("identity.event_type", "in", ["thinking_level_change", "reset", "branch_summary"]),
               eb.and([
@@ -220,7 +235,7 @@ export function readCompactedModelContextNavigation(
       const pending = new Map<string, (typeof window)[number]>();
       let thinking: (typeof window)[number] | undefined;
       for (const row of reusePrefix ? [] : prefix) {
-        if (row.event_id === null || row.event_type === null) {
+        if (row.event_seq > lastSeq || row.event_id === null || row.event_type === null) {
           return undefined;
         }
         if (row.event_type === "reset" || row.event_type === "branch_summary") {
@@ -257,15 +272,11 @@ export function readCompactedModelContextNavigation(
         (left, right) => left.active_position - right.active_position,
       );
       const rows = new Map([[boundary.seq, boundaryRow]]);
-      for (const batch of chunkItems(
-        [...carried, ...window].filter((row) => row.event_seq !== boundary.seq),
-        MODEL_CONTEXT_PAYLOAD_BATCH_SIZE,
-      )) {
-        for (const row of readRows(
-          -1,
-          projection.state.indexedSeq,
-          batch.map((identity) => identity.event_seq),
-        )) {
+      const retained = [...carried, ...window];
+      const missing = retained.filter((row) => row.event_seq !== boundary.seq);
+      for (const batch of chunkItems(missing, MODEL_CONTEXT_PAYLOAD_BATCH_SIZE)) {
+        const sequences = batch.map((row) => row.event_seq);
+        for (const row of readRows(-1, lastSeq, sequences)) {
           rows.set(row.entry.seq, row);
         }
       }
@@ -281,17 +292,15 @@ export function readCompactedModelContextNavigation(
       if (!hasModel) {
         return undefined;
       }
-      const ids = new Set([...carried, ...window].map((row) => row.event_id));
+      const ids = new Set(retained.map((row) => row.event_id));
       const entries: ContextEntry[] = [];
-      for (const identity of [...carried, ...window]) {
+      for (const identity of retained) {
         const entry = rows.get(identity.event_seq)?.entry;
         if (!entry || entry.id !== identity.event_id || entry.type !== identity.event_type) {
           return undefined;
         }
-        if (entry.id === keepId && !isIndexedSessionEntry(entry)) {
-          return undefined;
-        }
         if (
+          (entry.id === keepId && !isIndexedSessionEntry(entry)) ||
           entry.parentId === entry.id ||
           (Object.hasOwn(entry, "parentId") && !parseSessionTranscriptTreeEntry(entry))
         ) {
@@ -319,15 +328,9 @@ export function readCompactedModelContextNavigation(
         rows,
         entries,
         observedSeqs:
-          options.kind === "messages"
+          kind === "messages"
             ? []
-            : readCompactedModelContextPageSequences(
-                database,
-                sessionId,
-                start,
-                projection.state.indexedSeq,
-                window,
-              ),
+            : readCompactedModelContextPageSequences(database, sessionId, start, lastSeq, window),
       };
     });
     return result.kind === "value" ? result.value : undefined;

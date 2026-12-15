@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { once } from "node:events";
 import { Worker } from "node:worker_threads";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import { BACKGROUND_RESULT_PLACEMENT_CUSTOM_TYPE } from "../../../packages/agent-core/src/harness/session/background-result-placement.js";
 import { SYNTHETIC_MISSING_TOOL_RESULT_DETAIL_KEY } from "../../../packages/agent-core/src/harness/session/tool-result-pairing.js";
 import {
@@ -14,6 +14,7 @@ import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import {
   appendTranscriptEvent,
   appendTranscriptMessage,
+  loadTranscriptEventsSync,
   waitForSessionTranscriptProjection,
 } from "./session-accessor.js";
 import { importSqliteSessionRowsBatch } from "./session-accessor.sqlite-import.js";
@@ -30,9 +31,12 @@ import type {
   CompactedContextWorkerInput,
   CompactedContextWorkerResult,
 } from "./session-model-context-compacted.test-support.js";
+import * as pages from "./session-model-context-pages.js";
 import { MODEL_CONTEXT_PAGE_SIZE } from "./session-model-context-pages.js";
 import { readActiveTranscriptEntryAnchorAsync } from "./session-transcript-anchor-read.js";
+import { reconcileSessionTranscriptIndexInTransaction } from "./session-transcript-index.js";
 import { runWithSessionTranscriptReadFence } from "./session-transcript-read-fence.js";
+import { createTranscriptEventInserter } from "./transcript-payload.js";
 
 const timestamp = "2026-01-01T00:00:00.000Z";
 const header = { type: "session", version: 3, timestamp, cwd: "/synthetic" };
@@ -412,6 +416,188 @@ it.each(cases)("preserves exact model bytes for %s and bounds eligible navigatio
       expect(actual[3]!.navigationRows).toBeLessThan(20);
     }
   }),
+);
+
+it.each(["checkpoint", "page", "before-compaction", "reset", "reuse", "gap", "forward"] as const)(
+  "matches the canonical completed-turn read: %s",
+  (kind) =>
+    withOpenClawTestState({ label: `compacted-cache-${kind}` }, async (state) => {
+      const scope = {
+        agentId: "main",
+        sessionId: "cache-anchor",
+        sessionKey: "agent:main:cache-anchor",
+        storePath: state.statePath("transcript.sqlite"),
+      };
+      const history = kind === "checkpoint" ? 4096 : MODEL_CONTEXT_PAGE_SIZE - 6;
+      await importSqliteSessionRowsBatch([
+        {
+          ...scope,
+          entry: { sessionId: scope.sessionId, updatedAt: 1 },
+          transcriptMtimeMs: 1,
+          readTranscriptEvents(append) {
+            append({ ...header, id: scope.sessionId });
+            let parentId: string | null = null;
+            const add = (id: string, event: Record<string, unknown>) => {
+              append({ id, parentId, timestamp, ...event });
+              parentId = id;
+            };
+            for (let i = 0; i < history; i++) {
+              add(`old-${i}`, {
+                type: "message",
+                message: { role: "user", content: "Old", timestamp: i },
+              });
+            }
+            add("question", {
+              type: "message",
+              message: { role: "user", content: "Continue", timestamp: 5000 },
+            });
+            if (kind === "gap" || kind === "forward") {
+              add("middle", {
+                type: "message",
+                message: { role: "user", content: "Keep", timestamp: 5000 },
+              });
+            }
+            add("boundary", {
+              type: "compaction",
+              firstKeptEntryId: "question",
+              summary: "Earlier turns",
+              tokensBefore: 10000,
+            });
+            const reply = {
+              type: "message",
+              message: {
+                role: "assistant",
+                provider: "openai",
+                model: "synthetic",
+                content: [{ type: "text", text: "Answer" }],
+                timestamp: 5001,
+              },
+            };
+            add("reply", reply);
+            add("checkpoint", {
+              type: "custom",
+              customType: "openclaw.cache-ttl",
+              data: { timestamp: 5002 },
+            });
+            if (kind === "page") {
+              add("marker", { type: "label", targetId: "reply", label: "saved" });
+              add("next", {
+                type: "message",
+                message: { role: "user", content: "Next", timestamp: 5003 },
+              });
+              add("answer", reply);
+            }
+            if (kind === "reset" || kind === "reuse") {
+              add("reset", { type: "reset", reason: "new", firstKeptEntryId: "reset" });
+              if (kind === "reuse") {
+                add("later", {
+                  type: "compaction",
+                  firstKeptEntryId: "later",
+                  summary: "After reset",
+                  tokensBefore: 100,
+                });
+              }
+            }
+          },
+        },
+      ]);
+      if (kind === "reuse") {
+        runOpenClawAgentWriteTransaction(
+          ({ db }) => {
+            createTranscriptEventInserter(
+              db,
+              scope.sessionId,
+            )({
+              seq: history + 10,
+              createdAt: 5004,
+              eventJson: JSON.stringify({
+                type: "message",
+                id: "reply",
+                parentId: "later",
+                timestamp,
+                message: {
+                  role: "assistant",
+                  provider: "openai",
+                  model: "synthetic",
+                  content: [{ type: "text", text: "After reset" }],
+                  timestamp: 5004,
+                },
+              }),
+            });
+            reconcileSessionTranscriptIndexInTransaction(db, scope.sessionId);
+          },
+          toDatabaseOptions(resolveSqliteTranscriptScope(scope)),
+        );
+        expect(loadTranscriptEventsSync(scope).slice(-5)).toMatchObject([
+          { id: "reply" },
+          { id: "checkpoint" },
+          { id: "reset" },
+          { id: "later" },
+          { id: "reply" },
+        ]);
+      }
+      const entryId = kind === "before-compaction" ? "question" : "reply";
+      const through = await readActiveTranscriptEntryAnchorAsync({ ...scope, entryId });
+      assert(through);
+      const limits = {
+        maxBytes: 8_388_608,
+        maxEvents: 20_000,
+        toolResultOverflow: "omit",
+      } as const;
+      if (kind === "gap" || kind === "forward") {
+        runOpenClawAgentWriteTransaction(
+          ({ db }) => {
+            db.prepare(
+              "DELETE FROM session_transcript_active_events WHERE session_id=? AND event_seq=?",
+            ).run(scope.sessionId, through.rawSeq - 2);
+            if (kind === "forward") {
+              db.prepare(
+                "UPDATE session_transcript_active_events SET active_position=active_position-3 WHERE session_id=? AND event_seq=?",
+              ).run(scope.sessionId, through.rawSeq + 1);
+            }
+          },
+          toDatabaseOptions(resolveSqliteTranscriptScope(scope)),
+        );
+      }
+      using navigation = vi.spyOn(pages, "readModelContextNavigationPages");
+      const canonical = readSessionTranscriptModelContext(scope, through, limits);
+      const total =
+        history + (kind === "before-compaction" ? 2 : kind === "gap" || kind === "forward" ? 5 : 4);
+      expect(navigation.mock.calls[0]![0].readCompacted).toBeUndefined();
+      expect(navigation.mock.results[0]!.value.rows.size).toBe(total);
+      const request = { through, limits };
+      const requests: CompactedContextWorkerInput["requests"] = [request, request];
+      const expected = [canonical, canonical];
+      if (kind === "page") {
+        const next = await readActiveTranscriptEntryAnchorAsync({ ...scope, entryId: "next" });
+        assert(next);
+        expect(Math.floor(next.rawSeq / MODEL_CONTEXT_PAGE_SIZE)).toBeGreaterThan(
+          Math.floor(through.rawSeq / MODEL_CONTEXT_PAGE_SIZE),
+        );
+        requests.push({ limits });
+      }
+      const actual = await readWorker({ scope, requests }, async (index) => {
+        if (kind === "page" && index === 1) {
+          await appendTranscriptMessage(scope, {
+            eventId: "after",
+            message: { role: "user", content: "Later", timestamp: 5004 },
+          });
+          expected.push(readSessionTranscriptModelContext(scope, undefined, limits));
+        }
+      });
+      expect(actual.map((row) => row.json)).toEqual(expected.map((value) => JSON.stringify(value)));
+      expect(actual[1]!.navigationRows).toBe(0);
+      if (kind === "checkpoint" || kind === "page") {
+        expect(actual[0]!.navigationRows).toBe(3);
+        if (kind === "page") {
+          expect(actual[2]!.navigationRows).toBe(8);
+          expect(expected[2]!.events.at(-1)).toMatchObject({ id: "after" });
+        }
+      } else {
+        const boundaryProbe = kind === "gap" || kind === "forward" ? 1 : 0;
+        expect(actual[0]!.navigationRows).toBe(total + boundaryProbe);
+      }
+    }),
 );
 
 it("keeps discarded-prefix projected costs when there is no semantic boundary", () =>

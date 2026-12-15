@@ -203,8 +203,8 @@ explicit Logbook `visionModel` still applies.
   waiting for the analysis interval. It works on queued activity regardless of
   which date you are viewing. If Logbook can’t confirm that analysis started,
   it shows a temporary notification. If Logbook confirms that analysis didn’t
-  start, the reason stays on the page until a retry starts successfully or
-  you leave and reopen Logbook.
+  start, that reason stays visible while a retry is pending. When the retry
+  request ends, its outcome replaces the old reason, even if unconfirmed.
 
 ## Gateway methods
 
