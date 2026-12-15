@@ -287,6 +287,8 @@ def finish_nonpublication(reason):
     if os.environ["OVERLAP_POLICY"] == "fail":
         fail(f"Refusing stale generated output because {detail}.")
     summary(f"Deferred stale generated output because {detail}.")
+    with open(os.environ["GITHUB_OUTPUT"], "a") as output:
+        output.write(f"deferred-reason={reason}\n")
 
 
 def prepare_branch():
