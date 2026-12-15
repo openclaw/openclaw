@@ -40,13 +40,19 @@ export async function startGooglePlanObserver({ origin, refreshToken, fetchImpl 
   const server = createServer(async (req, res) => {
     try {
       const target = targets.get(req.url);
-      if (!target || req.method !== "POST") throw new Error("Unexpected route");
-      if (target === GOOGLE_PLAN_TOKEN_URL) record("refresh-attempt");
+      if (!target || req.method !== "POST") {
+        throw new Error("Unexpected route");
+      }
+      if (target === GOOGLE_PLAN_TOKEN_URL) {
+        record("refresh-attempt");
+      }
       const chunks = [];
       let bytes = 0;
       for await (const chunk of req) {
         bytes += chunk.length;
-        if (bytes > 1024 * 1024) throw new Error("Request is too large");
+        if (bytes > 1024 * 1024) {
+          throw new Error("Request is too large");
+        }
         chunks.push(chunk);
       }
       const headers = new Headers();
@@ -57,7 +63,9 @@ export async function startGooglePlanObserver({ origin, refreshToken, fetchImpl 
         "x-goog-api-key",
         "x-goog-user-project",
       ]) {
-        if (typeof req.headers[key] === "string") headers.set(key, req.headers[key]);
+        if (typeof req.headers[key] === "string") {
+          headers.set(key, req.headers[key]);
+        }
       }
       const result = await forward(target, {
         method: "POST",
@@ -67,12 +75,16 @@ export async function startGooglePlanObserver({ origin, refreshToken, fetchImpl 
       });
       for (const key of ["content-type", "dpop-nonce"]) {
         const value = result.headers.get(key);
-        if (value) res.setHeader(key, value);
+        if (value) {
+          res.setHeader(key, value);
+        }
       }
       res.writeHead(result.status).end(Buffer.from(await result.arrayBuffer()));
     } catch {
       record("unexpected");
-      if (!res.headersSent) res.writeHead(400);
+      if (!res.headersSent) {
+        res.writeHead(400);
+      }
       res.end();
     }
   });
@@ -84,7 +96,13 @@ export async function startGooglePlanObserver({ origin, refreshToken, fetchImpl 
     readEvents: () => [...events],
     close: () =>
       new Promise((resolve, reject) => {
-        server.close((error) => (error ? reject(error) : resolve()));
+        server.close((error) => {
+          if (error) {
+            reject(new Error("Google plan observer failed to close", { cause: error }));
+          } else {
+            resolve();
+          }
+        });
         server.closeAllConnections();
       }),
   };

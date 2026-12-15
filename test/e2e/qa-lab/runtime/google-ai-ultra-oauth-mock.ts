@@ -85,7 +85,9 @@ async function runProof(repoRoot: string) {
       const replyVerified = history.messages.some(
         (message) => message.role === "assistant" && messageText(message) === expectedReply,
       );
-      if (!replyVerified) throw new Error("Google plan QA did not return the exact fixture reply");
+      if (!replyVerified) {
+        throw new Error("Google plan QA did not return the exact fixture reply");
+      }
       const wire = summarizeGooglePlanWireEvents(observer.readEvents());
       return {
         scenarioId: SCENARIO_ID,
