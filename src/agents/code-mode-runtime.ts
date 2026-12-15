@@ -6,7 +6,7 @@ import type { CodeModeConfig as AuthoredCodeModeConfig } from "../config/types.t
 import { modelKey } from "../shared/model-key.js";
 import { clampNumber } from "../utils.js";
 import { resolveAgentConfig } from "./agent-scope-config.js";
-import type { CodeModeConfig } from "./code-mode-config.types.js";
+import type { CodeModeConfig, CodeModeExecBudget } from "./code-mode-config.types.js";
 import type { CodeModeFailureCode } from "./code-mode-executor-types.js";
 import type { CodeModeNamespaceRuntime } from "./code-mode-namespaces.js";
 import { CODE_MODE_RESULTS_API_FILE } from "./code-mode-results-api.js";
@@ -172,12 +172,12 @@ export function hasCodeModeExecBudgetOverrides(defaults?: Readonly<Partial<CodeM
 // Either inbox bound can win after applying the agent's own settings.
 export function projectCodeModeExecBudget(
   config: Pick<CodeModeConfig, (typeof EXEC_BUDGET_FIELDS)[number]>,
-) {
+): CodeModeExecBudget {
   return [
     config.timeoutMs,
     config.maxOutputBytes,
     Math.min(config.memoryLimitBytes, config.maxSnapshotBytes),
-  ] as const;
+  ];
 }
 
 export function toToolSearchConfig(config: CodeModeConfig): ToolSearchConfig {

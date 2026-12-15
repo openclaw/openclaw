@@ -5,3 +5,9 @@ import type { AgentToolSurfacePresentation } from "../../packages/gateway-protoc
 export type CodeModeConfig = Omit<AgentToolSurfacePresentation["codeMode"], "enabled"> & {
   enabled: boolean | "auto";
 };
+
+export type CodeModeExecBudget = readonly [
+  timeoutMs: number,
+  maxOutputBytes: number,
+  inboxBytes: number,
+];

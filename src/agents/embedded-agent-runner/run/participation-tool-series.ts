@@ -1,5 +1,5 @@
 import type { OpenClawConfig } from "../../../config/types.openclaw.js";
-import type { CodeModeConfig } from "../../code-mode-config.types.js";
+import type { CodeModeConfig, CodeModeExecBudget } from "../../code-mode-config.types.js";
 import {
   hasCodeModeExecBudgetOverrides,
   isCodeModeEngagedForModel,
@@ -35,7 +35,7 @@ export function selectSessionToolPolicyDigest(
     const enabled = attempt.codeModeOverride ?? resolved.enabled;
     return isCodeModeEngagedForModel({ enabled }, attempt.model) ? resolved : undefined;
   };
-  let budget: ReturnType<typeof projectCodeModeExecBudget> | undefined;
+  let budget: CodeModeExecBudget | undefined;
   if (
     !participationCeiling &&
     prepared?.codeModeControlsEnabled !== false &&
