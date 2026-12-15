@@ -863,9 +863,14 @@ it.each([45, 0])(
   },
 );
 
-it.each(["child receipt", "foreground Agent"] as const)(
-  "does not settle parent-only terminal tokens for an unmeasured %s on CLI failure",
-  async (child) => {
+it.each([
+  { child: "child receipt", provider: "claude-cli" },
+  { child: "foreground Agent", provider: "claude-cli" },
+  { child: "child receipt", provider: "custom-claude-backend" },
+  { child: "foreground Agent", provider: "custom-claude-backend" },
+])(
+  "does not settle parent-only terminal tokens for an unmeasured $child on $provider failure",
+  async ({ child, provider }) => {
     mockOutput(
       [
         ...(child === "foreground Agent"
@@ -885,9 +890,9 @@ it.each(["child receipt", "foreground Agent"] as const)(
       true,
       true,
     );
-    const error = await executePreparedCliRun(claudeJsonlContext()).catch(
-      (failure: unknown) => failure,
-    );
+    const context = buildPreparedCliRunContext({ output: "jsonl", provider });
+    context.preparedBackend.backend.jsonlDialect = "claude-stream-json";
+    const error = await executePreparedCliRun(context).catch((failure: unknown) => failure);
     expect(error).toMatchObject({ name: "FailoverError", message: "failed after child work" });
     const usage: RunEntryGoalUsage = {};
     observeCandidateGoalUsage(usage, {

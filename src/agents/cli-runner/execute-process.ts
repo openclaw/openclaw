@@ -656,8 +656,10 @@ export async function executeCliProcess(params: {
     parsedStructuredOutput?.diagnosticUsage &&
     !parsedStructuredOutput.childRuns?.runs.length &&
     !(
-      context.backendResolved.id === "claude-cli" &&
-      params.events.getToolSummary().tools.some(isClaudeForegroundAgentToolName)
+      isClaudeStreamJsonDialect({
+        backend: params.backend,
+        providerId: context.backendResolved.id,
+      }) && params.events.getToolSummary().tools.some(isClaudeForegroundAgentToolName)
     )
       ? withCliExitUsage(error, parsedStructuredOutput.diagnosticUsage)
       : error;
