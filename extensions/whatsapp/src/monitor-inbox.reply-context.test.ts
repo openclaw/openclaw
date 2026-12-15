@@ -183,10 +183,9 @@ describe("web monitor inbox reply context", () => {
       key: { participant: "999@s.whatsapp.net", participantAlt: "777:3@lid" },
     },
     {
-      kind: "LID DM",
+      kind: "LID DM without a phone mapping",
       remoteJid: "777@lid",
       key: { remoteJidAlt: "999@s.whatsapp.net" },
-      mapped: "999:0@s.whatsapp.net",
     },
     {
       kind: "LID group",
@@ -198,9 +197,6 @@ describe("web monitor inbox reply context", () => {
     async (row) => {
       const onMessage = vi.fn(async () => {});
       const { listener, sock } = await startInboxMonitor(onMessage as InboxOnMessage);
-      if (row.mapped) {
-        sock.signalRepository.lidMapping.getPNForLID.mockResolvedValue(row.mapped);
-      }
       const upsert = buildNotifyMessageUpsert({
         id: nextMessageId("lid-alt"),
         remoteJid: row.remoteJid,

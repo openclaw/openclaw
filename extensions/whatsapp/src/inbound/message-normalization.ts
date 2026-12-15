@@ -90,7 +90,11 @@ export function createWhatsAppInboundMessageNormalizer(options: {
     }
 
     const participantJid = msg.key?.participant ?? undefined;
-    const from = group ? remoteJid : await socketSession.resolveInboundJid(remoteJid);
+    // A LID chat without a known phone mapping can still name the phone JID as its alternate.
+    const from = group
+      ? remoteJid
+      : ((await socketSession.resolveInboundJid(remoteJid)) ??
+        (await socketSession.resolveInboundJid(msg.key?.remoteJidAlt)));
     if (!from) {
       if (remoteJid.endsWith("@lid") || remoteJid.endsWith("@hosted.lid")) {
         throw new Error("WhatsApp inbound LID identity unavailable");

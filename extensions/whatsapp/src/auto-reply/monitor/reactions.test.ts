@@ -29,8 +29,13 @@ const senderLid = "277038292303944@lid";
 const groupSessionKey = `whatsapp:default:${groupJid}`;
 
 function createGroupMessage() {
+  // The message key's participant is the LID; the provider also sent the phone JID as alternate.
   return createTestWebInboundMessage({
-    platform: { chatJid: groupJid, sender: { jid: null, lid: senderLid } },
+    platform: {
+      chatJid: groupJid,
+      senderJid: senderLid.replace("@", ":3@"),
+      sender: { jid: "15550001111@s.whatsapp.net", lid: senderLid, e164: "+15550001111" },
+    },
     admission: {
       conversation: { kind: "group", id: groupJid },
       sender: { id: senderLid },
