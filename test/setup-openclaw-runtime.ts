@@ -1,4 +1,3 @@
-// OpenClaw runtime test setup installs runtime mocks and cleanup.
 import { afterAll, afterEach, beforeAll, vi } from "vitest";
 import type {
   ChannelId,
@@ -11,7 +10,7 @@ import { createEmptyPluginRegistry } from "../src/plugins/registry-empty.js";
 import type { PluginRegistry } from "../src/plugins/registry.js";
 import { installSharedTestSetup } from "./setup.shared.js";
 
-installSharedTestSetup();
+await installSharedTestSetup();
 
 const WORKER_RUNTIME_STATE = Symbol.for("openclaw.testSetupRuntimeState");
 const WORKER_CLEANUP_HELPERS = Symbol.for("openclaw.testSetupCleanupHelpers");
@@ -359,8 +358,6 @@ async function settlePluginCacheRetirements(): Promise<void> {
 }
 
 async function installDefaultPluginRegistry(): Promise<void> {
-  // Worker module resets retire the lifecycle maps. Activate through the current
-  // real module, never a cached closure or a suite's partial runtime mock.
   const { clearActivePluginRegistry, resetPluginRuntimeStateForTest, setActivePluginRegistry } =
     await vi.importActual<typeof import("../src/plugins/runtime.js")>("../src/plugins/runtime.js");
   await clearActivePluginRegistry();
@@ -370,9 +367,6 @@ async function installDefaultPluginRegistry(): Promise<void> {
   await settlePluginCacheRetirements();
 }
 
-// Some suites import channel/plugin consumers at module top level, before
-// Vitest runs hooks. Seed the lazy registry during setup module evaluation so
-// import-time lookups still see the default test registry.
 await installDefaultPluginRegistry();
 
 beforeAll(async () => {

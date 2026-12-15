@@ -29,7 +29,6 @@ import {
 import {
   clearContextEngineProjectionBeforeNativeCompaction,
   settleCodexCompactionSubscription,
-  warnIfIgnoringOpenClawCompactionOverrides,
   isCodexThreadNotFoundError,
   isSameNativeCompactionBinding,
 } from "./compact-helpers.js";
@@ -77,18 +76,11 @@ type CodexAppServerCompactOptions = {
   nativeInterruptGraceMs?: number;
 };
 
-/**
- * Starts native Codex compaction for a manually requested bound session, or
- * reports why Codex-owned automatic compaction should handle the trigger.
- */
 export async function maybeCompactCodexAppServerSession(
   params: AgentHarnessCompactParams<2> & { sandbox?: SandboxContext | null },
   options: CodexAppServerCompactOptions,
 ): Promise<EmbeddedAgentCompactResult | undefined> {
   params.hostCapabilities.assertActive();
-  warnIfIgnoringOpenClawCompactionOverrides(params);
-  // Codex owns automatic context-pressure compaction for Codex runtime sessions.
-  // Retain the lease until Codex reports the context-compaction item complete.
   if (params.trigger !== "manual" && !options.allowNonManualNativeRequest) {
     embeddedAgentLog.info("skipping codex app-server compaction for non-manual trigger", {
       sessionId: params.sessionId,
@@ -166,8 +158,6 @@ export async function maybeCompactCodexAppServerSession(
       await nativeExecutionGuard.assertCurrent();
       await authority.withCurrent(write);
     };
-    // Native admission uses caller authority; terminal settlement keeps captured
-    // lineage after cancellation without reusing the caller's aborted signal.
     const settlementAuthority = authority.withLiveness(() => {});
     const assertSettlementCurrent = settlementAuthority.assertCurrent;
     if (!initialBinding?.threadId) {
@@ -180,7 +170,6 @@ export async function maybeCompactCodexAppServerSession(
       initialBinding.modelProvider === CODEX_RESPONSES_OAUTH_PROVIDER ||
       (params.runtimeAuthPlan ?? params.runtimePlan?.auth)?.selectedAuthMode === "native-command"
     ) {
-      // Separate compaction cannot preserve these auth boundaries; in-turn compaction stays native.
       return {
         ok: false,
         compacted: false,
@@ -193,8 +182,6 @@ export async function maybeCompactCodexAppServerSession(
       initialBinding.nativeToolPolicyRestricted === true ||
       initialBinding.ringZeroConfigFingerprint !== undefined
     ) {
-      // Compact is a separate Codex operation without a turn-scoped environment
-      // override, so resuming here would silently restore ambient native tools.
       return codexNativeCompactionResult(params, {
         compacted: false,
         reason: "native compaction is unavailable for a host-isolated Codex session",
@@ -234,8 +221,6 @@ export async function maybeCompactCodexAppServerSession(
       binding.authProfileId &&
       binding.authProfileId !== requestedAuthProfileId
     ) {
-      // A session binding belongs to the auth profile that created it; compacting
-      // with another profile risks operating on a different Codex account.
       return { ok: false, compacted: false, reason: "auth profile mismatch for session binding" };
     }
     const shouldReleaseDefaultLease = !options.clientFactory;
@@ -243,8 +228,6 @@ export async function maybeCompactCodexAppServerSession(
     const runtimeAuthPlan = usesSupervisionConnection
       ? undefined
       : (params.runtimeAuthPlan ?? params.runtimePlan?.auth);
-    // A user-home app-server keeps its native Codex account; injecting a prepared key
-    // would rewrite the CODEX_HOME auth that Codex CLI and Desktop share.
     const usesPreparedApiKey =
       appServer.start.homeScope !== "user" &&
       runtimeAuthPlan?.modelRoute?.authRequirement === "api-key";
@@ -351,8 +334,6 @@ export async function maybeCompactCodexAppServerSession(
               onCompactionTurn: (turnId) => {
                 assertAdmissionCurrent();
                 const runtimeModel = attempt.runtimeModel;
-                // Compaction keeps native settings; only prepared catalog facts may map
-                // the actual provider/model tuple checked by inference egress.
                 const mapping =
                   !usesSupervisionConnection &&
                   attempt.provider &&
@@ -380,19 +361,11 @@ export async function maybeCompactCodexAppServerSession(
                   if (transportStopped.exited) {
                     return;
                   }
-                  // A local thread remains runnable with its stdio process. Keep
-                  // the lifecycle fence held unless process exit is observed.
                   throw new Error("failed to stop unconfirmed codex app-server process");
                 }
                 if (usesSupervisionConnection) {
-                  // A supervised thread is native user-home state, not an
-                  // OpenClaw-owned remote binding. Keep the lifecycle fence held
-                  // rather than detach and permit a second writer.
                   throw new Error("cannot detach an unconfirmed supervised codex thread");
                 }
-                // Closing a WebSocket proves only that the connection ended, not
-                // that its remote turn stopped. Detach only while this generation
-                // owns the row; a successor may need it as its recorded predecessor.
                 const bindingCleared = await options.bindingStore.mutate(
                   bindingIdentity,
                   { kind: "clear", threadId: binding.threadId, clientId: binding.clientId },
@@ -414,8 +387,6 @@ export async function maybeCompactCodexAppServerSession(
             });
             const acquireThreadSubscription = async (timeoutMs?: number) => {
               if (!isIncognitoSessionKey(attempt.sessionKey)) {
-                // Remove any idle ownership first: sibling cleanup must not evict
-                // this subscription while compaction still awaits terminal events.
                 retainedThreadOwnership = await consumeCodexAppServerLiveThread(
                   client,
                   binding.threadId,
@@ -476,13 +447,6 @@ export async function maybeCompactCodexAppServerSession(
                         currentThreadId: currentBinding?.threadId,
                       },
                     );
-                    // A binding change between the initial read and the native request
-                    // is a stale-binding race. For required-preflight (and the
-                    // non-manual CLI path) it must surface as the canonical
-                    // recoverable failure so the caller falls back to the context
-                    // engine instead of treating an uncompacted ok:true skip as a
-                    // completed turn. Only a genuine post-context-engine request may
-                    // skip, because the context engine has already compacted.
                     const isRequiredPreflight =
                       options.nativeCompactionRequest === "required_preflight";
                     return {
@@ -530,9 +494,8 @@ export async function maybeCompactCodexAppServerSession(
                     requesterTurnRunId: attempt.runId,
                     agentId: bindingIdentity.agentId,
                     assertCurrent: assertAdmissionCurrent,
-                    retainClient: () => retainSharedCodexAppServerClientIfCurrent(client),
-                    retainParentThread: (threadId) =>
-                      protectCodexAppServerLiveThread(client, threadId),
+                    retainClient: retainSharedCodexAppServerClientIfCurrent.bind(undefined, client),
+                    retainParentThread: protectCodexAppServerLiveThread.bind(undefined, client),
                   });
                   modelSourceTransferred = true;
                   assertAdmissionCurrent();
@@ -570,8 +533,6 @@ export async function maybeCompactCodexAppServerSession(
                       error instanceof CodexAppServerRpcError;
                     if (compactionRequestDefinitelyRejected) {
                       canRetainThreadOwnership = !isCodexThreadNotFoundError(error);
-                      // Settle a definite rejection before restoration so a refused
-                      // write cannot strand the watcher waiting for a nonexistent turn.
                       completionWatch.confirmRequestRejected();
                       nativeRequestNeedsSettlement = false;
                       if (
@@ -586,7 +547,6 @@ export async function maybeCompactCodexAppServerSession(
                         );
                       }
                     }
-                    // Retirement can acquire this same generation lease.
                     return { started: true as const, accepted: false as const, error };
                   }
                 },
@@ -609,16 +569,12 @@ export async function maybeCompactCodexAppServerSession(
                   !attempt.abortSignal.aborted ||
                   !isCodexAppServerIndeterminateRequestCancellationError(guardedResult.error)
                 ) {
-                  // Transport errors after the write leave the server-side start
-                  // ambiguous. Retire or detach the thread before releasing its fence.
                   await completionWatch.retireUnconfirmedRequest(
                     `codex app-server compaction start was unconfirmed: ${coerceErrorMessage(guardedResult.error)}`,
                   );
                   nativeRequestNeedsSettlement = false;
                   throw guardedResult.error;
                 }
-                // A canceled acknowledgement cannot override native completion or
-                // release the thread before interruption reaches terminal state.
               }
               embeddedAgentLog.info("waiting for codex app-server compaction completion", {
                 sessionId: attempt.sessionId,
@@ -654,8 +610,6 @@ export async function maybeCompactCodexAppServerSession(
               });
               canRetainThreadOwnership = true;
             } catch (error) {
-              // A lease can fail after native admission. Unsubscribe is not a
-              // cancellation: keep the mutation fence through terminal settlement.
               if (nativeRequestNeedsSettlement) {
                 await completionWatch.retireUnconfirmedRequest(
                   `codex app-server compaction ownership failed after request admission: ${coerceErrorMessage(error)}`,
@@ -702,7 +656,6 @@ export async function maybeCompactCodexAppServerSession(
                     hold(ownerExit);
                   } else if (!boundClientLease && shouldReleaseDefaultLease) {
                     if (appServer.start.transport === "stdio") {
-                      // Shutdown can reject before physical exit; keep successors fenced either way.
                       hold(waitForCodexAppServerClientExit(client));
                     }
                     temporaryClientExited =
@@ -712,7 +665,6 @@ export async function maybeCompactCodexAppServerSession(
               }
             }
             if (!temporaryClientExited) {
-              // Cleanup registered the physical-exit hold before failure returns.
               throw new CodexAppServerUnsafeSubscriptionError(
                 `Codex compaction client did not exit: ${binding.threadId}`,
               );

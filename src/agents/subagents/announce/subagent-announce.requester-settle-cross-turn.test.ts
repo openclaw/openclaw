@@ -93,7 +93,7 @@ it.each(["older batch", "cross-agent descendant", "paused member", "pending clea
         params.rootRunIds,
       ).countActiveDescendantRuns(params.requesterSessionKey),
     }));
-    const early = scenario === "older batch";
+    const early = scenario === "older batch" || scenario === "paused member";
     expect(
       await maybeWakeRequesterAfterAllChildrenSettled(wakeParams({ settledEntry: short })),
     ).toBe(early);

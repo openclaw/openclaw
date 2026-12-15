@@ -1,17 +1,13 @@
-// ClawHub discovery and exact-artifact resolution for public Templates.
 import fs from "node:fs/promises";
 import { flattenMarkdownToPlainText } from "@openclaw/normalization-core/markdown-plain-text";
 import { isRecord as isJsonObject } from "@openclaw/normalization-core/record-coerce";
+import { MAX_TEMPLATE_INLINE_PERSONALITY_BYTES } from "../../packages/gateway-protocol/src/template-source-limits.js";
 import { stripFrontmatterBlock } from "../../packages/markdown-core/src/frontmatter.js";
 import {
   downloadClawHubPackageArchive,
   type ClawHubDownloadResult,
 } from "../infra/clawhub-artifacts.js";
-import {
-  resolveClawHubBaseUrl,
-  resolveClawHubImageUrl,
-  type ClawHubFetchOptions,
-} from "../infra/clawhub-client.js";
+import { resolveClawHubBaseUrl, type ClawHubFetchOptions } from "../infra/clawhub-client.js";
 import { checkClawHubPackageTrust } from "../infra/clawhub-install-trust.js";
 import {
   fetchClawHubPackageArtifact,
@@ -21,11 +17,16 @@ import {
   fetchClawHubTemplatesOverview,
   listClawHubPackages,
   searchClawHubPackages,
-  type ClawHubPackageDetail,
-  type ClawHubPackageListItem,
+  type ClawHubTemplatesOverviewOptions,
 } from "../infra/clawhub-packages.js";
 import { withExtractedArchiveRoot } from "../infra/install-flow.js";
 import { projectTemplateCatalogDependencies } from "./catalog-dependencies.js";
+import {
+  requirePublicTemplatePackage,
+  projectCatalogEntry,
+  projectPublicEntries,
+  rankByInstalls,
+} from "./clawhub-catalog-entry.js";
 import type {
   ClawHubTemplateCatalogDetail,
   ClawHubTemplateCatalogEntry,
@@ -50,7 +51,6 @@ import {
   type ResolvedClawHubSource,
 } from "./clawhub-source-artifact.js";
 import { templateDependencyInventory } from "./dependency-inventory.js";
-import { clawHubTemplateRef, isCanonicalClawHubPackageName } from "./schema-portability.js";
 import { measureTemplateAddStage, startTemplateAddStage } from "./timings.js";
 
 export type {
@@ -76,100 +76,6 @@ export type ClawHubTemplateTrust = {
   riskAcknowledgementRequired: boolean;
   trustRecord: AcceptedTrust["trustInstallRecordFields"];
 };
-
-type PublicTemplatePackage = ClawHubPackageListItem & { channel: "official" | "community" };
-type OwnedTemplatePackage = PublicTemplatePackage & { ownerHandle: string };
-
-function isPublicTemplatePackage(pkg: unknown): pkg is PublicTemplatePackage {
-  return (
-    isJsonObject(pkg) &&
-    typeof pkg.name === "string" &&
-    typeof pkg.displayName === "string" &&
-    typeof pkg.updatedAt === "number" &&
-    Number.isFinite(pkg.updatedAt) &&
-    (pkg.summary === undefined || pkg.summary === null || typeof pkg.summary === "string") &&
-    (pkg.latestVersion === undefined ||
-      pkg.latestVersion === null ||
-      typeof pkg.latestVersion === "string") &&
-    pkg.family === "template" &&
-    ((pkg.channel === "official" && pkg.isOfficial === true) ||
-      (pkg.channel === "community" && pkg.isOfficial === false)) &&
-    isCanonicalClawHubPackageName(pkg.name)
-  );
-}
-
-function matchesTemplatePublisher(name: string, ownerHandle: unknown): ownerHandle is string {
-  return (
-    typeof ownerHandle === "string" &&
-    ownerHandle.length > 0 &&
-    (!name.startsWith("@") || name.slice(1, name.indexOf("/")) === ownerHandle)
-  );
-}
-
-function isPublicTemplateListItem(pkg: unknown): pkg is OwnedTemplatePackage {
-  return isPublicTemplatePackage(pkg) && matchesTemplatePublisher(pkg.name, pkg.ownerHandle);
-}
-
-function requirePublicTemplatePackage(
-  detail: ClawHubPackageDetail,
-  requestedName: string,
-): OwnedTemplatePackage {
-  const pkg = detail.package;
-  const ownerHandle = detail.owner?.handle;
-  if (
-    !isPublicTemplatePackage(pkg) ||
-    !matchesTemplatePublisher(pkg.name, ownerHandle) ||
-    (pkg.name !== requestedName && clawHubTemplateRef(pkg.name, ownerHandle) !== requestedName) ||
-    (pkg.ownerHandle !== undefined && pkg.ownerHandle !== null && pkg.ownerHandle !== ownerHandle)
-  ) {
-    throw new ClawHubSourceError(
-      "clawhub_identity_mismatch",
-      "ClawHub returned a different public Template package identity.",
-    );
-  }
-  return { ...pkg, ownerHandle, ownerOfficial: detail.owner?.official === true };
-}
-
-function projectCatalogEntry(
-  pkg: OwnedTemplatePackage,
-  baseUrl?: string,
-): ClawHubTemplateCatalogEntry {
-  const iconUrl = resolveClawHubImageUrl(
-    typeof pkg.icon === "string" ? pkg.icon : undefined,
-    baseUrl,
-  );
-  const downloads = pkg.stats?.downloads;
-  const installs = pkg.stats?.installs;
-  return {
-    packageName: pkg.name,
-    ...(iconUrl ? { iconUrl } : {}),
-    displayName: pkg.displayName,
-    ...(pkg.summary ? { summary: pkg.summary } : {}),
-    ...(pkg.latestVersion ? { latestVersion: pkg.latestVersion } : {}),
-    channel: pkg.channel,
-    official: pkg.ownerOfficial === true,
-    ownerHandle: pkg.ownerHandle,
-    downloads:
-      typeof downloads === "number" && Number.isFinite(downloads) ? Math.max(0, downloads) : 0,
-    installs: typeof installs === "number" && Number.isFinite(installs) ? Math.max(0, installs) : 0,
-    ...(typeof pkg.featuredAt === "number" ? { featuredAt: pkg.featuredAt } : {}),
-    updatedAtMs: Math.max(0, pkg.updatedAt),
-  };
-}
-
-function projectPublicEntries(
-  packages: unknown[],
-  baseUrl?: string,
-): ClawHubTemplateCatalogEntry[] {
-  return packages.filter(isPublicTemplateListItem).map((pkg) => projectCatalogEntry(pkg, baseUrl));
-}
-
-function rankByInstalls(
-  left: ClawHubTemplateCatalogEntry,
-  right: ClawHubTemplateCatalogEntry,
-): number {
-  return right.installs - left.installs || left.packageName.localeCompare(right.packageName);
-}
 
 export async function listClawHubTemplates(
   params: ClawHubFetchOptions & { limit?: number; category?: string; featured?: boolean } = {},
@@ -219,9 +125,8 @@ export async function listClawHubTemplates(
   );
 }
 
-/** Only an unavailable endpoint or an explicitly incomplete overview uses legacy shelves. */
 export async function readClawHubTemplatesOverview(
-  params: ClawHubFetchOptions & { limit?: number } = {},
+  params: ClawHubTemplatesOverviewOptions = {},
 ): Promise<ClawHubTemplateCatalogOverview | undefined> {
   const result = await fetchClawHubTemplatesOverview(params);
   if (isJsonObject(result) && result.complete === false) {
@@ -244,15 +149,18 @@ export async function readClawHubTemplatesOverview(
       "ClawHub returned a malformed Template overview.",
     );
   }
-  const limit = params.limit ?? 8;
+  const { limit = 8, includeCategoryEntries } = params;
   return {
     featured: projectPublicEntries(result.featured, params.baseUrl).slice(0, limit),
-    sections: result.sections.map((section) => ({
-      category: section.category,
-      entries: projectPublicEntries(section.items, params.baseUrl)
-        .toSorted(rankByInstalls)
-        .slice(0, limit),
-    })),
+    sections: result.sections.map(({ category, items }) => {
+      const projected = projectPublicEntries(items, params.baseUrl);
+      if (includeCategoryEntries !== true || result.completeCategoryEntries !== true) {
+        return { category, entries: projected.toSorted(rankByInstalls).slice(0, limit) };
+      }
+      const unique = new Map(projected.map((entry) => [entry.packageName, entry]));
+      const ranked = [...unique.values()].toSorted(rankByInstalls);
+      return { category, entries: ranked.slice(0, limit), additionalEntries: ranked.slice(limit) };
+    }),
   };
 }
 
@@ -303,14 +211,11 @@ export async function readClawHubTemplateDetail(
   const releasePromise = versionPromise.then((version) =>
     fetchClawHubPackageVersion({ ...params, name: params.packageName, version }),
   );
-  // The audit only informs the detail rail; Add enforces trust on its own read.
   const securityPromise = versionPromise
     .then((version) =>
       fetchClawHubPackageSecurity({ ...params, name: params.packageName, version }),
     )
     .catch(() => undefined);
-  // Each endpoint enforces current visibility. Fetch exact-release data concurrently,
-  // but consume archive bytes only after checking every identity.
   const downloadAbort = new AbortController();
   const downloadPromise = versionPromise.then((version) =>
     downloadClawHubPackageArchive({
@@ -325,12 +230,11 @@ export async function readClawHubTemplateDetail(
     }),
   );
   try {
-    const [pkg, release, download, version, security] = await Promise.all([
+    const [pkg, release, download, version] = await Promise.all([
       packagePromise,
       releasePromise,
       downloadPromise,
       versionPromise,
-      securityPromise,
     ]);
     if (release.package?.name !== pkg.name || release.package.family !== "template") {
       throw new ClawHubSourceError(
@@ -360,6 +264,7 @@ export async function readClawHubTemplateDetail(
         artifact: { package: release.package, version, artifact: release.version.artifact },
       },
     );
+    const security = await securityPromise;
     return {
       ...projectCatalogEntry({ ...pkg, icon: release.version.icon }, params.baseUrl),
       version,
@@ -374,7 +279,6 @@ export async function readClawHubTemplateDetail(
       contents,
       ...(Number.isFinite(pkg.createdAt) ? { createdAtMs: Math.max(0, pkg.createdAt) } : {}),
       ...(categories.length ? { categories } : {}),
-      // A report for another package or release is not evidence about this one.
       ...(security?.package?.name === pkg.name && security.release?.version === version
         ? {
             security: {
@@ -388,7 +292,6 @@ export async function readClawHubTemplateDetail(
     downloadAbort.abort(error);
     throw error;
   } finally {
-    // Metadata can fail while the parallel download succeeds; always release it.
     await downloadPromise.then(
       (download) => download.cleanup(),
       () => undefined,
@@ -405,12 +308,16 @@ export async function readClawHubTemplatePreview(
 ): Promise<ClawHubTemplateCatalogPreview> {
   requireTemplateName(params.packageName);
   requireExactVersion(params.version);
-  const detail = await fetchClawHubPackageDetail({ ...params, name: params.packageName });
-  // `@publisher/slug` may name an unscoped package; the artifact binds to the stored name.
+  const request = { ...params, name: params.packageName };
+  const [detail, artifact] = await Promise.all([
+    fetchClawHubPackageDetail(request),
+    fetchClawHubPackageArtifact(request),
+  ]);
   const pkg = requirePublicTemplatePackage(detail, params.packageName);
   const { preview } = await readClawHubTemplateContents(
     { ...params, packageName: pkg.name },
     { kind: params.kind, name: params.name },
+    { artifact },
   );
   if (!preview) {
     throw new ClawHubSourceError(
@@ -423,24 +330,18 @@ export async function readClawHubTemplatePreview(
 
 async function readClawHubTemplateContents(
   params: ClawHubFetchOptions & ClawHubCoordinate,
-  requestedPreview?: Pick<ClawHubTemplateCatalogPreview, "kind" | "name">,
-  prepared?: {
-    download: ClawHubDownloadResult;
+  requestedPreview: Pick<ClawHubTemplateCatalogPreview, "kind" | "name"> | undefined,
+  prepared: {
+    download?: ClawHubDownloadResult;
     artifact: TemplateArtifactResponse;
   },
 ): Promise<{
   contents: ClawHubTemplateCatalogDetail["contents"];
   preview?: ClawHubTemplateCatalogPreview;
 }> {
-  const artifactResponse =
-    prepared?.artifact ??
-    (await fetchClawHubPackageArtifact({
-      ...params,
-      name: params.packageName,
-    }));
-  const expected = readExactTemplateArtifact(artifactResponse, params);
+  const expected = readExactTemplateArtifact(prepared.artifact, params);
   const download =
-    prepared?.download ??
+    prepared.download ??
     (await downloadClawHubPackageArchive({
       name: params.packageName,
       version: params.version,
@@ -472,7 +373,6 @@ async function readClawHubTemplateContents(
             .map(([name, declaration]) => ({ name, source: declaration!.source })),
           ...manifest.workspace.files.map((file) => ({ name: file.path, source: file.source })),
         ];
-        // Native first-run instructions are seeded outside the managed workspace declarations.
         if (verified.packageBootstrap) {
           instructions.push({ name: "BOOTSTRAP.md", source: verified.packageBootstrap.sourcePath });
         }
@@ -486,6 +386,7 @@ async function readClawHubTemplateContents(
           manifest,
           verified.snapshot.bundledSources,
         );
+        let personalityMarkdown: string | undefined;
         const [describedInstructions, describedSkills] = requestedPreview
           ? [instructions, skills]
           : await Promise.all([
@@ -500,6 +401,13 @@ async function readClawHubTemplateContents(
                     rootDir,
                   });
                   const excerpt = toCatalogExcerpt(preview?.content);
+                  if (
+                    instruction.name === "SOUL.md" &&
+                    preview &&
+                    Buffer.byteLength(preview.content) <= MAX_TEMPLATE_INLINE_PERSONALITY_BYTES
+                  ) {
+                    personalityMarkdown = preview.content;
+                  }
                   return { ...instruction, ...(excerpt ? { excerpt } : {}) };
                 }),
               ),
@@ -532,6 +440,7 @@ async function readClawHubTemplateContents(
           ok: true as const,
           value: {
             contents: {
+              ...(personalityMarkdown !== undefined ? { personalityMarkdown } : {}),
               instructions: describedInstructions,
               skills: describedSkills,
               integrations,
@@ -540,6 +449,7 @@ async function readClawHubTemplateContents(
                 enabled: job.enabled ?? true,
                 schedule: job.schedule.cron,
                 timezone: job.schedule.timezone,
+                message: job.message,
               })),
             },
             ...(preview ? { preview } : {}),
@@ -552,7 +462,7 @@ async function readClawHubTemplateContents(
     }
     return extracted.value;
   } finally {
-    if (!prepared) {
+    if (!prepared.download) {
       await download.cleanup();
     }
   }
@@ -560,25 +470,26 @@ async function readClawHubTemplateContents(
 
 type PersistClawHubSource = () => Promise<ResolvedClawHubSource>;
 
-export async function withResolvedClawHubSource<T>(
-  params: ClawHubFetchOptions & {
-    coordinate: { packageName: string; version?: string };
-    mode: "preview" | "apply";
-    acknowledgeClawHubRisk?: boolean;
-    stateDir?: string;
-    run: (
-      source: ResolvedClawHubSource,
-      trust: ClawHubTemplateTrust,
-      persistSource: PersistClawHubSource,
-    ) => Promise<T>;
-  },
-): Promise<{ value: T } & ClawHubTemplateTrust> {
+type ClawHubSourceRequest = ClawHubFetchOptions & {
+  coordinate: { packageName: string; version?: string };
+  mode: "preview" | "apply";
+  acknowledgeClawHubRisk?: boolean;
+};
+
+type FetchedClawHubSource = {
+  packageName: string;
+  version: string;
+  resolvedArtifact: ReturnType<typeof readExactTemplateArtifact>;
+  trust: ClawHubTemplateTrust;
+  download: ClawHubDownloadResult;
+};
+
+async function fetchClawHubSource(params: ClawHubSourceRequest): Promise<FetchedClawHubSource> {
   const requestedName = params.coordinate.packageName;
   requireTemplateName(requestedName);
   if (params.coordinate.version !== undefined) {
     requireExactVersion(params.coordinate.version);
   }
-  // Exact releases can fetch independent metadata together; latest needs the catalog version first.
   const [detail, exactArtifact] = await measureTemplateAddStage("source.metadata", () =>
     Promise.all([
       measureTemplateAddStage("source.metadata.detail", () =>
@@ -594,8 +505,6 @@ export async function withResolvedClawHubSource<T>(
     ]),
   );
 
-  // `@publisher/slug` may name an unscoped package; exact-release identity, trust
-  // and archive checks all bind to the stored name.
   const pkg = requirePublicTemplatePackage(detail, requestedName);
   const packageName = pkg.name;
   const version = params.coordinate.version ?? pkg.latestVersion;
@@ -609,13 +518,12 @@ export async function withResolvedClawHubSource<T>(
   const artifact =
     exactArtifact ?? (await fetchClawHubPackageArtifact({ ...params, name: packageName, version }));
   const resolvedArtifact = readExactTemplateArtifact(artifact, { packageName, version });
-  const expectedSha256 = resolvedArtifact.sha256;
   const trust = await measureTemplateAddStage("source.trust", () =>
     checkClawHubPackageTrust({
       subject: { kind: "template", packageName },
       version,
       expectedTemplateArtifact: {
-        sha256: expectedSha256,
+        sha256: resolvedArtifact.sha256,
         npmIntegrity: resolvedArtifact.npmIntegrity,
         ...(resolvedArtifact.npmShasum !== undefined
           ? { npmShasum: resolvedArtifact.npmShasum }
@@ -638,12 +546,6 @@ export async function withResolvedClawHubSource<T>(
       trust.warning,
     );
   }
-  const trustProjection: ClawHubTemplateTrust = {
-    ...(trust.warning ? { trustWarning: trust.warning } : {}),
-    riskAcknowledgementRequired,
-    trustRecord: trust.trustInstallRecordFields,
-  };
-
   const download = await measureTemplateAddStage("source.download", () =>
     downloadClawHubPackageArchive({
       name: packageName,
@@ -652,8 +554,73 @@ export async function withResolvedClawHubSource<T>(
       baseUrl: params.baseUrl,
       token: params.token,
       timeoutMs: params.timeoutMs ?? CLAWHUB_TIMEOUT_MS,
+      ...(params.signal ? { signal: params.signal } : {}),
     }),
   );
+  return {
+    packageName,
+    version,
+    resolvedArtifact,
+    trust: {
+      ...(trust.warning ? { trustWarning: trust.warning } : {}),
+      riskAcknowledgementRequired,
+      trustRecord: trust.trustInstallRecordFields,
+    },
+    download,
+  };
+}
+
+export type PrefetchedClawHubSource = {
+  claim: () => Promise<FetchedClawHubSource>;
+  discard: () => Promise<void>;
+};
+
+export function prefetchClawHubSource(params: ClawHubSourceRequest): PrefetchedClawHubSource {
+  const abort = new AbortController();
+  const fetched = fetchClawHubSource({
+    ...params,
+    signal: params.signal ? AbortSignal.any([params.signal, abort.signal]) : abort.signal,
+  });
+  fetched.catch(() => undefined);
+  let claimed = false;
+  return {
+    claim: () => {
+      claimed = true;
+      return fetched;
+    },
+    discard: async () => {
+      if (claimed) {
+        return;
+      }
+      claimed = true;
+      abort.abort();
+      await fetched.then(
+        (source) => source.download.cleanup(),
+        () => undefined,
+      );
+    },
+  };
+}
+
+export async function withResolvedClawHubSource<T>(
+  params: ClawHubSourceRequest & {
+    stateDir?: string;
+    prefetched?: PrefetchedClawHubSource;
+    run: (
+      source: ResolvedClawHubSource,
+      trust: ClawHubTemplateTrust,
+      persistSource: PersistClawHubSource,
+    ) => Promise<T>;
+  },
+): Promise<{ value: T } & ClawHubTemplateTrust> {
+  const {
+    packageName,
+    version,
+    resolvedArtifact,
+    trust: trustProjection,
+    download,
+  } = await (params.prefetched ? params.prefetched.claim() : fetchClawHubSource(params));
+  const expectedSha256 = resolvedArtifact.sha256;
   try {
     assertClawHubDownloadIntegrity(download, resolvedArtifact);
     const artifactByteLength = (await fs.stat(download.archivePath)).size;

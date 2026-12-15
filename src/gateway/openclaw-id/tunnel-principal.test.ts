@@ -13,9 +13,9 @@ import type { GatewayIngressAttribution } from "../ingress-attribution.js";
 import { createOpenClawIdAuthority } from "./authority.js";
 import { MEMBER_ROLE_PRESETS } from "./member-role-presets.test-support.js";
 import { linkedClaw } from "./openclaw-id.test-support.js";
+import { openClawIdRecoveryPrincipalSchema } from "./tunnel-principal-schema.js";
 import {
   isOpenClawIdTunnelPrincipalCurrent,
-  openClawIdRecoveryPrincipalSchema,
   prepareOpenClawIdTunnelPrincipal,
   resolveOpenClawIdTunnelPrincipal,
   setOpenClawIdTunnelPrincipalLookup,
@@ -73,7 +73,6 @@ describe("OpenClaw ID tunnel principals", () => {
     });
     expect(await claw.authority.resolvePeer(viewer)).toMatchObject({ role: "viewer" });
 
-    // A role change reconnects the member so the new ceiling applies at once.
     const change = await claw.sign({ op: "set_role", account_id: "acct-view", role: "operator" });
     expect(await claw.authority.submit(change, "tunnel")).toMatchObject({
       ok: true,
@@ -90,7 +89,7 @@ describe("OpenClaw ID tunnel principals", () => {
     expect(await claw.authority.resolvePeer(op)).toBeUndefined();
   });
 
-  it("caps members by role and leaves owners uncapped", () => {
+  it("leaves member policy to profiles and owner devices uncapped", () => {
     const owner = { kind: "owner" as const, peerKey: "iroh:a" };
     const operator = {
       kind: "member" as const,
@@ -102,15 +101,11 @@ describe("OpenClaw ID tunnel principals", () => {
     expect(openclawIdTunnelRolePolicy(owner)).toBeUndefined();
     expect(openclawIdTunnelUser(owner)).toBeUndefined();
     expect(openclawIdTunnelUser(operator)).toBe("openclaw-id:acct-op");
-    expect(openclawIdTunnelRolePolicy(operator)?.scopes).toEqual(
-      expect.arrayContaining(["operator.read", "operator.write"]),
-    );
-    expect(openclawIdTunnelRolePolicy(operator)?.scopes).not.toContain("operator.admin");
-    expect(openclawIdTunnelRolePolicy(operator)?.scopes).not.toContain("operator.pairing");
-    expect(openclawIdTunnelRolePolicy(viewer)?.scopes).toEqual(["operator.sessions.read"]);
+    expect(openclawIdTunnelRolePolicy(operator)).toBeUndefined();
+    expect(openclawIdTunnelRolePolicy(viewer)).toBeUndefined();
   });
 
-  it("denies unknown member roles at connect, HTTP and retained/recovery admission", async () => {
+  it("authenticates listed members independently of their role label", async () => {
     const principal = {
       kind: "member" as const,
       peerKey: `iroh:${"ab".repeat(32)}`,
@@ -120,12 +115,8 @@ describe("OpenClaw ID tunnel principals", () => {
     };
     setOpenClawIdTunnelPrincipalResolver(async () => principal);
     setOpenClawIdTunnelPrincipalLookup(() => principal);
-    expect(openclawIdTunnelRolePolicy(principal)).toEqual({
-      scopes: [],
-      agents: [],
-      sessions: { others: "none" },
-    });
-    expect(await resolveOpenClawIdTunnelPrincipal(principal.peerKey)).toBeUndefined();
+    expect(openclawIdTunnelRolePolicy(principal)).toBeUndefined();
+    expect(await resolveOpenClawIdTunnelPrincipal(principal.peerKey)).toEqual(principal);
     for (const authorize of [authorizeWsControlUiGatewayConnect, authorizeHttpGatewayConnect]) {
       expect(
         await authorize({
@@ -133,15 +124,13 @@ describe("OpenClaw ID tunnel principals", () => {
           connectAuth: { token: "secret" },
           ingressAttribution: tunnelAttribution(principal.peerKey),
         }),
-      ).toEqual({ ok: false, reason: "openclaw_id_not_admitted" });
+      ).toMatchObject({ ok: true });
     }
-    expect(isOpenClawIdTunnelPrincipalCurrent(principal)).toBe(false);
-    await expect(prepareOpenClawIdTunnelPrincipal(principal)).rejects.toThrow(
-      "membership authority changed",
-    );
+    expect(isOpenClawIdTunnelPrincipalCurrent(principal)).toBe(true);
+    await expect(prepareOpenClawIdTunnelPrincipal(principal)).resolves.toBeUndefined();
   });
 
-  it("retains valid opaque role names in recovery records without admitting them", async () => {
+  it("retains opaque role labels in admitted device recovery records", async () => {
     const principal = {
       kind: "member",
       peerKey: `iroh:${"ab".repeat(32)}`,
@@ -174,19 +163,16 @@ describe("OpenClaw ID tunnel principals", () => {
     setOpenClawIdTunnelPrincipalResolver((key) => reloaded.resolvePeer(key));
     setOpenClawIdTunnelPrincipalLookup((key) => reloaded.currentPeer(key));
     expect(reloaded.currentPeer(peer)).toMatchObject({ kind: "member", role: "unconfigured-role" });
-    expect(await resolveOpenClawIdTunnelPrincipal(peer)).toBeUndefined();
+    expect(await resolveOpenClawIdTunnelPrincipal(peer)).toMatchObject({ kind: "member" });
     const stored = openClawIdRecoveryPrincipalSchema.parse(reloaded.currentPeer(peer));
-    expect(isOpenClawIdTunnelPrincipalCurrent(stored)).toBe(false);
-    await expect(prepareOpenClawIdTunnelPrincipal(stored)).rejects.toThrow(
-      "membership authority changed",
-    );
+    expect(isOpenClawIdTunnelPrincipalCurrent(stored)).toBe(true);
+    await expect(prepareOpenClawIdTunnelPrincipal(stored)).resolves.toBeUndefined();
   });
 
   it("authenticates admitted tunnel peers as trusted-proxy principals in token mode", async () => {
     const auth = { mode: "token" as const, token: "secret", allowTailscale: false };
     const owner = `iroh:${"1a".repeat(32)}`;
     const member = `iroh:${"1b".repeat(32)}`;
-    // A tunnel whose authority is unavailable must not fall through to another door.
     expect(
       await authorizeHttpGatewayConnect({ auth, ingressAttribution: tunnelAttribution(owner) }),
     ).toMatchObject({ ok: false, reason: "openclaw_id_not_admitted" });
@@ -211,7 +197,6 @@ describe("OpenClaw ID tunnel principals", () => {
         ingressAttribution: tunnelAttribution(`iroh:${"1c".repeat(32)}`),
       }),
     ).toEqual({ ok: false, reason: "openclaw_id_not_admitted" });
-    // Loopback token auth is untouched by the resolver.
     expect(
       await authorizeHttpGatewayConnect({
         auth,
@@ -254,7 +239,7 @@ it("retains the original signed listing across authority reload, not a later app
   expect(isOpenClawIdTunnelPrincipalCurrent(owner)).toBe(true);
 });
 
-it("resolves edited presets and custom roles from the current definition without a default", async () => {
+it("does not use edited or deleted role labels as device authority", async () => {
   const principal = {
     kind: "member" as const,
     peerKey: "iroh:custom",
@@ -272,10 +257,10 @@ it("resolves edited presets and custom roles from the current definition without
     gateway: { roles: { definitions: { guest: policy, operator: policy } } },
   });
   expect(await resolveOpenClawIdTunnelPrincipal(principal.peerKey)).toEqual(principal);
-  expect(openclawIdTunnelRolePolicy(principal)).toEqual(policy);
-  expect(openclawIdTunnelRolePolicy({ ...principal, role: "operator" })).toEqual(policy);
+  expect(openclawIdTunnelRolePolicy(principal)).toBeUndefined();
+  expect(openclawIdTunnelRolePolicy({ ...principal, role: "operator" })).toBeUndefined();
   expect(isOpenClawIdTunnelPrincipalCurrent(principal)).toBe(true);
   setRuntimeConfigSnapshot({ gateway: { roles: { definitions: { operator: policy } } } });
-  expect(await resolveOpenClawIdTunnelPrincipal(principal.peerKey)).toBeUndefined();
-  expect(isOpenClawIdTunnelPrincipalCurrent(principal)).toBe(false);
+  expect(await resolveOpenClawIdTunnelPrincipal(principal.peerKey)).toEqual(principal);
+  expect(isOpenClawIdTunnelPrincipalCurrent(principal)).toBe(true);
 });

@@ -1,25 +1,87 @@
 import fs from "node:fs/promises";
-import { expect, it } from "vitest";
+import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { expect, it, vi } from "vitest";
 import { runStartupConfigPreflight } from "../commands/startup-config-preflight.js";
 import { resolveExecApprovalsPath } from "../infra/exec-approvals-config.js";
 import { resetExecApprovalsMigrationGateForTest } from "../infra/exec-approvals-migration-gate.js";
 import { writeExecApprovalsConfigRow } from "../infra/exec-approvals-sqlite.js";
 import { loadExecApprovalsReadOnlyAsync } from "../infra/exec-approvals-store.js";
+import { acquireGatewayLock } from "../infra/gateway-lock.js";
+import { resolveSessionSqliteMigrationRunsDir } from "../infra/session-sqlite-migration-manifest.js";
+import { retireSqliteDatabaseAdmissionForPath } from "../infra/sqlite-database-admission.js";
+import * as integrityWorker from "../infra/sqlite-integrity-worker.js";
 import { readStartupMigrationWarning } from "../infra/state-migrations.messages.js";
+import { withAgentDatabaseStartupAdmission } from "../state/agent-database-startup.js";
+import {
+  closeOpenClawAgentDatabasesAsync,
+  openOpenClawAgentDatabase,
+} from "../state/openclaw-agent-db.js";
+import * as stateDoctorRepairPlan from "../state/openclaw-state-db-doctor-repair-plan.js";
 import {
   closeOpenClawStateDatabaseAsync,
   openOpenClawStateDatabase,
 } from "../state/openclaw-state-db.js";
+import { upgradeStateOnGatewayStart } from "../state/state-upgrade-startup.js";
 import { createStartupTestState, gatewayStartupOptions } from "./server-startup.test-support.js";
 import { acquireGatewayE2ePortBlock, startClaimedGateway } from "./test-helpers.listener.js";
 
-it("starts with canonical approvals and reports a retained conflicting legacy policy", async () => {
+async function startGateway(
+  claim: Awaited<ReturnType<typeof acquireGatewayE2ePortBlock>>,
+  token: string,
+  env: NodeJS.ProcessEnv,
+) {
+  return await startClaimedGateway(claim, async () => {
+    const preflight = await runStartupConfigPreflight({ gateway: true, observe: false });
+    try {
+      const { startGatewayServer } = await import("./server.js");
+      const owner = await acquireGatewayLock({ env, port: claim.port, allowInTests: true });
+      if (!owner) {
+        throw new Error("Gateway state ownership is unavailable");
+      }
+      try {
+        const server = await startGatewayServer(claim.port, {
+          ...gatewayStartupOptions(token),
+          gatewayStateOwner: owner,
+          startupConfigSnapshotRead: preflight,
+        });
+        return {
+          ...server,
+          async close(...args: Parameters<typeof server.close>) {
+            try {
+              await server.close(...args);
+            } finally {
+              try {
+                await owner.release();
+              } finally {
+                await preflight.pluginCache?.[Symbol.asyncDispose]();
+              }
+            }
+          },
+        };
+      } catch (error) {
+        await owner.release();
+        throw error;
+      }
+    } catch (error) {
+      await preflight.pluginCache?.[Symbol.asyncDispose]();
+      throw error;
+    }
+  });
+}
+
+it("serves readiness without foreground agent integrity checks for retained legacy approvals", async () => {
   await using state = await createStartupTestState("gateway-conflicting-legacy-approvals");
   const token = "synthetic-legacy-approvals-gateway-token";
   const claim = await acquireGatewayE2ePortBlock();
   await state.writeConfig({
     agents: { defaults: { model: { primary: "openai/gpt-5.6-sol" } } },
-    gateway: { auth: { mode: "token", token }, port: claim.port, controlUi: { enabled: false } },
+    gateway: {
+      mode: "local",
+      auth: { mode: "token", token },
+      port: claim.port,
+      controlUi: { enabled: false },
+    },
     plugins: { enabled: false },
     discovery: { mdns: { mode: "off" } },
   });
@@ -28,43 +90,196 @@ it("starts with canonical approvals and reports a retained conflicting legacy po
     db: openOpenClawStateDatabase({ env: state.env }).db,
     file: { version: 1, defaults: { security: "deny", ask: "off" }, agents: {} },
   });
+  const agentPath = openOpenClawAgentDatabase({ agentId: "main", env: state.env }).path;
+  await closeOpenClawAgentDatabasesAsync();
   await closeOpenClawStateDatabaseAsync();
+  retireSqliteDatabaseAdmissionForPath(agentPath);
+  await fs.rm(`${agentPath}.seal`, { force: true });
   const sourcePath = resolveExecApprovalsPath(state.env);
-  const legacy = JSON.stringify({
-    version: 1,
-    defaults: { security: "full", ask: "off" },
-    socket: { token: "synthetic-private-legacy-socket-token" },
-    agents: { "synthetic-private-agent": { allowlist: ["/synthetic-private-command"] } },
-  });
+  const legacy = JSON.stringify(
+    {
+      version: 1,
+      defaults: { security: "full", ask: "off", askFallback: "deny", autoAllowSkills: false },
+      agents: {
+        main: { security: "full", ask: "off", askFallback: "deny" },
+        other: {},
+        "*": { autoAllowSkills: false },
+      },
+    },
+    null,
+    2,
+  );
   await fs.writeFile(sourcePath, legacy);
   resetExecApprovalsMigrationGateForTest();
-  const server = await startClaimedGateway(claim, async () => {
-    const preflight = await runStartupConfigPreflight({ gateway: true, observe: false });
+  using checks = vi.spyOn(integrityWorker, "assertSqliteIntegrityInWorker");
+  using sharedRepair = vi.spyOn(stateDoctorRepairPlan, "planOpenClawStateDatabaseDoctorRepair");
+  await withAgentDatabaseStartupAdmission(async () => {
+    const server = await startClaimedGateway(claim, async () => {
+      const preflight = await runStartupConfigPreflight({ gateway: true, observe: false });
+      try {
+        const { startGatewayServer } = await import("./server.js");
+        return await startGatewayServer(claim.port, {
+          ...gatewayStartupOptions(token),
+          startupConfigSnapshotRead: preflight,
+        });
+      } finally {
+        await preflight.pluginCache?.[Symbol.asyncDispose]();
+      }
+    });
     try {
-      const { startGatewayServer } = await import("./server.js");
-      return await startGatewayServer(claim.port, {
-        ...gatewayStartupOptions(token),
-        startupConfigSnapshotRead: preflight,
+      await server.startupSettled;
+      expect((await fetch(`http://127.0.0.1:${claim.port}/readyz`)).status).toBe(200);
+      expect(
+        checks.mock.calls.some(
+          (args) => args[0] === agentPath && args[6]?.priority !== "background",
+        ),
+      ).toBe(false);
+      expect(sharedRepair).not.toHaveBeenCalled();
+      const policy = await loadExecApprovalsReadOnlyAsync({ env: state.env });
+      expect(policy.defaults).toMatchObject({
+        security: "deny",
+        ask: "off",
       });
+      expect(policy.agents).toEqual({});
+      expect(await fs.readFile(sourcePath, "utf8")).toBe(legacy);
+      const warning = readStartupMigrationWarning();
+      expect(warning).toContain("legacy-exec-approvals-conflict");
+      expect(warning).toContain("older node host or external writer");
+      expect(warning).toContain("reconcile this file");
+      expect(warning).not.toContain('"autoAllowSkills"');
+      expect(readStartupMigrationWarning(false)).not.toContain(state.stateDir);
     } finally {
-      await preflight.pluginCache?.[Symbol.asyncDispose]();
+      await server.close();
     }
   });
-  try {
-    await server.startupSettled;
-    expect((await fetch(`http://127.0.0.1:${claim.port}/readyz`)).status).toBe(200);
-    expect((await loadExecApprovalsReadOnlyAsync({ env: state.env })).defaults).toMatchObject({
-      security: "deny",
-      ask: "off",
+  expect(await upgradeStateOnGatewayStart(state.env, () => true)).toEqual({ status: "current" });
+  await state.writeText("agent", "uninspectable legacy agent directory");
+  expect(await upgradeStateOnGatewayStart(state.env, () => true)).toEqual({ status: "current" });
+});
+
+it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
+  "admits startup with an unreadable legacy agent directory as the only source",
+  async () => {
+    await using state = await createStartupTestState("gateway-unreadable-legacy-agent");
+    await state.writeConfig({
+      gateway: { mode: "local", auth: { mode: "token", token: "synthetic-legacy-agent-token" } },
+      plugins: { enabled: false },
     });
-    expect(await fs.readFile(sourcePath, "utf8")).toBe(legacy);
-    const warning = readStartupMigrationWarning();
-    expect(warning).toContain("legacy-exec-approvals-conflict");
-    expect(warning).toContain("older node host or external writer");
-    expect(warning).toContain("reconcile this file");
-    expect(warning).not.toContain("synthetic-private");
-    expect(readStartupMigrationWarning(false)).not.toContain(state.stateDir);
-  } finally {
-    await server.close();
-  }
+    state.applyEnv();
+    openOpenClawStateDatabase({ env: state.env });
+    await closeOpenClawStateDatabaseAsync();
+    const directory = path.join(state.stateDir, "agent");
+    await state.writeText("agent/legacy.txt", "retained source");
+    await fs.chmod(directory, 0o000);
+    try {
+      await expect(fs.readdir(directory)).rejects.toMatchObject({ code: "EACCES" });
+      expect(await upgradeStateOnGatewayStart(state.env, () => true)).toEqual({
+        status: "current",
+      });
+    } finally {
+      await fs.chmod(directory, 0o700);
+    }
+    expect(await fs.readFile(path.join(directory, "legacy.txt"), "utf8")).toBe("retained source");
+  },
+);
+
+it("imports a legacy session after background integrity verification", async () => {
+  await using state = await createStartupTestState("gateway-deferred-session-import");
+  const claim = await acquireGatewayE2ePortBlock();
+  const token = "synthetic-session-import-gateway-token";
+  await state.writeConfig({
+    agents: {
+      ownership: "explicit",
+      defaults: { model: { primary: "openai/gpt-5.6-sol" } },
+      entries: { main: {} },
+    },
+    gateway: {
+      mode: "local",
+      auth: { mode: "token", token },
+      port: claim.port,
+      controlUi: { enabled: false },
+    },
+    plugins: { enabled: false },
+    discovery: { mdns: { mode: "off" } },
+  });
+  state.applyEnv();
+  const agentPath = openOpenClawAgentDatabase({ agentId: "main", env: state.env }).path;
+  await closeOpenClawAgentDatabasesAsync();
+  await closeOpenClawStateDatabaseAsync();
+  await upgradeStateOnGatewayStart(state.env, () => true);
+  retireSqliteDatabaseAdmissionForPath(agentPath);
+  await fs.rm(`${agentPath}.seal`, { force: true });
+  await fs.copyFile(agentPath, `${agentPath}.test-copy`);
+  await fs.rename(`${agentPath}.test-copy`, agentPath);
+  const store = path.join(state.stateDir, "agents", "main", "sessions", "sessions.json");
+  const source = JSON.stringify({
+    "agent:main:legacy": { sessionId: "legacy-session", updatedAt: 1, chatType: "direct" },
+  });
+  await state.writeText(path.relative(state.stateDir, store), source);
+  const verify = integrityWorker.assertSqliteIntegrityInWorker;
+  const release = Promise.withResolvers<void>();
+  using checks = vi
+    .spyOn(integrityWorker, "assertSqliteIntegrityInWorker")
+    .mockImplementation(async (...args) => {
+      if (args[0] === agentPath && args[6]?.priority === "background") {
+        await release.promise;
+      }
+      return verify(...args);
+    });
+  await withAgentDatabaseStartupAdmission(
+    async () => {
+      const server = await startGateway(claim, token, state.env);
+      try {
+        expect(
+          checks.mock.calls.some(
+            (args) => args[0] === agentPath && args[6]?.priority !== "background",
+          ),
+        ).toBe(false);
+        await server.startupSettled;
+        await vi.waitFor(
+          async () => {
+            const response = await fetch(`http://127.0.0.1:${claim.port}/readyz`);
+            expect(response.status, await response.text()).toBe(200);
+          },
+          { timeout: 10_000 },
+        );
+        await vi.waitFor(
+          () => {
+            expect(
+              checks.mock.calls.some(
+                (args) => args[0] === agentPath && args[6]?.priority === "background",
+              ),
+            ).toBe(true);
+          },
+          { timeout: 10_000 },
+        );
+        expect(await fs.readFile(store, "utf8")).toBe(source);
+        await expect(
+          fs.readdir(resolveSessionSqliteMigrationRunsDir(state.env)),
+        ).rejects.toMatchObject({ code: "ENOENT" });
+        release.resolve();
+        await vi.waitFor(
+          async () => {
+            using db = new DatabaseSync(agentPath, { readOnly: true });
+            expect(
+              db
+                .prepare("SELECT session_id, chat_type FROM session_windows WHERE session_id = ?")
+                .all("legacy-session"),
+            ).toEqual([{ session_id: "legacy-session", chat_type: "direct" }]);
+            await expect(fs.stat(store)).rejects.toMatchObject({ code: "ENOENT" });
+          },
+          { timeout: 10_000 },
+        );
+        expect(
+          checks.mock.calls
+            .filter(([pathname]) => pathname === agentPath)
+            .map((args) => args[6]?.priority),
+        ).toEqual(["background"]);
+      } finally {
+        release.resolve();
+        await server.close();
+      }
+    },
+    { deferInspections: true },
+  );
 });

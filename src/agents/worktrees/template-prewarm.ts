@@ -1,0 +1,136 @@
+import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { createSubsystemLogger } from "../../logging/subsystem.js";
+import { isSandboxWritableWorktreeSource } from "./checkout-policy.js";
+import { withWorktreePreparationTiming } from "./preparation-timing.js";
+import { recentWorktreeTemplates } from "./run-end-lifecycle.js";
+
+const log = createSubsystemLogger("agents/worktrees");
+
+function suspendRepositoryDiscovery(
+  recipes: ReturnType<typeof recentWorktreeTemplates>,
+  repoRoot: string,
+  reason: unknown,
+) {
+  for (const [key, recipe] of recipes) {
+    if (recipe.request.template.repoRoot === repoRoot) {
+      recipes.delete(key);
+    }
+  }
+  log.warn(
+    `managed template background discovery suspended for ${repoRoot} until another successful create: ${String(reason)}`,
+  );
+}
+
+export async function prewarmRecentManagedTemplates(params: {
+  getConfig: () => OpenClawConfig;
+  signal: AbortSignal;
+  shouldDefer?: () => Promise<boolean>;
+}): Promise<Map<string, string>> {
+  const config = params.getConfig();
+  const observed = new Map<string, string>();
+  if (config.worktreeAcceleration === false) {
+    return observed;
+  }
+  const recipes = recentWorktreeTemplates(process.env);
+  if (!recipes.size) {
+    return observed;
+  }
+  const [{ observeWorktreeBase, resolveWorktreeBase }, { managedWorktrees }] = await Promise.all([
+    import("./base-ref.js"),
+    import("./service.js"),
+  ]);
+  const commitGuard = () => {
+    params.signal.throwIfAborted();
+    if (params.getConfig() !== config) {
+      throw new Error("Managed template prewarm configuration changed");
+    }
+  };
+  const observe = (repoRoot: string, commit: string) => {
+    for (const recipe of recipes.values()) {
+      if (recipe.request.template.repoRoot === repoRoot) {
+        recipe.targetCommit = commit;
+      }
+    }
+  };
+  using _ = observeWorktreeBase(observe);
+  for (const recipe of recipes.values()) {
+    commitGuard();
+    if (await params.shouldDefer?.()) {
+      break;
+    }
+    const repoRoot = recipe.request.template.repoRoot;
+    if (await isSandboxWritableWorktreeSource(recipe.request.template, config, process.env)) {
+      commitGuard();
+      continue;
+    }
+    commitGuard();
+    observed.set(repoRoot, recipe.targetCommit);
+    let discovering = false;
+    try {
+      if (Date.now() >= recipe.nextFetchAt) {
+        const nextFetchAt = Date.now() + 120_000;
+        for (const other of recipes.values()) {
+          if (other.request.template.repoRoot === repoRoot) {
+            other.nextFetchAt = nextFetchAt;
+          }
+        }
+        discovering = true;
+        const base = await resolveWorktreeBase(
+          repoRoot,
+          undefined,
+          params.signal,
+          commitGuard,
+          "preserve",
+          true,
+        );
+        discovering = false;
+        if (base.fetchSucceeded === false) {
+          commitGuard();
+          suspendRepositoryDiscovery(
+            recipes,
+            repoRoot,
+            base.warning ?? "default-branch fetch failed",
+          );
+          continue;
+        }
+        observe(repoRoot, base.commit);
+      }
+      observed.set(repoRoot, recipe.targetCommit);
+      let skipped = false;
+      while (recipe.targetCommit !== recipe.preparedCommit) {
+        if (await params.shouldDefer?.()) {
+          return observed;
+        }
+        const targetCommit = recipe.targetCommit;
+        const started = performance.now();
+        const prepared = await withWorktreePreparationTiming("managed-prewarm", () =>
+          managedWorktrees.prewarm(
+            { ...recipe.request, targetCommit, backgroundUsedAt: recipe.usedAt },
+            { signal: params.signal, commitGuard, idleIoPriority: true },
+          ),
+        );
+        if (!prepared) {
+          skipped = true;
+          break;
+        }
+        recipe.preparedCommit = targetCommit;
+        log.info(
+          `managed template background refresh targetCommit=${targetCommit} durationMs=${Math.round(performance.now() - started)}`,
+        );
+      }
+      if (skipped) {
+        observed.delete(repoRoot);
+        continue;
+      }
+      observed.set(repoRoot, recipe.targetCommit);
+    } catch (error) {
+      commitGuard();
+      if (discovering) {
+        suspendRepositoryDiscovery(recipes, repoRoot, error);
+      } else {
+        log.debug(`managed template background refresh unavailable: ${String(error)}`);
+      }
+    }
+  }
+  return observed;
+}

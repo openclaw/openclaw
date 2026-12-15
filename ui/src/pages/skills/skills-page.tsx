@@ -1,3 +1,4 @@
+import type { SkillsSearchParams } from "@openclaw/gateway-protocol";
 import {
   createDeferred,
   createEffect,
@@ -5,6 +6,7 @@ import {
   createSignal,
   createStore,
   onSettled,
+  refresh,
   Show,
 } from "solid-js";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
@@ -17,7 +19,6 @@ import {
 import { FloatingHeaderActions } from "../../components/solid/floating-header-actions.tsx";
 import { SettingsWorkspace } from "../../components/solid/settings-workspace.tsx";
 import { canCallGatewayMethod } from "../../lib/gateway-methods.ts";
-import { createPageRequest, type PageReadResult } from "../../lib/page-request.ts";
 import { projectApplicationConfig } from "../../lib/reactive/application.ts";
 import { useApplication } from "../../lib/reactive/context.ts";
 import { projectAgents } from "../../lib/reactive/domain-capabilities.ts";
@@ -25,7 +26,10 @@ import { useGatewayPage } from "../../lib/reactive/gateway-page.ts";
 import { listen } from "../../lib/reactive/listener.ts";
 import { observeState } from "../../lib/reactive/observe-state.ts";
 import { projectOwner } from "../../lib/reactive/projection.ts";
-import { searchClawHub } from "../../lib/skills/clawhub-search.ts";
+import {
+  loadSkillCategories,
+  type SkillCategoryDirectory,
+} from "../../lib/skills/clawhub-search.ts";
 import {
   closeClawHubDetail,
   createSkillsChangeReloader,
@@ -49,11 +53,12 @@ import { createSkillLibrary } from "./library-state.ts";
 import { SkillLibraryNavigation, SkillLibraryPageMenu } from "./library-toolbar.tsx";
 import { SkillLibrary, SkillLibraryDialogs, SkillLibraryFeedback } from "./library-view.tsx";
 import { createSkillsMutationPresentation } from "./mutation-presentation.ts";
+import { createSkillPages } from "./skill-page-route.ts";
+import { createSkillsDiscoveryRequest } from "./skills-discovery-request.ts";
 import { SkillsHeader } from "./skills-header.tsx";
 import { createSkillsData } from "./skills-page-state.ts";
 import type {
   ClawHubDetailReceipt,
-  SkillDetailTab,
   SkillsPageProps,
   SkillsPresentation,
   SkillsRouteData,
@@ -71,7 +76,6 @@ export function createSkillsRenderer(surface: "discovery" | "settings") {
 export function SkillsPage(props: SkillsPageProps) {
   const context = useApplication();
   const surface = () => props.surface ?? "settings";
-  // The synchronous request owner admits live surface props at the effect boundary.
   let admittedSurface: ReturnType<typeof surface> | undefined;
   let lastSearchScope:
     | readonly [GatewayBrowserClient | null, boolean, number, ReturnType<typeof surface>]
@@ -80,15 +84,12 @@ export function SkillsPage(props: SkillsPageProps) {
     skillsFilter: "",
     skillsStatusFilter: "all",
     skillsDetailKey: null,
-    skillsDetailTab: "overview",
     clawhubSearchQuery: "",
+    clawhubCategory: null,
   });
   let active = true;
-  let clawhubSearchTimer: {
-    timeout: ReturnType<typeof setTimeout>;
-    resolve: (result: PageReadResult) => void;
-  } | null = null;
   let routeDataInitialized = false;
+  let pendingAgentRoute: SkillsRouteData | undefined;
   let accessSignature = "";
   const skills = observeState<SkillsState>({
     ...createSkillsData(),
@@ -106,7 +107,6 @@ export function SkillsPage(props: SkillsPageProps) {
   const runtimeConfig = projectOwner(context.runtimeConfig, (owner) => owner.state);
   const verdictCompletion = createMemo(() => skills.read().clawhubVerdictsRead);
   const acceptedVerdicts = createMemo(() => skills.read().clawhubVerdicts);
-  // Optional verdict enrichment must not hold independent inventory or detail selection.
   const readClawHubVerdicts = createDeferred(() => {
     const receipt = verdictCompletion();
     const value = acceptedVerdicts();
@@ -118,27 +118,7 @@ export function SkillsPage(props: SkillsPageProps) {
     });
   });
   const [detailReceipt, setDetailReceipt] = createSignal<ClawHubDetailReceipt | null>(null);
-  const [searchCompletion, setSearchCompletion] = createSignal<Promise<PageReadResult> | null>(
-    null,
-  );
-  const searchRequest = createPageRequest(() => {}, {
-    task: ({ client, query }: { client: GatewayBrowserClient; query: string }, { signal }) =>
-      searchClawHub(client, query, signal),
-    onComplete: (results) => {
-      data.clawhubSearchResults = results;
-    },
-    onError: () => {},
-  });
-  const readClawHubSearch = createMemo(() => {
-    const completion = searchCompletion();
-    // First readiness belongs to Loading too, before request admission publishes its receipt.
-    return (completion ?? Promise.resolve(null)).then((result) => {
-      if (result) {
-        throw result.error;
-      }
-      return true;
-    });
-  });
+  const search = createSkillsDiscoveryRequest(data);
   const gateway = useGatewayPage({
     getGateway: () => context.gateway,
     onIdentityChange: resetLoadedSkillState,
@@ -172,30 +152,47 @@ export function SkillsPage(props: SkillsPageProps) {
     },
     invalidateRequests: invalidateSkillRequests,
     ensureInitialData: (change) => {
-      if (change.becameConnected && !change.initial) {
-        void loadSkills(data);
+      const reconnect = change.becameConnected && !change.initial;
+      if (reconnect) {
         void library.load(change.snapshot);
       }
       ensureInitialData();
+      if (reconnect && routeDataInitialized && !pendingAgentRoute) {
+        void loadSkills(data);
+      }
     },
   });
-  // Unrelated skill publications must not re-arm the detail boundary.
   const detailClient = createMemo(() => gateway.client);
   const detailEpoch = createMemo(() => gateway.epoch);
+  const categoryClient = createMemo(() =>
+    surface() === "discovery" &&
+    canCallGatewayMethod(gateway.snapshot, "skills.categories", "operator.read")
+      ? gateway.client
+      : null,
+  );
+  const categoryDirectory = createMemo(() => {
+    detailEpoch();
+    const client = categoryClient();
+    return createDeferred<SkillCategoryDirectory | null>(
+      () => (client ? loadSkillCategories(client) : { categories: [] }),
+      { loadingValue: null },
+    );
+  });
   const detailRef = createMemo(() => skills.read().clawhubDetailRef);
   const detailSnapshot = createMemo(() => skills.read().clawhubDetail);
   const detailError = createMemo(() => skills.read().clawhubDetailError);
   const detailAgent = createMemo(() => skills.read().skillsAgentId);
   const detailAgentRevision = createMemo(() => skills.read().skillsAgentRevision);
+  const detailScope = () => ({
+    client: detailClient(),
+    epoch: detailEpoch(),
+    agentId: detailAgent(),
+    agentRevision: detailAgentRevision(),
+  });
   const mutations = createSkillsMutationPresentation({
     state: data,
     readSkills: () => skills.read().skillsReport,
-    scope: () => ({
-      client: detailClient(),
-      epoch: detailEpoch(),
-      agentId: detailAgent(),
-      agentRevision: detailAgentRevision(),
-    }),
+    scope: detailScope,
     readEpoch: () => gateway.readEpoch(),
     active: () => active,
   });
@@ -255,7 +252,18 @@ export function SkillsPage(props: SkillsPageProps) {
       ensureInitialData();
     }
   };
-  // Route receipts admit loader data; changing surface only retargets its selection owner.
+  const pageRoute = createSkillPages({
+    context,
+    surface,
+    scope: detailScope,
+    report: () => skills.read().skillsReport,
+    openedKey: () => local.skillsDetailKey,
+    setOpenedKey: (skillKey) => setLocal((state) => void (state.skillsDetailKey = skillKey)),
+    loadCard: (skillKey) => void loadSkillCard(data, skillKey),
+    clawhubRef: () => data.clawhubDetailRef,
+    openClawHub: openClawHubDetail,
+    closeClawHub: closeDetail,
+  });
   createEffect(
     () => ({
       route: props.routeData,
@@ -264,6 +272,7 @@ export function SkillsPage(props: SkillsPageProps) {
       connected: gateway.connected,
       epoch: gateway.epoch,
       query: local.clawhubSearchQuery,
+      skillPage: pageRoute.readSnapshot(),
     }),
     (current, previous) => {
       if (!previous || current.route !== previous.route || current.surface !== previous.surface) {
@@ -271,12 +280,13 @@ export function SkillsPage(props: SkillsPageProps) {
           retirePresentation();
         }
         admittedSurface = current.surface;
-        syncSelection();
         if (!previous || current.route !== previous.route) {
           applyRouteData(current.route);
         }
+        syncSelection();
         ensureInitialData();
       }
+      pageRoute.synchronizeReads(current.skillPage, previous?.skillPage);
       syncSearch(
         [current.client, current.connected, current.epoch, current.surface],
         current.query,
@@ -290,17 +300,18 @@ export function SkillsPage(props: SkillsPageProps) {
     let location = context.router.getState().location;
     const stopNavigation = context.router.subscribe((state) => {
       if (state.location !== location) {
-        retirePresentation();
+        if (state.location.pathname !== location.pathname) {
+          retirePresentation();
+        }
         location = state.location;
+        pageRoute.setLocation(location);
       }
     });
-    // Roster receipts reconcile the request target before admitting missing skill reads.
     const stopAgents = agents.subscribe(() => {
       reconcileAgentState();
       ensureInitialData();
     });
     const selections = new Set([context.settingsAgentSelection, context.agentSelection]);
-    // Retained surfaces have separate selection owners; only the admitted owner retargets.
     const stopSelections = Array.from(selections, (selection) =>
       selection.subscribe(() => {
         if (selection === agentSelection()) {
@@ -332,7 +343,6 @@ export function SkillsPage(props: SkillsPageProps) {
     };
     const changes = createSkillsChangeReloader(data);
     const stopChanges = context.gateway.subscribeEvents(changes.onEvent);
-    // Icon reconciliation waits for result/detail publication to settle.
     const stopState = skills.subscribe(() => {
       onSettled(syncIcons);
       changes.onStateChange();
@@ -347,8 +357,7 @@ export function SkillsPage(props: SkillsPageProps) {
       [stopLifecycle, stopNavigation, stopAgents, ...stopSelections, stopSkills].forEach((stop) =>
         stop(),
       );
-      clearClawHubSearchTimer();
-      searchRequest.cancel();
+      search.reset();
       skills.dispose();
       clawhubIcons.reset();
     };
@@ -359,25 +368,26 @@ export function SkillsPage(props: SkillsPageProps) {
       return;
     }
     lastSearchScope = scope;
-    if (scope[1] && !clawhubSearchTimer) {
-      void setSearchCompletion(performSearch(query));
+    setLocal((state) => void (state.clawhubCategory = null));
+    if (!scope[0] || !scope[1]) {
+      search.reset();
+      return;
     }
+    performSearch({ query });
   }
 
-  function performSearch(query: string): Promise<PageReadResult> {
-    searchRequest.reset();
-    const snapshot = context.gateway.snapshot;
-    const client = snapshot.client;
+  function performSearch(params: SkillsSearchParams, debounce = false) {
+    const snapshot = gateway.snapshot;
     if (
-      snapshot.phase !== "connected" ||
-      !canReadSkills() ||
+      snapshot?.phase !== "connected" ||
+      !hasOperatorReadAccess(snapshot.hello?.auth ?? null) ||
       admittedSurface !== "discovery" ||
-      !client
+      !snapshot.client
     ) {
-      return Promise.resolve(null);
+      search.reset();
+      return;
     }
-    void searchRequest.run({ client, query });
-    return searchRequest.read!;
+    search.run(snapshot.client, params, debounce);
   }
 
   function agentSelection() {
@@ -385,6 +395,9 @@ export function SkillsPage(props: SkillsPageProps) {
   }
 
   function reconcileAgentState() {
+    if (pendingAgentRoute) {
+      return;
+    }
     const agentState = context.agents.state;
     const previousAgentId = data.skillsAgentId;
     setSkillsAgentId(data, agentSelection().state.selectedId, retirePresentation);
@@ -392,7 +405,7 @@ export function SkillsPage(props: SkillsPageProps) {
       reconcileSkillsAgentId(data, agentState.agentsList, retirePresentation);
     }
     if (previousAgentId !== data.skillsAgentId) {
-      selectSkill(null);
+      pageRoute.reset();
       closeDetail();
     }
   }
@@ -405,9 +418,7 @@ export function SkillsPage(props: SkillsPageProps) {
     data.skillsAgentRevision++;
     data.skillsLoading = false;
     data.skillOperation = null;
-    setSearchCompletion(null);
-    searchRequest.reset();
-    clearClawHubSearchTimer();
+    search.reset();
     clawhubIcons.reconcileKeys(new Set(Object.keys(data.clawhubIconUrls)));
   }
 
@@ -416,10 +427,8 @@ export function SkillsPage(props: SkillsPageProps) {
     retireSkillsReads(data);
     setDetailReceipt(null);
     library.reset();
-    setSearchCompletion(null);
-    searchRequest.reset();
-    clearClawHubSearchTimer();
-    selectSkill(null);
+    search.reset();
+    pageRoute.reset();
     Object.assign(data, createSkillsData(), {
       skillsAgentRevision: data.skillsAgentRevision + 1,
     });
@@ -427,17 +436,27 @@ export function SkillsPage(props: SkillsPageProps) {
   }
 
   function applyRouteData(route: SkillsRouteData | undefined) {
+    pendingAgentRoute = undefined;
     if (!route) {
       return;
     }
     routeDataInitialized = true;
-    if (!gateway.isRouteDataCurrent(route) || route.agents !== context.agents || !canReadSkills()) {
+    if (route.gateway !== context.gateway || route.agents !== context.agents) {
       return;
     }
     const selection = agentSelection().state;
-    // A preload may finish after another explicit choice, including an A→B→A switch.
     if (agentSelection().intentRevision !== route.selectionIntentRevision) {
       reconcileAgentState();
+      return;
+    }
+    if (route.gatewaySnapshot.phase !== "connected") {
+      if (route.requestedAgentId) {
+        pendingAgentRoute = route;
+        setSkillsAgentId(data, null, retirePresentation);
+      }
+      return;
+    }
+    if (!gateway.isRouteDataCurrent(route) || !canReadSkills()) {
       return;
     }
     setSkillsAgentId(data, route.selectedAgentId, retirePresentation);
@@ -453,9 +472,6 @@ export function SkillsPage(props: SkillsPageProps) {
     data.skillsError = route.error;
     if (!route.error) {
       void loadSkills(data, { reportRead: route.reportRead });
-    }
-    if (route.clawhubRef && route.clawhubRef !== data.clawhubDetailRef) {
-      openClawHubDetail(route.clawhubRef);
     }
   }
 
@@ -474,6 +490,20 @@ export function SkillsPage(props: SkillsPageProps) {
         void loadAgents();
       }
       return;
+    }
+    const route = pendingAgentRoute;
+    pendingAgentRoute = undefined;
+    const selection = agentSelection();
+    if (
+      route?.requestedAgentId &&
+      route.gateway === context.gateway &&
+      route.agents === context.agents &&
+      route.selectionIntentRevision === selection.intentRevision &&
+      agentState.agentsList.agents.some((agent) => agent.id === route.requestedAgentId) &&
+      selection.state.selectedId !== route.requestedAgentId
+    ) {
+      setSkillsAgentId(data, route.requestedAgentId, retirePresentation);
+      selection.set(route.requestedAgentId);
     }
     reconcileAgentState();
     if (!data.skillsReport && !data.skillsLoading && !data.skillsError) {
@@ -501,38 +531,28 @@ export function SkillsPage(props: SkillsPageProps) {
     setLocal((state) => {
       state.clawhubSearchQuery = query;
     });
-    data.clawhubSearchResults = null;
     data.clawhubInstallMessage = null;
-    clearClawHubSearchTimer();
-    searchRequest.reset();
-    void setSearchCompletion(
-      new Promise<PageReadResult>((resolve) => {
-        const timeout = setTimeout(() => {
-          clawhubSearchTimer = null;
-          void performSearch(query).then(resolve);
-        }, 300);
-        clawhubSearchTimer = { timeout, resolve };
-      }),
-    );
+    performSearch({ query, category: local.clawhubCategory?.slug }, Boolean(query.trim()));
   }
 
-  function clearClawHubSearchTimer() {
-    if (clawhubSearchTimer) {
-      clearTimeout(clawhubSearchTimer.timeout);
-      clawhubSearchTimer.resolve(null);
-      clawhubSearchTimer = null;
+  function selectCategory(category: SkillsPresentation["clawhubCategory"]) {
+    if (local.clawhubCategory?.slug === category?.slug) {
+      return;
     }
+    setLocal((state) => void (state.clawhubCategory = category));
+    data.clawhubInstallMessage = null;
+    performSearch({ query: local.clawhubSearchQuery, category: category?.slug });
   }
 
-  function selectSkill(key: string | null) {
-    if (key) {
-      // The dialog needs the stored API key's source; read config only once one opens.
-      void context.runtimeConfig.ensureDisplayLoaded();
+  function loadNextPage() {
+    const cursor = search.nextPage()?.cursor;
+    if (cursor) {
+      performSearch({
+        query: local.clawhubSearchQuery,
+        category: local.clawhubCategory?.slug,
+        cursor,
+      });
     }
-    setLocal((state) => {
-      state.skillsDetailKey = key;
-      state.skillsDetailTab = "overview";
-    });
   }
 
   function openClawHubDetail(ref: string) {
@@ -549,15 +569,6 @@ export function SkillsPage(props: SkillsPageProps) {
     closeClawHubDetail(data);
   }
 
-  function changeDetailTab(tab: SkillDetailTab) {
-    setLocal((state) => {
-      state.skillsDetailTab = tab;
-    });
-    if (tab === "card" && local.skillsDetailKey) {
-      void loadSkillCard(data, local.skillsDetailKey);
-    }
-  }
-
   function canUpdateSkills(): boolean {
     return canCallGatewayMethod(gateway.snapshot, "skills.update", "operator.admin");
   }
@@ -567,7 +578,6 @@ export function SkillsPage(props: SkillsPageProps) {
   }
 
   function canInstallFromClawHub(): boolean {
-    // The library owns the destination; a pending or failed first load is not workspace consent.
     const current = library.state;
     return (
       current.list !== null &&
@@ -579,29 +589,24 @@ export function SkillsPage(props: SkillsPageProps) {
   }
 
   const libraryNavigation = {
-    onSearch: () => navigateSkills("skills"),
+    onSearch: () => pageRoute.navigateList("skills"),
     onWorkshop: () => context.navigate("skill-workshop"),
   };
   const libraryPageMenu = () => {
     const menu = () => <SkillLibraryPageMenu library={library} {...libraryNavigation} />;
     return <FloatingHeaderActions fallback={menu()}>{menu()}</FloatingHeaderActions>;
   };
-  function navigateSkills(route: "skills" | "skill-settings") {
-    context.navigate(route, {
-      search: data.skillsAgentId ? `?agent=${encodeURIComponent(data.skillsAgentId)}` : "",
-    });
-  }
-
   return (
     <openclaw-skills-page>
-      <SkillsHeader
-        surface={surface()}
-        onNavigate={(tab) => context.navigate(tab)}
-        onSettings={() => navigateSkills("skill-settings")}
-      />
+      <Show when={!pageRoute.page()}>
+        <SkillsHeader
+          surface={surface()}
+          onNavigate={(tab) => context.navigate(tab)}
+          onSettings={() => pageRoute.navigateList("skill-settings")}
+        />
+      </Show>
       <SettingsWorkspace>
         <div
-          // Bound layout work for the large installed inventory without containing discovery.
           style={{ contain: surface() === "settings" ? "layout" : undefined }}
           {...(surface() === "discovery" ? pluginsHubPanel("skills") : {})}
         >
@@ -618,7 +623,12 @@ export function SkillsPage(props: SkillsPageProps) {
             }
             readClawHubDetail={readClawHubDetail}
             readClawHubVerdicts={readClawHubVerdicts}
-            readClawHubSearch={readClawHubSearch}
+            readClawHubSearch={search.read}
+            readCategories={() => categoryDirectory()()}
+            onRetryCategories={() => void refresh(categoryDirectory())}
+            onCategoryChange={selectCategory}
+            nextPage={search.nextPage()}
+            onLoadMore={loadNextPage}
             clawhubSearchEpoch={gateway.epoch}
             surface={surface()}
             libraryEntries={library.state.list ? library.entries() : undefined}
@@ -639,6 +649,10 @@ export function SkillsPage(props: SkillsPageProps) {
             }
             pageMenu={surface() === "discovery" ? undefined : libraryPageMenu}
             showInventory={library.showWorkspace()}
+            workspaceInventoryVisible={library.state.list?.canManageWorkspace === true}
+            workspaceInventoryVisibilityPending={
+              library.state.list === null && library.state.loading
+            }
             canUpdate={canUpdateSkills()}
             canInstall={canInstallFromClawHub()}
             loading={
@@ -676,7 +690,6 @@ export function SkillsPage(props: SkillsPageProps) {
             }}
             onSaveKey={(key, replaceable) => {
               if (canUpdateSkills()) {
-                // Read at save and again at dispatch, from the owner's current snapshot.
                 const current = () => replaceable(context.runtimeConfig.state.configSnapshot, key);
                 void mutations.run(() => saveSkillApiKey(data, key, current, canUpdateSkills));
               }
@@ -686,22 +699,20 @@ export function SkillsPage(props: SkillsPageProps) {
                 void mutations.run(() => installSkill(data, skillKey, name, installId));
               }
             }}
-            onDetailOpen={selectSkill}
-            onDetailClose={() =>
-              setLocal((state) => {
-                state.skillsDetailKey = null;
-              })
-            }
-            onDetailTabChange={changeDetailTab}
+            listHref={pageRoute.listHref()}
+            installedHref={pageRoute.installedHref}
+            clawHubHref={pageRoute.clawHubHref}
+            onDetailOpen={pageRoute.openInstalled}
+            onDetailClose={pageRoute.close}
+            onSkillCardRetry={(skillKey) => void loadSkillCard(data, skillKey)}
             onClawHubQueryChange={changeClawHubQuery}
-            onClawHubDetailOpen={openClawHubDetail}
-            onClawHubDetailClose={closeDetail}
+            onClawHubQuerySubmit={search.submit}
+            onClawHubDetailOpen={pageRoute.openClawHub}
             onClawHubInstall={(ref, version) => {
               if (!canInstallFromClawHub()) {
                 return;
               }
               if (!library.showWorkspace()) {
-                closeDetail();
                 library.edit((state) => {
                   state.importSource = { slug: ref, version };
                   state.importSlug = "";

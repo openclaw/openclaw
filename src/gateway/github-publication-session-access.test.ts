@@ -1,4 +1,3 @@
-// Register shared transport mocks before publication owners load.
 // oxfmt-ignore
 import {
   SESSION_ID,
@@ -11,14 +10,16 @@ import {
 } from "./github-publication.test-support.js";
 import fs from "node:fs/promises";
 import path from "node:path";
-import { describe, expect, it, onTestFinished, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { makeUserMessage } from "../../test/helpers/user-message.js";
 import { createHostWorkspaceEditTool } from "../agents/agent-tools.read.js";
+import * as sessionSlugs from "../agents/session-slug.js";
 import { SessionManager } from "../agents/sessions/session-manager.js";
 import { resolveIngressWorkspaceOverrideForSessionRun } from "../agents/spawned-context.js";
 import { withGatewayToolCallerIdentity } from "../agents/tools/gateway-caller-context.js";
 import * as worktreeGit from "../agents/worktrees/git.js";
-import { deleteRegistryWorktree } from "../agents/worktrees/registry.js";
+import { deleteRegistryWorktree, insertRegistryWorktree } from "../agents/worktrees/registry.js";
 import { getRuntimeConfig, setRuntimeConfigSnapshot } from "../config/config.js";
 import { resolveSessionStorePathCore } from "../config/sessions/paths.js";
 import { loadSessionEntryReadOnly } from "../config/sessions/session-accessor.js";
@@ -27,10 +28,11 @@ import { listSessionChildEntriesReadOnly } from "../config/sessions/session-entr
 import { addSessionMember } from "../config/sessions/session-sharing-store.js";
 import { registerProjectRegistry } from "../projects/project-registry.js";
 import { deriveGitHubPublicationTaskId } from "../state/github-publication-requester.js";
+import { prepareUserProfileCatalog } from "../state/user-profile-list.js";
 import { ensureCanonicalUserProfileForEmail } from "../state/user-profile-writes.js";
 import { prepareGitHubPublicationSession } from "./github-publication-availability.js";
 import { readPublicationCommit } from "./github-publication-git.test-support.js";
-import { prepareGitHubPublicationTaskRequester } from "./github-publication-requester.js";
+import { admitGitHubPublicationRequester } from "./github-publication-requester.js";
 import {
   createGitHubPublicationRequesterFixture,
   createLocalPublicationFixture,
@@ -50,6 +52,7 @@ import { resolveSessionWorkspaceRoots } from "./session-workspace-roots.js";
 import * as allocation from "./session-worktree-preparation.js";
 
 const mocks = githubPublicationTestMocks();
+const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 const LOCAL_CHECKOUT_OUTCOMES = [
   "published",
   "previous task",
@@ -62,6 +65,7 @@ const LOCAL_CHECKOUT_OUTCOMES = [
   "system private project",
   "foreign project",
   "linked project worktree",
+  "unowned managed worktree",
   "before binding",
   "before push",
   "before PR",
@@ -71,6 +75,9 @@ describe("local checkout publication", () => {
   installGitHubPublicationTestHarness({
     creatorEmail: "publication-guest@example.test",
     realWorktree: true,
+  });
+  beforeEach(async () => {
+    onTestFinished((await prepareUserProfileCatalog()).release);
   });
   it("publishes an owned checkout outside the default workspace without admin", async () => {
     const f = await createLocalPublicationFixture();
@@ -132,7 +139,7 @@ describe("local checkout publication", () => {
     ]);
     for (const [other, message] of [
       [workspace, "not a git repository"],
-      [root, "operator.admin"],
+      [root, "operator.admin. Without it, workspacePath"],
       [path.join(source.cwd, ".git"), "operator.admin"],
       ["repository", "cwd must be absolute"],
     ] as const) {
@@ -159,6 +166,11 @@ describe("local checkout publication", () => {
   });
 
   it.each(LOCAL_CHECKOUT_OUTCOMES)("local checkout outcome: %s", async (outcome) => {
+    const names = vi
+      .spyOn(sessionSlugs, "createCrustaceanSlug")
+      .mockReturnValueOnce("first-publication")
+      .mockReturnValueOnce("next-publication");
+    onTestFinished(() => names.mockRestore());
     const f = await createLocalPublicationFixture();
     await useRealSessionReads();
     const source = f.local!;
@@ -206,13 +218,18 @@ describe("local checkout publication", () => {
       outcome === "writer project" || outcome === "task access"
         ? f.maintainerSource
         : f.guestSource;
-    let requesterClient =
+    const systemScopes: OperatorScope[] | undefined =
       outcome === "system private project"
-        ? createSyntheticPluginRuntimeClient({
-            operatorRoleActor: { kind: "system" },
-            scopes: guestScopes,
-          })
-        : requester.client;
+        ? guestScopes
+        : outcome === "unowned managed worktree"
+          ? ["operator.write"]
+          : undefined;
+    let requesterClient = systemScopes
+      ? createSyntheticPluginRuntimeClient({
+          operatorRoleActor: { kind: "system" },
+          scopes: systemScopes,
+        })
+      : requester.client;
     const clients = [f.guestSource.client, f.maintainerSource.client];
     const context = {
       ...createDirectChatContext({
@@ -230,12 +247,14 @@ describe("local checkout publication", () => {
       handoff = true,
       idempotencyKey = "local-checkout",
       runId = "initial-publication-run",
+      pullRequestUrl?: string,
     ) => {
       const respond = vi.fn();
       const params = {
         sessionKey: SESSION_KEY,
         idempotencyKey,
         workspacePath,
+        ...(pullRequestUrl ? { pullRequestUrl } : {}),
       };
       await withGatewayToolCallerIdentity(
         {
@@ -280,10 +299,58 @@ describe("local checkout publication", () => {
       await source.git("add", "shared.txt");
     }
     await source.git("add", "artifact.txt");
-    await source.git("commit", "-m", "Implement the requested change");
+    await source.git(
+      "commit",
+      "-m",
+      "Implement the requested change\n\nWhy.\n\nKeep this explanation.\nSigned-off-by: Fixture <fixture@example.invalid>\nMore context.\nReviewed-by: a",
+    );
+    if (outcome === "published") {
+      await source.git("commit", "--allow-empty", "-m", "Follow-up notes");
+    }
     const linked = path.join(root, "linked-worktree");
     if (outcome === "linked project worktree") {
       await source.git("worktree", "add", "-q", "--detach", linked, "HEAD");
+    }
+    let managed: string | undefined;
+    if (outcome === "unowned managed worktree") {
+      const managedRoot = tempDirs.make("openclaw-managed-worktrees-");
+      const { fingerprint } = await actual.managedWorktrees.resolveRepositoryIdentity(source.cwd);
+      for (const [name, ownerKind] of [
+        ["unowned-task", "manual"],
+        ["another-chat", "session"],
+      ] as const) {
+        const checkout = path.join(managedRoot, name);
+        await source.git("worktree", "add", "-q", "-b", `openclaw/${name}`, checkout, "HEAD");
+        await insertRegistryWorktree(process.env, {
+          id: name,
+          name,
+          repoFingerprint: fingerprint,
+          repoRoot: source.cwd,
+          path: checkout,
+          branch: `openclaw/${name}`,
+          baseRef: "main",
+          ownerKind,
+          ...(ownerKind === "session" ? { ownerId: "agent:main:dashboard:another-chat" } : {}),
+          createdAt: Date.now(),
+          lastActiveAt: Date.now(),
+        });
+      }
+      managed = path.join(managedRoot, "unowned-task");
+      const writer = requesterClient;
+      for (const [key, client, checkout] of [
+        ["guest-managed-worktree", f.guestSource.client, managed],
+        ["session-owned-worktree", writer, path.join(managedRoot, "another-chat")],
+      ] as const) {
+        requesterClient = client;
+        expect(await invoke(checkout, true, key)).toMatchObject([
+          false,
+          undefined,
+          { message: expect.stringContaining("operator.admin") },
+        ]);
+      }
+      requesterClient = writer;
+      expect(source.effects).toEqual([]);
+      expect(await listSessionChildEntriesReadOnly(scope)).toEqual([]);
     }
     let projectId: string | undefined;
     let projectVisibility =
@@ -320,12 +387,16 @@ describe("local checkout publication", () => {
     }
     let before = await readPublicationWorktreeState(source);
     if (outcome === "linked project worktree") {
-      const update = mocks.updateIndex.getMockImplementation()!;
-      mocks.updateIndex.mockImplementationOnce(async (...args) => {
-        await fs.writeFile(path.join(linked, "artifact.txt"), "another chat\n");
-        await source.git("-C", linked, "checkout", "-q", "-b", "another-chat");
-        await source.git("-C", linked, "commit", "-q", "-am", "Another chat's change");
-        return await update(...args);
+      const transport = mocks.runCommand.getMockImplementation()!;
+      let changed = false;
+      mocks.runCommand.mockImplementation(async (...args) => {
+        if (!changed && args[0].includes("update-ref")) {
+          changed = true;
+          await fs.writeFile(path.join(linked, "artifact.txt"), "another chat\n");
+          await source.git("-C", linked, "checkout", "-q", "-b", "another-chat");
+          await source.git("-C", linked, "commit", "-q", "-am", "Another chat's change");
+        }
+        return await transport(...args);
       });
     }
     if (outcome === "before binding") {
@@ -339,10 +410,14 @@ describe("local checkout publication", () => {
         });
       onTestFinished(() => spy.mockRestore());
     } else if (outcome === "before push") {
-      const update = mocks.updateIndex.getMockImplementation()!;
-      mocks.updateIndex.mockImplementationOnce(async (...args) => {
-        const result = await update(...args);
-        await f.revoke();
+      const transport = mocks.runCommand.getMockImplementation()!;
+      let revoked = false;
+      mocks.runCommand.mockImplementation(async (...args) => {
+        const result = await transport(...args);
+        if (!revoked && args[0].includes("update-ref")) {
+          revoked = true;
+          await f.revoke();
+        }
         return result;
       });
     } else if (outcome === "before PR") {
@@ -355,7 +430,8 @@ describe("local checkout publication", () => {
         return result;
       });
     }
-    const publicationSource = outcome === "linked project worktree" ? linked : source.cwd;
+    const publicationSource =
+      managed ?? (outcome === "linked project worktree" ? linked : source.cwd);
     if (outcome === "published") {
       expect(await invoke(undefined)).toMatchObject([
         false,
@@ -381,8 +457,6 @@ describe("local checkout publication", () => {
         sessionId: SESSION_ID,
         lifecycleRevision: loadSessionEntryReadOnly(scope)!.lifecycleRevision ?? null,
       };
-      // Create the previous version's task shape through real creation and publication
-      // owners; accepted receipts must be written by the coordinator, never seeded.
       for (let index = 0; index < (outcome === "previous task" ? 1 : 2); index++) {
         const idempotencyKey = `previous-publication-${index}`;
         const taskId = deriveGitHubPublicationTaskId(origin, idempotencyKey);
@@ -423,11 +497,13 @@ describe("local checkout publication", () => {
         if (!created.ok) {
           throw new Error(created.error.message);
         }
-        const transferred = await prepareGitHubPublicationTaskRequester(
-          original.requester,
+        const transferred = await admitGitHubPublicationRequester(
           { agentId: "main", sessionKey: created.key },
-          origin,
-          getRuntimeConfig,
+          {
+            transfer: original.requester,
+            origin,
+            getCommittedRuntimeConfig: getRuntimeConfig,
+          },
         );
         onTestFinished(transferred.release);
         const published = await f.coordinator.requestForSessionV2({
@@ -465,7 +541,6 @@ describe("local checkout publication", () => {
       expect(result).toMatchObject([true, { url, branch }]);
     }
     expect(await readPublicationWorktreeState(source)).toEqual(before);
-    // Publishing a task must not redirect the next turn's editor or shell.
     expect(loadSessionEntryReadOnly(scope)?.spawnedCwd).toBe(root);
     expect(loadSessionEntryReadOnly(scope)?.worktree).toBeUndefined();
     if (outcome === "foreign project") {
@@ -490,20 +565,25 @@ describe("local checkout publication", () => {
     }
     if (outcome.startsWith("before")) {
       expect(result).toMatchObject([
-        false,
-        undefined,
-        { code: "UNAVAILABLE", message: expect.stringContaining("no longer authorized") },
+        true,
+        { status: "published", url: expect.stringContaining("/pull/") },
       ]);
-      expect(source.effects).toEqual(outcome === "before PR" ? ["push"] : []);
-      if (outcome === "before binding") {
-        expect(loadSessionEntryReadOnly(scope)?.worktree).toBeUndefined();
-      }
+      expect(source.effects).toEqual(["push", "pull_request"]);
+      const tasks = await listSessionChildEntriesReadOnly(scope);
+      expect(tasks).toHaveLength(1);
+      expect(tasks[0]?.entry.worktree?.canonicalWorkspaceDir).toBe(publicationSource);
       return;
     }
     expect(result).toMatchObject([
       true,
       { status: "published", url: expect.stringContaining("/pull/") },
     ]);
+    expect(f.publishedTitles[0]).toBe("Implement the requested change");
+    expect(f.publishedBodies[0]).toMatch(/^Why\.\n\nKeep this explanation\.\nMore context\.\n\n/u);
+    expect(f.publishedBodies[0]).not.toContain("Signed-off-by:");
+    expect(f.publishedBodies[0]).not.toContain("Reviewed-by:");
+    const published = await readPublicationCommit(source.git, result[1].headCommit);
+    expect(published.message).toMatch(/^Publish openclaw\//u);
     const publicationTarget = { url: result[1].url, branch: result[1].branch };
     const parent = loadSessionEntryReadOnly(scope)!;
     expect(parent).toMatchObject({
@@ -541,6 +621,9 @@ describe("local checkout publication", () => {
     expect(await listSessionChildEntriesReadOnly(scope)).toHaveLength(1);
     expect(await readPublicationWorktreeState(source)).toEqual(before);
     expect(source.effects).toEqual(["push", "pull_request"]);
+    if (managed) {
+      return;
+    }
     context.githubPublicationService = f.restart();
     expect(await context.githubPublicationService.listUnreportedResultsAsync()).toContainEqual(
       expect.objectContaining({
@@ -590,7 +673,7 @@ describe("local checkout publication", () => {
       expect(await invoke(source.cwd, true, "guest-follow-up")).toMatchObject([
         false,
         undefined,
-        { message: expect.stringContaining("requester is no longer authorized") },
+        { message: expect.stringContaining("requester is not authorized to publish") },
       ]);
       expect(await source.git("-C", task.entry.spawnedCwd!, "rev-parse", "HEAD")).toBe(taskHead);
       expect(source.effects).toEqual(["push", "pull_request"]);
@@ -613,11 +696,7 @@ describe("local checkout publication", () => {
       expect(revoked).toBe(true);
       expect(await source.git("-C", task.entry.spawnedCwd!, "rev-parse", "HEAD")).toBe(taskHead);
       expect(source.effects).toEqual(["push", "pull_request"]);
-      expect(revokedResult).toMatchObject([
-        false,
-        undefined,
-        { message: expect.stringContaining("session authorization is unavailable") },
-      ]);
+      expect(revokedResult).toMatchObject([false, undefined, { code: "UNAVAILABLE" }]);
       return;
     }
 
@@ -627,7 +706,6 @@ describe("local checkout publication", () => {
       }
       if (outcome === "project") {
         projectVisibility = "private";
-        // A retry checks current access again before it reaches the accepted receipt.
         for (const key of ["local-checkout", "new-project-task"]) {
           expect(await invoke(publicationSource, true, key)).toMatchObject([
             false,
@@ -641,7 +719,6 @@ describe("local checkout publication", () => {
       return;
     }
 
-    // Fixing CI, or amending, in the same checkout updates its task, branch and PR.
     for (const [text, args] of [
       ["follow-up\n", ["commit", "-qam", "Fix CI"]],
       ["amended\n", ["commit", "-qa", "--amend", "--no-edit"]],
@@ -654,16 +731,49 @@ describe("local checkout publication", () => {
       expect(await source.git("-C", task.entry.spawnedCwd!, "rev-parse", "HEAD")).toBe(
         acceptedHead,
       );
-      expect(await invoke(source.cwd, true, text)).toMatchObject([
-        true,
-        { status: "published", ...publicationTarget },
-      ]);
+      if (text === "follow-up\n") {
+        const effects = [...source.effects];
+        const wrongUrl = publicationTarget.url.replace(/\d+$/u, "99999");
+        expect(await invoke(source.cwd, true, "wrong-target", undefined, wrongUrl)).toMatchObject([
+          true,
+          { status: "failed", code: "github_rejected" },
+        ]);
+        expect(source.effects).toEqual(effects);
+      }
+      expect(
+        await invoke(source.cwd, true, text, undefined, publicationTarget.url + "/files"),
+      ).toMatchObject([true, { status: "published", ...publicationTarget }]);
       expect(await fs.readFile(path.join(task.entry.spawnedCwd!, "artifact.txt"), "utf8")).toBe(
         text,
       );
     }
     expect(await listSessionChildEntriesReadOnly(scope)).toHaveLength(1);
     expect(source.effects).toEqual(["push", "pull_request", "push", "push"]);
+    const taskCheckout = task.entry.spawnedCwd!;
+    for (const [text, args] of [
+      ["review feedback\n", ["commit", "-qam", "Address review feedback"]],
+      ["rewritten\n", ["commit", "-qa", "--amend", "-m", "Rewrite the published head"]],
+    ] as const) {
+      const publishedHead = await source.git("-C", taskCheckout, "rev-parse", "HEAD");
+      await fs.writeFile(path.join(taskCheckout, "artifact.txt"), text);
+      await source.git("-C", taskCheckout, ...args);
+      const followUp = await invoke(taskCheckout, true, text, undefined, publicationTarget.url);
+      expect(followUp, JSON.stringify(followUp)).toMatchObject([
+        true,
+        { status: "published", ...publicationTarget },
+      ]);
+      await source.git(
+        "-C",
+        taskCheckout,
+        "merge-base",
+        "--is-ancestor",
+        publishedHead,
+        followUp[1].headCommit,
+      );
+      expect(await source.git("-C", taskCheckout, "show", "HEAD:artifact.txt")).toBe(text.trim());
+    }
+    expect(await listSessionChildEntriesReadOnly(scope)).toHaveLength(1);
+    expect(source.effects).toEqual(["push", "pull_request", "push", "push", "push", "push"]);
     if (outcome === "rebased task") {
       const upstream = path.join(root, "upstream");
       await source.git("worktree", "add", "--detach", upstream, "main");
@@ -688,7 +798,6 @@ describe("local checkout publication", () => {
     }
     before = await readPublicationWorktreeState(source);
 
-    // A later task can edit and publish another repository from the same conversation.
     const other = path.join(root, "another-repository");
     await source.git("clone", "--no-local", source.cwd, other);
     await source.git(
@@ -728,7 +837,6 @@ describe("local checkout publication", () => {
     expect(loadSessionEntryReadOnly(scope)?.spawnedCwd).toBe(root);
     expect(await readPublicationWorktreeState(source)).toEqual(before);
 
-    // Deleting the source task must not turn the parent's original retry into a new publication.
     const deleted = vi.fn();
     await handleGatewayRequest({
       req: {
@@ -776,6 +884,9 @@ describe("registered session GitHub publication access", () => {
     creatorEmail: "publication-guest@example.test",
     sandbox: "required",
     realWorktree: true,
+  });
+  beforeEach(async () => {
+    onTestFinished((await prepareUserProfileCatalog()).release);
   });
 
   it.each([

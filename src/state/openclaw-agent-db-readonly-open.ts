@@ -17,6 +17,8 @@ import {
 import { SqliteSchemaMismatchError } from "../infra/sqlite-schema-issues.js";
 import { openSqliteReadOnlyDatabase } from "../infra/sqlite-snapshot-source.js";
 import { runSqliteReadSnapshotSync } from "../infra/sqlite-transaction.js";
+import { resolveAgentCreationClaimAgentId } from "./agent-creation-claim.js";
+import { prepareAgentDeletionJournalStatus } from "./agent-deletion-journal-status.js";
 import { isArtifactPreservingStateRead } from "./artifact-preserving-state-reads.js";
 import { loadOpenClawAgentCanonicalValidationReceipt } from "./openclaw-agent-canonical-validation-receipt.js";
 import { assertCanonicalSessionValidationSchema } from "./openclaw-agent-canonical-validation-schema.js";
@@ -46,6 +48,7 @@ import {
 } from "./openclaw-agent-db.paths.js";
 import { readOpenClawDatabaseQuarantineFailure } from "./openclaw-quarantine-store.js";
 import { OPENCLAW_SQLITE_BUSY_TIMEOUT_MS } from "./openclaw-state-db-contract.js";
+import { resolveOpenClawStateSqlitePath } from "./openclaw-state-db.paths.js";
 
 export type OpenClawAgentReadOnlyDatabase = {
   agentId: string;
@@ -71,8 +74,6 @@ export function readOpenClawAgentDatabase<T>(
 ): { found: true; value: T } | { found: false; reason: "schema-missing" } {
   try {
     return runSqliteReadOperationSync(database.db, () => {
-      // DDL revokes schema admission independently of the retained physical handle.
-      // These assertions reuse admitted facts until that schema lifetime changes.
       return hasAdmittedAgentReadOnlySchema(database)
         ? ({ found: true, value: operation(database) } as const)
         : ({ found: false, reason: "schema-missing" } as const);
@@ -96,7 +97,6 @@ function hasAdmittedAgentReadOnlySchema(database: OpenClawAgentReadOnlyDatabase)
   return true;
 }
 
-/** Recheck admission and consume retained rows in the same fresh synchronous scope. */
 export function hasOpenClawAgentReadOnlySchema(
   database: OpenClawAgentReadOnlyDatabase,
   onAdmitted?: () => void,
@@ -110,7 +110,6 @@ export function hasOpenClawAgentReadOnlySchema(
   });
 }
 
-/** Admit ownership and consume its rows in the same freshly pinned snapshot. */
 export function readOpenClawAgentDatabaseSnapshot<T>(
   database: OpenClawAgentReadOnlyDatabase,
   operation: (database: OpenClawAgentReadOnlyDatabase) => T,
@@ -118,13 +117,11 @@ export function readOpenClawAgentDatabaseSnapshot<T>(
   let result!: OpenClawAgentDatabaseReadOnlyResult<T>;
   runSqliteReadSnapshotSync(database.db, () => {
     result = readOpenClawAgentDatabase(database, operation);
-    // Keep the kernel value unwrapped so the transaction owner still rejects Promises.
     return result.found ? result.value : undefined;
   });
   return result;
 }
 
-/** Fresh-only callers do not need the writable runtime's process-held connection cache. */
 export function withFreshOpenClawAgentDatabaseReadOnly<T>(
   operation: (database: OpenClawAgentReadOnlyDatabase) => T,
   options: OpenClawAgentDatabaseOptions,
@@ -143,7 +140,6 @@ export function withFreshOpenClawAgentDatabaseReadOnly<T>(
   }
 }
 
-/** Open one existing agent database without creating, registering, migrating, or adopting it. */
 export function openOpenClawAgentDatabaseReadOnly(
   options: OpenClawAgentDatabaseOptions,
   behavior: { allowExtension?: boolean; lifecycle?: "agent" } = {},
@@ -157,12 +153,20 @@ export function openOpenClawAgentDatabaseReadOnly(
   if (isIncognitoOpenClawAgentSqlitePath(pathname, { agentId, env: options.env })) {
     return { found: false, reason: "database-missing" };
   }
-  if (isDeletedAgentDatabasePath(pathname) || !fs.existsSync(pathname)) {
+  if (isDeletedAgentDatabasePath(pathname)) {
+    const statePath = resolveOpenClawStateSqlitePath(options.env ?? process.env);
+    const creationAgentId = resolveAgentCreationClaimAgentId(agentId, statePath);
+    if (
+      !creationAgentId ||
+      !isDeletedAgentDatabasePath(pathname, creationAgentId) ||
+      prepareAgentDeletionJournalStatus(statePath, agentId)() !== "complete"
+    ) {
+      return { found: false, reason: "database-missing" };
+    }
+  }
+  if (!fs.existsSync(pathname)) {
     return { found: false, reason: "database-missing" };
   }
-  // Verified-corrupt generations stay quarantined for reads as well as writes:
-  // the process terminal latch and the persisted generation-aware quarantine
-  // row must both clear before any fresh read-only physical open proceeds.
   revalidateAgentDatabaseTerminalOpen(pathname);
   const persistedQuarantine = readOpenClawDatabaseQuarantineFailure("agent", pathname, {
     env: options.env,
@@ -171,8 +175,6 @@ export function openOpenClawAgentDatabaseReadOnly(
     recordOpenClawAgentDatabaseReadOpenFailure(persistedQuarantine);
     throw persistedQuarantine;
   }
-  // Lock policy belongs to the open: node:sqlite has no busy handler until one
-  // is set, so a later PRAGMA leaves every earlier statement unprotected.
   let db: DatabaseSync;
   try {
     db = engineInput
@@ -228,7 +230,6 @@ export function openOpenClawAgentDatabaseReadOnly(
         ? db.location()
         : undefined;
       database = { agentId, db, path: privatePath ?? pathname, close };
-      // The physical owner already checked ownership and canonical definitions.
       const hasSchema =
         adoptOpenClawAgentDatabaseSchema(database) ||
         runSqliteReadOperationSync(db, () => {
@@ -248,7 +249,6 @@ export function openOpenClawAgentDatabaseReadOnly(
         close();
         return { found: false, reason: "schema-missing" };
       }
-      // Worker admission loads file-bound proof before a read transaction prevents it.
       if (!isMainThread) {
         loadOpenClawAgentCanonicalValidationReceipt(database);
         hasOpenClawAgentCanonicalValidation(database);

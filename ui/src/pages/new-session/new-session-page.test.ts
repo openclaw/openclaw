@@ -4,7 +4,6 @@ import { registerModalSurface } from "../../components/overlay-registry.ts";
 import { t } from "../../i18n/index.ts";
 import { createFrameClock } from "../../test-helpers/animation-frame-clock.ts";
 import { createMediaQueryList } from "../../test-helpers/media-query.ts";
-import { restoreChatApiAttachments } from "../chat/attachment-restoration.ts";
 import * as attachmentInputs from "../chat/components/chat-attachment-inputs.tsx";
 import type { ChatDetailPanel } from "../chat/components/chat-sidebar-view-types.ts";
 import { ComposerDictationOwner } from "../chat/composer-dictation.ts";
@@ -62,7 +61,6 @@ function message(page: NewSessionElement): string {
 
 afterEach(async () => {
   document.querySelectorAll("openclaw-new-session-page").forEach((element) => element.remove());
-  // Keyboard intent prefetches custom elements; finish registration before the shared graph resets.
   await vi.dynamicImportSettled();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
@@ -234,7 +232,6 @@ describe("new session draft route ownership", () => {
           () => dictating,
         );
       }
-      const inputs = vi.spyOn(attachmentInputs, "ChatAttachmentInputs");
       const page = await mount(routeData("research"));
       await enterMessage(page, "Review the attachment");
       const original = "# Original pasted content\n  preserve indentation 漢字 😀\n".repeat(50);
@@ -242,17 +239,12 @@ describe("new session draft route ownership", () => {
         .fn<typeof fetch>()
         .mockImplementation(async () => new Response(original));
       vi.stubGlobal("fetch", fetchMock);
-      // Retained drafts can still contain paste attachments created by earlier clients.
-      inputs.mock.calls.at(-1)![0].onAttachmentsChange!(
-        restoreChatApiAttachments([
-          {
-            mimeType: "text/plain",
-            fileName: "pasted-text-1.txt",
-            origin: "paste",
-            content: Buffer.from(original).toString("base64"),
-          },
-        ]),
-      );
+      const paste = new Event("paste", { bubbles: true, cancelable: true });
+      Object.defineProperty(paste, "clipboardData", {
+        value: { items: [], files: [], getData: () => original },
+      });
+      page.querySelector("textarea")?.dispatchEvent(paste);
+      expect(paste.defaultPrevented).toBe(true);
       await settle(page);
       await vi.dynamicImportSettled();
       await expect
@@ -471,7 +463,6 @@ it("retains an earlier recording's error while the next microphone connects", as
   owner.dictationError = "Prior error";
   owner.dictation.dispatchEvent(new Event("change"));
   expect(owner.dictationError).toBeNull();
-  // The older recording reports a result after the newer capture was admitted.
   owner.dictationError = errorMessage;
   owner.dictation.dispatchEvent(new Event("change"));
   expect(owner.dictationError).toBe(errorMessage);

@@ -55,7 +55,7 @@ type ModelSearchRow =
     : never;
 function searchFixture(
   rows: [string, SessionEntry][],
-  overrides: Partial<SessionListFilterParams> = {},
+  overrides: Partial<SessionListFilterParams>,
   extraFacts?: (key: string) => Partial<ModelSearchRow>,
 ) {
   const rowContext = overrides.getRowContext?.() ?? buildSessionListRowMetadataContext({ now });
@@ -94,6 +94,46 @@ function searchFixture(
   return { params, rowContext, targets };
 }
 
+test("rejects metadata misses before checking access once model fields cannot match", () => {
+  const visible = "agent:main:visible";
+  const hidden = "agent:main:hidden";
+  const { params } = searchFixture(
+    [
+      ["agent:main:first", { sessionId: "first", updatedAt: now, label: "first" }],
+      ["agent:main:second", { sessionId: "second", updatedAt: now, label: "second" }],
+      [visible, { sessionId: "visible", updatedAt: now, label: "one needle" }],
+      [hidden, { sessionId: "hidden", updatedAt: now, label: "two needles" }],
+    ],
+    { opts: { search: "needle" } },
+  );
+  const disclosed: string[] = [];
+  params.entryFilter = (key) => {
+    disclosed.push(key);
+    return key !== hidden;
+  };
+  expect(searchKeys(params)).toEqual([visible]);
+  expect(disclosed).toEqual(["agent:main:first", visible, hidden]);
+});
+
+test("a tool page scans through one lookahead match and leaves full roster reads exhaustive", () => {
+  const rows: [string, SessionEntry][] = Array.from({ length: 32 }, (_, index) => [
+    `agent:main:inventory-${index}`,
+    { sessionId: String(index), updatedAt: now - index, label: "matching inventory" },
+  ]);
+  const { params } = searchFixture(rows, { opts: { search: "matching" } });
+  let checks = 0;
+  params.entryFilter = () => ++checks % 2 === 0;
+  const window = { offset: 3, limit: 4, ownerLimit: 0 };
+  const tool = filterSessionEntries({ ...params, pageOnly: true }, window);
+  expect(checks).toBe(16);
+  expect(tool.totalCount).toBe(8);
+  checks = 0;
+  const roster = filterSessionEntries(params, window);
+  expect(checks).toBe(32);
+  expect(roster.totalCount).toBe(16);
+  expect(tool.entries).toEqual(roster.entries);
+});
+
 test("unchanged goal searches normalize only the query and refresh with the entry revision", () => {
   const rows: [string, SessionEntry][] = Array.from({ length: 40 }, (_, index) => [
     `agent:main:goal-${index}`,
@@ -116,7 +156,7 @@ test("unchanged goal searches normalize only the query and refresh with the entr
     lower.mockClear();
     params.now += 1000;
     expect(searchKeys(params)).toEqual(rows.map(([key]) => key));
-    expect(lower.mock.calls).toEqual([[search], [search.toLowerCase()]]);
+    expect(lower.mock.calls).toEqual([[search]]);
   }
   const [key, previous] = rows[0]!;
   rows[0] = [key, { ...previous, totalTokens: 2500 }];
@@ -155,7 +195,7 @@ test("non-status vocabulary misses skip per-row run state and model facts", () =
     projectActiveRun,
   });
   using getModelFacts = vi.spyOn(params, "getModelFacts");
-  const display = vi.spyOn(rowContext.subagentRuns, "getDisplaySubagentRun");
+  const display = vi.spyOn(rowContext.subagentRuns, "getSessionDisplayFacts");
   withPluginRuntimeRegistryScope(registry, () => {
     using probe = vi.spyOn(String.prototype, "includes");
     expect(filterSessionEntries(params).entries).toEqual([]);
@@ -210,7 +250,7 @@ test("sigma searches reach literal goals and prepared model identities", () => {
   }
 });
 
-test("reuses model search vocabulary until the row facts owner publishes a change", () => {
+test("keeps model search vocabulary across display-only row updates", () => {
   const key = "agent:main:search";
   const entry = {
     sessionId: "search",
@@ -223,6 +263,10 @@ test("reuses model search vocabulary until the row facts owner publishes a chang
   const { params } = searchFixture([[key, entry]], { cfg });
   onTestFinished(() => reader.dispose());
   using preparations = vi.spyOn(modelFacts, "prepareSessionRowModelSearch");
+  expect(reader.modelSearchMayMatch("first-model")).toBe(true);
+  expect(reader.modelSearchMayMatch("unmatched")).toBe(false);
+  expect(preparations).toHaveBeenCalledOnce();
+  reader.setEntry(key, { ...entry, label: "new title", updatedAt: 2 });
   expect(reader.modelSearchMayMatch("first-model")).toBe(true);
   expect(reader.modelSearchMayMatch("unmatched")).toBe(false);
   expect(preparations).toHaveBeenCalledOnce();
@@ -336,7 +380,6 @@ test("native models and prepared runtime labels outside the catalog retain their
   expect(policies).not.toHaveBeenCalled();
 });
 
-// The original eager predicate is the oracle for query gates and per-call memo keys.
 function eagerSearchFields(params: SessionListFilterParams, key: string, entry: SessionEntry) {
   const target = params.getTarget(key)!;
   const rowContext = params.getRowContext();
@@ -386,14 +429,14 @@ function eagerSearchFields(params: SessionListFilterParams, key: string, entry: 
         params.cfg,
         entry,
         target.agentId,
-        rowContext.subagentRuns.getDisplaySubagentRun(storeKey)?.model,
+        rowContext.subagentRuns.getSessionDisplayFacts(storeKey)?.model,
         {
           allowPluginNormalization: false,
           configuredDefaultModelByAgent: rowContext.configuredDefaultModelByAgent,
         },
-      ),
+      ) ?? {},
     );
-    modelFields(source.selectedModel);
+    modelFields(source.selectedModel ?? {});
     modelFields(source.rowModelIdentity);
   }
   models.push(formatAgentRuntimeLabel(source.thinkingProjection.agentRuntime));
@@ -552,7 +595,6 @@ test("search preserves the eager predicate's rows and order across vocabulary su
     "agent:main",
   ];
   const searches = [...vocabulary];
-  // Every field the model matcher can emit must survive its vocabulary gate.
   const modelFields = rows.flatMap(([key, entry]) => eagerSearchFields(params, key, entry).models);
   for (const field of new Set(modelFields.map(normalizeLowercaseStringOrEmpty))) {
     for (const query of [field, field.slice(1), field.slice(0, -1)]) {
@@ -573,5 +615,74 @@ test("search preserves the eager predicate's rows and order across vocabulary su
       .filter(([key, entry]) => eagerSearch(params, key, entry))
       .map(([key]) => key);
     expect(searchKeys(params), search).toEqual(expected);
+  }
+});
+
+test("title-only search finds an archived title beyond metadata matches without exposing private rows", () => {
+  const rows: [string, SessionEntry][] = [
+    ...Array.from({ length: 10 }, (_, index): [string, SessionEntry] => [
+      `agent:main:metadata-${index}`,
+      {
+        sessionId: `metadata-${index}`,
+        updatedAt: now - index,
+        model: "gpt-model",
+        label: "Other work",
+        archivedAt: now,
+      },
+    ]),
+    [
+      "agent:main:private",
+      { sessionId: "private", updatedAt: now - 11, label: "GPT private plan", archivedAt: now },
+    ],
+    [
+      "agent:main:target",
+      { sessionId: "target", updatedAt: now - 12, displayName: "GPT migration", archivedAt: now },
+    ],
+  ];
+  const { params } = searchFixture(rows, {
+    opts: { search: "gpt", archived: true, searchTitlesOnly: true },
+    entryFilter: (key) => key !== "agent:main:private",
+  });
+  const result = filterSessionEntries(params, { offset: 0, limit: 10, ownerLimit: 0 });
+  expect(result.entries.map(([key]) => key)).toEqual(["agent:main:target"]);
+  expect(result.totalCount).toBe(1);
+  params.opts = { search: "gpt", archived: true };
+  expect(searchKeys(params)).toHaveLength(11);
+  params.opts = { search: "gpt", archived: true, searchTitlesOnly: true };
+  using lower = vi.spyOn(searchCase, "foldSearchCase");
+  expect(searchKeys(params)).toEqual(["agent:main:target"]);
+  expect(lower.mock.calls).toEqual([["gpt"]]);
+});
+
+test("matches Unicode within a field without matching across field boundaries", () => {
+  const key = "agent:main:joined-fields";
+  const { params } = searchFixture(
+    [
+      [
+        key,
+        {
+          sessionId: "fields",
+          updatedAt: now,
+          label: "alpha",
+          subject: "beta",
+          category: "Group category",
+          displayName: "Cafe\u0301—Σ A\0B",
+        },
+      ],
+    ],
+    { modelSearchMayMatch: () => false },
+  );
+  for (const searchTitlesOnly of [false, true]) {
+    for (const [search, matched] of [
+      ["alpha beta", false],
+      ["alpha\nbeta", false],
+      ["alphaAbeta", false],
+      ["CAFÉ σ", true],
+      ["A\0B", true],
+      ["group category", !searchTitlesOnly],
+    ] as const) {
+      params.opts = { search, searchTitlesOnly };
+      expect(searchKeys(params), search).toEqual(matched ? [key] : []);
+    }
   }
 });

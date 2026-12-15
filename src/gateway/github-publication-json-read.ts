@@ -4,7 +4,6 @@ import {
   runPublicationCommand,
 } from "./github-publication-git-transport.js";
 
-/** Native transport/response failure, distinct from a caller or source authority refusal. */
 export class GitHubPublicationReadUnavailableError extends Error {}
 
 export function createGitHubPublicationJsonReader(params: {

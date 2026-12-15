@@ -51,7 +51,6 @@ async function withReaders(
       const retained = new Set(workers());
       posts.mockRestore();
       await closeOpenClawStateDatabaseAsync();
-      // Also release workers on the regression's failing path.
       await Promise.all(
         [...retained]
           .filter((worker) => worker.threadId !== -1)
@@ -104,7 +103,6 @@ it.each(["exact", "family", "alias", "history-reuse", "history-first"] as const)
       await closeOpenClawAgentDatabaseByPathAsync(closingPath);
       expect(first!.threadId).toBe(-1);
 
-      // Closing an unrelated database must not retire this pool's replacement worker.
       await read(otherPath);
       const replacement = workers().at(-1)!;
       await closeOpenClawAgentDatabaseByPathAsync(closingPath);
@@ -175,8 +173,7 @@ it("captures renewed physical validation after queued read admission", async () 
           throw new Error("Read admission was not held");
         }),
       ]);
-      // A preceding writer can renew the same file's proof while this reader is queued.
-      invalidateOpenClawAgentDatabaseValidation(database.path);
+      invalidateOpenClawAgentDatabaseValidation(database.path, "a maintenance write");
       setOpenClawAgentDatabaseValidation(database);
       release.resolve();
       await expect(pending).resolves.toBe(true);

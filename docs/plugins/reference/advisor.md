@@ -61,8 +61,9 @@ tab. The button saves `plugins.entries.advisor.enabled`. Or use config:
 ```
 
 - `everyMinutes` (default `20`, range `0`–`1440`): review after this many minutes
-  of work in a run, checked when a tool starts. Runs shorter than this are not
-  reviewed.
+  of work in an active run. Once Advisor observes an admitted run event, it
+  schedules the deadline without needing another tool event. Runs shorter than
+  this are not reviewed.
 - `everyToolCalls` (default `0`, off; range `0`–`1000`): also review after this
   many tool calls in a conversation.
 - `reviewInstructions` (optional, up to 4,000 characters): replaces the built-in
@@ -71,6 +72,10 @@ tab. The button saves `plugins.entries.advisor.enabled`. Or use config:
 Set both triggers to `0` to turn reviews off.
 
 Behavior and limits:
+
+- Each review attempt, including a failed attempt, resets the interval. Time
+  does not accumulate across runs. Scheduled deadlines can produce more model
+  calls during event-free active work than waiting for another tool event.
 
 - User-triggered runs are reviewed, including subagent runs, each in its own
   session. Heartbeat and cron runs are not, but subagents they spawn are, like
@@ -87,6 +92,12 @@ Behavior and limits:
   before acting.
 - Advisor needs conversation access and prompt injection permission through
   `plugins.entries.advisor.hooks`, which trusted plugins have by default.
+- When Codex refuses the tool-free fork, Gateway warning logs record
+  `advisor: review skipped` with `tool_policy` (native tools restricted),
+  `sandbox` (OpenClaw sandboxing active), or `exec_host_node` (execution assigned
+  to a paired node). No review ran. Inspect the session's effective policy;
+  Advisor does not change it or switch runtimes or credentials. These skips are
+  distinct from `fork_failed`, which means an unexpected fork failure.
 - Gateway info logs record review token usage (uncached input, cache reads,
   cache writes and output), whether a correction steered the run, and each
   cancelled review with its reason (`run_end`, `run_aborted`, `new_user_turn`,

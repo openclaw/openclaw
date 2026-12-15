@@ -127,7 +127,6 @@ export function createSynologyIngressMonitor(options: {
   const serializeForIngress = (rawEvent: SynologyWebhookRawEvent): string => {
     const bodyFields = { ...rawEvent.bodyFields };
     const queryFields = { ...rawEvent.queryFields };
-    // Authentication is complete before admission; tokens are not replay data.
     delete bodyFields.token;
     delete queryFields.token;
     return JSON.stringify({ bodyFields, queryFields });
@@ -151,7 +150,6 @@ export function createSynologyIngressMonitor(options: {
         ),
     },
     deliver: options.dispatch,
-    // Synology has no published retry horizon; keep the conservative 30-day / 20k cap.
     drain: {
       resolveNonRetryableFailure: resolveSynologyIngressNonRetryableFailure,
       onLog: (message) => options.runtime.error?.(`synology-chat: ${message}`),

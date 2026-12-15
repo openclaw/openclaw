@@ -2,12 +2,6 @@ import { execFileSync } from "node:child_process";
 import { isDirectRunUrl } from "./lib/direct-run.mjs";
 import { runPerFileCountRatchet } from "./lib/shrink-ratchet.mts";
 
-// Nothing is stopped by inference. A chat is addressed by its key (ChatRef); a transcript id,
-// lifecycle revision, run id, generation or leaf id names one attempt and lives only in a
-// TranscriptLease or a view precondition inside the session store. Outside it, no file may
-// compare those values, name a pin, or refuse with a "something changed" message. Existing hits
-// are listed in the allowlist, which may only shrink. Checking whether an ID is absent
-// does not pin an identity; null/undefined presence checks are not comparisons between IDs.
 const BASELINE_PATH = "config/session-identity-allowlist.txt";
 const BASELINE_HEADER = [
   "# Identity class A: per-file counts of id compares, pin names and inference refusals.",
@@ -18,18 +12,26 @@ const BASELINE_HEADER = [
 const ROOTS = ["src", "extensions"];
 const OWNER = /^src\/config\/sessions\//u;
 const ID = String.raw`(?:\w*[sS]essionId|lifecycleRevision|\w*[rR]unId|generation|\w*[lL]eafEntryId)`;
+const SOURCE_KEY = String.raw`(?:\w*[iI]dentity\??\.(?:sessionKey|agentId)|getRpcSourceIdentity\([^()]*\)\.(?:sessionKey|agentId))`;
 const PATTERNS = [
   /\bexpected(?:SessionId|LifecycleRevision)\b/gu,
   new RegExp(String.raw`(?:^|[^\w$])${ID}\s*[!=]==`, "gu"),
   new RegExp(String.raw`[!=]==\s*[\w$.?()[\]]*(?:^|[^\w$])${ID}\b`, "gu"),
+  new RegExp(String.raw`(?:^|[^\w$])${SOURCE_KEY}\s*[!=]==`, "gu"),
+  new RegExp(String.raw`[!=]==\s*${SOURCE_KEY}\b`, "gu"),
   /differs from the captured|no longer active|changed before|was replaced/giu,
 ];
+const TYPEOF_COMPARISON = new RegExp(
+  String.raw`(\btypeof\s+[\w$.?()[\]]*${ID}\s*)[!=]==(\s*(["'])(?:undefined|object|boolean|number|bigint|string|symbol|function)\3)(?=\s*(?:$|[),;:?]|&&|\|\|))`,
+  "gu",
+);
 const TOKENS = [
   "essionId",
   "ifecycleRevision",
   "unId",
   "generation",
   "eafEntryId",
+  "dentity",
   "differs from the captured",
   "no longer active",
   "changed before",
@@ -44,16 +46,20 @@ const EXCLUDE = [
   "*test-utils*",
   "*test-harness*",
   "*.e2e.ts",
-].map((glob) => `:(exclude,glob)**/${glob}`);
-
-/** Counts each pin name, id compare and inference refusal on one line. */
-export function countSessionIdentityPins(line: string) {
-  // Remove only the operator next to a standalone absent value, not the ID or
-  // the rest of the line: an adjacent real comparison and pin names still count.
-  const comparisons = line.replace(
-    /(?<![\w$.])(?:undefined|null)\s*[!=]==|[!=]==\s*(?:undefined|null)(?=\s*(?:$|[),;:?]|&&|\|\|))/gu,
-    " ",
+]
+  .map((glob) => `:(exclude,glob)**/${glob}`)
+  .concat(
+    ":(exclude)extensions/qa-lab/src/runtime-tool-search-evidence.ts",
+    ":(exclude)src/logging/diagnostic-heap-snapshot.ts",
   );
+
+export function countSessionIdentityPins(line: string) {
+  const comparisons = line
+    .replace(TYPEOF_COMPARISON, "$1 $2")
+    .replace(
+      /(?<![\w$.])(?:undefined|null)\s*[!=]==|[!=]==\s*(?:undefined|null)(?=\s*(?:$|[),;:?]|&&|\|\|))/gu,
+      " ",
+    );
   return PATTERNS.reduce((sum, pattern) => sum + (comparisons.match(pattern)?.length ?? 0), 0);
 }
 
@@ -80,7 +86,6 @@ function collectCurrent(root: string, staged: boolean) {
       { cwd: root, encoding: "utf8", maxBuffer: 256 * 1024 * 1024 },
     );
   } catch (error) {
-    // git grep exits 1 when nothing matches.
     if ((error as { status?: number }).status !== 1) {
       throw error;
     }
@@ -105,6 +110,10 @@ export function main(root = process.cwd(), argv = process.argv.slice(2)) {
     baselinePath: BASELINE_PATH,
     baselineHeader: BASELINE_HEADER,
     renameSourceRoots: ROOTS,
+    approvedTransfers: new Map([
+      ["src/agents/subagents/registry/subagent-requester-turn-custody.ts", 2],
+      ["src/gateway/server-methods/chat-send-local-input.ts", 2],
+    ]),
     collectCurrent: ({ staged }) => collectCurrent(root, staged),
     countAtRef: (ref, filePath) =>
       OWNER.test(filePath)

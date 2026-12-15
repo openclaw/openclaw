@@ -1,5 +1,9 @@
 import { createLlmRuntime } from "@openclaw/ai";
-import { cleanupSessionResources } from "@openclaw/ai/internal/runtime";
+import {
+  claimConversationProviderState,
+  cleanupSessionResources,
+} from "@openclaw/ai/internal/runtime";
+import { PROVIDER_STATE_SCOPE } from "@openclaw/ai/provider-types";
 import { registerBuiltInApiProviders } from "@openclaw/ai/providers";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
@@ -11,7 +15,6 @@ import {
   completedResponse as completedFrame,
 } from "../../../../packages/ai/src/providers/openai-chatgpt-responses.test-helpers.js";
 import { createDiagnosticTraceContext } from "../../../infra/diagnostic-trace-context.js";
-// Installs the same transport host as the runtime.
 import "../../../llm/stream.js";
 import { createDeferredCore } from "../../../shared/deferred.js";
 import type { StreamFn } from "../../runtime/index.js";
@@ -96,7 +99,7 @@ function startWatchdog(label: string) {
   const runAbort = new AbortController();
   const runId = `run-${label}`;
   const sessionId = `session-${label}`;
-  const { streamFn: base, strategy } = resolveEmbeddedAgentStream({
+  const { streamFn: resolved, strategy } = resolveEmbeddedAgentStream({
     llmRuntime,
     currentStreamFn: undefined,
     sessionId,
@@ -105,6 +108,11 @@ function startWatchdog(label: string) {
     resolvedApiKey: apiKey,
     authProfileId: "openai:default",
   });
+  const base: StreamFn = (streamModel, streamContext, options) =>
+    resolved(streamModel, streamContext, {
+      ...options,
+      [PROVIDER_STATE_SCOPE]: claimConversationProviderState(sessionId),
+    } as Parameters<StreamFn>[2]);
   const allowed = new Set(["exec", "read"]);
   const promoted = wrapStreamFnPromoteStandaloneTextToolCalls(base, allowed);
   const trimmed = wrapStreamFnTrimToolCallNames(promoted, allowed, {
@@ -298,8 +306,6 @@ describe("codex websocket idle watchdog through the embedded runner chain", () =
       await vi.advanceTimersByTimeAsync(10);
       await entered;
       const socket = ControlledWebSocket.instances[0];
-      // Both kinds arrive inside the connection's 120s window. Only genuine
-      // reasoning is allowed to extend the independent 15-minute progress deadline.
       const progress = setInterval(() => {
         socket?.deliver(
           activity === "bookkeeping"

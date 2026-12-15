@@ -366,7 +366,6 @@ export async function generateKotlinProtocol(repoRoot: string): Promise<Record<s
     "import kotlinx.serialization.json.JsonElement",
     "",
     `const val GATEWAY_PROTOCOL_VERSION = ${PROTOCOL_VERSION}`,
-    // Android consumes v3 message-only chat deltas and uses the N-1 node transport.
     `const val GATEWAY_MIN_PROTOCOL_VERSION = ${MIN_NODE_PROTOCOL_VERSION}`,
     "",
     ...emitWireModels().flatMap((model) => [model, ""]),

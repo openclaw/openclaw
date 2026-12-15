@@ -22,7 +22,10 @@ export async function openChatDashboardMenu(scope: Page | Locator): Promise<Loca
   if ((await trigger.getAttribute("aria-expanded")) !== "true") {
     await trigger.click();
   }
-  await menu.getByRole("menu", { name: "Dashboard options", exact: true }).waitFor();
+  await menu
+    .getByRole("menu", { name: "Dashboard options", exact: true })
+    .and(menu.locator('[data-phase="open"]'))
+    .waitFor();
   return menu;
 }
 
@@ -67,12 +70,10 @@ export async function openChatPanels(
 ): Promise<Locator> {
   const pane = nativePane(scope);
   await waitForPanelLayout(pane);
-  // The scenario owns its target layout; old controls may remain visible during a viewport change.
   if (presentation === "mobile") {
     await mobileHeader(pane).waitFor({ state: "visible" });
     const trigger = panelsToggle(pane, true);
     if (await trigger.isVisible()) {
-      // A closing sheet is already hidden while it slides out; only an open one counts.
       if (!(await pane.locator(".chat-mobile-host:not([hidden])").isVisible())) {
         await trigger.click();
       }
@@ -135,7 +136,6 @@ async function selectMenuItem(menu: Locator, name: string | RegExp): Promise<voi
       error,
       "layoutMenuFactsRead",
       async () => ({
-        // A late diagnostic evaluation must not be mistaken for a pre-click sample.
         layoutMenuBeforeClickRead: beforeClickRead,
         layoutMenu: observation
           ? await observation.evaluate((recorder) => recorder?.read() ?? null)
@@ -244,9 +244,7 @@ async function selectNativeLayoutAction(pane: Locator, name: string | RegExp): P
       await action.click();
       return;
     }
-    const dashboard = pane.locator(".chat-dashboard-menu").filter({ visible: true });
-    await button(dashboard, "Dashboard options").click();
-    await selectMenuItem(dashboard, name);
+    await selectMenuItem(await openChatDashboardMenu(pane), name);
     return;
   }
   if (matches("Focus")) {

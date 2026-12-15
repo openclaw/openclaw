@@ -5,7 +5,8 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { ChatRowDisplayFacts } from "../../../lib/chat/row-display-facts.ts";
 import { mountSolid } from "../../../test-helpers/mount-solid.ts";
 import { flush, waitForSolid } from "../../../test-helpers/solid-settle.ts";
-import { MessageImageAction, MessageImages } from "./chat-message-images-solid.tsx";
+import { MessageImageAction } from "./chat-message-image-action.tsx";
+import { MessageImages } from "./chat-message-images-solid.tsx";
 import {
   imageResponse,
   managedSource,
@@ -107,7 +108,7 @@ it("records displayed bytes only from HTTP cache without replacing the live imag
   );
   vi.stubGlobal("fetch", fetch);
   const [live, setLive] = createSignal(true);
-  const mediaOwner = vi.fn();
+  const mediaOwner = {};
   const view = mountSolid(() => (
     <ChatRowDisplayContext value={() => row}>
       <MessageImages

@@ -31,11 +31,9 @@ export function preparePluginSchemaValidations(registry?: PluginManifestRegistry
     previous,
     next,
     publish() {
-      // Successful revisions retire removed slots; rejected candidates never retain settings.
       if (registry) {
         registryValidations.set(registry, next);
       } else {
-        // An empty revision needs no metadata discovery to invalidate prior settings.
         registryValidations = new WeakMap();
       }
     },
@@ -44,7 +42,6 @@ export function preparePluginSchemaValidations(registry?: PluginManifestRegistry
 
 export type PreparedPluginSchemaValidations = ReturnType<typeof preparePluginSchemaValidations>;
 
-/** Reuse unchanged schema inputs across config revisions and raw/runtime documents. */
 export function validatePreparedPluginSchemaValue(
   params: SchemaValidationParams,
   prepared: PreparedPluginSchemaValidations,
@@ -67,7 +64,10 @@ export function validatePreparedPluginSchemaValue(
     origin: params.origin,
     input,
     applyDefaults: Boolean(params.applyDefaults),
-    result: structuredClone(result),
+    result:
+      result.ok && result.value === params.value
+        ? { ok: true, value: input }
+        : structuredClone(result),
   });
   return result;
 }

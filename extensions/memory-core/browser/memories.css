@@ -7,7 +7,6 @@
 .memory-memories__search .settings-input {
   flex: 1 1 0;
   min-width: 0;
-  /* A query reads from its start; the field is not a settings value. */
   text-align: start;
 }
 
@@ -16,7 +15,6 @@
   height: auto;
 }
 
-/* The bundle takes no inline assets, so the clear mark is drawn with the theme's muted ink. */
 .memory-memories__search input::-webkit-search-cancel-button {
   width: 10px;
   height: 10px;
@@ -37,6 +35,7 @@
 
 .memory-memories .settings-empty {
   margin: 0;
+  overflow-wrap: anywhere;
 }
 
 .memory-memories__summary {
@@ -65,14 +64,36 @@
   overflow-wrap: anywhere;
 }
 
+.memory-memories__results {
+  contain: inline-size;
+}
+
 .memory-memories__meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  column-gap: var(--space-2);
+  min-width: 0;
   margin-top: 2px;
 }
 
 .memory-memories__meta code {
-  overflow-wrap: anywhere;
+  max-width: 100%;
+  min-width: 0;
+  overflow-x: auto;
+  direction: rtl;
+  text-align: match-parent;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   font-family: var(--mono);
   font-size: var(--control-ui-text-xs);
+}
+
+[aria-expanded="true"] .memory-memories__meta code {
+  overflow: visible;
+  direction: inherit;
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 
 .memory-memories__chevron svg {
@@ -108,7 +129,6 @@
   background: var(--bg);
   color: var(--text);
   font: 12px/1.55 var(--mono);
-  /* Memory files are prose: wrap them rather than scroll sideways on a phone. */
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }

@@ -6,6 +6,10 @@ import {
 import { createSessionWorkerExecutionSource } from "../config/sessions/session-worker-execution-source.js";
 import type { InternalSessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import {
+  getGatewayRestartDrainSignal,
+  getGatewayShutdownCleanupSignal,
+} from "../process/gateway-work-admission.js";
 import { captureOpenClawAgentDatabaseExecutionAsync } from "../state/openclaw-agent-execution.js";
 import { runOpenClawAgentWorkerWrite } from "../state/openclaw-agent-write-admission.js";
 import { readSessionFallbackModel } from "../status/session-fallback-model.js";
@@ -23,14 +27,14 @@ type BackfillParams = SessionRowTranscriptReadParams & {
   model?: { selectedProvider: string; selectedModel: string; config?: OpenClawConfig };
 };
 
-/** Runtime alias and selected-model policy remain with the host, not the durable cache. */
 export function presentSessionRowTranscriptFields(
   params: BackfillParams,
   fields: Pick<
     SessionRowTranscriptProjection,
-    "lastMessagePreview" | "lastAssistantMessage" | "terminalModel"
+    "hasMessages" | "lastMessagePreview" | "lastAssistantMessage" | "terminalModel"
   >,
 ): {
+  hasMessages?: boolean;
   lastMessagePreview?: string;
   lastAssistantMessage?: SessionRowAssistantMessage;
   fallbackModel?: { provider: string; model: string };
@@ -46,6 +50,7 @@ export function presentSessionRowTranscriptFields(
       terminalModel: terminal && terminal.runId === sessionEntry.lastRunId ? terminal : null,
     });
   return {
+    hasMessages: fields.hasMessages,
     ...(fields.lastMessagePreview !== null
       ? { lastMessagePreview: fields.lastMessagePreview }
       : {}),
@@ -58,12 +63,12 @@ export function presentSessionRowTranscriptFields(
   };
 }
 
-/** Optional transcript facts are published by the resident row owner. */
-export async function backfillSessionRowTranscriptFields(
-  params: BackfillParams,
-  signal?: AbortSignal,
-) {
-  signal?.throwIfAborted();
+export async function backfillSessionRowTranscriptFields(params: BackfillParams) {
+  const signal = AbortSignal.any([
+    getGatewayRestartDrainSignal(),
+    getGatewayShutdownCleanupSignal(),
+  ]);
+  signal.throwIfAborted();
   const { model: _model, sessionEntry: _sessionEntry, ...input } = params;
   const options = toDatabaseOptions(
     resolveSqliteTranscriptReadScope({
@@ -76,7 +81,7 @@ export async function backfillSessionRowTranscriptFields(
     (error: unknown) => err<never, unknown>(error),
   );
   const source = createSessionWorkerExecutionSource(
-    () => signal?.throwIfAborted(),
+    () => signal.throwIfAborted(),
     "Session row backfill retired",
   );
   try {
@@ -94,7 +99,6 @@ export async function backfillSessionRowTranscriptFields(
       },
       undefined,
       signal,
-      "background",
     );
     return fields ? presentSessionRowTranscriptFields(params, fields) : undefined;
   } finally {
@@ -103,4 +107,10 @@ export async function backfillSessionRowTranscriptFields(
       await acquired.value.release();
     }
   }
+}
+
+export async function readVisibleSessionActivityAt(params: BackfillParams) {
+  const fields = await backfillSessionRowTranscriptFields(params).catch(() => undefined);
+  const timestamp = fields?.lastAssistantMessage?.timestamp;
+  return timestamp === undefined ? undefined : Math.trunc(timestamp);
 }

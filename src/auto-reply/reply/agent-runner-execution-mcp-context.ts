@@ -19,7 +19,6 @@ export function applyMcpAppModelContext(
   }
   appContext.assertCurrent();
   const existingImages = currentTurnImages.images ?? [];
-  // Project indices only after current-turn image admission owns their order.
   const input = appContext.project(existingImages.length);
   const nextParams = {
     ...params,

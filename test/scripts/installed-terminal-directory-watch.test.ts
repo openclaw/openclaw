@@ -14,11 +14,11 @@ import {
   readInstalledTerminalHeartbeat,
 } from "../../scripts/e2e/lib/upgrade-survivor/installed-terminal-observer.mjs";
 import { readWorkerCellPackageIdentity } from "../../scripts/e2e/lib/upgrade-survivor/worker-cell-package.mjs";
+import { listDirectoryTreeStrictSync } from "../../src/infra/directory-walk.js";
 import { execNodeEvalSync, resolveTestNodeExecPath } from "../../src/test-utils/node-process.js";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
 import { readJsonLines, runProcess, writeJson } from "./upgrade-survivor-shard.test-support.js";
 
-// The captured Linux package, SIGKILL lifecycle, and physical modes are platform-specific.
 const it = test.skipIf(process.platform !== "linux");
 const dirs = useAutoCleanupTempDirTracker(afterEach);
 const node = resolveTestNodeExecPath();
@@ -35,8 +35,6 @@ type Row = Record<string, unknown>;
 
 function fixture() {
   const base = fs.realpathSync(dirs.make("installed-watch-"));
-  // VERSION's two ancestor candidates must stay inside the fixture, away from
-  // the runner's package.json; package admission must still check both.
   const root = path.join(base, "prefix/openclaw");
   fs.mkdirSync(root, { recursive: true });
   for (const [relative, entry] of Object.entries(captured.files)) {
@@ -44,9 +42,23 @@ function fixture() {
     fs.mkdirSync(path.dirname(path.join(root, relative)), { recursive: true });
     fs.writeFileSync(path.join(root, relative), entry.source);
   }
-  const dependency = path.resolve(path.dirname(require.resolve("@openclaw/fs-safe/json")), "..");
+  const dependency = path.resolve(
+    path.dirname(require.resolve("@openclaw/fs-safe-captured-0.27.1/json")),
+    "..",
+  );
   fs.mkdirSync(path.join(root, "node_modules/@openclaw"), { recursive: true });
-  fs.cpSync(dependency, path.join(root, "node_modules/@openclaw/fs-safe"), { recursive: true });
+  const dependencyRoot = path.join(root, "node_modules/@openclaw/fs-safe");
+  fs.cpSync(dependency, dependencyRoot, { recursive: true });
+  for (const relative of [
+    "",
+    ...listDirectoryTreeStrictSync(dependencyRoot).map((entry) => entry.relativePath),
+  ]) {
+    const file = path.join(dependencyRoot, relative);
+    const stat = fs.lstatSync(file);
+    if (!stat.isSymbolicLink() && (stat.mode & 0o020) !== 0) {
+      fs.chmodSync(file, stat.mode & 0o7777 & ~0o020);
+    }
+  }
   writeJson(path.join(root, "package.json"), {
     name: "openclaw",
     type: "module",
@@ -427,8 +439,6 @@ it.each(["host", "parent", "resolver", "dependency", "scope", "symlink"])(
     } else {
       fs.appendFileSync(target, "\n// changed physical bytes\n");
     }
-    // Admit the new inventory independently. The fixed helper contract, not a
-    // stale first-main package receipt, must reject these changed runtime bytes.
     f.rebind();
     const result = run(f);
     expect(result.status, result.stderr).toBe(0);
@@ -470,8 +480,6 @@ it("admits the copied helper's lifetime under prepared retained-runtime custody"
   try {
     rows = readInstalledTerminalEvents(f.directory, f.spec);
   } catch (error) {
-    // Preserve original native ancestry before fixture cleanup; diagnostic
-    // output grants no admission.
     const lifecycle = JSON.stringify({
       rows: observed.filter((row) =>
         [

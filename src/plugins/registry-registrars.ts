@@ -19,6 +19,7 @@ import {
 } from "./agent-tool-result-middleware.js";
 import {
   resolveConversationAccessAllowed,
+  resolveModelRequestAllowed,
   resolvePromptInjectionAllowed,
 } from "./hook-policy-decisions.js";
 import { PLUGIN_HOOK_METADATA } from "./hook-types.js";
@@ -26,7 +27,9 @@ import { registerPluginInteractiveHandlerInRegistry } from "./interactive-regist
 import { recordPluginLoadDiagnostic } from "./load-diagnostics.js";
 import type { PluginDiagnostic } from "./manifest-types.js";
 import { getPluginInstance } from "./plugin-instance-scope.js";
+import { hasHostDistributedToolEntry } from "./plugin-runtime-artifact-binding.js";
 import { createHostRegistrars } from "./registry-registrars-host.js";
+import { createMemoryRegistrars } from "./registry-registrars-memory.js";
 import { createNetworkRegistrars } from "./registry-registrars-network.js";
 import { createOperationRegistrars } from "./registry-registrars-operations.js";
 import { createProviderRegistrars } from "./registry-registrars-providers.js";
@@ -39,7 +42,7 @@ import type {
   PluginAgentToolResultMiddlewareRegistration,
   PluginRecord,
 } from "./registry-types.js";
-import { defaultSlotIdForKey, hasKind } from "./slots.js";
+import { defaultSlotIdForKey } from "./slots.js";
 import { normalizePluginToolContractNames, normalizePluginToolNames } from "./tool-contracts.js";
 import { normalizePluginToolMatcher } from "./tool-hook-matcher.js";
 import { inspectOpenDictionaryToolSchemas } from "./tool-schema-diagnostics.js";
@@ -76,10 +79,8 @@ function canRegisterInstalledTrustedHook(record: PluginRecord): boolean {
   return record.origin === "bundled" || (record.enabled && record.explicitlyEnabled === true);
 }
 
-// Transferred services must not capture their original registration's registry.
 function startDecisionProviderService() {}
 
-/** Compose domain registrars over one explicit mutable registry state. */
 export function createPluginRegistrars(state: PluginRegistryState) {
   const { registry, reportRegistrationError, reportRegistrationWarning } = state;
   const providers = createProviderRegistrars(state);
@@ -151,8 +152,6 @@ export function createPluginRegistrars(state: PluginRegistryState) {
     record.services.push(`decisions:${id}`);
     const stop = host.stop.bind(host);
     getPluginInstance(record)?.lifecycle.onDispose(stop);
-    // The service is a physical-settlement owner. Reload also closes admission
-    // before earlier sidecar and memory drains can wait on decision work.
     registry.services.push({
       pluginId: record.id,
       id: `decisions:${id}`,
@@ -232,121 +231,6 @@ export function createPluginRegistrars(state: PluginRegistryState) {
     }
   };
 
-  const registerCompactionProvider = (
-    record: PluginRecord,
-    provider: Parameters<OpenClawPluginApi["registerCompactionProvider"]>[0],
-  ) => {
-    const id = normalizeOptionalString(provider?.id);
-    if (!id) {
-      reportRegistrationError(record, "compaction provider registration missing id");
-      return;
-    }
-    if (typeof provider?.summarize !== "function") {
-      reportRegistrationError(record, `compaction provider "${id}" registration missing summarize`);
-      return;
-    }
-    const existing = registry.compactionProviders.find((entry) => entry.provider.id.trim() === id);
-    if (existing) {
-      const ownerDetail = existing.ownerPluginId ? ` (owner: ${existing.ownerPluginId})` : "";
-      reportRegistrationError(
-        record,
-        `compaction provider already registered: ${id}${ownerDetail}`,
-      );
-      return;
-    }
-    registry.compactionProviders.push({ provider, ownerPluginId: record.id });
-  };
-
-  const registerMemoryCapability = (
-    record: PluginRecord,
-    capability: Parameters<OpenClawPluginApi["registerMemoryCapability"]>[0],
-  ) => {
-    if (!hasKind(record.kind, "memory")) {
-      throw new Error("only memory plugins can register a memory capability");
-    }
-    if (Array.isArray(record.kind) && record.kind.length > 1 && !record.memorySlotSelected) {
-      reportRegistrationWarning(
-        record,
-        "dual-kind plugin not selected for memory slot; skipping memory capability registration",
-      );
-      return;
-    }
-    // Dreaming keeps an unselected sidecar active for consolidation. Strip its
-    // slot-owner fields so resolution cannot lend its runtime or recall grant.
-    const memorySlotSelected = record.memorySlotSelected === true;
-    const dropsSlotOwnerFacts =
-      !memorySlotSelected &&
-      (capability.runtime !== undefined ||
-        capability.providerRuntime !== undefined ||
-        capability.recallToolNames !== undefined ||
-        capability.deterministicRecallToolName !== undefined ||
-        capability.supportsPrivateTranscriptRecall !== undefined);
-    if (dropsSlotOwnerFacts) {
-      reportRegistrationWarning(
-        record,
-        "memory plugin not selected for the memory slot; skipping its indexing runtime and recall registration (consolidation lifecycle preserved)",
-      );
-    }
-    const {
-      runtime: _droppedRuntime,
-      providerRuntime: _droppedProviderRuntime,
-      recallToolNames: _droppedRecallToolNames,
-      deterministicRecallToolName: _droppedRecallToolName,
-      supportsPrivateTranscriptRecall: _droppedPrivateRecall,
-      ...consolidationCapability
-    } = capability;
-    if (memorySlotSelected && capability.runtime) {
-      // oxlint-disable-next-line typescript/unbound-method -- Record factory identity; executable views bind the original receiver.
-      getPluginInstance(record)?.admitFactory(capability.runtime.getMemorySearchManager);
-    }
-    registry.memoryCapabilities.push({
-      pluginId: record.id,
-      capability: memorySlotSelected ? capability : consolidationCapability,
-      memorySlotSelected,
-    });
-  };
-
-  const registerMemoryPromptSupplement = (
-    record: PluginRecord,
-    builder: Parameters<OpenClawPluginApi["registerMemoryPromptSupplement"]>[0],
-  ) => {
-    if (typeof builder !== "function") {
-      reportRegistrationError(record, "memory prompt supplement registration missing builder");
-      return;
-    }
-    registry.memoryPromptSupplements = registry.memoryPromptSupplements.filter(
-      (entry) => entry.pluginId !== record.id,
-    );
-    registry.memoryPromptSupplements.push({ pluginId: record.id, builder });
-  };
-
-  const registerMemoryPromptPreparation = (
-    record: PluginRecord,
-    prepare: Parameters<OpenClawPluginApi["registerMemoryPromptPreparation"]>[0],
-  ) => {
-    if (typeof prepare !== "function") {
-      reportRegistrationError(
-        record,
-        "memory prompt preparation registration missing prepare function",
-      );
-      return;
-    }
-    registry.memoryPromptPreparations = registry.memoryPromptPreparations.filter(
-      (entry) => entry.pluginId !== record.id,
-    );
-    registry.memoryPromptPreparations.push({ pluginId: record.id, prepare });
-  };
-
-  const registerMemoryCorpusSupplement = (
-    record: PluginRecord,
-    supplement: Parameters<OpenClawPluginApi["registerMemoryCorpusSupplement"]>[0],
-  ) => {
-    registry.memoryCorpusSupplements = registry.memoryCorpusSupplements.filter(
-      (entry) => entry.pluginId !== record.id,
-    );
-    registry.memoryCorpusSupplements.push({ pluginId: record.id, supplement });
-  };
-
   const { createRegistration, registryParams, pluginsWithChannelRegistrationConflict } = state;
   const declaredToolNames = new WeakMap<PluginRecord, ReadonlySet<string>>();
 
@@ -402,7 +286,6 @@ export function createPluginRegistrars(state: PluginRegistryState) {
         return;
       }
       try {
-        // fs-safe bounds only this await; it cannot cancel plugin work, so late side effects remain possible.
         return await withTimeout(
           Promise.resolve(handler(event, ctx)),
           timeoutMs ?? 0,
@@ -484,8 +367,6 @@ export function createPluginRegistrars(state: PluginRegistryState) {
     }
     const promptGuidance = opts?.promptGuidance?.trim();
     if (opts?.promptGuidance !== undefined && (!promptGuidance || normalized.length === 0)) {
-      // Guidance is gated on the registration's declared names; a factory that names its
-      // tools only at run time could never show it.
       reportRegistrationError(
         record,
         "tool promptGuidance must be non-empty text on a registration with name or names",
@@ -513,8 +394,6 @@ export function createPluginRegistrars(state: PluginRegistryState) {
       }
     };
     if (typeof tool !== "function" && !versioned) {
-      // Static schemas are inspected eagerly, best-effort; their accessors stay intact
-      // so unreadable schemas still reach per-tool runtime quarantine.
       diagnose([tool]);
     }
     const inspectedFactory: OpenClawPluginToolFactory = (ctx) => {
@@ -525,9 +404,13 @@ export function createPluginRegistrars(state: PluginRegistryState) {
       return result;
     };
     getPluginInstance(record)?.admitFactory(inspectedFactory, "tool");
+    const verifyRead = opts?.verifyRead;
     registry.tools.push({
       ...createRegistration(record, {
         factory: inspectedFactory,
+        ...(typeof verifyRead === "function" && hasHostDistributedToolEntry(record)
+          ? { verifyRead }
+          : {}),
         ...(versioned ? { contextVersion: 2 as const } : {}),
         names: normalized,
         optional,
@@ -536,7 +419,6 @@ export function createPluginRegistrars(state: PluginRegistryState) {
         ...(promptGuidance ? { promptGuidance } : {}),
         origin: record.origin,
       }),
-      // Host-owned membership must not re-enter the callable wrapper's graph walk.
       declaredNames,
     });
   };
@@ -550,9 +432,6 @@ export function createPluginRegistrars(state: PluginRegistryState) {
     pluginConfig: unknown,
   ) => {
     const normalizedEvents = normalizeStringEntries(Array.isArray(events) ? events : [events]);
-    // Typed lifecycle names (before_tool_call, message_received, ...) are dispatched only by
-    // the typed hook runner; registerHook uses the legacy internal-hook path so they never
-    // fire. Warn so authors move to `api.on(...)` instead of trusting a false "loaded".
     for (const event of normalizedEvents) {
       if (isPluginHookName(event)) {
         reportRegistrationWarning(
@@ -610,7 +489,6 @@ export function createPluginRegistrars(state: PluginRegistryState) {
         const context = evt.context;
         const hadPluginConfig = Object.hasOwn(context, "pluginConfig");
         const previousPluginConfig = context.pluginConfig;
-        // Internal hooks share one context; restore per-plugin config after each handler.
         context.pluginConfig = pluginConfig;
         try {
           return await handler({ ...evt, context });
@@ -642,6 +520,14 @@ export function createPluginRegistrars(state: PluginRegistryState) {
       reportRegistrationWarning(record, `unknown typed hook "${String(hookName)}" ignored`);
       return;
     }
+    if (hookName === "before_model_request" && !resolveModelRequestAllowed(policy)) {
+      reportRegistrationWarning(
+        record,
+        `typed hook "before_model_request" ignored: it is off by default; set ` +
+          `plugins.entries.${record.id}.hooks.allowModelRequest=true to enable it`,
+      );
+      return;
+    }
     if (!resolvePromptInjectionAllowed(policy) && isPromptInjectionHookName(hookName)) {
       reportRegistrationWarning(
         record,
@@ -649,13 +535,18 @@ export function createPluginRegistrars(state: PluginRegistryState) {
       );
       return;
     }
-    const conversationAccessAllowed = resolveConversationAccessAllowed(record.origin, policy);
+    const conversationAccessAllowed = resolveConversationAccessAllowed(
+      record.origin,
+      policy,
+      record.trust?.conversationAccessAccepted,
+    );
     if (PLUGIN_HOOK_METADATA[hookName].conversationAccess && !conversationAccessAllowed) {
       if (record.origin !== "bundled") {
         reportRegistrationWarning(
           record,
-          `typed hook "${hookName}" blocked because non-bundled plugins must set ` +
-            `plugins.entries.${record.id}.hooks.allowConversationAccess=true`,
+          `typed hook "${hookName}" blocked because non-bundled plugins need conversation access: ` +
+            `declare contracts.conversationAccess ["read"] and approve the plugin's capabilities, ` +
+            `or set plugins.entries.${record.id}.hooks.allowConversationAccess=true`,
         );
         return;
       }
@@ -692,8 +583,9 @@ export function createPluginRegistrars(state: PluginRegistryState) {
       ...(timeoutMs !== undefined ? { timeoutMs } : {}),
       ...(eligibleTriggers ? { eligibleTriggers } : {}),
       ...(eligibleDispatchKinds ? { eligibleDispatchKinds } : {}),
-      ...(hookName === "before_prompt_build" && opts?.requiresToolAuthority === true
-        ? { requiresToolAuthority: true }
+      ...(hookName === "before_prompt_build" &&
+      (opts?.requiresToolAuthority === true || opts?.requiresToolAuthority === "after-prefilter")
+        ? { requiresToolAuthority: opts.requiresToolAuthority }
         : {}),
       ...(hookName === "session_end" && conversationAccessAllowed
         ? { conversationAccessAllowed: true }
@@ -706,7 +598,6 @@ export function createPluginRegistrars(state: PluginRegistryState) {
     registerDecisionProvider,
     registerInteractiveHandler,
     registerContextEngine,
-    registerCompactionProvider,
     registerAgentToolResultMiddleware,
     registerTool,
     registerHook,
@@ -715,10 +606,7 @@ export function createPluginRegistrars(state: PluginRegistryState) {
     ...providers,
     ...createOperationRegistrars(state),
     ...createHostRegistrars(state),
-    registerMemoryCapability,
-    registerMemoryPromptSupplement,
-    registerMemoryPromptPreparation,
-    registerMemoryCorpusSupplement,
+    ...createMemoryRegistrars(state),
     registerModelCatalogProvider: state.registerModelCatalogProvider,
   };
 }

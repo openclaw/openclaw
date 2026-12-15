@@ -1,7 +1,7 @@
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { GatewayScheduler } from "../infra/gateway-scheduler.js";
 import { createHostIoPressureProbe } from "../infra/host-io-pressure.js";
-import { isConstrainedProcessLowOnMemory } from "../infra/host-memory.js";
+import { isMemoryPressureHigh } from "../infra/host-memory.js";
 import { getActiveGatewayRootWorkCount } from "../process/gateway-work-admission.js";
 import { scheduleGatewayIdleTask, type GatewayIdleTaskHandle } from "./server-idle-task.js";
 import type { GatewayStartupTrace } from "./server-startup-trace.js";
@@ -21,7 +21,6 @@ function gatewayPrewarmItems(getConfig: () => OpenClawConfig): GatewayHandlerPre
     {
       name: "session-history-worker",
       requiresControlUi: true,
-      // Browser loading must not defer preparation of the worker its first history read needs.
       waitForIdle: false,
       load: async (isCancelled) => {
         const { prewarmGatewaySessionHistory } = await import("./server-history-prewarm.js");
@@ -88,7 +87,6 @@ function gatewayPrewarmItems(getConfig: () => OpenClawConfig): GatewayHandlerPre
       },
     },
   ];
-  // Headless clients retain the request-time loaders without paying for browser preparation.
   return getConfig().gateway?.controlUi?.enabled === false
     ? items.filter((item) => !item.requiresControlUi)
     : items;
@@ -102,23 +100,20 @@ export function scheduleGatewayHandlerPrewarm(params: {
   waitForPostReadyWork?: () => Promise<void>;
 }): GatewayIdleTaskHandle {
   let stopped = false;
+  const shouldStop = () => stopped || isMemoryPressureHigh();
   const startedAt = params.scheduler.now();
-  // Warm code and local facts without executing requests or acquiring live provider catalogs.
   const items = gatewayPrewarmItems(params.getConfig);
   let nextIndex = 0;
   let currentItemName = "unknown";
   let idleTask: GatewayIdleTaskHandle | undefined;
 
   const scheduleNext = () => {
-    if (stopped) {
-      return;
-    }
-    if (nextIndex >= items.length) {
+    if (stopped || nextIndex >= items.length) {
       return;
     }
     void (async () => {
       await params.waitForPostReadyWork?.();
-      if (stopped) {
+      if (shouldStop()) {
         return;
       }
       const item = items[nextIndex++];
@@ -128,13 +123,13 @@ export function scheduleGatewayHandlerPrewarm(params: {
       currentItemName = item.name;
       const isBusy = () =>
         item.waitForIdle !== false && getActiveGatewayRootWorkCount({ excludeCurrent: true }) > 0;
-      const load = () => item.load(() => stopped || isBusy());
+      const load = () => item.load(() => shouldStop() || isBusy());
       idleTask = scheduleGatewayIdleTask({
         id: "startup:handler-prewarm",
         scheduler: params.scheduler,
         delayMs: Math.max(0, (item.notBeforeMs ?? 0) - (params.scheduler.now() - startedAt)),
         retryDelayMs: GATEWAY_HANDLER_PREWARM_RETRY_DELAY_MS,
-        isClosing: () => stopped,
+        isClosing: shouldStop,
         isBusy,
         run: async () => {
           try {
@@ -142,12 +137,10 @@ export function scheduleGatewayHandlerPrewarm(params: {
               ? params.startupTrace.measure(`post-ready.gateway-data.${item.name}`, load)
               : load());
           } finally {
-            // Keep the outgoing join published until its lease and warning handler settle.
             void Promise.resolve(idleTask?.stop()).then(scheduleNext, scheduleNext);
           }
         },
         log: params.log,
-        // Prewarm only improves latency; readiness and request-time loaders remain authoritative.
         errorMessage: `post-ready gateway data prewarm failed for ${item.name}`,
       });
     })().catch((err: unknown) => {
@@ -158,7 +151,6 @@ export function scheduleGatewayHandlerPrewarm(params: {
     });
   };
 
-  // One cache fill per event-loop turn lets immediate client work run between steps.
   scheduleNext();
 
   return {
@@ -173,13 +165,12 @@ export function scheduleGatewayHandlerPrewarm(params: {
 export function scheduleGatewayPrewarm(
   params: Parameters<typeof scheduleGatewayHandlerPrewarm>[0],
 ): GatewayIdleTaskHandle[] {
-  // Leave scarce cgroup memory to requests; every warmup has a request-time loader.
-  if (isConstrainedProcessLowOnMemory()) {
-    return [];
-  }
   const hasIoPressure = createHostIoPressureProbe();
+  const shouldDeferTemplates = () =>
+    isMemoryPressureHigh() || getActiveGatewayRootWorkCount({ excludeCurrent: true }) > 0;
+  const templatePrewarmError = "post-ready sandbox dependency prewarm failed";
   return [
-    scheduleGatewayHandlerPrewarm(params),
+    ...(isMemoryPressureHigh() ? [] : [scheduleGatewayHandlerPrewarm(params)]),
     scheduleGatewayIdleTask({
       id: "startup:dependency-template-prewarm",
       scheduler: params.scheduler,
@@ -187,7 +178,7 @@ export function scheduleGatewayPrewarm(
       retryDelayMs: 60_000,
       repeatDelayMs: 60_000,
       isClosing: () => false,
-      isBusy: () => getActiveGatewayRootWorkCount({ excludeCurrent: true }) > 0,
+      isBusy: shouldDeferTemplates,
       waitForReady: params.waitForPostReadyWork,
       run: async (signal) => {
         const { prewarmLocalWorkspaceTemplates } =
@@ -196,12 +187,14 @@ export function scheduleGatewayPrewarm(
         await prewarmLocalWorkspaceTemplates({
           getConfig: params.getConfig,
           signal,
-          shouldDefer: async () =>
-            getActiveGatewayRootWorkCount({ excludeCurrent: true }) > 0 || (await hasIoPressure()),
+          shouldDefer: async () => shouldDeferTemplates() || (await hasIoPressure()),
+        }).catch((error: unknown) => {
+          signal.throwIfAborted();
+          params.log.warn(`${templatePrewarmError}: ${String(error)}`);
         });
       },
       log: params.log,
-      errorMessage: "post-ready sandbox dependency prewarm failed",
+      errorMessage: templatePrewarmError,
     }),
   ];
 }

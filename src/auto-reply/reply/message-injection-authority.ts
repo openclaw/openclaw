@@ -17,7 +17,6 @@ const questionAssertionFrame = resolveGlobalSingleton(
   () => ({ active: false }),
 );
 
-/** Released adapters may wrap the callback; scope only its synchronous question assertion. */
 export function withQuestionInputAssertion(assertCurrent: () => void): void {
   const previous = questionAssertionFrame.active;
   questionAssertionFrame.active = true;
@@ -28,7 +27,6 @@ export function withQuestionInputAssertion(assertCurrent: () => void): void {
   }
 }
 
-/** Queue predicates remain final; question grants retain the original policy/source assertion. */
 export function createLegacyMessageInjectionAuthority(
   assertCurrent: () => void,
   assertQueueCurrent: () => void,
@@ -43,7 +41,6 @@ export function createLegacyMessageInjectionAuthority(
   });
 }
 
-/** Bind final enqueue custody to this exact host-owned preparation. */
 export function bindMessageInjectionAdmission(
   prepare: () => Promise<void>,
   admission: MessageInjectionAdmission,
@@ -78,7 +75,6 @@ export async function withMessageInjectionAdmission<T>(
   }
 }
 
-/** Order preparation on the captured backend. */
 export function enqueueMessageInjection<T>(backend: object, run: () => Promise<T>): Promise<T> {
   let queue = injectionQueues.get(backend);
   if (!queue) {
@@ -88,15 +84,13 @@ export function enqueueMessageInjection<T>(backend: object, run: () => Promise<T
   return queue.enqueue("input", run);
 }
 
-/** A refused owner assertion is terminal for this input, not permission to redispatch it. */
 export class MessageInjectionAuthorityError extends Error {
   constructor(options?: ErrorOptions) {
-    super("Message injection authority is no longer current", options);
+    super("The message input is no longer available. Start a new turn to retry.", options);
     this.name = "MessageInjectionAuthorityError";
   }
 }
 
-/** The input belongs to another requester and may be admitted as a separate turn. */
 export class MessageInjectionRequesterMismatchError extends Error {
   override name = "MessageInjectionRequesterMismatchError";
 
@@ -105,15 +99,11 @@ export class MessageInjectionRequesterMismatchError extends Error {
   }
 }
 
-/** A live caller needs a separate execution; this is not a failed or revoked publisher. */
 export class MessageInjectionPolicyMismatchError extends Error {
   override name = "MessageInjectionPolicyMismatchError";
 
   constructor(
-    readonly reason:
-      | "execution-settings-changed"
-      | "tool_authority_mismatch"
-      | "model-fallback-changed",
+    readonly reason: "execution-settings-changed" | "tool_authority_mismatch",
     message = "Current caller policy does not match the active execution",
   ) {
     super(message);
@@ -123,7 +113,6 @@ export class MessageInjectionPolicyMismatchError extends Error {
 export type ReplyMessageInjectionOutcome =
   | { status: "indeterminate"; errorMessage: string }
   | { status: "accepted" }
-  /** Terminal authority failure; the separately recorded acceptance stays unchanged. */
   | { status: "failed"; error: Error }
   | {
       status: "rejected";
@@ -166,7 +155,6 @@ export type MessageInjectionRuntimeReason =
   | "turn_not_steerable"
   | "injection_unsupported";
 
-/** The caller remains valid, but this target can no longer receive its input. */
 export class MessageInjectionTargetUnavailableError extends Error {
   constructor(
     message: string,
@@ -183,7 +171,6 @@ export class MessageInjectionClosedError extends MessageInjectionTargetUnavailab
   }
 }
 
-/** The delivery owner removed the exact queued input before provider submission. */
 export class MessageInjectionWithdrawnError extends MessageInjectionTargetUnavailableError {
   constructor(message: string, runtimeReason?: MessageInjectionRuntimeReason) {
     super(message, runtimeReason);
@@ -191,7 +178,6 @@ export class MessageInjectionWithdrawnError extends MessageInjectionTargetUnavai
   }
 }
 
-/** Enqueued input retains custody even when admission cleanup or notification fails. */
 export class MessageInjectionAcceptedUnconfirmedError extends Error {
   constructor(options?: ErrorOptions) {
     super("Message injection was accepted but its completion is unconfirmed", options);
@@ -199,7 +185,6 @@ export class MessageInjectionAcceptedUnconfirmedError extends Error {
   }
 }
 
-/** One injection stays revoked even if its source later appears current again. */
 export function createMessageInjectionAuthority(canInject: () => boolean): () => void {
   let revoked: MessageInjectionAuthorityError | undefined;
   return () => {

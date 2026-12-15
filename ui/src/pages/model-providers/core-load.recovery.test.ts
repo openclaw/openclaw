@@ -41,7 +41,6 @@ it.each(["providers", "discovery"] as const)(
         ? loader.refresh(client, "main", "replacement")
         : loader.discoverCatalog(client, "main", () => true);
     await catalogRead.promise;
-    // The notification arrives while the wire still holds its earlier pending snapshot.
     invalidateModelCatalogCache(client, { agentId: "main" });
     const published = loader.refresh(client, "main", "publication");
     initialCatalog.resolve({ ...ready, pendingProviders: ["openai"] });
@@ -106,7 +105,6 @@ it("turns a burst of catalog publications into one reload", async () => {
       onCatalogComplete: () => {},
     });
     const lists = () => request.mock.calls.filter(([method]) => method === "models.list").length;
-    // One credential save publishes several changes a few milliseconds apart.
     const burst = [0, 1, 2].map(() => {
       invalidateModelCatalogCache(client, { agentId: "main" });
       return loader.refresh(client, "main", "publication");
@@ -116,7 +114,6 @@ it("turns a burst of catalog publications into one reload", async () => {
     await Promise.all(burst);
     expect(lists()).toBe(1);
 
-    // An explicit reload reads everything a pending publication would.
     invalidateModelCatalogCache(client, { agentId: "main" });
     const pending = loader.refresh(client, "main", "publication");
     await loader.refresh(client, "main", "replacement");

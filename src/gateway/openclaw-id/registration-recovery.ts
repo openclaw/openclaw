@@ -1,4 +1,3 @@
-// Reconciles a lost registration receipt, never membership or owner-key authority.
 import { isDeepStrictEqual } from "node:util";
 import { parseClawDescriptor } from "../../../packages/openclaw-id-protocol/src/index.js";
 import type { OpenClawIdAuthority } from "./authority.js";
@@ -7,10 +6,10 @@ import { isRetryableDiscoveryError, type PublishOutcome } from "./publisher.js";
 
 type Failure = Extract<PublishOutcome, { state: "failed" }>;
 
-/** Restores only an account receipt tied to the exact locally committed root and signed binding. */
 export async function reconcileRegistration(
   authority: OpenClawIdAuthority,
   client: DiscoveryClient,
+  registering = false,
 ): Promise<Failure | undefined> {
   const record = await authority.load();
   if (!record?.authority || !record.binding || record.discovery.owner_account_id) {
@@ -19,7 +18,6 @@ export async function reconcileRegistration(
   try {
     const receipt = await client.getRegistration(record.claw_id);
     const parsed = parseClawDescriptor(receipt?.descriptor);
-    // Discovery supplies the account label, but cannot replace any local signed identity fact.
     if (
       !receipt ||
       receipt.claw_id !== record.claw_id ||
@@ -37,7 +35,6 @@ export async function reconcileRegistration(
         retryable: false,
       };
     }
-    // The serialized authority writer rechecks the binding after the network wait.
     await authority.recordDiscovery(
       {
         owner_account_id: receipt.owner_account_id,
@@ -47,13 +44,19 @@ export async function reconcileRegistration(
     );
     return undefined;
   } catch (error) {
-    // Only a definite missing registration permits the ordinary enrollment-code path.
     if (
       error instanceof DiscoveryRequestError &&
       error.status === 404 &&
       error.code === "not_found"
     ) {
-      return undefined;
+      return !registering || (await authority.registrationSending(record.claw_id))
+        ? undefined
+        : {
+            state: "failed",
+            code: "claw_changed",
+            message: "this claw was unlinked, so its registration was not sent",
+            retryable: false,
+          };
     }
     return {
       state: "failed",

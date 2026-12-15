@@ -5,6 +5,7 @@ import { withActivatedPluginIds } from "../../plugins/activation-context.js";
 import { resolveManifestActivationPluginIds } from "../../plugins/activation-planner.js";
 import { normalizePluginsConfigWithResolverCore } from "../../plugins/config-normalization-shared.js";
 import {
+  createPluginActivationSource,
   isTestDefaultMemorySlotDisabled,
   resolveEffectivePluginActivationState,
   resolveSelectedContextEnginePluginId,
@@ -55,7 +56,6 @@ function resolveSelectedMemoryPluginIds(params: {
   if (isTestDefaultMemorySlotDisabled(params.config ?? {})) {
     return [];
   }
-  // The generation owns aliases; activation still follows this call's config.
   const plugins = normalizePluginsConfigWithResolverCore(
     params.config?.plugins,
     params.metadataSnapshot.normalizePluginId,
@@ -118,7 +118,10 @@ function resolveAgentRuntimeMetadataPluginIds(params: {
   }
   const pluginIds = new Set<string>();
   for (const plugin of params.index.plugins) {
-    if (plugin.startup.agentHarnesses.length) {
+    if (
+      plugin.startup.agentHarnesses.length ||
+      plugin.contributions?.contracts.agentToolResultMiddleware?.length
+    ) {
       pluginIds.add(plugin.pluginId);
     }
   }
@@ -163,7 +166,6 @@ function resolveAgentRuntimeMetadataPluginIds(params: {
   return [...pluginIds].toSorted((left, right) => left.localeCompare(right));
 }
 
-/** Narrows cold manifest preparation to candidates needed by one selected runtime generation. */
 export function createAgentRuntimeMetadataPluginIdScope(params: {
   config?: OpenClawConfig;
   workspaceDir: string;
@@ -188,12 +190,10 @@ export function createAgentRuntimeMetadataPluginIdScope(params: {
   };
 }
 
-// Every selected model provider must join the immutable run generation before
-// request-time hooks resolve; late provider loading is intentionally forbidden.
 function resolveSelectedProviderOwnerPluginIds(params: {
   provider: string;
   config?: OpenClawConfig;
-  workspaceDir: string;
+  workspaceDir?: string;
   metadataSnapshot?: PluginMetadataSnapshot;
 }): string[] {
   let providerOwnerPluginIds = normalizeUniqueStringEntries(
@@ -248,12 +248,11 @@ function resolveSelectedProviderOwnerPluginIds(params: {
   return providerOwnerPluginIds.filter((pluginId) => safeProviderOwnerPluginIds.includes(pluginId));
 }
 
-/** Resolve manifest owners required by one selected non-core harness runtime. */
 export function resolveAgentHarnessOwnerPluginIds(params: {
   runtime: string;
   provider: string;
   config?: OpenClawConfig;
-  workspaceDir: string;
+  workspaceDir?: string;
   providerOwnerPluginIds?: readonly string[];
   metadataSnapshot?: PluginMetadataSnapshot;
 }): string[] {
@@ -331,15 +330,12 @@ export function requiresAgentHarnessPluginSelection(
   if (isDefaultAgentRuntimeId(runtime) || runtime === OPENCLAW_AGENT_RUNTIME_ID) {
     return false;
   }
-  // Codex is a native plugin harness, never a CLI backend alias. Keep this hot-path decision
-  // independent of setup-registry discovery for every model candidate on every turn.
   return (
     runtime === "codex" ||
     !isCliRuntimeAliasForProvider({ runtime, provider: selection.provider, cfg: config })
   );
 }
 
-/** Resolves model provider and harness owners independently of configured shared capabilities. */
 export function resolveAgentRuntimePluginSelectionOwners(params: {
   config?: OpenClawConfig;
   workspaceDir: string;
@@ -384,9 +380,9 @@ export function resolveAgentRuntimePluginSelectionOwners(params: {
   return { pluginIds, forceActivatedPluginIds };
 }
 
-/** Folds selected harness, memory, and context-engine owners into one deterministic load plan. */
 export function resolveAgentRuntimePluginLoadPlan(params: {
   config?: OpenClawConfig;
+  activationSourceConfig?: OpenClawConfig;
   workspaceDir: string;
   basePluginIds?: readonly string[];
   selections: readonly AgentHarnessPluginSelection[];
@@ -410,11 +406,38 @@ export function resolveAgentRuntimePluginLoadPlan(params: {
         })),
       )
     : undefined;
+  const middlewarePluginIds: string[] = [];
+  if (includeAgentOwners) {
+    const activationSource = createPluginActivationSource({
+      config: params.activationSourceConfig ?? config,
+    });
+    for (const manifest of params.metadataSnapshot.manifestRegistry.plugins) {
+      if (!manifest.contracts?.agentToolResultMiddleware?.length) {
+        continue;
+      }
+      const activation = resolveEffectivePluginActivationState({
+        id: manifest.id,
+        origin: manifest.origin,
+        channelIds: manifest.channels,
+        rootConfig: config,
+        enabledByDefault: isPluginEnabledByDefaultForPlatform(manifest),
+        activationSource,
+      });
+      if (activation.enabled && (manifest.origin === "bundled" || activation.explicitlyEnabled)) {
+        middlewarePluginIds.push(manifest.id);
+      }
+    }
+  }
   const contextEnginePluginIds = contextEnginePluginId ? [contextEnginePluginId] : [];
   const basePluginIds = (params.basePluginIds ?? []).filter(
     (pluginId) => !restrictiveAllowlistOmitsPlugin(params.config, pluginId),
   );
-  const pluginIds = [...basePluginIds, ...memoryPluginIds, ...contextEnginePluginIds];
+  const pluginIds = [
+    ...basePluginIds,
+    ...middlewarePluginIds,
+    ...memoryPluginIds,
+    ...contextEnginePluginIds,
+  ];
   const forceActivatedPluginIds = [...memoryPluginIds, ...contextEnginePluginIds];
   if (params.purpose !== "model-catalog") {
     const selection = resolveAgentRuntimePluginSelectionOwners(params);
@@ -426,7 +449,7 @@ export function resolveAgentRuntimePluginLoadPlan(params: {
   );
   config = withRuntimePluginIdsAllowed(
     config,
-    [...basePluginIds, ...forceActivatedPluginIds],
+    [...basePluginIds, ...middlewarePluginIds, ...forceActivatedPluginIds],
     params.basePluginIds !== undefined,
   );
   const activatedConfig =
@@ -436,7 +459,6 @@ export function resolveAgentRuntimePluginLoadPlan(params: {
     (params.config?.plugins?.allow?.length ?? 0) === 0 &&
     activatedConfig?.plugins
   ) {
-    // A standalone full load must not turn forced owners into discovery policy.
     const plugins = { ...activatedConfig.plugins };
     if (params.config?.plugins?.allow === undefined) {
       delete plugins.allow;

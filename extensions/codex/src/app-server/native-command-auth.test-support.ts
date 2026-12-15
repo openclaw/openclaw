@@ -7,7 +7,6 @@ import { resolveManagedCodexNativeCommand } from "./managed-binary.js";
 import { isJsonObject } from "./protocol.js";
 import { createIsolatedCodexAppServerClient } from "./shared-client.js";
 
-/** Seed only the caller's synthetic native home through Codex's actual OAuth/storage owner. */
 export async function loginNativeCommandGatewayForTest(params: {
   launcher: string;
   codexHome: string;

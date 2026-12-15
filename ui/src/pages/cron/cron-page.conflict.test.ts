@@ -4,17 +4,13 @@ import type { CronJob } from "../../api/types.ts";
 import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
 import * as dom from "./cron-assertions.test-support.ts";
 import * as harness from "./cron-page.test-support.tsx";
-import { cronRpc } from "./cron-rpc.test-support.ts";
+import { cronRpc, mountCronPage } from "./cron-rpc.test-support.ts";
 import { createCronViewJob, scheduledJob } from "./view.test-support.ts";
 
 const changedDefinition = () =>
   Object.assign(new Error("Definition changed"), {
     details: { code: "CRON_JOB_CHANGED" },
   });
-function conflictPage(request: ReturnType<typeof cronRpc>) {
-  const gateway = harness.createGateway(createTestGatewayClient(request), true);
-  return { gateway, page: harness.createPage(harness.createContext(gateway), { render: true }) };
-}
 
 afterEach(() => {
   document.body.replaceChildren();
@@ -55,9 +51,9 @@ it.each(["save", "toggle"] as const)(
       "cron.get": () => authoritativeJob,
       "cron.status": () => ({ enabled: true, jobs: 1 }),
     });
-    const { gateway, page } = conflictPage(request);
+    const { gateway, page } = mountCronPage(createTestGatewayClient(request));
 
-    await harness.openJob(page, staleJob.id);
+    await harness.editJob(page, staleJob.id);
     await harness.waitForCronPage(() => expect(page.cron.cronEditingJob?.id).toBe(staleJob.id));
 
     page.cron.cronJobsQuery = "missing from filtered results";
@@ -68,7 +64,7 @@ it.each(["save", "toggle"] as const)(
       operation === "save"
         ? dom.testId("cron-submit")
         : '[data-test-id="cron-toggle-enabled"] input';
-    gateway.emitRetiredEvent({ type: "event", event: "cron", payload: {} });
+    gateway.emitRetiredEvent({ type: "event", event: "cron.inventory.changed", payload: {} });
     await harness.waitForCronPage(() => expect(page.cron.cronJobs).toEqual([]));
     await page.settle();
     expect(name.value).toBe("My stale edit");
@@ -82,20 +78,22 @@ it.each(["save", "toggle"] as const)(
     expect(request).toHaveBeenCalledWith(
       "cron.list",
       expect.objectContaining({ query: "missing from filtered results" }),
+      { signal: expect.any(AbortSignal) },
     );
     expect(request).toHaveBeenCalledWith("cron.get", { id: staleJob.id });
     expect(page.cron).toMatchObject({ cronJobs: [], cronJobsTotal: 0 });
     expect(dom.inputValue(page, "#cron-name")).toBe(authoritativeJob.name);
-    expect(dom.text(page, ".cron-detail-title")).toContain(authoritativeJob.name);
-    expect(dom.text(page, dom.testId("cron-detail-description"))).toContain(
-      authoritativeJob.description,
+    expect(dom.text(page, ".cron-detail-title")).toBe("Edit automation");
+    expect(page.querySelector('.cron-page[data-view="edit"]')).not.toBeNull();
+    expect(dom.text(page, ".callout.danger")).toContain(
+      operation === "save"
+        ? "Review the latest settings shown here, then reapply your edits."
+        : "Review the latest settings before trying again.",
     );
-    expect(page.querySelector(dom.testId("cron-detail-tab-history"))).not.toBeNull();
-    expect(dom.text(page, ".callout.danger")).toContain("review it before retrying");
     expect(updates).toBe(1);
-    await harness.waitForCronPage(() => expect(page.cron.cronBusy).toBe(false));
+    await harness.waitForCronPage(() => expect(page.cron.cronMutations.size).toBe(0));
     dom.click(page, action);
-    await harness.waitForCronPage(() => expect(page.cron.cronBusy).toBe(false));
+    await harness.waitForCronPage(() => expect(page.cron.cronMutations.size).toBe(0));
     expect(updates).toBe(2);
     expect(
       request.mock.calls.filter(([method]) => method === "cron.update").map(([, params]) => params),
@@ -131,7 +129,7 @@ it.each(["another automation", "reopened editor", "Gateway source"] as const)(
         return job;
       },
     });
-    const { page } = conflictPage(request);
+    const { page } = mountCronPage(createTestGatewayClient(request));
     try {
       await harness.openJob(page, job.id);
       const originalState = page.cron;
@@ -153,11 +151,11 @@ it.each(["another automation", "reopened editor", "Gateway source"] as const)(
       const selected = page.cron.cronEditingJob;
       const draft = page.cron.cronForm;
       pending.resolve(latest);
-      await harness.waitForCronPage(() => expect(originalState.cronBusy).toBe(false));
+      await harness.waitForCronPage(() => expect(originalState.cronMutations.size).toBe(0));
       await page.settle();
       expect(page.cron.cronEditingJob).toBe(selected);
       expect(page.cron.cronForm).toBe(draft);
-      expect(dom.inputValue(page, "#cron-name")).toBe("Newer unsaved intent");
+      expect(page.cron.cronForm.name).toBe("Newer unsaved intent");
       expect(dom.text(page, ".callout.danger")).toBe("Newer editor feedback");
       dom.expectCalls(request, ["cron.update"], 1);
     } finally {

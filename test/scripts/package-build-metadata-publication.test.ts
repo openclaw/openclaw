@@ -20,8 +20,6 @@ import {
 const CHECK_SCRIPT = "scripts/check-openclaw-package-tarball.mts";
 
 function completeDeclaredFixtureFiles(root: string, sourceRoot: string, files: readonly string[]) {
-  // Keep the real publication rules while satisfying the checker's literal-entry
-  // contract. These inert files complement the explicit runtime fixture below.
   for (const declared of files) {
     if (declared.startsWith("!") || /[*?[\]{}()]/u.test(declared)) {
       continue;

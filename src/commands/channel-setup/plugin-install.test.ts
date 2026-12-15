@@ -1,4 +1,3 @@
-// Channel setup plugin install tests cover install decisions, registry reloads, scoped snapshots, and trust boundaries.
 import fs from "node:fs";
 import path from "node:path";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
@@ -45,7 +44,6 @@ vi.mock("../../plugins/manifest-registry.js", async (importOriginal) => {
     loadPluginManifestRegistryCore: (
       params: Parameters<typeof actual.loadPluginManifestRegistryCore>[0],
     ) =>
-      // Artifact consent reads real fixtures; setup inventory remains independently mocked.
       params?.discovery
         ? actual.loadPluginManifestRegistryCore(params)
         : loadPluginManifestRegistryCore(params),
@@ -506,7 +504,13 @@ describe("ensureChannelSetupPluginInstalled", () => {
       expect(result.cfg.plugins?.installs?.["bundled-chat"]?.acceptedSurface).toBeDefined();
       expect(runtime.error).not.toHaveBeenCalled();
     } else {
-      expect(result).toEqual({ cfg, installed: false, pluginId: "bundled-chat", status: "failed" });
+      expect(result).toEqual({
+        cfg,
+        installed: false,
+        pluginId: "bundled-chat",
+        status: "failed",
+        error,
+      });
       expect(confirm).not.toHaveBeenCalled();
       expect(runtime.error).toHaveBeenCalledWith(`Plugin install failed: ${error}`);
     }
@@ -518,7 +522,6 @@ describe("ensureChannelSetupPluginInstalled", () => {
       const runtime = makeRuntime();
       const { prompter, select, confirm } = makeSkipInstallPrompter(acceptCapabilities);
       const cfg: OpenClawConfig = {};
-      // npm-only entry (no local path)
       const npmOnlyEntry: ChannelPluginCatalogEntry = {
         id: "wecom",
         pluginId: "wecom-openclaw-plugin",

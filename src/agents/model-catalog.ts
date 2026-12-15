@@ -1,6 +1,3 @@
-/**
- * Loads bundled, manifest, and discovered model catalog entries.
- */
 import { resolveClaudeFable5ModelIdentity } from "@openclaw/llm-core";
 import { buildModelCatalogMergeKey } from "@openclaw/model-catalog-core/model-catalog-refs";
 import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
@@ -8,10 +5,12 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { isDiagnosticFlagEnabled } from "../infra/diagnostic-flags.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import { planEffectiveModelCatalogRows } from "../model-catalog/index.js";
+import { getActiveRemoteModelCatalog } from "../model-catalog/remote-overlay.js";
 import { getCurrentPluginMetadataSnapshot } from "../plugins/current-plugin-metadata-snapshot.js";
 import { resolvePluginMetadataSnapshot } from "../plugins/plugin-metadata-snapshot.js";
 import type { PluginMetadataSnapshot } from "../plugins/plugin-metadata-snapshot.types.js";
 import { isProviderCatalogSourceAllowed } from "../plugins/provider-config-owner.js";
+import { prepareProviderModelPolicySurfaces } from "../plugins/provider-model-routes.js";
 import { augmentModelCatalogWithProviderPlugins } from "../plugins/provider-runtime.runtime.js";
 import { createLazyPromise } from "../shared/lazy-promise.js";
 import { modelCatalogRowToEntry } from "./model-catalog-entry.js";
@@ -21,7 +20,7 @@ import { assignProviderModelOrder, compareModelCatalogEntries } from "./model-ca
 import { createPreparedModelCatalogProviderNormalizer } from "./model-catalog-provider-normalizer.js";
 import type { ModelCatalogEntry, ModelCatalogSnapshot } from "./model-catalog.types.js";
 import { normalizeCatalogRouteBaseUrl } from "./model-compat-catalog.js";
-import { createConfiguredProviderCatalogModelIdNormalizer } from "./model-ref-shared.js";
+import { createConfiguredProviderCatalogModelIdNormalizer } from "./model-selection-normalize.js";
 import { buildConfiguredModelCatalog } from "./model-selection-shared.js";
 import { createModelCatalogIdentityKeyResolver } from "./openai-model-routes.js";
 import type { AuthStorageData } from "./sessions/index.js";
@@ -44,7 +43,7 @@ export type BuildPreparedModelCatalogParams = {
 
 type ManifestModelCatalogCacheEntry = {
   snapshot: PluginMetadataSnapshot;
-  rows: ModelCatalogEntry[];
+  rowsBySource: WeakMap<object, ModelCatalogEntry[]>;
 };
 let manifestModelCatalogCache = new WeakMap<OpenClawConfig, ManifestModelCatalogCacheEntry>();
 const loadModelSuppression = createLazyPromise(() => import("./model-suppression.js"));
@@ -79,17 +78,40 @@ function mergeCatalogEntries(
     catalogRoutes?: ModelCatalogRouteVariantCollector;
     routeVariantIndex?: Map<string, number>;
     preserveBaseCompat?: boolean;
+    matchSupplementalRoutes?: boolean;
   },
 ): void {
   const identityKeyOf = createModelCatalogIdentityKeyResolver();
   const keyOf = options?.routeVariantIndex
     ? (entry: ModelCatalogEntry) => catalogRouteVariantKey(entry, identityKeyOf(entry))
     : identityKeyOf;
-  const indexByKey =
-    options?.routeVariantIndex ?? new Map(models.map((entry, index) => [keyOf(entry), index]));
+  const indexByKey = options?.routeVariantIndex ?? new Map<string, number>();
+  let earlierRoutes: Map<string, number> | undefined;
+  if (!options?.routeVariantIndex) {
+    for (const [index, model] of models.entries()) {
+      const key = keyOf(model);
+      const previous = options?.matchSupplementalRoutes ? indexByKey.get(key) : undefined;
+      if (previous !== undefined) {
+        const earlier = models.at(previous);
+        if (earlier) {
+          earlierRoutes ??= new Map();
+          earlierRoutes.set(catalogRouteVariantKey(earlier, key), previous);
+        }
+      }
+      indexByKey.set(key, index);
+    }
+  }
   for (const entry of entries) {
     const key = keyOf(entry);
-    const existingIndex = indexByKey.get(key);
+    let existingIndex = indexByKey.get(key);
+    if (earlierRoutes && entry.api && entry.baseUrl && existingIndex !== undefined) {
+      const route = catalogRouteVariantKey(entry, key);
+      const earlier = earlierRoutes.get(route);
+      const last = models.at(existingIndex);
+      if (earlier !== undefined && last && catalogRouteVariantKey(last, key) !== route) {
+        existingIndex = earlier;
+      }
+    }
     if (existingIndex === undefined) {
       models.push(entry);
       indexByKey.set(key, models.length - 1);
@@ -97,8 +119,6 @@ function mergeCatalogEntries(
     }
     const existing = models.at(existingIndex);
     if (existing) {
-      // Logical rows can represent a sibling route; capabilities must come
-      // from the exact catalog variant selected by config, not that sibling.
       const routes = options?.catalogRoutes;
       const routeIndex = options?.preserveBaseCompat
         ? routes?.indexByKey.get(catalogRouteVariantKey(entry, key))
@@ -125,21 +145,9 @@ function createModelCatalogSnapshot(
   routeVariants: ModelCatalogRouteVariantCollector,
   providerOutcomes?: ModelCatalogSnapshot["providerOutcomes"],
 ): ModelCatalogSnapshot {
-  return {
-    entries: sortModelCatalogEntries(applyReadyCatalogModelOrder(entries, providerOutcomes)),
-    routeVariants: sortModelCatalogEntries(
-      applyReadyCatalogModelOrder(routeVariants.entries, providerOutcomes),
-    ),
-  };
-}
-
-function applyReadyCatalogModelOrder(
-  entries: ModelCatalogEntry[],
-  outcomes?: ModelCatalogSnapshot["providerOutcomes"],
-): ModelCatalogEntry[] {
   const keyOf = createModelCatalogIdentityKeyResolver();
   const orders = new Map<string, Map<string, number>>();
-  for (const outcome of outcomes ?? []) {
+  for (const outcome of providerOutcomes ?? []) {
     if (outcome.status !== "ready" || !outcome.modelOrder?.length) {
       continue;
     }
@@ -153,10 +161,7 @@ function applyReadyCatalogModelOrder(
     }
     orders.set(provider, order);
   }
-  if (orders.size === 0) {
-    return entries;
-  }
-  return entries.map((entry) => {
+  const rankEntry = (entry: ModelCatalogEntry): ModelCatalogEntry => {
     const order = orders.get(normalizeProviderId(entry.provider));
     if (!order) {
       return entry;
@@ -167,7 +172,10 @@ function applyReadyCatalogModelOrder(
       providerOrder:
         rank ?? (entry.providerOrder === undefined ? undefined : order.size + entry.providerOrder),
     };
-  });
+  };
+  const sortRows = (rows: ModelCatalogEntry[]) =>
+    sortModelCatalogEntries(orders.size === 0 ? rows : rows.map(rankEntry));
+  return { entries: sortRows(entries), routeVariants: sortRows(routeVariants.entries) };
 }
 
 export function loadManifestModelCatalog(params: {
@@ -196,7 +204,6 @@ export function loadManifestModelCatalog(params: {
   return resolvedSnapshot ? loadManifestModelCatalogRows(params.config, resolvedSnapshot) : [];
 }
 
-/** Overlays configured capabilities on a copy of the captured catalog. */
 export function overlayConfiguredModelCatalog(params: {
   catalog: readonly ModelCatalogEntry[];
   config: OpenClawConfig;
@@ -220,13 +227,14 @@ function loadManifestModelCatalogRows(
   snapshot: PluginMetadataSnapshot,
   preparedPlan?: ReturnType<typeof planEffectiveModelCatalogRows>,
 ): ModelCatalogEntry[] {
-  // Prepared builds also enter here directly; replace must precede cached-row publication.
   if (config.models?.mode === "replace") {
     return [];
   }
+  const source = getActiveRemoteModelCatalog(config) ?? snapshot;
   const cached = manifestModelCatalogCache.get(config);
-  if (cached?.snapshot === snapshot) {
-    return cached.rows;
+  const cachedRows = cached?.snapshot === snapshot ? cached.rowsBySource.get(source) : undefined;
+  if (cachedRows) {
+    return cachedRows;
   }
   const plugins = resolveEligibleManifestCatalogPlugins(snapshot, config);
   const plan =
@@ -256,7 +264,7 @@ function loadManifestModelCatalogRows(
     }
     return entry;
   });
-  manifestModelCatalogCache.set(config, { snapshot, rows });
+  manifestModelCatalogCache.set(config, { snapshot, rowsBySource: new WeakMap([[source, rows]]) });
   return rows;
 }
 
@@ -264,7 +272,6 @@ function sortModelCatalogEntries(entries: ModelCatalogEntry[]): ModelCatalogEntr
   return entries.map(normalizeCatalogEntryContract).toSorted(compareModelCatalogEntries);
 }
 
-/** Builds the catalog once for a lifecycle generation. No request-time discovery or cache IO. */
 export async function buildPreparedModelCatalogSnapshot(
   params: BuildPreparedModelCatalogParams,
 ): Promise<ModelCatalogSnapshot> {
@@ -295,6 +302,7 @@ export async function buildPreparedModelCatalogSnapshot(
     params.providerOutcomes?.map((outcome) => normalizeProvider(outcome.provider)),
   );
   const { buildShouldSuppressBuiltInModelCore } = await loadModelSuppression();
+  await prepareProviderModelPolicySurfaces();
   logStage("catalog-deps-ready");
   const entries = params.models;
   const manifestPlan = planEffectiveModelCatalogRows({
@@ -317,8 +325,6 @@ export async function buildPreparedModelCatalogSnapshot(
   logStage("suppress-resolver-ready");
 
   for (const entry of entries) {
-    // Registry IDs name executable models. Reinterpreting them as input
-    // aliases would move their capabilities onto another model.
     const id = entry.id.trim();
     if (!id) {
       continue;
@@ -341,9 +347,6 @@ export async function buildPreparedModelCatalogSnapshot(
     });
     models.push(model);
   }
-  // Gateway startup may publish registry rows without runtime augmentation.
-  // Rank them here so both static startup and later live enrichment preserve
-  // provider-owned order instead of falling back to model-id sorting.
   const orderedRegistryModels = assignProviderModelOrder(models, declaredManifestModels, {
     appendUnknown: false,
   });
@@ -366,9 +369,6 @@ export async function buildPreparedModelCatalogSnapshot(
         : [],
     ),
   ]);
-  // Runtime declarations describe possible models, not account entitlement.
-  // Only live registry or refreshed rows may publish those provider models; the registry
-  // already carries their catalog details (readGeneratedPluginModelCatalogProviders).
   const manifestKeyOf = createModelCatalogIdentityKeyResolver();
   const discoveredKeys = new Set(models.map(manifestKeyOf));
   const discoveredByRoute = new Map(
@@ -383,8 +383,6 @@ export async function buildPreparedModelCatalogSnapshot(
         !dynamicManifestKeys.has(buildModelCatalogMergeKey(entry.provider, entry.id))) &&
       (!observedProviders.has(entry.provider) || discoveredKeys.has(manifestKeyOf(entry))),
   );
-  // Static declarations are defaults, not a veto over independently discovered
-  // capabilities. Only the exact physical route may replace their inference contract.
   const enrichedManifestModels = manifestModels.map((entry) => {
     const discovered = discoveredByRoute.get(catalogRouteVariantKey(entry, manifestKeyOf(entry)));
     return discovered?.inference
@@ -444,8 +442,6 @@ export async function buildPreparedModelCatalogSnapshot(
       },
     });
     if (supplemental.length > 0) {
-      // Explicitly configured rows are user-authorized even when live
-      // discovery omits them; compare emitted identities to preserve their routes.
       const keyOf = createModelCatalogIdentityKeyResolver();
       const accountVisibleModelKeys = new Set([...models, ...configuredModels].map(keyOf));
       const normalizedSupplemental: ModelCatalogEntry[] = [];
@@ -460,9 +456,6 @@ export async function buildPreparedModelCatalogSnapshot(
           continue;
         }
         const id = normalizeModelId(provider, entry.id);
-        // Account-discovered providers own the visible model set. Synthetic
-        // metadata can enrich an available or explicitly configured model,
-        // but must never advertise a model the account did not discover.
         if (
           runtimeDiscoveryProviders.has(normalizeProviderId(provider)) &&
           !accountVisibleModelKeys.has(keyOf({ provider, id }))
@@ -475,8 +468,6 @@ export async function buildPreparedModelCatalogSnapshot(
           id,
         });
       }
-      // Manifest ranks are provider-owned policy. Live discovery enriches
-      // those rows and appends unknown models without replacing the ranking.
       const orderedSupplemental = assignProviderModelOrder(normalizedSupplemental, [
         ...declaredManifestModels,
         ...models,
@@ -484,15 +475,13 @@ export async function buildPreparedModelCatalogSnapshot(
       mergeCatalogEntries(routeVariants.entries, orderedSupplemental, {
         routeVariantIndex: routeVariants.indexByKey,
       });
-      mergeCatalogEntries(models, orderedSupplemental);
+      mergeCatalogEntries(models, orderedSupplemental, { matchSupplementalRoutes: true });
     }
   }
   logStage("plugin-models-merged", `entries=${models.length}`);
 
   if (configuredModels.length > 0) {
     const configuredOverrides = buildConfiguredModelCatalog(configuredCatalogParams);
-    // Augmentation may mutate borrowed rows. Reindex before configured overlays so
-    // route lookup keeps the first current donor, including duplicate keys.
     routeVariants.indexByKey.clear();
     const keyOf = createModelCatalogIdentityKeyResolver();
     routeVariants.entries.forEach((entry, index) => {

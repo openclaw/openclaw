@@ -4,14 +4,12 @@ import { resolveGatewayService } from "../daemon/service.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import type { RuntimeEnv } from "../runtime.js";
 
-/** Settle managed service teardown before reset or uninstall may remove user data. */
 export async function stopGatewayForCleanup(
   runtime: RuntimeEnv,
   operation: "reset" | "uninstall",
 ): Promise<boolean> {
   const uninstall = operation === "uninstall";
   if (isNixMode) {
-    // Nix owns its service lifecycle. Reset skips it; explicit uninstall refuses it.
     if (uninstall) {
       runtime.error(
         `Nix mode detected; service uninstall is disabled. Manage the service through your Nix profile instead, then run ${formatCliCommand("openclaw status")} to verify.`,
@@ -29,6 +27,10 @@ export async function stopGatewayForCleanup(
   const service = resolveGatewayService();
   let loaded;
   try {
+    if (uninstall && (await service.isAbsent?.({ env: process.env }))) {
+      runtime.error("No Gateway service to remove. Continuing uninstall.");
+      return true;
+    }
     loaded = await service.isLoaded({ env: process.env });
   } catch (err) {
     reportFailure("Gateway service check failed", err, "for service diagnostics");
@@ -46,7 +48,6 @@ export async function stopGatewayForCleanup(
     runtime.log(`Gateway service ${service.notLoadedText}.`);
   }
   if (uninstall) {
-    // Removing registration still prevents relaunch when stopping the process failed.
     try {
       await service.uninstall({ env: process.env, stdout: process.stdout });
     } catch (err) {

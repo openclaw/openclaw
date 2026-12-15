@@ -1,4 +1,3 @@
-// Control UI E2E proves per-agent config writes use the canonical keyed shape.
 import { expect, it } from "vitest";
 import { createRequireRecord } from "../../../test/helpers/record.js";
 import { sourceConfigSnapshot } from "../lib/config/config-snapshot.test-support.ts";
@@ -14,6 +13,7 @@ import {
   createControlUiE2eContextOptions,
   createControlUiE2eSuite,
 } from "./control-ui-e2e-suite.test-support.ts";
+import { openMoreModelSettings } from "./model-providers.test-support.ts";
 
 const suite = createControlUiE2eSuite({
   name: "Control UI agent config save",
@@ -66,9 +66,7 @@ suite.define(() => {
       await gateway.waitForRequest("agents.list");
       await gateway.waitForRequest("config.get");
       const agentsPage = page.locator("openclaw-agents-page");
-      const primary = agentsPage.locator(
-        'openclaw-select-picker:has([role="listbox"][aria-label^="Primary model"])',
-      );
+      const primary = agentsPage.locator("openclaw-select-picker:has(#agent-primary-model)");
       const decision = agentsPage.locator("openclaw-select-picker:has(#agent-decision-model)");
       const trigger = primary.locator(".picker-select__trigger");
       const error = agentsPage
@@ -77,7 +75,6 @@ suite.define(() => {
       await expect.poll(() => error.isVisible()).toBe(true);
       await expect.poll(() => trigger.getAttribute("disabled")).not.toBeNull();
 
-      // A failed read offers its own Retry; the panel has no Reload to fall back on.
       await gateway.setMethodResponse(
         "config.get",
         configResponse(config, "recovered-agent-config"),
@@ -88,6 +85,7 @@ suite.define(() => {
       await expect.poll(() => error.count()).toBe(0);
       await expect.poll(() => trigger.getAttribute("disabled")).toBeNull();
 
+      await openMoreModelSettings(agentsPage);
       expect(await pickerValue(decision)).toBe("__openclaw_inherit_decision__");
       const indicator = page.locator("openclaw-settings-save-indicator");
       const writesBeforeReconnect = (await gateway.getRequests("config.set")).length;
@@ -99,7 +97,6 @@ suite.define(() => {
         agents: { entries: { main: { model: "openai/reconnect-draft" } } },
       });
 
-      // An unacknowledged save keeps the draft dirty without racing the debounce.
       const readsBeforeReconnect = (await gateway.getRequests("config.get")).length;
       await reconnectMockGateway(page, gateway);
       await gateway.rejectDeferred("config.set", {
@@ -109,18 +106,15 @@ suite.define(() => {
       await gateway.waitForRequest("config.get", { after: readsBeforeReconnect });
       await expect.poll(() => trigger.isEnabled()).toBe(true);
       await expect.poll(() => pickerValue(primary)).toBe("openai/reconnect-draft");
-      await expect
-        .poll(() => indicator.textContent())
-        .toContain("Couldn’t save settings. Try again.");
+      await expect.poll(() => indicator.textContent()).toContain("Settings save needs attention");
       expect(await indicator.getByRole("status").textContent()).toContain(
-        "The last configuration change could not be confirmed",
+        "OpenClaw couldn’t confirm the last settings change. Your draft is kept.",
       );
       expect(await indicator.getByRole("button", { name: "Retry", exact: true }).isEnabled()).toBe(
         true,
       );
       expect(await gateway.getRequests("config.set")).toHaveLength(writesBeforeReconnect + 1);
 
-      // The kept draft retries as is, then edits resume saving on their own.
       await gateway.setMethodResponse(
         "config.get",
         configResponse(config, "reloaded-agent-config"),
@@ -130,14 +124,13 @@ suite.define(() => {
       await gateway.deferNext("config.set");
       await indicator.getByRole("button", { name: "Retry", exact: true }).click();
       const retried = await saveParams(gateway, writesBeforeRetry);
-      // The initial read-error fixture has no stateful config store; supply its acknowledgement.
       await gateway.resolveDeferred("config.set", {
         config: JSON.parse(String(retried.raw)),
         hash: "retried-agent-config",
       });
       await expect
         .poll(() => indicator.textContent())
-        .not.toContain("Couldn’t save settings. Try again.");
+        .not.toContain("Settings save needs attention");
 
       const writesBeforeFreshEdit = (await gateway.getRequests("config.set")).length;
       await gateway.deferNext("config.set");
@@ -153,6 +146,7 @@ suite.define(() => {
         hash: "saved-agent-config",
       });
       await expect.poll(() => pickerValue(primary)).toBe("openai/after-reload");
+      await openMoreModelSettings(agentsPage);
       expect(await pickerValue(decision)).toBe("__openclaw_inherit_decision__");
       await expect.poll(() => indicator.textContent()).toContain("Apply changes");
     });
@@ -238,15 +232,24 @@ suite.define(() => {
     },
   );
 
-  it("config.set stages skill changes from the inherited allowlist", async () => {
-    await suite.withPage(createControlUiE2eContextOptions(), async ({ page }) => {
-      const config = { agents: { defaults: { skills: ["github"] }, entries: { main: {} } } };
-      const skill = (name: string, blockedByAgentFilter: boolean) =>
+  it.each(["switch", "phone name"])("edits inherited skills via %s", async (target) => {
+    const options = createControlUiE2eContextOptions();
+    const context =
+      target === "switch"
+        ? options
+        : { ...options, viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true };
+    await suite.withPage(context, async ({ page }) => {
+      const name =
+        target === "phone name"
+          ? "internationalcoastalsurveyobservationsandfieldworkhandoff"
+          : "github";
+      const config = { agents: { defaults: { skills: [name] }, entries: { main: {} } } };
+      const skill = (skillName: string, blockedByAgentFilter: boolean) =>
         createSkill({
-          name,
-          description: `${name} skill`,
+          name: skillName,
+          description: `${skillName} skill`,
           source: "openclaw-managed",
-          skillKey: name,
+          skillKey: skillName,
           blockedByAgentFilter,
         });
       const gateway = await installMockGateway(page, {
@@ -263,10 +266,10 @@ suite.define(() => {
           "config.get": configResponse(config),
           "skills.status": {
             agentId: "main",
-            agentSkillFilter: ["github"],
+            agentSkillFilter: [name],
             workspaceDir: "/tmp/workspace",
             managedSkillsDir: "/tmp/skills",
-            skills: [skill("github", false), skill("weather", true)],
+            skills: [skill(name, false), skill("weather", true)],
           },
         },
       });
@@ -277,14 +280,34 @@ suite.define(() => {
       await gateway.waitForRequest("skills.status");
 
       await gateway.deferNext("config.set");
-      await page
-        .locator(".agent-skill-row", { hasText: "github skill" })
-        .getByRole("switch")
-        .click();
+      const row = page.locator(".agent-skill-row", { hasText: `${name} skill` });
+      const toggle = row.getByRole("switch", { name, exact: true });
+      if (target === "phone name") {
+        const title = row.locator(".settings-row__title");
+        await title.scrollIntoViewIfNeeded();
+        const [text, control] = await Promise.all([title.boundingBox(), toggle.boundingBox()]);
+        if (!text || !control) {
+          throw new Error("Expected the skill name and switch to be visible");
+        }
+        expect(control.x).toBeGreaterThanOrEqual(text.x + text.width);
+        expect(control.x + control.width).toBeLessThanOrEqual(390);
+        expect(Math.abs(control.y + control.height / 2 - text.y - text.height / 2)).toBeLessThan(1);
+        expect(await title.getAttribute("title")).toBe(name);
+        const line = await title.evaluate((element) =>
+          Number.parseFloat(getComputedStyle(element).lineHeight),
+        );
+        expect(Math.abs(text.height - line)).toBeLessThan(1);
+        expect(await title.evaluate((element) => element.scrollWidth > element.clientWidth)).toBe(
+          true,
+        );
+        await title.tap();
+      } else {
+        await toggle.click();
+      }
 
       const params = await saveParams(gateway);
       expect(JSON.parse(String(params.raw))).toEqual({
-        agents: { defaults: { skills: ["github"] }, entries: { main: { skills: [] } } },
+        agents: { defaults: { skills: [name] }, entries: { main: { skills: [] } } },
       });
       expect(params.baseHash).toBe("agent-config-hash-1");
       await gateway.resolveDeferred("config.set", {

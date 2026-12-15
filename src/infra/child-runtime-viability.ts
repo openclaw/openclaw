@@ -58,7 +58,10 @@ function publishRuntimeViability(execPath: string, error?: unknown): ChildRuntim
   return { execPath, available: !(runtime.execPath === execPath && runtime.failure) };
 }
 
-/** Retained for the public synchronous readiness, OOM and SQLite contracts. */
+export function getRecordedChildRuntimeViability(): ChildRuntimeViability {
+  return publishRuntimeViability(process.execPath);
+}
+
 export function readChildRuntimeViability(params?: { execPath?: string }): ChildRuntimeViability {
   const execPath = params?.execPath ?? process.execPath;
   if (runtime.execPath === execPath && runtime.failure) {
@@ -72,7 +75,6 @@ export function readChildRuntimeViability(params?: { execPath?: string }): Child
   return publishRuntimeViability(execPath);
 }
 
-/** Observe external runtime replacement without blocking the Gateway thread. */
 export async function prepareChildRuntimeViability(params?: {
   execPath?: string;
 }): Promise<{ publish: () => ChildRuntimeViability }> {
@@ -84,7 +86,6 @@ export async function prepareChildRuntimeViability(params?: {
       const identity = await fs.stat(execPath).then(formatExecutableIdentity, () => undefined);
       available = !classifyRuntimeProbe(execPath, probe, identity, probe.error);
     } catch (error) {
-      // A failed broker transport must not hide a runtime removed during restart.
       const cause = await fs.stat(execPath).then(
         () => error,
         (statError: unknown) => statError,
@@ -100,7 +101,6 @@ export async function prepareChildRuntimeViability(params?: {
   };
 }
 
-/** The run loop owns recovery; runtime observations publish the first diagnosis. */
 export function registerChildRuntimeRecovery(
   recover: () => Promise<ChildRuntimeRecovery>,
 ): () => void {
@@ -124,7 +124,6 @@ function recoverUnavailableRuntime(): void {
   }
   runtime.recoveryStarted = true;
   const recover = runtime.recover;
-  // Recovery must not inherit the failed worker's broker or cancellation scope.
   void runInDetachedAsyncContext(() =>
     Promise.resolve()
       .then(recover)
@@ -149,7 +148,6 @@ function runtimeProbeOptions(options: { env?: NodeJS.ProcessEnv; cwd?: string } 
   };
 }
 
-/** Direct transport launch avoids recursing into the command owner's runtime diagnosis. */
 export async function probeChildRuntimeExecutable(
   execPath: string,
   options: { env?: NodeJS.ProcessEnv; cwd?: string } = {},
@@ -205,7 +203,6 @@ export function formatMissingChildRuntimeWarning(
     : `The Node.js runtime this Gateway started with (${sanitizeTerminalText(viability.execPath)}) can no longer start worker processes, likely because it was upgraded or removed. Restart the Gateway.`;
 }
 
-/** A permanent launch failure belongs to the runtime, not to any one worker pool. */
 export function assertChildRuntimeAvailable(): void {
   if (runtime.execPath === process.execPath && runtime.failure) {
     throw runtime.failure;
@@ -265,7 +262,6 @@ function classifyRuntimeProbe(
   return unavailable ? recordUnavailableRuntime(execPath, cause, probe.stderr) : undefined;
 }
 
-/** The public synchronous SQLite reader retains immediate failure classification. */
 export function classifyChildRuntimeFailure(params: RuntimeFailure): Error | undefined {
   if (params.started) {
     return undefined;
@@ -311,7 +307,6 @@ export async function prepareChildRuntimeFailure(
   if (params.error || !needsRuntimeProbe(params)) {
     return undefined;
   }
-  // IPC can fail before stderr arrives. Worker-only crashes must not disable healthy Node.
   const probe = await probeChildRuntimeExecutable(execPath);
   const identity =
     execPath === runtime.initialPath
@@ -320,7 +315,6 @@ export async function prepareChildRuntimeFailure(
   return classifyRuntimeProbe(execPath, probe, identity, params.error);
 }
 
-/** Capture startup evidence; the owner reads the diagnosis after native completion. */
 export function observeChildRuntime(
   child: ChildProcess,
   execPath = process.execPath,
@@ -347,7 +341,6 @@ export function observeChildRuntime(
       : prepareChildRuntimeFailure({ execPath, error, stderr, signal: child.signalCode, started });
 }
 
-/** Missing commands and missing working directories are not runtime failures. */
 export async function formatChildRuntimeSpawnWarning(error: unknown): Promise<string | undefined> {
   if (error instanceof Error && "path" in error && error.path === process.execPath) {
     return (await prepareChildRuntimeFailure({ error }))?.message;

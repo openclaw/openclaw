@@ -455,7 +455,6 @@ export function verifyReleaseToolingIdentity({
           `repos/${normalizedRepository}/compare/${identity.sha}...main`,
           "--method",
           "GET",
-          // Full comparison patches can exceed the subprocess buffer; only ancestry status is used.
           "--jq",
           "{status}",
         ]),
@@ -671,8 +670,6 @@ async function main(argv = process.argv.slice(2)) {
       ) {
         fail("candidate qualification identity cannot authorize publication tooling");
       }
-      // Keep the publisher-only identity closure shallow for sparse native workflows.
-      // Only the candidate route acquires independently authenticated P evidence.
       const { verifyQualificationAdmission } =
         await import("./release-qualification-admission.mjs");
       const admission = verifyQualificationAdmission({
@@ -730,6 +727,9 @@ async function main(argv = process.argv.slice(2)) {
 
 function handleMainError(error) {
   console.error(error instanceof Error ? error.message : String(error));
+  if (error instanceof Error && error.cause instanceof Error) {
+    console.error(`Caused by: ${error.cause.message}`);
+  }
   process.exitCode = 1;
 }
 

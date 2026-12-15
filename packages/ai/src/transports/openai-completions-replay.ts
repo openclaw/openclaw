@@ -2,7 +2,10 @@ import type { Model } from "@openclaw/llm-core";
 import type { ChatCompletionMessageParam } from "openai/resources/chat/completions.js";
 import { isGoogleGemini3ThinkingLevelModel } from "../internal/google-model-family.js";
 import type { ProviderContext } from "../provider-types.js";
-import { detectOpenAICompletionsCompat } from "./openai-completions-compat.js";
+import {
+  detectOpenAICompletionsCompat,
+  isNativeOpenAIEndpoint,
+} from "./openai-completions-compat.js";
 import { requiresReasoningContentReplay } from "./openai-completions-reasoning-replay.js";
 import {
   GEMINI_THOUGHT_SIGNATURE_VALIDATOR_SKIP,
@@ -34,13 +37,12 @@ function injectToolCallThoughtSignatures(
   context: ProviderContext,
   model: OpenAIModeModel,
 ): void {
-  if (!isGoogleOpenAICompatModel(model)) {
-    return;
-  }
+  const google = isGoogleOpenAICompatModel(model);
   const sigById = new Map<string, string>();
-  const fallbackSig = isGoogleGemini3ThinkingLevelModel(model.id)
-    ? GEMINI_THOUGHT_SIGNATURE_VALIDATOR_SKIP
-    : undefined;
+  const fallbackSig =
+    google && isGoogleGemini3ThinkingLevelModel(model.id)
+      ? GEMINI_THOUGHT_SIGNATURE_VALIDATOR_SKIP
+      : undefined;
   for (const msg of context.messages ?? []) {
     if (msg.role !== "assistant") {
       continue;
@@ -57,7 +59,7 @@ function injectToolCallThoughtSignatures(
       if (typeof id === "string" && typeof sig === "string" && sig.length > 0) {
         const isSameRoute =
           msg.api === model.api && msg.provider === model.provider && msg.model === model.id;
-        if (!isSameRoute && !fallbackSig) {
+        if ((!isSameRoute && !fallbackSig) || (!google && sig.trimStart().startsWith("{"))) {
           continue;
         }
         sigById.set(id, isSameRoute ? sig : (fallbackSig ?? sig));
@@ -83,7 +85,12 @@ function injectToolCallThoughtSignatures(
       if (!sig) {
         continue;
       }
-      Object.assign(toolCall, { extra_content: { google: { thought_signature: sig } } });
+      Object.assign(
+        toolCall,
+        google
+          ? { extra_content: { google: { thought_signature: sig } } }
+          : { provider_specific_fields: { thought_signature: sig } },
+      );
     }
   }
 }
@@ -110,7 +117,6 @@ function sanitizeOpenRouterReasoningReplayFields(record: ReasoningReplayMessage)
     delete record.reasoning_details;
   }
 
-  // Empty reasoning artifacts are rejected by OpenRouter/DeepSeek replay.
   for (const field of ["reasoning", "reasoning_content"] as const) {
     if (field in record && (typeof record[field] !== "string" || record[field] === "")) {
       delete record[field];
@@ -137,10 +143,6 @@ function shouldPreserveOpenRouterReasoningReplay(model: OpenAIModeModel): boolea
   return !(normalizedModelId.startsWith("anthropic/") || normalizedModelId.startsWith("x-ai/"));
 }
 
-// OpenAI Chat Completions assistant-message input does not define reasoning
-// replay fields, while OpenRouter and DeepSeek-style providers document
-// compatible pass-back contracts. Keep valid provider-owned replay fields, but
-// strip them for stock OpenAI before a follow-up request hits the wire.
 export function applyCompletionsReplay(
   outgoingMessages: ChatCompletionMessageParam[],
   context: ProviderContext,
@@ -158,7 +160,7 @@ export function applyCompletionsReplay(
     compat.thinkingFormat === "deepseek" ||
     compat.thinkingFormat === "zai" ||
     (model.reasoning &&
-      model.provider.trim().toLowerCase() !== "openai" &&
+      !isNativeOpenAIEndpoint(model) &&
       shouldPreserveOpenRouterReasoningReplay(model)) ||
     requiresReasoningContentReplay(model.id);
   for (const message of outgoingMessages) {
@@ -172,7 +174,6 @@ export function applyCompletionsReplay(
       const requiresReasoningContent =
         model.compat?.requiresReasoningContentOnAssistantMessages === true;
       if (preserveReasoningContent && requiresReasoningContent) {
-        // Only an explicit endpoint contract overrides the server's emitted field name.
         for (const field of ["reasoning_content", "reasoning", "reasoning_text"] as const) {
           if (typeof record[field] === "string" && record[field].length > 0) {
             record.reasoning_content = record[field];

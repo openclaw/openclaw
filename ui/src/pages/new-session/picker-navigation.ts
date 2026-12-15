@@ -6,7 +6,6 @@ export const PickerNavigation = createContext<ReturnType<typeof createPickerNavi
   null,
 );
 
-/** Search owns focus; the existing row click remains the selection boundary. */
 export function createPickerNavigation() {
   const id = createUniqueId();
   const options = new Set<HTMLElement>();
@@ -21,7 +20,6 @@ export function createPickerNavigation() {
     if (row) {
       row.id ||= `${id}-option-${encodeURIComponent(row.dataset.value ?? `row-${nextId++}`)}`;
       row.setAttribute("data-highlighted", "");
-      // The active row remains a button (including Browse), owned by the focused searchbox.
       input?.setAttribute("aria-owns", row.id);
       input?.setAttribute("aria-activedescendant", row.id);
     } else {

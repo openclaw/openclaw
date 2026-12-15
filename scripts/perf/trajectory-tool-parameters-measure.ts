@@ -1,14 +1,3 @@
-/**
- * Trajectory tool preparation owner microbenchmark; no Gateway or provider calls.
- * Run: node --expose-gc --import ./scripts/tsx.mjs
- *   scripts/perf/trajectory-tool-parameters-measure.ts [timing|allocation] [1000] [published]
- * Use separate timing/allocation processes and five alternating base/candidate pairs.
- * To overlay baseline runtime.ts, set OPENCLAW_BENCH_BASELINE_DIR to an absolute
- * directory containing src/trajectory/runtime.ts and additionally preload
- * ./scripts/perf/worker-retained-heap-preload.ts. An empty overlay is the candidate.
- * Forty synthetic tools with nested schemas model a compiled-context catalog.
- * Allocation sampling includes collected objects; profiled CPU is not timing evidence.
- */
 import assert from "node:assert/strict";
 import { hash } from "node:crypto";
 import { Session } from "node:inspector/promises";
@@ -17,6 +6,7 @@ import { GCProfiler } from "node:v8";
 import { publishRuntimeToolInputSchema } from "@openclaw/ai/internal/tool-schema";
 import { toTrajectoryToolDefinitions } from "../../src/trajectory/runtime.js";
 import { summarizeGcByKind } from "../lib/gc-profile-summary.ts";
+import { startCollectedHeapSampling } from "../lib/heap-sampling.ts";
 
 const mode = process.argv[2] ?? "timing";
 const iterations = Number(process.argv[3] ?? 1000);
@@ -49,12 +39,7 @@ for (let iteration = 0; iteration < 100; iteration++) {
 global.gc();
 const inspector = new Session();
 if (mode === "allocation") {
-  inspector.connect();
-  await inspector.post("HeapProfiler.startSampling", {
-    samplingInterval: 32768,
-    includeObjectsCollectedByMajorGC: true,
-    includeObjectsCollectedByMinorGC: true,
-  });
+  await startCollectedHeapSampling(inspector, 32768);
 }
 const gc = new GCProfiler();
 gc.start();

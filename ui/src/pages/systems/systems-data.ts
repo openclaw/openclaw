@@ -15,7 +15,6 @@ export type SystemsInventory = {
 };
 
 type SystemsSessionRelation = {
-  // These are recorded bindings, not proof that a model turn ran on the host.
   kind: "placement" | "retained-placement" | "runner" | "exec-binding" | "gateway";
   session: GatewaySessionRow;
 };
@@ -27,7 +26,28 @@ export type SystemsInventoryRow = {
   sessions: SystemsSessionRelation[];
 };
 
-/** The page owner schedules and publishes this canonical membership read. */
+export function indexSystemsAttachedSessions(
+  ids: readonly string[] | undefined,
+  relations: readonly SystemsSessionRelation[] | undefined,
+) {
+  if (!ids?.length || !relations?.length) {
+    return undefined;
+  }
+  const matches = new Map<string, GatewaySessionRow | null | undefined>(
+    ids.map((id) => [id, undefined]),
+  );
+  for (const { kind, session } of relations) {
+    if (kind !== "placement" || session.placement?.state !== "active") {
+      continue;
+    }
+    const id = session.sessionId;
+    if (id && matches.has(id)) {
+      matches.set(id, matches.get(id) === undefined ? session : null);
+    }
+  }
+  return matches;
+}
+
 export async function loadSystemsInventory(
   gateway: ApplicationGateway,
   options: { signal?: AbortSignal },
@@ -36,7 +56,6 @@ export async function loadSystemsInventory(
   if (!client) {
     return undefined;
   }
-  // Only this list owns membership. Optional measurements load independently in the page owner.
   const inventory = await client.request<EnvironmentsListResult>(
     "environments.list",
     { includeDesktopSetup: true },
@@ -51,7 +70,6 @@ export async function loadSystemsInventory(
   };
 }
 
-/** Join only exact Gateway identities; desktop capability never determines row membership. */
 export function projectSystemsInventory(
   inventory: SystemsInventory,
   sessions: readonly GatewaySessionRow[],
@@ -88,7 +106,6 @@ export function projectSystemsInventory(
   return projectSystemsTelemetry(
     inventory.environments
       .filter((environment) => {
-        // Terminal worker records remain in Gateway history after their machine is gone.
         return (
           environment.type !== "worker" ||
           (environment.worker?.state !== "destroyed" && environment.worker?.state !== "failed")
@@ -102,7 +119,6 @@ export function projectSystemsInventory(
   );
 }
 
-/** Measurements enrich existing membership and relationships without rebuilding them. */
 export function projectSystemsTelemetry(
   rows: readonly SystemsInventoryRow[],
   patch: Partial<Pick<SystemsInventory, "nodes" | "gatewaySystemInfo">>,

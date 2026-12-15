@@ -1,13 +1,3 @@
-/**
- * Transcript normalization CPU/allocation, with 64-row synthetic tool-result arrays.
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/transcript-json-array-measure.mjs \
- *   --owner ./src/config/sessions/transcript-json-normalize.ts --mode timing --iterations 3000
- * Save the baseline owner with git show; alternate base/candidate then candidate/base
- * for five pairs, separately in timing and allocation modes. Setup and byte checks
- * are excluded. Acceptance: identical bytes/ownership, less allocation, no material
- * untraced CPU increase. This measures first admission and retained-payload reuse,
- * not Gateway latency. Sampling includes collected objects; report host load.
- */
 import assert from "node:assert/strict";
 import { hash } from "node:crypto";
 import { readFileSync } from "node:fs";

@@ -265,8 +265,6 @@ describe("memory lifecycle production acquisition", () => {
     ).resolves.toMatchObject({ status: "created", editorText: "Question" });
     expect(externalOwner.companion.present).toBe(false);
     expect(externalOwner.mutation.commit).toHaveBeenCalledOnce();
-    // The cut keeps the transcript identity and retires the pre-cut incarnation
-    // through the lifecycle revision instead.
     expect(owner.readSession(sessionKey, authority)?.entry).toMatchObject({
       sessionId: "session-1",
     });

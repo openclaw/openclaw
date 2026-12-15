@@ -4,22 +4,29 @@ import {
   executeSqliteQueryTakeFirstSync,
   getNodeSqliteKysely,
 } from "../../infra/kysely-sync.js";
+import { isPostgresSqlConnection } from "../../infra/sql-connection.js";
 import {
+  readSqliteDatabaseScopedWriteTokenForPath,
+  readSqliteDatabaseWriteTokenForPath,
   sqliteSessionIdWriteScope,
   withSqliteDatabaseWriteScope,
 } from "../../infra/sqlite-database-admission.js";
 import { runSqliteReadSnapshotSync } from "../../infra/sqlite-transaction.js";
 import type { SqliteWorkerExecutionAuthority } from "../../infra/sqlite-worker-contract.js";
 import { assertDatabasePathIdentity } from "../../infra/sqlite-worker-identity.js";
-import { withOpenClawAgentDatabaseReadOnly } from "../../state/openclaw-agent-db-readonly.js";
+import {
+  retainOpenClawAgentDatabaseReadOnly,
+  withOpenClawAgentDatabaseReadOnly,
+} from "../../state/openclaw-agent-db-readonly.js";
 import type { DB } from "../../state/openclaw-agent-db.generated.js";
 import {
   runOpenClawAgentWriteTransaction,
   type OpenClawAgentDatabase,
 } from "../../state/openclaw-agent-db.js";
-import { readSessionGoalOperationInDatabase } from "./goals-operation-receipts.js";
+import { ensureSessionTranscriptColdCleanupMarksSchema } from "../../state/openclaw-agent-session-transcript-archive-schema.js";
 import type {
   SessionColdArchive,
+  SessionColdCleanupMarkVerdict,
   SessionColdExternalization,
   SessionColdPlan,
   SessionColdPrepared,
@@ -29,19 +36,34 @@ import {
   sqliteSessionStateDeleteSnapshotsEqual,
 } from "./session-accessor.sqlite-delete-snapshot.js";
 import { resolveTranscriptAppendRefusal } from "./session-accessor.sqlite-transcript-write-guard.js";
+import { readVerifiedSessionColdChunks } from "./session-cold-storage-chunks.js";
 import {
-  iterateSessionColdRecords,
-  readVerifiedSessionColdChunks,
-} from "./session-cold-storage-chunks.js";
-import {
+  decodeSessionColdRecords,
+  resolveSessionColdArchivePath,
+  sessionColdFileRevision,
   verifyPublishedSessionColdArchive,
-  type SessionColdRecord,
 } from "./session-cold-storage-codec.js";
+import {
+  detachArchivedSessionInTransaction,
+  type PreparedColdDetachment,
+} from "./session-cold-storage-detach.worker.js";
 import { readSessionColdStorageProtection } from "./session-cold-storage-eligibility.js";
 import type { SessionColdRestorationGuard } from "./session-cold-storage-guard.types.js";
-import { retainSessionColdNavigationInTransaction } from "./session-cold-storage-navigation.js";
-import { writeSessionColdRecordsInTransaction } from "./session-cold-storage-records.js";
-import { readSessionAdmissionProtectionKeys } from "./session-cold-storage-selection.js";
+import {
+  prepareSessionColdNavigationSlice,
+  retainSessionColdNavigationInTransaction,
+  type PreparedColdNavigationSlice,
+} from "./session-cold-storage-navigation.js";
+import {
+  writeSessionColdRecordsInTransaction,
+  type SessionColdWriteRecord,
+} from "./session-cold-storage-records.js";
+import { retainSessionColdFilesForReset } from "./session-cold-storage-reset-files.js";
+import type { SessionDetachmentCandidate } from "./session-cold-storage-selection.js";
+import {
+  readSessionAdmissionProtectionKeys,
+  SESSION_COLD_CLEANUP_RULE_VERSION,
+} from "./session-cold-storage-selection.js";
 import {
   readSessionColdLockedValidation,
   type prepareSessionColdSourceGuard,
@@ -66,9 +88,18 @@ import {
   sqliteSessionTranscriptTurnRebound,
 } from "./session-turn.kernel.js";
 import { resolveSessionWorkStartError } from "./session-work-start.js";
+import { prepareTranscriptPayloadForReuse } from "./transcript-payload.js";
 
 export type SessionColdMutationPlan = { databaseOptions: SessionColdPlan["databaseOptions"] } & (
-  | { kind: "cold-maintain" }
+  | {
+      kind: "cold-maintain";
+      cleanupMarks?: { install: boolean; verdicts: SessionColdCleanupMarkVerdict[] };
+    }
+  | {
+      kind: "cold-detach";
+      storePath: string;
+      candidate: SessionDetachmentCandidate;
+    }
   | { kind: "cold-sweep"; sessionId: string; afterSeq?: number; maxRows: number }
   | {
       kind: "cold-batch";
@@ -117,7 +148,7 @@ export function assertSessionColdSourceCurrent(pathname: string, source: Session
 
 export async function prepareSessionColdRestoreInWorker(
   plan: Extract<SessionColdMutationPlan, { kind: "cold-restore" }>,
-): Promise<(database: OpenClawAgentDatabase) => Iterable<SessionColdRecord>> {
+): Promise<() => Generator<SessionColdWriteRecord>> {
   const opened = withOpenClawAgentDatabaseReadOnly(
     (database) => readSessionColdTranscript(database.db, plan.sessionId),
     plan.databaseOptions,
@@ -130,8 +161,6 @@ export async function prepareSessionColdRestoreInWorker(
     throw new Error("Cold transcript changed before restoration");
   }
   const archive = opened.value;
-  // Publication verified the envelope. Check its immutable bytes before admission;
-  // decode and validate records once inside the guarded, all-or-nothing transaction.
   const verify = withOpenClawAgentDatabaseReadOnly(
     (database) =>
       runSqliteReadSnapshotSync(
@@ -152,13 +181,65 @@ export async function prepareSessionColdRestoreInWorker(
   if (!verify.found) {
     throw new Error("Cold transcript disappeared before restoration");
   }
-  return (database) => iterateSessionColdRecords(database.db, plan.databaseOptions.path, archive);
+  return function* () {
+    const retained = retainOpenClawAgentDatabaseReadOnly(plan.databaseOptions);
+    if (!retained.found) {
+      throw new Error("Cold transcript disappeared before restoration");
+    }
+    try {
+      const database = retained.database.db;
+      const retainedProjection =
+        executeSqliteQueryTakeFirstSync(
+          database,
+          getNodeSqliteKysely<DB>(database)
+            .selectFrom("session_transcript_index_state")
+            .select("indexed_seq")
+            .where("session_id", "=", plan.sessionId),
+        )?.indexed_seq === archive.last_seq;
+      for (const chunk of readVerifiedSessionColdChunks(
+        database,
+        plan.databaseOptions.path,
+        archive,
+      )) {
+        const navigation = new Map(
+          executeSqliteQuerySync(
+            database,
+            getNodeSqliteKysely<DB>(database)
+              .selectFrom("transcript_events")
+              .select(["seq", "navigation_json"])
+              .where("session_id", "=", plan.sessionId)
+              .where("seq", ">=", "first_seq" in chunk.archive ? chunk.archive.first_seq : 0)
+              .where("seq", "<=", chunk.archive.last_seq)
+              .where("navigation_json", "is not", null),
+          ).rows.map((row) => [row.seq, row.navigation_json!]),
+        );
+        for (const record of decodeSessionColdRecords(chunk.bytes, chunk.archive)) {
+          if (retainedProjection && record.kind !== "event" && record.kind !== "fts") {
+            continue;
+          }
+          yield record.kind === "event"
+            ? {
+                ...record,
+                preparedPayload: prepareTranscriptPayloadForReuse(
+                  database,
+                  record.row.event_json,
+                  undefined,
+                  navigation.get(record.row.seq),
+                ),
+              }
+            : record;
+        }
+      }
+    } finally {
+      retained.claim.release();
+    }
+  };
 }
 
-/** Recheck the marker before each bounded unit so a restore cancels remaining cleanup. */
 export function sweepSessionColdInTransaction(
   database: OpenClawAgentDatabase,
   input: { sessionId: string; afterSeq?: number; maxRows: number },
+  preparedNavigation?: PreparedColdNavigationSlice,
 ): { rows: number; afterSeq?: number } {
   if (readSessionColdTranscript(database.db, input.sessionId)?.storage !== "file") {
     return { rows: 0 };
@@ -173,6 +254,7 @@ export function sweepSessionColdInTransaction(
           input.sessionId,
           input.afterSeq,
           input.maxRows,
+          preparedNavigation,
         );
       }
       const rows = deleteSessionTranscriptFtsRowsInTransaction(database.db, input.sessionId, {
@@ -208,12 +290,202 @@ export function sweepSessionColdInTransaction(
   );
 }
 
+function writeSessionColdCleanupMarksInTransaction(
+  database: Pick<OpenClawAgentDatabase, "db">,
+  verdicts: readonly SessionColdCleanupMarkVerdict[],
+): void {
+  if (isPostgresSqlConnection(database.db)) {
+    return;
+  }
+  ensureSessionTranscriptColdCleanupMarksSchema(database.db);
+  const db = getNodeSqliteKysely<DB>(database.db);
+  const verifiedAt = Date.now();
+  for (const verdict of verdicts) {
+    const verified = {
+      verified_rule: SESSION_COLD_CLEANUP_RULE_VERSION,
+      verified_at: verifiedAt,
+      verified_max_seq: verdict.maxSeq,
+    };
+    const archive = db
+      .selectFrom("session_transcript_cold_archives")
+      .where("session_id", "=", verdict.sessionId)
+      .where("storage", "=", "file")
+      .where("archive_sha256", "=", verdict.archiveSha256)
+      .where("archived_at", "=", verdict.archivedAt);
+    withSqliteDatabaseWriteScope(database.db, [sqliteSessionIdWriteScope(verdict.sessionId)], () =>
+      executeSqliteQuerySync(
+        database.db,
+        verdict.observedEpoch === null
+          ? db
+              .insertInto("session_transcript_cold_cleanup_marks")
+              .columns([
+                "session_id",
+                "archive_sha256",
+                "archived_at",
+                "epoch",
+                "verified_rule",
+                "verified_at",
+                "verified_max_seq",
+              ])
+              .expression(
+                archive.select((eb) => [
+                  "session_id",
+                  "archive_sha256",
+                  "archived_at",
+                  eb.val(0).as("epoch"),
+                  eb.val(verified.verified_rule).as("verified_rule"),
+                  eb.val(verified.verified_at).as("verified_at"),
+                  eb.val(verified.verified_max_seq).as("verified_max_seq"),
+                ]),
+              )
+              .onConflict((conflict) => conflict.column("session_id").doNothing())
+          : db
+              .updateTable("session_transcript_cold_cleanup_marks")
+              .set({
+                ...verified,
+                archive_sha256: verdict.archiveSha256,
+                archived_at: verdict.archivedAt,
+              })
+              .where("session_id", "=", verdict.sessionId)
+              .where("epoch", "=", verdict.observedEpoch)
+              .where((eb) => eb.exists(archive.select("session_id"))),
+      ),
+    );
+  }
+}
+
+type ColdBatch = Extract<SessionColdMutationPlan, { kind: "cold-batch" }>;
+
+function readColdBatchProtection(
+  database: Pick<OpenClawAgentDatabase, "db">,
+  plan: ColdBatch,
+  assertCurrent?: () => void,
+) {
+  const sessionIds = [
+    ...plan.prepared.map((item) => item.plan.sessionId),
+    ...plan.externalizations.map((item) => item.archive.session_id),
+  ];
+  const protectionKeys = readSessionAdmissionProtectionKeys(database, sessionIds, assertCurrent);
+  if ([...protectionKeys].some((key) => !plan.protectionKeys.includes(key))) {
+    throw new Error("Transcript ownership changed; cold archival was canceled");
+  }
+  return plan.prepared.length
+    ? readSessionColdStorageProtection(
+        database,
+        plan.beforeMs,
+        new Set(plan.liveSessionKeys),
+        sessionIds,
+        assertCurrent,
+      )
+    : new Set<string>();
+}
+
+export function prepareColdBatchCommit(plan: ColdBatch, assertCurrent?: () => void) {
+  const revisions = new Map<string, string>();
+  const { path } = plan.databaseOptions;
+  for (const { archive, chunks } of [...plan.prepared, ...plan.externalizations]) {
+    for (const file of chunks.length ? chunks : [archive]) {
+      assertCurrent?.();
+      const filename = resolveSessionColdArchivePath(path, file.archive_name);
+      revisions.set(filename, sessionColdFileRevision(filename));
+      verifyPublishedSessionColdArchive(path, file);
+    }
+  }
+  const token = readSqliteDatabaseWriteTokenForPath(path);
+  const opened =
+    token === undefined
+      ? undefined
+      : withOpenClawAgentDatabaseReadOnly(
+          (database) =>
+            runSqliteReadSnapshotSync(database.db, () =>
+              readColdBatchProtection(database, plan, assertCurrent),
+            ),
+          plan.databaseOptions,
+        );
+  return (database: OpenClawAgentDatabase) => {
+    const protectedIds =
+      opened?.found &&
+      token !== undefined &&
+      token === readSqliteDatabaseWriteTokenForPath(database.path)
+        ? opened.value
+        : readColdBatchProtection(database, plan, assertCurrent);
+    for (const [filename, revision] of revisions) {
+      if (sessionColdFileRevision(filename) !== revision) {
+        throw new Error("Cold archive changed before publication; its SQLite copy was retained");
+      }
+    }
+    return protectedIds;
+  };
+}
+
+export function prepareColdSweepNavigationInDatabase(
+  database: Pick<OpenClawAgentDatabase, "db" | "path">,
+  input: { sessionId: string; afterSeq?: number; maxRows: number },
+  assertCurrent?: () => void,
+): ((current: OpenClawAgentDatabase) => PreparedColdNavigationSlice | undefined) | undefined {
+  assertCurrent?.();
+  if (input.afterSeq === undefined) {
+    return undefined;
+  }
+  const scope = [sqliteSessionIdWriteScope(input.sessionId)];
+  const token = readSqliteDatabaseScopedWriteTokenForPath(database.path, scope);
+  if (token === undefined) {
+    return undefined;
+  }
+  const prepared = runSqliteReadSnapshotSync(
+    database.db,
+    () => {
+      if (readSessionColdTranscript(database.db, input.sessionId)?.storage !== "file") {
+        return undefined;
+      }
+      return prepareSessionColdNavigationSlice(
+        database,
+        input.sessionId,
+        input.afterSeq!,
+        input.maxRows,
+        assertCurrent,
+      );
+    },
+    { databaseLabel: database.path, operationLabel: "cold navigation preparation" },
+  );
+  if (!prepared) {
+    return undefined;
+  }
+  return (current: OpenClawAgentDatabase) =>
+    token === readSqliteDatabaseScopedWriteTokenForPath(current.path, scope) ? prepared : undefined;
+}
+
+export function prepareColdSweepNavigation(
+  plan: Extract<SessionColdMutationPlan, { kind: "cold-sweep" }>,
+  assertCurrent?: () => void,
+): ((database: OpenClawAgentDatabase) => PreparedColdNavigationSlice | undefined) | undefined {
+  assertCurrent?.();
+  if (plan.afterSeq === undefined) {
+    return undefined;
+  }
+  const opened = withOpenClawAgentDatabaseReadOnly(
+    (database) => prepareColdSweepNavigationInDatabase(database, plan, assertCurrent),
+    plan.databaseOptions,
+  );
+  return opened.found ? opened.value : undefined;
+}
+
 export function mutateSessionColdTranscriptInWorker(
   plan: SessionColdMutationPlan,
-  records: ((database: OpenClawAgentDatabase) => Iterable<SessionColdRecord>) | undefined,
+  restore:
+    | { phase: "clear" | "complete" }
+    | { phase: "rows"; records: readonly SessionColdWriteRecord[] }
+    | undefined,
   onCommit: (database: OpenClawAgentDatabase, validation?: SessionSourceValidation) => void,
   sourceGuard?: ReturnType<typeof prepareSessionColdSourceGuard>,
+  preparedDetach?: PreparedColdDetachment,
+  batch = plan.kind === "cold-batch" ? prepareColdBatchCommit(plan) : undefined,
+  assertCurrent?: () => void,
+  preparedSweep = plan.kind === "cold-sweep" && plan.afterSeq !== undefined
+    ? prepareColdSweepNavigation(plan, assertCurrent)
+    : undefined,
 ): SessionColdMutationResult {
+  assertCurrent?.();
   const startedAt = performance.now();
   const completed = runOpenClawAgentWriteTransaction(
     (database) => {
@@ -225,34 +497,40 @@ export function mutateSessionColdTranscriptInWorker(
       };
       let sourceValidation: SessionSourceValidation | undefined;
       if (plan.kind === "cold-maintain") {
+        if (plan.cleanupMarks) {
+          writeSessionColdCleanupMarksInTransaction(database, plan.cleanupMarks.verdicts);
+        }
         onCommit(database);
+        return result;
+      }
+      if (plan.kind === "cold-detach") {
+        result.detachedSessions = Number(
+          detachArchivedSessionInTransaction(
+            database,
+            plan.storePath,
+            plan.candidate,
+            preparedDetach,
+            () => onCommit(database),
+            assertCurrent,
+          ),
+        );
         return result;
       }
       if (plan.kind === "cold-sweep") {
         result.sweep = {
-          ...sweepSessionColdInTransaction(database, plan),
+          ...sweepSessionColdInTransaction(database, plan, preparedSweep?.(database)),
           elapsedMs: 0,
         };
         onCommit(database);
         return result;
       }
       if (plan.kind === "cold-batch") {
-        const sessionIds = [
-          ...plan.prepared.map((item) => item.plan.sessionId),
-          ...plan.externalizations.map((item) => item.archive.session_id),
-        ];
-        const protectionKeys = readSessionAdmissionProtectionKeys(database, sessionIds);
-        if ([...protectionKeys].some((key) => !plan.protectionKeys.includes(key))) {
-          throw new Error("Transcript ownership changed; cold archival was canceled");
+        if (!batch) {
+          throw new Error("Missing cold archive preparation");
         }
-        let protectedIds: Set<string> | undefined;
+        const protectedIds = batch(database);
         for (const prepared of plan.prepared) {
-          protectedIds ??= readSessionColdStorageProtection(
-            database,
-            plan.beforeMs,
-            new Set(plan.liveSessionKeys),
-            sessionIds,
-          );
+          assertCurrent?.();
           const { sessionId, snapshot } = prepared.plan;
           const fresh = readSessionStateDeleteSnapshot(database.db, sessionId);
           if (
@@ -265,15 +543,13 @@ export function mutateSessionColdTranscriptInWorker(
           ) {
             continue;
           }
-          for (const file of prepared.chunks.length ? prepared.chunks : [prepared.archive]) {
-            verifyPublishedSessionColdArchive(plan.databaseOptions.path, file);
-          }
           withSqliteDatabaseWriteScope(database.db, [sqliteSessionIdWriteScope(sessionId)], () => {
             executeSqliteQuerySync(
               database.db,
               db.insertInto("session_transcript_cold_archives").values(prepared.archive),
             );
             for (const chunk of prepared.chunks) {
+              assertCurrent?.();
               executeSqliteQuerySync(
                 database.db,
                 db
@@ -287,7 +563,8 @@ export function mutateSessionColdTranscriptInWorker(
           }
           result.archivedTranscripts++;
         }
-        for (const { archive, chunks } of plan.externalizations) {
+        for (const { archive } of plan.externalizations) {
+          assertCurrent?.();
           const current = readSessionColdTranscript(database.db, archive.session_id);
           if (
             !current ||
@@ -297,9 +574,6 @@ export function mutateSessionColdTranscriptInWorker(
             current.archive_name !== archive.archive_name
           ) {
             continue;
-          }
-          for (const file of chunks.length ? chunks : [archive]) {
-            verifyPublishedSessionColdArchive(plan.databaseOptions.path, file);
           }
           withSqliteDatabaseWriteScope(
             database.db,
@@ -318,7 +592,7 @@ export function mutateSessionColdTranscriptInWorker(
         }
       } else {
         if (plan.guard?.kind === "turn") {
-          const { sessionKey, options, goalOperation } = plan.guard;
+          const { sessionKey, options } = plan.guard;
           const kernel = createSessionTranscriptTurnKernel(
             {
               agentId: plan.guard.agentId,
@@ -340,16 +614,7 @@ export function mutateSessionColdTranscriptInWorker(
           if (
             (plan.guard.requireActive &&
               resolveSessionWorkStartError(sessionKey, selected?.entry)) ||
-            (!kernel.resolveExpectedEntry(selected) &&
-              !(
-                selected?.entry.sessionId === options.expectedSessionId &&
-                goalOperation &&
-                readSessionGoalOperationInDatabase(database, {
-                  sessionKey,
-                  expectedSessionId: options.expectedSessionId,
-                  operation: goalOperation,
-                })
-              ))
+            !kernel.resolveExpectedEntry(selected)
           ) {
             return { ...result, turnRebound: sqliteSessionTranscriptTurnRebound(selected, "") };
           }
@@ -374,30 +639,35 @@ export function mutateSessionColdTranscriptInWorker(
         if (
           current.generation !== plan.archive.generation ||
           current.archive_sha256 !== plan.archive.archive_sha256 ||
-          !records
+          !restore
         ) {
           throw new Error("Cold transcript changed during restoration");
         }
         const session_id = plan.sessionId;
         withSqliteDatabaseWriteScope(database.db, [sqliteSessionIdWriteScope(session_id)], () => {
-          // Navigation rows are derived; replay the archive's exact identities with its payloads.
-          executeSqliteQuerySync(
-            database.db,
-            db.deleteFrom("transcript_events").where("session_id", "=", session_id),
-          );
-          executeSqliteQuerySync(
-            database.db,
-            db.deleteFrom("session_transcript_index_state").where("session_id", "=", session_id),
-          );
-          // A crash or an early restore can precede the deferred cold FTS sweep.
-          deleteSessionTranscriptFtsRowsInTransaction(database.db, session_id);
-          writeSessionColdRecordsInTransaction(database, session_id, records(database), "restore");
-          executeSqliteQuerySync(
-            database.db,
-            db.deleteFrom("session_transcript_cold_archives").where("session_id", "=", session_id),
-          );
+          if (restore.phase === "clear") {
+            result.restoreCleanupRows = deleteSessionTranscriptFtsRowsInTransaction(
+              database.db,
+              session_id,
+              { maxRows: 256 },
+            );
+          } else if (restore.phase === "rows") {
+            writeSessionColdRecordsInTransaction(database, session_id, restore.records, "restore");
+          } else {
+            retainSessionColdFilesForReset(database, current);
+            executeSqliteQuerySync(
+              database.db,
+              db
+                .deleteFrom("session_transcript_cold_archives")
+                .where("session_id", "=", session_id),
+            );
+            result.restored = true;
+          }
         });
-        result.restored = true;
+        if (!result.restored) {
+          result.restorePending = true;
+          return result;
+        }
         result.sessionKey = executeSqliteQueryTakeFirstSync(
           database.db,
           db

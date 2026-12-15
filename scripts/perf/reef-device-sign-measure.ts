@@ -1,21 +1,10 @@
-/**
- * Device-request signer owner benchmark: 4,096 signatures over 16 synthetic device
- * seeds after 512 warmup requests. Run baseline/candidate in fresh processes with
- * counterbalanced launch order. Save identity.ts before editing and select it with
- * --owner-file; its imports still resolve from the production owner directory.
- *
- * node --import ./scripts/tsx.mjs scripts/perf/reef-device-sign-measure.ts
- *   [--owner-file /absolute/path/baseline-identity.ts] [--allocation]
- *
- * Keep sampled-allocation passes separate from untraced CPU/latency measurements.
- * Output includes a signature digest so both revisions must produce equal bytes.
- */
 import { createHash } from "node:crypto";
 import { Session, type HeapProfiler } from "node:inspector/promises";
 import { registerHooks } from "node:module";
 import { loadavg } from "node:os";
 import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
+import { startCollectedHeapSampling } from "../lib/heap-sampling.ts";
 
 const { values } = parseArgs({
   options: { allocation: { type: "boolean" }, "owner-file": { type: "string" } },
@@ -48,12 +37,7 @@ function run(count: number) {
 run(512);
 const inspector = new Session();
 if (values.allocation) {
-  inspector.connect();
-  await inspector.post("HeapProfiler.startSampling", {
-    samplingInterval: 16384,
-    includeObjectsCollectedByMajorGC: true,
-    includeObjectsCollectedByMinorGC: true,
-  });
+  await startCollectedHeapSampling(inspector, 16384);
 }
 const cpuStart = process.cpuUsage();
 const start = performance.now();

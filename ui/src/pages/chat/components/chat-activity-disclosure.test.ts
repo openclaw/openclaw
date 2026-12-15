@@ -279,7 +279,6 @@ it.each([
     expect(container.querySelector(".chat-tool-row")).toBeNull();
     return;
   }
-  // The failed wrapper stays inspectable, with its routine child inside it.
   expect(container.querySelector(".chat-tool-disclosure__content")?.textContent).toBe(title);
   expect(container.querySelector(".chat-tool-failure")).not.toBeNull();
   expect(container.querySelector(".chat-tool-children")).toBeNull();
@@ -310,7 +309,6 @@ it.each([
                   details: { status: "completed", exitCode: 0 },
                 });
               }
-              // The recorded JSON result, not details, says whether the bridge dispatched.
               const result = { status: "failed", bridgeDispatchStarted: dispatched };
               return [
                 createAssistantMessage([createToolCall(id, "exec", { code: "return 1;" })]),
@@ -416,7 +414,9 @@ it("retires a live row hidden by its history projection without dropping its ima
     await settleToolBridges(summaryContainer);
   };
   await draw(false);
-  expect(summaryContainer.textContent).toContain("Process");
+  expect(summaryContainer.querySelector(".chat-activity-group__summary")?.textContent).toContain(
+    "Using tools",
+  );
   for (const expanded of [false, true]) {
     await draw(true, expanded);
     expect(summaryContainer.querySelector(".chat-activity-group__summary")).toBeNull();
@@ -468,7 +468,6 @@ it("preserves prepared-only outcomes and an open group when a permission row arr
   const bodyId = initial.getAttribute("aria-controls");
   initial.click();
   await draw([first, permission, last]);
-  // The earlier segment keeps its body and open state; prepared-only rows survive the split.
   const summaries = [...summaryContainer.querySelectorAll(".chat-activity-group__summary")];
   expect(summaries.map((summary) => summary.getAttribute("aria-expanded"))).toEqual([
     "true",

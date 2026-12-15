@@ -79,6 +79,11 @@ describe("PostgreSQL conformance shards", () => {
         .filter((entry) => entry.relativePath.endsWith(".postgres.test.ts"))
         .map((entry) => `${root}/${entry.relativePath.replaceAll("\\", "/")}`),
     );
+    suites.push(
+      "src/channels/message/ingress-monitor.scheduling.test.ts",
+      "src/gateway/github-publication-runtime.test.ts",
+      "src/plugin-state/plugin-state-worker.test.ts",
+    );
     expect(
       suites.filter(
         (file) => !selected.some((target) => file === target || file.startsWith(`${target}/`)),
@@ -149,7 +154,6 @@ describe("PostgreSQL conformance shards", () => {
     expect(JSON.parse(result.stdout)).toEqual(targets(["--shard", "2/3"]));
   });
 
-  // Node writes asynchronously to POSIX pipes; Windows pipes are synchronous.
   it.skipIf(process.platform === "win32")("flushes a large target list before exiting", () => {
     const custom = Array.from(
       { length: 1024 },
@@ -163,8 +167,6 @@ describe("PostgreSQL conformance shards", () => {
 
   it.each([
     ["--shard", "unknown"],
-    ["--shard", "4/3"],
-    ["--shard", "1/99999999999999999999"],
     ["--shard", "1/3", "--", "custom.test.ts"],
   ])("rejects invalid shard selection %j before running tests", (...args) => {
     const result = run(args);

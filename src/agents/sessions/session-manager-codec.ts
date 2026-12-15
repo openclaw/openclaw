@@ -1,14 +1,16 @@
 import { isProxy } from "node:util/types";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { buildSessionContext as buildCoreSessionContext } from "../../../packages/agent-core/src/harness/session/session.js";
-import { stripCompactionReplayCheckpointInPlace } from "../../../packages/ai/src/transports/provider-compaction-checkpoint.js";
 import { bindCacheTtlProjectionPrefixes } from "../../config/sessions/session-cache-ttl-prefix.js";
 import {
   isIndexedSessionEntry,
   partitionSessionFileEntries,
 } from "../../config/sessions/session-entry-codec.js";
 import { isOwnedTranscriptPayload } from "../../config/sessions/transcript-json.js";
-import { cloneTranscriptView } from "../../config/sessions/transcript-snapshot.js";
+import {
+  cloneTranscriptView,
+  freezeTranscriptEvents,
+} from "../../config/sessions/transcript-snapshot.js";
 import { selectSessionTranscriptLeafControlledPath } from "../../config/sessions/transcript-tree.js";
 import { MIN_READABLE_SESSION_VERSION } from "../../config/sessions/version.js";
 import { freezeJsonSnapshot } from "../../shared/immutable-data.js";
@@ -34,20 +36,16 @@ export {
   parseParentLinkedOpaqueEntry,
 } from "../../config/sessions/session-entry-codec.js";
 
-/** Hydrated entries own envelopes; writable SDK exposure detaches their shared payloads once. */
 export function prepareSessionManagerEntries(entries: readonly unknown[]) {
   const partitioned = partitionSessionFileEntries(entries);
   const ownerSealed = isOwnedTranscriptPayload(entries);
   const pendingWritableTranscriptEntries = new Set<object>();
-  // Probe the root once: JavaScriptCore scans every index of an array on each
-  // Object.isFrozen call, so a per-entry probe is quadratic in history length.
   const entriesFrozen = Object.isFrozen(entries);
   const ownEnvelope = <T>(entry: T, shared = entriesFrozen || Object.isFrozen(entry)): T => {
     if (!entry || typeof entry !== "object" || !shared) {
       return entry;
     }
     const container: object = Array.isArray(entry) ? entry.slice() : {};
-    // Hydration's sealed root outlives the generic freezer's rotating memo.
     const envelope = Object.assign(container, ownerSealed ? entry : freezeJsonSnapshot(entry));
     pendingWritableTranscriptEntries.add(envelope);
     return envelope;
@@ -98,7 +96,6 @@ export function prepareSessionManagerBoundedIndexes(
 ) {
   const boundedFirstKeptById = new Map<string, string>();
   for (const [boundaryId, range] of bounded.firstKeptRanges) {
-    // An empty retained slice starts at its boundary; opaque rows are not model cut points.
     let firstKeptEntryId = boundaryId;
     for (let index = range.startIndex; index < range.endIndex; index++) {
       const entry = entriesByOriginalIndex[index];
@@ -162,7 +159,6 @@ export function collectSessionEntryChildren(
   return children;
 }
 
-/** Rows that record history without consuming the open turn's keyed input. */
 export function isOutOfTurnHistoryEntry(entry: SessionEntry): boolean {
   return (
     isTalkRealtimeVoiceEntry(entry) ||
@@ -278,7 +274,6 @@ export function getLatestCompactionEntry(entries: SessionEntry[]): CompactionEnt
   return boundary?.type === "compaction" ? boundary : null;
 }
 
-/** Data projection only; an exclusive preparation worker does not publish a shared snapshot. */
 export function projectSessionModelContextData(branch: readonly SessionEntry[]): SessionEntry[] {
   const events = [...branch];
   for (let index = 0; index < events.length; index++) {
@@ -294,15 +289,31 @@ export function projectSessionModelContextData(branch: readonly SessionEntry[]):
 }
 
 export function projectSessionModelContextEntries(branch: readonly SessionEntry[]): SessionEntry[] {
-  // Stored snapshots stay shared; mutable SDK edits detach before internal publication.
-  return freezeJsonSnapshot(cloneTranscriptView(projectSessionModelContextData(branch)));
+  return cloneTranscriptView(projectSessionModelContextData(branch), { freeze: true });
 }
 
-/** Reuse immutable text without sharing the freshly hydrated message containers. */
 export function reuseResidentSessionEntryStrings(
   entries: readonly FileEntry[],
   residentEntries: ReadonlyMap<string, SessionEntry>,
 ): void {
+  const samePayload = <T>(left: T, right: unknown): right is T => {
+    if (Object.is(left, right)) {
+      return true;
+    }
+    if (!left || !right || typeof left !== "object" || typeof right !== "object") {
+      return false;
+    }
+    const keys = Object.keys(left);
+    const otherKeys = Object.keys(right);
+    return (
+      Array.isArray(left) === Array.isArray(right) &&
+      keys.length === otherKeys.length &&
+      keys.every(
+        (key, index) =>
+          key === otherKeys[index] && samePayload(Reflect.get(left, key), Reflect.get(right, key)),
+      )
+    );
+  };
   const reuse = (target: object, source: unknown): void => {
     if (target === source || source === null || typeof source !== "object" || isProxy(source)) {
       return;
@@ -325,10 +336,20 @@ export function reuseResidentSessionEntryStrings(
     if (!resident || isProxy(resident) || entry.type !== "message") {
       continue;
     }
-    if (entry.message === Object.getOwnPropertyDescriptor(resident, "message")?.value) {
+    const residentMessage: unknown = Object.getOwnPropertyDescriptor(resident, "message")?.value;
+    if (entry.message === residentMessage) {
       continue;
     }
-    // Fresh reloads own their string replacement; retained immutable payloads already share it.
+    if (
+      isOwnedTranscriptPayload(entry.message) &&
+      residentMessage !== null &&
+      typeof residentMessage === "object" &&
+      isOwnedTranscriptPayload(residentMessage) &&
+      samePayload(entry.message, residentMessage)
+    ) {
+      entry.message = residentMessage;
+      continue;
+    }
     if (Object.isFrozen(entry.message)) {
       entry.message = cloneTranscriptView(entry.message, { shareImmutablePayloads: false });
     }
@@ -339,11 +360,13 @@ export function reuseResidentSessionEntryStrings(
 export function buildInitialContext(
   branch: SessionEntry[],
   residentEntries?: ReadonlyMap<string, SessionEntry>,
+  restore: (entries: SessionEntry[]) => SessionContext = buildCoreSessionContext,
 ): SessionContext {
   if (residentEntries) {
     reuseResidentSessionEntryStrings(branch, residentEntries);
+    return restore(freezeTranscriptEvents(projectSessionModelContextData(branch)));
   }
-  return buildCoreSessionContext(projectSessionModelContextEntries(branch));
+  return restore(projectSessionModelContextEntries(branch));
 }
 
 export function buildSessionContext(
@@ -429,7 +452,6 @@ export function normalizeLoadedFileEntry(entry: FileEntry): FileEntry {
     typeof message.content === "string"
   ) {
     message.content = [{ type: "text", text: message.content }];
-    stripCompactionReplayCheckpointInPlace(message);
   } else if (message.role === "toolResult" && isRecord(message.content)) {
     message.content = [message.content];
   }

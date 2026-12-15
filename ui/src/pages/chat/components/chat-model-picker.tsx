@@ -7,16 +7,20 @@ import {
   Show,
   type Element as SolidElement,
 } from "solid-js";
-import { hasProviderBrandIcon } from "../../../components/provider-icon-data.ts";
+import type { ModelAuthStatusResult } from "../../../api/types.ts";
+import {
+  hasProviderBrandIcon,
+  providerDisplayLabel,
+} from "../../../components/provider-icon-data.ts";
 import { Icon } from "../../../components/solid/icon.tsx";
 import { ProviderBrandIcon } from "../../../components/solid/provider-icon.tsx";
 import { registerModelControlsEnglish } from "../../../i18n/locales/en-model-controls.ts";
 import type { ChatModelCatalogState as ModelCatalogState } from "../../../lib/model-catalog-store.ts";
-import type { ModelProviderAuthLabel } from "../../../lib/model-provider-auth-label.ts";
 import { registerEnglishCatalog, t } from "../../../lib/reactive/i18n.ts";
 import type { ChatContextWindowControlParams } from "./chat-context-window-control.tsx";
 import type { ChatModelAccountSection } from "./chat-model-account-control.ts";
 import {
+  compactModelOptionName,
   isModelPickerOptionSelected,
   type ChatModelPickerOption as ModelPickerOption,
   type ChatModelPickerTargetGroup,
@@ -36,13 +40,13 @@ const ChatModelPickerPanel = lazy(() => import("./chat-model-picker-panel.tsx"),
 });
 
 export type ChatModelPickerParams = {
-  providerAuth?: ReadonlyMap<string, ModelProviderAuthLabel>;
+  modelAuthStatusResult?: ModelAuthStatusResult | null;
+  authProfileId?: string;
   accountSection?: ChatModelAccountSection;
   contextWindow?: ChatContextWindowControlParams;
   disabled: boolean;
   disabledReason?: string;
   modelCatalogState?: ModelCatalogState;
-  /** Lets a lazy route wrap catalog status without adding its read to Chat boot. */
   renderModelCatalogStatus?: (render: () => SolidElement) => SolidElement;
   modelSelectionLocked: boolean;
   selectionScopeDescription?: string;
@@ -51,13 +55,13 @@ export type ChatModelPickerParams = {
   targetGroups?: readonly ChatModelPickerTargetGroup[];
   selectedModelValue: string;
   selectedAgentRuntime?: string;
-  /** Pin recorded on the session row; only then does an unavailable Default row reset. */
   sessionModelPinned: boolean;
   sessionKey: string;
   triggerModelLabel: string;
+  triggerBrandedLabel?: string;
   triggerModelValue?: string;
   triggerStatusLabel?: string;
-  onModelSetup?: () => void;
+  onModelSetup?: (provider?: string) => void;
   onProviderSettings?: (provider: string) => void;
   onOpen?: () => unknown;
   onOpenChange?: (open: boolean) => void;
@@ -78,7 +82,6 @@ export function ChatModelPicker(params: ChatModelPickerParams) {
         params.modelCatalogState.hasSnapshot &&
         !params.modelCatalogState.pendingProviders?.length &&
         params.modelOptions.length === 0 &&
-        // Automatic selection exists even before the first account is configured.
         (!params.accountSection ||
           params.accountSection.viewProps(0).selectionKind === "automatic") &&
         !params.targetGroups?.length &&
@@ -103,7 +106,6 @@ export function ChatModelPicker(params: ChatModelPickerParams) {
 
 function ModelPickerPopover(params: ChatModelPickerParams) {
   const search = createChatModelSearch();
-  // Retain the panel after first use so expanded model lists survive dismissal.
   const [choicesMounted, mountChoices] = createSignal(false);
   const pickerOverlay = createChatPickerOverlay((target) => {
     search.setOpen(target.open);
@@ -137,13 +139,20 @@ function ModelPickerPopover(params: ChatModelPickerParams) {
       ? undefined
       : contextWindow?.options.find((option) => option.id === contextWindow.selected);
   });
-  const triggerTitle = () =>
-    [
-      params.triggerStatusLabel ?? params.triggerModelLabel,
-      triggerModel()?.supportsTools === false ? t("chat.modelControls.chatOnly") : "",
-    ]
-      .filter(Boolean)
-      .join(" · ");
+  const triggerLabel = () => params.triggerStatusLabel ?? params.triggerModelLabel;
+  const triggerAriaLabel = () => {
+    const model = triggerModel();
+    const name = brandedLabel();
+    const label =
+      name && model
+        ? `${name} · ${providerDisplayLabel(model.provider, model.presentation)}`
+        : triggerLabel();
+    const detail =
+      label && model?.supportsTools === false
+        ? `${label} · ${t("chat.modelControls.chatOnly")}`
+        : label;
+    return `${t("chat.selectors.model")}${detail ? `: ${detail}` : ""}${params.selectionScopeDescription ? `. ${params.selectionScopeDescription}` : ""}`;
+  };
   const showProviderIcon = () => {
     const model = triggerModel();
     return Boolean(
@@ -151,6 +160,19 @@ function ModelPickerPopover(params: ChatModelPickerParams) {
       model &&
       (model.presentation || hasProviderBrandIcon(model.provider)),
     );
+  };
+  const brandedLabel = () => {
+    const model = triggerModel();
+    return !params.triggerStatusLabel &&
+      model &&
+      (hasProviderBrandIcon(model.provider) || model.presentation?.providerIcon)
+      ? params.triggerBrandedLabel
+      : undefined;
+  };
+  const visibleTriggerLabel = () => {
+    const label = brandedLabel() ?? triggerLabel();
+    const model = triggerModel();
+    return label && model && showProviderIcon() ? compactModelOptionName(model, label) : label;
   };
   return (
     <ChatModelSearchContext value={search}>
@@ -177,7 +199,7 @@ function ModelPickerPopover(params: ChatModelPickerParams) {
               ? "true"
               : "false"
           }
-          aria-label={`${t("chat.selectors.model")}: ${triggerTitle()}${params.selectionScopeDescription ? `. ${params.selectionScopeDescription}` : ""}`}
+          aria-label={triggerAriaLabel()}
           aria-busy="false"
           aria-disabled={params.disabled ? "true" : "false"}
           aria-description={params.disabledReason}
@@ -186,12 +208,13 @@ function ModelPickerPopover(params: ChatModelPickerParams) {
             <ProviderBrandIcon
               provider={triggerModel()!.provider}
               presentation={triggerModel()!.presentation}
-              class="chat-controls__trigger-provider-icon"
+              class={[
+                "chat-controls__trigger-provider-icon",
+                { "chat-controls__trigger-provider-icon--disambiguates": Boolean(brandedLabel()) },
+              ]}
             />
           </Show>
-          <span class="chat-controls__inline-select-label">
-            {params.triggerStatusLabel ?? params.triggerModelLabel}
-          </span>
+          <span class="chat-controls__inline-select-label">{visibleTriggerLabel()}</span>
           {contextWindowBadge() ? (
             <span
               class="chat-controls__locked-model-badge chat-controls__model-context-badge"

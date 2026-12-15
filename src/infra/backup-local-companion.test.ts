@@ -1,7 +1,7 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import * as tar from "tar";
+import * as tar from "tar/raw";
 import { expect, it, vi } from "vitest";
 import { createBackupResourcePlan } from "../commands/backup-resource-inventory.js";
 import { backupRestoreCommand } from "../commands/backup-restore.js";
@@ -14,7 +14,6 @@ import { withIsolatedBackupState } from "./backup-create.test-support.js";
 import { resolveDatabaseFamilyEngines } from "./database-engine/registry.js";
 
 const mocks = vi.hoisted(() => ({ registry: vi.fn(), exportPostgres: vi.fn(), plan: vi.fn() }));
-// PostgreSQL discovery is the external fixture; archive creation and recovery remain real.
 vi.mock("../commands/backup-shared.js", async (original) => ({
   ...(await original<typeof import("../commands/backup-shared.js")>()),
   resolveBackupPlanFromDisk: mocks.plan,
@@ -68,12 +67,14 @@ it("combines companion and template exclusions without exporting PostgreSQL rows
       "logs_2.sqlite-shm",
       "logs_2.sqlite-journal",
     ];
-    const durable = [
-      "state_5.sqlite",
-      "auth.json",
-      "sessions/rollout.jsonl",
-      "logs_2.sqlite.backup",
-    ];
+    const durable = ["auth.json", "sessions/rollout.jsonl", "logs_2.sqlite.backup"];
+    const codexState = path.join(codexHome, "state_5.sqlite");
+    {
+      using database = new DatabaseSync(codexState);
+      database.exec(
+        "CREATE TABLE retained (value TEXT); INSERT INTO retained VALUES ('durable Codex state')",
+      );
+    }
     for (const relative of [...diagnostics, ...durable]) {
       await fs.writeFile(path.join(codexHome, relative), `synthetic ${relative}`);
     }
@@ -176,6 +177,15 @@ it("combines companion and template exclusions without exporting PostgreSQL rows
       ).rejects.toMatchObject({ code: "ENOENT" });
       expect(await fs.readFile(source, "utf8")).toBe(`synthetic ${relative}`);
     }
+    {
+      using database = new DatabaseSync(
+        path.join(target, buildBackupArchivePath(archiveRoot, codexState)),
+        { readOnly: true },
+      );
+      expect(database.prepare("SELECT value FROM retained").all()).toEqual([
+        { value: "durable Codex state" },
+      ]);
+    }
     for (const relative of durable) {
       expect(
         await fs.readFile(
@@ -195,7 +205,6 @@ it("combines companion and template exclusions without exporting PostgreSQL rows
       file: result.archivePath,
       onentry: (entry) => {
         entries.push(entry.path);
-        entry.resume();
       },
     });
     expect(entries.some((entry) => entry.includes(".postgres/"))).toBe(false);

@@ -4,10 +4,11 @@ import {
   estimateStringChars,
 } from "@openclaw/normalization-core/cjk-chars";
 import { asPositiveFiniteNumber } from "@openclaw/normalization-core/number-coercion";
-import { getAiTransportHost } from "../host.js";
-import { convertMessages, hasToolCallHistory } from "../openai-completions-messages.js";
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { convertMessages } from "../openai-completions-messages.js";
 import { measuredRequestPressure, type OpenAICompletionsOptions } from "../provider-options.js";
 import {
+  PROVIDER_DEFERRED_TOOL_NAMES,
   PROVIDER_MODEL_INPUT,
   type ProviderContext,
   type ProviderModel,
@@ -33,10 +34,14 @@ import {
   prepareOpenAITools,
   reconcileOpenAICompletionsToolChoice,
 } from "../providers/openai-tool-projection.js";
-import { normalizeOpenAIStrictToolParameters } from "../providers/openai-tool-schema.js";
+import {
+  prepareOpenAIToolParameterNormalizer,
+  resolveOpenAIStrictToolSetting,
+} from "../providers/openai-tool-schema.js";
 import { withPreparedToolSchemaNormalization } from "../providers/tool-schema-normalization-cache.js";
 import { normalizeToolSchema } from "../providers/tool-schema-normalization.js";
 import { shortHash } from "../utils/hash.js";
+import { promptCachePrewarmRefusal } from "./anthropic-prewarm.js";
 import { resolveMaxTokensParam } from "./model-max-tokens-params.js";
 import { emitModelTransportDebug } from "./model-transport-debug.js";
 import {
@@ -56,10 +61,7 @@ import {
   flattenCompletionMessagesToStringContent,
   stripCompletionMessagesToRoleContent,
 } from "./openai-completions-string-content.js";
-import {
-  getCompat,
-  resolveOpenAIStrictToolFlagWithDiagnostics,
-} from "./openai-transport-params.js";
+import { getCompat } from "./openai-transport-params.js";
 import {
   log,
   resolvePromptCacheKey,
@@ -70,7 +72,6 @@ import { supportsModelTools } from "./transport-utils.js";
 
 const OPENAI_COMPLETIONS_INPUT_TOKEN_SAFETY_MARGIN = 1.25;
 const OPENAI_COMPLETIONS_IMAGE_CHAR_ESTIMATE = 8_000;
-// Video is projected into frames by vision servers; base64 size is not a token count.
 const OPENAI_COMPLETIONS_VIDEO_CHAR_ESTIMATE = 96_000;
 const MIN_USEFUL_OUTPUT_TOKENS = 16;
 
@@ -82,12 +83,6 @@ function estimateJsonChars(value: unknown, fallback: number): number {
   }
 }
 
-// Used only to bound `max_completion_tokens` below the effective context cap
-// for strict OpenAI-compatible servers (e.g. vLLM, StepFun). The CJK-aware
-// helper avoids undercounting non-Latin prompts enough to trigger server-side
-// context rejections; exhausted estimates enter the existing overflow recovery.
-// Estimate the final shaped payload, not the raw context, so compat transforms and dropped
-// replay turns are reflected in the output cap.
 function estimateOpenAICompletionsInputTokens(payload: {
   messages: unknown[];
   tools?: CompletionsRequest["tools"];
@@ -164,22 +159,9 @@ function convertTools(
   const prepared = mode === "managed" ? prepareOpenAITools(tools) : undefined;
   const projection = prepared?.projection ?? projectOpenAITools(tools);
   const convert = () => {
-    const strict =
-      mode === "direct"
-        ? compat.supportsStrictMode
-          ? false
-          : undefined
-        : resolveOpenAIStrictToolFlagWithDiagnostics(
-            projection,
-            getAiTransportHost().resolveOpenAIStrictToolSetting(model, {
-              transport: "stream",
-              supportsStrictMode: compat?.supportsStrictMode,
-            }),
-            {
-              transport: "completions",
-              model,
-            },
-          );
+    const strict = resolveOpenAIStrictToolSetting(compat);
+    const normalizeParameters =
+      mode === "managed" ? prepareOpenAIToolParameterNormalizer(model.compat) : undefined;
     return {
       projection,
       tools: sortTransportToolsByName(projection.tools).map((tool) => {
@@ -189,9 +171,7 @@ function convertTools(
         return prepareOpenAIFunctionTool(
           tool.name,
           tool.description,
-          mode === "direct"
-            ? parameters
-            : normalizeOpenAIStrictToolParameters(parameters, strict === true, model.compat),
+          normalizeParameters ? normalizeParameters(parameters) : parameters,
           strict,
           mutableParameters,
         ).completions;
@@ -229,8 +209,53 @@ function completionsInputHash(payload: CompletionsRequest): string {
   return shortHash(JSON.stringify([payload.messages, payload.tools, payload.response_format]));
 }
 
-// Hooks may replace or mutate the payload. Only an unchanged automatic context
-// clamp can turn a provider's length finish into compaction recovery.
+/**
+ * A one-token read must be free to answer with nothing: a forced tool call or structured answer
+ * cannot fit, so those requests are refused before sending, like the native Anthropic transport.
+ * Anthropic also derives a thinking budget from the output cap, and a changed thinking budget
+ * invalidates message cache breakpoints, so a one-token prewarm of a thinking request would
+ * rewrite the history it meant to read.
+ */
+export function assertCompletionsPrewarmable(
+  payload: Record<string, unknown>,
+  compat: Pick<ResolvedOpenAICompletionsCompat, "cacheControlFormat">,
+): void {
+  if (payload.tool_choice === "required" || isRecord(payload.tool_choice)) {
+    throw promptCachePrewarmRefusal("a forced tool choice");
+  }
+  const format = isRecord(payload.response_format) ? payload.response_format.type : undefined;
+  if (format === "json_schema" || format === "json_object") {
+    throw promptCachePrewarmRefusal("structured output");
+  }
+  if (compat.cacheControlFormat !== "anthropic") {
+    return;
+  }
+  const reasoning = isRecord(payload.reasoning) ? payload.reasoning : undefined;
+  const thinking = isRecord(payload.thinking) ? payload.thinking : undefined;
+  const effortOn = (effort: unknown) => typeof effort === "string" && effort !== "none";
+  if (
+    reasoning?.enabled === true ||
+    effortOn(reasoning?.effort) ||
+    (typeof reasoning?.max_tokens === "number" && reasoning.max_tokens > 0) ||
+    effortOn(payload.reasoning_effort) ||
+    thinking?.type === "enabled"
+  ) {
+    throw promptCachePrewarmRefusal("budget thinking");
+  }
+}
+
+/** A cache prewarm generates one token: the request's own output cap, else the compat field. */
+export function withPrewarmOutputCap<T extends Record<string, unknown>>(
+  payload: T,
+  field: "max_completion_tokens" | "max_tokens",
+): T {
+  const present = (["max_tokens", "max_completion_tokens"] as const).filter(
+    (key) => payload[key] !== undefined,
+  );
+  const keys = present.length > 0 ? present : [field];
+  return { ...payload, ...Object.fromEntries(keys.map((key) => [key, 1])) };
+}
+
 export function resolveCompletionsContextOutputBudget(
   request: CompletionsRequest,
   payload: CompletionsRequest,
@@ -288,7 +313,6 @@ export function buildOpenAICompletionsRequest(
     supportsTools && context.tools
       ? convertTools(context.tools, compat, model, policy.mode, Boolean(options?.onPayload))
       : undefined;
-  // The converter needs intact boundaries for Runtime relocation or cache markers.
   const providerModel: ProviderModel = {
     ...model,
     input: options?.[PROVIDER_MODEL_INPUT] ?? model.input,
@@ -297,13 +321,30 @@ export function buildOpenAICompletionsRequest(
   const convertedMessages = convertMessages(providerModel, context, compat, {
     cacheOptOutIndexes,
     supportsTools,
-    declaredToolNames: new Set(converted?.projection.tools.map((tool) => tool.name)),
+    strictMessageKeys: managedCompat?.strictMessageKeys,
+    declaredToolNames: converted?.projection.inputToolCount
+      ? new Set([
+          ...converted.projection.tools.map((tool) => tool.name),
+          ...(options?.[PROVIDER_DEFERRED_TOOL_NAMES] ?? []),
+        ])
+      : undefined,
     preserveSystemPromptCacheBoundary:
       cacheControl !== undefined &&
       !managedCompat?.requiresStringContent &&
       !compat.cacheControlSystemOnly,
   });
   applyCompletionsReplay(convertedMessages, context, model, compat);
+  if (options?.cachePrewarm) {
+    // The prewarm's placeholder is the last cacheable user message (runtime-context carriers
+    // after it are already opted out). It is never cached: the checkpoint stays where the
+    // next turn reads.
+    const placeholder = convertedMessages.findLastIndex(
+      (message, index) => message.role === "user" && !cacheOptOutIndexes.has(index),
+    );
+    if (placeholder >= 0) {
+      cacheOptOutIndexes.add(placeholder);
+    }
+  }
   let messages: unknown[] = convertedMessages;
   if (managedCompat) {
     if (managedCompat.strictMessageKeys) {
@@ -365,49 +406,24 @@ export function buildOpenAICompletionsRequest(
     params.stop = options.stop;
   }
   let directToolProjection: ReturnType<typeof projectOpenAITools> | undefined;
-  if (supportsTools) {
-    if (converted) {
-      if (policy.mode === "direct") {
-        directToolProjection = converted.projection;
-      }
-      if (
-        converted.tools.length > 0 ||
-        (policy.mode === "managed" &&
-          converted.projection.inputToolCount === 0 &&
-          converted.projection.diagnostics.length === 0)
-      ) {
-        params.tools = converted.tools;
-      } else if (hasToolCallHistory(context.messages)) {
-        params.tools = [];
-      }
-      if (
-        policy.mode === "direct" &&
-        params.stream &&
-        compat.zaiToolStream &&
-        converted.tools.length > 0
-      ) {
+  if (supportsTools && converted) {
+    if (policy.mode === "direct") {
+      directToolProjection = converted.projection;
+    }
+    const toolChoice =
+      policy.mode === "managed" && options?.toolChoice
+        ? reconcileOpenAICompletionsToolChoice(options.toolChoice, converted.projection)
+        : compatDetection?.capabilities.usesExplicitProxyLikeEndpoint
+          ? "auto"
+          : undefined;
+    if (converted.tools.length > 0) {
+      params.tools = converted.tools;
+      if (policy.mode === "direct" && params.stream && compat.zaiToolStream) {
         params.tool_stream = true;
       }
-      if (policy.mode === "managed" && options?.toolChoice) {
-        const toolChoice = reconcileOpenAICompletionsToolChoice(
-          options.toolChoice,
-          converted.projection,
-        );
-        if (toolChoice !== undefined) {
-          params.tool_choice = toolChoice;
-        }
-      } else if (
-        compatDetection?.capabilities.usesExplicitProxyLikeEndpoint &&
-        params.tools?.length
-      ) {
-        params.tool_choice = "auto";
+      if (toolChoice !== undefined) {
+        params.tool_choice = toolChoice;
       }
-    } else if (hasToolCallHistory(context.messages)) {
-      params.tools = [];
-    }
-    if (compatDetection?.capabilities.usesExplicitProxyLikeEndpoint && params.tools?.length === 0) {
-      delete params.tools;
-      delete params.tool_choice;
     }
   }
   if (policy.mode === "direct" && compat.cacheControlFormat === "anthropic") {
@@ -426,12 +442,11 @@ export function buildOpenAICompletionsRequest(
       options.toolChoice,
       directToolProjection ?? projectOpenAITools([]),
     );
-    if (toolChoice !== undefined) {
+    if (toolChoice !== undefined && params.tools) {
       params.tool_choice = toolChoice;
     }
   }
   const isOpenRouter = compat.thinkingFormat === "openrouter";
-  // Only model metadata can declare a missing effort selector; endpoint defaults cannot.
   const usesBinaryOpenRouterThinking =
     isOpenRouter &&
     (model.compat?.supportsReasoningEffort === false ||
@@ -448,7 +463,6 @@ export function buildOpenAICompletionsRequest(
               simpleReasoning,
             )) ??
         (usesBinaryOpenRouterThinking ? undefined : "high"));
-  // Keep raw selection separate from the managed effort fallback.
   const thinkingExplicit =
     options?.openclawThinkingExplicit ??
     (options?.reasoningEffort !== undefined || options?.reasoning !== undefined);
@@ -489,7 +503,6 @@ export function buildOpenAICompletionsRequest(
       clampedMaxTokens !== undefined &&
       effectiveContextTokens !== undefined
     ) {
-      // The measured predecessor does not bind the response-format identity.
       const measuredInputTokens =
         params.response_format === undefined
           ? measuredRequestPressure.get(model, context)
@@ -498,7 +511,6 @@ export function buildOpenAICompletionsRequest(
         measuredInputTokens ?? estimateOpenAICompletionsInputTokens(params);
       const remainingBudget = Math.max(0, effectiveContextTokens - estimatedInputTokens - 1);
       if (clampedMaxTokens > remainingBudget) {
-        // Tool arguments need useful headroom even when the provider accepts a smaller cap.
         const minimumOutputTokens =
           params.tools?.length && params.tool_choice !== "none"
             ? Math.max(

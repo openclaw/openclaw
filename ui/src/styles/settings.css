@@ -1,17 +1,5 @@
-/* One structural pattern for every settings surface:
- *   .settings-page > .settings-section > .settings-group > .settings-row
- *
- * Rules (see ui/docs/design-system/settings-design.md):
- * - Sections are typography (heading outside any surface), not chrome.
- * - Exactly one level of elevation: the group. Never nest a card in a group.
- * - Status is a dot + plain text, never a colored pill.
- * - Spacing uses --space-* tokens only.
- *
- * Templates should be built through the helpers in
- * ui/src/components/solid/settings-ui.tsx rather than hand-rolled markup.
- */
+@import "./channels.css";
 
-/* Personal backgrounds use the shared settings rows; samples are controls, not panels. */
 openclaw-appearance-background {
   display: block;
   min-width: 0;
@@ -24,12 +12,9 @@ openclaw-appearance-background {
   gap: var(--space-3);
   width: 100%;
   min-width: 0;
-  /* Clears the selection ring from the description above. */
   padding-block-start: var(--space-1);
 }
 
-/* Same tile as the theme picker: the sample is the control, the label sits under it,
-   and selection is a ring and check in the theme's strongest text color. */
 .settings-background-options {
   --settings-background-tile: calc(96px * var(--control-ui-text-scale));
 
@@ -62,23 +47,29 @@ openclaw-appearance-background {
   outline: none;
 }
 
-.settings-background-option__sample {
-  position: relative;
+.settings-background-option__sample,
+.settings-tab-icon__pick {
   display: grid;
   place-items: center;
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--text) 14%, transparent);
+  transition: box-shadow var(--duration-fast) ease;
+}
+
+.settings-background-option__sample {
+  position: relative;
   height: calc(56px * var(--control-ui-text-scale));
   overflow: hidden;
   border-radius: var(--radius-lg);
   color: var(--muted);
   background: var(--bg-content, var(--bg));
-  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--text) 14%, transparent);
-  transition: box-shadow var(--duration-fast) ease;
 }
 
+.settings-tab-icon__pick:hover,
 .settings-background-option:hover:not(:disabled) .settings-background-option__sample {
   box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--text) 40%, transparent);
 }
 
+.settings-tab-icon__pick[aria-pressed="true"],
 .settings-background-option[aria-pressed="true"] .settings-background-option__sample,
 .settings-background-option[aria-pressed="true"]:hover:not(:disabled)
   .settings-background-option__sample {
@@ -87,6 +78,7 @@ openclaw-appearance-background {
     0 0 0 4px var(--text-strong);
 }
 
+.settings-tab-icon__pick:focus-visible,
 .settings-background-option:focus-visible .settings-background-option__sample {
   box-shadow:
     0 0 0 2px var(--card),
@@ -153,7 +145,6 @@ openclaw-appearance-background {
   align-items: center;
   justify-content: flex-end;
   gap: var(--space-2);
-  /* Sits level with the samples, not their labels. */
   margin-block-end: calc(var(--control-ui-text-sm) * 1.35 + var(--space-2));
 }
 
@@ -267,8 +258,6 @@ openclaw-appearance-background {
   font-variant-numeric: tabular-nums;
 }
 
-/* The note's longest state and the status line keep their room, so switching
-   artwork or saving never moves the sections below. */
 .settings-background-note {
   min-height: calc(2 * 1.5em);
 }
@@ -284,10 +273,6 @@ openclaw-appearance-background {
   }
 }
 
-/* The preview stays in its local DOM and paints within the measured Settings
-   canvas, not the narrow column. Fixed placement keeps it beside controls below
-   the fold. Isolation keeps its negative layer above the canvas and below the
-   controls; the sidebar stays outside it. Nothing fades or changes layout. */
 .content[data-background-preview] {
   isolation: isolate;
 
@@ -324,8 +309,6 @@ openclaw-appearance-background > .settings-background-preview {
   height: var(--settings-background-preview-height);
 }
 
-/* The preview deliberately has no enter/exit animation or opacity transition,
-   including with reduced motion: values track the range directly. */
 openclaw-appearance-background .settings-background-preview,
 openclaw-appearance-background .settings-background-preview .session-background__image {
   animation: none;
@@ -369,6 +352,12 @@ openclaw-appearance-background .settings-background-preview .session-background_
   max-height: none;
 }
 
+@media (max-width: 640px) {
+  main.content .content-header--settings:has(.page-subtitle .learn-more-link:focus-visible) {
+    overflow: visible;
+  }
+}
+
 .content-header--settings .page-header-actions {
   flex-wrap: wrap;
   max-width: 100%;
@@ -387,10 +376,6 @@ openclaw-appearance-background .settings-background-preview .session-background_
   flex-direction: column;
 }
 
-/* The page headline adopts the column of the page below it; without this the
-   shell caps headers at 1120px while narrow pages use a 760px column, leaving
-   the title floating left of the content. A header nested in that column
-   belongs to its panel and is already inset. */
 .shell--settings .content.content--settings-page .content-header:where(:not(.settings-page *)),
 .content.content--settings-page .content-header--settings:where(:not(.settings-page *)) {
   max-width: 760px;
@@ -403,9 +388,6 @@ openclaw-appearance-background .settings-background-preview .session-background_
   max-width: 1120px;
 }
 
-/* Section separation stays generous (--space-8) so group surfaces read as
-   distinct blocks; headings bind to their own group via the tighter
-   .settings-section gap. */
 .settings-page {
   width: 100%;
   max-width: 760px;
@@ -416,8 +398,6 @@ openclaw-appearance-background .settings-background-preview .session-background_
   gap: var(--space-8);
 }
 
-/* An intro belongs to the first section rather than forming a separate block.
-   Keep later sections at the normal --space-8 separation. */
 .settings-page:has(> .settings-page__intro) {
   gap: var(--space-5);
 }
@@ -426,7 +406,6 @@ openclaw-appearance-background .settings-background-preview .session-background_
   margin-top: calc(var(--space-8) - var(--space-5));
 }
 
-/* Table/list-heavy pages (sessions, automations, plugins) need more width. */
 .settings-page--wide {
   max-width: 1120px;
 }
@@ -436,6 +415,12 @@ openclaw-appearance-background .settings-background-preview .session-background_
   font-size: var(--control-ui-text-sm);
   line-height: 1.5;
   color: var(--muted);
+}
+
+@media not all and (max-width: 640px) {
+  #settings-appearance-typography .settings-row__control:has(> .settings-select) {
+    width: 220px;
+  }
 }
 
 .settings-typography-preview {
@@ -448,13 +433,9 @@ openclaw-appearance-background .settings-background-preview .session-background_
 }
 
 .settings-typography-preview__prose {
-  /* Room for the widest face, so changing a font never moves the page. */
   min-height: calc(2 * 1.65em);
   margin: var(--space-2) 0;
-  /* Chat transcript line-height, so the sample reads like real messages. */
   font: 400 var(--chat-text-size) / 1.65 var(--font-chat);
-  /* Match chat prose: macOS stem darkening keeps reading text from rendering
-     thin. App chrome keeps the body's antialiased smoothing. */
   -webkit-font-smoothing: auto;
   -moz-osx-font-smoothing: auto;
 }
@@ -478,8 +459,6 @@ openclaw-appearance-background .settings-background-preview .session-background_
   min-width: 0;
 }
 
-/* Section copy aligns to the group surface, while rows own their internal
-   content inset. */
 .settings-section__header {
   display: flex;
   align-items: center;
@@ -488,8 +467,6 @@ openclaw-appearance-background .settings-background-preview .session-background_
   padding: 0;
 }
 
-/* Keep heading copy independent from taller header actions. Without this
-   grouping, a button row pushes the description away from its heading. */
 .settings-section__copy {
   display: flex;
   flex: 1 1 auto;
@@ -502,8 +479,6 @@ openclaw-appearance-background .settings-background-preview .session-background_
   align-items: flex-start;
 }
 
-/* Compact icon-only actions align with a one-line heading instead of the
-   full-size controls that require top alignment. */
 @media not all and (max-width: 640px) {
   .settings-section__header:not(:has(.settings-section__desc)):has(
       .settings-section__actions :is(.btn--xs.btn--icon, .refresh-button)
@@ -520,7 +495,6 @@ openclaw-appearance-background .settings-background-preview .session-background_
   display: none;
 }
 
-/* With no heading or description to sit beside, the help keeps the heading's place at the end. */
 .settings-section__header:not(:has(.settings-section__heading, .settings-section__copy)) {
   justify-content: flex-end;
 }
@@ -546,8 +520,6 @@ openclaw-appearance-background .settings-background-preview .session-background_
   margin: 0;
 }
 
-/* Control-height header actions overhang the one-line heading; keep the
-   description's negative pull from squeezing it against the button row. */
 .settings-section__header:has(.settings-section__actions) + .settings-section__desc {
   margin-top: 0;
 }
@@ -557,6 +529,21 @@ openclaw-appearance-background .settings-background-preview .session-background_
   align-items: center;
   gap: var(--space-2);
   flex: 0 0 auto;
+}
+
+@media (pointer: coarse), (max-width: 640px) {
+  #config-section-panel
+    .settings-section__header:has(
+      > .settings-section__actions > .settings-section__docs:only-child
+    ) {
+    > .settings-section__copy {
+      align-self: center;
+    }
+
+    > .settings-section__copy + .settings-section__actions .settings-section__help-button {
+      margin-block: 0;
+    }
+  }
 }
 
 .settings-section__docs {
@@ -619,17 +606,14 @@ openclaw-appearance-background .settings-background-preview .session-background_
   font-weight: 600;
 }
 
-/* Schema help runs to several sentences; it reads as a note, not a caption. */
 .config-field-help__popover {
   --oc-overlay-max-width: 360px;
 
   overflow-wrap: anywhere;
 }
 
-/* A phone gives the help the screen's width, whatever the row's "?" offset. Like everywhere,
-   it opens above the row so the setting's own text and control stay in view. */
 @media (max-width: 640px) {
-  .oc-overlay[data-placement].config-field-help__popover {
+  .oc-overlay[data-placement]:is(.config-section-help__popover, .config-field-help__popover) {
     --oc-overlay-max-width: calc(100dvw - 32px);
 
     width: var(--oc-overlay-max-width);
@@ -639,7 +623,6 @@ openclaw-appearance-background .settings-background-preview .session-background_
   }
 }
 
-/* The row's own font and color stop at the help surface. */
 .config-field__raw-link {
   padding: 0;
   border: 0;
@@ -661,7 +644,6 @@ openclaw-appearance-background .settings-background-preview .session-background_
   font-weight: 400;
 }
 
-/* The "?" stays beside the label's text when the text wraps, never alone on a line of its own. */
 .settings-row__title:has(> .config-field-help) {
   display: flex;
   align-items: baseline;
@@ -701,12 +683,10 @@ openclaw-appearance-background .settings-background-preview .session-background_
   border-inline-start: 2px solid color-mix(in srgb, var(--border) 60%, transparent);
 }
 
-/* Keep the native control dimensions while its initial value is unread. */
 .settings-row__control--pending > * {
   visibility: hidden;
 }
 
-/* Rows that carry only a control (action/button rows) hug the right edge. */
 .settings-row > .settings-row__control:only-child {
   margin-left: auto;
 }
@@ -723,8 +703,6 @@ openclaw-appearance-background .settings-background-preview .session-background_
   font-size: var(--control-ui-text-xs);
 }
 
-/* Stacked variant: title/description above a full-width control
-   (textareas, wide inputs, segmented controls that would wrap). */
 .settings-row--stacked,
 .settings-row--stacked-on-narrow {
   flex-direction: column;
@@ -756,16 +734,12 @@ openclaw-appearance-background .settings-background-preview .session-background_
   }
 }
 
-/* Trailing action rows hold only a button cluster: give it the full row
-   (definite width, see the wrap note on .settings-row__control) so nowrap
-   button labels wrap as whole buttons instead of squeezing into 60%. */
 .settings-row--actions .settings-row__control {
   width: 100%;
   max-width: none;
   flex-wrap: wrap;
 }
 
-/* Label-wrapped toggle row: whole row toggles the switch. */
 .settings-row--toggle {
   cursor: var(--cursor-action);
 }
@@ -776,10 +750,8 @@ openclaw-appearance-background .settings-background-preview .session-background_
   gap: var(--space-1);
 }
 
-/* The selection name and its note wrap to two lines on a phone: keep the room
-   so picking a longer name never moves the sections below. */
 @media (max-width: 768px) {
-  .settings-tab-icon .settings-row__desc {
+  .settings-tab-icon > .settings-row .settings-row__desc {
     min-height: calc(2 * 1.45em);
   }
 }
@@ -791,85 +763,167 @@ openclaw-appearance-background .settings-background-preview .session-background_
 }
 
 .settings-tab-icon__pick {
-  display: grid;
-  place-items: center;
   width: 36px;
   height: 36px;
   padding: 0;
   border: none;
   border-radius: var(--radius-md);
   background: var(--bg);
-  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--text) 14%, transparent);
-  transition: box-shadow var(--duration-fast) ease;
-}
-
-.settings-tab-icon__pick:hover {
-  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--text) 40%, transparent);
-}
-
-.settings-tab-icon__pick[aria-pressed="true"] {
-  box-shadow:
-    0 0 0 2px var(--card),
-    0 0 0 4px var(--text-strong);
 }
 
 .settings-tab-icon__pick:focus-visible {
   outline: none;
-  box-shadow:
-    0 0 0 2px var(--card),
-    0 0 0 4px var(--ring);
 }
 
-.settings-tab-icon .settings-tab-icon__lobster {
-  display: block;
-  position: relative;
-  left: auto;
-  bottom: auto;
-  width: 24px;
-  height: 24px;
-  transform: none;
+.settings-tab-icon__lobster {
+  --lob-glint: var(--lob-glint-seed);
   pointer-events: none;
 }
 
 .settings-tab-icon__lobster,
 .settings-tab-icon__lobster * {
   animation: none !important;
-  transition: none !important;
 }
 
 .settings-tab-icon__preview,
 .settings-tab-icon__preview img,
-.settings-tab-icon__preview.identity-avatar--agent img,
+.settings-tab-icon__lobster,
+.settings-tab-icon__home-screen-info {
+  width: 24px;
+  height: 24px;
+}
+
 .settings-tab-icon__preview svg {
   width: 16px;
   height: 16px;
+}
+
+.settings-tab-icon__preview[data-avatar-shape="square"] img {
   object-fit: contain;
 }
 
-.settings-tab-icon__preview[data-avatar-shape] {
+.settings-tab-icon__preview[data-avatar-shape="square"] {
   border-radius: 0;
 }
 
-.settings-tab-icon__preview[data-avatar-shape="circle"] {
-  clip-path: circle(50%);
+.settings-tab-icon__previews {
+  margin-block-start: var(--space-2);
+  border-block-start: 1px solid var(--border);
 }
 
-.settings-tab-icon__preview:not([data-avatar-shape="square"]) img {
-  object-fit: cover;
+@media not all and (max-width: 640px) {
+  .settings-tab-icon__previews .settings-row__control {
+    max-width: 80%;
+  }
 }
 
-.settings-tab-icon__pick .settings-tab-icon__preview,
-.settings-tab-icon__pick .settings-tab-icon__preview img,
-.settings-tab-icon__pick > img {
-  width: 24px;
-  height: 24px;
+.settings-tab-icon__preview-list {
+  --icon-preview-size: clamp(32px, 20vw - 32px, 56px);
+
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: var(--space-5);
+  margin: 0;
+  margin-inline-start: auto;
+}
+
+.settings-tab-icon__preview-item {
+  display: grid;
+  grid-template-rows: 1fr var(--icon-preview-size);
+  place-items: center;
+  gap: var(--space-2);
+  max-width: 100%;
+  text-align: center;
+}
+
+.settings-tab-icon__preview-item dd {
+  margin: 0;
+}
+
+.settings-tab-icon__browser-tab,
+.settings-tab-icon__home-screen-title {
+  display: flex;
+  align-items: center;
+}
+
+.settings-tab-icon__browser-tab {
+  --preview-close-hit-size: 24px;
+
+  gap: var(--space-2);
+  width: clamp(145px, 41vw, 164px);
+  max-width: 100%;
+  padding: var(--space-1);
+  padding-inline-start: calc(var(--space-1) + (var(--preview-close-hit-size) - 8px) / 2);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--bg);
+  font-size: var(--control-ui-text-xs);
+}
+
+.settings-tab-icon__browser-tab img,
+.settings-tab-icon__home-screen-masks img {
+  display: block;
+}
+
+.settings-tab-icon__browser-tab img {
+  width: 16px;
+  height: 16px;
+}
+
+.settings-tab-icon__browser-close.oc-icon-button {
+  --oc-icon-button-size: var(--preview-close-hit-size);
+  margin-inline-start: auto;
+}
+
+.settings-tab-icon__home-screen-masks img {
+  width: var(--icon-preview-size);
+  height: var(--icon-preview-size);
+}
+
+.settings-tab-icon__home-screen-title {
+  gap: var(--space-1);
+}
+
+.settings-tab-icon__home-screen {
+  border-radius: 24%;
+  corner-shape: squircle;
+}
+
+.settings-tab-icon__home-screen-masks {
+  display: flex;
+  gap: var(--space-2);
+}
+
+.settings-tab-icon__android-round {
+  border-radius: 50%;
+}
+
+.settings-tab-icon__android-rounded {
+  border-radius: 10%;
+}
+
+@media (max-width: 640px) {
+  .settings-tab-icon__preview-list,
+  .settings-tab-icon__home-screen-masks {
+    gap: var(--space-1);
+  }
+
+  .settings-tab-icon__browser-tab {
+    --preview-close-hit-size: var(--settings-touch-control-height);
+
+    gap: 2px;
+  }
+
+  .settings-tab-icon__home-screen-title {
+    max-width: calc(3 * var(--icon-preview-size) + 2 * var(--space-1));
+  }
 }
 
 .cfg-object[open] > .cfg-object__summary .cfg-object__chevron {
   transform: rotate(90deg);
 }
 
-/* Status and a short note read together under a row's title. */
 .settings-row__meta {
   display: flex;
   flex-wrap: wrap;
@@ -877,7 +931,6 @@ openclaw-appearance-background .settings-background-preview .session-background_
   column-gap: var(--space-3);
 }
 
-/* These rows keep their control at the row's end on phones. */
 @media (max-width: 640px) {
   :is(.shell--settings, .shell--embed-settings)
     .settings-row:has(> .settings-row__text .settings-row__meta) {
@@ -891,8 +944,6 @@ openclaw-appearance-background .settings-background-preview .session-background_
   }
 }
 
-/* Generated nesting indents per level, and only from the start edge, so controls keep
-   their column at every depth. */
 .cfg-subrows {
   padding-inline-start: var(--space-4);
 }
@@ -912,16 +963,16 @@ openclaw-appearance-background .settings-background-preview .session-background_
   min-width: min(220px, 100%);
 }
 
-/* Permission can replace System default with long hardware labels; keep the
-   paired media pickers aligned instead of letting native intrinsic width win. */
+@media not all and (max-width: 640px) {
+  openclaw-labs-page .settings-row.settings-row--nested .settings-row__control > .settings-select {
+    inline-size: 18em;
+  }
+}
+
 .settings-row:not(.settings-row--stacked) .settings-row__control > .settings-select--media-device {
   width: 220px;
 }
 
-/* Lone value inputs share one width so stacked rows in a group read as a
-   grid instead of ragged right-aligned fields. A percentage guard cannot work
-   here (the shrink-to-fit control resolves 100% circularly); the fixed width
-   shrinks via flex because .settings-input/.settings-secret set min-width: 0. */
 .settings-row:not(.settings-row--stacked) .settings-row__control > .settings-input,
 .settings-row:not(.settings-row--stacked) .settings-row__control > .settings-secret,
 .settings-row:not(.settings-row--stacked) .settings-row__control > .settings-phone-presentation,
@@ -929,8 +980,6 @@ openclaw-appearance-background .settings-background-preview .session-background_
   width: 340px;
 }
 
-/* Generated settings line up down a group: every field control fills one column at
-   the row's end, so text, selects and segmented options share both edges. */
 @media not all and (max-width: 640px) {
   .settings-row--field:not(.settings-row--stacked) {
     --settings-field-width: 280px;
@@ -960,8 +1009,6 @@ openclaw-appearance-background .settings-background-preview .session-background_
   }
 }
 
-/* A stepper is short at any width, so it stays beside its label on phones too. */
-/* Short values line up with the selects in the same column. */
 .settings-row:not(.settings-row--stacked)
   .settings-row__control
   > [data-settings-chat-message-width],
@@ -970,7 +1017,6 @@ openclaw-appearance-background .settings-background-preview .session-background_
   text-align: start;
 }
 
-/* Reset belongs to the status it clears; it never pushes the select aside. */
 .settings-follow-up-status {
   display: block;
   min-height: calc(2 * 1.45em);
@@ -1017,30 +1063,22 @@ openclaw-appearance-background .settings-background-preview .session-background_
   width: 100%;
 }
 
-/* Number inputs hold short values (ports, counts, limits); the shared 340px
-   text width turns −/+ stepper rows into a stretched bar. */
 .settings-row:not(.settings-row--stacked)
   .settings-row__control
   > input[type="number"].settings-input {
   width: 110px;
 }
 
-/* Time inputs hold HH:MM; the shared 340px text width would stretch the paired
-   quiet-hours window into two bars. */
 .settings-row:not(.settings-row--stacked)
   .settings-row__control
   > input[type="time"].settings-input {
   width: auto;
 }
 
-/* Stacked rows (config form arrays/maps) give the control full width; the
-   wrapper must grow or the inner 100% resolves against fit-content. */
 .settings-row--stacked .settings-row__control > .settings-secret {
   flex: 1 1 auto;
 }
 
-/* A secret that holds its edit: the field, then Save and Cancel beside it. Together they keep the
-   lone-input width, so a held edit narrows the field instead of moving the row or its neighbours. */
 .cfg-secret {
   display: inline-flex;
   align-items: center;
@@ -1076,37 +1114,13 @@ openclaw-appearance-background .settings-background-preview .session-background_
   align-self: flex-end;
 }
 
-/* Saving and Saved keep the buttons' footprint, so the field changes width only when the edit
-   starts and when it ends. */
 .cfg-secret-actions {
-  display: grid;
   flex: none;
-}
-
-.cfg-secret-actions > * {
-  grid-area: 1 / 1;
 }
 
 .cfg-secret-actions__buttons {
   display: flex;
   gap: var(--space-2);
-}
-
-.cfg-secret-actions[data-saved] > .cfg-secret-actions__buttons {
-  visibility: hidden;
-}
-
-.cfg-secret-actions .btn {
-  display: inline-grid;
-  place-items: center;
-}
-
-.cfg-secret-actions__label {
-  grid-area: 1 / 1;
-}
-
-.cfg-secret-actions__label:not([data-shown]) {
-  visibility: hidden;
 }
 
 .cfg-secret-actions__saved {
@@ -1116,7 +1130,6 @@ openclaw-appearance-background .settings-background-preview .session-background_
   font-size: var(--control-ui-text-sm);
 }
 
-/* A refusal wraps under the field and its actions instead of squeezing them. */
 .settings-row:not(.settings-row--stacked) > .settings-row__control:has(> .cfg-secret) {
   flex-wrap: wrap;
   width: 340px;
@@ -1126,12 +1139,10 @@ openclaw-appearance-background .settings-background-preview .session-background_
   flex-basis: 100%;
 }
 
-/* Without an eye there's nothing to clear, so the text keeps the field's own inset. */
 .settings-secret:not(:has(> openclaw-tooltip, > .settings-secret__toggle)) > :is(input, textarea) {
   padding-right: var(--field-padding-inline);
 }
 
-/* Multiline secrets (JSON textareas) anchor the eye to the first line. */
 .settings-secret:has(> textarea) {
   align-items: flex-start;
 }
@@ -1221,94 +1232,6 @@ textarea.settings-input {
   grid-column: 2;
 }
 
-.updates-status-control {
-  display: inline-flex;
-  align-items: center;
-  justify-content: flex-end;
-  gap: var(--space-3);
-  min-width: 0;
-
-  .settings-status {
-    white-space: normal;
-    overflow-wrap: anywhere;
-  }
-}
-
-/* Narrow screens stack the Recovery row, so its actions get the full width.
-   Whole buttons wrap and grow to fill each line; the primary retry leads on
-   its own line. Wide screens keep the single right-aligned row. */
-@media (max-width: 640px) {
-  .updates-recovery-actions {
-    display: flex;
-    flex-wrap: wrap;
-    gap: var(--space-2);
-
-    > .btn {
-      flex: 1 1 auto;
-      min-height: 40px;
-    }
-
-    > .btn.primary {
-      flex-basis: 100%;
-      order: -1;
-    }
-  }
-}
-
-.updates-status-check-failed .settings-status {
-  color: var(--warn);
-}
-
-.updates-attempt-details {
-  width: 100%;
-}
-
-.updates-attempt-details summary {
-  cursor: var(--cursor-action);
-  font-weight: 600;
-}
-
-.updates-attempt-details pre {
-  margin: var(--space-2) 0 0;
-  padding: var(--space-3);
-  overflow: auto;
-  border: 1px solid var(--border);
-  border-radius: var(--radius-md);
-  background: var(--bg-elevated);
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-}
-
-.updates-commit-list {
-  width: 100%;
-  overflow: hidden;
-  border: 1px solid var(--border);
-  border-radius: var(--radius-md);
-}
-
-.updates-commit-list__row {
-  display: grid;
-  grid-template-columns: max-content minmax(0, 1fr);
-  gap: var(--space-3);
-  padding: var(--space-2) var(--space-3);
-  color: var(--text);
-  font-size: var(--control-ui-text-xs);
-}
-
-.updates-commit-list__row + .updates-commit-list__row {
-  border-top: 1px solid color-mix(in srgb, var(--border) 60%, transparent);
-}
-
-.updates-commit-list__row code {
-  color: var(--muted);
-  font-family: var(--mono);
-}
-
-.updates-commit-list__row span {
-  min-width: 0;
-  overflow-wrap: anywhere;
-}
-
 .settings-empty {
   padding: var(--space-5) var(--space-4);
   font-size: var(--control-ui-text-sm);
@@ -1382,8 +1305,6 @@ textarea.settings-input {
   font-size: var(--control-ui-text-xs);
 }
 
-/* Identity composes existing row controls; these wrappers only keep the
-   avatar/file action and name/save action aligned as one control cluster. */
 .identity-avatar-control,
 .identity-name-control {
   display: inline-flex;
@@ -1408,7 +1329,6 @@ textarea.settings-input {
   user-select: all;
 }
 
-/* Who a connection acts as is what the row is read for; the rest of the line explains it. */
 .github-connection__login {
   color: var(--text-strong);
 }
@@ -1448,8 +1368,6 @@ textarea.settings-input {
   :is(.shell--settings, openclaw-skills-page, openclaw-cron-page) {
     --settings-control-height: var(--settings-touch-control-height);
 
-    /* The shell topbar keeps one size on every route; resizing it here shifts
-       the page when navigation enters or leaves Settings. */
     :is(button, .btn, summary, .settings-toggle):where(
       :not([role="tab"], .topbar *, .settings-segmented__btn, .oc-menu-item)
     ) {
@@ -1481,8 +1399,6 @@ textarea.settings-input {
   }
 }
 
-/* Between the phone layout and the docked sidebar, every settings page shares one gutter and
-   one column, so the title stays put from page to page. */
 @media not all and (max-width: 640px) {
   .shell--settings.shell--mobile-nav:not(.shell--floating-header) {
     .content:not(.content--custodian) {
@@ -1528,7 +1444,6 @@ textarea.settings-input {
     align-self: flex-end;
   }
 
-  /* A section with "?" keeps its small actions beside the copy instead of a line of their own. */
   .settings-section__header:has(.settings-section__copy):has(.settings-section__docs) {
     align-items: flex-start;
     flex-direction: row;
@@ -1538,7 +1453,6 @@ textarea.settings-input {
     }
   }
 
-  /* A lone icon fits beside the heading; stacking is for full-size controls. */
   .settings-section__header:has(.settings-section__copy):has(
       > .settings-section__actions > openclaw-tooltip:only-child > .refresh-button,
       > .settings-section__actions > .refresh-button:only-child
@@ -1587,10 +1501,6 @@ textarea.settings-input {
       max-width: 100%;
     }
 
-    /* Read-only rows keep label and value on one line when both fit; a longer
-       value wraps beneath its label. Rows with a description stay stacked, since
-       whether they fit would vary row by row. Plugin rows nest the value in two
-       spans. */
     .settings-row:not(
         .settings-row--stacked,
         .settings-row--stacked-on-narrow,
@@ -1617,8 +1527,6 @@ textarea.settings-input {
       }
     }
 
-    /* The help icon sits beside its label and keeps its touch target without
-       growing the header. */
     .settings-section__header:has(
       > .settings-section__actions > .settings-section__docs:only-child
     ) {
@@ -1631,7 +1539,6 @@ textarea.settings-input {
     }
 
     .settings-section__help-button {
-      /* Reserve the touch target inline so it cannot overflow or cover adjacent actions. */
       min-width: 44px;
       min-height: 44px;
       margin-block: -14px;
@@ -1661,8 +1568,6 @@ textarea.settings-input {
     }
   }
 
-  /* Keep table headers available to assistive technology while each record
-     presents its existing translated column labels beside the values. */
   .settings-table--stacked {
     display: block;
     width: 100%;
@@ -1691,7 +1596,6 @@ textarea.settings-input {
     padding: var(--space-3) var(--space-4);
   }
 
-  /* Space alone separates records: well above the gap between a record's own fields. */
   .settings-table--stacked tbody tr + tr {
     margin-top: var(--space-4);
   }
@@ -1730,27 +1634,22 @@ textarea.settings-input {
     white-space: normal;
   }
 
-  /* Stacked records flow with the page instead of scrolling inside a bounded box. */
   .data-table-container:has(> .settings-table--stacked) {
     max-height: none;
     overflow: visible;
   }
 }
 
-/* The footnote starts where the log rows' text does, at every width. */
 openclaw-approvals-page .data-table-pagination {
   border-top: 0;
   padding-inline: calc(var(--space-1) + var(--space-2));
 }
 
-/* Phone widths stack this bar and center its items. */
 openclaw-approvals-page .data-table-pagination__info {
   margin-inline-end: auto;
   text-align: start;
 }
 
-/* Approval history is a log: scan the request, its outcome and when; open one
-   entry to investigate it. Collapsed rows all share one height. */
 .approval-log {
   display: flex;
   flex-direction: column;
@@ -1790,7 +1689,6 @@ openclaw-approvals-page .data-table-pagination__info {
   white-space: nowrap;
 }
 
-/* The open row wraps the request in place instead of repeating it below. */
 [aria-expanded="true"] > .approval-log__request {
   overflow: visible;
   overflow-wrap: anywhere;
@@ -1870,7 +1768,6 @@ openclaw-approvals-page .data-table-pagination__info {
   margin: 0;
 }
 
-/* The green dot and "Always allow" already say it was allowed. */
 @container approval-log (max-width: 320px) {
   .approval-log__allowed {
     display: none;
@@ -1909,15 +1806,12 @@ openclaw-approvals-page .data-table-pagination__info {
     grid-area: 1 / 1;
   }
 
-  /* Reserve the translated empty copy while the read still says Unknown. */
   &::before {
     content: attr(data-empty-message);
     visibility: hidden;
   }
 }
 
-/* Each grant is one exact command with one action, so the whole command stays
-   visible and nothing hides behind a disclosure. */
 .standing-grants {
   display: flex;
   flex-direction: column;
@@ -1960,33 +1854,61 @@ openclaw-approvals-page .data-table-pagination__info {
 }
 
 .standing-grants__revoke {
+  display: inline-grid;
   grid-area: 1 / 2 / span 3;
   align-self: start;
+  place-items: center;
 }
 
-/* Quiet-hours details stay connected to their toggle without changing row controls. */
+.standing-grants__revoke::before,
+.standing-grants__revoke > span {
+  grid-area: 1 / 1;
+}
+
+.standing-grants__revoke::before {
+  content: attr(data-alternate-label);
+  visibility: hidden;
+}
+
+.settings-row__control > .notification-agents__trigger {
+  min-width: 0;
+  max-width: 100%;
+  min-height: var(--settings-control-height);
+  font-size: calc(13px * var(--control-ui-text-scale));
+  text-align: start;
+
+  > span {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  > svg {
+    flex: none;
+  }
+}
+
+.notification-agents__option {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  row-gap: 0;
+
+  .settings-row__title,
+  .settings-row__desc {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .settings-row__desc {
+    grid-column: 2;
+    text-align: left;
+  }
+}
+
 .quiet-hours-window .settings-row {
   padding-top: 0;
-}
-
-/* Full Settings navigation loads with the sidebar; fallback geometry stays in layout.css. */
-.settings-sidebar__esc {
-  margin-left: auto;
-  padding: 2px 6px;
-  border: 1px solid color-mix(in srgb, var(--border) 80%, transparent);
-  border-radius: var(--radius-sm);
-  background: color-mix(in srgb, var(--card) 70%, transparent);
-  color: var(--muted);
-  font-family: var(--mono);
-  font-size: calc(10px * var(--control-ui-text-scale));
-  font-weight: 550;
-  letter-spacing: 0.04em;
-  text-transform: uppercase;
-}
-
-/* Inside the drawer there is no Escape key to hint at. */
-.shell--mobile-nav .settings-sidebar__esc {
-  display: none;
 }
 
 .settings-sidebar__agent openclaw-agent-select {
@@ -1994,8 +1916,6 @@ openclaw-approvals-page .data-table-pagination__info {
   min-width: 0;
 }
 
-/* Height comes from the shared trigger (--settings-control-height); 9px plus the
-   1px border puts the avatar on the sidebar's 22px content edge. */
 .settings-sidebar__agent .agent-select__trigger {
   min-width: 0;
   padding: 0 9px;
@@ -2019,6 +1939,30 @@ openclaw-approvals-page .data-table-pagination__info {
   .settings-sidebar__agent
   .agent-select__trigger[aria-expanded="true"] {
   background: var(--bg-hover);
+}
+
+.settings-sidebar__agent--header .agent-select__trigger {
+  justify-content: flex-end;
+  gap: 4px;
+  width: 54px;
+  height: 32px;
+  min-height: 32px;
+  padding: 0 6px 0 4px;
+  border-radius: var(--radius-full);
+}
+
+.settings-sidebar__agent--header .agent-select__trigger .agent-select__avatar {
+  width: 24px;
+  height: 24px;
+}
+
+.settings-sidebar__agent--header .agent-select__trigger .agent-select__label {
+  display: none;
+}
+
+.settings-sidebar__agent--header .agent-select__trigger .agent-select__chevron {
+  margin-inline-start: 0;
+  color: var(--muted);
 }
 
 .settings-sidebar__search::after {
@@ -2062,8 +2006,6 @@ openclaw-approvals-page .data-table-pagination__info {
   min-width: 0;
   height: 32px;
   padding-block: 0;
-  /* Query text starts on the nav labels' edge (10px glyph inset + 15px glyph + 9px gap),
-     minus this field's 1px border; the end keeps room for the clear button. */
   padding-inline: 33px 34px;
   border: 1px solid color-mix(in srgb, var(--border) 88%, transparent);
   border-radius: var(--field-radius);
@@ -2088,7 +2030,6 @@ openclaw-approvals-page .data-table-pagination__info {
   box-shadow: var(--focus-ring);
 }
 
-/* Forced colors suppress the normal shadow-only focus indicator. */
 @media (forced-colors: active) {
   .settings-sidebar__search-input:focus-visible {
     outline: 2px solid Highlight;
@@ -2137,7 +2078,6 @@ openclaw-approvals-page .data-table-pagination__info {
   color: var(--navigation-selected-icon, var(--accent));
 }
 
-/* The mascot keeps its quiet resting state; line icons take their weight from the stroke. */
 .settings-sidebar__item:not(:hover, .settings-sidebar__item--active)
   .settings-sidebar__item-icon:has(openclaw-theme-brand-icon) {
   opacity: 0.72;
@@ -2174,7 +2114,6 @@ openclaw-approvals-page .data-table-pagination__info {
   background: var(--surface-selected-hover);
 }
 
-/* One selected row: the section you jumped to, not it and its page. */
 .settings-sidebar__item--active:not(:hover):has(~ .settings-sidebar__subitem--active) {
   background: transparent;
 }
@@ -2233,8 +2172,6 @@ openclaw-settings-save-indicator:empty {
   color: var(--danger);
 }
 
-/* A failed save reads top to bottom: what failed, why, then the way out. Only the
-   title carries danger; the reason stays plain text and is never behind a toggle. */
 .settings-save-indicator--failure {
   display: grid;
   justify-items: start;
@@ -2255,7 +2192,6 @@ openclaw-settings-save-indicator:empty {
   overflow-wrap: anywhere;
 }
 
-/* A retry keeps the card's shape; only its title and emphasis change. */
 .settings-save-indicator--retrying .settings-save-indicator__title {
   color: var(--muted);
   font-weight: 500;
@@ -2280,8 +2216,6 @@ openclaw-settings-save-indicator:empty {
   margin-block-start: 8px;
 }
 
-/* Grid-item z-index stacks feedback without a positioned wrapper. Compact
-   feedback shares the content cell and lets clicks through. */
 .settings-save-status {
   z-index: 1;
   grid-area: content;
@@ -2292,7 +2226,6 @@ openclaw-settings-save-indicator:empty {
   pointer-events: none;
 }
 
-/* Only failures occupy the shell’s intrinsic status row; the reason stays interactive. */
 .settings-save-status:has(.settings-save-indicator--failure) {
   grid-area: save-status;
   margin-block-start: 16px;
@@ -2321,7 +2254,6 @@ openclaw-settings-save-indicator:empty {
   pointer-events: auto;
 }
 
-/* A retry or longer reason keeps the card width. Its reason remains scrollable. */
 .settings-save-status .settings-save-indicator--failure {
   width: 360px;
   max-width: 100%;
@@ -2331,13 +2263,11 @@ openclaw-settings-save-indicator:empty {
   pointer-events: auto;
 }
 
-/* Saving and Saved swap in place without changing the pill's width. */
 .settings-save-indicator--transient {
   justify-content: center;
   min-width: calc(8ch + 24px);
 }
 
-/* Runs for CONFIG_SAVED_NOTICE_MS: the notice is already gone when it unmounts. */
 .settings-save-indicator--saved {
   animation: settings-save-saved 2s linear forwards;
 }
@@ -2359,14 +2289,30 @@ openclaw-settings-save-indicator:empty {
 }
 
 .settings-sidebar__footer .sidebar-footer-build {
+  letter-spacing: calc(0.6em - 1ch);
   margin-left: auto;
   flex-shrink: 0;
   font-variant-numeric: tabular-nums;
   color: var(--muted);
 }
 
-/* Schema forms share the workspace stylesheet on every route, including cold Channels
-   and plugin settings; a separate CSS asset only duplicates compression overhead. */
+.sidebar-footer-build__symbol {
+  display: inline-block;
+  min-inline-size: 0.6em;
+  letter-spacing: normal;
+}
+
+.sidebar-footer-build__symbol::after {
+  visibility: hidden;
+  content: attr(data-symbol);
+  font-family: ui-monospace, monospace;
+}
+
+.sidebar-footer-build__symbol > span {
+  display: inline-block;
+  inline-size: 0;
+}
+
 .cfg-collection-draft__controls {
   display: grid;
   gap: 8px;
@@ -2403,7 +2349,6 @@ openclaw-settings-save-indicator:empty {
   width: auto;
 }
 
-/* A list of plain values is one row per value: the field, then its remove button. */
 .cfg-array__item--row {
   display: flex;
   align-items: center;
@@ -2421,13 +2366,11 @@ openclaw-settings-save-indicator:empty {
     padding: 0;
   }
 
-  /* A list value is required by being in the list. */
   .settings-row__control > .settings-row__desc[aria-hidden="true"] {
     display: none;
   }
 }
 
-/* A collection's head and entry rows hold one small action, which stays beside its text. */
 @media (max-width: 640px) {
   .cfg-collection-row {
     flex-wrap: nowrap;
@@ -2441,7 +2384,6 @@ openclaw-settings-save-indicator:empty {
   }
 }
 
-/* A number and its step buttons are one control, on the input's own surface. */
 .cfg-stepper {
   display: inline-flex;
   align-items: stretch;
@@ -2483,7 +2425,6 @@ openclaw-settings-save-indicator:empty {
   margin: 0;
 }
 
-/* On a phone a number sits under its label like every other field, at the same width. */
 @media (max-width: 640px) {
   .cfg-stepper {
     width: 100%;
@@ -2514,7 +2455,8 @@ openclaw-settings-save-indicator:empty {
   background: var(--surface-hover);
 }
 
-.cfg-stepper__button:focus-visible {
+.cfg-stepper__button:focus-visible,
+.settings-tab-icon__home-screen-info:focus-visible {
   outline: 2px solid var(--ring);
   outline-offset: -2px;
 }
@@ -2534,7 +2476,6 @@ openclaw-settings-save-indicator:empty {
   opacity: 0.7;
 }
 
-/* Collapsible nested-object summary behaves like a nav row. */
 .cfg-object__summary {
   cursor: var(--cursor-action);
   list-style: none;
@@ -2549,7 +2490,6 @@ openclaw-settings-save-indicator:empty {
   background: var(--bg-hover);
 }
 
-/* A closed group on a curated page is one line; its help arrives with its settings. */
 .cfg-object--quiet:not([open]) > .cfg-object__summary .settings-row__desc {
   display: none;
 }

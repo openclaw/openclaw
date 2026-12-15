@@ -3,10 +3,10 @@ import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { awaitGateBeforeSettlement } from "../../test/helpers/promise.js";
 import {
-  createAdmittedRunOperatorAuthority,
   readRunOperatorAuthority,
   type AdmittedRunOperatorAuthority,
 } from "../agents/admitted-run-context.js";
+import { createTestOperatorAuthority } from "../agents/admitted-run-context.test-support.js";
 import { createAgentHarnessToolSurfaceRuntimeCore } from "../agents/harness/tool-surface-bridge.js";
 import * as internalSessions from "../agents/internal-session-effects.js";
 import { prepareOperatorModelPolicy } from "../agents/operator-model-policy.js";
@@ -31,6 +31,7 @@ import { defaultSessionCompanionContextReader } from "./session-companion-contex
 import { sessionCompanionHandlers } from "./session-companion-rpc.js";
 import { companionRuntimeConfig } from "./session-companion-runtime.test-support.js";
 import { createSessionCompanion } from "./session-companion.js";
+import { sharingPolicyClient } from "./session-sharing.test-utils.js";
 
 const runLoop = vi.hoisted(() =>
   vi.fn<
@@ -159,7 +160,6 @@ describe("Side chat with a published Gateway runtime", () => {
         const seededEntry = { sessionId: selected.sessionId, updatedAt: 1 };
         await patchSessionEntryCore(selected, () => seededEntry, {
           fallbackEntry: seededEntry,
-          // Prevent fixture-seed maintenance from overlapping the hydration SQL measurement.
           skipMaintenance: true,
         });
         const selectedManager = SessionManager.open(selected);
@@ -170,21 +170,19 @@ describe("Side chat with a published Gateway runtime", () => {
         });
         await waitForSessionTranscriptProjection(selected);
         const retained = selectedManager.getPersistedEntries();
-        // Admission must use committed Gateway policy, not the caller's stale config.
         const committedConfig = { ...cfg, messages: { responsePrefix: "committed" } };
         setRuntimeConfigSnapshot(committedConfig);
         await refreshPreparedModelRuntimeSnapshots(committedConfig, {
           gatewayLifecycle: true,
           catalogMode: "static",
         });
-        // Keep source-module preparation outside the RPC deadline and hydration barrier.
         await import("../agents/embedded-agent-runner/run.js");
         let connected = true;
         const invoke = async (question: string, signal?: AbortSignal) => {
           const respond = vi.fn();
           await sessionCompanionHandlers["sessions.companion.ask"]!({
             params: { agentId: "main", sessionKey: selected.sessionKey, question },
-            client: { connId: "test-connection" },
+            client: { ...sharingPolicyClient({ scopes: [] }), connId: "test-connection" },
             context: {
               sessionCompanion: companion,
               getRuntimeConfig: () => cfg,
@@ -266,10 +264,9 @@ describe("Side chat with a published Gateway runtime", () => {
           return;
         }
         const operatorAuthority = (allow: string[]) =>
-          createAdmittedRunOperatorAuthority({
+          createTestOperatorAuthority({
             profileId: "companion-reader",
             scopes: ["operator.read"],
-            assertCurrent: () => {},
             modelPolicy: prepareOperatorModelPolicy({
               cfg,
               policy: { sourceAgent: "main", allow },

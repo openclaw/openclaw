@@ -1,21 +1,35 @@
 export const AGENT_GIT_SANDBOX_BIN = "/openclaw/git-tools";
+export const AGENT_GIT_SANDBOX_SCRIPT = "/tmp/openclaw-agent-git/git";
 
-/** A PATH tool contract: local probes, shared history, and partial-clone fetches/hydration. */
-export const AGENT_GIT_SHIM = `#!/bin/sh
-shim_dir=\${0%/*}
-search_path=
-separator=
+export const RESOLVE_AGENT_GIT = `
 remaining=$PATH
 while :; do
   entry=\${remaining%%:*}
-  if [ "$entry" != "$shim_dir" ]; then
-    search_path=$search_path$separator$entry
-    separator=:
+  case $entry in (/*) ;; (*) entry=$PWD/\${entry:-.} ;; esac
+  candidate=$entry/git
+  if [ "$entry" != "$wrapper_bin" ] && [ -f "$candidate" ] && [ -x "$candidate" ]; then
+    # Reject scripts and symlinks to wrappers without executing candidates.
+    magic=$(command -p od -An -tx1 -N4 "$candidate" 2>/dev/null)
+    set -- $magic
+    case "$*" in
+      ('7f 45 4c 46'|'ce fa ed fe'|'cf fa ed fe'|'fe ed fa ce'|'fe ed fa cf'|'ca fe ba be'|'be ba fe ca'|'ca fe ba bf'|'bf ba fe ca')
+        printf '%s\\n' "$candidate"
+        exit 0 ;;
+    esac
   fi
-  case $remaining in *:*) remaining=\${remaining#*:} ;; *) break ;; esac
+  case $remaining in (*:*) remaining=\${remaining#*:} ;; (*) exit 0 ;; esac
 done
-PATH=$search_path
-export PATH
+`;
+
+export const AGENT_GIT_SHIM = `
+if [ ! -x "$git" ]; then
+  wrapper_bin=\${0%/*}
+  git=$(${RESOLVE_AGENT_GIT})
+  if [ -z "$git" ]; then
+    echo 'OpenClaw: no native Git executable found. Install Git, then retry.' >&2
+    exit 127
+  fi
+fi
 is_probe() {
   prepare_history=
   no_lazy_fetch=
@@ -26,6 +40,7 @@ is_probe() {
   unfiltered_fetch=
   fetch_filter=
   fetch_depth=
+  bundle_fetch=
   shallow_change=
   argument_count=$#
   while [ "$#" -gt 0 ]; do
@@ -42,17 +57,19 @@ is_probe() {
         fetch_remote=
         all_fetch=
         skip_value=
-        literal=
-        for arg do
+        fetch_separator=
+        while [ "$#" -gt 0 ]; do
+          arg=$1; shift
           if [ "$skip_value" = 1 ]; then skip_value=; continue; fi
-          if [ "$literal" = 1 ]; then
+          if [ -n "$fetch_separator" ]; then
             [ -n "$fetch_remote" ] || fetch_remote=$arg
             break
           fi
           case $arg in
-            --) literal=1; continue ;;
-            -j|-o|-s|-X) skip_value=1; continue ;;
-            -m) multiple_fetch=1; continue ;;
+            --|--end-of-options)
+              if [ "$command" = fetch ]; then fetch_separator=$((argument_count - $#)); fi
+              continue ;;
+            --recurse-submodules) continue ;;
             --?*)
               name=\${arg%%=*}
               for option in --depth --deepen --shallow-since --shallow-exclude --unshallow --update-shallow; do
@@ -61,14 +78,25 @@ is_probe() {
               case --filter in "$name"*) explicit_filter=1; unfiltered_fetch= ;; esac
               case --no-filter in "$name"*) explicit_filter=1; unfiltered_fetch=1 ;; esac
               case --all in "$name"*) all_fetch=1 ;; esac
-              case --no-all in "$name"*) all_fetch= ;; esac
+              case --no-all in "$name"*) all_fetch=0 ;; esac
               case --multiple in "$name"*) multiple_fetch=1 ;; esac
               case --no-multiple in "$name"*) multiple_fetch= ;; esac
               case $arg in *=*) continue ;; esac
-              for option in --upload-pack --jobs --depth --shallow-since --shallow-exclude --deepen --submodule-prefix --recurse-submodules-default --refmap --server-option --negotiation-tip --filter --strategy --strategy-option --cleanup; do
+              if [ "$command" = pull ]; then
+                case --jobs in "$name"*) continue ;; esac
+              fi
+              for option in --upload-pack --jobs --depth --shallow-since --shallow-exclude --deepen --submodule-prefix --recurse-submodules-default --refmap --server-option --negotiation-tip --negotiation-restrict --negotiation-include --filter --strategy --strategy-option --cleanup; do
                 case $option in "$name"*) skip_value=1 ;; esac
               done ;;
-            -*) ;;
+            -?*)
+              case $command in
+                fetch) flags=\${arg%%[jo]*} ;;
+                pull) flags=\${arg%%[jorsSX]*} ;;
+              esac
+              case $flags in *m*) multiple_fetch=1 ;; esac
+              case $command:\${arg#"$flags"} in
+                fetch:[jo]|pull:[osX]) skip_value=1 ;;
+              esac ;;
             *) [ -n "$fetch_remote" ] || fetch_remote=$arg ;;
           esac
         done
@@ -103,9 +131,27 @@ is_probe() {
   done
   return 1
 }
+resolve_fetch_path() {
+  local_path=
+  case $url in /*) local_path=$url ;; *)
+    case \${url%%:*} in "$url"|*/*)
+      if [ -z "$fetch_cwd" ]; then
+        if [ "$command" = pull ]; then
+          fetch_cwd=$("$git" "$@" rev-parse --show-toplevel) || return 1
+        else
+          fetch_cwd=$("$git" "$@" -c 'alias.openclaw-fetch-cwd=!pwd -P' openclaw-fetch-cwd) || return 1
+        fi
+      fi
+      local_path=$fetch_cwd/$url ;;
+    esac ;;
+  esac
+}
+is_fetch_bundle() {
+  [ -n "$local_path" ] && [ -f "$local_path" ] &&
+    "$git" "$@" bundle list-heads "$local_path" >/dev/null 2>&1
+}
 query_repository() {
   query=$1; shift
-  # Keep Git's global options (-C, -c, --git-dir, ...) on repository queries.
   tail_count=$(($# - global_count))
   prefix_count=$global_count
   while [ "$prefix_count" -gt 0 ]; do
@@ -115,86 +161,159 @@ query_repository() {
   done
   shift "$tail_count"
   case $query in
-    projection) git "$@" config --bool --get openclaw.projection 2>/dev/null ;;
+    projection) "$git" "$@" config --bool --get openclaw.projection 2>/dev/null ;;
     shared)
-      common=$(git "$@" rev-parse --path-format=absolute --git-common-dir 2>/dev/null) || return 1
+      common=$("$git" "$@" rev-parse --path-format=absolute --git-common-dir 2>/dev/null) || return 1
       for linked in "$common"/worktrees/*/gitdir; do
         if [ -f "$linked" ]; then return 0; fi
       done
       return 1 ;;
     blobless)
-      remote_settings=$(git "$@" config --get-regexp '^(remote\\..*\\.(url|promisor|partialclonefilter)|log[.]follow)$' 2>/dev/null) || return 1
+      remote_settings=$("$git" "$@" config --get-regexp '^(remote\\..*\\.(url|promisor|partialclonefilter)|core[.]sparsecheckout|extensions[.]partialclone|log[.]follow)$' 2>/dev/null) || return 1
       remote_settings="
 $remote_settings
 "
       case $remote_settings in *'.partialclonefilter blob:none
 '*) ;; *) return 1 ;; esac ;;
-    log_follow) git "$@" config --bool --get log.follow 2>/dev/null ;;
+    checkout_blobs)
+      legacy_promisor=\${remote_settings##*'
+extensions.partialclone '}
+      legacy_promisor=\${legacy_promisor%%'
+'*}
+      origin_seen= origin_filter= alternate_first=
+      while IFS= read -r setting; do
+        case $setting in
+          remote.*'.promisor '*)
+            enabled=\${setting##*'.promisor '}
+            case $enabled in
+              [Tt][Rr][Uu][Ee]|[Yy][Ee][Ss]|[Oo][Nn]) ;;
+              *) enabled=$(printf '%d' "\${enabled%[kKmMgG]}" 2>/dev/null) && [ "$enabled" != 0 ] || continue ;;
+            esac ;;
+        esac
+        case $setting in
+          core.sparsecheckout|'core.sparsecheckout '*) return 1 ;;
+          'remote.origin.partialclonefilter '*) origin_seen=1; origin_filter=\${setting#* } ;;
+          remote.origin.promisor|'remote.origin.promisor '*) origin_seen=1 ;;
+          remote./*|"remote.$legacy_promisor.partialclonefilter "*|"remote.$legacy_promisor.promisor"|"remote.$legacy_promisor.promisor "*) ;;
+          remote.*'.partialclonefilter '*|remote.*.promisor|remote.*'.promisor '*)
+            if [ -z "$origin_seen" ] || [ "$legacy_promisor" = origin ]; then alternate_first=1; fi ;;
+        esac
+      done <<EOF
+$remote_settings
+EOF
+      [ "$origin_filter" = blob:none ] && [ "$alternate_first" = 1 ] || return 1
+      changes=$(GIT_NO_LAZY_FETCH=1 GIT_ALLOW_PROTOCOL= "$git" "$@" diff-index --cached --raw --no-abbrev --no-renames --no-relative --no-ext-diff --no-textconv --no-color "\${checkout_target}^{commit}" -- 2>/dev/null) || return 1
+      printf '%s\\n' "$changes" | awk '$1 ~ /^:(100[0-7][0-7][0-7]|120000)$/ && !seen[$3]++ { print $3 }'
+      ;;
+    log_follow) "$git" "$@" config --bool --get log.follow 2>/dev/null ;;
     register_remotes)
-      remotes=$(git "$@" remote) || return 1
       fetch_cwd=
-      if [ -n "$fetch_remote" ] && [ "$multiple_fetch" != 1 ]; then
-        case "
+      bundle_remote=
+      single_remote=
+      if [ "$command" = fetch ] && [ "$explicit_filter" = 1 ] && [ -z "$fetch_remote" ] &&
+          [ -z "$all_fetch" ] && [ "$("$git" "$@" config --bool --get fetch.all)" = true ]; then
+        IFS=' .' read -r git_label version_label major minor release <<EOF
+$("$git" version)
+EOF
+        if [ "$major" -gt 2 ] || { [ "$major" = 2 ] && [ "$minor" -ge 44 ]; }; then
+          all_fetch=1
+        fi
+      fi
+      if [ -n "$fetch_remote" ] && [ "$all_fetch" != 1 ] && [ "$multiple_fetch" != 1 ] &&
+          ! "$git" "$@" config --get-all "remotes.$fetch_remote" >/dev/null 2>&1; then
+        single_remote=1
+      fi
+      if [ "$command" = fetch ] && [ "$single_remote" = 1 ]; then
+        remotes=$fetch_remote
+      else
+        remotes=$("$git" "$@" remote) || return 1
+        if [ "$single_remote" = 1 ]; then
+          case "
 $remotes
 " in *"
 $fetch_remote
 "*) ;;
-          *)
-            if ! git "$@" config --get-all "remotes.$fetch_remote" >/dev/null 2>&1; then
-              remotes="$remotes
-$fetch_remote"
-            fi ;;
-        esac
+            *) remotes="$remotes
+$fetch_remote" ;;
+          esac
+        fi
+      fi
+      if [ "$command" = fetch ] && [ "$explicit_filter" = 1 ]; then
+        if [ "$all_fetch" = 1 ]; then
+          [ -z "$fetch_remote" ] || return 0
+          skip_all=$("$git" "$@" config --bool --get-regexp '^remote\\..*\\.(skipfetchall|skipdefaultupdate)$')
+          while IFS= read -r remote; do
+            [ -n "$remote" ] || continue
+            skip=
+            while IFS= read -r setting; do
+              case $setting in
+                "remote.$remote.skipfetchall "*|"remote.$remote.skipdefaultupdate "*) skip=\${setting##* } ;;
+              esac
+            done <<EOF
+$skip_all
+EOF
+            [ "$skip" != true ] || continue
+            [ -z "$bundle_remote" ] || return 0
+            bundle_remote=$remote
+          done <<EOF
+$remotes
+EOF
+          remotes=$bundle_remote
+        elif [ -z "$fetch_remote" ]; then
+          url=$("$git" "$@" ls-remote --get-url) || return 1
+          resolve_fetch_path "$@" || return 1
+          if is_fetch_bundle "$@"; then
+            bundle_fetch=1
+            return 0
+          fi
+        elif [ "$single_remote" = 1 ]; then
+          bundle_remote=$fetch_remote
+        fi
       fi
       while IFS= read -r remote; do
         [ -n "$remote" ] || continue
-        url=$(git "$@" ls-remote --get-url "$remote") || return 1
-        case $url in /*) ;; *)
-          # A colon is an SSH separator only before the first slash.
-          case \${url%%:*} in "$url"|*/*)
-            if [ -z "$fetch_cwd" ]; then
-              if [ "$command" = pull ]; then
-                fetch_cwd=$(git "$@" rev-parse --show-toplevel) || return 1
-              else
-                # Let Git own -C, explicit gitdirs and bare-repository setup.
-                fetch_cwd=$(git "$@" -c 'alias.openclaw-fetch-cwd=!pwd -P' openclaw-fetch-cwd) || return 1
-              fi
-            fi
-            raw_url=$url
-            case $remote_settings in *"
-remote.$remote.url "*)
-              raw_url=\${remote_settings#*"
-remote.$remote.url "}
-              raw_url=\${raw_url%%"
-"*} ;;
-            esac
-            # Preserve other fetch/push URLs while anchoring the first fetch URL.
-            git "$@" config --local --fixed-value --replace-all "remote.$remote.url" "$fetch_cwd/$url" "$raw_url" || return 1 ;;
-          esac ;;
+        url=$("$git" "$@" ls-remote --get-url -- "$remote") || return 1
+        resolve_fetch_path "$@" || return 1
+        if is_fetch_bundle "$@"; then
+          [ "$remote" != "$bundle_remote" ] || bundle_fetch=1
+          continue
+        fi
+        case $remote in -*)
+          echo 'OpenClaw: prefix a repository path that starts with a dash with ./ so Git can fetch missing objects from it.' >&2
+          return 1 ;;
         esac
-        # Native multi/group selection rejects --filter; keep each remote's promises usable later.
+        if [ -n "$local_path" ] && [ "$local_path" != "$url" ]; then
+          raw_url=$url
+          case $remote_settings in *"
+remote.$remote.url "*)
+            raw_url=\${remote_settings#*"
+remote.$remote.url "}
+            raw_url=\${raw_url%%"
+"*} ;;
+          esac
+          "$git" "$@" config --local --fixed-value --replace-all "remote.$remote.url" "$local_path" "$raw_url" || return 1
+        fi
         for setting in promisor:true partialclonefilter:blob:none; do
           key=remote.$remote.\${setting%%:*}
           value=\${setting#*:}
           case $remote_settings in *"
 $key "*)
-            # Last config value wins, including command-local overrides.
             actual=\${remote_settings##*"
 $key "}
             actual=\${actual%%"
 "*}
             [ "$actual" = "$value" ] && continue ;;
           esac
-          git "$@" config --local "$key" "$value" || return 1
+          "$git" "$@" config --local "$key" "$value" || return 1
         done
       done <<EOF
 $remotes
 EOF
       ;;
-    objects) GIT_NO_LAZY_FETCH=1 GIT_ALLOW_PROTOCOL= exec git "$@" cat-file --batch-check='%(objectname) %(objecttype)' 2>/dev/null ;;
+    objects) GIT_NO_LAZY_FETCH=1 GIT_ALLOW_PROTOCOL= exec "$git" "$@" cat-file --batch-check='%(objectname) %(objecttype)' 2>/dev/null ;;
     missing_blobs)
       # Unlike cat-file on older Git, missing=print never hydrates these blob roots.
-      present=$(GIT_NO_LAZY_FETCH=1 GIT_ALLOW_PROTOCOL= git "$@" rev-list --objects --no-walk --ignore-missing --missing=print --stdin 2>/dev/null <<EOF
+      present=$(GIT_NO_LAZY_FETCH=1 GIT_ALLOW_PROTOCOL= "$git" "$@" rev-list --objects --no-walk --ignore-missing --missing=print --stdin 2>/dev/null <<EOF
 $missing
 EOF
       ) || return 1
@@ -204,7 +323,7 @@ EOF
         { seen[$1]=1 }
       '
       ;;
-    resolve) GIT_NO_LAZY_FETCH=1 GIT_ALLOW_PROTOCOL= exec git "$@" rev-parse --verify --end-of-options "$revision" 2>/dev/null ;;
+    resolve) GIT_NO_LAZY_FETCH=1 GIT_ALLOW_PROTOCOL= exec "$git" "$@" rev-parse --verify --end-of-options "$revision" 2>/dev/null ;;
     revisions)
       marker='HEAD^{commit}'
       while :; do
@@ -214,27 +333,30 @@ EOF
       while IFS= read -r expression; do set -- "$@" "$expression"; done <<EOF
 $revisions
 EOF
-      resolved=$(GIT_NO_LAZY_FETCH=1 GIT_ALLOW_PROTOCOL= git "$@" "$marker" 2>/dev/null) || return 1
+      resolved=$(GIT_NO_LAZY_FETCH=1 GIT_ALLOW_PROTOCOL= "$git" "$@" "$marker" 2>/dev/null) || return 1
       [ "\${resolved##*
 }" = "$marker" ] ;;
     revision)
       if [ -z "$revision_marker" ]; then
-        revision_format=$(git "$@" rev-parse --show-object-format 2>/dev/null) || return 1
+        revision_format=$("$git" "$@" rev-parse --show-object-format 2>/dev/null) || return 1
         case $revision_format in
           sha256) revision_marker=0000000000000000000000000000000000000000000000000000000000000000 ;;
           *) revision_marker=0000000000000000000000000000000000000000 ;;
         esac
       fi
-      resolved=$(GIT_NO_LAZY_FETCH=1 GIT_ALLOW_PROTOCOL= git "$@" rev-parse --revs-only --no-flags --end-of-options "$revision" "$revision_marker" 2>/dev/null) || return 1
+      resolved=$(GIT_NO_LAZY_FETCH=1 GIT_ALLOW_PROTOCOL= "$git" "$@" rev-parse --revs-only --no-flags --end-of-options "$revision" "$revision_marker" 2>/dev/null) || return 1
       # A path consumes the marker too; a valid revision leaves it as the last ID.
       [ "\${resolved##*
 }" = "$revision_marker" ] ;;
-    fetch|fetch_blobs)
-      negotiation=consecutive
+    fetch|fetch_blobs|fetch_checkout_blobs)
       # A have commit implies its blobs exist. For known missing blobs that can
       # suppress explicit wants; blob-only roots need no history negotiation.
-      [ "$query" != fetch_blobs ] || negotiation=noop
-      GIT_NO_LAZY_FETCH=1 git "$@" -c fetch.negotiationAlgorithm=$negotiation fetch --quiet --filter=blob:none --no-tags --no-write-fetch-head --no-auto-maintenance --recurse-submodules=no origin --stdin <<EOF
+      case $query in
+        fetch) set -- "$@" -c fetch.negotiationAlgorithm=consecutive fetch --filter=blob:none ;;
+        fetch_blobs) set -- "$@" -c fetch.negotiationAlgorithm=noop fetch --filter=blob:none ;;
+        fetch_checkout_blobs) set -- "$@" fetch --refetch --no-prune --no-prune-tags --no-write-commit-graph --refmap= ;;
+      esac
+      GIT_NO_LAZY_FETCH=1 "$git" "$@" --quiet --no-tags --no-write-fetch-head --no-auto-maintenance --recurse-submodules=no origin --stdin <<EOF
 $missing
 EOF
       ;;
@@ -246,7 +368,7 @@ EOF
         grep) set -- "$@" rev-list --objects --no-walk --missing=print ;;
         diff) set -- "$@" diff ;;
         log) set -- "$@" log ;;
-        blame) set -- "$@" -c log.follow=false log -m --root ;;
+        blame) set -- "$@" -c log.follow=false log -m --root --remove-empty ;;
         *) set -- "$@" log -m ;;
       esac
       while IFS= read -r arg; do [ -z "$arg" ] || set -- "$@" "$arg"; done <<EOF
@@ -260,7 +382,23 @@ EOF
       while IFS= read -r arg; do [ -z "$arg" ] || set -- "$@" "$arg"; done <<EOF
 $blob_paths
 EOF
-      { GIT_NO_LAZY_FETCH=1 GIT_ALLOW_PROTOCOL= git "$@" 2>/dev/null && echo complete; } | LC_ALL=C awk -v query="$query" '
+      (
+        set -- "$git" "$@"
+        if [ "$blob_verb" = blame ]; then
+          # Sparse history can consume the budget before Git emits a raw record.
+          remaining=$((blame_deadline - $(command -p date +%s)))
+          [ "$remaining" -gt 0 ] || exit 1
+          if [ -n "$blame_timeout" ]; then
+            set -- "$blame_timeout" -k 1 "$remaining" "$@"
+          else
+            cpu_limit=$(ulimit -S -t)
+            if [ "$cpu_limit" = unlimited ] || [ "$cpu_limit" -gt "$remaining" ]; then
+              ulimit -S -t "$remaining" || exit 1
+            fi
+          fi
+        fi
+        GIT_NO_LAZY_FETCH=1 GIT_ALLOW_PROTOCOL= "$@" 2>/dev/null && echo complete
+      ) | LC_ALL=C awk -v query="$query" '
         function add(oid, mode) {
           if (mode == "160000" || oid ~ /^0+$/ || seen[oid]++) return
           if (++count > 2048 || (bytes += length(oid) + 1) > 131072) exit
@@ -414,6 +552,8 @@ log.follow'*)
   [ "$blob_verb" = show ] || prepared_blobs=1
   (
     if [ "$blob_verb" = blame ]; then
+      blame_deadline=$(($(command -p date +%s) + 5))
+      blame_timeout=$(command -p -v timeout)
       # Rename detection needs content. Follow deleted-path candidates in the
       # same commits offline first, including earlier names across rename chains.
       while :; do
@@ -563,7 +703,10 @@ $oid"
 $objects
 EOF
   [ -n "$missing" ] || return 0
-  query_repository fetch "$@" && return 0
+  if query_repository fetch "$@"; then
+    case $verb in checkout|switch) prepare_checkout_blobs "$@" ;; esac
+    return 0
+  fi
   echo 'OpenClaw: could not fetch the requested object from origin with history negotiation; command not run. Fetch it explicitly from the remote that owns it, then retry.' >&2
   return 1
 }
@@ -595,6 +738,21 @@ EOF
 $expressions
 EOF
 }
+prepare_checkout_blobs() {
+  [ -z "\${GIT_NO_LAZY_FETCH:-}" ] || return 0
+  checkout_target=$(
+    shift "$global_count"
+    [ "$#" = 3 ] || exit 1
+    case $1:$2 in (checkout:--detach|switch:--detach|switch:-d) ;; (*) exit 1 ;; esac
+    [ "$3" = "$missing" ] || exit 1
+    printf '%s\\n' "$missing"
+  ) || return 0
+  missing=$(query_repository checkout_blobs "$@") || return 0
+  [ -n "$missing" ] || return 0
+  missing=$(query_repository missing_blobs "$@") || return 0
+  [ -n "$missing" ] || return 0
+  query_repository fetch_checkout_blobs "$@" 2>/dev/null || :
+}
 check_shared_shallow() {
   # Both the primary checkout and its linked worktrees share this shallow file.
   if query_repository shared "$@"; then
@@ -624,7 +782,7 @@ if ! is_probe "$@"; then
     prepare_commits "$@" || exit 2
     case $verb in log|blame|show|diff|grep) prepare_blobs "$@" ;; esac
     if [ "$prepared_blobs" = 1 ]; then
-      GIT_NO_LAZY_FETCH=1 GIT_ALLOW_PROTOCOL= git "$@"
+      GIT_NO_LAZY_FETCH=1 GIT_ALLOW_PROTOCOL= "$git" "$@"
       result=$?
       [ "$result" = 0 ] && exit 0
       [ "$blob_verb" = grep ] && [ "$result" = 1 ] && exit 1
@@ -636,24 +794,28 @@ if ! is_probe "$@"; then
   if [ "$shallow_change" = 1 ] || [ -n "$fetch_depth" ]; then
     check_shared_shallow "$@" || exit 2
   fi
-  if [ -n "$fetch_filter$fetch_depth" ]; then
-    # Native Git owns promisor registration; only standalone projections get a depth cap.
-    tail_count=$(($# - global_count - 1))
+  if [ -n "$fetch_filter$fetch_depth$bundle_fetch" ]; then
     prefix_count=$((global_count + 1))
+    if [ "$bundle_fetch" = 1 ]; then
+      prefix_count=$#
+      [ -z "$fetch_separator" ] || prefix_count=$((fetch_separator - 1))
+    fi
+    tail_count=$(($# - prefix_count))
     while [ "$prefix_count" -gt 0 ]; do
       set -- "$@" "$1"; shift; prefix_count=$((prefix_count - 1))
     done
     [ -z "$fetch_filter" ] || set -- "$@" "--filter=$fetch_filter"
     [ -z "$fetch_depth" ] || set -- "$@" "--depth=$fetch_depth"
+    [ "$bundle_fetch" != 1 ] || set -- "$@" --no-filter
     while [ "$tail_count" -gt 0 ]; do
       set -- "$@" "$1"; shift; tail_count=$((tail_count - 1))
     done
-    exec git "$@"
+    exec "$git" "$@"
   fi
-  exec git "$@"
+  exec "$git" "$@"
 fi
 # Older Git ignores GIT_NO_LAZY_FETCH; transport denial still keeps probes offline.
-GIT_NO_LAZY_FETCH=1 GIT_ALLOW_PROTOCOL= git "$@"
+GIT_NO_LAZY_FETCH=1 GIT_ALLOW_PROTOCOL= "$git" "$@"
 result=$?
 if [ "$result" -ne 0 ] && { [ "$result" -ne 1 ] || [ "$probe_kind" != ancestor ]; }; then
   echo 'OpenClaw: Git probe ran offline. If the commit is missing, fetch explicitly with a known local common tip: git fetch origin <sha> --negotiation-tip=origin/main; or use gh api repos/<owner>/<repo>/commits/<sha> (compare/<base>...<head> for ancestry). Then retry. Content reads such as git show still hydrate blobs normally.' >&2
