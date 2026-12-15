@@ -498,26 +498,32 @@ export function recoverResponsesHistory(
   original: ResponsesContinuationRequest["input"],
   rebuilt: ResponsesContinuationRequest,
   reanchored: boolean,
+  baselineLength: number | undefined,
 ) {
   const input = rebuilt.input;
   if (!Array.isArray(original) || !Array.isArray(input) || !Array.isArray(previous.input)) {
     return rebuilt;
   }
-  const currentUser = hasUserRole(original.at(-1)) && hasUserRole(input.at(-1));
-  const end = currentUser ? -1 : undefined;
-  const history = original.slice(0, end);
-  const retry = input.slice(0, end);
-  let baseline = previous.input.slice(0, end);
-  if (currentUser && isConfigurationUpdate(baseline.at(-1))) {
-    baseline.pop();
+  let baseline = previous.input.slice(0, baselineLength);
+  const historyLength = baseline.filter((item) => !isConfigurationUpdate(item)).length;
+  let history = original.slice(0, historyLength);
+  if (reanchored) {
+    history = history.filter((item) => item.type !== "reasoning");
+    baseline = baseline.filter((item) => item.type !== "reasoning");
+  }
+  const retry = input.slice(0, history.length);
+  if (
+    original.slice(historyLength).some(hasUserRole) &&
+    !input.slice(retry.length).some(hasUserRole)
+  ) {
+    return rebuilt;
   }
   if (reanchored) {
-    const prior = normalizeContinuationHistory(history.filter((item) => item.type !== "reasoning"));
+    const prior = normalizeContinuationHistory(history);
     const next = normalizeContinuationHistory(retry);
     if (!prior || !next || !equalContinuationHistory(next, prior)) {
       return rebuilt;
     }
-    baseline = baseline.filter((item) => item.type !== "reasoning");
   } else if (!jsonValuesEqual(history, retry)) {
     return rebuilt;
   }
@@ -587,6 +593,7 @@ export function resolveResponsesContinuationRequest(
 ): {
   request: ResponsesContinuationRequest;
   fullRequest?: ResponsesContinuationRequest;
+  baselineLength?: number;
   continuationStatus: ResponsesContinuationStatus;
 } {
   if (!continuation) {
@@ -726,6 +733,7 @@ export function resolveResponsesContinuationRequest(
       input: restoredResponseInput,
     },
     ...(prepared !== request ? { fullRequest: prepared } : {}),
+    baselineLength,
     continuationStatus: "continued",
   };
 }
@@ -1115,6 +1123,7 @@ export function claimOpenAIResponsesHttpContinuation(
   return {
     request: continuationRequest,
     fullRequest,
+    baselineLength: resolved.baselineLength,
     commit: (
       effectiveRequest: ResponsesContinuationRequest,
       response: ContinuationResponse,

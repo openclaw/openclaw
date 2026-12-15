@@ -324,6 +324,7 @@ function createResponsesTransportExecutor(config: {
         });
         const originalInput = params.input;
         let fullHistory: ResponsesContinuationRequest | undefined;
+        let baselineLength: number | undefined;
         if (
           httpContinuationEligible &&
           (params.store === true || supportsResponsesReasoningUpdate(params)) &&
@@ -343,6 +344,7 @@ function createResponsesTransportExecutor(config: {
               restoreRequest,
             });
             fullHistory = continuationClaim?.fullRequest;
+            baselineLength = continuationClaim?.baselineLength;
             // SAFETY: Restoration preserves SDK parameters and adds validated reasoning input controls.
             params = (continuationClaim?.fullRequest ?? restoreRequest()) as typeof params;
           } else if (source) {
@@ -352,6 +354,7 @@ function createResponsesTransportExecutor(config: {
               request,
             });
             fullHistory = chained?.fullRequest;
+            baselineLength = chained?.baselineLength;
             // SAFETY: Continuation keeps SDK parameters and replaces input with the validated delta.
             params = (chained?.request ?? params) as typeof params;
           }
@@ -397,6 +400,7 @@ function createResponsesTransportExecutor(config: {
                 originalInput,
                 rebuilt,
                 Boolean(mode),
+                baselineLength,
               ) as typeof rebuilt)
             : rebuilt;
         };
@@ -519,6 +523,7 @@ function createResponsesTransportExecutor(config: {
             finishWebSocket = websocket.finish;
             requestedTier = websocket.request.service_tier;
             fullHistory = websocket.fullRequest;
+            baselineLength = websocket.baselineLength;
             recordResponsesInputReplay(output, websocket.inputReplay);
             observePrompt?.(websocket.request, {
               egress: "responses-websocket",

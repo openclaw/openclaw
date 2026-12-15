@@ -73,6 +73,7 @@ type OpenAIResponsesWebSocketStream = {
   stream: AsyncIterable<unknown>;
   request: ResponsesContinuationRequest;
   fullRequest: ResponsesContinuationRequest;
+  baselineLength?: number;
   reusedConnection: boolean;
   continuationStatus: ResponsesContinuationStatus | "socket_not_cached";
   inputReplay?: ResponsesInputReplay;
@@ -652,6 +653,7 @@ export function createOpenAIResponsesWebSocketStream(params: {
     stream,
     request: prepared.request,
     fullRequest: prepared.fullRequest ?? fullRequest,
+    baselineLength: prepared.baselineLength,
     reusedConnection: lease.reusedConnection,
     continuationStatus: prepared.continuationStatus,
     inputReplay,

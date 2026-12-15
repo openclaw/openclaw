@@ -1627,6 +1627,14 @@ describe("native OpenAI Responses SSE continuation", () => {
     for (const host of ["alpha", "beta", "beta"]) {
       const systemPrompt = `Shared instructions.${SYSTEM_PROMPT_RELOCATABLE_BOUNDARY}Runtime: host=${host}${SYSTEM_PROMPT_RELOCATABLE_BOUNDARY_END}`;
       messages.push(userMessage("question", messages.length + 1));
+      if (messages.length === 5) {
+        messages.push({
+          role: "user",
+          content: "OpenClaw runtime context:\ncurrent facts",
+          runtimeContext: {},
+          timestamp: 6,
+        });
+      }
       const answer = await run(
         { messages, systemPrompt },
         {
@@ -1655,6 +1663,10 @@ describe("native OpenAI Responses SSE continuation", () => {
         { role: "assistant" },
         { type: "configuration_update", reasoning: { effort: "medium" } },
         { role: "user" },
+        {
+          role: expect.stringMatching(/^(developer|system)$/),
+          content: [{ text: expect.stringContaining("current facts") }],
+        },
       ],
     });
   });
