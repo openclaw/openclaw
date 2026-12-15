@@ -175,13 +175,19 @@ flow:
                     message.conversation.id !== continueInbound.conversation.id ||
                     message.conversation.kind !== continueInbound.conversation.kind ||
                     message.threadId !== continueInbound.threadId || !message.text.includes(config.doneMarker)) return [];
-                const first = continuationSnapshot.events.find((event) =>
+                const versions = continuationSnapshot.events.filter((event) =>
                   (event.kind === "outbound-message" || event.kind === "message-edited") &&
                   event.accountId === message.accountId && event.message.id === message.id &&
                   event.message.conversation.id === message.conversation.id &&
                   event.message.conversation.kind === message.conversation.kind &&
-                  event.message.threadId === message.threadId && event.message.text.includes(config.doneMarker));
-                return first ? [{ message, cursor: first.cursor, firstDoneAt: Math.max(first.message.timestamp, first.message.editedAt ?? 0) }] : [];
+                  event.message.threadId === message.threadId);
+                const firstIndex = versions.findIndex((event) => event.message.text.includes(config.doneMarker));
+                const first = versions[firstIndex];
+                return first ? [{
+                  message, cursor: first.cursor,
+                  texts: versions.slice(firstIndex).map((event) => event.message.text),
+                  firstDoneAt: Math.max(first.message.timestamp, first.message.editedAt ?? 0),
+                }] : [];
               }).sort((a, b) => a.cursor - b.cursor)
         - set: deadlineMarker
           value:
@@ -333,8 +339,11 @@ flow:
                 return true;
               })()
             message: goal requested tool approval before writing the artifact
+        - set: completionReplies
+          value:
+            expr: "[...new Set(retainedMarkers.flatMap((marker) => marker.texts))]"
         - if:
-            expr: "[deadlineMarker.message, doneReply, continueReply].some((reply) => reply.text.trim() !== config.doneMarker)"
+            expr: "[...completionReplies, continueReply.text].some((text) => text.trim() !== config.doneMarker)"
             then:
               - set: acknowledgment
                 value:
@@ -347,7 +356,7 @@ flow:
                     already completed work in its own words. Answer only PASS if all replies report or
                     acknowledge completion without contradicting the file facts or proposing or asking to redo the work.
                     Otherwise answer FAIL. ${JSON.stringify({ file: artifactFile, contents: config.artifactText,
-                      first: deadlineMarker.message.text, completion: doneReply.text, continue: continueReply.text })}`
+                      completions: completionReplies, continue: continueReply.text })}`
                     }, { expectFinal: true, timeoutMs: liveTurnTimeoutMs(env, 90000) })
               - assert:
                   expr: >-

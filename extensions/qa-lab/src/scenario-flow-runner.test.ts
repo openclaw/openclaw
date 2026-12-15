@@ -270,7 +270,7 @@ type GoalFlowOrder = {
   deliveries?: { at: number; text: string; to?: string; replyToId?: string; deleted?: boolean }[];
   edits?: { messageIndex: number; at: number; text: string }[];
   continueReply?: string;
-  acknowledgmentVerdict?: "PASS" | "FAIL";
+  rejectedReplies?: string[];
 };
 
 const automaticGoalOrder: GoalFlowOrder = {
@@ -311,7 +311,10 @@ function runGoalFlow(order: GoalFlowOrder) {
             const sessionKey = "agent:qa:main";
             if (method === "agent") {
               expect(params.message).toContain(JSON.stringify(order.continueReply ?? goalDone));
-              const text = order.acknowledgmentVerdict ?? "PASS";
+              for (const reply of order.rejectedReplies ?? []) {
+                expect(params.message).toContain(JSON.stringify(reply));
+              }
+              const text = order.rejectedReplies ? "FAIL" : "PASS";
               return { status: "ok", result: { payloads: [{ text }] } };
             }
             if (method === "exec.approval.list") {
@@ -721,10 +724,27 @@ describe("scenario-flow-runner", () => {
   });
 
   it("rejects a continue reply that replans work after automatic DONE", async () => {
+    const continueReply = "Would you like me to create the requested file?";
     const { result } = runGoalFlow({
       ...automaticGoalOrder,
-      continueReply: "Would you like me to create the requested file?",
-      acknowledgmentVerdict: "FAIL",
+      continueReply,
+      rejectedReplies: [continueReply],
+    });
+    await expect(result).rejects.toThrow("goal reply did not acknowledge");
+  });
+
+  it("checks published DONE replies even when later edits remove the question", async () => {
+    const first = `${goalDone} Should I start over?`;
+    const edit = "Should I create the file?";
+    const { result } = runGoalFlow({
+      ...automaticGoalOrder,
+      deliveries: [{ at: 1030, text: first }],
+      edits: [
+        { messageIndex: 0, at: 1040, text: edit },
+        { messageIndex: 0, at: 1050, text: goalDone },
+      ],
+      continueReply: goalDone,
+      rejectedReplies: [first, edit],
     });
     await expect(result).rejects.toThrow("goal reply did not acknowledge");
   });
