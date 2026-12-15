@@ -77,6 +77,15 @@ describe("session menu", () => {
     },
   );
 
+  it("keeps an archived subsession in place until restored", async () => {
+    const { menu } = await actionMenu({
+      session: { target: { key: "agent:main:dashboard:child" }, isChild: true, archived: true },
+    });
+    expect(menu.textContent).toContain("Restore");
+    expect(menu.textContent).not.toContain("Move to top level");
+    expect(menu.textContent).not.toContain("Move under session");
+  });
+
   it("updates a mounted menu when the locale changes", async () => {
     await i18n.setLocale("en");
     onTestFinished(() => i18n.setLocale("en"));

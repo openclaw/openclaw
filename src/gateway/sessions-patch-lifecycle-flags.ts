@@ -82,6 +82,12 @@ export function applySessionPatchLifecycleFlags(params: {
   archivedBy?: SessionEntry["archivedBy"];
 }): ErrorShape | undefined {
   const { patch, next, existingEntry, storeKey, now, archivedBy } = params;
+  if (
+    (patch.sidebarParentKey !== undefined || patch.sidebarRoot !== undefined) &&
+    (next.archivedAt !== undefined || patch.archived === true)
+  ) {
+    return invalid("Restore the session before moving it.").error;
+  }
   if (patch.sidebarParentKey !== undefined) {
     if (!isPersistentSidebarSession(params.cfg, storeKey, next)) {
       return invalid("Only active persistent sessions can be moved.").error;

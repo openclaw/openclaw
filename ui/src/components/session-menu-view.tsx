@@ -458,7 +458,7 @@ export function useSessionMenuEntries(
             }),
           ]
         : []),
-      ...(!batch() && state.session.isChild
+      ...(!actions.actionExtraDisabled("move-to-top-level")
         ? [
             item({
               kind: "move-to-top-level",

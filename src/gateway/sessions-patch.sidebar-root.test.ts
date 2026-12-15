@@ -63,6 +63,12 @@ describe("persistent sidebar roots", () => {
   });
 
   test.each<[string, Partial<SessionEntry>, Partial<SessionsPatchParams>, string]>([
+    [
+      key,
+      { archivedAt: 1, sidebarParentKey: "agent:main:dashboard:chosen" },
+      {},
+      "Restore the session before moving it",
+    ],
     ["agent:main:subagent:hidden", {}, {}, "cannot promote a hidden subagent run"],
     [key, { sessionId: "" }, {}, "session not found"],
     [key, {}, { expectedSessionId: undefined }, "expectedSessionId required"],

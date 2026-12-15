@@ -204,7 +204,7 @@ export class SessionMenuActions {
           })
         );
       case "move-to-top-level":
-        return batch || !session.isChild;
+        return batch || session.archived === true || !session.isChild;
       case "toggle-archived":
         return session.archiving === true || (!batch && !session.archived && !state.archiveAllowed);
       case "delete":
