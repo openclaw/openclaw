@@ -1,14 +1,3 @@
-/**
- * Real Gateway/Code Mode failure and queued-follow-up proof using a loopback provider.
- * Build first. Run unchanged arms for A/A, then alternate baseline/candidate builds:
- * node --import ./scripts/tsx.mjs scripts/perf/code-mode-failure-gateway-measure.ts \
- *   --state-dir <owned-new-directory> --output <report.json> --entry <dist/entry.js>
- * --full seeds 5,000 sessions, 12 GiB of synthetic text plus indexes, and 62,000 files.
- * --reuse reopens only this harness's marked fixture. --allocation samples separately.
- * The mock caps baseline work at eight failing cells; candidate should stop after three.
- * --reply-initialization --hold-ms 3000 instead queues a command-bearing message
- * before reply preparation, records missing queue publication, and reconnects while held.
- */
 import assert from "node:assert/strict";
 import { spawn, type ChildProcess } from "node:child_process";
 import { randomUUID, createHash } from "node:crypto";

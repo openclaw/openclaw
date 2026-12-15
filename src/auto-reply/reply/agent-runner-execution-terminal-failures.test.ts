@@ -86,11 +86,14 @@ async function finalPayload(params: Parameters<typeof runTurn>[0] = {}) {
 it.each([
   { reason: "billing", message: "Insufficient credits", visible: /billing|credit|balance/i },
   { reason: "auth", message: "Invalid API key", visible: /sign in/i },
-  { reason: "context_overflow", message: "Context window exceeded", visible: /context overflow/i },
+  {
+    reason: "context_overflow",
+    message: "Context window exceeded",
+    visible: /more information than the model can accept at once/i,
+  },
 ] as const)("delivers a steered internal run's rejected $reason failure", async (failure) => {
   const { replyOperation } = createMockReplyOperation();
   state.runEmbeddedAgentMock.mockImplementationOnce(async () => {
-    // The person's message joins the automatic run, then the provider rejects it.
     markReplyOperationUserReplyAccepted(replyOperation, "result-required");
     throw new FailoverError(failure.message, { reason: failure.reason });
   });
@@ -146,6 +149,45 @@ it.each([
     ]);
   },
 );
+
+it("records a started harness failure's own explanation in chat history", async () => {
+  await withOpenClawTestState({ scenario: "minimal" }, async () => {
+    setRuntimeConfigSnapshot({});
+    await seed();
+    const notice = "Fixture ACP could not complete this turn because permission was not granted.";
+    state.runWithModelFallbackMock.mockResolvedValueOnce({
+      result: {
+        payloads: [
+          {
+            text: `${notice} Note: some tool actions may have already been executed.`,
+            isError: true,
+          },
+        ],
+        meta: { error: { kind: "incomplete_turn", message: "internal harness detail", notice } },
+      },
+      provider: "acp-fixture",
+      model: "fixture-model",
+      attempts: [],
+    });
+    const result = await runRawTurn({
+      ...createRunAgentTurnParams(createFollowupRun(target)),
+      sessionKey: target.sessionKey,
+    });
+    const [terminal] = terminalEvents(result.runId);
+    assert(terminal);
+    await patchSessionEntryCore(target, () => ({
+      lifecycleRunId: result.runId,
+      activeWriterRunId: result.runId,
+    }));
+    await persistGatewaySessionLifecycleEvent({ ...target, event: { ...terminal, ts: 2_000 } });
+    const history = projectChatDisplayMessages(
+      await readSessionMessagesAsync(target, { mode: "full", reason: "started harness failure" }),
+    );
+    expect(history.at(-1)).toMatchObject({
+      openclawRunError: { runId: result.runId, summary: notice },
+    });
+  });
+});
 
 it("records a revoked queued request for the owner without channel delivery", async () => {
   await withOpenClawTestState({ scenario: "minimal" }, async () => {
@@ -293,7 +335,6 @@ it.each([
 );
 
 it("keeps the provider reset hint when the chain summary exceeds the length guard", async () => {
-  // Ordinary provider text must survive the length guard that rejects raw HTML/JSON.
   const hint = "You've hit your session limit \u00b7 resets 6:20pm (Europe/London)";
   const message =
     `All models failed (3): anthropic/claude-opus-5: ${hint} (unknown) | ` +
@@ -359,7 +400,6 @@ it("quietly cancels when restart admission refuses an active turn", async () => 
       provider: "openai",
       model: "fixture",
     });
-    // The admission fence closes before the shutdown owner aborts the turn.
     markGatewayRestartDraining();
     throw new GatewayDrainingError();
   });
@@ -402,7 +442,6 @@ it.each([
   const continueStalledTurn = vi.fn(() => continuing);
   const runState: ReplyOperationRunState = {
     continueStalledTurn,
-    // The queued continuation retains the original invocation's options.
     ...(!continuing
       ? { replyCompletion: { expectation: "required" as const, outcome: "pending" as const } }
       : {}),
@@ -624,18 +663,28 @@ it("surfaces Codex app-server bridge failures instead of generic copy", async ()
   expect(payload.text).toContain("hasn't confirmed whether the task finished");
 });
 
-it("forwards sanitized generic errors on external chat channels when verbose is on", async () => {
-  state.runEmbeddedAgentMock.mockRejectedValueOnce(
-    new Error("INVALID_ARGUMENT: some other failure"),
-  );
+it.each(["off", "on", "full", "control-ui"] as const)(
+  "keeps unclassified failure detail separate and verbose-gated (%s)",
+  async (surface) => {
+    const controlUi = surface === "control-ui";
+    state.isInternalMessageChannelMock.mockReturnValue(controlUi);
+    state.runEmbeddedAgentMock.mockRejectedValueOnce(
+      new Error("INVALID_ARGUMENT: synthetic model failure\n  with more detail"),
+    );
 
-  const payload = await finalPayload({
-    ...createRunAgentTurnParams(createFollowupRun()),
-    opts: {},
-    resolvedVerboseLevel: "on",
-  });
+    const channel = controlUi ? "webchat" : "matrix";
+    const payload = await finalPayload({
+      sessionCtx: { Provider: channel, Surface: channel, ChatType: "direct", MessageSid: "msg" },
+      resolvedVerboseLevel: controlUi ? "full" : surface,
+    });
 
-  expect(payload.text).toBe(
-    "⚠️ Agent failed before reply: INVALID_ARGUMENT: some other failure. Please try again, or use /new to start a fresh session.",
-  );
-});
+    expect(payload.isError).toBe(true);
+    expect(payload.text).toBe(
+      controlUi
+        ? "⚠️ OpenClaw couldn't finish this reply. Check the conversation before trying again. For details, open Settings → Logs in the OpenClaw app or run `openclaw logs --follow` in your terminal."
+        : surface === "off"
+          ? GENERIC_RUN_FAILURE_TEXT
+          : "⚠️ OpenClaw couldn’t finish this reply. Check the conversation before trying again.\n\nError details: INVALID_ARGUMENT: synthetic model failure with more detail",
+    );
+  },
+);

@@ -32,11 +32,9 @@ export function pinSqliteSessionReceiptDeletionDatabase(
   if (memory) {
     return { memory };
   }
-  // Explicit native maintenance may not select a regular file.
   if (!supportsOpenClawAgentDatabaseExecution(databaseOptions)) {
     return undefined;
   }
-  // File custody survives native maintenance closing and revoking the captured execution.
   return {
     databaseOptions,
     database: readDatabasePathIdentitySync(resolveOpenClawAgentSqlitePath(databaseOptions)),
@@ -134,7 +132,6 @@ export async function prepareSqliteSessionReceiptDeletions(
         }
         const { databaseOptions, database } = source;
         const { withSessionStoreReaderInWorker } = await import("./session-entry-read-runtime.js");
-        // Read the database this deletion wrote; legacy rows can carry another agent's key.
         const readScope = {
           agentId: databaseOptions.agentId,
           defaultAgentId: databaseOptions.agentId,
@@ -164,8 +161,6 @@ export async function prepareSqliteSessionReceiptDeletions(
           { logical: { assertCurrent: assertSourceCurrent }, dataOnly: true },
         );
       };
-      // Receipt selection is generation-precise; unlike workspaces, it needs no source binding
-      // or transaction-held session absence admission after the post-run presence check.
       assertSourceCurrent();
       const present = await readPresentKeys();
       for (const settle of receiptDeletions) {

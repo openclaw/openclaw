@@ -98,8 +98,6 @@ it("dismisses the tooltip first with the composer listener registered before or 
   await tooltip.updateComplete;
   const dismissInvocations = dismissalSpy(composer);
 
-  // First opening precedes the composer's one-time listener installation.
-  // Reopening registers the tooltip after that same composer listener.
   for (let opening = 0; opening < 2; opening += 1) {
     picker.open = true;
     picker.dispatchEvent(new Event("toggle"));
@@ -154,7 +152,6 @@ it("leaves Escape to an open native modal before dismissing retained invocations
   expect(escape(dialog).defaultPrevented).toBe(false);
   expect(dismissInvocations).not.toHaveBeenCalled();
 
-  // jsdom does not synthesize the native cancel event from Escape.
   const hidden = afterModalHidden(modal);
   dialog.dispatchEvent(new Event("cancel", { cancelable: true }));
   await hidden;

@@ -449,7 +449,6 @@ suite.define(() => {
         await search.press("Escape");
         await polledAttribute(picker, "open").toBeNull();
         await trigger.click();
-        // A browsed provider without the selected model never survives closing.
         await polledVisible(alpha).toBe(true);
         expect(await openai.getAttribute("aria-selected")).toBe("true");
         expect(await search.inputValue()).toBe("");
@@ -457,7 +456,6 @@ suite.define(() => {
         if (width === 1280) {
           const highlighted = await search.getAttribute("aria-activedescendant");
           expect(highlighted).toBeTruthy();
-          // Keep app-level key ownership and RPC admission alongside the component matrix.
           for (const composition of ["active", "keyCode229"]) {
             for (const key of ["Enter", "Escape"]) {
               const label = `${composition} ${key}`;

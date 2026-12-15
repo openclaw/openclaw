@@ -1,7 +1,7 @@
 import { redactSensitiveText } from "../logging/redact.js";
 import type { Trial } from "../update/store.js";
 import { getUpdateRunAsync } from "./update-run-reader.js";
-import type { UpdateRunRecord } from "./update-run-record.js";
+import { UPDATE_RESTART_WAIT_STEP, type UpdateRunRecord } from "./update-run-record.js";
 import {
   finishUpdateRunAsync,
   recordUpdateRunPhaseAsync,
@@ -9,7 +9,14 @@ import {
   recordUpdateRunVerificationAsync,
 } from "./update-run-write.async.js";
 
-/** A saved trial proves its historical outcome; only readiness supplies live verification. */
+export async function recordUpdateRestartFence(runId: string, fenceAtMs: number): Promise<void> {
+  await recordUpdateRunStepAsync(runId, {
+    step: UPDATE_RESTART_WAIT_STEP,
+    status: "completed",
+    endedAtMs: Math.round(fenceAtMs),
+  }).catch(() => undefined);
+}
+
 export async function settleTrialHistory(
   trial: Trial | null,
   verification?: UpdateRunRecord["verification"],
@@ -20,8 +27,6 @@ export async function settleTrialHistory(
   }
   const record = await getUpdateRunAsync(trial.runId, { env });
   if (record?.status !== "running") {
-    // Preparation can finish history before this Gateway reaches readiness.
-    // Preserve that outcome while recording the serving process's own observation.
     if (record && verification) {
       return recordUpdateRunVerificationAsync(trial.runId, verification, { env });
     }
@@ -29,16 +34,20 @@ export async function settleTrialHistory(
   }
   const outcome = trial.outcome;
   const succeeded = outcome.status === "succeeded";
-  // The trial file is read from disk; a malformed mark must not refuse the outcome.
+  // Older Gateways record no restart fence; fall back to the launcher's measurement.
+  const fenceAtMs = record.steps.find((step) => step.step === UPDATE_RESTART_WAIT_STEP)?.endedAtMs;
   const downtimeMs =
     typeof outcome.downtimeMs === "number" &&
     Number.isSafeInteger(outcome.downtimeMs) &&
     outcome.downtimeMs >= 0
       ? outcome.downtimeMs
       : undefined;
-  // The launcher restarted the Gateway for this trial, whatever its outcome. Its marks place
-  // the restart from the old Gateway's exit to the new one's ready; settlement can come later.
-  const restartedAtMs = downtimeMs === undefined ? undefined : outcome.at - downtimeMs;
+  const restartedAtMs =
+    fenceAtMs !== undefined && fenceAtMs <= outcome.at
+      ? fenceAtMs
+      : downtimeMs === undefined
+        ? undefined
+        : outcome.at - downtimeMs;
   await recordUpdateRunPhaseAsync(
     trial.runId,
     "restarting",
@@ -52,7 +61,7 @@ export async function settleTrialHistory(
     },
     { env },
   );
-  if (restartedAtMs !== undefined) {
+  if (restartedAtMs !== undefined && fenceAtMs === undefined) {
     await recordUpdateRunStepAsync(
       trial.runId,
       { step: "activating", status: "completed", endedAtMs: restartedAtMs },
@@ -85,7 +94,6 @@ export async function settleTrialHistory(
           }
         : {}),
     },
-    // Live readiness remains valid if preparation finishes the row during this call.
     { env, ...(!verification ? { onlyIfRunning: true as const } : {}) },
   );
   return finishUpdateRunAsync(
@@ -107,7 +115,6 @@ export async function settleTrialHistory(
               : "the previous release was restored",
           ].join("; "),
       ...(succeeded && downtimeMs !== undefined ? { downtimeMs } : {}),
-      // The launcher rolled back a release that did not start in time; automatic updates pause on it.
       ...(!succeeded ? { diagnostics: { failure: { step: "activated-gateway-startup" } } } : {}),
     },
     { env },

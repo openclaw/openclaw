@@ -6,7 +6,6 @@ import type { createManagedHandoffLeaseStore } from "./update-managed-service-ha
 import type { ManagedHandoffParentStore } from "./update-managed-service-handoff-worker.js";
 import { UpdatePreMutationError } from "./update-pre-mutation-error.js";
 
-/** Preserve startup diagnostics before the failed helper's private directory is removed. */
 export async function readHandoffStartupFailure(
   error: unknown,
   logPath: string,
@@ -20,7 +19,6 @@ export async function readHandoffStartupFailure(
       const buffer = Buffer.alloc(Math.min(size, 8192));
       const { bytesRead } = await log.read(buffer, 0, buffer.length, size - buffer.length);
       tail = buffer.toString("utf8", 0, bytesRead);
-      // A partial first line may have lost the key identifying a secret value.
       if (size > buffer.length) {
         const newline = tail.indexOf("\n");
         tail = newline < 0 ? "" : tail.slice(newline + 1);
@@ -56,7 +54,6 @@ export async function readHandoffStartupFailure(
 
 type HandoffStore = ReturnType<typeof createManagedHandoffLeaseStore> | ManagedHandoffParentStore;
 
-/** A busy lease is custody, not proof that its updater is still running. */
 export async function describeManagedHandoffBlocker(
   root: string,
   owner: string | undefined,
@@ -92,7 +89,6 @@ export async function describeManagedHandoffBlocker(
       detail = "the retained lease could not be read; its custody is unverified";
     }
   } catch {
-    // Diagnostics must not turn a known refusal into a new admission failure.
     detail = "the retained lease or its process identities could not be verified";
   }
   return `Update blocked by managed handoff ${owner || "(owner unavailable)"}: ${detail}. ${guidance}`;

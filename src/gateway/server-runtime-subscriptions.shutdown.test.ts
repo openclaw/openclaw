@@ -139,7 +139,6 @@ it("coalesces background process changes without invalidating session rows and s
   }
 });
 
-// Logical completion before physical settlement is covered by the recap owner's retry suite.
 it.for(["before startup", "before inherited connection drain"])(
   "cancels auxiliary model work %s",
   async (phase, { signal }) => {
@@ -188,7 +187,6 @@ it.for(["before startup", "before inherited connection drain"])(
       await connectionWork.track(() =>
         unsubs!.sessionActivitySummaries.ensure(target, entry ?? undefined),
       );
-      // ensure returns a projection before the real transcript worker reaches the model.
       await withinTest(started.promise, signal);
       expect(complete).toHaveBeenCalledOnce();
       let drained = false;

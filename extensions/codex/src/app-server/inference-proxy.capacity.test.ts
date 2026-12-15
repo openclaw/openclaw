@@ -1,4 +1,3 @@
-// Register transport mocks before SDK consumers load.
 // oxfmt-ignore
 import {
   child,
@@ -130,7 +129,6 @@ async function expireHandshake(rejected: Promise<unknown[]>, expiry: string, fin
   if (expiry === "timer") {
     await vi.advanceTimersByTimeAsync(10_000);
   } else {
-    // Finish the pending work after its deadline, before the timer callback runs.
     const clock = vi.spyOn(performance, "now").mockReturnValue(performance.now() + 10_000);
     onTestFinished(() => clock.mockRestore());
     finish();
@@ -223,7 +221,6 @@ describe("inference relay capacity", () => {
     const upstreamSocket = new (class extends Socket {
       override _destroy(error: Error | null, callback: (error?: Error | null) => void) {
         destroyStarted.resolve();
-        // Hold the actual socket destruction, not only its completion callback.
         // oxlint-disable-next-line eslint/no-underscore-dangle -- Node documents _destroy as the custom stream teardown hook.
         void allowDestroy.promise.then(() => super._destroy(error, callback));
       }
@@ -247,7 +244,6 @@ describe("inference relay capacity", () => {
         createConnection: () =>
           upstreamSocket.connect({ host: target.hostname, port: Number(target.port) }),
         finishRequest(upstreamRequest, websocket) {
-          // A CONNECTING websocket emits error before its logical close.
           websocket.once("close", () => logicalClosed.resolve());
           assert(options.finishRequest);
           options.finishRequest(upstreamRequest, websocket);
@@ -266,8 +262,6 @@ describe("inference relay capacity", () => {
       await new Promise<void>((resolve) => {
         setImmediate(resolve);
       });
-      // Logical WS closure and downstream cleanup cannot release the 80th slot
-      // while its real upstream socket is still waiting to be destroyed.
       expect(upstreamSocket.closed).toBe(false);
       expect(http.streams).toHaveLength(79);
       expect(transport.fetch).toHaveBeenCalledTimes(79);
@@ -461,7 +455,6 @@ describe("inference relay capacity", () => {
     const second = streams.slice(16, 32).map(({ upstream }) => once(upstream, "message"));
     const rejected = once(streams[32]!.client, "message");
     for (const downstream of transport.downstreams) {
-      // Deliver a single event-loop batch at the real WS message boundary.
       downstream.emit("message", Buffer.from(JSON.stringify(child)), false);
     }
     expect(JSON.parse((await rejected)[0].toString())).toMatchObject({ status: 503 });
@@ -481,7 +474,6 @@ describe("inference relay capacity", () => {
     await complete(reused.client, reused.upstream);
     await send(reused.client, reused.upstream);
     expect(callbacks).toHaveLength(2);
-    // Occupy the other 14 uploads; the same connection currently owns two callbacks.
     const held: (() => void)[] = [];
     for (let index = 0; index < 14; index++) {
       const stream = await open();
@@ -495,13 +487,10 @@ describe("inference relay capacity", () => {
     expect(transport.fetch).not.toHaveBeenCalled();
     firstCallback();
     expect((await waiting).status).toBe(200);
-    // An idempotent old callback cannot release the second frame again.
     firstCallback();
     callbacks[1]!();
     held.forEach((release) => release());
     await complete(reused.client, reused.upstream);
-    // Both original leases must be gone; releasing a mutable newer handle would
-    // leave the old frame charged and prevent a complete replacement batch.
     (await holdUploads()).forEach((stream) => stream.releaseUpload());
   });
 
@@ -520,8 +509,6 @@ describe("inference relay capacity", () => {
       replacements.push(post(undefined, true));
       await incoming;
     }
-    // The next request observes the still-full upload queue. Abort cannot cancel
-    // a zlib callback already running outside the relay's JavaScript continuation.
     expect((await post()).status).toBe(503);
     expect(jobs).toHaveLength(16);
     transport.decompressions = undefined;
@@ -553,7 +540,6 @@ describe("inference relay capacity", () => {
     queued.terminate();
     await ended;
     releaseFirst(streams);
-    // HTTP admission is a FIFO barrier after the cancelled handshake's slot.
     expect((await post()).status).toBe(200);
     expect(transport.resolve).toHaveBeenCalledTimes(16);
     expect(socket.destroyed).toBe(true);
@@ -658,7 +644,6 @@ describe("inference relay capacity", () => {
   ])(
     "expires a stalled upstream $phase by $expiry and reclaims admission",
     async ({ phase, expiry }) => {
-      // The relay and ws both compare the elapsed deadline while timers advance.
       vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date", "performance"] });
       const handlers = server.listeners("upgrade");
       server.removeAllListeners("upgrade");
@@ -667,7 +652,6 @@ describe("inference relay capacity", () => {
       let finishBody = () => {};
       server.once("upgrade", (_request, socket) => {
         socket.once("close", () => disconnected.resolve());
-        // Raw HTTP-upgrade sockets retain a writable half after peer FIN.
         socket.once("end", () => socket.end());
         socket.on("error", (error) => expect(error).toMatchObject({ code: "ECONNRESET" }));
         if (phase === "error body") {

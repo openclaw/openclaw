@@ -14,7 +14,6 @@ import {
   createSubagentSweeperRun,
 } from "./subagent-registry-sweeper.test-support.js";
 
-// The Gateway publishes runtime config before the sweeper runs; only agent "main" exists here.
 const withSweeperState = (run: () => Promise<void>) =>
   withOpenClawTestState({ scenario: "minimal" }, async () => {
     setRuntimeConfigSnapshot({});
@@ -39,7 +38,6 @@ it("settles a legacy failed result into requester history before session-run ret
       archiveAtMs: undefined,
       cleanupCompletedAt: settledAt,
       expectsCompletionMessage: true,
-      // Older builds left an undelivered result like this after their retry gave up.
       delivery: { status: "failed", lastError: "completion agent failed" },
     });
     const { sweeper, runs, callGateway } = createSubagentSweeperHarness(entry);
@@ -124,7 +122,6 @@ it("lets I/O run during a retained backlog and skips owners replaced between bat
       runs.set(`run-${index}`, { ...entry, runId: `run-${index}` });
     }
     let visitedBeforeIo = 0;
-    // Expire the processing budget independently of host speed; keep real event-loop turns.
     let clockNow = performance.now();
     const clock = vi.spyOn(performance, "now").mockImplementation(() => (clockNow += 5));
     const settle = vi
@@ -238,7 +235,6 @@ it.each([
   },
 );
 
-// Removed agents reject sessions.delete with "Unknown agent id" on every sweep.
 const removedChild = (
   runId: string,
   overrides: Parameters<typeof createArchivedSubagentSweeperRun>[0] = {},

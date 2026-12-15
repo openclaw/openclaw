@@ -61,15 +61,12 @@ type AskUserQuestionState = {
   waiters: Set<() => void>;
 };
 
-// Tool execution and subscriber delivery can live in separate production bundles.
-// Keep one process registry or prompt readiness never reaches the delivery waiter.
 const askUserQuestions = resolveGlobalMap<string, AskUserQuestionState>(
   Symbol.for("openclaw.askUserQuestions"),
 );
 
 export { normalizeAskUserParams } from "./ask-user-tool-normalization.js";
 
-/** Stable client-generated gateway question id shared with tool-start delivery. */
 function buildAskUserQuestionId(
   toolCallId: string,
   sessionKey?: string,
@@ -138,7 +135,6 @@ async function waitForQuestionChange(
   });
 }
 
-/** Reserves one visible ask_user prompt slot before subscriber delivery. */
 export function reserveAskUserPromptDelivery(params: {
   toolCallId: string;
   sessionKey?: string;
@@ -171,7 +167,6 @@ export function reserveAskUserPromptDelivery(params: {
   return { questionId };
 }
 
-/** Waits until policy-accepted tool execution has registered the gateway question. */
 export async function waitForAskUserPromptReady(
   questionId: string,
   gatewayCall: GatewayQuestionCall = resolveAgentQuestionGatewayCall(),
@@ -192,17 +187,12 @@ export async function waitForAskUserPromptReady(
     try {
       const status = await readAskUserQuestionStatus(questionId, gatewayCall);
       if (status === "pending") {
-        // The executor may live in another JS realm or process. The Gateway record
-        // is the cross-runtime readiness boundary when local state cannot signal.
         return state.questions;
       }
       if (typeof status === "string") {
         return undefined;
       }
-    } catch {
-      // Registration and local Gateway credentials may still be coming online.
-      // Local state can win on the next pass; isolated runtimes retry the record.
-    }
+    } catch {}
     await sleep(50);
   }
   return undefined;
@@ -246,7 +236,6 @@ async function readAskUserQuestionStatusBeforeExpiry(
   );
 }
 
-/** Opens prompt delivery after question.request succeeds. */
 function markAskUserPromptReady(questionId: string, questions: QuestionRequestQuestion[]): void {
   const state = askUserQuestions.get(questionId);
   if (!state || (state.phase.kind !== "reserved" && state.phase.kind !== "registering")) {
@@ -256,7 +245,6 @@ function markAskUserPromptReady(questionId: string, questions: QuestionRequestQu
   transitionAskUserQuestion(state, { kind: "prompting" });
 }
 
-/** Records whether the originating-conversation prompt reached its delivery callback. */
 export function settleAskUserPromptDelivery(questionId: string, error?: unknown): void {
   const state = askUserQuestions.get(questionId);
   if (!state || state.phase.kind !== "prompting") {
@@ -268,12 +256,6 @@ export function settleAskUserPromptDelivery(questionId: string, error?: unknown)
   );
 }
 
-/**
- * Settles the prompt wait from the same run that published the prompt.
- *
- * Detached on purpose: the waiter below races prompt delivery against the answer,
- * so this must not block the tool call that is registering that answer.
- */
 function settleAfterOwnPromptDelivery(questionId: string, delivery: Promise<void>): void {
   void delivery.then(
     () => settleAskUserPromptDelivery(questionId),
@@ -281,7 +263,6 @@ function settleAfterOwnPromptDelivery(questionId: string, delivery: Promise<void
   );
 }
 
-/** Rechecks the Gateway immediately before exposing an answerable prompt. */
 export async function isAskUserPromptPending(
   questionId: string,
   gatewayCall: GatewayQuestionCall = resolveAgentQuestionGatewayCall(),
@@ -302,8 +283,6 @@ export async function isAskUserPromptPending(
     if (read.kind === "expired") {
       return false;
     }
-    // Cancellation can win while the Gateway request is in flight. Recheck local
-    // ownership before trusting an older remote `pending` snapshot.
     const currentState = askUserQuestions.get(questionId);
     if (
       currentState !== state ||
@@ -318,8 +297,6 @@ export async function isAskUserPromptPending(
     if (read.kind === "status" && typeof read.status === "string") {
       return false;
     }
-    // Keep the prompt private until Gateway state is authoritative again;
-    // failing open could expose a stale question after remote terminalization.
     const remainingMs = state.expiresAtMs - Date.now();
     if (remainingMs <= 0) {
       return false;
@@ -329,7 +306,6 @@ export async function isAskUserPromptPending(
   return false;
 }
 
-/** Releases a tool-start reservation when policy rejects execution. */
 export function cancelAskUserPromptDelivery(
   toolCallId: string,
   sessionKey?: string,
@@ -350,7 +326,6 @@ function answeredResult(
       return unresolvedActionResult("declined");
     }
     const payload = { status: "ready_to_verify" as const };
-    // Human work can make previously unavailable tools discoverable (for example, OAuth).
     const refresh = refreshTools();
     return {
       ...textResult(
@@ -422,7 +397,6 @@ async function waitForPromptDelivery(
   return { error: new Error("ask_user prompt is no longer active") };
 }
 
-/** Shares question ownership and prompt delivery without installing a plaintext answer claim. */
 export function beginAskUserPromptDelivery(params: {
   toolCallId: string;
   sessionKey?: string;
@@ -430,7 +404,6 @@ export function beginAskUserPromptDelivery(params: {
   agentId?: string;
   questions: QuestionRequestQuestion[];
   timeoutSeconds: number;
-  /** Publishes the prompt when no harness reserved one for this call. */
   deliverPrompt?: (questionId: string) => Promise<void>;
 }) {
   return createAskUserPromptDelivery(
@@ -478,7 +451,6 @@ function createAskUserPromptDelivery(
         transitionAskUserQuestion(state, { kind: "answerable" });
       }
       if (!reserved && deliverPrompt) {
-        // Nothing reserved this prompt, so this run publishes it and settles its own wait.
         settleAfterOwnPromptDelivery(questionId, deliverPrompt(questionId));
       }
     },
@@ -494,16 +466,13 @@ function createAskUserPromptDelivery(
   return { state, delivery };
 }
 
-/** Creates the main-session-only blocking ask_user tool. */
 export function createAskUserTool(params: {
   agentId?: string;
   sessionKey?: string;
   runId?: string;
   gatewayCall?: AgentHarnessQuestionGatewayCall | AgentQuestionDispatcher;
-  /** How this run shows a prompt when its harness does not reserve one. */
   questionPrompt?: QuestionPromptDelivery;
 }): AnyAgentTool {
-  // Tool callbacks may run outside their creation scope; never borrow the invoker's owner.
   const questionAuthority = resolveAgentQuestionAnswerAuthority();
   const gatewayCall = resolveAgentQuestionGatewayCall(params.gatewayCall);
   const runtimeRefresh = captureAgentPluginRuntimeRefresh();

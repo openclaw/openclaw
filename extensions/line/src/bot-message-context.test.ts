@@ -26,9 +26,6 @@ const getUserProfileMock = vi.hoisted(() =>
 );
 const getLineGroupNameMock = vi.hoisted(() => vi.fn(async () => undefined as string | undefined));
 
-// Names are LINE API reads; the context under test only cares what it does with
-// the answers, so the two lookups are stubbed and the default answer is "unknown",
-// which is what an unreachable or unauthorized LINE account produces.
 vi.mock("./send.js", () => ({
   getUserProfile: getUserProfileMock,
   getLineGroupName: getLineGroupNameMock,
@@ -225,10 +222,6 @@ describe("buildLineMessageContext", () => {
   });
 
   it("projects a sticker webhook LINE actually sent", async () => {
-    // Observed payload from a real LINE sticker message (tokens redacted).
-    // Its package id is one the deleted table claimed to know, and LINE's own
-    // keywords identify the sticker as a different character than that entry
-    // named — so the shipped shape, not a hand-made one, pins this projection.
     const context = await buildMessageContext(
       stickerEvent({
         id: "629316390784598646",
@@ -386,7 +379,6 @@ describe("buildLineMessageContext", () => {
       const context = await buildPostbackContext(event);
 
       expect(context?.ctxPayload.BodyForAgent).toBe(expected);
-      // The callback token stays verbatim so command gating keeps matching on it.
       expect(context?.ctxPayload.RawBody).toBe(postback.data);
       expect(context?.ctxPayload.CommandBody).toBe(postback.data);
       expect(context?.ctxPayload.CommandAuthorized).toBe(true);
@@ -528,7 +520,6 @@ describe("buildLineMessageContext", () => {
     expect(context?.ctxPayload.SenderName).toBe("Sora");
     expect(context?.ctxPayload.GroupSubject).toBe("Release Squad");
     expect(context?.ctxPayload.ConversationLabel).toBe("Release Squad");
-    // The envelope the agent reads names the speaker rather than their raw id.
     expect(context?.ctxPayload.Body).toContain("Sora");
     expect(context?.ctxPayload.Body).not.toContain("user:U47f0bbc534dc503c4e4cadc86e619b63");
   });

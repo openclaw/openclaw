@@ -1,6 +1,3 @@
-/**
- * Integration tests for browser plugin bootstrap through the gateway server.
- */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createBundledBrowserPluginFixture } from "../../test/helpers/browser-bundled-plugin-fixture.js";
 import { createSilentPluginLogger as createTestLog } from "../../test/helpers/mock-logger.js";

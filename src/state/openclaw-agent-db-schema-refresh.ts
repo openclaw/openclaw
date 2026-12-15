@@ -30,7 +30,6 @@ import {
   setOpenClawAgentDatabaseValidation,
 } from "./openclaw-agent-db-validation-cache.js";
 
-/** Re-admit the retained connection without replacing its native generation or lease. */
 export function refreshOpenClawAgentDatabaseSchema(
   database: OpenClawAgentDatabase,
   assertCurrent: () => void,
@@ -73,14 +72,12 @@ export function refreshOpenClawAgentDatabaseSchema(
     if (convergence) {
       ensureOpenClawAgentSchema(db, agentId, pathname);
     }
-    // Integrity admission or same-version repair already checked the runtime schema.
     const checkedSchema = runSqliteSchemaReadSnapshotSync(db, () => {
       admitSqliteSchema(db);
       assertCanonicalSessionValidationSchema(db);
       assertCurrent();
       return getAdmittedSqliteSchemaFacts(db);
     });
-    // Release the pin before host publication, retaining only the catalog we checked.
     if (!checkedSchema || !adoptSqliteSchemaFacts(db, checkedSchema)) {
       throw new AgentDatabaseSchemaAdmissionChangedError();
     }

@@ -212,8 +212,6 @@ export async function runMantisSlackDesktopSmoke(
         ].join(", ")}. Unsupported: ${unsupported.join(", ")}.`,
       );
     }
-    // Mirror the YAML catalog order used by the Slack runner so the watcher
-    // and runner cannot block on different approval checkpoints.
     scenarioIds = resolveLiveTransportQaScenarioIds({
       channelId: "slack",
       providerMode: "live-frontier",
@@ -281,14 +279,10 @@ export async function runMantisSlackDesktopSmoke(
       const codexScenarioCount = scenarioIds.filter((id) =>
         id.startsWith("slack-codex-approval-"),
       ).length;
-      // The watcher starts before gateway setup, then waits for pending and resolved
-      // sequentially. The resolved phase includes approval, agent, history, and Slack waits.
       const approvalCheckpointTimeoutMs =
         codexScenarioCount > 0
           ? CODEX_APPROVAL_POST_PENDING_BUDGET_MS
           : DEFAULT_APPROVAL_CHECKPOINT_TIMEOUT_MS;
-      // Preserve the existing hydration/startup budget, then add every selected
-      // Codex scenario's complete sequential approval budget.
       const remoteCommandTimeoutSeconds =
         DEFAULT_REMOTE_COMMAND_TIMEOUT_SECONDS +
         Math.ceil((codexScenarioCount * CODEX_APPROVAL_SCENARIO_BUDGET_MS) / 1_000);

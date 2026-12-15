@@ -8,7 +8,6 @@ import type { GatewayMethodRegistryView } from "./methods/descriptor.js";
 import { PUBLICATION_READ_SCOPE, PUBLICATION_STEER_SCOPE } from "./operator-scopes.js";
 import type { GatewayRequestHandlerOptions } from "./server-methods/shared-types.js";
 
-/** Opaque admission owned by the signed-device handshake, not a human identity. */
 export type PublicationTransportScope =
   | typeof PUBLICATION_READ_SCOPE
   | typeof PUBLICATION_STEER_SCOPE;
@@ -65,7 +64,6 @@ function isSingleton(scopes: readonly string[], scope: PublicationTransportScope
   return scopes.length === 1 && scopes[0] === scope;
 }
 
-/** Classify before ordinary owner/profile admission or any hello/presence publication. */
 export async function preparePublicationTransportAdmission(input: {
   role: string;
   authMethod?: string;
@@ -86,8 +84,6 @@ export async function preparePublicationTransportAdmission(input: {
     return undefined;
   }
   const scope = storedScopes.find(isPublicationTransportScope);
-  // A broad token narrowed by client request is still broad. Conversely a restricted
-  // token cannot opt back into the ordinary owner lane by omitting its scope.
   if (
     input.role !== "operator" ||
     input.authMethod !== "device-token" ||
@@ -110,8 +106,6 @@ export async function preparePublicationTransportAdmission(input: {
   if (!identity) {
     throw new PublicationTransportAdmissionError({ reason: "invalid-admission" });
   }
-  // Validate the caller before revealing the switch. The handshake is admitted once;
-  // later toggles gate new connections and new requests, never an admitted one.
   if (!isPublicationTransportEnabled(scope)) {
     throw new PublicationTransportAdmissionError({ reason: "purpose-disabled", scope });
   }
@@ -125,8 +119,6 @@ export function isPublicationTransportMethod(
   method: string,
   scope: PublicationTransportScope,
 ): boolean {
-  // The fixed writer surface is documented in docs/gateway/protocol/rpc-session-control.md.
-  // Only Session Share owns those methods; other plugins cannot claim its writer scope.
   if (
     scope === PUBLICATION_STEER_SCOPE &&
     method !== "session-share.steer.target" &&
@@ -146,11 +138,9 @@ export function isPublicationTransportMethod(
 
 type GatewayPublicationTransportV1 = Readonly<{
   deviceId: string;
-  /** Check after awaited source reads and immediately before disclosing their results. */
   assertCurrent: () => void;
 }>;
 
-/** Resolve only a real device admission with the dispatch owner's live authority. */
 export function prepareGatewayPublicationTransportV1(
   request: GatewayRequestHandlerOptions,
   scope: PublicationTransportScope,
@@ -190,7 +180,6 @@ export function prepareGatewayPublicationTransportV1(
 
 export type GatewayPublicationReaderV1 = GatewayPublicationTransportV1;
 
-/** Reader SDK remains limited to the reader purpose, even for a valid writer device. */
 export function prepareGatewayPublicationReaderV1(
   request: GatewayRequestHandlerOptions,
 ): GatewayPublicationReaderV1 {

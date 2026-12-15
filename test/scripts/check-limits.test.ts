@@ -66,6 +66,18 @@ describe("limit reporting", () => {
     },
   );
 
+  it("blocks explicitly enforced limits in GitHub Actions", () => {
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    expect(
+      reportLimitViolations(
+        [{ file: "src/example.ts", title: "Declaration size budget", message: "101 > 100" }],
+        { GITHUB_ACTIONS: "true" },
+        { enforceInGitHubActions: true },
+      ),
+    ).toBe(true);
+    expect(error).toHaveBeenCalledWith("Declaration size budget\n  src/example.ts: 101 > 100");
+  });
+
   it("never fails an update candidate build on a maintainer limit", () => {
     const error = vi.spyOn(console, "error").mockImplementation(() => {});
     expect(

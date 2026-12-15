@@ -115,7 +115,6 @@ it.each([
     ]) {
       vi.stubEnv(key, "synthetic-host-only");
     }
-    // Observe process boundaries without executing Windows programs on a POSIX host.
     vi.spyOn(nativeWorktreeFilesystem, "remove").mockResolvedValue();
     const pack = path.join(root, "fixture.pack");
     await fs.writeFile(pack, "fixture");
@@ -250,7 +249,6 @@ it("filters URL and named-remote fetches without sharing host objects or credent
         ...args,
       );
     await fetch("fetch", "--no-tags", remote, ...heads.slice(1, 4));
-    // Inspect only present objects; asking cat-file for a missing blob would fetch it.
     expect(
       await git(destination, "cat-file", "--batch-all-objects", "--batch-check=%(objectname)"),
     ).not.toContain(obsoleteBlob);

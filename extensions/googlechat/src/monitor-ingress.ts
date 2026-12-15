@@ -60,7 +60,6 @@ function inspectGoogleChatIngressEvent(raw: unknown): { eventId: string; laneKey
   if (isAddOn) {
     const messagePayload = isRecord(chat?.messagePayload) ? chat.messagePayload : null;
     if (!messagePayload) {
-      // Card clicks and other Add-on actions do not start agent turns.
       return null;
     }
     eventType = "MESSAGE";
@@ -137,7 +136,6 @@ export function createGoogleChatIngressMonitor(options: {
       );
     }
     const durableEvent = { ...rawEvent };
-    // Authentication is complete before admission; no Add-on authorization token is replay data.
     delete durableEvent.authorizationEventObject;
     return JSON.stringify(durableEvent);
   };
@@ -161,7 +159,6 @@ export function createGoogleChatIngressMonitor(options: {
     },
     deliver: (rawEvent, lifecycle, claim) =>
       options.dispatch(normalizeClaimedGoogleChatEvent(rawEvent, claim.id), lifecycle),
-    // The webhook retry horizon must fit beneath the standard 30-day / 20k cap.
     drain: {
       resolveNonRetryableFailure: resolveGoogleChatIngressNonRetryableFailure,
       onLog: (message) => options.runtime.error?.(`googlechat: ${message}`),

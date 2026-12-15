@@ -33,7 +33,6 @@ export function rewriteSessionActorContextStats(
   );
 }
 
-/** Reuse stored byte lengths; parsed navigation never establishes payload size. */
 export function projectSessionActorContextMetadata(
   actor: SessionActorStoredState,
 ): SessionTranscriptContextMetadata | undefined {
@@ -106,7 +105,6 @@ export function projectSessionActorContextMetadata(
   };
 }
 
-/** Context-eligible rows that byte accounting does not charge; see transcriptEventChargesContextBytes. */
 function unchargedContextSeqs(actor: SessionActorStoredState): Set<number> {
   return new Set(
     actor.transcript.navigation.flatMap((row) => (row.type === "custom" ? [row.seq] : [])),
@@ -131,7 +129,6 @@ function rewriteSessionActorContextMetadata(
       (!active && !actor.transcript.complete) ||
       (active && active.active_position <= stats.boundaryActivePosition)
     ) {
-      // Historical rewrites may touch the retained prefix; its reader owns membership.
       actor.transcript.contextStats = undefined;
     } else if (active?.context_eligible === 1 && !unchargedContextSeqs(actor).has(row.rawSeq)) {
       actor.transcript.contextStats = {
@@ -183,7 +180,6 @@ export function appendSessionActorContextStats(
   }
 }
 
-/** Initial bytes ride the actor's existing navigation hydration statement. */
 export function seedSessionActorContextMetadata(
   actor: SessionActorStoredState,
   stored: Array<{

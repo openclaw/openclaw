@@ -200,6 +200,7 @@ describe("exec approvals gateway methods", () => {
           ask: "off",
           askFallback: "deny",
           autoAllowSkills: false,
+          allowAlways: true,
         },
       }),
       undefined,
@@ -221,6 +222,27 @@ describe("exec approvals gateway methods", () => {
         message: expect.stringContaining("permission denied while ensuring approvals"),
       }),
     );
+  });
+
+  it("rejects agents.default before reading or writing exec approvals", async () => {
+    readExecApprovalsSnapshotMock.mockClear().mockReturnValue(makeSnapshot());
+    updateExecApprovalsMock.mockClear().mockResolvedValue(makeSnapshot());
+
+    const respond = await callHandler("exec.approvals.set", {
+      baseHash: "base-hash",
+      file: { version: 1, agents: { default: {} } },
+    });
+
+    expect(respond).toHaveBeenCalledWith(
+      false,
+      undefined,
+      expect.objectContaining({
+        code: "INVALID_REQUEST",
+        message: expect.stringContaining("Use agents.main"),
+      }),
+    );
+    expect(readExecApprovalsSnapshotMock).not.toHaveBeenCalled();
+    expect(updateExecApprovalsMock).not.toHaveBeenCalled();
   });
 
   it("returns a structured unavailable error when local approvals set cannot persist", async () => {
@@ -245,8 +267,6 @@ describe("exec approvals gateway methods", () => {
 
   it("responds with a conflict when the locked approvals update loses a race", async () => {
     ensureExecApprovalsSnapshotMock.mockResolvedValue(makeSnapshot());
-    // A concurrent rollback can restore the caller's old hash after the CAS
-    // already failed; the failed CAS remains authoritative for this request.
     readExecApprovalsSnapshotMock.mockReturnValue(makeSnapshot());
     updateExecApprovalsMock.mockResolvedValueOnce(null);
 
@@ -542,6 +562,26 @@ describe("exec approvals gateway methods", () => {
       onDispatchReady: expect.any(Function),
     });
     expect(respond).toHaveBeenCalledWith(true, payload, undefined);
+  });
+
+  it("rejects agents.default before dispatching a node approval write", async () => {
+    const invoke = vi.fn().mockResolvedValue({ ok: true, payload: { updated: true } });
+
+    const respond = await callHandler(
+      "exec.approvals.node.set",
+      { nodeId: "node-1", file: { version: 1, agents: { default: {} } } },
+      { nodeRegistry: { get: () => undefined, invoke } } as never,
+    );
+
+    expect(respond).toHaveBeenCalledWith(
+      false,
+      undefined,
+      expect.objectContaining({
+        code: "INVALID_REQUEST",
+        message: expect.stringContaining("Use agents.main"),
+      }),
+    );
+    expect(invoke).not.toHaveBeenCalled();
   });
 
   it("relays host-native approval writes without file-shape translation", async () => {

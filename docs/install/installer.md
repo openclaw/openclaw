@@ -33,11 +33,31 @@ installer metadata, not a local edit. Tracked changes and other non-ignored
 untracked files still prevent installation of an exact commit.
 
 After a successful Git rebuild, the shell installers verify the rebuilt CLI
-and remove that checkout's previous release-forwarding marker. An explicit
-reinstall then runs the selected checkout. Failed builds or CLI verification
-keep the marker; the resident launcher and retained releases are left intact.
+and normally remove the forwarding marker so the command runs the selected
+checkout. If a running macOS Gateway starts through that checkout, the installer
+keeps the marker so the next start still uses the verified release and its
+rollback path. A failed build or CLI check leaves the marker, launcher, and
+retained releases intact.
 The next `openclaw update` reattaches the source checkout to that launcher before
 publishing its trial, while preserving the selected release as the rollback target.
+
+On macOS, when the last successful update switched the running Gateway from
+this checkout to a Git release, `install.sh` uses the service's Node runtime
+to update the Gateway to the requested commit. The previous release remains
+available for rollback. The installer checks the running build before rebuilding
+the terminal CLI. The update needs a Git upstream.
+
+If the update reply is lost or the CLI rebuild fails, retry with the same
+commit from the same checkout. The installer records the checkout before
+asking the Gateway to switch. If the requested build is already running,
+the installer can finish rebuilding the CLI without another update. A trial
+between two releases cannot identify the original checkout for a new switch.
+Use `openclaw update` from the active installation to change revisions.
+
+For a running Git release, the installer stops before checkout if it cannot
+resolve the requested npm tag. You can retry with a full Git commit SHA.
+If the old command cannot report status, the installer checks launchd and
+saved service files. It can rebuild a missing CLI when no Gateway is installed.
 
 | Script                             | Platform                      | What it does                                                                                                                   |
 | ---------------------------------- | ----------------------------- | ------------------------------------------------------------------------------------------------------------------------------ |
@@ -162,9 +182,43 @@ arriving; they do not have a fixed total download deadline. Registry metadata
 checks also default to five minutes.
 
 On macOS, rerunning the installer for the same npm installation or Git checkout
-keeps a manually stopped Gateway idle. If the Gateway was running when the
-rerun began and remains enabled, the installer resumes it on its saved port
-and checks that it responds before reporting success. If you run
+keeps a manually stopped Gateway idle. If its LaunchAgent names the release
+launcher directly, reinstalling its clean Git checkout prepares the requested
+commit for the Gateway’s next start. This also works when launchd still has the
+stopped job registered. The installer checks the build ID of a pending release
+against the build on disk. The CLI can use the rebuilt
+checkout immediately. The updater uses the Gateway’s saved runtime, state directory,
+and configuration. The launcher checks the release on the next start. A branch or tag reinstall with local
+edits rebuilds the CLI and leaves the saved Gateway selection in place. If the requested checkout
+predates Git reinstall preparation, the installed release handles the update.
+If it cannot confirm the requested commit, the installer reports the
+failure before publishing the replacement command.
+
+The installer records the verified checkout once in the Gateway’s existing
+machine-state database. Older installers and launchers ignore that entry.
+If the installer cannot identify
+the checkout, it warns you and rebuilds only the CLI. If multiple checkouts
+point to the same launcher and the owner is unknown, the installer stops
+before removing those links. Removing a checkout does not transfer its
+Gateway to another worktree.
+
+If the Gateway needs the checkout for rollback, the installer stops before
+changing it. Use the saved Gateway’s profile and state directory for all three
+recovery steps. In the same shell, set `OPENCLAW_STATE_DIR` and
+`OPENCLAW_CONFIG_PATH` to the custom paths the service uses. Unset either
+variable if the service uses the profile default for that path.
+
+For example, replace `work` with the saved profile name and `<commit>` with
+the full Git commit ID.
+
+1. Prepare the release with `openclaw --profile work update --sha <commit> --no-restart`.
+2. Start that Gateway with `openclaw --profile work gateway start`.
+3. Run `openclaw --profile work gateway status --deep --require-rpc`. Confirm
+   the service and configuration paths match the saved Gateway. Rerun the
+   installer only after that Gateway responds and is running the requested release.
+
+If the Gateway was running when the rerun began and remains enabled, the
+installer resumes it on its saved port and checks that it responds before reporting success. If you run
 `openclaw gateway stop --disable` while npm or Bun prepares the replacement package,
 the installer leaves the Gateway disabled in launchd. An older version's Doctor
 can still start a stopped Gateway.
@@ -431,6 +485,14 @@ system Node packages.
 Quote `--prefix` and `--git-dir` values containing spaces or shell characters when invoking the installer. The generated launcher preserves those literal paths when called from another working directory.
 
 ### Flow (install-cli.sh)
+
+For Git installs, the script checks the checkout for local changes before writing
+Node files under `<prefix>`. You can use a new prefix inside a clean checkout.
+When the installer creates `<prefix>/tools` inside the checkout, it adds a local
+`.gitignore` for the `node` link and the individual files Node installed.
+The rules match those same paths under other Node versions so you can retry
+after a version refusal. Other untracked files still block an exact-commit
+install unless Git already ignores them.
 
 <Steps>
   <Step title="Install local Node runtime">

@@ -28,7 +28,6 @@ function consumeJsonish(input: string, start: number): number | null {
     return index;
   }
 
-  // Downgraded history accepts quoted scalars and mixed container balance without JSON validation.
   let depth = opening === '"' ? 0 : 1;
   let inString = opening === '"';
   let escaped = false;
@@ -58,7 +57,6 @@ function consumeJsonish(input: string, start: number): number | null {
 
 type DowngradedToolCallScan = {
   text: string;
-  /** A candidate reaches the end of the input and can still change on append. */
   pending: boolean;
 };
 
@@ -91,7 +89,6 @@ function scanDowngradedToolCalls(
       }
       const payloadEnd = consumeJsonish(input, index);
       if (payloadEnd === null) {
-        // Later text can complete the argument object and hide the payload.
         pending = true;
       }
       index = payloadEnd ?? index;
@@ -101,18 +98,12 @@ function scanDowngradedToolCalls(
     }
     cursor = index;
     if (cursor === input.length || !input.includes("\n", cursor)) {
-      // The next line is still streaming: appends can extend the payload test
-      // (for example a partial `Arguments` keyword) or stay inside the block.
       pending = true;
     }
   }
   return { text: result + input.slice(cursor), pending };
 }
 
-/**
- * Strip downgraded tool call text representations that leak into user-visible
- * text content when replaying history across providers.
- */
 export function stripDowngradedToolCallText(
   text: string,
   options?: { preserveTrailingWhitespace?: boolean },
@@ -142,7 +133,6 @@ function scanDowngradedPattern(
     if (isInsideCode(offset, (codeRegions ??= findCodeRegions(input)))) {
       return match;
     }
-    // A result without a later tool marker still owns the streaming tail.
     pending ||=
       offset + match.length === input.length ||
       (ownsTail && !input.slice(offset + match.length).includes("[Tool "));
@@ -202,7 +192,6 @@ export function downgradedToolCallTextFilter(options?: {
               preserveCodeIndentation: true,
             }),
           ]);
-          // Activate from the complete source; earlier input has not passed through trim.
           return project({ ...input, delta: null });
         }
         return project(input);

@@ -4,7 +4,6 @@ import {
   projectPublicUpdateFailureIdentifiers,
 } from "./update-failure-public-identifiers.js";
 
-// Load the real catalogs before individual assertion deadlines, as the reporter does.
 await preparePublicUpdateFailureIdentifiers();
 
 it.each(["update-ledger-busy", "source-artifact-ownership"])(

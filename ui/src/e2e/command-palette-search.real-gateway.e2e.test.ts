@@ -4,6 +4,7 @@ import path from "node:path";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { Locator, Page } from "playwright";
 import { expect, it } from "vitest";
+import type { SessionsSearchResult } from "../../../packages/gateway-protocol/src/index.js";
 import { waitForControlUiDocument } from "../../../src/commands/control-ui-handoff.ts";
 import {
   clearRuntimeConfigSnapshot,
@@ -104,9 +105,6 @@ async function seedSessions(owner: OpenClawTestInstance, config: OpenClawConfig)
       text: untitledFirstMessage,
     },
   ];
-  // Prepare canonical SQLite entries and synchronously indexed message appends
-  // before the child starts, so its resident projection sees the complete corpus.
-  // The database owner retains one idle writer; finish each agent before switching.
   const fixturesByAgent = fixtures.toSorted(
     (left, right) => agentIds.indexOf(left.agentId) - agentIds.indexOf(right.agentId),
   );
@@ -181,15 +179,10 @@ const suite = createControlUiE2eSuite({
   async startServer() {
     const owner = await createOpenClawTestInstance({
       name: "command-palette-search",
-      // Normal startup publishes the real catalog used by the palette. The
-      // instance still isolates HOME/state and suppresses external transports.
       env: { OPENCLAW_TEST_MINIMAL_GATEWAY: undefined, VITEST: undefined },
     });
     instance = owner;
     const proxyEnv = captureEnv(["NO_PROXY", "no_proxy"]);
-    // Node's env-proxy fetch also applies to the parent readiness probe. Exempt
-    // only this fixture's claimed loopback port, keeping external proxy routing
-    // and existing exclusions intact in both the fork and its Gateway/CLI child.
     const noProxy = [
       process.env.NO_PROXY,
       process.env.no_proxy,
@@ -211,7 +204,6 @@ const suite = createControlUiE2eSuite({
           controlUi: { enabled: true },
         },
         cron: { enabled: false },
-        // Core search proof must not depend on external plugin catalog refreshes.
         plugins: { enabled: false },
         agents: {
           ownership: "explicit",
@@ -271,7 +263,6 @@ const suite = createControlUiE2eSuite({
       return await runQaGatewayFixture(
         async (): Promise<never> => {
           await writeFile(diagnostics, sanitized);
-          // Keep all safe probe receipts, not only the last near-deadline attempt.
           await writeFile(
             path.join(suite.artifactDir, "gateway-readiness.json"),
             JSON.stringify(
@@ -301,7 +292,6 @@ function observeSearchTraffic(page: Page, rpc: RpcObservation[]) {
       ) {
         return;
       }
-      // Never retain connect/auth frames or unrelated RPC payloads.
       if (
         ![
           "sessions.search",
@@ -370,8 +360,6 @@ suite.define(() => {
     let passed = false;
     const artifactDir = suite.artifactDir;
     try {
-      // Gateway readiness precedes background UI preparation. The JSON handoff
-      // deliberately fails fast, so await its document prerequisite here.
       const uiDocument = await waitForControlUiDocument({
         url: suite.server.baseUrl,
         timeoutMs: 60_000,
@@ -387,6 +375,22 @@ suite.define(() => {
         );
       }
       expect(uiDocument.ready, uiDocument.ready ? "ready" : uiDocument.reason).toBe(true);
+      await expect
+        .poll(
+          async () => {
+            const { indexing, results } = await client.request<SessionsSearchResult>(
+              "sessions.search",
+              {
+                query: "recorded",
+                limit: 1,
+                scope,
+              },
+            );
+            return !indexing && results.length === 1;
+          },
+          { message: "seeded transcript index is ready for palette search" },
+        )
+        .toBe(true);
       const handoff = await owner.cli(["dashboard", "--json"]);
       const result = requireRecord(JSON.parse(handoff.stdout));
       expect(
@@ -423,8 +427,6 @@ suite.define(() => {
             .toBe(true);
           await expect.poll(() => rpc.every((metric) => metric.elapsedMs !== undefined)).toBe(true);
 
-          // Bind proof to the actual served production entry, not a Vite source
-          // server or an unrelated operator Gateway with stale UI bytes.
           const scripts = await page
             .locator('script[type="module"][src]')
             .evaluateAll((elements) =>
@@ -496,17 +498,12 @@ suite.define(() => {
               .allTextContents();
             const traffic = rpc.slice(start);
             const searches = traffic.filter((entry) => entry.method === "sessions.search");
-            // The sidebar can fetch lineage concurrently; identify this query
-            // by its metadata-search intent, not by arrival time alone.
             const listRequests = traffic.filter((entry) => entry.method === "sessions.list");
             const queryLists = listRequests.filter((entry) => entry.params.search === query);
             const metadata = queryLists.filter((entry) => entry.params.archived === undefined);
-            // Archived titles are a separate best-effort lookup.
             const archived = queryLists.filter((entry) => entry.params.archived === true);
             const visibleResults = await results.getByRole("option").count();
             queryCount++;
-            // Capture the settled state before assertions too, retaining useful
-            // before-fix evidence when run against the original regression.
             await capture(filename, palette, [input, visibleResults === 0 ? emptyState : results]);
             expect(searches).toHaveLength(1);
             const response = searches[0]!;
@@ -517,8 +514,6 @@ suite.define(() => {
             expect(response.archivedTranscriptsExcluded).toBe(0);
             expect(response.sessionKeys?.length).toBeLessThanOrEqual(25);
             expect(new Set(response.sessionKeys)).toEqual(new Set(response.resultKeys));
-            // The query owns one bounded live metadata lookup and one archived title lookup.
-            // The scoped transcript request above cannot be limited by any background roster window.
             expect(metadata).toHaveLength(1);
             expect(archived).toHaveLength(1);
             expect(archived[0]!.params).toMatchObject({
@@ -531,7 +526,6 @@ suite.define(() => {
             const previous = metadataReceipts.get(query);
             const { ifRowsRevision: requestedRevision, ...metadataParams } =
               metadataResponse.params;
-            // Eviction may require a full read; reuse must name this query's last receipt.
             expect(["", ...(previous ? [`delta:${previous.revision}`] : [])]).toContain(
               requestedRevision,
             );
@@ -645,8 +639,6 @@ suite.define(() => {
 
           const upper = await search(uniqueQuery.toUpperCase(), 1, "03-case-insensitive-match.png");
           expect(upper.resultKeys).toEqual([targetKey]);
-          // The public FTS contract ANDs whitespace-separated words; this proves
-          // multiword narrowing without inventing quoted exact-phrase semantics.
           const phrase = await search("copperfinch violet lantern", 1, "04-multiword-match.png");
           expect(phrase.resultKeys).toEqual([targetKey]);
           const absent = await search("copperfinch absentconstellation", 0, "05-no-match.png");
@@ -672,7 +664,6 @@ suite.define(() => {
             pane.locator(".chat-thread"),
           ]);
 
-          // Category membership spans accessible owners, beyond the default Mine scope.
           await selectAllSidebarSessions(page);
           const otherKey = "agent:fifth:search-roster-4";
           await page
@@ -736,7 +727,6 @@ suite.define(() => {
       passed = true;
     } finally {
       if (!passed) {
-        // CI retains console output; identify pending request ownership without query values.
         console.error(
           "[search-proof] pending RPC",
           JSON.stringify(

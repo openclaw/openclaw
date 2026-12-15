@@ -1,30 +1,52 @@
 import { beforeEach, expect, it, vi } from "vitest";
+import { createDeferred } from "../../test/helpers/promise.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { BoundWebPushSubscription } from "../infra/push-web.js";
 import { createWebPushNotificationDestination } from "./event-web-push.js";
 import { createNotificationDelivery } from "./notification-delivery.js";
+import { startPeerApprovalForNotification } from "./session-communication-approval.test-support.js";
 
 const mocks = vi.hoisted(() => ({
   subscriptions: vi.fn(),
   paired: vi.fn(),
   send: vi.fn(),
+  publicationFinished: vi.fn(),
   target: null as null | Record<string, unknown>,
 }));
 
 // mock-isolation: Select synthetic paired subscriptions, allow the session, capture delivery.
 vi.mock("../infra/push-web.js", () => ({
-  withBoundWebPushSubscriptions: (async (_stateDir, prepare) =>
-    (
-      await prepare(mocks.subscriptions(), () => {})
-    )?.start()) satisfies typeof import("../infra/push-web.js").withBoundWebPushSubscriptions,
-  hasBoundWebPushSubscriptions: async () => true,
+  getWebPushEventBindings: (async (mayNotify) => {
+    const subscriptions: readonly BoundWebPushSubscription[] = await mocks.subscriptions();
+    if (!subscriptions.some(mayNotify)) {
+      return undefined;
+    }
+    return {
+      subscriptions,
+      withCurrent: async (prepare, start) => {
+        if (prepare) {
+          await prepare();
+        }
+        const result = await start(subscriptions);
+        mocks.publicationFinished();
+        return result;
+      },
+    };
+  }) satisfies typeof import("../infra/push-web.js").getWebPushEventBindings,
   prepareWebPushNotificationSender: async () => mocks.send,
 }));
 vi.mock("../infra/device-pairing-worker.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../infra/device-pairing-worker.js")>()),
-  withCurrentDevicePairingSnapshot: (async (_stateDir, prepare, preparePublication) => {
+  withCurrentDevicePairingSnapshot: (async (
+    _stateDir,
+    prepare,
+    preparePublication,
+    withPublication,
+  ) => {
     await preparePublication?.();
-    return prepare(mocks.paired())?.start();
+    const paired = mocks.paired();
+    const start = () => ({ value: prepare(paired)?.start() });
+    return (withPublication ? await withPublication(start) : start()).value;
   }) satisfies typeof import("../infra/device-pairing-worker.js").withCurrentDevicePairingSnapshot,
 }));
 vi.mock("./session-sharing-preparation.js", async (importOriginal) => ({
@@ -78,12 +100,18 @@ function browser(
 function setBrowsers(...subscriptions: BoundWebPushSubscription[]) {
   mocks.subscriptions.mockReturnValue(subscriptions);
   mocks.paired.mockReturnValue(
-    subscriptions.map(({ deviceId }) => ({
-      deviceId,
-      roles: ["operator"],
-      approvedScopes: ["operator.read"],
-      tokens: { operator: { role: "operator", scopes: ["operator.read"] } },
-    })),
+    subscriptions.map(({ deviceId, devicePreferences }) => {
+      const scopes = ["operator.read"];
+      if (devicePreferences.categories?.agentQuestion) {
+        scopes.push("operator.questions");
+      }
+      return {
+        deviceId,
+        roles: ["operator"],
+        approvedScopes: scopes,
+        tokens: { operator: { role: "operator", scopes } },
+      };
+    }),
   );
 }
 
@@ -128,6 +156,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   mocks.target = null;
   mocks.send.mockResolvedValue([]);
+  mocks.publicationFinished.mockReset();
 });
 
 it("uses one summary for detailed browsers and the identified copy for others", async () => {
@@ -150,6 +179,56 @@ it("uses one summary for detailed browsers and the identified copy for others", 
       },
     ]),
   );
+});
+
+it.each([
+  { state: "pending", send: true },
+  { state: "answered", send: false },
+])("only sends the detailed peer approval if it is still pending ($state)", async ({ send }) => {
+  const laptop = browser("laptop", "detailed");
+  laptop.devicePreferences.categories = { agentQuestion: true };
+  setBrowsers(laptop);
+  const preparing = createDeferred();
+  const summary = createDeferred<string>();
+  const published = createDeferred();
+  const delivery = createNotificationDelivery(
+    [createWebPushNotificationDestination(() => ({}))],
+    () => {
+      preparing.resolve();
+      return summary.promise;
+    },
+  );
+  const { question, answer } = startPeerApprovalForNotification((event, payload, opts) =>
+    delivery.handleEvent(event, payload, opts),
+  );
+  await preparing.promise;
+  expect(mocks.send).not.toHaveBeenCalled();
+  // Summary starts after the first publication; wait for the retry to reach handoff.
+  mocks.publicationFinished.mockImplementationOnce(() => published.resolve());
+  if (!send) {
+    await answer();
+  }
+  summary.resolve("Pick a drink.");
+  await published.promise;
+
+  expect(mocks.send.mock.calls.map(([params]) => params.payload)).toEqual(
+    send ? [expect.objectContaining({ body: "Pick a drink.", url: `ask/${question.id}` })] : [],
+  );
+});
+
+it("checks pairing again after summary generation and sends only to current browsers", async () => {
+  const laptop = browser("laptop", "identified");
+  setBrowsers(laptop, browser("phone", "detailed"));
+  const summary = createDeferred<string>();
+  const summarize = vi.fn(() => summary.promise);
+  const delivery = finish(summarize);
+  await vi.waitFor(() => expect(summarize).toHaveBeenCalledOnce());
+  const paired = mocks.paired();
+  mocks.paired.mockReturnValue(
+    paired.filter(({ deviceId }: { deviceId: string }) => deviceId !== "phone"),
+  );
+  summary.resolve("Private conversation summary.");
+  expect(await delivery).toEqual([{ body: "Finished its response.", devices: ["laptop"] }]);
 });
 
 it("does not summarize without a detailed browser, and falls back when none arrives", async () => {
@@ -189,11 +268,9 @@ it("sends agent finished for sessions involving each person unless they chose al
     },
   };
   setBrowsers(
-    // Owns the session but never prompted it.
     browser("owner", "identified", "owner", "involving-me"),
     browser("prompter", "identified", "prompter", "involving-me"),
     browser("mentioned", "identified", "mentioned", "involving-me"),
-    // Prompted, then chose "Hide from Involving me".
     browser("hider", "identified", "hider", "involving-me"),
     browser("bystander", "identified", "bystander", "involving-me"),
     browser("everything", "identified", "everything", "all"),

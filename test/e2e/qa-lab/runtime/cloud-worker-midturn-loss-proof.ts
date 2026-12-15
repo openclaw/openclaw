@@ -286,7 +286,6 @@ function waitForChatError(events: readonly GatewayEvent[], runId: string) {
 async function killWorkerPayload(owner: NodeWorkerProcessIdentity): Promise<number> {
   let worker = owner;
   if (process.platform === "linux" || process.platform === "darwin") {
-    // The receipt identifies the cleanup anchor; crash its payload, preserving cleanup custody.
     const { stdout } = await promisify(execFile)("ps", ["-ax", "-o", "ppid=", "-o", "pid="], {
       encoding: "utf8",
       timeout: 1_000,
@@ -497,7 +496,6 @@ async function runProof(options: ProducerOptions) {
     assert.equal(runError.summary, failureSummary);
     assert.equal(waitResult.status, "error");
 
-    // Keep the node connected until its supervisor delivers the worker's terminal receipt.
     await node.disconnect();
     await node.connect();
     const redispatched = requireRecord(

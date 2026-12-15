@@ -42,7 +42,6 @@ function streamBody(
     }
     const next = chunk.subarray(0, total - written);
     written += next.byteLength;
-    // Preserve separate event-loop turns and backpressure without wall-clock sleeps.
     if (res.write(next)) {
       setImmediate(writeNext);
     } else {
@@ -81,7 +80,6 @@ describe("fetchHttpJson error body boundary", () => {
       if (MALFORMED_UTF8_STATUSES.some((status) => status === malformedStatus)) {
         req.socket.once("close", () => malformedConnectionClosed.get(malformedStatus)?.resolve());
         res.writeHead(malformedStatus, { "Content-Type": "application/json" });
-        // Latin-1 emits a literal 0xff byte, invalid in UTF-8.
         res.end(Buffer.from('{"error":"control \xff"}', "latin1"));
         return;
       }

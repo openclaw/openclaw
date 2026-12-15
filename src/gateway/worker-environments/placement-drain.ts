@@ -78,8 +78,6 @@ export function drainWorkerSessionPlacement(
       );
     }
   }
-  // Draining closes new admission first. The already-admitted worker may
-  // finish under its old claim before reconciliation advances ownership.
   const values = transitionValues(
     current,
     "draining",

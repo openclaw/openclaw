@@ -169,7 +169,6 @@ async function fixture(
       toolResultPromptProjectionState: createToolResultPromptProjectionState(),
       toolResultMaxChars: 4000,
       toolResultAggregateMaxChars: 8000,
-      transcriptLeafId: null,
       trajectoryRecorder: null,
       onFinalPromptText: () => {},
       assertHostActive: assembly.assertHostActive,
@@ -293,7 +292,6 @@ describe("prompt assembly with registered Decision runtime", () => {
     if (change === "opt-out") {
       await pending;
       expect(f.policy.current.tools.map((tool) => tool.name)).toEqual(["message"]);
-      // The admitted evaluation survives, but a later turn must not invoke it.
       await f.assemble({ config: config(false) });
       expect(call).toHaveBeenCalledTimes(1);
     } else {

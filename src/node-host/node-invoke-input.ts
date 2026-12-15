@@ -4,7 +4,6 @@ import type { BoundedBuffer } from "../shared/bounded-buffer.js";
 export type NodeInvokeInputTarget = {
   nextInputSeq: number;
   input?: (payloadJSON: string) => void;
-  // Buffer spawn-window input so its sequence cannot wedge before PTY registration.
   pendingInput: BoundedBuffer<string>;
   inputFailed: boolean;
 };

@@ -22,7 +22,6 @@ type SystemInfoRead = {
   promise: Promise<SystemInfoSample>;
 };
 
-// The transport hello is replaced on reconnect; credentials also advance the owner revision.
 const reads = new WeakMap<ApplicationGateway, SystemInfoRead>();
 
 export function canReadSystemInfo(
@@ -92,8 +91,6 @@ export async function readSystemInfo(
     read = next;
   }
   const sample = await subscribeToSharedRequest(read, {}, signal);
-  // A cached or transport-completed result still belongs to its admitted connection.
-  // Recheck before exposure: scope changes can retire it while the request is pending.
   if (
     !canReadSystemInfo(gateway.snapshot) ||
     read.client !== gateway.snapshot.client ||

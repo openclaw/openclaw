@@ -28,7 +28,6 @@ import { runSqliteImmediateTransactionSync } from "./sqlite-transaction.js";
 import { readSqliteUserVersion } from "./sqlite-user-version.js";
 import type { AgentDatabaseMigrationTarget } from "./state-migrations.media-persistence-targets.js";
 
-/** Doctor alone may remove windows whose logical node no longer exists. */
 export async function repairDoctorSessionWindowOrphans(
   database: DatabaseSync,
   pathname: string,
@@ -47,7 +46,6 @@ export async function repairDoctorSessionWindowOrphans(
       `Agent schema markers disagree for ${pathname}; stop the Gateway and preserve the state directory. Restore a verified backup into a fresh directory with openclaw backup restore <archive.tar.gz> --target <fresh-directory>, or see https://docs.openclaw.ai/cli/update/repair-and-recovery#agent-schema-markers-disagree.`,
     );
   }
-  // Preserve schema-24 repair before its schema-25 migration or backup.
   assertOpenClawAgentSchemaContains(
     database,
     pathname,
@@ -91,7 +89,6 @@ export async function repairDoctorSessionWindowOrphans(
           : undefined;
       const violations = database.prepare("PRAGMA foreign_key_check;");
       violations.setReadBigInts(true);
-      // Deletion must not conceal an unrelated FK violation on the same orphan or its children.
       for (const violation of violations.iterate()) {
         if (
           violation.table !== "session_windows" ||
@@ -103,7 +100,6 @@ export async function repairDoctorSessionWindowOrphans(
       }
       invalidateOpenClawAgentDatabaseIntegrityBeforeMutation(pathname);
       assertCurrent();
-      // FTS is virtual and has no FK cascade; its existing owner clears derived rows.
       for (const window of iterateSqliteQuerySync(database, windows)) {
         deleteSessionTranscriptFtsRowsInTransaction(database, window.session_id);
       }
@@ -128,7 +124,6 @@ export async function repairDoctorSessionWindowOrphans(
   );
 }
 
-/** Repair supported session-window shapes before the full migration backup admits their rows. */
 export async function repairDoctorSessionWindowsBeforeMigration(params: {
   env: NodeJS.ProcessEnv;
   targets: readonly AgentDatabaseMigrationTarget[];

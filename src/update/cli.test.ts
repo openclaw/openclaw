@@ -10,6 +10,7 @@ import type * as ConfigMutate from "../config/mutate.js";
 import { GatewayCredentialsRequiredError } from "../gateway/call-device-auth.js";
 import type { CallGatewayOptions } from "../gateway/call-options.js";
 import * as openclawRoot from "../infra/openclaw-root.js";
+import * as installStatus from "../infra/update-install-status.js";
 import * as updateRunReader from "../infra/update-run-reader.js";
 import type { UpdateRunRecord } from "../infra/update-run-record.js";
 import { createUpdateRunRecordFixture } from "../infra/update-run-record.test-support.js";
@@ -51,7 +52,7 @@ beforeEach(async () => {
 
 const sent = vi.hoisted(() => [] as unknown[]);
 const missingCredentials = vi.hoisted(() => ({ enabled: false }));
-const install = vi.hoisted(() => ({ kind: "git" }));
+const install = vi.hoisted(() => ({ kind: "git", untrackedBranch: "" }));
 const localRun = vi.hoisted((): Pick<UpdateRunRecord, "status" | "phase" | "origin"> => ({
   status: "skipped",
   phase: "finished",
@@ -64,7 +65,6 @@ const confirmDowngrade = vi.hoisted(() =>
 const gatewayRunId = vi.hoisted(() => "e901d247-3929-4f73-94ef-0e54efbcfb73");
 const createRun = vi.hoisted(() => vi.fn(async () => ({ runId: gatewayRunId })));
 const mutateConfig = vi.hoisted(() => vi.fn());
-// Keep ordinary promise timers real; the polling case installs its controlled wait.
 vi.mock("node:timers/promises", async (importOriginal) => {
   const original = await importOriginal<typeof import("node:timers/promises")>();
   return { ...original, setTimeout: vi.fn(original.setTimeout) };
@@ -93,7 +93,9 @@ vi.mock("../infra/update-install-status.js", async (importOriginal) => ({
       root: "/tmp/openclaw-checkout",
       installKind: install.kind,
       packageManager: "pnpm",
-      git: { upstream: "origin/main", tag: "v2026.11.6", branch: null },
+      git: install.untrackedBranch
+        ? { sha: "b".repeat(40), branch: install.untrackedBranch, upstream: null }
+        : { upstream: "origin/main", tag: "v2026.11.6", branch: null },
     },
     installReceipt: null,
   }),
@@ -184,7 +186,6 @@ vi.mock("../gateway/call.js", async (importOriginal) => ({
 }));
 
 afterEach(async () => {
-  // Wire fixtures restore their clock before closing their peers.
   if (!useWireGateway.enabled) {
     vi.useRealTimers();
   }
@@ -193,6 +194,7 @@ afterEach(async () => {
   await home.restore();
   capabilities.length = 0;
   install.kind = "git";
+  install.untrackedBranch = "";
   missingCredentials.enabled = false;
   localRun.status = "skipped";
   localRun.phase = "finished";
@@ -211,8 +213,16 @@ afterEach(async () => {
   process.exitCode = undefined;
 });
 
+it("prepares a pinned commit locally from main without a tracking branch", async () => {
+  const sha = "a".repeat(40);
+  install.untrackedBranch = "main";
+  await runReleaseUpdateCli({ json: true, yes: true, restart: false, runningRoot: root, sha });
+  expect(prepared).toEqual([expect.objectContaining({ sha })]);
+});
+
 it("sends a pinned commit and the --timeout budget that the Gateway protocol accepts", async () => {
   const sha = "a".repeat(40);
+  const discovery = vi.spyOn(installStatus, "resolveStartupInstallStatus");
   await expect(
     runReleaseUpdateCli({
       json: true,
@@ -222,7 +232,7 @@ it("sends a pinned commit and the --timeout budget that the Gateway protocol acc
       timeoutMs: 5_000,
     }),
   ).rejects.toThrow("refused for the test");
-  // The Gateway gets what remains of the budget after this command's own work.
+  expect(discovery).toHaveBeenCalledOnce();
   expect(sent).toEqual([
     {
       target: { kind: "git", upstreamRef: "origin/main", upstreamSha: sha },
@@ -347,7 +357,6 @@ it.each(["status", "restart"] as const)(
     const record = createUpdateRunRecordFixture(gatewayRunId, { status: "succeeded" });
     if (method === "status") {
       runsGet.push(() => {
-        // A captured response survives the RPC owner's joined cleanup.
         vi.setSystemTime(deadline + 1);
         return { run: record };
       });
@@ -423,8 +432,6 @@ it("says the update is still running when the --timeout budget ends first", asyn
   vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
   const deadline = Date.now() + 100;
   runsGet.push(() => {
-    // Reporting requires an observed running record; filesystem setup must not
-    // decide whether this unit control reaches that boundary.
     vi.setSystemTime(deadline);
     return { run: { status: "running", phase: "staging", steps: [], after: {}, origin: {} } };
   });
@@ -503,7 +510,6 @@ it.each(nextStartScenarios)(
       }
       return { status: "pending" };
     });
-    // Without a service, nothing answers the restart request.
     if (scenario === "restart-unconfirmed" || scenario === "no-service") {
       restartReply.mockRejectedValueOnce(
         new GatewayCredentialsRequiredError({
@@ -646,6 +652,50 @@ it.each(
       ...(restore ? storedChannel && { channel: storedChannel } : { channel: "beta" }),
       checkOnStart: false,
     });
+  },
+);
+
+it.each(["succeeded", "refused", "failed", "local-failed", "rolled-back"] as const)(
+  "leaves openclaw.json untouched after %s when --channel already matches storedChannel",
+  async (outcome) => {
+    install.kind = "package";
+    await fs.rm(path.join(root, ".git"), { recursive: true });
+    const configPath = path.join(home.home, "openclaw.json");
+    vi.stubEnv("OPENCLAW_CONFIG_PATH", configPath);
+    const initialRaw = JSON.stringify({ update: { channel: "beta", checkOnStart: false } });
+    await fs.writeFile(configPath, initialRaw);
+    const actual = await vi.importActual<typeof ConfigMutate>("../config/mutate.js");
+    mutateConfig.mockImplementation(actual.mutateConfigFileWithRetry);
+    vi.spyOn(defaultRuntime, "log").mockImplementation(() => {});
+    vi.spyOn(defaultRuntime, "error").mockImplementation(() => {});
+    vi.spyOn(defaultRuntime, "writeJson").mockImplementation(() => {});
+    if (outcome === "local-failed") {
+      const reason = "database-schema-preflight";
+      prepareReply.mockResolvedValueOnce({
+        status: "failed",
+        reason,
+        message: "Target schema is older",
+        record: createUpdateRunRecordFixture(gatewayRunId, { status: "failed", reason }),
+      });
+      vi.spyOn(updateRunReader, "getUpdateRunAsync").mockResolvedValueOnce(undefined);
+    } else if (outcome !== "refused") {
+      runsGet.push(() => ({ run: { status: outcome, phase: "staging" } }));
+    }
+    const update = runReleaseUpdateCli({
+      json: true,
+      restart: outcome !== "local-failed",
+      runningRoot: root,
+      channel: "beta",
+      storedChannel: "beta",
+      timeoutMs: 5_000,
+    });
+    if (outcome === "refused") {
+      await expect(update).rejects.toThrow("refused for the test");
+    } else {
+      await update;
+    }
+    expect(mutateConfig).not.toHaveBeenCalled();
+    expect(await fs.readFile(configPath, "utf8")).toBe(initialRaw);
   },
 );
 
@@ -839,6 +889,34 @@ it.each([{ restart: false }, { restart: true, tag: "beta" }])(
     expect(createRun).not.toHaveBeenCalled();
   },
 );
+
+it.each([false, true])("shows the next-start state check estimate (JSON: %s)", async (json) => {
+  install.kind = "package";
+  localRun.status = "running";
+  localRun.phase = "activating";
+  const warning = {
+    code: "startup-state-database-check",
+    message: "The next Gateway start will run a full check of the state database (8.6 GB).",
+  };
+  localRun.origin.releaseAdmission = {
+    owner: "candidate",
+    candidateVersion: VERSION,
+    verdict: "admit",
+    warnings: [warning],
+  };
+  const log = vi.spyOn(defaultRuntime, "log").mockImplementation(() => {});
+  const writeJson = vi.spyOn(defaultRuntime, "writeJson").mockImplementation(() => {});
+  prepareReply.mockResolvedValueOnce({ status: "pending" });
+  await runReleaseUpdateCli({ json, restart: false, runningRoot: root, yes: true, tag: VERSION });
+  expect(sent).toEqual([]);
+  if (json) {
+    expect(writeJson).toHaveBeenCalledWith(
+      expect.objectContaining({ origin: { releaseAdmission: localRun.origin.releaseAdmission } }),
+    );
+  } else {
+    expect(log).toHaveBeenCalledWith(warning.message);
+  }
+});
 
 it("restarts the local Gateway after preparing an explicit package tag and follows its outcome", async () => {
   install.kind = "package";

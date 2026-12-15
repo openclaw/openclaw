@@ -25,6 +25,13 @@ See the [database protection policy](/install/updating).
 `--no-restart` leaves the Gateway running and activates the trial at its next
 start, using the same database protection policy. The new Gateway performs state
 migrations at boot; plugin failures are reported without failing the core update.
+When a schema change may require a startup check of the SQLite state database,
+the updater reports the size and an estimated duration in text and JSON. The
+estimate uses a reference read speed of 300 MB/s and excludes migration time.
+For a recognized additive change, the estimate applies if startup cannot reuse
+the clean-close seal. When a check lasts at least five seconds, startup logs and
+`openclaw update status` show the database size and approximate bytes read when
+available. SQLite can read the same pages more than once.
 
 The older admission, in-place replacement, and recovery details on this page
 remain relevant to the first hop performed by an older installed updater.
@@ -522,8 +529,8 @@ them after the updater exits. They do not probe the current process or grant
 activation authority. A retained `activation` remains pending recovery even when
 `lastActivation` records restored availability or an older accepted update.
 
-Immutable preparation does not switch stored channels and rejects package targets such as `--tag`. `--sha` is available only
-for adopted immutable installations. Gateway `update.run` still requires the
+Immutable preparation does not switch stored channels and rejects package targets such as `--tag`.
+Gateway `update.run` still requires the
 root installation owner to run the CLI outside the Gateway service cgroup; it
 does not elevate chat requests. `update repair` directs immutable recovery to
 `update recover`.
@@ -1094,7 +1101,7 @@ Use `openclaw update status` and Doctor for recovery guidance.
 | ------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | `--no-restart`                                   | Prepare the new release without restarting the running Gateway. Its next start activates the pending trial with automatic rollback protection.                                                                                                                                                                                                                                                   |
 | `--channel <stable\|extended-stable\|beta\|dev>` | Set and save the update channel after any required downgrade confirmation, before preparing the release. Extended-stable is package-only.                                                                                                                                                                                                                                                        |
-| `--tag <dist-tag\|version\|spec>`                | Override the package target for this update only. On `extended-stable`, an explicit target overrides the default verified selection without replacing the saved channel; normal compatibility checks still apply. Package installs reject the `main` shorthand; use `--channel dev` for the supported checkout and build flow. Other explicit package specs keep their package-manager behavior. |
+| `--tag <dist-tag\|version\|spec>`                | Pin a Git release or override the package target. On `extended-stable`, an explicit target overrides the default verified selection without replacing the saved channel; normal compatibility checks still apply. Package installs reject the `main` shorthand; use `--channel dev` for the supported checkout and build flow. Other explicit package specs keep their package-manager behavior. |
 | `--dry-run`                                      | Preview planned actions (channel/tag/target/restart flow) without writing config, installing, syncing plugins, or restarting.                                                                                                                                                                                                                                                                    |
 | `--admission <auto\|installed>`                  | Choose candidate admission when supported (`auto`, the default), or force installed admission checks. This option has no environment-variable form. Dry runs always use installed checks.                                                                                                                                                                                                        |
 | `--json`                                         | Print the durable run record as JSON, including steps, outcome, and plugin-maintenance notes.                                                                                                                                                                                                                                                                                                    |
@@ -1119,6 +1126,12 @@ For Git checkouts and global npm, pnpm, or Bun installs, `--no-restart` leaves t
 serving release selected. The next Gateway start selects the pending release,
 and the launcher rolls back if it cannot become ready. Existing package files
 are not replaced under the running Gateway.
+
+A Git checkout can prepare an exact commit without a tracking branch. Run
+`openclaw update --sha <commit> --no-restart` and leave the channel unchanged.
+Add `--dry-run` to compare the local commit's package version with the serving
+release. If the version is older or the downgrade risk is unknown, confirm
+interactively or pass `--yes`.
 
 During the first conversion, existing package entry points forward to the
 launcher and an owned user service's definition is staged with its existing
@@ -1233,9 +1246,21 @@ targets.
 completion profiles and caches are still repaired when needed; installing
 completion in a new shell profile remains an interactive choice.
 
-`--tag` changes only this package update. A saved `update.channel` continues to
-govern later foreground and automatic updates, even after a one-off beta
-install. Use `--channel` to change that policy.
+`openclaw update --tag v2026.12.7` on a Git checkout selects that exact release
+from its configured release remote. You can omit the leading `v`. An invalid
+version-like selector or a missing tag stops the update. Ordinary package aliases
+such as `latest` keep the Git channel selection. Use either `--tag` or `--sha`
+to pin a Git update.
+
+For a pinned Git release, `--dry-run` compares the tagged manifest with the
+serving Gateway, including from another worktree. If the Gateway is live but
+its version cannot be read, or the tagged manifest is unavailable, JSON
+reports `downgradeRisk: null`. Installing an older release or one whose risk
+is unknown requires confirmation or `--yes`. Git revision expressions and short
+commit IDs are rejected by `--tag`. Use a full commit ID with `--sha`.
+
+`--tag` applies to one update. The saved `update.channel` continues to govern
+later foreground and automatic updates. Use `--channel` to change that policy.
 
 For explicit package artifacts, configured plugin availability is checked against the privately staged package version before activation. `--dry-run` does not stage the artifact and reports that this check remains pending.
 

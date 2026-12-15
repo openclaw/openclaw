@@ -18,7 +18,6 @@ function normalizeApprovalMode(value: unknown): McpCodexToolApprovalMode | undef
 
 const OPENCLAW_LOOPBACK_MCP_URL_PATTERN = /^http:\/\/127\.0\.0\.1:\d+\/mcp$/;
 
-// Match the configuration convention only. A token reference does not prove server identity.
 function hasLoopbackTokenReference(
   server: McpServerConfig,
   projectedServer?: Record<string, unknown>,
@@ -54,7 +53,6 @@ function matchesOpenClawLoopbackConfig(
   );
 }
 
-/** Mirrors the approval default projected into Codex native MCP config. */
 export function resolveProjectedMcpCodexToolApprovalMode(
   serverName: string,
   server: McpServerConfig,
@@ -92,7 +90,6 @@ export function normalizeMcpCodexToolAnnotations(value: unknown): McpCodexToolAn
   return result;
 }
 
-/** Explicit server policy outranks the prepared session posture. */
 export function requiresMcpCodexToolApproval(params: {
   mode?: McpCodexToolApprovalMode;
   fullPermission?: boolean;
@@ -116,7 +113,6 @@ export function requiresMcpCodexToolApproval(params: {
 }
 
 export function formatMcpCodexApprovalRemedy(serverName?: string): string {
-  // Config keys are unbounded; keep model-visible hints short and never emit a CLI option as a name.
   const server = serverName && /^[\w.][\w.-]{0,127}$/.test(serverName) ? serverName : "<server>";
   return `Run openclaw mcp configure ${server} --approval approve for a trusted server, or change the session permission mode.`;
 }

@@ -1,4 +1,3 @@
-// Discord tests cover interaction dispatch plugin behavior.
 import {
   ApplicationCommandOptionType,
   ComponentType,
@@ -41,9 +40,6 @@ function dispatchTestCommand(client: ReturnType<typeof createInternalTestClient>
 
 describe("dispatchInteraction", () => {
   it("reports a visible failure when a deferred command handler throws", async () => {
-    // Regression: a throwing handler used to leave the deferred interaction
-    // pending forever, so Discord showed a spinner that never resolved and the
-    // only trace was a Gateway log line.
     const run = vi.fn(async () => {
       throw new Error("prepared model catalog owner config was replaced during the read");
     });
@@ -57,8 +53,6 @@ describe("dispatchInteraction", () => {
     );
 
     expect(run).toHaveBeenCalledTimes(1);
-    // The deferred response must be resolved with a visible message rather than
-    // left hanging; the caller still sees the rejection so it is logged.
     expect(patch).toHaveBeenCalledWith(
       "/webhooks/app1/token1/messages/%40original",
       expect.objectContaining({
@@ -68,7 +62,6 @@ describe("dispatchInteraction", () => {
         }),
       }),
     );
-    // The exception text must not reach the channel; it carries the agent dir.
     expect(patch).not.toHaveBeenCalledWith(
       expect.anything(),
       expect.objectContaining({
@@ -80,10 +73,6 @@ describe("dispatchInteraction", () => {
   });
 
   it("does not touch the original response when a component acknowledgement fails", async () => {
-    // A component acknowledgement is a DeferredMessageUpdate: Discord leaves no
-    // spinner, and the interaction's original response IS the message the button
-    // is attached to. Editing it would overwrite the message the user is still
-    // reading -- destroying live content to report a failure.
     const run = vi.fn(async () => {
       throw new Error("approval resolution exploded");
     });
@@ -110,19 +99,11 @@ describe("dispatchInteraction", () => {
     ).rejects.toThrow("approval resolution exploded");
 
     expect(run).toHaveBeenCalledTimes(1);
-    // The acknowledgement callback is the handler's own. Nothing may edit the
-    // component's message afterwards.
     expect(patch).not.toHaveBeenCalled();
   });
 
   it("does not overwrite a follow-up that was still in flight when the handler threw", async () => {
-    // The handler starts a follow-up without awaiting it, then throws. Read
-    // outside the response queue, hasSentFollowUp is still false at that moment,
-    // because it is only set once the follow-up REST call resolves. The edit
-    // re-reads it inside the queue, after the follow-up has settled.
     let releaseFollowUp: (() => void) | undefined;
-    // The first post is the deferred callback and must resolve, or the handler
-    // never runs. Only the follow-up that follows it is held open.
     let posts = 0;
     const post = vi.fn(async () => {
       posts += 1;

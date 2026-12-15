@@ -466,7 +466,6 @@ describe("runSystemAgentTurn", () => {
         drift === "embedded-route" ? ownerConfig(agentDir, cliModel) : defaultConfig(cliModel);
       if (drift === "executable-policy") {
         config.tools = { exec: { mode: "full" } };
-        // Model-owner policy stays fixed; OpenClaw follows the changing global policy.
         config.agents!.entries = { ops: { tools: { exec: { mode: "ask" } } } };
       }
       const changed = structuredClone(config);

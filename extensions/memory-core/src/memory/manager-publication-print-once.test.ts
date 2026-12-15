@@ -11,7 +11,6 @@ import * as transfer from "./manager-publication-transfer.js";
 const fixture = createManagerIndexFixture(await import("./index.js"));
 afterEach(() => vi.restoreAllMocks());
 
-// Escaped control characters exceed the group byte budget without hitting its row limit.
 const budgetText = (index: number) =>
   Array.from({ length: 200 }, (_, line) => `Alpha ${index} ${line} ${"\u0001".repeat(120)}`).join(
     "\n",
@@ -45,7 +44,6 @@ it.each([
   );
   const publish = vi.spyOn(MemoryIndexDatabase.prototype, "replaceSource");
   const group = vi.spyOn(transfer, "memoryPublicationGroup");
-  // Each JSON-printed vector is one numeric array, regardless of the publication route.
   const stringify = JSON.stringify;
   let coordinates = 0;
   vi.spyOn(JSON, "stringify").mockImplementation(((value: unknown, ...rest: unknown[]) => {
