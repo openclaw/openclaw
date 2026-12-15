@@ -866,7 +866,11 @@ OpenAI Responses routes, and Chat Completions routes without an explicit
 message-cache breakpoint, move the bounded Runtime facts line to the first
 emitted user message. This keeps session
 identifiers behind the system-and-tools prefix on compatible local servers.
-The line stays on that first message during follow-ups. Behavioral instructions,
+When a Responses request continues a previous response, the original facts stay
+on that first message. If the facts change, OpenClaw sends the new line with
+the latest new user message and preserves earlier updates on replay. Without
+a new user message or a matching history, OpenClaw does not reuse the response
+ID for changed facts. Behavioral instructions,
 including hook additions, permission notices, and Git coauthor guidance, retain
 their system/developer role. Routes with explicit message breakpoints keep their
 existing system layout. Current-turn Runtime Context snapshots still use their

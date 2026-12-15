@@ -3,7 +3,11 @@ import type { Context, Message, Model, ModelRequestHeaders } from "@openclaw/llm
 import { writeStableStringify } from "@openclaw/normalization-core";
 import { sha256StableValue } from "@openclaw/normalization-core/node-crypto";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
-import type { ResponseInput, ResponseOutputItem } from "openai/resources/responses/responses.js";
+import type {
+  ResponseInput,
+  ResponseInputItem,
+  ResponseOutputItem,
+} from "openai/resources/responses/responses.js";
 import { getAiTransportHost, resolveAiTransportHeaderSentinels } from "../host.js";
 import {
   getSessionResourceOwnerId,
@@ -31,6 +35,7 @@ import {
 } from "./openai-responses-json-projection.js";
 import {
   prepareCompactedInput,
+  RESPONSES_RUNTIME_FACTS,
   type TakeCompactedInput,
 } from "./openai-responses-params-internal.js";
 import {
@@ -446,6 +451,66 @@ export function responsesContinuationPrefixFingerprint(
   ).digest;
 }
 
+type ContinuationInput = NonNullable<ResponsesContinuationRequest["input"]>;
+
+function isUserInput(
+  item: ContinuationInput[number] | undefined,
+): item is ResponseInputItem.Message & { role: "user" } {
+  return item?.type === "message" && item.role === "user" && Array.isArray(item.content);
+}
+
+function runtimeFacts(item: ContinuationInput[number] | undefined) {
+  const part = isUserInput(item) ? item.content.at(-1) : undefined;
+  return part?.type === "input_text" &&
+    RESPONSES_RUNTIME_FACTS in part &&
+    part[RESPONSES_RUNTIME_FACTS] === part.text
+    ? part
+    : undefined;
+}
+
+function replayRuntimeFacts(
+  previous: ResponsesContinuationRequest,
+  request: ResponsesContinuationRequest,
+  baselineLength: number,
+) {
+  const current = request.input;
+  if (!current || !previous.input || current.length < baselineLength) {
+    return request;
+  }
+  const first = current.findIndex(isUserInput);
+  const facts = runtimeFacts(current[first]);
+  if (!facts || !runtimeFacts(previous.input[first])) {
+    return request;
+  }
+  let input: ContinuationInput | undefined;
+  let active: string | undefined;
+  for (let i = first; i < previous.input.length; ++i) {
+    const prior = runtimeFacts(previous.input[i]);
+    if (!prior) {
+      continue;
+    }
+    active = prior.text;
+    if (i === first && active === facts.text) {
+      continue;
+    }
+    const item = current[i];
+    if (!isUserInput(item)) {
+      return request;
+    }
+    const content = i === first ? item.content.slice(0, -1) : item.content;
+    (input ??= [...current])[i] = { ...item, content: [...content, prior] };
+  }
+  if (active !== facts.text) {
+    const index = current.findLastIndex(isUserInput);
+    const item = current[index];
+    if (index < baselineLength || !isUserInput(item)) {
+      return request;
+    }
+    (input ??= [...current])[index] = { ...item, content: [...item.content, facts] };
+  }
+  return input ? { ...request, input } : request;
+}
+
 export function resolveResponsesContinuationRequest(
   continuation: ResponsesContinuationState | undefined,
   request: ResponsesContinuationRequest,
@@ -464,12 +529,15 @@ export function resolveResponsesContinuationRequest(
   if (!canReferenceResponsesReasoningHistory(continuation.lastRequest, request)) {
     return { request, continuationStatus: "request_changed" };
   }
-  const prepared = replayResponsesReasoningUpdates(
+  const previousInput: readonly unknown[] = continuation.lastRequest.input ?? [];
+  const baselineLength = previousInput.length + continuation.lastResponseItems.length;
+  const reasoning = replayResponsesReasoningUpdates(
     continuation.lastRequest,
     request,
     continuation.lastResponseItems.length,
     steering,
   );
+  const prepared = replayRuntimeFacts(continuation.lastRequest, reasoning, baselineLength);
   if (
     steering !== "required-input" &&
     !jsonValuesEqual(requestWithoutInput(prepared), requestWithoutInput(continuation.lastRequest))
@@ -477,8 +545,6 @@ export function resolveResponsesContinuationRequest(
     return { request, continuationStatus: "request_changed" };
   }
   const currentInput: readonly unknown[] = prepared.input ?? [];
-  const previousInput: readonly unknown[] = continuation.lastRequest.input ?? [];
-  const baselineLength = previousInput.length + continuation.lastResponseItems.length;
   if (currentInput.length < baselineLength) {
     return { request, continuationStatus: "history_shorter" };
   }
@@ -891,7 +957,7 @@ export class PersistentResponsesTurn {
       compacted && this.#previous
         ? compactedToolBaseline(this.#previous, params.request, params.messages)
         : this.#previous;
-    const { request, continuationStatus } = resolveResponsesContinuationRequest(
+    const { request, fullRequest, continuationStatus } = resolveResponsesContinuationRequest(
       previous && (params.resumingTool || compacted)
         ? {
             ...previous,
@@ -915,7 +981,12 @@ export class PersistentResponsesTurn {
     return {
       request: previous ? wire : undefined,
       commit: (response: ContinuationResponse) => {
-        this.#previous = recordResponsesContinuationState(previous, params.request, response, true);
+        this.#previous = recordResponsesContinuationState(
+          previous,
+          fullRequest ?? params.request,
+          response,
+          true,
+        );
         const stored = params.request.store === true && response.store === true;
         this.#replay = stored
           ? undefined

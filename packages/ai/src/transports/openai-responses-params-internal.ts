@@ -99,6 +99,8 @@ function isInputMessage(item: ResponseInput[number]): item is ResponseInputItem.
   return "role" in item && item.type === "message" && Array.isArray(item.content);
 }
 
+export const RESPONSES_RUNTIME_FACTS = Symbol("responsesRuntimeFacts");
+
 function relocateResponsesRuntimeFacts(
   context: Context,
   messages: ResponseInput,
@@ -111,9 +113,14 @@ function relocateResponsesRuntimeFacts(
   if (!relocation || !user || !isInputMessage(user)) {
     return undefined;
   }
+  const facts = {
+    type: "input_text" as const,
+    text: relocation.relocatable,
+    [RESPONSES_RUNTIME_FACTS]: relocation.relocatable,
+  };
   messages[userIndex] = {
     ...user,
-    content: [...user.content, { type: "input_text", text: relocation.relocatable }],
+    content: [...user.content, facts],
   };
   const promptIndex = messages.findIndex((item) => RESPONSES_SYSTEM_PROMPT in item);
   const prompt = messages[promptIndex];
