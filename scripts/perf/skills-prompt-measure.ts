@@ -128,7 +128,6 @@ const params: Parameters<typeof buildSkillsSection>[0] = {
   skillsPrompt: catalog.prompt,
   readToolName: "read",
   codeModeActive: true,
-  promptSurface: "openclaw_main",
   visibleTools: new Map(toolNames.map((name) => [name, name])),
   availableTools: new Set([...toolNames, ...capabilityToolNames]),
 };

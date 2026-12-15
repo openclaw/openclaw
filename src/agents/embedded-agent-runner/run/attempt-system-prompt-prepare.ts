@@ -41,7 +41,7 @@ import { withSubagentStandingInstructions } from "../../subagents/spawn/subagent
 import type { buildConfiguredAgentSystemPrompt } from "../../system-prompt-config.js";
 import { buildSystemPromptReport } from "../../system-prompt-report.js";
 import { toolPolicyRestrictsTools } from "../../tool-policy.js";
-import type { ToolSearchConfig } from "../../tool-search-protocol.js";
+import { TOOL_CALL_RAW_TOOL_NAME, type ToolSearchConfig } from "../../tool-search-protocol.js";
 import type { ToolSearchCatalogRef } from "../../tool-search.js";
 import {
   buildRunGrantedToolDirectory,
@@ -322,13 +322,30 @@ export async function prepareEmbeddedAttemptSystemPrompt(params: {
         }
       }
     }
-    if (params.deferredToolsDirectlyCallable && catalogEntries) {
-      for (const name of ["read", "skills_read", "skills_search"]) {
+    const skillDispatchIds: Partial<Record<"skills_read" | "skills_search", string>> = {};
+    if (!params.codeModeActive && catalogEntries && catalogReachable) {
+      for (const name of ["read", "skills_read", "skills_search"] as const) {
         if (
-          capabilities.has(name) &&
-          !tools.some((tool) => tool.name === name) &&
-          !resolveToolSearchCatalogTool({ catalogRef: params.toolSearchCatalogRef }, name)
+          !capabilities.has(name) ||
+          tools.some((tool) => tool.name === name) ||
+          resolveToolSearchCatalogTool({ catalogRef: params.toolSearchCatalogRef }, name)
         ) {
+          continue;
+        }
+        const native = catalogEntries.filter(
+          (entry) =>
+            entry.name === name &&
+            entry.source === "openclaw" &&
+            isAgentToolExecutionAvailable(entry.tool),
+        );
+        if (
+          name !== "read" &&
+          native.length === 1 &&
+          native[0] &&
+          tools.some((tool) => tool.name === TOOL_CALL_RAW_TOOL_NAME)
+        ) {
+          skillDispatchIds[name] = native[0].id;
+        } else {
           capabilities.delete(name);
         }
       }
@@ -345,7 +362,13 @@ export async function prepareEmbeddedAttemptSystemPrompt(params: {
     ) {
       capabilities.delete("exec");
     }
-    return { tools, capabilities: [...capabilities].toSorted(), catalogEntries, catalogReachable };
+    return {
+      tools,
+      capabilities: [...capabilities].toSorted(),
+      catalogEntries,
+      catalogReachable,
+      skillDispatchIds,
+    };
   };
   const initialInputs = selectPromptTools(params.effectiveTools);
   const { capabilities: initialCapabilities, tools: initialPromptTools } = initialInputs;
@@ -479,6 +502,7 @@ export async function prepareEmbeddedAttemptSystemPrompt(params: {
       deferredToolsDirectlyCallable: params.deferredToolsDirectlyCallable,
       sandboxInfo,
       capabilityToolNames: initialCapabilities,
+      skillDispatchIds: initialInputs.skillDispatchIds,
       tools: initialPromptTools,
       contextFiles: params.bootstrap.contextFiles,
       bootstrapMode: params.bootstrap.bootstrapMode,
@@ -611,6 +635,7 @@ export async function prepareEmbeddedAttemptSystemPrompt(params: {
           tools,
           webSearchUnconfigured: params.webSearchUnconfigured?.(),
           capabilityToolNames: capabilities,
+          skillDispatchIds: inputs.skillDispatchIds,
           toolSchemaDirectoryPrompt: refreshedToolSchemaDirectoryPrompt,
           sandboxInfo: refreshedSandboxInfo,
           ...refreshedToolContext,

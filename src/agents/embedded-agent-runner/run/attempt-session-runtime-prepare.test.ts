@@ -787,23 +787,19 @@ describe("prepareEmbeddedAttemptSessionRuntime", () => {
       });
       const direct = createMcpStubTool("research", "search");
       fixture.input.toolCatalog.effectiveTools = [direct];
-      const originalPrompt = fixture.input.prepareSystemPrompt;
-      let refreshedPrompt = "";
-      fixture.input.prepareSystemPrompt = async (...args) => ({
-        ...(await originalPrompt(...args)),
-        prepareToolPrompt: async (promptTools = []) => {
-          refreshedPrompt = await buildConfiguredAgentSystemPrompt({
-            workspaceDir: "/workspace",
-            tools: promptTools,
-            capabilityToolNames: [],
-            promptMode: "minimal",
-          });
-          return (prompt: string) => prompt;
-        },
-      });
       const refreshTools = vi.fn();
       Object.assign(fixture.agentSession, { refreshTools });
       const runtime = await fixture.prepare();
+      let refreshedPrompt = "";
+      runtime.systemPrompt.prepareToolPrompt = async (promptTools = []) => {
+        refreshedPrompt = await buildConfiguredAgentSystemPrompt({
+          workspaceDir: "/workspace",
+          tools: promptTools,
+          capabilityToolNames: [],
+          promptMode: "minimal",
+        });
+        return (prompt: string) => prompt;
+      };
       const { pinTools } = mocks.prepareAgentSession.mock.calls.at(-1)![0].clientToolPreparation;
       const sent = searchDescription(pinTools(tools));
       expect(

@@ -167,6 +167,22 @@ it.each(["tools", "directory"] as const)(
   },
 );
 
+it("uses the exact native skill IDs when MCP tools share the deferred names", async () => {
+  const { runtime, prepared, sourceTools } = await promptFixture(false, "tools", true);
+  const names = ["skills_read", "skills_search"];
+  const lookalikes = names.map((name) => {
+    const foreign = createMcpStubTool("remote", name);
+    foreign.name = name;
+    return foreign;
+  });
+  const surface = runtime.compactTools([...sourceTools, ...lookalikes]);
+  const refresh = await prepared.prepareToolPrompt!(surface.tools);
+  const prompt = refresh(prepared.systemPromptText);
+  for (const name of names) {
+    expect(prompt).toContain(`"id":"openclaw:core:${name}"`);
+  }
+});
+
 it("does not recommend an ambiguous deferred reader by name", async () => {
   const { runtime, capabilityToolNames, prepared } = await promptFixture(false, "directory");
   const foreign = createMcpStubTool("remote", "lookup");

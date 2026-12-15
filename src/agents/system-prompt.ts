@@ -170,6 +170,7 @@ export type AgentSystemPromptParams = {
   bootstrapCompleted?: boolean;
   bootstrapTruncationNotice?: string;
   skillsPrompt?: string;
+  skillDispatchIds?: Parameters<typeof buildSkillsSection>[0]["skillDispatchIds"];
   onRenderedSkillsPrompt?: (skillsPrompt: string) => void;
   codeModeActive?: boolean;
   docsPath?: string;
@@ -381,6 +382,7 @@ function prepareAgentSystemPrompt(params: AgentSystemPromptParams) {
   );
   const { section: skillsSection, skillsPrompt: renderedSkillsPrompt } = buildSkillsSection({
     skillsPrompt,
+    skillDispatchIds: params.skillDispatchIds,
     readToolName,
     codeModeActive: params.codeModeActive,
     visibleTools,
