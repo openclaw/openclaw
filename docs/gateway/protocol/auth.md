@@ -34,6 +34,22 @@ Owner page: [Gateway authentication](/gateway/authentication) — auth modes, to
   role + approved grant, returned in `hello-ok.auth.deviceToken`. Clients should
   persist it with `hello-ok.auth.scopes` after a successful connect when the token
   is new or different from the stored token.
+- A verified person's operator credential is bound to that canonical profile and
+  paired device. Its grant is the final sign-in decision, including approved
+  device scopes, verified identity grants, and the person's role ceiling. HTTP
+  and WebSocket requests use the same person and cannot expand that grant.
+  HTTP presents it as a bearer credential; WebSocket reconnects also require
+  the paired device's signed proof of possession.
+  Changing the sign-in policy requires a fresh identity sign-in; committed role
+  and access removals also apply to saved media links and plugin read cookies.
+  The credential is opaque to clients. Older Gateways reject its wire form, so
+  downgrading requires signing in again instead of treating it as an owner token.
+- Ambient Tailscale or trusted-proxy identity alone grants Control UI session
+  reads, not browser administration or standalone file access. Use the returned
+  personal device credential for the browser's approved permissions. Paired native
+  apps signed in through a trusted proxy use this credential to load plugin icons.
+  The `x-openclaw-scopes` header can narrow ambient reads but cannot expand them.
+  Direct trusted-proxy HTTP APIs retain their documented scope-header contract.
 - `hello-ok.auth.scopes` is the current socket's live authority and matches the
   scopes enforced by RPC dispatch.
 - When `hello-ok.auth.deviceToken` exactly matches the token already stored for

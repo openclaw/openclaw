@@ -1,4 +1,3 @@
-// Deferred tools stay out of the session's sent tool list across turns and restarts.
 import { expectDefined } from "@openclaw/normalization-core";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { afterEach, expect, it, onTestFinished, vi } from "vitest";
@@ -17,7 +16,6 @@ import {
   clearEmbeddedSessionPromptStates,
   persistSessionSystemPrompt,
 } from "../session-prompt-state.js";
-import { describeSessionToolDefinition } from "../session-tool-definition.js";
 import { prepareEmbeddedAttemptClientTools } from "./attempt-client-tools.js";
 import { prepareEmbeddedAttemptSessionRuntime } from "./attempt-session-runtime-prepare.js";
 import { openSyntheticSqliteSession } from "./attempt-session-runtime-prepare.test-support.js";
@@ -52,7 +50,7 @@ it.each([
   [false, "compaction"],
   [true, "reset"],
 ] as const)(
-  "keeps github_publish deferred and restores a promoted current pin (codeMode=%s), including %s",
+  "keeps github_publish deferred across turns and restarts (codeMode=%s), including %s",
   async (codeMode, boundary) => {
     const sessionId = `on-demand-${codeMode}`;
     sessionIds.add(sessionId);
@@ -64,9 +62,7 @@ it.each([
         : { codeMode: false, toolSearch: { mode: "tools" as const } },
     };
     setRuntimeConfigSnapshot(config);
-    // One turn through the embedded attempt's real tool construction, catalog and pin.
     const turn = async () => {
-      // Process memory does not survive a Gateway restart; only the transcript does.
       clearEmbeddedSessionPromptStates([sessionId]);
       const manager = await SessionManager.openAsync(scope);
       mocks.manager.mockImplementation(async (input) => {
@@ -185,9 +181,7 @@ it.each([
     };
     const first = await turn();
     expect(first.sent).not.toContain("github_publish");
-    // The transport keeps an undeclared call to it native for this run's later requests.
     expect(first.deferred).toContain("github_publish");
-    // Repeated first-use calls stay known to the stream's unknown-tool guard (threshold 10).
     const calls = Array.from({ length: 11 }, (_, n) => [makeCall("github_publish", `c${n}`)]);
     const guarded = wrapStreamFnTrimToolCallNames(createTurnSequenceStream(calls), first.live, {
       unknownToolThreshold: 10,
@@ -201,7 +195,6 @@ it.each([
       expect(later.sent, label).toEqual(first.sent);
       expect(later.entry, label).toBeDefined();
     }
-    // Compaction and /new or /reset start a new series.
     const history = await SessionManager.openAsync(scope);
     if (boundary === "reset") {
       await history.appendResetBoundaryAsync("reset");
@@ -212,9 +205,9 @@ it.each([
     const afterCompaction = await turn();
     expect(afterCompaction.sent).not.toContain("github_publish");
     expect(afterCompaction.entry).toBeDefined();
-    const restoredHistory = await SessionManager.openAsync(scope);
+    const upgradedHistory = await SessionManager.openAsync(scope);
     const checkpoint = expectDefined(
-      restoredHistory
+      upgradedHistory
         .getBranch()
         .findLast(
           (entry): entry is Extract<typeof entry, { type: "custom" }> =>
@@ -225,12 +218,13 @@ it.each([
     if (!isRecord(checkpoint.data) || !Array.isArray(checkpoint.data.tools)) {
       throw new Error("prompt checkpoint has no tool pin");
     }
-    await restoredHistory.appendCustomEntryAsync("openclaw.system-prompt", {
+    const { name, description, parameters } = afterCompaction.github;
+    await upgradedHistory.appendCustomEntryAsync("openclaw.system-prompt", {
       ...checkpoint.data,
-      tools: [...checkpoint.data.tools, describeSessionToolDefinition(afterCompaction.github)],
+      tools: [...checkpoint.data.tools, { name, description, parameters }],
     });
-    const restored = await turn();
-    expect(restored.sent).toContain("github_publish");
-    expect(restored.sent).toEqual([...afterCompaction.sent!, "github_publish"]);
+    const upgraded = await turn();
+    expect(upgraded.sent).toContain("github_publish");
+    expect(upgraded.sent).toEqual([...afterCompaction.sent!, "github_publish"]);
   },
 );

@@ -38,7 +38,6 @@ export type RemoteControlUiHttpRoute =
   | "plugin-panel"
   | "liveness";
 
-/** Selects the permitted owner, never a permissive prefilter before arbitrary plugin dispatch. */
 export function resolveRemoteControlUiHttpRoute(
   req: Pick<IncomingMessage, "url" | "method" | "headers">,
   basePath: string,
@@ -58,7 +57,6 @@ export function resolveRemoteControlUiHttpRoute(
   }
   const pathname = url.pathname;
   const pathContext = resolvePluginRoutePathContext(pathname);
-  // Decode once at the resource owner; ambiguous security paths never select an owner here.
   if (
     pathContext.malformedEncoding ||
     pathContext.decodePassLimitReached ||

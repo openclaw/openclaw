@@ -185,7 +185,8 @@ it("blocks Replace after selecting more labels than it can save in Remove mode",
   const titles = Array.from({ length: 12 }, (_, i) => `label-${i}`);
   const extraLabel = "label-12";
   const first = createWorkboardCard({ id: "first", labels: titles });
-  const second = createWorkboardCard({ id: "second", labels: [extraLabel] });
+  const caseVariant = "Label-12";
+  const second = createWorkboardCard({ id: "second", labels: [extraLabel, caseVariant] });
   const request = vi.fn();
   const { state, container, renderView } = createWorkboardView({
     client: { request },
@@ -204,10 +205,19 @@ it("blocks Replace after selecting more labels than it can save in Remove mode",
   expect(checkbox(container, extraLabel).checked).toBe(true);
   expect(requireButton(container, "Apply changes").disabled).toBe(false);
   mode(container, "replace");
+  expect(checkbox(container, extraLabel).disabled).toBe(false);
+  expect(checkbox(container, caseVariant).checked).toBe(false);
+  expect(checkbox(container, caseVariant).disabled).toBe(true);
   expect(requireButton(container, "Apply changes").disabled).toBe(true);
   requireButton(container, "Apply changes").click();
   expect(request).not.toHaveBeenCalled();
   checkbox(container, extraLabel).click();
   flush();
+  expect(state.bulkDialog).toMatchObject({ labels: titles });
+  expect(checkbox(container, extraLabel).checked).toBe(false);
+  expect(checkbox(container, extraLabel).disabled).toBe(true);
   expect(requireButton(container, "Apply changes").disabled).toBe(false);
+  checkbox(container, "label-0").click();
+  flush();
+  expect(checkbox(container, extraLabel).disabled).toBe(false);
 });

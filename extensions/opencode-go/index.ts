@@ -43,7 +43,6 @@ async function signInWithOpencodeConsole(ctx: ProviderAuthContext) {
   if (ctx.credentialOnly) {
     return credentialOnly;
   }
-  // The starter model only becomes the default when this workspace's Go plan offers it.
   const defaultModel = await resolveOpencodeGoStarterModel({
     apiKey: credentials.access,
     preferredModelRef: OPENCODE_GO_DEFAULT_MODEL_REF,
@@ -129,8 +128,6 @@ export default defineSingleProviderPluginEntry({
         if (ctx.providerIds !== undefined && !ctx.providerIds.includes(PROVIDER_ID)) {
           return null;
         }
-        // A browser sign-in reaches catalogs only through resolveProviderAuth; API keys,
-        // including the key shared with opencode, keep the existing lookup.
         const oauth = ctx.resolveProviderAuth(PROVIDER_ID, {
           oauthMarker: resolveOAuthApiKeyMarker(PROVIDER_ID),
         });

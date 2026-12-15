@@ -18,7 +18,6 @@ const manifestDefaults = Symbol("manifestDefaults");
 type DefaultOrigin = { [profileDefaultOrigin]?: ProfileDefaultSource };
 type DefaultsCarrier = { [manifestDefaults]?: PluginManifestModelDefaults };
 
-/** Whether the current compat object retains its admitted profile-default source. */
 export function hasProfileDefaultOrigin(
   compat: { defaultThinkingLevel?: string } | null | undefined,
 ): boolean {
@@ -26,7 +25,6 @@ export function hasProfileDefaultOrigin(
   return Boolean((compat as DefaultOrigin | null | undefined)?.[profileDefaultOrigin]);
 }
 
-/** Preserve only the winning scalar's origin, including when another source deletes it. */
 export function copyProfileDefaultOrigin<T extends ModelCatalogCompatConfig | undefined>(
   target: T,
   source: ModelCatalogCompatConfig | undefined,
@@ -49,7 +47,6 @@ export function copyProfileDefaultOrigin<T extends ModelCatalogCompatConfig | un
   return (origin ? { ...values, [profileDefaultOrigin]: origin } : values) as T;
 }
 
-/** Prepare only generated associations for a bundled manifest's admitted catalog entry. */
 export function prepareProviderManifestModelDefaults(params: {
   pluginId: string;
   origin: string;
@@ -97,7 +94,6 @@ export function prepareProviderManifestModelDefaults(params: {
           return model;
         }
         const projected = projectModelProfileDefaultValue(model, owned.compat.defaultThinkingLevel);
-        // The projection owns both copies, so attaching provenance cannot mutate the manifest.
         Object.assign(projected.compat!, {
           [profileDefaultOrigin]: owned.compat[profileDefaultOrigin],
         });
@@ -125,7 +121,6 @@ export function readProviderManifestModelDefaults(provider: {
   return (provider as DefaultsCarrier)[manifestDefaults]?.[normalizeProviderId(provider.id)];
 }
 
-/** Explicit profiles and effort declarations own their default, even when the scalar is unchanged. */
 export function mergeProfileDefaultOrigin<T extends ModelCatalogCompatConfig | undefined>(
   target: T,
   base: ModelCatalogCompatConfig | undefined,
@@ -139,7 +134,6 @@ export function mergeProfileDefaultOrigin<T extends ModelCatalogCompatConfig | u
   return copyProfileDefaultOrigin(target, overridesDefault ? override : base);
 }
 
-/** Normalization may rebuild compat; reattach only the exact, unambiguous input row's origin. */
 export function copyProfileDefaultOrigins<
   T extends { id: string; compat?: ModelCatalogCompatConfig },
 >(rows: T[], sources: readonly { id: string; compat?: ModelCatalogCompatConfig }[]): T[] {
@@ -153,7 +147,6 @@ export function copyProfileDefaultOrigins<
   });
 }
 
-/** Capture only issued origin objects; values and model identifiers never establish provenance. */
 export function captureProfileDefaultSources(
   targets: readonly (ModelCatalogCompatConfig | undefined)[],
 ): readonly ProfileDefaultSource[] {
@@ -187,7 +180,6 @@ export function captureProfileDefaultBindings(
   });
 }
 
-/** Trusted worker envelopes preserve target references; only the captured table can restore origin. */
 export function restoreProfileDefaultBindings(
   sources: readonly ProfileDefaultSource[],
   bindings: readonly ProfileDefaultBinding[],
@@ -197,7 +189,6 @@ export function restoreProfileDefaultBindings(
     if (!Number.isInteger(sourceIndex) || !source) {
       throw new Error("Unknown profile default source in catalog worker result");
     }
-    // Metadata and configured rows can share a target already restored and frozen by metadata.
     // SAFETY: Only compare the optional private symbol with the validated captured table entry.
     if ((target as DefaultOrigin)[profileDefaultOrigin] !== source) {
       Object.assign(target, { [profileDefaultOrigin]: Object.freeze(source) });

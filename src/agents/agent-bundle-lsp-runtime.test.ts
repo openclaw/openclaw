@@ -518,7 +518,6 @@ describe("bundle LSP runtime", () => {
     const runtime = await startRuntime(child);
     const cleanupScope = createAgentCleanupScope();
 
-    // Global/manual cleanup can precede an automatic owner joining the same resources.
     await runtime.dispose();
     await cleanupScope.run(() => runtime.dispose());
 

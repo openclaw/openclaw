@@ -1,4 +1,3 @@
-/** Test-only inspection of process-global plugin host runtime state. */
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
 import type {
   PluginSessionSchedulerJobHandle,

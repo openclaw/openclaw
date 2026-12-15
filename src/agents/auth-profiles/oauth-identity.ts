@@ -23,8 +23,6 @@ export function isSafeToCopyOAuthRoutingScope(
   if (existing.provider !== "github-copilot") {
     return true;
   }
-  // Credential identity uses shipped policy even when plugin runtime is disabled.
-  // Never select a replacement policy from an environment-controlled plugin root.
   let surface: GithubCopilotOAuthSurface;
   try {
     surface = loadBundledPluginPublicSurfaceModuleSyncCore<GithubCopilotOAuthSurface>({
@@ -51,7 +49,6 @@ export function hasOidcRegistration(credential: OAuthIdentity): boolean {
   return credential.issuer !== undefined && credential.clientId !== undefined;
 }
 
-/** Identity evidence includes OIDC registration, even when its subject is unavailable. */
 export function hasOAuthIdentity(credential: OAuthIdentity): boolean {
   return (
     hasOidcRegistration(credential) ||
@@ -60,11 +57,6 @@ export function hasOAuthIdentity(credential: OAuthIdentity): boolean {
   );
 }
 
-/**
- * One-sided copy gate for both directions:
- * - mirror: sub-agent refresh -> main-agent store
- * - adopt: main-agent store -> sub-agent store
- */
 export function isSafeToCopyOAuthIdentity(
   existing: OAuthIdentity,
   incoming: OAuthIdentity,
@@ -82,8 +74,6 @@ export function isSafeToCopyOAuthIdentity(
   const aAcct = normalizeOptionalString(existing.accountId);
   const bAcct = normalizeOptionalString(incoming.accountId);
   if (hasOidcRegistration(existing) || hasOidcRegistration(incoming)) {
-    // The provider binds accountId to its verified registration identity before
-    // persistence. Older unbound credentials must reconnect, never fall back to email.
     return (
       existing.issuer === incoming.issuer &&
       existing.clientId === incoming.clientId &&

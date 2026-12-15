@@ -55,7 +55,6 @@ function createWindows(stateDir: string, prefix: string, count: number) {
 }
 
 function migrationChildEnv(stateDir: string): NodeJS.ProcessEnv {
-  // Measure migration memory, not tsx's index of unrelated projects' cached modules.
   const loaderTempDir = tempDir.make("loader-", stateDir);
   return mergeProcessEnv([
     process.env,

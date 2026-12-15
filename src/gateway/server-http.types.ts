@@ -23,7 +23,6 @@ import type { NodeWorkspaceTransferHttpCallback } from "./worker-environments/no
 type GatewayHttpEndpointHandler = (req: IncomingMessage, res: ServerResponse) => Promise<boolean>;
 
 export type GatewayHttpServerOptions = {
-  /** Pre-bound listener supplied by the internal test transport. */
   testListener?: HttpServer;
   clients: Set<GatewayWsClient>;
   controlUiEnabled?: boolean;
@@ -40,14 +39,10 @@ export type GatewayHttpServerOptions = {
   resolvePluginNodeCapabilityRoute?: ResolvePluginNodeCapabilityRoute;
   resolvedAuth: ResolvedGatewayAuth;
   getResolvedAuth?: () => ResolvedGatewayAuth;
-  /** Optional rate limiter for auth brute-force protection. */
   rateLimiter?: AuthRateLimiter;
-  /** Strict limiter for the public join-code exchange, including loopback. */
   joinRateLimiter?: AuthRateLimiter;
-  /** Authenticator/dispatcher for the reserved node worker bundle namespace. */
   handleNodeWorkerBundleTransferRequest?: ArtifactTransferHttpCallback;
   handleWorkerBootstrapArtifactTransferRequest?: ArtifactTransferHttpCallback;
-  /** Authenticator/dispatcher for the reserved node workspace transfer namespace. */
   handleNodeWorkspaceTransferRequest?: NodeWorkspaceTransferHttpCallback;
   getReadiness?: PreparedReadinessChecker;
   getStartup?: StartupChecker;
@@ -55,10 +50,8 @@ export type GatewayHttpServerOptions = {
   getGatewayRequestContext?: () => GatewayRequestContext | undefined;
   httpRequestLifetime?: GatewayHttpRequestLifetime;
   waitForRequestRuntime?: () => Promise<void>;
-  /** Core request readiness is independent of optional startup sidecars. */
   isRequestRuntimeReady?: () => boolean;
   isStartupPluginRuntimeReady?: () => boolean;
-  /** Crash-loop safe mode withholds channel accounts and their webhook routes. */
   isChannelAutostartSuppressed?: () => boolean;
   isTerminalEnabled?: () => boolean;
   tlsOptions?: TlsOptions;

@@ -116,7 +116,6 @@ it("runs finally cleanup without advancing other actions after abort", async () 
     controller.abort(timeoutError);
     expireDeadline(timeoutError);
     await expect(pending).rejects.toBe(timeoutError);
-    // The outer deadline returns while the action is held; cleanup belongs to its late unwind.
     expect(finallyMutation).not.toHaveBeenCalled();
     releaseAction();
     await expect(pendingStep).rejects.toBe(timeoutError);

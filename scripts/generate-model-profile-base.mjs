@@ -47,7 +47,6 @@ if (process.argv.includes("--check")) {
   writeFileSync(target, generated);
 }
 
-// Keep SDK compatibility exports lightweight while YAML owns the profile data.
 for (const [name, exportName, sourcePath] of [
   ["gpt-5", "GPT5_MODEL_PROFILE", "../src/agents/model-profiles/gpt-5.yml"],
   [
@@ -56,6 +55,7 @@ for (const [name, exportName, sourcePath] of [
     "../extensions/google/model-profiles/gemini-3-5-flash.yml",
   ],
   ["openai-gpt-5", "OPENAI_GPT5_MODEL_PROFILE", "../extensions/openai/model-profiles/gpt-5.yml"],
+  ["openai", "OPENAI_MODEL_PROFILE", "../extensions/openai/model-profiles/openai.yml"],
   [
     "anthropic-opus-5-5",
     "ANTHROPIC_OPUS_55_MODEL_PROFILE",
@@ -125,7 +125,6 @@ for (const [name, exportName, sourcePath] of [
   }
 }
 
-// Each association names its authored profile and owning manifest, never a runtime model match.
 const manifestDefaultSources = [
   {
     profilePath: "../extensions/deepseek/model-profiles/v4-flash.yml",
@@ -184,7 +183,6 @@ if (process.argv.includes("--check")) {
   writeFileSync(manifestDefaultsTarget, manifestDefaultsGenerated);
 }
 
-// Standalone plugin builders need the same values without host admission or provenance.
 const pluginDefaults = new Map();
 for (const [index, associationSource] of manifestDefaultSources.entries()) {
   let output = pluginDefaults.get(associationSource.pluginDefaultsPath);

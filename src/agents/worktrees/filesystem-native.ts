@@ -108,8 +108,6 @@ async function write(command: FsSafeCopyWrite, options: WorktreeFilesystemOption
   assertActive(options);
   const source = await prepareSessionSourceEffect(options.commitGuard);
   await using _ = { [Symbol.asyncDispose]: async () => await source.release?.() };
-  // A process owns its descriptor table. Never terminate a JS worker while
-  // fs-safe's native task still borrows descriptors opened by that worker.
   const result = await withChildProcessOperation("worktree.filesystem", () =>
     runCommandBuffersWithTimeout(
       idleIoPriorityArgv(
@@ -182,7 +180,6 @@ export const nativeWorktreeFilesystem = {
     return write({ type: "create", destination }, options);
   },
   remove(this: void, destination: string, options: WorktreeFilesystemOptions) {
-    // Recursive removal owns a child, never the Gateway's shared libuv pool.
     return withContentGitSlot(
       () => write({ type: "remove", destination }, options),
       options.signal,

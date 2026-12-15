@@ -117,12 +117,12 @@ it.each([
   },
 );
 
-// Windows forcibly terminates children instead of delivering the handled POSIX signal.
 it
   .skipIf(process.platform === "win32")
   .each([
     "inventory",
     "inventory-closed",
+    "large-inventory",
     "missing-pack",
     "large-pack",
     "retry",
@@ -183,7 +183,6 @@ it
     write(`object-${index}`, payload(String(index), failure === "configured-limit" ? 320 : 8));
   }
   if (largePack) {
-    // Uncompressed Git objects keep this sparse fixture above the old pack cap.
     await sourceGit("config", "core.compression", "0");
     write("large-payload", "");
     fs.truncateSync(path.join(source, "large-payload"), 257 * 1024 * 1024);
@@ -210,11 +209,8 @@ it
         expect(result.code).toBe(0);
         expect(result.stdout.length).toBeGreaterThan(41 * 12);
         boundedExitObserved = true;
-        // A bounded transport may report incomplete output after normal child closure.
         return { ...result, stdout: result.stdout.slice(0, 41 * 12), outputLimitExceeded: true };
       }
-      // The child emits real Git output and handles termination with exit zero.
-      // This is legal process behavior; exit status alone cannot admit its tail.
       const script = `const { spawnSync } = require("node:child_process");
         process.on("SIGTERM", () => process.exit(0));
         const result = spawnSync(process.argv[1], process.argv.slice(2), { encoding: "utf8" });
@@ -228,6 +224,13 @@ it
       expect(result).toMatchObject({ code: 0, outputLimitExceeded: true });
       boundedExitObserved = true;
       return result;
+    }
+    if (failure === "large-inventory" && argv.includes("rev-list")) {
+      return runCommandWithTimeout(argv, {
+        ...options,
+        env,
+        maxOutputBytes: options.maxOutputBytes ?? 41 * 12,
+      });
     }
     if (argv.includes("index-pack")) {
       expect(options.input).toBeUndefined();
@@ -270,7 +273,6 @@ it
     JSON.stringify(results.filter((entry) => entry.exitCode !== 0)),
   );
   await using admitted = transfer;
-  // The pinned descriptor must outlive the staging pathname in every successful transfer.
   const packName = fs.readdirSync(source).find((name) => name.endsWith(".pack"))!;
   fs.unlinkSync(path.join(source, packName));
   expect(await admitted.importInto(step(install))).toBe(true);

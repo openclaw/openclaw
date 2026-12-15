@@ -598,6 +598,12 @@ actor LocalFixtureChatStore {
             : ScreenshotFixtureMode.toolFailuresEnabled
             ? ToolActivityFixtures.toolFailures()
             : JSONDecoder().decode([AnyCodable].self, from: JSONEncoder().encode(historyMessages))
+        if ProcessInfo.processInfo.arguments.contains("--openclaw-activity-outcomes-fixture") {
+            historyWireMessages = try ToolActivityFixtures.activityOutcomes()
+        }
+        if ProcessInfo.processInfo.arguments.contains("--openclaw-command-group-fixture") {
+            historyWireMessages = try ToolActivityFixtures.commandGroup()
+        }
         if ProcessInfo.processInfo.arguments.contains("--openclaw-image-review-tools-fixture") {
             historyWireMessages = try ToolActivityFixtures.imageReview()
         }
@@ -621,6 +627,9 @@ actor LocalFixtureChatStore {
         }
         historyWireMessages += self.importedToolRows
         var historyActivity = try self.importedToolRows.isEmpty ? nil : Self.importedHistoryActivity()
+        if ProcessInfo.processInfo.arguments.contains("--openclaw-activity-outcomes-fixture") {
+            historyActivity = try ToolActivityFixtures.outcomeStatuses()
+        }
         if ProcessInfo.processInfo.arguments.contains("--openclaw-step-labels-fixture") {
             historyActivity = try ToolActivityFixtures.stepLabels()
         }
@@ -637,6 +646,29 @@ actor LocalFixtureChatStore {
         }
         if let clockMedia = try ScreenshotFixtureMode.clockMediaHistory() {
             historyWireMessages = clockMedia
+        }
+        #if DEBUG
+        if ProcessInfo.processInfo.arguments.contains("--openclaw-clawhub-fixture") {
+            historyWireMessages = try JSONDecoder().decode([AnyCodable].self, from: Data(#"""
+            [{"role":"user","__openclaw":{"id":"plugin-question"},
+              "content":[{"type":"text","text":"Which plugins could help with our release?"}]},
+             {"role":"assistant","__openclaw":{"id":"plugin-reply"},"content":[
+             {"type":"text","text":"These three plugins can help:"},
+             {"type":"clawhub","kind":"plugin","id":"ch_github","name":"GitHub","official":true,"installed":false},
+             {"type":"clawhub","kind":"plugin","id":"ch_notes","name":"Release Notes",
+              "official":false,"installed":false},
+             {"type":"clawhub","kind":"plugin","id":"ch_slack","name":"Slack","official":true,"installed":true}]}]
+            """#.utf8))
+            if ProcessInfo.processInfo.arguments.contains("--openclaw-clawhub-cards-only") {
+                historyWireMessages = try JSONDecoder().decode([AnyCodable].self, from: Data(#"""
+                [{"role":"assistant","__openclaw":{"id":"plugin-cards-only"},"content":[
+                 {"type":"clawhub","kind":"plugin","id":"ch_github","name":"GitHub"}]}]
+                """#.utf8))
+            }
+        }
+        #endif
+        if let tiles = try ResourceTileFixture.history() {
+            historyWireMessages = tiles
         }
         if ProcessInfo.processInfo.arguments.contains("--openclaw-reaction-tool-fixture") {
             historyActivity = try JSONDecoder().decode([OpenClawChatHistoryActivity].self, from: Data(
@@ -1048,12 +1080,14 @@ actor LocalFixtureChatStore {
         if let toolOverrides = patch.toolOverrides {
             self.toolOverrides = toolOverrides
         }
+        let isNoEffortLayoutModel = ScreenshotFixtureMode.composerModelLayout &&
+            self.modelID.split(separator: "/").last == "nova-extended"
         return OpenClawChatModelPatchResult(
             key: key,
             modelProvider: self.selectedModelProvider,
             model: self.modelID,
             thinkingLevel: self.thinkingLevel,
-            thinkingLevels: Self.thinkingLevels,
+            thinkingLevels: isNoEffortLayoutModel ? [.init(id: "off", label: "Off")] : Self.thinkingLevels,
             fastMode: self.fastMode,
             effectiveFastMode: self.fastMode,
             verboseLevel: self.verboseLevel,

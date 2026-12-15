@@ -1,4 +1,3 @@
-// Scoped registry handles must not share a cached target-normalization callback.
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { createEmptyPluginRegistry } from "../../plugins/registry-empty.js";
 import {

@@ -29,7 +29,6 @@ import type { GatewayClient, RespondFn } from "./types.js";
 
 afterEach(() => vi.restoreAllMocks());
 
-/** Hold every membership-projection worker read until the test ends. */
 function holdMembershipProjection() {
   const held = createDeferredCore();
   const release = createDeferredCore();
@@ -97,7 +96,6 @@ it("serves a member's single-session access while the membership projection neve
     });
     const projection = getSessionRowProjection(context)!;
     await projection.prepareMembership();
-    // Revocation committed before the request applies to it.
     await removeSessionMember(scope, removed);
     const held = holdMembershipProjection();
     sessionChanges.emit({ all: true, scope: "stores" });

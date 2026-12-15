@@ -38,7 +38,6 @@ export class SessionColdSourceRefusedError extends Error {
   }
 }
 
-/** Admit foreign readers before taking the restoration writer, never across a read snapshot. */
 export function prepareSessionColdSourceGuard(
   target: OpenClawAgentDatabaseOptions & { path: string },
   sources: readonly SessionSourcePredicate[] = [],
@@ -153,7 +152,6 @@ export function prepareSessionColdSourceGuard(
   };
 }
 
-/** Keep the write-owner predicate out of the shared read worker's import closure. */
 export function readSessionColdLockedValidation(
   params: {
     database: OpenClawAgentDatabase;
@@ -169,7 +167,6 @@ export function readSessionColdLockedValidation(
     fence.expectedOwner !== undefined ||
     fence.expectedLifecycleRevision !== undefined ||
     fence.expectedWriterRunId !== undefined;
-  // Unfenced locks can read historical or orphaned windows without a current entry.
   const entry = fenced ? readSessionEntryRow(database, sessionKey)?.entry : undefined;
   const entries = fenced ? new Map([[sessionKey, entry]]) : undefined;
   const sourceValidation = sourceGuard

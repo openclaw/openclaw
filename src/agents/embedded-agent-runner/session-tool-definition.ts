@@ -4,28 +4,46 @@ import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
 import { normalizeTranscriptJsonValue } from "../../config/sessions/transcript-json-normalize.js";
 import { retainOwnedTranscriptPayload } from "../../config/sessions/transcript-json.js";
 import { getPluginToolMeta } from "../../plugins/tool-metadata.js";
+import { TOOL_NAME_SEPARATOR } from "../agent-bundle-mcp-names.js";
+import { getAgentToolNodeInvocation } from "../agent-tool-metadata.js";
 import type { AnyAgentTool } from "../agent-tools.types.js";
 
 export type SessionToolDefinition = Pick<AnyAgentTool, "name" | "description" | "parameters"> & {
   mcpIdentity?: string | null;
 };
 
-export function hasSessionToolIdentities(tools: readonly SessionToolDefinition[]): boolean {
-  return tools.every((tool) => tool.mcpIdentity !== undefined);
+export function isUnverifiedMcpName(name: string, identity?: string | null): boolean {
+  return identity === undefined && name.includes(TOOL_NAME_SEPARATOR);
+}
+
+export function isLegacyNodeTool(definition: SessionToolDefinition): boolean {
+  return (
+    definition.mcpIdentity === undefined &&
+    definition.description?.includes(" (node: ") &&
+    definition.description.endsWith(")")
+  );
 }
 
 export function sessionToolMcpIdentity(tool: Pick<AnyAgentTool, "name">): string | null {
   const mcp = getPluginToolMeta(tool)?.mcp;
-  return mcp
-    ? JSON.stringify([mcp.serverName, mcp.node?.id ?? null, mcp.operation, mcp.toolName])
-    : null;
+  const invocation = getAgentToolNodeInvocation(tool);
+  if (!mcp && !invocation) {
+    return null;
+  }
+  return JSON.stringify([
+    mcp?.serverName ?? null,
+    invocation?.nodeId ?? mcp?.node?.id ?? null,
+    invocation?.command ?? null,
+    mcp?.operation ?? null,
+    mcp?.toolName ?? null,
+    mcp?.oauthConnectBootstrap === true,
+  ]);
 }
 
 export function indexSessionTools(tools: readonly AnyAgentTool[]): Map<string, AnyAgentTool> {
   return new Map(tools.map((tool) => [sessionToolMcpIdentity(tool) ?? tool.name, tool]));
 }
 
-// One current descriptor per live schema publication; retired schemas release their slot.
 const publishedToolDefinitions = new WeakMap<object, SessionToolDefinition>();
 
 export function describeSessionToolDefinition(
@@ -46,7 +64,6 @@ export function describeSessionToolDefinition(
   const definition = { name, description, parameters, mcpIdentity };
   if (published) {
     retainOwnedTranscriptPayload(parameters);
-    // Detach name/description backing once and seal the descriptor at the transcript boundary.
     normalizeTranscriptJsonValue({ definition }, "");
     publishedToolDefinitions.set(published, definition);
   }
@@ -59,7 +76,6 @@ export function sameToolParameters(left: unknown, right: unknown): boolean {
   }
   const a = getPublishedRuntimeToolInputSchema(left);
   const b = getPublishedRuntimeToolInputSchema(right);
-  // Restored transcript pins have no publication fact; derive only their side.
   return a || b
     ? (a?.canonicalFingerprint ?? sha256Hex(stableStringify(left))) ===
         (b?.canonicalFingerprint ?? sha256Hex(stableStringify(right)))

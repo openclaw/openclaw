@@ -24,7 +24,6 @@ function isWorkshopChangeAction(value: string): value is WorkshopChangeAction {
   return WORKSHOP_CHANGE_ACTIONS.some((action) => action === value);
 }
 
-/** A missing path reads as absent; any other failure propagates. */
 export function ignoreMissingPath(error: unknown): undefined {
   if (hasNodeErrorCode(error, "ENOENT")) {
     return undefined;
@@ -33,14 +32,12 @@ export function ignoreMissingPath(error: unknown): undefined {
 }
 
 export type SkillVersion = { id: string; action: WorkshopChangeAction; createdAtMs: number };
-/** `target` names the agent whose skills root holds these paths, for host authoring calls. */
 export type SkillPaths = {
   root: string;
   skillDir: string;
   versionsDir: string;
   target: { config: OpenClawConfig; agentId: string };
 };
-/** Paths for one locked mutation; `assertLive` runs immediately before each final file effect. */
 export type MutationPaths = SkillPaths & { assertLive: () => void };
 
 const MAX_VERSIONS_PER_SKILL = 10;
@@ -48,7 +45,6 @@ const VERSION_ID_PATTERN = new RegExp(
   `^(\\d{4})(\\d{2})(\\d{2})T(\\d{2})(\\d{2})(\\d{2})(\\d{3})Z-(${WORKSHOP_CHANGE_ACTIONS.join("|")})$`,
 );
 
-/** Newest first. Only real directories count; a symlinked version is never listed or read. */
 export async function listVersions(versionsDir: string): Promise<SkillVersion[]> {
   let entries: Dirent[];
   try {
@@ -85,17 +81,12 @@ export async function listVersions(versionsDir: string): Promise<SkillVersion[]>
   return versions.toSorted((a, b) => b.id.localeCompare(a.id));
 }
 
-/** Ids sort by time; stay strictly after the newest so restore picks the right default. */
 export async function nextSkillVersionId(versionsDir: string, action: WorkshopChangeAction) {
   const newest = (await listVersions(versionsDir))[0];
   const createdAtMs = Math.max(Date.now(), (newest?.createdAtMs ?? 0) + 1);
   return `${new Date(createdAtMs).toISOString().replace(/[-:.]/g, "")}-${action}`;
 }
 
-/**
- * Copies the live skill into a new version before it changes. A caller that lost authority
- * during the copy publishes nothing, so an aborted edit leaves no no-op "undo" version.
- */
 export async function snapshotSkill(
   paths: MutationPaths,
   action: WorkshopChangeAction,
@@ -105,7 +96,6 @@ export async function snapshotSkill(
   }
   const versionId = await nextSkillVersionId(paths.versionsDir, action);
   await fs.mkdir(paths.versionsDir, { recursive: true });
-  // Copy under a name listVersions ignores; only a complete copy becomes a restorable version.
   const staging = path.join(paths.versionsDir, `.snapshot-${randomUUID()}`);
   try {
     await fs.cp(paths.skillDir, staging, {
@@ -121,7 +111,6 @@ export async function snapshotSkill(
   return versionId;
 }
 
-/** Keeps the newest versions within the per-skill limit. */
 export async function pruneVersions(versionsDir: string, assertLive?: () => void): Promise<void> {
   const stale = (await listVersions(versionsDir)).slice(MAX_VERSIONS_PER_SKILL);
   for (const version of stale) {

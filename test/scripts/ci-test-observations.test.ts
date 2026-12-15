@@ -216,7 +216,6 @@ describe("CI observation export", () => {
             profile: "unit-fast",
           });
         }
-        // Global setup and tests run after inventory; neither may rewrite its input identity.
         writeFileSync(configFile, "export default { changed: true };");
         writeFileSync(includeFile, "src/changed.test.ts");
         configuration.pool = "threads";
@@ -603,7 +602,6 @@ describe("CI observation export", () => {
         outcome: "passed",
         dependencies: null,
       });
-      // Ordinary source paths in another root are not this compiler's outputs.
       graph.projects.unit.modules[1] = "src/vitest-workers/worker.ts";
       expect(
         collectTestObservations(receipts().join("\n"), context, graph).invocations[0]?.files[0]

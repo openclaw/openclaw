@@ -15,7 +15,6 @@ export function observeRootMoves(vault: GuardedRoot, hooks: RootMoveHooks): Guar
     const source = path.resolve(vault.rootReal, from);
     const destination = path.resolve(vault.rootReal, to);
     hooks.beforeMove?.(source, destination);
-    // Faults occur after real guarded publication and before the importer can record it.
     await move(from, to, options);
     await hooks.afterMove?.(source, destination);
   });

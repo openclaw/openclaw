@@ -13,7 +13,6 @@ afterEach(() => {
   delete window["__openclawTransport"];
 });
 
-// A member connection as the Gateway reports it.
 function arrive(displayName: string | null, answeredInProfile = false) {
   const request = vi.fn(async (method: string) =>
     method === "users.prefs.get"
@@ -109,7 +108,6 @@ it("offers neither composer nor welcome on an unsettled tunnel connection until 
   const tunnel = arrive("Sam Rivera");
   expect(tunnel.owner.state.kind).toBe("pending");
   await vi.waitFor(() => expect(tunnel.owner.state.kind).toBe("none"));
-  // The settled answer lets this browser's next load show its composer at once.
   expect(arrive("Sam Rivera").owner.state.kind).toBe("none");
 });
 
@@ -150,7 +148,6 @@ it("offers the composer when the member's own profile cannot be read", async () 
   window["__openclawTransport"] = {} as never;
   const { owner, gateway } = arrive("sam.rivera");
   expect(owner.state.kind).toBe("pending");
-  // The store leaves the self user unresolved when its profile read fails.
   const loadSelfProfile = vi.fn(async () => {
     throw new Error("closed");
   });
@@ -196,7 +193,6 @@ it("asks again after a reconnect when the first status read was lost", async () 
   const owner = memberWelcomeOwner(gateway as unknown as ApplicationGateway);
   owner.subscribe(() => {});
   await vi.waitFor(() => expect(request).toHaveBeenCalledTimes(1));
-  // The store keeps the same client across its reconnect.
   gateway.snapshot = { phase: "reconnecting", client };
   listener();
   gateway.snapshot = connected;

@@ -1,4 +1,3 @@
-// Control UI tests prove trusted-proxy and browser-origin auth through real transports.
 import { readFile } from "node:fs/promises";
 import { createServer, type IncomingMessage } from "node:http";
 import net from "node:net";
@@ -57,7 +56,6 @@ let rejectedUi: ControlUiE2eServer;
 let gateway: Awaited<ReturnType<typeof startRealGateway>>;
 let proxy: Awaited<ReturnType<typeof startRealTransportProxy>>;
 let gatewayInstance: OpenClawTestInstance | undefined;
-// Register producers before awaiting startup so partial setup still owns their closes.
 const closeProducers: Array<() => Promise<void>> = [];
 
 function stringValue(value: unknown): string | null {
@@ -325,7 +323,6 @@ async function startControlUiOriginProxy(upstreamBaseUrl: string): Promise<Contr
   });
 
   const close = async () => {
-    // Socket closure alone does not join an upstream fetch whose browser disconnected.
     lifetime.abort();
     await Promise.all([closeHttpServer(server), ...requests]);
   };
@@ -340,7 +337,6 @@ async function startControlUiOriginProxy(upstreamBaseUrl: string): Promise<Contr
 async function startRealGateway(allowedOrigin: string, signal: AbortSignal) {
   const instance = await createOpenClawTestInstance({
     name: "control-ui-auth-transports",
-    // Keep the stopped socket closed for the transport cleanup assertions.
     reserveIdlePort: false,
     signal,
   });
@@ -412,8 +408,6 @@ async function createBrowserPage(baseUrl: string, gatewayUrl: string) {
     waitUntil: "domcontentloaded",
   });
   expect(response?.status()).toBe(200);
-  // Browser startup shares CI shard CPU. Bound navigation and the first
-  // rendered interaction separately; transport assertions stay narrow.
   const confirmation = page.locator("openclaw-gateway-url-confirmation");
   await confirmation.getByRole("dialog").waitFor({ timeout: controlUiSettleTimeoutMs });
   expect(await confirmation.textContent()).toContain(gatewayUrl);
@@ -524,8 +518,6 @@ const suite = createControlUiE2eSuite({
     async run(signal) {
       allowedUi = suite.server;
       signal.throwIfAborted();
-      // A lightweight proxy supplies the distinct rejected Origin without starting
-      // a second Vite compiler in the already resource-intensive browser shard.
       rejectedUi = await startControlUiOriginProxy(allowedUi.baseUrl);
       signal.throwIfAborted();
       gateway = await startRealGateway(new URL(allowedUi.baseUrl).origin, signal);
@@ -689,7 +681,6 @@ suite.define(() => {
             entry.requestTarget === "/trusted?credential-scope=next" &&
             entry.browserConnect !== undefined,
         );
-        // The shared secret travels in both connect fields since the single secret field.
         expect(queryEvidence.browserConnect?.authFields).toEqual(["password", "token"]);
 
         const originEvidence = await reconnect(

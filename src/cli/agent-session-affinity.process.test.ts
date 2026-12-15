@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { createServer, type IncomingHttpHeaders } from "node:http";
 import path from "node:path";
 import { afterEach, expect, it } from "vitest";
@@ -18,7 +19,7 @@ const completion = (delta: { role?: string; content?: string }, finish_reason: "
 });
 
 it.each([
-  { name: "enabled", enabled: true, retention: "short", expected: "affinity-enabled:0" },
+  { name: "enabled", enabled: true, retention: "short", expected: undefined },
   { name: "cache-none", enabled: true, retention: "none", expected: undefined },
   { name: "opt-out", enabled: false, retention: "short", expected: undefined },
   { name: "configured", enabled: true, retention: "short", expected: "configured-affinity" },
@@ -102,11 +103,21 @@ it.each([
       model: "affinity-fixture",
       stream: true,
     });
-    expect(
-      ["session_id", "x-client-request-id", "x-session-affinity"].map(
-        (header) => request.headers[header],
-      ),
-    ).toEqual(Array<string | undefined>(3).fill(testCase.expected));
+    const scope = JSON.stringify([
+      "main",
+      "affinity-fixture",
+      provider.api,
+      baseUrl,
+      model.id,
+      null,
+    ]);
+    const scopedKey = `openclaw-${createHash("sha256").update(scope).digest("hex").slice(0, 32)}`;
+    const expected = testCase.name === "enabled" ? scopedKey : testCase.expected;
+    expect(affinityHeaders.map((header) => request.headers[header.toLowerCase()])).toEqual([
+      expected,
+      expected,
+      expected,
+    ]);
   } finally {
     await closeHttpServer(server);
   }

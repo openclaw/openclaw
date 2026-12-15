@@ -19,7 +19,6 @@ import type {
 type ResolvedIdentityField = Required<Pick<ChannelIngressIdentityField, "key" | "kind">> &
   Omit<ChannelIngressIdentityField, "key" | "kind">;
 
-/** Build an identity descriptor for channels with one stable id and optional aliases. */
 export function defineStableChannelIngressIdentity(
   params: StableChannelIngressIdentityParams = {},
 ): ChannelIngressIdentityDescriptor {
@@ -44,7 +43,6 @@ export function defineStableChannelIngressIdentity(
   };
 }
 
-/** Classify configured entries without needing a sender or granting admission. */
 export function identityEntryAuthenticationClassifier(
   identity: ChannelIngressIdentityDescriptor | StableChannelIngressIdentityParams,
 ) {
@@ -57,7 +55,6 @@ export function identityEntryAuthenticationClassifier(
       return undefined;
     }
     let strongest: IdentifierAuthentication | undefined;
-    // An entry accepted by a stable field does not depend solely on its alias match.
     for (const field of fields) {
       if (!normalizeFieldValue(field, raw, "entry")) {
         continue;
@@ -204,8 +201,6 @@ export function createIdentityAdapter(
                 value === entry.value,
             );
         if (candidates.length === 0) {
-          // A legacy positive whole-subject matcher has no exact subject provenance. Preserve
-          // its shipped asserted behavior, but never reinterpret it as a stronger claim.
           return legacyMatch === true || entry.wildcard
             ? [
                 {
@@ -245,8 +240,6 @@ export function createIdentitySubject(
     }
     const value = String(rawValue);
     const dangerous = fieldDangerous(field, value);
-    // A supplied map owns every per-message claim; omitted fields must not inherit
-    // a stronger static declaration from the identity descriptor.
     const authentication =
       input.authentication !== undefined
         ? (input.authentication[field.key] ?? "unverified")

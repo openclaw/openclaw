@@ -5,7 +5,6 @@ import type { SessionConnectionScope } from "./session-types.ts";
 
 type Host = Pick<SessionMutationsHost, "connection" | "readState" | "publish" | "publishedRow">;
 
-/** Own create previews and optimistic model claims until canonical rows replace them. */
 export function createSessionModelOverrides(host: Host) {
   const pendingModelPatches = new Map<
     string,
@@ -22,13 +21,11 @@ export function createSessionModelOverrides(host: Host) {
     if (!normalizedKey) {
       return;
     }
-    // Register before publishing: a synchronous subscriber may claim the same value.
     if (created) {
       pendingCreatedModelOverrides.add(normalizedKey);
     } else {
       pendingCreatedModelOverrides.delete(normalizedKey);
     }
-    // Equal-value writes still transfer ownership while a patch is pending.
     const pendingModelPatch = pendingModelPatches.get(normalizedKey);
     if (pendingModelPatch) {
       pendingModelPatch.revision += 1;
@@ -98,18 +95,14 @@ export function createSessionModelOverrides(host: Host) {
         return;
       }
       pendingModelPatches.delete(normalizedKey);
-      // Success and rollback may settle only this operation's untouched claim.
       if (pendingModelPatch.revision !== modelPatchRevision) {
         return;
       }
       if (host.connection.isCurrent(scope) && ownsModelOverride()) {
         if (completed && !options.deferListRefresh) {
-          // The canonical row carries the Gateway-confirmed selection.
-          // Keeping an overlay would hide subsequent external model changes.
           setModelOverride(key, undefined);
         } else {
           const previous = pendingModelPatch.previous;
-          // A failed patch restores a create preview only until its canonical row arrives.
           const created =
             !completed &&
             previous.created &&
@@ -125,8 +118,6 @@ export function createSessionModelOverrides(host: Host) {
           );
         }
       } else {
-        // The shared key now belongs to another agent/connection. Remove only
-        // this operation's untouched optimistic value; preserve newer claims.
         setModelOverride(key, undefined);
       }
     };

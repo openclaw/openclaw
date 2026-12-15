@@ -35,25 +35,13 @@ const WIDGET_PROMPT_RATE_MAX = 10;
 const WIDGET_PROMPT_RATE_KEYS_MAX = 100;
 const widgetPromptTimestampsByKey = new Map<string, number[]>();
 
-// Mirrors the Gateway's chat-input sanitizer (src/gateway/chat-input-sanitize.ts):
-// the same C0 controls it strips server-side (NUL is rejected outright there).
-// Stripping them here before the command heuristic keeps client and server in
-// agreement about what the first character is, and cannot remove meaningful
-// content the server would preserve. Tab/LF/CR survive, as on the server.
-// Built at runtime for the same reason as the server's copy: the source stays
-// free of literal control characters and the no-control-regex rule, which
-// guards against accidental control matching, cannot statically detect them.
 const WIDGET_DISALLOWED_CONTROL_RANGE = `${String.fromCharCode(0x00)}-${String.fromCharCode(0x08)}${String.fromCharCode(0x0b)}${String.fromCharCode(0x0c)}${String.fromCharCode(0x0e)}-${String.fromCharCode(0x1f)}${String.fromCharCode(0x7f)}`;
 const WIDGET_DISALLOWED_CONTROL_RE = new RegExp(`[${WIDGET_DISALLOWED_CONTROL_RANGE}]`, "gu");
 
-/** Normalize agent-authored prompt text with the server's control-character rules. */
 function normalizeWidgetPromptText(raw: string): string {
   return raw.replace(WIDGET_DISALLOWED_CONTROL_RE, "").trim();
 }
 
-// Conversational text only: neither a leading slash or bang, nor any line that
-// starts with one, may pass. Checking every line (not only the first character)
-// matches how the server parses directives out of multi-line command input.
 function hasWidgetCommandHeuristic(text: string): boolean {
   return text
     .split("\n")
@@ -93,10 +81,6 @@ export function isWidgetFrameInteractable(frame: HTMLIFrameElement): boolean {
   return active === frame;
 }
 
-/**
- * Agent-authored frames may submit only user-focused conversational text.
- * The shared event preserves pane routing and prevents privileged shortcuts.
- */
 export async function dispatchWidgetPrompt(
   frame: HTMLIFrameElement,
   raw: unknown,
@@ -171,7 +155,6 @@ export function buildMcpAppHostCapabilities(
 }
 
 function isSupportedMcpAppContent(block: ContentBlock): boolean {
-  // AppBridge validates wire shapes; this filter selects the advertised modalities.
   switch (block.type) {
     case "text":
       return block.text.trim().length > 0;
@@ -212,9 +195,6 @@ export async function dispatchMcpAppMessage(
   ) {
     return false;
   }
-  // Commands are host actions, never an untrusted App's conversational shortcut.
-  // Normalize with the server's control rules first: an invisible control character
-  // must not hide a directive from this check (or from the confirmation preview).
   if (hasWidgetCommandHeuristic(normalizeWidgetPromptText(mcpAppMessageText(params.content)))) {
     return false;
   }

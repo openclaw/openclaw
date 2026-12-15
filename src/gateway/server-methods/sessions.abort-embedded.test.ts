@@ -1,5 +1,3 @@
-/** Exact recovered-parent Stop owns its descendants, not other turns or queues. */
-// Preserve module setup before modules that consume it.
 // oxfmt-ignore
 import { useChatAbortRegistryFixture } from "./chat.abort-registry.test-support.js";
 import { expect, it, vi } from "vitest";
@@ -802,8 +800,6 @@ it.each([true, false])(
   },
 );
 
-// A run that holds the chat without an RPC chat source (restart resume, cron session target,
-// goal continuation) runs its tools inside an exec request turn, as a real run does.
 const insideRun = (runId: string, run: () => Promise<unknown>) =>
   withExecRequestTurn({ identity: { runId, ...parentIdentity } }, run);
 const adminClient = () => sharingPolicyClient({ scopes: ["operator.admin"] });

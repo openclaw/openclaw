@@ -1,10 +1,10 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { DEFAULT_EXEC_APPROVAL_TIMEOUT_MS } from "../infra/exec-approvals-core.js";
 import {
   isExecApprovalRunAbortedError as isAborted,
   registerExecApprovalRequestForHostOrThrow as registerRequest,
   resolveRegisteredExecApprovalDecision as resolveDecision,
 } from "./bash-tools.exec-approval-request.js";
-import { DEFAULT_APPROVAL_TIMEOUT_MS } from "./bash-tools.exec-runtime.js";
 import { callGatewayTool } from "./tools/gateway.js";
 
 // mock-isolation: Fixed command spans keep approval registration independent of native parsing.
@@ -52,7 +52,7 @@ it("distinguishes run cancellation from timeout fallback", async () => {
 
 it.each([
   [Number.NaN, undefined, 0],
-  [1_800_000_000_000, Number.MAX_VALUE, 1_800_000_000_000 + DEFAULT_APPROVAL_TIMEOUT_MS],
+  [1_800_000_000_000, Number.MAX_VALUE, 1_800_000_000_000 + DEFAULT_EXEC_APPROVAL_TIMEOUT_MS],
 ] as const)(
   "bounds invalid registration expiry with clock %s",
   async (now, expiresAtMs, expected) => {

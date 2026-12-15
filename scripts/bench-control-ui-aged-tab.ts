@@ -1,4 +1,3 @@
-// Same-document latency census. Synthetic transport isolates renderer aging from Gateway load.
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { readFile, unlink, writeFile } from "node:fs/promises";
@@ -105,7 +104,6 @@ const typing = interactionScenarios.find(({ id }) => id === "chat-typing")!;
 const typingText = "Synthetic typing 0123456789";
 const baseline = createScenarioFixture(build.buildId, build.version!, typing);
 const soakFixture = createScenarioFixture(build.buildId, build.version!, soak);
-// Keep the measured transcripts fixed while the independent soak sessions accumulate turns.
 const fixture = {
   ...soakFixture,
   models: baseline.models,
@@ -128,8 +126,6 @@ const fixture = {
 const sessionKey = baseline.sessions[0]!.key;
 const server = await startControlUiBenchGatewayServer(values["bundle-dir"]);
 server.setTerminalEnabled(true);
-// Like the shared engine harness, exclude service-worker transport/update behavior.
-// The native visibility context cannot select Playwright's serviceWorkers option.
 server.setFixtureReader((pathname) =>
   pathname === "/sw.js" ? { body: "", contentType: "text/javascript", status: 404 } : undefined,
 );
@@ -161,7 +157,6 @@ async function openChat(page: Page) {
   const active = page.locator(pane);
   const last = active.getByText("Transcript 0 message 399.", { exact: false });
   const latest = active.locator('.chat-scroll-to-bottom[data-visible="true"]');
-  // Restore the common probe position outside timing, as in memory-long-session.
   await last.or(latest).first().waitFor();
   if (!(await last.isVisible())) {
     await latest.click();
@@ -260,8 +255,6 @@ async function matchSidebar(page: Page) {
   const pagination = page.locator(
     ".sidebar-session-pagination:not(.sidebar-session-pagination--roster)",
   );
-  // Lowering the limit clears the deliberately retained prior page; Collapse at
-  // the default limit alone leaves that history intact.
   await pagination.getByRole("button", { name: "Show more", exact: true }).first().click();
   await pagination.getByRole("button", { name: "Collapse", exact: true }).first().click();
   await page.locator(".sidebar-shell__body").evaluate((node) => node.scrollTo(0, 0));
@@ -376,7 +369,6 @@ async function createTab(browser: Browser, nativeContext?: BrowserContext) {
     throw error;
   }
   await openChat(page);
-  // Warm each action and both retained probe panes equally in all tabs.
   for (const action of actions) {
     console.log(
       JSON.stringify({ phase: "warm", action: action.id, browser: browser.browserType().name() }),
@@ -803,7 +795,6 @@ async function launch(engine: ControlUiEngine) {
 
 async function checkpoint(tab: Tab, engine: ControlUiEngine, stage: string) {
   console.log(JSON.stringify({ engine, stage, phase: "start", load: os.loadavg() }));
-  // Browser-process history must not be shared with either fresh control.
   const freshBrowser = await launch(engine);
   let controlBrowser: Awaited<ReturnType<typeof launch>> | undefined;
   try {
@@ -956,7 +947,6 @@ try {
     }
     const wakeStart = performance.now();
     await run.restore?.();
-    // Focus and observation were prepared before idle. Do not evaluate or warm the tab before input.
     await run.idle.page.keyboard.type("Synthetic typing 0123456789");
     await frames(run.idle.page);
     const wakeWallMs = performance.now() - wakeStart;

@@ -229,8 +229,6 @@ describe("update run history reads", () => {
         options = isolatedOptions();
         const filename = resolveOpenClawStateSqlitePath(options.env);
         fs.mkdirSync(path.dirname(filename), { recursive: true });
-        // Capture committed WAL bytes while the only producer is idle, then close
-        // it before observing the copy. Omitting WAL must not return stale history.
         fs.copyFileSync(sourcePath, filename);
         fs.copyFileSync(`${sourcePath}-wal`, `${filename}-wal`);
         const mainOnly = path.join(tempDirs.make("openclaw-update-main-only-"), "main.sqlite");
@@ -280,8 +278,6 @@ describe("update run history reads", () => {
     const options = isolatedOptions();
     const run = createUpdateRun({ trigger: "cli" }, options);
     recordUpdateRunVerification(run.runId, { serviceRunning: true }, options);
-    // Rows written before verification stopped recording inference keep the key;
-    // the non-strict record schema drops it instead of rejecting the run.
     openOpenClawStateDatabase(options)
       .db.prepare("UPDATE update_runs SET verification_json = ? WHERE run_id = ?")
       .run(JSON.stringify({ serviceRunning: true, inferenceProbe: "passed" }), run.runId);

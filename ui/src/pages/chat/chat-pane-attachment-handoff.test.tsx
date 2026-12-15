@@ -518,7 +518,6 @@ describe("cross-region Home composer ownership", () => {
       pane.current.client = replacement;
     }
 
-    // Relinquished persistence cannot overwrite the current presentation's edit.
     page.current.chatMessage = "stale retained draft";
     page.current.composerDraftChanged?.();
     expect(loadChatComposerState(dock.current, sessionKey).snapshot?.draft).toBe(

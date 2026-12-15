@@ -19,8 +19,6 @@ type AuthProfileUpdateParams = Pick<
   "agentDir" | "profileId" | "sharedStoreWrite" | "stateDir" | "saveOptions"
 > & { updater: (store: AuthProfileStore) => boolean };
 
-// These Plugin SDK exports shipped with nullable failure semantics. Core callers use the
-// strict helpers directly so plugins retain the stable contract without masking core failures.
 export async function updateAuthProfileStoreWithLockCompat(
   params: AuthProfileUpdateParams,
 ): Promise<AuthProfileStore | null> {

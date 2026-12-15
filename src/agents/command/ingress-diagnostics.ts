@@ -13,7 +13,6 @@ type AgentCommandResult = {
   };
 };
 
-/** Emit the ingress-only model usage diagnostic after a completed agent run. */
 export async function emitIngressModelUsageDiagnostic(
   result: AgentCommandResult,
   opts: AgentCommandIngressOpts,

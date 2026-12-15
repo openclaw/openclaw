@@ -3,7 +3,6 @@ import type { TranslationMap } from "../lib/types.ts";
 import { registerChatSessionEnglish } from "./en-chat-session.ts";
 import { en } from "./en.ts";
 
-// Shared labels stay synchronous; these labels follow optional session surfaces.
 const catalog = {
   chat: {
     sessionDetails: {
@@ -82,7 +81,6 @@ const catalog = {
       paused: "Paused",
       pending: "Pending",
       goal: {
-        resumeUnconfirmed: "Couldn’t confirm the goal resumed",
         pursuing: "Pursuing goal",
         active: "Goal active",
         paused: "Goal paused",
@@ -376,7 +374,7 @@ const catalog = {
     workspaceConflict: {
       titleOne: "1 cloud workspace conflict",
       titleMany: "{count} cloud workspace conflicts",
-      summary: "Local versions kept. Review them or use the cloud version.",
+      summary: "Expand to see affected paths.",
       showCommands: "Show commands",
       copyStagedResult: "Copy staged result reference",
       inspectCloud: "Review the first cloud version",
@@ -395,6 +393,8 @@ const catalog = {
       attachmentsUnknown: "Chat attachment coverage is not yet known.",
       attachmentsPartial:
         "Showing attachments available in the loaded chat. Earlier or omitted content may contain more.",
+      occurrence: "{index} of {count}",
+      occurrenceName: "{name} ({position})",
       mobile: {
         searchFolder: "Search in {folder}",
         empty: "No files match this filter.",

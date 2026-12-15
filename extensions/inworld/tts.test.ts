@@ -157,7 +157,6 @@ describe("inworldTTS", () => {
 
 describe("Inworld response read bounding", () => {
   const MiB = 1024 * 1024;
-  // An unbounded reader would never finish; the cap must cancel the stream.
   function infiniteByteStream(chunkBytes: number) {
     const state = { enqueued: 0, cancelled: false };
     const bytes = new Uint8Array(chunkBytes).fill(0x61);

@@ -38,12 +38,10 @@ type DraftSessionStartupIntent = DraftStartupResumption & {
   preparedDictation?: PreparedDictationSession;
 };
 
-/** A creation attempt the submission flow resumes after reconnecting. */
 export type DraftStartupResumption = {
   params: SessionCreateParams;
   startedAt: number;
   background: boolean;
-  // Gesture-prepared playback stays with this in-memory create, not the RPC.
   talkPlayback?: GatewaySpeechPlayback;
 };
 
@@ -171,7 +169,6 @@ export class DraftSessionStartup {
       return Promise.resolve(null);
     }
     if (prepared && this.pending) {
-      // The target belongs to the retry intent, not just the editable draft cache.
       this.pending.preparedDictation = prepared;
     }
     return prepared

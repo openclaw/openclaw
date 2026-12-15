@@ -1,4 +1,3 @@
-// Persisted model metadata normalization without loading the broader selection runtime.
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { DEFAULT_PROVIDER } from "./defaults.js";
 import type { ModelFallbackRouteResolution } from "./model-fallback.types.js";
@@ -22,7 +21,6 @@ export function resolvePersistedOverrideModelRef(
     return null;
   }
   if (params.routeResolution === "resolved") {
-    // The producer already selected this identity; parsing aliases again can select another model.
     return { provider: overrideProvider ?? defaultProvider, model: overrideModel };
   }
   const encodedOverride = overrideProvider ? `${overrideProvider}/${overrideModel}` : overrideModel;

@@ -14,6 +14,7 @@ import { sqliteReadOnlyWorkerRequestArgs } from "./sqlite-readonly-worker-protoc
 import {
   captureSqliteReadOnlyWorkerLaunch,
   createScopedSqliteReadOnlyWorker,
+  readSqliteInspectionBudgetAsync,
   resolveAggregateSqliteInspectionTimeoutMs,
   runSqliteReadOnlyWorker,
   runSqliteReadOnlyWorkerSync,
@@ -168,7 +169,6 @@ fs.openSync = (pathname, ...args) => {
       watcher.close();
       controller.abort(reason);
       await Promise.allSettled([pending, request.startClose().result, shutdown]);
-      // Failed-base cleanup touches only the directories minted below this fixture root.
       for (const entry of fs.readdirSync(root, { withFileTypes: true })) {
         if (entry.isDirectory()) {
           fs.rmSync(path.join(root, entry.name), { recursive: true, force: true });
@@ -383,6 +383,23 @@ fs.writeFileSync(${JSON.stringify(observed)}, JSON.stringify(process.execArgv));
   });
 });
 
+it("starts sidecar reads together and budgets the journal even without a WAL", async () => {
+  const source = createDatabase();
+  fs.writeFileSync(`${source}-journal`, "");
+  fs.truncateSync(`${source}-journal`, 8 * 1024 * 1024);
+  const stat = vi.spyOn(fs.promises, "stat");
+  try {
+    const budget = readSqliteInspectionBudgetAsync("integrity check", source, 4096n);
+    const started = stat.mock.calls.map(([file]) => file);
+    await expect(budget).resolves.toMatchObject({ timeoutMs: 311_000 });
+    expect(started).toEqual(
+      expect.arrayContaining([`${source}-wal`, `${source}-shm`, `${source}-journal`]),
+    );
+  } finally {
+    stat.mockRestore();
+  }
+});
+
 it("sums serial size-aware schema inspection budgets without giant fixtures", () => {
   const budget = (files: Parameters<typeof resolveAggregateSqliteInspectionTimeoutMs>[1]) =>
     resolveAggregateSqliteInspectionTimeoutMs("state schema inspection", files);
@@ -410,7 +427,6 @@ it("preserves an intermittent failed launch without parsing absent worker output
   expect(fs.existsSync(run())).toBe(true);
 
   const actual = await vi.importActual<typeof import("node:child_process")>("node:child_process");
-  // Use Node's actual failed-launch result: its declared string outputs can be absent.
   vi.mocked(spawnSync).mockImplementationOnce((_command, args, options) =>
     actual.spawnSync(path.join(stagingRoot, "missing-node"), args, options),
   );
@@ -434,7 +450,6 @@ describe.each(["async", "sync"] as const)("SQLite read-only snapshot worker (%s)
   }
 
   function expectBudget(timeout: number): void {
-    // Runtime diagnosis can probe Node separately after a failed snapshot launch.
     const calls =
       mode === "sync"
         ? vi.mocked(spawnSync).mock.calls.filter(([, argv]) => argv?.[0] !== "--version")
@@ -469,7 +484,6 @@ describe.each(["async", "sync"] as const)("SQLite read-only snapshot worker (%s)
     "copies a snapshot when the invoking cwd cannot be entered",
     async () => {
       const source = createDatabase(witnessSql("preserved"));
-      // Linux reports a cwd the user cannot enter, e.g. /root under runuser.
       const inaccessibleCwd = tempDirs.make("openclaw-snapshot-inaccessible-cwd-");
       fs.chmodSync(inaccessibleCwd, 0o000);
       const cwd = vi.spyOn(process, "cwd").mockReturnValue(inaccessibleCwd);

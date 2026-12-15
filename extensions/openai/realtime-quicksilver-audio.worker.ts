@@ -33,7 +33,6 @@ let rtpInFlight = false;
 let mediaErrorInFlight = false;
 
 function post(message: QuicksilverAudioWorkerEvent, transfer: ArrayBuffer[] = []): void {
-  // Node MessagePort has no browser targetOrigin.
   port!.postMessage(message, transfer);
 }
 
@@ -66,7 +65,6 @@ function fail(error: unknown): void {
   stop();
 }
 
-// Listen before asynchronous codec setup so cancellation cannot strand a late peer.
 port.on("message", (message: QuicksilverAudioWorkerCommand) => {
   if (stopped) {
     return;
@@ -137,8 +135,6 @@ void OpenAIQuicksilverAudioPeer.create({
         directOutput.sendAudio(audio);
         return;
       }
-      // A stalled parent cannot turn MessagePort into an unbounded audio queue.
-      // Keep only the existing five-second newest tail and one in-flight batch.
       output.append(audio);
       flushOutput();
     },

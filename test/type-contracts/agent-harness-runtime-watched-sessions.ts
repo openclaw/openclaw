@@ -4,7 +4,6 @@ import type {
 } from "openclaw/plugin-sdk/agent-harness-runtime";
 import { expectTypeOf } from "vitest";
 
-// Retains the released synchronous result and requires authority for async preparation.
 type LegacyParams = Parameters<typeof buildWatchedSessionsHarnessContext>[0];
 type PreparedParams = Parameters<typeof prepareWatchedSessionsHarnessContext>[0];
 

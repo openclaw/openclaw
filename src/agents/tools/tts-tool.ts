@@ -17,11 +17,6 @@ const TtsToolSchema = Type.Object({
   ),
 });
 
-/**
- * Defuse reply-directive tokens inside spoken transcripts before they flow
- * through tool-result content. Insert a zero-width word joiner so transcript
- * text cannot be mistaken for assistant control tags if it is reused later.
- */
 function sanitizeTranscriptForToolContent(text: string): string {
   return text
     .replace(/\[\[/g, "[\u2060[")
@@ -60,7 +55,6 @@ export function createTtsTool(opts?: {
       });
 
       if (result.success && result.audioPath) {
-        // Retain spoken text across turns without admitting reply directives from it.
         return markCoreTtsToolResult(
           {
             content: [{ type: "text", text: `(spoken) ${sanitizeTranscriptForToolContent(text)}` }],

@@ -153,7 +153,6 @@ it("settles queued CLI records on their captured actor after abort and outside t
     recorder.noteToolEvent({ phase: "result", ...tool, result: "private result" });
     recorder.noteAssistantText("partial private reply");
   });
-  // Abort before the recorder's Promise FIFO can start its first append.
   abort("run stopped");
   recorder.flushAssistantSnapshot();
   await recorder.finalize();

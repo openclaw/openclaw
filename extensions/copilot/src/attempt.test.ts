@@ -90,7 +90,6 @@ vi.mock("openclaw/plugin-sdk/agent-harness-runtime", async (importOriginal) => {
     call: async ({ method, params: rawParams, signal, authority }) => {
       const params = rawParams as { id?: string; answers?: unknown; cancel?: boolean } | undefined;
       const id = params?.id ?? "";
-      // No awaited preparation: this is the synthetic transport's dispatch boundary.
       signal?.throwIfAborted();
       if (authority.kind === "source-bound") {
         authority.assertCurrent();
@@ -151,7 +150,6 @@ vi.mock("openclaw/plugin-sdk/agent-harness-runtime", async (importOriginal) => {
       gatewayQuestionMock.claimPendingAgentQuestionAnswer
         ? await gatewayQuestionMock.claimPendingAgentQuestionAnswer(...args)
         : await actual.claimPendingAgentQuestionAnswer(...args),
-    // Keep the real question owner; only its public transport override is synthetic.
     runAgentHarnessGatewayQuestion: (
       params: Parameters<typeof actual.runAgentHarnessGatewayQuestion>[0],
     ) =>
@@ -263,7 +261,6 @@ async function appendPreparedTranscriptMessage(params: TranscriptAppendParams) {
     : undefined;
 }
 
-// The real bootstrap loader is covered in workspace-bootstrap.test.ts.
 const workspaceBootstrapMock = vi.hoisted(() => ({
   loadCopilotWorkspaceInstructions: vi.fn().mockResolvedValue(undefined),
 }));
@@ -301,7 +298,6 @@ function requirePermissionHandler(config: Record<string, unknown>) {
 }
 
 function flushAsync() {
-  // Drain the in-flight delta and timeout continuations after SDK startup.
   const tick = () => Promise.resolve();
   return tick().then(tick).then(tick).then(tick).then(tick);
 }
@@ -1187,7 +1183,6 @@ describe("runCopilotAttempt", () => {
       const attempt =
         stage === "before start"
           ? runInHarnessToolAuthorityForTest(makeParams(params), "copilot", (admitted) => {
-              // Abort after host admission, before the plugin entry handles cancellation.
               controller.abort();
               return runCopilotAttemptEntry(admitted, { pool, ...deps });
             })
@@ -1282,7 +1277,6 @@ describe("runCopilotAttempt", () => {
         toolCallId: "spawn-1",
         toolName: "sessions_spawn",
       });
-      // Yield before settlement; the accepted spawn must survive in the final result.
       input.onYieldDetected?.("private continuation", "Research started; results will follow.");
       return createStubToolBridge();
     });
@@ -1628,7 +1622,6 @@ describe("runCopilotAttempt", () => {
   });
 
   it("G1: SDK timeout flushes the in-flight delta chain before snapshot so assistant text is preserved", async () => {
-    // A timeout must drain a still-blocked delta consumer before taking the snapshot.
     const sendStarted = createDeferred<FakeSession>();
     const sendDeferred = createDeferred<SessionEventShape | undefined>();
     const release = createDeferred<void>();
@@ -1645,7 +1638,6 @@ describe("runCopilotAttempt", () => {
     const session = await sendStarted.promise;
     session.emit("assistant.message_delta", { deltaContent: "partial-", messageId: "msg-1" });
     await flushAsync();
-    // SDK timer fires before the slow delta consumer resolves.
     sendDeferred.reject(new Error("Timeout after 60000ms waiting for session.idle"));
     await flushAsync();
     release.resolve();
@@ -2271,7 +2263,6 @@ describe("runCopilotAttempt", () => {
     });
   });
 
-  // The SDK allowlist must match the host-filtered bridge catalog.
   it.each([
     ["unrestricted", ["read", "edit"], false, false, ["read", "edit", "builtin:ask_user"]],
     ["restricted without ask_user", ["read"], true, false, ["read"]],

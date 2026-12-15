@@ -60,8 +60,6 @@ export async function detectManagedWorktreeStateMigration(params: {
         }).map((worktree) => worktree.id)
       : [];
   const hasLegacy = legacyIds.length > 0;
-  // Detection is read-only for the doctor --lint contract. ManagedWorktreeService.worktreesRoot()
-  // owns directory creation; absent roots are canonicalized through their existing state parent.
   let canonicalRoot: string;
   try {
     canonicalRoot = await fs.realpath(rawRoot);

@@ -7,7 +7,6 @@ import {
 } from "../../tools/gateway-caller-context.js";
 import type { EmbeddedRunAttemptParams } from "./types.js";
 
-/** Prepare Gateway tools once at the shared dispatch boundary, including internal continuations. */
 export function withPreparedEmbeddedGatewayTools<T>(
   attempt: Pick<
     EmbeddedRunAttemptParams,
@@ -71,8 +70,6 @@ export function withPreparedEmbeddedGatewayTools<T>(
       gateway &&
       !gateway.localEmbedded
     ) {
-      // This is a brokered request capability, not a credential or workspace grant.
-      // The publisher qualifies the current target and identity when invoked.
       attempt.githubPublicationAvailable = true;
     }
     return run();

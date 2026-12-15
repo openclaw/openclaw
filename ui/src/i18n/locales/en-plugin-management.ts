@@ -1,7 +1,6 @@
 import type { TranslationMap } from "../lib/types.ts";
 import { en } from "./en.ts";
 
-// Plugin management and its lazy sibling surfaces register this shared copy on use.
 const enPluginManagement = {
   pluginUi: {
     actionSessionUnavailable: "This session is no longer available. Reopen the session menu.",
@@ -84,8 +83,7 @@ const enPluginManagement = {
     thinking: "OpenClaw is thinking",
     earlier: "Earlier",
     requestFailed: "Couldn’t get a reply. Try again.",
-    sessionRestarted:
-      "{error} OpenClaw started a fresh session; earlier messages remain for context.",
+    sessionRestarted: "{error} Your next message will use a new session.",
     accessRequired:
       "This browser doesn’t have admin access. Reconnect with admin access to set up OpenClaw.",
     adminAccessRequired: "You need admin access to set up OpenClaw.",
@@ -122,7 +120,7 @@ const enPluginManagement = {
       loadMore: "Load more",
       loadingMore: "Loading more…",
       changedPaths: "Changed paths ({count})",
-      invalidEdit: "This manual edit did not pass configuration validation.",
+      invalidEdit: "OpenClaw couldn’t validate the settings at the time.",
       opaqueChange: "Formatting or comments changed without visible configuration path changes.",
       sources: {
         systemAgent: "system-agent",
@@ -278,7 +276,6 @@ const enPluginManagement = {
           description: "OpenClaw couldn’t read the reference for this credential.",
         },
       },
-      unresolvedTitle: "Secret reference unresolved",
       unresolved:
         "This reference is currently unresolved. The configured source must provide the secret before the plugin can use it.",
       invalidStored:
@@ -429,8 +426,6 @@ const enPluginManagement = {
     featuredTitle: "Featured",
     exploreTitle: "Explore plugins",
     loadingDiscovery: "Loading plugins…",
-    loadMore: "Load more",
-    loadingMore: "Loading more…",
     discoveryOffline: "Reconnect to browse plugins from ClawHub.",
     discoveryDisconnectedTitle: "Plugin catalog unavailable",
     discoveryDisconnectedHint: "Results load when the Gateway reconnects.",
@@ -469,17 +464,21 @@ const enPluginManagement = {
     detailNoReadme: "This plugin does not include a README.",
     detailRequired: "Required",
     detailOptional: "Optional",
-    detailMcpServer: "MCP server",
-    detailMcpServers: "MCP servers",
+    detailApps: "Apps",
     mcpDetails: {
+      transports: {
+        "streamable-http": "Streamable HTTP",
+        sse: "Server-sent events",
+        stdio: "Standard I/O",
+      },
       endpoint: "Endpoint",
       endpointRedacted: "Withheld because the endpoint may contain private connection details.",
       transport: "Transport",
       authentication: "Authentication",
       scope: "Requested permissions",
-      description: "What this server does",
+      appId: "App ID",
       unavailable: "Connection details are not included in this plugin’s catalog metadata.",
-      auth: { oauth: "OAuth", "api-key": "API key", none: "None" },
+      auth: { oauth: "OAuth", "api-key": "API key", none: "Not specified" },
     },
     detailTabs: {
       readme: "Readme",
@@ -532,6 +531,10 @@ const enPluginManagement = {
     viewInstallStatusNamed: "View status of {name} installation",
     installing: "Installing…",
     installNamed: "Install {name}",
+    installDictation:
+      "Install switches chat dictation to {provider}, replacing your current choice.",
+    installDictationDownload:
+      "Install downloads the model and runtime, activates them, and switches chat dictation to {provider}, replacing your current choice.",
     connectToChange: "Reconnect to change plugins.",
     adminRequired:
       "This browser doesn’t have admin access. Reconnect with admin access to change plugins.",

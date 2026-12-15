@@ -1,6 +1,3 @@
-// Deterministic test vectors for signed statements. The JSON fixture in
-// fixtures/v1-draft/statements.json is this function's output; other languages and
-// repositories can verify against the fixture without running TypeScript.
 import { bytesToHex, hexToBytes, utf8 } from "../bytes.js";
 import { ed25519SignerFromSeed, sha256, type StatementSigner } from "../crypto.js";
 import { deriveInviteProofKey, inviteSecretHash } from "../invites.js";
@@ -32,16 +29,11 @@ import {
 import type { TrustAnchor, VerifyErrorCode } from "../statements/verify.js";
 import { buildUnlinkVectors, type UnlinkPinVector } from "./unlink-vectors.js";
 
-/** Fixed clock for every vector, unix seconds (2026-10-30T00:00:00Z). */
 export const VECTOR_NOW = 1793318400;
-/** Issue time used inside vector statements. */
 export const VECTOR_ISSUED_AT = VECTOR_NOW - 3600;
-/** Claw id used by the vectors. */
 export const VECTOR_CLAW_ID = "0123456789abcdef0123456789abcdef";
-/** Hostname used by the vectors. */
 export const VECTOR_HOST = "studio-k7x2q.crabd.me";
 
-/** Which verifier a vector exercises. */
 export type VectorVerifier =
   | "owner"
   | "snapshot"
@@ -50,7 +42,6 @@ export type VectorVerifier =
   | "node_redemption"
   | "unlink";
 
-/** One statement vector. */
 export type StatementVector = {
   name: string;
   verifier: VectorVerifier;
@@ -58,20 +49,16 @@ export type StatementVector = {
   signing_input_hex: string;
 };
 
-/** A current owner device of the vector claw: verifiers check device signatures against these. */
 export type OwnerVector = { device_pub: Ed25519PublicKey; caps: OwnerCapability[] };
 
-/** One statement that must fail verification with `expected_error`. */
 export type InvalidStatementVector = {
   name: string;
   verifier: VectorVerifier;
   statement: SignedStatement;
-  /** Anchor to verify under when it is not the file's default `anchor`. */
   anchor?: TrustAnchor;
   expected_error: VerifyErrorCode;
 };
 
-/** One pin check: evidence served by Discovery, the stored pin, and the expected outcome. */
 export type PinVector = {
   name: string;
   host: string;
@@ -80,7 +67,6 @@ export type PinVector = {
   expected: { ok: true; pin: ClawPin } | { ok: false; error: VerifyErrorCode };
 };
 
-/** The complete vector file. */
 export type StatementVectors = {
   status: "v1-draft";
   description: string;
@@ -99,7 +85,6 @@ export type StatementVectors = {
   >;
   jcs: { input: JsonValue; canonical: string }[];
   anchor: TrustAnchor;
-  /** The claw's current owner devices (its allowlist); every other device key is not an owner. */
   owners: OwnerVector[];
   valid: StatementVector[];
   invalid: InvalidStatementVector[];
@@ -158,10 +143,6 @@ function vector<T extends StatementType>(
   };
 }
 
-/**
- * Builds every vector from fixed seeds. Ed25519 signatures are deterministic, so the
- * output is byte-identical on every run and platform.
- */
 export async function buildStatementVectors(): Promise<StatementVectors> {
   const kitSecret = hexToBytes("000102030405060708090a0b0c0d0e0f");
   const rootSeed = await deriveRootSeed(kitSecret);
@@ -169,7 +150,6 @@ export async function buildStatementVectors(): Promise<StatementVectors> {
   const rootPub = formatEd25519PublicKey(root.publicKey);
   const rootFp = await fingerprint(rootPub);
 
-  // Named keys: each seed is used both as an Ed25519 signing key and an iroh endpoint key.
   // SAFETY: the loop below fills a signer for every KeyName before any read.
   const signers = {} as Record<KeyName, StatementSigner>;
   const keys: StatementVectors["keys"] = {};
@@ -204,8 +184,6 @@ export async function buildStatementVectors(): Promise<StatementVectors> {
     root_epoch: ROOT_EPOCH,
   });
 
-  // The claw's owner allowlist: device-1 (approved by R), device-2 (approved by device-1) and
-  // device-3, which may approve devices and bind but not invite. device-4 was removed.
   const cert1 = await signStatement("OwnerDeviceCert", certBody("device-1"), root);
   const cert2 = await signStatement("OwnerDeviceCert", certBody("device-2"), signers["device-1"]);
   const limitedCaps: StatementBodies["OwnerDeviceCert"]["caps"] = ["approve_device", "bind"];
@@ -410,7 +388,6 @@ export async function buildStatementVectors(): Promise<StatementVectors> {
     signers["device-1"],
   );
 
-  // An app approved as an owner device brings its node in the same decision.
   const cert3 = await signStatement("OwnerDeviceCert", certBody("device-3"), signers["device-1"]);
   const deviceNodeChange = await signStatement(
     "MembershipChange",
@@ -427,7 +404,6 @@ export async function buildStatementVectors(): Promise<StatementVectors> {
     signers["device-1"],
   );
 
-  // Forgeries and invalid statements.
   const malloryBinding = await signStatement(
     "ServerBinding",
     bindingBody(9, "mallory"),
@@ -438,8 +414,6 @@ export async function buildStatementVectors(): Promise<StatementVectors> {
     bindingBody(9, "server-2"),
     signers["device-1"],
   );
-  // A binding from another root fails the pin at any seq, unless the claw's K_gw vouched for
-  // the new root with a RootReset (owner reset: K_srv and K_gw stay, binding_seq 2 -> 3).
   const newRootBinding = await signStatement(
     "ServerBinding",
     bindingBody(3, "server-2"),
@@ -459,7 +433,6 @@ export async function buildStatementVectors(): Promise<StatementVectors> {
     signers.gateway,
   );
   const tampered = { ...binding1, body: { ...binding1.body, k_srv: iroh("mallory") } };
-  // Signature over the same body under another type's domain must not verify (domain separation).
   const crossType = {
     ...change,
     // SAFETY: deliberately signs a MembershipChange body under the Revocation domain.
@@ -492,7 +465,6 @@ export async function buildStatementVectors(): Promise<StatementVectors> {
   const anchor: TrustAnchor = { root_pub: rootPub };
   const freshPin: ClawPin = { claw_id: null, root_fp: rootFp, binding_seq: 0 };
   const seenPin: ClawPin = { claw_id: VECTOR_CLAW_ID, root_fp: rootFp, binding_seq: 2 };
-  // What a client stores after verifying binding 2: the pin also keeps that binding's K_gw.
   const keyedPin: ClawPin = { ...seenPin, k_gw: pub("gateway") };
   const unlink = await buildUnlinkVectors({
     clawId: VECTOR_CLAW_ID,

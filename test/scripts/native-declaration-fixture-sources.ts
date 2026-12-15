@@ -2,7 +2,6 @@ import { collectRuntimeImportClosure } from "../../scripts/lib/runtime-import-cl
 
 let sources: readonly string[] | undefined;
 
-/** Copy the emitter's real dependencies even when its runtime reaches outside scripts/. */
 export function resolveNativeDeclarationFixtureSources(): readonly string[] {
   return (sources ??= collectRuntimeImportClosure(
     process.cwd(),

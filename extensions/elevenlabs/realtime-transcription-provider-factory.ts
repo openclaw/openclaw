@@ -31,7 +31,6 @@ const ELEVENLABS_REALTIME_DEFAULT_AUDIO_FORMAT = "ulaw_8000";
 const ELEVENLABS_REALTIME_DEFAULT_SAMPLE_RATE = 8000;
 const ELEVENLABS_REALTIME_DEFAULT_COMMIT_STRATEGY: "manual" | "vad" = "vad";
 
-// Use audio duration rather than packet count or wall time: queued frames can arrive in a burst.
 const MANUAL_COMMIT_PAUSE_SECONDS = 0.8;
 const MANUAL_SPEECH_RMS = 0.01;
 
@@ -134,11 +133,7 @@ export function buildElevenLabsRealtimeTranscriptionProvider({
     defaultModel: ELEVENLABS_REALTIME_DEFAULT_MODEL,
     autoSelectOrder: 40,
     resolveConfig: ({ rawConfig }) => normalizeProviderConfig(rawConfig),
-    // Retained for synchronous SDK consumers through 2026-12-31.
     isConfigured,
-    // A key saved for ElevenLabs (the store voice notes read) counts when the Voice Call config
-    // and the environment have none, and only for the provider that config or the
-    // request names. Automatic selection ranks providers as it does without one.
     isConfiguredAsync: async (ctx) =>
       isConfigured(ctx) ||
       (ctx.selectedExplicitly === true &&
@@ -191,7 +186,6 @@ export function buildElevenLabsRealtimeTranscriptionProvider({
           }
           return url.toString();
         },
-        // createSession stays synchronous; the saved key is read for each (re)connect.
         headers: async () => {
           const apiKey =
             directApiKey ||
@@ -261,7 +255,6 @@ export function buildElevenLabsRealtimeTranscriptionProvider({
               return;
             case "committed_transcript":
             case "committed_transcript_with_timestamps": {
-              // A committed segment can have one matching timestamp companion, never another turn.
               const hasTimestamps = event.message_type !== "committed_transcript";
               const isEcho = hasTimestamps && pendingTimestampEcho === event.text;
               pendingTimestampEcho = hasTimestamps ? undefined : event.text;

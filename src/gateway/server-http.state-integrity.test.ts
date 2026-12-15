@@ -129,7 +129,6 @@ it("returns 503 with the worker admission refusal after audit index corruption, 
       }
       return originalEmit.call(this, event, ...args);
     });
-    // Other worker control frames must not be mistaken for a SQLite refusal.
     const control = new Worker('require("node:worker_threads").parentPort.postMessage(null)', {
       eval: true,
       execArgv: [],
@@ -139,7 +138,6 @@ it("returns 503 with the worker admission refusal after audit index corruption, 
     const outcome = Promise.allSettled([pending]);
     try {
       await replyReady.promise;
-      // An explicit recovery invalidates the captured admission before its old reply arrives.
       clearOpenClawStateDatabaseOpenFailure(pathname);
       releaseReply?.();
       releaseReply = undefined;

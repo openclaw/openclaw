@@ -934,6 +934,10 @@ database coverage.
 SQLite headers identify regular database files even when they use `.db`,
 `.sqlite3`, or no extension. Existing `.sqlite` filename handling is unchanged.
 
+During discovery, backup progress shows the current stage and counts of
+directories visited, files seen, and SQLite header candidates checked. With
+`--json`, progress goes to standard error and the receipt goes to standard output.
+
 Database files under activated plugins' declared `backupResources` with
 `disposition: "include"` also receive managed snapshots. Workboard declares its
 existing store this way, so its PostgreSQL anchor selects a matched PostgreSQL
@@ -1028,7 +1032,24 @@ Before editing, copy the file that failed to parse to a private location outside
 
 ## Size and performance
 
-OpenClaw does not enforce a built-in maximum backup size or per-file size limit. An archive write that produces no data for five minutes fails and removes its partial temporary file instead of hanging indefinitely. Practical limits otherwise come from:
+Run `openclaw backup create --verify` before relying on a large archive. Archive
+creation has no fixed total size limit, but verification and restore allow up to
+**64 GiB** for the combined uncompressed SQLite images of the global and agent
+databases. For example, a 34 GiB global image and a 34 GiB agent image exceed
+the limit even if the archive compresses to 10 GiB. `--no-include-workspace`
+keeps these databases in the archive.
+
+Portable PostgreSQL exports of those databases count toward both this limit
+and the 64 GiB total for PostgreSQL artifacts. For `--local-companion`
+checkpoints, the verifier checks the anchors separately against a 64 GiB limit.
+
+If verification reports insufficient temporary space, choose a temporary
+directory with room for the extracted snapshots plus a **256 MiB** reserve.
+On Linux and macOS, set `TMPDIR` to a private directory outside the backup
+sources. More free space cannot resolve a verification limit error.
+
+An archive write that produces no data for five minutes fails and removes its
+partial temporary file. Plan for these additional constraints.
 
 - Available space for the temporary archive write plus the final archive
 - Time to walk large workspace trees and compress them into a `.tar.gz`

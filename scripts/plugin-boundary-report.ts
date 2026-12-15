@@ -111,7 +111,6 @@ function repoRelative(file: string): string {
   return relative(REPO_ROOT, file).replaceAll("\\", "/");
 }
 
-// A report process observes one checkout snapshot; JSON/text render modes can share its file reads.
 const workspaceTextFileSourcesByCompatKey = new Map<string, WorkspaceTextFile[]>();
 
 function collectWorkspaceTextFileSources(
@@ -129,7 +128,6 @@ function collectWorkspaceTextFileSources(
         ? extractCompatSurfaceTokens(record)
         : [],
   );
-  // Keep every file either collector can use; Git failure retains the exhaustive scan.
   const matches = tokens
     ? collectWorkspaceTextFilesFromGit([
         "grep",

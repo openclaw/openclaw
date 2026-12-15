@@ -1,6 +1,5 @@
 #!/usr/bin/env node
 
-// Guards pnpm package patches against unapproved additions.
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
@@ -10,6 +9,7 @@ import { pnpmLockfileDocuments } from "./lib/pnpm-lockfile-documents.mjs";
 import { runAsScript } from "./lib/ts-guard-utils.mts";
 
 const ALLOWED_PATCHED_DEPENDENCIES = new Map([
+  ["@discord/embedded-app-sdk@2.5.0", "patches/@discord__embedded-app-sdk@2.5.0.patch"],
   ["acorn@8.19.0", "patches/acorn@8.19.0.patch"],
   ["@homebridge/ciao@1.3.12", "patches/@homebridge__ciao@1.3.12.patch"],
   ["proper-lockfile@4.1.2", "patches/proper-lockfile@4.1.2.patch"],
@@ -17,7 +17,6 @@ const ALLOWED_PATCHED_DEPENDENCIES = new Map([
   ["@shinyoshiaki/binary-data@0.6.1", "patches/@shinyoshiaki__binary-data@0.6.1.patch"],
   ["@openclaw/crabline@0.2.0", "patches/@openclaw__crabline@0.2.0.patch"],
   ["playwright-core@1.64.1", "patches/playwright-core@1.64.1.patch"],
-  ["minizlib@3.1.0", "patches/minizlib@3.1.0.patch"],
   ["chrome-devtools-mcp@1.12.0", "patches/chrome-devtools-mcp@1.12.0.patch"],
   ["@novnc/novnc@1.7.0", "patches/@novnc__novnc@1.7.0.patch"],
   ["vitest@5.0.5", "patches/vitest@5.0.5.patch"],

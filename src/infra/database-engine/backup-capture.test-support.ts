@@ -13,8 +13,6 @@ import {
   createUpdateDatabaseBackupInProcess,
 } from "../update-database-backup.js";
 
-// Exercise the real capture owner in the fixture process; subprocess lifecycle
-// is covered by the public-driver proof. Replace only the two transports.
 export async function createUpdateDatabaseBackupWithFixtureTransport(
   input: Parameters<typeof createUpdateDatabaseBackup>[0],
 ) {

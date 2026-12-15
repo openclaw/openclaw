@@ -108,7 +108,6 @@ async function withSyntheticReader(
           catalogEntered = createDeferred();
           const readEntered = createDeferred();
           const prepare = projection.prepareSelection.bind(projection);
-          // Background catalog work uses a private closure; this observes the actual reader.
           const readiness = vi
             .spyOn(projection, "prepareSelection")
             .mockImplementationOnce((...args) => {
@@ -126,7 +125,6 @@ async function withSyntheticReader(
       });
     } finally {
       catalogGate?.resolve();
-      // Dispatch reports handler errors through its response; join owned work before disposal.
       await Promise.allSettled(executions);
       try {
         await projection.ensureMaterialized();

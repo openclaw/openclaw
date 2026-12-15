@@ -58,7 +58,6 @@ function prepareAdmissionTurn(
   preparationSource?: AdmissionPreparation,
   assertCurrent: () => void = () => {},
 ) {
-  // Capture invocation order before yielding, but release discovery immediately after enqueue.
   turns.discovering++;
   const preparation = turns.discovery.then(async () => {
     try {
@@ -75,7 +74,6 @@ function prepareAdmissionTurn(
         keys.add(`family:${physical}`);
       }
       for (const location of locations) {
-        // Discovery returns physical facts; an explicit read scope still requests FIFO custody.
         const identityHint = prepared?.readIdentities?.get(location);
         if (
           (typeof preparationSource === "function" || !identityHint) &&
@@ -118,7 +116,6 @@ function prepareAdmissionTurn(
   return preparation;
 }
 
-/** Only cold dispatch waits here; native getters never block the host on a worker's publication. */
 export function acquireSqliteDatabaseAdmissionTurn(
   locations: string | readonly string[],
   families: readonly string[] = [],
@@ -129,7 +126,7 @@ export function acquireSqliteDatabaseAdmissionTurn(
   if (
     current.getStore()?.active ||
     !canShareSqliteDatabaseAdmissions() ||
-    (!turns.discovering && !prepared && !families.length && paths.every(hasPublishedSchema))
+    (!prepared && !families.length && paths.every(hasPublishedSchema))
   ) {
     return undefined;
   }
@@ -139,7 +136,6 @@ export function acquireSqliteDatabaseAdmissionTurn(
   });
 }
 
-/** Known database locators are captured by their task owner before dispatch, never inferred from IPC. */
 export function runWithSqliteDatabaseAdmissionTurn<T>(
   locations: readonly string[],
   operation: () => Promise<T>,
@@ -152,7 +148,6 @@ export function runWithSqliteDatabaseAdmissionTurn<T>(
     return typeof prepared === "function" ? prepared().then(() => operation()) : operation();
   }
   const run = (turn?: ReturnType<typeof reserveAdmissionTurn>) => {
-    // Warm dispatch can lose schema admission while queued; nested work still belongs to this turn.
     const scope: AdmissionTurnScope = { active: true };
     return current.run(scope, async () => {
       try {
@@ -177,7 +172,6 @@ export function runWithSqliteDatabaseAdmissionTurn<T>(
     return racePromiseWithAbortSignal(turn.ready, signal, (aborted) => aborted.reason).then(
       () => run(turn),
       (error: unknown) => {
-        // A cancelled waiter still carries its predecessors for later reservations.
         void turn.ready.then(turn.release);
         throw error;
       },

@@ -8,8 +8,6 @@ import { promisify } from "node:util";
 
 const run = promisify(execFile);
 
-// A lifecycle update can finish core activation before its plugin step exists.
-// Never substitute a successful older run or stop the Gateway while maintenance runs.
 export async function settlePluginUpdate(entry, pending, targetVersion, evidencePath) {
   assert(pending.runId, "expected an update invocation with a run ID");
   assert.equal(pending.target?.version, targetVersion);
@@ -35,7 +33,6 @@ export async function settlePluginUpdate(entry, pending, targetVersion, evidence
           },
         );
         stopped = once(gateway, "exit");
-        // The status loop also checks early exit. Retain spawn errors without an unhandled rejection.
         stopped.catch(() => {});
       } finally {
         fs.closeSync(log);
@@ -113,7 +110,6 @@ export async function settlePluginUpdate(entry, pending, targetVersion, evidence
   } finally {
     if (gateway?.pid && gateway.exitCode === null && gateway.signalCode === null) {
       gateway.kill("SIGTERM");
-      // The resident launcher needs its own 15s child shutdown budget first.
       const timeout = setTimeout(() => gateway.kill("SIGKILL"), 20_000);
       try {
         await stopped;

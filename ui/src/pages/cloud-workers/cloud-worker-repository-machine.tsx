@@ -14,7 +14,6 @@ type RepositoryMachineProps = {
 };
 
 export function CloudWorkerRepositoryMachine(props: RepositoryMachineProps) {
-  // Editing and save feedback belong to one repository, including an unavailable identity.
   return <For each={[props.repository]}>{() => <RepositoryMachine {...props} />}</For>;
 }
 

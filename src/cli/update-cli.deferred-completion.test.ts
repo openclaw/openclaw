@@ -109,7 +109,6 @@ describe("update-cli child-owned deferred completion", () => {
     vi.mocked(cli.readConfigFileSnapshot).mockResolvedValue(f.configSnapshot(config));
     cli.loadInstalledPluginIndexInstallRecords.mockResolvedValue(records);
     f.mockFileBackedPathExists();
-    // Child-owned completion needs the installed candidate's Doctor entrypoint.
     vi.mocked(cli.resolveGatewayInstallEntrypoint).mockImplementation(async (root) => {
       expect(root).toBe(process.cwd());
       return f.FRESH_POST_UPDATE_ENTRYPOINT;

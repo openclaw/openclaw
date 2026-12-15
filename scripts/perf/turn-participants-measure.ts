@@ -1,8 +1,3 @@
-// Run: node --import ./scripts/tsx.mjs scripts/perf/turn-participants-measure.ts
-// Add --allocation for a separate sampled-allocation pass. To compare a saved owner
-// revision, add --owner-file /absolute/path/session-controller.tool-authority.ts.
-// Measures 100,000 create/resolve/close operations after 10,000 warmup operations;
-// host-issued authority checks and the shared command-target freeze stay enabled.
 import assert from "node:assert/strict";
 import { Session, type HeapProfiler } from "node:inspector/promises";
 import { registerHooks } from "node:module";

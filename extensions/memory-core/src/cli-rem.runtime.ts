@@ -491,8 +491,6 @@ async function withHistoricalMemoryWorkspace<T>(
   const workspaceDir = await fs.mkdtemp(
     path.join(resolvePreferredOpenClawTmpDir(), `openclaw-${command}-`),
   );
-  // Own the scratch directory through report preparation. Fallible cleanup must
-  // finish before callers publish success, or the root can emit a second result.
   try {
     const memoryDir = path.join(workspaceDir, "memory");
     await fs.mkdir(memoryDir, { recursive: true });

@@ -29,7 +29,6 @@ export function createAgentSkillsReader(state: AgentSkillsState) {
       const result = readAgentSkills(state, agentId);
       pending = result;
       state.agentSkillsRead = { agentId, result };
-      // The page issues reads before the panel mounts; Errored owns their visible failure.
       void result
         .finally(() => {
           if (pending === result) {
@@ -147,7 +146,6 @@ export function createAgentSkillsReset(options: {
         }
         options.onUpdated(agentId);
       });
-      // Retire presentation synchronously; the config owner still records the write outcome.
       return Promise.race([completion, retirement]);
     },
   };
