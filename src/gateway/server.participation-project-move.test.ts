@@ -6,9 +6,12 @@ import * as admittedContext from "../agents/admitted-run-context.js";
 import { requireGit } from "../agents/worktrees/git.js";
 import * as sessionEvents from "../auto-reply/reply/session-event-handoff.js";
 import { loadSessionEntryReadOnly } from "../config/sessions/session-accessor.js";
+import * as terminalPty from "../process/terminal-pty.js";
 import { writeToolCall } from "./gateway-provider-fixture.test-support.js";
 import { withInvitedGuestGateway } from "./guest-session-access.test-support.js";
 import * as workspaceCommit from "./session-lifecycle-preparation.js";
+import * as workspaceBlockers from "./session-work-blocker.js";
+import { makeFakePty } from "./terminal/session-manager.test-helpers.js";
 
 it("lets an invited participant move the conversation into a project their role grants", async ({
   signal,
@@ -125,6 +128,8 @@ it("lets an invited participant move the conversation into a project their role 
 it("keeps a failed continuation distinct from the project move outcome in saved chat", async ({
   signal,
 }) => {
+  const pty = makeFakePty();
+  using spawn = vi.spyOn(terminalPty, "spawnTerminalPty").mockResolvedValue(pty);
   await withInvitedGuestGateway(
     signal,
     async ({ sender, providerReplies, state }) => {
@@ -147,7 +152,8 @@ it("keeps a failed continuation distinct from the project move outcome in saved 
         { signal },
       );
       const continuationDiagnostic = "Fixture could not enqueue the continuation";
-      const moveDiagnostic = "Fixture lost the move result after commit";
+      const terminalDetail = "a terminal is still open for this conversation";
+      const terminalDiagnostic = `This conversation still has background work, a child or a terminal: ${terminalDetail}.`;
       const enqueue = sessionEvents.enqueueSessionEventForHost;
       using continuation = vi
         .spyOn(sessionEvents, "enqueueSessionEventForHost")
@@ -160,13 +166,25 @@ it("keeps a failed continuation distinct from the project move outcome in saved 
       const commitWorkspace = workspaceCommit.commitPreparedSessionWorkspace;
       using commit = vi.spyOn(workspaceCommit, "commitPreparedSessionWorkspace");
       const notices: string[][] = [];
-      for (const outcome of ["moved", "declined", "unknown"] as const) {
+      for (const outcome of ["moved", "declined", "unknown", "terminal"] as const) {
         continuation.mockClear();
         commit.mockClear();
         if (outcome === "unknown") {
           commit.mockImplementationOnce(async (params) => {
             await commitWorkspace(params);
-            throw new Error(moveDiagnostic);
+            // The same guard can run late through the binding's source callbacks.
+            using lateBlocker = vi
+              .spyOn(workspaceBlockers, "findSessionWorkspaceBlocker")
+              .mockReturnValueOnce({
+                kind: "terminal",
+                detail: terminalDetail,
+              });
+            try {
+              params.assertCurrent();
+            } finally {
+              expect(lateBlocker).toHaveBeenCalledOnce();
+            }
+            throw new Error("Fixture expected the workspace guard to reject the late blocker");
           });
         }
         const { key: sessionKey } = await sender.request<{ key: string }>(
@@ -175,6 +193,14 @@ it("keeps a failed continuation distinct from the project move outcome in saved 
           { signal },
         );
         const target = { agentId: "main", sessionKey };
+        const terminal =
+          outcome === "terminal"
+            ? await sender.request<{ sessionId: string }>(
+                "terminal.open",
+                { ...target, cols: 80, rows: 24 },
+                { signal },
+              )
+            : undefined;
         const projectId = outcome === "declined" ? "unavailable-project" : project.id;
         const prompt = `Move this conversation into the sample project (${outcome}).`;
         let moveRequests = 0;
@@ -221,11 +247,22 @@ it("keeps a failed continuation distinct from the project move outcome in saved 
         const history = await readHistory();
         notices.push(readNotice(history));
         expect(history.sessionId).toBe(sessionId);
-        expect(loadSessionEntryReadOnly(target)?.projectId).toBe(
-          outcome === "declined" ? undefined : project.id,
-        );
+        const recordedBinding = loadSessionEntryReadOnly(target)?.projectId;
+        const didNotMove = outcome === "declined" || outcome === "terminal";
+        expect(recordedBinding).toBe(didNotMove ? undefined : project.id);
         expect(moveRequests).toBe(1);
-        expect(commit).toHaveBeenCalledTimes(outcome === "declined" ? 0 : 1);
+        expect(commit).toHaveBeenCalledTimes(didNotMove ? 0 : 1);
+        if (terminal) {
+          const { sessions } = await sender.request<{
+            sessions: Array<{ sessionId: string; attached: boolean }>;
+          }>("terminal.list", {}, { signal });
+          expect(sessions).toEqual([
+            expect.objectContaining({ sessionId: terminal.sessionId, attached: true }),
+          ]);
+          expect(spawn).toHaveBeenCalledOnce();
+          expect(pty.killed).toBe(false);
+          expect(pty.writes).toEqual([]);
+        }
         expect(continuation).toHaveBeenCalledTimes(1);
         const [resumeText, resume] = continuation.mock.calls[0]!;
         expect(resume).toMatchObject({
@@ -254,7 +291,9 @@ it("keeps a failed continuation distinct from the project move outcome in saved 
               error:
                 outcome === "declined"
                   ? "Project unavailable-project is not available to you; nothing was moved."
-                  : moveDiagnostic,
+                  : outcome === "terminal"
+                    ? `${terminalDiagnostic} Finish that work, then move again; nothing was stopped or moved.`
+                    : terminalDiagnostic,
             }),
           );
         }
@@ -269,6 +308,7 @@ it("keeps a failed continuation distinct from the project move outcome in saved 
         [
           "OpenClaw couldn’t confirm the move. Send a message here to check the current project before asking to move again.",
         ],
+        ["This conversation didn’t move. Close its open terminal before asking to move again."],
       ]);
     },
     { tools: { profile: "minimal", alsoAllow: ["session_project"] } },

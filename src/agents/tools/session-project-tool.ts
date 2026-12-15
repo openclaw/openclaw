@@ -18,6 +18,14 @@ import {
 import { getInProcessGatewayToolContext } from "./in-process-gateway.js";
 import type { SessionsYieldCallback } from "./sessions-yield-tool.js";
 
+const BLOCKER_NEXT_STEP = {
+  "background-work": "Wait for its background work to finish",
+  "background-cleanup-unconfirmed": "Check the status of its background work",
+  child: "Wait for its background task to finish",
+  terminal: "Close its open terminal",
+  "other-run": "Wait for the other request in this chat to finish",
+};
+
 const DESCRIPTION =
   "Use list to see available registered projects. Use move with a listed projectId to resume this conversation in the project's managed checkout on a new turn. " +
   "Pass checkout to copy the current commit and unsaved changes from a project clone in the workspace. Otherwise start from the project's default branch. " +
@@ -185,6 +193,9 @@ export function createSessionProjectTool(
             return "OpenClaw couldn’t continue automatically after the move. Send a message here to continue.";
           }
           if (workError instanceof ProjectMoveDeclinedError) {
+            if (workError.reason && workError.reason !== "project-unavailable") {
+              return `This conversation didn’t move. ${BLOCKER_NEXT_STEP[workError.reason]} before asking to move again.`;
+            }
             const outcome =
               workError.reason === "project-unavailable"
                 ? "This conversation didn’t move because that project isn’t available."

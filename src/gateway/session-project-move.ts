@@ -23,7 +23,10 @@ import { describeSessionProjectSandboxBlocker } from "./session-project-move-pol
 import { resolveSessionProjectRootForRecord } from "./session-project-source.js";
 import { resolveExplicitSessionName } from "./session-title-state.js";
 import { loadGatewaySessionEntryReadOnlyInWorker } from "./session-utils-store-worker.js";
-import { describeSessionWorkspaceBlocker } from "./session-work-blocker.js";
+import {
+  findSessionWorkspaceBlocker,
+  type SessionWorkspaceBlocker,
+} from "./session-work-blocker.js";
 import {
   applyUnsavedWork,
   deleteCarryRef,
@@ -42,7 +45,7 @@ const log = createSubsystemLogger("gateway/project-move");
 export class ProjectMoveDeclinedError extends Error {
   constructor(
     message: string,
-    readonly reason?: "project-unavailable",
+    readonly reason?: "project-unavailable" | SessionWorkspaceBlocker["kind"],
   ) {
     super(message);
   }
@@ -99,6 +102,7 @@ export async function moveSessionIntoProject(params: {
     requiredProfile,
     requester.kind === "operator" ? requester.scopes : undefined,
   );
+  let bindingStarted = false;
   const assertCurrent = () => {
     signal?.throwIfAborted();
     params.assertCurrent();
@@ -107,14 +111,19 @@ export async function moveSessionIntoProject(params: {
       requiredProfile,
       projectSelection,
     );
-    const blocker = describeSessionWorkspaceBlocker({
+    const blocker = findSessionWorkspaceBlocker({
       context,
       target,
       sessionId: entry.sessionId,
     });
     if (blocker) {
-      throw new Error(
-        `This conversation still has background work, a child or a terminal: ${blocker}. Finish that work, then move again; nothing was stopped or moved.`,
+      const message = `This conversation still has background work, a child or a terminal: ${blocker.detail}.`;
+      if (bindingStarted) {
+        throw new Error(message);
+      }
+      throw new ProjectMoveDeclinedError(
+        `${message} Finish that work, then move again; nothing was stopped or moved.`,
+        blocker.kind,
       );
     }
   };
@@ -216,6 +225,9 @@ export async function moveSessionIntoProject(params: {
           await prepared.value.rollback?.();
           throw new ProjectMoveDeclinedError("The project checkout was not allocated.");
         }
+        // The same guard can run through the binding and its source callbacks.
+        // Once binding starts, a thrown error alone no longer proves that no move occurred.
+        bindingStarted = true;
         await commitPreparedSessionWorkspace({
           prepared: prepared.value,
           projectId: project.id,
