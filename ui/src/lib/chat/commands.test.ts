@@ -269,4 +269,34 @@ describe("parseSlashCommand", () => {
     applyRemoteEntries(remoteCommand("pair", { clientPresentation }));
     expectCommand("pair", { clientPresentation });
   });
+
+  it("hides restart and update unless advertised as native entries while keeping manual typing model-independent", () => {
+    applyRemoteEntries(
+      remoteCommand("help", { source: "native" }),
+      remoteCommand("restart", { source: "plugin" }),
+      remoteCommand("update", { source: "skill" }),
+    );
+
+    expect(completionNames("restart")).not.toContain("restart");
+    expect(completionNames("up")).not.toContain("update");
+    expect(
+      SLASH_COMMANDS.some((entry) => entry.name === "restart" || entry.name === "update"),
+    ).toBe(false);
+    expectParsedSlash("/restart", { key: "restart", executeLocal: false }, "");
+    expectParsedSlash("/update", { key: "update", executeLocal: false }, "");
+    expect(isModelIndependentChatCommand("/restart")).toBe(true);
+    expect(isModelIndependentChatCommand("/update")).toBe(true);
+    expect(isModelIndependentChatCommand("/restart now")).toBe(false);
+
+    applyRemoteEntries(
+      remoteCommand("help", { source: "native" }),
+      remoteCommand("restart", { source: "native" }),
+      remoteCommand("update", { source: "native" }),
+    );
+
+    expect(completionNames("restart")).toContain("restart");
+    expect(completionNames("up")).toContain("update");
+    expectCommand("restart", { executeLocal: false });
+    expectCommand("update", { executeLocal: false });
+  });
 });
