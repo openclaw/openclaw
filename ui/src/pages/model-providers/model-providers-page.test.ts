@@ -890,8 +890,18 @@ describe("ModelProvidersPage agent scope", () => {
       provider: "openai",
       keyProfile,
     };
-    publishRouteData(page, data);
     const editor = "[data-models-key-dialog]";
+    publishRouteData(page, {
+      ...data,
+      authStatus: {
+        ts: 1,
+        providers: [],
+        unavailable: { code: "PREPARED_MODEL_AUTH_UNAVAILABLE", message: "Loading accounts" },
+      },
+    });
+    await page.updateComplete;
+    expect(page.querySelector(editor)).toBeNull();
+    publishRouteData(page, data);
     await waitForSolid(() => expect(page.querySelector(editor)?.textContent).toContain("Studio"));
     page.view.props.onAddProviderKeyChange("synthetic-replacement");
     await page.updateComplete;

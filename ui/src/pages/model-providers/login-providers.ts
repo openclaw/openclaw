@@ -149,7 +149,7 @@ export function connectAction(
   }
   const { pluginId, provider: providerId } = intent;
   if (intent.keyProfile !== undefined) {
-    if (login.busy || !authStatus) {
+    if (login.busy || !authStatus || authStatus.unavailable) {
       return undefined;
     }
     for (const provider of authStatus.providers) {
