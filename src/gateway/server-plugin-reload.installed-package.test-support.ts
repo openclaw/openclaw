@@ -21,6 +21,7 @@ export function createInstalledReloadPackageWriter({
       pluginId: id,
       version: "1.0.0",
     }),
+    version = "1.0.0",
   ) => {
     const middlewareOnly = usesMiddleware && id === "installed-probe";
     fs.mkdirSync(path.join(packageDir, "dist"), { recursive: true });
@@ -28,7 +29,7 @@ export function createInstalledReloadPackageWriter({
       path.join(packageDir, "package.json"),
       JSON.stringify({
         name: id,
-        version: "1.0.0",
+        version,
         openclaw: { extensions: ["./index.ts"], runtimeExtensions: ["./dist/index.js"] },
       }),
     );
@@ -71,6 +72,26 @@ module.exports = { id: ${JSON.stringify(id)}, register(api) {
     if (fs.existsSync(${JSON.stringify(cleanupFault.stopFailurePath)})) {
       throw new Error('previous stop hook refused cleanup');
     }
+  });`
+      : ""
+  }
+  ${
+    id === "installed-probe"
+      ? `const ownVersion = ${JSON.stringify(version)};
+  const poolState = { instance, ownVersion, poolAlive: true, deferredDisposals: 0 };
+  process.emit("installed-pool-register", poolState);
+  api.lifecycle.registerRuntimeLifecycle({
+    id: "installed-probe-pool",
+    cleanup({ reason, successorVersion, deferCleanup }) {
+      if (reason !== "restart" || !successorVersion || successorVersion === ownVersion) return;
+      const dispose = () => {
+        if (!poolState.poolAlive) return;
+        poolState.poolAlive = false;
+        poolState.deferredDisposals++;
+      };
+      if (deferCleanup) deferCleanup(dispose);
+      else dispose();
+    },
   });`
       : ""
   }

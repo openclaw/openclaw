@@ -186,6 +186,7 @@ export function createPluginReloadCleanup({
     registry: PluginRegistry,
     pluginIds: ReadonlySet<string>,
     successorRegistry?: PluginRegistry,
+    deferCleanup?: (cleanup: () => Promise<void>) => void,
   ) => {
     const failures: unknown[] = [];
     for (const record of registry.plugins) {
@@ -211,6 +212,7 @@ export function createPluginReloadCleanup({
                       pluginId: record.id,
                       reason: "restart",
                       successorVersion,
+                      deferCleanup,
                     });
                     recordCleanup(host);
                     if (host.failures.length) {

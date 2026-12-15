@@ -223,7 +223,7 @@ export default definePluginEntry({
     api.lifecycle.registerRuntimeLifecycle({
       id: "codex-app-server-clients",
       description: "Closes this Codex build's shared app-server clients when the plugin retires.",
-      cleanup: async ({ reason, successorVersion }) => {
+      cleanup: async ({ reason, successorVersion, deferCleanup }) => {
         if (
           reason === "reset" ||
           reason === "delete" ||
@@ -231,14 +231,21 @@ export default definePluginEntry({
         ) {
           return;
         }
-        const { disposeSharedCodexAppServerClients } =
-          await import("./src/app-server/shared-client.js");
-        const results = await disposeSharedCodexAppServerClients();
-        if (results.some((result) => !result.exited)) {
-          throw new Error(
-            "Codex plugin reload could not finish because an app-server child did not exit; restart the Gateway before retrying",
-          );
+        const dispose = async () => {
+          const { disposeSharedCodexAppServerClients } =
+            await import("./src/app-server/shared-client.js");
+          const results = await disposeSharedCodexAppServerClients();
+          if (results.some((result) => !result.exited)) {
+            throw new Error(
+              "Codex plugin reload could not finish because an app-server child did not exit; restart the Gateway before retrying",
+            );
+          }
+        };
+        if (reason === "restart" && deferCleanup) {
+          deferCleanup(dispose);
+          return;
         }
+        await dispose();
       },
     });
     if (sessionCatalogEnabled) {

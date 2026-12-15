@@ -148,6 +148,7 @@ export async function runPluginHostLifecycleCleanup(params: {
   reason: PluginHostCleanupReason;
   sessionKey?: string;
   successorVersion?: string;
+  deferCleanup?: (cleanup: () => Promise<void>) => void;
   shouldCleanup?: () => boolean;
 }): Promise<PluginHostCleanupResult> {
   const failures: PluginHostCleanupFailure[] = [];
@@ -156,6 +157,7 @@ export async function runPluginHostLifecycleCleanup(params: {
     reason: params.reason,
     sessionKey: params.sessionKey,
     ...(params.successorVersion !== undefined ? { successorVersion: params.successorVersion } : {}),
+    ...(params.deferCleanup !== undefined ? { deferCleanup: params.deferCleanup } : {}),
   };
   const cleanups = [
     ...params.registry.sessionExtensions.map(({ pluginId, extension }) => ({

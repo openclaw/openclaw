@@ -115,6 +115,7 @@ export async function reloadGatewayPlugins(
   let overlap = false;
   let candidateServices: PluginServicesHandle | undefined;
   let loaded: Awaited<ReturnType<typeof PluginBootstrap.prepareGatewayPluginLoad>> | undefined;
+  const deferredCleanup: Array<() => Promise<void>> = [];
   let decisionReplacement: ReturnType<typeof prepareDecisionProviderReload> | undefined;
   let memoryReplacement: ReturnType<typeof prepareMemoryRuntimeReload> | undefined;
   const changedPluginIds = new Set(replacePluginIds);
@@ -343,7 +344,9 @@ export async function reloadGatewayPlugins(
             runLifecycleHooks(previousRegistry, false, previousConfig, recovery.previousHookIds),
           );
           await attempt(stopErrors, () =>
-            disposeInstances(previousRegistry, resourceHandoffIds, nextRegistry),
+            disposeInstances(previousRegistry, resourceHandoffIds, nextRegistry, (deferred) =>
+              deferredCleanup.push(deferred),
+            ),
           );
           if (stopErrors.length) {
             previousCleanupFailed = true;
@@ -396,6 +399,9 @@ export async function reloadGatewayPlugins(
           memoryReplacement?.restartPluginIds,
         );
         await checkpoint();
+        for (const deferred of deferredCleanup.splice(0)) {
+          await deferred();
+        }
         const activationErrors: unknown[] = [];
         try {
           await params.commitRuntime({

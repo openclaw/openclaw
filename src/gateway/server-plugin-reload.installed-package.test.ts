@@ -66,6 +66,7 @@ vi.mock("../plugins/host-hook-cleanup.js", async (importOriginal) => {
         observedSerialHandoffs.push({
           reason: params.reason,
           successorVersion: params.successorVersion,
+          deferrable: Boolean(params.deferCleanup),
         });
       }
       return actual.runPluginHostLifecycleCleanup(params);
@@ -76,10 +77,12 @@ vi.mock("../plugins/host-hook-cleanup.js", async (importOriginal) => {
 const observedSerialHandoffs: Array<{
   reason: string;
   successorVersion?: string;
+  deferrable: boolean;
 }> = [];
 
 beforeEach(() => {
   vi.clearAllMocks();
+  observedSerialHandoffs.length = 0;
   resetPluginRuntimeStateForTest();
   resetGatewayWorkAdmission();
 });
@@ -118,6 +121,19 @@ async function verifyInstalledPackageRetention(
   const resourcePath = path.join(root, "exclusive-resource.lock");
   const stopFailurePath = path.join(root, "refuse-stop");
   const registrations: string[] = [];
+  const poolStates: Array<{
+    instance: string;
+    ownVersion: string;
+    poolAlive: boolean;
+    deferredDisposals: number;
+  }> = [];
+  const observePool = (state: (typeof poolStates)[number]) => {
+    poolStates.push(state);
+  };
+  process.on("installed-pool-register", observePool);
+  cleanups.push(async () => {
+    process.off("installed-pool-register", observePool);
+  });
   const registrationEvent = `installed-retry-registration:${root}`;
   const capturedEntries = new Map<string, string>();
   const observeRegistration = (instance: string, filename: string) => {
@@ -357,6 +373,7 @@ async function verifyInstalledPackageRetention(
       reason: PluginLifecycleReason = "reload",
       assertInvokerOwned?: () => void,
       sourceConfig = nextConfig,
+      beforePublish?: () => void,
     ) =>
       await reloadGatewayPlugins(
         {
@@ -395,6 +412,7 @@ async function verifyInstalledPackageRetention(
             pluginIds,
           },
           commitRuntime: async (publication) => {
+            beforePublish?.();
             publication?.publish();
             setRuntimeConfigSnapshot(nextConfig);
             publication?.afterCommit?.();
@@ -799,12 +817,12 @@ async function verifyInstalledPackageRetention(
     expect(changedReceipt.application.pluginIds).toEqual(["installed-probe"]);
     expect(await probe("sibling")).toEqual(sibling);
 
+    const handoffsBeforeSecond = observedSerialHandoffs.length;
     const secondReceipt = await reload();
     const second = await probe("installed-probe");
-    expect(observedSerialHandoffs).toContainEqual({
-      reason: "restart",
-      successorVersion: "1.0.0",
-    });
+    expect(observedSerialHandoffs.slice(handoffsBeforeSecond)).toEqual([
+      { reason: "restart", successorVersion: "1.0.0", deferrable: true },
+    ]);
     expect(second.helper).toBe("B");
     expect(second.instance).not.toBe(updated.instance);
     expect(secondReceipt.runtime.pluginIds).toEqual(["installed-probe"]);
@@ -828,6 +846,7 @@ async function verifyInstalledPackageRetention(
     expect(sourceOnlyReload.runtime.sourceDigests).not.toEqual(secondReceipt.runtime.sourceDigests);
 
     const lastGoodRegistry = runtime.pluginRuntime.registry;
+    const handoffsBeforeSyntaxError = observedSerialHandoffs.length;
     fs.writeFileSync(path.join(packageDir, "dist", "helper.cjs"), "module.exports = ;");
     await expect(reload()).rejects.toMatchObject({
       details: { phase: "activate", committed: false, pluginIds: ["installed-probe"] },
@@ -836,9 +855,9 @@ async function verifyInstalledPackageRetention(
     const syntaxRecovery = await probe("installed-probe");
     expect(syntaxRecovery).toEqual({ ...current, instance: expect.any(String) });
     expect(syntaxRecovery.instance).not.toBe(current.instance);
-    expect(
-      observedSerialHandoffs.filter((entry) => entry.successorVersion === "1.0.0").length,
-    ).toBeGreaterThanOrEqual(3);
+    expect(observedSerialHandoffs.slice(handoffsBeforeSyntaxError)).toEqual([
+      { reason: "restart", successorVersion: "1.0.0", deferrable: true },
+    ]);
     expect(runtime.pluginRuntime.registry.plugins.find((record) => record.id === "sibling")).toBe(
       siblingRecord,
     );
@@ -856,6 +875,7 @@ async function verifyInstalledPackageRetention(
         },
       },
     };
+    const handoffsBeforeStartFailure = observedSerialHandoffs.length;
     await expect(reload(rejectedConfig, [])).rejects.toMatchObject({
       details: { phase: "activate", committed: false, pluginIds: ["installed-probe"] },
     });
@@ -864,6 +884,9 @@ async function verifyInstalledPackageRetention(
     const activationRecovery = await probe("installed-probe");
     expect(activationRecovery).toEqual({ ...current, instance: expect.any(String) });
     expect(activationRecovery.instance).not.toBe(syntaxRecovery.instance);
+    expect(observedSerialHandoffs.slice(handoffsBeforeStartFailure)).toEqual([
+      { reason: "restart", successorVersion: "1.0.0", deferrable: true },
+    ]);
     expect(await probe("sibling")).toEqual(sibling);
     const invalidSettings: OpenClawConfig = {
       ...config,
@@ -1009,6 +1032,29 @@ async function verifyInstalledPackageRetention(
         vi.unstubAllEnvs();
       }
     }
+    const beforeCrossVersion = poolStates.at(-1)!;
+    assert.ok(beforeCrossVersion);
+    writePackage("installed-probe", packageDir, "2.0.0");
+    await writeInstall("2026-09-09T00:00:00.000Z", "2.0.0");
+    await expect(reload(rejectedConfig, ["installed-probe"])).rejects.toMatchObject({
+      details: { phase: "activate", committed: false, pluginIds: ["installed-probe"] },
+    });
+    expect(beforeCrossVersion.poolAlive).toBe(true);
+    expect(beforeCrossVersion.deferredDisposals).toBe(0);
+    const recoveredPool = poolStates.at(-1)!;
+    assert.ok(recoveredPool);
+    expect(recoveredPool.instance).not.toBe(beforeCrossVersion.instance);
+    expect(recoveredPool.ownVersion).toBe(beforeCrossVersion.ownVersion);
+    expect(recoveredPool.poolAlive).toBe(true);
+    let poolAliveAtCommit: boolean | undefined;
+    await expect(
+      reload(config, ["installed-probe"], "reload", undefined, config, () => {
+        poolAliveAtCommit = recoveredPool.poolAlive;
+      }),
+    ).resolves.toMatchObject({ runtime: { pluginIds: ["installed-probe"] } });
+    expect(poolAliveAtCommit).toBe(false);
+    expect(recoveredPool.deferredDisposals).toBe(1);
+    expect(poolStates.at(-1)).toMatchObject({ ownVersion: "2.0.0", poolAlive: true });
   });
 }
 

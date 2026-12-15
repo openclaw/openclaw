@@ -32,6 +32,7 @@ export type PluginHostLifecycleCleanupContext = {
   sessionKey?: string;
   runId?: string;
   successorVersion?: string;
+  deferCleanup?: (cleanup: () => Promise<void>) => void;
 };
 
 type PluginSessionExtensionProjectionContext = {

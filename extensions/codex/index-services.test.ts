@@ -82,7 +82,15 @@ describe("Codex plugin services", () => {
     expect(closeAndWait).not.toHaveBeenCalled();
     expect(getSharedCodexAppServerClientState().liveClients.size).toBe(1);
 
-    await cleanup({ reason: "restart", successorVersion: "2026.12.10-r2" });
+    const deferred: Array<() => Promise<void>> = [];
+    await cleanup({
+      reason: "restart",
+      successorVersion: "2026.12.10-r2",
+      deferCleanup: (run) => deferred.push(run),
+    });
+    expect(closeAndWait).not.toHaveBeenCalled();
+    expect(deferred).toHaveLength(1);
+    await deferred[0]?.();
     expect(closeAndWait).toHaveBeenCalledOnce();
     expect(getSharedCodexAppServerClientState().liveClients.size).toBe(0);
   });
