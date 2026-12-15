@@ -352,7 +352,8 @@ The extension excludes incognito tabs, internal pages such as `chrome://` and
 `chrome-extension://`, and tabs without a usable current URL. `file://` access
 also requires Chrome's **Allow access to file URLs** setting. Opening an extension
 page retires its relay debugger before the privileged document loads. Extension
-pages cannot load inside relay-controlled frames.
+pages cannot load inside relay-controlled frames. Relay-issued navigation to the
+browser relay's own extension pages is rejected.
 
 An agent-created tab may start at `about:blank` while a CDP client initializes
 it before navigating. The extension allows that specific initial tab, keeps it

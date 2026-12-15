@@ -27,6 +27,11 @@ function isOwnExtensionStorageOrigin(value) {
 }
 
 export function assertExtensionOriginCommand(method, params) {
+  if (method === "Page.navigate" && isOwnExtensionUrl(params?.url)) {
+    throw new Error(
+      "Cannot navigate relay-controlled frames to the browser relay's extension pages",
+    );
+  }
   if (method === "Network.setBypassServiceWorker" && params?.bypass === true) {
     throw new Error(
       "Service-worker bypass is unavailable on extension-relay tabs; use a managed browser profile when bypass is required",

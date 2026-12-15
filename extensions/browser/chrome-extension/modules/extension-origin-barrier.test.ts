@@ -230,6 +230,8 @@ describe("extension-origin resource boundary", () => {
       navigateTab: vi.fn(),
     });
     for (const [method, params] of [
+      ["Page.navigate", { url: extension + "options.html" }],
+      ["Page.navigate", { url: extension + "options.html", frameId: "object-child" }],
       ["Network.setBypassServiceWorker", { bypass: true }],
       ["Target.sendMessageToTarget", { message: "{}" }],
       ["Storage.clearDataForOrigin", { origin: extension, storageTypes: "service_workers" }],
@@ -276,5 +278,19 @@ describe("extension-origin resource boundary", () => {
       "result",
       "result",
     ]);
+    const navigation = { url: "https://example.com/next", frameId: "object-child" };
+    await handler({
+      type: "cdp",
+      seq: 5,
+      tabId: 7,
+      method: "Page.navigate",
+      params: navigation,
+    });
+    expect(send.mock.lastCall?.[0].type).toBe("result");
+    expect(h.chromeMock.debugger.sendCommand).toHaveBeenLastCalledWith(
+      { tabId: 7 },
+      "Page.navigate",
+      navigation,
+    );
   });
 });
