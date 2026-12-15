@@ -57,6 +57,7 @@ export type SessionsUsageSnapshot = Pick<
 type SessionsUsageCacheValue = SessionsUsageSnapshot & {
   changeRevision: number;
   accessRevision: number;
+  readRevision: string;
 };
 const USAGE_CHANGE_LOG_MAX = 4096;
 const usageSessionChanges = resolveGlobalSingleton(
@@ -252,12 +253,20 @@ export async function loadSessionsUsageSnapshotCached(
     load: (budget?: UsageRequestBudget) => Promise<SessionsUsageSnapshot>;
   },
 ): Promise<SessionsUsageSnapshot> {
-  const restricted = params.visibilityIdentity ? `:${readUserProfileAliasRevision()}` : "";
+  const readRevision = () =>
+    `${readUserProfileVersion()}:${getSessionCostUsageUpdatedAt()}:${readSessionTranscriptUpdateVersion()}:${getActiveRemoteModelCatalog(params.configRef)?.revision ?? ""}${params.visibilityIdentity ? `:${readUserProfileAliasRevision()}` : ""}`;
+  const revision = readRevision();
   const cacheKey = sessionsUsageCacheKey(params);
-  const loadOnce = async (budget?: UsageRequestBudget) => {
+  const loadOnce = async (budget?: UsageRequestBudget): Promise<SessionsUsageCacheValue> => {
     const changeRevision = trackUsageSessionChanges();
     const accessRevision = readGatewayAccessRevision();
-    return { ...(await params.load(budget)), changeRevision, accessRevision };
+    const startRevision = readRevision();
+    return {
+      ...(await params.load(budget)),
+      changeRevision,
+      accessRevision,
+      readRevision: startRevision,
+    };
   };
   return await loadUsageResultCached({
     cache: sessionsUsageCache,
@@ -265,7 +274,7 @@ export async function loadSessionsUsageSnapshotCached(
     shareInFlight: false,
     cacheKey,
     configRef: params.configRef,
-    revision: `${readUserProfileVersion()}:${getSessionCostUsageUpdatedAt()}:${readSessionTranscriptUpdateVersion()}:${getActiveRemoteModelCatalog(params.configRef)?.revision ?? ""}${restricted}`,
+    revision,
     revisionOnly: true,
     load: async () =>
       !params.shareRead
@@ -284,7 +293,9 @@ export async function loadSessionsUsageSnapshotCached(
       (result.summed !== undefined ||
         !params.visibilityIdentity ||
         result.accessRevision === readGatewayAccessRevision()),
-    isComplete: (result) => !result.cacheStatus || result.cacheStatus.status === "fresh",
+    isComplete: (result) =>
+      result.readRevision === revision &&
+      (!result.cacheStatus || result.cacheStatus.status === "fresh"),
   });
 }
 

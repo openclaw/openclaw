@@ -87,6 +87,25 @@ describe("sessions usage snapshot reads", () => {
     expect(reads).toHaveLength(2);
   });
 
+  it("does not cache a joined result under a revision published after its read started", async () => {
+    const { reads, call } = createReads();
+    const first = call({ label: "before" });
+    await nextEventLoopTurn();
+    publishSessionCostUsageUpdated("main");
+    const joined = call({ label: "after-publication" });
+    await nextEventLoopTurn();
+    expect(reads.map((read) => read.label)).toEqual(["before"]);
+    reads[0]!.release();
+    expect((await first.result).sessions[0]?.key).toBe("before");
+    expect((await joined.result).sessions[0]?.key).toBe("before");
+
+    const next = call({ label: "next" });
+    await nextEventLoopTurn();
+    expect(reads.map((read) => read.label)).toEqual(["before", "next"]);
+    reads[1]!.release();
+    expect((await next.result).sessions[0]?.key).toBe("next");
+  });
+
   it("cancels the shared read only after every waiter disconnects", async () => {
     const { reads, call } = createReads();
     const callers = [call({ label: "first" }), call({ label: "second" })];
