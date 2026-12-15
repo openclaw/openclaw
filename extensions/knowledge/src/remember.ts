@@ -9,6 +9,7 @@ import {
 import { inspectEvidence } from "./evidence-files.js";
 import {
   hasUnresolvedImportDate,
+  importQuoteLabel,
   importSentenceText,
   matchingImportEntries,
   memoryImportSentences,
@@ -380,7 +381,8 @@ export function planRemember(
       const sameQuote =
         quote !== undefined &&
         prior?.quote !== undefined &&
-        importSentenceText(quote) === importSentenceText(prior.quote);
+        (prior.quote === importQuoteLabel(quote) ||
+          importSentenceText(quote) === importSentenceText(prior.quote));
       if (submitted && recorded === undated && !datedImport) {
         if (quote || prior?.quote) {
           const same =

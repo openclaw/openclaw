@@ -15,6 +15,7 @@ import { isOccurrencePeriod } from "./claim-occurrence.js";
 import { contradictsCitedPassage } from "./claim-polarity.js";
 import { BatchInput, batchInputErrors } from "./ingestion-contract.js";
 import {
+  importQuoteLabel,
   memoryImportDates,
   memoryImportEntries,
   memoryImportQuote,
@@ -514,7 +515,6 @@ export class StorageIngestion extends StorageLifecycle {
     const verified = "memoryImport" in submission ? submission.verified : undefined;
     const submitted = "memoryImport" in submission ? submission.memoryImport : submission;
     const importEntries = verified ? memoryImportEntries(submitted.excerpt, verified) : undefined;
-    // A line in the submitted excerpt identifies the entry even when its date cannot be verified.
     const quoteLines =
       "memoryImport" in submission
         ? (importEntries ?? submitted.excerpt.split(/\r?\n/u))
@@ -765,18 +765,21 @@ export class StorageIngestion extends StorageLifecycle {
           requestId,
           expectedVaultId: this.config.vaultId,
           expectedOntologyFingerprint: fingerprint,
-          items: inserts.map((n) => ({
-            key: `i${n}`,
-            kind: "claim" as const,
-            input: claimPayload(
-              input.items[n]!,
-              plan[n]!,
-              importQuotes?.[n] && Check(Evidence.properties.quote, importQuotes[n])
-                ? { ...evidence, quote: importQuotes[n] }
-                : evidence,
-              attribution,
-            ),
-          })),
+          items: inserts.map((n) => {
+            const entry = importQuotes?.[n];
+            const quote =
+              entry && !Check(Evidence.properties.quote, entry) ? importQuoteLabel(entry) : entry;
+            return {
+              key: `i${n}`,
+              kind: "claim" as const,
+              input: claimPayload(
+                input.items[n]!,
+                plan[n]!,
+                quote ? { ...evidence, quote } : evidence,
+                attribution,
+              ),
+            };
+          }),
         },
         access,
         actor,

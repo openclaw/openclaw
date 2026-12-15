@@ -278,7 +278,8 @@ it.each(["event", "commitment", "mixed", "dashes"])(
     const dash = scenario === "mixed" || scenario === "dashes";
     const right = dash ? "- 2025-04-02 — " : "2025-04-02: ";
     const entry = scenario === "mixed" ? "The gallery\nopened." : text;
-    let excerpt = [left + text, right + entry, extra.text].join("\n");
+    const firstLine = scenario === "dashes" ? "File the" + " ".repeat(4100) + "report." : text;
+    let excerpt = [left + firstLine, right + entry, extra.text].join("\n");
     const { f, file, workspace } = await openImport(excerpt);
     const save = (items: { kind: string; text: string }[]) =>
       f.tool(progress, {
@@ -299,7 +300,7 @@ it.each(["event", "commitment", "mixed", "dashes"])(
       expect(await save([first, second])).toMatchObject({ saved: 2, unresolvedDate: true });
     }
     if (scenario === "dashes") {
-      excerpt = excerpt.replace("the report.", "the\n  report.");
+      excerpt = excerpt.replace(firstLine, "File the\n  report.");
       await writeFile(path.join(workspace, file.path), excerpt);
     }
     expect(await save([first, second, extra])).toMatchObject({ saved: 1, alreadyKnown: 2 });

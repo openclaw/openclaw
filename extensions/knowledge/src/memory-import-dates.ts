@@ -88,6 +88,11 @@ function matchesDate(source: string | undefined, proposed: string) {
 
 const dateFields = ["occurred_at", "due_at", "valid_from", "expires_at"] as const;
 
+export function importQuoteLabel(quote: string) {
+  const plain = importSentenceText(quote);
+  return datedEntry(plain)?.date ?? plain.split(": ", 1)[0]!;
+}
+
 export function memoryImportQuote(
   item: MemoryImportLearning["items"][number],
   lines: readonly string[],
