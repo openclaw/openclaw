@@ -95,6 +95,23 @@ const openShellWorkspaceOperations = new Map<string, Promise<void>>();
 let openShellDetachedCreateSupport: { key: string; promise: Promise<boolean> } | undefined;
 const REMOTE_MANAGED_ROOTS_EMPTY_SCRIPT =
   'for root in "$@"; do if [ -d "$root" ] && [ -n "$(ls -A "$root")" ]; then printf "1\\n"; exit 0; fi; done; printf "0\\n"';
+const OPEN_SHELL_CANONICAL_ROOT_PYTHON = `
+import os, sys
+current = os.path.abspath(sys.argv[1])
+missing = []
+while True:
+    try:
+        os.lstat(current)
+    except FileNotFoundError:
+        parent, name = os.path.split(current)
+        if parent == current:
+            raise
+        missing.append(name)
+        current = parent
+    else:
+        sys.stdout.write(os.path.join(os.path.realpath(current, strict=True), *reversed(missing)))
+        break
+`;
 const OPEN_SHELL_GUEST_MUTATION_PYTHON = `
 import os, sys
 guest = sys.argv.pop(1)
@@ -377,8 +394,8 @@ class OpenShellSandboxBackendImpl {
     );
     for (const configuredRoot of roots) {
       const resolved = await run({
-        script: 'exec readlink -n -m -- "$1"',
-        args: [configuredRoot],
+        script: 'python_script="$1"; shift; exec python3 -c "$python_script" "$@"',
+        args: [OPEN_SHELL_CANONICAL_ROOT_PYTHON, configuredRoot],
         allowFailure: true,
         signal,
       });

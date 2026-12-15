@@ -58,7 +58,7 @@ it("identifies current and retained canonical workspaces on the selected node", 
             stdout: Buffer.from(JSON.stringify({ deviceId: returnedId })),
             stderr: Buffer.alloc(0),
           }
-        : params.remoteCommand.includes("readlink -n -m --")
+        : params.remoteCommand.includes("os.path.realpath(current, strict=True)")
           ? {
               code: [...unavailableRoots].some((root) => params.remoteCommand.includes(root))
                 ? 1
@@ -111,7 +111,7 @@ it("identifies current and retained canonical workspaces on the selected node", 
       expect(
         sandboxMocks.runSshSandboxCommand.mock.calls.some(
           ([params]) =>
-            params.remoteCommand.includes("readlink -n -m --") &&
+            params.remoteCommand.includes("os.path.realpath(current, strict=True)") &&
             params.remoteCommand.includes("/agent/foreign"),
         ),
       ).toBe(false);
@@ -237,6 +237,21 @@ it.skipIf(process.platform !== "linux")(
         await expect(
           backend.resolveMemoryResource!(path.join(remoteRoot, "MEMORY.md")),
         ).rejects.toThrow("must use its resolved root");
+        const inaccessible = path.join(physicalRoot, "inaccessible");
+        await fs.mkdir(path.join(inaccessible, "child"), { recursive: true });
+        configuredWorkspace.remoteRoot = path.join(inaccessible, "child");
+        if (process.getuid?.() !== 0) {
+          await fs.chmod(inaccessible, 0);
+          try {
+            await expect(
+              backend.resolveMemoryResource!(
+                path.join(configuredWorkspace.remoteRoot, "MEMORY.md"),
+              ),
+            ).rejects.toThrow("Could not resolve");
+          } finally {
+            await fs.chmod(inaccessible, 0o700);
+          }
+        }
       } finally {
         await workspace.cleanup();
       }
