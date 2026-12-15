@@ -133,6 +133,12 @@ export async function continueSessionQueuedInputs(
       if (options.ownsInput?.(row)) {
         return undefined;
       }
+      if (
+        message.provenance?.kind === "inter_session" &&
+        message.provenance.sourceTool === "subagent_settle"
+      ) {
+        throw new Error("Queued helper result requires its original delivery owner");
+      }
       if (sender?.type !== "profile") {
         throw new Error("Queued input sender has no current human principal");
       }

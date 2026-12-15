@@ -7,8 +7,10 @@ struct NativeNotificationSettingsRow: View {
     @Environment(\.scenePhase) private var scenePhase
     @AppStorage(NotificationServingPreference.storageKey)
     private var servingEnabled = NotificationServingPreference.defaultEnabled
+    @AppStorage(AgentFinishedNotification.storageKey) private var agentFinished = false
     @State private var authorization: UNAuthorizationStatus?
     @State private var isVisible = false
+    @State private var isRetryingCompletion = false
     @State private var actionTask: Task<Void, Never>?
     @State private var resumesActivation = false
     @State private var errorText: String?
@@ -98,6 +100,62 @@ struct NativeNotificationSettingsRow: View {
             }
             .disabled(self.actionTask != nil)
             .accessibilityIdentifier("NativeSettings.Notifications.Retry")
+        }
+
+        if self.appModel.connection.operator.connectedInfo?.supportsAgentFinished == false {
+            self.completionLabel(unsupported: true)
+                .accessibilityElement(children: .combine)
+                .accessibilityIdentifier("NativeSettings.AgentFinished.Unsupported")
+        } else {
+            VStack(alignment: .leading, spacing: 4) {
+                Toggle(isOn: self.$agentFinished) {
+                    self.completionLabel(unsupported: false)
+                }
+                .tint(OpenClawBrand.switchOn)
+                .disabled(self.actionTask != nil || !self.servingEnabled || (!self.agentFinished && !self.isOn))
+                .accessibilityIdentifier("NativeSettings.AgentFinished")
+                .onChange(of: self.agentFinished) { _, _ in self.retryCompletion() }
+                if self.appModel.completionConfirmationPending || self.isRetryingCompletion {
+                    HStack(spacing: 8) {
+                        if self.appModel.gatewayConnected {
+                            Button("Retry") { self.retryCompletion() }
+                                .font(SettingsType.label)
+                                .buttonStyle(.borderless)
+                                .disabled(self.isRetryingCompletion || self.actionTask != nil)
+                                .accessibilityIdentifier("NativeSettings.AgentFinished.Retry")
+                        }
+                        Group {
+                            if self.isRetryingCompletion {
+                                Text("Saving…")
+                            } else {
+                                Text(self.appModel
+                                    .gatewayConnected ? "Not confirmed by Gateway" : "Waiting for OpenClaw")
+                            }
+                        }
+                        .font(SettingsType.description)
+                        .foregroundStyle(SettingsInk.secondary)
+                    }
+                }
+            }
+        }
+    }
+
+    private func retryCompletion() {
+        self.isRetryingCompletion = true
+        Task { @MainActor in
+            defer { self.isRetryingCompletion = false }
+            await self.appModel.retryNotificationRegistration(shouldContinue: { true })
+        }
+    }
+
+    private func completionLabel(unsupported: Bool) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text("Agent finished").font(SettingsType.label)
+            if unsupported {
+                Text("Update your Gateway to get these alerts.")
+                    .font(SettingsType.description)
+                    .foregroundStyle(SettingsInk.secondary)
+            }
         }
     }
 
@@ -204,9 +262,8 @@ struct NativeNotificationSettingsRow: View {
                 self.actionTask = nil
                 self.pendingValue = nil
             }
-            _ = await IOSDeviceSettingsActions.setNotificationsEnabled(
-                false,
-                confirmDisclosure: { false },
+            await IOSDeviceSettingsActions.deactivateNotifications(
+                appModel: self.appModel,
                 isCurrent: { !Task.isCancelled && self.isVisible })
             await self.refreshAuthorization()
         }

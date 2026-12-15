@@ -339,12 +339,18 @@ export async function executeCliProcess(params: {
     }
   };
 
-  runParams.onExecutionPhase?.({
-    phase: "process_spawned",
-    provider: runParams.provider,
-    model: context.modelId,
-    backend: context.backendResolved.id,
-  });
+  const signalSpawn = () =>
+    runParams.onExecutionPhase?.({
+      phase: "process_spawned",
+      provider: runParams.provider,
+      model: context.modelId,
+      backend: context.backendResolved.id,
+    });
+  const onLaunch = runParams.beforePrompt ? signalSpawn : undefined;
+  const assertLaunchCurrent = onLaunch ? runParams.assertCurrent : undefined;
+  if (!onLaunch) {
+    signalSpawn();
+  }
   const interruptedOutput = () => {
     streamingParser?.finish();
     const output = streamingParser?.getOutput();
@@ -377,6 +383,7 @@ export async function executeCliProcess(params: {
       await context.preparedBackend.prepareCredentialUse?.();
       const nodeRun = await executeNodeClaudeRun({
         context,
+        onDispatch: onLaunch,
         nodePlacement: params.nodePlacement,
         executionArgs: params.resolveExecutionArgs(),
         stdinPayload: params.stdin ?? "",
@@ -393,9 +400,15 @@ export async function executeCliProcess(params: {
       nodeRunAbortSignal = nodeRun.nodeRunAbortSignal;
       nodeRunTruncated = nodeRun.nodeRunTruncated;
     } else if (context.executionTarget.kind === "plugin") {
+      const { execute } = context.executionTarget;
       result = await executePluginOwnedProcess({
         context,
-        execute: context.executionTarget.execute,
+        execute: (request) => {
+          request.abortSignal?.throwIfAborted();
+          assertLaunchCurrent?.();
+          onLaunch?.();
+          return execute(request);
+        },
         executionCommand: params.executionCommand,
         executionArgv0: params.executionArgv0,
         executionArgs: [...params.executionLeadingArgv, ...params.resolveExecutionArgs()],
@@ -490,6 +503,8 @@ export async function executeCliProcess(params: {
           supervisor.spawn({
             prepareTargetSpawn: context.preparedBackend.prepareCredentialUse,
             prepareInput: params.stdin ? context.preparedBackend.prepareCredentialUse : undefined,
+            onInputSubmitted: onLaunch,
+            assertCurrent: assertLaunchCurrent,
             runId: runParams.runId,
             scopeKey,
             replaceExistingScope: Boolean(params.useResume && scopeKey),

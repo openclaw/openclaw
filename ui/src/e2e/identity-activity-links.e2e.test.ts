@@ -63,7 +63,7 @@ suite.define(() => {
         peopleIncomplete: false,
       };
       const associatedSessions = sessionList.sessions.slice(1);
-      await installMockGateway(page, {
+      const gateway = await installMockGateway(page, {
         featureMethods: ["chat.metadata", "chat.startup", "progressCard.get"],
         hasMultipleSessionSharingIdentities: true,
         presenceUsers: [
@@ -163,9 +163,56 @@ suite.define(() => {
       await page.goto(new URL(adaPath, suite.server.baseUrl).href);
       await waitForActivity(page, adaPath);
       await expectVisible(adaIdentity);
-      await activityPage.locator(".activity-feed__period-trigger").click();
+      await expectVisible(adaSession);
+      const header = await adaIdentity.elementHandle();
+      const period = activityPage.locator(".activity-feed__period-trigger");
+      const recent = { involvingProfileId: "a1b2c3d41234", activeMinutes: 90 * 1440 };
+      await gateway.deferNext("sessions.list", recent);
+      await period.click();
       await page.getByRole("menuitemradio", { name: "Last 90 days" }).click();
       await waitForActivity(page, adaPath, "?time=90d");
+      await gateway.waitForRequest("sessions.list", { match: recent });
+      expect(await header.evaluate((node) => node.isConnected)).toBe(true);
+      expect(await period.locator(".activity-feed__period-full").textContent()).toBe(
+        "Last 90 days",
+      );
+      expect(await period.evaluate((node) => node === document.activeElement)).toBe(true);
+      expect(await adaSession.count()).toBe(0);
+      const sessions = [
+        ...associatedSessions,
+        ...Array.from({ length: 32 }, (_, index) => ({
+          ...associatedSessions[0],
+          key: `agent:main:history-${index}`,
+          label: `Project ${index}`,
+        })),
+      ];
+      const history = {
+        ...sessionList,
+        involvingProfileId: adaId,
+        sessions,
+        count: sessions.length,
+        totalCount: sessions.length,
+      };
+      await gateway.resolveDeferred("sessions.list", history);
+      await expectVisible(adaSession);
+      expect(await header.evaluate((node) => node.isConnected)).toBe(true);
+      const feed = activityPage.locator(".activity-profile");
+      await feed.evaluate((element) => {
+        element.scrollTop = 1200;
+      });
+      const offset = () => feed.evaluate((element) => element.scrollTop);
+      await expect.poll(offset).toBe(1200);
+      await gateway.deferNext("sessions.list", { ...recent, activeMinutes: 30 * 1440 });
+      await page.goBack();
+      await waitForActivity(page, adaPath);
+      await feed.locator(".activity-feed__loading").waitFor();
+      expect(await offset()).toBe(1200);
+      await gateway.resolveDeferred("sessions.list", history);
+      await expectVisible(adaSession);
+      expect(await offset()).toBe(1200);
+      await page.goForward();
+      await waitForActivity(page, adaPath, "?time=90d");
+      await expectVisible(adaSession);
       await activityPage.getByRole("searchbox").fill("Ada");
       const filterSearch = "?time=90d&q=Ada";
       await waitForActivity(page, adaPath, filterSearch);

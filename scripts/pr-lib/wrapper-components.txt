@@ -68,9 +68,11 @@ packages/gateway-protocol/src/schema/worker-inference.ts
 packages/gateway-protocol/src/schema/worker-model-observation.ts
 packages/gateway-protocol/src/schema/worker-protocol-constants.ts
 packages/gateway-protocol/src/schema/worker-protocol-primitives.ts
+packages/gateway-protocol/src/schema/worker-runtime-context.ts
 packages/gateway-protocol/src/schema/worker-session-tools.ts
 packages/gateway-protocol/src/schema/worker-tool-admission.ts
 packages/gateway-protocol/src/schema/worker-turn-admission.ts
+packages/gateway-protocol/src/schema/worker-turn-steer.ts
 packages/gateway-protocol/src/schema/worktrees.ts
 packages/gateway-protocol/src/secret-ref-contract.ts
 packages/gateway-protocol/src/session-agent-status.ts
@@ -654,6 +656,8 @@ src/commands/doctor/shared/legacy-tool-policy-scopes.ts
 src/commands/doctor/shared/legacy-tools-by-sender.ts
 src/commands/doctor/shared/legacy-web-tools-migrate.ts
 src/commands/doctor/shared/legacy-webhook-pins.ts
+src/commands/doctor/shared/session-entry-rewrite.ts
+src/commands/doctor/shared/session-entry-shape.ts
 src/compat/legacy-names.ts
 src/config/agent-dirs.ts
 src/config/agent-limits.ts
@@ -806,6 +810,9 @@ src/config/sessions/metadata-projection.ts
 src/config/sessions/migration-required.ts
 src/config/sessions/model-override-provenance.ts
 src/config/sessions/paths.ts
+src/config/sessions/session-accessor.sqlite-branch-summaries.ts
+src/config/sessions/session-accessor.sqlite-compaction-selection.ts
+src/config/sessions/session-accessor.sqlite-session-row.ts
 src/config/sessions/session-accessor.sqlite-entry-inventory.ts
 src/config/sessions/session-accessor.sqlite-entry-equality.ts
 src/config/sessions/session-accessor.sqlite-conversation-publication.ts
@@ -1655,6 +1662,7 @@ src/logging/state.ts
 src/logging/structured-authorization-code.ts
 src/logging/subsystem.ts
 src/logging/timestamps.ts
+src/llm/model-transport-context.ts
 src/llm/types.ts
 src/media/inbound-media-uri.ts
 src/media/media-facts.ts
@@ -2154,6 +2162,7 @@ src/shared/http-error-response.ts
 src/shared/immutable-data.ts
 src/shared/import-specifier.ts
 src/shared/incognito-session-key.ts
+src/shared/iso-time.ts
 src/shared/json-schema-defaults.ts
 src/shared/json-schema-keywords.ts
 src/shared/lazy-promise.ts
@@ -2186,6 +2195,7 @@ src/skills/discovery/filter.ts
 src/skills/discovery/skill-command-provenance.ts
 src/skills/skill-file-host.ts
 src/skills/skill-library-error.ts
+src/skills/skill-read-error.ts
 src/skills/lifecycle/upload-store-error.ts
 src/skills/workspace-skill-read-path.ts
 src/state/agent-creation-claim.ts
@@ -2469,6 +2479,7 @@ src/state/openclaw-state-read-worker.ts
 src/state/openclaw-state-read.worker.ts
 src/state/openclaw-state-schema-compatibility.ts
 src/state/openclaw-state-schema-inspection.ts
+src/state/openclaw-state-schema-legacy.ts
 src/state/openclaw-state-schema-preflight.ts
 src/state/openclaw-state-schema-publication.ts
 src/state/openclaw-state-schema.sql
@@ -2491,6 +2502,7 @@ src/state/session-repository-workspaces.kernel.ts
 src/state/session-repository-workspaces.receipts.ts
 src/state/session-watch-cursor-provenance.ts
 src/state/sqlite-table-layout-migration.ts
+src/state/state-database-check-progress.ts
 src/state/worker-operation-registry.ts
 src/system-agent/agent-id.ts
 src/test-utils/bun-process.ts
@@ -2846,7 +2858,9 @@ src/agents/failover/error.ts
 src/agents/failover/local-preparation-error.ts
 src/agents/failover/message-patterns.ts
 src/agents/failover/request-error-facets.ts
+src/agents/failover/selected-auth-profile-copy.ts
 src/agents/failover/signal-details.ts
+src/agents/failover/temporary-authorization-copy.ts
 src/agents/failover/user-copy.ts
 src/agents/harness/errors.ts
 src/agents/live-model-errors.ts
@@ -3007,12 +3021,16 @@ src/shared/automation-creation.ts
 src/shared/automation-saved-definition.ts
 src/shared/chat-content.ts
 src/shared/chat-envelope.ts
+src/shared/failure-causes.ts
 src/shared/keyboard-shortcuts.generated.ts
 src/shared/keyboard-shortcuts.ts
 src/shared/markdown-code.ts
+src/shared/provider-failure-notice.ts
 src/shared/provider-login-command.ts
 src/shared/provider-names.generated.ts
 src/shared/provider-rejection-text.ts
+src/shared/provider-run-failure-presentation.ts
+src/shared/provider-run-failure-shape.ts
 src/shared/session-list-visibility.ts
 src/shared/text/assistant-internal-scaffolding.ts
 src/shared/text/assistant-text-transforms.ts

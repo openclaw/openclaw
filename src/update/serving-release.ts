@@ -35,10 +35,16 @@ export type ServingRelease = {
   version: string;
   sha: string | null;
   schemas: OpenClawSchemaVersions | undefined;
-  selection?: { slot: string; capture: Extract<PackageReleaseSlotCapture, { kind: "link" }> };
+  selection?: {
+    slot: string;
+    capture: Extract<PackageReleaseSlotCapture, { kind: "link" }>;
+    sourceRollback: boolean;
+  };
 };
 
-async function readSchemas(root: string): Promise<OpenClawSchemaVersions | undefined> {
+export async function readReleaseSchemas(
+  root: string,
+): Promise<OpenClawSchemaVersions | undefined> {
   return parsePackageOpenClawSchemaVersions(
     JSON.parse(await fs.readFile(path.join(root, "package.json"), "utf8")),
   );
@@ -52,23 +58,21 @@ export async function captureServingRelease(params: {
   env: NodeJS.ProcessEnv;
 }): Promise<ServingRelease> {
   const trial = params.trial;
-  const trialRoot =
-    trial && (trial.phase === "committed" || trial.phase === "rolled-back")
-      ? await fs
-          .realpath(
-            path.resolve(
-              params.prefix,
-              trial.phase === "rolled-back" ? trial.previous : trial.target,
-            ),
-          )
-          .catch((error: unknown) => {
-            if (!hasErrnoCode(error, "ENOENT")) {
-              throw error;
-            }
-            return undefined;
-          })
+  const selectsPrevious = trial?.phase === "pending" || trial?.phase === "rolled-back";
+  const selectedTarget = selectsPrevious
+    ? trial.previous
+    : trial?.phase === "committed"
+      ? trial.target
       : undefined;
-  const rollbackRoot = trial?.phase === "rolled-back" ? trialRoot : undefined;
+  const trialRoot = selectedTarget
+    ? await fs.realpath(path.resolve(params.prefix, selectedTarget)).catch((error: unknown) => {
+        if (!hasErrnoCode(error, "ENOENT")) {
+          throw error;
+        }
+        return undefined;
+      })
+    : undefined;
+  const rollbackRoot = selectsPrevious ? trialRoot : undefined;
   const slot = path.join(params.prefix, "openclaw");
   const selected = readPackageReleaseSlotSync(slot);
   if (!selected && !rollbackRoot) {
@@ -105,15 +109,15 @@ export async function captureServingRelease(params: {
   if (trial && trialRoot !== capture.release.path) {
     throw new ServingReleaseError(
       "release-selection-mismatch",
-      "The selected release disagrees with the completed trial. Repair the release selection before updating.",
+      "The selected release disagrees with the trial. Repair the release selection before updating.",
     );
   }
   return {
     root: capture.release.path,
     version: capture.release.version,
     sha: await readBuiltRuntimeCommit(capture.release.path),
-    schemas: await readSchemas(capture.release.path),
-    selection: { slot, capture },
+    schemas: await readReleaseSchemas(capture.release.path),
+    selection: { slot, capture, sourceRollback: !selected },
   };
 }
 
@@ -125,7 +129,7 @@ export async function verifyServingRelease(release: ServingRelease): Promise<voi
   if (
     !isDeepStrictEqual(actual, release.selection.capture) ||
     (await readBuiltRuntimeCommit(release.root)) !== release.sha ||
-    !isDeepStrictEqual(await readSchemas(release.root), release.schemas)
+    !isDeepStrictEqual(await readReleaseSchemas(release.root), release.schemas)
   ) {
     throw new Error(
       "The selected release changed during preparation. Its selection was left unchanged.",

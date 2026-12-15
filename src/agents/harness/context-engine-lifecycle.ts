@@ -203,6 +203,7 @@ type HarnessContextEngineAssemblyParams = Omit<
   memoryProjectKey?: string;
   modelId: string;
   prompt?: string;
+  beforePrompt?: () => Promise<void>;
   runtimeContext?: ContextEngineRuntimeContext;
   transcriptReadFence?: UserTurnTranscriptAdmissionReceipt;
   promptBudget?: {
@@ -296,8 +297,11 @@ async function assembleHarnessContextEngineWithinSourceScope(
     tokenBudget,
   };
   const runtimeContext = preparePreTurnRuntimeContext(params.runtimeContext, params);
-  const assemble = () =>
-    contextEngine.assemble({
+  const assemble = async () => {
+    if (params.prompt !== undefined && params.beforePrompt) {
+      await params.beforePrompt();
+    }
+    return contextEngine.assemble({
       sessionId: params.sessionId,
       sessionKey: params.sessionKey,
       messages,
@@ -312,6 +316,7 @@ async function assembleHarnessContextEngineWithinSourceScope(
       runtimeContext,
       ...(params.prompt !== undefined ? { prompt: params.prompt } : {}),
     });
+  };
   const result =
     contextEngine.info.id === "legacy"
       ? await assemble()

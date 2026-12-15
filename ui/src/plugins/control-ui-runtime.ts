@@ -81,7 +81,7 @@ export class ControlUiPluginRuntime implements ControlUiPluginCapability {
   private readonly listeners = new Set<() => void>();
   private publicationRevision = 0;
   private readonly loadingOwners = new Set<Omit<ControlUiPluginOwner, "host">>();
-  private loadingCatalog: "pending" | Set<string> | null = null;
+  private loadingCatalog: "pending" | Map<string, PluginControlUiModule> | null = null;
   private catalogStatus: "pending" | "complete" | "failed" = "pending";
   private readonly stops: ControlUiDisposer[] = [];
   private client: GatewayBrowserClient | null = null;
@@ -298,10 +298,16 @@ export class ControlUiPluginRuntime implements ControlUiPluginCapability {
       }
       this.diagnostics = catalog.diagnostics;
       this.catalogStatus = "complete";
-      const installed = new Set(catalog.plugins.map((plugin) => plugin.pluginId));
+      const installed = new Map<string, PluginControlUiModule>();
+      for (const descriptor of catalog.plugins) {
+        const { pluginId } = descriptor;
+        if (!installed.has(pluginId)) {
+          installed.set(pluginId, descriptor);
+        }
+      }
       this.loadingCatalog = installed;
       for (const [id, owner] of this.owners) {
-        const next = catalog.plugins.find((descriptor) => descriptor.pluginId === id);
+        const next = installed.get(id);
         if (
           !next ||
           (owner.deliveryIdentity ?? "gateway") !== controlUiPluginDeliveryIdentity(next)

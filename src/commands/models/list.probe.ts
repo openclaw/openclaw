@@ -477,7 +477,11 @@ export async function buildProbeTargets(params: {
         const view = target.recovery?.authStore ?? store;
         if (isProfileInCooldown(view, profileId, undefined, profileModel.model)) {
           const reason =
-            resolveProfilesUnavailableReason({ store, profileIds: [profileId] }) ?? "unknown";
+            resolveProfilesUnavailableReason({
+              store: view,
+              profileIds: [profileId],
+              forModel: profileModel.model,
+            }) ?? "unknown";
           results.push(
             buildProbeResult(target, { status: PROBE_STATUS_BY_FAILOVER_REASON[reason] }),
           );

@@ -9,6 +9,7 @@ import { normalizePackageTagInput } from "../infra/package-tag.js";
 import { parseOpenClawReleaseVersion } from "../infra/semver.js";
 import { DEV_BRANCH, type UpdateChannel } from "../infra/update-channels.js";
 import { fetchNpmTagVersion, resolveNpmChannelTag } from "../infra/update-check.js";
+import { isFullGitObjectId } from "../infra/update-dev-target.js";
 import {
   canResolveRegistryVersionForPackageTarget,
   resolveGlobalInstallSpec,
@@ -36,16 +37,24 @@ import {
 } from "../state/openclaw-schema-versions.js";
 import { resolveGitReleaseCheckout } from "./git-wrapper.js";
 
-export type UpdateTarget =
-  | { kind: "git"; checkout: string; sha: string; version: string; replayedRoot?: string }
-  | {
-      kind: "package";
-      spec: string;
-      version: string;
-      engines?: { node?: string };
-      schemaVersions?: OpenClawSchemaVersions;
-      archivePath?: string;
-    };
+export type UpdateTarget = {
+  version: string;
+  engines?: { node?: string };
+  schemaVersions?: OpenClawSchemaVersions;
+} & (
+  | { kind: "git"; checkout: string; sha: string; replayedRoot?: string }
+  | { kind: "package"; spec: string; archivePath?: string }
+);
+
+export function localGitCommit(opts: {
+  restart: boolean;
+  channel?: UpdateChannel | null;
+  sha?: string;
+}) {
+  return !opts.restart && !opts.channel && opts.sha && isFullGitObjectId(opts.sha)
+    ? opts.sha
+    : undefined;
+}
 
 export function resolveGitReleaseTag({
   tag,
@@ -301,6 +310,9 @@ export async function resolveTarget(params: {
     throw new Error("No Git release is available for this channel.");
   }
   const upstream = await git(["rev-parse", "--verify", `${ref}^{commit}`]);
+  if (params.sha && isFullGitObjectId(params.sha) && upstream !== params.sha.toLowerCase()) {
+    throw new Error("The requested SHA must identify a Git commit.");
+  }
   const resolveLocalDevRevision = async (): Promise<{ sha: string; replayedRoot?: string }> => {
     const main = await git(
       ["rev-parse", "--verify", "--quiet", `refs/heads/${DEV_BRANCH}^{commit}`],
@@ -401,8 +413,15 @@ export async function resolveTarget(params: {
   };
   const revision =
     !explicit && params.channel === "dev" ? await resolveLocalDevRevision() : { sha: upstream };
-  const manifest: { version: string } = JSON.parse(
+  const manifest: { version: string; engines?: { node?: string } } = JSON.parse(
     await git(["show", `${revision.sha}:package.json`]),
   );
-  return { kind: "git", checkout, ...revision, version: manifest.version };
+  return {
+    kind: "git",
+    checkout,
+    ...revision,
+    version: manifest.version,
+    engines: manifest.engines,
+    schemaVersions: parsePackageOpenClawSchemaVersions(manifest),
+  };
 }

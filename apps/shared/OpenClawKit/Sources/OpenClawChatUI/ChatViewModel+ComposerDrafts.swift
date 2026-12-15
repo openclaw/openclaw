@@ -451,6 +451,7 @@ extension OpenClawChatViewModel {
                 draft = .init(text: "", revision: draft.revision, attachments: draft.attachments)
             }
             self.applyLoadedComposerDraft(draft, key: key, previews: previews)
+            await self.deliverAcceptedSuggestionDrafts()
         }
     }
 
