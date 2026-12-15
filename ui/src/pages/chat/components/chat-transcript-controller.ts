@@ -60,6 +60,12 @@ export function createChatTranscript(
       }
       return render(sessionVirtualizer);
     },
+    get hasReaderInput(): boolean {
+      const input = sessionVirtualizer?.offsetState;
+      return Boolean(
+        input && (input.touchActive || (input.nativeInputActive && !input.inputTargetsStart)),
+      );
+    },
     get isMaintenanceScroll(): boolean {
       return sessionVirtualizer?.isMaintenanceScroll ?? false;
     },
