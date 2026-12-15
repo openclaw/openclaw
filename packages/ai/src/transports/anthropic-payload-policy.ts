@@ -53,7 +53,7 @@ const ANTHROPIC_CACHE_CONTROL_LIMIT = 4;
 /** @deprecated Anthropic-family provider payload helper; do not use from third-party plugins. */
 type AnthropicPayloadPolicy = ReturnType<typeof resolveAnthropicPayloadPolicy>;
 
-export function isDirectAnthropicModel(
+export function isDirectAnthropicEndpoint(
   model: { provider?: unknown; baseUrl?: string },
   env: { ANTHROPIC_BASE_URL?: string } = process.env,
 ): boolean {
@@ -61,10 +61,19 @@ export function isDirectAnthropicModel(
   const endpointModel = baseUrl === model.baseUrl ? model : { ...model, baseUrl };
   const endpointClass = resolveProviderEndpoint(endpointModel).endpointClass;
   return (
+    endpointClass === "anthropic-public" ||
+    (endpointClass === "default" &&
+      (!baseUrl || URL.parse(baseUrl)?.hostname === "api.anthropic.com"))
+  );
+}
+
+export function isDirectAnthropicModel(
+  model: { provider?: unknown; baseUrl?: string },
+  env: { ANTHROPIC_BASE_URL?: string } = process.env,
+): boolean {
+  return (
     normalizeOptionalLowercaseString(model.provider) === "anthropic" &&
-    (endpointClass === "anthropic-public" ||
-      (endpointClass === "default" &&
-        (!baseUrl || URL.parse(baseUrl)?.hostname === "api.anthropic.com")))
+    isDirectAnthropicEndpoint(model, env)
   );
 }
 

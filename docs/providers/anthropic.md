@@ -518,8 +518,8 @@ deprecated and ignored. Fallback attempts preserve the original user message
 and attachments without submitting them again.
 See [Session prefix stability](/reference/prompt-caching#session-prefix-stability).
 
-Direct Anthropic API-key requests and Amazon Bedrock Claude requests with
-adaptive thinking send the `thinking-binding-controls-2026-08-01` beta and
+API-key requests to `api.anthropic.com` (under any provider id) and Amazon
+Bedrock Claude requests with adaptive thinking send the `thinking-binding-controls-2026-08-01` beta and
 `thinking.block_binding.prefix_mismatch_behavior: "drop_block"`. Anthropic drops
 invalidated replayed thinking server-side; on direct API-key requests OpenClaw
 also logs a warning with the count and up to five affected paths. These controls
