@@ -464,19 +464,13 @@ openclaw-pending-session-create {
 }
 
 @scope (.chat-main__conversation-column) {
-  :scope:not(:has(.chat-position-rail[data-overflow]))
-    .chat-gutter-stack:has(.chat-topbar-notices:not(:empty)) {
+  .chat-gutter-stack:has(.chat-topbar-notices:not(:empty)) {
     position: relative;
     inset: auto;
     align-self: center;
     flex: none;
-    height: 0;
-    margin-top: calc(-1 * var(--chat-connection-height, 0px));
-
-    .chat-gutter-header {
-      position: absolute;
-      bottom: calc(var(--chat-composer-overlap, 0px) + 8px);
-    }
+    margin-top: calc(-1 * (var(--chat-composer-overlap, 0px) + var(--chat-connection-height, 0px)));
+    margin-bottom: calc(var(--chat-composer-overlap, 0px) + 8px);
   }
 
   .chat-topbar-notices {

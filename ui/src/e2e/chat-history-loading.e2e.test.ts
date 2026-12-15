@@ -209,7 +209,7 @@ suite.define(() => {
             historyMessages: [
               {
                 role: "user",
-                content: "Field notes",
+                content: capped ? "Field notes" : "Notes\n\nFirst\n\nSecond\n\nThird",
                 __openclaw: { id: "notes", seq: 1, truncated: capped },
               },
             ],
@@ -237,9 +237,16 @@ suite.define(() => {
           await publishWarnings();
           await notices.getByText("Preparing this device…").waitFor();
           const checkPosition = async () => {
-            expect(await bubble.boundingBox()).toEqual(before);
+            if (capped) {
+              expect(await bubble.boundingBox()).toEqual(before);
+            } else {
+              await page.locator(".chat-thread").first().evaluate((thread) => {
+                thread.scrollTop = thread.scrollHeight;
+              });
+            }
+            const message = await bubble.boundingBox();
             const box = await notices.boundingBox();
-            expect(box!.y).toBeGreaterThanOrEqual(before!.y + before!.height);
+            expect(box!.y).toBeGreaterThanOrEqual(message!.y + message!.height);
             expect(box!.y + box!.height).toBeLessThanOrEqual((await input.boundingBox())!.y);
           };
           await checkPosition();
