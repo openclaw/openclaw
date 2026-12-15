@@ -66,7 +66,7 @@ import { markAgentRunExitCode, runLocalAgentCliTurn } from "./agent-local-turn.j
 import { readAgentMessageFile } from "./agent-message-input.js";
 
 const GATEWAY_TRANSIENT_CONNECT_RETRY_DELAYS_MS = [1_000, 2_000, 5_000, 10_000, 15_000] as const;
-const GATEWAY_REFUSED_CONNECT_RETRY_DELAYS_MS = [1_000, 2_000, 5_000] as const;
+const GATEWAY_UNAVAILABLE_CONNECT_RETRY_DELAYS_MS = [1_000, 2_000, 5_000] as const;
 
 type AgentCliOpts = {
   message?: string;
@@ -233,6 +233,18 @@ function isRefusedGatewayAgentConnect(err: unknown): boolean {
     err.kind === "closed" &&
     err.code === undefined &&
     err.socketCode === "ECONNREFUSED"
+  );
+}
+
+function isRestartingGatewayAgentUpgrade(err: unknown): boolean {
+  if (!(err instanceof GatewayProtocolRequestError) || !err.retryable) {
+    return false;
+  }
+  const details = asOptionalRecord(err.details);
+  return (
+    details?.reason === "websocket-upgrade-rejected" &&
+    details.httpStatus === 503 &&
+    details.gatewayErrorType === "service_unavailable"
   );
 }
 
@@ -719,7 +731,7 @@ async function agentViaGatewayCommandWithTransientRetries(
 ) {
   const runContext: { accepted?: ReturnType<typeof readAcceptedRunContext> } = {};
   let closedRetries = 0;
-  let refusedRetries = 0;
+  let unavailableRetries = 0;
   for (;;) {
     try {
       return await agentViaGatewayCommand(opts, runtime, signalBridge, runContext);
@@ -728,8 +740,9 @@ async function agentViaGatewayCommandWithTransientRetries(
         throw err;
       }
       const refused = isRefusedGatewayAgentConnect(err);
-      const retryDelayMs = refused
-        ? GATEWAY_REFUSED_CONNECT_RETRY_DELAYS_MS[refusedRetries++]
+      const unavailable = refused || isRestartingGatewayAgentUpgrade(err);
+      const retryDelayMs = unavailable
+        ? GATEWAY_UNAVAILABLE_CONNECT_RETRY_DELAYS_MS[unavailableRetries++]
         : isTransientGatewayAgentConnectClose(err)
           ? GATEWAY_TRANSIENT_CONNECT_RETRY_DELAYS_MS[closedRetries++]
           : undefined;
@@ -739,7 +752,9 @@ async function agentViaGatewayCommandWithTransientRetries(
       runtime.error?.(
         refused
           ? `Gateway refused the connection; retrying in ${retryDelayMs}ms before failing.`
-          : `Gateway agent connection closed during handshake; retrying in ${retryDelayMs}ms before failing.`,
+          : unavailable
+            ? `Gateway is restarting; retrying in ${retryDelayMs}ms before failing.`
+            : `Gateway agent connection closed during handshake; retrying in ${retryDelayMs}ms before failing.`,
       );
       await sleep(retryDelayMs, signalBridge.signal);
     }

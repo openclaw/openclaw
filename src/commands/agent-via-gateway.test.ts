@@ -854,6 +854,37 @@ it("retries a refusal that dual-stack localhost reports as an aggregate error wi
   expect(mockMessages(runtime.error).join("\n")).not.toContain("may still be running");
 });
 
+function createGatewayUpgradeRejection(httpStatus: number, gatewayErrorType: string) {
+  return new GatewayClientRequestError({
+    code: "UNAVAILABLE",
+    message: `gateway rejected websocket upgrade (HTTP ${httpStatus})`,
+    retryable: true,
+    details: { reason: "websocket-upgrade-rejected", httpStatus, gatewayErrorType },
+  });
+}
+
+it("retries a websocket upgrade the gateway rejected while restarting", async () => {
+  vi.mocked(sleep).mockResolvedValueOnce().mockResolvedValueOnce();
+  callGateway
+    .mockRejectedValueOnce(createGatewayUpgradeRejection(503, "service_unavailable"))
+    .mockRejectedValueOnce(createGatewayUpgradeRejection(503, "service_unavailable"))
+    .mockResolvedValueOnce({ status: "ok", result: { payloads: [{ text: "hello" }] } });
+
+  await runTo();
+
+  expect(callGateway).toHaveBeenCalledTimes(3);
+  expect(vi.mocked(sleep).mock.calls.map(([ms]) => ms)).toEqual([1_000, 2_000]);
+});
+
+it("does not retry a websocket upgrade rejected for another reason", async () => {
+  const error = createGatewayUpgradeRejection(403, "proxy_attribution_required");
+  callGateway.mockRejectedValue(error);
+
+  await expect(runTo()).rejects.toBe(error);
+
+  expect(callGateway).toHaveBeenCalledTimes(1);
+});
+
 it("gives up on a gateway that keeps refusing without claiming the turn may run", async () => {
   vi.mocked(sleep).mockResolvedValueOnce().mockResolvedValueOnce().mockResolvedValueOnce();
   const error = createGatewayRefusedError();
