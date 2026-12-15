@@ -12,6 +12,7 @@ import {
   runOpenClawAgentWriteTransaction,
 } from "../../state/openclaw-agent-db.js";
 import { createAgentWorkerTestLoaders } from "../../state/openclaw-agent-execution-operations.test-support.js";
+import { ensureSessionTranscriptColdCleanupMarksSchema } from "../../state/openclaw-agent-session-transcript-archive-schema.js";
 import { closeOpenClawStateDatabaseAsync } from "../../state/openclaw-state-db.js";
 import { requireNativeSqliteDatabase } from "../../test-utils/native-sqlite.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
@@ -827,6 +828,28 @@ it("refuses an exact rewrite that lands on a file-archived session", () =>
         .get(historicalId, maxSeq),
     ).toEqual({ event_json: JSON.stringify(header) });
     expect(readMark(fixture)).toMatchObject({ archive_sha256: hash, epoch: 0, verified: 1 });
+  }));
+
+it("invalidates a mark that another connection created after this one was admitted", () =>
+  withFixture(async (fixture) => {
+    const { hash, maxSeq } = seedFileArchive(fixture);
+    fixture.database().exec("DROP TABLE session_transcript_cold_cleanup_marks");
+    await closeOpenClawAgentDatabasesAsync();
+    runOpenClawAgentWriteTransaction(({ db }) => {
+      db.prepare("SELECT count(*) FROM session_windows").get();
+    }, fixture.options);
+    {
+      using other = new DatabaseSync(fixture.options.path);
+      ensureSessionTranscriptColdCleanupMarksSchema(other);
+      other
+        .prepare(
+          "INSERT INTO session_transcript_cold_cleanup_marks(session_id,archive_sha256,archived_at,epoch,verified_rule,verified_at,verified_max_seq) VALUES(?,?,1,0,?,?,?)",
+        )
+        .run(historicalId, hash, SESSION_COLD_CLEANUP_RULE_VERSION, Date.now(), maxSeq);
+    }
+    expect(readMark(fixture)).toMatchObject({ epoch: 0, verified: 1 });
+    invalidateMark(fixture);
+    expect(readMark(fixture)).toMatchObject({ archive_sha256: hash, epoch: 1, verified: 0 });
   }));
 
 it("leaves an absent mark table absent when a cold archive is written", () =>

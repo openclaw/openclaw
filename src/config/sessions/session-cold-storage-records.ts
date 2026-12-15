@@ -1,5 +1,6 @@
 import {
   executeSqliteQuerySync,
+  executeSqliteQueryTakeFirstSync,
   getNodeSqliteKysely,
   prepareSqliteQuerySync,
 } from "../../infra/kysely-sync.js";
@@ -8,7 +9,6 @@ import { renewAgentDatabaseMaintenanceAuthorityIfPresent } from "../../state/ope
 import type { DB } from "../../state/openclaw-agent-db.generated.js";
 import type { OpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
 import { SESSION_TRANSCRIPT_COLD_CLEANUP_MARKS_TABLE } from "../../state/openclaw-agent-session-transcript-archive-schema.js";
-import { tableExists } from "../../state/openclaw-state-db-schema-helpers.js";
 import type { SessionColdRecord } from "./session-cold-storage-codec.js";
 import { createSessionTranscriptFtsInserter } from "./session-transcript-fts.js";
 import {
@@ -94,10 +94,21 @@ function invalidateSessionColdCleanupMarkInTransaction(
   database: Pick<OpenClawAgentDatabase, "db">,
   session_id: string,
 ): void {
-  const db = getNodeSqliteKysely<DB>(database.db);
+  if (isPostgresSqlConnection(database.db)) {
+    return;
+  }
+  const db = getNodeSqliteKysely<DB & { sqlite_schema: { name: string | null; type: string } }>(
+    database.db,
+  );
   if (
-    !isPostgresSqlConnection(database.db) &&
-    tableExists(database.db, SESSION_TRANSCRIPT_COLD_CLEANUP_MARKS_TABLE)
+    executeSqliteQueryTakeFirstSync(
+      database.db,
+      db
+        .selectFrom("sqlite_schema")
+        .select("name")
+        .where("type", "=", "table")
+        .where("name", "=", SESSION_TRANSCRIPT_COLD_CLEANUP_MARKS_TABLE),
+    )
   ) {
     executeSqliteQuerySync(
       database.db,
