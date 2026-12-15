@@ -37,12 +37,13 @@ function datedEntry(line: string) {
 
 export function matchingImportEntries(lines: readonly string[], text: string) {
   const matches: string[] = [];
+  const sentence = importSentenceText(text);
   for (const line of lines) {
-    const plain = line.replace(listMarker, "");
+    const plain = importSentenceText(line);
     const entry = datedEntry(plain)?.text ?? plain;
     for (const { segment } of segmenter.segment(entry)) {
-      if (segment.trim() === text) {
-        matches.push(line);
+      if (segment.trim() === sentence) {
+        matches.push(plain);
       }
     }
   }
@@ -126,7 +127,7 @@ export function memoryImportSentences(entries: readonly string[]) {
 }
 
 export function importSentenceText(text: string) {
-  return text.replace(listMarker, "").replace(/\r?\n/gu, " ");
+  return text.replace(listMarker, "").trim().replace(/\s+/gu, " ");
 }
 
 export function memoryImportDates(

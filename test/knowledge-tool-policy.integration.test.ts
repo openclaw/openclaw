@@ -293,7 +293,7 @@ it.each(["event", "commitment", "mixed", "dashes"])(
       expect(await save([first, second])).toMatchObject({ saved: 2, unresolvedDate: true });
     }
     if (scenario === "dashes") {
-      excerpt = excerpt.replace("the report.", "the\nreport.");
+      excerpt = excerpt.replace("the report.", "the\n  report.");
       await writeFile(path.join(workspace, file.path), excerpt);
     }
     expect(await save([first, second, extra])).toMatchObject({ saved: 1, alreadyKnown: 2 });
@@ -341,7 +341,7 @@ const shared = labeled + " Keep the receipt.";
 const repeated = datedOpening + "\n" + opening + " It rained.";
 it.each([
   ["undated", shared + "\nOld", shared + "\nNew", false],
-  ["wrapped", "The gallery\nopened.\n\nOld", opening + "\n\nNew", false],
+  ["wrapped", "- The gallery\n  opened.\n\nOld", "- " + opening + "\n\nNew", false],
   ["identical quote", april, april, false],
   ["unchanged entry", opening + "\r\nNotes: A.", "# April\r\n" + opening + "\r\nNotes: B.", false],
   ["explicit date", datedOpening + "\nOld", "New\n" + datedOpening, false],
@@ -376,7 +376,7 @@ it.each([
     f.context.resolveUserMessageExcerpt = (quote: string) => (quote === source ? quote : undefined);
     const original = await f.write("knowledge_remember", {
       excerpt: source,
-      items: [scenario === "wrapped" ? { ...item, text: "The gallery\nopened." } : item],
+      items: [scenario === "wrapped" ? { ...item, text: "The gallery\n  opened." } : item],
       attribution: file.path,
     });
     f.context.toolBindings = bindings;

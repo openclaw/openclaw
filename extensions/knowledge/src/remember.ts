@@ -304,8 +304,8 @@ function sameImportPassage(
   }
   const lines = passage.excerpt.split(/\r?\n/u);
   const previous = matchingImportEntries(lines, text);
+  const sentence = importSentenceText(text);
   if (verifiedValidity || (!date && current.length < 2 && previous.length < 2)) {
-    const sentence = importSentenceText(text);
     const unique = (entries: readonly string[]) =>
       memoryImportSentences(entries).filter((entry) => entry === sentence).length === 1;
     if (verifiedValidity || unique(source.lines)) {
@@ -315,8 +315,7 @@ function sameImportPassage(
   if (previous.length !== 1 || current.length !== 1 || previous[0] !== current[0]) {
     return false;
   }
-  const entry = previous[0]!.replace(/^- /u, "");
-  return date === undefined || entry === text || entry === date + " — " + text;
+  return date === undefined || previous[0] === sentence || previous[0] === date + " — " + sentence;
 }
 
 export function planRemember(
@@ -378,7 +377,7 @@ export function planRemember(
       const sameImport =
         submitted &&
         r.metadata.attribution === input.attribution &&
-        importSentenceText(r.body.trim()) === importSentenceText(item.text.trim());
+        importSentenceText(r.body) === importSentenceText(item.text);
       const prior = submitted ? occurrenceEvidence(r.metadata, stored?.citation) : undefined;
       const sameQuote =
         quote !== undefined &&
