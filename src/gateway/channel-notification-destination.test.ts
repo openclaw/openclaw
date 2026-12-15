@@ -1,11 +1,15 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { createDeferred } from "../../test/helpers/promise.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { CHANNEL_NOTIFICATION_PREFERENCES_KEY } from "../infra/notification-channel-preferences.js";
 import { WEB_PUSH_USER_PREFERENCES_KEY } from "../infra/push-web-preferences.js";
 import { createChannelNotificationDestination } from "./channel-notification-destination.js";
 import { readChannelNotificationUnreachableReason } from "./channel-notification-reachability.js";
 import type { ExecApprovalRecord } from "./exec-approval-manager.js";
+import { createNotificationDelivery } from "./notification-delivery.js";
 import { openclawIdAttentionIntent, type NotificationIntent } from "./notification-intent.js";
+import { setOpenClawIdMemberAccountLookup } from "./openclaw-id/tunnel-principal.js";
+import { startPeerApprovalForNotification } from "./session-communication-approval.test-support.js";
 
 const mocks = vi.hoisted(() => ({
   send: vi.fn(),
@@ -19,6 +23,7 @@ const mocks = vi.hoisted(() => ({
   approvalVisible: vi.fn(() => true),
   nativeRoute: vi.fn(() => false),
   sessionLabel: undefined as string | undefined,
+  memberAccountId: undefined as string | undefined,
   residentEntry: undefined as Record<string, unknown> | undefined,
 }));
 
@@ -46,7 +51,13 @@ vi.mock("../state/user-profile-list.js", () => ({
   prepareUserProfileCatalog: async () => ({
     readCurrentIdentity: (profileId: string) =>
       mocks.links.has(profileId)
-        ? { profileId, role: null, githubLogin: null, aliases: new Set([profileId]) }
+        ? {
+            profileId,
+            role: mocks.memberAccountId ? "member" : null,
+            openclawIdAccountIds: mocks.memberAccountId ? [mocks.memberAccountId] : undefined,
+            githubLogin: null,
+            aliases: new Set([profileId]),
+          }
         : undefined,
     release: () => {},
   }),
@@ -151,7 +162,6 @@ function finishedIntent(overrides: Partial<NotificationIntent> = {}): Notificati
 
 const agentFinishedOn = { agentFinished: true };
 
-/** Authorizes the intent's session and gives it an explicit label. */
 function labelSession(label: string) {
   mocks.sessionLabel = label;
   mocks.sessions.set("agent:research:thread.1", {
@@ -181,7 +191,6 @@ async function deliver(
       }) as never,
   });
   destination.deliver(intent);
-  // Delivery runs detached; every dependency is a resolved mock, so a few turns settle it.
   for (let turn = 0; turn < 20; turn += 1) {
     await new Promise<void>((resolve) => {
       setTimeout(resolve, 0);
@@ -197,6 +206,7 @@ describe("channel notification destination", () => {
     mocks.preferences.clear();
     mocks.sessions.clear();
     mocks.sessionLabel = undefined;
+    mocks.memberAccountId = undefined;
     mocks.residentEntry = undefined;
     mocks.nativeRoute.mockReturnValue(false);
     mocks.normalizeTarget.mockReturnValue(undefined);
@@ -239,6 +249,85 @@ describe("channel notification destination", () => {
     });
   });
 
+  it.each([
+    { state: "pending", send: true },
+    { state: "answered", send: false },
+  ])(
+    "only hands off a detailed peer approval DM if it is still pending ($state)",
+    async ({ send }) => {
+      link("alice", SLACK);
+      const memberAccountId = "synthetic-peer-approver";
+      mocks.memberAccountId = memberAccountId;
+      setOpenClawIdMemberAccountLookup((id) => id === memberAccountId);
+      onTestFinished(() => setOpenClawIdMemberAccountLookup(undefined));
+      enable("alice", [
+        [
+          SLACK,
+          {
+            enabled: true,
+            categories: { agentQuestion: true },
+            detailLevel: "detailed",
+            sessionScope: "all",
+          },
+        ],
+      ]);
+      const preparing = createDeferred();
+      const summary = createDeferred<string>();
+      const questionConfig: OpenClawConfig = {
+        gateway: {
+          publicOrigin: "https://claw.example",
+          roles: {
+            definitions: {
+              member: {
+                sessions: { others: "none" },
+                agents: "*",
+                scopes: ["operator.read", "operator.questions"],
+              },
+            },
+          },
+        },
+      };
+      const delivery = createNotificationDelivery(
+        [createChannelNotificationDestination({ getRuntimeConfig: () => questionConfig })],
+        () => {
+          preparing.resolve();
+          return summary.promise;
+        },
+      );
+      const { question, answer } = startPeerApprovalForNotification((event, payload, opts) =>
+        delivery.handleEvent(event, payload, opts),
+      );
+      await preparing.promise;
+      expect(mocks.send).not.toHaveBeenCalled();
+      if (!send) {
+        await answer();
+      }
+      // The destination awaits this same promise first and hands off synchronously on resume.
+      const afterSummaryHandoff = summary.promise.then(() =>
+        mocks.send.mock.calls.map(([params]) => params),
+      );
+      summary.resolve("Pick a drink.");
+
+      expect(await afterSummaryHandoff).toEqual(
+        send
+          ? [
+              expect.objectContaining({
+                channel: "slack",
+                to: "user:U1",
+                payloads: [
+                  expect.objectContaining({
+                    text: expect.stringContaining(
+                      `Pick a drink.\nhttps://claw.example/ask/${question.id}`,
+                    ),
+                  }),
+                ],
+              }),
+            ]
+          : [],
+      );
+    },
+  );
+
   it("never sends without a direct-message target", async () => {
     link("alice", SLACK, TELEGRAM);
     enable("alice", [
@@ -261,7 +350,6 @@ describe("channel notification destination", () => {
       [SLACK, { enabled: true, categories: agentFinishedOn }],
       [TELEGRAM, { enabled: true, categories: agentFinishedOn }],
     ]);
-    // The session is bound to Alice's Slack DM.
     mocks.sessions.set("agent:research:thread.1", {
       target: {
         entry: {
@@ -274,13 +362,11 @@ describe("channel notification destination", () => {
       membership: new Set(),
     });
 
-    // A turn from that Slack DM: its reply is already there.
     await deliver(
       finishedIntent({ replyOrigin: { channel: "slack", accountId: "work", to: "user:U1" } }),
     );
     expect(mocks.send.mock.calls.map(([call]) => call.channel)).toEqual(["telegram"]);
 
-    // The turn the restart resumed carries Slack in "team:T1:user:U1" form.
     mocks.send.mockClear();
     await deliver(
       finishedIntent({
@@ -289,7 +375,6 @@ describe("channel notification destination", () => {
     );
     expect(mocks.send.mock.calls.map(([call]) => call.channel)).toEqual(["telegram"]);
 
-    // A reply in a Slack channel thread still sends the Slack DM.
     mocks.send.mockClear();
     await deliver(
       finishedIntent({ replyOrigin: { channel: "slack", accountId: "work", to: "channel:C1" } }),
@@ -298,7 +383,6 @@ describe("channel notification destination", () => {
       mocks.send.mock.calls.map(([call]) => call.channel).toSorted((a, b) => a.localeCompare(b)),
     ).toEqual(["slack", "telegram"]);
 
-    // A Control UI turn in the same session reaches Slack too.
     mocks.send.mockClear();
     await deliver(finishedIntent());
     expect(
@@ -394,7 +478,6 @@ describe("channel notification destination", () => {
     await deliver(finishedIntent());
     await deliver(finishedIntent());
 
-    // One attempt per notification, never a retry, and the reason the person can act on.
     expect(mocks.send).toHaveBeenCalledTimes(2);
     expect(mocks.describeDirectSendFailure).toHaveBeenCalledWith(
       expect.objectContaining({ accountId: "ops", error: refusal }),
@@ -420,7 +503,6 @@ describe("channel notification destination", () => {
   });
 
   it("skips the Telegram DM a reply went to when the channel spells it differently", async () => {
-    // Linked from an allowlist entry written as `tg:42`; the DM target is the bare user id.
     const PREFIXED = { ...TELEGRAM, senderId: "tg:42" };
     link("alice", SLACK, PREFIXED);
     enable("alice", [
@@ -432,7 +514,6 @@ describe("channel notification destination", () => {
         ? { kind: "direct", to: "42" }
         : { kind: "direct", to: `user:${senderId}` },
     );
-    // Telegram's normalizer: a DM is `telegram:<user id>` with or without the prefix.
     mocks.normalizeTarget.mockImplementation((raw: string) =>
       raw.startsWith("user:") ? undefined : `telegram:${raw.replace(/^(?:telegram|tg):/, "")}`,
     );
@@ -444,7 +525,6 @@ describe("channel notification destination", () => {
     );
     expect(mocks.send.mock.calls.map(([call]) => call.channel)).toEqual(["slack"]);
 
-    // A reply in a group topic still reaches the DM.
     mocks.send.mockClear();
     await deliver(
       finishedIntent({
@@ -457,7 +537,6 @@ describe("channel notification destination", () => {
         .toSorted((left, right) => left.localeCompare(right)),
     ).toEqual(["slack", "telegram"]);
 
-    // Another bot account's DM with the same person is a different conversation.
     mocks.send.mockClear();
     await deliver(
       finishedIntent({ replyOrigin: { channel: "telegram", accountId: "ops", to: "telegram:42" } }),
@@ -477,13 +556,11 @@ describe("channel notification destination", () => {
       [TELEGRAM, { enabled: true, categories: { agentFinished: true, humanMentioned: true } }],
     ]);
     labelSession("Login fix");
-    // Alice owns the session; Bob has nothing to do with it.
     mocks.residentEntry = { owner: { actor: { type: "human", id: "alice" } } };
 
     await deliver(finishedIntent({ sessionScoped: true }));
     expect(mocks.send.mock.calls.map(([call]) => call.channel)).toEqual(["slack"]);
 
-    // Bob's Telegram account chose all sessions.
     mocks.send.mockClear();
     enable("bob", [
       [TELEGRAM, { enabled: true, sessionScope: "all", categories: { agentFinished: true } }],
@@ -493,7 +570,6 @@ describe("channel notification destination", () => {
       mocks.send.mock.calls.map(([call]) => call.channel).toSorted((a, b) => a.localeCompare(b)),
     ).toEqual(["slack", "telegram"]);
 
-    // A mention of Bob reaches him whatever his scope.
     mocks.send.mockClear();
     enable("bob", [[TELEGRAM, { enabled: true, categories: { humanMentioned: true } }]]);
     await deliver(
@@ -702,7 +778,6 @@ describe("channel notification destination", () => {
           getRuntimeConfig: () => forwarding(exec),
         }).handleApprovalRequested(record(), "exec");
 
-      // Bare and team-qualified Slack targets name the same DM.
       expect(await send({ mode: "targets", targets: [{ channel: "slack", to: "U1" }] })).toBe(
         false,
       );
@@ -710,7 +785,6 @@ describe("channel notification destination", () => {
         await send({ mode: "both", targets: [{ channel: "slack", to: "team:T1:user:U1" }] }),
       ).toBe(false);
       expect(mocks.send).not.toHaveBeenCalled();
-      // Session mode (the default) and filtered-out requests do not use the targets.
       expect(await send({ targets: [{ channel: "slack", to: "U1" }] })).toBe(true);
       expect(
         await send({
@@ -829,6 +903,48 @@ describe("channel notification destination", () => {
         "OpenClaw ID\nJosh (josh@example.test) is asking to sign in from Safari on iOS.\nhttps://claw.example/?openclawId=approve-browser",
       );
     });
+
+    it.each([
+      ["keys_missing", "Remote access is off: a key file is missing."],
+      ["key_mismatch", "Remote access is off: a key file doesn't match."],
+      ["binding_superseded", "Newer keys are in use for this claw."],
+    ] as const)(
+      "points %s recovery to the local account menu without changing private copy",
+      async (reason, cause) => {
+        const matrix = {
+          channelId: "matrix",
+          accountId: "default",
+          senderId: "@owner:example.test",
+        };
+        link("alice", matrix);
+        const titleUrl = "https://claw.example/?openclawId=move-keys";
+        for (const detailLevel of ["private", "identified", "detailed"]) {
+          enable("alice", [[matrix, { enabled: true, detailLevel }]]);
+          mocks.send.mockClear();
+
+          await deliver(ownerIntent({ kind: "keys", id: `keys:claw:${reason}`, reason }));
+
+          const title =
+            detailLevel === "private" ? "OpenClaw ID remote access needs attention" : "OpenClaw ID";
+          const body =
+            detailLevel === "private"
+              ? "OpenClaw ID needs your attention."
+              : `${cause} On the computer running OpenClaw, open the Control UI and choose “Move to new keys” from the account menu.`;
+          expect(mocks.send).toHaveBeenCalledExactlyOnceWith(
+            expect.objectContaining({
+              channel: "matrix",
+              payloads: [
+                {
+                  text: `${title}\n${body}\n${titleUrl}`,
+                  presentation: { title, titleUrl, blocks: [{ type: "text", text: body }] },
+                  presentationTextMode: "fallback",
+                },
+              ],
+            }),
+          );
+        }
+      },
+    );
 
     it("fails closed once the owner account changed or the request is gone", async () => {
       await deliver(ownerIntent(browserRequest, { owner: false }));

@@ -2,10 +2,8 @@ const PROMOTION_SECTION_HEADING_RE = /^## Promoted From Short-Term Memory \(([^)
 
 const PROMOTION_SUBSECTION_HEADING_RE = /^### (?:Global|Project: .+?)\s*$/;
 
-// Annotated markers still belong to their promotion section when finding boundaries.
 const PROMOTION_ENTRY_MARKER_RE = /^<!--\s*openclaw-memory-promotion:.*-->\s*$/i;
 
-// Only a single comment can qualify a block for deletion; retain the marker's line domain.
 const GENERATED_PROMOTION_ENTRY_MARKER_RE =
   /^<!--\s*openclaw-memory-promotion:(?:(?!-->).)*-->\s*$/i;
 
@@ -13,10 +11,8 @@ const ATX_HEADING_RE = /^ {0,3}#{1,6}(?:[ \t]|$)/;
 
 const SETEXT_HEADING_UNDERLINE_RE = /^ {0,3}(?:=+|-+)[ \t]*$/;
 
-// Stay below bootstrap's per-file injection cap so promotion remains visible.
 export const DEFAULT_MEMORY_FILE_MAX_CHARS = 10_000;
 
-// applyShortTermPromotions may restore the empty-file header (20 chars) and final newline.
 const WRITE_OVERHEAD_RESERVE = 21;
 
 type MemoryBlock =
@@ -44,8 +40,6 @@ function isGeneratedPromotionBlock(lines: string[]): boolean {
     if (!GENERATED_PROMOTION_ENTRY_MARKER_RE.test(lines[index] ?? "")) {
       return false;
     }
-    // A marker owns only the single bullet emitted with it. Treat any other
-    // body shape as mixed user content so compaction cannot delete it.
     if (!(lines[index + 1] ?? "").startsWith("- ")) {
       return false;
     }
@@ -140,7 +134,6 @@ export type CompactMemoryParams = {
   existingMemory: string;
   newSection: string;
   budgetChars: number;
-  /** Maximum fraction of existing generated entries that this write may remove. */
   maxPriorEntryLossFraction?: number;
 };
 
@@ -149,7 +142,6 @@ type CompactMemoryResult = {
   droppedDates: string[];
 };
 
-/** Drop oldest fully generated sections within the loss bound; the caller owns the final fit check. */
 export function compactMemoryForBudget(params: CompactMemoryParams): CompactMemoryResult {
   const { existingMemory, newSection, budgetChars } = params;
   if (budgetChars <= 0) {
@@ -180,8 +172,6 @@ export function compactMemoryForBudget(params: CompactMemoryParams): CompactMemo
   const maxLossFraction = Math.max(0, Math.min(1, params.maxPriorEntryLossFraction ?? 1));
   let droppedEntryCount = 0;
   let projectedExistingSize = existingMemory.length;
-  // Block boundaries cost one newline each; subtract a
-  // newline along with the block text so the projection stays honest.
   const blockSeparatorCost = blocks.length > 1 ? 1 : 0;
 
   for (const { block, index } of promotionEntries) {

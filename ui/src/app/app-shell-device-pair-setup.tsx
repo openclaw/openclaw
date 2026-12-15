@@ -8,7 +8,6 @@ const PairingDialog = lazy(() => import("../pages/devices/view-pairing.tsx"), {
   export: "DevicePairSetup",
 });
 
-// Keep the pairing runtime lazy so opening the shell never fetches this chunk.
 export function DevicePairSetup(props: { props: DevicePairSetupProps }): SolidJSX.Element {
   return (
     <Show when={props.props.open}>

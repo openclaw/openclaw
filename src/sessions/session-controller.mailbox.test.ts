@@ -9,8 +9,10 @@ import { clearFollowupQueue } from "../auto-reply/reply/queue/state.js";
 import { ownedTranscriptWriteContext } from "../config/sessions/transcript-write-context-store.js";
 import { decideTurnGrant } from "../gateway/operator-admission.js";
 import { GatewayOperatorAccessUnavailableError } from "../infra/operator-authority-error.js";
+import { AsyncWorkScope, getAsyncWorkSignal } from "../shared/async-work-scope.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { resolveIncognitoOpenClawAgentSqlitePath } from "../state/openclaw-agent-db.paths.js";
+import { withSessionTurn } from "./session-controller.admission.js";
 import { registerReplyOperationSuccessorBarrier } from "./session-controller.barriers.js";
 import { deferSessionControllerClaimBeforeExecution } from "./session-controller.mailbox-claim.js";
 import {
@@ -156,6 +158,80 @@ describe("controller mailbox scheduling", () => {
     expect(dispatched).toHaveBeenCalledExactlyOnceWith(undefined);
   });
 
+  describe("queued turn whose dispatcher's work scope closes while it waits", () => {
+    function blockBehindYieldingTurn(sessionId: string) {
+      const active = activeOperation(sessionId);
+      const released = createDeferredCore();
+      registerReplyOperationSuccessorBarrier({
+        operation: active,
+        sessionId: active.sessionId,
+        sessionKeys: [key],
+        start: () => released.promise,
+      });
+      return () => {
+        active.complete();
+        released.resolve(undefined);
+      };
+    }
+
+    function queueTurnIn(
+      dispatcherWork: AsyncWorkScope,
+      sessionId: string,
+      abortSignal?: AbortSignal,
+    ) {
+      const input = reserveSource();
+      const ran = vi.fn();
+      const turn = dispatcherWork.run(() =>
+        withSessionTurn(
+          { sessionKey: key, sessionId, controllerInput: input, abortSignal },
+          async () => {
+            const signal = getAsyncWorkSignal();
+            ran(signal?.aborted ?? false);
+            signal?.throwIfAborted();
+            return "delivered";
+          },
+        ),
+      );
+      void turn.catch(() => {});
+      return { turn, ran };
+    }
+
+    it.each([
+      ["the dispatching turn's cleanup", "closed-dispatcher-turn"],
+      ["a plugin replacement", "closed-plugin-scope"],
+    ])("still runs after %s drains that scope", async (_cause, sessionId) => {
+      const release = blockBehindYieldingTurn(`${sessionId}-active`);
+      const dispatcherWork = new AsyncWorkScope();
+      const { turn, ran } = queueTurnIn(dispatcherWork, sessionId);
+      void dispatcherWork.drain();
+      release();
+      await expect(turn).resolves.toBe("delivered");
+      expect(ran).toHaveBeenCalledExactlyOnceWith(false);
+    });
+
+    it("still cancels when its own abort signal fires while it waits", async () => {
+      const release = blockBehindYieldingTurn("cancelled-queued-active");
+      const dispatcherWork = new AsyncWorkScope();
+      const cancel = new AbortController();
+      const { turn, ran } = queueTurnIn(dispatcherWork, "cancelled-queued", cancel.signal);
+      cancel.abort(new Error("user stopped the turn"));
+      void dispatcherWork.drain();
+      release();
+      await expect(turn).rejects.toThrow();
+      expect(ran).not.toHaveBeenCalled();
+    });
+
+    it("keeps an explicitly closed scope's reason", async () => {
+      const release = blockBehindYieldingTurn("explicit-close-active");
+      const dispatcherWork = new AsyncWorkScope();
+      const { turn } = queueTurnIn(dispatcherWork, "explicit-close");
+      const reason = new Error("Gateway is closing");
+      dispatcherWork.beginClose(reason);
+      release();
+      await expect(turn).rejects.toBe(reason);
+    });
+  });
+
   it("keeps participating inputs separate from owner collect batches and steering", async () => {
     const active = activeOperation("participation-predecessor");
     const runs = [
@@ -293,7 +369,6 @@ describe("controller mailbox scheduling", () => {
     async (owner) => {
       let failure: Error | undefined;
       const signal = new AbortController().signal;
-      // This source assertion fails without recording operator revocation.
       const authority = {
         canonicalIdentity: null,
         profileId: "queued-person",
@@ -421,7 +496,6 @@ describe("controller mailbox scheduling", () => {
     const task = claimSessionControllerTask(input, () => {
       order.push("native task");
     });
-    // Observe early rejection; awaiting task below still fails the test.
     void task.catch(() => {});
     expect(order).toEqual([]);
     active.complete();
@@ -553,11 +627,9 @@ describe("early source injection custody", () => {
     await Promise.resolve();
     expect(admitted).not.toHaveBeenCalled();
     await expect(claimSessionControllerTask(first, () => {})).rejects.toThrow(/injection/);
-    // The injection owner settles accepted custody after its native receipt.
     a.finish(true);
     expect(await next).toBe(true);
     expect([first.phase, second.phase]).toEqual(["consumed", "injecting"]);
-    // Old callbacks must not consume a same-ID sibling.
     a.accepted(true);
     a.finish(true);
     expect(second.abortSignal.aborted).toBe(false);
@@ -584,7 +656,7 @@ describe("early source injection custody", () => {
     const receipt = captureSessionControllerSourceSettlement(input);
     const completed = vi.fn();
     void receipt.then(completed);
-    injection.finish(true); // Native rejection is indeterminate, not safe replay.
+    injection.finish(true);
     expect(settled).toHaveBeenCalledOnce();
     expect(input.mailbox.entries).toContain(input);
     await Promise.resolve();
@@ -650,8 +722,6 @@ describe("committed source withdrawal", () => {
     const queued = claimSessionControllerTask(input, selected);
     const revoked = new Error("execution authority revoked by committed publication");
     const rejected = expect(queued).rejects.toBe(revoked);
-    // Publication of the successful DB discard may revoke admission authority
-    // and remove protocol correlation before its await resumes.
     authority.abort(revoked);
     retireSessionControllerInput(input);
     const successor = earlySource();

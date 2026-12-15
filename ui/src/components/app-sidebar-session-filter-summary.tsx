@@ -5,18 +5,17 @@ import { getLocale, t } from "../lib/reactive/i18n.ts";
 import { SidebarPanelFilter } from "./app-sidebar-panel-headers.tsx";
 import { SidebarNewSessionAction } from "./app-sidebar-render.tsx";
 import type { SessionListHost } from "./app-sidebar-session-render-types.ts";
+import { SidebarCollapseToggle } from "./sidebar-collapse-toggle.tsx";
 import { SidebarViewBoundary } from "./sidebar-view-boundary.tsx";
 import { Icon } from "./solid/icon.tsx";
 import { InlineAlert } from "./solid/inline-alert.tsx";
 import { renderSessionOwnerAvatar } from "./solid/session-presentation.tsx";
 
-/** The Sessions title owns the sidebar owner choice. */
 const OwnerPicker = lazy(() => import("./solid/select-picker.tsx"), { export: "Picker" });
 
 function SidebarOwnerPicker(props: { host: SessionListHost }) {
   let openOnLoad = false;
   const owners = createMemo(() => {
-    // The row projection resolves the owner facet before its visibility is read.
     const options = props.host.sessionOwnerOptions;
     return props.host.sessionOwnershipVisibility.filters ? options : [];
   });
@@ -48,7 +47,6 @@ function SidebarOwnerPicker(props: { host: SessionListHost }) {
   ];
   const picker = createMemo(
     () => {
-      // Leading content belongs to these compared picker facts, not the live sidebar revision.
       const staticOwners = owners();
       return {
         keys: [
@@ -162,12 +160,13 @@ function SidebarOwnerPicker(props: { host: SessionListHost }) {
   );
 }
 
-/** Only the panel's Status choice contributes to its filter indicator. */
 export function countSidebarSessionFilters(host: Pick<SessionListHost, "sessionsStatusFilter">) {
   return Number(host.sessionsStatusFilter !== "active");
 }
 
-export function renderSessionListToolbar(host: SessionListHost) {
+export function renderSessionListToolbar(
+  host: SessionListHost & { readonly onToggleSidebar?: (() => void) | undefined },
+) {
   const statusLabel = () =>
     host.sessionsStatusFilter === "active"
       ? t("common.active")
@@ -183,6 +182,7 @@ export function renderSessionListToolbar(host: SessionListHost) {
         label={`${t("chat.sidebar.sortSessions")} · ${statusLabel()}`}
         description={`${t("sessionsView.status")}: ${statusLabel()}`}
       />
+      <SidebarCollapseToggle onToggle={() => host.onToggleSidebar?.()} />
       <SidebarNewSessionAction
         host={host}
         class="sidebar-session-toolbar__button sidebar-new-session"
@@ -204,7 +204,6 @@ export function renderSessionListError(host: Pick<SessionListHost, "sessionData"
   ) : undefined;
 }
 
-/** Each list supplies settlement from its own request owner, not its sibling's cache. */
 export function renderPersonalSessionEmpty(
   host: Pick<
     SessionListHost,

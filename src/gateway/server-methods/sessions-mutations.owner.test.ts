@@ -199,7 +199,6 @@ describe("sessions.patch", () => {
           presentation: "expanded",
         });
         expect(saved.details).toEqual({ ok: true, sessionKey, defaultPresentation: "expanded" });
-        // Finish the saved row's publication before the durability probe closes storage.
         await flushPendingSessionsChangedEvents(requestContext);
         const database = openOpenClawAgentDatabase({ agentId: "main", env: state.env });
         expect(await closeOpenClawAgentDatabaseByPathAsync(database.path)).toBe(true);
@@ -526,8 +525,6 @@ describe("sessions.patch", () => {
         keys.forEach((key, index) => setActiveEmbeddedRun(key, handles[index]!, key));
         let revoked = false;
         const respond = vi.fn();
-        // This continuation belongs to an independent lifecycle writer, outside
-        // the handler's reentrant writer context.
         const lifecycleWrite = catalog.entered.then(async () => {
           await patchSessionEntryCore(scope(keys[1]!), () => ({
             startedAt: 2,
@@ -742,7 +739,6 @@ describe("sessions.assignOwner", () => {
       await invoke({ key: sessionKey, owner: researchAgent() });
       const assignedAt = readEntry(state.env, sessionKey)?.owner?.assignedAt;
       expect(assignedAt).toEqual(expect.any(Number));
-      // Hold the clock past the first assignment so a refreshed time would differ.
       vi.useFakeTimers({ toFake: ["Date"] });
       try {
         vi.setSystemTime(assignedAt! + 60_000);

@@ -35,6 +35,7 @@ export function buildProps(result: SessionsListResult): SessionsProps {
     personalSidebarEntries: [],
     gatewayTimedPins: false,
     refreshing: false,
+    preparingArchivedDelete: false,
     refreshDisabled: false,
     agentId: "main",
     viewerProfileId: "profile-ada",

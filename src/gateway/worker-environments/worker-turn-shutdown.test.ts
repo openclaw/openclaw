@@ -61,7 +61,6 @@ it("lets a worker turn that committed its terminal outcome finish through restar
   try {
     await launched.promise;
     const operation = getSessionControllerOperation(SESSION_KEY);
-    // The reply runner freezes cancellation once it accepts a terminal outcome.
     operation?.freezeAbort();
     markGatewayRestartDraining("stop (SIGTERM)");
     expect(workerSignal?.aborted).toBe(false);

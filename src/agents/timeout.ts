@@ -1,8 +1,3 @@
-/**
- * Agent run timeout resolver.
- *
- * Converts config and per-run overrides into timer-safe millisecond deadlines.
- */
 import {
   clampTimerTimeoutMs,
   MAX_TIMER_TIMEOUT_MS,
@@ -23,7 +18,6 @@ export function resolveAgentTimeoutMs(opts: {
   const minMs = Math.max(resolveOptionalIntegerOption(opts.minMs) ?? 1, 1);
   const clampTimeoutMs = (valueMs: number) => clampTimerTimeoutMs(valueMs, minMs) ?? minMs;
   const seconds = opts.cfg?.agents?.defaults?.timeoutSeconds ?? DEFAULT_AGENT_TIMEOUT_SECONDS;
-  // Config and per-run zero share the exact timer-safe unlimited sentinel.
   const defaultMs = seconds === 0 ? NO_TIMEOUT_MS : clampTimeoutMs(seconds * 1000);
   const overrideMs = resolveOptionalIntegerOption(opts.overrideMs);
   const override = overrideMs ?? resolveOptionalIntegerOption(opts.overrideSeconds);

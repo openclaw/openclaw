@@ -1,4 +1,3 @@
-// QA Lab test API exposes evidence helpers without loading runtime entrypoints.
 export {
   captureQaEvidenceRuntimeIdentity,
   captureQaEvidenceSourceIdentity,

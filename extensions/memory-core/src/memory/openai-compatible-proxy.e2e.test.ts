@@ -19,7 +19,6 @@ it("routes the deep memory probe through the environment proxy", async () => {
       authorities.push(request.url ?? "");
       connections.defer(() => clientSocket.destroy());
       clientSocket.write("HTTP/1.1 200 Connection Established\r\n\r\n");
-      // Terminate the synthetic origin here, using a fresh HTTP parser for the tunnel.
       proxy.emit("connection", clientSocket);
       clientSocket.unshift(head);
     });

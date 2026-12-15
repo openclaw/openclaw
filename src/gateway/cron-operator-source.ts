@@ -29,15 +29,11 @@ import {
 } from "./operator-run-recovery.js";
 import type { GatewayRequestContext } from "./server-methods/types.js";
 
-/** Re-admit a job's captured parent-conversation source, never a session owner or ambient scheduler. */
 export async function restoreCronOperatorSource(params: {
   job: CronStoredJob;
-  /** Condition/script runners supply the same current Gateway owner explicitly. */
   context?: GatewayRequestContext;
-  /** The chat this run executes in, by key; the restored authority lives until that chat is deleted. */
   target?: { agentId: string; sessionKey: string };
   signal?: AbortSignal;
-  /** The caller is starting a process directly on the Gateway host. */
   executionHost?: "gateway";
   deliveryAttemptFence: CronCompletionDeliveryFence | null;
   sourceGuard?: () => void;
@@ -65,12 +61,9 @@ export async function restoreCronOperatorSource(params: {
     if (!context || !guard) {
       throw new Error("Scheduled operator continuation requires its live Gateway operation");
     }
-    // The source's conversation is linked by key: edits and resets of that chat keep it.
     let admitted = false;
     const assertCurrent = () => {
       params.signal?.throwIfAborted();
-      // Ordinary jobs can be forced while paused; later disable/remove edits
-      // revoke this exact occurrence through its existing cancellation owner.
       guard();
       if (admitted) {
         return;
@@ -137,7 +130,6 @@ export async function restoreCronOperatorSource(params: {
     ) {
       throw error;
     }
-    // Restart and cancellation end this attempt; they say nothing about the stored source.
     if (params.signal?.aborted || isAbortError(error)) {
       throw error;
     }
@@ -145,7 +137,6 @@ export async function restoreCronOperatorSource(params: {
   }
 }
 
-/** A headless condition or payload retains its original parent and releases its abort subscription. */
 export async function restoreCronScriptOperatorSource(
   job: CronStoredJob,
   context: GatewayRequestContext | undefined,
@@ -180,7 +171,6 @@ type CronSourceCapture = {
   disposeOperatorSource?: () => void;
 };
 
-/** Timing controls retain the task's requester; they never promote its code to the editing admin. */
 export function retainCronControlSource<T extends CronSourceCapture>(params: {
   job: CronStoredJob;
   patch: CronJobPatch;
@@ -198,7 +188,6 @@ export function retainCronControlSource<T extends CronSourceCapture>(params: {
       params.patch.schedule.kind === "stream" ||
       ((params.job.schedule.kind === "on-exit" || params.patch.schedule.kind === "on-exit") &&
         !isDeepStrictEqual(params.job.schedule, params.patch.schedule)));
-  // Script copies reach fresh capture only for effective executable changes.
   const controlOnly =
     !params.job.requiresOperatorSource &&
     !processDefinition &&
@@ -215,18 +204,14 @@ export function retainCronControlSource<T extends CronSourceCapture>(params: {
   }
   const sameRequester =
     !participantControl && previous.source.snapshot.profileId === fresh?.snapshot.profileId;
-  // Devices share their account's profile, so only the exact device listing that holds the
-  // grant may refresh it; another device or a reapproval of the same one keeps the original.
   const sameDevice = isSameOpenClawIdTunnelPrincipal(
     previous.source.snapshot.openclawIdPrincipal,
     fresh?.snapshot.openclawIdPrincipal,
   );
   if (sameRequester && !controlOnly) {
-    // Changing what runs authorizes the new task under the editing device, as recreating it would.
     return params.capture;
   }
   if (fresh && sameRequester && sameDevice) {
-    // A fresh connection may have broader invocation scopes; a timing edit does not grant them.
     const scopes = intersectOperatorScopes(fresh.snapshot.scopes, previous.source.snapshot.scopes);
     return {
       ...params.capture,
@@ -265,7 +250,6 @@ export function retainCronControlSource<T extends CronSourceCapture>(params: {
       "Changing this automation's execution requires its original requester or explicit ownership reauthorization.",
     );
   }
-  // Another requester's or device's timing edit keeps the stored grant; each run revalidates it.
   return {
     ...params.capture,
     operatorSource: previous.source,

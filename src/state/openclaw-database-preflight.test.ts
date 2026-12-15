@@ -106,7 +106,6 @@ it("keeps restart discovery off the caller thread and observes changed retained-
     }
     const callerSql: string[] = [];
     const observer = observeHostDataSql((sql, database) => {
-      // Snapshot staging locks retain their native owner; payload inspection must move.
       if (database && path.basename(database.location() ?? "") !== SQLITE_STAGING_TOKEN_FILES[0]) {
         callerSql.push(sql);
       }
@@ -523,8 +522,6 @@ it("upgrades captured subagent authority state without rewriting rows and refuse
   let catalog;
   {
     using writer = openRawDatabase(pathname);
-    // Raw catalog equality needs a post-cutover reference, not fresh CREATE
-    // spelling: SQLite quotes table names after the legitimate rename cycle.
     for (const table of [
       ...TEMPLATE_STATE_TABLE_RENAMES.map(([, current]) => current),
       "agent_provenance",
@@ -547,7 +544,6 @@ it("upgrades captured subagent authority state without rewriting rows and refuse
       VALUES ('interrupted-child', 'agent:main:subagent:child', 'agent:main:main', 1, ?)`)
       .run(payload);
   }
-  // A prior process's file must acquire fresh physical admission, not cached version facts.
   fs.renameSync(pathname, `${pathname}.v24`);
   fs.copyFileSync(`${pathname}.v24`, pathname);
   await withStateMigrationBackupForTest({ env: fixture.env }, () => fixture.state());
@@ -812,8 +808,8 @@ it("keeps every same-version additive column bare and canonical", () => {
   if (typeof authorizationIndex !== "string") {
     throw new Error("Canonical channel authorization index is missing");
   }
-  // A schema predating the authorization columns also predates their index.
   database.exec("DROP INDEX idx_user_profile_identities_authorization;");
+  database.exec("DROP INDEX idx_subagent_runs_maintenance_protected;");
   for (const { columnName, dataType, tableName } of CLAW_LAZY_ADDITIVE_STATE_COLUMN_DEFINITIONS) {
     expectBareColumn(database, tableName, columnName, dataType);
     database.exec(`ALTER TABLE "${tableName}" DROP COLUMN "${columnName}";`);

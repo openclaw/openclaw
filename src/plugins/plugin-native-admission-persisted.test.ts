@@ -86,12 +86,10 @@ it("shares dormant installed native members until an admitted plugin updates a c
     const warmArtifact = resources.capture(warm, root);
     const warmPath = warmArtifact.resolve(marker);
     expect(fs.readFileSync(warmPath, "utf8")).toBe("native fixture");
-    // A symlink leaves inode identities intact; Windows may need a physical reference.
     if (fs.lstatSync(warmPath).isSymbolicLink()) {
       expect(warmNamespace.members).toBe(members);
     }
     await warmArtifact.disposeAsync();
-    // A valid older receipt can have a companion size without its digest.
     delete legacy.contentHash;
     await writePersistedInstalledPluginIndex(persisted!, store);
 

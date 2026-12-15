@@ -32,7 +32,6 @@ afterEach(() => {
 });
 
 function publish(detail: unknown) {
-  // Literal wire contract shared with the Mac app bridge.
   window.dispatchEvent(new CustomEvent("openclaw:native-notifications-status", { detail }));
 }
 

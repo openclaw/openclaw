@@ -1,4 +1,3 @@
-/** Transactional LaunchAgent installation, staging, rollback, and removal. */
 import fs from "node:fs/promises";
 import path from "node:path";
 import { ignoreNonCleanupCommandError } from "../process/exec-result.js";
@@ -58,8 +57,6 @@ async function removeLaunchAgent({ env, stdout }: GatewayServiceManageArgs): Pro
 
   const home = normalizeWindowsPathSeparators(resolveDaemonHomeDir(env));
   const trashDir = path.posix.join(home, ".Trash");
-  // A fixed name would replace an earlier Trash item, which macOS refuses without Full Disk
-  // Access unless this helper put that item there; a new name only adds to the Trash.
   const dest = path.join(trashDir, `${label}-${Date.now()}.plist`);
   try {
     const { trashed } = await removeBootedOutLaunchAgentPlist(plistPath, dest);
@@ -166,7 +163,6 @@ export async function installLaunchAgent(
           captured.kind === "local" &&
           args.env.OPENCLAW_SERVICE_KIND !== NODE_SERVICE_KIND
         ) {
-          // A forced install can also repair an unparseable plist with the install defaults.
           const plist = await decodeLaunchdPlistMetadata(previous.contents).catch(
             ignoreNonCleanupCommandError,
           );
@@ -210,7 +206,6 @@ export async function installLaunchAgent(
       preservedEnabled: enabled,
     });
     if (startAfterBootstrap) {
-      // A plain kickstart resumes a demand-only job without replacing an already-running process.
       assertGatewayServiceUpdateCurrent();
       const kick = await execLaunchctl(["kickstart", serviceTarget]);
       if (kick.code !== 0) {
@@ -227,7 +222,6 @@ export async function installLaunchAgent(
     await (publication.kind === "local"
       ? publication.files.assertCurrent()
       : publication.hooks.beforeWrite());
-    // Recheck immediately before activation; another supervisor can appear during publication.
     await assertNoSystemLaunchDaemonOwnership(label);
     assertGatewayServiceUpdateCurrent();
     activationAttempted = true;
@@ -243,8 +237,6 @@ export async function installLaunchAgent(
       ? await install()
       : await withGatewayServiceInstallationRecovery(install, async () => {
           const files = publication.files;
-          // A booted-out process that never exits, or a failing hook, never skips restoring the
-          // previous agent; its error is thrown once that recovery is done.
           let failure: { error: unknown } | undefined;
           if (activationAttempted) {
             await files.assertCurrent();
@@ -258,9 +250,6 @@ export async function installLaunchAgent(
               await files.assertCurrent();
               await bootoutLaunchAgent(serviceTarget);
             }
-            // bootout can return while a booted-out job's processes, the replacement's or the
-            // previous agent's, are still exiting, and the hook may change files they run from,
-            // so it runs only once they are gone.
             const pids = [
               previousJob?.runtime.pid,
               current.state === "running" ? current.runtime.pid : 0,

@@ -6,7 +6,6 @@ import type { CronStoreFile } from "../../../src/cron/types.js";
 import { deferSqlitePostCommitPublication } from "../../../src/infra/sqlite-post-commit.js";
 import { runOpenClawStateWriteTransaction } from "../../../src/state/openclaw-state-db.js";
 
-/** Synchronous fixture setup uses the production kernel without starting a scheduler worker. */
 export function seedCronStoreInCurrentDatabase(storePath: string, store: CronStoreFile): void {
   assertCronStoreCanPersist(store);
   const storeKey = cronStoreKey(storePath);

@@ -513,7 +513,6 @@ export const POLICY_CHECK_METADATA = [
   ),
 ] as const satisfies readonly PolicyCheckMetadata[];
 
-// Fix recommendation iteration follows the ID registry, not Doctor registration order.
 export const POLICY_FIX_METADATA_BY_CHECK_ID = new Map(
   POLICY_CHECK_METADATA.toSorted(
     (left, right) =>

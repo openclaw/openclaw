@@ -61,7 +61,6 @@ export function createAuthOwnerTestFixtures() {
 
   async function seedRoot(key: string) {
     const stateDir = tempDirs.make("openclaw-auth-owner-root-");
-    // Deliberately outside the state root: directory ancestry cannot identify inheritance.
     const agentDir = tempDirs.make("openclaw-auth-owner-custom-agent-");
     const env = { ...process.env, OPENCLAW_STATE_DIR: stateDir, OPENCLAW_AGENT_DIR: undefined };
     for (const dir of [undefined, agentDir]) {

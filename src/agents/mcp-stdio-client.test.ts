@@ -1,6 +1,7 @@
 import { ReadBuffer, type JSONRPCMessage } from "@modelcontextprotocol/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
+import { settlesWithin } from "../shared/settle-within.js";
 import { createMcpStdioClient, type McpStdioClient } from "./mcp-stdio-client.js";
 import {
   createStdioProcessFixture,
@@ -24,10 +25,11 @@ vi.mock("../process/owned-stdio.js", async (importOriginal) => {
 const clients: McpStdioClient[] = [];
 const childCleanups: Array<() => void> = [];
 
-function createFixture(protocolVersion = "2025-06-18") {
+function createFixture(protocolVersion = "2025-06-18", initialize?: Promise<void>) {
   const fixture = createStdioProcessFixture();
   const { child, root, extinction, stdin, stdout } = fixture;
   const requested = createDeferred<string | number>();
+  const initializing = createDeferred();
   const messages: JSONRPCMessage[] = [];
   const buffer = new ReadBuffer();
   stdin.on("data", (chunk: Buffer) => {
@@ -36,7 +38,14 @@ function createFixture(protocolVersion = "2025-06-18") {
     while ((message = buffer.readMessage()) !== null) {
       messages.push(message);
       if ("method" in message && message.method === "initialize" && "id" in message) {
-        writeRpc(stdout, { jsonrpc: "2.0", id: message.id, result: { protocolVersion } });
+        const id = message.id;
+        initializing.resolve();
+        const reply = () => writeRpc(stdout, { jsonrpc: "2.0", id, result: { protocolVersion } });
+        if (initialize) {
+          void initialize.then(reply);
+        } else {
+          reply();
+        }
       } else if ("method" in message && message.method === "tools/call" && "id" in message) {
         requested.resolve(message.id);
       }
@@ -66,6 +75,7 @@ function createFixture(protocolVersion = "2025-06-18") {
   return {
     ...fixture,
     client,
+    initializing: initializing.promise,
     requested: requested.promise,
     sent: (method: string) =>
       messages.some((message) => "method" in message && message.method === method),
@@ -89,6 +99,44 @@ afterEach(async () => {
 });
 
 describe("createMcpStdioClient", () => {
+  it.each(["before request", "during startup"])(
+    "cancels %s without waiting for initialization or retiring shared startup",
+    async (phase) => {
+      const initialize = createDeferred();
+      const { client, initializing, requested, stdout } = createFixture(
+        "2025-06-18",
+        initialize.promise,
+      );
+      const controller = new AbortController();
+      const reason = new Error("request cancelled by caller");
+      if (phase === "before request") {
+        controller.abort(reason);
+      }
+      const cancelled = client
+        .request("tools/call", {}, { timeoutMs: 1000, signal: controller.signal })
+        .catch((error: unknown) => error);
+      try {
+        await initializing;
+        controller.abort(reason);
+        expect(await settlesWithin(cancelled, 0)).toBe(true);
+        expect(await cancelled).toMatchObject({
+          message: "unavailable: request was cancelled",
+          cause: reason,
+        });
+
+        const following = client.request("tools/call", {}, { timeoutMs: 1000 });
+        initialize.resolve();
+        const id = await requested;
+        writeRpc(stdout, { jsonrpc: "2.0", id, result: { ok: true } });
+        await expect(following).resolves.toEqual({ ok: true });
+        expect(client.isAvailable()).toBe(true);
+      } finally {
+        initialize.resolve();
+        await cancelled;
+      }
+    },
+  );
+
   it("keeps the connection when one stdout chunk contains multiple bounded messages", async () => {
     vi.spyOn(performance, "now").mockReturnValueOnce(0).mockReturnValue(0.25);
     const { client, child, stdout, requested } = createFixture();

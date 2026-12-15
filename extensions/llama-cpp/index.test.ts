@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs";
+import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
@@ -9,7 +11,12 @@ import type {
 } from "openclaw/plugin-sdk/plugin-entry";
 import { createCapturedPluginRegistration } from "openclaw/plugin-sdk/plugin-test-runtime";
 import type { ModelProviderConfig } from "openclaw/plugin-sdk/provider-model-shared";
-import { buildOpenAICompletionsParams as buildParams } from "openclaw/plugin-sdk/provider-transport-runtime";
+import {
+  buildOpenAICompletionsParams as buildParams,
+  failTransportStream,
+} from "openclaw/plugin-sdk/provider-transport-runtime";
+import { useAutoCleanupTempDirTracker, withServer } from "openclaw/plugin-sdk/test-env";
+import { makeAgentAssistantMessage } from "openclaw/plugin-sdk/test-fixtures";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
@@ -61,12 +68,15 @@ import {
   resolveLegacyLlamaCppModelCacheDir,
 } from "./src/defaults.js";
 import { llamaCppEmbeddingProviderAdapter } from "./src/embedding-provider.js";
+import * as assets from "./src/llama-server-assets.js";
+import * as modelCatalog from "./src/model-catalog.js";
 
 const LOCAL_EMBEDDING_RUNTIME_FACTS = Symbol.for("openclaw.localEmbeddingRuntimeFacts");
 const runtimeFacts = {
   buildInfo: "b10357 (689e227db)",
   endpoints: { health: "ready", metrics: "ready" },
 };
+const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 const { create: createEmbedding, resolveIndexIdentity } = llamaCppEmbeddingProviderAdapter;
 let fixture: ReturnType<typeof createFixture>;
 
@@ -372,6 +382,92 @@ describe("llama.cpp provider plugin", () => {
     }
     expect(order).toEqual(["prepare", "transport", "prepare", "transport"]);
   });
+
+  it.each(["target loads", "target also fails", "other model failed", "two requests at once"])(
+    "turns a managed draft off for good after it fails to load: %s",
+    async (scenario) => {
+      const loadFailed = scenario !== "other model failed";
+      const targetLoads = scenario === "target loads" || scenario === "two requests at once";
+      const { config, model, providerConfig } = fixture;
+      const root = tempDirs.make("llama-draft-load-");
+      const target = path.join(root, "target.gguf");
+      const preset = path.join(root, "models.ini");
+      const recipe = modelCatalog.LLAMA_CPP_MODEL_RECIPES.find((entry) => entry.draft)!;
+      const companion = path.join(root, recipe.draft!.artifact.fileName);
+      await fs.writeFile(target, "GGUF");
+      await fs.writeFile(companion, "GGUF");
+      await fs.writeFile(
+        preset,
+        `version = 1\n[${model.id}]\nmodel = ${target}\n; OpenClaw managed draft companion: ${companion}\nspec-type = draft-dflash2\nspec-draft-model = ${companion}\nn-gpu-layers = all\n`,
+      );
+      model.params = { modelPath: target, contextSize: 4096 };
+      providerConfig.params = { modelCacheDir: root };
+      providerConfig.localService!.args = ["--models-preset", preset];
+      using recipeLookup = vi.spyOn(modelCatalog, "findLlamaCppModelRecipe");
+      recipeLookup.mockReturnValue(recipe);
+      using assetLookup = vi.spyOn(assets, "findManagedLlamaServerAsset");
+      assetLookup.mockReturnValue({
+        ...assets.selectLlamaServerAsset("linux", "x64"),
+        backend: "cuda",
+      });
+      const managed =
+        await vi.importActual<typeof import("./src/managed-server.js")>("./src/managed-server.js");
+      mocks.ensureChat.mockImplementation(managed.ensureManagedLlamaServerForChat);
+      let loadedDraft = true;
+      const reloads: boolean[] = [];
+      const attempts: boolean[] = [];
+      const wrapped = wrapChat("wrapStreamFn", config, model, async () => {
+        await managed.reconcileManagedLlamaServer({ baseUrl: providerConfig.baseUrl! });
+        attempts.push(loadedDraft);
+        const stream = createAssistantMessageEventStream();
+        const reply = makeAgentAssistantMessage({
+          content: [{ type: "text", text: "target reply" }],
+        });
+        if (loadedDraft || !targetLoads) {
+          failTransportStream({
+            stream,
+            output: reply,
+            error: { status: 500, error: { code: 500, type: "server_error", message: "load" } },
+          });
+        } else {
+          stream.push({ type: "done", reason: "stop", message: reply });
+        }
+        return stream;
+      });
+      await withServer(
+        (req, res) => {
+          if (req.url === "/models?reload=1") {
+            loadedDraft = readFileSync(preset, "utf8").includes("spec-draft-model");
+            reloads.push(loadedDraft);
+          }
+          res.writeHead(req.url?.startsWith("/models") ? 200 : 404, {
+            "content-type": "application/json",
+          });
+          res.end(JSON.stringify({ data: [{ id: model.id, status: { failed: loadFailed } }] }));
+        },
+        async (origin) => {
+          providerConfig.baseUrl = `${origin}/v1`;
+          if (scenario === "two requests at once") {
+            const replies = await Promise.all(
+              [0, 1].map(async () => (await wrapped(model, { messages: [] }, {})).result()),
+            );
+            expect(replies.map((reply) => reply.stopReason)).toEqual(["stop", "stop"]);
+            return;
+          }
+          for (const expected of loadFailed ? [[true, false], [false]] : [[true]]) {
+            attempts.length = 0;
+            const reply = await (await wrapped(model, { messages: [] }, {})).result();
+            expect(attempts).toEqual(expected);
+            expect(reply.stopReason).toBe(targetLoads ? "stop" : "error");
+          }
+        },
+      );
+      expect(reloads).toEqual(loadFailed ? [true, false] : [true]);
+      expect((await fs.readFile(preset, "utf8")).match(/spec-|n-gpu-layers/gu)?.length ?? 0).toBe(
+        loadFailed ? 0 : 3,
+      );
+    },
+  );
 
   it("keeps registered text setup chat-capable when local memory is enabled", async () => {
     const method = expectDefined(registerTextProvider().auth[0], "llama.cpp setup method");

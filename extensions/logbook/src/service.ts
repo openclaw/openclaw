@@ -36,8 +36,6 @@ const MODEL_MISSING_LOG_INTERVAL_MS = 10 * 60 * 1000;
 const CAPTURE_FAILURE_PAUSE_TICKS = 10;
 const CAPTURE_FAILURE_THRESHOLD = 3;
 const JPEG_QUALITY = 0.6;
-// Only Codex currently implements the structured image-extraction contract.
-// Borrowed defaults must not select a provider that will fail every batch.
 const STRUCTURED_MEDIA_PROVIDER = "codex";
 type SnapshotPayload = {
   format?: string;
@@ -47,7 +45,6 @@ type SnapshotPayload = {
   error?: string;
 };
 
-/** node.invoke responses wrap the node result in {payload, payloadJSON}. */
 function unwrapInvokePayload(raw: unknown): SnapshotPayload | null {
   if (!raw || typeof raw !== "object") {
     return null;
@@ -66,7 +63,6 @@ function unwrapInvokePayload(raw: unknown): SnapshotPayload | null {
   return null;
 }
 
-/** Capture commands in preference order: app nodes first, headless node hosts second. */
 const CAPTURE_COMMANDS = ["screen.snapshot", "logbook.snapshot"] as const;
 
 export class LogbookService {
@@ -81,8 +77,6 @@ export class LogbookService {
   private lastCaptureError: string | undefined;
   private lastModelMissingLogMs = 0;
   private cachedNode: { nodeId: string; displayName?: string; command: string } | null = null;
-  // Nodes whose captures failed this rotation; skipped until every candidate
-  // has failed once, then retried so transient outages self-heal.
   private failedNodeIds = new Set<string>();
 
   constructor(
@@ -104,7 +98,6 @@ export class LogbookService {
       if (this.deps.scheduler.signal.aborted) {
         return;
       }
-      // Batches interrupted by a gateway restart go back to pending.
       await store.resetRunningBatches();
       if (this.deps.scheduler.signal.aborted) {
         return;
@@ -135,7 +128,6 @@ export class LogbookService {
       return this.stopping;
     }
     this.deps.scheduler.beginClose();
-    // Admitted work retains its connection through its final writes and error recording.
     this.stopping = Promise.allSettled([this.deps.scheduler.stop(), ...this.operations]).then(
       async () => {
         const store = this.store;
@@ -147,7 +139,6 @@ export class LogbookService {
   }
 
   private trackOperation<T>(run: () => Promise<T>): Promise<T> {
-    // Register ownership before runtime hooks can reenter shutdown.
     const operation = Promise.resolve().then(run);
     this.operations.add(operation);
     const settled = () => this.operations.delete(operation);
@@ -179,17 +170,12 @@ export class LogbookService {
     const { nodes } = await this.deps.runtime.nodes.list({ connected: true });
     const captureCommand = (node: { commands?: string[] }) =>
       CAPTURE_COMMANDS.find((command) => (node.commands ?? []).includes(command));
-    // App nodes (screen.snapshot) come first: plugin node-host commands are
-    // advertised on every platform, but logbook.snapshot only captures on
-    // macOS, so headless hosts are a fallback rather than the default pick.
     const commandRank = (node: { commands?: string[] }) =>
       CAPTURE_COMMANDS.indexOf(captureCommand(node) as (typeof CAPTURE_COMMANDS)[number]);
     const candidates = nodes
       .filter((node) => captureCommand(node) !== undefined)
       .toSorted((a, b) => commandRank(a) - commandRank(b) || a.nodeId.localeCompare(b.nodeId));
     const wanted = this.config.nodeId?.toLowerCase();
-    // Failed nodes rotate to the back until everything has failed once;
-    // without this, a broken node that sorts first is re-picked every tick.
     let pool = candidates.filter((node) => !this.failedNodeIds.has(node.nodeId));
     if (pool.length === 0) {
       this.failedNodeIds.clear();
@@ -310,8 +296,6 @@ export class LogbookService {
       return ref ? { ref, source: "config" } : { source: "missing" };
     }
     const media = this.deps.fullConfig.tools?.media;
-    // Operators who disabled image understanding must not have screenshots
-    // routed to a provider via the borrowed media defaults.
     if (media?.image?.enabled === false) {
       return { source: "missing" };
     }
@@ -324,8 +308,6 @@ export class LogbookService {
         (!entry.capabilities || entry.capabilities.includes("image"));
       if (usable) {
         return {
-          // Auth profile fields ride along so profile-scoped media credentials
-          // keep working when Logbook borrows the media-understanding default.
           ref: {
             provider: STRUCTURED_MEDIA_PROVIDER,
             model: entry.model as string,
@@ -350,11 +332,8 @@ export class LogbookService {
     this.analysisInFlight = true;
     return this.trackOperation(async () => {
       try {
-        // Explicit user action is the retry path for failed batches; automatic
-        // retries could loop model spend on a persistently failing batch.
         await store.resetErrorBatches();
         if (!(await store.nextPendingBatch())) {
-          // Force-close the current window so "analyze now" needs no elapsed time.
           if (!(await this.enqueueNextBatch(store, true))) {
             return { started: false, reason: "no unanalyzed activity captured yet" };
           }
@@ -373,9 +352,6 @@ export class LogbookService {
     if (this.deps.scheduler.signal.aborted || this.analysisInFlight || !store) {
       return;
     }
-    // Without a vision model, leave frames unbatched and batches pending so
-    // everything analyzes once the operator configures one; erroring here
-    // would permanently strand the assigned frames.
     if (!this.resolveVisionModel().ref) {
       const now = Date.now();
       if (now - this.lastModelMissingLogMs > MODEL_MISSING_LOG_INTERVAL_MS) {
@@ -437,15 +413,12 @@ export class LogbookService {
   }
 
   private async enqueueElapsedWindow(store: LogbookStore): Promise<void> {
-    // Windows close on elapsed wall-clock or on a capture gap; both cases are
-    // resolved by selectBatchFrames against the oldest unbatched frame.
     while (!this.deps.scheduler.signal.aborted && (await this.enqueueNextBatch(store))) {}
   }
 
   private async runBatch(store: LogbookStore, batch: LogbookBatch): Promise<void> {
     const vision = this.resolveVisionModel();
     if (!vision.ref) {
-      // Stay pending: the analysis tick pauses until a model is configured.
       return;
     }
     await store.setBatchStatus(
@@ -518,8 +491,6 @@ export class LogbookService {
       windowStartMs: window.startMs,
       windowEndMs: window.endMs,
     });
-    // Coverage is validated alongside parsing: a partial-but-valid output must
-    // trigger the repair round-trip instead of erasing previous cards below.
     const requiredSpans = [
       ...previousCards.map((card) => ({ startMs: card.startMs, endMs: card.endMs })),
       { startMs: batch.startMs, endMs: batch.endMs },

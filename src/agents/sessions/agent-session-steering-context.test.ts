@@ -355,7 +355,6 @@ it.each(["sessions_send", "subagent_settle"] as const)(
       sourceTool,
     };
     const text = "The delegated task is complete.";
-    // sessions_send prepares its envelope before dispatch; completion steering supplies provenance.
     const delivered =
       sourceTool === "sessions_send" ? annotateInterSessionPromptText(text, provenance) : text;
     const held = holdInitialRequest("Completion received");
@@ -427,7 +426,6 @@ it("replays a steered document attachment with the bytes the model first saw", a
       storePath: join(state.agentDir("main"), "openclaw-agent.sqlite"),
     };
     await upsertSessionEntryCore(target, { sessionId: target.sessionId, updatedAt: 1 });
-    // The model gets expanded attachment context; the display row keeps the user's own text.
     const shown = "Summarize the attached notes.";
     const steered = `[media attached: notes.txt (text/plain)]\n\n${shown}\n\n<file name="notes.txt">steered document body</file>`;
     const held = holdInitialRequest("Summary sent");

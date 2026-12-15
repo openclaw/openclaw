@@ -45,11 +45,8 @@ registerBrowserEnglish();
 
 export type { BrowserPanelHost } from "./browser-panel-operation-ownership.ts";
 
-/** Synchronous browser navigation, capture and input authority; the view owns its lifetime. */
 export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
   let activeClient: GatewayBrowserClient | null = null;
-  // The shown error came from the person's own action. Passive refreshes and
-  // viewport sync keep it visible; the next action or a different error replaces it.
   let errorFromAction = false;
   const operations = createBrowserPanelOperations(host);
   const pendingInput = new BrowserPanelPendingInput();
@@ -82,7 +79,6 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
     },
 
     setState<Key extends keyof BrowserPanelState>(key: Key, value: BrowserPanelState[Key]): void {
-      // Recovery belongs to the displayed failure, not to the next operation.
       if (key === "errorText" && value === null) {
         panel.errorRetry = null;
       }
@@ -164,7 +160,6 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
       panel.urlDraftEditing = false;
       panel.setState("urlDraft", nativeTab?.url ?? "");
       panel.setState("pendingNewTab", false);
-      // Re-probe per connection: another gateway may have evaluate enabled.
       panel.setState("evaluateUnavailable", false);
       panel.setState("screenshotUnavailable", false);
       control.reset();
@@ -182,7 +177,6 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
       if (!panel.errorText || !host.available || !host.isConnected || !host.browserPanelIsOpen()) {
         return;
       }
-      // An explicit retry or refresh is the person's action; it replaces their error.
       errorFromAction = false;
       if (panel.errorRetry) {
         await panel.errorRetry();
@@ -208,7 +202,6 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
       }
       try {
         const snapshot = await snapshots.listTabs(client);
-        // Tool results carry raw targets; preserve that selection when the list supplies its alias.
         const selected = snapshot.tabs.find(
           (tab) => tab.id === panel.activeTargetId || tab.targetId === panel.activeTargetId,
         );
@@ -229,8 +222,6 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
         if (native.activeTab) {
           return;
         }
-        // A mutation may adopt the same tab while this snapshot is pending.
-        // Reconcile its tab strip, but never let it own document or loading state.
         if (!invocation.isCurrent()) {
           return;
         }
@@ -347,7 +338,6 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
         if (options.newTab || !panel.activeTargetId) {
           const tab = await openBrowserTab(client, url);
           if (!invocation.isCurrent()) {
-            // An already-created stale tab still belongs in the surviving tab strip.
             await snapshots.refreshTabs(client, operations.survivingInvocation(invocation, client));
             return;
           }
@@ -360,8 +350,6 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
           }
           panel.setState("activeTargetId", nextTargetId);
         } else {
-          // Keep the stable alias as the active handle; navigate may swap the
-          // raw target underneath and the alias migrates server-side.
           invalidateViewOperations();
           invocation.epoch = operations.epoch;
           panel.exitCaptureModes();
@@ -390,8 +378,6 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
         if (invocation.isCurrent()) {
           if (previousNavigationQueued && panel.activeTargetId) {
             const targetId = panel.activeTargetId;
-            // An earlier queued navigation may already have committed remotely.
-            // Recover its actual document without replacing an unchanged view.
             const refreshed = await snapshots.refreshTabs(client, () => invocation.isCurrent());
             const active = panel.tabs.find((tab) => tab.id === targetId);
             if (refreshed === "accepted" && invocation.isCurrent() && active) {
@@ -446,7 +432,6 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
       if (route && browserRouteKey(operations.route) !== browserRouteKey(route)) {
         const controlledClient = panel.controlling ? operations.captureClient() : null;
         if (controlledClient) {
-          // Control belongs to the browser being left; hand it back to the agent there.
           void requestBrowserOperatorControl(controlledClient, "release").catch(() => {});
         }
         operations.resetRoute(route);
@@ -459,7 +444,6 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
         panel.tabs.find((tab) => tab.id === targetId || tab.targetId === targetId)?.id ===
           panel.activeTargetId
       ) {
-        // A newer session result for the tab already streaming here keeps the live view.
         return;
       }
       const client = operations.captureClient();
@@ -474,8 +458,6 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
       }
       const selectionSucceeded = await panel.runAction(async (actionClient) => {
         if (route) {
-          // Listing can observe stopped or blocked tabs; focus and capture need a
-          // running, accessible tab. A historical target cannot survive a browser restart.
           const refreshed = await snapshots.refreshTabs(actionClient, () =>
             operations.isLive(epoch, actionClient),
           );
@@ -500,7 +482,6 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
         if (!selectedTargetId) {
           return;
         }
-        // Following an agent's tab skips refreshAll; ask about takeover for this route here too.
         control.probe(actionClient);
         if (options?.focusBrowserTab !== false) {
           await focusBrowserTab(actionClient, selectedTargetId);
@@ -519,8 +500,6 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
       }, false);
       if (!selectionSucceeded && operations.isLive(epoch) && panel.activeTargetId === targetId) {
         if (operations.hasPendingNavigation(client, previous.targetId)) {
-          // The prior remote document changed while selection failed. Expose an
-          // unavailable state instead of restoring a screenshot that no longer owns it.
           panel.setState("activeTargetId", null);
           panel.syncUrlDraft("");
           return;
@@ -551,8 +530,6 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
           }
           return;
         }
-        // DELETE already committed; a failed tab snapshot must not resurrect its
-        // target or make the next screenshot address a tab that no longer exists.
         panel.setState(
           "tabs",
           panel.tabs.filter((tab) => tab.id !== targetId),
@@ -587,7 +564,6 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
       await host.updateComplete;
     },
 
-    /** Take control from the agent, or hand it back. */
     toggleControl(): void {
       const take = !panel.controlling;
       panel.setState("noticeText", null);
@@ -600,8 +576,6 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
       }, false);
     },
 
-    /** Real page reload: re-navigate to the current URL, then re-capture. A bare
-     * screenshot refresh would leave the remote document untouched. */
     reloadPage(): void {
       if (native.activeTab) {
         panel.exitCaptureModes();
@@ -616,7 +590,6 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
         return;
       }
       const url = panel.view?.metrics?.url || panel.view?.url || panel.urlDraft;
-      // Chrome pages open only in a new tab, so reload repaints them instead of navigating.
       const normalized = normalizeChromePageUrlDraft(url) ? null : normalizeBrowserUrlDraft(url);
       if (panel.activeTargetId) {
         void (normalized
@@ -642,21 +615,15 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
       void panel.runAction((client) => goBrowserHistory(client, { targetId, delta }));
     },
 
-    /**
-     * Opens the draft, or `address` when the toolbar's "Go to" option is picked.
-     * Returns false when the draft can be neither opened nor searched, so the toolbar can say so.
-     */
     commitUrlDraft(address?: string): boolean {
       if (!panel.urlDraft.trim()) {
         return true;
       }
-      // The search resolver rejects chrome:, so a typed Chrome page is checked first.
       const chromePage = address === undefined ? normalizeChromePageUrlDraft(panel.urlDraft) : null;
       const url = address ?? chromePage ?? resolveBrowserAddressInput(panel.urlDraft);
       if (!url) {
         return false;
       }
-      // Chrome pages always get their own tab, so a tab the agent uses never turns into one.
       void panel.openUrl(url, {
         newTab: chromePage !== null || panel.pendingNewTab || panel.tabs.length === 0,
       });

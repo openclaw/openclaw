@@ -5,8 +5,6 @@ import { isSanitizedFrozenResponsesInput } from "./responses-image-payload-sanit
 
 const canonicalFrozenJson = new WeakSet<object>();
 
-// Keep text by reference instead of encoding/parsing it solely for comparison.
-// Hook-provided opaque values still use native JSON, including the property's key.
 export function projectJsonValue(
   value: unknown,
   key: string,
@@ -29,7 +27,6 @@ export function projectJsonValue(
     "toJSON" in value ||
     ancestors.has(value)
   ) {
-    // Native JSON can invoke a dynamic serializer even for a frozen graph (for example BigInt).
     for (const ancestor of ancestors.keys()) {
       ancestors.set(ancestor, false);
     }
@@ -71,7 +68,6 @@ export function projectJsonValue(
         unchanged &&= member !== undefined && Object.is(member, source);
         if (member !== undefined) {
           if (name in result) {
-            // Match JSON's own data properties, including __proto__ and inherited setters.
             Object.defineProperty(result, name, {
               value: member,
               enumerable: true,
@@ -99,7 +95,6 @@ export function projectJsonValue(
 
 export function projectJsonObject(value: object, projections?: Map<object, unknown>): unknown {
   const projected = projectJsonValue(value, "", new Map(), projections);
-  // A root toJSON returning undefined was not valid JSON either.
   return projected === undefined ? JSON.parse("undefined") : projected;
 }
 
@@ -108,8 +103,6 @@ export function projectJsonPair(left: object, right: object): [unknown, unknown]
   return [projectJsonObject(left, projections), projectJsonObject(right, projections)];
 }
 
-// Projection already owns JSON semantics and rejects cycles. Comparing its data
-// needs no generic comparator's key arrays, descriptors or cycle bookkeeping.
 export function projectedJsonEqual(left: unknown, right: unknown): boolean {
   if (left === right) {
     return true;
@@ -153,7 +146,6 @@ export function jsonValuesEqual(left: object, right: object): boolean {
   return projectedJsonEqual(projectedLeft, projectedRight);
 }
 
-/** Conversion owns immutable wire items; an unchanged prefix keeps their identity. */
 export function hasSameResponsesInputPrefix(
   previous: readonly unknown[],
   current: readonly unknown[],

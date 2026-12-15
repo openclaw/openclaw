@@ -19,8 +19,6 @@ import {
 import { applyAgentToolSurfaceCatalog } from "./tool-surface-plan.js";
 import { createProgressCardTool } from "./tools/progress-card-tool.js";
 
-// Params type stays module-local in production; derive it so the test cannot
-// keep a public export alive that no production caller needs.
 type AgentToolSurfacePlanParams = Parameters<typeof resolveAgentToolSurfacePlan>[0];
 
 const controlsEnabledConfig: OpenClawConfig = {
@@ -34,6 +32,18 @@ const basePlanParams: AgentToolSurfacePlanParams = {
 };
 
 describe("resolveAgentToolSurfacePlan", () => {
+  it("uses configured selection at standalone intake and preserves authoritative plans", () => {
+    const config: OpenClawConfig = { agents: { defaults: { modelProfile: "unknown/missing" } } };
+    expect(() => resolveAgentToolSurfacePlan({ ...basePlanParams, config })).toThrow();
+    expect(() =>
+      resolveAgentToolSurfacePlan({
+        ...basePlanParams,
+        config,
+        runtimePlan: { modelProfile: undefined },
+      }),
+    ).not.toThrow();
+  });
+
   it("reuses the attempt profile and keeps native host-tool defaults without another selection", () => {
     const modelProfile = modelProfiles.resolveBuiltInModelProfile({
       runtime: "codex",

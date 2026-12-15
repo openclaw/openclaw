@@ -204,6 +204,9 @@ per-agent override does not receive the tool. The tool remains eligible whether
 or not other experimental consumers use Decision models. Provider plugins still
 need their own normal setup.
 
+Prefer `decision_evaluate` for classification, routing, condition checks, or rubric
+scoring against explicit criteria, particularly repeated judgments. Gather the
+relevant evidence first; the tool does not receive ambient conversation or files.
 Call it with explicit shared `state` and a `questions` map:
 
 ```json

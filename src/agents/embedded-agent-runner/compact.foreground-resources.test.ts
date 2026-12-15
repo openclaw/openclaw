@@ -34,8 +34,6 @@ vi.mock("./compaction-safety-timeout.js", async (importOriginal) => {
     compactContextEngineWithSafetyTimeout: (
       ...args: Parameters<typeof actual.compactContextEngineWithSafetyTimeout>
     ) => {
-      // Runtime startup needs real timers. Control only the timeout case once
-      // the watchdog starts, so cold writer reads cannot outrun backend entry.
       if (timeoutClock.enabled) {
         vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
       }
@@ -44,7 +42,6 @@ vi.mock("./compaction-safety-timeout.js", async (importOriginal) => {
   };
 });
 
-// Exercise the existing managed producer without enabling RUN resource disposal.
 vi.mock("../prepared-model-runtime.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../prepared-model-runtime.js")>();
   return {

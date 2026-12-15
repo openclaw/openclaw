@@ -28,12 +28,10 @@ export function updateMessage(
   context: Context,
   event: { message: unknown; assistantMessageEvent?: unknown },
 ) {
-  // Stream fixtures intentionally include incomplete and malformed provider payloads.
   return handleMessageUpdate(context, { type: "message_update", ...event } as MessageEvent);
 }
 
 export function endMessage(context: Context, event: { message: unknown }) {
-  // Message-end coverage includes malformed content and partial provider usage.
   return handleMessageEnd(context, { type: "message_end", ...event } as Parameters<
     typeof handleMessageEnd
   >[1]);
@@ -120,7 +118,6 @@ export function createMessageEndContext(
   ctx.emitBlockReply = vi.fn(delivery.emitBlockReply);
   ctx.finalizeAssistantTexts =
     params.finalizeAssistantTexts ?? vi.fn(delivery.finalizeAssistantTexts);
-  // Keep the context's spied emitter while delivery supplies the remaining rendering hooks.
   Object.assign(ctx, createStreamRendering({ ...delivery, ...ctx }));
   return ctx;
 }

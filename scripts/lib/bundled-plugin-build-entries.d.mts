@@ -1,4 +1,3 @@
-// Declaration contract for the plain-Node bundled-plugin build inventory.
 export type BundledPluginBuildEntry = {
   id: string;
   hasManifest: boolean;

@@ -1,23 +1,3 @@
-/**
- * Real, isolated Gateway approval replay after a 40-socket reconnect burst.
- * Build both revisions first; never point this at operator state or a live Gateway.
- * node --import ./scripts/tsx.mjs scripts/perf/approval-replay-burst-measure.ts \
- *   --base-entry .local/base/dist/entry.js --candidate-entry dist/entry.js \
- *   --output .local/approval-replay-comparison
- * Allocation-only pass (sampled main-thread bytes, no timing/CPU conclusions):
- * node --import ./scripts/tsx.mjs scripts/perf/approval-replay-burst-measure.ts \
- *   --base-entry .local/base/dist/entry.js --candidate-entry dist/entry.js \
- *   --output .local/approval-replay-allocation --allocation --pairs 1 --waves 25
- *
- * Defaults: 10k sessions, 10k live approvals over 1k audiences, 40 sockets,
- * 25 reconnect waves per case (1k samples), five serial AB/BA pairs. The first
- * burst for each case is reported separately; subsequent bursts are warm.
- * Approvals are registered through the running Gateway, so startup recovery
- * cannot erase an offline fixture. No command is approved or executed.
- * Acceptance: exact ordered approval IDs/payloads and zero errors; pending work
- * scales with the selected audience, one prepared replay per same-scope burst;
- * compare paired client and server p50/p99 with host load, never an isolated max.
- */
 import assert from "node:assert/strict";
 import { spawn, type ChildProcess } from "node:child_process";
 import { createHash, generateKeyPairSync } from "node:crypto";
@@ -328,13 +308,10 @@ async function start(name: string, entry: string, gatewayPort: number) {
       if (response.ok) {
         break;
       }
-    } catch {
-      /* Owned Gateway admission has not finished. */
-    }
+    } catch {}
     assert(performance.now() < deadline, `${name} Gateway readiness timed out`);
     await delay(100);
   }
-  // Pair sequentially once, outside measurement; reconnects reuse these identities.
   for (let i = 0; i < clientCount; i++) {
     await close(arm, [await connect(arm, i)]);
   }

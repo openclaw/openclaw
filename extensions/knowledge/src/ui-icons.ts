@@ -1,5 +1,3 @@
-// Static glyphs from the supplied OpenClaw design kit (Lucide-style).
-// Only this trusted, bundled markup is parsed; record content is always text.
 const glyphs = {
   sortAscending: '<path d="m3 8 4-4 4 4M7 4v16M14 4h2M14 10h4M14 16h6" />',
   sortDescending: '<path d="m3 16 4 4 4-4M7 20V4M14 4h6M14 10h4M14 16h2" />',

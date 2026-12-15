@@ -1,4 +1,3 @@
-// Doctor config preflight tests cover last-known-good snapshots and config snapshot promotion.
 import fs from "node:fs/promises";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -60,7 +59,6 @@ async function withDoctorConfigPreflightHome<T>(
   bundledPlugins: readonly string[] = [],
 ): Promise<T> {
   return withScopedDoctorConfigPreflightHome(async (home) => {
-    // Run only the real plugin contracts owned by this fixture, using prepared artifacts.
     const bundledRoot = path.join(home, "bundled");
     await fs.mkdir(bundledRoot);
     for (const pluginId of bundledPlugins) {
@@ -76,7 +74,6 @@ async function withDoctorConfigPreflightHome<T>(
 function runDoctorConfigPreflight(
   options: Parameters<typeof runUnobservedDoctorConfigPreflight>[0] = {},
 ) {
-  // Admission/history and recovery include awaits outside the measured preflight stages.
   const measure = options.measure;
   return observeDoctorConfigStep("preflight-outer-unmeasured", () =>
     runUnobservedDoctorConfigPreflight({
@@ -783,7 +780,6 @@ describe("runDoctorConfigPreflight", () => {
             await runStartupConfigPreflight({ gateway: true });
 
             expect(readEventJson()).toBe(originalJson);
-            // Preserve the same process: readiness must not suppress plain Doctor.
             await using doctor = await prepareDoctorContext(configPath, {
               options: { nonInteractive: true },
             });

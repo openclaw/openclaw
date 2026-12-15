@@ -1,10 +1,14 @@
 import type { SQLInputValue } from "node:sqlite";
 import { safeParseJsonRecord } from "@openclaw/normalization-core/json-coercion";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
-import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
+import {
+  normalizeOptionalString,
+  readNonBlankString,
+} from "@openclaw/normalization-core/string-coerce";
 import type { RawBuilder } from "kysely";
 import { formatSqliteSessionFileMarker } from "../config/sessions/legacy-sqlite-marker.js";
 import { bindSessionUsageSourceFacts } from "../config/sessions/session-accessor.sqlite-session-row.js";
+import { readInheritedThrough } from "../config/sessions/transcript-header.js";
 import { readTranscriptPayload } from "../config/sessions/transcript-payload-read.js";
 import { isCanonicalSessionTranscriptEntry } from "../config/sessions/transcript-tree.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
@@ -58,7 +62,6 @@ type WriteThroughDatabase = UsageTablesDatabase &
     "transcript_events" | "transcript_rewrite_watermarks" | "session_windows" | "session_nodes"
   >;
 
-/** Stores whose usage tables carry `applied_seq`; tables and columns are never dropped. */
 const readyStores = new WeakSet<object>();
 
 function writeThroughReady(db: EngineConnection): boolean {
@@ -76,19 +79,16 @@ function writeThroughReady(db: EngineConnection): boolean {
   return true;
 }
 
-/** Per-transaction state of one session's appends; a batch reuses the source lookup. */
 export type TranscriptUsageCursor = {
   sourceId?: number | null;
   lastUserTimestamp?: number;
+  copiedThrough?: Set<string>;
 };
 
-/** The transcript a usage write belongs to; `storePath` is its agent database file. */
 type TranscriptUsageScope = { agentId: string; sessionId: string; storePath: string };
 
-/** Fingerprint of a source whose rows hold a turn without a recorded price; never current. */
 const UNPRICED_ROWS_FINGERPRINT = "";
 
-/** Transcript events read per page of a tail repair, bounding its decoded payloads. */
 const TAIL_REPAIR_PAGE_EVENTS = 64;
 
 const SUM_COLUMNS = [
@@ -103,7 +103,6 @@ const SUM_COLUMNS = [
 
 type Owned<Row> = { row: Row; sourceId: number };
 
-/** Binds every column of `row` plus `source_id`, so one compiled statement serves each event. */
 function boundRow<Row extends Record<Column, number | string>, Column extends keyof Row & string>(
   parameter: <Value extends SQLInputValue>(
     read: (params: Owned<Row>) => Value,
@@ -132,15 +131,12 @@ const MODEL_COLUMNS = [
   ...TOTAL_COLUMNS,
 ] as const satisfies ReadonlyArray<keyof SessionUsageModelRow>;
 
-/** Compiled once per connection: every append turn runs these. */
 const usageWriteQueries = createSqliteQueryCache((db: EngineConnection) => {
   const kysely = getNodeSqliteKysely<WriteThroughDatabase>(db);
   return {
     quarter: prepareSqliteQuerySync<Owned<SessionUsageQuarterRow>>(db, (parameter) =>
       kysely
         .insertInto("session_usage_quarters")
-        // latency_p95 is not additive, so appends never fold it: a row first written here
-        // stores 0 (the column is NOT NULL) and a row a recount wrote keeps its value.
         .values({ ...boundRow(parameter, QUARTER_COLUMNS), latency_p95: 0 })
         .onConflict((conflict) =>
           conflict.columns(["source_id", "quarter_time"]).doUpdateSet((eb) => {
@@ -150,7 +146,6 @@ const usageWriteQueries = createSqliteQueryCache((db: EngineConnection) => {
             const sums = Object.fromEntries(
               SUM_COLUMNS.map((column) => [column, eb(stored(column), "+", added(column))]),
             );
-            // A side without timed replies has no latency extremes.
             const extreme = (column: "latency_min" | "latency_max", fold: typeof engineLeast) =>
               eb
                 .case()
@@ -280,7 +275,6 @@ const usageWriteQueries = createSqliteQueryCache((db: EngineConnection) => {
         .insertInto("session_usage_sources")
         .values({
           rollup_key: parameter((params) => params.rollupKey),
-          // Not a catalog fingerprint: the refresh replaces these rows on its first write.
           pricing_fingerprint: UNPRICED_ROWS_FINGERPRINT,
           rollup_updated_at: parameter((params) => params.now),
           session_id: parameter((params) => params.sessionId),
@@ -323,7 +317,6 @@ const usageWriteQueries = createSqliteQueryCache((db: EngineConnection) => {
             parameter((params) => params.sourceId),
           ),
     ),
-    // `current`: the source's rows count the transcript's current rewrite generation.
     source: prepareSqliteQuerySync<
       { sourceId: number },
       { session_id: string | null; applied_seq: number | null; current: number }
@@ -409,7 +402,6 @@ const usageWriteQueries = createSqliteQueryCache((db: EngineConnection) => {
   };
 });
 
-/** Adds one event's rows to a source's stored rows. */
 function addSessionUsageRows(db: EngineConnection, sourceId: number, rows: SessionUsageRows) {
   const upsert = usageWriteQueries(db);
   for (const row of rows.quarters) {
@@ -436,19 +428,12 @@ function readPreviousUserTimestamp(
   return isRecord(event) ? parseUsageCostTranscriptRecord(event)?.timestamp?.getTime() : undefined;
 }
 
-/**
- * The source a committed append extends: the usage row of this session's SQLite transcript
- * when its rows already hold every event before `seq` in the current generation. A session
- * without one gets it here, under the key the refresh writes, holding none of its events: the
- * window's first event then starts the chain, and earlier history waits for the refresh.
- */
 function readCurrentSource(
   db: EngineConnection,
   scope: TranscriptUsageScope,
   seq: number,
   readGeneration: () => string | undefined,
 ): number | null {
-  // Source keys are `sqlite:<agent>:<session>:<store>`; a key range seeks the unique index.
   const agentId = normalizeAgentId(scope.agentId);
   const prefix = `sqlite:${agentId}:${scope.sessionId}:`;
   const queries = usageWriteQueries(db);
@@ -487,16 +472,6 @@ function readCurrentSource(
   return (readGeneration() ?? null) === source.checkpoint_generation ? source.source_id : null;
 }
 
-/**
- * Count a newly committed transcript event once, in its append transaction.
- *
- * Applies only while the source's rows already hold every earlier event of the current
- * generation (`applied_seq = seq - 1`). Any other writer (an older build, a rewrite) leaves
- * the chain broken, and the next usage refresh rebuilds the source and repairs its tail
- * (`repairTranscriptUsageTailInTransaction`). A turn without a recorded price counts its
- * tokens as missing cost, and the refresh prices it by recounting the source. A failure here
- * rolls back only the usage part; the event commits.
- */
 export function applyTranscriptEventUsageInTransaction(
   db: EngineConnection,
   scope: TranscriptUsageScope,
@@ -520,21 +495,12 @@ export function applyTranscriptEventUsageInTransaction(
       addTranscriptEventUsage(db, scope.sessionId, sourceId, seq, seq - 1, event, cursor);
     });
   } catch (error) {
-    // A failure that ended the whole transaction fails the append, as any write failure does.
     assertTransactionUsable(db);
     cursor.sourceId = null;
-    // The event commits without its usage; the broken chain sends the source to the refresh.
     log.warn(`usage write for session ${scope.sessionId} at seq ${seq} failed: ${String(error)}`);
   }
 }
 
-/**
- * Keeps a source current across an in-place rewrite of its transcript, in the rewrite's
- * transaction, when no event the rows already count changes what usage reads from it (its
- * accounting and navigation fields). Rewritten events after `applied_seq` are not counted
- * yet: the chain counts them as rewritten. Any other rewrite leaves the source on the old
- * generation, and the refresh recounts it.
- */
 export function carryTranscriptUsageAcrossRewriteInTransaction(
   db: EngineConnection,
   scope: { agentId: string; sessionId: string },
@@ -563,7 +529,6 @@ export function carryTranscriptUsageAcrossRewriteInTransaction(
   queries.carry({ sourceId: source.source_id, ...generations });
 }
 
-/** Adds one event's usage to the source whose rows hold every event through `previous`. */
 function addTranscriptEventUsage(
   db: EngineConnection,
   sessionId: string,
@@ -575,9 +540,19 @@ function addTranscriptEventUsage(
 ): void {
   const queries = usageWriteQueries(db);
   const record = isRecord(event) ? event : undefined;
-  // Rewrite copies carry `supersedesEntryId`; the turn they copy was counted when committed.
+  if (record?.type === "session") {
+    const through = readInheritedThrough(record);
+    cursor.copiedThrough = through.length > 0 ? new Set(through) : undefined;
+  }
+  const copied = Boolean(cursor.copiedThrough?.size);
+  if (copied) {
+    const id = readNonBlankString(record?.id);
+    if (id) {
+      cursor.copiedThrough?.delete(id);
+    }
+  }
   const entry =
-    record && isCanonicalSessionTranscriptEntry(record) && !record.supersedesEntryId
+    record && !copied && isCanonicalSessionTranscriptEntry(record) && !record.supersedesEntryId
       ? parseUsageCostTranscriptRecord(record)
       : null;
   if (entry) {
@@ -591,10 +566,7 @@ function addTranscriptEventUsage(
       );
     }
     const usageTotals = usageEntryTotals(entry);
-    // A turn whose estimate needs no catalog (a recorded cost and no tokens) counts as is.
     if (usageTotals && needsUsageCostEstimate(entry) && usageCostEstimateUsesPricing(entry)) {
-      // Catalog prices resolve off-transaction: the tokens count now with their cost missing,
-      // and the source reads as unpriced until the refresh recounts it with the catalog.
       usageTotals.missingCostEntries = 1;
       usageTotals.missingCostByModel = {
         [`${normalizeOptionalString(entry.provider) ?? "unknown"}/${normalizeOptionalString(entry.model) ?? "unknown"}`]: 1,
@@ -630,19 +602,11 @@ function addTranscriptEventUsage(
       tools: [...untimestamped.tools, ...month.tools],
     });
   }
-  // Compare-and-set: the rows just added extend exactly the events counted through `previous`.
   if (queries.applied({ sourceId, seq, previous }).numAffectedRows !== 1n) {
     throw new Error(`usage source ${sourceId} no longer ends at seq ${previous}`);
   }
 }
 
-/**
- * Count the events a source's rows miss after `applied_seq`, in the caller's write
- * transaction, so appends committed while the refresh scanned rejoin the chain. Applies only
- * within the source's checkpoint generation; a rewrite since needs the full recount. It reads
- * `applied_seq` in the transaction and advances it by compare-and-set, so a retried repair
- * never counts an event twice. A failure rolls back only the repair.
- */
 export function repairTranscriptUsageTailInTransaction(db: EngineConnection, sourceId: number) {
   if (!writeThroughReady(db)) {
     return;
@@ -674,7 +638,6 @@ export function repairTranscriptUsageTailInTransaction(db: EngineConnection, sou
     });
   } catch (error) {
     assertTransactionUsable(db);
-    // The source keeps its rows through the refresh's checkpoint; the next refresh retries.
     log.warn(
       `usage tail repair for session ${sessionId} after seq ${after} failed: ${String(error)}`,
     );

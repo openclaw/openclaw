@@ -90,8 +90,6 @@ export function mergeParamsWithApprovalOverrides(
   if (!isPlainObject(originalParams)) {
     return approvalParams;
   }
-  // Hook snapshots omit private properties such as Code Mode launch identity.
-  // Apply overrides before defining originals so even non-configurable keys can be rewritten.
   return Object.defineProperties(
     {},
     {
@@ -182,8 +180,6 @@ async function resolveUnavailablePluginApprovalSurfaceReason(
   ctx?: HookContext,
 ): Promise<string | undefined> {
   const trigger = ctx?.trigger?.trim();
-  // Legacy/internal callers without run provenance still rely on the Gateway's
-  // live-client check. Embedded agent runs always carry an explicit trigger.
   if (!trigger) {
     return undefined;
   }
@@ -218,15 +214,7 @@ type PluginToolApprovalParams = {
   overrideParams?: unknown;
 };
 
-/**
- * A pending plugin approval is the owning run's human-input wait, like an agent
- * question: stuck-session recovery must not abort the turn while the approver
- * can still answer. The approval's own timeout plus the gateway grace bounds it.
- */
 async function requestPluginToolApproval(params: PluginToolApprovalParams): Promise<HookOutcome> {
-  // Use the monotonic clock for the local human-input-wait deadline so an
-  // NTP step or wall-clock adjustment cannot prematurely end the wait or
-  // hold the lane indefinitely while the approval is still genuinely pending.
   const deadlineMonotonicMs =
     monotonicNow() +
     (addTimerTimeoutGraceMs(
@@ -335,8 +323,6 @@ async function requestPluginToolApprovalDecision(
       if (outcome) {
         return outcome;
       }
-      // Veto carries the plugin-supplied reason; plain timeouts record a
-      // timed_out failure disposition for the audit ledger.
       return approval.timeoutReason
         ? {
             blocked: true,
@@ -361,7 +347,6 @@ async function requestPluginToolApprovalDecision(
       );
     }
 
-    // A hosted in-process request can await its own decision without a second approval-scoped RPC.
     const singlePhase = hasInProcessGatewayToolCaller();
     gatewayApprovalPhase = "request";
     const requestResult: {
@@ -374,8 +359,6 @@ async function requestPluginToolApprovalDecision(
       async () =>
         await callGatewayTool(
           "plugin.approval.request",
-          // Buffer beyond the approval timeout so the gateway can clean up
-          // and respond before the client-side RPC timeout fires.
           { timeoutMs: gatewayTimeoutMs },
           {
             title: approval.title,
@@ -420,8 +403,6 @@ async function requestPluginToolApprovalDecision(
         );
       }
     } else {
-      // Wait for the decision, but abort early if the agent run is cancelled
-      // so the user isn't blocked for the full approval timeout.
       gatewayApprovalPhase = "wait";
       if (typeof requestResult.expiresAtMs === "number") {
         beginApprovalWait(requestResult.expiresAtMs);
@@ -431,14 +412,10 @@ async function requestPluginToolApprovalDecision(
         decision?: unknown;
       } = await callGatewayTool(
         "plugin.approval.waitDecision",
-        // Buffer beyond the approval timeout so the gateway can clean up
-        // and respond before the client-side RPC timeout fires.
         { timeoutMs: gatewayTimeoutMs },
         { id },
         { signal: params.signal },
       );
-      // Bind the verdict to the request that parked this call. A stale or
-      // misrouted reply must never release a different tool gate.
       decision = waitResult?.id === id ? waitResult.decision : undefined;
     }
     const outcome = resolveDecision(decision);
@@ -477,7 +454,6 @@ async function requestPluginToolApprovalDecision(
         resolveToolErrorDiagnostic(err, signal).terminalReason,
       );
     }
-    // INVALID_REQUEST means different things before and after registration.
     const invalidRequest =
       err instanceof GatewayClientRequestError && err.gatewayCode === "INVALID_REQUEST";
     const reason =
@@ -497,10 +473,21 @@ async function requestPluginToolApprovalDecision(
   }
 }
 
-/** Resolve a deferred plugin approval request at the later execution boundary. */
+const followUp = Symbol("ordinaryApproval");
+type InternalDeferred = DeferredPluginToolApproval & {
+  [followUp]?: { approval: PluginApprovalRequest; snapshot: unknown };
+};
+
+export function attachOrdinaryApproval(
+  deferred: DeferredPluginToolApproval,
+  approval: PluginApprovalRequest,
+  snapshot: unknown,
+): void {
+  (deferred as InternalDeferred)[followUp] = { approval, snapshot };
+}
+
 export async function requestDeferredPluginToolApproval(params: {
   deferredApproval: DeferredPluginToolApproval;
-  canApplyParams?: (args: unknown) => boolean;
   signal?: AbortSignal;
 }): Promise<HookOutcome> {
   const deferred = params.deferredApproval;
@@ -513,31 +500,24 @@ export async function requestDeferredPluginToolApproval(params: {
     baseParams: deferred.baseParams,
     overrideParams: deferred.overrideParams,
   });
-  if (!deferred.followingApproval) {
+  const next = (deferred as InternalDeferred)[followUp];
+  if (!next) {
     return result;
   }
   if (result.blocked) {
-    notifyPluginApprovalResolution(deferred.followingApproval, PluginApprovalResolutions.CANCELLED);
+    notifyPluginApprovalResolution(next.approval, PluginApprovalResolutions.CANCELLED);
     return result;
   }
-  if (!isDeepStrictEqual(result.params, deferred.followingApprovalParams)) {
-    cancelPendingToolApproval(deferred.followingApproval);
+  if (!isDeepStrictEqual(result.params, next.snapshot)) {
+    cancelPendingToolApproval(next.approval);
     return pluginApprovalFailure(
       deferred.baseParams,
       "Tool parameters changed after ordinary approval request",
       "blocked",
     );
   }
-  if (params.canApplyParams && !params.canApplyParams(result.params)) {
-    cancelPendingToolApproval(deferred.followingApproval);
-    return pluginApprovalFailure(
-      deferred.baseParams,
-      "Native relay cannot apply rewritten tool parameters",
-      "blocked",
-    );
-  }
   return requestPluginToolApproval({
-    approval: deferred.followingApproval,
+    approval: next.approval,
     toolName: deferred.toolName,
     ...(deferred.toolCallId ? { toolCallId: deferred.toolCallId } : {}),
     ...(deferred.ctx ? { ctx: deferred.ctx } : {}),
@@ -551,11 +531,9 @@ export function cancelDeferredPluginToolApproval(
   deferredApproval: DeferredPluginToolApproval,
 ): void {
   notifyPluginApprovalResolution(deferredApproval.approval, PluginApprovalResolutions.CANCELLED);
-  if (deferredApproval.followingApproval) {
-    notifyPluginApprovalResolution(
-      deferredApproval.followingApproval,
-      PluginApprovalResolutions.CANCELLED,
-    );
+  const next = (deferredApproval as InternalDeferred)[followUp];
+  if (next) {
+    notifyPluginApprovalResolution(next.approval, PluginApprovalResolutions.CANCELLED);
   }
 }
 
@@ -572,8 +550,6 @@ export async function resolveBeforeToolCallApprovalOutcome(params: {
   if (!approval) {
     return undefined;
   }
-  // Detach the approval payload from plugin- and caller-owned objects before
-  // the request can outlive this policy pass.
   const baseParamsSnapshot = cloneHookIsolationValue("before_tool_call", params.baseParams);
   const overrideParamsSnapshot =
     params.result?.params === undefined

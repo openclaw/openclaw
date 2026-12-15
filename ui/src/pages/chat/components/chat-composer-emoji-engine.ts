@@ -12,7 +12,6 @@ import {
 import { paneDomId } from "./chat-composer-dom.ts";
 import type { EmojiMenuState } from "./chat-composer-emoji-state.ts";
 
-/** Plain editing engine: the entry owns the store before this module is requested. */
 export function createComposerEmojiEngine(
   state: EmojiMenuState,
   setState: StoreSetter<EmojiMenuState>,
@@ -38,7 +37,6 @@ export function createComposerEmojiEngine(
   function popupRef(overlay?: Overlay) {
     unsubscribePopup?.();
     popup = overlay ?? null;
-    // A close edge dismisses the editing target even if the overlay reopens before rendering.
     unsubscribePopup = popup?.subscribe((open) => {
       if (!open && state.items.length) {
         dismiss(textarea);
@@ -56,7 +54,6 @@ export function createComposerEmojiEngine(
     draft.index = 0;
     draft.dismissed = null;
     resolver.reset();
-    // Overlay retirement notifies synchronously; it must see the closed draft.
     anchor.close();
     textarea = null;
   }
@@ -67,7 +64,6 @@ export function createComposerEmojiEngine(
 
   function dismiss(target: HTMLTextAreaElement | null) {
     close();
-    // Overlay dismissal runs before the textarea key handler.
     setState((draft) => {
       draft.dismissed = target ? { value: target.value, caret: target.selectionStart } : null;
     });
@@ -111,7 +107,6 @@ export function createComposerEmojiEngine(
     if (target.disabled || target.readOnly || inserting) {
       return false;
     }
-    // Native insertText can truncate a catalog emoji and still report success.
     if (
       target.maxLength >= 0 &&
       target.value.length - (token.end - token.start) + replacement.length > target.maxLength
@@ -130,7 +125,6 @@ export function createComposerEmojiEngine(
       inserting = false;
       return true;
     }
-    // The browser editing command records undo and sends input through the draft owner.
     let inserted = false;
     try {
       inserted = target.ownerDocument.execCommand?.("insertText", false, replacement) ?? false;
@@ -236,7 +230,6 @@ export function createComposerEmojiEngine(
     if (chosen.value) {
       insert(target, chosen.value.token, chosen.value.emoji);
     }
-    // Keep the accepting press consumed after insertion closes the menu.
     if (handled) {
       acceptedEnter = event.key === "Enter";
     }
@@ -256,7 +249,6 @@ export function createComposerEmojiEngine(
     },
     popupRef,
     dispose() {
-      // Retire the native target without publishing state from the disposed view.
       textarea = null;
       popupRef();
     },

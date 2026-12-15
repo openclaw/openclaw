@@ -171,7 +171,6 @@ export async function resolveMatrixInboundContext(config: {
       senderAllowed: replySenderAllowed,
     }).include,
   );
-  // Thread and conversation bindings finalize the Matrix session after the access preflight.
   const channelIngress = await resolveMessageIngress(
     {
       agentId: _route.agentId,
@@ -232,7 +231,6 @@ export async function resolveMatrixInboundContext(config: {
       nativeChannelId: roomId,
       threadId: threadTarget,
     },
-    // Preserve model ancestry without requesting a room-transcript fork.
     route: {
       ..._route,
       routeSessionKey: _route.sessionKey,

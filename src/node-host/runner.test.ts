@@ -318,7 +318,6 @@ describe("runNodeHost", () => {
       mocks.loadDeviceIdentityIfPresent.mockResolvedValue(deviceIdentity);
       await expect(loadResumableNodeHostGateway()).resolves.toEqual(gateway);
 
-      // A failed first enrollment saves the endpoint without issuing a device token.
       mocks.loadDeviceAuthTokenReadOnly.mockResolvedValue(null);
       await expect(loadResumableNodeHostGateway()).resolves.toBeUndefined();
       expect(mocks.configureNodeHost).not.toHaveBeenCalled();
@@ -393,7 +392,6 @@ describe("runNodeHost", () => {
           deviceToken: "paired-node-token",
           bootstrapToken: undefined,
         });
-        // GatewayClient rereads native auth when connecting; the token can be gone by then.
         const stored = await mocks.loadDeviceAuthTokenReadOnly({
           deviceId: "device-test",
           role: "node",

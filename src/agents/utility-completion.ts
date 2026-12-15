@@ -72,7 +72,6 @@ function resolveUtilityCompletionForAgent(
   };
 }
 
-/** Utility calls share ordinary retry classification without inheriting the main model chain. */
 export async function runUtilityCompletion(
   params: Parameters<typeof runIsolatedCompletion>[0] & {
     useUtilityModel?: boolean;
@@ -103,8 +102,6 @@ export async function runUtilityCompletion(
     return await attempt(request);
   }
   const { runWithModelFallback } = await import("./model-fallback-runner.js");
-  // The caller's currency guard cancels its own work: carry that as the caller-cancel
-  // fact the fallback chain already honors, so a stale task never tries the next model.
   const cancel = new AbortController();
   const { assertCurrent } = params;
   const guarded = assertCurrent
@@ -135,7 +132,6 @@ export async function runUtilityCompletion(
       provider === params.provider && model === params.model
         ? params.agentHarnessRuntimeOverride
         : undefined,
-    // Isolated completion already owns credential selection and profile rotation.
     skipAuthProfileRuntime: true,
     classifyResult,
     run: (provider, model, options) =>
@@ -157,7 +153,6 @@ export async function runUtilityCompletion(
   return result.result;
 }
 
-/** Keep visible-text retry/fallback in callers; the runtime owns authentication. */
 export async function prepareUtilityCompletionForAgent(
   params: Parameters<typeof resolveUtilityCompletionForAgent>[0],
 ) {
@@ -249,7 +244,6 @@ export async function resolveUtilityCompletionRuntimeForAgent(
       }
       const host = decisions.evaluateEntry(entry, variants, runtime.id);
       const available = decisions.evaluateNative(entry, host, runtime.id);
-      // Preflight leaves temporary credential cooldowns to the execution retry owner.
       return (available.availability === true ||
         (preparedModel && available.unavailableReason === "cooldown")) &&
         decisions.isCurrent()

@@ -63,10 +63,8 @@ export async function createResponsesLoopbackServer(
   await once(server, "listening");
   const address = server.address();
   assert(address && typeof address !== "string", "Expected a loopback TCP address");
-  // The replacement calls the original method with the active SDK client as this.
   // oxlint-disable-next-line typescript/unbound-method
   const buildURL = OpenAI.prototype.buildURL;
-  // Route only the destination; native eligibility, the SDK, and request bytes stay real.
   const route = vi.spyOn(OpenAI.prototype, "buildURL").mockImplementation(function (
     this: OpenAI,
     ...args

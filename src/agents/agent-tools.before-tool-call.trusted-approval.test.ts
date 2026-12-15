@@ -107,7 +107,6 @@ describe("trusted approval rewrite isolation", () => {
         expect(rewriteRequest.id).not.toBe(trustedRequest.id);
         expect(rewriteRequest.request.title).toBe("Rewrite approval");
         expect(settled).toBe(false);
-        // Retained mock output tests policy isolation, not plugin-runner mutation reachability.
         hookResult.params.code = "return 'unapproved-late-mutation';";
         expect(broker.resolve(rewriteRequest.id, decision)).toBe(true);
         if (decision === "deny") {
@@ -386,15 +385,14 @@ describe("trusted approval rewrite isolation", () => {
   });
 
   it.each([
-    ["defer", "deny", false, true],
-    ["defer", "allow-once", true, true],
-    ["defer", "allow-once", false, false],
-    ["defer", "allow-once", false, true],
-    ["request", "allow-once", true, true],
-    ["request", "deny", false, true],
+    ["defer", "deny", false],
+    ["defer", "allow-once", true],
+    ["defer", "allow-once", false],
+    ["request", "allow-once", true],
+    ["request", "deny", false],
   ] as const)(
-    "binds ordinary approval: mode=%s trusted=%s adjusted=%s applicable=%s",
-    async (approvalMode, decision, adjusted, applicable) => {
+    "binds ordinary approval: mode=%s trusted=%s adjusted=%s",
+    async (approvalMode, decision, adjusted) => {
       const onResolution = vi.fn();
       const registry = createEmptyPluginRegistry();
       registry.trustedToolPolicies = [
@@ -441,10 +439,9 @@ describe("trusted approval rewrite isolation", () => {
           !outcome.blocked && outcome.deferredApproval
             ? await requestDeferredPluginToolApproval({
                 deferredApproval: outcome.deferredApproval,
-                canApplyParams: () => applicable,
               })
             : outcome;
-        const allowed = decision === "allow-once" && !adjusted && applicable;
+        const allowed = decision === "allow-once" && !adjusted;
         expect(titles).toEqual(allowed ? ["Trusted", "Ordinary"] : ["Trusted"]);
         expect(result).toMatchObject(
           allowed ? { blocked: false, params: { value: "updated" } } : { blocked: true },

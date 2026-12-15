@@ -13,7 +13,6 @@ export type PluginsRuntimeLintOptions = {
   json?: boolean;
 };
 
-/** Static author diagnostics do not import or activate the inspected plugin. */
 export async function runPluginsRuntimeLintCommand(opts: PluginsRuntimeLintOptions): Promise<void> {
   const packageDir = path.resolve(opts.root ?? process.cwd());
   let report: PluginRuntimeCompatibilityReport;

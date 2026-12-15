@@ -2,7 +2,6 @@ import { executeSqliteQueryTakeFirstSync, getNodeSqliteKysely } from "../../infr
 import type { OpenClawAgentDatabase } from "../../state/openclaw-agent-db-contract.js";
 import type { DB } from "../../state/openclaw-agent-db.generated.js";
 
-/** Physical hot rows only; a retained cold archive does not satisfy this probe. */
 export function hasStoredTranscriptEvents(
   database: Pick<OpenClawAgentDatabase, "db">,
   sessionId: string,

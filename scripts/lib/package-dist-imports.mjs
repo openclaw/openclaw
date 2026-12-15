@@ -1,4 +1,3 @@
-// Scans packaged JavaScript for relative imports and missing closure entries.
 import { createRequire } from "node:module";
 import path from "node:path";
 import { visitJavaScriptStatements } from "./javascript-statements.mjs";
@@ -7,7 +6,6 @@ const TS_FILE_RE = /\.(?:cts|ts|mts)$/u;
 const CONTROL_UI_ROOT = "dist/control-ui/";
 const require = createRequire(import.meta.url);
 
-/** Strip types for import analysis only; distribution bytes remain unchanged. */
 export function preparePackageDistJavaScript(file, source) {
   return TS_FILE_RE.test(file)
     ? require("esbuild").transformSync(source, {
@@ -73,7 +71,6 @@ function sourceTypeFor(importerPath, packageJsons) {
   }
 }
 
-/** Resolve CommonJS imports using only the files admitted to the package. */
 export function resolvePackageDistCommonJs(importedPath, fileSet, packageJsons) {
   const extensions = ["", ".js", ".json", ".node"];
   const loadFile = (target) =>
@@ -112,12 +109,9 @@ function appendImportEdges(
 ) {
   const occurrences = onImportOccurrence ? [] : undefined;
   function visit(node) {
-    // These leaves cannot contain import edges; avoid allocating property lists for them.
     if (node.type === "Identifier" || node.type === "Literal" || node.type === "TemplateElement") {
       return;
     }
-    // Pruning can conservatively retain resolvable literal targets without making
-    // ordinary path arguments required imports or performing full scope analysis.
     if (onLiteralCall && node.type === "CallExpression") {
       const argument = literal(node.arguments[0]);
       if (argument?.startsWith(".")) {
@@ -185,12 +179,9 @@ function appendImportEdges(
           kind === "require" ? specifier : stripSpecifierSuffix(specifier),
         ),
       );
-      // Browser module imports use the document's map; require and URL assets do not.
       if (kind === undefined && importerPath.startsWith(CONTROL_UI_ROOT)) {
         importedPath = controlUiImports.get(importedPath) ?? importedPath;
       }
-      // stageManagedHandoffRuntime copies this entry and stages its private proc-safe
-      // closure before launch; this URL belongs to that runtime, not the tarball.
       const stagedNativeUrl =
         kind === "import-meta-url" &&
         importerPath === "dist/managed-handoff-runtime.mjs" &&
@@ -240,7 +231,6 @@ function appendImportEdges(
   if (sourceType) {
     scan(sourceType);
   } else {
-    // Node detects ESM syntax in .js files without an explicit package type.
     const start = imports.length;
     try {
       scan("script");
@@ -255,14 +245,11 @@ function appendImportEdges(
       scan("module");
     }
   }
-  // Publish only the successful parse, preserving distinct static/dynamic uses
-  // of the same target. Existing packaging edges and callbacks stay unchanged.
   for (const occurrence of occurrences ?? []) {
     onImportOccurrence(occurrence);
   }
 }
 
-/** Collect missing-file errors for relative imports inside package files. */
 export function collectPackageDistImportErrors(params) {
   const files = [...new Set(params.files.map(normalizePackagePath))];
   const fileSet = new Set(files);
@@ -284,7 +271,6 @@ export function collectPackageDistImportErrors(params) {
   return errors;
 }
 
-/** Collect relative dist import edges from package JavaScript files. */
 export function collectPackageDistImports(params) {
   const files =
     params.files.length === 1
@@ -300,14 +286,12 @@ export function collectPackageDistImports(params) {
     const encoded = /<script\b[^>]*\btype="importmap"[^>]*>([\s\S]*?)<\/script>/iu.exec(
       params.readText(controlUiIndex),
     );
-    // The portable Control UI build emits exact document-relative mappings.
     for (const [alias, target] of Object.entries(JSON.parse(encoded?.[1] ?? "{}").imports ?? {})) {
       if (!alias.startsWith("./") || typeof target !== "string" || !target.startsWith("./")) {
         throw new Error("Unsupported Control UI package import-map entry");
       }
       const importedPath = path.posix.join(CONTROL_UI_ROOT, target);
       controlUiImports.set(path.posix.join(CONTROL_UI_ROOT, alias), importedPath);
-      // Also check mapped CSS/preload targets that have no JavaScript import edge.
       imports.push({ importerPath: controlUiIndex, importedPath });
     }
   }

@@ -32,8 +32,6 @@ const MANUAL_UPDATE_GUIDANCE =
 export function assertNodeRuntimeSchemaVersions(
   schemaVersions: OpenClawSchemaVersions | undefined,
 ): asserts schemaVersions is OpenClawSchemaVersions {
-  // Binary rollback cannot undo a schema migration shared with another process.
-  // The normal updater owns the backup and exclusion needed to cross this boundary.
   if (
     schemaVersions?.state !== OPENCLAW_STATE_SCHEMA_VERSION ||
     schemaVersions.agent !== OPENCLAW_AGENT_SCHEMA_VERSION
@@ -44,7 +42,6 @@ export function assertNodeRuntimeSchemaVersions(
   }
 }
 
-/** Read the candidate's real startup contract without loading its execution graph. */
 export async function readNodeRuntimeUpdateManifest(packageRoot: string): Promise<{
   version: string;
   schemaVersions: OpenClawSchemaVersions;
@@ -78,7 +75,6 @@ export async function readNodeRuntimeUpdateManifest(packageRoot: string): Promis
   return { version, schemaVersions };
 }
 
-/** Recheck after waiting for idle; these observations do not authorize state migration. */
 export async function assertNodeRuntimeUpdateCompatible(params: {
   packageRoot: string;
   stateDir: string;
@@ -86,9 +82,6 @@ export async function assertNodeRuntimeUpdateCompatible(params: {
 }): Promise<void> {
   params.signal?.throwIfAborted();
   const { schemaVersions } = await readNodeRuntimeUpdateManifest(params.packageRoot);
-  // A Bun host runs the candidate with the same Bun, so Node engines describe a
-  // runtime that is not involved; the candidate's runtime guard and the
-  // launcher's readiness fallback own that compatibility check.
   const nodeRuntimeFailure = process.versions.bun
     ? null
     : (await prepareGitCandidateNodeRuntime(params.packageRoot, undefined, "current-runtime")).step;
@@ -160,9 +153,7 @@ export async function assertNodeRuntimeUpdateCompatible(params: {
       let report: Record<string, unknown> | null = null;
       try {
         report = asNullableRecord(JSON.parse(result.stdout));
-      } catch {
-        // Command failures may provide only stderr rather than a JSON report.
-      }
+      } catch {}
       const expectedSchema =
         agentId === undefined
           ? "openclaw.state-schema-preflight.v1"

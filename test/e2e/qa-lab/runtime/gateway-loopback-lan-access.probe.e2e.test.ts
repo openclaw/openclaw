@@ -23,7 +23,6 @@ describe("Gateway loopback TCP probe", () => {
         ) {
           return originalConnect(...args);
         }
-        // Inject only the LAN isolation probe; HTTP, auth and both Gateways stay real.
         connectSpy.mockRestore();
         const socket = new net.Socket();
         probeSocket = socket;

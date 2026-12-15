@@ -26,7 +26,8 @@ const enCron = {
     adminRequired: "Only the owner with automation access or an admin can change this automation.",
     runNotStarted: {
       alreadyRunning: "This automation is already running.",
-      invalidSpec: "OpenClaw couldn’t start this automation with its saved settings.",
+      invalidSpec:
+        "OpenClaw couldn’t start this automation with its saved settings. Activity history may show a skipped entry for this attempt.",
       stopped: "The scheduler is stopped.",
       unknown: "Couldn’t start this automation. Try again.",
     },
@@ -39,7 +40,7 @@ const enCron = {
       scheduleAtInvalid: "Enter a valid date and time.",
       everyAmountInvalid: "Enter a number greater than 0 for the time between runs, such as 30.",
       triggerIntervalTooShort:
-        "Set an interval of at least 30 seconds for condition-triggered automations.",
+        "Set at least 30 seconds between runs when the automation checks a condition first.",
       cronExprRequired: "Enter a cron expression, such as 0 7 * * *.",
       cronExprInvalid:
         "Check the cron expression. For example, 0 7 * * * means every day at 7:00 AM.",
@@ -47,7 +48,8 @@ const enCron = {
       staggerAmountInvalid:
         "To spread out starts, enter a number greater than 0 or leave the field blank.",
       triggerScriptRequired: "Enter a trigger script or turn off “Check a condition first”.",
-      triggerScriptPayloadUnsupported: "Clear the saved condition check before saving this script.",
+      triggerScriptPayloadUnsupported:
+        "Script automations can’t use a separate condition check. Select “Clear check” before saving.",
       triggerScheduleUnsupported:
         "This schedule can’t run a condition check. Choose a repeating schedule or turn off the check.",
       systemTextRequired: "Enter the message to post to the main session.",
@@ -57,7 +59,7 @@ const enCron = {
       payloadThinkingUnsupportedExisting:
         "This automation’s saved reasoning level is not available for the selected model. You can still update other settings or pause it.",
       timeoutInvalid: "Enter a positive time limit in seconds, or use 0 for no limit.",
-      deliveryModeRequired: "Choose an option before saving.",
+      deliveryModeRequired: "Choose where to send results, or select “Don’t send”.",
       webhookUrlRequired: "Enter the URL where OpenClaw should send results.",
       webhookUrlProtocol: "Start the URL with https:// or http://.",
       webhookUrlInvalid: "OpenClaw can’t read this URL. Check it for typos.",
@@ -112,8 +114,11 @@ const enCron = {
     attention: {
       title: "Last run failed",
       autoDisabledTitle: "Automatically stopped",
+      reauthorizationRequired: "Reauthorization required",
+      reauthorizationNotice:
+        "Reauthorization required. Ask the agent to save this automation’s tool permissions again from the creator’s authenticated turn in the original conversation, or recreate the automation from the intended account.",
       causeUnknown:
-        "No failure details were recorded. Review the run history for available evidence.",
+        "There’s no error message here. Check Activity history to see if the run is listed.",
       nextRun: "Next run is scheduled for {time}.",
       noNextRun: "No further run is scheduled.",
       running: "A new run is in progress. Review its outcome before starting another run.",
@@ -444,7 +449,7 @@ const enCron = {
       noEvents: "This server advertises no supported events.",
       unavailable:
         "MCP Events is unavailable. Enable and configure the plugin to manage this source.",
-      discoveryFailed: "Couldn’t load events. Refresh the catalog before saving.",
+      discoveryFailed: "Couldn’t load events. Use “Refresh events and status” before saving.",
       catalogUnavailable: "Couldn’t load events.",
       catalogMismatch: "The event catalog returned a different server. Refresh and try again.",
       catalogCursor: "The event catalog repeated a page. Check the MCP server and refresh.",
@@ -456,9 +461,10 @@ const enCron = {
       subscription: "Subscription",
       pending: "Waiting for subscription status. Refresh to check activation.",
       paused: "Paused — events won’t start this automation.",
-      gap: "Replay gap: the server could not replay every event. Some events may be missing.",
+      gap: "The MCP server couldn’t resend every event. This automation may have missed some.",
       retryAt: "Next attempt: {at}",
-      agentTurnRequired: "Event automations need an agent task in a separate or existing session.",
+      agentTurnRequired:
+        "Events can only start agent tasks. To keep this task, choose a time-based schedule.",
       eventServerRequired: "Choose an MCP server.",
       eventNameRequired: "Choose an event from the current catalog.",
       eventArgumentsInvalid: "Enter a valid JSON object for subscription arguments.",
@@ -487,7 +493,7 @@ const enCron = {
         "No scratch saved yet. Saving an empty editor creates empty scratch; removing it leaves scratch unset.",
       limit: "{bytes} / {max} bytes",
       conflict:
-        "Scratch changed during editing. Your draft is preserved. Reload the latest version before saving again.",
+        "Scratch changed, but your edits are still here. Copy any edits you want to keep before choosing Reload scratch.",
       redacted:
         "Sensitive content was redacted. Saving is disabled to protect the original. You can remove this scratch without revealing it.",
       saved: "Scratch saved.",
@@ -505,7 +511,6 @@ const enCron = {
       schedulerOff: "Scheduler disabled",
       refreshing: "Refreshing...",
       paused: "Paused",
-      tasksTab: "Automations",
       runHistory: "All runs",
       unread: "Unread",
     },

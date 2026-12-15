@@ -157,7 +157,6 @@ const enOpenClawId = {
   },
 } satisfies TranslationMap;
 
-/** Registers the OpenClaw ID account menu strings (loaded with the sidebar). */
 export const registerOpenClawIdEnglish = Object.assign(
   () => Object.assign(en.openclawId, enOpenClawId.openclawId),
   { catalog: enOpenClawId },

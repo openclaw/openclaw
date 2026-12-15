@@ -208,7 +208,10 @@ the job records a human owner, the channel identity must still belong to that
 person; removing or reassigning the link ends that job's channel authority. This
 also applies to older scripts and conditions without a Gateway source. An
 explicitly configured command owner keeps its owner grant; ordinary unlinked
-channel jobs keep their existing account-scoped behavior.
+channel jobs keep their existing account-scoped behavior. A job whose creator is
+a channel sender with no recorded owner runs in the sandbox that sender would get
+if they sent a message now: none for a command owner, their linked profile's role,
+or `gateway.roles.default` when they are not linked.
 
 Manual runs use the same scheduled execution context as timer-fired runs after
 the request passes admission. Ending the chat turn or tool call that started a
@@ -370,8 +373,9 @@ report every custom model catalog's default history limit. If the
 revision changes, discard the pages and start again. An OpenClaw Code Mode call without
 `offset` or `maxChars` still receives the complete value. `scratch_set` replaces
 the complete content, or clears it with `null`, and requires `expectedRevision`
-from that read. If the prompt says scratch was shortened, reread the complete
-content before replacing it. On a revision conflict, read again and reconcile
+from that read. If the prompt says scratch was shortened, read the complete
+content with the `automations` tool's `scratch_get` action before replacing it.
+On a revision conflict, read again and reconcile
 the content instead of overwriting another edit.
 
 Use a normal final reply for a visible result and `NO_REPLY` for silence.
@@ -410,7 +414,7 @@ not suppress a run. Disable the job when it should stop regardless of scratch.
 
 Command payloads run scripts inside the Gateway scheduler without starting a model-backed turn. They execute on the Gateway host, capture stdout/stderr, record the run in the job's run history, and reuse the same `announce`, `webhook`, and `none` delivery modes as agent-turn jobs.
 
-When a command retains its authenticated requester, each new run checks that requester's current access. OpenClaw refuses the run if their role requires a sandbox. Use an `agentTurn` automation for work that needs a restricted environment.
+OpenClaw refuses to create an enabled command automation when the requester's role requires a sandbox. You can still save a disabled draft. When a command retains its authenticated requester, each new run checks that requester's current access and refuses the run if their role now requires a sandbox. Use an `agentTurn` automation for work that needs a restricted environment.
 
 <Note>
 When an agent-turn automation's exec needs approval, the card is delivered to connected approval surfaces and the run waits for the decision; answering **Always allow** mints a scoped standing grant so later occurrences run without prompting. See [Standing grants for automations](/tools/exec-approvals#standing-grants-for-automations) for lifetime, listing, and revocation.

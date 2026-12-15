@@ -1,4 +1,3 @@
-// Qa Lab tests cover model switch eval plugin behavior.
 import { describe, expect, it } from "vitest";
 import { hasModelSwitchReplyShape } from "./model-switch-eval.js";
 

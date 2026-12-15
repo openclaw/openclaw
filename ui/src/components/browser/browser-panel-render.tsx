@@ -114,7 +114,6 @@ function InspectTooltip(props: ControllerProps) {
 
 function NativeViewport(props: ControllerProps) {
   let stage!: HTMLDivElement;
-  // Native geometry retains this viewport’s synchronous presentation owner.
   onSettled(() => props.controller.native.presentation.mountStage(stage));
   return (
     <div
@@ -285,7 +284,6 @@ function ViewportContent(props: ControllerProps & BrowserEmptyProps & { emptyErr
               autocapitalize="off"
               spellcheck="false"
               onMouseDown={(event) => {
-                // The click focuses this proxy after mapping the tap to the remote page.
                 if (event.button === 0) {
                   event.preventDefault();
                 }
@@ -339,7 +337,6 @@ function ViewportContent(props: ControllerProps & BrowserEmptyProps & { emptyErr
                       option instanceof HTMLOptionElement &&
                       option === option.ownerDocument.elementFromPoint(touch.clientX, touch.clientY)
                     ) {
-                      // Consume the tap before removing the list so it cannot click the page below.
                       event.preventDefault();
                       if (!option.disabled) {
                         props.controller.input.finishSelect(Number(option.value));
@@ -466,8 +463,6 @@ export function BrowserPanelChrome(
     );
   }
 
-  // Keep a usable page visible when an action fails. Only an empty desktop
-  // viewport replaces its placeholder with the owner's actual failure.
   const emptyError = () =>
     !props.mobilePresentation &&
     !props.controller.native.activeTab &&

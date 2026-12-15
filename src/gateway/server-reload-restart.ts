@@ -45,7 +45,6 @@ class GatewayRestartTransaction {
     (this.operation?.kind === "request" || this.options.hasAcceptedRestart?.() === true);
 
   readonly publishAppliedConfigHash = (hash: string) => {
-    // Keep the newest hot-only revision private until existing restart debt retires.
     if (this.hasOutstandingGatewayRestart()) {
       this.deferredHash = hash;
       return;
@@ -184,14 +183,11 @@ class GatewayRestartTransaction {
         params.logReload.warn(`config change requires gateway restart (${reasons}) — preparing`);
       }
 
-      // Timeout and failed checks leave a live deferral owned by this request.
       this.restartDeferral = deferGatewayRestartUntilIdle({
         getPendingCount: () => this.options.getActiveCounts().totalActive,
         maxWaitMs: resolveGatewayRestartDeferralTimeoutMs(undefined),
         timeoutIntent: { force: true, reason: "config reload forced restart" },
         reason: restartReason,
-        // Preparation can wait for the plugin lifecycle lease, whose holders need
-        // root admission; the deferral runs it before taking the signal fence.
         prepareEmission: async () => {
           preparing = true;
           try {
@@ -235,7 +231,6 @@ class GatewayRestartTransaction {
             );
           },
           onTimeout: (_pending, elapsedMs) => {
-            // Keep the handle until preparation settles or the request is cancelled.
             params.logReload.warn(
               `restart timeout after ${elapsedMs}ms with ${this.options.formatDeferredWorkStatus("still active")}; forcing restart`,
             );
@@ -251,9 +246,6 @@ class GatewayRestartTransaction {
       return true;
     }
     params.logReload.warn(`config change requires gateway restart (${reasons})`);
-    // The managed reloader owns independent root admission until onRestart
-    // returns. Extend that fence across signal delivery until the run loop
-    // atomically promotes it to one-way restart drain.
     const emitResult = requestRecoveryRestart(restartReason);
     if (emitResult.status === "failed") {
       params.logReload.warn(

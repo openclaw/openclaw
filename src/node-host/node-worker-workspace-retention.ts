@@ -68,7 +68,6 @@ export async function listNodeWorkerWorkspaceSessions(
   return sessions;
 }
 
-/** Retain an exact generation through asynchronous work and concurrent collection. */
 export function retainNodeWorkerWorkspaceOperation(
   active: Map<string, number>,
   retainedDuringPass: Set<string> | undefined,

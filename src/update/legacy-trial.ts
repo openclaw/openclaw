@@ -51,7 +51,6 @@ async function matchesSelectedRelease(root: string, target: string, prefix: stri
   );
 }
 
-/** Called only inside the candidate daemon command's already-admitted executor grant. */
 export async function prepareLegacyTrialRun(
   runId: string,
   root: string,
@@ -107,14 +106,12 @@ export async function captureLegacyTrial(
   return trial;
 }
 
-/** Core readiness ends only the legacy trial this Gateway actually runs, without opening history. */
 export async function disarmLegacyTrial(
   root: string | null,
   buildId: string | null,
-  captured?: LegacyTrial,
+  trial: LegacyTrial,
 ): Promise<LegacyTrialReceipt | undefined> {
-  const trial = captured ?? (await captureLegacyTrial(root, buildId));
-  if (!root || !trial || trial.buildId !== buildId) {
+  if (!root || trial.buildId !== buildId) {
     return undefined;
   }
   const prefix = resolvePrefix();

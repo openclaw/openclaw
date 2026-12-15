@@ -29,7 +29,6 @@ type ListFrame = { id: number };
 const REQUEST_TIMEOUT_MS = 200;
 
 function observe<T>(pending: Promise<T>) {
-  // Observe rejection immediately, including when a failing assertion enters cleanup first.
   void pending.catch(() => undefined);
   return pending;
 }
@@ -117,7 +116,6 @@ async function createCatalogHarness(agentDir: string) {
   await companion.request("model/list", {});
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
   const clockStartedAt = Date.now();
-  // Request delivery rechecks monotonic deadlines even when their timers have not run.
   vi.spyOn(performance, "now").mockImplementation(() => Date.now() - clockStartedAt);
   return {
     control,
@@ -365,7 +363,6 @@ describe("resident catalog hydration request lifetime", () => {
             return result;
           }),
         );
-        // The replacement awaits its own first page, not the retired native request.
         await nextTurn();
         expect(delivered).not.toHaveBeenCalled();
         const current = observe(h.control.initialize());

@@ -5,24 +5,12 @@ description: Count Plugin SDK consumers across live ClawHub releases and bundled
 
 # Plugin SDK impact
 
-Combine current ClawHub inventories with a source scan of every bundled OpenClaw
-plugin, including plugins absent from ClawHub, to inform compatibility decisions.
-Static usage identifies dependencies; it does not prove execution or reliance on a
-particular behavior. Keep the approval and deprecation rules in
-[the SDK boundary guide](../../../src/plugin-sdk/AGENTS.md) authoritative.
+Compare current ClawHub releases and all bundled plugins. Static references show dependencies, not execution. Follow [SDK approval and deprecation rules](../../../src/plugin-sdk/AGENTS.md).
 
 ## Investigate
 
-1. Identify every affected public surface from source, including alternate SDK
-   exports and runtime paths. Verify spelling against the definition and known
-   callers; an incorrect key can return a convincing zero. Trace grouped facades,
-   SDK helpers, and registration readers as well: a flat alias can have zero direct
-   plugin calls while implementing a supported grouped method.
-2. Obtain a complete, current bundled inventory. Read the [bundled scan procedure](references/bundled-scan.md)
-   before creating or reusing a report. Reuse only a completed report for unchanged
-   checkout source; failed, timed-out, interrupted, and missing-entrypoint analyses
-   remain coverage gaps.
-
+1. Verify every key against definitions and callers. Trace alternate exports, runtime paths, facades, SDK helpers and registration readers. A flat alias with no direct calls can still implement a grouped method.
+2. Follow the [bundled scan procedure](references/bundled-scan.md) before generating or reusing an inventory.
 3. Query each canonical key with both sources:
 
    ```sh
@@ -34,26 +22,11 @@ particular behavior. Keep the approval and deprecation rules in
    [query windows and complete output](references/querying.md). Date filters apply
    only to public releases; report bundled source separately and unfiltered.
 
-4. Inspect matched evidence against the proposed change. A method call may not use
-   the behavior being changed. Type-only consumers still matter for type/export
-   removal. Query related members separately; a module import does not prove use
-   of every export. Repeated references in a plugin count as one consumer.
-   Mixed references count in both runtime and type totals.
-5. For a usage-count question, report the key, query time, exact release window
-   (if requested), ClawHub and bundled counts, their combined count, bundled commit,
-   and both coverage gaps. Top-level `distinctPlugins` and `coverage` remain
-   ClawHub-only; `bundled` describes source results; `combined` merges exact package
-   identities once. Some bundled plugins have no package name: when they could
-   overlap public matches, `combined.distinctPlugins` is null and
-   `distinctPluginBounds` reports the possible range. `observedPluginIdentities`
-   counts source identities before that uncertain overlap. Report the range,
-   not its upper bound as an exact count. Different names remain distinct; never
-   guess aliases from display names. Missing bundled evidence makes combined
-   impact unavailable.
-   For a proposed SDK change, also report matched evidence, indirect callers,
-   and your compatibility recommendation. Finish change investigations with the maintainer's decision:
-   preserve behavior, deprecate with migration, or proceed under existing policy.
-   Never infer permission from the count.
+4. Inspect evidence per member. An import does not prove export use. A call may not exercise the changed behavior. Count a plugin once, mixed references in both runtime and type totals. Include type-only matches for type/export removal.
+5. Report key, query time, exact requested window, bundled commit, both counts and gaps, and combined impact:
+   - `distinctPlugins` and `coverage` cover ClawHub only. `bundled` covers source. `combined` deduplicates exact package names, never display aliases.
+   - Unnamed bundled plugins may overlap. When `combined.distinctPlugins` is null, give `distinctPluginBounds`, not its upper bound. `observedPluginIdentities` counts before uncertain overlap. Missing bundled evidence means no combined estimate.
+6. For changes, include examples, indirect callers, compatibility advice and the maintainer decision: preserve, deprecate with migration or proceed under policy. Counts never authorize changes.
 
 ## Canonical keys
 
@@ -83,15 +56,6 @@ Per-plugin inspection is available at
 | Empty corpus                                                    | No eligible plugins were observed; this provides no ecosystem assurance.                                                                                                                             |
 | Unavailable endpoint, malformed result, or incomplete traversal | Impact is unknown. Preserve the error and use local evidence; never substitute zero.                                                                                                                 |
 
-Coverage is tied to current release/artifact and analysis versions. Eligible
-ClawHub reports have `inputKind: "artifact"`; bundled reports use `"source"`. A
-source-checkout benchmark cannot establish what a published package contains. Source-only type references still matter for
-SDK type and export removal; preserve the source of each match. An old scan
-timestamp alone does not make an immutable artifact stale. Evidence is sampled;
-each scan reports its evidence/unknown limits. Pages are live reads, not one
-snapshot: rerun if releases or visibility change during the investigation. The
-helper flags changes it observes but cannot establish a transaction-wide snapshot.
+Check release, artifact and analysis versions. Preserve each match’s provenance: ClawHub `inputKind: "artifact"` or bundled `"source"`. A checkout cannot prove package contents. An old scan date alone does not invalidate immutable artifacts. Note sampling and unknown limits. Pages are live, not a snapshot. Rerun after release or visibility changes even if the helper missed them.
 
-Do not dismiss a security issue just because no consumers were observed. Describe
-how usage evidence affects compatibility risk; security and SDK owners still
-decide the fix and any exception to the normal migration window.
+Zero consumers cannot dismiss a security issue. SDK and security owners decide the fix and migration exceptions.

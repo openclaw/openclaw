@@ -1114,7 +1114,8 @@ it does not impose a history cutoff. Individual oversized events retain bounded
 byte slicing.
 
 The engine boundary publishes Node.js `diagnostics_channel` events on
-`openclaw.database.statement` and `openclaw.database.request`. Subscriptions are
+`openclaw.database.statement`, `openclaw.database.slow_statement`, and
+`openclaw.database.request`. Subscriptions are
 isolate-local: statement events are emitted in the database worker, and request
 events on the host. Subscribe in each process or worker you want to measure:
 
@@ -1135,9 +1136,14 @@ Both include `engine` (`"sqlite"` or `"postgres"`),
 also include normalized `sql` with literals redacted; neither event includes
 bindings. Request events count the worker boundary separately from the statements
 that the request executes. This lets census tools compare both engines without
-inferring them from SQL. Outside the scoped deletion diagnostic below, when no
-subscriber is present, the boundary skips timing, SQL normalization, and event
-construction.
+inferring them from SQL. Statement execution measures elapsed time for both
+engines (including SQLite iterators) so any statement at or above 100 ms logs a
+`slow database statement` warning with `engine`, the 16-character SHA-256 `id`,
+`operation`, `durationMs`, optional `rows`/`changes`, `outcome`, `threadId`, and
+`isMainThread` (omitting SQL text and bindings), and publishes the redacted SQL
+preview to `openclaw.database.slow_statement` when subscribed. Below 100 ms with
+no subscriber, SQL normalization and event construction are skipped. Request
+events still skip timing and event construction when unsubscribed.
 
 Slow `session.lifecycle.delete` transaction warnings additionally split legacy
 `sqlMs` into `statementExecutionMs` and `callbackOtherMs`. Statement execution includes

@@ -22,11 +22,6 @@ export const waitClockFixture = {
   trailingNarration: "Waiting quietly for the review session to finish before replying again.",
 };
 
-/**
- * reply: the update turn answers with ordinary assistant text after already_pending.
- * message-tool: it sends its visible reply with message(final: false), then yields; any
- * trailing text the model writes after already_pending is narration, not a reply.
- */
 export type WaitClockUpdateVia = "reply" | "message-tool";
 
 export async function createWaitClockInstance(
@@ -44,7 +39,6 @@ export async function createWaitClockInstance(
     apiKey: "synthetic-wait-fixture-key",
     baseUrl: "http://127.0.0.1:" + port + "/v1",
     models: ["parent", "child"].map((id) => ({ id, name: id })),
-    // Admission below requires built artifacts; never let the helper rebuild during proof.
     entrypoint: ["dist/index.js"],
     config: {
       update: { checkOnStart: false },
@@ -59,7 +53,6 @@ export async function createWaitClockInstance(
 
 type ProviderInput = { type?: string; name?: string; call_id?: string; output?: string };
 function toolOutput(input: ProviderInput[] | undefined, toolName: string) {
-  // Responses replay normalizes tool-call IDs; match the actual emitted call, not our wire ID.
   const call = input?.findLast((item) => item.type === "function_call" && item.name === toolName);
   expect(call?.call_id, "the real transcript must retain the tool call").toBeTruthy();
   const output = input?.findLast(
@@ -87,7 +80,6 @@ function writeReply(response: ServerResponse, text: string, id: string) {
   });
 }
 
-/** Model transport only: the Gateway executes all tools and owns the native child registry. */
 export async function startWaitClockProvider(options: { updateVia?: WaitClockUpdateVia } = {}) {
   const updateVia = options.updateVia ?? "reply";
   const childStarted = createDeferred();
@@ -117,14 +109,13 @@ export async function startWaitClockProvider(options: { updateVia?: WaitClockUpd
             JSON.parse((await buffer(request)).toString("utf8"));
           if (body.model === "child") {
             if (childReleased && updateVia === "message-tool") {
-              // A message-tool-only child may take one more model turn after its held reply.
               writeReply(response, waitClockFixture.childReply, "child_followup");
               return;
             }
             expect(childResponse, "the child must not retry while held").toBeUndefined();
             childResponse = response;
             childStarted.resolve();
-            return; // Release only after both real-browser waiting captures.
+            return;
           }
           expect(body.model).toBe("parent");
           const step = parentRequests++;
@@ -161,7 +152,6 @@ export async function startWaitClockProvider(options: { updateVia?: WaitClockUpd
               writeToolCall(response, "sessions_yield", {});
             }
           } else if (step === 3 && updateVia === "message-tool") {
-            // The message tool returns its human-readable delivery receipt, not JSON.
             expect(toolOutput(body.input, "message")).toMatch(/^Sent\b/u);
             receipts.push({ step, tool: "message", result: { status: "sent" } });
             expect(childReleased).toBe(false);
@@ -169,11 +159,9 @@ export async function startWaitClockProvider(options: { updateVia?: WaitClockUpd
           } else if (step === 3 || (step === 4 && updateVia === "message-tool" && !childReleased)) {
             const result = toolResult(body.input, "sessions_yield");
             receipts.push({ step, tool: "sessions_yield", result });
-            // Never manufacture already_pending: this must come from the real registry/tool owner.
             expect(result.status).toBe("already_pending");
             expect(result.pendingChildren).toHaveLength(1);
             if (updateVia === "message-tool") {
-              // Reached only when the runtime keeps the turn open after the delivered reply.
               trailingNarrationRequests += 1;
               writeReply(response, waitClockFixture.trailingNarration, "narration");
             } else {

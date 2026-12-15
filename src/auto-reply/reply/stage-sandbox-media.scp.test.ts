@@ -100,10 +100,6 @@ function remoteStageParams(state: OpenClawTestState, abortSignal?: AbortSignal) 
 const INSTALLED_REMOTE_PATH = "/installed/attachments/report.txt";
 const INSTALLED_OWNER_PLUGIN_ID = "imessage";
 
-/**
- * Builds a staging request whose only channel media contract is an official
- * plugin installed outside the bundled tree.
- */
 async function installedOwnerStageParams(params: {
   state: OpenClawTestState;
   plugins?: OpenClawConfig["plugins"];
@@ -145,10 +141,6 @@ async function installedOwnerStageParams(params: {
   };
 }
 
-/**
- * Runs a scenario against an empty bundled plugin tree so the installed owner is
- * the only place a channel media contract can come from.
- */
 async function withEmptyBundledPlugins(
   state: OpenClawTestState,
   run: () => Promise<void>,
@@ -165,7 +157,6 @@ async function withEmptyBundledPlugins(
   );
 }
 
-/** Publishes the installed official owner that the staging path reads from. */
 function publishInstalledOwnerSnapshot(cfg: OpenClawConfig, pluginDir: string): void {
   const snapshot = createPluginMetadataSnapshotFixture({
     plugins: [
@@ -366,7 +357,6 @@ describe("stageSandboxMedia SCP", () => {
     await withOpenClawTestState({ label: "scp-stderr" }, async (state) => {
       const params = remoteStageParams(state);
       const before = structuredClone([params.ctx, params.sessionCtx]);
-      // The retained window starts on the emoji's low surrogate.
       const stderr = "n".repeat(99) + "🤖" + "n".repeat(SCP_STDERR_TAIL_CHARS - 5) + "fail";
       const runScp = vi
         .spyOn(processExec, "runCommandWithTimeout")
@@ -570,7 +560,6 @@ describe("stageSandboxMedia SCP", () => {
       );
 
       expect(resolver).toHaveBeenCalledWith(alias);
-      // Disk staging may already be complete; cancellation forbids publishing its facts.
       const stagedFiles = (await listDirectoryTreeStrict(state.workspaceDir)).map(
         (walkEntry) => walkEntry.relativePath,
       );
@@ -662,7 +651,6 @@ describe("stageSandboxMedia SCP", () => {
             let exitedBeforeCleanup: boolean[] = [];
             let temporaryDirectoryRemoved = false;
             try {
-              // Readiness follows the descendant's signal handlers, not a wall-clock startup budget.
               expect(
                 await Promise.race([
                   ready.promise,
@@ -682,7 +670,6 @@ describe("stageSandboxMedia SCP", () => {
               exitedBeforeCleanup = [parentPid, descendantPid].map((pid) => !isPidAlive(pid));
             } finally {
               signal.removeEventListener("abort", onTestAbort);
-              // Stop any late attempt, then drain the owner before removing its fixture.
               await fs.writeFile(cleanupPath, "cleanup");
               for (const [index, result] of spawn.mock.results.entries()) {
                 if (spawn.mock.calls[index]?.[0][0] === "scp" && result.type === "return") {

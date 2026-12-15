@@ -1,4 +1,3 @@
-// Replies get the delivering Telegram account's formatting contract once.
 import path from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import * as embeddedAgent from "../../agents/embedded-agent.js";

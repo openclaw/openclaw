@@ -37,7 +37,6 @@ describe.each([false, true])("chat run activity (recovery ready: %s)", (recovery
       name: "does not make a completed parent wait merely because children are active",
       selectedKey: "agent:main:main",
       parentActive: false,
-      // Until its own child query answers, preserve the generic recovery status.
       expectWorking: false,
     },
     {
@@ -91,7 +90,6 @@ describe.each([false, true])("chat run activity (recovery ready: %s)", (recovery
     pane.render();
 
     const container = createApplicationContextProvider(context);
-    // Exercise the cold transcript's task yield without depending on machine load.
     let renderTime = performance.now();
     const renderClock = vi.spyOn(performance, "now").mockImplementation(() => (renderTime += 20));
     renderChatPropsInto(container, expectDefined(pane.chatProps, "chat props"), context);
@@ -277,7 +275,6 @@ describe("resumed handoff list", () => {
     state.sessionsResult = sessionsResult([parent]);
     pane.render();
     const container = createApplicationContextProvider(context);
-    // Each draw passes the same transcript, so only the roster can refresh the row.
     const draw = async (row: GatewaySessionRow, session = parent) => {
       const props = { selectedSession: session, messages, subagentSessions: [row] };
       const chatProps = expectDefined(pane.chatProps, "chat props");

@@ -66,7 +66,6 @@ it.each([
     inputImages,
     count,
   });
-  // LiteLLM rejects JSON edits; single and multiple uploads use different part names.
   expect(postJsonRequestMock).not.toHaveBeenCalled();
   const request = mockObjectArg(postMultipartRequestMock);
   expect(request.url).toBe("http://localhost:4000/images/edits");

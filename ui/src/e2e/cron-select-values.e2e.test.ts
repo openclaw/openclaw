@@ -213,7 +213,7 @@ suite.define(() => {
         await page.goto(`${suite.server.baseUrl}cron`);
         await editAutomation(page, job.id);
         await page.locator("#cron-name").fill("Renamed garden summary");
-        const recovery = "Choose an option before saving.";
+        const recovery = "Choose where to send results, or select “Don’t send”.";
         await page
           .locator(".cron-form-status")
           .getByRole("button", { name: `Send results: ${recovery}`, exact: true })
@@ -293,7 +293,6 @@ suite.define(() => {
       await sort.click();
       await sortMenu.locator('[data-value="asc"]').click();
       await page.getByRole("button", { name: "Sort Oldest first", exact: true }).waitFor();
-      // Leaving Activity and returning recreates the dropdown with the persisted non-first value.
       const newAutomation = page.locator(".sidebar-automations__new");
       await newAutomation.click();
       await page.locator("#cron-payload-text").waitFor({ state: "visible" });
@@ -306,12 +305,9 @@ suite.define(() => {
 
       const pickerValue = (selector: string) =>
         readPickerValue(page.locator(`openclaw-select-picker:has(${selector})`));
-      // Action leads the task settings under Advanced.
       await page.locator("details.cron-advanced > summary").click();
       const action = page.locator("#cron-payload-kind");
       await action.waitFor({ state: "visible" });
-      // Form defaults are agentTurn / isolated / minutes — none of which is
-      // the first option of its select; the rendered selection must agree.
       expect(await pickerValue("#cron-payload-kind")).toBe("agentTurn");
       expect(await pickerValue("#cron-session-target")).toBe("isolated");
       const unit = page.locator("openclaw-select-picker").filter({

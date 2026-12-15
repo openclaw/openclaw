@@ -307,7 +307,7 @@ approval for the replacement, both must approve, trusted first. Deferred
 requests preserve this order. If trusted review blocks the call or changes
 the arguments covered by the ordinary request, that request is cancelled and
 the call is blocked. Native relays that cannot apply the rewrite skip the
-ordinary prompt and refuse the call.
+first prompt and refuse the call.
 
 When trusted-policy approval completes inline, ordinary `before_tool_call`
 hooks receive an isolated copy of the approved parameters. Calls with unchanged

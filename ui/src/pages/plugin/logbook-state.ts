@@ -25,7 +25,6 @@ export function shiftDay(day: string, deltaDays: number): string {
 }
 
 export function createLogbook(initialClient: GatewayBrowserClient | null) {
-  // Request admission and selected-day custody must change before the next Solid flush.
   const state: LogbookUiState = {
     day: localDayKey(),
     status: null,
@@ -124,12 +123,10 @@ export function createLogbook(initialClient: GatewayBrowserClient | null) {
       if (timelineResult.status === "rejected") {
         throw timelineResult.reason;
       }
-      // A capture acknowledgement may be newer than this refresh, which also awaits the timeline.
       const status =
         state.status !== statusAtStart && state.status ? state.status : statusResult.value;
       const timeline = timelineResult.value;
       state.status = status;
-      // Follow the capture host's day until the user explicitly selects one.
       if (!dayPinned && status.today !== state.day) {
         resetDay(status.today);
         const todayTimeline = await current.request<LogbookTimelinePayload>("logbook.timeline", {
@@ -194,7 +191,6 @@ export function createLogbook(initialClient: GatewayBrowserClient | null) {
     const askDay = pending === "askLoading" ? dayLifetime : null;
     const isCurrent = () => client === current && (askDay === null || askDay === dayLifetime);
     state[pending] = true;
-    // Retrying this operation retires its failure, not an independent read or action error.
     if (errorOwner === pending) {
       setError(null, pending);
     }
@@ -222,7 +218,6 @@ export function createLogbook(initialClient: GatewayBrowserClient | null) {
   }
 
   const poll = useVisiblePoll(POLL_INTERVAL_MS, () => void refreshSilently());
-  // PluginPage remounts this model for each connection; abandoned renders must not poll.
   onSettled(() => {
     if (client) {
       poll.start();
@@ -280,7 +275,6 @@ export function createLogbook(initialClient: GatewayBrowserClient | null) {
           state.framePreviews.set(frameId, src);
           return src;
         } catch {
-          // Missing or pruned frames must not re-fetch on every render.
           if (client === current) {
             state.framePreviewFailed.add(frameId);
           }

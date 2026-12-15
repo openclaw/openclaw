@@ -304,7 +304,6 @@ export function normalizeAutomation(
     workspace: Object.hasOwn(record, "workspace")
       ? normalizeWorkspace(record.workspace, fallback.workspace)
       : fallback.workspace,
-    // Raw metadata preserves host-issued authority/state but cannot mint or widen either.
     workspaceAccess: fallback.workspaceAccess,
     maxRuntimeSeconds: Object.hasOwn(record, "maxRuntimeSeconds")
       ? normalizePositiveInteger(record.maxRuntimeSeconds, "max runtime seconds")
@@ -319,7 +318,6 @@ export function normalizeAutomation(
     lastDispatchAt: timestamp("lastDispatchAt") || undefined,
     launch: options.launch ?? fallback.launch,
   };
-  // Legacy imports can retain empty workspace or authority objects.
   for (const [key, entry] of Object.entries(next)) {
     if (!entry || (typeof entry === "object" && Object.keys(entry).length === 0)) {
       Reflect.deleteProperty(next, key);
@@ -394,7 +392,6 @@ function normalizeComment(
   stored?: readonly WorkboardComment[],
 ): WorkboardComment | null {
   const id = normalizeOptionalString(record.id);
-  // Lifecycle updates must preserve stored text; only new or edited bodies need validation.
   const body =
     stored?.find((comment) => comment.id === id && comment.body === record.body)?.body ??
     normalizeBoundedString(record.body, undefined, 2000, "comment body");
@@ -734,7 +731,6 @@ export function appendCompletionProof(
     throw new Error(`completion proof status does not match existing proof: ${proofId}`);
   }
   if (pending.status === "unknown") {
-    // Preserve the stored evidence identity and timestamp when resolving its status.
     entries[index] = { ...pending, status: completionProof.status };
   }
   return entries.slice(-MAX_CARD_PROOF);
@@ -770,10 +766,6 @@ export function normalizeMetadata(
   }
   const record = isRecord(value) ? value : {};
   const stale = isRecord(record.stale) ? record.stale : null;
-  // Archival is a transition owned by archive(), which appends the matching
-  // `archived` event. Callers that cannot produce that event (create) must not
-  // be able to declare it, or the card is excluded from dispatch from the
-  // instant it exists with an event log recording only `created`.
   const hasArchivedAt = Object.hasOwn(record, "archivedAt") && options.allowArchivedAt !== false;
   const hasStale = Object.hasOwn(record, "stale");
   const hasLifecycleStatusSourceUpdatedAt = Object.hasOwn(record, "lifecycleStatusSourceUpdatedAt");
@@ -882,7 +874,6 @@ export function normalizeExecution(record: unknown): WorkboardExecution | undefi
     return undefined;
   }
   const now = Date.now();
-  // Preserve historical labels as written; old hardcoded "codex" rows cannot be inferred safely.
   const engine = normalizeBoundedString(record.engine, undefined, 160, "execution engine");
   const model = normalizeBoundedString(record.model, undefined, 160, "execution model");
   const normalizedId = normalizeOptionalString(record.id);

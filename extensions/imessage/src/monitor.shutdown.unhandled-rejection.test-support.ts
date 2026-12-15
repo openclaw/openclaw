@@ -1,4 +1,3 @@
-// Imessage test support covers monitor.shutdown.unhandled rejection plugin behavior.
 import { describe, expect, it, vi } from "vitest";
 import { attachIMessageMonitorAbortHandler } from "./monitor/abort-handler.js";
 
@@ -30,7 +29,6 @@ describe("monitorIMessageProvider", () => {
         getSubscriptionId: () => subscriptionId,
       });
       abortController.abort();
-      // Give the event loop a turn to surface any unhandledRejection, if present.
       await new Promise<void>((resolve) => {
         setImmediate(resolve);
       });

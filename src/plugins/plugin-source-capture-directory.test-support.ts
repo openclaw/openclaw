@@ -17,7 +17,6 @@ export async function sweepPluginSourceCapturesForTest(stateDir: string): Promis
   }
 }
 
-/** Inject a physical failure into the real standalone reclaim process. */
 export function interceptPluginCaptureReclamation(preload: string, onReply?: () => void) {
   const original = command.runCommandBuffersWithTimeout;
   return vi.spyOn(command, "runCommandBuffersWithTimeout").mockImplementation((argv, options) => {

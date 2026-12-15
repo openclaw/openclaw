@@ -115,7 +115,6 @@ function main() {
   }
 }
 
-/** Test-facing parser helpers for budget validation. */
 export const testing = {
   collectPerfReportStats,
   parseArgs,

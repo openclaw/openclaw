@@ -18,7 +18,6 @@ export function subscribeSubagentRunChanges(
   return registerListener(listeners[phase], listener);
 }
 
-/** Read projections reuse registry facts until an owner publishes a mutation. */
 export function getSubagentRegistryPublicationRevision(): number {
   return revision;
 }
@@ -28,7 +27,6 @@ export function publishSubagentRunChanges(
   runIds?: readonly string[],
   source: "memory" | "persistence" = "memory",
 ): void {
-  // Synchronous session observers may read the registry before publication returns.
   revision++;
   const event = { runIds, sessionKeys: keys };
   for (const listener of listeners.projection) {
@@ -43,7 +41,6 @@ export function publishSubagentRunChanges(
     }
   }
   if (source === "persistence") {
-    // Best-effort persistence still wakes readers; observer failures cannot undo it.
     notifyListeners(listeners.persistence, event);
   }
 }

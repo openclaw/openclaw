@@ -48,7 +48,6 @@ describe("Tencent config compatibility", () => {
   });
 
   it("backfills the allowlist without touching a working hy3 primary", () => {
-    // Hy4 needs different API-key model access, so migration must preserve Hy3.
     const model = { primary: HY3 };
     const models = { [HY3]: { alias: "Custom Hy3" }, [HY3_PREVIEW]: DEFAULT_MODELS[HY3_PREVIEW] };
     const result = migrateDefaults(configWith({ model, models }));

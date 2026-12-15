@@ -56,7 +56,6 @@ function createFixture(request: Parameters<typeof createTestGatewayClient>[0]) {
     void actions.onSelectFile("AGENTS.md");
     const previous = state.agentFileRead;
     const refreshing = files.load("main", true);
-    // The fixture inventory settles before the panel admits its content read.
     await Promise.resolve();
     const read = state.agentFileRead;
     if (!read || read === previous) {
@@ -445,6 +444,39 @@ describe("agent file requests", () => {
     expect(agentFileValues(state, "content")).toEqual({ "AGENTS.md": "submitted" });
     expect(agentFileValues(state, "draft")).toEqual({ "AGENTS.md": "typed while saving" });
     expect(state.agentFileSaving).toBe(false);
+  });
+
+  it.each(["success", "refusal"])("keeps edits during conflict Reload %s", async (outcome) => {
+    const reload = createDeferred<AgentsFilesGetResult>();
+    const request = vi
+      .fn()
+      .mockResolvedValueOnce(fileResult("original", loadedHash))
+      .mockRejectedValueOnce(conflict())
+      .mockReturnValueOnce(reload.promise)
+      .mockRejectedValueOnce(conflict());
+    const { state, actions, editor } = createFixture(request);
+    const resolved = vi.fn();
+    await actions.onSelectFile("AGENTS.md");
+    actions.onFileDraftChange("AGENTS.md", operatorDraft);
+    await actions.onFileSave("AGENTS.md");
+
+    const pending = actions.onFileReload("AGENTS.md", resolved);
+    actions.onFileDraftChange("AGENTS.md", "Hello");
+    if (outcome === "refusal") {
+      reload.reject(new GatewayRequestError({ code: "UNAVAILABLE", message: "Reload refused" }));
+    } else {
+      reload.resolve({ ...fileResult(appended, currentHash), workspace: "other" });
+    }
+    await pending;
+
+    if (outcome === "refusal") {
+      expect(await state.agentFileOutcome).toEqual({ error: "Reload refused" });
+    }
+    expect(editor()?.draft).toBe("Hello");
+    expect(state.agentFileConflict).toBe("AGENTS.md");
+    expect(resolved).not.toHaveBeenCalled();
+    await actions.onFileSave("AGENTS.md");
+    expect(request.mock.calls[3]).toEqual(setCall("Hello"));
   });
 
   it.each([

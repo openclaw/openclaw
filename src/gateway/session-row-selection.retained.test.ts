@@ -7,7 +7,7 @@ import { createSessionIdentityProjection } from "./session-identity-projection.j
 import { getSessionListBaseMiss } from "./session-list-diagnostics.js";
 import * as listFilters from "./session-list-filters.js";
 import type { SessionListFilteredEntries } from "./session-list-filters.js";
-import { SessionListViewCache } from "./session-list-view-cache.js";
+import { SessionListViewCache, type SessionListPartitionStore } from "./session-list-view-cache.js";
 import { shareSidebarSessionRows } from "./session-row-presentation.js";
 import {
   create as createRow,
@@ -104,7 +104,7 @@ function fixture() {
   const select = (
     owner: ReturnType<typeof create>,
     opts: SessionsListParams,
-    retained?: Map<object, SessionListFilteredEntries>,
+    retained?: SessionListPartitionStore,
   ) => {
     const selected = owner.read(opts.sortBy ?? "updatedAt");
     return selectSessionEntries({
@@ -232,7 +232,6 @@ it("keeps sidebar baselines when fixed query partitions advance through many rev
     const initialBytes = queries.map((opts) => read(opts).bytes);
     const partitions = state.selection.read().partitions!.filter((part) => part.entries.size);
     const keys = partitions.map((partition) => partition.entries.keys().next().value!);
-    // Keep old revision tokens live: pruning must follow the owner, never collection.
     const oldRevisions: object[] = [];
     for (let round = 0; round < 32; round++) {
       for (const [index, key] of keys.entries()) {
@@ -276,7 +275,6 @@ it("keeps concurrent audience baselines under a daytime roster's selection press
     });
   }
   const queries = new Map<string, SessionsListParams>();
-  // Seventy connections share 22 audiences; equal audience/query keys share a view.
   for (let connection = 0; connection < 70; connection++) {
     for (const sortBy of ["updatedAt", "lastInteractionAt", "activity"] as const) {
       queries.set(`${connection % 22}:${sortBy}`, { sortBy, archived: "all", limit: 200 });
@@ -605,5 +603,53 @@ it.for([0x12e7, 0x4b91])("matches fresh selection after seeded write sequences (
       state.put(key, { ...entry, ...patches[operation - 1] });
     }
     check();
+  }
+});
+
+it("reuses retained partitions for includePeople without involvingProfileId", () => {
+  const state = fixture();
+  for (let index = 0; index < 1024; index++) {
+    state.put(`agent:main:people-${index}`, {
+      sessionId: `people-${index}`,
+      updatedAt: now + index,
+      createdActor: { type: "human", source: "profile", id: index % 3 === 0 ? "bob" : "ada" },
+      participants: index % 5 === 0 ? [{ identity: { type: "profile", id: "bob" } }] : undefined,
+    });
+  }
+  const opts: SessionsListParams = { limit: 10, includePeople: true };
+  const retained = new Map<object, SessionListFilteredEntries>();
+  const filterSpy = vi.spyOn(listFilters, "filterSessionEntries");
+  try {
+    const first = state.select(state.selection, opts, retained);
+    const baseline = state.select(state.fresh(), opts);
+    expect(first).toEqual(baseline);
+    expect(retained.size).toBeGreaterThan(1);
+
+    filterSpy.mockClear();
+    const second = state.select(state.selection, opts, retained);
+    expect(filterSpy).toHaveBeenCalledTimes(0);
+    expect(second).toEqual(baseline);
+
+    state.put("agent:main:people-7", {
+      sessionId: "people-7",
+      updatedAt: now + 5_000,
+      createdActor: { type: "human", source: "profile", id: "bob" },
+      participants: [
+        { identity: { type: "legacy", actorType: "human", source: null, id: "legacy-1" } },
+      ],
+    });
+    filterSpy.mockClear();
+    const afterMutation = state.select(state.selection, opts, retained);
+    expect(filterSpy).toHaveBeenCalledTimes(1);
+    expect(afterMutation.peopleIncomplete).toBe(true);
+    expect(afterMutation).toEqual(state.select(state.fresh(), opts));
+
+    const emptyRetained = new Map<object, SessionListFilteredEntries>();
+    const emptyOpts: SessionsListParams = { archived: true, limit: 10, includePeople: true };
+    expect(state.select(state.selection, emptyOpts, emptyRetained)).toEqual(
+      state.select(state.fresh(), emptyOpts),
+    );
+  } finally {
+    filterSpy.mockRestore();
   }
 });

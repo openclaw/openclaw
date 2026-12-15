@@ -3,10 +3,6 @@ import {
   type AssistantDisplayContentBlock,
 } from "./chat-assistant-content.js";
 
-/**
- * Delivered text blocks carrying the authored caption. A native CLI mirror's block may
- * start with earlier narration, and delivery may append the usage footer after it.
- */
 export function findAssistantCaptionBlocks(params: {
   content: AssistantDisplayContentBlock[];
   caption: string;
@@ -32,7 +28,6 @@ export function findAssistantCaptionBlocks(params: {
   return { blocks, usage };
 }
 
-/** Keeps a consumed usage footer under the rebuilt caption. */
 export function appendCaptionUsage(content: AssistantDisplayContentBlock[], usage: string) {
   const index = usage
     ? content.findLastIndex((block) => block.type === "text" && typeof block.text === "string")

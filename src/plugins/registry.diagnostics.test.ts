@@ -252,7 +252,6 @@ describe("plugin registration diagnostics", () => {
     const { record, api: ownerApi } = createPlugin("owner");
     let captured: OpenClawPluginApi | undefined;
     let coercions = 0;
-    // Exercise the existing unknown-hook path for untyped plugin input, not host-record accessors.
     const hookName = {
       toString() {
         coercions += 1;

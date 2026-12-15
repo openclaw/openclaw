@@ -217,7 +217,6 @@ it
     ).finally(scopeReleased);
     void inner?.catch(() => {});
     void command.catch(() => {});
-    // Observe transport delivery independently; no synthetic output or wall-clock wait.
     const transportReady = fixture
       .remote()
       .child.ready()

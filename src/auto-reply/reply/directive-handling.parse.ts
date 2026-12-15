@@ -26,10 +26,8 @@ const REPLY_DIRECTIVE_COMMANDS = {
 } as const;
 const SESSION_DIRECTIVE_ENTRIES = Object.entries(REPLY_DIRECTIVE_COMMANDS);
 
-/** Canonical command-registry keys that share the session-directive execution pipeline. */
 type ReplyDirectiveCommand = keyof typeof REPLY_DIRECTIVE_COMMANDS;
 
-/** Resolves a registered command key without inferring directive ownership from slash text. */
 export function resolveReplyDirectiveCommand(
   commandKey: string | undefined,
 ): ReplyDirectiveCommand | undefined {
@@ -38,7 +36,6 @@ export function resolveReplyDirectiveCommand(
     : undefined;
 }
 
-/** Shares the server's directive/prose boundary with browser command admission. */
 export function isModelIndependentDirectiveCommand(
   name: ReplyDirectiveCommand,
   args: string,
@@ -49,7 +46,6 @@ export function isModelIndependentDirectiveCommand(
   return directives.command !== undefined || directives.cleaned.trim() === "";
 }
 
-/** Parses supported inline directives in the same order they are stripped from text. */
 export function parseInlineSessionDirectives(
   body: string,
   options?: {
@@ -61,8 +57,6 @@ export function parseInlineSessionDirectives(
   },
 ) {
   const invocation = options?.command;
-  // Inspect raw exec arguments before sibling directives can remove tokens and
-  // turn an invalid positional argument into a recognized option or state change.
   const textExec =
     invocation?.kind === "text" && invocation.name === "exec"
       ? extractExecDirective(body)
@@ -108,7 +102,6 @@ export function parseInlineSessionDirectives(
     }),
   );
   const queue = parseScopedDirective("queue", extractQueueDirective);
-  // Later directives see text cleaned by earlier directives; preserve that ordering.
   return {
     cleaned,
     ...(command && hasAnyDirective
@@ -175,10 +168,8 @@ export function parseInlineSessionDirectives(
   };
 }
 
-/** Parsed inline directives removed from a user message before agent execution. */
 export type InlineDirectives = ReturnType<typeof parseInlineSessionDirectives>;
 
-/** Status is an inline shortcut, not a session-setting directive. */
 export function hasSessionDirectives(
   directives: InlineDirectives,
   except?: ReplyDirectiveCommand,

@@ -18,15 +18,12 @@ import {
 } from "../../lib/update-compat-contract.mjs";
 import { readJson } from "./fixtures/common.mjs";
 
-// Frozen candidates predating the recorded inventory retain their original fixture contract.
 export const LEGACY_UPDATE_COMPAT_CHUNKS = [
   "shared-DTaQo6Hi.js",
   "shared-Y6bNiw2w.js",
   "shared-DFJEouXv.js",
 ];
 
-// Candidates through 2026.10.5-beta.1 packed their inventory; later candidates leave it
-// in the source tree, which this harness checkout carries as release tooling.
 const PACKED_UPDATE_COMPAT_INVENTORY = path.join("dist", "update-compat-inventory.json");
 const HARNESS_UPDATE_COMPAT_INVENTORY = fileURLToPath(
   new URL("../../lib/update-compat-inventory.json", import.meta.url),
@@ -81,7 +78,6 @@ export function inspectFirstHopSource(packageRoot, tarball, options = {}) {
   if (options.version && (!release || release.integrity !== integrity)) {
     throw new Error(`first-hop source integrity mismatch for ${options.version}`);
   }
-  // Verify recorded bytes before asking tar to read any package member.
   const manifest = JSON.parse(
     execFileSync("tar", ["-xOf", tarball, "package/package.json"], { encoding: "utf8" }),
   );
@@ -102,7 +98,6 @@ export function inspectFirstHopSource(packageRoot, tarball, options = {}) {
         entry.exports.includes("resolveNodeRunner"),
     ),
   );
-  // The original lane's published baseline predates the recorded inventory.
   const legacyMissingChunk =
     !release && manifest.version === "2026.8.2" ? "shared-Y6bNiw2w.js" : undefined;
   const expectedMissingChunk =
@@ -157,7 +152,6 @@ export function updateFixtureContentInventory(paths, update) {
     }
     throw error;
   }
-  // Change only fixture-authored members; unrelated corruption must remain detectable.
   writeJson(file, update(parsePackageDistContentInventory(content)));
 }
 
@@ -192,7 +186,6 @@ export function removeLegacyUpdateCompatChunks(packageRoot, expectedMissingChunk
       throw new Error("package fixture expected missing chunk has an invalid path");
     }
   }
-  // Harness records may name chunks this candidate never built; only its own bridges count.
   const bridges = recordedChunks.filter((name) => {
     const filePath = path.join(paths.root, "dist", name);
     return (
@@ -251,7 +244,6 @@ export function stampFixtureVersion(packageRoot, version) {
   const buildInfo = readJson(paths.buildInfo);
   packageJson.version = version;
   buildInfo.version = version;
-  // The unchanged compiled UI still carries the prepared artifact's opaque build ID.
   writeJson(paths.packageJson, packageJson);
   writeJson(paths.buildInfo, buildInfo);
   updateFixtureContentInventory(paths, (entries) => {
@@ -393,8 +385,6 @@ export function packUnsupportedAdmissionFixture(candidateTarball, outputTarball,
       }
       delete manifest.openclaw.updateAdmissionProtocol;
       writeJson(manifestPath, manifest);
-      // Frozen legacy updaters use the marker. The release-aware updater checks
-      // for candidate-side command modules instead and refuses this target.
       const paths = resolveFixturePaths(root);
       const removed = new Set();
       for (const file of fs.readdirSync(path.join(root, "dist"))) {
@@ -418,10 +408,6 @@ export function packUnsupportedAdmissionFixture(candidateTarball, outputTarball,
   };
 }
 
-/**
- * A future plugin package. `targetVersion`, when given, is the core version it is served beside;
- * otherwise the plugin's own release is advanced, which matches only a core cut from that release.
- */
 export function packFuturePluginFixture(
   candidateTarball,
   outputTarball,
@@ -508,8 +494,6 @@ function main() {
     "future-tarball": packFutureUpdateFixture,
     "unsupported-admission-tarball": packUnsupportedAdmissionFixture,
     "future-plugin-tarball": packFuturePluginFixture,
-    // The v2026.9.7 extended-stable survivor calls this mode against trusted tooling.
-    // Retire the alias with that frozen lane, retaining its Codex-only identity check.
     "future-runtime-tarball": (source, output, fixtureSequence) =>
       packFuturePluginFixture(source, output, fixtureSequence, "@openclaw/codex"),
   };

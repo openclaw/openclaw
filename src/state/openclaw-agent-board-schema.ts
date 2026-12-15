@@ -48,7 +48,6 @@ function normalizeBoardWidgetsCreateSql(sql: string): string {
     .trim();
 }
 
-/** Repair the v14 board constraint inside the caller's schema/write transaction. */
 export function ensureOpenClawAgentBoardSchemaInTransaction(db: EngineConnection): void {
   if (!db.isTransaction) {
     throw new Error("board schema ensure requires an active transaction");
