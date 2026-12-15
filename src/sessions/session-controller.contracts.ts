@@ -546,6 +546,7 @@ export type SessionControllerInput = {
   reject?: (error: unknown) => void;
   task?: (claim: SessionControllerMailboxClaim) => void;
   taskTurnKind?: SessionControllerTurnKind;
+  resolvingControl?: "concurrent" | "serialized" | false;
   mutation?: Mutation;
   withdrawalHolds: number;
   retirementRequested?: boolean;
