@@ -160,7 +160,7 @@ export function registerAutofill(api: OpenClawPluginApi, resolveConfig: () => un
         if (!owner || owner.signal.aborted) {
           throw new AutofillError("operationFailed");
         }
-        const openedAt = autofillClock.now();
+        const openedAt = service.recordApprovalClick(input.requestId, authority);
         const resume = await notifier.capture(target);
         authority.assertCurrent();
         if (owner !== scheduler || owner.signal.aborted) {

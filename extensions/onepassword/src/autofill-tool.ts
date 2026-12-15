@@ -46,8 +46,6 @@ function connectSummary(): string {
 }
 
 const refusalGuidance: Partial<Record<string, string>> = {
-  rateLimitExceeded:
-    "Wait for the cooldown, then retry check_status for this same request. You do not need to reconnect.",
   reconnectRequired: "The connection ended. Connect 1Password again.",
   extensionNotReady: autofillBrowserGuidance,
   browserObserved:
@@ -66,7 +64,14 @@ export function createAutofillTool(
   cards: AutofillConnectCards,
 ): AnyAgentTool {
   const scope = JSON.stringify([context.sessionKey, context.sessionId]);
-  const outsideControlUi = context.messageChannel && context.messageChannel !== "webchat";
+  function card(view: "connect" | "approval", payload: Record<string, string>, summary: string) {
+    const result = inlineView(view, payload, { version: 1, summary });
+    const text =
+      view === "connect"
+        ? "Open this conversation in the OpenClaw Control UI to connect."
+        : "Open this conversation in the OpenClaw Control UI to approve in 1Password.";
+    return { ...result, content: [...result.content, { type: "text" as const, text }] };
+  }
   const authority: AutofillAuthority = {
     assertCurrent() {
       context.assertInvocationCurrent();
@@ -157,6 +162,7 @@ export function createAutofillTool(
     },
     async execute(_toolCallId, params, signal) {
       const invocation = { ...authority, signal };
+      let action: string | undefined;
       try {
         authority.assertCurrent();
         const parsed = toolInput.safeParse(params);
@@ -164,6 +170,7 @@ export function createAutofillTool(
           throw new AutofillError("invalidRequest");
         }
         const input = parsed.data;
+        action = input.action;
         switch (input.action) {
           case "connect": {
             const { sessionId } = input;
@@ -175,18 +182,7 @@ export function createAutofillTool(
             const session = await service.connect(invocation);
             authority.assertCurrent();
             cards.track(session.sessionId, scope);
-            return inlineView(
-              "connect",
-              { sessionId: session.sessionId },
-              {
-                version: 1,
-                summary:
-                  connectSummary() +
-                  (outsideControlUi
-                    ? " Open this conversation in the OpenClaw Control UI to connect."
-                    : ""),
-              },
-            );
+            return card("connect", { sessionId: session.sessionId }, connectSummary());
           }
           case "disconnect":
             return jsonResult(await service.disconnect(invocation));
@@ -195,18 +191,7 @@ export function createAutofillTool(
           case "request_logins": {
             const request = await service.requestLogins(input.requests, scope, invocation);
             authority.assertCurrent();
-            return inlineView(
-              "approval",
-              { requestId: request.requestId },
-              {
-                version: 1,
-                summary:
-                  approvalSummary(request) +
-                  (outsideControlUi
-                    ? " Open this conversation in the OpenClaw Control UI to approve in 1Password."
-                    : ""),
-              },
-            );
+            return card("approval", { requestId: request.requestId }, approvalSummary(request));
           }
           case "check_status":
             return jsonResult(
@@ -233,6 +218,15 @@ export function createAutofillTool(
       } catch (error) {
         // Do not serialize arbitrary exceptions, adapter messages, or validation inputs.
         const code = error instanceof AutofillError ? error.code : "operationFailed";
+        if (code === "rateLimitExceeded") {
+          const guidance =
+            action === "check_status"
+              ? "Wait for the cooldown, then retry check_status for this same request. You do not need to reconnect."
+              : action === "fill"
+                ? "Wait for the cooldown before retrying this fill with the same request and entry."
+                : "Wait for the cooldown before retrying the same operation.";
+          return jsonResult({ state: "error", code, guidance });
+        }
         return jsonResult({
           state: "error",
           code,

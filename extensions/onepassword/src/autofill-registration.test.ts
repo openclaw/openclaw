@@ -195,6 +195,7 @@ it("starts a single service-owned checker from the click with retained authority
     appLink: "onepassword://synthetic-private",
     expiresAt: 600_000,
   });
+  vi.spyOn(AutofillService.prototype, "recordApprovalClick").mockReturnValue(1000);
   const opened = vi.spyOn(AutofillService.prototype, "noteApprovalOpened").mockResolvedValue();
   const checker = vi.spyOn(AutofillService.prototype, "checkStatus").mockResolvedValue({
     state: "resolved",

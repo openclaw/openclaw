@@ -879,3 +879,20 @@ it("keeps the connection cooldown on repeated consent", async () => {
   await s.connect();
   expect((await s.connections.lookup(path))?.statusNotBefore).toBe(before?.statusNotBefore);
 });
+
+it("keeps the first click deadline across interrupted admission", async () => {
+  const s = setup();
+  await s.connect();
+  await s.service.requestLogins(input, "chat", authority);
+  expect(s.service.recordApprovalClick("request", authority)).toBe(0);
+  s.advance(90_000);
+  await s.service.noteApprovalOpened(
+    "request",
+    "chat",
+    authority,
+    s.service.recordApprovalClick("request", authority),
+  );
+  expect(await s.service.approval("request", "chat", authority)).toMatchObject({
+    deadline: 120_000,
+  });
+});

@@ -506,6 +506,11 @@ export class AutofillService {
     return this.approvalLinks.snapshot(record);
   }
 
+  recordApprovalClick(id: string, authority: AutofillAuthority): number {
+    this.assertCurrent(authority);
+    return this.approvalLinks.firstClick(id);
+  }
+
   /** Persist the explicit button click before admitting a service-owned checker. */
   async noteApprovalOpened(
     id: string,

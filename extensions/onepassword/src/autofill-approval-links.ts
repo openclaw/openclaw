@@ -4,7 +4,10 @@ import type { AutofillClock } from "./autofill-poll.js";
 
 /** Ephemeral private-link custody, never persisted with the durable request reference. */
 export class AutofillApprovalLinks {
-  private readonly links = new Map<string, { appLink: string; expiresAt: number }>();
+  private readonly links = new Map<
+    string,
+    { appLink: string; expiresAt: number; firstClick?: number }
+  >();
 
   constructor(private readonly clock: Pick<AutofillClock, "now">) {}
 
@@ -15,6 +18,14 @@ export class AutofillApprovalLinks {
       this.links.delete(this.links.keys().next().value!);
     }
     this.links.set(id, { appLink, expiresAt: this.clock.now() + 600_000 });
+  }
+
+  firstClick(id: string): number {
+    const link = this.links.get(id);
+    if (!link) {
+      throw new Error("Approval link unavailable");
+    }
+    return (link.firstClick ??= this.clock.now());
   }
 
   /** Retire a link when its connection, checker, or request is no longer usable. */
@@ -60,7 +71,8 @@ export class AutofillApprovalLinks {
     if (!link) {
       return { ...metadata, state: "unavailable" };
     }
-    const deadline = record.openedAt === undefined ? undefined : record.openedAt + 120_000;
+    const openedAt = record.openedAt ?? link.firstClick;
+    const deadline = openedAt === undefined ? undefined : openedAt + 120_000;
     if (record.pollingEnded || (deadline !== undefined && deadline <= this.clock.now())) {
       return { ...metadata, state: record.followUpUsed ? "checkExhausted" : "checkingStopped" };
     }
@@ -69,7 +81,7 @@ export class AutofillApprovalLinks {
       state: record.status.state,
       appLink: link.appLink,
       expiresAt: link.expiresAt,
-      ...(deadline !== undefined ? { openedAt: record.openedAt, deadline } : {}),
+      ...(record.openedAt !== undefined ? { openedAt: record.openedAt, deadline } : {}),
     };
   }
 }
