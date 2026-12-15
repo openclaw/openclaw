@@ -279,6 +279,75 @@ it("checks escaped Darwin descendants against current parent and group membershi
   ]);
 });
 
+it.each([
+  ["parent lookup", 1_900, 0, 100],
+  ["native validation", 1_900, 0, 100],
+  ["parent lookup", 2_000, 0, null],
+  ["native validation", 2_000, 0, null],
+  ["parent lookup", 1_999.5, 0, null],
+  ["parent lookup", 1_900, 100, 100],
+] as const)(
+  "shares Darwin discovery time with fallback after %s (%i + %i ms)",
+  (failure, elapsed, fallbackElapsed, expectedTimeout) => {
+    mockProcessPlatform("darwin");
+    const root = owner + 1;
+    const escaped = owner + 2;
+    const helper = owner + 3;
+    const unrelated = owner + 4;
+    let now = 0;
+    vi.spyOn(performance, "now").mockImplementation(() => now);
+    nativeDarwinCensus.mockImplementation(() => {
+      now = elapsed;
+      throw new Error("native validation failed");
+    });
+    census.mockImplementation((bin: string, args: string[]) => {
+      if (bin === "/bin/ps") {
+        now += fallbackElapsed;
+        return {
+          status: 0,
+          stdout: [
+            `${owner} 1 ${owner} S anchor`,
+            `${root} ${owner} ${owner} S node root`,
+            `${escaped} ${root} ${escaped} S node escaped`,
+            `${helper} ${owner} ${helper} S helper`,
+            `${unrelated} ${helper} ${unrelated} S unrelated`,
+          ].join("\n"),
+        };
+      }
+      if (args[1] === "-g") {
+        return { status: 0, stdout: `${owner}\n${root}` };
+      }
+      if (failure === "parent lookup") {
+        now = elapsed;
+        return { error: new Error("parent lookup failed") };
+      }
+      return args[2] === String(root)
+        ? { status: 0, stdout: String(escaped) }
+        : { status: 1, stdout: "" };
+    });
+
+    expect(findEscapedDescendants(root)).toEqual(
+      expectedTimeout !== null && elapsed + fallbackElapsed < 2_000
+        ? [{ pid: escaped, command: "node escaped" }]
+        : undefined,
+    );
+    const fallbackCalls = census.mock.calls.filter(([bin]) => bin === "/bin/ps");
+    expect(fallbackCalls.map((call) => call[2].timeout)).toEqual(
+      expectedTimeout === null ? [] : [expectedTimeout],
+    );
+  },
+);
+
+it("keeps unavailable Darwin descendants distinct from an empty owned group", () => {
+  mockProcessPlatform("darwin");
+  census.mockReturnValue({ error: new Error("process discovery unavailable") });
+  expect(findEscapedDescendants(owner + 1)).toBeUndefined();
+  census.mockReturnValue({ status: 0, stdout: "" });
+  expect(findEscapedDescendants(owner + 1)).toBeUndefined();
+  census.mockReturnValue({ status: 0, stdout: String(owner) });
+  expect(findEscapedDescendants(owner + 1)).toEqual([]);
+});
+
 it("preserves Linux command argument boundaries and process ancestry in command mode", () => {
   const argv = ["node", "/app with spaces/openclaw.mjs", "doctor", "--profile", "two words"];
   rows.set(owner, stat(owner, owner + 1, "S", unusualName, owner + 2));

@@ -451,7 +451,7 @@ function readLinuxProcessRow(pid: number): ProcessRow | undefined {
   }
 }
 
-function readProcessRows(): ProcessRow[] {
+function readProcessRows(timeoutMs = 1_000): ProcessRow[] {
   if (process.platform === "linux") {
     return readdirSync("/proc")
       .filter((name) => /^\d+$/.test(name))
@@ -459,7 +459,7 @@ function readProcessRows(): ProcessRow[] {
   }
   const listing = spawnSync("/bin/ps", ["-A", "-o", "pid=,ppid=,pgid=,stat=,command="], {
     encoding: "utf8",
-    timeout: 1_000,
+    timeout: timeoutMs,
     maxBuffer: 8 * 1024 * 1024,
   });
   if (listing.status !== 0 || listing.error) {
@@ -537,9 +537,8 @@ export function describeReleasedProcesses(
     : undefined;
 }
 
-function darwinDescendantRows(): ProcessRow[] | undefined {
-  const deadline = performance.now() + 2_000;
-  const group = darwinPids("-g", [process.pid], 1_000);
+function darwinDescendantRows(deadline: number): ProcessRow[] | undefined {
+  const group = darwinPids("-g", [process.pid], deadline - performance.now());
   if (!group?.includes(process.pid)) {
     return undefined;
   }
@@ -558,22 +557,45 @@ function darwinDescendantRows(): ProcessRow[] | undefined {
   if (seen.size === group.length) {
     return [];
   }
+  const remaining = Math.floor(deadline - performance.now());
+  if (remaining < 1) {
+    return undefined;
+  }
   return Array.from(
-    readDarwinProcessCensus(deadline - performance.now(), [...seen]),
+    readDarwinProcessCensus(remaining, [...seen]),
     ({ pid, ppid, pgid, state }) => ({ pid, ppid, pgid, live: !state.startsWith("Z") }),
   );
 }
 
 export function findEscapedDescendants(rootPid: number | undefined): ReleasedProcess[] | undefined {
   if (process.platform === "darwin") {
+    const deadline = performance.now() + 2_000;
+    let rows: ProcessRow[] | undefined;
     try {
-      const rows = darwinDescendantRows();
-      if (rows) {
-        return selectReleasedProcesses(rows, rootPid, [])
-          .filter((row) => row.pgid !== process.pid)
-          .map(describeRow);
-      }
+      rows = darwinDescendantRows(deadline);
     } catch {}
+    // Targeted and fallback discovery share the budget before group signaling.
+    const remaining = Math.floor(deadline - performance.now());
+    if (remaining < 1) {
+      return undefined;
+    }
+    if (rows === undefined) {
+      try {
+        rows = readProcessRows(Math.min(1_000, remaining));
+      } catch {
+        return undefined;
+      }
+      if (rows.length === 0) {
+        return undefined;
+      }
+    }
+    if (performance.now() >= deadline) {
+      return undefined;
+    }
+    const escaped = selectReleasedProcesses(rows, rootPid, [])
+      .filter((row) => row.pgid !== process.pid)
+      .map(describeRow);
+    return performance.now() < deadline ? escaped : undefined;
   }
   const descendants = new Set(describeReleasedProcesses(rootPid)?.map(({ pid }) => pid));
   return descendants.size
