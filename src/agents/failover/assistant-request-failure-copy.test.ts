@@ -124,11 +124,15 @@ describe("renderAssistantRequestFailureCopy", () => {
 
   it("keeps provider-owned 57014 errors out of storage cancellation handling", () => {
     const copy = "⚠️ The AI service needs a short break. Please try again in a few minutes.";
-    expectBoth(`${copy}\n\nError details: Rate limit reached PRIVATE_PROVIDER_DETAIL`, {
-      errorCode: "57014",
-      errorType: "rate_limit_error",
-      errorMessage: "Rate limit reached PRIVATE_PROVIDER_DETAIL",
-    });
+    expect(
+      copies(
+        makeAssistant({
+          errorCode: "57014",
+          errorType: "rate_limit_error",
+          errorMessage: "Rate limit reached PRIVATE_PROVIDER_DETAIL",
+        }),
+      ),
+    ).toEqual([`${copy}\n\nError details: Rate limit reached PRIVATE_PROVIDER_DETAIL`, copy]);
   });
 
   it.each([true, false])(
@@ -186,9 +190,7 @@ describe("renderAssistantRequestFailureCopy", () => {
     expect(formatUserFacingAssistantErrorText(assistant)).toBe(
       `${runFailure}\n\nError details: PRIVATE_DETAIL`,
     );
-    expect(renderRecordedAssistantFailureCopy(assistant)).toBe(
-      "The agent run failed before producing a reply.\n\nError details: PRIVATE_DETAIL",
-    );
+    expect(renderRecordedAssistantFailureCopy(assistant)).toBeUndefined();
   });
 
   it("renders bounded guidance for a typed runtime code", () => {
@@ -312,8 +314,6 @@ it("gives compacted-history recovery guidance for structured and terminal item c
 });
 
 it("appends the provider's reason to classified and generic failure copy", () => {
-  const detailed = (copy: string | undefined, detail: string) =>
-    `${copy}\n\nError details: ${detail}`;
   const cases = [
     [
       '502 {"error":{"message":"Upstream provider openai returned 429: Rate limit reached","type":"upstream_error"}}',
@@ -334,17 +334,7 @@ it("appends the provider's reason to classified and generic failure copy", () =>
     const live = formatUserFacingAssistantErrorText(assistant);
     expect(live.endsWith(`\n\nError details: ${detail}`)).toBe(true);
     expect(live.split(detail)).toHaveLength(2);
-    expect(renderRecordedAssistantFailureCopy(assistant)).toBe(
-      detailed(
-        renderRecordedAssistantFailureCopy(assistant, { includeRawFormatDetails: false }) ??
-          "The agent run failed before producing a reply.",
-        detail,
-      ),
-    );
   }
-  expect(renderRecordedAssistantFailureCopy(makeAssistant({ errorMessage: cases[0][0] }))).toBe(
-    detailed("⚠️ The AI service is having trouble. Please try again in a moment.", cases[0][1]),
-  );
   for (const raw of [
     "Request timed out.",
     "connect ECONNREFUSED 10.0.0.5:11434",
@@ -378,7 +368,7 @@ it("reads the requested model's reason after fallbacks fail", () => {
   );
 });
 
-it("strips account identifiers from the provider's reason for every audience", () => {
+it("strips account identifiers from the provider's reason", () => {
   const live = (message: string) =>
     formatUserFacingAssistantErrorText(
       makeAssistant({ errorMessage: `429 ${JSON.stringify({ error: { message } })}` }),
@@ -393,9 +383,4 @@ it("strips account identifiers from the provider's reason for every audience", (
   expect(live("Quota exceeded for proj_Ab12Cd34Ef. Contact owner@example.com.")).toBe(
     "Quota exceeded for [id]. Contact [email].",
   );
-  expect(
-    renderRecordedAssistantFailureCopy(
-      makeAssistant({ errorMessage: '502 {"error":{"message":"Upstream org-Xy12AbCdEf failed"}}' }),
-    ),
-  ).toContain("Error details: Upstream [id] failed");
 });

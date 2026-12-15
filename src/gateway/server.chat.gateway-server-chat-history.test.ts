@@ -307,13 +307,13 @@ describe("gateway server chat", () => {
       "token-per-minute rate limit",
       "rate_limit_exceeded",
       "413 request too large: 203557 tokens per minute (TPM)",
-      "⚠️ The AI service needs a short break. Please try again in a few minutes.\n\nError details: request too large: 203557 tokens per minute (TPM)",
+      "⚠️ The AI service needs a short break. Please try again in a few minutes.",
     ],
     [
       "private upstream failure",
       undefined,
       "private upstream at secret.internal.example failed",
-      "The agent run failed before producing a reply.\n\nError details: private upstream at [host] failed",
+      "The agent run failed before producing a reply.",
     ],
   ] as const)(
     "chat.history safely displays %s over authenticated WebSocket",
@@ -331,8 +331,9 @@ describe("gateway server chat", () => {
 
       expect(collectHistoryTextValues(historyMessages)).toEqual([expected]);
       const wirePayload = JSON.stringify(historyMessages);
-      expect(wirePayload).not.toContain("203557 tokens sent");
+      expect(wirePayload).not.toContain("203557");
       expect(wirePayload).not.toContain("196607");
+      expect(wirePayload).not.toContain("secret.internal.example");
       expect(historyMessages[0]).not.toHaveProperty("errorCode");
       expect(historyMessages[0]).not.toHaveProperty("errorType");
       expect(historyMessages[0]).not.toHaveProperty("errorMessage");

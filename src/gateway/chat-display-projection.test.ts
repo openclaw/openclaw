@@ -1086,28 +1086,11 @@ it("retains safe failure guidance alongside partial output", () => {
   expect(projected).toMatchObject({
     content: [
       text(
-        "⚠️ The AI service needs a short break. Please try again in a few minutes.\n\nError details: PRIVATE_CANARY\n\nThe first step completed.",
+        "⚠️ The AI service needs a short break. Please try again in a few minutes.\n\nThe first step completed.",
       ),
     ],
   });
-  expect(JSON.stringify(projected)).not.toContain("PRIVATE_BODY");
+  expect(JSON.stringify(projected)).not.toContain("PRIVATE_");
   expect(projected).not.toHaveProperty("errorBody");
   expect(projectChatDisplayMessage(projected)).toEqual(projected);
-});
-
-it("keeps reopened group failures generic unless provider details are enabled", () => {
-  const savedFailure = {
-    role: "assistant",
-    content: [],
-    stopReason: "error",
-    errorMessage: '429 {"error":{"message":"Rate limit reached for requests"}}',
-    timestamp: 1,
-  };
-  const texts = (options?: { providerErrorDetails?: false }) =>
-    projectChatDisplayMessagesWithState([savedFailure], options).messages.map((message) =>
-      extractTextFromMessage(message),
-    );
-  const copy = "⚠️ The AI service needs a short break. Please try again in a few minutes.";
-  expect(texts({ providerErrorDetails: false })).toEqual([copy]);
-  expect(texts()).toEqual([`${copy}\n\nError details: Rate limit reached for requests`]);
 });

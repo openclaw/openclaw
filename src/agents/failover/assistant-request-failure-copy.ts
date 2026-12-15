@@ -3,7 +3,6 @@ import { asPositiveSafeInteger } from "@openclaw/normalization-core/number-coerc
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import { FAILOVER_REASONS } from "../../../packages/gateway-protocol/src/failover-reasons.js";
-import { GATEWAY_ASSISTANT_ERROR_FALLBACK_TEXT } from "../../../packages/gateway-protocol/src/gateway-error-details.js";
 import type { GatewayStorageFailure } from "../../infra/sqlite-error-diagnostics.js";
 import { classifyGatewayStorageFailure } from "../../infra/sqlite-error-diagnostics.js";
 import { DEGENERATE_OUTPUT_ERROR_CODE } from "../../llm/types.js";
@@ -282,7 +281,6 @@ export function renderRuntimeCoordinationFailureCopy(code: string | undefined): 
 
 type FailureCopyOptions = {
   includeRawFormatDetails?: boolean;
-  providerErrorDetails?: false;
 };
 
 function readProviderErrorMessage(raw: string, stripErrorPrefix = true): string {
@@ -618,44 +616,28 @@ export function renderRecordedAssistantFailureCopy(
   if (formatCopy) {
     return formatCopy;
   }
-  const withDetail = (copy: string | undefined, reason?: FailoverReason) =>
-    copy &&
-    !storageFailure &&
-    options?.includeRawFormatDetails !== false &&
-    options?.providerErrorDetails !== false
-      ? appendProviderErrorDetail(copy, raw, reason, code)
-      : copy;
   const observed = message.observedFailure;
-  const observedReason = FAILOVER_REASONS.find((reason) => reason === observed?.reason);
   const observedCopy = observed
     ? renderAssistantRequestFailureCopy({
         storageFailure,
         code: typeof observed.code === "string" ? observed.code : undefined,
-        reason: observedReason,
+        reason: FAILOVER_REASONS.find((reason) => reason === observed.reason),
       })
     : undefined;
   if (observedCopy) {
-    return withDetail(observedCopy, observedReason);
+    return observedCopy;
   }
-  const classifiedReason =
-    classification?.reason === "timeout" && isServerErrorMessage(raw)
-      ? "server_error"
-      : classification?.reason;
   const classifiedCopy = renderAssistantRequestFailureCopy({
     storageFailure,
     code,
     status,
-    reason: classifiedReason,
+    reason:
+      classification?.reason === "timeout" && isServerErrorMessage(raw)
+        ? "server_error"
+        : classification?.reason,
   });
   if (status !== undefined || (classification && classification.reason !== "timeout")) {
-    return withDetail(classifiedCopy, classifiedReason);
+    return classifiedCopy;
   }
-  const unknownCopy = classification
-    ? undefined
-    : withDetail(GATEWAY_ASSISTANT_ERROR_FALLBACK_TEXT);
-  return (
-    formatTransportErrorCopy([raw, code].filter(Boolean).join(" ")) ??
-    classifiedCopy ??
-    (unknownCopy === GATEWAY_ASSISTANT_ERROR_FALLBACK_TEXT ? undefined : unknownCopy)
-  );
+  return formatTransportErrorCopy([raw, code].filter(Boolean).join(" ")) ?? classifiedCopy;
 }

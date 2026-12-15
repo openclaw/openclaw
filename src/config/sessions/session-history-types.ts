@@ -116,7 +116,6 @@ export type ChatHistoryPageParams = {
   pageCursor?: ChatHistoryPageCursor;
   ignoreCliSessionImports?: boolean;
   cliHistoryProjectsDir?: string;
-  providerErrorDetails?: false;
 };
 
 type ProjectedContinuationSource = "exec" | "restart" | "subagent";
