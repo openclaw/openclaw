@@ -15,21 +15,34 @@ const key = "agent:main:dashboard:9a1b2c3d-1234-4567-8901-234567890abc";
 const sessionId = "dashboard-presentation-session";
 const defaultAction = '[data-value="dashboard-default"]';
 const defaultStatus = '[data-menu-status="dashboard-default"]';
-async function openDashboard(page: Page) {
+const review = {
+  id: "synthetic-dashboard-review",
+  runId: "synthetic-paused-run",
+  canContinue: true,
+  explanation: "Synthetic review finding.",
+  continuationMessage: "Continue only after review.",
+};
+
+function dashboardRow(providerReview?: typeof review) {
+  return {
+    key,
+    agentId: "main",
+    sessionId,
+    kind: "direct" as const,
+    label: "Shared dashboard",
+    displayName: "Shared dashboard",
+    boardFace: "dashboard" as const,
+    boardPresentation: "split" as const,
+    updatedAt: Date.now(),
+    snapshotAt: Date.now(),
+    ...(providerReview && { providerReview, status: "failed" as const, lastRunId: review.runId }),
+  };
+}
+
+async function openDashboard(page: Page, providerReview?: typeof review) {
   const gateway = await installMockGateway(page, {
     sessionKey: key,
-    sessions: [
-      {
-        key,
-        agentId: "main",
-        sessionId,
-        kind: "direct",
-        displayName: "Shared dashboard",
-        boardFace: "dashboard",
-        boardPresentation: "split",
-        updatedAt: Date.now(),
-      },
-    ],
+    sessions: [dashboardRow(providerReview)],
     operatorScopes: ["operator.read", "operator.write"],
     featureMethods: [
       "board.get",
@@ -130,6 +143,54 @@ suite.define(() => {
       },
     );
   });
+
+  it.each(["before-save", "while-pending"] as const)(
+    "keeps dashboard rejection details visible during provider review (%s)",
+    async (timing) => {
+      await suite.withPage({ viewport: { width: 390, height: 844 } }, async ({ page }) => {
+        const gateway = await openDashboard(page, timing === "before-save" ? review : undefined);
+        const reviewButton = page.getByRole("button", { name: "Review findings", exact: true });
+        if (timing === "before-save") {
+          await reviewButton.waitFor();
+        }
+        const match = { boardFace: "dashboard", boardPresentation: "expanded" };
+        const after = await gateway.deferNext("sessions.patch", match);
+        await selectChatLayoutAction(page, "Use current view as default");
+        const pending = await gateway.waitForRequest("sessions.patch", { after, match });
+        expect(pending.params).toMatchObject({ key, expectedSessionId: sessionId, ...match });
+        if (timing === "while-pending") {
+          const paused = dashboardRow(review);
+          await gateway.setSessionsListResponse({ sessions: [paused] });
+          await gateway.emitGatewayEvent("sessions.changed", {
+            sessionKey: key,
+            agentId: "main",
+            session: paused,
+          });
+          await reviewButton.waitFor();
+        }
+        await gateway.rejectDeferred("sessions.patch", {
+          code: "UNAVAILABLE",
+          message: "Synthetic paused dashboard refusal",
+          details: { reference: "synthetic-paused-dashboard-reference" },
+        });
+        const notice = page.locator('.chat-topbar-notices [role="alert"]').filter({
+          hasText: "Synthetic paused dashboard refusal",
+        });
+        await notice.waitFor({ timeout: 5000 });
+        expect(await notice.count()).toBe(1);
+        expect(await page.locator('openclaw-toast-host [role="alert"]').count()).toBe(0);
+        await notice.locator("details > summary").press("Enter");
+        await notice.getByText("synthetic-paused-dashboard-reference", { exact: false }).waitFor();
+        expect(
+          await notice.getByRole("button", { name: "Copy error", exact: true }).isVisible(),
+        ).toBe(true);
+        await notice.getByRole("button", { name: "Dismiss error", exact: true }).click();
+        await notice.waitFor({ state: "hidden" });
+        expect(await reviewButton.isVisible()).toBe(true);
+        expect(await gateway.getRequests("sessions.providerReview.continue")).toHaveLength(0);
+      });
+    },
+  );
 
   it("offers the same Dashboard options action on mobile without persisting deep-link intent", async () => {
     await suite.withPage({ viewport: { width: 390, height: 844 } }, async ({ page }) => {

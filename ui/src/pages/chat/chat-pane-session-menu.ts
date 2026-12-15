@@ -351,11 +351,16 @@ export abstract class ChatPaneSessionMenu extends ChatPaneContext {
     error: unknown,
     owner = this.headerOutcomeOwner,
     expected = false,
-  ): (() => void) | undefined {
+    dashboardDefault?: string,
+  ): void {
     if (!this.state || !this.ownsHeaderOutcome(owner)) {
-      return undefined;
+      return;
     }
-    return this.state.setRecoverableChatError(formatUiError(error), expected ? undefined : error);
+    this.state.setRecoverableChatError(
+      formatUiError(error),
+      expected ? undefined : error,
+      dashboardDefault,
+    );
   }
 
   protected async revealHeaderWorkspace(row: GatewaySessionRow): Promise<void> {

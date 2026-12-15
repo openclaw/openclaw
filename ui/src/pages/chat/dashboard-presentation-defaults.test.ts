@@ -639,6 +639,7 @@ describe("dashboard shared default in the native Dashboard menu", () => {
       await operation;
       expect(h.state.lastError).toBe(error.message);
       expect(h.state.lastErrorDetail).toBe(error);
+      expect(h.state.pausedError).toBe(error.message);
       expect(h.state.chatError).toBe(error.message);
       expect(showToast).not.toHaveBeenCalled();
       expect(patch).toHaveBeenCalledTimes(1);
@@ -652,6 +653,7 @@ describe("dashboard shared default in the native Dashboard menu", () => {
       const other = new Error(error.message);
       if (unrelated) {
         h.state.setRecoverableChatError(other.message, other);
+        expect(h.state.pausedError).toBeNull();
       }
       next.resolve({
         ok: true,
@@ -662,6 +664,7 @@ describe("dashboard shared default in the native Dashboard menu", () => {
       await save.mock.results[1]?.value;
       expect(h.state.lastError).toBe(unrelated ? other.message : null);
       expect(h.state.lastErrorDetail).toBe(unrelated ? other : undefined);
+      expect(h.state.pausedError).toBeNull();
       expect(h.state.chatError).toBe(unrelated ? other.message : null);
       expect(patch.mock.calls).toEqual([
         [

@@ -61,7 +61,6 @@ import {
 export abstract class ChatPaneBoard extends ChatPaneHistory {
   boardView: HTMLElementTagNameMap["openclaw-board-view"] | null = null;
   private nullBoardProvider: { cacheKey: string; provider: BoardProvider } | undefined;
-  private dashboardDefaultError?: { key: string; clear: (() => void) | undefined };
   readonly dashboardPresentation: { defaultWrite: { owner: string } | undefined } = {
     defaultWrite: undefined,
   };
@@ -174,10 +173,7 @@ export abstract class ChatPaneBoard extends ChatPaneHistory {
       if (!result) {
         throw new Error(t("chat.sidePanel.defaultSaveError"));
       }
-      if (this.dashboardDefaultError?.key === noticeKey) {
-        this.dashboardDefaultError.clear?.();
-        this.dashboardDefaultError = undefined;
-      }
+      scope.state.clearDashboardDefaultError(noticeKey);
       showToast({
         severity: "success",
         message: t("chat.sidePanel.defaultSaved"),
@@ -185,13 +181,12 @@ export abstract class ChatPaneBoard extends ChatPaneHistory {
       });
     } catch (error) {
       if (isCurrent()) {
-        this.dashboardDefaultError = {
-          key: noticeKey,
-          clear: this.publishHeaderError(
-            error ?? t("chat.sidePanel.defaultSaveError"),
-            scope.headerOutcomeOwner,
-          ),
-        };
+        this.publishHeaderError(
+          error ?? t("chat.sidePanel.defaultSaveError"),
+          scope.headerOutcomeOwner,
+          false,
+          noticeKey,
+        );
       }
     } finally {
       if (this.dashboardPresentation.defaultWrite === operation) {

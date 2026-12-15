@@ -703,7 +703,8 @@ export abstract class ChatPaneStateOwner {
     error: unknown,
     owner?: string,
     expected?: boolean,
-  ): (() => void) | undefined;
+    dashboardDefault?: string,
+  ): void;
   protected abstract probeSessionDiscussion(sessionKey: string): Promise<void>;
   protected abstract initialProgressCardTarget():
     | ReturnType<typeof resolveUiConversationIdentity>
