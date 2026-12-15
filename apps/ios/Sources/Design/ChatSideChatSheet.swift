@@ -157,8 +157,12 @@ final class ChatSideChatTranscript {
         self.pending == nil && self.history == .loaded
     }
 
-    func canSend(_ question: String) -> Bool {
-        self.canSend && (self.failed == nil || self.failed?.question == question)
+    func replacesFailed(_ question: String) -> Bool {
+        self.failed.map { $0.question != question } ?? false
+    }
+
+    func discardFailed() {
+        self.failed = nil
     }
 
     func receiveFailure(_ question: String, error: Error) {
@@ -194,7 +198,7 @@ final class ChatSideChatTranscript {
     }
 
     func beginSend(_ question: String) -> Bool {
-        guard self.canSend(question) else { return false }
+        guard self.canSend, !self.replacesFailed(question) else { return false }
         if self.failed?.question == question {
             self.history = .retrying
             return false
@@ -224,6 +228,7 @@ struct ChatSideChatSheet: View {
     let transcript: ChatSideChatTranscript
     @Environment(\.dismiss) private var dismiss
     @State private var draft = ""
+    @State private var replacement: String?
 
     var body: some View {
         NavigationStack {
@@ -348,12 +353,32 @@ struct ChatSideChatSheet: View {
             OpenClawChatQuestionComposer(
                 text: self.$draft,
                 placeholder: String(localized: "Ask about this chat"),
-                canSend: self.transcript.canSend(draft.question) && draft.canSend)
+                canSend: self.transcript.canSend && draft.canSend)
             {
+                if self.transcript.replacesFailed(draft.question) {
+                    self.replacement = draft.question
+                    return
+                }
                 self.draft = ""
                 self.transcript.send(draft.question, using: self.client)
             }
         }
         .padding(.horizontal, 16).padding(.bottom, 8)
+        .confirmationDialog(
+            Text("Send a new question?"),
+            isPresented: Binding(get: { self.replacement != nil }, set: { if !$0 { self.replacement = nil } }),
+            titleVisibility: .visible)
+        {
+            Button(role: .destructive) {
+                guard let question = self.replacement else { return }
+                self.replacement = nil
+                self.draft = ""
+                self.transcript.discardFailed()
+                self.transcript.send(question, using: self.client)
+            } label: { Text("Discard and Send").font(OpenClawType.body) }
+            Button(role: .cancel) { self.replacement = nil } label: { Text("Cancel").font(OpenClawType.body) }
+        } message: {
+            Text("The question that wasn’t answered will be removed.").font(OpenClawType.body)
+        }
     }
 }

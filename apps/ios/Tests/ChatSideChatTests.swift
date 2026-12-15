@@ -45,15 +45,18 @@ struct ChatSideChatTests {
     }
 
     @MainActor
-    @Test func `a new question can't replace one that failed without an answer`() {
+    @Test func `a new question replaces a failed one only after it is discarded`() {
         let transcript = ChatSideChatTranscript()
         transcript.receiveHistory([])
         transcript.receiveFailure("Which files changed?", error: CancellationError())
         transcript.receiveHistory([])
-        #expect(!transcript.canSend("What should I review?"))
+        #expect(transcript.replacesFailed("What should I review?"))
         #expect(!transcript.beginSend("What should I review?"))
         #expect(transcript.failed?.question == "Which files changed?")
-        #expect(transcript.canSend("Which files changed?"))
+        #expect(!transcript.replacesFailed("Which files changed?"))
+        transcript.discardFailed()
+        #expect(transcript.beginSend("What should I review?"))
+        #expect(transcript.pending == "What should I review?")
     }
 
     @Test func `side chat needs read access, not only session access`() {
