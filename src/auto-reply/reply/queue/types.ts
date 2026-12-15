@@ -6,7 +6,11 @@ import type {
   ReplyOperationRunState,
 } from "../../../sessions/session-controller.contracts.js";
 import type { PersistedUserTurnMessage } from "../../../sessions/user-turn-input.types.js";
-import type { GetReplyOptions, SourceReplyDeliveryMode } from "../../get-reply-options.types.js";
+import type {
+  GetReplyOptions,
+  GroupHistorySnapshot,
+  SourceReplyDeliveryMode,
+} from "../../get-reply-options.types.js";
 import type { HistoryEntry } from "../history.types.js";
 
 export type { FollowupRun } from "../../../sessions/session-controller.contracts.js";
@@ -48,6 +52,9 @@ export function bindReplyOperationQueueDisposition(
 type QuietGroupRow = {
   line: string;
   senderIds: readonly string[];
+  snapshot?: (
+    readBody?: (entry: HistoryEntry) => string,
+  ) => GroupHistorySnapshot["entries"][number];
   editable?: {
     entry: HistoryEntry;
     format: (body: string, captionInQuote?: boolean) => string | undefined;
@@ -55,9 +62,10 @@ type QuietGroupRow = {
 };
 export type QueuedGroupHistory = Pick<
   NonNullable<GetReplyOptions["pendingGroupHistory"]>,
-  "owner" | "key" | "includesSender" | "retainQueuedRows"
+  "owner" | "key" | "includesSender" | "retainQueuedRows" | "capture"
 > & {
   own: QuietGroupRow[];
+  ownTruncated?: true;
   ownBlock?: string;
   replyTarget?: {
     entry: HistoryEntry;
