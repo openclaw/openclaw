@@ -4,10 +4,6 @@ import { resolveSkillWorkshopToolConstructionBlock } from "./tool-availability.j
 
 const SKILL_WORKSHOP_TOOL_NAME = "skill_workshop";
 
-/**
- * The host's read-only tool availability explainer: `api.runtime.agent.explainToolAvailability`
- * at runtime, or the one the Doctor bridge passes. Both read the config they are given.
- */
 export type ExplainToolAvailability = (
   params: Parameters<PluginRuntime["agent"]["explainToolAvailability"]>[0] & {
     config: OpenClawConfig;
@@ -34,7 +30,6 @@ function explainSkillWorkshopAvailability(
   });
 }
 
-/** True when the agent's tool policy explicitly denies skill_workshop: the agent opted out of Workshop. */
 export async function isSkillWorkshopDeniedForAgent(
   explainToolAvailability: ExplainToolAvailability,
   config: OpenClawConfig,
@@ -61,7 +56,6 @@ export async function detectSkillWorkshopToolPolicyDiagnostic(params: {
   );
   const [tool] = report.tools;
   const block = tool?.available === false ? tool.block : undefined;
-  // A deny is an intentional opt-out, even when a profile excludes the tool first.
   if (block?.stage === "deny") {
     return null;
   }

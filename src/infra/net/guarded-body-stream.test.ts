@@ -28,7 +28,6 @@ it("releases abandoned bodies before and after attaching their abort listener", 
   }
   const abandoned = await Promise.all((["prefetched", "unread", "partial"] as const).map(abandon));
   const control = new WeakRef({});
-  // End the creation job before collecting; the signal and upstream bodies stay live.
   await nextTurn();
   forceFullGc();
   expect(control.deref()).toBeUndefined();
@@ -127,7 +126,6 @@ it("preserves clone metadata and lazy abort propagation", async () => {
   reader.releaseLock();
 });
 
-// Bun does not implement V8 promise hooks; the lifecycle tests above still run there.
 it.skipIf(Boolean(process.versions.bun))(
   "attributes forwarding stalls without entering the async store or adding a continuation per chunk",
   async () => {
@@ -151,8 +149,6 @@ it.skipIf(Boolean(process.versions.bun))(
     upstream.read = () => {
       const pending = read();
       const then = pending.then.bind(pending);
-      // Observe allocation work at the actual upstream read boundary, forwarding
-      // the original promise and handlers without replacing stream behavior.
       // oxlint-disable-next-line unicorn/no-thenable -- This is already a Promise; spies add settlement promises.
       pending.then = (fulfilled, rejected) => {
         if (fulfilled) {
@@ -208,8 +204,6 @@ it.skipIf(Boolean(process.versions.bun))(
     expect(refreshed).toBe(1_000);
     expect(released).toBe(1);
     expect(identical).toBe(true);
-    // Six promises per chunk include source/consumer reads and stream backpressure.
-    // Leave room for fixed setup/EOF work, but reject another promise per chunk.
     expect(promises).toBeLessThan(6_100);
     expect(continuations.size).toBeLessThanOrEqual(2);
   },

@@ -34,14 +34,15 @@ checked before model dispatch, including after a failed Code Mode cell. It does 
 extra model response. One-at-a-time steering still delivers one queued input per
 request.
 
-In the Control UI, a waiting steer has a small **Send now** link below its normal
-user bubble. A session writer can use it to interrupt the other supported running tools
-without aborting the run. Each interrupted tool records that the user interrupted
-it; the steer then reaches the next model decision after those results. Repeated
-clicks do not reinject the message or interrupt later work. When a running tool
-cannot safely stop, the runtime does not support tool-only interruption, or no
-tool is running because the model is still answering, the UI shows the steer as
-**Steering…** instead of offering the link, and its hover text explains the wait.
+In the Control UI, each waiting correction shows its status below the message.
+When the runtime reports a running tool, the status reads **Waiting for the
+current step to finish**. Otherwise, it reads "The agent will see this
+before its next reply." Some runtimes cannot report tool activity.
+
+Session writers see **Send now** instead on the newest message that can
+interrupt the running tools without stopping the run. Each interrupted tool
+records the interruption before the next model decision. Repeated clicks do
+not reinject the message or interrupt later work.
 
 Interrupting a local `exec` or a `process` poll only stops the wait: the command
 keeps running as a background process, its exit still wakes the session, and the
@@ -134,7 +135,7 @@ Messages with separate durable ingress admission, including Discord and Telegram
 
 If several messages arrive while the agent is executing a tool call:
 
-- With collaborative steering enabled, messages from another admitted human participant can join the active turn under its original requester and prepared permissions, except ordinary Discord guild messages and subagent completion reports, which keep separate turns. With an explicit `messages.queue.allowCollaborativeSteering: false`, another person’s input queues quietly for their own turn.
+- With collaborative steering enabled, messages from another admitted human participant can join the active turn under its original requester and prepared permissions, except ordinary Discord guild messages, subagent completion reports, and requester-bound same-session system wakes, which keep separate turns. With an explicit `messages.queue.allowCollaborativeSteering: false`, another person’s input queues quietly for their own turn.
 - For accepted steering, OpenClaw preserves the runtime's configured steering drain mode and FIFO order. One-at-a-time consumers keep later messages for later boundaries; `all` consumers inject the queued FIFO batch together. Codex receives messages collected during its quiet window as one batched `turn/steer`.
 - With `/queue collect`, OpenClaw does not steer. It waits until the active run ends, then creates followup turns after the debounce window, combining only compatible queued messages.
 - With `/queue interrupt`, OpenClaw aborts the active run and starts the newest message instead of steering.
@@ -188,9 +189,9 @@ This does not link identities or identify the human behind a shared credential. 
 
 Authorized cross-transport continuation also retains the active execution's task-suggestion tools and delivery setting. Steering from another transport neither adds nor removes those tools. A queued new execution uses its submitting transport's setting.
 
-This continuation rule applies to ordinary human guidance. It does not change questions, approvals, cancellation, or explicit cross-session `sessions_send` authorization. It does not bypass access revocation or authorize a new execution configuration. Explicit execution-setting changes, including a different workspace, execution policy, or selected model, can require a followup.
+This continuation rule applies to ordinary human guidance. It does not change questions, approvals, cancellation, or explicit cross-session `sessions_send` authorization. It does not bypass access revocation or authorize a new execution configuration. A different workspace, execution policy, or explicitly selected account can still require a followup.
 
-This also applies when a subagent completion resumes the conversation: compatible guidance from the same person joins that completion without changing its capabilities, rather than waiting for a separate turn. The completion's own requester can guide a visible completion report from the channel that report answers on, including Telegram and Discord. Other participants, other channels, private completions, and completions with a restricted tool list still wait for a followup turn.
+This also applies when a subagent completion or visible same-session system wake (such as a background command completion or tool handoff) resumes the conversation: compatible guidance from the same person joins that turn without changing its capabilities, rather than waiting for a separate turn. The turn's own requester can guide it from the channel that turn answers on, including Telegram and Discord. Other participants, other channels, private completions or silent wakes, cron or scheduled turns, post-restart recoveries without original requester custody, subagent completions with a restricted tool list, and wakes from a turn that had a narrower tool list than the conversation (such as a group or sender restriction, a run or plugin tool limit, or delegated tools) still wait for a followup turn, which runs with that person's own tools.
 
 An authenticated Gateway owner with `operator.admin` can steer an active automation,
 loop, or visible subagent turn in the same authorized session, even when collaborative
@@ -207,10 +208,12 @@ Configured permissions are resolved when each new execution is admitted and rema
 
 Inter-session messages from `sessions_send` carry no authority: a message that joins an active run is labelled data under that run's owner. When a steering send cannot join the active run, it starts a separate turn under the sender's own authority and reports `targetDisposition: "queued"`.
 
-Automatic credential rotation and model fallback also retain the active turn.
-New input can steer that turn while the selected model remains unchanged, fallback
-is still allowed, and the applicable steering policy permits it. Selecting or locking a model
-or pinning a different account can require a followup turn. Answers to a pending question still go to the question's original owner.
+Automatic credential rotation and model fallback retain the active turn.
+When the Gateway admits guidance as a continuation, it uses the active reply's model, including a fallback.
+Changing or locking the saved model alone does not block this continuation.
+Steering does not switch the active model or change the selection for a new turn.
+Legacy steering paths still check whether the incoming model selection is compatible.
+Answers to a pending question still go to the question's original owner.
 
 [Personal `USER.md` context](/concepts/user-model#personal-user-files-on-a-shared-gateway)
 follows the session's assigned human owner, otherwise its authenticated human

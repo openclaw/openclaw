@@ -1,4 +1,3 @@
-// Preserve module setup before modules that consume it.
 // oxfmt-ignore
 import { useChatAbortRegistryFixture } from "./chat.abort-registry.test-support.js";
 import { writeFile } from "node:fs/promises";
@@ -137,7 +136,6 @@ it.each([
   const replacement = { ...captured, lifecycleRevision: "new-incarnation" };
   let replacementPersistence: Promise<void> | undefined;
   const childAbort = vi.fn(() => {
-    // The child signal follows the parent snapshot; replace it before Stop can persist.
     if (race === "new turn") {
       replacementPersistence = persistGatewaySessionLifecycleEvent({
         ...target,
@@ -177,7 +175,6 @@ it.each([
           .mockImplementation(async (...args) => {
             if (args[0].runId === childRunId && !metadataPublished) {
               metadataPublished = true;
-              // A same-owner publication must not revoke the captured retirement.
               await mutateSubagentRuns([childRunId], (rows) => {
                 const current = expectDefined(rows.get(childRunId), "retiring child");
                 return {
@@ -299,8 +296,6 @@ it.each([
     );
     const before = structuredClone(subagentRuns.get(childRunId));
     const respond = vi.fn();
-    // Esc stops the runs that are running; a yielded turn already ended. sessions.abort
-    // (above) is the Stop that also ends paused work.
     await handleChatAbortRequest({
       req: { type: "req", id: "esc", method: "chat.abort" },
       params: { sessionKey },
@@ -336,7 +331,6 @@ it.each([false, true])(
     let followup: ReturnType<typeof createQueueTestRun> | undefined;
     try {
       if (!pendingWake) {
-        // Isolate queue clearing from a still-pending child continuation.
         await retireSubagentObligations(completedChild, () => {}, { requesterNotified: true });
         expect(
           (await getSubagentRunByChildSessionKey(childKey))?.requesterSettleWake,
@@ -410,7 +404,6 @@ async function seedFinishedChild(runId: string, childSessionKey: string, childAg
 it.each(["replaced", "unreadable"] as const)(
   "session Stop leaves finished history alone when its child session is %s",
   async (storage) => {
-    // A deleted agent leaves its children's rows behind with unreadable storage.
     const agentId = storage === "unreadable" ? "deleted" : "main";
     const historyKey = `agent:${agentId}:subagent:finished-history`;
     await fixture.writeSession(parentKey, parentId);
@@ -470,7 +463,6 @@ it("session Stop still stops work spawned beneath finished history during a sibl
   try {
     const stopping = Promise.resolve(stopSession(parentKey, respond));
     await awaitGateBeforeSettlement(entered.promise, stopping, "Stop skipped the sibling drain");
-    // A fresh turn of the finished child spawns while Stop is still draining.
     await fixture.seedRun({
       runId: "late",
       childSessionKey: "agent:main:subagent:late",

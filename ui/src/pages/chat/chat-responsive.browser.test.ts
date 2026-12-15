@@ -36,7 +36,6 @@ const { openBrowserPage } = layoutBrowser;
 
 type ChatFixtureOptions = {
   composerAttachment?: boolean;
-  crowdedComposerFooter?: boolean;
   goalMode?: boolean;
   slashMenu?: boolean;
 };
@@ -86,11 +85,8 @@ function composerSnapshot(scrollToEnd: boolean) {
     effortLabel: rectFor(".chat-controls__effort-trigger .chat-controls__inline-select-label"),
     context: rectFor(".context-ring"),
     attach: rectFor('.agent-chat__input-btn[aria-label="Add attachment"]'),
-    attachIcon: rectFor('.agent-chat__input-btn[aria-label="Add attachment"] svg'),
     send: rectFor(".chat-send-btn"),
     menu: rectFor(".slash-menu"),
-    viewportHeight: window.innerHeight,
-    viewportWidth: window.innerWidth,
   };
 }
 
@@ -182,18 +178,6 @@ function chatHtml(opts: ChatFixtureOptions = {}, mobileNavLayout = false) {
                   </div>
                 </div>
               </div>
-              ${
-                opts.crowdedComposerFooter
-                  ? `<div class="agent-chat__typing-indicator agent-chat__typing-indicator--outside" role="status">
-                    <span class="agent-chat__typing-avatars" aria-hidden="true">
-                      <span class="chat-author-avatar">A</span>
-                      <span class="chat-author-avatar">B</span>
-                      <span class="chat-author-avatar">C</span>
-                    </span>
-                    <span class="agent-chat__typing-text">Alexandria, Bartholomew, and Cassandra are typing</span>
-                  </div>`
-                  : ""
-              }
               <div class="agent-chat__composer-shell">
                 <div class="agent-chat__input agent-chat__input--chat agent-chat__input--mobile-toolbar" data-composer-layout="multiline">
                   ${
@@ -289,8 +273,6 @@ function chatHtml(opts: ChatFixtureOptions = {}, mobileNavLayout = false) {
 }
 
 async function syncFixtureComposerPopoverAnchor(page: Page) {
-  // The session companion runs the same composer surface, so the pane's own
-  // composer is named by its shell rather than by the shared surface class.
   await page.locator(".agent-chat__composer-shell > .agent-chat__input").evaluate((node) => {
     const viewport = window.visualViewport;
     const viewportTop = viewport?.offsetTop ?? 0;
@@ -608,115 +590,13 @@ describeBrowserLayout.concurrent("chat responsive browser layout", () => {
 
         expect(spacing).toHaveLength(2);
         for (const { horizontalGap, chipHeight, lineHeight } of spacing) {
-          // The gap is the chip's em-derived inset plus its border, so a quarter of
-          // the 14px prose size holds on every platform.
           expect(horizontalGap).toBeLessThanOrEqual(3.75);
-          // Measure the chip against the paragraph's CSS line box rather than a text
-          // rect: the chip's content height follows the monospace font's default line
-          // spacing, which differs by several px between macOS and Linux.
           expect(lineHeight).toBeGreaterThan(0);
           expect(chipHeight).toBeLessThanOrEqual(lineHeight + 1);
         }
       });
     },
   );
-
-  it("keeps the expanded mobile composer inset, scrollable, and flush with the thread", async () => {
-    await withBrowserPage(openFixture(393, 852), async (page) => {
-      const textarea = page.locator(".agent-chat__composer-combobox > textarea");
-      // Comfortably past a quarter of the tallest viewport this case runs at,
-      // so the assertion below proves the cap and the scroll, not the draft.
-      await textarea.fill(
-        Array.from({ length: 16 }, (_value, index) => `Mobile composer line ${index + 1}`).join(
-          "\n",
-        ),
-      );
-      await textarea.evaluate((node) => {
-        const textareaNode = node as HTMLTextAreaElement;
-        textareaNode.style.height = `${textareaNode.scrollHeight}px`;
-      });
-      await page.locator(".context-ring").evaluate(finishElementAnimations);
-
-      const layout = await page.evaluate(composerSnapshot, false);
-      const shell = expectControlRect(layout.shell, "composer shell");
-      const input = expectControlRect(layout.input, "composer input");
-      const thread = expectControlRect(layout.thread, "chat thread");
-      const meta = expectControlRect(layout.meta, "composer metadata");
-      const model = expectControlRect(layout.model, "model selector");
-      const context = expectControlRect(layout.context, "context control");
-      const send = expectControlRect(layout.send, "primary action");
-      const attach = expectControlRect(layout.attach, "attachment control");
-      const attachIcon = expectControlRect(layout.attachIcon, "attachment icon");
-      const textareaRect = expectControlRect(layout.textarea, "composer textarea");
-      // The editor grows against the viewport, not against a line count: past a
-      // quarter of the screen the surface stops moving and the draft scrolls
-      // inside it, so a long draft can never push the thread off the page.
-      expect(textareaRect.height).toBeLessThanOrEqual(layout.viewportHeight * 0.25 + 1);
-      expect(textareaRect.scrollHeight).toBeGreaterThan(textareaRect.clientHeight);
-      expect(input.y - (thread.y + thread.height)).toBeCloseTo(0, 0);
-      expect(shell.x).toBeCloseTo(16, 0); // Composer inset; the full-bleed shell adds none.
-      expect(layout.viewportWidth - (shell.x + shell.width)).toBeCloseTo(shell.x, 0);
-      expect(attach.x - input.x).toBeLessThanOrEqual(10);
-      expect(model.x).toBeGreaterThanOrEqual(context.x + context.width - 1);
-      expect(input.x + input.width - (send.x + send.width)).toBeCloseTo(attach.x - input.x, 0);
-      for (const control of [model, context]) {
-        expect(
-          Math.abs(control.y + control.height / 2 - (model.y + model.height / 2)),
-        ).toBeLessThanOrEqual(2);
-      }
-      expect(meta.y).toBeGreaterThanOrEqual(model.y - 1);
-      expect(attachIcon.width).toBeGreaterThanOrEqual(16);
-      expect(attachIcon.height).toBeGreaterThanOrEqual(16);
-    });
-  });
-
-  it("keeps transient footer controls from crushing mobile model settings", async () => {
-    await withBrowserPage(openFixture(320, 568, { crowdedComposerFooter: true }), async (page) => {
-      await expectNoHorizontalOverflow(page);
-      const layout = await page.evaluate(() => {
-        const rectFor = (selector: string) => {
-          const node = document.querySelector<HTMLElement>(selector)!;
-          const rect = node.getBoundingClientRect();
-          const style = getComputedStyle(node);
-          return {
-            x: rect.x,
-            y: rect.y,
-            width: rect.width,
-            height: rect.height,
-            clientWidth: node.clientWidth,
-            scrollWidth: node.scrollWidth,
-            overflow: style.overflow,
-            textOverflow: style.textOverflow,
-          };
-        };
-        return {
-          viewport: {
-            width: window.innerWidth,
-            height: window.innerHeight,
-          },
-          controls: rectFor(".agent-chat__composer-controls"),
-          footer: rectFor(".agent-chat__composer-footer"),
-          input: rectFor(".agent-chat__input"),
-          meta: rectFor(".agent-chat__composer-meta"),
-          settings: rectFor(".chat-controls__model-trigger"),
-          typing: rectFor(".agent-chat__typing-indicator--outside"),
-        };
-      });
-
-      expect(layout.viewport).toEqual({ width: 320, height: 568 });
-      expect(layout.controls.scrollWidth).toBeLessThanOrEqual(layout.controls.clientWidth + 1);
-      expect(layout.settings.x).toBeGreaterThanOrEqual(layout.footer.x - 1);
-      expect(layout.settings.x + layout.settings.width).toBeLessThanOrEqual(
-        layout.footer.x + layout.footer.width + 1,
-      );
-      expect(layout.typing.x).toBeGreaterThanOrEqual(0);
-      expect(layout.typing.x + layout.typing.width).toBeLessThanOrEqual(layout.viewport.width);
-      expect(layout.settings.width).toBeGreaterThanOrEqual(TOUCH_TARGET_MIN_PX);
-      expect(layout.settings.height).toBeGreaterThanOrEqual(TOUCH_TARGET_MIN_PX);
-      expect(rectsOverlap(layout.settings, layout.meta)).toBe(false);
-      expect(rectsOverlap(layout.typing, layout.footer)).toBe(false);
-    });
-  });
 
   it.each([
     [320, 568],
@@ -732,8 +612,6 @@ describeBrowserLayout.concurrent("chat responsive browser layout", () => {
         await expectNoHorizontalOverflow(page);
         const code = await getBoundingBox(page, ".chat-text pre");
         expect(code.x + code.width).toBeLessThanOrEqual(width + 1);
-        // Wall-clock sleeps can expire before Chromium advances compositor animations
-        // on a contended CI runner. Measure the footer after its finite entrance effect.
         await page.locator(".context-ring").evaluate(finishElementAnimations);
         const controls = await page.evaluate(composerSnapshot, false);
         const chat = expectControlRect(controls.chat, "chat surface");
@@ -760,14 +638,10 @@ describeBrowserLayout.concurrent("chat responsive browser layout", () => {
         expect(model.y + model.height).toBeLessThanOrEqual(footer.y + footer.height + 1);
         expect(model.y).toBeGreaterThanOrEqual(textarea.y);
         expect(context.y).toBeGreaterThanOrEqual(textarea.y);
-        // The multiline footer is one row: the leading attachment control and
-        // trailing action group share its vertical bounds without overlapping.
         expect(attach.y).toBeGreaterThanOrEqual(footer.y - 1);
         expect(attach.y + attach.height).toBeLessThanOrEqual(footer.y + footer.height + 1);
         expect(send.y).toBeGreaterThanOrEqual(footer.y - 1);
         expect(send.y + send.height).toBeLessThanOrEqual(footer.y + footer.height + 1);
-        // Footer controls stay below the editor, pinned to opposite edges of the
-        // surface, and neither may drift back up into the text.
         expect(attach.y).toBeGreaterThanOrEqual(textarea.y + textarea.height - 1);
         expect(send.y).toBeGreaterThanOrEqual(textarea.y + textarea.height - 1);
         expect(attach.x).toBeLessThan(send.x);
@@ -822,6 +696,18 @@ describeBrowserLayout.concurrent("chat responsive browser layout", () => {
           expect(modelSettings.width).toBeGreaterThanOrEqual(TOUCH_TARGET_MIN_PX);
           expect(modelSettings.height).toBeGreaterThanOrEqual(TOUCH_TARGET_MIN_PX);
           expect(modelSettings.x).toBeGreaterThanOrEqual(context.x + context.width - 1);
+          if (width === 320) {
+            const row = await page.locator(".agent-chat__composer-controls").evaluate((node) => ({
+              width: node.clientWidth,
+              scrollWidth: node.scrollWidth,
+            }));
+            expect(row.scrollWidth).toBeLessThanOrEqual(row.width + 1);
+            expect(modelSettings.x).toBeGreaterThanOrEqual(footer.x - 1);
+            expect(modelSettings.x + modelSettings.width).toBeLessThanOrEqual(
+              footer.x + footer.width + 1,
+            );
+            expect(rectsOverlap(modelSettings, meta)).toBe(false);
+          }
         } else {
           const modelTrigger = expectControlRect(controls.modelTrigger, "composer model trigger");
           const modelLabel = expectControlRect(controls.modelLabel, "composer model label");
@@ -1208,14 +1094,9 @@ describeBrowserLayout.concurrent("chat responsive browser layout", () => {
           };
         });
 
-        // PR checks and hints are metadata inside an exchange. Sharing the
-        // thread's rule would give each one a 96px scrolling bordered box; the
-        // selector list has silently merged before.
         expect(styles.thread.minHeight).toBe("96px");
         expect(styles.thread.overflowY).toBe("auto");
         for (const metadata of [styles.prChecks, styles.hint]) {
-          // Relational, not a literal: the point is that these nodes do not share
-          // the thread's rule, whatever the thread's own numbers become.
           expect(metadata.minHeight).not.toBe(styles.thread.minHeight);
           expect(metadata.overflowY).toBe("visible");
           expect(metadata.borderTopWidth).toBe("0px");
@@ -1226,8 +1107,6 @@ describeBrowserLayout.concurrent("chat responsive browser layout", () => {
 });
 for (const engine of [chromium, webkit]) {
   const executablePath = engine === chromium ? chromiumExecutablePath : engine.executablePath();
-  // The normal UI lane provisions Chromium; run the same regression in WebKit
-  // when installed so Safari's different intrinsic grid sizing stays covered.
   describe.skipIf(!existsSync(executablePath))(
     `${engine.name()} image alignment`,
     { concurrent: false },

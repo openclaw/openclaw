@@ -38,7 +38,6 @@ async function expectUnreadPatchCountStable(
   durationMs = 500,
   match?: Record<string, unknown>,
 ) {
-  // Unread acknowledgements and these mock responses run entirely in the page.
   expect(await gateway.getRequests("sessions.patch", match)).toHaveLength(count);
   for (let elapsed = 0; elapsed < durationMs; elapsed += 50) {
     await page.clock.runFor(50);
@@ -163,7 +162,6 @@ suite.define(() => {
         await ui.visible(row, 10_000);
         await ui.visible(badge);
 
-        // Swarm hydration also lists sessions, but never refreshes the sidebar roster.
         const rosterRequests = async () =>
           (await gateway.getRequests("sessions.list")).filter(
             (request) => !support.requireRecord(request.params).spawnedBy,
@@ -254,7 +252,6 @@ suite.define(() => {
         } finally {
           await context.dispose();
         }
-        // Capture the settled sidebar even on the broken base, before requiring the follow-up.
         await captureUiProof(suite, page, "deferred-unread-ack", "settled-sidebar.png");
         await expect
           .poll(async () => (await gateway.getRequests("sessions.patch", match)).length)

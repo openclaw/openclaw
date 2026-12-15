@@ -198,13 +198,6 @@ export type ToolCallIdRepairOptions = {
   allowedToolNames?: Iterable<string>;
 };
 
-/**
- * Sanitize tool call IDs for provider compatibility.
- *
- * @param messages - The messages to sanitize
- * @param mode - "strict" (alphanumeric only) or "strict9" (alphanumeric length 9)
- * @param options.duplicateToolCallIdStyle - Optional provider-safe style for repeated IDs
- */
 function sanitizeToolCallIdsForCloudCodeAssistWithAdapter<Message, Block>(
   messages: Message[],
   adapter: ToolReplayAdapter<Message, Block>,

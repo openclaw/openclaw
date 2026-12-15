@@ -216,7 +216,6 @@ describe("candidate convergence Doctor dispatch authority", () => {
     await fs.mkdir(releaseRoot, { recursive: true });
     await publishGitRelease({ prefix, releaseRoot, trial: false });
     vi.spyOn(sourceRuntime, "completeSourceUpdateRuntime").mockResolvedValue({ changed: false });
-    // An older target's fresh process would require Doctor maintenance the serving Gateway holds.
     const child = vi.spyOn(postCore, "continuePostCoreUpdateInFreshProcess");
     const doctor = vi.spyOn(freshDoctor, "completePostCorePluginUpdate");
     const { resultWithPostUpdate } = await converge({
@@ -244,7 +243,6 @@ describe("candidate convergence Doctor dispatch authority", () => {
     const releaseRoot = (await createGitReleaseDirs(prefix)).releaseRoot;
     await fs.mkdir(releaseRoot, { recursive: true });
     await publishGitRelease({ prefix, releaseRoot, trial: false });
-    // The channel write is a state change: the run copies its originals first.
     const order: string[] = [];
     const persist = vi
       .spyOn(pluginConfig, "persistRequestedUpdateChannel")
@@ -282,7 +280,6 @@ describe("candidate convergence Doctor dispatch authority", () => {
     vi.spyOn(sourceRuntime, "completeSourceUpdateRuntime").mockResolvedValue({ changed: false });
     const { resultWithPostUpdate } = await converge({
       root: gitReleaseSlot(prefix),
-      // The CLI ran from the preserved checkout; the runner reports the release link.
       previousInstallRoot: tempDirs.make("checkout-"),
       coreAlreadyCurrent: true,
       result: {
@@ -304,7 +301,6 @@ describe("candidate convergence Doctor dispatch authority", () => {
       vi.mocked(shared.readPackageVersion).mockResolvedValue(VERSION);
       vi.spyOn(sourceRuntime, "completeSourceUpdateRuntime").mockResolvedValue({ changed: false });
       const order: string[] = [];
-      // Convergence writes the requested channel; no plugin changes, so no Doctor runs.
       mocks.convergeCandidate.mockImplementationOnce(async () => {
         order.push("converge");
         return candidateResult({ changed: false });
@@ -572,7 +568,6 @@ await fs.writeFile(process.env.OPENCLAW_UPDATE_POST_CORE_RESULT_PATH, ${JSON.str
         }
         return doctorOutput(args);
       });
-      // Exercise the real target capability refusal, including its resumed:false outcome.
       const delegate = vi.spyOn(postCore, "continuePostCoreUpdateInFreshProcess");
       const runtime = vi
         .spyOn(sourceRuntime, "completeSourceUpdateRuntime")

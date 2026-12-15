@@ -1,10 +1,3 @@
-/**
- * Opt-in companion to worker-launch.perf.test.ts, including Gateway turn preparation.
- * Build the portable worker with scripts/perf/worker-launch-build.ts first, then:
- * OPENCLAW_VITEST_RUNTIME=node OPENCLAW_WORKER_LAUNCH_BENCH_ROOT=/absolute/proof \
- * pnpm test src/worker/worker-turn-handoff.perf.test.ts --maxWorkers=1
- * Uses <root>/baseline/bundles/<64 a's>; only the provider and node wire are loopback fixtures.
- */
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { channel } from "node:diagnostics_channel";
@@ -404,7 +397,6 @@ it.skipIf(!root || process.platform === "win32")(
           awaitGateBeforeSettlement(pickedUp.promise, running, "turn ended before placement wait"),
           signal,
         );
-        // The enrolled node and installer finish this work before placement becomes active.
         await supervisor.initialize();
         await tunnels.start(startRequest);
         nodeReads = 0;

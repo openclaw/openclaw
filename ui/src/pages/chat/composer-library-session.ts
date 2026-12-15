@@ -36,7 +36,6 @@ export type ComposerLibraryProps = {
   ) => void;
 };
 
-/** One active session owns these pins; the viewer's general library never supplies selections. */
 export class ComposerLibrarySession {
   result: SkillsLibraryListResult | null = null;
   loading = false;
@@ -56,7 +55,6 @@ export class ComposerLibrarySession {
   }
 
   get actionsBlocked() {
-    // A receipt preserves visible pins, but only the current list admits another action.
     return this.busy || Boolean(this.selectionPresentation && !this.result);
   }
 
@@ -208,7 +206,6 @@ export class ComposerLibrarySession {
         this.selectionPresentation?.pending &&
         accepted.sessionKey === session.sessionKey
       ) {
-        // The receipt owns membership and exact revisions. Reuse labels only for known revisions.
         const known = [...session.selections, ...session.attachable];
         const selectedIds = new Set(accepted.selections.map((pin) => pin.skillId));
         this.selectionPresentation = {
@@ -240,7 +237,6 @@ export class ComposerLibrarySession {
       }
       this.result = null;
       this.closeRead();
-      // Both catalog owners must retire their previous pins after an explicit activation.
       const scope = { agentId: target.agentId, sessionKey: target.sessionKey };
       invalidateSessionSlashCommands(target.client, scope);
       invalidateChatMetadataStore(target.client, scope);

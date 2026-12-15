@@ -25,7 +25,6 @@ import {
 import { clientVoiceSessionTesting } from "./client-voice-session.test-support.js";
 import { VOICE_TRANSCRIPT_MAX_UNRESOLVED } from "./voice-transcript.js";
 
-// Install shared mocks before fixture imports load the voice persistence graph.
 const { useClientVoiceSessionHarness } = await vi.hoisted(
   () => import("./client-voice-session.harness.test-support.js"),
 );

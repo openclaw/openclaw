@@ -45,11 +45,11 @@ import {
   resolveModelExtraParamSources,
   sanitizeExtraParamsRecord,
 } from "../model-extra-params.js";
+import { prepareCandidateModelProfile } from "../model-profile-selection.js";
 import type { ProviderModelProfilePolicy, PreparedModelProfile } from "../model-profile.types.js";
-import { resolveBuiltInModelProfile } from "../model-profiles/built-in.js";
 import { createOpenAICompletionsPayloadPolicyWrapper } from "../openai-completions-payload-policy.js";
 import type { ModelCallUrgency } from "../run-trigger.js";
-import type { AgentRuntimeTransport } from "../runtime-plan/types.js";
+import type { AgentRuntimeCachePreference, AgentRuntimeTransport } from "../runtime-plan/types.js";
 import type { AgentOptions, StreamFn } from "../runtime/index.js";
 import type { SettingsManager } from "../sessions/index.js";
 import { log } from "./logger.js";
@@ -148,8 +148,6 @@ export function resolvePreparedExtraParams(params: {
   profilePolicy?: ProviderModelProfilePolicy;
   auth?: ProviderPrepareExtraParamsContext["auth"];
 }): Record<string, unknown> {
-  // Runtime plans memoize their own defaults. Results must not outlive the
-  // prepared provider or share mutable hook output with another attempt.
   const runtimeHandle = ensureProviderRuntimePluginHandle({
     provider: params.provider,
     modelId: params.modelId,
@@ -167,17 +165,16 @@ export function resolvePreparedExtraParams(params: {
       });
   const modelProfile = Object.hasOwn(params, "modelProfile")
     ? params.modelProfile
-    : resolveBuiltInModelProfile(
-        {
-          providerId: params.provider,
-          canonicalModelId: params.modelId,
-          wireModelId: params.model?.id,
-          runtime: "embedded",
-          task: "chat",
-        },
-        undefined,
-        profilePolicy,
-      );
+    : prepareCandidateModelProfile({
+        config: params.cfg,
+        agentId: params.agentId,
+        provider: params.provider,
+        modelId: params.modelId,
+        wireModelId: params.model?.id,
+        selectedModel: params.model,
+        runtime: "embedded",
+        policy: profilePolicy,
+      }).modelProfile;
   const resolvedExtraParams = resolveExtraParams({ ...params, modelProfile, profilePolicy });
   const override = stripRequestScopedExtraParams(
     sanitizeExtraParamsOverride(params.extraParamsOverride),
@@ -284,19 +281,23 @@ function normalizeStopSequences(value: unknown): string[] | undefined {
 
 function createStreamFnWithExtraParams(
   baseStreamFn: StreamFn | undefined,
-  extraParams: Record<string, unknown> | undefined,
+  inputExtraParams: Record<string, unknown> | undefined,
   provider: string,
+  cachePreference?: AgentRuntimeCachePreference,
+  model?: ProviderRuntimeModel,
 ): StreamFn | undefined {
-  if (!extraParams || Object.keys(extraParams).length === 0) {
+  if ((!inputExtraParams || Object.keys(inputExtraParams).length === 0) && !cachePreference) {
     return undefined;
   }
+  const extraParams = inputExtraParams ?? {};
+  const selectedRoute = model
+    ? { provider: model.provider, id: model.id, api: model.api, baseUrl: model.baseUrl }
+    : undefined;
 
   if (
     Object.hasOwn(extraParams, "cacheRetention") &&
     parseCacheRetention(extraParams.cacheRetention) === undefined
   ) {
-    // Provider params stay open-ended, so validate this shared knob at its consumer boundary.
-    // Never echo the authored value: model params can contain sensitive custom data.
     log.warn('ignoring invalid cacheRetention param; expected "none", "short", or "long"');
   }
 
@@ -342,8 +343,6 @@ function createStreamFnWithExtraParams(
     streamParams.cachedContent = cachedContent;
   }
 
-  // Camel-case request overrides win over configured snake-case sampling values.
-  // Transports still decide which API accepts each sampling parameter.
   for (const keys of [
     ["topP", "top_p"],
     ["frequencyPenalty", "frequency_penalty"],
@@ -377,15 +376,39 @@ function createStreamFnWithExtraParams(
   const underlying = requireBaseStreamFn(baseStreamFn);
   return (callModel, context, options) => {
     const cacheRetention = resolveModelCacheRetention(callModel);
-    if (Object.keys(streamParams).length === 0 && !cacheRetention) {
+    const cacheRetentionDefault =
+      cachePreference &&
+      !(
+        extraParams.cacheRetention !== undefined &&
+        parseCacheRetention(extraParams.cacheRetention) === undefined
+      ) &&
+      !(
+        extraParams.promptCacheTtl !== undefined &&
+        extraParams.promptCacheTtl !== "30m" &&
+        extraParams.promptCacheTtl !== "12h"
+      ) &&
+      selectedRoute &&
+      callModel.provider === selectedRoute.provider &&
+      callModel.id === selectedRoute.id &&
+      callModel.api === selectedRoute.api &&
+      callModel.baseUrl === selectedRoute.baseUrl
+        ? cachePreference.retention
+        : undefined;
+    if (Object.keys(streamParams).length === 0 && !cacheRetention && !cacheRetentionDefault) {
       return underlying(callModel, context, options);
     }
+    const effectiveCacheRetentionDefault =
+      options?.cacheRetentionDefault === undefined
+        ? cacheRetentionDefault
+        : options.cacheRetentionDefault;
     const effectiveCacheRetention = options?.cacheRetention ?? cacheRetention;
     const promptCacheTtl = options?.promptCacheTtl ?? streamParams.promptCacheTtl;
     return underlying(callModel, context, {
       ...streamParams,
       ...options,
-      // Own undefined means no request override; explicit none/short/long still wins.
+      ...(effectiveCacheRetentionDefault !== undefined
+        ? { cacheRetentionDefault: effectiveCacheRetentionDefault }
+        : {}),
       ...(effectiveCacheRetention ? { cacheRetention: effectiveCacheRetention } : {}),
       ...(promptCacheTtl ? { promptCacheTtl } : {}),
     });
@@ -467,11 +490,6 @@ function isMicrosoftFoundryProviderId(provider: string): boolean {
   );
 }
 
-/**
- * Foundry and other non-native routes reject even thinking.type=disabled.
- * Explicit compat wins, then detected non-native formats; unknown proxy routes
- * retain the model-ID fallback to DeepSeek's native wire format.
- */
 function deepSeekV4NativeThinkingAllowedByCompat(model: Parameters<StreamFn>[0]): boolean {
   const compat = (model as ProviderRuntimeModel).compat;
   const configured = compat && typeof compat === "object" ? compat.thinkingFormat : undefined;
@@ -533,6 +551,7 @@ export function applyExtraParamsToAgent(
   resolvedTransport?: AgentRuntimeTransport,
   options?: {
     preparedExtraParams?: Record<string, unknown>;
+    cachePreference?: AgentRuntimeCachePreference;
     transportConfig?: OpenClawConfig;
     modelCallUrgency?: ModelCallUrgency;
     fallbackActive?: boolean;
@@ -598,8 +617,6 @@ export function applyExtraParamsToAgent(
       streamFn: providerStreamBase,
     }) ?? undefined;
   agent.streamFn = pluginWrappedStreamFn ?? providerStreamBase;
-  // Apply caller/config extra params outside provider defaults so explicit runtime
-  // transport values can override provider-added defaults.
   const baseExtraParams =
     override && [...REQUEST_SCOPED_EXTRA_PARAM_KEYS].some((key) => Object.hasOwn(override, key))
       ? stripRequestScopedExtraParams(effectiveExtraParams)
@@ -614,7 +631,13 @@ export function applyExtraParamsToAgent(
   ) {
     log.warn('ignoring invalid repetitionGuard param; expected "standard" or "aggressive"');
   }
-  const wrappedStreamFn = createStreamFnWithExtraParams(agent.streamFn, streamParams, provider);
+  const wrappedStreamFn = createStreamFnWithExtraParams(
+    agent.streamFn,
+    streamParams,
+    provider,
+    options?.cachePreference,
+    model,
+  );
 
   if (wrappedStreamFn) {
     agent.streamFn = wrappedStreamFn;
@@ -651,34 +674,23 @@ export function applyExtraParamsToAgent(
     });
     agent.streamFn = createDeepSeekV4NonNativeCompatSanitizerWrapper(agent.streamFn);
 
-    // Unowned MiMo proxy routes bypass the Xiaomi hook but still need its
-    // DeepSeek-style reasoning_content format for multi-turn tool calls.
     agent.streamFn = createDeepSeekV4OpenAICompatibleThinkingWrapper({
       baseStreamFn: agent.streamFn,
       thinkingLevel,
       shouldPatchModel: (candidateModel) =>
         isOpenAICompletionsModel(candidateModel, MIMO_REASONING_OPENAI_COMPATIBLE_MODEL_IDS),
     });
-    // Legacy MiMo V2 can put final visible answers in reasoning_content. Apply
-    // the response-side fallback here for custom Xiaomi-compatible proxy routes.
     agent.streamFn = createThinkingOnlyFinalTextWrapper({
       baseStreamFn: agent.streamFn,
       shouldPatchModel: (candidateModel) =>
         isOpenAICompletionsModel(candidateModel, MIMO_REASONING_AS_VISIBLE_TEXT_MODEL_IDS),
     });
 
-    // Guard Google-family payloads against invalid negative thinking budgets
-    // emitted by upstream model-ID heuristics for Gemini 3.1 variants.
     agent.streamFn = createGoogleThinkingPayloadWrapper(agent.streamFn, thinkingLevel);
 
-    // Work around upstream shared model runtime hardcoding `store: false` for Responses API.
-    // Force `store=true` for direct OpenAI Responses models.
     agent.streamFn = createOpenAIResponsesContextManagementWrapper(agent.streamFn);
   }
 
-  // MiniMax's Anthropic-compatible stream can leak reasoning_content into the
-  // visible reply path because it does not emit native Anthropic thinking
-  // blocks. Disable thinking unless an earlier wrapper already set it.
   agent.streamFn = createMinimaxThinkingDisabledWrapper(agent.streamFn, thinkingLevel);
 
   agent.streamFn = createOpenAICompletionsPayloadPolicyWrapper(

@@ -455,7 +455,6 @@ describe("renderChatComposer context usage", () => {
   });
 
   it("leaves calls without a cache split out of the run cache rate", () => {
-    // A provider that reports prompt tokens without a cache split.
     const unmeasured = (state: string) =>
       assistant({
         usage: { input: 1_000, cacheRead: 0, cacheWrite: 0, cacheTelemetry: { state } },
@@ -519,7 +518,6 @@ describe("renderChatComposer context usage", () => {
     };
 
     expect(compactButton(renderComposer({ session: highUsage }))).toBeNull();
-    // Near the limit the ring carries the warning; the action stays secondary.
     for (const session of [
       { totalTokens: 40_000 },
       highUsage,
@@ -533,7 +531,6 @@ describe("renderChatComposer context usage", () => {
       title: "Available after this reply finishes.",
     });
     expect(state({ connected: false })).toEqual({ ...ready, disabled: true });
-    // A compaction the pane already tracks (runtime or another surface) reads as busy.
     expect(
       state({
         runActive: true,

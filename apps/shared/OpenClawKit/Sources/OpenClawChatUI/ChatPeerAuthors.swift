@@ -72,6 +72,8 @@ enum ChatPeerAuthorship {
 /// messages, and the native spacing everywhere else.
 struct ChatRowSpacing {
     private static let half = OpenClawChatView.Layout.messageSpacing / 2
+    /// Space above the transcript's first cell.
+    static let firstTop = Self.half
     private static let runFrameInset: CGFloat = 4
     private let cells: [ChatAssistantListCell]
     private let peers: [UUID: ChatPeerPlacement]
@@ -106,7 +108,7 @@ struct ChatRowSpacing {
         {
             return 0
         }
-        guard cell.position > 0 else { return Self.half }
+        guard cell.position > 0 else { return Self.firstTop }
         let previous = self.cells[cell.position - 1]
         guard let before = self.author(previous), let after = self.author(cell) else { return Self.half }
         if before == after, before != "unattributed" { return before == "agent" ? Self.half : 3 }

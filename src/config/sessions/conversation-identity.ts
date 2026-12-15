@@ -22,7 +22,6 @@ import type { SessionEntry } from "./types.js";
 
 export type ConversationKind = ChatType;
 
-/** Stable transport address independent from the local session holding model context. */
 export type ConversationIdentity = {
   conversationRef: string;
   channel: string;
@@ -93,7 +92,6 @@ function resolvePairedOriginPeerId(params: {
   return originFrom;
 }
 
-/** Builds one stable transport address from authoritative channel route facts. */
 export function buildConversationIdentity(params: {
   channel?: string;
   accountId?: string;
@@ -116,8 +114,6 @@ export function buildConversationIdentity(params: {
   if (!routedPeerId) {
     return null;
   }
-  // A normalized peer id identifies a conversation but is not necessarily a
-  // routable transport address. Exact-address tools require authoritative egress facts.
   const routedTarget = normalizeText(params.deliveryTarget);
   if (!routedTarget) {
     return null;
@@ -171,7 +167,6 @@ export function buildConversationIdentity(params: {
   };
 }
 
-/** Derives a transport address from the canonical route snapshot persisted on a session. */
 export function conversationIdentityFromSessionEntry(
   entry: SessionEntry,
   routeContext?: ConversationRouteContext | null,
@@ -185,8 +180,6 @@ export function conversationIdentityFromSessionEntry(
   const routeOwnsTarget = Boolean(routeTarget);
   const channel = routeOwnsTarget ? deliveryContext?.channel : normalizeText(origin?.provider);
   const kind = resolveDeliveryConversationKind(sessionKind, channel, deliveryTarget);
-  // Outbound routes can use an alias for delivery while `origin.from` carries
-  // the canonical peer. Trust it only when both snapshots are fully paired.
   const pairedOriginPeerId = routeTarget
     ? resolvePairedOriginPeerId({
         entry,
@@ -199,7 +192,6 @@ export function conversationIdentityFromSessionEntry(
     channel,
     accountId: routeOwnsTarget ? deliveryContext?.accountId : origin?.accountId,
     kind,
-    // Native ids remain descriptive metadata and cannot redirect a stored conversation ref.
     peerId: routeContext?.peerId ?? pairedOriginPeerId ?? deliveryTarget,
     deliveryTarget,
     threadId: routeOwnsTarget ? deliveryContext?.threadId : origin?.threadId,

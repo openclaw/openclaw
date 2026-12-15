@@ -1,6 +1,5 @@
 import { expect, vi } from "vitest";
 
-/** Startup completion can precede recovery; raw clients need the public admission signal. */
 export async function waitForGatewayStartup(port: number) {
   await vi.waitFor(
     async () => {

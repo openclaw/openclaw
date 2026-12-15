@@ -11,21 +11,9 @@ import type { PostgresTextSearchVersion, SearchSchema } from "./contract.js";
 
 export const pgSearchName = (name: string) => `"${name.replaceAll('"', '""')}"`;
 export const searchConfig = "openclaw_simple_unaccent";
-/**
- * PostgreSQL's parser keeps dates, paths, file names and `a/b` as single lexemes
- * (`-08`, `server.py`, `/v1/models`); SQLite FTS5 unicode61 splits on every
- * non-alphanumeric character. Replacing punctuation runs before parsing gives
- * both engines the same words; the ASCII class keeps the expression locale-stable.
- */
 export const postgresSearchTokenSeparators = "[[:punct:]]+";
 const normalizedSearchWords = (field: string) =>
   `regexp_replace(coalesce(${field}, ''), '${postgresSearchTokenSeparators}', ' ', 'g')`;
-// Pairs from the shared foldSearchCase on Unicode 17.0. Pin both sides: the stored vector and
-// its sealed DDL must not change when Node updates ICU. Use simple i for U+0130 (unaccent
-// removes its combining dot) so every folded scalar preserves its source character offset.
-// To regenerate, for cp = 128 through 0x10ffff:
-//   from = String.fromCodePoint(cp); to = from === "İ" ? "i" : foldSearchCase(from);
-//   if (from !== to) append(from + to);
 const searchCaseMap = new Map<string, string>();
 for (const pairs of [
   "ÀàÁáÂâÃãÄäÅåÆæÇçÈèÉéÊêËëÌìÍíÎîÏïÐðÑñÒòÓóÔôÕõÖöØøÙùÚúÛûÜü",
@@ -97,14 +85,10 @@ export function foldPostgresSearchLiteral(text: string): string {
 }
 
 export function postgresSearchFoldMapSql(): string {
-  // Existing readers seal view definitions. Keep the map on the server, not on the wire for
-  // each excerpt or positional recheck. Match unchanged runs, not a translate scan per scalar.
   return `CREATE VIEW openclaw_search_case_map AS SELECT
     '${JSON.stringify(Object.fromEntries(searchCaseMap))}'::jsonb AS substitutions, '([${changed}])|([^${changed}]+)'::text AS pattern;`;
 }
 
-// The caller supplies the original spelling as fold_input.value. Trigger writes, backfills,
-// long-document rechecks and headlines all use the same one-scalar projection.
 export const postgresSearchFoldExpression = `CASE WHEN length(fold_input.value) = octet_length(fold_input.value)
   THEN lower(fold_input.value COLLATE "C") ELSE (
     SELECT string_agg(coalesce(substitutions ->> part[1], lower(part[2] COLLATE "C")), '' ORDER BY n)
@@ -120,7 +104,6 @@ export function postgresSearchFoldStorageSql(params: {
 }): string {
   const { table, field, sync, index } = params;
   const split = normalizedSearchWords(`NEW.${field}`);
-  // Updating only the new derived column backfills it without firing existing source triggers.
   return `ALTER TABLE ${table} ADD COLUMN openclaw_search_folded tsvector;
 CREATE FUNCTION ${sync}() RETURNS trigger LANGUAGE plpgsql SET search_path FROM CURRENT AS $$
 DECLARE
@@ -135,7 +118,6 @@ UPDATE ${table} SET openclaw_search_folded = NULL;
 CREATE INDEX ${index} ON ${table} USING gin(openclaw_search_folded);`;
 }
 
-/** The index vector expression; `config` and `field` are already-rendered SQL. */
 export function postgresSearchVectorSql(
   config: string,
   field: string,
@@ -144,7 +126,6 @@ export function postgresSearchVectorSql(
   const words = textSearchVersion === 2 ? normalizedSearchWords(field) : `coalesce(${field}, '')`;
   return `to_tsvector(${config}::regconfig, ${words})`;
 }
-// Only the vector conversion may fail without rolling back the transcript write.
 function transcriptVectorAssignment(column: "openclaw_search" | "openclaw_search_folded"): string {
   return `BEGIN
     NEW.${column} := to_tsvector(config, words);
@@ -160,12 +141,6 @@ BEGIN
   ${transcriptVectorAssignment("openclaw_search")}
   RETURN NEW;
 END $$;`;
-/**
- * Version 2 maintains the vector from a trigger instead of a generated column:
- * PostgreSQL 16 cannot change a generated expression in place, and dropping the
- * column would move its position out of the sealed catalog. The body resolves
- * the configuration from the trigger's own schema so it carries no namespace.
- */
 export function postgresSearchTextTriggerSql(params: {
   table: string;
   field: string;
@@ -188,7 +163,6 @@ END $$;`;
   return `${functionSql}
 CREATE TRIGGER ${sync} BEFORE INSERT OR UPDATE OF ${field} ON ${table} FOR EACH ROW EXECUTE FUNCTION ${sync}();`;
 }
-/** Vector dimensions are rendered into DDL; every SQL builder checks them, not only admission. */
 function postgresVectorDimensions(dimensions: unknown): number {
   if (
     typeof dimensions !== "number" ||
@@ -207,7 +181,6 @@ const key: SqliteDatabaseFactKey<{ signature: string; vectorSearchVersion: 1 | 2
   schemaDependent: true,
 };
 
-/** Called only by store admission; query paths consume these retained facts. */
 export function admitPostgresSearch(
   db: PostgresSqlConnection,
   schema: SearchSchema,
@@ -313,7 +286,6 @@ export function assertPostgresSearchAdmitted(
   }
 }
 
-/** Canonical bytes remain binary64; the derived vector rounds once to float32. */
 export function postgresVectorDecoderSql(
   extensionSchema: string,
   version: 1 | 2 = 1,
@@ -380,7 +352,6 @@ BEGIN
 END $$;`;
 }
 
-/** Deterministic derived DDL joins the store's generated DDL hash and exact catalog seal. */
 export function postgresSearchSql(
   schema: SearchSchema,
   namespace: string,
@@ -417,7 +388,6 @@ ALTER TEXT SEARCH CONFIGURATION ${config} ALTER MAPPING FOR hword, hword_part, w
         sync: pgSearchName(`${index.table}_search_sync`),
         functionSql: keepOversizedTranscript ? postgresTranscriptSearchFunctionSql : undefined,
       });
-      // A port copies rows before installing the index. Fire the same safe trigger for those rows.
       const backfill = keepOversizedTranscript
         ? `${field} = ${field}`
         : `openclaw_search = ${postgresSearchVectorSql(configLiteral, field, 2)}`;
@@ -465,7 +435,6 @@ UPDATE ${table} SET ${backfill};`);
       id = pgSearchName(source.key),
       embedding = pgSearchName(source.embedding),
       dimensions = postgresVectorDimensions(source.dimensions);
-    // Empty canonical bytes mean a text-only row, including NOT NULL source columns.
     const project = `INSERT INTO ${table}(id, embedding) SELECT ${id}, openclaw_vector(${embedding}, ${dimensions}) FROM ${owner} WHERE octet_length(${embedding}) > 0`;
     const bits =
       vectorSearchVersion === 2

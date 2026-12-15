@@ -1,4 +1,3 @@
-// IPC-only main-isolate observer for browser-playwright-load.ts.
 import { createRequire } from "node:module";
 import { PerformanceObserver } from "node:perf_hooks";
 import { isMainThread } from "node:worker_threads";

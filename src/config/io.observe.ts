@@ -162,10 +162,6 @@ export async function observeConfigSnapshot(
   }
 }
 
-/**
- * Compensation record published by {@link advanceConfigHealthBaselineForAcceptedWrite}
- * so a rolled-back write can restore the health baseline it replaced.
- */
 export type ConfigHealthBaselineCompensation = {
   configPath: string;
   candidate: ConfigHealthFingerprint;

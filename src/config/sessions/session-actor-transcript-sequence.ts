@@ -23,7 +23,6 @@ import {
   withOwnedSessionTranscriptWriterFence,
 } from "./transcript-write-context.js";
 
-/** Detached callbacks share the existing turn owner; only a rewrite retains a read snapshot. */
 export function withActorTranscriptWriteSequence<T>(
   requestedScope: SessionTranscriptWriteScope,
   binding: SessionActorStorageBinding,

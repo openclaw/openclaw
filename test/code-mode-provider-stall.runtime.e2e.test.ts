@@ -55,7 +55,6 @@ function sendExec(response: Parameters<typeof writeOpenAiResponsesSse>[0], corre
   ]);
 }
 
-// This transport/transcript boundary is not covered by the fake-clock watchdog unit tests.
 it(
   "continues a failed Code Mode result after a provider request stalls before headers",
   { timeout: 60_000 },
@@ -74,7 +73,6 @@ it(
         if (requests.length === 1) {
           sendExec(response, false);
         } else if (requests.length === 2) {
-          // No headers, data, or keepalives: only the real provider deadline can release this call.
           const startedAt = performance.now();
           response.once("close", () => {
             closedAfterMs.push(performance.now() - startedAt);
@@ -97,7 +95,6 @@ it(
     let client: Awaited<ReturnType<typeof connectProofClient>> | undefined;
     const events: Array<{ event?: string; payload?: unknown }> = [];
     onTestFailed(() => {
-      // The e2e lane silences console calls, including diagnostics from a failed test.
       process.stderr.write(
         JSON.stringify({
           proof: "stall-recovery-progress",
@@ -141,7 +138,6 @@ it(
             OPENCLAW_TEST_MINIMAL_GATEWAY: undefined,
             OPENCLAW_AGENT_RUNTIME: undefined,
             OPENCLAW_DISABLE_BUNDLED_PLUGINS: "1",
-            // Bypass inherited proxies only for this fixture endpoint.
             NO_PROXY: [process.env.NO_PROXY, new URL(baseUrl).host].filter(Boolean).join(","),
             no_proxy: [process.env.no_proxy, new URL(baseUrl).host].filter(Boolean).join(","),
           },

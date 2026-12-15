@@ -48,7 +48,6 @@ function consumeLegacyAcpMigrationSources(params: {
   }
 }
 
-/** Exclusive native maintenance only; runtime and memory mutations use the shared worker. */
 export async function upsertAcpSessionMetaForMaintenance(
   params: AcpSessionMutationParams,
 ): Promise<SessionEntry | null> {
@@ -187,7 +186,6 @@ export async function upsertAcpSessionMetaForMaintenance(
   if (!persisted) {
     return null;
   }
-  // The entry patch settles before this authoritative publication.
   publish(persisted.sessionKey, persisted.entry, { kind: "set", meta: metaToPersist });
   return mergeSessionEntry(persisted.entry, { acp: metaToPersist });
 }

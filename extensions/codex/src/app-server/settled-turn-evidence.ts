@@ -9,9 +9,7 @@ export type SettledTurnMessages = {
   mirroredMessages: readonly AgentMessage[];
   settledMessages: readonly AgentMessage[];
   turnId: string;
-  /** The run's persisted prompt when a continuation started a later native turn. */
   promptIdentity?: string;
-  /** The run mirrored no prompt for this turn: an internal system turn without a recorder. */
   promptSuppressed?: boolean;
 };
 
@@ -19,12 +17,10 @@ function rejectEvidence(): never {
   throw new CodexHistoryRejection("provenance_rejected");
 }
 
-/** The worker consumes this verifier lazily; rejection never acquires the remaining payloads. */
 export function projectVerifiedSettledCodexMessages(
   history: Iterable<AgentMessage>,
   params: SettledTurnMessages,
 ): JsonValue[] {
-  // Omitted history still participates in call-ID uniqueness for the complete prefix.
   const seenCallIds = new Set<string>();
   const prior = new SettledTurnPriorContext(seenCallIds);
   const current = projectSettledCodexMessages(
@@ -34,7 +30,6 @@ export function projectVerifiedSettledCodexMessages(
   return prior.prependTo(current);
 }
 
-/** Yields only the settled prefix, but exhausts suffix identity checks before accepting it. */
 function* verifiedSettledMessages(
   history: Iterable<AgentMessage>,
   params: SettledTurnMessages,
@@ -49,8 +44,6 @@ function* verifiedSettledMessages(
   const requiredIds = params.settledMessages
     .slice(0, boundaryIndex + 1)
     .flatMap((message) => readMirrorIdentity(message) ?? []);
-  // A turn without a mirrored prompt starts at its first mirrored row; the user turn
-  // that produced it is then prior context, never borrowed as this turn's prompt.
   const anchorIdentity = params.promptSuppressed ? requiredIds[0] : promptIdentity;
   const hasPrompt = requiredIds.includes(promptIdentity);
   if (

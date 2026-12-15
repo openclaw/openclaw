@@ -73,8 +73,6 @@ export async function executeMemorySearchToolQuery(params: {
   const runtimeDebug: MemorySearchRuntimeDebug[] = [];
   const active = params.initialManager;
   const { query, signal, visibility } = params;
-  // Product recall may index transcripts without adding them to ordinary model search.
-  // Explicit corpus selection is authorized by the tool owner before this point.
   const searchSources =
     query.explicitSources ??
     (query.requestedCorpus === "sessions"
@@ -100,8 +98,6 @@ export async function executeMemorySearchToolQuery(params: {
         ),
       );
     }
-    // Search already bounds available hits; no inventory scan is needed before
-    // reserving room for session visibility filtering or first-search bootstrap.
     const searchWindow = searchesSessions
       ? MEMORY_SEARCH_POST_FILTER_MAX_CANDIDATES
       : query.resultLimit;
@@ -118,8 +114,6 @@ export async function executeMemorySearchToolQuery(params: {
       onPartialResults: params.onPartialResults
         ? (partialCandidates) => {
             params.onPartialResults?.(null);
-            // Session visibility can change while semantic retrieval waits. A deadline
-            // cannot reuse earlier session authority, so retain only durable memory files.
             const memoryCandidates = partialCandidates?.filter(
               (entry) => entry.source === "memory",
             );
@@ -176,12 +170,6 @@ async function finalizeMemorySearchToolQuery(params: {
     params.status ??
     (await readMemorySearchManagerStatus(active.manager, { includeCounts: false }));
   const pausedIndexIdentity = resolveMemoryIndexIdentityDiagnostic(status);
-  // A pending format upgrade on an otherwise matching corpus degrades to
-  // keyword-only results instead of pausing memory search; every other
-  // mismatch still withholds all candidates. Keyword results still need a
-  // usable FTS index — the manager's fallback requires the same, so without
-  // it there is no retrieval path and the tool must keep the paused
-  // diagnostic instead of reporting a successful empty search.
   const formatUpgradeKeywordOnly =
     pausedIndexIdentity?.status === "mismatched" &&
     pausedIndexIdentity.owner === "openclaw" &&

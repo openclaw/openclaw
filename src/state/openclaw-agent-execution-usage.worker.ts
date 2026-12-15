@@ -19,7 +19,6 @@ export async function loadUsageCacheOperations() {
     import("../infra/session-cost-usage-quarters.worker.js"),
     import("./openclaw-agent-session-usage-schema.js"),
   ]);
-  // Usage cache and partition writes do not change resident session facts.
   return {
     "usageCache.retireLegacy": (_input: undefined, { writeTransaction, admit }) =>
       writeTransaction("session-cost-usage.legacy.retire", "Usage cache", ({ db }) => {

@@ -13,8 +13,6 @@ const PUBLICATION_CHILD_WORKFLOWS = [
   ".github/workflows/openclaw-npm-release.yml",
 ] as const;
 const PUBLISH_TOOLING_TAG = /^release-publish\/([a-f0-9]{12})-[1-9][0-9]*$/u;
-// A completed job with one of these conclusions needs an operator, even when
-// continue-on-error keeps its run green (for example the Windows notify job).
 const FAILED_JOB_CONCLUSIONS = new Set([
   "failure",
   "timed_out",
@@ -38,10 +36,6 @@ function readOptions(deadlineAt: number | undefined): { timeoutMs?: number } {
   return { timeoutMs };
 }
 
-/**
- * The publish parent to observe. Retained release state supplies its tooling and
- * source identity; a bare `--run` derives tooling identity from the parent itself.
- */
 export type PublicationWatchTarget = {
   repo: string;
   parentRunId: string;
@@ -181,8 +175,6 @@ function requireParentIdentity(
       `Run ${target.parentRunId} is not an OpenClaw Release Publish parent on a protected release-publish tag${target.toolingTag ? " matching retained release state" : ""}.`,
     );
   }
-  // A completed parent dispatched nothing later; this keeps a resumed parent's
-  // plugin npm run, which shares tooling and source, out of an earlier parent.
   const completedAt =
     run.status === "completed" && typeof run.updated_at === "string"
       ? Date.parse(run.updated_at)
@@ -190,8 +182,6 @@ function requireParentIdentity(
   return { toolingTag, toolingSha, dispatchedAt, completedAt };
 }
 
-// Each child's run-name records the exact parent run and attempt that dispatched
-// it; plugin npm predates that tuple and is bound by tooling and source identity.
 function isOwnedChild(
   target: PublicationWatchTarget,
   identity: ParentIdentity,
@@ -226,7 +216,6 @@ function isOwnedChild(
     match[3] === parent.id &&
     match[4] === String(parent.attempt) &&
     (target.tag === undefined || match[2] === target.tag);
-  // Bootstrap publication uses the independently admitted bootstrap ref/SHA.
   return path === BOOTSTRAP_WORKFLOW ? parentTitle : parentTitle && tooling;
 }
 
@@ -262,8 +251,6 @@ function selectOwnedChildren(
       throw new Error(`Publication child identity is ambiguous for ${path}.`);
     }
   }
-  // Plugin npm titles predate parent tuples. The publisher serializes that lane,
-  // so the newest exact source/tooling match supersedes terminal failed attempts.
   return [...pluginNpm.slice(0, 1), ...explicit];
 }
 
@@ -275,7 +262,6 @@ async function listOwnedChildren(
   deadlineAt?: number,
 ): Promise<Record<string, unknown>[]> {
   const listed: unknown[] = [];
-  // Per-workflow inventories stay bounded while unrelated dispatches run.
   for (const path of PUBLICATION_CHILD_WORKFLOWS) {
     const file = path.split("/").at(-1);
     const page = await readJson(
@@ -335,7 +321,6 @@ async function readFailedJobs(
   deadlineAt?: number,
 ): Promise<JobObservation[]> {
   const jobs: unknown[] = [];
-  // Matrix children such as ClawHub publish hundreds of jobs; page to the bounded total.
   for (let page = 1; page <= MAX_JOB_PAGES; page++) {
     const listed = await readJson(
       run,
@@ -534,7 +519,6 @@ export async function watchPublication(
         throw error;
       }
       if (isRateLimited(error)) {
-        // Back off past the poll interval instead of spending the remaining quota.
         rateLimitBackoffMs = Math.min(
           MAX_RATE_LIMIT_BACKOFF_MS,
           Math.max(options.pollSeconds * 2_000, rateLimitBackoffMs * 2),

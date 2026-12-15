@@ -4,14 +4,8 @@ import { IconButton } from "./icon-button.tsx";
 import { Icon } from "./icon.tsx";
 import { SettingsRow, type SettingsRowIdentity } from "./settings-ui.tsx";
 
-/**
- * One disclosure for settings: a row that opens to more rows in the same group.
- * `quiet` is for details inside a surrounding group: a muted row with indented subrows.
- * `sections` opens whole settings sections below the row, since a group can't hold other groups.
- */
 export function SettingsDisclosure(
   props: SettingsRowIdentity & {
-    /** Anchor of the whole disclosure, for links that name the block rather than its row. */
     id?: string;
     class?: string;
     title: JSX.Element;
@@ -70,19 +64,12 @@ export function SettingsDisclosure(
   );
 }
 
-/**
- * A row whose details belong to it, such as an account and its connection facts. The chevron
- * sits after the row's action and opens indented rows under it, so the details need no row
- * of their own.
- */
 export function SettingsDetailsRow(
   props: SettingsRowIdentity & {
     title: JSX.Element;
     description?: JSX.Element;
     control?: JSX.Element;
-    /** Names the chevron for assistive tech, for example "Connection details". */
     detailsLabel: string;
-    /** False hides the chevron while there is nothing to show. */
     hasDetails?: boolean;
     children?: JSX.Element;
   },

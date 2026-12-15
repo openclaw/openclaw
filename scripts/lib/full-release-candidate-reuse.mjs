@@ -132,8 +132,6 @@ function workflowPath(value) {
 }
 
 function trustedWorkflowRun(value, candidate, request) {
-  // A failed parent can still contribute a valid candidate when its producer
-  // job succeeded; the exact producer job is verified after artifact selection.
   const active = ["in_progress", "waiting"].includes(value?.status) && value?.conclusion === null;
   const terminal =
     value?.status === "completed" &&
@@ -208,8 +206,6 @@ export async function selectTrustedFullReleaseCandidate({
     if (!selected) {
       continue;
     }
-    // Artifact names are unique across all attempts in one run. A successful
-    // non-overwriting trusted upload proves selected-target code did not reserve it.
     let workflowJobs;
     requireDiscoveryBudget(deadlineMs);
     try {
@@ -425,8 +421,6 @@ function validatedWorkflowJobs(workflowJobs) {
 }
 
 function hasTrustedCandidatePublisher(workflowJobs, candidate, request) {
-  // This is a readiness prefilter only. The downloaded v2 manifest supplies
-  // the immutable publisher identity that is checked before reuse.
   return validatedWorkflowJobs(workflowJobs).some(
     (job) =>
       isRecord(job) &&

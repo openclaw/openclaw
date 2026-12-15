@@ -1,8 +1,8 @@
-import type { SpawnOptions } from "node:child_process";
 import { Socket } from "node:net";
 import { toErrorObject } from "@openclaw/normalization-core/error-coercion";
 import { createDeferredCore } from "../../shared/deferred.js";
 import { reclaimAgentExecCgroup } from "../linux-exec-cgroup.js";
+import type { OomSpawnOptions } from "../linux-oom-score-spawn.js";
 import type { SpawnInitiation } from "../spawn-initiation.js";
 import { BrokerChild } from "./child.js";
 import type { BrokerExecaOptions, BrokerExecaResult } from "./execa-protocol.js";
@@ -88,7 +88,7 @@ export function createBrokerCommands(host: {
     spawn: (
       command: string,
       args: string[],
-      options: SpawnOptions,
+      options: OomSpawnOptions,
       initiateSpawn?: SpawnInitiation,
       execCgroup?: string,
     ): BrokerChild => {

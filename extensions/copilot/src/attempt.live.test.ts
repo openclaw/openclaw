@@ -1,4 +1,3 @@
-// Copilot tests cover attempt plugin behavior.
 import { mkdtemp, realpath, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -464,7 +463,6 @@ describeLive("copilot agent runtime live smoke", () => {
         },
         prompt,
       });
-      // Gateway runs reach the harness inside an admitted session turn.
       const settledResult = await runInHarnessToolAuthorityForTest(attempt, "copilot", (admitted) =>
         harness.runAttempt(admitted),
       );
@@ -570,7 +568,6 @@ describeLive("copilot agent runtime live smoke", () => {
         },
         prompt,
       });
-      // Gateway runs reach the harness inside an admitted session turn.
       const result = await runInHarnessToolAuthorityForTest(attempt, "copilot", (admitted) =>
         harness.runAttempt(admitted),
       );

@@ -3,7 +3,6 @@ import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { createDeferred } from "../../test/helpers/promise.js";
 import { withWorkerPreload } from "../../test/helpers/runtime-preload.js";
 
-/** Hold a real worker path lookup while the host retires its request owner. */
 export function createWorkerSourceLookupGate(pathname: string) {
   const control = new Int32Array(new SharedArrayBuffer(8));
   const entered = createDeferred();

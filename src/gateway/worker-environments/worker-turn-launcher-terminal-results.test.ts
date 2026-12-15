@@ -7,14 +7,27 @@ import { awaitGateBeforeSettlement } from "../../../test/helpers/promise.js";
 import { makeTextToolResult } from "../../../test/helpers/text-tool-result.js";
 import { runEmbeddedAgentEntry } from "../../agents/embedded-agent-runner/run-entry.js";
 import { runEmbeddedAgent } from "../../agents/embedded-agent-runner/run.js";
+import {
+  CUT_OFF_SUMMARY_NOTICE_TEXT,
+  OUTPUT_LIMIT_WITHOUT_ANSWER_TEXT,
+  TRUNCATED_REPLY_NOTICE_TEXT,
+} from "../../agents/embedded-agent-runner/run/incomplete-turn-resolution.js";
 import { resolveModelFallbackError } from "../../agents/failover-error.js";
 import {
   getGeneratedMediaTaskIdsForSessionKey,
   hasNewGeneratedMediaTaskForSessionKey,
 } from "../../agents/media-generation-activity.js";
 import { runWithModelFallback } from "../../agents/model-fallback-runner.js";
+import {
+  MISSING_REPLY_NOTICE_TEXT,
+  MISSING_REPLY_SIDE_EFFECT_NOTICE_TEXT,
+  resolveReplyCompletion,
+} from "../../agents/reply-completion.js";
 import { installSessionPlacementAdmissionProvider } from "../../agents/session-placement-admission.js";
 import { makeAgentAssistantMessage } from "../../agents/test-helpers/agent-message-fixtures.js";
+import { getReplyPayloadMetadata } from "../../auto-reply/reply-payload.js";
+import { buildExternalRunFailureReply } from "../../auto-reply/reply/agent-runner-failure-reply.js";
+import { resolveAutomationReplyState } from "../../auto-reply/reply/automation-reply-payloads.js";
 import { getAgentEventLifecycleGeneration } from "../../infra/agent-events.js";
 import { claimAgentRunContext, releaseAgentRunContext } from "../../infra/agent-run-registry.js";
 import type { SpawnResult } from "../../process/exec.js";
@@ -24,6 +37,7 @@ import { waitForSessionRunEnd } from "../../sessions/session-controller.native-r
 import { createDeferredCore } from "../../shared/deferred.js";
 import { closeStateDatabaseForTest } from "../../test-utils/database-cleanup.js";
 import { createTestGatewayScheduler } from "../../test-utils/gateway-scheduler-clock.js";
+import { INTERNAL_MESSAGE_CHANNEL } from "../../utils/message-channel-constants.js";
 import { NodeWorkerWorkspaceTransferError } from "../../worker/node-workspace-transfer-protocol.js";
 import { createGatewayWorkerDispatchAdmission } from "../server-worker-placement-dispatch-admission.js";
 import { createGatewayWorkerPlacementMoveBarrier } from "../server-worker-placement-move-barrier.js";
@@ -142,6 +156,8 @@ describe("worker turn launcher terminal results", () => {
     reconciliationFails: boolean;
     cleanupFailure?: string;
     providerFailure?: true;
+    toolFailure?: true;
+    missingAnswer?: "output-limit";
   }>([
     { stopReason: "stop", reconciliationFails: false },
     { stopReason: "error", reconciliationFails: true },
@@ -151,10 +167,25 @@ describe("worker turn launcher terminal results", () => {
       reconciliationFails: false,
       cleanupFailure: "Browser cleanup failed: rate limit exceeded",
     },
+    { stopReason: "stop", reconciliationFails: false, toolFailure: true },
+    {
+      stopReason: "stop",
+      reconciliationFails: false,
+      cleanupFailure: "Browser cleanup failed: rate limit exceeded",
+      missingAnswer: "output-limit",
+    },
   ])(
-    "retains the ACKed finishing outcome after assistant $stopReason (reconciliation fails: $reconciliationFails; cleanup: $cleanupFailure; provider fallback: $providerFailure)",
-    async ({ stopReason, reconciliationFails, cleanupFailure, providerFailure }) => {
-      const outerFallback = cleanupFailure !== undefined || providerFailure === true;
+    "retains the ACKed finishing outcome after assistant $stopReason (reconciliation fails: $reconciliationFails; cleanup: $cleanupFailure; provider fallback: $providerFailure; tool failure: $toolFailure; missing answer: $missingAnswer)",
+    async ({
+      stopReason,
+      reconciliationFails,
+      cleanupFailure,
+      providerFailure,
+      toolFailure,
+      missingAnswer,
+    }) => {
+      const outerFallback =
+        cleanupFailure !== undefined || providerFailure === true || toolFailure === true;
       await fx.seedActivePlacement();
       const grant = fx.credential();
       const environment = fx.attachedEnvironment();
@@ -188,11 +219,12 @@ describe("worker turn launcher terminal results", () => {
         (providerFailure
           ? "provider rate limit exceeded"
           : "turn failed | provider failed | computer cleanup failed | native close failed");
+      // The worker's unanswered tool failure reads like the Gateway host's own warning.
+      const expectedFailure = toolFailure ? "⚠️ Exec failed: invalid arguments" : failure;
       const effectFile = path.join(fx.root, "worker-effects.txt");
       const launchedModels: string[] = [];
       const reconciliationError = new NodeWorkerWorkspaceTransferError("workspace transfer failed");
       const runId = "run-finishing-cleanup";
-      // Real dispatch supplies the session-bound outer context before worker admission.
       const dispatchClaim = claimAgentRunContext(
         runId,
         {
@@ -230,7 +262,6 @@ describe("worker turn launcher terminal results", () => {
             await fs.appendFile(effectFile, "effect\n");
           }
           if (launchedModels.length > 1) {
-            // The second launch is the assertion boundary; do not replay its live-event stream.
             throw new WorkerTurnExecutionError("Unexpected second worker execution");
           }
           const leafId = await (
@@ -282,6 +313,17 @@ describe("worker turn launcher terminal results", () => {
               reason: "turn-failed",
               transcriptLeafId: leafId,
               transcriptNextSeq: 3,
+              ...(toolFailure
+                ? {
+                    toolFailure: {
+                      toolName: "exec",
+                      executionStarted: false,
+                      validationErrorSummary: "command: must be string",
+                    },
+                  }
+                : {}),
+              // An acknowledged replay stop outranks a replay-safe missing answer.
+              ...(missingAnswer ? { missingAnswer } : {}),
             }),
           );
         }),
@@ -361,7 +403,6 @@ describe("worker turn launcher terminal results", () => {
               preparation: { kind: "direct" },
               resolveRuntimeOverride: () => "openclaw",
             },
-            // Use the command/RPC producer, not a test veto derived from the answer.
             behavior: {
               kind: "command-rpc",
               hasCommittedSideEffect: () =>
@@ -394,7 +435,16 @@ describe("worker turn launcher terminal results", () => {
         };
         if (outerFallback) {
           expect(candidateFailures[0]).toBeInstanceOf(WorkerTurnExecutionError);
-          expect(candidateFailures[0]).toMatchObject({ message: failure });
+          expect(candidateFailures[0]).toMatchObject({ message: expectedFailure });
+          if (toolFailure) {
+            // Chat delivery shows the warning itself, not the generic failure copy.
+            expect(
+              buildExternalRunFailureReply(
+                { message: expectedFailure, error: candidateFailures[0] },
+                { shouldSurfaceToControlUi: true },
+              ),
+            ).toEqual({ text: expectedFailure, isGenericRunnerFailure: false });
+          }
           expect(tunnel.reconcileWorkspace).toHaveBeenCalledTimes(providerFailure ? 3 : 2);
           const branch = (await fx.openSessionManager()).getBranch();
           expect(branch.findLast((entry) => entry.type === "message")).toMatchObject({
@@ -535,8 +585,6 @@ describe("worker turn launcher terminal results", () => {
       expect(fx.placements.get(fx.SESSION_ID)?.turnClaim).not.toBeNull();
       worker.release();
       await targetedAdmission.promise;
-      // An unrelated completed dispatch gives admitted recovery a deterministic progress
-      // boundary; a Stop that reserved this session too early leaves recovery unentered.
       await dispatch.dispatch({ ...REQUEST, sessionId: "unrelated" });
       expect(targetRecovery).toHaveBeenCalledOnce();
       await expect(running).resolves.toMatchObject({
@@ -546,7 +594,6 @@ describe("worker turn launcher terminal results", () => {
       expect(stopCleanup).toHaveBeenCalledOnce();
     } finally {
       worker.release();
-      // Failure cleanup aborts only the waiter; recovery remains the sole claim-release owner.
       claimWaitCleanup.abort();
       await Promise.all([running, stopping]);
       await waitForSessionRunEnd(fx.SESSION_ID, null);
@@ -575,7 +622,6 @@ describe("worker turn launcher terminal results", () => {
       },
       target: { kind: "gateway" as const },
     };
-    // The exact retry joins the prior Move intent while the worker retains its original claim.
     const worker = recoveringWorker({
       retry: true,
       beforeAck: () => fx.placements.beginPlacementMove(request),
@@ -723,7 +769,6 @@ describe("worker turn launcher terminal results", () => {
     } finally {
       worker.release();
       startBarrier.resolve();
-      // Failure cleanup aborts only the waiter; recovery remains the sole claim-release owner.
       claimWaitCleanup.abort();
       await Promise.all([running, moving]);
       await waitForSessionRunEnd(fx.SESSION_ID, null);
@@ -739,6 +784,289 @@ describe("worker turn launcher terminal results", () => {
     expect(harness.environments.destroy).not.toHaveBeenCalled();
     expect(worker.destroy).not.toHaveBeenCalled();
   });
+
+  it.each<{
+    name: string;
+    text: string;
+    stopReason: "stop" | "length";
+    cutoffOutcome?: "partial" | "summary";
+    payloads: string[];
+    error?: string;
+    resultStopReason: string;
+  }>([
+    {
+      name: "a partial reply cut off at the output limit",
+      text: "Partial answer",
+      stopReason: "length",
+      cutoffOutcome: "partial",
+      payloads: ["Partial answer", TRUNCATED_REPLY_NOTICE_TEXT],
+      resultStopReason: "length",
+    },
+    {
+      name: "a tool-free summary after an output-limit stop",
+      text: "Summary answer",
+      stopReason: "stop",
+      cutoffOutcome: "summary",
+      payloads: ["Summary answer", CUT_OFF_SUMMARY_NOTICE_TEXT],
+      error: CUT_OFF_SUMMARY_NOTICE_TEXT,
+      resultStopReason: "length",
+    },
+    {
+      name: "a silent partial reply",
+      text: "NO_REPLY",
+      stopReason: "length",
+      cutoffOutcome: "partial",
+      payloads: [],
+      resultStopReason: "length",
+    },
+    {
+      name: "a clean answer after a resumed output-limit stop",
+      text: "Resumed answer",
+      stopReason: "stop",
+      payloads: ["Resumed answer"],
+      resultStopReason: "stop",
+    },
+  ])(
+    "presents the worker's cutoff outcome for $name",
+    async ({ text, stopReason, cutoffOutcome, payloads, error, resultStopReason }) => {
+      await fx.seedActivePlacement();
+      const runId = `run-cutoff-${cutoffOutcome ?? "none"}-${stopReason}`;
+      const environments = environmentForTunnel({
+        startTunnel: vi.fn(async () =>
+          fx.createWorkerTurnTunnel({
+            launchTurn: vi.fn(async (request): Promise<SpawnResult> => {
+              request.onDispatchReady?.();
+              const leafId = await (
+                await fx.openSessionManager()
+              ).appendMessageAsync(
+                makeAgentAssistantMessage({
+                  content: [{ type: "text", text }],
+                  stopReason,
+                  timestamp: 21,
+                }),
+              );
+              return fx.acknowledgeCompletedWorkerTurn(
+                request.turnClaim,
+                leafId,
+                cutoffOutcome ? { cutoffOutcome } : {},
+              );
+            }),
+            reconcileWorkspace: vi.fn(fx.reconcileUnchangedLocalWorkspace),
+          }),
+        ),
+      });
+      const provider = fx.createWorkerSessionTurnPlacementProvider({
+        environments,
+        placements: fx.placements,
+      });
+
+      const result = await provider.executeTurn(
+        runIdentity(runId),
+        { ...fx.turn(runId), messageChannel: INTERNAL_MESSAGE_CHANNEL },
+        localResult,
+      );
+
+      expect(result.payloads?.map((payload) => payload.text) ?? []).toEqual(payloads);
+      const notice = result.payloads?.[1];
+      if (cutoffOutcome === "partial" && notice) {
+        expect(getReplyPayloadMetadata(notice)).toMatchObject({
+          hostNotice: true,
+          sourceReplyTranscriptMirror: {
+            sessionKey: fx.SESSION_KEY,
+            text: TRUNCATED_REPLY_NOTICE_TEXT,
+            idempotencyKey: `${runId}:truncated-reply`,
+          },
+        });
+      }
+      expect(result.meta.error?.message).toBe(error);
+      expect(result.meta.stopReason).toBe(resultStopReason);
+    },
+  );
+
+  it.each<{
+    name: string;
+    missingAnswer: "missing" | "missing-after-side-effects" | "output-limit";
+    trigger?: "cron";
+    toolRan?: true;
+    stopReason?: "length";
+    silent?: true;
+    payloads: string[];
+  }>([
+    {
+      name: "a required result left silent",
+      missingAnswer: "missing-after-side-effects",
+      toolRan: true,
+      silent: true,
+      payloads: [MISSING_REPLY_SIDE_EFFECT_NOTICE_TEXT],
+    },
+    {
+      name: "a user turn after a replay-safe tool",
+      missingAnswer: "missing",
+      toolRan: true,
+      payloads: [MISSING_REPLY_NOTICE_TEXT],
+    },
+    {
+      name: "a user turn after side effects",
+      missingAnswer: "missing-after-side-effects",
+      toolRan: true,
+      payloads: [MISSING_REPLY_SIDE_EFFECT_NOTICE_TEXT],
+    },
+    {
+      name: "a user turn ending on an empty output-limit stop",
+      missingAnswer: "missing-after-side-effects",
+      toolRan: true,
+      stopReason: "length",
+      payloads: [MISSING_REPLY_SIDE_EFFECT_NOTICE_TEXT],
+    },
+    {
+      name: "a scheduled turn",
+      missingAnswer: "missing-after-side-effects",
+      trigger: "cron",
+      toolRan: true,
+      payloads: [],
+    },
+    {
+      name: "a replay-safe output-limit stop",
+      missingAnswer: "output-limit",
+      trigger: "cron",
+      stopReason: "length",
+      payloads: [OUTPUT_LIMIT_WITHOUT_ANSWER_TEXT],
+    },
+  ])(
+    "presents a worker turn without an answer through the missing-reply policy for $name",
+    async ({ missingAnswer, trigger, toolRan, stopReason, silent, payloads }) => {
+      await fx.seedActivePlacement();
+      const runId = `run-missing-answer-${trigger ?? "user"}-${missingAnswer}-${stopReason ?? "stop"}-${toolRan ? "tool" : "none"}-${silent ? "silent" : "empty"}`;
+      const error = {
+        missing: MISSING_REPLY_NOTICE_TEXT,
+        "missing-after-side-effects": MISSING_REPLY_SIDE_EFFECT_NOTICE_TEXT,
+        "output-limit": OUTPUT_LIMIT_WITHOUT_ANSWER_TEXT,
+      }[missingAnswer];
+      const environments = environmentForTunnel({
+        startTunnel: vi.fn(async () =>
+          fx.createWorkerTurnTunnel({
+            launchTurn: vi.fn(async (request): Promise<SpawnResult> => {
+              request.onDispatchReady?.();
+              const session = await fx.openSessionManager();
+              if (toolRan) {
+                await session.appendMessageAsync(
+                  makeTextToolResult("call-background", "exec", "started", false, 20),
+                );
+              }
+              const leafId = await session.appendMessageAsync(
+                makeAgentAssistantMessage({
+                  content: silent ? [{ type: "text", text: "NO_REPLY" }] : [],
+                  stopReason: stopReason ?? "stop",
+                  timestamp: 21,
+                }),
+              );
+              return fx.acknowledgeCompletedWorkerTurn(request.turnClaim, leafId, {
+                status: "failed",
+                reason: "turn-failed",
+                missingAnswer,
+              });
+            }),
+            reconcileWorkspace: vi.fn(fx.reconcileUnchangedLocalWorkspace),
+          }),
+        ),
+      });
+      const provider = fx.createWorkerSessionTurnPlacementProvider({
+        environments,
+        placements: fx.placements,
+      });
+
+      const result = await provider.executeTurn(
+        runIdentity(runId),
+        { ...fx.turn(runId), ...(trigger ? { trigger } : {}) },
+        localResult,
+      );
+
+      expect(result.payloads?.map((payload) => payload.text) ?? []).toEqual(payloads);
+      // Like the Gateway host, configured fallback may retry only a replay-safe output limit.
+      expect(result.meta.error).toEqual({
+        kind: "incomplete_turn",
+        message: error,
+        fallbackSafe: missingAnswer === "output-limit",
+      });
+      expect(result.meta.replayInvalid).toBe(
+        missingAnswer === "missing-after-side-effects" ? true : undefined,
+      );
+      expect(result.meta.terminalReply).toEqual({ disposition: "empty" });
+      expect(result.meta.finalAssistantRawText).toBeUndefined();
+    },
+  );
+
+  it.each<{ trigger?: "cron"; toolFailure?: true; payloads: string[] }>([
+    { payloads: [] },
+    { toolFailure: true, payloads: [] },
+    { trigger: "cron", toolFailure: true, payloads: ["⚠️ Exec failed: invalid arguments"] },
+  ])(
+    "leaves a silent worker answer to the turn's rules (trigger: $trigger; tool failure: $toolFailure)",
+    async ({ trigger, toolFailure, payloads }) => {
+      await fx.seedActivePlacement();
+      const runId = `run-silent-after-background-${trigger ?? "user"}-${toolFailure ? "tool" : "none"}`;
+      const environments = environmentForTunnel({
+        startTunnel: vi.fn(async () =>
+          fx.createWorkerTurnTunnel({
+            launchTurn: vi.fn(async (request): Promise<SpawnResult> => {
+              request.onDispatchReady?.();
+              const session = await fx.openSessionManager();
+              await session.appendMessageAsync(
+                makeTextToolResult("call-background", "exec", "started", false, 20),
+              );
+              const leafId = await session.appendMessageAsync(
+                makeAgentAssistantMessage({
+                  content: [{ type: "text", text: "NO_REPLY" }],
+                  stopReason: "stop",
+                  timestamp: 21,
+                }),
+              );
+              return fx.acknowledgeCompletedWorkerTurn(
+                request.turnClaim,
+                leafId,
+                toolFailure
+                  ? {
+                      toolFailure: {
+                        toolName: "exec",
+                        executionStarted: false,
+                        validationErrorSummary: "invalid arguments",
+                      },
+                    }
+                  : {},
+              );
+            }),
+            reconcileWorkspace: vi.fn(fx.reconcileUnchangedLocalWorkspace),
+          }),
+        ),
+      });
+      const provider = fx.createWorkerSessionTurnPlacementProvider({
+        environments,
+        placements: fx.placements,
+      });
+
+      const result = await provider.executeTurn(
+        runIdentity(runId),
+        { ...fx.turn(runId), ...(trigger ? { trigger } : {}) },
+        localResult,
+      );
+
+      // Like the Gateway host, only scheduled silence reports the unanswered tool failure.
+      expect(result.payloads?.map((payload) => payload.text) ?? []).toEqual(payloads);
+      expect(result.meta.error).toBeUndefined();
+      expect(result.meta.terminalReply?.disposition).toBe("silent");
+      const { authoredSilence } = resolveAutomationReplyState({
+        kind: "settled",
+        status: "ok",
+        result,
+        resolved: { provider: "openai", model: "gpt-test" },
+        fallback: { exhausted: false, attempts: [] },
+        autoCompactionCount: 0,
+      });
+      expect(authoredSilence).toBe(true);
+      expect(resolveReplyCompletion("required", "silent").outcome).toBe("silent");
+      expect(resolveReplyCompletion("result-required", "silent").outcome).toBe("missing");
+    },
+  );
 
   it.each(fx.workerTurnTerminalReplyCases)(
     "reports canonical usage, prompt tools, and $name",
@@ -825,6 +1153,7 @@ describe("worker turn launcher terminal results", () => {
         "exec",
         "wait",
         "openclaw",
+        "ask_user",
       ]);
       const payloadTexts = result.payloads?.map((payload) => payload.text) ?? [];
       expect(payloadTexts).toEqual(visibleText ? [visibleText] : []);

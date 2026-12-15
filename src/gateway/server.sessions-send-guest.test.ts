@@ -7,7 +7,10 @@ import {
   withinTest,
 } from "../../test/helpers/promise.js";
 import { prepareAgentRunTerminalReply } from "../agents/agent-run-terminal-reply.js";
-import type { AgentCommandGatewayIngressOpts as IngressCommand } from "../agents/command/types.js";
+import type {
+  AgentCommandOpts,
+  AgentCommandGatewayIngressOpts as IngressCommand,
+} from "../agents/command/types.js";
 import * as preparedRuntime from "../agents/prepared-model-runtime.js";
 import { createAgentRunDirectAbortError } from "../agents/run-termination.js";
 import * as replyDelivery from "../agents/tools/sessions-send-tool.a2a.js";
@@ -54,6 +57,15 @@ installGatewayTestHooks({
   },
   cleanup: async () => harness?.close(),
 });
+
+function persistApprovedInput(command: AgentCommandOpts) {
+  return expectDefined(command.userTurnTranscriptRecorder, "real input recorder").persistApproved();
+}
+
+async function acceptGuestInput(input: AgentCommandOpts) {
+  await persistApprovedInput(input);
+  return { payloads: [], meta: { durationMs: 1 } };
+}
 
 async function withFollowup(
   run: (fixture: {
@@ -212,14 +224,7 @@ async function withFollowup(
 
 it("persists narrow followups but denies raw agent calls", async ({ signal }) => {
   await withFollowup(async ({ send, profileId, child, runId, readInput, waitForCompletion }) => {
-    agentCommandMock.mockImplementation(async (input) => {
-      const command = input as IngressCommand;
-      await expectDefined(
-        command.userTurnTranscriptRecorder,
-        "real input recorder",
-      ).persistApproved();
-      return { payloads: [], meta: { durationMs: 1 } };
-    });
+    agentCommandMock.mockImplementation(acceptGuestInput);
     await expect(send()).resolves.toMatchObject({ details: { status: "accepted", runId } });
     await waitForCompletion(signal);
     const command = agentCommandMock.mock.calls[0]?.[0] as IngressCommand;
@@ -256,12 +261,8 @@ it.for(["success", "failure", "cancelled"] as const)(
     });
     try {
       await withFollowup(async ({ send, parent, runId, readInput, waitForCompletion, observe }) => {
-        agentCommandMock.mockImplementation(async (input) => {
-          const command = input as IngressCommand;
-          await expectDefined(
-            command.userTurnTranscriptRecorder,
-            "real input recorder",
-          ).persistApproved();
+        agentCommandMock.mockImplementation(async (command) => {
+          await persistApprovedInput(command);
           if (outcome === "failure" && command.runId === runId) {
             throw new Error("The saved review could not be read.");
           }
@@ -322,11 +323,7 @@ it("rejects late self-followup delivery after the accepted session is replaced",
   try {
     await withFollowup(async ({ send, runId, waitForCompletion, invalidateAccepted }) => {
       agentCommandMock.mockImplementation(async (input) => {
-        const command = input as IngressCommand;
-        await expectDefined(
-          command.userTurnTranscriptRecorder,
-          "real input recorder",
-        ).persistApproved();
+        await persistApprovedInput(input);
         entered.resolve();
         await finish.promise;
         throw new Error("The accepted review failed after its requester changed.");
@@ -347,7 +344,6 @@ it("rejects late self-followup delivery after the accepted session is replaced",
           await waitForCompletion(signal);
           expect((await waitForGatewayActiveWork(10_000)).drained).toBe(true);
           expect(agentCommandMock).toHaveBeenCalledOnce();
-          // Session replacement must not redirect the returned notice or source-channel send.
           expect(delivery).not.toHaveBeenCalled();
         } finally {
           finish.resolve();
@@ -375,16 +371,11 @@ it("returns a delivered send as accepted when the guest may not wait for its rep
   await withFollowup(async ({ send, runId, waitForCompletion }) => {
     const finish = createDeferred();
     agentCommandMock.mockImplementation(async (input) => {
-      const command = input as IngressCommand;
-      await expectDefined(
-        command.userTurnTranscriptRecorder,
-        "real input recorder",
-      ).persistApproved();
+      await persistApprovedInput(input);
       await finish.promise;
       return { payloads: [], meta: { durationMs: 1 } };
     });
     try {
-      // agent.wait needs operator.write, which this guest lacks; the input is already accepted.
       const sent = (await send(undefined, { timeoutSeconds: 30 })) as {
         details: Record<string, unknown>;
       };
@@ -409,14 +400,7 @@ it("returns a delivered send as accepted when the guest may not wait for its rep
 
 it("delivers a guest send with a reply wait exactly once", async ({ signal }) => {
   await withFollowup(async ({ send, runId, readInput, waitForCompletion }) => {
-    agentCommandMock.mockImplementation(async (input) => {
-      const command = input as IngressCommand;
-      await expectDefined(
-        command.userTurnTranscriptRecorder,
-        "real input recorder",
-      ).persistApproved();
-      return { payloads: [], meta: { durationMs: 1 } };
-    });
+    agentCommandMock.mockImplementation(acceptGuestInput);
     await expect(send(undefined, { timeoutSeconds: 30 })).resolves.toMatchObject({
       details: { runId },
     });
@@ -430,14 +414,7 @@ it("retains an admitted followup through runtime preparation after access revoca
   signal,
 }) => {
   await withFollowup(async ({ send, revoke, readInput, waitForCompletion }) => {
-    agentCommandMock.mockImplementation(async (input) => {
-      const command = input as IngressCommand;
-      await expectDefined(
-        command.userTurnTranscriptRecorder,
-        "real input recorder",
-      ).persistApproved();
-      return { payloads: [], meta: { durationMs: 1 } };
-    });
+    agentCommandMock.mockImplementation(acceptGuestInput);
     const entered = createDeferred();
     const release = createDeferred();
     const load = preparedRuntime.loadPublishedGatewayReplyDispatchRuntime;

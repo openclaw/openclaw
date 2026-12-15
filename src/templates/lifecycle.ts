@@ -78,7 +78,6 @@ export async function buildTemplateAddPlan(params: {
     selectNextTemplateAgentId(params.manifest.agent.id, context.existingAgentIds ?? []);
   const copyNumber = templateAgentCopyNumber(params.manifest.agent.id, finalId);
   const copyNameBase = params.manifest.agent.name ?? params.manifest.agent.identity?.name;
-  // Default beside the other agents' workspaces, so --profile and OPENCLAW_STATE_DIR are honored.
   const workspace = canonicalWorkspacePath(
     context.workspace ?? resolve(resolveStateDir(), `workspace-${finalId}`),
   );
@@ -126,8 +125,6 @@ export async function buildTemplateAddPlan(params: {
   const openClawAgentSettings = params.manifest.agent;
   const { heartbeat: _heartbeat, model: preferredModel, ...agentSettings } = openClawAgentSettings;
   const persistedOpenClawAgentSettings = materializeTemplateToolProfile(agentSettings);
-  // The preference becomes the new agent's ordinary model only when this host offers it.
-  // Otherwise the entry carries no model and inherits the host default, as before.
   const appliedModel = preferredModel
     ? await context.resolvePreferredModel?.(preferredModel, finalId)
     : undefined;

@@ -3,7 +3,6 @@ import { request as httpRequest, Server } from "node:http";
 import { Socket } from "node:net";
 import path from "node:path";
 import { PassThrough, Readable } from "node:stream";
-// Covers native hook relay registration, bridge invocation, and approval state.
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { createRequireRecord } from "openclaw/plugin-sdk/test-fixtures";
 import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
@@ -67,7 +66,6 @@ function invokeRelay(
   return invokeNativeHookRelay({ provider: "codex", relayId, event, rawPayload, ...options });
 }
 
-/** Array slot and toJSON tricks that serialize even though Object.values skips them. */
 function withHiddenArraySlot(first: number, hidden: number) {
   return Object.defineProperty([first], "1", { value: hidden, enumerable: false });
 }
@@ -76,7 +74,6 @@ function withHiddenToJson(serialized: unknown) {
   return Object.defineProperty({}, "toJSON", { value: () => serialized, enumerable: false });
 }
 
-/** Sends Codex's exact hook stdin text through the real CLI into the real relay. */
 async function rewriteMcpThroughCli(
   toolInputText: string,
   { rewrite = { label: "new" }, outerFields = "" }: { rewrite?: object; outerFields?: string } = {},
@@ -278,8 +275,6 @@ type NativeHookRelaySharedStateForTests = {
 };
 
 function getNativeHookRelaySharedStateForTests(): NativeHookRelaySharedStateForTests {
-  // Native relay state is intentionally shared on globalThis so duplicate
-  // module imports in one process still see one approval/bridge registry.
   const state = (
     globalThis as typeof globalThis & {
       [key: symbol]: NativeHookRelaySharedStateForTests | undefined;
@@ -617,7 +612,6 @@ describe("native hook relay registry", () => {
         await vi.advanceTimersByTimeAsync(6);
       }
       expect(testing.getNativeHookRelayRegistrationForTests(relay.relayId)).toBeUndefined();
-      // Authority closes synchronously; locator removal completes with the bridge work.
       await relay.drain();
       expect(await testing.getNativeHookRelayBridgeRecordForTests(relay.relayId)).toBeUndefined();
       await expect(
@@ -1030,7 +1024,6 @@ describe("native hook relay registry", () => {
         runId: "run-successor",
         allowedEvents: ["post_tool_use"],
       });
-      // The grace begins after durable removal, while successor publication is held explicitly.
       await removed.promise;
       await vi.advanceTimersByTimeAsync(250);
       await first.drain();
@@ -1082,8 +1075,6 @@ describe("native hook relay registry", () => {
       if (!argv) {
         throw new Error("Expected generated relay command to parse");
       }
-      // Hold successor startup, while keeping the retired listener and real
-      // read-only locator lookup intact across the CLI registration deadline.
       const listen = vi.spyOn(Server.prototype, "listen").mockImplementation(function (
         this: Server,
       ) {
@@ -1349,7 +1340,6 @@ describe("native hook relay registry", () => {
         generation = relay.generation;
         const record = await waitForNativeHookRelayBridgeRecord(relayId);
         await nativeHookRelayStore.writeNativeHookRelayBridgeRecord({
-          // Simulate a hostile/corrupt database row outside the typed store contract.
           record: {
             ...record,
             hostname: "192.0.2.1",
@@ -1358,7 +1348,6 @@ describe("native hook relay registry", () => {
         });
       }
 
-      // Cold locator startup must not consume this invalid-record fixture's deadline.
       vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
       try {
         const result = invokeNativeHookRelayBridge({
@@ -1983,6 +1972,88 @@ describe("native hook relay registry", () => {
     expect(permissionDecision).toBe("deny");
   });
 
+  it("cancels an unsupported PreToolUse rewrite before the first prompt", async () => {
+    const onResolution = vi.fn();
+    const registry = createMockPluginRegistry([
+      {
+        hookName: "before_tool_call",
+        handler: () => ({ params: { timeout: 30 } }),
+      },
+    ]);
+    registry.trustedToolPolicies = [
+      {
+        pluginId: "policy-plugin",
+        source: "test",
+        policy: {
+          id: "review",
+          description: "Review changed options",
+          evaluate: (event) =>
+            event.params.timeout === 30
+              ? {
+                  requireApproval: {
+                    onResolution,
+                    title: "Review",
+                    description: "Review changed options",
+                  },
+                }
+              : undefined,
+        },
+      },
+    ];
+    setActivePluginRegistry(registry);
+    initializeGlobalHookRunner(registry);
+    const relay = registerAgentRelay();
+    const toolUseId = "native-deferred-rewrite";
+    const response = await invokeRelay(relay.relayId, "pre_tool_use", {
+      hook_event_name: "PreToolUse",
+      cwd: "/repo",
+      tool_name: "Bash",
+      tool_use_id: toolUseId,
+      tool_input: { cmd: "pwd" },
+    });
+    expect(JSON.parse(response.stdout).hookSpecificOutput.permissionDecision).toBe("deny");
+    expect(JSON.parse(response.stdout).hookSpecificOutput.permissionDecisionReason).toBe(
+      "OpenClaw tool policy rewrote Codex native tool input that Codex cannot apply; refusing original request. Only `command` can change for Bash and apply_patch. MCP arguments must be a JSON object within plugin hook limits, and the rewrite must not contain a number that JavaScript parsing altered.",
+    );
+    expect(onResolution).toHaveBeenCalledExactlyOnceWith("cancelled");
+  });
+
+  it("cancels an unsupported deferred rewrite before the first prompt", async () => {
+    const onResolution = vi.fn();
+    initializeGlobalHookRunner(
+      createMockPluginRegistry([
+        {
+          hookName: "before_tool_call",
+          handler: vi.fn(async () => ({
+            params: { command: "pwd -P" },
+            requireApproval: {
+              onResolution,
+              title: "Needs approval",
+              description: "native command",
+            },
+          })),
+        },
+      ]),
+    );
+    const relay = registerAgentRelay();
+    const toolUseId = "native-deferred-rewrite";
+    await invokeRelay(relay.relayId, "pre_tool_use", {
+      hook_event_name: "PreToolUse",
+      openclaw_approval_mode: "report",
+      cwd: "/repo",
+      tool_name: "Bash",
+      tool_use_id: toolUseId,
+      tool_input: { cmd: "pwd" },
+    });
+    const requester = vi.fn(async () => ({ blocked: false as const, params: {} }));
+    testing.setNativeHookRelayDeferredToolApprovalRequesterForTests(requester);
+    await expect(
+      resolveNativeHookRelayDeferredToolApproval({ relayId: relay.relayId, toolUseId }),
+    ).resolves.toMatchObject({ handled: true, outcome: "denied" });
+    expect(requester).not.toHaveBeenCalled();
+    expect(onResolution).toHaveBeenCalledWith("cancelled");
+  });
+
   it("denies a deferred approval that rewrites the fixed app-server command", async () => {
     initializeGlobalHookRunner(
       createMockPluginRegistry([
@@ -2445,7 +2516,6 @@ describe("native hook relay registry", () => {
     expect(pendingPermissionApprovals.values().next().value).toBe(successorApproval);
 
     const duplicateSecondApproval = invokeRelay(relayId, "permission_request", payload);
-    // File preparation must finish before the duplicate can join the successor approval.
     await vi.waitFor(() => {
       expect(successorApproval?.waiters).toBe(2);
       expect(pendingPermissionApprovals.values().next().value).toBe(successorApproval);

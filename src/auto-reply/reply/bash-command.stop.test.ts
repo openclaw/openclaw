@@ -1,4 +1,3 @@
-// Tests bash command status replies and active-process cancellation.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { OpenClawConfig } from "../../config/config.js";
 import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
@@ -286,7 +285,6 @@ describe("handleBashChatCommand", () => {
     });
 
     expect(result.text).toContain("Exit: code 0");
-    // The reply shows the output and what OpenClaw reported about the run.
     expect(result.text).toContain("pid 7 keeps running\n\ndone");
     expect(createExecToolMock).toHaveBeenCalledWith(
       expect.objectContaining({ agentId: "target", sessionKey: "global" }),
@@ -358,7 +356,6 @@ describe("handleBashChatCommand", () => {
           backend: { buildExecSpec: vi.fn() },
           [Symbol.dispose]: disposeSandbox,
         });
-        // A host job started by another session.
         getSessionMock.mockReturnValue(buildRunningSession());
         const execute = vi.fn().mockResolvedValue({
           content: [],
@@ -373,7 +370,6 @@ describe("handleBashChatCommand", () => {
             agentId: "main",
             sessionKey,
             cfg,
-            // A channel DM in the shared main session classifies under a peer key with no row.
             runtimePolicySessionKey: "agent:main:telegram:direct:guest-peer",
           });
           replies[body] = result.text;
@@ -398,7 +394,6 @@ describe("handleBashChatCommand", () => {
             expect.objectContaining({ command: "id", elevated: false }),
           );
           expect(disposeSandbox).toHaveBeenCalledTimes(2);
-          // The Gateway-wide host job stays out of reach.
           expect(replies["/bash poll session-1"]).toContain("No bash session found");
           expect(replies["/bash stop session-1"]).toContain("No running bash job found");
           expect(cancelBackgroundExecSessionMock).not.toHaveBeenCalled();

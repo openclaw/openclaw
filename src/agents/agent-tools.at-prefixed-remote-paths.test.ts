@@ -35,7 +35,6 @@ const updateFile = (file: string, oldText: string, newText: string, moveTo?: str
   `+${newText}`,
 ];
 
-// GNU shell operations need Linux; the portable row runs the same scenario everywhere.
 const fixtures = process.platform === "linux" ? ["portable", "Linux shell"] : ["portable"];
 it.each(fixtures)("leading-@ remote paths (%s)", async (fixture) => {
   const stateDir = await fs.realpath(tempDirs.make("openclaw-at-remote-"));
@@ -89,7 +88,6 @@ it.each(fixtures)("leading-@ remote paths (%s)", async (fixture) => {
             const resolved = resolvePath({ filePath, cwd });
             return { ...resolved, hostPath: path.join(remoteRoot, resolved.relativePath) };
           }, remoteBridge.pathMappings),
-          // Keep public resolution remote; only backing operations may use host paths.
           resolvePath,
         }
       : remoteBridge;

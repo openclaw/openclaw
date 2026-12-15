@@ -6,7 +6,10 @@ import {
 } from "../plugins/provider-thinking-catalog.js";
 import type { ModelCatalogEntry } from "./model-catalog.types.js";
 import { modelTransportRoutesMatch, normalizeCatalogRouteBaseUrl } from "./model-compat-catalog.js";
-import { resolveCatalogOwnedModelCompat } from "./model-thinking-compat.js";
+import {
+  hasDeclaredModelReasoningEfforts,
+  resolveCatalogOwnedModelCompat,
+} from "./model-thinking-compat.js";
 
 function mergeCatalogFields<T extends object>(
   base: T | undefined,
@@ -45,6 +48,7 @@ function clearRouteBoundCatalogMetadata(
     thinkingPolicyProvider: _thinkingPolicyProvider,
     [PREPARED_THINKING_POLICY]: _thinkingPolicy,
     thinkingLevelMap: _thinkingLevelMap,
+    catalogReasoningEfforts: _catalogReasoningEfforts,
     input: _input,
     params: _params,
     compat: _compat,
@@ -96,8 +100,10 @@ export function overlayCatalogMetadata(
     contextWindows: _baseContextWindows,
     contextWindowDefault: _baseContextWindowDefault,
     inference: _baseInference,
+    catalogReasoningEfforts: baseCatalogReasoningEfforts,
     ...selectionNeutralBase
   } = routeBase;
+  const overlayDeclaresEfforts = hasDeclaredModelReasoningEfforts(overlay);
   const replacesContextWindows = overlay.contextWindows !== undefined;
   const contextWindows = replacesContextWindows ? overlay.contextWindows : routeBase.contextWindows;
   const contextWindowDefault = replacesContextWindows
@@ -136,6 +142,9 @@ export function overlayCatalogMetadata(
       ? { configuredReasoning: overlay.configuredReasoning }
       : {}),
     ...(thinkingLevelMap ? { thinkingLevelMap } : {}),
+    ...(baseCatalogReasoningEfforts && !overlayDeclaresEfforts
+      ? { catalogReasoningEfforts: true }
+      : {}),
     ...(overlay.input !== undefined ? { input: overlay.input } : {}),
     ...(params ? { params } : {}),
     ...(overlay.mediaInput !== undefined ? { mediaInput: overlay.mediaInput } : {}),

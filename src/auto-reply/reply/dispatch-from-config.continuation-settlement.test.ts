@@ -1,4 +1,3 @@
-// Register dispatch mocks before modules that consume them.
 // oxfmt-ignore
 import {
   createHookCtx,

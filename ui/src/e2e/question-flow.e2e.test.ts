@@ -163,8 +163,6 @@ async function openQuestionPage(
         ],
       } satisfies SessionsListResult,
     },
-    // The handshake must advertise the genuine canonical main; the question
-    // lives in its own existing thread so the real sidebar can render its row.
     sessionKey: mainSessionKey,
   });
   await page.goto(controlUiSessionUrl(suite.server.baseUrl, questionSessionKey));
@@ -178,7 +176,6 @@ async function openQuestionPage(
     .locator(`[data-session-key="${questionSessionKey}"]`)
     .first()
     .waitFor({ state: compactMobileViewport ? "attached" : "visible" });
-  // The mounted chat and sidebar share one authoritative question hydration.
   await expect.poll(async () => (await gateway.getRequests("question.list")).length).toBe(1);
   return { gateway, page };
 }
@@ -356,7 +353,6 @@ suite.define(() => {
     await gateway.emitGatewayEvent("question.requested", request);
     await navigationDrawerToggle(page).tap();
     await expectQuestionAttention(page, request.questions[0]!.question);
-    // The drawer's initial focus move must finish before opening the tooltip.
     await page.locator(".shell-nav:focus, .shell-nav :focus").waitFor();
     const row = page.locator(`[data-session-key="${questionSessionKey}"]`).first();
     const shell = page.locator(".shell");
@@ -481,7 +477,6 @@ suite.define(() => {
         );
         await page.getByRole("textbox", { name: "Chat composer", exact: true }).waitFor();
       }
-      // The answered question belongs to the child's transcript, not the parent's.
       await expectCount(
         page
           .getByRole("region", { name: "Chat", exact: true })
@@ -543,7 +538,6 @@ suite.define(() => {
     expect(await button(panel, "Submit").isDisabled()).toBe(true);
 
     await panel.getByRole("radio", { name: /I've completed this step/ }).click();
-    // Opening the link with Enter must not trigger the panel's Enter-to-submit shortcut.
     const keyboardPopup = await openExternalStep(page, () => link.press("Enter"));
     await keyboardPopup.close();
     await panel.waitFor();

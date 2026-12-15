@@ -1,7 +1,6 @@
 import { isRedactedSecretValue } from "../config/redact-sentinel.js";
 import type { ResolvedGatewayAuth } from "./auth-resolve.js";
 
-// Published onboarding examples must never become active Gateway credentials.
 const KNOWN_WEAK_GATEWAY_TOKENS: ReadonlySet<string> = new Set([
   "change-me-to-a-long-random-token",
   "change-me-now",
@@ -11,12 +10,10 @@ const KNOWN_WEAK_GATEWAY_PASSWORDS: ReadonlySet<string> = new Set([
   "change-me-to-a-strong-password",
 ]);
 
-/** Known non-secret values left by blank input or JavaScript string coercion. */
 export function isInvalidGatewaySecret(value: unknown): boolean {
   return typeof value === "string" && ["", "undefined", "null"].includes(value.trim());
 }
 
-/** Optional proxy passwords remain diagnosable without owning proxy startup. */
 export function getTrustedProxyPasswordRedactionWarning(
   auth: Pick<ResolvedGatewayAuth, "mode" | "password">,
 ): string | undefined {

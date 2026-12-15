@@ -32,7 +32,6 @@ export type IMessageAccountConfig = Omit<
   ChannelReactionConfig<IMessageReactionNotificationMode> & {
     cliPath?: string;
     dbPath?: string;
-    /** Remote SSH host token for SCP attachment fetches (`host` or `user@host`). */
     remoteHost?: string;
     actions?: IMessageActionConfig;
     service?: "imessage" | "sms" | "auto";

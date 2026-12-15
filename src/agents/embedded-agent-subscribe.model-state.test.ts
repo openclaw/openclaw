@@ -113,7 +113,6 @@ async function runUsageCalls(
     },
     async (event) => {
       emit(event);
-      // AgentSession persists assistant messages after its listeners return.
       if (event.type === "message_end" && event.message.role === "assistant") {
         completed.push(structuredClone(event.message));
       }
@@ -516,7 +515,6 @@ it("keeps both detached snapshots isolated from transcript and terminal mutation
     "Source receipt",
   );
   expect(agentEvents.readAgentAssistantSource(terminal)).toBe(sourceReceipt);
-  // Transcript projection and a caller changing the terminal must not rewrite the kept answer.
   final.content[0] = { type: "thinking", thinking: "projected" };
   final.usage.input = 999;
   expectDefined(final.openclawDelivery?.mediaUrls, "Source media URLs")[0] =

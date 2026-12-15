@@ -55,8 +55,6 @@ export type SqliteFileGeneration = {
 };
 
 function canRetainDigest(stat: FileMutationFingerprint, observedAtNs: bigint): boolean {
-  // Nanosecond fields can still describe a coarse filesystem clock. A digest
-  // must start beyond the entire two-second timestamp quantum, including FAT.
   const cutoff = observedAtNs - 2_000_000_000n;
   return (
     typeof stat.dev === "bigint" &&
@@ -83,10 +81,6 @@ function timestampNs(nanoseconds: bigint | undefined, milliseconds: bigint | num
   );
 }
 
-// SQLite stores no content in the 512 lock bytes at 1 GiB, and Windows enforces the byte-range
-// locks it takes there: while any connection holds EXCLUSIVE (the update migration owner, or a
-// last-close checkpoint), reading them fails with EBUSY. Hash them as the zeros SQLite leaves,
-// so digests stay the same as a full read. Nonzero bytes a foreign tool wrote there hash as zeros.
 const SQLITE_LOCK_BYTES_START = 0x4000_0000;
 const SQLITE_LOCK_BYTES_END = SQLITE_LOCK_BYTES_START + 512;
 
@@ -157,7 +151,6 @@ function fingerprintFile(
     if (!sameFileStatFingerprint(before, after) || !sameFileStatFingerprint(after, current)) {
       throw new Error(`SQLite generation target changed while hashing: ${pathname}`);
     }
-    // Retain native descriptor IDs when Windows pathname stats report unknown IDs.
     const fingerprint = {
       birthtimeNs: timestampNs(after.birthtimeNs, after.birthtimeMs),
       ctimeNs: timestampNs(after.ctimeNs, after.ctimeMs),
@@ -167,8 +160,6 @@ function fingerprintFile(
       sha256,
       size: after.size,
     };
-    // Fresh, imprecise, or drifting timestamps cannot seed digest reuse, even
-    // when hashing itself outlasted the timestamp quantum.
     if (
       canRetainDigest(before, observedAtNs) &&
       sameFileMutationFingerprint(before, after) &&
@@ -199,7 +190,6 @@ function readOptionalFile(
   }
 }
 
-/** A reader owns its family observations. An optional prior digest applies only to the main file. */
 export function createSqliteFileGenerationReader(
   verified = new Map<string, SqliteFileFingerprint>(),
   prior?: SqliteFileFingerprint,
@@ -210,7 +200,6 @@ export function createSqliteFileGenerationReader(
     const journal = readOptionalFile(`${pathname}-journal`, verified);
     const wal = readOptionalFile(`${pathname}-wal`, verified);
     if (seed && (journal || wal)) {
-      // A sidecar can appear after the family stat. Even an empty WAL rules out a carried digest.
       if (database === seed) {
         database = fingerprintFile(pathname, verified, true);
       }
@@ -224,7 +213,6 @@ export function createSqliteFileGenerationReader(
   };
 }
 
-/** Raw source reads require an isolated process or a drained database owner. */
 export function readStableSqliteFileGeneration(
   pathname: string,
   readGeneration = createSqliteFileGenerationReader(),
@@ -262,7 +250,6 @@ export function sameSqliteFileGeneration(
   return (
     sameFileFingerprint(left.database, right.database) &&
     sameOptionalFileFingerprint(left.journal, right.journal) &&
-    // SQLite can create/delete an empty WAL while opening a closed reader; it contains no frames.
     sameOptionalFileFingerprint(
       left.wal?.size === 0n ? undefined : left.wal,
       right.wal?.size === 0n ? undefined : right.wal,

@@ -12,7 +12,6 @@ const LEGACY_PRO_REASONING_EFFORTS = ["medium", "high", "xhigh"] as const;
 const LEGACY_PRO_MODEL_ID_RE = /^gpt-5\.[45]-pro$/u;
 const MODERN_GPT_5_MODEL_ID_RE = /^gpt-5\.(?:[3-9]|[1-9]\d)(?:$|-)/u;
 
-/** Read reasoning metadata after the Codex app-server route has been selected. */
 export function readCodexSupportedReasoningEfforts(
   compat: CodexRunAttemptParams["model"]["compat"],
 ): string[] | undefined {
@@ -38,7 +37,6 @@ export function resolveCodexAppServerReasoningEffort(
 export function resolveCodexAppServerReasoningEffort(
   params: CodexReasoningEffortParams,
 ): CodexReasoningEffort | null | undefined {
-  // Omission belongs to the native session; do not select a catalog fallback.
   if (params.thinkLevel === undefined) {
     return undefined;
   }
@@ -60,8 +58,6 @@ export function resolveCodexAppServerReasoningEffort(
     return null;
   }
   const modelId = params.modelId.trim().toLowerCase();
-  // Preserve compatibility for deprecated Pro catalog rows that predate effort
-  // metadata. New model capabilities must come from the provider catalog.
   const supportedReasoningEfforts =
     params.supportedReasoningEfforts ??
     (LEGACY_PRO_MODEL_ID_RE.test(modelId) ? LEGACY_PRO_REASONING_EFFORTS : undefined);

@@ -46,6 +46,7 @@ import {
   listUsageCountedTranscriptStats as listTranscripts,
   resolveUsageCostTranscriptFile as resolveTranscript,
 } from "./session-cost-usage-collection.test-support.js";
+import { readForkRecountCompleteInDatabase } from "./session-cost-usage-fork-recount.worker.js";
 import { resolveUsageCostPricingFingerprint } from "./session-cost-usage-pricing-context.js";
 import { decodeUsageCostRollupEnvelope } from "./session-cost-usage-rollup-codec.js";
 import {
@@ -445,10 +446,56 @@ describe("usage archive identity", () => {
       summaries: [{ totalTokens: 17, totalCost: 0.017 }],
       cacheStatus: { status: "fresh" },
     });
+    const kysely = getNodeSqliteKysely<DB>(database.db);
+    const header = executeSqliteQuerySync(
+      database.db,
+      kysely
+        .selectFrom("transcript_events")
+        .select("event_json")
+        .where("session_id", "=", scope.sessionId)
+        .where("seq", "=", 0),
+    ).rows[0]?.event_json;
+    expect(header).toEqual(expect.stringContaining('"type":"session"'));
+    executeSqliteQuerySync(
+      database.db,
+      kysely
+        .updateTable("transcript_events")
+        .set({
+          event_json: JSON.stringify({ ...JSON.parse(header!), inheritedThrough: ["parent-turn"] }),
+        })
+        .where("session_id", "=", scope.sessionId)
+        .where("seq", "=", 0),
+    );
+    executeSqliteQuerySync(
+      database.db,
+      kysely.deleteFrom("cache_entries").where("scope", "=", "session-cost-usage-fork-recount"),
+    );
     const rollups = readRollups("main");
     await refreshCostUsageCacheForAgent(main);
     expect(readRollups("main")).toEqual(rollups);
+    expect(readForkRecountCompleteInDatabase(database.db)).toBe(true);
     expect(readCold(database.db, scope.sessionId)).toBeDefined();
+    executeSqliteQuerySync(
+      database.db,
+      kysely.deleteFrom("cache_entries").where("scope", "=", "session-cost-usage-fork-recount"),
+    );
+    const coldArchive = resolveSessionColdArchivePath(
+      database.path,
+      expectDefined(readCold(database.db, scope.sessionId), "cold fork archive").archive_name,
+    );
+    await fs.rename(coldArchive, `${coldArchive}.away`);
+    try {
+      await refreshCostUsageCacheForAgent({
+        ...main,
+        sessionFiles: [before.filePath],
+        forkRecount: [before.filePath],
+        waitForRefresh: true,
+      });
+    } finally {
+      await fs.rename(`${coldArchive}.away`, coldArchive);
+    }
+    expect(readRollups("main")).toEqual(rollups);
+    expect(readForkRecountCompleteInDatabase(database.db)).toBe(true);
     const missingScope = scopeFor("missing-usage", scope.storePath);
     await seed(missingScope, 19, false);
     await ageTranscript(missingScope);
@@ -480,7 +527,6 @@ describe("usage archive identity", () => {
     expect(sessions).toEqual([{ sessionId, sessionFile, mtime: sourceStats.mtimeMs }]);
 
     const resolved = expectDefined(await resolveTranscript(sessionFile), "resolved archive");
-    // Identity describes the durable compressed source; resolving never decodes it.
     expect(resolved).toMatchObject({ size: sourceStats.size, mtimeMs: sourceStats.mtimeMs });
     expect(resolved.filePath).not.toBe(sessionFile);
 
@@ -648,12 +694,10 @@ describe("usage archive identity", () => {
       expect(rows).toHaveLength(1);
       await fs.writeFile(sessionFile, "not a zstd frame");
 
-      // The new bytes have a new identity; only a scan discovers they cannot be decoded.
       expect((await resolveTranscript(sessionFile))?.filePath).not.toBe(rows[0]!.key);
       expect(await discoverAllSessions({ agentId: "main" })).toMatchObject([
         { sessionId: manager.getSessionId(), sessionFile },
       ]);
-      // The rest of the batch commits; this archive's last usage moves to its new identity.
       await expect(
         refreshCostUsageCacheForAgent(
           kind === "targeted" ? { ...main, sessionFiles: [sessionFile] } : main,

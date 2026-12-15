@@ -1,4 +1,3 @@
-/** Invocation-scoped configured MCP tools for standalone gateway tool calls. */
 import { randomUUID } from "node:crypto";
 import { TOOL_NAME_SEPARATOR } from "../agents/agent-bundle-mcp-names.js";
 import { runWithSessionMcpRequestSignal } from "../agents/agent-bundle-mcp-request-context.js";
@@ -19,10 +18,6 @@ type SessionMcpOverrides = Pick<SessionToolOverrides, "mcpServers" | "mcpToolsDe
 const fingerprintMcpOverrides = (overrides: SessionMcpOverrides | undefined) =>
   JSON.stringify([overrides?.mcpServers ?? null, overrides?.mcpToolsDeny ?? null]);
 
-// Retains a live read of the selected session and returns a check that rejects
-// once its MCP overrides differ from those the tools were materialized with, so
-// a server disabled or a tool denied during an awaited hook or catalog wait
-// cannot still reach server I/O.
 async function prepareSessionMcpOverridesCheck(params: AcquireInvocationMcpToolsParams) {
   const facts = await prepareSessionMutationFacts({
     cfg: params.cfg,
@@ -40,35 +35,23 @@ async function prepareSessionMcpOverridesCheck(params: AcquireInvocationMcpTools
   return { assertCurrent, release: facts.release };
 }
 
-/** Materialized tools from one private MCP runtime, whose disposal and policy check the owner holds. */
 type InvocationMcpTools = {
   tools: readonly AnyAgentTool[];
-  /** Why the owning server listed no tools, when acquisition, connection, or listing failed. */
   unavailable?: string;
-  /** Binds MCP App views opened by this call to the caller's final tool surface. */
   restrictAppTools?: (tools: readonly AnyAgentTool[]) => void;
 };
 
 type AcquireInvocationMcpToolsParams = {
   toolName: string;
-  /**
-   * Lists the caller's Gateway tool names before request-specific narrowing; MCP names colliding
-   * with them get the suffixes tools.effective advertises. Called only when a server owns the name.
-   */
   listReservedToolNames: () => Promise<readonly string[]>;
   cfg: OpenClawConfig;
   workspaceDir: string;
   agentId: string;
-  /** The selected session, whose MCP overrides disable servers and deny tools. */
   session: { key: string; entry: { toolOverrides?: SessionMcpOverrides } | undefined };
-  /** Invocation-owned lists that receive this runtime's disposal and its session-policy check. */
   owner: { disposals: Array<() => Promise<void>>; sessionChecks: Array<() => void> };
-  /** Request cancellation; aborts pending discovery and retires the runtime. */
   signal: AbortSignal;
 };
 
-// Returns namespace denials for every configured server except the one owning
-// `toolName`, or undefined when no enabled server owns it. Reads config only.
 function resolveOtherServerDenials(params: AcquireInvocationMcpToolsParams): string[] | undefined {
   const requested = normalizeToolPolicyName(params.toolName);
   const { loaded, safeServerNamesByServer } = loadSessionMcpConfig({
@@ -91,16 +74,6 @@ function resolveOtherServerDenials(params: AcquireInvocationMcpToolsParams): str
   return owned ? denials : undefined;
 }
 
-/**
- * Connects only the enabled MCP server whose safe name prefixes `toolName` and
- * lists its tools on a private runtime, applying the session's MCP overrides.
- * The runtime never takes the session's identity, so agent runs and
- * `tools.effective` keep their own runtime. Standalone calls carry no verified
- * sender, so requester-scoped servers stay fail-closed. Returns undefined when
- * no enabled server owns the name. A failed acquisition yields no tools plus an
- * `unavailable` reason; only cancellation rejects, after the runtime retires.
- * The caller still applies tool policy to the returned tools.
- */
 async function acquireInvocationMcpTools(
   params: AcquireInvocationMcpToolsParams,
 ): Promise<InvocationMcpTools | undefined> {
@@ -126,8 +99,6 @@ async function acquireInvocationMcpTools(
         logWarn(`tools-invoke: failed to retire MCP runtime ${sessionId}: ${String(error)}`),
     });
   };
-  // Acquisition owns cancellation until the caller receives its disposal handle:
-  // an abort closes the pending connection instead of waiting for discovery to settle.
   let abortRetirement: Promise<void> | undefined;
   const onAbort = () => {
     abortRetirement ??= retire();
@@ -151,7 +122,6 @@ async function acquireInvocationMcpTools(
         reservedToolNames,
       });
     });
-    // Retirement closes transports first, so an abandoned call cannot outlive its request.
     const dispose = async () => {
       sessionPolicy.release();
       await retire();
@@ -163,8 +133,6 @@ async function acquireInvocationMcpTools(
       await dispose();
       signal.throwIfAborted();
     }
-    // The owner retires the runtime (never rejecting; cleanup failures are logged) and rejects
-    // effects once the session's MCP overrides change.
     params.owner.disposals.push(dispose);
     params.owner.sessionChecks.push(sessionPolicy.assertCurrent);
     return {
@@ -191,12 +159,6 @@ type ResolveInvocationTools<T extends { tools: AnyAgentTool[] }> = (
   overrides?: { bundledTools?: readonly AnyAgentTool[] },
 ) => Promise<T>;
 
-/**
- * Resolves the caller's Gateway tools for `toolName` (core-only first for core names), then,
- * when none holds the name, the owning configured MCP server's tools through the same policy.
- * MCP names colliding with the caller's Gateway inventory get the suffixes
- * tools.effective advertises, so a discovered `server__tool-2` stays invocable.
- */
 export async function resolveToolsWithInvocationMcp<T extends { tools: AnyAgentTool[] }>(params: {
   toolName: string;
   knownCoreTool: boolean;
@@ -220,7 +182,6 @@ export async function resolveToolsWithInvocationMcp<T extends { tools: AnyAgentT
     return { resolved };
   }
   resolved = await params.resolveTools(false, { bundledTools: mcpTools.tools });
-  // MCP App views opened by this call keep only the tools this caller's policy admitted.
   mcpTools.restrictAppTools?.(resolved.tools.filter((tool) => getPluginToolMeta(tool)?.mcp));
   return { resolved, mcpUnavailable: mcpTools.unavailable };
 }

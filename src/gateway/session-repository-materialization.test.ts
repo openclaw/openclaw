@@ -296,7 +296,6 @@ it.each([
   "disk export",
   "disk changed",
 ] as const)("retains only committed materialization: %s", async (outcome) => {
-  // Local recovery fixtures exercise retained state; identity admission is covered above.
   vi.spyOn(repositoryGitHubIdentity, "prepareRepositoryGitHubIdentity").mockImplementation(
     async (_agentId, assertCurrent) =>
       createGitHubReadIdentity({
@@ -572,7 +571,6 @@ it.each([
         expect(await git(remote, ["rev-parse", "HEAD"])).toBe(workerHistory!.gitHistory.headCommit);
         await checkpoint.discard();
       }
-      // Retained publication may still need the original immutable source after the move.
       expect(await repositories.get(repository.workspaceId)).toEqual(repository);
       expect(fs.existsSync(repositories.artifactPath(repository.workspaceId))).toBe(true);
       expect(await readFile(source, "edited.txt")).toBe("base\n");

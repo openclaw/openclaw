@@ -51,7 +51,6 @@ describe("OpenClaw ID link status", () => {
         "tunnel",
       ),
     ).toMatchObject({ ok: true });
-    // A normal persisted update still commits after the rejected remote metadata.
     await claw.authority.recordDiscovery({ mailbox_cursor: "unchanged-authority" });
     expect(claw.authority.current()?.discovery.mailbox_cursor).toBe("unchanged-authority");
     expect((await claw.authority.admittedPeerKeys()).admitted).toContain(claw.w1);
@@ -266,7 +265,6 @@ it("names Doctor only for the image Doctor builds", async () => {
   const claw = await linkedClaw();
   const { service } = serviceFor(claw.authority);
   try {
-    // Doctor checks the defaults' custom image, so it would not build this agent's image.
     expect(await service.linkStatus({ includeSandboxReadiness: true })).toMatchObject({
       roles: [
         {

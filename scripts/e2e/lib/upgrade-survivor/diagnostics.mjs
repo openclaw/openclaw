@@ -9,8 +9,6 @@ import { publishedNativeAssignments } from "./native-assignment-summary.mjs";
 import { assertPackageRecoveryEvidence } from "./package-activation-recovery.mjs";
 import { publishedPluginPolicy } from "./plugin-policy-summary.mjs";
 
-// Capture and snapshot validation stay plain Node. The host entrypoint owns
-// the redactor; neither candidate code nor raw fixture data owns uploads.
 const inputLimit = 256 * 1024;
 const indexLimit = 1024 * 1024;
 const outputLimit = 16 * 1024;
@@ -263,7 +261,6 @@ function captureInstalledRecovery(artifactRoot, observationRoot) {
       availability: "captured",
       runDirectory: summary.runDirectory,
       status: summary.status,
-      // Assertion values stay private; publish only the error file's availability.
       driverError: {
         availability: readOwned(observationRoot, "driver.err", "installed recovery driver error")
           ? "captured"
@@ -326,7 +323,6 @@ function readOwned(root, relative, label, limit = inputLimit, binary = false) {
   try {
     const { fd, stat } = openOwned(root, relative);
     try {
-      // Never truncate before redaction, including a short read or growing log.
       const bytes = Buffer.alloc(limit + 1);
       const length = fs.readSync(fd, bytes, 0, bytes.length, 0);
       if (length > limit || stat.size > limit) {
@@ -431,7 +427,6 @@ function postCoreResult(value, sanitize = (text) => text) {
   };
 }
 
-// Keep the assertion receipt independent of large Doctor output in update.json.
 export function recordSuccessfulUpdateCheck(artifactRoot, result) {
   if (!artifactRoot) {
     return;
@@ -444,9 +439,7 @@ export function recordSuccessfulUpdateCheck(artifactRoot, result) {
       { artifactRoot: fs.realpathSync(artifactRoot), ...successfulUpdateCheck(result) },
       inputLimit,
     );
-  } catch {
-    // Diagnostic failure must preserve the original assertion and exit status.
-  }
+  } catch {}
 }
 
 function successfulUpdateCheck(value, sanitize = (text) => text) {
@@ -503,8 +496,6 @@ export function readPostCoreSnapshot(artifactRoot) {
   return { childExitCode: snapshot.childExitCode, result: postCoreResult(snapshot.result) };
 }
 
-// The published updater discards unknown IPC fields and deletes the file after
-// its child exits. Observe the child's existing receipt without changing its lifetime.
 function readDoctorResult(
   project = doctorResult,
   resultPath = process.env.OPENCLAW_UPDATE_POST_INSTALL_DOCTOR_RESULT_PATH,
@@ -524,7 +515,6 @@ function readDoctorResult(
     ) {
       return undefined;
     }
-    // Mirror only the temp owner's read boundary, never its mkdir/chmod behavior.
     const stat = fs.lstatSync(directory);
     if (
       !stat.isDirectory() ||
@@ -619,9 +609,7 @@ function readDoctorResults(root) {
   return pairs;
 }
 
-// Project only the existing Doctor IPC contract, never config changes or receipt payloads.
 function doctorIpcResult(value, sanitize = (text) => text) {
-  // Preserve Main's existing IPC status/fact-count/field limits before adding migration fields.
   doctorResult(value);
   return {
     status: value.status,
@@ -642,7 +630,6 @@ function captureDoctorIpc(artifactRoot, resultPath, exitCode) {
   if (!resultPath) {
     return;
   }
-  // Reuse Main's secure temp-owner boundary; do not add a broader parallel IPC reader.
   const result = readDoctorResult(doctorIpcResult, resultPath);
   if (!result) {
     return;
@@ -771,8 +758,6 @@ function projectMigrationSections(read, sanitize) {
   );
 }
 
-// A native read-only open can create missing WAL sidecars or require journal recovery.
-// This bootstrap observer never copies operator databases or imports a migrating runtime reader.
 function assertNativeSqliteObservationSafe(handles, label) {
   const database = handles.find(({ file }) =>
     file.endsWith(`${path.sep}state${path.sep}openclaw.sqlite`),
@@ -789,8 +774,6 @@ function assertNativeSqliteObservationSafe(handles, label) {
     throw new Error();
   }
   const has = (suffix) => handles.some(({ file }) => file === database.file + suffix);
-  // Even a complete WAL family can change SHM read marks. Preserve every source byte;
-  // richer inspection belongs to the existing artifact-preserving runtime owner, not a new dump.
   if (header[18] !== 1 || header[19] !== 1 || ["-wal", "-shm", "-journal"].some(has)) {
     omissions[label] = reasons[4];
     throw new Error();
@@ -822,8 +805,6 @@ function openObservationSources(handles, root, files, requireDatabase = false) {
 
 function assertObservationSourcesUnchanged(handles) {
   for (const { fd, stat, file } of handles) {
-    // SQLite readers update SHM read marks. Preserve identity checks without
-    // mistaking those cache timestamps for durable index mutations.
     const matches = file.endsWith("-shm") ? sameFileIdentity : unchangedFile;
     if (!matches(stat, fs.fstatSync(fd)) || !matches(stat, fs.lstatSync(file))) {
       throw new Error();
@@ -839,7 +820,6 @@ function readMigrationSessions(stateRoot) {
     assertNativeSqliteObservationSafe(handles, "migration-sessions");
     db = new DatabaseSync(handles[0].file, { readOnly: true });
     db.exec("BEGIN");
-    // Read only these two existing receipt owners. No runtime store imports or state bootstrap.
     const read = (table, predicate, columns, parameter) => {
       const lengths = boundedList(
         db
@@ -1047,7 +1027,6 @@ function readSessionMigration(stateRoot) {
     omissions["session migration"] = reasons[1];
     return snapshot;
   }
-  // Pick the latest owned run, never follow paths supplied by its manifest.
   const runs = names
     .filter((name) => /^session-sqlite-\d{1,16}-[0-9a-f]{8}\.json$/.test(name))
     .toSorted(
@@ -1138,8 +1117,6 @@ function armUpgradeProcessCapture() {
   try {
     let directory = path.dirname(fs.realpathSync(process.argv[1]));
     let version;
-    // CLI entrypoints live at the package root or in dist. Do not resolve the
-    // version again at exit: an old updater can have replaced its own files.
     for (let depth = 0; depth < 3; depth++) {
       try {
         const raw = readOwned(directory, "package.json", "process identity");
@@ -1180,9 +1157,7 @@ function armUpgradeProcessCapture() {
     process.once("exit", (exitCode) => {
       try {
         captureDoctorIpc(artifactRoot, doctorResultPath, exitCode);
-      } catch {
-        // The parent still owns consumption; observation must not alter Doctor exit.
-      }
+      } catch {}
       try {
         const result = identity.role === "doctor" ? readDoctorResult() : undefined;
         writeReport(
@@ -1192,13 +1167,9 @@ function armUpgradeProcessCapture() {
           { ...identity, event: "exited", exitCode, ...(result ? { doctorResult: result } : {}) },
           outputLimit,
         );
-      } catch {
-        // Missing exit evidence stays unknown; never alter the observed process.
-      }
+      } catch {}
     });
-  } catch {
-    // No argv, environment values, paths, or candidate-provided error text.
-  }
+  } catch {}
 }
 
 function armPostCoreCapture() {
@@ -1226,8 +1197,6 @@ function armPostCoreCapture() {
     if (fs.lstatSync(artifactRoot).isSymbolicLink()) {
       return;
     }
-    // The old parent can SIGTERM and delete this file without joining. No signal
-    // handler or keepalive: only a complete result at normal exit occupies the slot.
     process.once("exit", (code) => {
       try {
         const raw = readOwned(tmp, relative, "post-core");
@@ -1243,13 +1212,9 @@ function armPostCoreCapture() {
           { artifactRoot: fs.realpathSync(artifactRoot), childExitCode: code, result },
           inputLimit + 1024,
         );
-      } catch {
-        // Instrumentation must preserve stdout and the original process outcome.
-      }
+      } catch {}
     });
-  } catch {
-    // Missing/unsafe context is unavailable evidence, never product failure.
-  }
+  } catch {}
 }
 
 function unknownPluginIdentity() {
@@ -1265,8 +1230,6 @@ async function pluginIdentities(stateRoot, artifactRoot) {
   const unavailable = unknownPluginIdentity();
   const handles = [];
   try {
-    // The existing reader opens SQLite read-only. Fence every file it may read;
-    // disable its config fallback rather than consulting failed-state CLI/config.
     openObservationSources(handles, stateRoot, [
       ...sqliteObservationFiles,
       "plugins/installs.json",
@@ -1370,8 +1333,6 @@ async function pluginIdentities(stateRoot, artifactRoot) {
           matchesRecorded: null,
           observation: "no current artifact found",
         };
-        // Packaged resolver order from src/plugins/doctor-contract-artifact.ts:
-        // basename, JS before TS extension, then root before dist. Never import code.
         for (const basename of ["doctor-contract-api", "contract-api"]) {
           for (const extension of [".js", ".mjs", ".cjs", ".ts", ".mts", ".cts"]) {
             for (const dir of ["", "dist"]) {
@@ -1462,10 +1423,6 @@ function writeReport(artifactRoot, directory, name, report, limit) {
   if (Buffer.byteLength(serialized) > limit) {
     throw new Error();
   }
-  // Root-managed containers must leave the private snapshot readable by the
-  // host runner. Its directory stays outside the workflow's upload roots.
-  // Publish the complete file exclusively; partial writes cannot take the
-  // post-core slot from a later CLI respawn with a complete result.
   const temporary = path.join(directory, `.${name}.${process.pid}.tmp`);
   const fd = fs.openSync(temporary, "wx", 0o644);
   try {
@@ -1580,7 +1537,6 @@ function capturePackageIntegrity(observationRoot) {
     }
     const baselineVersion = process.env.OPENCLAW_UPGRADE_SURVIVOR_BASELINE_VERSION;
     const processes = [];
-    // Only the fresh update invocation's baseline receipts can bind a log event.
     for (const name of boundedList(fs.readdirSync(ownedPath(observationRoot, "diagnostics")))) {
       const match = /^process-(\d+)-started\.json$/.exec(name);
       if (!match) {
@@ -1708,9 +1664,7 @@ async function capture(artifactRoot, phase, exitStatus, signal = "", observation
   report.doctorResults = [];
   try {
     report.doctorResults = readDoctorResults(observationRoot || artifactRoot);
-  } catch {
-    // Missing, interrupted, or mismatched observations remain unknown.
-  }
+  } catch {}
   const configPath = process.env.OPENCLAW_CONFIG_PATH;
   if (stateRoot && configPath) {
     const config = readOwned(stateRoot, path.relative(stateRoot, configPath), "config");
@@ -1736,7 +1690,6 @@ async function capture(artifactRoot, phase, exitStatus, signal = "", observation
       }),
     );
   }
-  // Never follow EnvironmentFile paths supplied by a service unit.
   const envFile = readOwned(stateRoot, "gateway.systemd.env", "service environment");
   if (envFile !== null) {
     report.service.environmentFileKeys = environmentKeys(
@@ -1867,10 +1820,8 @@ function publishedNativePluginUi(snapshot, sanitize) {
     explicitFalsePreserved: true,
     authenticatedAssetsServed: true,
     unauthenticatedAssetsDenied: true,
-    // Cold-start smoke proof; warm cached-asset policy enforcement has its own Gateway test.
     optedOutAssetsDenied: true,
     pluginSettingsPreserved: true,
-    // The fixture retains a state-directory sentinel, not a plugin storage-API round trip.
     operatorDataPreserved: true,
   };
 }
@@ -2095,8 +2046,6 @@ function publishedSuccessSummary(artifactRoot, sanitize) {
     ...(deferredSchemaDoctor ? { deferredSchemaDoctor } : {}),
     ...(packageActivationRecovery ? { packageActivationRecovery } : {}),
     timings,
-    // Preserve the full start/completion journal within the summary's input/output
-    // byte limits; generic collection counts reject valid long-running proofs.
     phases: snapshot.phases.map((event) => {
       if (
         !["started", "passed", "failed"].includes(event?.status) ||
@@ -2177,7 +2126,6 @@ function failedUpdateContext(text, label) {
     return "";
   }
   try {
-    // Match the warning-prefixed updater JSON accepted by assertions.readUpdateJson.
     const result = JSON.parse(text.slice(text.indexOf("{")));
     if (!["ok", "error"].includes(result?.status) || !Array.isArray(result.steps)) {
       return "";
@@ -2187,8 +2135,6 @@ function failedUpdateContext(text, label) {
         step &&
         typeof step.name === "string" &&
         !step.advisory &&
-        // Serialized UpdateStepResult follows infra/update-run-step.isFailedUpdateStep:
-        // physical process success does not erase a failed inspection.
         (step.exitCode !== 0 ||
           Boolean(step.failureFacts?.length || step.killed || step.outputLimitExceeded) ||
           (step.termination !== undefined && step.termination !== "exit")),
@@ -2218,7 +2164,6 @@ function failedUpdateContext(text, label) {
       .filter(Boolean)
       .join("\n");
   } catch {
-    // Incomplete or non-JSON output keeps the existing bounded log representation.
     return "";
   }
 }
@@ -2231,18 +2176,14 @@ function diagnosticSanitizer(redactSensitiveText, outcome) {
     if (typeof text !== "string" || Buffer.byteLength(text) > inputLimit) {
       throw new Error();
     }
-    // Keep every baseline preflight step available for the first-hop finding;
-    // the existing input and report limits still bound publication.
     const logOutputLimit = label === "baseline-update.json" ? inputLimit : outputLimit;
     let redacted = redactSensitiveText(text, { mode: "tools" });
     if (outcome === "failed" && Buffer.byteLength(JSON.stringify(redacted)) > logOutputLimit) {
       const context = failedUpdateContext(text, label);
       if (context) {
-        // Keep execution order explicit; this is a diagnostic prelude, not reordered steps.
         redacted = `${redactSensitiveText(context, { mode: "tools" })}\n\nCaptured update output (original order):\n${redacted}`;
       }
     }
-    // Keep the latest startup/native events after redacting the whole input.
     const tail =
       label === "missing-load-path/baseline-gateway.log" ||
       label === "pending-activation-launcher.log" ||
@@ -2309,8 +2250,6 @@ export function publishDiagnostics(
     config: {},
     omissions,
   };
-  // Re-project the allowlist: the container cannot add upload fields or supply
-  // arbitrary omission text. Redact every permitted free-text field on the host.
   for (const label of [
     ...logNames,
     "config",
@@ -2380,9 +2319,7 @@ export function publishDiagnostics(
     if (observations.length > 0) {
       report.doctorResults = { availability: "captured", observations };
     }
-  } catch {
-    // Do not promote a partial or unbound receipt into a reported Doctor outcome.
-  }
+  } catch {}
   report.pluginIdentity = unknownPluginIdentity();
   if (snapshot.pluginIdentity?.availability === "observed") {
     try {
@@ -2437,7 +2374,6 @@ export function publishDiagnostics(
       "Upgrade survivor diagnostics: some inputs omitted; see failure.json omissions.\n",
     );
   }
-  // Return only published failure coordinates; logs and configuration stay in the artifact.
   return {
     phase: sanitize(report.phase, "phase"),
     exitStatus: report.exitStatus,

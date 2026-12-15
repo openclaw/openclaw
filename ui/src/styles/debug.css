@@ -19,8 +19,6 @@ openclaw-debug-overlay-content {
   border-radius: var(--radius-lg);
   box-shadow: var(--shadow-xl);
   backdrop-filter: blur(18px) saturate(1.15);
-  /* The layout owner animates size explicitly. Global reduced-motion durations
-     must not turn direct pointer/keyboard placement into CSS transitions. */
   transition-property: none;
 }
 

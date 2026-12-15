@@ -99,7 +99,6 @@ export async function readImageOriginalBlob(
   return await response.blob();
 }
 
-/** Surfaces without a projected transcript thread navigate the rendered message's images. */
 export function withMessageImageGallery(
   options: ImageRenderOptions | undefined,
   images: readonly ImageBlock[],
@@ -140,7 +139,6 @@ export function openMessageImage(
       nextItem.gallery = {
         index: gallery.index,
         items: gallery.items.map(({ image, messageId }) => {
-          // Unidentified siblings (a live stream) must not borrow the opener's media scope.
           const options = messageId === opts?.messageId ? opts : { ...opts, messageId };
           return (retryFailed = false) => loadGalleryImage(image, options, retryFailed);
         }),

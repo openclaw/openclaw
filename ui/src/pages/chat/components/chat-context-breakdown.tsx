@@ -96,7 +96,6 @@ export function ChatContextBreakdown(
   );
 }
 
-/** Shares the breakdown's usage read, so the popover issues one request for both. */
 export function ChatSessionCost(
   props: ContextReportProps & { children: (cost: () => SessionCostTotal | null) => Element },
 ) {

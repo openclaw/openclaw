@@ -18,15 +18,12 @@ import { createContext } from "./server-plugin-in-process-dispatch.test-support.
 import { prepareRestartCompletionCustody } from "./session-restart-resume-custody.js";
 import { prepareRestartStores } from "./session-restart-resume-discovery.js";
 
-// This project shares its module graph between files. Spy on the admitted source owner
-// already used by custody; a module factory can replace only this suite's later import.
 let restore: MockInstance<typeof operatorRecovery.restoreGatewayQueuedOperatorRecovery>;
 beforeEach(() => {
   restore = vi.spyOn(operatorRecovery, "restoreGatewayQueuedOperatorRecovery");
 });
 
 const DAY_MS = 24 * 60 * 60_000;
-// The fixed wording: no requester, grant, or result content.
 const NOTICE =
   "I did not deliver a background task's result. The access of the person who started it has ended. Ask them or a Gateway admin to restore that access, then start the task again.";
 const MISSING_SOURCE_NOTICE =
@@ -57,7 +54,6 @@ function openChat(name: string) {
   return { sessionKey, ...entry };
 }
 
-/** A finished child whose result is still owed to its requesting chat. */
 function owedChild(
   chat: ReturnType<typeof openChat>,
   runId: string,
@@ -79,7 +75,6 @@ function owedChild(
     endedAt,
     delivery: { status: "pending" },
     completion: { required: true, resultText: `Saved output for ${runId}` },
-    // The source value is opaque here; each child gets its own so attempts count per child.
     requesterOperatorSource: { kind: "unavailable", reason: runId } as never,
   });
   if (capturedAt !== undefined) {
@@ -152,20 +147,17 @@ it.for([
       await restartRecovery();
       await restartRecovery();
 
-      // Settled once: the second restart no longer re-admits them.
       for (const child of children) {
         expect(attemptsFor(child)).toBe(1);
         const settled = subagentRuns.get(child.runId);
         expect(settled?.delivery?.status).toBe("discarded");
         expect(settled?.suppressCompletionDelivery).toBe(true);
-        // The undelivered result stays in the run record.
         expect(settled?.completion).toEqual(child.completion);
       }
       const shown = await notices(requesting, notice);
       expect(shown).toHaveLength(1);
       expect(await notices(other, notice)).toEqual([]);
       for (const child of children) {
-        // No run, child or requester identity in the chat row, including its details.
         expect(JSON.stringify(shown[0])).not.toContain(child.childSessionKey);
         expect(JSON.stringify(shown[0])).not.toContain(child.runId);
         expect(JSON.stringify(shown[0])).not.toContain(`Saved output for ${child.runId}`);
@@ -216,7 +208,6 @@ it("keeps a refused child pending when its notice cannot be written, without fai
       expect(warnings).toContainEqual(
         expect.stringContaining("Restart completion refusal settlement failed in"),
       );
-      // Settlement errors stay inside the chat's recovery, so recovered siblings keep custody.
       expect(warnings).not.toContainEqual(
         expect.stringContaining(`Restart completion recovery failed for ${chat.sessionKey}:`),
       );
@@ -231,7 +222,6 @@ it("keeps a refused child pending when its notice cannot be written, without fai
 it("notifies for an old row whose result was captured recently", () =>
   withState(async () => {
     const chat = openChat("recaptured");
-    // Created and ended a month ago, but its result was captured yesterday.
     const child = owedChild(
       chat,
       "recaptured-child",
@@ -248,8 +238,8 @@ it("notifies for an old row whose result was captured recently", () =>
   }));
 
 it.for([
+  ["role change", () => new OperatorRefusalError("role-denies")],
   ["thrown policy error", () => refusal("policy-check-failed")],
-  // A refusal without an ended-grant or deleted-profile cause, such as admission's refuse().
   ["refusal without an ended-access cause", () => new OperatorRefusalError("sign-in-ended")],
   ["unavailable owner", () => new GatewayOperatorAccessUnavailableError()],
   ["database error", () => new Error("database is locked")],

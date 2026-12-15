@@ -29,7 +29,6 @@ import { dispatchInboundMessageWithBufferedDispatcher } from "./dispatch.js";
 
 const finalText = "```ts\n" + "const answer = 42;\n".repeat(20) + "```";
 const testTimeoutMs = 60_000;
-// Keep normal delivery on real timers; only the held block should reach its deadline.
 const blockReplyTimeoutMs = testTimeoutMs + 1;
 const finalMediaUrl = "https://example.test/final.png";
 const mediaCaption = "Here is the generated image.";
@@ -277,7 +276,6 @@ it.for([
         },
         tools: {
           profile: "minimal",
-          // This provider scripts a direct media call to exercise delivery settlement.
           ...(directMedia ? { toolSearch: false, alsoAllow: ["fixture_media"] } : {}),
         },
       } satisfies OpenClawConfig;

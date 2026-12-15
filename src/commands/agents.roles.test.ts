@@ -165,7 +165,6 @@ it("rejects unfinished role adoption without workspace or config changes", async
   const workspace = path.join(root, "editor");
   const seeded = await ensureAgentWorkspace({ dir: workspace, ensureBootstrapFiles: true });
   expect(seeded.bootstrapPending).toBe(true);
-  // Git metadata is completion evidence; keep this fixture unambiguously unfinished.
   await fs.rm(path.join(workspace, ".git"), { recursive: true, force: true });
   await fs.rm(path.join(workspace, "SOUL.md"));
   await fs.rm(path.join(workspace, "IDENTITY.md"));

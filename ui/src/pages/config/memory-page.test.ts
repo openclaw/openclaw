@@ -1,10 +1,11 @@
 /* @vitest-environment jsdom */
 
 import { expect, it, onTestFinished, vi } from "vitest";
+import { configSnapshot } from "../../lib/config/config-snapshot.test-support.ts";
 import { setPluginEnabled, type PluginCatalogItem } from "../../lib/plugins/index.ts";
 import { flush, waitForSolid } from "../../test-helpers/solid-settle.ts";
 import {
-  mountMemoryPage as mountPage,
+  mountMemoryPage,
   activeEngine,
   createMemoryTestAddon as addon,
   createMemoryTestDeferred as deferred,
@@ -23,13 +24,11 @@ import type { ConfigRouteData } from "./route-data.ts";
 type PageOptions = Parameters<typeof buildPage>[0];
 function createPage(
   params: Omit<PageOptions, "configObject"> & Partial<Pick<PageOptions, "configObject">> = {},
-  mount = true,
 ) {
   vi.mocked(setPluginEnabled).mockReset();
   const page = buildPage({ configObject: {}, ...params });
-  if (mount) {
-    mountMemoryPage(page.element);
-  }
+  onTestFinished(() => page.element.remove());
+  mountMemoryPage(page.element);
   return page;
 }
 
@@ -38,15 +37,14 @@ vi.mock("../../lib/plugins/index.ts", async (importOriginal) => {
   return { ...actual, setPluginEnabled: vi.fn() };
 });
 
-function mountMemoryPage(element: HTMLElement) {
-  onTestFinished(() => element.remove());
-  mountPage(element);
-}
-
 function waitText(element: HTMLElement, text: string, present = true) {
   return waitForSolid(() => {
     (present ? expect(element.textContent) : expect(element.textContent).not).toContain(text);
   });
+}
+
+function addonCatalog(activeMemory: boolean, memoryWiki: boolean) {
+  return [addon("active-memory", activeMemory), addon("memory-wiki", memoryWiki)];
 }
 
 function waitAddon(element: HTMLElement, label: string, checked: boolean) {
@@ -109,8 +107,6 @@ it("persists Off and drains its autosave before re-enabling memory", async () =>
   await waitForSolid(() => expect(activeEngine(element)).toBe("memory-lancedb"));
 
   selectEngine(element, "");
-  // Disabling the plugin would leave the slot pinned; only the explicit
-  // sentinel makes Off outlive a reload.
   expect(patchForm).toHaveBeenCalledWith(["plugins", "slots", "memory"], "none");
   expect(setEnabled).not.toHaveBeenCalled();
 
@@ -227,7 +223,7 @@ it("skips plugins.list and config.schema.lookup without operator.read", async ()
 it("ignores an older catalog reload from a parallel add-on mutation", async () => {
   const firstReload = deferred<{ plugins: readonly PluginCatalogItem[] }>();
   const secondReload = deferred<{ plugins: readonly PluginCatalogItem[] }>();
-  const initial = [addon("active-memory", true), addon("memory-wiki", false)];
+  const initial = addonCatalog(true, false);
   const { element, request } = createPage({
     listCatalog: (call) => {
       if (call === 0) {
@@ -243,14 +239,10 @@ it("ignores an older catalog reload from a parallel add-on mutation", async () =
     expect(request.mock.calls.filter(([method]) => method === "plugins.list")).toHaveLength(3),
   );
 
-  secondReload.resolve({
-    plugins: [addon("active-memory", false), addon("memory-wiki", true)],
-  });
+  secondReload.resolve({ plugins: addonCatalog(false, true) });
   await waitAddon(element, "Memory wiki", true);
 
-  firstReload.resolve({
-    plugins: [addon("active-memory", false), addon("memory-wiki", false)],
-  });
+  firstReload.resolve({ plugins: addonCatalog(false, false) });
   await firstReload.promise;
   flush();
   expect(addonSwitch(element, "Memory wiki")?.checked).toBe(true);
@@ -259,7 +251,7 @@ it("ignores an older catalog reload from a parallel add-on mutation", async () =
 it("does not let a stale mutation supersede a reconnect catalog reload", async () => {
   const mutation = deferred<unknown>();
   const mutationReload = deferred<{ plugins: readonly PluginCatalogItem[] }>();
-  const initial = [addon("active-memory", true), addon("memory-wiki", false)];
+  const initial = addonCatalog(true, false);
   const { element, request, setPhase } = createPage({
     listCatalog: (call) =>
       call < 2 ? Promise.resolve({ plugins: initial }) : mutationReload.promise,
@@ -280,15 +272,13 @@ it("does not let a stale mutation supersede a reconnect catalog reload", async (
     expect(request.mock.calls.filter(([method]) => method === "plugins.list")).toHaveLength(3),
   );
 
-  mutationReload.resolve({
-    plugins: [addon("active-memory", false), addon("memory-wiki", false)],
-  });
+  mutationReload.resolve({ plugins: addonCatalog(false, false) });
   await waitAddon(element, "Active memory", false);
 });
 
 it("retains runtime warnings through same-boot reconnects and publications, then clears a new boot", async () => {
-  const initial = [addon("active-memory", true), addon("memory-wiki", false)];
-  const updated = [addon("active-memory", true), addon("memory-wiki", true)];
+  const initial = addonCatalog(true, false);
+  const updated = addonCatalog(true, true);
   const warning = "Review memory-wiki settings.";
   let mutations = 0;
   const { element, setPhase, setBootId, publishPluginGeneration } = createPage({
@@ -327,7 +317,7 @@ it("renders and clears mutation errors on only the affected add-on", async () =>
   const retry = deferred<unknown>();
   let attempts = 0;
   const { element } = createPage({
-    catalog: [addon("active-memory", true), addon("memory-wiki", false)],
+    catalog: addonCatalog(true, false),
     setEnabled: () =>
       attempts++ === 0 ? Promise.reject(new Error("enablement rejected")) : retry.promise,
   });
@@ -353,6 +343,125 @@ it("keeps Dreams empty when no configured agent is available", async () => {
   expect(element.querySelector("openclaw-agent-memory-panel")).toBeNull();
   expect(element.querySelector("openclaw-agent-select")).toBeNull();
   expect(element.textContent).not.toContain("Schedule (cron)");
+});
+
+it("keeps Dreaming off at startup and drops a confirmation when memory turns off", async () => {
+  const { element, context } = createPage({
+    routeData: memoryTabRoute("dreams"),
+    methods: ["config.patch"],
+    bootstrapConfig: { plugins: { slots: { memory: "memory-core" } } },
+  });
+  const toggle = await waitForSolid(() => {
+    const input = element.querySelector<HTMLInputElement>("[role='switch']");
+    expect(input?.checked).toBe(false);
+    return input!;
+  });
+  toggle.click();
+  await waitForSolid(() => expect(element.querySelector("openclaw-modal-dialog")).not.toBeNull());
+  const off = { plugins: { slots: { memory: "none" } } };
+  context.runtimeConfig.state.configSnapshot = configSnapshot(off);
+  element.configObject = off;
+  await waitForSolid(() => expect(element.querySelector("openclaw-modal-dialog")).toBeNull());
+});
+
+it("keeps live Dreaming status and refresh without offering an unsupported switch", async () => {
+  const diary = deferred<{ found: false }>();
+  let holdDiary = false;
+  const saved = { plugins: { slots: { memory: "knowledge" } } };
+  const { element, context, publishPluginGeneration, setPhase } = buildPage({
+    configObject: {},
+    routeData: memoryTabRoute("dreams"),
+    methods: ["doctor.memory.status", "doctor.memory.dreamDiary", "config.patch"],
+    settingsRequest: async (method) =>
+      method === "doctor.memory.status"
+        ? { dreaming: { enabled: true, timezone: "Europe/Vienna" } }
+        : method === "doctor.memory.dreamDiary" && holdDiary
+          ? diary.promise
+          : {},
+  });
+  onTestFinished(() => element.remove());
+  context.runtimeConfig.patch = vi.fn(async () => true);
+  const firstRead = deferred<null>();
+  const lookup = vi.mocked(context.runtimeConfig.lookupSchemaPath);
+  const supported = { schema: { additionalProperties: false }, children: [{ key: "dreaming" }] };
+  lookup.mockReturnValueOnce(firstRead.promise).mockResolvedValue(supported);
+  context.runtimeConfig.state.configSnapshot = configSnapshot(saved);
+  mountMemoryPage(element);
+  await waitText(element, "Europe/Vienna");
+  expect(
+    lookup.mock.calls.filter(([path]) => path === "plugins.entries.knowledge.config"),
+  ).toHaveLength(1);
+  expect(element.querySelector("[role='switch']")).toBeNull();
+  expect(element.querySelector("button[aria-label='Refresh']")).not.toBeNull();
+  firstRead.resolve(null);
+  await firstRead.promise;
+  flush();
+  expect(element.querySelector("[role='switch']")).toBeNull();
+  setPhase("disconnected");
+  setPhase("connected");
+  const toggle = await waitForSolid(() => {
+    const control = element.querySelector<HTMLInputElement>("[role='switch']");
+    expect(control?.disabled).toBe(false);
+    return control!;
+  });
+  toggle.click();
+  await waitForSolid(() => expect(element.querySelector("openclaw-modal-dialog")).not.toBeNull());
+  const recheck = deferred<Awaited<ReturnType<typeof context.runtimeConfig.lookupSchemaPath>>>();
+  lookup.mockImplementationOnce(() => recheck.promise);
+  const reads = lookup.mock.calls.length;
+  publishPluginGeneration(2);
+  await waitForSolid(() => expect(lookup.mock.calls.length).toBeGreaterThan(reads));
+  expect(element.querySelector("[role='switch']")).toBe(toggle);
+  recheck.resolve(supported);
+  await waitForSolid(() => {
+    expect(element.querySelector("[role='switch']")).toBe(toggle);
+    expect(element.querySelector("openclaw-modal-dialog")).not.toBeNull();
+  });
+  lookup.mockRejectedValueOnce(new Error("Disconnected"));
+  publishPluginGeneration(3);
+  const confirmButton = () =>
+    waitForSolid(() => {
+      const button = element.querySelector<HTMLButtonElement>(
+        ".oc-dialog__footer button:last-child",
+      );
+      expect(button?.disabled).toBe(false);
+      return button!;
+    });
+  await waitForSolid(() => expect(element.querySelector("[role='switch']")).toBeNull());
+  (await confirmButton()).click();
+  await waitForSolid(() => expect(element.querySelector("openclaw-modal-dialog")).toBeNull());
+  expect(context.runtimeConfig.patch).toHaveBeenCalledOnce();
+  const refresh = element.querySelector<HTMLButtonElement>("button[aria-label='Refresh']")!;
+  holdDiary = true;
+  refresh.focus();
+  refresh.click();
+  await waitForSolid(() => expect(refresh.getAttribute("aria-busy")).toBe("true"));
+  expect(refresh.disabled).toBe(false);
+  expect(document.activeElement).toBe(refresh);
+  diary.resolve({ found: false });
+  await waitForSolid(() => expect(element.querySelector("[role='switch']")).not.toBeNull());
+  expect(document.activeElement).toBe(refresh);
+
+  element.querySelector<HTMLInputElement>("[role='switch']")!.click();
+  const saveLookup = deferred<typeof supported>();
+  lookup.mockReturnValueOnce(saveLookup.promise);
+  const beforeSave = lookup.mock.calls.length;
+  (await confirmButton()).click();
+  await waitForSolid(() => expect(lookup.mock.calls.length).toBeGreaterThan(beforeSave));
+  lookup.mockResolvedValueOnce({ schema: { additionalProperties: false }, children: [] });
+  publishPluginGeneration(4);
+  await waitForSolid(() => expect(element.querySelector("[role='switch']")).toBeNull());
+  expect(element.textContent).toContain("Europe/Vienna");
+  expect(element.querySelector("openclaw-modal-dialog")).toBeNull();
+  publishPluginGeneration(5);
+  await waitForSolid(() => expect(element.querySelector("[role='switch']")).not.toBeNull());
+  element.querySelector<HTMLInputElement>("[role='switch']")!.click();
+  const nextConfirm = await confirmButton();
+  saveLookup.resolve(supported);
+  await saveLookup.promise;
+  expect(await confirmButton()).toBe(nextConfirm);
+  expect(context.runtimeConfig.patch).toHaveBeenCalledOnce();
+  expect(element.querySelector(".oc-dialog [role='alert']")).toBeNull();
 });
 
 it("loads each Dreams target once when the existing agent key changes", async () => {
@@ -416,10 +525,13 @@ it.each([
       navigate,
       routeData: memoryRoute(sourceUrl),
     });
-    for (let cycle = 0; cycle < 3; cycle += 1) {
-      element.routeData = { ...element.routeData } as ConfigRouteData;
-      flush();
-    }
+    const refreshRoute = () => {
+      for (let cycle = 0; cycle < 3; cycle += 1) {
+        element.routeData = { ...element.routeData } as ConfigRouteData;
+        flush();
+      }
+    };
+    refreshRoute();
     pressTab(element, "overview", "ArrowRight");
     pressTab(element, "dreams", "ArrowRight");
 
@@ -430,10 +542,7 @@ it.each([
 
     element.routeData = canonical;
     flush();
-    for (let cycle = 0; cycle < 3; cycle += 1) {
-      element.routeData = { ...element.routeData } as ConfigRouteData;
-      flush();
-    }
+    refreshRoute();
     expect(replace).toHaveBeenCalledOnce();
   },
 );
@@ -517,7 +626,6 @@ it("retires callbacks and pending RPCs when Config admits a same-agent Memory ro
   const first = settingsViews.at(-1)!;
   const pending = first.context.request("settings.test");
   element.routeData = memoryRoute("/settings/memory?agent=main&filter=second");
-  // Raw route input is not admitted until Config's existing route effect applies it.
   expect(first.context.signal.aborted).toBe(false);
   flush();
   expect(first.context.signal.aborted).toBe(true);
@@ -555,7 +663,6 @@ it.each([
         client: () => fixture.replaceClient(),
       };
       invalidate[change]();
-      // No flush: authority retires synchronously.
       expect(old.signal.aborted).toBe(true);
       expect(() => old.navigate("settings")).toThrow();
       const dispatches = request.mock.calls.length;

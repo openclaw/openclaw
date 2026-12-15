@@ -57,8 +57,6 @@ export function transformMediaArchiveContent(
   if (hasTerminalNulSuffix && nulTailStart === 0) {
     throw new Error(`${filePath} contains no JSONL records before its terminal NUL suffix`);
   }
-  // Torn writes may leave only preallocated NUL bytes after complete JSONL records.
-  // Recovery stays doctor-owned and reaches the same verified atomic replacement as media repair.
   const recoveredContent = hasTerminalNulSuffix ? content.slice(0, nulTailStart) : content;
   const events = parseArchiveContent(recoveredContent, filePath);
   let mediaChanged = false;

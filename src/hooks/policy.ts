@@ -29,7 +29,6 @@ export function resolveHookConfig(
   return config?.hooks?.internal?.entries?.[hookKey];
 }
 
-/** Resolve whether a hook is enabled before runtime requirement checks. */
 export function resolveHookEnableState(params: {
   entry: HookPolicyEntry;
   hookConfig?: HookConfig;
@@ -67,7 +66,6 @@ export function resolveHookEntries<T extends HookPolicyEntry>(
       merged.set(entry.hook.name, entry);
       continue;
     }
-    // Precedence orders sources, but workspace code is isolated and bundled/plugin ties keep the first entry.
     const sameSource = entry.hook.source === existing.hook.source;
     if (
       entry.hook.source === "openclaw-workspace"

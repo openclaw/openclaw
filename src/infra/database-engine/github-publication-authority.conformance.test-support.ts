@@ -22,7 +22,6 @@ import { storageProcessTestEntrypoints } from "../storage-process-runtime.test-s
 import { mixedAgentConnection } from "./mixed-agent.conformance.test-support.js";
 import { getPostgresPhysicalFactsForPath } from "./physical-facts.js";
 
-/** Only the WebSocket transport is synthetic; identity, role and session policy are production owners. */
 export async function preparePublicationAuthority(
   session: { agentId: string; sessionKey: string },
   signal: AbortSignal,
@@ -105,7 +104,6 @@ export async function preparePublicationAuthority(
   };
 }
 
-/** Hold the real source writer lock across dispatch, then revoke the authenticated principal. */
 export async function denyWhileSourceReserved(
   row: Parameters<typeof insertRepositoryGitHubPublicationAsync>[0],
   source: Parameters<typeof insertRepositoryGitHubPublicationAsync>[1],
@@ -130,7 +128,6 @@ export async function denyWhileSourceReserved(
     let hostAdmissionObserved = false;
     authority.observeHostAdmission(() => {
       hostAdmissionObserved = true;
-      // Negative control: the old two-read condition precedes native acquisition.
       expect(retry.hasRetried()).toBe(false);
     });
     inserting = insertRepositoryGitHubPublicationAsync(row, source);
@@ -146,8 +143,6 @@ export async function denyWhileSourceReserved(
     expect(hostAdmissionObserved).toBe(true);
     expect(retry.hasRetried()).toBe(true);
     expect(settled).toBe(false);
-    // A durable profile edit shares this writer's FIFO lane. Commit a runtime policy change
-    // through the production publication owner instead; it can revoke while that lane waits.
     authority.revoke();
     retry.release();
     if (postgres) {
@@ -177,7 +172,6 @@ type PublicationRetryProbe = {
   release(): void;
 };
 
-/** Bind only a test backend decorator; all policy, SQL, admission and settlement stay real. */
 export async function withPublicationRetryProbe<T>(
   signal: AbortSignal,
   run: (retry: PublicationRetryProbe) => Promise<T>,

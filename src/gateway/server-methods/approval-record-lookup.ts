@@ -9,6 +9,10 @@ import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { ChannelApprovalKind } from "../../infra/approval-types.js";
 import type { ExecApprovalManager, ExecApprovalRecord } from "../exec-approval-manager.js";
 import {
+  requestWithoutReviewEvidence,
+  supportsApprovalReviewEvidence,
+} from "../exec-approval-participation-detail.js";
+import {
   canResolveParticipationExecApproval,
   participationApprovalTurnActor,
 } from "../exec-approval-participation.js";
@@ -60,7 +64,6 @@ type ApprovalSessionAccessParams = {
   readFacts?: (sessionKey: string, agentId?: string) => PreparedSessionMutationFacts | undefined;
 };
 
-/** Display-profile readers retain their policy; delegated invitees carry the same deny filter. */
 export function approvalReaderSessionPolicy(
   client: GatewayClient | null,
   getCfg: () => OpenClawConfig,
@@ -70,7 +73,6 @@ export function approvalReaderSessionPolicy(
     : {};
 }
 
-/** Existing session visibility remains independent of approval requester ownership. */
 function canReadApprovalSession(params: ApprovalSessionAccessParams): boolean {
   const cap = operatorSessionCap(params.client, params.cfg);
   if (cap !== "none" && cap !== "invited") {
@@ -101,7 +103,6 @@ function canReadApprovalSession(params: ApprovalSessionAccessParams): boolean {
   );
 }
 
-/** Invitation access adds a requester restriction; it never replaces reviewer binding. */
 export function canAccessApprovalSession(params: ApprovalSessionAccessParams): boolean {
   if (!canReadApprovalSession(params)) {
     return false;
@@ -143,14 +144,12 @@ export function canAccessApprovalSession(params: ApprovalSessionAccessParams): b
   );
 }
 
-/** New event filtering applies only to invitation access; other audiences retain their owners. */
 export function canAccessInvitedApprovalSession(params: ApprovalSessionAccessParams): boolean {
   return (
     operatorSessionCap(params.client, params.cfg) !== "invited" || canAccessApprovalSession(params)
   );
 }
 
-/** Synchronous event audiences consume the resident sharing owner, never fresh SQL. */
 export function prepareProjectedApprovalSessionAccess(params: {
   cfg: OpenClawConfig;
   client: GatewayClient | null;
@@ -180,7 +179,6 @@ type ApprovalSessionSource = {
   requestedByProfileId?: string | null;
 };
 
-/** Retain receipt-updated sharing facts while approval I/O yields. */
 export async function prepareApprovalSessionAccess(params: {
   client: GatewayClient | null;
   cfg?: OpenClawConfig;
@@ -247,7 +245,6 @@ export async function prepareApprovalSessionAccess(params: {
   }
 }
 
-/** Payloads are kind-specific; every approval kind carries its source session in the same fields. */
 export function readApprovalRequestSource(record: ExecApprovalRecord<unknown>) {
   const source = isRecord(record.request) ? record.request : undefined;
   return {
@@ -257,7 +254,6 @@ export function readApprovalRequestSource(record: ExecApprovalRecord<unknown>) {
   };
 }
 
-/** Durable reads use the same profile boundary as live pending records. */
 export function readOperatorApprovalRequestSource(
   record: OperatorApprovalRecord,
 ): ApprovalSessionSource {
@@ -319,7 +315,6 @@ export function isApprovalRecordVisibleToClient<TPayload>(params: {
   if (hasApprovalsScope && clientDeviceId && approvalReviewerDeviceIds.includes(clientDeviceId)) {
     return true;
   }
-  // Legacy adapters retain exact requester connection/device authority.
   if (requestedByDeviceId) {
     return requestedByDeviceId === clientDeviceId;
   }
@@ -336,7 +331,6 @@ export function isApprovalRecordVisibleToClient<TPayload>(params: {
   if (requestedByConnId) {
     return requestedByConnId === normalizeNullableString(params.client?.connId);
   }
-  // Pre-binding pending approvals remain operable after upgrades and restarts.
   return !requestedByClientId && approvalReviewerDeviceIds.length === 0;
 }
 
@@ -381,8 +375,11 @@ export async function listVisiblePendingApprovalRequests<TPayload>(params: {
     .map((record) => {
       const { id, request, createdAtMs, expiresAtMs } = record;
       const turnActor = participationApprovalTurnActor(record);
+      const listed = supportsApprovalReviewEvidence(params.client?.connect.caps)
+        ? request
+        : requestWithoutReviewEvidence(request);
       const approval = Object.assign(
-        { id, request: turnActor ? { ...request, turnActor } : request, createdAtMs, expiresAtMs },
+        { id, request: turnActor ? { ...listed, turnActor } : listed, createdAtMs, expiresAtMs },
         record.participation ? { canDecide: true } : {},
       );
       return params.approvalKind

@@ -53,8 +53,6 @@ export function normalizeRuntimePair(
   return ["openclaw", "codex"];
 }
 
-// Runtime-tool fixtures reserve this prefix for tracked harness limitations.
-// Matching only that explicit skip keeps unexpected coverage loss blocking.
 const KNOWN_HARNESS_GAP_DETAILS_PREFIX = "known-harness-gap ";
 
 function isKnownHarnessGapSkip(
@@ -67,7 +65,6 @@ function isKnownHarnessGapSkip(
 }
 
 export function resolveRuntimeParityUsagePolicy(value: unknown): RuntimeParityUsagePolicy {
-  // Legacy or malformed summaries must not silently disable live-usage proof.
   if (!value || typeof value !== "object") {
     return { expectation: "assistant-message-required" };
   }
@@ -222,8 +219,6 @@ function readAssistantUsage(message: Record<string, unknown>): RuntimeParityUsag
     usage.cacheRead === 0 &&
     usage.cacheWrite === 0
   ) {
-    // Transcripts written before cacheTelemetry was added contain Ollama's
-    // required placeholder zeros. Explicit current provenance always wins.
     delete usage.cacheRead;
     delete usage.cacheWrite;
   }
@@ -759,8 +754,6 @@ export function hasCompleteCodexYieldUsage(cell: RuntimeParityCell): boolean {
     if (message.role !== "assistant" || metadata?.mirrorOrigin !== "codex-app-server") {
       continue;
     }
-    // Tool mirrors and the billed assistant share a native turn prefix. A resumed
-    // turn's receipt cannot account for the model work that requested the yield.
     const turnId = readNonEmptyString(metadata.mirrorIdentity)?.split(":", 1)[0];
     if (!turnId) {
       continue;
@@ -983,8 +976,6 @@ async function readRuntimeParitySessionEntries(params: {
   sessionEntries: RuntimeParitySessionCandidate[];
   incompleteSelectedTranscript: boolean;
 }> {
-  // This feeds release evidence: after bounded FTS-settle retries, a persistent
-  // store failure must fail capture instead of becoming an empty false green.
   const store = await readRawQaSessionStore(
     { gateway: params.gateway },
     { agentId: params.agentId },
@@ -1058,9 +1049,7 @@ async function loadRuntimeParityCaptureSources(params: {
       if (transcriptBytes && isHeartbeatOnlyRuntimeTranscript(transcriptBytes)) {
         continue;
       }
-    } catch {
-      // Ignore missing transcript files so failed cells still render.
-    }
+    } catch {}
     incompleteSelectedTranscript ||=
       !transcriptBytes && params.preferredSessionKeys?.includes(sessionKey) === true;
     let trajectoryToolCalls: RuntimeParityObservedToolCall[] = [];
@@ -1072,9 +1061,7 @@ async function loadRuntimeParityCaptureSources(params: {
         storePath,
       });
       trajectoryToolCalls = resolveTrajectoryToolCallOrder(trajectoryEvents);
-    } catch {
-      // Transcript evidence remains authoritative when diagnostics are unavailable.
-    }
+    } catch {}
     if (transcriptBytes || trajectoryToolCalls.length > 0) {
       sessions.push({ sessionId, events, transcriptBytes, trajectoryToolCalls });
     }
@@ -1166,8 +1153,6 @@ export async function captureRuntimeParityCell(
       waitMs: params.scenarioResult.status === "pass" ? (params.pendingToolResultWaitMs ?? 0) : 0,
     });
   const transcriptRecords = buildTranscriptRecords(transcriptBytes);
-  // Runtime-tool fixtures split happy and failure paths across root sessions.
-  // Resolve each session separately so repeated tool-call ids cannot cross-link.
   const runtimeToolCalls = removeRuntimeParityToolCallIdentity(
     sessions.flatMap((session) =>
       mergeRuntimeParityToolCalls({
@@ -1186,8 +1171,6 @@ export async function captureRuntimeParityCell(
     ...scanGatewayLogSentinels(gatewayLogs),
     ...scanDirectReplyTranscriptSentinels(transcriptBytes),
   ];
-  // Retry passes retain first-attempt diagnostics; only terminal failures may
-  // classify that historical text as the cell's runtime error.
   const scenarioErrorClass =
     params.scenarioResult.status === "fail"
       ? classifyScenarioError(params.scenarioResult.details)

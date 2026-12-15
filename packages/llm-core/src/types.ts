@@ -71,6 +71,7 @@ export interface StreamOptions {
   apiKey?: string;
   transport?: Transport;
   cacheRetention?: CacheRetention;
+  cacheRetentionDefault?: CacheRetention;
   promptCacheTtl?: "30m" | "12h";
   cachePrewarm?: true;
   sessionId?: string;
@@ -573,6 +574,7 @@ export interface Model<TApi extends Api = Api> {
   remote?: true;
   reasoning: boolean;
   thinkingLevelMap?: ThinkingLevelMap;
+  catalogReasoningEfforts?: boolean;
   input: ("text" | "image")[];
   cost: RawModelCostConfig;
   contextWindow?: number;

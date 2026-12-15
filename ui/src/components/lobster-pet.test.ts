@@ -127,8 +127,6 @@ async function advanceUntilAct(element: LobsterPetElement, maxMs: number): Promi
 }
 
 async function startVigilOnlyRun() {
-  // Seed 0 opts out of scheduled visits and passers, so vigil is the only
-  // presence owner when the run finishes.
   const element = createPet(0, "busy");
   await element.updateComplete;
   expect(spritePresent(element)).toBe(false);
@@ -190,7 +188,6 @@ describe("connection and run outcomes", () => {
     [[{ status: "running", lastActivityAt: 99 }], "ok"],
     [[{ status: "timeout", updatedAt: 5 }], "error"],
     [[{ status: "killed", endedAt: 50 }], "aborted"],
-    // endedAt outranks activity stamps touched by unrelated events.
     [[activity("failed", 10, 30), activity("done", 40, 20)], "error"],
   ])("resolves terminal sessions %j as %s", (sessions, expected) => {
     expect(resolveLobsterRunOutcome(sessions)).toBe(expected);
@@ -254,7 +251,6 @@ describe("lobster pet element", () => {
     const composer = element.parentElement!.querySelector<HTMLTextAreaElement>("textarea")!;
     composer.focus();
 
-    // Exceed the old 264×80 pre-clamp to catch trigger-coordinate drift.
     const clientX = 1200;
     const clientY = 850;
     await openDismissMenu(element, { clientX, clientY });
@@ -317,7 +313,6 @@ describe("lobster pet element", () => {
 
     await expectPresenceAfter(element, false, 5_000);
 
-    // Dismissal outlasts later scheduled visits and even offline summons.
     expect(await advanceUntil(element, () => spritePresent(element), 3_700_000)).toBe(false);
     await updatePet(element, { mode: "offline" });
     expect(spritePresent(element)).toBe(false);
@@ -458,7 +453,6 @@ describe("lobster pet element", () => {
 
   it("watches the pointer between acts", async () => {
     const element = await visitingPet(42);
-    // jsdom rects are zero: positive/negative X is right/left of the sprite.
     for (const [clientX, facing] of [
       [400, "1"],
       [-400, "-1"],
@@ -495,7 +489,6 @@ describe("lobster pet element", () => {
           state: audioState,
           currentTime: 0,
           destination: {},
-          // Vitest spies consume rejected promises while recording settled results.
           resume: () => {
             resumeCalls += 1;
             return Promise.reject(new Error("Audio resume rejected"));
@@ -539,7 +532,6 @@ describe("lobster pet element", () => {
   });
 
   it("wears the sailor cap on lobster days, deferring to rolled headwear", async () => {
-    // This lobster day rolls a face-worn eyepatch, leaving room for the cap.
     vi.setSystemTime(new Date("2026-01-05T12:00:00"));
     const element = await visitingPet(42);
     expect(element.querySelector(".lob-cap")).not.toBeNull();
@@ -589,7 +581,6 @@ describe("lobster pet element", () => {
     );
     const element = await visitingPet(42);
     expect(element.querySelector(".lobster-pet__svg")).not.toBeNull();
-    // Visibility resumes and mode flips must also honor reduced motion.
     document.dispatchEvent(new Event("visibilitychange"));
     await updatePet(element, { mode: "busy" });
     const act = await advanceUntilAct(element, 30_000);
@@ -667,7 +658,6 @@ describe("rare lobster loads", () => {
     const element = createPet(104);
     await element.updateComplete;
 
-    // Seed 104 is a shy load: no pet ever, but the tide does not care.
     await expectPresenceAfter(element, true, 300_000, ".lobster-bottle");
     expect(spritePresent(element)).toBe(false);
     expect(element.querySelector(".lobster-bottle")?.getAttribute("title")).toBe(
@@ -689,7 +679,6 @@ describe("rare lobster loads", () => {
     const element = createPet(37);
     await element.updateComplete;
     await expectPresenceAfter(element, true, 500_000, ".lobster-pet--snail");
-    // A regular passer's 11s crossing would be long over; the snail abides.
     await tick(element, 60_000);
     expect(element.querySelector(".lobster-pet--snail")).not.toBeNull();
     await expectPresenceAfter(element, false, 40_000, ".lobster-pet--snail");

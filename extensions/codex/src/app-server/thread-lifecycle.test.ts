@@ -1,4 +1,3 @@
-// Codex tests cover thread lifecycle plugin behavior.
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -995,13 +994,11 @@ describe("Codex plugin binding recovery", () => {
       "configRequirements/read",
       "thread/read",
       "thread/resume",
-      "thread/inject_items",
       "thread/unsubscribe",
       "config/read",
       "configRequirements/read",
       "thread/read",
       "thread/resume",
-      "thread/inject_items",
     ]);
   });
 
@@ -1129,7 +1126,6 @@ describe("Codex plugin binding recovery", () => {
       "thread/read",
       "thread/resume",
       "app/installed",
-      "thread/inject_items",
     ]);
     expect(threadStarts).toHaveLength(3);
     expect(threadStarts[1]?.config).toMatchObject({
@@ -1255,8 +1251,6 @@ describe("Codex app-server supervised branch lifecycle", () => {
         }
         result = { status: "unsubscribed" };
       } else if (request.method === "thread/archive") {
-        // A native catalog scan can outlive the cleanup deadline. Leave this
-        // request unanswered so the real client owns cancellation/uncertainty.
         return written;
       } else {
         throw new Error(`unexpected method: ${request.method}`);
@@ -1469,7 +1463,6 @@ describe("Codex app-server supervised branch lifecycle", () => {
       dynamicTools,
       environments: [{ environmentId: "local", cwd: workspaceDir }],
     });
-    // Reports adopt the base rendered for the probed native model, not the pre-probe estimate.
     expect(startParams.baseInstructions).toEqual(expect.stringContaining("## Codex Runtime"));
     expect(materialized.preparedOpenClawBaseInstructions).toBe(startParams.baseInstructions);
     for (const config of [forkParams.config, startParams.config] as Array<

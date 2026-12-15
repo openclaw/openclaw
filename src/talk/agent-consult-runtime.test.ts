@@ -373,7 +373,6 @@ describe("realtime voice agent consult runtime", () => {
 
     expect(result).toEqual({ text: "Passed it on." });
     expect(runEmbeddedAgent).not.toHaveBeenCalled();
-    // The turn prepares its own workspace with the typed-turn bootstrap policy.
     expect(runtime.ensureAgentWorkspace).not.toHaveBeenCalled();
     const voiceSession = expectDefined(
       sessionStore["agent:estimator:voice:15550001234"],
@@ -444,7 +443,6 @@ describe("realtime voice agent consult runtime", () => {
       verboseOnce: "off",
       deliver: false,
     });
-    // `verbose` would save the level to the session the consult shares.
     expect(turn).not.toHaveProperty("verbose");
   });
 
@@ -719,7 +717,6 @@ describe("realtime voice agent consult runtime", () => {
   });
 
   it("keeps the high voice default for plugin bridges even when the parent chat sets thinking", async () => {
-    // Bridges run the embedded owner, which does not read session thinking.
     const bridge = createAgentRuntime();
     const sessionKey = "agent:main:bridge-thinking";
     bridge.sessionStore[sessionKey] = {
@@ -735,8 +732,6 @@ describe("realtime voice agent consult runtime", () => {
     const sessionKey = "agent:main:session-runtime";
     const bridge = createAgentRuntime();
     bridge.sessionStore[sessionKey] = { ...lockedEntry, sessionId: "locked-bridge" };
-    // Bridges without the session runtime still refuse to cross a locked native transcript.
-    // An old untyped caller cannot opt the public helper out of its model lock.
     const legacyOptions = { dispatchesInSessionRuntime: true, agentId: "main", sessionKey };
     await expect(runConsult(bridge.runtime, legacyOptions)).rejects.toThrow(/locked/i);
     expect(bridge.runEmbeddedAgent).not.toHaveBeenCalled();
@@ -753,7 +748,6 @@ describe("realtime voice agent consult runtime", () => {
         true,
       ),
     ).resolves.toEqual({ text: "Speak this." });
-    // Voice retains its high default; the command owner normalizes runtime support.
     expect(requireEmbeddedAgentCall(session.runEmbeddedAgent).thinkLevel).toBe("high");
 
     const plain = createAgentRuntime();
@@ -807,9 +801,6 @@ describe("realtime voice agent consult root admission", () => {
     expect(bridgeRoot).not.toBeNull();
     const start = createDeferred();
     let consult: ReturnType<typeof runConsult> | undefined;
-    // Mirrors the reported bug: the tool-call callback is created while the plugin
-    // service's root is still live and only fires after that root has released, so
-    // the consult inherits a released root through Node's async context propagation.
     await bridgeRoot!.run(async () => {
       consult = (async () => {
         await start.promise;
@@ -839,7 +830,6 @@ describe("realtime voice agent consult root admission", () => {
     await talkRoot!.run(async () => {
       consult = runConsult(runtime);
       await started.promise;
-      // The consult must nest under the already-admitted root, not open a second one.
       expect(getActiveGatewayRootWorkCount()).toBe(1);
     });
     release.resolve();

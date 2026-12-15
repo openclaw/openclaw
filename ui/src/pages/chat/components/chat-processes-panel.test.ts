@@ -237,7 +237,6 @@ it("keeps Stop separate from opening output and restores list focus after return
   stopped.resolve({ requested: true });
   await vi.advanceTimersByTimeAsync(0);
   await panel.updateComplete;
-  // Acknowledgment alone does not prove the process has exited.
   expect(detailStop.disabled).toBe(true);
   result = {
     ...result,

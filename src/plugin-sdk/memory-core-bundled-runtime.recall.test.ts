@@ -59,7 +59,6 @@ it("prunes archived and dangling recall through the bundled Doctor facade", asyn
       expect(await recall.lookup(storedKey)).toBeUndefined();
       expect(await phase.lookup(storedKey)).toBeUndefined();
 
-      // A crash after rename can leave the old rows for the nightly repair entry point.
       await seed();
       await expect(repairShortTermPromotionArtifacts({ workspaceDir })).resolves.toMatchObject({
         changed: true,

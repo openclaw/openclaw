@@ -35,7 +35,6 @@ export type ChatPermissionPickerProps = {
   defaultMode?: SessionPermissionMode;
   onSelect: (mode: PermissionSelection) => unknown;
   pending?: boolean;
-  /** The active run keeps its mode; a change here starts with the next turn. */
   appliesNextTurn?: boolean;
 };
 
@@ -75,7 +74,6 @@ export function ChatPermissionPicker(props: ChatPermissionPickerProps) {
   const id = createUniqueId();
   let menu: MenuHandle | undefined;
   let stopTrigger: (() => void) | undefined;
-  // Menu publishes its handle during settlement; release its listeners with this view.
   onSettled(() => () => {
     stopTrigger?.();
   });
@@ -156,7 +154,6 @@ export function ChatPermissionPicker(props: ChatPermissionPickerProps) {
     {
       kind: "content",
       id: "permission-next-turn",
-      // Reuses the heading band and option description styles: a muted full-width line.
       content: (
         <Show when={props.appliesNextTurn}>
           <div
@@ -226,7 +223,7 @@ export function ChatPermissionPicker(props: ChatPermissionPickerProps) {
           <span class="chat-controls__permission-icon" aria-hidden="true">
             <Icon name={permissionIcon(props.mode ?? props.defaultMode)} />
           </span>
-          {/* "Default (...)" belongs to the menu row; the trigger names the effective mode. */}
+          {}
           <span class="chat-controls__inline-select-label chat-controls__permission-label">
             {modeLabel(props.mode ?? props.defaultMode)}
           </span>

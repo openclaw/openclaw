@@ -58,10 +58,8 @@ import type {
   NativeAwareEmbeddedRunAttemptParams,
 } from "./types.js";
 
-// Internal turns publish the session's last human skill authoring shape with an expired grant.
 const resolveStableEmbeddedSkillAuthoring = createStableSkillAuthoring();
 
-/** Prepares the selected runtime and dispatches an attempt under its admitted lifecycle. */
 export async function prepareAndDispatchEmbeddedRunAttempt(
   input: PreparedEmbeddedAttemptDispatchInput,
   onSettledTurn?: EmbeddedRunAttemptParams["onSettledTurn"],
@@ -114,7 +112,6 @@ export async function prepareAndDispatchEmbeddedRunAttempt(
     pluginHarnessOwnsTransport: runtime.pluginHarnessOwnsTransport,
   });
   const attemptFastMode = resolveAttemptFastModeParam();
-  // Each candidate, including fallbacks and live switches, applies Access to its own provider.
   const requestedAccessProgram =
     nativeModelOwned && runtime.agentHarness.id === "codex"
       ? params.cyberAccessProgram
@@ -155,7 +152,6 @@ export async function prepareAndDispatchEmbeddedRunAttempt(
     provider,
     modelId,
     preparedModelProfile: runtime.preparedModelProfile,
-    // Native startup owns the final model/provider; its prompt preparation selects the profile.
     ...(preparedRuntime.nativeSessionRuntime?.auth === "native" ? { modelProfile: undefined } : {}),
     model: effectiveModel,
     harnessId: runtime.agentHarness.id,
@@ -318,8 +314,6 @@ export async function prepareAndDispatchEmbeddedRunAttempt(
       `${formatPromptImageHydrationError(promptMedia, "plugin harness")}; continuing the turn without them`,
     );
   }
-  // Plugin harnesses own their tool materialization, so the host cannot attest
-  // a message tool. Finalize conservatively instead of leaking phantom guidance.
   const pluginHarnessPrompt =
     runtime.pluginHarnessOwnsTransport && params.finalizePromptForResolvedTools
       ? applyResolvedToolPromptFinalizer({
@@ -334,7 +328,6 @@ export async function prepareAndDispatchEmbeddedRunAttempt(
     pluginSandbox,
   );
   if (params.permissionMode) {
-    // Attempts narrow this shared run-owned policy before recovery can reuse it.
     params.execOverrides ??= {};
     params.execOverrides.mode = resolveSessionPermissionExecMode({ mode: params.permissionMode });
   }
@@ -386,7 +379,6 @@ export async function prepareAndDispatchEmbeddedRunAttempt(
     modelId,
   });
   assertActiveRun();
-  // Resolve after the last fallible preparation so the attempt's finally owns the leases.
   const { memoryAudience, release: releaseMemoryAudience } =
     await resolveEmbeddedAttemptMemoryAudience({
       run: params,
@@ -461,7 +453,6 @@ export async function prepareAndDispatchEmbeddedRunAttempt(
     sessionId,
     sessionKey: resolvedSessionKey,
     toolUsageRankingSeed: entry?.toolUsageRankingSeed,
-    // A fork reads another session's row; its caller passes that session's prewarm.
     promptCacheKeepWarm: params.promptCacheKeepWarm ?? entry?.promptCacheKeepWarm,
     memoryAudience,
     conversationRecall: params.conversationRecall,
@@ -545,8 +536,6 @@ export async function prepareAndDispatchEmbeddedRunAttempt(
     finalizePromptForResolvedTools:
       pluginHarnessPrompt === undefined ? params.finalizePromptForResolvedTools : undefined,
     userTurnTranscriptRecorder: params.userTurnTranscriptRecorder,
-    // The outer run-loop owns the begun lease; the inner attempt reports only
-    // the accepted candidate boundary to that owner.
     onContextEngineTurnCandidate: params.onContextEngineTurnCandidate,
     skipPreparedUserTurnMessage,
     afterRepetition,
@@ -652,7 +641,6 @@ export async function prepareAndDispatchEmbeddedRunAttempt(
     onToolResult: params.onToolResult,
     onAgentToolResult: params.onAgentToolResult,
     onAgentEvent: async (event) => params.onAgentEvent?.(event),
-    // Normalize the shipped harness alias once; attempt internals consume only the canonical flag.
     deferTerminalLifecycle: params.deferTerminalLifecycle ?? params.deferTerminalLifecycleEnd,
     onDeferredLifecycleOwner: params.onDeferredLifecycleOwner,
     onDeferredLifecycleAbort: params.onDeferredLifecycleAbort,
@@ -691,14 +679,15 @@ export async function prepareAndDispatchEmbeddedRunAttempt(
     toolsAllow: params.toolsAllow,
     toolExecutionAllow: params.toolExecutionAllow,
     sessionForkRequest: params.sessionForkRequest,
-    // Authorized prompt enrichment needs the exact prepared turn policy identity.
     toolAuthorityFingerprint: params.toolAuthorityFingerprint,
     sessionPersistence: params.sessionPersistence,
     providerStateScope: params.providerStateScope,
-    // The host loop settles all completed counts, including default/SDK runs.
     compactionCountOwner: "caller",
     onContextAccountingEvent: params.onContextAccountingEvent,
     onCompactionRequestBudget: params.onCompactionRequestBudget,
+    ...(params.beforeRecoveryCompaction
+      ? { beforeRecoveryCompaction: params.beforeRecoveryCompaction }
+      : {}),
     ...(params.systemAgentTool ? { systemAgentTool: params.systemAgentTool } : {}),
     cleanupBundleMcpOnRunEnd: params.cleanupBundleMcpOnRunEnd,
     oneShotCliRun: params.oneShotCliRun,
@@ -770,7 +759,6 @@ export async function prepareAndDispatchEmbeddedRunAttempt(
               }
             : {}),
         };
-  // Recovery changes execution IDs without changing the original admitted input source.
   sourceTurn.copyChannelSourceTurnContext(attemptParams, params);
   let rawAttempt: EmbeddedRunAttemptResult;
   try {
@@ -783,8 +771,6 @@ export async function prepareAndDispatchEmbeddedRunAttempt(
     attemptControls.close();
     try {
       if (trajectoryRecorder) {
-        // The plugin's revoked host cannot flush during cancellation. The creator
-        // still owns settlement of events accepted before that revocation.
         await flushEmbeddedAttemptTrajectoryRecorder({
           runId: params.runId,
           sessionId,

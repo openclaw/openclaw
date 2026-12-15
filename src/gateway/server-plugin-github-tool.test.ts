@@ -241,16 +241,12 @@ async function createFixture(allow?: string[], throughSearch = false) {
     );
   return {
     config,
-    context,
     client,
     scope,
     host,
-    captured,
     registry,
     record,
     assemble,
-    tool,
-    tools,
     fetcher,
     read,
     search,
@@ -314,7 +310,6 @@ function installJobResponses(reader: Awaited<ReturnType<typeof createFixture>>) 
   };
 }
 
-// The plugin, admitted tool, Gateway routing and managed identity are real; only GitHub I/O is fixed.
 describe("GitHub agent reader", () => {
   it.each([false, true])(
     "reads a public job through the admitted reader (search dispatch=%s)",

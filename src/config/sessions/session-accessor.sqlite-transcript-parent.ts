@@ -44,7 +44,6 @@ import {
   selectSessionTranscriptTreePathNodes,
 } from "./transcript-tree.js";
 
-/** Validates a prepared assistant from bounded indexed message metadata. */
 export function canRebasePreparedAssistantInTransaction(
   database: Pick<OpenClawAgentDatabase, "db" | "path">,
   sessionId: string,
@@ -173,7 +172,6 @@ export function canRebasePreparedAssistantInTransaction(
   );
   const newerFacts = newerRoles.map((row) => {
     const event = scanJsonObjectFields(row.message_json, ["message"]);
-    // SQLite's depth limit does not make a valid navigation envelope corrupt.
     assertTranscriptNavigationValid(event.valid ? 1 : 0);
     const message = event.first.get("message");
     const fields = scanJsonObjectFields(message?.kind === "object" ? message.text : "{}", [
@@ -274,7 +272,6 @@ export type TranscriptAppendParentPreparation = {
     | null;
 };
 
-/** Checks the durable tree directly when the materialized active-path projection is dirty. */
 export function isTranscriptEntryOnActivePathInTransaction(
   database: Pick<OpenClawAgentDatabase, "db" | "path">,
   sessionId: string,
@@ -316,8 +313,6 @@ function transcriptEntryIsAncestor(
     }
   }
   const db = getSessionKysely(database.db);
-  // Bound ancestry work even for malformed cycles or very deep metadata chains.
-  // Keep dangling and null parents in the walk: they can be the requested ancestor.
   const ancestor = executeSqliteQueryTakeFirstSync(
     database.db,
     db
@@ -352,7 +347,6 @@ function transcriptEntryIsAncestor(
   return ancestor?.parent_id === candidateId;
 }
 
-/** Selects visible identity inside the append transaction, independently of the raw side cursor. */
 export function readTranscriptVisibleTailEntryIdInTransaction(
   database: Pick<OpenClawAgentDatabase, "db" | "path">,
   sessionId: string,
@@ -409,8 +403,6 @@ export function readTranscriptVisibleTailEntryIdInTransaction(
   );
   for (const row of navigation) {
     const event: unknown = JSON.parse(row.event_json);
-    // Controls can reference an earlier branch or cross a reset. Their complete
-    // prefix belongs to the canonical tree resolver, not a second control policy.
     if (isSessionTranscriptLeafControl(event)) {
       needsPrefix = true;
       break;
@@ -453,8 +445,6 @@ function readActiveTranscriptAppendParentId(
   const resolveFromNavigation = () =>
     scanSessionTranscriptTree(readTranscriptNavigationEvents(database, sessionId)).appendParentId;
   if (!retainedNavigation && !latest) {
-    // Exact imports captured the append cursor while rebuilding their projection,
-    // even though they did not transfer identity or idempotency ownership.
     const current = executeSqliteQueryTakeFirstSync(
       database.db,
       db
@@ -502,7 +492,6 @@ function readActiveTranscriptAppendParentId(
       return treeEntry.appendParentId;
     }
     if (actor) {
-      // A retained leaf can target older history that a reset normalized away.
       return resolveFromNavigation();
     }
     const leafReferencesKnown =
@@ -512,9 +501,7 @@ function readActiveTranscriptAppendParentId(
     if (isSessionTranscriptLeafControl(event) && leafReferencesKnown) {
       return treeEntry.appendParentId;
     }
-  } catch {
-    // Fall through to the tolerant full-tree resolver.
-  }
+  } catch {}
   return resolveFromNavigation();
 }
 

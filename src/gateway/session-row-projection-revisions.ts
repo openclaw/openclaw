@@ -22,7 +22,6 @@ function sessionAccessChanged(before: Row["entry"], after: Row["entry"]): boolea
   return before !== after && !sessionSharingEntriesEqual(before, after, "session-access");
 }
 
-/** Sharing fences every publication; selection holds only unchanged metadata. */
 export function createSessionRowProjectionRevisions(
   rows: ReadonlyMap<string, Row>,
   byKey: ReadonlyMap<string, ReadonlySet<string>>,
@@ -47,10 +46,6 @@ export function createSessionRowProjectionRevisions(
       selection = undefined;
     }
   };
-  // Recall re-authorizes against membership, visibility and selection facts only. Transcript
-  // previews, model facts and other row publications never change who may read a session, so
-  // they must not reset the revision that recall compares; every caller that does change one of
-  // those inputs calls this explicitly.
   const invalidateDisclosure = () => {
     disclosure = undefined;
   };
@@ -60,7 +55,6 @@ export function createSessionRowProjectionRevisions(
     }
     if (!row) {
       invalidate(true);
-      // A wholesale selection reset drops every authorization input recall compares against.
       invalidateDisclosure();
       recordSessionRowSelectionReset();
     }
@@ -76,7 +70,6 @@ export function createSessionRowProjectionRevisions(
           ...(changeScope === undefined ? {} : { scope: changeScope }),
         }
       : { kind: "reset" };
-    // Failed derived updates retire orders without interrupting accepted row maintenance.
     notifyListeners(selectionListeners, change, () =>
       notifyListeners(selectionListeners, { kind: "reset" }),
     );
@@ -99,7 +92,6 @@ export function createSessionRowProjectionRevisions(
     },
     publishFacts,
     publishRuntimeChange(change: SessionRowChange) {
-      // Unprepared metadata can change lineage before row replacement catches up.
       if (change.factsInvalidated || ("all" in change && change.scope === "config")) {
         taskPublication = undefined;
       }
@@ -119,8 +111,6 @@ export function createSessionRowProjectionRevisions(
         return;
       }
       if (change.scope === "runtime") {
-        // Retained runs can keep the same parents after the executor or reservation is gone.
-        // Reconcile only this key, including cold rows, before notifying facts listeners.
         for (const id of byKey.get(`key:${change.sessionKey}`) ?? []) {
           const row = rows.get(id);
           if (row?.entry) {
@@ -133,7 +123,6 @@ export function createSessionRowProjectionRevisions(
         }
       }
       publishFacts({ key: change.sessionKey });
-      // Runtime owners can select other logical keys through the same backing session ID.
       for (const id of byKey.get(`key:${change.sessionKey}`) ?? []) {
         const row = rows.get(id);
         for (const aliasId of row?.entry ? (byKey.get(`id:${row.entry.sessionId}`) ?? []) : []) {
@@ -152,7 +141,6 @@ export function createSessionRowProjectionRevisions(
       context: Parameters<typeof publishTranscriptFields>[3],
     ) {
       const current = rows.get(identity(row));
-      // Preview publication changes this live row without replacing selection inputs.
       if (ready(current) && publishTranscriptFields(current, fields, cfg, context)) {
         publishFacts(current);
       }
@@ -201,8 +189,6 @@ export function createSessionRowProjectionRevisions(
         previous.entry?.sessionId !== row.entry?.sessionId ||
         previous.entry?.lifecycleRevision !== row.entry?.lifecycleRevision ||
         previous.parents !== row.parents;
-      // The controller may already be live when the entry arrives. Display-only copies keep
-      // that baseline so the first keyed publication can report its loss.
       row.disclosureControllerKey = entryRetired
         ? row.entry && resolveSessionChildController(row.key, row.entry)
         : previous.disclosureControllerKey;
@@ -220,9 +206,6 @@ export function createSessionRowProjectionRevisions(
           selectionRow(previous)?.selectionFactsRevision !==
             selectionRow(row)?.selectionFactsRevision);
       invalidate(factsChanged);
-      // Deferred archives publish committed access before selection acquires it. Compare both
-      // transitions, but only once when the selected entries are the committed entries.
-      // chatType belongs to the actual entries, not the compact sharing facts.
       const now = Date.now();
       const entryAudienceChanged = (before: Row["entry"], after: Row["entry"]) =>
         before !== after &&

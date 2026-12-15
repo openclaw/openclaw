@@ -66,7 +66,6 @@ async function assertNoPendingSupervisionBranch(params: {
   }
 }
 
-/** Archives one inactive Gateway-local Codex thread after a fresh status read. */
 export async function archiveLocalCodexSession(params: {
   agentId: string;
   bindingStore: CodexAppServerBindingStore;
@@ -85,7 +84,6 @@ export async function archiveLocalCodexSession(params: {
         params.control.withPinnedConnection(async (control) => {
           await assertNoPendingSupervisionBranch(params);
           await control.requireEligibleThread(params.threadId);
-          // Eligibility reads metadata before checking membership; activity can change meanwhile.
           const thread = await control.readThread(params.threadId, false);
           if (thread.id !== params.threadId) {
             throw new Error("Codex app-server returned a different thread than requested");

@@ -1,4 +1,3 @@
-// Synthetic managed-media maintenance; run only inside an owned performance sandbox.
 import assert from "node:assert/strict";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { Session } from "node:inspector/promises";
@@ -69,7 +68,6 @@ if (traceLog) {
     process.execArgv.includes("--trace-gc-nvp") && typeof global.gc === "function",
     "--trace-log requires --expose-gc --trace-gc-nvp",
   );
-  // Identify before importing owners that launch workers; never collect inside the workload.
   markGc("identify-start");
   global.gc();
   markGc("identify-stop");
@@ -114,7 +112,6 @@ registerHooks({ load(url, context, nextLoad) {
 } });\n`,
     { flag: "wx" },
   );
-  // NODE_OPTIONS covers workers that replace execArgv; install the same hook in this isolate.
   process.env.NODE_OPTIONS =
     `${process.env.NODE_OPTIONS ?? ""} --require=${JSON.stringify(preload)}`.trim();
   createRequire(import.meta.url)(preload);

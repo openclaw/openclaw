@@ -270,7 +270,6 @@ suite.define(() => {
             }),
           )
           .toBe(true);
-        // A submitted, held message has a separate reload contract from unsent input.
         const admission = await page.evaluate(
           ({ queuePersistence, outbox, sessionKey }) => {
             const pane = document.querySelector<HTMLElement & { state: ChatPageHost }>(

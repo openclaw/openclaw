@@ -25,8 +25,6 @@ export async function cancelGatewayWorkerSessionWork(
     sessionKey: request.sessionKeys[0]!,
     sessionKeyAliases: request.sessionKeys.slice(1),
     agentId: request.agentId,
-    // The revalidated session lifecycle owns every run on this resource, just as
-    // archive/delete do; these internal flags do not elevate the RPC caller.
     requester: { isAdmin: true },
     includeProtectedRuns: true,
     stopReason: "rpc",

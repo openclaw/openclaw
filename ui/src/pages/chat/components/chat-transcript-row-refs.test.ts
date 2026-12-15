@@ -60,7 +60,6 @@ it("retains row measurements across hidden and detached observer receipts", asyn
   expect(virtualizer.elementsCache.has("retained")).toBe(false);
   expect(observedElements.has(row)).toBe(false);
 
-  // The transcript island returns without remounting its retained Solid rows.
   document.body.append(viewport);
   expect([...refs.elements]).toEqual([row]);
   refs.observeConnected();
@@ -69,8 +68,6 @@ it("retains row measurements across hidden and detached observer receipts", asyn
   emitTranscriptResize(row, 800, 160);
   expect(virtualizer.itemSizeCache.get("retained")).toBe(160);
 
-  // The virtualizer applies ResizeObserver receipts in a later animation frame;
-  // a hidden measurement can arrive after the pane is visible again.
   Object.defineProperty(viewport, "clientHeight", { value: 300 });
   emitTranscriptResize(row, 0, 0);
   expect(virtualizer.itemSizeCache.get("retained")).toBe(160);
@@ -106,7 +103,6 @@ it.each([true, false])(
       onMount: () => {},
     });
 
-    // Solid binds rows before the host attaches the native scroll element.
     expect(virtualizer.targetWindow).toBeNull();
     refs.forKey("initial")(row);
     await Promise.resolve();
@@ -117,7 +113,6 @@ it.each([true, false])(
     ];
     expect([...refs.elements]).toEqual([row]);
 
-    // The host replays retained refs after _willUpdate establishes the window.
     updateVirtualizer();
     refs.observeConnected();
     expect(virtualizer.targetWindow).toBe(window);

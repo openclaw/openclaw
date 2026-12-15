@@ -342,3 +342,30 @@ it.each([undefined, "desktop"] as const)(
     ]);
   },
 );
+
+it("returns from an escaped top-level folder to the mobile Files root", async () => {
+  const onBrowsePath = vi.fn();
+  await mountWorkspace(
+    createWorkspace({
+      presentation: "mobile",
+      browserPath: "./@team",
+      onBrowsePath,
+      list: {
+        files: [],
+        browser: {
+          path: "./@team",
+          parentPath: "",
+          entries: [{ kind: "file", path: "./@team/index.html", name: "index.html" }],
+        },
+      },
+    }),
+  );
+  const crumbs = [
+    ...document.querySelectorAll<HTMLButtonElement>(".chat-workspace-mobile__breadcrumbs button"),
+  ];
+  expect(crumbs.slice(1).map((crumb) => crumb.textContent)).toEqual(["@team"]);
+  crumbs[1]!.click();
+  expect(onBrowsePath).toHaveBeenLastCalledWith("./@team");
+  document.querySelector<HTMLButtonElement>('[aria-label="Parent folder"]')!.click();
+  expect(onBrowsePath).toHaveBeenLastCalledWith("");
+});

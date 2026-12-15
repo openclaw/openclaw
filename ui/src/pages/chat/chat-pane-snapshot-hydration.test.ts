@@ -223,7 +223,6 @@ describe("stored chat snapshot hydration", () => {
       };
       const first = mount();
       try {
-        // A stale network response commits the still-visible local prompt to cache.
         await loadChatHistory(first.state);
         const cached = readChatSessionSnapshot(sharedMessages, first.state, {
           sessionKey: targetSessionKey,
@@ -275,7 +274,6 @@ describe("stored chat snapshot hydration", () => {
             "remounted initial image",
           ),
         );
-        // jsdom has no decoder; deliver the loaded-preview boundary before custody.
         Object.defineProperty(displayed, "naturalWidth", { value: 1 });
         displayed.dispatchEvent(new Event("load"));
         const expectRenderedInput = (text: string, author: string | undefined) => {

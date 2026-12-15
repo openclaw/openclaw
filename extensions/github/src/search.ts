@@ -134,7 +134,6 @@ async function searchWithIdentity(
   ) {
     throw new ControlUiGitHubError(502, "GitHub returned invalid repository metadata");
   }
-  // Quote each literal word; no caller text can become a qualifier or Boolean operator.
   const keywords = quoteGitHubSearchKeywords(params.query);
   const query = [
     `repo:${canonical}`,
@@ -193,7 +192,6 @@ async function searchWithIdentity(
       updatedAt: requiredString(item, "updated_at"),
     };
   });
-  // Visibility can change while authenticated search is pending; do not disclose that page.
   const current = await assertPublicGitHubRepository(
     `${GITHUB_API_ORIGIN}/repos/${canonical}`,
     fetchImpl,

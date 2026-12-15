@@ -1,26 +1,3 @@
-/**
- * Synthetic transcript statistics owner proof; no Gateway latency claim.
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/usage-refresh-stats-measure.ts
- *   --root .local/2090/fixture --prepare --sessions 5000 --events 280 --body-kib 32
- * Repeat without --prepare, with --mode timing|allocation|profile|sql and --label A1.
- * --revision pins only the statistics owner to a Git revision; shared dependencies
- * stay current. Run five counterbalanced A/A and A/B pairs in separate processes.
- * SQL mode replays captured native expanded SQL with SQLite CLI .stats, mmap off,
- * 2MiB private page cache. Page misses × 4096 are logical pager reads, not disk I/O.
- * Acceptance: identical statistics; eliminate unchanged-prefix event reads, lower
- * CPU/time beyond A/A spread; report allocation and any >20% regression separately.
- * --cold evicts only the owned fixture file on Linux before each sample and records
- * /proc/thread-self/io physical reads. --large-sessions 3 --large-events 20000 with
- * --sessions 5000 --events 100 --body-kib 32 produces a >10 GiB interleaved database
- * including three >600 MiB transcripts. --scenario append supplies the recorded
- * checkpoint immediately before the final event, preserving exact size/count checks.
- * --scenario summary exercises executeUsageCostWorker with a 30-day UTC window.
- * Run --seed-summary once after preparation to record fixture aggregates through
- * production parsing/encoding; summary checks independent token/cost expectations
- * and rejects transcript replay. --revision pins its worker, discovery and projection
- * owners together. This is same-thread owner proof, excluding worker/RPC transport.
- * Seeded checkpoints intentionally support aligned reports only, without replay anchors.
- */
 import assert from "node:assert/strict";
 import { spawnSync, type SpawnSyncReturns } from "node:child_process";
 import { createCipheriv, createHash } from "node:crypto";
@@ -228,7 +205,6 @@ if (values.prepare) {
     const participating = seq <= events ? sessions : largeSessions;
     insertedRows += participating;
     totalUtf8Bytes += utf8Bytes * participating;
-    // Interleaved sessions scatter each session's B-tree payload access across the file.
     for (let offset = 0; offset < participating; offset += 250) {
       db.exec("BEGIN IMMEDIATE");
       for (let index = offset; index < Math.min(participating, offset + 250); index++) {
@@ -324,8 +300,6 @@ if (values.prepare) {
       .prepare(`INSERT INTO cache_entries(scope,key,value_json,blob,updated_at)
       VALUES(?,?,?,?,?) ON CONFLICT(scope,key) DO UPDATE SET
       value_json=excluded.value_json,blob=excluded.blob,updated_at=excluded.updated_at`);
-    // Record the fixture's exact events through the production usage parser and rollup codec.
-    // Payload text does not affect usage; the checkpoint retains the real transcript byte count.
     const entries = new Map<
       number,
       ReturnType<ReturnType<typeof createUsageRollupScan>["finish"]>
@@ -436,7 +410,6 @@ if (values.prepare) {
       });
     }
     const statements: string[] = [];
-    // Capture only in the separate pager pass; timing/allocation have no wrappers.
     // oxlint-disable-next-line typescript/unbound-method -- Proxy preserves the native database receiver.
     const originalPrepare = DatabaseSync.prototype.prepare;
     if (values.mode === "sql") {
@@ -506,7 +479,6 @@ if (values.prepare) {
       },
       target: () => database,
       readStore: async (_agentId, _storePath, read) => scope.run(database, read),
-      // Direct statistics modes measure kernels only. Summary uses the real worker's pacing.
       yieldRead: async () => {},
       readCheckpoint: async (marker) => checkpoints.get(marker.sessionId),
     });

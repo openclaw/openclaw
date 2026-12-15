@@ -79,7 +79,6 @@ export async function handleUsersSetRole(
       }
     },
   });
-  // Committed history lands before the reply or a result-delivery error.
   await write.then(
     () => recorded,
     () => recorded,

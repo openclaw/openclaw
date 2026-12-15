@@ -1,4 +1,3 @@
-// Register the shared tool mocks before any runtime dependency is evaluated.
 import "./worker-session-tool-executor.test-support.js";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -470,7 +469,6 @@ describe("worker session tool topology", () => {
       expect(spawnArgs).toHaveBeenCalledWith(
         expect.objectContaining({ visible: true, worktree: true }),
       );
-      // The worker parent owns its children's completions, like a Gateway parent.
       expect(spawnArgs.mock.calls[0]?.[0]?.expectsCompletionMessage).not.toBe(false);
       expect(placements.get(CHILD.sessionId)?.state).toBe("active");
       expect(sessionEntries.get(spawnState.childSessionKey!)).toMatchObject({
@@ -882,7 +880,6 @@ describe.each([false, true])(
         if (closed) {
           closeSourceRun();
           drained = placements.closeWorkerTurnToolState(sourceClaim);
-          // Parent teardown retains this claim until the admitted spawn settles.
           expect(placements.validateTurnClaim(sourceClaim)).toBe(true);
         }
         finishProvisioning.resolve();

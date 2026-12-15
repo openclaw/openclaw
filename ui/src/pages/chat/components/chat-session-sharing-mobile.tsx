@@ -40,7 +40,6 @@ registerEnglishCatalog(registerChatSessionSharingEnglish);
 
 registerEnglishCatalog(registerSessionPeopleEnglish);
 
-// Loaded only once a public link is shown, so the encoder stays out of the sharing chunk.
 const ChatSessionPublicQr = lazy(() => import("./chat-session-public-qr.tsx"), {
   export: "ChatSessionPublicQr",
 });
@@ -74,11 +73,9 @@ export type ChatSessionSharingMobileProps = {
     url?: string;
     disabledReason?: string;
     copyDisabledReason?: string;
-    /** The native action owns confirmation, current authority and error reporting. */
     onChange: (enabled: boolean) => void;
     onCopy: () => void;
   };
-  /** Omitted when the authoritative projection does not expose this section. */
   permissions?: {
     rows: readonly ChatSessionSharingRosterRow[];
     loading: boolean;
@@ -98,7 +95,6 @@ export type ChatSessionAccessMobileProps = {
   disabledReason?: string;
   error?: string;
   completion?: Promise<void>;
-  /** True only after an applied mutation still belonging to this current destination. */
   onVisibilityChange: (visibility: SessionVisibility) => Promise<boolean>;
   onApplied: () => void;
 };
@@ -167,7 +163,6 @@ export function ChatSessionSharingMobile(props: ChatSessionSharingMobileProps) {
                 disabled={Boolean(link().disabledReason)}
                 onChange={(enabled) => {
                   link().onChange(enabled);
-                  // Keep the native input at the confirmed value while its owner asks for consent.
                   return false;
                 }}
               />
@@ -192,7 +187,6 @@ export function ChatSessionSharingMobile(props: ChatSessionSharingMobileProps) {
                 </Show>
                 <Show when={link().enabled && link().url}>
                   {(url) => (
-                    // A failed load or an unencodable URL drops the code; copy still works.
                     <Errored fallback={null}>
                       <Loading>
                         <ChatSessionPublicQr url={url()} />

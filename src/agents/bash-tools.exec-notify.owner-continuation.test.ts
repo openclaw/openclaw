@@ -105,7 +105,6 @@ test.for([
     owner: true,
     origin: "untrusted",
   },
-  // The requester's admitted grant decides the wake, also when the command ran for another chat.
   {
     label: "cross-session",
     admin: true,
@@ -136,7 +135,6 @@ test.for([
       profileId: testCase.admin ? GATEWAY_OWNER_PROFILE_ID : "exec-wake-guest",
       scopes: testCase.admin ? ["operator.admin"] : ["operator.write"],
     });
-    // Stop at model inference, but execute the real tracked file tool with the admitted owner bit.
     model.mockImplementation(async (params) => {
       await admitModelTurn(params);
       const tools = await createOpenClawCodingToolsInternalAsync({

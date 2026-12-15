@@ -1,17 +1,3 @@
-/**
- * Count real local-workspace manifest requests by user action and async caller.
- * Node 26: node --import ./scripts/tsx.mjs scripts/perf/local-workspace-callers-measure.ts <new-scratch-dir> [files=24000]
- * Uses an isolated source Gateway, loopback mock provider and synthetic Git tree.
- * Capture the three owner files below from the baseline into <baseline-dir>/<path>,
- * then set OPENCLAW_BENCH_BASELINE_DIR=<baseline-dir> for the baseline run.
- * Both sides must use the same file count; compare each phase's final resultingRoot.
- * After each run: append `manifest <scratch-dir>` instead of `<new-scratch-dir>`
- * to materialize accepted-manifest.json; compare those files byte-for-byte.
- * Five warm write/add samples must remove one scan each, with identical roots
- * and fresh guest bytes visible to the subsequent file preview. Timings are context.
- * Counts, not timings, decide redundant work on a busy host. Each manifest request
- * retains its action, caller stack and accepted root. Never target a live Gateway.
- */
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
@@ -28,7 +14,6 @@ import { applyMockOpenAiModelConfig } from "../e2e/lib/fixtures/mock-openai-conf
 import { readBody, writeJson, writeSse } from "../e2e/lib/mock-openai-http.mjs";
 import { BASE_GATEWAY_BENCH_CONFIG, createGatewayBenchEnv } from "../lib/gateway-bench-runtime.ts";
 
-// Materialize accepted bytes after shutdown, separately from the measured requests.
 if (process.argv[2] === "manifest") {
   const directory = path.resolve(process.argv[3]!);
   assert(
@@ -473,7 +458,6 @@ try {
       ),
     ),
   );
-  // A real guest write immediately precedes the read; it has no DB revision signal.
   execFileSync(
     "docker",
     ["exec", containers[0]!, "sh", "-c", "printf 'fresh guest bytes\\n' > /workspace/fresh.txt"],

@@ -159,8 +159,6 @@ function parsePositiveGoDurationNanoseconds(duration: string): bigint | undefine
 
 export function heartbeatIntervalMs(idleTimeoutMs: number): number {
   const referenceIntervalMs = Math.max(5_000, Math.min(60_000, idleTimeoutMs / 3));
-  // Crabbox's floor can exceed short accepted timeouts. Keep renewal ahead of
-  // coordinator idle expiry without changing the profile contract.
   return Math.min(referenceIntervalMs, Math.max(1, Math.floor(idleTimeoutMs / 2)));
 }
 
@@ -247,7 +245,6 @@ export function parseCrabboxProfile(profile: Readonly<Record<string, unknown>>):
   };
 }
 
-/** Existing pre-egress leases retain inspection/release, never new setup or capture. */
 export function parseCrabboxCleanupProfile(
   profile: Parameters<typeof parseCrabboxProfile>[0],
 ): CrabboxProfile {
@@ -310,8 +307,6 @@ export function parseCrabboxSetupSecrets(value: unknown): CrabboxProfile["setupS
   return parsed;
 }
 
-// Resolve defaults only after sizing is known: placement and enrolled lease classes
-// must share the same policy during provisioning and teardown.
 export function resolveCrabboxWarmImageProfile(
   profile: CrabboxProfile,
   machineClass = profile.type ?? profile.class,
@@ -342,7 +337,6 @@ export function resolveCrabboxWarmImageProfileKey(
       JSON.stringify({
         backendProvider: profile.provider,
         ...(profile.azureSandboxDiskId ? { azureSandboxDiskId: profile.azureSandboxDiskId } : {}),
-        // Missing target in persisted Linux keys already means Linux.
         ...(profile.target !== "linux" ? { target: profile.target } : {}),
         setup: profile.setup ?? "",
         setupSecretMode: "protected-egress-v1",
@@ -350,7 +344,6 @@ export function resolveCrabboxWarmImageProfileKey(
           left.localeCompare(right),
         ),
         desktop: profile.desktop ?? false,
-        // Exact class is intentionally conservative; cross-class reuse comes later.
         machineClass: profile.class,
         ...(profile.type ? { machineType: profile.type } : {}),
         ...(projectKey ? { projectKey } : {}),
@@ -410,14 +403,11 @@ export function supportsResolvedCrabboxProjectPreparation(resolved: CrabboxProfi
 
 export function resolveCrabboxPreparedIdleTimeoutMs(profile: WorkerProfile): number | undefined {
   const parsed = parseCrabboxProfile(profile);
-  // The pool passes original settings; placement may supply the required machine class.
   return (parsed.warmImage === false && !parsed.azureSandboxDiskId) || parsed.target !== "linux"
     ? undefined
     : parsed.idleTimeoutMs;
 }
 
-// Setup belongs to the configured target's interpreter, not the requested OS.
-// POSIX-to-POSIX portability remains the profile author's responsibility.
 export function isCrabboxSetupTargetCompatible(
   profile: CrabboxProfile,
   target: CrabboxOperatingSystem,
@@ -589,8 +579,6 @@ export function operationLeaseId(operationId: string): string {
     throw new Error("Crabbox provision requires an operation id");
   }
   if (LEGACY_PROVISION_OPERATION_ID_PATTERN.test(operationId)) {
-    // Historical random allocation can exist without a recorded handle; refusing replay
-    // must not terminalize unresolved cleanup responsibility.
     throw new Error(
       "Legacy Crabbox provision state cannot be replayed safely; clean up any prior lease and dispatch again",
     );

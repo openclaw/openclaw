@@ -175,7 +175,6 @@ export async function applyGeneratedSkillItem(
     const backupPath = targetExists
       ? await backupMigrationItemTarget(item.target, reportDir, { dereference: true })
       : undefined;
-    // Keep the recovery path when a subsequent write fails.
     result = {
       ...item,
       details: { ...item.details, ...(backupPath ? { backupPath } : {}) },

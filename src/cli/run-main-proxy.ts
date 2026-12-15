@@ -26,17 +26,12 @@ export async function ensureCliEnvProxyDispatcher(): Promise<void> {
     const { ensureGlobalUndiciEnvProxyDispatcher } =
       await import("../infra/net/undici-global-dispatcher.js");
     ensureGlobalUndiciEnvProxyDispatcher();
-  } catch {
-    // Best-effort proxy bootstrap; CLI startup should continue without it.
-  }
+  } catch {}
 }
 
 export async function initializeCliProxyCapture(
   startupTrace: ReturnType<typeof createGatewayDispatchStartupTrace>,
 ): Promise<void> {
-  // Capture init and coverage warnings no-op unless the
-  // debug-proxy env requests capture; importing their sqlite-store graph anyway
-  // costs ~100 MB RSS on metadata-only commands such as `plugins list --json`.
   if (isDebugProxyCaptureEnvEnabled()) {
     const [{ initializeDebugProxyCaptureAsync }, { maybeWarnAboutDebugProxyCoverage }] =
       await startupTrace.measure("proxy-imports", () =>

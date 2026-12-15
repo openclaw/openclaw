@@ -1,4 +1,3 @@
-// Daemon status gather tests cover service status collection from platform state.
 import { X509Certificate } from "node:crypto";
 import fs from "node:fs/promises";
 import { createServer } from "node:https";

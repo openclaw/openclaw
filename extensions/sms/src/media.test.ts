@@ -1,4 +1,3 @@
-// Sms tests cover outbound MMS media hosting behavior.
 import fs from "node:fs";
 import path from "node:path";
 import {
@@ -1030,7 +1029,6 @@ describe("SMS inbound MMS materialization", () => {
             saveRemoteMedia: async (options: Parameters<typeof saveRemoteMediaForTest>[0]) =>
               await saveRemoteMediaForTest({
                 ...options,
-                // The guard resolves each hop before the stubbed transport runs.
                 lookupFn: async () => [{ address: "93.184.216.34", family: 4 }],
                 fetchImpl: async (input: RequestInfo | URL, init?: RequestInit) => {
                   hops.push({

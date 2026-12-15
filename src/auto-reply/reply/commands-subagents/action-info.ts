@@ -73,7 +73,6 @@ export async function handleSubagentsInfoAction(
             ) ?? "n/a")
           : "n/a";
       const ended = subagentWorkerOutcomeStatus(run.endedReason, run.execution.outcome);
-      // A stop is not an error: its recorded termination text is not repeated.
       const outcomeError =
         ended === "killed"
           ? ""
@@ -93,7 +92,6 @@ export async function handleSubagentsInfoAction(
         run,
         readContext.list.pendingDescendants.get(run.childSessionKey) ?? 0,
       );
-      // Old runs can still be selected by ID after they leave the activity snapshot.
       const observation = readContext.list.execution.get(run.runId);
       const activity =
         hasSubagentRunEnded(run) || run.execution.status === "terminal"

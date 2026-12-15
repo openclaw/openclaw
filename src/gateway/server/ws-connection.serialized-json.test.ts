@@ -198,7 +198,7 @@ it.each([false, {}, { serverMaxWindowBits: 10 }] as const)(
         events.reduce((total, event) => total + value(event), 0);
       const rawBytes = frames.reduce((total, frame) => total + frame.byteLength, 0);
       const wireBytes = sum((event) => event.wireBytes ?? 0);
-      const headers = (perMessageDeflate === false ? 12 : 8) + 2 + 12; // Close and ping frames.
+      const headers = (perMessageDeflate === false ? 12 : 8) + 2 + 12;
       expect(wireBytes).toBe(request.socket.bytesWritten - before - headers);
       expect(sum((event) => event.count)).toBe(3);
       expect(sum((event) => event.bytes)).toBe(rawBytes);
@@ -296,7 +296,6 @@ it.each(["page", "registered", "small", "large"])("owns %s segments per window",
       const received = once(client, "message");
       transport.batchWrites?.();
       const sent = send(transport, frame);
-      // Retained output copies each byte once, including multi-chunk streams.
       const retainedBytes =
         ownedCopies.mock.calls.reduce((sum, [allocated]) => sum + allocated, 0) +
         concatenations.mock.results.reduce(
@@ -316,7 +315,6 @@ it.each(["page", "registered", "small", "large"])("owns %s segments per window",
         return start >= from && offset <= from + compressed.length;
       });
       expect(Buffer.concat(segments)).toEqual(compressed);
-      // Overwrite all scratch chunks while the first frame is still corked.
       codec.compress(randomBytes(encoded.length));
       const [[data, binary]] = await Promise.all([received, sent]);
       for (const segment of segments) {
@@ -438,7 +436,6 @@ it("shares broadcast compression by audience and window and packs small outputs"
   publish(payloads[0]!);
   await vi.waitFor(() => expect(deliveries.every((received) => received.length === 1)).toBe(true));
   const probe = createDeflateRaw();
-  // The native handle is the work boundary used by the Gateway's synchronous codec.
   const handle = Object.getPrototypeOf(Reflect.get(probe, "_handle")) as {
     writeSync: (...args: unknown[]) => void;
   };
@@ -448,7 +445,6 @@ it("shares broadcast compression by audience and window and packs small outputs"
   using owned = vi.spyOn(Buffer, "allocUnsafeSlow");
   publish(payloads[1]!);
   publish(payloads[2]!);
-  // Each publish has two prefix and payload windows, plus five recipient suffixes.
   expect(deflates).toHaveBeenCalledTimes(18);
   expect(owned.mock.calls.length).toBeLessThanOrEqual(5);
   publish(payloads[3]!);

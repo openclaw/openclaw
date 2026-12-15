@@ -34,7 +34,6 @@ vi.mock("../../auto-reply/reply/agent-runner-execution.js", async (importOrigina
 installGatewayTestHooks();
 const createFixture = useBrowserFollowupFixture();
 
-// Requester revocation applies at the next start, not during registration of admitted work.
 it("settles internal run registration before ACK and dispatch", async ({ signal }) => {
   const fixture = await createFixture({ active: false });
   const registrationEntered = createDeferred();
@@ -89,7 +88,6 @@ it("dispatches acknowledged inputs in order through stalled skill preparation an
   const profile = ensureProfileForEmail("ordered-preparation@example.test");
   onTestFinished((await prepareUserProfileCatalog()).release);
   setClientProfile(fixture.client, profile, "Ordering fixture");
-  // Keep reply preparation and queue policy real; observe execution after their admission.
   dispatchInboundMessageMock.mockReset();
   const actualReply = await vi.importActual<typeof import("../../auto-reply/reply/get-reply.js")>(
     "../../auto-reply/reply/get-reply.js",
@@ -151,7 +149,6 @@ it("dispatches acknowledged inputs in order through stalled skill preparation an
     releaseFirstPreparation.resolve();
     await Promise.all([firstSending, secondSending]);
     await withinTest(fixture.finishDispatch(), signal);
-    // A successor may prepare its queue entry during retry, but execution remains FIFO.
     expect(retried).toBe(true);
     expect(executionOrder).toEqual([params.idempotencyKey, secondParams.idempotencyKey]);
     expect(firstResponse).toHaveBeenCalledOnce();

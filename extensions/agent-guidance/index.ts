@@ -79,7 +79,6 @@ export default definePluginEntry({
   description: manifest.description,
   configSchema: buildJsonPluginConfigSchema(manifest.configSchema),
   register(api) {
-    // Load the complete snapshot before registering any prompt contribution.
     const config = parseConfig(api.pluginConfig);
     const chunks: Record<Placement, string[]> = { prepend: [], append: [] };
     let bytes = 0;
@@ -87,7 +86,6 @@ export default definePluginEntry({
       let text: string;
       try {
         const filePath = path.join(config.directory, file.name);
-        // Check the full ancestry, including the configured directory itself.
         assertNoSymlinkParentsSync({
           rootDir: path.parse(filePath).root,
           targetPath: path.dirname(filePath),
@@ -103,7 +101,6 @@ export default definePluginEntry({
           throw invalid("invalid instruction text");
         }
       } catch {
-        // Native filesystem errors may expose operator paths or instruction content.
         throw invalid(
           `instruction file ${index + 1} could not be loaded; require a readable, nonempty UTF-8 regular file of at most ${MAX_FILE_BYTES} bytes with no symbolic or hard links`,
         );

@@ -30,7 +30,6 @@ export type MSTeamsChannelConfig = Pick<
 };
 
 export type MSTeamsTeamConfig = MSTeamsChannelConfig & {
-  /** Per-channel overrides. Key is conversation ID (e.g., "19:...@thread.tacv2"). */
   channels?: Record<string, MSTeamsChannelConfig>;
 };
 
@@ -55,7 +54,6 @@ export type MSTeamsConfig = Omit<
     mediaAllowHosts?: Array<string>;
     mediaAuthAllowHosts?: Array<string>;
     graphMediaFallback?: boolean;
-    /** Default: require @mention to respond in channels/groups. */
     requireMention?: boolean;
     requireMentionInBotThreads?: boolean;
     replyStyle?: MSTeamsReplyStyle;
@@ -64,7 +62,6 @@ export type MSTeamsConfig = Omit<
     welcomeCard?: boolean;
     promptStarters?: string[];
     groupWelcomeCard?: boolean;
-    /** Enable the Teams feedback loop (thumbs up/down) on AI-generated messages. Default: true. */
     feedbackEnabled?: boolean;
     feedbackReflection?: boolean;
     feedbackReflectionCooldownMs?: number;

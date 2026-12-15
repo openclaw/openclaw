@@ -38,7 +38,6 @@ function formatUpdateRunStepLabel(step: string): string {
   if (UPDATE_RUN_PHASES.some((phase) => phase === owner)) {
     return t(`updates.run.phase.${owner}`);
   }
-  // Release updates record their preparation work as `prepare:<step>`.
   const key = STEP_LABELS[owner.replace(/^prepare:/u, "")];
   const label = key
     ? t(`updates.run.stepLabel.${key}`)
@@ -62,7 +61,6 @@ const STEP_MARKS = {
 const ORACLE_MARKS = { pass: "✓", warn: "!", fail: "×", pending: "○" } as const;
 
 function ReportHeadline(props: { headline: string }) {
-  // Keep the terminal status symbol clear of the text in emoji fonts.
   const separator = () => props.headline.indexOf(" ");
   return (
     <>
@@ -75,7 +73,6 @@ function ReportHeadline(props: { headline: string }) {
 function RunStep(props: { step: UpdateRunStep; label?: string; nowMs?: number }) {
   const label = () => props.label ?? formatUpdateRunStepLabel(props.step.step);
   const status = () => t(`updates.run.step.${props.step.status}`);
-  // Live elapsed time only; an ETA or percentage would be a guess.
   const elapsed = () =>
     props.step.status === "in_progress" &&
     props.step.startedAtMs !== undefined &&
@@ -113,9 +110,7 @@ function RunStep(props: { step: UpdateRunStep; label?: string; nowMs?: number })
 export function UpdateRunView(props: {
   run: UpdateRunRecord | null;
   connected: boolean;
-  /** The run owner's decision that the restart is scheduled but has not begun. */
   restartScheduled?: boolean;
-  /** The current connection has read this run; retained progress shows no live timing. */
   live?: boolean;
   serving?: UpdateRunServingIdentity;
 }) {
@@ -124,7 +119,6 @@ export function UpdateRunView(props: {
     const timer = setInterval(() => props.run?.status === "running" && setClock(Date.now()), 1000);
     return () => clearInterval(timer);
   });
-  // A retained run may have ended unseen; only a run read on this connection keeps time.
   const live = () => props.connected && props.live === true;
   const nowMs = () => (live() ? clock() : undefined);
   const waitingToRestart = () => props.restartScheduled === true;

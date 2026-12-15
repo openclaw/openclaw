@@ -3,9 +3,6 @@ import path from "node:path";
 
 type GeneratedTextAssetFs = Pick<typeof fs, "mkdir" | "readFile" | "writeFile">;
 
-/**
- * Writes a generated text asset only when its contents changed.
- */
 export async function writeGeneratedTextAsset(
   filePath: string,
   contents: string,

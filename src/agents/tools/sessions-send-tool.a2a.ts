@@ -1,4 +1,5 @@
 import { HEARTBEAT_TOKEN } from "../../auto-reply/tokens.js";
+import { getRuntimeConfig } from "../../config/config.js";
 import { bindInProcessSessionDeliveryGeneration } from "../../gateway/in-process-session-delivery.js";
 import type { TrustedAgentToolCaller } from "../../gateway/server-methods/client-types.js";
 import { formatErrorMessage } from "../../infra/errors.js";
@@ -11,6 +12,7 @@ import { parseAgentSessionKey } from "../../sessions/session-key-utils.js";
 import { formatSessionsSendDeliveryFailureNotice } from "../../sessions/sessions-send-failure-notice.js";
 import type { DeliveryContext } from "../../utils/delivery-context.types.js";
 import { isInternalMessageChannel } from "../../utils/message-channel.js";
+import { resolveAgentWorkspaceDir } from "../agent-scope.js";
 import {
   type AgentWaitResult,
   isTerminalAgentWaitTimeout,
@@ -30,10 +32,6 @@ import type { AgentStepSession } from "./sessions-send-tool.types.js";
 
 const log = createSubsystemLogger("agents/sessions-send");
 
-/**
- * Observe one accepted send's reply. A self-send posts it to its own chat; a child's
- * result goes to its requester's completion owner. Peer replies are never copied back.
- */
 export async function runSessionsSendA2AFlow(params: {
   callGateway?: AgentToolGatewayRequestCaller;
   targetSessionKey: string;
@@ -98,8 +96,6 @@ export async function runSessionsSendA2AFlow(params: {
       }
     }
 
-    // Self-sends deliver the original output, or its failure notice, under the captured
-    // session generation.
     const requesterAgentId =
       params.requesterAgentId ?? parseAgentSessionKey(params.requesterSessionKey)?.agentId;
     const sameSessionSourceReply = Boolean(
@@ -131,8 +127,6 @@ export async function runSessionsSendA2AFlow(params: {
             callGateway: gatewayCall,
             agentId: params.targetAgentId,
           });
-      // Captured routes survive metadata changes; the delivery owner checks the
-      // original session generation immediately before dispatch.
       const deliveryTarget = sourceTarget ?? resolvedTarget;
       const canDeliverSourceReply =
         deliveryTarget &&
@@ -149,9 +143,27 @@ export async function runSessionsSendA2AFlow(params: {
           );
           return;
         }
-        // Gateway sends need the selected owner for text routing and media roots;
-        // carry the admitted target instead of relying on an implicit default.
-        const { text: message, mediaUrls, audioAsVoice } = splitMediaFromOutput(reply.trim());
+        const split = splitMediaFromOutput(reply.trim());
+        const { audioAsVoice } = split;
+        let { text: message, mediaUrls } = split;
+        const requesterOrigin = params.requester?.requesterOrigin;
+        if (mediaUrls?.length && requesterOrigin) {
+          // The Gateway `send` sees no requester, so read the reply's files under the turn's access here.
+          const { createReplyMediaPathNormalizer } =
+            await import("../../auto-reply/reply/reply-media-paths.js");
+          const cfg = getRuntimeConfig();
+          const normalized = await createReplyMediaPathNormalizer({
+            cfg,
+            agentId: params.targetAgentId,
+            sessionKey: params.targetSessionKey,
+            workspaceDir: resolveAgentWorkspaceDir(cfg, params.targetAgentId),
+            messageProvider: deliveryTarget.channel,
+            accountId: deliveryTarget.accountId,
+            requesterOrigin,
+          })({ text: message, mediaUrls });
+          message = normalized.text ?? "";
+          mediaUrls = normalized.mediaUrls;
+        }
         if (!message && !mediaUrls?.length) {
           return;
         }

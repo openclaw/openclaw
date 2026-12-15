@@ -61,6 +61,7 @@ export const TemplatesCatalogSearchResultSchema = closedObject({
 });
 
 const TemplatesCatalogContentsSchema = closedObject({
+  scripts: Type.Optional(Type.Array(NonEmptyString)),
   personalityMarkdown: Type.Optional(
     Type.String({ maxLength: MAX_TEMPLATE_INLINE_PERSONALITY_BYTES }),
   ),
@@ -336,6 +337,15 @@ export const TemplatesAddApplyParamsSchema = Type.Union([
     acknowledgeClawHubRisk: Type.Optional(Type.Boolean()),
   }),
 ]);
+
+export const TemplatesScriptsReviewParamsSchema = closedObject({
+  agentId: NonEmptyString,
+  path: NonEmptyString,
+});
+export const TemplatesScriptsEnableParamsSchema = closedObject({
+  ...TemplatesScriptsReviewParamsSchema.properties,
+  reviewToken: TemplateBundledDigest,
+});
 
 export const TemplatesAddStatusParamsSchema = closedObject({
   requestId: NonEmptyString,
