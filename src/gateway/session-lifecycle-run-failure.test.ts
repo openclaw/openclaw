@@ -187,11 +187,12 @@ describe("durable pre-reply run failure", () => {
     { reason: "auth", recoveries: ["open_models"] },
     { reason: "tls_certificate", recoveries: [] },
     { reason: undefined, recoveries: ["retry"] },
+    { reason: "server_error", recoveries: ["retry"], history: false },
   ])(
     "amends only the wording of a $reason failure receipt after a rewrite",
-    async ({ reason, recoveries }) => {
+    async ({ reason, recoveries, history }) => {
       await withOpenClawTestState({ scenario: "minimal" }, async () => {
-        setRuntimeConfigSnapshot({});
+        setRuntimeConfigSnapshot({ messages: { providerErrorDetails: { history } } });
         await seed();
         const original = "Choose another model.";
         const observation = reason && { provider: "openai", failoverReason: reason };
@@ -219,7 +220,11 @@ describe("durable pre-reply run failure", () => {
         const notice = "Please try this request again later.";
         const input = readActiveTranscriptEntryAnchor({ ...target, entryId: "user-turn" });
         assert(input);
-        await amendSessionFailureNotice(input, event, { runId, notice }, () => {});
+        const liveNotice =
+          history === false ? `${notice}\n\nError details: Provider refused` : notice;
+        expect(
+          await amendSessionFailureNotice(input, event, { runId, notice: liveNotice }, () => {}),
+        ).toBe(liveNotice);
         const presentation = { title: notice, recoveries };
         const originalCause = observation ? { cause: observation } : {};
         expect(await reports()).toEqual([

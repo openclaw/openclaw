@@ -51,6 +51,7 @@ import {
   isProviderErrorDetailsEnabled,
   stripProviderErrorDetails,
 } from "../shared/provider-run-failure-presentation.js";
+import { RUN_FAILURE_FALLBACK_SUMMARY } from "../shared/run-failure-notice.js";
 import { captureCronJobTurnTarget } from "./cron-job-turn-target.js";
 import type { GatewayContextResolver } from "./server-methods/shared-types.js";
 import { loadGatewaySessionEntryReadOnlyInWorker } from "./session-utils-store-worker.js";
@@ -243,12 +244,16 @@ function appendCronFailureAlertDetails(
   return text;
 }
 
-function buildCronFinishedWebhookPayload(event: CronEvent) {
+function buildCronFinishedWebhookPayload(event: CronEvent, job = event.job) {
   let evt = event;
   if (!isProviderErrorDetailsEnabled(getRuntimeConfigSnapshot() ?? undefined, "cronWebhooks")) {
+    const externalError = (text: string) =>
+      job?.payload.kind === "agentTurn"
+        ? RUN_FAILURE_FALLBACK_SUMMARY
+        : stripProviderErrorDetails(text);
     evt = {
       ...evt,
-      ...(evt.error ? { error: stripProviderErrorDetails(evt.error) } : {}),
+      ...(evt.error ? { error: externalError(evt.error) } : {}),
       ...(evt.deliveryError ? { deliveryError: stripProviderErrorDetails(evt.deliveryError) } : {}),
       ...(evt.job
         ? {
@@ -257,7 +262,7 @@ function buildCronFinishedWebhookPayload(event: CronEvent) {
               state: {
                 ...evt.job.state,
                 ...(evt.job.state.lastError
-                  ? { lastError: stripProviderErrorDetails(evt.job.state.lastError) }
+                  ? { lastError: externalError(evt.job.state.lastError) }
                   : {}),
                 ...(evt.job.state.lastDeliveryError
                   ? {
@@ -417,7 +422,7 @@ export async function sendGatewayCronWebhook(params: {
           webhookUrl,
           webhookToken: normalizeOptionalString(params.webhookToken),
           ssrfPolicy: params.ssrfPolicy,
-          payload: buildCronFinishedWebhookPayload(event),
+          payload: buildCronFinishedWebhookPayload(event, params.job),
           signal: params.abortSignal,
           deadlineAtMs: params.deadlineAtMs,
           onDeliveryState: publish,
@@ -491,7 +496,9 @@ async function sendGatewayCronFailureAlertUnderAdmission(
           jobName: params.job.name,
           message: isProviderErrorDetailsEnabled(runtimeConfig, "cronWebhooks")
             ? (params.payload.text ?? "")
-            : stripProviderErrorDetails(params.payload.text ?? ""),
+            : params.job.payloadKind === "agentTurn"
+              ? RUN_FAILURE_FALLBACK_SUMMARY
+              : stripProviderErrorDetails(params.payload.text ?? ""),
           runAtMs: params.runAtMs,
         },
       });
@@ -709,7 +716,7 @@ export function dispatchGatewayCronFinishedNotifications(params: {
   }
 
   if (completionWebhookUrl && (completionSummary || params.evt.completionStatus === "failed")) {
-    const payload = buildCronFinishedWebhookPayload(redactedWebhookEvent);
+    const payload = buildCronFinishedWebhookPayload(redactedWebhookEvent, params.job);
     void runWithGatewayIndependentRootWorkContinuation(
       () =>
         postCronWebhook({

@@ -417,6 +417,13 @@ it("strips IPv6, bracketed hosts, host ports and single-segment private paths", 
   expect(
     appendProviderErrorDetail(
       "Failed.",
+      "Upstream failed at 2001:db8:abcd:1234:5678:9abc:def0:1234: unavailable",
+      "server_error",
+    ),
+  ).toBe("Failed.\n\nError details: Upstream failed at [ip]: unavailable");
+  expect(
+    appendProviderErrorDetail(
+      "Failed.",
       "Upstream returned 429: Rate limit reached",
       "server_error",
     ),

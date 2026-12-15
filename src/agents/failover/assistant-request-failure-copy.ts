@@ -317,7 +317,8 @@ function stripIdentifiers(detail: string): string {
       )
       .replace(/(?<![\w:])(?:[\da-f]{0,4}:){2,}[\da-f:.]*(?:%[\w.-]+)?(?![\w:])/giu, (host) => {
         const address = host.replace(/\.+$/u, "");
-        return isIP(address.split("%")[0] ?? "") ? `[ip]${host.slice(address.length)}` : host;
+        const candidate = isIP(address.split("%")[0] ?? "") ? address : address.replace(/:$/u, "");
+        return isIP(candidate.split("%")[0] ?? "") ? `[ip]${host.slice(candidate.length)}` : host;
       }),
   );
 }

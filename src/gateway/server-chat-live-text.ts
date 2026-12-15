@@ -11,7 +11,11 @@ import type { AgentEventPayload, AgentEventRuntimePayload } from "../infra/agent
 import { readAutomationDisplayState } from "../infra/agent-run-registry.automation.js";
 import { ASSISTANT_DISPLAY_CONTENT_FIELD } from "../shared/assistant-display-content.js";
 import { resolvePublicLifecycleErrorNotice } from "../shared/assistant-error-format.js";
-import { stripProviderErrorDetails } from "../shared/provider-run-failure-presentation.js";
+import {
+  renderClassifiedAssistantRequestFailureCopy,
+  stripProviderErrorDetails,
+} from "../shared/provider-run-failure-presentation.js";
+import { RUN_FAILURE_FALLBACK_SUMMARY } from "../shared/run-failure-notice.js";
 import { setSafeTimeout } from "../utils/timer-delay.js";
 import { resolveAssistantTextInput } from "./agent-event-assistant-text.js";
 import {
@@ -231,9 +235,15 @@ export function prepareAgentWirePayload(
     }
     if (!includeProviderDetails) {
       const data = { ...payload.data };
+      const summary =
+        renderClassifiedAssistantRequestFailureCopy({
+          reason: observation?.failoverReason,
+          status: typeof observation?.httpStatus === "number" ? observation.httpStatus : undefined,
+          code: observation?.providerErrorCode,
+        }) ?? RUN_FAILURE_FALLBACK_SUMMARY;
       for (const field of ["error", "errorNotice"] as const) {
         if (typeof data[field] === "string") {
-          data[field] = stripProviderErrorDetails(data[field]);
+          data[field] = summary;
         }
       }
       if (observation) {

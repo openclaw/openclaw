@@ -1464,7 +1464,7 @@ describe("executeAgentTurn: provider failures", () => {
     );
   });
 
-  it("keeps the saved failure notice generic in groups unless details are enabled", async () => {
+  it("keeps emitted notices audience-neutral while filtering delivered failures", async () => {
     const agentEvents = await import("../../infra/agent-events.js");
     const notices = () =>
       vi
@@ -1479,7 +1479,20 @@ describe("executeAgentTurn: provider failures", () => {
     vi.mocked(agentEvents.emitAgentEvent).mockClear();
     await groupTurn(error(), false);
     expect(notices().at(-1)).toBeDefined();
-    expect(notices().join("\n")).not.toContain("synthetic-private-tool-output");
+    expect(notices().at(-1)).toContain(
+      "Error details: Upstream failed synthetic-private-tool-output",
+    );
+    vi.mocked(agentEvents.emitAgentEvent).mockClear();
+    state.runEmbeddedAgentMock.mockRejectedValueOnce(error());
+    const result = await executeTestTurn({
+      followupRun: createFollowupRun({
+        config: { messages: { providerErrorDetails: { direct: false, history: true } } },
+      }),
+    });
+    expect(finalPayload(result).text).not.toContain("synthetic-private-tool-output");
+    expect(notices().at(-1)).toContain(
+      "Error details: Upstream failed synthetic-private-tool-output",
+    );
     vi.mocked(agentEvents.emitAgentEvent).mockClear();
     await directTurn(error());
     expect(notices().at(-1)).toContain(

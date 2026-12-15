@@ -41,6 +41,39 @@ it("publishes the sender notice instead of a private account diagnostic", async 
   );
 });
 
+it("keeps unlabelled provider errors out of both live streams when direct details are off", async () => {
+  const { setRuntimeConfigSnapshot, clearRuntimeConfigSnapshot } =
+    await import("../config/runtime-snapshot.js");
+  setRuntimeConfigSnapshot({ messages: { providerErrorDetails: { direct: false } } });
+  onTestFinished(clearRuntimeConfigSnapshot);
+  const h = createAgentEventTestHarness({ lifecycleErrorRetryGraceMs: 0 });
+  onTestFinished(() => h.handler.dispose());
+  const runId = "raw-provider-opt-out";
+  h.register(runId, "agent:main:main", runId);
+  const data = {
+    phase: "error",
+    executionSettled: true,
+    error: "Provider refused synthetic-private-reason",
+    errorObservation: {
+      provider: "fixture",
+      httpStatus: 502,
+      providerErrorMessagePreview: "synthetic-private-reason",
+    },
+  };
+  await h.emit(runId, "lifecycle", data);
+  expect(h.chat().at(-1)?.[1]).toMatchObject({
+    state: "error",
+    errorMessage: "Your request couldn't be completed.",
+    errorDetail: { provider: "fixture", httpStatus: 502 },
+  });
+  expect(h.agent().at(-1)?.[1]).toMatchObject({
+    data: { error: "Your request couldn't be completed.", errorObservation: { httpStatus: 502 } },
+  });
+  expect(JSON.stringify([h.chat(), h.agent()])).not.toContain("synthetic-private-reason");
+  expect(data.error).toContain("synthetic-private-reason");
+  expect(data.errorObservation.providerErrorMessagePreview).toBe("synthetic-private-reason");
+});
+
 it("keeps sanitized provider details alongside a provider-authored error notice", async () => {
   const h = createAgentEventTestHarness({ lifecycleErrorRetryGraceMs: 0 });
   onTestFinished(() => h.handler.dispose());

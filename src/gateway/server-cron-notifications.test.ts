@@ -11,6 +11,7 @@ import {
   CRON_QUEUED_JOB_RESCHEDULED,
 } from "../cron/execution-error-constants.js";
 import type * as deliveryTarget from "../cron/isolated-agent/delivery-target.js";
+import { cronNotificationJob } from "../cron/service/notification-intents.js";
 import type { CronJob } from "../cron/types.js";
 import type { GuardedFetchOptions } from "../infra/net/fetch-guard.js";
 import {
@@ -676,45 +677,50 @@ describe("dispatchGatewayCronFinishedNotifications", () => {
   it("honors the provider details toggle for primary, completion and failure webhooks", async () => {
     const { setRuntimeConfigSnapshot, clearRuntimeConfigSnapshot } =
       await import("../config/runtime-snapshot.js");
-    const detail = "Failed.\n\nError details: Upstream refused this request";
     try {
-      for (const enabled of [undefined, false]) {
-        const cfg = {
-          messages: { providerErrorDetails: { direct: false, cronWebhooks: enabled } },
-        };
-        setRuntimeConfigSnapshot(cfg);
-        const expected = enabled === false ? "Failed." : detail;
-        const job = createCompletionWebhookJob();
-        job.state.lastError = detail;
-        const evt = {
-          jobId: job.id,
-          action: "finished" as const,
-          status: "error" as const,
-          completionStatus: "failed" as const,
-          error: detail,
-          job,
-        };
-        mocks.fetchWithSsrFGuard.mockClear();
-        dispatchGatewayCronFinishedNotifications({ evt, job, logger: { warn: vi.fn() } });
-        await waitForFast(() => expect(mocks.fetchWithSsrFGuard).toHaveBeenCalledOnce());
-        expect(webhookRequestBody()).toMatchObject({
-          error: expected,
-          job: { state: { lastError: expected } },
-        });
-        mocks.fetchWithSsrFGuard.mockClear();
-        await sendGatewayCronWebhook({
-          event: evt,
-          job: createWebhookJob({ mode: "webhook", to: "https://example.invalid/cron" }),
-        });
-        expect(webhookRequestBody().error).toBe(expected);
-        mocks.fetchWithSsrFGuard.mockClear();
-        await sendFailureWebhook({
-          payload: { text: detail },
-          resolveCronAgent: () => ({ agentId: "main", cfg }),
-        });
-        expect(webhookRequestBody().message).toBe(expected);
-        expect(evt.error).toBe(detail);
-        expect(job.state.lastError).toBe(detail);
+      for (const detail of [
+        "Failed.\n\nError details: Upstream refused this request",
+        "Upstream refused synthetic-private-reason",
+      ]) {
+        for (const enabled of [undefined, false]) {
+          const cfg = {
+            messages: { providerErrorDetails: { direct: false, cronWebhooks: enabled } },
+          };
+          setRuntimeConfigSnapshot(cfg);
+          const expected = enabled === false ? "Your request couldn't be completed." : detail;
+          const job = createCompletionWebhookJob();
+          job.state.lastError = detail;
+          const evt = {
+            jobId: job.id,
+            action: "finished" as const,
+            status: "error" as const,
+            completionStatus: "failed" as const,
+            error: detail,
+            job,
+          };
+          mocks.fetchWithSsrFGuard.mockClear();
+          dispatchGatewayCronFinishedNotifications({ evt, job, logger: { warn: vi.fn() } });
+          await waitForFast(() => expect(mocks.fetchWithSsrFGuard).toHaveBeenCalledOnce());
+          expect(webhookRequestBody()).toMatchObject({
+            error: expected,
+            job: { state: { lastError: expected } },
+          });
+          mocks.fetchWithSsrFGuard.mockClear();
+          await sendGatewayCronWebhook({
+            event: evt,
+            job: createWebhookJob({ mode: "webhook", to: "https://example.invalid/cron" }),
+          });
+          expect(webhookRequestBody().error).toBe(expected);
+          mocks.fetchWithSsrFGuard.mockClear();
+          await sendFailureWebhook({
+            job: cronNotificationJob(job),
+            payload: { text: detail },
+            resolveCronAgent: () => ({ agentId: "main", cfg }),
+          });
+          expect(webhookRequestBody().message).toBe(expected);
+          expect(evt.error).toBe(detail);
+          expect(job.state.lastError).toBe(detail);
+        }
       }
     } finally {
       clearRuntimeConfigSnapshot();
