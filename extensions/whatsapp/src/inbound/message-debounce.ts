@@ -138,9 +138,6 @@ export function createWhatsAppInboundMessageDebouncer(options: {
       : message.admission.conversation.id;
 
   const splitTurns = (entries: BufferedMessage[]) => {
-    if (entries.length === 1) {
-      return [entries];
-    }
     const turns: BufferedMessage[][] = [];
     const turn: BufferedMessage[] = [];
     for (const entry of orderDeliveries(entries)) {
@@ -175,10 +172,9 @@ export function createWhatsAppInboundMessageDebouncer(options: {
           pendingKeys.delete(entry.debounceKey);
         }
       }
-      const turns = splitTurns(entries);
-      const first = flushTurn(turns[0]!, createFlush);
-      let { admission, completion } = first;
-      for (let i = 1; i < turns.length; i++) {
+      const turns = entries.length > 1 ? splitTurns(entries) : undefined;
+      let { admission, completion } = flushTurn(turns?.[0] ?? entries, createFlush);
+      for (let i = 1; turns && i < turns.length; i++) {
         const next = admission.then(() => flushTurn(turns[i]!, createFlush));
         admission = next.then((flush) => flush.admission);
         completion = Promise.all([
@@ -237,10 +233,31 @@ export function createWhatsAppInboundMessageDebouncer(options: {
       entry.replayId ? entry.turnAdoptionLifecycle?.deferredHeartbeatIntervalMs : undefined,
     shouldHoldFlush: hasUnsettledReplayMembers,
     onFlush: flushTurns((deliveries, createFlush) => {
-      const { lifecycle, settle, abandon, cancel } = fanInChannelIngressLifecycles(
-        deliveries.map((entry) => entry.turnAdoptionLifecycle),
-      );
-      const history = deliveries.at(-1)?.turnAdoptionLifecycle?.groupHistory;
+      const lifecycles = deliveries.map((entry) => entry.turnAdoptionLifecycle);
+      const first = lifecycles[0];
+      const owner = lifecycles.at(-1)?.groupHistory;
+      let groupHistory = owner;
+      if (first && owner && lifecycles.length > 1) {
+        lifecycles[0] = {
+          ...first,
+          onAdopted: async () => {
+            await owner.settled();
+            await first.onAdopted();
+          },
+        };
+        groupHistory = {
+          ...owner,
+          capture: (sessionKey, snapshot) => {
+            const members = lifecycles.flatMap((item) => item?.groupHistory ?? []);
+            const ids = members.map((member) => member.ingressId);
+            const links = members
+              .slice(0, -1)
+              .map((member) => member.capture(sessionKey, snapshot, ids));
+            return owner.capture(sessionKey, snapshot, ids, links);
+          },
+        };
+      }
+      const { lifecycle, settle, abandon, cancel } = fanInChannelIngressLifecycles(lifecycles);
       return createFlush({
         lifecycle,
         dispatch: async (admissionLifecycle) => {
@@ -264,26 +281,9 @@ export function createWhatsAppInboundMessageDebouncer(options: {
               await Promise.all(deliveries.map((entry) => options.markRead(entry.readReceipt)));
               return;
             }
-            const turnLifecycle: WhatsAppIngressLifecycle = {
-              ...admissionLifecycle,
-              onCancelled: lifecycle?.onCancelled,
-              groupHistory:
-                history && deliveries.length > 1
-                  ? {
-                      ...history,
-                      capture: (sessionKey, snapshot) => {
-                        const members = deliveries.flatMap(
-                          (entry) => entry.turnAdoptionLifecycle?.groupHistory ?? [],
-                        );
-                        const ids = members.map((member) => member.ingressId);
-                        const links = members
-                          .slice(0, -1)
-                          .map((member) => member.capture(sessionKey, snapshot, ids));
-                        return history.capture(sessionKey, snapshot, ids, links);
-                      },
-                    }
-                  : history,
-            };
+            const turnLifecycle: WhatsAppIngressLifecycle = admissionLifecycle;
+            turnLifecycle.onCancelled = lifecycle?.onCancelled;
+            turnLifecycle.groupHistory = groupHistory;
             let message: WhatsAppQueuedInboundMessage = last;
             if (orderedEntries.length > 1) {
               const mentioned = new Set<string>();

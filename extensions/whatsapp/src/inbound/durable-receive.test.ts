@@ -258,7 +258,17 @@ describe("WhatsApp durable receive", () => {
     }
     expect(dispatched).toEqual(ids);
   });
-  it("orders debounced messages before adopting claims and marking read", async () => {
+  it.each([false, true])("adopts a whole batch (failed edit: %s)", async (failEdit) => {
+    let deferred: WhatsAppIngressLifecycle | undefined;
+    const failure = new Error("owner checkpoint rejected");
+    let rejectOwner = false;
+    const refresh = queue.refreshClaim!.bind(queue);
+    vi.spyOn(queue, "refreshClaim").mockImplementation(async (claim, options) => {
+      if (rejectOwner && options?.metadata?.groupHistory) {
+        throw failure;
+      }
+      return refresh(claim, options);
+    });
     const bodies: string[] = [];
     const markRead = vi.fn(async () => {});
     const onError = vi.fn();
@@ -269,7 +279,14 @@ describe("WhatsApp durable receive", () => {
       onPendingWorkChanged: () => {},
       onMessage: async (msg) => {
         bodies.push(msg.payload.body);
-        await resolveWhatsAppIngressLifecycle(msg)?.onAdopted();
+        const lifecycle = resolveWhatsAppIngressLifecycle(msg)!;
+        if (failEdit) {
+          deferred = lifecycle;
+          await lifecycle.groupHistory!.capture("group", { entries: [] });
+          lifecycle.onDeferred();
+        } else {
+          await lifecycle.onAdopted();
+        }
       },
     });
     const active = monitor(async (inbound, lifecycle) => {
@@ -310,8 +327,22 @@ describe("WhatsApp durable receive", () => {
         ["first", "second", "third"].map((id) => [{ remoteJid: JID, id }]),
       );
       expect(onError).not.toHaveBeenCalled();
+      if (failEdit) {
+        await active.pause();
+        rejectOwner = true;
+        await expect(
+          deferred!.groupHistory!.capture("group", {
+            entries: [{ senderIds: ["alice"], sender: "Alice", parts: [{ body: "Friday" }] }],
+          }),
+        ).rejects.toBe(failure);
+        await expect(deferred!.onAdopted()).rejects.toBe(failure);
+        expect((await queue.listPending()).map((row) => row.id).toSorted()).toEqual(
+          ["first", "second", "third"].map(eventId).toSorted(),
+        );
+      } else {
+        await completed(["first", "second", "third"]);
+      }
       expect(await queue.listClaims()).toEqual([]);
-      await completed(["first", "second", "third"]);
     } finally {
       await active.pause();
       await debouncer.drain();
