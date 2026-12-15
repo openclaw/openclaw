@@ -224,9 +224,17 @@ function resolveQwenTokenPlanThinkingProfile(ctx: ProviderDefaultThinkingPolicyC
     };
   }
   if (isQwenTokenPlanDeepSeekV4ModelId(modelId)) {
+    const requestedDefaultLevel =
+      ctx.provider === QWEN_TOKEN_PLAN_PROVIDER_ID &&
+      ctx.agentRuntime === "openclaw" &&
+      modelId === "deepseek-v4-pro" &&
+      (!api || api === "openai-completions")
+        ? ctx.modelProfileDefaultThinkingLevel
+        : undefined;
     return {
       levels: QWEN_TOKEN_PLAN_THINKING_LEVEL_IDS.map((id) => ({ id })),
       defaultLevel: "high" as const,
+      ...(requestedDefaultLevel === undefined ? {} : { requestedDefaultLevel }),
     };
   }
   if (isQwenTokenPlanGlmModelId(modelId)) {
