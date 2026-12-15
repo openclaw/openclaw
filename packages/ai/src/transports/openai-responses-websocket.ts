@@ -73,7 +73,6 @@ type OpenAIResponsesWebSocketStream = {
   stream: AsyncIterable<unknown>;
   request: ResponsesContinuationRequest;
   fullRequest: ResponsesContinuationRequest;
-  baselineLength?: number;
   reusedConnection: boolean;
   continuationStatus: ResponsesContinuationStatus | "socket_not_cached";
   inputReplay?: ResponsesInputReplay;
@@ -340,9 +339,7 @@ function readServerEvent(
 export function createOpenAIResponsesWebSocketStream(params: {
   client: OpenAI;
   request: Record<string, unknown>;
-  restoreRequest?: (
-    request: ResponsesContinuationRequest,
-  ) => { request: ResponsesContinuationRequest; baselineLength: number } | undefined;
+  restoreRequest?: (request: ResponsesContinuationRequest) => ResponsesContinuationRequest;
   mode: OpenAIResponsesWebSocketMode;
   providerState?: ProviderStateScope;
   headers?: ModelRequestHeaders;
@@ -394,12 +391,14 @@ export function createOpenAIResponsesWebSocketStream(params: {
     const continuation = (previousContinuation = lease.entry?.continuation);
     if (continuation && lease.entry) {
       lease.entry.continuation = undefined;
-      prepared = resolveResponsesContinuationRequest(continuation, fullRequest, steeringMode);
+      prepared = resolveResponsesContinuationRequest(
+        continuation,
+        fullRequest,
+        steeringMode ?? "live",
+      );
     } else {
-      const restored = params.restoreRequest?.(fullRequest);
-      fullRequest = restored?.request ?? fullRequest;
+      fullRequest = params.restoreRequest?.(fullRequest) ?? fullRequest;
       prepared = {
-        baselineLength: restored?.baselineLength,
         request: fullRequest,
         continuationStatus: lease.entry ? "no_previous_response" : "socket_not_cached",
       };
@@ -657,7 +656,6 @@ export function createOpenAIResponsesWebSocketStream(params: {
     stream,
     request: prepared.request,
     fullRequest: prepared.fullRequest ?? fullRequest,
-    baselineLength: prepared.baselineLength,
     reusedConnection: lease.reusedConnection,
     continuationStatus: prepared.continuationStatus,
     inputReplay,

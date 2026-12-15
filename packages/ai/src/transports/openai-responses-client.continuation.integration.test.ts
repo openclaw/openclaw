@@ -42,41 +42,15 @@ async function loopback(events: Parameters<typeof createResponsesLoopbackServer>
   return server;
 }
 
-it.each([
-  { transport: "sse", code: "item_conflict", edit: "current" },
-  { transport: "sse", code: "item_conflict", edit: "earlier" },
-  { transport: "sse", code: "previous_response_not_found" },
-  { transport: "websocket-cached", code: "previous_response_not_found" },
-  { transport: "sse", code: "item_conflict" },
-  { transport: "websocket-cached", code: "item_conflict" },
-] as const)(
-  "recovers $transport runtime changes after $code without accepting edits to earlier history (%#)",
-  async (scenario) => {
-    const { transport, code } = scenario;
-    const edit = "edit" in scenario && scenario.edit === "earlier";
-    const toolTurn = code === "item_conflict" && (!("edit" in scenario) || edit);
-    const editedUser =
-      transport === "sse" ? { role: "user", content: "retry edit" } : wireUser("retry edit");
-    const call = wireCall("saved", numberTool.name, '{"n":1}');
+it.each(["sse", "websocket-cached"] as const)(
+  "continues %s across runtime changes but rejects edited history",
+  async (transport) => {
     const server = await loopback((turn) => {
-      if (turn === 1 && toolTurn && !edit) {
-        return responseEvents(
-          false,
-          "resp_1",
-          "",
-          {},
-          { id: "msg_1", text: "answer 1" },
-          reasoningItem(1),
-        );
-      }
-      if (turn === 2 && toolTurn) {
-        return [completedResponse("resp_2", [call])];
-      }
-      if (turn === 3) {
+      if (turn === 5) {
         const error = {
-          code,
+          code: "previous_response_not_found",
           message: "Expired response",
-          ...(code === "previous_response_not_found" && { param: "previous_response_id" }),
+          param: "previous_response_id",
         };
         return transport === "sse" ? { status: 400, body: { error } } : [{ type: "error", error }];
       }
@@ -88,34 +62,8 @@ it.each([
       sessionId,
       ...writerState(sessionId),
       transport,
-      replayResponsesItemIds: true,
       onPayload: (payload: unknown) => {
-        assert(isRecord(payload) && Array.isArray(payload.input));
-        if (!toolTurn && transport === "sse" && payload.input.length >= 3) {
-          payload.input[2] = { role: "user", content: "next" };
-        }
-        if (server.requests.length === 3 && edit) {
-          return {
-            ...payload,
-            store: true,
-            input: payload.input.map((item) =>
-              item.role === "assistant"
-                ? {
-                    ...item,
-                    content: [{ type: "output_text", text: "edited answer", annotations: [] }],
-                  }
-                : item,
-            ),
-          };
-        }
-        if (server.requests.length === 3 && !toolTurn) {
-          return {
-            ...payload,
-            store: true,
-            input: [...payload.input.slice(0, -1), editedUser],
-            reasoning: { effort: "medium" },
-          };
-        }
+        assert(isRecord(payload));
         return { ...payload, store: true };
       },
     };
@@ -123,18 +71,11 @@ it.each([
     const messages: Context["messages"] = [];
     async function sendTurn(host: string, text: string) {
       const systemPrompt = `Shared instructions.${SYSTEM_PROMPT_RELOCATABLE_BOUNDARY}Runtime: host=${host}${SYSTEM_PROMPT_RELOCATABLE_BOUNDARY_END}`;
-      const previous = messages.at(-1);
-      if (previous?.role === "assistant" && previous.stopReason === "toolUse") {
-        const tool = previous.content.find((block) => block.type === "toolCall");
-        assert(tool);
-        messages.push(makeTextToolResult(tool.id, tool.name, text, false, messages.length + 1));
-      } else {
-        messages.push(userMessage(text, messages.length + 1));
-      }
+      messages.push(userMessage(text, messages.length + 1));
       const answer = await (
         await stream(responsesLoopbackModel, { messages: [...messages], systemPrompt }, options)
       ).result();
-      expect(answer.stopReason).toBe(toolTurn && text === "next" ? "toolUse" : "stop");
+      expect(answer.stopReason).toBe("stop");
       messages.push(answer);
       return server.requests.at(-1);
     }
@@ -151,36 +92,30 @@ it.each([
         },
       ],
     });
-    const retry = await sendTurn("beta", "third");
-    expect(server.requests[2]).toMatchObject({
+    expect(await sendTurn("beta", "third")).toMatchObject({
       previous_response_id: "resp_2",
-      input: [
-        toolTurn ? { type: "function_call_output", call_id: call.call_id } : wireUser("third"),
-      ],
+      input: [wireUser("third")],
     });
-    expect(retry).not.toHaveProperty("previous_response_id");
-    expect(retry).not.toHaveProperty("type");
-    expect(retry?.input).toMatchObject([
-      {
-        role: "user",
-        content: [{ text: "first" }, { text: edit ? "Runtime: host=beta" : "Runtime: host=alpha" }],
-      },
-      { role: "assistant", content: [{ text: edit ? "edited answer" : "answer 1" }] },
-      edit
-        ? wireUser("next")
-        : { role: "user", content: [{ text: "next" }, { text: "Runtime: host=beta" }] },
-      toolTurn ? { type: "function_call" } : { role: "assistant" },
-      toolTurn ? { type: "function_call_output", output: "third" } : editedUser,
-    ]);
-    if (toolTurn) {
-      assert(Array.isArray(retry?.input));
-      expect(retry.input[3].call_id).not.toBe(call.call_id);
-      expect(retry.input[4].call_id).toBe(retry.input[3].call_id);
-    } else {
-      expect(retry?.reasoning).toEqual({ effort: "medium" });
-    }
+    expect(server.connections).toBe(transport === "sse" ? 0 : 1);
     messages[0] = userMessage("edited");
     expect(await sendTurn("gamma", "fourth")).not.toHaveProperty("previous_response_id");
+    const retry = await sendTurn("delta", "fifth");
+    expect(server.requests[4]).toMatchObject({
+      previous_response_id: "resp_4",
+      input: [{ role: "user", content: [{ text: "fifth" }, { text: "Runtime: host=delta" }] }],
+    });
+    expect(retry).not.toHaveProperty("previous_response_id");
+    expect(retry?.input).toMatchObject([
+      { role: "user", content: [{ text: "edited" }, { text: "Runtime: host=delta" }] },
+      { role: "assistant" },
+      wireUser("next"),
+      { role: "assistant" },
+      wireUser("third"),
+      { role: "assistant" },
+      wireUser("fourth"),
+      { role: "assistant" },
+      wireUser("fifth"),
+    ]);
   },
 );
 
@@ -226,34 +161,10 @@ it("preserves the writer continuation when a scope-less caller shares its sessio
   });
 });
 
-function reasoningLoopbackModel() {
-  const manifest: unknown = JSON.parse(
-    readFileSync(
-      new URL("../../../../extensions/openai/openclaw.plugin.json", import.meta.url),
-      "utf8",
-    ),
-  );
-  assert(isRecord(manifest), "Expected the registered OpenAI model catalog");
-  const catalog = normalizeModelCatalog(manifest.modelCatalog, {
-    ownedProviders: new Set(["openai"]),
-  });
-  const reasoningModel = catalog?.providers?.openai?.models.find((entry) =>
-    supportsResponsesReasoningUpdate({ model: entry.id, reasoning: { effort: "low" }, input: [] }),
-  );
-  assert(reasoningModel, "Expected a registered model supporting reasoning controls");
-  return { ...responsesLoopbackModel, id: reasoningModel.id, reasoning: true };
-}
-
 it("continues a session fork from its source's last response without taking the writer's chain", async () => {
-  const model = reasoningLoopbackModel();
-  const server = await loopback((turn) =>
-    turn === 3
-      ? {
-          status: 400,
-          body: { error: { code: "previous_response_not_found", message: "expired" } },
-        }
-      : [completedResponse(`resp_${turn}`, [wireMessage(`msg_${turn}`, `answer ${turn}`)])],
-  );
+  const server = await loopback((turn) => [
+    completedResponse(`resp_${turn}`, [wireMessage(`msg_${turn}`, `answer ${turn}`)]),
+  ]);
   const sessionId = "fork-source";
   const options = {
     apiKey: "synthetic-key",
@@ -273,42 +184,34 @@ it("continues a session fork from its source's last response without taking the 
     maxTokens: 64,
     [PROVIDER_STATE_SOURCE]: sessionId,
   };
-  const messages: Context["messages"] = [userMessage("writer question")];
-  const first = await respond({ messages }, { ...writerOptions, reasoningEffort: "low" }, model);
-  messages.push(first, userMessage("another question", 2));
-  const second = await respond({ messages }, { ...writerOptions, reasoningEffort: "high" }, model);
-  messages.push(second);
-  const fork = await respond(
-    { messages: [...messages, userMessage("fork prompt", 3)] },
-    { ...forkOptions, reasoningEffort: "medium" },
-    model,
-  );
+  const stream = createOpenAIResponsesTransportStreamFn();
+  const firstUser = userMessage("writer question");
+  const first = await (
+    await stream(responsesLoopbackModel, { messages: [firstUser] }, writerOptions)
+  ).result();
+  const fork = await (
+    await stream(
+      responsesLoopbackModel,
+      { messages: [firstUser, first, userMessage("fork prompt", 2)] },
+      forkOptions,
+    )
+  ).result();
   expect(fork.stopReason).toBe("stop");
-  const next = await respond(
-    { messages: [...messages, userMessage("writer followup", 3)] },
-    { ...writerOptions, reasoningEffort: "high" },
-    model,
-  );
+  const next = await (
+    await stream(
+      responsesLoopbackModel,
+      { messages: [firstUser, first, userMessage("writer followup", 2)] },
+      writerOptions,
+    )
+  ).result();
   expect(next.stopReason).toBe("stop");
-  expect(server.requests[2]).toMatchObject({
-    previous_response_id: "resp_2",
+  expect(server.requests[1]).toMatchObject({
+    previous_response_id: "resp_1",
     input: [wireUser("fork prompt")],
     max_output_tokens: 64,
   });
-  expect(server.requests[3]).not.toHaveProperty("previous_response_id");
-  expect(server.requests[3]).toMatchObject({
-    reasoning: { effort: "medium" },
-    input: [
-      wireUser("writer question"),
-      { role: "assistant" },
-      { type: "configuration_update", reasoning: { effort: "high" } },
-      wireUser("another question"),
-      { role: "assistant" },
-      wireUser("fork prompt"),
-    ],
-  });
-  expect(server.requests[4]).toMatchObject({
-    previous_response_id: "resp_2",
+  expect(server.requests[2]).toMatchObject({
+    previous_response_id: "resp_1",
     input: [wireUser("writer followup")],
   });
 });
@@ -451,7 +354,20 @@ it.each([true, false])(
 );
 
 it("preserves reasoning controls in concurrent same-session SSE requests", async () => {
-  const model = reasoningLoopbackModel();
+  const manifest: unknown = JSON.parse(
+    readFileSync(
+      new URL("../../../../extensions/openai/openclaw.plugin.json", import.meta.url),
+      "utf8",
+    ),
+  );
+  assert(isRecord(manifest), "Expected the registered OpenAI model catalog");
+  const catalog = normalizeModelCatalog(manifest.modelCatalog, {
+    ownedProviders: new Set(["openai"]),
+  });
+  const reasoningModel = catalog?.providers?.openai?.models.find((entry) =>
+    supportsResponsesReasoningUpdate({ model: entry.id, reasoning: { effort: "low" }, input: [] }),
+  );
+  assert(reasoningModel, "Expected a registered model supporting reasoning controls");
   const server = await loopback((turn) => responseEvents(false, `resp_${turn}`));
   const accepted = createDeferred();
   const release = createDeferred();
@@ -468,7 +384,11 @@ it("preserves reasoning controls in concurrent same-session SSE requests", async
       reasoningEffort,
       onResponse,
     } satisfies OpenAIResponsesOptions;
-    return respond({ messages }, options, model);
+    return respond({ messages }, options, {
+      ...responsesLoopbackModel,
+      id: reasoningModel.id,
+      reasoning: true,
+    });
   };
   let active: ReturnType<typeof run> | undefined;
   try {

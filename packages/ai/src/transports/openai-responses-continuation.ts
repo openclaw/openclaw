@@ -3,7 +3,11 @@ import type { Context, Message, Model, ModelRequestHeaders } from "@openclaw/llm
 import { writeStableStringify } from "@openclaw/normalization-core";
 import { sha256StableValue } from "@openclaw/normalization-core/node-crypto";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
-import type { ResponseInput, ResponseOutputItem } from "openai/resources/responses/responses.js";
+import type {
+  ResponseInput,
+  ResponseInputItem,
+  ResponseOutputItem,
+} from "openai/resources/responses/responses.js";
 import { getAiTransportHost, resolveAiTransportHeaderSentinels } from "../host.js";
 import {
   getSessionResourceOwnerId,
@@ -30,13 +34,12 @@ import {
   projectJsonValue,
 } from "./openai-responses-json-projection.js";
 import {
-  prepareCompactedInput,
   RESPONSES_RUNTIME_FACTS,
+  prepareCompactedInput,
   type TakeCompactedInput,
 } from "./openai-responses-params-internal.js";
 import {
   canReferenceResponsesReasoningHistory,
-  isConfigurationUpdate,
   replayResponsesReasoningUpdates,
   type ResponsesConfigurationUpdate,
 } from "./openai-responses-reasoning-update.js";
@@ -448,24 +451,16 @@ export function responsesContinuationPrefixFingerprint(
   ).digest;
 }
 
-type ContinuationInput = NonNullable<ResponsesContinuationRequest["input"]>;
+type UserMessageInput = ResponseInputItem.Message & { role: "user" };
 
-type UserInput = Extract<ContinuationInput[number], { role: string }> & { role: "user" };
-
-function hasUserRole(item: ContinuationInput[number] | undefined): item is UserInput {
-  return item !== undefined && "role" in item && item.role === "user";
+function isUserMessage(item: unknown): item is UserMessageInput {
+  return (
+    isRecord(item) && item.type === "message" && item.role === "user" && Array.isArray(item.content)
+  );
 }
 
-const expandedUserText = Symbol("expandedUserText");
-
-function userContent(item: UserInput) {
-  return typeof item.content === "string"
-    ? [{ type: "input_text" as const, text: item.content, [expandedUserText]: true }]
-    : item.content;
-}
-
-function runtimeFacts(item: ContinuationInput[number] | undefined) {
-  const part = hasUserRole(item) && Array.isArray(item.content) ? item.content.at(-1) : undefined;
+function runtimeFacts(item: UserMessageInput) {
+  const part = item.content.at(-1);
   return part?.type === "input_text" &&
     RESPONSES_RUNTIME_FACTS in part &&
     part[RESPONSES_RUNTIME_FACTS] === part.text
@@ -473,140 +468,40 @@ function runtimeFacts(item: ContinuationInput[number] | undefined) {
     : undefined;
 }
 
-export function responsesTranscriptInput(input: ContinuationInput): ContinuationInput {
-  const first = input.findIndex(hasUserRole);
-  const user = input[first];
-  if (!hasUserRole(user) || !runtimeFacts(user)) {
-    return input;
+function liveContinuationInput(
+  previous: readonly unknown[],
+  current: readonly unknown[],
+  baselineLength: number,
+): readonly unknown[] {
+  const first = current.findIndex(isUserMessage);
+  const initial = current[first];
+  const prior = previous[first];
+  if (!isUserMessage(initial) || !isUserMessage(prior)) {
+    return current;
   }
-  let transcript: ContinuationInput | undefined;
-  for (let i = first + 1; i < input.length; i++) {
-    const item = input[i];
-    if (!hasUserRole(item)) {
-      continue;
-    }
-    const facts = runtimeFacts(item);
-    if (facts) {
-      transcript ??= [...input];
-      const content = userContent(item).slice(0, -1);
-      const part = content[0];
-      transcript[i] = {
-        ...item,
-        content:
-          content.length === 1 && part?.type === "input_text" && expandedUserText in part
-            ? part.text
-            : content,
-      };
-      transcript[first] = { ...user, content: [...userContent(user).slice(0, -1), facts] };
-    }
+  const before = runtimeFacts(prior);
+  const after = runtimeFacts(initial);
+  if (!before || !after || before.text === after.text) {
+    return current;
   }
-  return transcript ?? input;
-}
-
-export function recoverResponsesHistory(
-  previous: ResponsesContinuationRequest,
-  original: ResponsesContinuationRequest["input"],
-  rebuilt: ResponsesContinuationRequest,
-  reanchored: boolean,
-  baselineLength: number | undefined,
-  steering?: ResponsesSteeringContinuationMode,
-) {
-  const input = rebuilt.input;
-  if (
-    baselineLength === undefined ||
-    !Array.isArray(original) ||
-    !Array.isArray(input) ||
-    !Array.isArray(previous.input)
-  ) {
-    return rebuilt;
+  const last = current.findLastIndex(isUserMessage);
+  const next = current[last];
+  if (last < baselineLength || !isUserMessage(next)) {
+    return current;
   }
-  let baseline = previous.input.slice(0, baselineLength);
-  const historyLength = baseline.filter((item) => !isConfigurationUpdate(item)).length;
-  let history = original.slice(0, historyLength);
-  if (reanchored) {
-    history = history.filter((item) => item.type !== "reasoning");
-    baseline = baseline.filter((item) => item.type !== "reasoning");
-  }
-  const retry = input.slice(0, history.length);
-  if (
-    original.slice(historyLength).some(hasUserRole) &&
-    !input.slice(retry.length).some(hasUserRole)
-  ) {
-    return rebuilt;
-  }
-  if (reanchored) {
-    const prior = normalizeContinuationHistory(history);
-    const next = normalizeContinuationHistory(retry);
-    if (!prior || !next || !equalContinuationHistory(next, prior)) {
-      return rebuilt;
-    }
-  } else if (!jsonValuesEqual(history, retry)) {
-    return rebuilt;
-  }
-  return baseline.length && canReferenceResponsesReasoningHistory(previous, rebuilt)
-    ? replayResponsesHistory({ ...previous, input: baseline }, rebuilt, 0, steering)
-    : rebuilt;
-}
-
-function replayResponsesHistory(
-  previous: ResponsesContinuationRequest,
-  rebuilt: ResponsesContinuationRequest,
-  outputLength: number,
-  steering?: ResponsesSteeringContinuationMode,
-) {
-  const request = replayResponsesReasoningUpdates(previous, rebuilt, outputLength, steering);
-  const baselineLength = (previous.input?.length ?? 0) + outputLength;
-  const current = request.input;
-  if (
-    !Array.isArray(current) ||
-    !Array.isArray(previous.input) ||
-    current.length < baselineLength ||
-    (request === rebuilt && previous.input.some(isConfigurationUpdate))
-  ) {
-    return request;
-  }
-  const first = current.findIndex(hasUserRole);
-  const facts = runtimeFacts(current[first]);
-  if (!facts || !runtimeFacts(previous.input[first])) {
-    return request;
-  }
-  let input: ContinuationInput | undefined;
-  let active: string | undefined;
-  for (let i = first; i < previous.input.length; ++i) {
-    const prior = runtimeFacts(previous.input[i]);
-    if (!prior) {
-      continue;
-    }
-    active = prior.text;
-    if (i === first && active === facts.text) {
-      continue;
-    }
-    const item = current[i];
-    if (!hasUserRole(item)) {
-      return request;
-    }
-    const content = i === first ? userContent(item).slice(0, -1) : userContent(item);
-    (input ??= [...current])[i] = { ...item, content: [...content, prior] };
-  }
-  if (active !== facts.text) {
-    const index = current.findLastIndex(hasUserRole);
-    const item = current[index];
-    if (index < baselineLength || !hasUserRole(item)) {
-      return request;
-    }
-    (input ??= [...current])[index] = { ...item, content: [...userContent(item), facts] };
-  }
-  return input ? { ...request, input } : request;
+  const input = [...current];
+  input[first] = { ...initial, content: [...initial.content.slice(0, -1), before] };
+  input[last] = { ...next, content: [...next.content, after] };
+  return input;
 }
 
 export function resolveResponsesContinuationRequest(
   continuation: ResponsesContinuationState | undefined,
   request: ResponsesContinuationRequest,
-  steering?: ResponsesSteeringContinuationMode,
+  mode?: ResponsesSteeringContinuationMode | "live",
 ): {
   request: ResponsesContinuationRequest;
   fullRequest?: ResponsesContinuationRequest;
-  baselineLength?: number;
   continuationStatus: ResponsesContinuationStatus;
 } {
   if (!continuation) {
@@ -618,9 +513,8 @@ export function resolveResponsesContinuationRequest(
   if (!canReferenceResponsesReasoningHistory(continuation.lastRequest, request)) {
     return { request, continuationStatus: "request_changed" };
   }
-  const previousInput: readonly unknown[] = continuation.lastRequest.input ?? [];
-  const baselineLength = previousInput.length + continuation.lastResponseItems.length;
-  const prepared = replayResponsesHistory(
+  const steering = mode === "live" ? undefined : mode;
+  const prepared = replayResponsesReasoningUpdates(
     continuation.lastRequest,
     request,
     continuation.lastResponseItems.length,
@@ -632,10 +526,14 @@ export function resolveResponsesContinuationRequest(
   ) {
     return { request, continuationStatus: "request_changed" };
   }
-  const currentInput: readonly unknown[] = prepared.input ?? [];
-  if (currentInput.length < baselineLength) {
+  const input = prepared.input ?? [];
+  const previousInput: readonly unknown[] = continuation.lastRequest.input ?? [];
+  const baselineLength = previousInput.length + continuation.lastResponseItems.length;
+  if (input.length < baselineLength) {
     return { request, continuationStatus: "history_shorter" };
   }
+  const currentInput =
+    mode === "live" ? liveContinuationInput(previousInput, input, baselineLength) : input;
   const replayedToolRoundInput = currentInput.slice(previousInput.length, baselineLength);
   const replayedToolRound = normalizeAssistantReplayInput(replayedToolRoundInput);
   const historyToolRoundUnchanged = [false, true].some((ignoreCachedItemIds) =>
@@ -746,7 +644,6 @@ export function resolveResponsesContinuationRequest(
       input: restoredResponseInput,
     },
     ...(prepared !== request ? { fullRequest: prepared } : {}),
-    baselineLength,
     continuationStatus: "continued",
   };
 }
@@ -1046,7 +943,7 @@ export class PersistentResponsesTurn {
       compacted && this.#previous
         ? compactedToolBaseline(this.#previous, params.request, params.messages)
         : this.#previous;
-    const { request, fullRequest, continuationStatus } = resolveResponsesContinuationRequest(
+    const { request, continuationStatus } = resolveResponsesContinuationRequest(
       previous && (params.resumingTool || compacted)
         ? {
             ...previous,
@@ -1070,12 +967,7 @@ export class PersistentResponsesTurn {
     return {
       request: previous ? wire : undefined,
       commit: (response: ContinuationResponse) => {
-        this.#previous = recordResponsesContinuationState(
-          previous,
-          fullRequest ?? params.request,
-          response,
-          true,
-        );
+        this.#previous = recordResponsesContinuationState(previous, params.request, response, true);
         const stored = params.request.store === true && response.store === true;
         this.#replay = stored
           ? undefined
@@ -1093,7 +985,7 @@ function continuationKey(sessionId: string, identity: HttpContinuationIdentity):
 
 export function readOpenAIResponsesHttpContinuation(
   params: HttpContinuationIdentity & { sessionId: string; request: ResponsesContinuationRequest },
-) {
+): ResponsesContinuationRequest | undefined {
   const entry = httpContinuationEntries.get(continuationKey(params.sessionId, params));
   if (
     entry?.kind !== "ready" ||
@@ -1102,18 +994,19 @@ export function readOpenAIResponsesHttpContinuation(
   ) {
     return undefined;
   }
-  const steering = "required-input" as const;
-  const resolved = resolveResponsesContinuationRequest(entry.state, params.request, steering);
-  return resolved.continuationStatus === "continued" ? { ...resolved, steering } : undefined;
+  const resolved = resolveResponsesContinuationRequest(
+    entry.state,
+    params.request,
+    "required-input",
+  );
+  return resolved.continuationStatus === "continued" ? resolved.request : undefined;
 }
 
 export function claimOpenAIResponsesHttpContinuation(
   params: HttpContinuationIdentity & {
     scope: ProviderStateScope;
     request: ResponsesContinuationRequest;
-    restoreRequest?: () =>
-      | { request: ResponsesContinuationRequest; baselineLength: number }
-      | undefined;
+    restoreRequest?: () => ResponsesContinuationRequest;
   },
 ) {
   const { sessionId } = params.scope;
@@ -1126,9 +1019,12 @@ export function claimOpenAIResponsesHttpContinuation(
   if (previous) {
     deleteHttpContinuationIfOwned(key, previous);
   }
-  const restored = previous ? undefined : params.restoreRequest?.();
-  const request = restored?.request ?? params.request;
-  const resolved = resolveResponsesContinuationRequest(previous?.state, request);
+  const request = previous ? params.request : (params.restoreRequest?.() ?? params.request);
+  const resolved = resolveResponsesContinuationRequest(
+    previous?.state,
+    request,
+    params.request.store === false ? undefined : "live",
+  );
   const fullRequest = resolved.fullRequest ?? request;
   const continuationRequest = params.request.store === false ? fullRequest : resolved.request;
   const claimed = { kind: "claimed", sessionId, owner } as const;
@@ -1136,7 +1032,6 @@ export function claimOpenAIResponsesHttpContinuation(
   return {
     request: continuationRequest,
     fullRequest,
-    baselineLength: resolved.baselineLength ?? restored?.baselineLength,
     commit: (
       effectiveRequest: ResponsesContinuationRequest,
       response: ContinuationResponse,

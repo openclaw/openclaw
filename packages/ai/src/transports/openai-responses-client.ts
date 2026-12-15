@@ -20,9 +20,7 @@ import { isOpenAICodexResponsesModel } from "./openai-completions-compat.js";
 import {
   claimOpenAIResponsesHttpContinuation,
   readOpenAIResponsesHttpContinuation,
-  recoverResponsesHistory,
   type ResponsesContinuationRequest,
-  type ResponsesSteeringContinuationMode,
 } from "./openai-responses-continuation.js";
 import {
   AZURE_RESPONSES_FIRST_EVENT_TIMEOUT_MS,
@@ -303,6 +301,7 @@ function createResponsesTransportExecutor(config: {
               itemRecovery.applied,
             ),
           );
+        const buildItemConflictRequest = () => itemRecovery.retry(buildRequest);
         let params = await buildRequest();
         const asyncTools =
           asyncToolExecutionEligible &&
@@ -323,12 +322,6 @@ function createResponsesTransportExecutor(config: {
           missingDeadline: responsesOptions?.missingCompactedDeadline,
           messages: context.messages,
         });
-        const restoreRequest = (request: ResponsesContinuationRequest = params) =>
-          restoreResponsesReasoningState(context, model, responsesOptions, request);
-        const originalInput = params.input;
-        let fullHistory: ResponsesContinuationRequest | undefined;
-        let baselineLength: number | undefined;
-        let recoveryMode: ResponsesSteeringContinuationMode | undefined;
         if (
           httpContinuationEligible &&
           (params.store === true || supportsResponsesReasoningUpdate(params)) &&
@@ -339,28 +332,24 @@ function createResponsesTransportExecutor(config: {
           const request = params as ResponsesContinuationRequest;
           const source = responsesOptions?.[PROVIDER_STATE_SOURCE];
           if (providerState) {
+            const restoreRequest = () =>
+              restoreResponsesReasoningState(context, model, responsesOptions, params);
             continuationClaim = claimOpenAIResponsesHttpContinuation({
               ...identity,
               scope: providerState,
               request,
               restoreRequest,
             });
-            const restored = continuationClaim ? undefined : restoreRequest();
-            fullHistory = continuationClaim?.fullRequest ?? restored?.request;
-            baselineLength = continuationClaim?.baselineLength ?? restored?.baselineLength;
             // SAFETY: Restoration preserves SDK parameters and adds validated reasoning input controls.
-            params = (fullHistory ?? params) as typeof params;
+            params = (continuationClaim?.fullRequest ?? restoreRequest()) as typeof params;
           } else if (source) {
             const chained = readOpenAIResponsesHttpContinuation({
               ...identity,
               sessionId: source,
               request,
             });
-            fullHistory = chained?.fullRequest;
-            baselineLength = chained?.baselineLength;
-            recoveryMode = chained?.steering;
             // SAFETY: Continuation keeps SDK parameters and replaces input with the validated delta.
-            params = (chained?.request ?? params) as typeof params;
+            params = (chained ?? params) as typeof params;
           }
         }
         const observePrompt = createResponsesPromptEgressObserver(responsesOptions, context);
@@ -396,26 +385,10 @@ function createResponsesTransportExecutor(config: {
         let dispatchedPreviousResponseId: string | undefined;
         let requestedTier: unknown;
         let responseHeaders: Headers | undefined;
-        const buildFullHistoryRequest = async (mode?: OpenAIResponsesReplayMode) => {
-          const rebuilt = await buildRequest(mode);
-          return fullHistory
-            ? (recoverResponsesHistory(
-                fullHistory,
-                originalInput,
-                rebuilt,
-                Boolean(mode),
-                baselineLength,
-                recoveryMode,
-              ) as typeof rebuilt)
-            : rebuilt;
-        };
-        const buildItemConflictRequest = () => itemRecovery.retry(buildFullHistoryRequest);
         const createSseStream = async (
           initialRequest = (persistentClaim?.request ??
             continuationClaim?.request ??
-            (websocketMode && fullHistory
-              ? { ...params, ...fullHistory }
-              : params)) as typeof params,
+            params) as typeof params,
           initialAttemptKind: NonNullable<ResponsesStreamParams["initialAttemptKind"]> = "initial",
         ): Promise<AsyncIterable<unknown>> => {
           requestSignal = firstEvent.signal;
@@ -441,7 +414,7 @@ function createResponsesTransportExecutor(config: {
             observePrompt,
             initialAttemptKind,
             preserveReasoningChain: Boolean(persistentClaim),
-            buildFullHistoryRequest,
+            buildFullHistoryRequest: () => buildRequest(),
             buildItemConflictRequest,
             canRetryStream: () => !persistentClaim && output.content.length === 0,
             onServiceTierRejected: (tier) => responsesServiceTierObserver.reject(options, tier),
@@ -481,6 +454,7 @@ function createResponsesTransportExecutor(config: {
         };
 
         let responseStream: AsyncIterable<unknown>;
+        let websocketBaseline: ResponsesContinuationRequest | undefined;
         let finishWebSocket: ((options?: { keep?: boolean }) => void) | undefined;
         let transport: "sse" | "websocket" = "sse";
         const logWebSocketFallback = (reason: string) =>
@@ -507,7 +481,8 @@ function createResponsesTransportExecutor(config: {
             const websocket = createOpenAIResponsesWebSocketStream({
               client,
               request: params,
-              restoreRequest,
+              restoreRequest: (request) =>
+                restoreResponsesReasoningState(context, model, responsesOptions, request),
               mode: websocketMode,
               providerState: responsesOptions?.[PROVIDER_STATE_SCOPE],
               headers: websocketHeaders,
@@ -528,8 +503,7 @@ function createResponsesTransportExecutor(config: {
             });
             finishWebSocket = websocket.finish;
             requestedTier = websocket.request.service_tier;
-            fullHistory = websocket.fullRequest;
-            baselineLength = websocket.baselineLength;
+            websocketBaseline = websocket.fullRequest;
             recordResponsesInputReplay(output, websocket.inputReplay);
             observePrompt?.(websocket.request, {
               egress: "responses-websocket",
@@ -558,7 +532,7 @@ function createResponsesTransportExecutor(config: {
               websocketSignal,
               options,
               output,
-              buildRequest: buildFullHistoryRequest,
+              buildRequest,
               buildItemConflictRequest,
               createSseStream,
               closeWebSocketForFallback,
@@ -573,11 +547,6 @@ function createResponsesTransportExecutor(config: {
               throw error;
             }
             closeWebSocketForFallback("setup_failure");
-            if (!fullHistory) {
-              const restored = restoreRequest();
-              fullHistory = restored?.request;
-              baselineLength = restored?.baselineLength;
-            }
             responseStream = await createSseStream();
           }
         } else {
@@ -597,7 +566,7 @@ function createResponsesTransportExecutor(config: {
             {
               canRetryIdentityConflict: () =>
                 hasOnlyResponsesFunctionTools(
-                  transport === "websocket" ? fullHistory : continuationBaseline,
+                  transport === "websocket" ? websocketBaseline : continuationBaseline,
                 ),
               ...config.pricingOptions?.(responsesOptions, model, client.baseURL),
               promptCacheTtl: params.prompt_cache_options?.ttl,
@@ -626,7 +595,7 @@ function createResponsesTransportExecutor(config: {
           if (output.stopReason === "aborted" || output.stopReason === "error") {
             throw new Error(output.errorMessage ?? "An unknown error occurred");
           }
-          const admitted = transport === "websocket" ? fullHistory : continuationBaseline;
+          const admitted = transport === "websocket" ? websocketBaseline : continuationBaseline;
           if (terminal && admitted && nativeEndpoint) {
             recordResponsesReasoningState(
               output,
@@ -640,7 +609,6 @@ function createResponsesTransportExecutor(config: {
           if (
             continuationClaim &&
             continuationBaseline &&
-            Array.isArray(continuationBaseline.input) &&
             terminal &&
             (!persistentClaim || stored)
           ) {
