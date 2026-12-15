@@ -47,64 +47,71 @@ export async function inspectNativeModelCatalog(
   signal.addEventListener("abort", stop, { once: true });
   try {
     const handle = await runtime.ensureSession({ sessionKey: "catalog", agent, mode: "oneshot" });
-    if (agent === "vibe") {
-      const timer = setTimeout(catalogChanged.resolve, 15_500);
-      try {
-        await catalogChanged.promise;
-        signal.throwIfAborted();
-      } finally {
-        clearTimeout(timer);
+    const inspect = async (): Promise<ModelCatalogEntry[]> => {
+      const status = await runtime.getStatus({ handle });
+      const input: ModelCatalogEntry["input"] = [...records.values()].some(
+        (record) => record.agentCapabilities?.promptCapabilities?.image,
+      )
+        ? ["text", "image"]
+        : ["text"];
+      const entries: ModelCatalogEntry[] = (status.models?.availableModels ?? []).map(
+        ({ modelId: id, name }) => ({ provider, id, name, nativeRuntime: provider, input }),
+      );
+      const initial = status.details?.configOptions;
+      const model = readAcpSelectOption(initial, "model");
+      if (model && model.currentValue !== status.models?.currentModelId) {
+        return entries;
       }
-    }
-    const status = await runtime.getStatus({ handle });
-    const input: ModelCatalogEntry["input"] = [...records.values()].some(
-      (record) => record.agentCapabilities?.promptCapabilities?.image,
-    )
-      ? ["text", "image"]
-      : ["text"];
-    const entries: ModelCatalogEntry[] = (status.models?.availableModels ?? []).map(
-      ({ modelId: id, name }) => ({ provider, id, name, nativeRuntime: provider, input }),
-    );
-    const initial = status.details?.configOptions;
-    const model = readAcpSelectOption(initial, "model");
-    if (model && model.currentValue !== status.models?.currentModelId) {
+      for (const entry of entries) {
+        let configOptions = initial;
+        if (entry.id !== status.models?.currentModelId) {
+          if (!model || signal.aborted) {
+            continue;
+          }
+          try {
+            const accepted = await runtime.setConfigOption({
+              handle,
+              key: model.id,
+              value: entry.id,
+              signal,
+            });
+            configOptions = accepted.configOptions;
+          } catch {
+            continue;
+          }
+          if (readAcpSelectOption(configOptions, "model")?.currentValue !== entry.id) {
+            continue;
+          }
+        }
+        const effort = readAcpSelectOption(configOptions, "thought_level");
+        if (!effort) {
+          entry.reasoning = false;
+          continue;
+        }
+        const thinkingLevels = [
+          ...new Set(effort.values.filter((value) => normalizeLevel(value) === value)),
+        ];
+        if (thinkingLevels.includes(effort.currentValue)) {
+          entry.reasoning = thinkingLevels.some((level) => level !== "off");
+          entry.compat = { thinkingLevels, defaultThinkingLevel: effort.currentValue };
+        }
+      }
+      return entries;
+    };
+    const entries = await inspect();
+    if (agent !== "vibe") {
       return entries;
     }
-    for (const entry of entries) {
-      let configOptions = initial;
-      if (entry.id !== status.models?.currentModelId) {
-        if (!model || signal.aborted) {
-          continue;
-        }
-        try {
-          const accepted = await runtime.setConfigOption({
-            handle,
-            key: model.id,
-            value: entry.id,
-            signal,
-          });
-          configOptions = accepted.configOptions;
-        } catch {
-          continue;
-        }
-        if (readAcpSelectOption(configOptions, "model")?.currentValue !== entry.id) {
-          continue;
-        }
+    const timer = setTimeout(() => catalogChanged.resolve(), 15_500);
+    try {
+      await catalogChanged.promise;
+      if (signal.aborted || modelIds === JSON.stringify(entries.map(({ id }) => id))) {
+        return entries;
       }
-      const effort = readAcpSelectOption(configOptions, "thought_level");
-      if (!effort) {
-        entry.reasoning = false;
-        continue;
-      }
-      const thinkingLevels = [
-        ...new Set(effort.values.filter((value) => normalizeLevel(value) === value)),
-      ];
-      if (thinkingLevels.includes(effort.currentValue)) {
-        entry.reasoning = thinkingLevels.some((level) => level !== "off");
-        entry.compat = { thinkingLevels, defaultThinkingLevel: effort.currentValue };
-      }
+      return await inspect();
+    } finally {
+      clearTimeout(timer);
     }
-    return entries;
   } finally {
     signal.removeEventListener("abort", stop);
     await runtime.shutdown();
