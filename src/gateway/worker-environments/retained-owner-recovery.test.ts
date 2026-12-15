@@ -97,11 +97,16 @@ async function fixture() {
     });
   });
   const placements = createWorkerSessionPlacementStore({ database, now: () => 1_000 });
-  const placement = await advancePlacementFixtureToActive(placements, database, identity, {
-    environmentId,
-    ownerEpoch: environment.ownerEpoch,
-    seedEnvironment: false,
-  });
+  const placement = await advancePlacementFixtureToActive(
+    placements,
+    database,
+    { ...identity, executionMode: "worker-turn" },
+    {
+      environmentId,
+      ownerEpoch: environment.ownerEpoch,
+      seedEnvironment: false,
+    },
+  );
   const workspace = write(() => {
     const created = createSessionRepositoryWorkspaceInDatabase(
       database.db,

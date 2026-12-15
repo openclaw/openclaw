@@ -413,7 +413,7 @@ it("persists monotonic ACKs and their terminal fence through the gate without ho
 });
 
 it("keeps the maintenance inventory usable across non-local turn bookkeeping", async () => {
-  const requested = input("maintenance-bookkeeping");
+  const requested = { ...input("maintenance-bookkeeping"), executionMode: "worker-turn" as const };
   const active = await advancePlacementFixtureToActive(placements, database, requested, {
     environmentId: "maintenance-bookkeeping-environment",
   });

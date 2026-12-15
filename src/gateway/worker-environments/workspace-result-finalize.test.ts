@@ -393,13 +393,18 @@ it.each([1, 2])(
       const identity = { sessionId, sessionKey: `agent:main:${sessionId}`, agentId: "main" };
       const transcriptTarget = { ...sessionTarget, ...identity };
       await upsertSessionEntryCore(transcriptTarget, { sessionId, updatedAt: Date.now() });
-      const placement = await advancePlacementFixtureToActive(placements, database, identity, {
-        environmentId,
-        ownerEpoch: 1,
-        remoteWorkspaceDir: `/worker/${sessionId}`,
-        workspaceBaseManifestRef: base.manifestRef,
-        seedEnvironment: "before-dispatch",
-      });
+      const placement = await advancePlacementFixtureToActive(
+        placements,
+        database,
+        { ...identity, executionMode: "worker-turn" },
+        {
+          environmentId,
+          ownerEpoch: 1,
+          remoteWorkspaceDir: `/worker/${sessionId}`,
+          workspaceBaseManifestRef: base.manifestRef,
+          seedEnvironment: "before-dispatch",
+        },
+      );
       const turnClaim = await placements.claimTurn({
         ...identity,
         owner: { kind: "worker", environmentId, ownerEpoch: 1 },
