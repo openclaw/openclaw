@@ -203,5 +203,7 @@ export function resolveUltrafastFallback(params: {
   if (!tiers || tiers.includes("ultrafast")) {
     return undefined;
   }
-  return policy.resolveFastModeSupport?.(context) === false ? "standard" : "fast";
+  return tiers.includes("priority") && policy.resolveFastModeSupport?.(context) !== false
+    ? "fast"
+    : "standard";
 }

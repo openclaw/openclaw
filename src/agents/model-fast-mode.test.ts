@@ -276,6 +276,7 @@ describe("speed policy context preparation", () => {
 });
 
 describe("Ultrafast fallback", () => {
+  afterEach(() => vi.restoreAllMocks());
   const model = (provider: string, api: string, baseUrl: string, tiers?: string[]) => ({
     ...testModel,
     provider,
@@ -318,6 +319,19 @@ describe("Ultrafast fallback", () => {
         authMode,
       }),
     ).toBe(expected);
+  });
+
+  it("uses Standard when declared tiers exclude Fast and no Fast hook exists", () => {
+    vi.spyOn(lightPolicy, "resolveProviderPolicySurface").mockReturnValue({
+      resolveServiceTiers: () => ["default"],
+    });
+    expect(
+      resolveUltrafastFallback({
+        model: model("fixture-tiers", "openai-responses", "https://tiers.example/v1"),
+        runtimeId: "openclaw",
+        params: {},
+      }),
+    ).toBe("standard");
   });
 
   it("keeps an explicitly configured service tier", () => {

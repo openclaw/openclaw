@@ -194,11 +194,15 @@ describe("run entry durable fallback notices", () => {
   });
 
   it.each([
-    ["agent:main:fallback-notice", "fast", "Fast: openai/gpt-4.1-mini does not support Ultrafast."],
+    [
+      "agent:main:fallback-notice",
+      "fast",
+      "Fast for this turn: openai/gpt-4.1-mini does not support Ultrafast.",
+    ],
     [
       "agent:main:cron:speed-job",
       "standard",
-      "Standard: openai/gpt-4.1-mini does not support Ultrafast or Fast.",
+      "Standard for this turn: openai/gpt-4.1-mini does not support Ultrafast or Fast.",
     ],
   ] as const)(
     "records one speed notice in %s for Ultrafast to %s",
