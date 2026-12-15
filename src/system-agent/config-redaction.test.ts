@@ -741,7 +741,7 @@ describe("configuration approval evidence", () => {
 
   it("preserves array and record identity when projecting nested references", () => {
     const ref = { source: "env", provider: "default", id: "SYNTHETIC_NESTED_TOKEN" };
-    const models = [{ request: { auth: { token: ref } } }];
+    const models = [{ request: { auth: { mode: "authorization-bearer", token: ref } } }];
     expect(configSet("tools.media.models", models)).toEqual({
       description: `set config tools.media.models to ${JSON.stringify(models)}`,
     });
@@ -753,7 +753,9 @@ describe("configuration approval evidence", () => {
   it("uses existing container identity for alternate numeric path spellings", () => {
     const ref = { source: "env", provider: "default", id: "SYNTHETIC_EXISTING_TOKEN" } as const;
     const config: OpenClawConfig = {
-      tools: { media: { models: [{ request: { auth: { token: ref } } }] } },
+      tools: {
+        media: { models: [{ request: { auth: { mode: "authorization-bearer", token: ref } } }] },
+      },
       models: { providers: { "0": { apiKey: ref, baseUrl: "https://example.test", models: [] } } },
     };
     setRuntimeConfigSnapshot(config, config);
