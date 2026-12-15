@@ -7,6 +7,7 @@ import {
 import { TEMPORARY_AUTHORIZATION_COPY } from "../agents/failover/temporary-authorization-copy.js";
 import { renderCodexAppServerFailureCopy } from "../agents/failover/user-copy.js";
 import { isHostMissingReplyNoticeText } from "../agents/reply-completion.js";
+import { getRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import {
   appendSessionTranscriptReport,
   type SessionTranscriptWriteScope,
@@ -20,6 +21,10 @@ import {
   isProviderRefusalNoticeText,
   PROVIDER_CYBER_POLICY_NOTICE,
 } from "../shared/assistant-error-format.js";
+import {
+  isProviderErrorDetailsEnabled,
+  stripProviderErrorDetails,
+} from "../shared/provider-run-failure-presentation.js";
 import {
   HARNESS_UPDATE_REQUIRED_CODE,
   readRunFailureCause,
@@ -69,7 +74,11 @@ export async function recordGatewaySessionRunFailure(
     authKind === "auth_unavailable" || authKind === "refresh_contention"
       ? TEMPORARY_AUTHORIZATION_COPY[authKind]
       : undefined;
-  const content =
+  const keepProviderDetails = isProviderErrorDetailsEnabled(
+    getRuntimeConfigSnapshot() ?? undefined,
+    "history",
+  );
+  let content =
     params.errorKind === "state_contention"
       ? STATE_CONTENTION_SUMMARY
       : (params.notice ??
@@ -97,6 +106,9 @@ export async function recordGatewaySessionRunFailure(
           { includeRawFormatDetails: false },
         ) ??
         RUN_FAILURE_FALLBACK_SUMMARY);
+  if (!keepProviderDetails) {
+    content = stripProviderErrorDetails(content);
+  }
   if (content === authNotice && cause?.failoverReason === "auth") {
     delete cause.failoverReason;
   }
@@ -137,7 +149,13 @@ export async function recordGatewaySessionRunFailure(
       error,
       ...(summaryAsTitle ? { summaryAsTitle: true } : {}),
       ...(presentation ? { presentation } : {}),
-      ...(params.desktopNotice ? { desktopNotice: params.desktopNotice } : {}),
+      ...(params.desktopNotice
+        ? {
+            desktopNotice: keepProviderDetails
+              ? params.desktopNotice
+              : stripProviderErrorDetails(params.desktopNotice),
+          }
+        : {}),
       ...(params.errorKind ? { errorKind: params.errorKind } : {}),
       ...(cause ? { cause } : {}),
     },

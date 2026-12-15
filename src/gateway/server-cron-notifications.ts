@@ -7,6 +7,7 @@ import { resolveAgentTimeoutMs } from "../agents/timeout.js";
 import { enqueueSessionEventForHost } from "../auto-reply/reply/session-event-handoff.js";
 import type { CliDeps } from "../cli/deps.types.js";
 import { resolveControlUiAutomationRunUrl } from "../config/control-ui-link-base.js";
+import { getRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { resolveCronJobEffectiveAgentId } from "../cron/agent-id.js";
 import { redactCronCommandSummaryForExternalDelivery } from "../cron/command-output-summary.js";
@@ -46,6 +47,10 @@ import {
 } from "../process/gateway-work-admission.js";
 import { parseAgentSessionKey } from "../routing/session-key.js";
 import { assertSecretOwnerAvailable } from "../secrets/runtime-degraded-state.js";
+import {
+  isProviderErrorDetailsEnabled,
+  stripProviderErrorDetails,
+} from "../shared/provider-run-failure-presentation.js";
 import { captureCronJobTurnTarget } from "./cron-job-turn-target.js";
 import type { GatewayContextResolver } from "./server-methods/shared-types.js";
 import { loadGatewaySessionEntryReadOnlyInWorker } from "./session-utils-store-worker.js";
@@ -238,7 +243,33 @@ function appendCronFailureAlertDetails(
   return text;
 }
 
-function buildCronFinishedWebhookPayload(evt: CronEvent) {
+function buildCronFinishedWebhookPayload(event: CronEvent) {
+  let evt = event;
+  if (!isProviderErrorDetailsEnabled(getRuntimeConfigSnapshot() ?? undefined, "cronWebhooks")) {
+    evt = {
+      ...evt,
+      ...(evt.error ? { error: stripProviderErrorDetails(evt.error) } : {}),
+      ...(evt.deliveryError ? { deliveryError: stripProviderErrorDetails(evt.deliveryError) } : {}),
+      ...(evt.job
+        ? {
+            job: {
+              ...evt.job,
+              state: {
+                ...evt.job.state,
+                ...(evt.job.state.lastError
+                  ? { lastError: stripProviderErrorDetails(evt.job.state.lastError) }
+                  : {}),
+                ...(evt.job.state.lastDeliveryError
+                  ? {
+                      lastDeliveryError: stripProviderErrorDetails(evt.job.state.lastDeliveryError),
+                    }
+                  : {}),
+              },
+            },
+          }
+        : {}),
+    };
+  }
   if (evt.status !== "error") {
     return evt;
   }
@@ -458,7 +489,9 @@ async function sendGatewayCronFailureAlertUnderAdmission(
         payload: {
           jobId: params.job.id,
           jobName: params.job.name,
-          message: params.payload.text ?? "",
+          message: isProviderErrorDetailsEnabled(runtimeConfig, "cronWebhooks")
+            ? (params.payload.text ?? "")
+            : stripProviderErrorDetails(params.payload.text ?? ""),
           runAtMs: params.runAtMs,
         },
       });

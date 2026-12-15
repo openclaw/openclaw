@@ -5,6 +5,7 @@ import { emitAgentEvent } from "../../infra/agent-events.js";
 import { formatErrorMessageForDisplay } from "../../infra/error-diagnostics.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
+import { isProviderErrorDetailsEnabled } from "../../shared/provider-run-failure-presentation.js";
 import type { AgentRunTerminalOutcome } from "../agent-run-terminal-outcome.js";
 import { resolveCompactionRecoveryLifecycleError } from "../compaction-recovery-lifecycle-error.js";
 import type { EmbeddedAgentRunEntryTerminal } from "../embedded-agent-runner/run-entry.js";
@@ -46,7 +47,13 @@ export function resolveAgentRunFailureNotice(error: unknown, config?: OpenClawCo
     attempts: isFailoverError(error) ? error.attempts : undefined,
     config,
   });
-  return summary ? { errorNotice: appendFailoverErrorDetail(summary.text, error) } : {};
+  return summary
+    ? {
+        errorNotice: isProviderErrorDetailsEnabled(config, "direct")
+          ? appendFailoverErrorDetail(summary.text, error)
+          : summary.text,
+      }
+    : {};
 }
 
 function resolveTerminalLogLevel(

@@ -23,6 +23,10 @@ import { boundedJsonUtf8Bytes } from "../infra/json-utf8-bytes.js";
 import { logError, logWarn } from "../logger.js";
 import type { InternalSessionTranscriptUpdate } from "../sessions/transcript-events.js";
 import { resolvePublicLifecycleErrorNotice } from "../shared/assistant-error-format.js";
+import {
+  isProviderErrorDetailsEnabled,
+  stripProviderErrorDetails,
+} from "../shared/provider-run-failure-presentation.js";
 import { setSafeTimeout } from "../utils/timer-delay.js";
 import { resolveAssistantTextInput } from "./agent-event-assistant-text.js";
 import {
@@ -529,6 +533,10 @@ export function createAgentEventHandler({
             const errorDetail = projectLifecycleChatErrorDetail(evt.data, publicNotice);
             const errorMessage =
               publicNotice?.text ?? (terminalError ? formatForLog(terminalError) : undefined);
+            const showProviderDetails = isProviderErrorDetailsEnabled(getRuntimeConfig(), "direct");
+            if (!showProviderDetails && errorDetail) {
+              delete errorDetail.providerErrorMessagePreview;
+            }
             const payload = {
               ...terminalPayload,
               state: "error" as const,
@@ -540,7 +548,8 @@ export function createAgentEventHandler({
                   }
                 : {}),
               errorMessage: errorMessage
-                ? (renderCodexAppServerFailureCopy(errorMessage) ?? errorMessage)
+                ? (renderCodexAppServerFailureCopy(errorMessage) ??
+                  (showProviderDetails ? errorMessage : stripProviderErrorDetails(errorMessage)))
                 : undefined,
               ...(terminalErrorKind && { errorKind: terminalErrorKind }),
               ...(terminalSuppressErrorNotice ? { suppressErrorNotice: true } : {}),
@@ -579,7 +588,9 @@ export function createAgentEventHandler({
                 return;
               }
               if (notice !== undefined) {
-                payload.errorMessage = notice;
+                payload.errorMessage = showProviderDetails
+                  ? notice
+                  : stripProviderErrorDetails(notice);
                 delete payload.errorDetail?.providerErrorMessagePreview;
               }
               sendLivePayload("chat", terminalSessionKey, payload, terminalDelivery);

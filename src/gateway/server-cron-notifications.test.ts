@@ -73,6 +73,7 @@ vi.mock("./session-utils-store-worker.js", async (importOriginal) => ({
 
 import {
   dispatchGatewayCronFinishedNotifications,
+  sendGatewayCronWebhook,
   sendGatewayCronFailureAlert as sendGatewayCronFailureAlertBase,
 } from "./server-cron-notifications.js";
 
@@ -671,6 +672,52 @@ describe("dispatchGatewayCronFinishedNotifications", () => {
       expect(body.job.state).not.toHaveProperty("lastDiagnostics");
     },
   );
+
+  it("honors the provider details toggle for primary, completion and failure webhooks", async () => {
+    const { setRuntimeConfigSnapshot, clearRuntimeConfigSnapshot } =
+      await import("../config/runtime-snapshot.js");
+    const detail = "Failed.\n\nError details: Upstream refused this request";
+    try {
+      for (const enabled of [undefined, false]) {
+        const cfg = { messages: { providerErrorDetails: { cronWebhooks: enabled } } };
+        setRuntimeConfigSnapshot(cfg);
+        const expected = enabled === false ? "Failed." : detail;
+        const job = createCompletionWebhookJob();
+        job.state.lastError = detail;
+        const evt = {
+          jobId: job.id,
+          action: "finished" as const,
+          status: "error" as const,
+          completionStatus: "failed" as const,
+          error: detail,
+          job,
+        };
+        mocks.fetchWithSsrFGuard.mockClear();
+        dispatchGatewayCronFinishedNotifications({ evt, job, logger: { warn: vi.fn() } });
+        await waitForFast(() => expect(mocks.fetchWithSsrFGuard).toHaveBeenCalledOnce());
+        expect(webhookRequestBody()).toMatchObject({
+          error: expected,
+          job: { state: { lastError: expected } },
+        });
+        mocks.fetchWithSsrFGuard.mockClear();
+        await sendGatewayCronWebhook({
+          event: evt,
+          job: createWebhookJob({ mode: "webhook", to: "https://example.invalid/cron" }),
+        });
+        expect(webhookRequestBody().error).toBe(expected);
+        mocks.fetchWithSsrFGuard.mockClear();
+        await sendFailureWebhook({
+          payload: { text: detail },
+          resolveCronAgent: () => ({ agentId: "main", cfg }),
+        });
+        expect(webhookRequestBody().message).toBe(expected);
+        expect(evt.error).toBe(detail);
+        expect(job.state.lastError).toBe(detail);
+      }
+    } finally {
+      clearRuntimeConfigSnapshot();
+    }
+  });
 
   it("keeps failure webhook messages stable and adds structured runAtMs", async () => {
     const job = createCompletionWebhookJob();
