@@ -5,8 +5,10 @@ import {
   type ChannelIngressMonitorLifecycle,
   type ChannelIngressQueue,
 } from "openclaw/plugin-sdk/channel-outbound";
+import { isStringArray } from "openclaw/plugin-sdk/collection-input-runtime";
 import { sha256Hex } from "openclaw/plugin-sdk/node-crypto-runtime";
 import type { GetReplyOptions } from "openclaw/plugin-sdk/reply-runtime";
+import { asRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { getWhatsAppRuntime } from "../runtime.js";
 import {
   deserializeWhatsAppDurableInboundMessage,
@@ -123,6 +125,7 @@ export function createWhatsAppIngressMonitor(params: {
   pollIntervalMs: number;
 }) {
   const refreshClaim = params.queue.refreshClaim?.bind(params.queue);
+  let lastNewId: string | undefined;
   return createChannelIngressMonitor<
     WhatsAppIngressAdmission,
     WhatsAppDurableInboundPayload,
@@ -130,6 +133,9 @@ export function createWhatsAppIngressMonitor(params: {
     WhatsAppIngressMetadata
   >({
     queue: params.queue,
+    onDurableAdmission: (_, { facts, isNew }) => {
+      lastNewId = isNew ? facts.eventId : undefined;
+    },
     inspect: (admission) => inspectWhatsAppIngressMessage(admission.message),
     payload: {
       version: WHATSAPP_DURABLE_INBOUND_PAYLOAD_VERSION,
@@ -152,7 +158,20 @@ export function createWhatsAppIngressMonitor(params: {
             : "WhatsApp ingress row identity does not match its transport message key",
         ),
     },
-    deliver: (admission, lifecycle, claim) => {
+    deliver: async (admission, lifecycle, claim) => {
+      let restoredIngressIds = claim.metadata?.groupHistoryIngressIds;
+      if (claim.id === lastNewId) {
+        lastNewId = undefined;
+      } else if (!restoredIngressIds) {
+        const backlog = await lifecycle.readLaneBacklog?.({ includeRetryBackoff: true });
+        for (const row of backlog ?? []) {
+          const ids = asRecord(row.metadata).groupHistoryIngressIds;
+          if (isStringArray(ids) && ids.at(-1) === row.id && ids.includes(claim.id)) {
+            restoredIngressIds = ids;
+            break;
+          }
+        }
+      }
       let metadata: WhatsAppIngressMetadata = claim.metadata ?? {};
       let pending = Promise.resolve();
       let adopted = false;
@@ -167,7 +186,7 @@ export function createWhatsAppIngressMonitor(params: {
         ...lifecycle,
         groupHistory: {
           ingressId: claim.id,
-          restoredIngressIds: claim.metadata?.groupHistoryIngressIds,
+          restoredIngressIds,
           replayPollMs: Math.max(1, params.pollIntervalMs),
           read: (sessionKey) => claim.metadata?.groupHistory?.[sessionKey],
           capture: (sessionKey, snapshot, batchIds, membership) => {

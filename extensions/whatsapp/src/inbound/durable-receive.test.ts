@@ -361,6 +361,7 @@ describe("WhatsApp durable receive", () => {
         ["B1", "B2"],
       ],
       longBackoff: true,
+      terminal: "B2",
       live: ["A1\nA2", "B1\nB2"],
       replay: ["A1\nA2", "B1", "C"],
     },
@@ -375,6 +376,13 @@ describe("WhatsApp durable receive", () => {
       failOwner: true,
       batches: [["later", "earlier"]],
       live: ["earlier\nlater"],
+    },
+    {
+      scenario: "a terminal first receipt in a three-part batch",
+      terminal: "A1",
+      batches: [["A1", "A2", "A3"]],
+      live: ["A1\nA2\nA3"],
+      replay: ["A2\nA3"],
     },
     {
       scenario: "a failed middle member link",
@@ -556,7 +564,7 @@ describe("WhatsApp durable receive", () => {
         retried = true;
         throw new Error("transient member preparation failure");
       }
-      if (recovering && scenario.longBackoff && id === "B2") {
+      if (recovering && id === scenario.terminal) {
         throw new WhatsAppIngressPermanentError("invalid-payload", "terminal saved member");
       }
       if (recovering) {
@@ -739,9 +747,6 @@ describe("WhatsApp durable receive", () => {
       if (scenario.longBackoff) {
         await vi.advanceTimersByTimeAsync(replayDeadline);
         await active.waitForIdle();
-        expect(await queue.listFailed!()).toEqual([
-          expect.objectContaining({ id: eventId("B2"), reason: "invalid-payload" }),
-        ]);
         expect(recoveredTurns[0]).toEqual(savedTurns[0]);
       }
     } finally {
@@ -749,19 +754,23 @@ describe("WhatsApp durable receive", () => {
       vi.useRealTimers();
     }
     expect(onError).not.toHaveBeenCalled();
+    const surviving = batches.flat().filter((id) => id !== scenario.terminal);
+    if (scenario.terminal) {
+      expect(await queue.listFailed!()).toEqual([
+        expect.objectContaining({ id: eventId(scenario.terminal), reason: "invalid-payload" }),
+      ]);
+    }
     expect(bodies).toEqual(replay);
     if (scenario.beforeReceipt) {
       expect(beforeLaterReceipt).toEqual(["A1\nA2"]);
     }
     if (tied && !scenario.longBackoff) {
-      expect(recoveredIds).toEqual(batches.flat());
+      expect(recoveredIds).toEqual(surviving);
     }
     if (scenario.uncheckpointed || failingMember) {
       expect(recoveredTurns).toEqual(savedTurns);
     }
-    await completed(
-      scenario.longBackoff ? [...batches.flat().filter((id) => id !== "B2"), "C"] : batches.flat(),
-    );
+    await completed(scenario.longBackoff ? [...surviving, "C"] : surviving);
   });
   it.each([
     ["older than 30 days", 1],
