@@ -15,6 +15,7 @@ import {
   writeCronStoreSnapshot,
 } from "./service.test-harness.js";
 import { resolveCronOperatorExecutionRevision } from "./service/jobs-tool-policy.js";
+import { mergeCronPayload } from "./service/payload-merge.js";
 import { createCronRunHandle, finishCronRun } from "./service/run-history.js";
 import { waitForCronRunQueue } from "./service/run-queue.js";
 import { captureCronSchedulerWakeForTest } from "./service/scheduler-actor.test-support.js";
@@ -27,7 +28,7 @@ import { isRunnableJob } from "./service/timer-runnable.js";
 import { loadCronStore } from "./store.js";
 import { cronStoreKey } from "./store/key.js";
 import { inspectActiveCronRunReceipt } from "./store/run-receipt-store.test-support.js";
-import type { CronJobCreate } from "./types.js";
+import type { CronJobCreate, CronJobPatch, CronRunOutcome } from "./types.js";
 
 const { logger, makeStorePath } = setupCronServiceSuite({ prefix: "cron-trigger-eval-" });
 
@@ -288,7 +289,11 @@ async function pendingEvaluation(overrides: Partial<CronJobCreate>) {
   return { h, jobId: job.id, run, signal: await started.promise, resolve: evaluation.resolve };
 }
 
-async function pendingWatcher(overrides: Partial<CronJobCreate>, options?: CronAddOptions) {
+async function pendingWatcher(
+  overrides: Partial<CronJobCreate>,
+  options?: CronAddOptions,
+  outcome?: CronRunOutcome,
+) {
   const started = createDeferred();
   const completion = createDeferred();
   const evaluateCronTrigger = vi.fn(async () =>
@@ -298,6 +303,9 @@ async function pendingWatcher(overrides: Partial<CronJobCreate>, options?: CronA
   const runPayload = vi.fn(async () => {
     started.resolve();
     await completion.promise;
+    if (outcome) {
+      return outcome;
+    }
     return script
       ? { status: "ok" as const, stateChanged: true, state: { owner: "obsolete payload" } }
       : {
@@ -584,6 +592,123 @@ describe("cron trigger evaluation", () => {
     expect(job?.state.nextRunAtMs).toBeUndefined();
   });
 
+  it.each<[string, CronJobPatch, boolean?]>([
+    ["timeout", { payload: { kind: "agentTurn", timeoutSeconds: 240 } }],
+    ["model", { payload: { kind: "agentTurn", model: "fixture/other" } }],
+    ["fallbacks", { payload: { kind: "agentTurn", fallbacks: ["fixture/fallback"] } }],
+    ["thinking", { payload: { kind: "agentTurn", thinking: "high" } }],
+    ["context", { payload: { kind: "agentTurn", lightContext: true } }],
+    ["scratch gating", { payload: { kind: "agentTurn", skipIfScratchEmpty: true } }],
+    ["reasoning output", { payload: { kind: "agentTurn", includeReasoning: true } }],
+    ["command timeout", { payload: { kind: "command", timeoutSeconds: 240 } }],
+    ["command silence limit", { payload: { kind: "command", noOutputTimeoutSeconds: 60 } }],
+    ["command output limit", { payload: { kind: "command", outputMaxBytes: 4096 } }],
+    ["name", { name: "renamed watcher" }],
+    ["active hours", { activeHours: { start: "00:00", end: "24:00", timezone: "UTC" } }],
+    ["idle gating", { idleOnly: true }],
+    ["wake mode", { wakeMode: "next-heartbeat" }],
+    ["retention", { deleteAfterRun: true }],
+    ["pacing", { pacing: { min: "30s", max: "5m" } }],
+    ["new prompt", { payload: { kind: "agentTurn", message: "different task" } }, true],
+    ["new command", { payload: { kind: "command", argv: ["other"] } }, true],
+    ["tool policy", { payload: { kind: "agentTurn", toolsAllow: ["read"] } }, true],
+  ])(
+    "preserves once completion ownership after a %s edit",
+    async (_label, patch, replacement = false) => {
+      const pending = await pendingWatcher({
+        schedule: { kind: "every", everyMs: 60_000 },
+        payload:
+          patch.payload?.kind === "command"
+            ? { kind: "command", argv: ["check"], timeoutSeconds: 120 }
+            : { kind: "agentTurn", message: "base message", timeoutSeconds: 120 },
+      });
+      const { h, jobId } = pending;
+      await h.cron.update(jobId, patch);
+      await finishWatcherRun({ ...pending, recover: false });
+
+      const saved = await readStoredJob(h.storePath, jobId);
+      expect(saved).toMatchObject({
+        ...patch,
+        enabled: replacement,
+        state: { lastRunStatus: "ok" },
+      });
+      expect(readHistory(h.storePath, jobId)).toEqual([
+        expect.objectContaining({ status: "ok", completionStatus: "succeeded" }),
+      ]);
+      if (replacement) {
+        expect(saved?.state.nextRunAtMs).toBeGreaterThan(Date.now());
+      } else {
+        expect(saved?.state.nextRunAtMs).toBeUndefined();
+        vi.setSystemTime(Date.now() + 60_000);
+        expect(await h.cron.run(jobId, "due")).toMatchObject({ ran: false });
+      }
+    },
+  );
+
+  it.each(["model", "fallbacks"] as const)(
+    "does not impose an old provider's reset after changing %s",
+    async (field) => {
+      const retryAt = Date.now() + 3_600_000;
+      const pending = await pendingWatcher(
+        { payload: { kind: "agentTurn", message: "base message", model: "fixture/old" } },
+        undefined,
+        { status: "error", error: "429 rate limited", rateLimitResetAt: retryAt },
+      );
+      const { h, jobId } = pending;
+      const selection =
+        field === "model" ? { model: "fixture/new" } : { fallbacks: ["fixture/new"] };
+      await h.cron.update(jobId, { payload: { kind: "agentTurn", ...selection } });
+      await finishWatcherRun({ ...pending, recover: false });
+      const saved = await readStoredJob(h.storePath, jobId);
+      expect(saved).toMatchObject({
+        enabled: true,
+        payload: selection,
+        state: { lastRunStatus: "error" },
+      });
+      expect(saved?.state.nextRunAtMs).toBeGreaterThan(Date.now());
+      expect(saved?.state.nextRunAtMs).toBeLessThan(retryAt);
+    },
+  );
+
+  it("keeps a task replacement after later settings and prompt restoration", async () => {
+    const pending = await pendingWatcher({});
+    const { h, jobId } = pending;
+    await h.cron.update(jobId, { payload: { kind: "agentTurn", message: "different task" } });
+    await h.cron.update(jobId, { payload: { kind: "agentTurn", model: "fixture/new" } });
+    await h.cron.update(jobId, { payload: { kind: "agentTurn", message: "base message" } });
+    await finishWatcherRun({ ...pending, recover: false });
+    const saved = await readStoredJob(h.storePath, jobId);
+    expect(saved).toMatchObject({ enabled: true, state: { lastRunStatus: "ok" } });
+    expect(saved?.state.nextRunAtMs).toBeGreaterThan(Date.now());
+  });
+
+  it.each(["before", "after", "replacement"] as const)(
+    "preserves once ownership when settings follow a %s timing edit",
+    async (order) => {
+      const pending = await pendingWatcher({ schedule: { kind: "every", everyMs: 60_000 } });
+      const { h, jobId } = pending;
+      const settings: CronJobPatch = { payload: { kind: "agentTurn", model: "fixture/new" } };
+      const timing: CronJobPatch = { schedule: { kind: "every", everyMs: 120_000 } };
+      const edits =
+        order === "before"
+          ? [settings, timing]
+          : order === "after"
+            ? [timing, settings]
+            : [timing, { schedule: { kind: "every" as const, everyMs: 180_000 } }, settings];
+      for (const patch of edits) {
+        await h.cron.update(jobId, patch);
+      }
+      await finishWatcherRun({ ...pending, recover: false });
+      const saved = await readStoredJob(h.storePath, jobId);
+      expect(saved?.enabled).toBe(order === "replacement");
+      if (order === "replacement") {
+        expect(saved?.state.nextRunAtMs).toBeGreaterThan(Date.now());
+      } else {
+        expect(saved?.state.nextRunAtMs).toBeUndefined();
+      }
+    },
+  );
+
   const writeSource = {
     version: 1,
     kind: "gateway",
@@ -594,16 +719,22 @@ describe("cron trigger evaluation", () => {
 
   async function finishAfterEdit(
     pending: Awaited<ReturnType<typeof pendingWatcher>>,
-    patch: Pick<CronJobCreate, "schedule"> | Pick<CronJobCreate, "delivery">,
+    patch:
+      | Pick<CronJobCreate, "schedule">
+      | Pick<CronJobCreate, "delivery">
+      | Pick<CronJobCreate, "payload">,
     renewed = writeSource,
   ) {
     const { h, jobId } = pending;
+    const current = h.cron.getJob(jobId)!;
     await h.cron.update(jobId, patch, {
       operatorSource: { ...renewed, sourceRunId: "save" },
       directGatewayCapture: true,
       operatorSourceExecutionRevision: resolveCronOperatorExecutionRevision({
-        ...h.cron.getJob(jobId)!,
+        ...current,
         ...patch,
+        payload:
+          "payload" in patch ? mergeCronPayload(current.payload, patch.payload) : current.payload,
       }),
     });
     await finishWatcherRun({ ...pending, recover: false });
@@ -652,21 +783,30 @@ describe("cron trigger evaluation", () => {
     expect(saved.state.nextRunAtMs).toBeUndefined();
   });
 
-  it("keeps the watcher armed when a destination edit reduces permissions", async () => {
-    const pending = await pendingWatcher(
-      { delivery },
-      {
-        operatorSource: {
-          ...writeSource,
-          snapshot: { ...writeSource.snapshot, scopes: ["operator.admin"] },
+  it.each(["destination", "settings"] as const)(
+    "keeps the watcher armed when a %s edit reduces permissions",
+    async (edit) => {
+      const pending = await pendingWatcher(
+        { delivery, schedule: { kind: "every", everyMs: 60_000 } },
+        {
+          operatorSource: {
+            ...writeSource,
+            snapshot: { ...writeSource.snapshot, scopes: ["operator.admin"] },
+          },
+          directGatewayCapture: true,
         },
-        directGatewayCapture: true,
-      },
-    );
-    const saved = await finishAfterEdit(pending, retarget);
-    expect(saved.enabled).toBe(true);
-    expect(saved.state.nextRunAtMs).toBeGreaterThan(Date.now());
-  });
+      );
+      const patch =
+        edit === "destination"
+          ? retarget
+          : {
+              payload: { kind: "agentTurn" as const, message: "base message", timeoutSeconds: 240 },
+            };
+      const saved = await finishAfterEdit(pending, patch);
+      expect(saved.enabled).toBe(true);
+      expect(saved.state.nextRunAtMs).toBeGreaterThan(Date.now());
+    },
+  );
 
   it("keeps the watcher armed when a destination edit replaces an inherited source", async () => {
     const pending = await pendingWatcher(

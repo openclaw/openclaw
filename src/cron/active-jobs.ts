@@ -82,7 +82,10 @@ export function bindCronSelfRemovalCommitGuard(
   return selfRemovalGuard;
 }
 
-export type WatcherMatch = "same" | "retry-only" | "replacement";
+export type WatcherMatch = {
+  canDisarm: boolean;
+  retryReplacement: boolean;
+};
 
 export type CronActiveJobMarker = {
   jobId: string;
@@ -236,7 +239,10 @@ export function noteActiveCronJobScheduleMutation(
   const marker = getCurrentCronActiveJobMarker(jobId);
   if (marker) {
     marker.onceIntervalChangeId =
-      marker.scheduleMutated || marker.onceNonTimingEdit ? undefined : onceIntervalChangeId;
+      (marker.scheduleMutated && marker.onceIntervalChangeId === undefined) ||
+      marker.onceNonTimingEdit?.canDisarm === false
+        ? undefined
+        : onceIntervalChangeId;
     marker.scheduleMutated = true;
   }
 }
@@ -244,14 +250,14 @@ export function noteActiveCronJobScheduleMutation(
 export function noteActiveCronJobNonTimingEdit(jobId: string, match: WatcherMatch): void {
   const marker = getCurrentCronActiveJobMarker(jobId);
   if (marker) {
-    if (
-      match === "replacement" ||
-      !marker.onceNonTimingEdit ||
-      marker.onceNonTimingEdit === "same"
-    ) {
-      marker.onceNonTimingEdit = match;
+    marker.onceNonTimingEdit = {
+      canDisarm: (marker.onceNonTimingEdit?.canDisarm ?? true) && match.canDisarm,
+      retryReplacement:
+        marker.onceNonTimingEdit?.retryReplacement === true || match.retryReplacement,
+    };
+    if (!match.canDisarm) {
+      marker.onceIntervalChangeId = undefined;
     }
-    marker.onceIntervalChangeId = undefined;
   }
 }
 
