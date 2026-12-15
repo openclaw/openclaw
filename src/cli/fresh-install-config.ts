@@ -48,19 +48,22 @@ export function isUnconfiguredConfigSource(sourceConfig: Record<string, unknown>
   );
 }
 
-export async function shouldStartLocalOnboarding(
-  snapshot: Pick<
-    ConfigFileSnapshot,
-    "exists" | "valid" | "sourceConfig" | "sourceConfigBeforeMigrations" | "path"
-  >,
-): Promise<boolean> {
+type SetupSnapshot = Pick<
+  ConfigFileSnapshot,
+  "exists" | "valid" | "sourceConfig" | "sourceConfigBeforeMigrations" | "path"
+>;
+
+export async function shouldStartLocalOnboarding(snapshot: SetupSnapshot): Promise<boolean> {
   if (!snapshot.exists) {
     return true;
   }
   if (!snapshot.valid || snapshot.sourceConfig.gateway?.mode === "remote") {
     return false;
   }
-  if (isUnconfiguredConfigSource(snapshot.sourceConfigBeforeMigrations ?? snapshot.sourceConfig)) {
+  if (
+    isUnconfiguredConfigSource(snapshot.sourceConfigBeforeMigrations ?? snapshot.sourceConfig) ||
+    (await readPendingFirstAgentMemory(snapshot))
+  ) {
     return true;
   }
   const { readLocalOnboardingStateForConfigAsync } =
@@ -99,7 +102,7 @@ function hasInitialMemoryChoice(config: OpenClawConfig): boolean {
   );
 }
 
-async function readPendingFirstAgentMemory(snapshot: ConfigFileSnapshot, env?: NodeJS.ProcessEnv) {
+async function readPendingFirstAgentMemory(snapshot: SetupSnapshot) {
   const source = snapshot.sourceConfigBeforeMigrations ?? snapshot.sourceConfig;
   const setupId = source.wizard?.firstAgentSetupId;
   if (
@@ -112,7 +115,7 @@ async function readPendingFirstAgentMemory(snapshot: ConfigFileSnapshot, env?: N
     return false;
   }
   const { hasPendingFirstAgentMemory } = await import("../state/local-onboarding-state.js");
-  return hasPendingFirstAgentMemory(snapshot.path, setupId, env);
+  return hasPendingFirstAgentMemory(snapshot.path, setupId);
 }
 
 async function supportsFirstAgentMemory(config: OpenClawConfig) {

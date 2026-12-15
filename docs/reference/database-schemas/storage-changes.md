@@ -41,6 +41,14 @@ It has no effect on the replacement, and a later fresh setup can replace it.
 The database schema version stays the same. Older binaries may reject the temporary
 config field during unfinished setup. Completing agent creation removes it.
 
+If an earlier release rejects only `wizard.firstAgentSetupId`, stop OpenClaw
+and back up the config and state directory. Remove just `firstAgentSetupId` from
+`wizard` in the config, leaving the saved model, sign-in profiles and state files
+intact. Run `openclaw config validate` and `openclaw models auth list` with that
+release. Automatic enrollment for this unfinished setup is lost. If the release
+also rejects the database or config version, use the
+[rollback instructions](/install/updating/rollback-and-recovery#downgrade).
+
 ## Agent JSON predicate columns
 
 [Agent schema 26](/reference/database-schemas/agent-schema-history#json-predicate-columns)

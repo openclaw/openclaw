@@ -680,6 +680,9 @@ async function tryWriteIncludeOwnedConfigMutation(params: {
                 afterWrite: params.afterWrite,
               });
             };
+            if (receipt) {
+              await receipt.commit();
+            }
             if (runtimeEnvBaseline) {
               assertManagedRuntimeEnvPublicationCurrent(runtimeEnvBaseline.publication);
             }
@@ -697,7 +700,6 @@ async function tryWriteIncludeOwnedConfigMutation(params: {
                 new Error(`runtime snapshot refresh failed: ${detail}`, { cause }),
             });
             assertPostCommitCurrent();
-            await receipt?.commit();
             return {
               persistedHash,
               persistedConfig: refreshedSnapshot.sourceConfig,
@@ -714,9 +716,10 @@ async function tryWriteIncludeOwnedConfigMutation(params: {
                   committedRaw: committedIncludeRaw,
                   pathProof,
                 }),
-              restoreEffects: () => {
+              restoreEffects: async () => {
                 assertScopedOwner();
                 restorePostWriteEnv?.();
+                await receipt?.restore();
               },
             });
           }

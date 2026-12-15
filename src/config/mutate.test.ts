@@ -1198,6 +1198,28 @@ describe("config mutate helpers", () => {
     },
   );
 
+  it("keeps the live config unchanged when an included memory choice cannot commit", async () => {
+    const { configIO, file, snapshot, writeOptions } = await configFixture("pending-memory", {
+      "openclaw.json": {
+        wizard: { firstAgentSetupId: "d2f04b00-1852-4abd-a093-1e81529769bf" },
+        plugins: { $include: "./plugins.json" },
+      },
+      "plugins.json": {},
+    });
+    const onboarding = await import("../state/local-onboarding-state.js");
+    using retirement = vi.spyOn(onboarding, "changeFirstAgentMemorySetup");
+    retirement.mockRejectedValueOnce(new Error("onboarding write failed"));
+    const refresh = vi.fn(() => true);
+    installRefreshHandler(() => true, refresh);
+    const next = { ...snapshot.sourceConfig, plugins: { slots: { memory: "none" } } };
+    await expectPostCommitError(replacePrepared(snapshot, writeOptions, next, configIO), {
+      rollbackStatus: "restored",
+      message: expect.stringContaining("onboarding write failed"),
+    });
+    expect(await fs.readFile(file("plugins.json"), "utf8")).toBe("{}");
+    expect(refresh).not.toHaveBeenCalled();
+  });
+
   it("rolls back an include write when config path ownership changes during commit", async () => {
     const { configPath, pluginsPath, initialPluginsRaw, snapshot } = await pluginFixture();
     let activeConfigPath = configPath;

@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import { afterEach, it } from "node:test";
 import { isMainThread } from "node:worker_threads";
+import { shouldStartLocalOnboarding } from "../cli/fresh-install-config.js";
 import {
   readConfigFileSnapshot,
   replaceConfigFile,
@@ -14,6 +15,7 @@ import {
 } from "../test-utils/openclaw-test-state.js";
 import {
   beginLocalOnboarding,
+  changeFirstAgentMemorySetup,
   completeLocalOnboarding,
   readLocalOnboardingState,
   readLocalOnboardingStateForConfig,
@@ -81,6 +83,16 @@ test("does not create persistent state when checking an unconfigured install", a
   assert.equal(read(), undefined);
   assert.equal(await complete("missing-run"), false);
   assert.equal(fs.existsSync(state.statePath("state", "openclaw.sqlite")), false);
+});
+
+test("resumes a model-first setup only for its own config", async ({ state }) => {
+  const firstAgentSetupId = "d2f04b00-1852-4abd-a093-1e81529769bf";
+  const agents = { defaults: { model: "llama-cpp/first-agent" } };
+  await changeFirstAgentMemorySetup(state.configPath, firstAgentSetupId, undefined, state.env);
+  await state.writeConfig({ agents, wizard: { firstAgentSetupId } });
+  assert.equal(await shouldStartLocalOnboarding(await readConfigFileSnapshot()), true);
+  await state.writeConfig({ agents });
+  assert.equal(await shouldStartLocalOnboarding(await readConfigFileSnapshot()), false);
 });
 
 test("isolates receipts by configuration path", async ({ database, begin, read, state }) => {
