@@ -74,6 +74,11 @@ const profileSources = /** @type {const} */ ([
     { provider: "xai", task: "speech-synthesis" },
   ],
   ["ANTHROPIC_HAIKU_55", "extensions/anthropic/model-profiles/haiku-5-5.yml"],
+  [
+    "VYDRA_SPEECH",
+    "extensions/vydra/model-profiles/speech.yml",
+    { provider: "vydra", task: "speech-synthesis" },
+  ],
   ["MINIMAX_M31_FLASH", "extensions/minimax/model-profiles/m31-flash.yml"],
   [
     "MICROSOFT_SPEECH",
