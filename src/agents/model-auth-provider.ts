@@ -301,6 +301,7 @@ export async function resolveApiKeyForProviderCore(input: {
       store,
       mode: mode ? authConfig.profileTypeToAuthMode(mode) : "api-key",
       authFlow: credential?.type === "oauth" ? credential.authFlow : undefined,
+      accountId: credential?.type === "oauth" ? credential.accountId : undefined,
     });
     if (resolved.credential?.type === "oauth" && resolved.credential.access) {
       auth[OAUTH_ACCESS_HASH] = sha256Hex(resolved.credential.access);

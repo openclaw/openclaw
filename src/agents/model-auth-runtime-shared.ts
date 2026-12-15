@@ -19,6 +19,7 @@ export const OAUTH_ACCESS_HASH = Symbol.for("openclaw.oauthAccessHash");
 export type ResolvedProviderAuth = {
   apiKey?: string;
   profileId?: string;
+  accountId?: string;
   [OAUTH_ACCESS_HASH]?: string;
   source: string;
   mode: "api-key" | "oauth" | "token" | "aws-sdk";

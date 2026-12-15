@@ -1,7 +1,45 @@
 import { asOptionalRecord, readStringField } from "@openclaw/normalization-core/record-coerce";
 import { parseJsonPreservingUnsafeIntegers } from "../transports/json-unsafe-integers.js";
+import type { ModelRequestHeaders } from "../types.js";
 
-export function readPlanErrorCode(
+export function normalizeGoogleInteractionsBaseUrl(baseUrl: string): string {
+  const normalized = baseUrl.trim().replace(/\/+$/, "");
+  return /^https:\/\/generativelanguage\.googleapis\.com$/i.test(normalized)
+    ? "https://generativelanguage.googleapis.com/v1beta"
+    : normalized;
+}
+
+export function buildGooglePerUserQuotaRequest(params: {
+  baseUrl: string;
+  accessToken: string;
+  headers: ModelRequestHeaders;
+  userAgent: string | null;
+}): { url: string; headers: ModelRequestHeaders } {
+  const { headers } = params;
+  for (const name of Object.keys(headers)) {
+    if (
+      [
+        "x-goog-api-key",
+        "x-goog-user-project",
+        "dpop",
+        "authorization",
+        "content-type",
+        "user-agent",
+      ].includes(name.toLowerCase())
+    ) {
+      delete headers[name];
+    }
+  }
+  headers.Authorization = `Bearer ${params.accessToken}`;
+  headers["Content-Type"] = "application/json";
+  headers["User-Agent"] = params.userAgent;
+  return {
+    url: `${normalizeGoogleInteractionsBaseUrl(params.baseUrl)}/interactions:createPerUserQuota`,
+    headers,
+  };
+}
+
+export function readGooglePlanErrorCode(
   errorText: string,
   status: number,
   modelId: string,
