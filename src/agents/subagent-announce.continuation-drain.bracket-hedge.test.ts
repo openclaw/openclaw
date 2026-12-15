@@ -85,7 +85,8 @@ const markPendingDelegateSpawnAcceptedMock = vi.fn(
 // capture durable delayed-bracket delegate enqueues (replaces the old
 // volatile setTimeout path).
 const enqueuePendingDelegateMock = vi.fn(
-  (_sessionKey: string, _delegate: unknown): { status: string } | null => ({
+  (_sessionKey: string, _delegate: unknown): { recordId: string; status: string } | null => ({
+    recordId: "mock-bracket-record",
     status: "queued",
   }),
 );
@@ -312,6 +313,15 @@ vi.mock("../config/sessions/session-accessor.js", async (importOriginal) => ({
     scope: unknown,
     match: Parameters<typeof findSeededContinuationTranscriptEvent>[1],
   ) => findSeededContinuationTranscriptEvent(scope, match),
+  loadSessionEntry: (scope: { sessionKey: string; storePath?: string }) => {
+    const entry = (loadSessionStoreMock(scope.storePath ?? "") as Record<string, unknown>)[
+      scope.sessionKey
+    ] as Record<string, unknown> | undefined;
+    if (entry && typeof entry.sessionId === "string" && !entry.lifecycleRevision) {
+      entry.lifecycleRevision = `rev-${entry.sessionId}`;
+    }
+    return entry;
+  },
   updateSessionEntry: (
     scope: { sessionKey: string; storePath?: string },
     update: (entry: Record<string, unknown>) => Partial<Record<string, unknown>> | null,
@@ -418,7 +428,10 @@ describe("subagent-announce continuation drain (F7)", () => {
     consumePendingDelegatesMock.mockReset().mockReturnValue([]);
     markPendingDelegateFailedMock.mockReset();
     markPendingDelegateSpawnAcceptedMock.mockReset().mockReturnValue(true);
-    enqueuePendingDelegateMock.mockReset().mockReturnValue({ status: "queued" });
+    enqueuePendingDelegateMock.mockReset().mockReturnValue({
+      recordId: "mock-bracket-record",
+      status: "queued",
+    });
     clearQueuedDelegatesChainTokensFoldMock.mockReset().mockReturnValue(0);
     stagePostCompactionDelegateMock.mockReset().mockReturnValue({ status: "queued" });
     spawnSubagentDirectMock.mockReset().mockResolvedValue({
@@ -451,6 +464,7 @@ describe("subagent-announce continuation drain (F7)", () => {
           "agent:main:subagent:mixed-rejected-bracket": {
             sessionId: "session-child",
             updatedAt: Date.now(),
+            continuationChainId: "chain-mixed-rejected",
             continuationChainCount: 1,
             continuationChainStartedAt: 1_700_000_000_000,
             continuationChainTokens: 7_000,

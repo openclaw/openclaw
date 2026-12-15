@@ -157,6 +157,10 @@ async function writeSessionStore(data: Record<string, unknown>) {
         typeof record.sessionId === "string" && record.sessionId.trim()
           ? record.sessionId
           : `session-${sessionKey}`,
+      lifecycleRevision:
+        typeof record.lifecycleRevision === "string" && record.lifecycleRevision.trim()
+          ? record.lifecycleRevision
+          : `rev-${sessionKey}`,
     } as SessionEntry);
   }
 }
@@ -254,6 +258,7 @@ describe("subagent announce continuation chaining", () => {
         { agentId: "main", sessionKey: params.childSessionKey, storePath },
         {
           sessionId: `${params.childSessionKey}-session`,
+          lifecycleRevision: `${params.childSessionKey}-rev`,
           updatedAt: Date.now(),
           inputTokens: 0,
           outputTokens: 0,
@@ -570,9 +575,7 @@ describe("subagent announce continuation chaining", () => {
   });
 
   it("fails closed when the persisted child owner mismatches the session key", async () => {
-    const errorSpy = vi.spyOn(defaultRuntime, "error").mockImplementation(() => {});
-
-    await runContinuationAnnounce({
+    const outcome = await runContinuationAnnounce({
       childSessionKey: "agent:main:subagent:mismatch-owner",
       childTaskPrefix: "",
       requesterSessionKey: "agent:main:main",
@@ -582,11 +585,8 @@ describe("subagent announce continuation chaining", () => {
       multiAgent: true,
     });
 
+    expect(outcome).toBe("election_unresolved");
     expect(mocked.spawnSubagentDirectMock).not.toHaveBeenCalled();
-    expect(errorSpy).toHaveBeenCalledWith(
-      expect.stringMatching(/AgentSelectionRequiredError|belongs to/),
-    );
-    errorSpy.mockRestore();
   });
 
   it("propagates canonical chain-hop metadata for the next spawned child", async () => {

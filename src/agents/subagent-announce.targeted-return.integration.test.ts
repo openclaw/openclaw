@@ -58,6 +58,12 @@ vi.mock("../config/sessions/session-accessor.js", async (importOriginal) => {
     ...actual,
     listSessionEntriesCore: () =>
       allSessionKeysMock().map((sessionKey: string) => ({ sessionKey, entry: {} })),
+    findTranscriptEvent: (
+      scope: unknown,
+      match:
+        | { kind?: string; runId?: string; excludeMirrors?: boolean }
+        | ((event: unknown) => boolean),
+    ) => findSeededContinuationTranscriptEvent(scope, match),
   };
 });
 
@@ -93,16 +99,6 @@ vi.mock("./subagents/announce/subagent-announce.runtime.js", () => ({
   }),
   resolveSessionStorePathCore: () => "/tmp/sessions.json",
   waitForEmbeddedAgentRunEnd: vi.fn(async () => true),
-}));
-
-vi.mock("../config/sessions/session-accessor.js", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("../config/sessions/session-accessor.js")>()),
-  findTranscriptEvent: (
-    scope: unknown,
-    match:
-      | { kind?: string; runId?: string; excludeMirrors?: boolean }
-      | ((event: unknown) => boolean),
-  ) => findSeededContinuationTranscriptEvent(scope, match),
 }));
 
 // mock-isolation: Delivery and requester lookups are scripted; the real module reads the session store and delivers to channels.

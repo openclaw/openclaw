@@ -99,7 +99,8 @@ import {
 import { setRuntimeConfigSnapshot, clearRuntimeConfigSnapshot } from "../config/config.js";
 import { resolveSessionStorePathCore } from "../config/sessions.js";
 import { clearSessionStoreCacheForTest } from "../config/sessions/store-writer-state.js";
-import { saveLegacySessionStore as saveSessionStore } from "../infra/state-migrations.legacy-session-store.js";
+import { replaceSessionEntry } from "../config/sessions/session-accessor.js";
+import type { SessionEntry } from "../config/sessions/types.js";
 import { closeOpenClawStateDatabaseAsync } from "../state/openclaw-state-db.js";
 import {
   createOpenClawTestState,
@@ -154,9 +155,9 @@ function makeConfig() {
 
 async function writeSessionStore(data: Record<string, unknown>) {
   const storePath = resolveSessionStorePathCore(undefined, { agentId: "main" });
-  await saveSessionStore(storePath, data as Parameters<typeof saveSessionStore>[1], {
-    skipMaintenance: true,
-  });
+  for (const [sessionKey, entry] of Object.entries(data)) {
+    await replaceSessionEntry({ agentId: "main", sessionKey, storePath }, entry as SessionEntry);
+  }
   clearSessionStoreCacheForTest();
 }
 
@@ -198,7 +199,16 @@ describe("subagent self-continuation via announce/completion flow", () => {
     resetContinuationWorkDispatchForTests();
     await hydrateContinuationCustody();
     await writeSessionStore({
-      [childSessionKey]: { sessionId: "child-sid", updatedAt: Date.now() },
+      [childSessionKey]: {
+        sessionId: "child-sid",
+        lifecycleRevision: "child-rev",
+        updatedAt: Date.now(),
+      },
+      [requesterSessionKey]: {
+        sessionId: "parent-sid",
+        lifecycleRevision: "parent-rev",
+        updatedAt: Date.now(),
+      },
     });
     setRuntimeConfigSnapshot(makeConfig() as never);
     deliverSubagentAnnouncementMock.mockClear();
