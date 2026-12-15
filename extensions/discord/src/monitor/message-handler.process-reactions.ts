@@ -79,11 +79,13 @@ export function createDiscordMessageReactionRuntime(params: {
     enabled: boolean,
     adapter: Parameters<typeof createStatusReactionController>[0]["adapter"],
     initialEmoji: string,
+    initialEmojiApplied = false,
   ) =>
     createStatusReactionController({
       enabled,
       adapter,
       initialEmoji,
+      initialEmojiApplied,
       presentation: "acknowledgement",
       onError: (err) => logReactionFailure(statusReactionTarget, err),
     });
@@ -93,6 +95,7 @@ export function createDiscordMessageReactionRuntime(params: {
     ackReaction,
   );
 
+  let statusInitialEmoji = ackReaction;
   const bindTrackedReaction = (target: Parameters<typeof trackAddedDiscordReaction>[0]) => {
     if (
       params.sourceRepliesAreToolOnly ||
@@ -102,7 +105,16 @@ export function createDiscordMessageReactionRuntime(params: {
       return;
     }
     const { channelId: trackedChannelId, messageId: trackedMessageId, emoji } = target;
-    statusReactionTarget = `${trackedChannelId}/${trackedMessageId}`;
+    const nextTarget = `${trackedChannelId}/${trackedMessageId}`;
+    if (
+      statusReactionsActive &&
+      statusReactionTarget === nextTarget &&
+      statusInitialEmoji === emoji
+    ) {
+      return;
+    }
+    statusReactionTarget = nextTarget;
+    statusInitialEmoji = emoji;
     if (statusReactionsActive) {
       void statusReactions.clear();
     }
@@ -110,6 +122,7 @@ export function createDiscordMessageReactionRuntime(params: {
       true,
       createReactionAdapter(trackedChannelId, trackedMessageId),
       emoji,
+      true,
     );
     statusReactionsActive = true;
   };

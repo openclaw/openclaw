@@ -12,7 +12,6 @@ import { trackAddedDiscordReaction } from "../internal/reaction-tracking.js";
 import * as h from "./message-handler.process.test-harness.js";
 import {
   expectReactAckCallAt,
-  expectReactionCallsContain,
   getReactionEmojis,
   requireRecord,
   expectFreshFinalText,
@@ -122,6 +121,7 @@ it.each(["c1", "dm-u1"])("tracks a confirmed reaction in %s", async (channelId) 
       messageId: "tracked-m1",
       emoji: "📈",
     });
+    trackAddedDiscordReaction({ accountId: "default", channelId, messageId: "next", emoji: "📈" });
     return h.createNoQueuedDispatchResult();
   });
   await runAutomatic({
@@ -129,8 +129,43 @@ it.each(["c1", "dm-u1"])("tracks a confirmed reaction in %s", async (channelId) 
     message: { id: "1001", timestamp: new Date().toISOString(), attachments: [] },
     messageChannelId: channelId === "dm-u1" ? channelId : "fallback-channel",
   });
-  expectReactionCallsContain(channelId, "tracked-m1", "📈");
+  expect(getReactionEmojis()).not.toContain("📈");
+  expect(h.sendMocksForTest.removeReactionDiscord).toHaveBeenCalledWith(
+    channelId,
+    "tracked-m1",
+    "📈",
+    expect.anything(),
+  );
 });
+
+it.each(["failure", "retarget"] as const)(
+  "cleans up a confirmed reaction on immediate %s",
+  async (event) => {
+    const target = { accountId: "default", channelId: "c1", messageId: "tracked-m1", emoji: "📈" };
+    if (event === "failure") {
+      h.readAgentRunTerminalOutcomeForTest.mockReturnValueOnce("failed");
+    }
+    dispatch.mockImplementationOnce(async () => {
+      trackAddedDiscordReaction(target);
+      trackAddedDiscordReaction(target);
+      if (event === "retarget") {
+        trackAddedDiscordReaction({ ...target, messageId: "tracked-m2" });
+      }
+      return h.createNoQueuedDispatchResult();
+    });
+    await runAutomatic();
+    const removals = h.sendMocksForTest.removeReactionDiscord.mock.calls.filter(
+      ([channel, messageId, emoji]) =>
+        channel === "c1" && messageId === "tracked-m1" && emoji === "📈",
+    );
+    expect(removals).toHaveLength(1);
+    if (event === "failure") {
+      expect(getReactionEmojis()).toContain(DEFAULT_EMOJIS.error);
+    } else {
+      expect(getReactionEmojis()).not.toContain("📈");
+    }
+  },
+);
 
 it.each([
   { dryRun: true, enabled: true },

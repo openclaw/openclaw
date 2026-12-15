@@ -211,6 +211,7 @@ export function createStatusReactionController(params: {
   enabled: boolean;
   adapter: StatusReactionAdapter;
   initialEmoji: string;
+  initialEmojiApplied?: boolean;
   presentation?: "activity" | "acknowledgement";
   emojis?: StatusReactionEmojis;
   timing?: StatusReactionTiming;
@@ -230,7 +231,7 @@ export function createStatusReactionController(params: {
     ...params.timing,
   };
 
-  let currentEmoji = "";
+  let currentEmoji = params.initialEmojiApplied ? initialEmoji : "";
   let pendingEmoji = "";
   let debounceTimer: NodeJS.Timeout | null = null;
   let stallTimers: NodeJS.Timeout[] = [];
@@ -238,7 +239,7 @@ export function createStatusReactionController(params: {
   let terminalHoldGeneration = 0;
   let finished = false;
   let chainPromise = Promise.resolve();
-  const activeEmojis = new Set<string>();
+  const activeEmojis = new Set(currentEmoji ? [currentEmoji] : []);
 
   function enqueue(fn: () => Promise<void>): Promise<void> {
     chainPromise = chainPromise.then(fn, fn);
