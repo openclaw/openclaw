@@ -322,9 +322,16 @@ export function projectChatSystemNotice(
         ? pluginSteering.pluginId
         : sourceTool?.slice("plugin:".length);
   const summaryKey = noticeKind?.summaryKey;
-  const text = summaryKey
+  let text = summaryKey
     ? t(summaryKey)
     : (extractTextCached(item.message)?.replace(/^\[System\] /u, "") ?? "");
+  if (sourceTool === "plugin") {
+    if (text.startsWith("Browser sign-in completed. The user handed back tab {")) {
+      text = t("chat.systemNotice.browserHandback");
+    } else if (text.startsWith("Browser sign-in cancelled for {")) {
+      text = t("chat.systemNotice.browserSignInCancelled");
+    }
+  }
   if (!text.trim()) {
     return pendingItems;
   }

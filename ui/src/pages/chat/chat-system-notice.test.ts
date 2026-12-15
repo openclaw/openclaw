@@ -94,6 +94,29 @@ afterEach(() => resetChatThreadState());
 
 describe("system notices through pending-to-history promotion", () => {
   it.each([
+    [
+      "Browser sign-in completed. The user handed back tab",
+      "You handed the browser tab back to the agent.",
+    ],
+    ["Browser sign-in cancelled for", "Browser sign-in was cancelled."],
+  ])("shows a plain browser notice for %s", (prefix, text) => {
+    const content = prefix + ' {"target":"host","profile":"work","targetId":"private-tab"}.';
+    const message = {
+      ...baseMessage,
+      content,
+      provenance: { kind: "internal_system", sourceTool: "plugin" },
+    };
+    const inputs = pending(message);
+    expect(render([], inputs)).toMatchObject([{ kind: "notice", text }]);
+    expect(render([message], inputs)).toMatchObject([{ kind: "notice", text }]);
+    expect(render([{ ...baseMessage, content }], [])).toMatchObject([
+      { kind: "group", role: "user" },
+    ]);
+    expect(message.content).toBe(content);
+  });
+
+  it.each([
+    ["plugin", "System", "Another plugin finished its task.", false],
     ["cron_failure_repair", "System · automation recovery: Automation failed.", "", false],
     [
       "restart-sentinel",
