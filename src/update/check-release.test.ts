@@ -5,10 +5,12 @@ import { afterEach, beforeEach, expect, it } from "vitest";
 import { listDirectoryTreeStrictSync } from "../infra/directory-walk.js";
 import { openNodeSqliteDatabase } from "../infra/node-sqlite.js";
 import { mockLinuxMountInfo } from "../plugins/test-helpers/linux-mountinfo.js";
+import { currentStateDatabaseSealSchema } from "../state/openclaw-database-seal-schema.js";
 import {
   OPENCLAW_AGENT_SCHEMA_VERSION,
   OPENCLAW_STATE_SCHEMA_VERSION,
 } from "../state/openclaw-schema-versions.js";
+import { forecastStateDatabaseCheck } from "../state/state-database-check-advisory.js";
 import { checkRelease } from "./check-release.js";
 
 let root: string;
@@ -56,7 +58,6 @@ it.each([
     }
     const file = path.join(root, "state", "openclaw.sqlite");
     const db = openNodeSqliteDatabase(file);
-    // An older store need not have any current tables for metadata discovery.
     db.exec(`PRAGMA journal_mode = ${journalMode}`);
     db.exec("PRAGMA user_version=1");
     db.close();
@@ -70,7 +71,6 @@ it.each([
     expect(await fs.readFile(configPath)).toEqual(configBefore);
     const filesAfter = listDirectoryTreeStrictSync(root);
     if (journalMode === "WAL") {
-      // Reading a stopped WAL database initializes SQLite's coordination sidecars.
       expect((await fs.stat(`${file}-wal`)).size).toBe(0);
       expect(
         filesAfter.filter(
@@ -102,7 +102,6 @@ it.runIf(process.platform === "linux")(
 );
 
 it("accepts a config whose agents section has no entries, like every other config reader", async () => {
-  // `openclaw models set` on a fresh profile writes this shape; loading adds the implicit `main`.
   await fs.writeFile(
     configPath,
     JSON.stringify({ agents: { defaults: { model: { primary: "openai/gpt-5.5" } } } }),
@@ -118,6 +117,36 @@ it("admits an unavailable configured plugin path and reports its typed warning",
   expect(result.warnings).toContainEqual({
     code: "configured-plugin-path-unavailable",
     message: expect.stringContaining(missing),
+  });
+});
+
+it("forecasts a foreground state check based on the candidate's schema and the stored database", async () => {
+  const file = path.join(root, "state", "openclaw.sqlite");
+  const db = openNodeSqliteDatabase(file);
+  db.exec(`PRAGMA user_version=${OPENCLAW_STATE_SCHEMA_VERSION}`);
+  db.close();
+  const { schema, additivePredecessor } = currentStateDatabaseSealSchema();
+  const result = await checkRelease({ env, configPath });
+  expect(result.ok).toBe(true);
+  expect(result.stateDatabase).toEqual({
+    schema,
+    additivePredecessor: additivePredecessor?.before,
+    bytes: (await fs.stat(file)).size,
+    fullCheck: true,
+  });
+  expect(forecastStateDatabaseCheck(result.stateDatabase)).toBeUndefined();
+  const target = { ...result.stateDatabase!, schema: "0".repeat(64) };
+  expect(forecastStateDatabaseCheck(target)).toEqual({
+    code: "startup-state-database-check",
+    message: expect.stringContaining("run a full check"),
+  });
+  expect(forecastStateDatabaseCheck({ ...target, additivePredecessor: schema })).toEqual({
+    code: "startup-state-database-check",
+    message: expect.stringContaining("If OpenClaw cannot reuse the clean-close seal"),
+  });
+  expect(forecastStateDatabaseCheck({ ...result.stateDatabase!, fullCheck: false })).toEqual({
+    code: "startup-state-database-check",
+    message: expect.stringContaining("will run a check"),
   });
 });
 

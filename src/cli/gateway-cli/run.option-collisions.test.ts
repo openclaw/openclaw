@@ -168,9 +168,6 @@ const withoutGatewayAuthEnv = {
 };
 
 const { runtimeErrors, defaultRuntime, resetRuntimeCapture } = createCliRuntimeCapture();
-// gateway run exports --token/--password into process.env as a side effect
-// (see runGatewayCli auth wiring); snapshot and clear them so shared vitest
-// workers do not leak credentials into later files' gateway connects.
 const serviceEnvSnapshot = captureEnv([
   "OPENCLAW_SERVICE_MARKER",
   "OPENCLAW_SERVICE_KIND",
@@ -705,6 +702,8 @@ describe("gateway run option collisions", () => {
     await runGatewayCli([
       "gateway",
       "--ambient-channels",
+      "--dangerously-allow-sessions-as-user",
+      "research",
       "run",
       "--token",
       "tok_run",
@@ -722,6 +721,7 @@ describe("gateway run option collisions", () => {
     expect(gatewayStartOptions()).toMatchObject({
       auth: { token: "tok_run" },
       bind: "lan",
+      dangerouslyAllowSessionsAsUser: "research",
       ambientEnvTriggers: "allow",
     });
     expect(normalizeStateDirEnv).toHaveBeenCalledWith(process.env);

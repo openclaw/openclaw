@@ -37,11 +37,9 @@ import {
 
 const log = createSubsystemLogger("gateway/project-move");
 
-/** Prepare the checkout under the mover's authority, then publish the project and file roots together. */
 export async function moveSessionIntoProject(params: {
   context: GatewayRequestContext;
   session: { agentId: string; sessionKey: string };
-  /** Where the conversation's files live; the checkout's Git commands run there. */
   carrySource:
     | CarrySource
     | ((scope: {
@@ -49,9 +47,7 @@ export async function moveSessionIntoProject(params: {
         skillsSnapshot?: SkillSnapshot;
       }) => Promise<Disposable & { source: CarrySource }>);
   projectId: string;
-  /** Folder in the conversation's workspace whose commit and unsaved files come along. */
   checkout?: string;
-  /** Whoever asked; their role's project access decides which projects they can choose. */
   requester: ProjectRequester;
   assertCurrent: () => void;
   signal?: AbortSignal;
@@ -127,7 +123,6 @@ export async function moveSessionIntoProject(params: {
       const selected = await captureSessionEntryCurrentCheckAsyncInternal({
         ...target,
         expected: { sessionId: entry.sessionId, lifecycleRevision: entry.lifecycleRevision },
-        // Workspace eligibility needs the full row.
         fields: [],
         errorMessage: "The conversation changed while preparing its checkout; retry the move.",
       });
@@ -144,7 +139,6 @@ export async function moveSessionIntoProject(params: {
       if (!projectRoot.ok) {
         throw new Error(projectRoot.error.message);
       }
-      // Earlier messages keep opening the files they named in the original workspace.
       const oldFiles = await prepareSessionFileWorkspace(
         cfg,
         target.agentId,
@@ -242,7 +236,6 @@ export async function moveSessionIntoProject(params: {
       }
     },
   });
-  // The move already committed; a missing divider in the chat is the accepted cost of a failed note.
   try {
     const chat = { ...target, sessionId: entry.sessionId };
     const noted = await runWithoutOwnedSessionTranscriptWrites(() =>

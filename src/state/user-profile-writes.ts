@@ -84,7 +84,6 @@ async function write<Key extends keyof UserProfileWriteOperations>(
     coreState && ({ type: "pluginState.replace", input: coreState.input } as const);
   let coreOrder: ReturnType<typeof prepareCommandOrder>;
   let corePublication: ReturnType<typeof beginPluginStatePublication> | undefined;
-  // These identity operations can merge profiles and move or discard personal shortcuts.
   const movesPreferences =
     type === "userProfiles.merge" ||
     type === "userProfiles.linkEmail" ||
@@ -245,7 +244,6 @@ async function write<Key extends keyof UserProfileWriteOperations>(
       },
     );
   } finally {
-    // Caller revocation cannot discard a committed mutation or its catalog publication.
     try {
       await publicationSettled;
     } finally {
@@ -273,7 +271,6 @@ export async function setCanonicalUserProfileRole(
   role: string | null,
   options: ProfileWriteOptions & {
     onCommitted?: (profileId: string) => void;
-    /** Receives each committed role transition; an unchanged role reports nothing. */
     onRoleChanged?: (change: UserProfileRoleChange) => void;
   } = {},
 ) {
@@ -291,7 +288,6 @@ function publishRoleChanges(
   onRoleChanged?: (change: UserProfileRoleChange) => void,
   onRoleCommitted?: (change: UserProfileRoleChange) => void,
 ) {
-  // Only native-committed before/after facts may invalidate policy or stop work.
   for (const id of publication.changes.profiles) {
     onCommitted?.(id);
   }
@@ -306,14 +302,11 @@ function publishRoleChanges(
   }
 }
 
-/** Commits prepared member roles and their core-owned record in one native transaction. */
 export async function setCanonicalUserProfileRolesWithCoreState(
   replacement: PreparedCorePluginStateReplacement,
   roles: readonly OpenClawIdProfileRoleAssignment[],
   options: Pick<ProfileWriteOptions, "assertCurrent"> & {
-    /** The native receipt also proves the exact supplied core-state replacement committed. */
     onCommitted?: () => void;
-    /** Membership can enforce an unchanged assignment, so report every committed role. */
     onRoleCommitted?: (change: UserProfileRoleChange) => void;
   } = {},
 ): Promise<void> {
@@ -397,7 +390,6 @@ export async function ensureCanonicalUserProfileForEmail(
 ) {
   const { expectedGitHubAccountId, ...writeOptions } = options;
   const normalized = normalizeProfileEmail(email);
-  // OIDC conflict checks still belong to the canonical identity writer.
   if (expectedGitHubAccountId === undefined) {
     const profile = readResidentUserProfileForEmail(normalized, resolveDatabasePath(options));
     if (profile) {
@@ -445,7 +437,6 @@ export async function ensureCanonicalUserProfileForTailscaleIdentity(
   return unwrap(await write("userProfiles.ensureTailscale", identity, options));
 }
 
-/** Ensures an exact OCID profile without email aliases or implicit profile merging. */
 export async function ensureCanonicalUserProfileForOpenClawIdIdentity(
   input: UserProfileWriteOperations["userProfiles.ensureOpenClawId"]["input"],
   options: ProfileWriteOptions = {},
@@ -453,7 +444,6 @@ export async function ensureCanonicalUserProfileForOpenClawIdIdentity(
   return unwrap(await write("userProfiles.ensureOpenClawId", input, options));
 }
 
-/** Creates or reuses the unlinked, role-holding profile an OCID invite is bound to. */
 export async function ensureCanonicalOpenClawIdInvitePlaceholder(
   input: UserProfileWriteOperations["userProfiles.ensureOpenClawIdInvitePlaceholder"]["input"],
   options: ProfileWriteOptions & { onCommitted?: (profileId: string) => void } = {},
@@ -468,7 +458,6 @@ export async function ensureCanonicalOpenClawIdInvitePlaceholder(
   );
 }
 
-/** Deletes the listed profiles that are still unlinked invite placeholders. */
 export async function deleteCanonicalOpenClawIdInvitePlaceholders(
   input: UserProfileWriteOperations["userProfiles.deleteOpenClawIdInvitePlaceholders"]["input"],
   options: ProfileWriteOptions & { onCommitted?: (profileId: string) => void } = {},
@@ -488,7 +477,6 @@ export async function deleteCanonicalOpenClawIdInvitePlaceholders(
   );
 }
 
-/** Links an OCID account to an existing personal profile; refuses one bound elsewhere. */
 export async function linkCanonicalOpenClawIdUserProfile(
   input: UserProfileWriteOperations["userProfiles.linkOpenClawId"]["input"],
   options: ProfileWriteOptions = {},
@@ -496,7 +484,6 @@ export async function linkCanonicalOpenClawIdUserProfile(
   return unwrap(await write("userProfiles.linkOpenClawId", input, options));
 }
 
-/** Removes a profile's OCID link; owner devices of that account return to the shared owner. */
 export async function unlinkCanonicalOpenClawIdUserProfile(
   input: UserProfileWriteOperations["userProfiles.unlinkOpenClawId"]["input"],
   options: ProfileWriteOptions = {},

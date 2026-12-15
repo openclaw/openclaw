@@ -28,7 +28,6 @@ export function resolveIMessageGroupToolPolicy(
   });
 }
 
-// An explicitly empty group prompt suppresses the wildcard instead of inheriting it.
 export function resolveIMessageGroupSystemPrompt(params: {
   groupConfig?: Readonly<Record<string, unknown>>;
   defaultConfig?: Readonly<Record<string, unknown>>;

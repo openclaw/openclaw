@@ -193,7 +193,6 @@ function attachDurableDms(queue: SlackIngressQueue) {
       if (!manual || !result.debouncer.shouldBuffer(entry)) {
         return enqueue(entry);
       }
-      // Stop only the timer armed synchronously by the real enqueue, not Bolt or SQLite timers.
       using timer = vi.spyOn(globalThis, "setTimeout");
       const queued = enqueue(entry);
       const timeout = timer.mock.results[0];
@@ -359,8 +358,6 @@ describe("createSlackMessageHandler", () => {
       app.event("channel_id_changed", async () => {
         order.push("migration");
       });
-      // On the first attempt the migration is claimed but has not entered the Slack
-      // handler yet. On the second it is already waiting inside that handler.
       const claim = queue.claim.bind(queue);
       let migrationClaimCount = 0;
       vi.spyOn(queue, "claim").mockImplementation(async (...args) => {
@@ -398,7 +395,6 @@ describe("createSlackMessageHandler", () => {
           { id: "third", attempts: 0 },
         ]);
         expect(order).toEqual([]);
-        // Wake the drain after both source rows' backoff has elapsed.
         clockOffset += 10_000;
         await receive(migration);
       }
@@ -498,6 +494,35 @@ describe("createSlackMessageHandler", () => {
       secondConfig,
     ]);
     expect(context.cfg).toBe(startupConfig);
+  });
+
+  it("uses the media limits published after the monitor started", async () => {
+    const startupConfig: OpenClawConfig = { channels: { slack: { mediaMaxMb: 20 } } };
+    const raisedConfig: OpenClawConfig = { channels: { slack: { mediaMaxMb: 250 } } };
+    setRuntimeConfigSnapshot(startupConfig, startupConfig);
+    const handler = testHandler({ ctx: createContext({ cfg: startupConfig }) });
+
+    setRuntimeConfigSnapshot(raisedConfig, raisedConfig);
+    await handler(makeMessage("1.9004", "archive", { channel: "D1", user: "U1" }));
+    await runOnFlush([queuedEntries()[0]!]);
+
+    expect(
+      prepareMock.mock.calls.map(([params]) => ({
+        inbound: params?.ctx.mediaLimit,
+        outboundReplies: params?.ctx.mediaMaxBytes,
+      })),
+    ).toEqual([
+      {
+        inbound: {
+          maxBytes: 250 * 1024 * 1024,
+          source: "channel",
+          channel: "slack",
+          configKey: "channels.slack.mediaMaxMb",
+          accountId: "default",
+        },
+        outboundReplies: 250 * 1024 * 1024,
+      },
+    ]);
   });
 
   it.each([
@@ -695,7 +720,6 @@ describe("createSlackMessageHandler", () => {
 
       await runOnFlush();
 
-      // A visible gate notice already told the sender, so neither twin reports a silent refusal.
       await expect(Promise.all([first, second])).resolves.toEqual([false, false]);
       expectPrepared(denied ? undefined : { text: message.text, ts: twinTs }, {
         source: "app_mention",

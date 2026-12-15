@@ -199,7 +199,6 @@ suite.define(() => {
         const dialog = page.locator(".channels-wizard");
         await dialog.getByRole("img", { name: "WhatsApp QR" }).waitFor();
         await gateway.waitForRequest("web.login.wait");
-        // A phone that finished scanning while the Gateway was offline needs no second scan.
         await gateway.setMethodResponse("web.login.start", {
           connected: true,
           message: "Already linked.",
@@ -315,7 +314,6 @@ suite.define(() => {
         },
       },
       async (page, gateway, assets) => {
-        // The phone has not scanned yet, so the view's wait on the shown code stays open.
         await gateway.setMethodDelay("web.login.wait", "forever");
         const detail = await openChannel(page);
         const logout = detail.getByRole("button", { name: "Logout" });
@@ -607,7 +605,6 @@ suite.define(() => {
         await expect.poll(() => token.isDisabled()).toBe(true);
         await gateway.resolveDeferred("wizard.next");
         await wizard.getByRole("alert").filter({ hasText: "must not contain spaces" }).waitFor();
-        // The rejected field regains focus, so a keyboard correction needs no click.
         await expect.poll(() => token.evaluate((input) => input.matches(":focus"))).toBe(true);
         await page.keyboard.press("ControlOrMeta+A");
         await page.keyboard.type("123456:proof-secret");

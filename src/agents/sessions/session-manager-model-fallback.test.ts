@@ -32,7 +32,6 @@ it("preserves the selected model and committed input when an ordered session rea
             ordered: true,
             prepareConsume: async () => {
               if (preparations++ === 0) {
-                // Native writes must invalidate a prepared read before consumption.
                 replaceSessionEntrySync(scope, { ...entry, label: "Planning" });
               }
             },
@@ -61,7 +60,6 @@ it("preserves the selected model and committed input when an ordered session rea
     expect(consume).not.toHaveBeenCalled();
     expect(onError).not.toHaveBeenCalled();
     expect(onFallbackStep).not.toHaveBeenCalled();
-    // A fresh admission consumes current metadata and the same committed input.
     await expect(runWithModelFallback(options)).resolves.toMatchObject({
       outcome: "completed",
       provider: "fixture-provider",

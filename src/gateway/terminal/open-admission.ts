@@ -1,7 +1,6 @@
 import { beginSessionEffect } from "../../sessions/session-controller.lifecycle.js";
 import type { TerminalOpenOutcome, TerminalOpenRequest } from "./session-manager.types.js";
 
-/** Gateway lifecycle custody includes pending spawns until their backend settles. */
 export async function withAgentTerminalOpenAdmission(
   request: TerminalOpenRequest,
   run: (request: TerminalOpenRequest) => Promise<TerminalOpenOutcome>,
@@ -13,6 +12,7 @@ export async function withAgentTerminalOpenAdmission(
   let admission: Awaited<ReturnType<typeof beginSessionEffect>>;
   try {
     admission = await beginSessionEffect({
+      producer: "terminal-open",
       agentId: request.agentId,
       scope: `agent:${request.agentId}`,
       identities:

@@ -491,7 +491,6 @@ describe("memory index", () => {
       signal.addEventListener("abort", abort, { once: true });
       const syncPromise = manager.sync({ reason: "test", force: true });
       try {
-        // Provider entry owns this rendezvous; filesystem preparation has no one-second contract.
         signal.throwIfAborted();
         await Promise.race([batchesEntered.promise, syncPromise]);
         expect(providerFixture.providerRuntimeMaxActiveBatchCalls).toBe(2);
@@ -602,7 +601,6 @@ describe("memory index", () => {
 
       expect(countMemoryIndexFtsMatches(dbPath, markers.retained)).toBe(0);
       expect(countMemoryIndexFtsMatches(dbPath, markers.trigger)).toBe(0);
-      // Hand ordinary dirty state to maintenance so recovery must use the retained queue.
       manager.takeReindexRetryStateForMaintenance();
 
       const recoveryProgress = vi.fn();
@@ -610,8 +608,6 @@ describe("memory index", () => {
         reason: "test-recovery-trigger",
         progress: recoveryProgress,
       });
-      // A full sync can claim `syncing` before the retained queue owner resumes.
-      // Both owners must settle without the queue awaiting its own promise.
       const competingFullSync = manager.sync({ reason: "test-competing-full-sync" });
       const recoveryResults = await Promise.allSettled([recovery, competingFullSync]);
       expect(recoveryResults.map((result) => result.status)).toEqual(["fulfilled", "fulfilled"]);
@@ -631,7 +627,6 @@ describe("memory index", () => {
       transition: "LIVE REJECTION TRANSITION TARGET 729",
       trigger: "LIVE REJECTION RECOVERY TARGET 729",
     };
-    // Startup catchup must not consume the controlled sync mocks.
     const { manager, owner, sessionKey, syncTarget } = await queueFixture(
       "agent:main:live-rejection",
       "cli",

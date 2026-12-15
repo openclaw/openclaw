@@ -84,7 +84,6 @@ function errorFacts(error: unknown) {
     : { name: "Error", message: "Session actor command failed" };
 }
 
-/** One instance belongs to the already serialized physical agent execution worker. */
 export function createSessionActorWorker(
   context: AgentWorkerOperationContext,
   physicalIdentity: () => SessionActorTarget["database"],
@@ -251,7 +250,6 @@ export function createSessionActorWorker(
       }
       working.hot.writeToken = pendingToken;
       if (stageResidentState(database, working)) {
-        // The synchronous transfer shares the publication's canonical entry, including snapshots.
         publication.actorPostimages = new Map([
           [sessionKey, { ...working.hot, entry: postimage.entry }],
         ]);
@@ -286,7 +284,6 @@ export function createSessionActorWorker(
   const registerTranscriptRewriteOwner = (database: OpenClawAgentDatabase) =>
     registerSessionActorTranscriptRewriteOwner(database, {
       read(opened, scope) {
-        // Active actor mutations consume their working facts through the transaction kernels.
         if (readSessionActorTransactionState(opened)) {
           return undefined;
         }
@@ -323,7 +320,6 @@ export function createSessionActorWorker(
           if (
             !stageSqliteTransactionState(sqlPublicationAnchor(opened.db), {
               commit() {
-                // A later nested writer must not install this intermediate transcript.
                 if (readSqliteNativeMutationRevision(opened.db) === mutationRevision) {
                   residents.remember(working);
                 } else {
@@ -366,7 +362,6 @@ export function createSessionActorWorker(
     const resident = residents.get(target.sessionKey);
     const currentToken = token(database, target, resident?.hot.dependencySessionIds);
     if (!currentToken) {
-      // The shared fence can belong to another session; retain this preimage privately.
       throw new Error("Session actor has an unsettled database writer");
     }
     if (resident?.hot.writeToken === currentToken) {
@@ -382,7 +377,6 @@ export function createSessionActorWorker(
       resident,
     );
     const hydratedToken = token(database, target, hydrated.hot.dependencySessionIds);
-    // Hydration is synchronous in the serialized execution owner.
     hydrated.hot.writeToken = hydratedToken!;
     residents.remember(hydrated);
     return hydrated;
@@ -391,8 +385,6 @@ export function createSessionActorWorker(
     prepareTurn(input: SessionTurnPlan) {
       const database = context.open();
       const resident = retainedState(database, input.sessionKey);
-      // Only the exact current window proves runtime selection. Moved, cold, or
-      // evicted sessions retain canonical preparation, without hydrating an actor.
       const reusable =
         input.options.resolveRuntimeTarget &&
         resident?.hot.entry?.sessionId === input.options.expectedSessionId &&
@@ -458,8 +450,6 @@ export function createSessionActorWorker(
               context.admit(stage, publication, transferList),
             );
           };
-          // The writer owns both hydration and version validation. A replica miss
-          // never requires a separate read command before this transaction.
           let phaseStarted = performance.now();
           const recordPhase = (label: string) => {
             const now = performance.now();
@@ -478,7 +468,6 @@ export function createSessionActorWorker(
           diagnosticContext.actorActiveEvents = before.transcript.active.size;
           admit("transaction", {
             kind: "session-actor-admission",
-            // Reuse the admitted preimage at settlement even after replica eviction.
             snapshot:
               command.input.entryReference === writeToken &&
               isDeepStrictEqual(target, preimageTarget)
@@ -513,8 +502,6 @@ export function createSessionActorWorker(
             admit(stage, publication, transferList) {
               if (stage === "commit") {
                 commitFacts = publication;
-                // An append shares this transaction and message owner. Its final
-                // custody check joins the actor's grant immediately before COMMIT.
                 if (isRecord(publication) && publication.kind === "session-message") {
                   return;
                 }
@@ -645,7 +632,6 @@ export function createSessionActorWorker(
         let unsettled = hasSqliteWorkerOutcomeUnknown(error);
         if (database) {
           try {
-            // The transaction owner retires the handle if rollback cannot establish settlement.
             assertTransactionUsable(database.db);
             unsettled ||= database.db.isTransaction || !database.db.isOpen;
           } catch {
@@ -684,8 +670,6 @@ export function createSessionActorWorker(
       }
     },
     close() {
-      // Commands are synchronous. The execution owner drains accepted requests before close;
-      // staged reducers remain with retained host phases and must settle before their release.
       closed = true;
       residents.clear();
       pendingStates.clear();

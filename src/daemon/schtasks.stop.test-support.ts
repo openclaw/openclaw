@@ -167,8 +167,6 @@ export function scheduledTaskProbeResult(
 }
 
 export function mockWindowsTaskkillSuccess() {
-  // Route process-control probes so verified owners terminate cleanly: taskkill
-  // succeeds and the follow-up tasklist probe reports the PID as gone.
   spawnSync.mockImplementation((exe: unknown, args) => {
     const exeText = String(exe);
     if (args?.includes("-EncodedCommand")) {

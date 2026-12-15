@@ -128,7 +128,6 @@ const leaseCleanupFault = useSqliteWorkerFault([
   },
 ]);
 
-// Vitest can enter teardown while a timed-out body is still closing its native owners.
 const fixture = createFixtureLifetime();
 const tempDirs = useAutoCleanupTempDirTracker((cleanup) =>
   afterEach(async () => {
@@ -479,7 +478,6 @@ describe("pooled agent publication owner (captured source)", () => {
       const result = await Promise.race([committed.promise, first]);
       expect(result).toBeGreaterThan(0);
       expectValues(db, ["first"]);
-      // The test context captures this borrower before the first writer starts cleanup.
       second = worker.run((scope) => scope.execute(append("second")), allow);
       void second.catch(allow);
       release.resolve();
@@ -601,7 +599,7 @@ it.each(["standalone", "pinned reader", "external reader"] as const)(
     const sealPath = `${options.path}.seal`;
     try {
       expect(leases()).toHaveLength(1);
-      expect(fs.existsSync(sealPath)).toBe(false); // The setup handle's seal cannot satisfy close.
+      expect(fs.existsSync(sealPath)).toBe(false);
       if (reader) {
         reader.db.exec("BEGIN");
         expectValues(reader.db, ["before"]);
@@ -764,7 +762,6 @@ it.each(["preparing", "replied"])("keeps the agent writer on read abort: %s", as
       checkFreshAdmission: false,
     } as const;
     expect(await pool.run(request, {})).toMatchObject({ ok: true, runs: [] });
-    // Every lane of a lean read pool runs in the shared host.
     expect(claimsSharedHostSlot(readUrl)).toBe(true);
     expect(
       claimsSharedHostSlot(
@@ -781,10 +778,8 @@ it.each(["preparing", "replied"])("keeps the agent writer on read abort: %s", as
       progressSignal: progress,
     });
     if (phase === "preparing") {
-      // The slot is assigned, but the input factory's promise cannot deliver until we yield.
       expect(prepare).toHaveBeenCalledOnce();
     } else {
-      // A noninteractive read only signals after posting its terminal reply. Keep port delivery queued.
       expect(Atomics.wait(progress, 0, 0, 5_000)).not.toBe("timed-out");
     }
     const reason = new Error("reader stopped");
@@ -920,7 +915,6 @@ it.for(["owner revocation", "crash", "exit", "resource revocation"] as const)(
       });
       const accepted = worker.run(async (scope) => {
         const result = await scope.execute(append("accepted"));
-        // Revoke after native COMMIT, but before publication settles.
         revoked = Promise.all(revokeAgentDatabaseResources(options)).then(allow);
         void revoked.catch(allow);
         terminalBeforePublication = worker.terminalSignal.aborted;

@@ -18,13 +18,10 @@ export type LoadedLocalSkill = {
   content: string;
 };
 
-// Reuse parsing and hashing across checked-out copies, after each boundary-safe read.
-// Bound retained instruction text to 8 MiB plus parsed facts; large skills bypass reuse.
 const MAX_CACHED_SKILL_CONTENT_CHARS = 16 * 1024;
 const MAX_CACHED_SKILL_CONTENTS = 256;
 const localSkillContentCache = new Map<string, LoadedLocalSkill>();
 
-// Selection needs only the declared name to rule out a deferred file. Keep no instruction bodies here.
 const pluginSkillNames = new Map<
   string,
   {
@@ -45,7 +42,6 @@ function rememberPluginSkillName(
   declaredName: string,
   parsed?: LoadedLocalSkill,
 ): string {
-  // Long names still load normally; the index holds only short name hints and weak references.
   if (declaredName.length > 256) {
     pluginSkillNames.delete(filePath);
     return declaredName;
@@ -59,7 +55,6 @@ function rememberPluginSkillName(
   ) {
     return previous.declaredName;
   }
-  // A small YAML scalar can be a slice of a much larger frontmatter block.
   const name = Buffer.from(declaredName, "utf16le").toString("utf16le");
   pluginSkillNames.set(filePath, {
     version,
@@ -82,8 +77,6 @@ function openSkillFile(filePath: string, rootRealPath: string, rejectHardlinks?:
     rootPath: rootRealPath,
     rootRealPath,
     boundaryLabel: "skill root",
-    // Operator skill roots are commonly symlinked; fs-safe still rejects hops
-    // whose canonical target escapes the skill root.
     rejectSymlinks: false,
     rejectHardlinks: rejectHardlinks !== false,
   });
@@ -94,7 +87,6 @@ type DeferredNameQuery = {
   accept: (name: string) => boolean;
 };
 
-/** Read complete frontmatter lines without reading the instruction body. */
 function readDeclaredName(fd: number, size: number): string | undefined {
   let bytes = Buffer.allocUnsafe(Math.min(INITIAL_HEADER_BYTES, size));
   let used = 0;
@@ -108,7 +100,6 @@ function readDeclaredName(fd: number, size: number): string | undefined {
       continue;
     }
     const text = bytes.toString("utf8", 0, used);
-    // A partial line ending in "---" must not masquerade as the closing delimiter at EOF.
     const end =
       used === size ? text.length : Math.max(text.lastIndexOf("\n"), text.lastIndexOf("\r")) + 1;
     if (end > 0) {
@@ -235,7 +226,6 @@ export function loadSingleSkillDirectory(params: {
   const filePath = path.resolve(skillFilePath);
   const baseDir = path.resolve(params.skillDir);
   let loaded = localSkillContentCache.get(raw);
-  // An omitted name is directory-derived, including its fallback display title.
   if (loaded && !loaded.frontmatter.name?.trim() && loaded.skill.name !== fallbackName) {
     loaded = undefined;
   }

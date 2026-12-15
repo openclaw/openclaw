@@ -66,6 +66,7 @@ it("continues settled tool results once per model step without a transport retry
   expect(fixture.markOwnedTranscriptRetry).toHaveBeenCalledOnce();
   expect(fixture.continueFromCurrentTranscript).toHaveBeenCalledExactlyOnceWith({
     unsettledTail: true,
+    transcript: fixture.attempt.messagesSnapshot,
   });
   expect(await fixture.recover()).toEqual({ action: "proceed" });
   expect(fixture.continueFromCurrentTranscript).toHaveBeenCalledOnce();
@@ -80,9 +81,6 @@ it("continues settled tool results once per model step without a transport retry
   expect(fixture.failoverRetryController.advanceAuthProfile).not.toHaveBeenCalled();
 });
 
-// Unattended runs (subagents, tasks) report to their parent through the run terminal outcome.
-// A runaway arrives there as a failure carrying the same cause-and-next-step copy the person
-// sees, never as an empty success, including after visible progress earlier in the turn.
 it.each([
   ["reasoning only", [{ type: "thinking" as const, thinking: "Checking which files changed." }]],
   ["no output", []],
@@ -107,7 +105,6 @@ it.each([
     fallbackExhausted: false,
   });
   expect(outcome).toMatchObject({ status: "error" });
-  // What the parent model reads about its child.
   const findings = prepareChildCompletionFindings([
     {
       childSessionKey: "agent:main:subagent:runaway",

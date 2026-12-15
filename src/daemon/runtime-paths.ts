@@ -34,8 +34,6 @@ function buildSystemNodeCandidates(
   env: Record<string, string | undefined>,
   platform: NodeJS.Platform,
 ): string[] {
-  // Prefer system package-manager Node paths over shell-managed shims; daemons
-  // launch without interactive shell init files.
   if (platform === "darwin") {
     return [
       "/opt/homebrew/bin/node",
@@ -113,9 +111,6 @@ function buildBunCandidates(
 
 const RUNTIME_PROBE_TIMEOUT_MS = 5_000;
 
-// The probe only needs to launch the runtime and, on Bun, run SQLite library selection
-// with the same inputs Gateway startup reads. Everything else (secrets, NODE_OPTIONS,
-// preloads) stays out of the child.
 const RUNTIME_PROBE_ENV_KEYS = [
   "PATH",
   "SystemRoot",
@@ -145,9 +140,7 @@ type RuntimeInfo =
       version: string | null;
       sqliteVersion: string | null;
       nodeSharedSqlite: boolean;
-      /** Set when the runtime's SQLite library selection rejected the operator's override. */
       sqliteSelectionError?: string;
-      /** Absolute library selected by the shared Bun SQLite owner, when applicable. */
       sqliteLibraryPath?: string;
       sqliteProbe: SqliteCapabilities;
       capabilityError?: string;
@@ -246,7 +239,6 @@ async function resolveRuntimeInfo(
       ...(typeof sqliteLibraryPath === "string" ? { sqliteLibraryPath } : {}),
     };
   } catch (cause) {
-    // A failed exec says nothing about runtime support. Preserve its cause and launch context.
     const error = new Error(
       `${label} runtime check failed for ${runtimePath} (cwd: ${cwd ?? "unavailable"}): ${String(cause)}. Check executable and working-directory access, then retry.`,
       { cause },
@@ -270,7 +262,6 @@ export function resolveStandaloneRuntimeInfo(
   return resolveRuntimeInfo(executable, "standalone", env, timeoutMs);
 }
 
-/** Probes a recorded Node executable without inheriting service preloads or secrets. */
 export function resolveNodeRuntimeInfo(
   nodePath: string,
   env: Record<string, string | undefined> = process.env,
@@ -279,7 +270,6 @@ export function resolveNodeRuntimeInfo(
   return resolveRuntimeInfo(nodePath, "node", env, timeoutMs);
 }
 
-/** Probe the recorded executable without substituting a discovered runtime. */
 export async function resolveRecordedDaemonRuntime(
   runtimePath: string | undefined,
   env: Record<string, string | undefined>,
@@ -307,7 +297,6 @@ async function isVersionManagedRealNodePath(
 ): Promise<boolean> {
   try {
     const realPath = await fs.realpath(nodePath);
-    // Symlinks in /usr/local/bin can resolve into version-manager trees.
     return isVersionManagedNodePath(realPath, platform);
   } catch {
     return false;
@@ -348,7 +337,6 @@ export async function resolveSystemNodePath(
   return null;
 }
 
-/** Resolves system Node info, preferring a supported non-version-managed install. */
 export async function resolveSystemNodeInfo(params: {
   env?: Record<string, string | undefined>;
   platform?: NodeJS.Platform;
@@ -371,7 +359,6 @@ export async function resolveSystemNodeInfo(params: {
     if (info.status === "supported" && (params.acceptNodeVersion?.(info.version) ?? true)) {
       return info;
     }
-    // If any available candidate could not be probed, lack of support is not established.
     firstAvailable = info.status === "probe-failed" ? info : (firstAvailable ?? info);
   }
   return firstAvailable;
@@ -434,7 +421,6 @@ export async function resolvePreferredNodePath(
     return resolveStableNodePath(currentExecPath);
   }
 
-  // Prefer system Node over a version-manager shim, but retain a proven working runtime.
   const systemNode = await resolveSystemNodeInfo(params);
   if (systemNode?.status === "supported") {
     return systemNode.path;
@@ -451,7 +437,6 @@ export async function resolvePreferredNodePath(
   return undefined;
 }
 
-/** A stale service Node should prefer the supported Node running the CLI, even under nvm. */
 export function resolveReplacementServiceNode(env: NodeJS.ProcessEnv) {
   return resolvePreferredNodePath({ env, runtime: "node", preferCurrentExecPath: true });
 }
@@ -484,8 +469,6 @@ export async function resolvePreferredBunPath(
       return candidate;
     }
   }
-  // An invalid override rejects every Bun the same way the Gateway would at startup;
-  // advising a Bun upgrade here would hide the real next step.
   if (selectionError) {
     throw new Error(selectionError);
   }
@@ -495,7 +478,6 @@ export async function resolvePreferredBunPath(
   return undefined;
 }
 
-/** Validate an operator pin without falling back to another executable. */
 export async function resolvePinnedDaemonRuntimePath(
   input: string | undefined,
   runtime: GatewayDaemonRuntime,

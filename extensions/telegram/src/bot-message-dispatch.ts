@@ -108,7 +108,6 @@ async function prepareTelegramSticker(params: {
       body: context.ctxPayload.Body,
       formattedDescription,
     });
-    // Reply finalization projects BodyForAgent from the canonical agent text.
     context.ctxPayload.agentText = includeStickerDescription({
       body: context.ctxPayload.agentText ?? context.ctxPayload.BodyForAgent,
       formattedDescription,
@@ -234,8 +233,6 @@ export const dispatchTelegramMessage = async (
         ? dispatchContext.msg.message_id
         : (replyQuoteMessageId ?? dispatchContext.msg.message_id)
       : undefined;
-  // Draft messages are provider-visible before final modifiers run. Suppress them when a hook
-  // can rewrite or cancel, or the original payload can flash before the normal delivery gate.
   const hookRunner = getGlobalHookRunner();
   const allowProviderPreview =
     !dispatchContext.ctxPayload.GroupThread &&
@@ -337,8 +334,6 @@ export const dispatchTelegramMessage = async (
           direct: true,
         });
         topicNameBeforeLabel = dispatchContext.ctxPayload.ThreadLabel ?? entry?.topicName;
-        // Reply completion is not title completion: a failed background label must
-        // remain eligible on the next message while the native placeholder remains.
         shouldLabelDmTopic = !entry?.systemSent || topicNameBeforeLabel === "New Thread";
       } else {
         logVerbose("auto-topic-label: SessionKey is absent, skipping first-turn detection");
@@ -348,9 +343,6 @@ export const dispatchTelegramMessage = async (
     }
   }
   loadFreshSessionEntry.clear();
-  // Media hydration and other pre-dispatch work can outlive the durable
-  // ingress watchdog. Never enter the reply pipeline after that owner has
-  // already fenced this attempt; the canonical spool row will retry it.
   if (isDispatchSuperseded()) {
     finalizeStatusInBackground("cancelled", "cancelled finalize");
     return { kind: "completed" };
@@ -364,8 +356,6 @@ export const dispatchTelegramMessage = async (
     turn.previewLifecycle.observeFailure(
       isChannelPartialDeliveryError(err) ? err.deliveryResult : undefined,
     );
-    // A flood-refused final that the delivery queue still holds is not a turn failure:
-    // recovery owns its resend, so it must not trigger the "something went wrong" fallback.
     if (turn.finalHandoff === "delivery-queue" && err === turn.finalDeliveryError) {
       logVerbose(`telegram: final reply queued for recovery after flood refusal: ${String(err)}`);
     } else {
@@ -373,7 +363,6 @@ export const dispatchTelegramMessage = async (
       runtime.error?.(danger(`telegram dispatch failed: ${String(err)}`));
     }
   } finally {
-    // Stop producers before draining drafts, finalizing accepted text, and cleaning previews.
     turn.progressCompositor.cancel();
     await turn.draftEventQueue;
     try {
@@ -389,8 +378,6 @@ export const dispatchTelegramMessage = async (
   }
   const dispatchWasSuperseded = isDispatchSuperseded();
   if (turnDispatched === false) {
-    // Core dropped the turn before dispatch (for example the bot-pair loop guard). Settle the
-    // thinking reaction and its stall timers instead of leaving them running.
     finalizeStatusInBackground("cancelled", "skipped finalize");
     return { kind: "completed" };
   }
@@ -411,7 +398,6 @@ export const dispatchTelegramMessage = async (
         turn.transcriptMirrorRunId,
       )))
   ) {
-    // Recovery owns the answer even if Telegram couldn't display the status notice.
     await turn.onRestartResumeSaved();
     finalizeStatusInBackground("cancelled", "restart resume");
     return { kind: "completed" };
@@ -475,7 +461,6 @@ export const dispatchTelegramMessage = async (
   const hasFinalResponse =
     intentionalNoResponse ||
     turn.previewLifecycle.finalDelivered ||
-    // The handoff owner delivers the final; do not re-run the turn.
     turn.finalHandoff !== undefined ||
     sentFallback;
   const hasVisibleResponse = deliverySummary.delivered || sentFallback;
@@ -510,7 +495,6 @@ export const dispatchTelegramMessage = async (
   }
 
   const scheduleDmTopicLabel = () => {
-    // Control commands (/reset, /model) leave the topic eligible for its first real message.
     if (!isDmTopic || !shouldLabelDmTopic || dispatchContext.ctxPayload.CommandSource) {
       return;
     }
@@ -530,7 +514,6 @@ export const dispatchTelegramMessage = async (
       return;
     }
     const topicThreadId = dispatchContext.threadSpec.id!;
-    // The turn's work scope closes on return; the label outlives it.
     void runInDetachedAsyncContext(async () => {
       try {
         const label = await generateTopicLabel({
@@ -556,14 +539,19 @@ export const dispatchTelegramMessage = async (
           return;
         }
         await bot.api.editForumTopic(dispatchContext.chatId, topicThreadId, { name: label });
-        // The Bot API returns only true; do not depend on a service-message echo
-        // to retire the placeholder and prevent renaming on every later turn.
         await updateTopicName(
           dispatchContext.chatId,
           topicThreadId,
           { name: label },
           topicNameScope,
         );
+        await context.turn.recordInboundSession({
+          storePath: context.turn.storePath,
+          sessionKey: dispatchContext.ctxPayload.SessionKey,
+          ctx: { ...dispatchContext.ctxPayload, ThreadLabel: label },
+          createIfMissing: false,
+          onRecordError: context.turn.record.onRecordError,
+        });
         logVerbose(`auto-topic-label: renamed topic ${dispatchContext.chatId}/${topicThreadId}`);
       } catch (err) {
         logVerbose(`auto-topic-label: failed: ${String(err)}`);

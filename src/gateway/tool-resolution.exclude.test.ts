@@ -1,12 +1,12 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { prepareSystemAgentRunAdmission } from "../agents/admitted-run-context.js";
-import type { createOpenClawCodingTools } from "../agents/agent-tools.js";
+import type { createOpenClawCodingToolsInternalAsync } from "../agents/agent-tools.async.js";
 import type { createLazyExecTool } from "../agents/lazy-exec-tool.js";
 import type { createOpenClawTools } from "../agents/openclaw-tools.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 
 type CreateOpenClawToolsArg = Parameters<typeof createOpenClawTools>[0];
-type CreateOpenClawCodingToolsArg = Parameters<typeof createOpenClawCodingTools>[0];
+type CreateOpenClawCodingToolsArg = Parameters<typeof createOpenClawCodingToolsInternalAsync>[0];
 type LazyExecToolDefaults = Parameters<typeof createLazyExecTool>[0];
 type LazyExecToolPresentation = Parameters<typeof createLazyExecTool>[1];
 
@@ -170,6 +170,38 @@ describe("resolveGatewayScopedTools excludeToolNames", () => {
     expect(toolNames(result)).toEqual(["automations"]);
   });
 
+  it.each([true, undefined] as const)(
+    "hands the MCP grant's wake steering eligibility (%s) to mediated exec construction",
+    async (sessionEventSteerEligible) => {
+      await resolveTools({
+        senderIsOwner: true,
+        mediatedToolNames: ["exec"],
+        ...(sessionEventSteerEligible ? { sessionEventSteerEligible } : {}),
+      });
+
+      expect(codingTools).toHaveBeenCalled();
+      for (const [options] of codingTools.mock.calls) {
+        expect(options?.sessionEventSteerEligible).toBe(sessionEventSteerEligible);
+      }
+    },
+  );
+
+  it.each([true, undefined] as const)(
+    "hands the MCP grant's prompt narrowing (%s) to mediated exec construction",
+    async (sessionEventSteerNarrowed) => {
+      await resolveTools({
+        senderIsOwner: true,
+        mediatedToolNames: ["exec"],
+        ...(sessionEventSteerNarrowed ? { sessionEventSteerNarrowed } : {}),
+      });
+
+      expect(codingTools).toHaveBeenCalled();
+      for (const [options] of codingTools.mock.calls) {
+        expect(options?.sessionEventSteerNarrowed?.()).toBe(sessionEventSteerNarrowed);
+      }
+    },
+  );
+
   it("keeps owner-only core tools visible only for owner loopback callers", async () => {
     const names = ["read", "sessions_spawn", "automations", "gateway", "plugins", "nodes"];
     createTools.mockReturnValueOnce(names.map(makeTool)).mockReturnValueOnce(names.map(makeTool));
@@ -250,9 +282,7 @@ describe("resolveGatewayScopedTools excludeToolNames", () => {
 
   it.each([
     ["event", "internal_system", "cron", true],
-    // The agent RPC can assert provenance but never the host-derived trigger.
     ["user", "internal_system", "cron", false],
-    // Every host event turn takes the same rule, whatever its source label.
     ["event", "internal_system", "exec", true],
     ["event", "internal_system", "cron_failure_repair", true],
     ["event", "inter_session", "cron", false],
@@ -557,7 +587,6 @@ describe("resolveGatewayScopedTools excludeToolNames", () => {
   ])(
     "applies wildcard sender policy to a senderless capped grant: nodeExecAllowed=$nodeExecAllowed",
     async ({ nodeExecAllowed, available }) => {
-      // A capped CLI grant drops node exec; its run's sender policy must still apply.
       const result = await resolveTools({
         cfg: { tools: { toolsBySender: { "*": { deny: ["sessions_spawn"] } } } },
         sessionKey: "agent:main:voice:15550001234",

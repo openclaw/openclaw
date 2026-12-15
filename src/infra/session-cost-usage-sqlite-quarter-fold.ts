@@ -9,7 +9,6 @@ import {
   type SessionUsageRollupData,
 } from "./session-cost-usage-rollup.js";
 
-/** Replay exact groups in timestamp order, preserving billing order within each millisecond. */
 export function createSqliteUsageQuarterFold(
   database: DatabaseSync,
   rollup: SessionUsageRollupData,
@@ -49,9 +48,6 @@ export function createSqliteUsageQuarterFold(
     },
     finish() {
       flush();
-      // An append may start with already published quarter buckets. A new
-      // contribution at the exact quarter boundary belongs to that same bucket;
-      // later milliseconds must be added after it, as in a full partition fold.
       const exact = createSessionUsageRollupData();
       let currentMs: number | undefined;
       const flushExact = () => {

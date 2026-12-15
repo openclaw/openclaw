@@ -1,11 +1,3 @@
-/**
- * After-turn context owner CPU/allocation proof (synthetic, no Gateway).
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/after-turn-context-measure.ts
- *   [--owner-file <saved-attempt-prompt-helpers.ts>] [--mode cpu|allocation|major]
- * Run baseline/candidate in counterbalanced order. Allocation and major-retained
- * sampling are separate from CPU. Major mode includes live objects and excludes
- * minor-collected objects; it is not a measurement of exact promoted bytes.
- */
 import assert from "node:assert/strict";
 import { hash } from "node:crypto";
 import { readFileSync } from "node:fs";
@@ -42,8 +34,6 @@ if (values["owner-file"]) {
 const { buildAfterTurnRuntimeContext } =
   await import("../../src/agents/embedded-agent-runner/run/attempt-prompt-helpers.js");
 assert(!values["owner-file"] || replaced, "Baseline owner was not loaded");
-// Attempt objects carry many unrelated request, tool, replay and callback fields.
-// Exercise both a narrow input and a 160-field attempt-width sensitivity control.
 const baseAttempt = {
   sessionId: "synthetic-session",
   sessionKey: "agent:main:synthetic",

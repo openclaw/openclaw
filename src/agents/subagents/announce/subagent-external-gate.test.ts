@@ -16,7 +16,6 @@ it("keeps hidden concurrent results unavailable until the external owner release
     settled.push(String(index));
     return { code: response.status, text };
   });
-  // Own rejection immediately, including a failure before the release assertion.
   const joined = Promise.allSettled(requests);
   await runQaGatewayFixture(
     async () => {

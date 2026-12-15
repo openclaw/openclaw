@@ -417,15 +417,10 @@ it("uses the plugin default when both region env overrides are blank", async () 
   expectModel(provider?.models ?? [], "xai.grok-4.6", { contextWindow: 500_000, maxTokens: 4096 });
 });
 
-// The original regional-prefix test by @alickgithub2 now covers `apac.` too.
 it("resolves au. and apac. prefixes for regional inference profiles", async () => {
   const models = await discoverFixture(
     [sonnetSummary()],
-    [
-      // Empty model ARNs intentionally force the regional prefix fallback.
-      sonnetProfile("au", []),
-      sonnetProfile("apac", []),
-    ],
+    [sonnetProfile("au", []), sonnetProfile("apac", [])],
     { region: "ap-southeast-2" },
   );
   expect(models).toHaveLength(3);

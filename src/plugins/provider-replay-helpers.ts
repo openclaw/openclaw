@@ -98,7 +98,6 @@ export function buildAnthropicReplayPolicyForModel(
   /** @deprecated Ignored. Transports choose prompt-update roles. */
   _inHistorySystemUpdates = false,
 ): ProviderReplayPolicy {
-  // Stored thinking replays as stored; the API strips what a model does not read.
   return buildStrictAnthropicReplayPolicy();
 }
 
@@ -118,7 +117,6 @@ export function buildNativeAnthropicReplayPolicyForModel(
 /** @deprecated Provider replay helper; prefer provider-local replay hooks. */
 export function buildHybridAnthropicOrOpenAIReplayPolicy(
   ctx: ProviderReplayPolicyContext,
-  // Public SDK option kept for third-party callers; Anthropic replay keeps stored thinking.
   _options: { anthropicModelDropThinkingBlocks?: boolean } = {},
 ): ProviderReplayPolicy | undefined {
   if (ctx.modelApi === "anthropic-messages" || ctx.modelApi === "bedrock-converse-stream") {
@@ -175,7 +173,6 @@ export function buildPassthroughGeminiSanitizingReplayPolicy(
           sanitizeThoughtSignatures: {
             allowBase64Only: true,
             includeCamelCase: true,
-            // Stored history must replay the encrypted reasoning the previous run sent.
             keepEncryptedReasoningDetails: true,
           },
         }
@@ -202,7 +199,6 @@ export function sanitizeGoogleGeminiReplayHistory(
   return messages;
 }
 
-/** Sanitize replay and await the worker commit before returning the rewritten history. */
 export async function sanitizeGoogleGeminiReplayHistoryAsync(
   ctx: ProviderSanitizeReplayHistoryContextV2,
 ): Promise<AgentMessage[]> {

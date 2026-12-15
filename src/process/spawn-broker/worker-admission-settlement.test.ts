@@ -81,8 +81,6 @@ it.each(["spawn", "spawn-execa"] as const)(
       await ready.promise;
       vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
       expect(boundary.send).toHaveBeenCalledWith({ type: "ready", pid: process.pid }, undefined);
-      // Reservations reject on the next microtask. Synchronous delivery fills
-      // the real admission count without invoking either native launch path.
       for (let id = 1; id <= 257; id += 1) {
         receive(
           type === "spawn"
@@ -124,8 +122,6 @@ it.each(["spawn", "spawn-execa"] as const)(
       expect(boundary.close).not.toHaveBeenCalled();
       expect(vi.getTimerCount()).toBe(0);
     } finally {
-      // All launched continuations retain only these reservation/report promises;
-      // the final event-loop turn joins their catch/finally tails before restoring process hooks.
       await Promise.allSettled(
         [boundary.reserve, boundary.send].flatMap((mock) =>
           mock.mock.results.flatMap((result) => (result.type === "return" ? [result.value] : [])),

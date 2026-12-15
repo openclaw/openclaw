@@ -12,7 +12,6 @@ import {
   nodeVerificationCode,
 } from "./node-invites.js";
 
-// Fixed cross-language vectors are the independent expected proof bytes, not a round-trip alone.
 describe("node join link and proof", () => {
   it("decodes the exact claw pin/routing fields and reproduces the HMAC vector", async () => {
     const link = parseNodeJoinLink(fixture.node_invite.link)!;
@@ -47,7 +46,6 @@ describe("node join link and proof", () => {
         caps: ["system"],
       },
     };
-    // Independently calculated using Python hashlib + sorted compact JSON.
     expect(await nodeVerificationCode(parts)).toBe("168017");
     expect(fixture.node_invite.verification_code).toBe("168017");
     for (const changed of [

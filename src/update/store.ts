@@ -6,7 +6,7 @@ import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
 import { resolveStateDir, resolveConfigPath } from "../config/paths.js";
 import { syncDirectoryIfSupported } from "../infra/directory-durability.js";
 import { visitDirectoryTreeStrictSync } from "../infra/directory-walk.js";
-import { hasErrnoCode } from "../infra/errno.js";
+import { hasErrnoCode, ignoreMissingPath } from "../infra/errno.js";
 import { servingGitReleaseSlot } from "../infra/git-release-paths.js";
 import { collectPackageReleases } from "../infra/package-release-retention.js";
 import { readPackageReleaseSlotSync } from "../infra/package-release-slot-path.js";
@@ -36,7 +36,6 @@ export type Trial = {
     buildId?: string;
     reason?: string;
     stderrTail?: string;
-    /** Launcher-measured monotonic ms from the old Gateway's exit to the new one's ready. */
     downtimeMs?: number;
     at: number;
   };
@@ -48,7 +47,6 @@ export type UpdateLock = {
   pid: number;
   startedAt: number;
   deadlineMs: number;
-  /** Absent for older writers; null means this writer could not observe its birth identity. */
   starttime?: number | null;
 };
 
@@ -56,7 +54,6 @@ export function resolvePrefix(env: NodeJS.ProcessEnv = process.env): string {
   return path.join(resolveStateDir(env), "git-install");
 }
 
-/** A published release or trial keeps the resident owner, including before first activation. */
 export async function hasReleaseUpdateOwner(
   env: NodeJS.ProcessEnv = process.env,
 ): Promise<boolean> {
@@ -148,6 +145,11 @@ export function writeTrial(trial: Trial, prefix = resolvePrefix()): Promise<void
   return atomicJson(path.join(prefix, "releases", ".trial"), trial);
 }
 
+export async function removeTrial(prefix = resolvePrefix()): Promise<void> {
+  await fs.rm(path.join(prefix, "releases", ".trial"), { force: true });
+  await syncDirectoryIfSupported(path.join(prefix, "releases"));
+}
+
 export async function createTrialPending(
   input: Pick<
     Trial,
@@ -172,8 +174,6 @@ export async function createTrialPending(
 }
 
 function ownerDead(lock: Record<string, unknown>): boolean {
-  // v2026.12.1-beta.2 wrote no birth identity. Preserve those locks' existing expiry
-  // until retired; new writers include starttime even when identity is unknown.
   return (
     isLockOwnerDefinitelyStale({ payload: lock }) ||
     (lock.starttime === undefined &&
@@ -228,8 +228,6 @@ async function takeUpdateLock(
       : null;
   };
   try {
-    // Birth identity protects live owners; the provider serializes reclamation
-    // and binds release to this acquisition, preserving any successor.
     const held = await acquireFileLock(file, {
       managerKey: "openclaw.update.prepare",
       lockPath: file,
@@ -239,13 +237,11 @@ async function takeUpdateLock(
       shouldReclaim: ({ payload }) => Boolean(reclaimableLock(payload)),
       shouldRemoveStaleLock: ({ payload }) => {
         const incumbent = reclaimableLock(payload);
-        // Capture under the reclaim guard; an earlier snapshot can miss an exiting owner.
         if (incumbent && typeof incumbent.runId === "string") {
           reclaimedRunId = incumbent.runId;
         }
         return Boolean(incumbent);
       },
-      // Gateway readiness must still find an interrupted preparer's run after exit.
       retainOnExit: true,
     });
     return { acquired: true, lock, release: () => held.release(), reclaimedRunId };
@@ -260,12 +256,10 @@ async function takeUpdateLock(
   }
 }
 
-/** A stale readiness observation may retire only that dead owner, never its successor. */
 export async function retireDeadUpdateLock(
   { runId, pid, startedAt, deadlineMs, starttime }: UpdateLock,
   prefix = resolvePrefix(),
 ) {
-  // Observations also carry a derived dead flag; compare only canonical custody metadata.
   const expected = { runId, pid, startedAt, deadlineMs, starttime };
   const held = await takeUpdateLock({ runId, deadlineMs: 0 }, prefix, expected);
   if (held.acquired) {
@@ -275,12 +269,7 @@ export async function retireDeadUpdateLock(
 
 export async function switchLink(target: string, prefix = resolvePrefix()): Promise<void> {
   const slot = path.join(prefix, "openclaw");
-  const current = await fs.lstat(slot).catch((error: unknown) => {
-    if (!hasErrnoCode(error, "ENOENT")) {
-      throw error;
-    }
-    return null;
-  });
+  const current = await fs.lstat(slot).catch(ignoreMissingPath);
   if (!current) {
     const temporary = path.join(prefix, `.openclaw.release-link-${process.pid}-${randomUUID()}`);
     await fs.symlink(path.resolve(prefix, target), temporary, "junction");

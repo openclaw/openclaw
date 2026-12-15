@@ -7,7 +7,6 @@ import {
 import { applyMailboxMessage, createMailboxSink } from "./mailbox-reader.js";
 import { linkedClaw, memoryStore, nowSeconds, serviceFor } from "./openclaw-id.test-support.js";
 
-// The real mailbox dispatcher, serialized metadata owner and owner People projection; no network.
 afterEach(() => {
   vi.restoreAllMocks();
   vi.useRealTimers();

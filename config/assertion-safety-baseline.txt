@@ -106,8 +106,8 @@ extensions/codex/src/app-server/event-projector.ts	1
 extensions/codex/src/app-server/image-payload-sanitizer.ts	3
 extensions/codex/src/app-server/native-mcp-app.ts	9
 extensions/codex/src/app-server/plugin-activation.ts	1
-extensions/codex/src/app-server/plugin-inventory.ts	6
-extensions/codex/src/app-server/plugin-metadata-cache.ts	5
+extensions/codex/src/app-server/plugin-inventory.ts	4
+extensions/codex/src/app-server/plugin-metadata-cache.ts	4
 extensions/codex/src/app-server/run-attempt-resources.ts	9
 extensions/codex/src/app-server/run-attempt-runtime.ts	1
 extensions/codex/src/app-server/run-attempt-server-requests.ts	2
@@ -327,7 +327,6 @@ extensions/imessage/src/monitor/conversation-repair.ts	1
 extensions/imessage/src/probe.ts	1
 extensions/imessage/src/remote-host.ts	1
 extensions/imessage/src/send.ts	2
-extensions/imessage/src/setup-core.ts	1
 extensions/inworld/tts.ts	2
 extensions/irc/src/channel.ts	4
 extensions/irc/src/irc-ingress.ts	9
@@ -1026,7 +1025,6 @@ src/agents/bash-tools.exec-request-preparation.ts	6
 src/agents/bash-tools.exec-run.ts	1
 src/agents/bash-tools.process.ts	5
 src/agents/bootstrap-files.ts	1
-src/agents/btw-transcript.ts	5
 src/agents/cache-trace.ts	3
 src/agents/cli-credentials.ts	7
 src/agents/cli-executable-identity.ts	3
@@ -1038,8 +1036,6 @@ src/agents/cli-runner/bundle-mcp.ts	5
 src/agents/cli-runner/cli-backend-auth-policy.ts	1
 src/agents/cli-runner/cli-run-transcript.ts	1
 src/agents/cli-runner/execute-node-claude.ts	3
-src/agents/cli-runner/execute.ts	1
-src/agents/cli-runner/prepare.ts	1
 src/agents/cli-runner/session-history.ts	1
 src/agents/code-mode-runtime.ts	1
 src/agents/code-mode-script-syntax.ts	1
@@ -1621,7 +1617,7 @@ src/daemon/schtasks-process.ts	1
 src/daemon/schtasks-runtime.ts	4
 src/daemon/systemd-exec.ts	2
 src/daemon/systemd-install.ts	1
-src/daemon/systemd-lifecycle.ts	2
+src/daemon/systemd-lifecycle.ts	1
 src/daemon/systemd-runtime.ts	1
 src/flows/channel-setup.status.ts	2
 src/flows/channel-setup.ts	3
@@ -1666,7 +1662,6 @@ src/gateway/probe.ts	1
 src/gateway/restart-trace.ts	2
 src/gateway/secret-input-paths.ts	1
 src/gateway/server-chat-state.ts	1
-src/gateway/server-chat.ts	1
 src/gateway/server-core-runtime.ts	1
 src/gateway/server-cron-reconciled.ts	1
 src/gateway/server-cron.ts	1
@@ -1694,7 +1689,6 @@ src/gateway/server-methods/chat-transcript-persistence.ts	4
 src/gateway/server-methods/chat-tts-markers.ts	1
 src/gateway/server-methods/config-write-flow.ts	1
 src/gateway/server-methods/config.ts	1
-src/gateway/server-methods/cron.ts	1
 src/gateway/server-methods/doctor.ts	2
 src/gateway/server-methods/exec-approvals.ts	1
 src/gateway/server-methods/memory-search.ts	3
@@ -1846,7 +1840,6 @@ src/infra/restart-sentinel.ts	1
 src/infra/restart-stale-pids.ts	2
 src/infra/retry-policy.ts	3
 src/infra/session-cost-usage-pricing.ts	4
-src/infra/session-cost-usage-reporting.ts	5
 src/infra/session-sqlite-migration-readers.ts	2
 src/infra/sqlite-file-generation.ts	7
 src/infra/sqlite-files.ts	1
@@ -2131,7 +2124,7 @@ src/security/audit-extra.sync.ts	7
 src/security/audit-model-refs.ts	5
 src/security/audit-plugins-trust.ts	5
 src/security/config-regex.ts	1
-src/security/fix.ts	5
+src/security/fix.ts	2
 src/security/installed-plugin-dirs.ts	1
 src/security/safe-regex.ts	1
 src/sessions/input-provenance.ts	3
@@ -2207,7 +2200,7 @@ src/tui/components/chat-log.ts	1
 src/tui/embedded-backend.ts	1
 src/tui/gateway-chat.ts	1
 src/tui/tui-autocomplete.ts	1
-src/tui/tui-command-handlers.ts	5
+src/tui/tui-command-handlers.ts	3
 src/tui/tui-event-handlers.ts	1
 src/tui/tui-formatters.ts	2
 src/tui/tui-session-actions.ts	2
@@ -2287,7 +2280,7 @@ ui/src/lib/config/config-draft-model.ts	2
 ui/src/lib/keyboard-shortcuts.ts	1
 ui/src/lib/nodes/index.ts	2
 ui/src/lib/session-pull-requests.ts	2
-ui/src/lib/sessions/grouping.ts	2
+ui/src/lib/sessions/grouping.ts	1
 ui/src/lib/sessions/index.ts	1
 ui/src/lib/sessions/session-key.ts	3
 ui/src/local-storage.ts	2

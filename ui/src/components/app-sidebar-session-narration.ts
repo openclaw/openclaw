@@ -29,7 +29,6 @@ export function createSidebarNarration(subscriptions: SidebarNarrationSubscripti
   const streams = new Map<
     string,
     {
-      // Keep the full stream length even after visibleText trims its bounded buffer.
       consumedLength: number;
       internalDepth: number;
       delimiterTail: string;
@@ -89,9 +88,6 @@ export function createSidebarNarration(subscriptions: SidebarNarrationSubscripti
       ? stripAssistantMessageText(message, extractAssistantPhaseText(message) ?? "", "narration")
       : null;
     const consumed = streams.get(key)?.consumedLength ?? 0;
-    // A newly subscribed sidebar can join mid-run. Within one run the server's
-    // cumulative snapshot grows monotonically, so length arithmetic decides
-    // append vs rejoin without storing the raw stream.
     const replacement = record.replace === true;
     if (replacement || messageText !== null) {
       const snapshot = messageText ?? deltaText;
@@ -100,7 +96,6 @@ export function createSidebarNarration(subscriptions: SidebarNarrationSubscripti
         deltaText !== "" &&
         consumed > 0 &&
         snapshot.length - deltaText.length === consumed;
-      // An empty replacement still reaches publishText's clearing path.
       publishText(key, {
         streamLength: snapshot.length,
         fragment: appends ? deltaText : snapshot,
@@ -118,8 +113,6 @@ export function createSidebarNarration(subscriptions: SidebarNarrationSubscripti
           immediate,
         });
       }
-      // A bare delta cannot align a mid-run join inside an internal-context block.
-      // Stay silent until a cumulative snapshot or replacement aligns the stream.
       return;
     }
     if (immediate) {
@@ -142,8 +135,6 @@ export function createSidebarNarration(subscriptions: SidebarNarrationSubscripti
     if (observerDigests.has(key)) {
       return;
     }
-    // The Gateway bounds already-sanitized text and owns digest pacing. Retire
-    // any full-owner stream and pending tool line before publishing its snapshot.
     streams.delete(key);
     publishImmediate(key, payload.text);
   }
@@ -154,8 +145,6 @@ export function createSidebarNarration(subscriptions: SidebarNarrationSubscripti
   ): void {
     if (update.streamLength <= 0) {
       if (update.reset) {
-        // An empty replacement retracts prior content; a stale line must not
-        // outlive it (the draft it showed may have been withdrawn).
         clearNarration(key);
       }
       return;
@@ -172,8 +161,6 @@ export function createSidebarNarration(subscriptions: SidebarNarrationSubscripti
       stream.internalDepth = 0;
       stream.delimiterTail = "";
       stream.visibleText = "";
-      // A replacement supersedes anything still queued behind the throttle;
-      // otherwise a pre-replacement draft could republish after retraction.
       const throttle = throttles.get(key);
       if (throttle) {
         throttle.pending = null;
@@ -213,7 +200,6 @@ export function createSidebarNarration(subscriptions: SidebarNarrationSubscripti
       !runId || sameRun ? tools.get(key) : undefined,
     );
     if (activity === null) {
-      // A visibility change withdraws only the identified call in the current run.
       if (sameRun && tools.has(key)) {
         tools = new Map(tools);
         tools.delete(key);
@@ -305,7 +291,6 @@ export function createSidebarNarration(subscriptions: SidebarNarrationSubscripti
 
   function publishActivity(key: string, text: string): void {
     const line = deriveSidebarNarrationLine(text);
-    // A full visible buffer that normalizes to nothing retracts the prior line.
     const changed = line ? lines.get(key) !== line : lines.has(key);
     if (!changed) {
       return;

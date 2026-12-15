@@ -46,7 +46,6 @@ export function createDispatchBlockReplyHandler(state: PrepareDispatchExecutionR
       if (isDispatchOperationAborted()) {
         return;
       }
-      // Buffered commentary preceded this block; deliver it first.
       await flushPendingCommentaryProgress();
       const independentDurableBlock = context?.deliveryIntentId !== undefined;
       if (independentDurableBlock && state.suppressAcpChildUserDelivery) {
@@ -58,7 +57,6 @@ export function createDispatchBlockReplyHandler(state: PrepareDispatchExecutionR
       ) {
         return;
       }
-      // Channels opt in to durable reasoning and commentary independently.
       if (
         (inputPayload.isReasoning === true && !reasoningPayloadsEnabled) ||
         (inputPayload.isCommentary === true && !commentaryPayloadsEnabled)
@@ -75,7 +73,6 @@ export function createDispatchBlockReplyHandler(state: PrepareDispatchExecutionR
       if (!payload) {
         return;
       }
-      // Notices and display lanes are not part of the final spoken answer.
       const isStatusNotice = isReplyPayloadStatusNotice(payload);
       const contributesToFinalReply =
         !isStatusNotice &&
@@ -142,9 +139,6 @@ export function createDispatchBlockReplyHandler(state: PrepareDispatchExecutionR
           return;
         }
 
-        // Channels that keep a live draft preview may need to rotate their
-        // preview state at the logical block boundary before queued block
-        // delivery drains asynchronously through the dispatcher.
         const payloadMetadata = getReplyPayloadMetadata(payload);
         const queuedContext =
           payloadMetadata?.assistantMessageIndex !== undefined
@@ -191,8 +185,6 @@ export function createDispatchBlockReplyHandler(state: PrepareDispatchExecutionR
           const delivery = state.sendTrackedBlockReply(deliveryOperation);
           state.observeDeliveryProgress(delivery.outcome, "reply:block_delivered");
           if (delivery.queued) {
-            // This block's receipt owns its settlement. A turn-wide no-send
-            // verdict is premature while a recovery final can still arrive.
             const pending = (delivery.outcome ?? dispatcher.waitForIdle()).then(() => undefined);
             void pending.catch(() => undefined);
             state.progressState.pendingDirectBlockReplyDelivery = pending;
@@ -202,9 +194,6 @@ export function createDispatchBlockReplyHandler(state: PrepareDispatchExecutionR
             !state.suppressAutomaticSourceDelivery &&
             params.replyOptions?.onBlockReplyQueued
           ) {
-            // Settled dispatchers notify on this block's confirmed delivery.
-            // Receipt-less dispatchers retain their admission-time boundary
-            // notification; its callback is not delivery evidence.
             trackDispatchLifecycleWork(
               (delivery.outcome ?? Promise.resolve("delivered")).then(async (outcome) => {
                 if (outcome === "delivered" && !context?.abortSignal?.aborted) {

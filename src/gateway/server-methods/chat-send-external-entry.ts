@@ -45,7 +45,6 @@ const externalAuthorityAdmission: ChatSendExternalAuthorityAdmission = {
   run: (capability, run, signal) => runWithCronCreatorAuthorityCapability(capability, run, signal),
 };
 
-/** Authenticated external chat entry; internal re-entry must call handleChatSend directly. */
 export function handleDirectExternalChatSend(
   options: GatewayRequestHandlerOptions,
   onAdmissionOwned?: () => Promise<boolean>,

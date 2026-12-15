@@ -16,7 +16,6 @@ import {
 } from "./inference-runtime.test-support.js";
 import { prepareWorkerTurnModel } from "./worker-turn-model.js";
 
-// Capture the real implementation before setup replaces the module export with a spy.
 const prepareModelWithPolicy = prepareSimpleCompletionModel;
 
 const model: Model = {
@@ -54,7 +53,7 @@ async function modelFixture(
   });
   return Object.assign(lease, {
     runtime,
-    approve: (overrides: Partial<Approval> = {}) =>
+    approve: (overrides: Partial<Approval>) =>
       resolveApprovedWorkerModel({
         target: target(),
         modelRef: request().modelRef,

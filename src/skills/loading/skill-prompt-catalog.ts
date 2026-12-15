@@ -11,7 +11,6 @@ function readSkillField(block: string, pattern: RegExp): string | undefined {
   return match === undefined ? undefined : decodeSkillXml(match);
 }
 
-/** Read identities from the canonical rendered catalog, excluding informational notes. */
 export function parseSkillsPromptCatalog(prompt: string): { name: string; location: string }[] {
   const result: { name: string; location: string }[] = [];
   mapSkillsPromptCatalog(
@@ -21,11 +20,6 @@ export function parseSkillsPromptCatalog(prompt: string): { name: string; locati
   return result;
 }
 
-/**
- * Project the producer's bounded catalog: drop a whole entry (`null`), keep it (`undefined`) or
- * move its location. `rewriteText` covers all other text. Both block tags are whole lines (a full
- * system prompt also names the tag inline); `undefined`: not exactly one block.
- */
 export function mapSkillsPromptCatalog(
   prompt: string,
   mapEntry: (name: string, location: string) => { location: string } | null | undefined,
@@ -39,7 +33,6 @@ export function mapSkillsPromptCatalog(
   if (opening < 0 || closing < 0 || repeated) {
     return opening < 0 && !padded.includes(CATALOG_CLOSE) ? rewriteText(prompt) : undefined;
   }
-  // Index i in `padded` is i - 1 in `prompt`: the body runs between the tags' newlines.
   const [start, end] = [opening + CATALOG_OPEN.length - 2, closing - 1];
   let cursor = start;
   let mapped = rewriteText(prompt.slice(0, start));
@@ -60,7 +53,6 @@ export function mapSkillsPromptCatalog(
   return prompt.slice(cursor, end).trim() ? undefined : mapped + rewriteText(prompt.slice(cursor));
 }
 
-/** A session's catalog where `skills` are delivered: their entries move, node skills stay. */
 export function projectSkillsPromptCatalog(prompt: string, skills: readonly Skill[]): string {
   const projected = mapSkillsPromptCatalog(prompt, (name) => {
     const skill = skills.find((candidate) => candidate.name === name);

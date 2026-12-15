@@ -9,7 +9,6 @@ import {
   setActiveDegradedPlugins,
 } from "../plugins/runtime-degraded-state.js";
 
-/** Refresh only the owned payloads explicitly reloaded at their quarantined roots. */
 export async function reverifyReloadedPluginPayloads(
   requestedIds: ReadonlySet<string>,
   metadata: PluginMetadataSnapshot,
@@ -22,7 +21,6 @@ export async function reverifyReloadedPluginPayloads(
     }
     for (const id of requestedIds) {
       const selected = metadata.byPluginId.get(id);
-      // A package can publish several entry IDs under one quarantined install record.
       if (
         selected &&
         (resolvePluginManifestInstallOwner(selected) ?? id) === plugin.pluginId &&

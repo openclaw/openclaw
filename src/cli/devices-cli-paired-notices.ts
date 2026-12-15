@@ -1,4 +1,3 @@
-// Notes printed with the paired-device list: pending node approvals and OpenClaw ID browsers.
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { sanitizeForLog } from "../../packages/terminal-core/src/ansi.js";
 import { terminalText } from "../../packages/terminal-core/src/safe-text.js";
@@ -56,7 +55,6 @@ export function findPairedDevicePendingNodeApprovalNotices(
   });
 }
 
-/** Marks a browser the Access page manages; the Gateway refuses to remove it as a device. */
 export function openclawIdSuffix(device: PairedDevice): string {
   return device.managedBy === "openclaw-id" ? " (OpenClaw ID)" : "";
 }

@@ -61,7 +61,6 @@ export async function runTelegramDispatchTurn(turn: Turn) {
   const { context } = turn;
   const hasRepliedRef = { value: false };
   const isRoomEvent = context.ctxPayload.InboundEventKind === "room_event";
-  // Quiet drafts do not disable explicit /verbose diagnostics; only configured opt-outs do.
   const toolProgressEnabled =
     turn.streamMode !== "off" &&
     resolveChannelStreamingPreviewToolProgress(turn.telegramCfg, true, turn.streamMode);
@@ -86,8 +85,6 @@ export async function runTelegramDispatchTurn(turn: Turn) {
       typing: {
         start: context.sendTyping,
         keepaliveIntervalMs: TELEGRAM_CHAT_ACTION_INTERVAL_MS,
-        // ReplyOperation owns terminal cleanup; a per-inbound TTL would kill
-        // feedback while the same long-running task is still active.
         maxDurationMs: 0,
         maxConsecutiveFailures: TELEGRAM_MAX_CONSECUTIVE_TYPING_FAILURES,
         onStartError: (err) => {
@@ -134,7 +131,6 @@ export async function runTelegramDispatchTurn(turn: Turn) {
           }),
           dispatchReplyFromConfig: turn.opts.dispatchReplyFromConfig,
           delivery: {
-            // Delivery owns its full draft mutation, including native questions and receipts.
             deliverWithProviderMessageSending: (payload, info) =>
               enqueueDraftEvent(turn, () => deliverReply(turn, payload, info), "delivery"),
             deliverPreparedWithProviderMessageSending: (plan, info) =>
@@ -179,8 +175,6 @@ export async function runTelegramDispatchTurn(turn: Turn) {
         turnResult.admission.kind === "drop" &&
         turnResult.admission.reason === "bot-loop-protection"
       ) {
-        // Core reports this drop only to a turn log callback, which Telegram does not pass.
-        // Without this line an over-budget bot pair reads as lost delivery.
         turn.runtime.log?.(
           warn(
             `telegram: bot-loop protection dropped message ${context.msg.message_id} from bot ${context.msg.from?.id} in chat ${context.chatId} (account ${context.route.accountId})`,
@@ -189,7 +183,6 @@ export async function runTelegramDispatchTurn(turn: Turn) {
       }
       return false;
     }
-    // Dispatch custody prevents replay, but only provider acceptance proves visibility.
     turn.finalDispatchClaimed ||=
       turnResult.dispatchResult.queuedFinal ||
       (turnResult.dispatchResult.settledReceipt?.counts.final.failedAfterSend ?? 0) > 0;
@@ -271,8 +264,6 @@ function createTelegramDispatchReplyOptions(
             const queued = enqueueDraftEvent(turn, async () => {
               await ingestDraftLaneSegments(turn, payload);
             });
-            // Queue settlement records draft intent; a numeric provider message ID
-            // proves operator visibility for terminal recovery.
             return queued.then(async () => {
               const answerStream = turn.answerLane.stream;
               await answerStream?.waitForInFlight();
@@ -324,7 +315,6 @@ function createTelegramDispatchReplyOptions(
               await rotateLaneForNewMessage(turn, turn.answerLane);
               turn.rotateAnswerLaneWhenQueuedBlocksSettle = false;
             } else if (previousAnswerDelivered) {
-              // A fresh final may have used the durable sender without leaving a draft ID.
               turn.answerLane.stream?.forceNewMessage();
               resetLaneState(turn, turn.answerLane);
               turn.rotateAnswerLaneWhenQueuedBlocksSettle = false;
@@ -333,8 +323,6 @@ function createTelegramDispatchReplyOptions(
               !turn.activeAnswerDraftIsToolProgressOnly &&
               (turn.activeAnswerBlockDelivery || turn.queuedAnswerBlockRotations.length > 0)
             ) {
-              // Only accepted blocks need a new message. A provider retry must
-              // keep editing its unfinished preview instead of retaining it as final.
               turn.rotateAnswerLaneWhenQueuedBlocksSettle = true;
             }
           })
@@ -371,9 +359,6 @@ function createTelegramDispatchReplyOptions(
       turn.streamMode === "progress" ? turn.commentaryProgressEnabled : undefined,
     progressPreambleEnabled: turn.progressPreambleEnabled,
     commentaryPayloadsEnabled: turn.progressPreambleEnabled,
-    // The progress draft is the only commentary owner and retires before
-    // the clean final. A durable copy would restore the queue burst this
-    // owner boundary prevents; verbose still controls durable tool output.
     shouldDeliverCommentaryPayloads:
       turn.progressPreambleEnabled === true ? () => false : undefined,
     reasoningPayloadsEnabled: turn.durableReasoningPayloadsEnabled,
@@ -405,8 +390,6 @@ function createTelegramDispatchReplyOptions(
         }
         return false;
       }),
-    // Ambient room events are intentionally invisible, including reactions.
-    // User requests in group chats are not room_event turns and retain these callbacks.
     onCompactionStart: isRoomEvent
       ? undefined
       : () => enqueueDraftEvent(turn, () => handleCompactionStart(turn)),

@@ -45,7 +45,6 @@ export default defineSingleProviderPluginEntry({
           ? await runLiveProviderCatalog({ providerId: PROVIDER_ID, profileId, run })
           : await run();
       },
-      // Startup and unauthenticated catalog reads must not depend on live discovery.
       staticRun: async () => ({ provider: await buildHuggingfaceProvider() }),
     },
   },

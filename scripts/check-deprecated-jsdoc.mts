@@ -1,5 +1,4 @@
 #!/usr/bin/env node
-// Checks deprecated JSDoc blocks for required migration details.
 import fs from "node:fs";
 import path from "node:path";
 import * as ts from "typescript/ast";

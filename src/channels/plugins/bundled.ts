@@ -151,9 +151,6 @@ function resolveGeneratedBundledChannelModulePath(params: {
     return generatedPath;
   }
 
-  // Persisted registries can preserve a valid source-only bundled channel root while the
-  // active mixed checkout prefers dist/extensions for other plugins. Resolve that authoritative
-  // root directly, but keep the fallback inside the active package and plugin boundaries.
   const packageRoot = pluginCacheRealpathSync(params.rootScope.packageRoot, true);
   const pluginRoot = pluginCacheRealpathSync(params.metadata.rootDir, true);
   if (!packageRoot || !pluginRoot || !isPathInside(packageRoot, pluginRoot)) {
@@ -167,7 +164,6 @@ function resolveGeneratedBundledChannelModulePath(params: {
   return realCandidate && isPathInside(pluginRoot, realCandidate) ? realCandidate : null;
 }
 
-// Module loaders can wrap missing-dependency errors in a cause chain.
 function findMissingModuleCodeInChain(error: unknown): string | undefined {
   const seen = new Set<unknown>();
   let current: unknown = error;

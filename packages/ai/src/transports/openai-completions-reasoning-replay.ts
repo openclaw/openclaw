@@ -1,5 +1,3 @@
-// Rows can declare `compat.requiresReasoningContentOnAssistantMessages`; these IDs stay because
-// transcript policy reads only the model ID, and OpenRouter or custom routes have no catalog row.
 const REASONING_CONTENT_REPLAY_MODEL_IDS = new Set([
   "deepseek-v4-flash",
   "deepseek-v4-pro",
@@ -25,7 +23,6 @@ const REASONING_CONTENT_REPLAY_MODEL_IDS = new Set([
   "mimo-v2.6-pro-ultraspeed",
 ]);
 
-// Access tiers do not change the upstream reasoning_content replay contract.
 const REASONING_CONTENT_REPLAY_TIER_SUFFIXES = ["-free", "-paid", "-trial"] as const;
 
 function stripReasoningContentReplayTierSuffix(modelId: string): string {
@@ -37,7 +34,6 @@ function stripReasoningContentReplayTierSuffix(modelId: string): string {
   return modelId;
 }
 
-/** Shared by history sanitization and wire replay, including stale model metadata. */
 export function requiresReasoningContentReplay(modelId: unknown): boolean {
   if (typeof modelId !== "string") {
     return false;

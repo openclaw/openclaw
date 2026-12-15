@@ -18,7 +18,6 @@ const mocks = vi.hoisted(() => ({
 vi.mock("./session-event-handoff.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./session-event-handoff.js")>()),
   enqueueSessionEventForHost: mocks.enqueue,
-  // The fixture target is not a captured one; members share it as is.
   combineSessionEventTargetsForHost: (targets: unknown[]) => targets[0],
 }));
 // mock-isolation: the chat's last human interaction is the budget's only input.
@@ -51,7 +50,6 @@ function completion(text: string): SessionEventReceipt {
 test("coalesces close completions and pauses a runaway loop with one notice", async () => {
   vi.useFakeTimers();
   setRuntimeConfigSnapshot({ agents: { entries: { main: {} } } });
-  // A started turn adopts its occurrences, as ordinary admission does.
   let refuseNext = false;
   mocks.enqueue.mockImplementation((_text: string, options: SessionEventOptions) => {
     consumeSelectedSystemEventEntries(options.sessionKey, options.occurrences ?? []);
@@ -68,20 +66,17 @@ test("coalesces close completions and pauses a runaway loop with one notice", as
       }),
     };
   });
-  // Five exits inside the settle window share one turn.
   const burst = ["a", "b", "c", "d", "e"].map(completion);
   await vi.advanceTimersByTimeAsync(1_000);
   expect(mocks.enqueue).toHaveBeenCalledTimes(1);
   expect(mocks.enqueue.mock.calls[0]?.[0]).toBe("a\nb\nc\nd\ne");
   await Promise.all(burst.map((receipt) => receipt.settled));
 
-  // An admission refused before execution is not charged, so its retry still runs.
   refuseNext = true;
   const refused = completion("refused");
   await vi.advanceTimersByTimeAsync(1_000);
   await refused.settled;
 
-  // Each completion turn starts the next command: 20 turns run, the 21st and later pause.
   const outcomes = [];
   for (let turn = 2; turn <= 22; turn++) {
     const receipt = completion(`loop ${turn}`);
@@ -99,7 +94,6 @@ test("coalesces close completions and pauses a runaway loop with one notice", as
     deliver: {},
   });
 
-  // The next human message resets the budget.
   mocks.entry.lastInteractionAt = 2;
   const resumed = completion("after message");
   await vi.advanceTimersByTimeAsync(1_000);

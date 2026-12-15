@@ -54,7 +54,6 @@ async function readAttachmentBuffer(params: {
       throw new Error("attachment path resolves outside allowed roots");
     }
   }
-  // The inode can grow after the pinned open; keep the allocation bounded as well as the stat.
   const buffer = await readFileHandleBounded(opened.handle, params.maxBytes).catch(
     (error: unknown) => {
       if (error instanceof FsSafeError && error.code === "too-large") {

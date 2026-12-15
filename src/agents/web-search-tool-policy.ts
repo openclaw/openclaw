@@ -47,14 +47,12 @@ type WebSearchToolPolicyResolution = {
   persistentAllowed: boolean;
 };
 
-/** Prepares stored session capability facts, so callers need no warm Gateway projection. */
 export function resolveWebSearchToolPolicyAsync(
   params: WebSearchToolPolicyParams,
 ): Promise<WebSearchToolPolicyResolution> {
   return withPreparedSessionCapabilityRead(() => resolveWebSearchToolPolicy(params));
 }
 
-/** Resolves current and sender-independent policy for the managed web_search tool. */
 export function resolveWebSearchToolPolicy(
   params: WebSearchToolPolicyParams,
 ): WebSearchToolPolicyResolution {
@@ -145,7 +143,6 @@ export function resolveWebSearchToolPolicy(
     requesterPolicies.inheritedToolPolicy,
   ];
   return {
-    // Runtime caps apply only to this turn; persistent policy keeps provider sessions reusable.
     allowed:
       isRuntimeToolAllowed("web_search", params.runtimeToolAllowlist) &&
       isToolAllowedByPolicies("web_search", [

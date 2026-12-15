@@ -98,7 +98,6 @@ export function mountBoardPanel(
   };
 }
 
-// The proxy forwards public runtime members; only protected test access needs declarations.
 export type TestChatPane = HTMLElement &
   PaneTestLifecycle &
   Omit<Pick<ChatPaneRuntime, keyof ChatPaneRuntime>, "chatState" | "state"> & {
@@ -185,7 +184,6 @@ export function createTestChatPane(
 ) {
   const client = params.client ?? createGatewayBrowserClientFixture();
   if (params.sessions) {
-    // Panes sharing a synthetic capability must keep the same owner and live getters.
     const defaults = Object.getOwnPropertyDescriptors(
       createSessionCapabilityFixture(params.sessions),
     );
@@ -226,7 +224,6 @@ export function createTestChatPane(
       connectionEpoch: 4,
       hello: sessionMutationGatewayHello(),
       sidebarLayout: { columns: [] },
-      // Minimal scroll host so scheduleChatScroll is a no-op instead of throwing.
       handleChatScroll: vi.fn(),
       resetToolStream: vi.fn(),
     },
@@ -251,8 +248,6 @@ export function createTestChatPane(
     publishingSnapshot = true;
     paneReceivedSnapshot = false;
     try {
-      // Direct pane calls must notify capability owners first. A mounted pane's
-      // subscription already delivers the snapshot, so do not deliver it twice.
       context.publishGatewaySnapshot(snapshot);
       if (!paneReceivedSnapshot) {
         applyGatewaySnapshot(snapshot);
@@ -263,7 +258,6 @@ export function createTestChatPane(
   });
   onTestFinished(async () => {
     pane.disconnectedCallback();
-    // Let lazy pane imports observe disconnect before Vitest removes their environment.
     await vi.dynamicImportSettled();
   });
   return {

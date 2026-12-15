@@ -235,7 +235,6 @@ it.each([
     if (request.stage === "transaction") {
       transaction++;
     }
-    // The first transaction reads the approval; the second commits its decision.
     if (request.stage === "commit" && transaction === 2) {
       if (scenario === "account-disabled") {
         cfg = teamsConfig({
@@ -243,7 +242,6 @@ it.each([
         });
         revokedBeforeCommit = true;
       } else if (scenario === "channel-disabled" || scenario === "account-removed") {
-        // Root approvers must not authorize a named account that no longer exists.
         cfg = teamsConfig({
           enabled: scenario !== "channel-disabled",
           accounts: scenario === "account-removed" ? { sales: accounts.sales } : accounts,
@@ -256,7 +254,6 @@ it.each([
     }
     return admit(request, grant);
   });
-  // Both accounts authorize this actor before submission; only support owns the request.
   await expect(
     msteamsPlugin.approvalCapability?.authorizeActorActionAsync?.({
       cfg,

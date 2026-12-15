@@ -30,7 +30,6 @@ export function createProgressDraftSnapshotState(
           format: snapshot.statusHeadlineFormat,
         }
       : undefined,
-    // Without file identities a transferred total cannot deduplicate later mutations.
     transferredDiffStat: snapshot?.diffStat,
     lines: snapshot ? [...snapshot.lines] : [],
     planSteps: snapshot?.plan,

@@ -10,6 +10,7 @@ import { sessionsResult } from "./session-capability.test-support.ts";
 import type { SessionListScope } from "./session-capability.ts";
 import { createSessionDeletionHarness as createDeletionHarness } from "./session-deletion.test-support.ts";
 import * as sessionKeys from "./session-key.ts";
+import { sessionChanged } from "./session-rpc.test-support.ts";
 
 function createSessionDeletionHarness(...args: Parameters<typeof createDeletionHarness>) {
   const h = createDeletionHarness(...args);
@@ -49,18 +50,16 @@ describe("optimistic session deletion", () => {
     const beta = h.rows()!.find((row) => row.key === h.beta.key);
     const identify = vi.spyOn(sessionKeys, "resolveUiConversationIdentity");
     try {
-      h.emitEvent({
-        type: "event",
-        event: "sessions.changed",
-        payload: {
+      h.emitEvent(
+        sessionChanged({
           sessionKey: h.alpha.key,
           agentId: "main",
           sessionId: h.alpha.sessionId,
           reason: "patch",
           updatedAt: 2,
           label: "Updated alpha",
-        },
-      });
+        }),
+      );
       expect(h.rows()?.find((row) => row.key === h.alpha.key)?.label).toBe("Updated alpha");
       expect(h.rows()?.find((row) => row.key === h.beta.key)).toBe(beta);
       for (const scope of scopes) {
@@ -262,15 +261,13 @@ describe("optimistic session deletion", () => {
     await h.sessions.refresh({ force: true });
     const deletion = h.sessions.delete(h.alpha.key);
     const response = await h.waitForDeleteRequest(h.alpha.key);
-    h.emitEvent({
-      type: "event",
-      event: "sessions.changed",
-      payload: {
+    h.emitEvent(
+      sessionChanged({
         sessionKey: h.alpha.key,
         agentId: "main",
         reason: "delete",
-      },
-    });
+      }),
+    );
     expect(h.sessions.deletionState(h.alpha.key)).toBe("pending");
     expect(facts).toEqual([]);
     response.resolve({ deleted: true });
@@ -589,11 +586,7 @@ describe("optimistic session deletion", () => {
       assertRemoved();
       await h.waitForDeleteRequest(h.alpha.key);
       for (const target of targets) {
-        h.emitEvent({
-          type: "event",
-          event: "sessions.changed",
-          payload: { sessionKey: target.key, reason: "send", ...target },
-        });
+        h.emitEvent(sessionChanged({ sessionKey: target.key, reason: "send", ...target }));
         h.emitEvent({
           type: "event",
           event: "session.message",
