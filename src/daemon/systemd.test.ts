@@ -1789,7 +1789,7 @@ describe("systemd service install and uninstall", () => {
         await fs.symlink(tempDirs.make("shared-units-"), dir, "junction");
       }
       const configHome = namedProfile
-        ? tempDirs.make("xdg-config-")
+        ? tempDirs.make("xdg config-")
         : path.join(env.HOME!, "other config");
       const legacy = path.join(
         kind === "custom" || namedProfile ? path.join(configHome, "systemd/user") : dir,
@@ -1848,7 +1848,7 @@ describe("systemd service install and uninstall", () => {
         }
         if (args.includes("show-environment")) {
           if (namedProfile) {
-            return nativeExit(`XDG_CONFIG_HOME=${JSON.stringify(configHome)}\n`);
+            return nativeExit(`XDG_CONFIG_HOME=$'${configHome}'\n`);
           }
           if (kind === "manager-home") {
             return nativeExit("HOME=/other/home");

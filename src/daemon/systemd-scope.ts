@@ -19,6 +19,7 @@ import {
   resolveNewStateDir,
   resolveStateDir,
 } from "../config/paths.js";
+import { decodeShellText } from "../infra/command-explainer/shell-text.js";
 import { hasErrnoCode, ignoreMissingPath } from "../infra/errno.js";
 import { classifyOpenClawArgv } from "../infra/gateway-process-argv.js";
 import { resolveRequiredHomeDir } from "../infra/home-dir.js";
@@ -74,11 +75,7 @@ import {
   DEFAULT_SYSTEMD_SYSTEM_UNIT_DIRS,
   resolveSystemdUnitLoadPaths,
 } from "./systemd-unit-load-paths.js";
-import {
-  parseSystemdInlineEnvironment,
-  splitSystemdEnvironmentWords,
-  splitSystemdLogicalLines,
-} from "./systemd-unit.js";
+import { parseSystemdInlineEnvironment, splitSystemdLogicalLines } from "./systemd-unit.js";
 
 type SystemdDiscoveryOptions = Pick<
   GatewayServiceReadOptions,
@@ -463,9 +460,8 @@ export async function resolveLegacySystemdUninstallTarget(
     throw new Error(inspectionFailed);
   }
   if (outsideHome) {
-    const [configHome] = splitSystemdEnvironmentWords(
-      manager.stdout.match(/^XDG_CONFIG_HOME=(.*)$/mu)?.[1] ?? "",
-    );
+    const value = manager.stdout.match(/^XDG_CONFIG_HOME=(.*)$/mu)?.[1];
+    const configHome = value && decodeShellText(value, "ansi-c");
     if (!configHome || path.join(configHome, "systemd", "user", unitName) !== unitPath) {
       return retained;
     }
