@@ -1,6 +1,5 @@
 import Foundation
 
-/// Canonical persisted-policy snapshot carried with delayed exec authority.
 public struct OpenClawSystemRunApprovalPolicySnapshot: Codable, Sendable, Equatable {
     public enum RuleSource: String, Codable, Sendable, Hashable {
         case allowAlways = "allow-always"

@@ -29,6 +29,8 @@ export type AgentRunContext = {
   completionSource?: "reply-dispatch";
   sessionEventDelivery?: false;
   sessionEventScheduledOrigin?: true;
+  sessionEventRequesterOrigin?: import("../agents/requester-origin.js").RequesterOrigin;
+  sessionEventRequesterSteerEligible?: true;
   sessionKey?: string;
   agentId?: string;
   replyOrigin?: Readonly<{ channel: string; accountId?: string; to?: string }>;
