@@ -162,6 +162,7 @@ export async function prepareEmbeddedRunAuthPlan(params: {
   const createAuthPreparation = (): PreparedAgentRuntimeAuth => {
     const harness = params.getAgentHarness();
     const sharedNativeLogin =
+      !lockedProfileId &&
       params.nativeModelOwned &&
       harness.authBootstrap === "harness" &&
       harness.modelCatalogProviderIds?.includes(params.provider) &&
