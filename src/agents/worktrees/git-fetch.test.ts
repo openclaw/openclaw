@@ -144,6 +144,20 @@ it.each(["dry-run", "option value"])("does not repair origin for %s", async (mod
   expect((await executeGitCommand(clone, ["cat-file", "-t", tip], { env })).code).not.toBe(0);
 });
 
+it("rejects a successful pinned fetch when repair cannot provide the commit", async () => {
+  const run = processExec.runCommandWithTimeout;
+  vi.spyOn(processExec, "runCommandWithTimeout").mockImplementation((argv, options) =>
+    argv.includes("fetch")
+      ? Promise.resolve(createCommandResult({ code: argv.includes("--stdin") ? 128 : 0 }))
+      : run(argv, options),
+  );
+  await expect(
+    ensureProjectCheckoutCommit({ target: clone, url, commit: tip }, { env }),
+  ).rejects.toThrow("Git fetch did not provide the requested repository commit");
+  expect(await rawRef("refs/heads/retained")).toBe(`${tip}\n`);
+  expect(await ref(linked, "HEAD")).toBe(tip);
+});
+
 it.each([
   "worktree",
   "missing cached default",

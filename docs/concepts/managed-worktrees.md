@@ -727,6 +727,10 @@ limited to 50,000 refs, 4,096 missing tips, and five minutes; healthy fetches do
 not scan repository health. Managed project refresh retains its isolated,
 URL-pinned transport during recovery.
 
+Pinned project fetches also verify that the requested commit is present after
+Git reports success. A commit that still exists only in the commit graph enters
+the same bounded repair path.
+
 Repair may clear empty origin-tracking ref locks on supported local Linux
 filesystems when their unchanged inode timestamps prove they predate the current
 boot by at least one hour. Age alone cannot establish that a native Git lock has

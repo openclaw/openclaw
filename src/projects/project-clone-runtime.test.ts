@@ -328,9 +328,9 @@ it.each(["probe", "fetch", "repair", "uncertain", "auth"] as const)(
       if (phase === "auth") {
         return { ...failedClone, stderr: "Authentication failed" };
       }
-      if (argv.includes("cat-file")) {
+      if (argv.includes("rev-list")) {
         return phase === "probe"
-          ? gitOutput("commit", true)
+          ? gitOutput(pinnedCommit, true)
           : { ...failedClone, stderr: "missing commit" };
       }
       if (argv.includes("fetch")) {

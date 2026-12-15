@@ -594,14 +594,18 @@ export async function ensureProjectCheckoutCommit(
     throw new ProjectCloneError("clone_failed", "The repository commit is invalid.");
   }
   const command = (args: string[]) => runProjectCheckoutGit(input, options, args);
-  // Revision walking can accept a missing tip; inspect the physical object without lazy fetching.
-  const present = await runProjectCheckoutGit(
-    input,
-    options,
-    ["-c", "core.commitGraph=false", "cat-file", "-t", `${input.commit}^{commit}`],
-    { env: { GIT_NO_LAZY_FETCH: "1", GIT_ALLOW_PROTOCOL: "" } },
-  );
-  if (present.code === 0 && present.termination === "exit" && present.stdout.trim() === "commit") {
+  const hasCommit = async () => {
+    const present = await command([
+      "-c",
+      "core.commitGraph=false",
+      "rev-list",
+      "--missing=allow-any",
+      "--no-walk",
+      `${input.commit}^{commit}`,
+    ]);
+    return present.code === 0 && present.termination === "exit" && Boolean(present.stdout.trim());
+  };
+  if (await hasCommit()) {
     return;
   }
   const filter = await readProjectCheckoutFilter(input, options);
@@ -616,9 +620,16 @@ export async function ensureProjectCheckoutCommit(
       input.url,
       input.commit,
     ]);
+  const result = await fetch();
+  // Older Git can report a successful fetch using only a commit-graph entry.
+  const missingTip =
+    result.termination === "exit" && result.code === 0 && !(await hasCommit())
+      ? input.commit
+      : undefined;
   const fetched = await withGitRepositoryRepair({
     cwd: input.target,
-    result: await fetch(),
+    result,
+    missingTip,
     remote: input.url,
     signal: options.signal,
     assertCurrent: options.assertCurrent,
@@ -627,6 +638,12 @@ export async function ensureProjectCheckoutCommit(
   });
   if (fetched.code !== 0 || fetched.termination !== "exit") {
     throw classifyProjectGitFailure(fetched, "fetch", Boolean(options.token), fetched.timeoutMs);
+  }
+  if (missingTip && !(await hasCommit())) {
+    throw new ProjectCloneError(
+      "clone_failed",
+      "Git fetch did not provide the requested repository commit. Retry, or ask the Gateway operator to check projects/clone logs.",
+    );
   }
 }
 

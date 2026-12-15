@@ -35,6 +35,8 @@ type FetchResult = {
 export async function withGitRepositoryRepair<T extends FetchResult>(params: {
   cwd: string;
   result: T;
+  // A caller-observed missing tip after fetch success; corroborated locally before repair writes.
+  missingTip?: string;
   run: RepairCommand;
   retry: () => Promise<T>;
   remote: string;
@@ -47,7 +49,7 @@ export async function withGitRepositoryRepair<T extends FetchResult>(params: {
   const { result } = params;
   if (
     result.termination !== "exit" ||
-    result.code !== 128 ||
+    (result.code !== 128 && !(result.code === 0 && params.missingTip)) ||
     result.cleanup === "uncertain" ||
     result.outputLimitExceeded
   ) {
@@ -55,9 +57,10 @@ export async function withGitRepositoryRepair<T extends FetchResult>(params: {
   }
   const stderr =
     typeof result.stderr === "string" ? result.stderr : Buffer.from(result.stderr).toString("utf8");
-  const missingObject = /^fatal: object ([a-f0-9]{40}(?:[a-f0-9]{24})?) not found$/imu.exec(
-    stderr,
-  )?.[1];
+  const missingObject =
+    result.code === 0
+      ? params.missingTip
+      : /^fatal: object ([a-f0-9]{40}(?:[a-f0-9]{24})?) not found$/imu.exec(stderr)?.[1];
   if (
     !missingObject &&
     !/which is in the commit graph file but not in the object database|trying to write ref '[^']+' with nonexistent object/iu.test(
