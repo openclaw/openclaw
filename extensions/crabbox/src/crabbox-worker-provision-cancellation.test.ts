@@ -65,7 +65,6 @@ it.each([
   if (warm) {
     await captureWarmImage(provider, profile);
     if (phase === "checkpoint inspect") {
-      // Completed captures skip inspection; exercise a persisted pending checkpoint.
       const store = openWarmImageStore();
       const image = store.entries()[0]!;
       store.register(image.key, {
@@ -95,7 +94,6 @@ it.each([
   const provisioningCalls = calls.filter(({ argv }) => argv[1] !== "heartbeat");
   try {
     controller.abort(reason);
-    // Keepalive owns its timer until the held command settles; it is not later setup work.
     await vi.advanceTimersByTimeAsync(0);
     await setImmediate();
     expect(commandSignal?.aborted).toBe(true);
@@ -144,9 +142,7 @@ it("interrupts the real readiness delay before another probe or enrollment", asy
     .catch((error: unknown) => error)
     .finally(settled);
   await inspected.promise;
-  // Let the resolved inspection enter the production timer; no fake timer or injected delay.
   await setImmediate();
-  // Let a broken non-canceling path finish at its next probe instead of leaking a poller.
   ready = true;
   controller.abort();
   try {

@@ -49,7 +49,6 @@ import { inspectAcceptedWorkerWorkspace } from "./worker-environments/workspace-
 import { restoreWorkerWorkspaceHistory } from "./worker-environments/workspace-result-history.js";
 import { workerWorkspaceResultRef } from "./worker-environments/workspace-result-staging.js";
 
-/** The existing Move owner supplies quiescence and result custody; publication shares its exclusion. */
 export function createRepositoryGatewayMovePreparation(options: {
   placements: WorkerSessionPlacementStore;
   environments: Parameters<typeof captureRepositoryDiskCheckpoint>[0]["environments"];
@@ -98,7 +97,6 @@ export function createRepositoryGatewayMovePreparation(options: {
     );
 }
 
-/** Explicit Gateway moves and failed-placement recovery restore only accepted source results. */
 async function materializeSessionRepositoryWorkspaceOnGateway(params: {
   cfg: OpenClawConfig;
   sessionId: string;
@@ -195,9 +193,6 @@ async function retireMaterializedRepositoryDisk(
       assertWorktree();
     };
     assertCurrent();
-    // Move's draining placement excludes reset/switch/turns. The unique repository-named
-    // managed worktree binding is the durable completion receipt of the verified import.
-    // Recovery never reapplies the artifact after that binding, preserving local edits.
     if (
       entry?.sessionId !== params.sessionId ||
       entry.repositoryWorkspaceId ||
@@ -279,13 +274,7 @@ async function materializeCapturedRepositoryWorkspace(
     branch: repository.branch,
     pushRepository: `${remote.owner}/${remote.repo}`,
   };
-  const selected = await readRepositoryGitHubPublicationBranchAsync(branchInput);
-  const published = selected.head;
-  if (selected.unsettled) {
-    throw new Error(
-      "Repository publication is awaiting a GitHub effect observation; retry the Gateway move after publication settles",
-    );
-  }
+  const published = await readRepositoryGitHubPublicationBranchAsync(branchInput);
   const assertOtherOwners = () => {
     params.signal?.throwIfAborted();
     if (preparedRepository.current()?.revision !== repository.revision) {
@@ -445,8 +434,6 @@ async function materializeCapturedRepositoryWorkspace(
     });
   const alignPublication = async () => {
     if (published?.pushed_head_commit) {
-      // Preserve the creation reflog at the pinned base and the accepted working bytes.
-      // The local publisher must append to the cloud push, not make a sibling commit.
       await git(["reset", "--mixed", "--no-refresh", published.pushed_head_commit]);
     }
   };
@@ -470,9 +457,6 @@ async function materializeCapturedRepositoryWorkspace(
         { workspaceId, checkpointRef: snapshot.checkpointRef },
         async (payload) => {
           assertCurrent();
-          // A crash can leave this unbound preparation after its HEAD import but
-          // before session binding. Resume only the exact freshly exported HEAD;
-          // unknown local commits still refuse rather than being reset or discarded.
           if (
             currentHead !== repository.baseCommit &&
             currentHead !== published?.pushed_head_commit &&
@@ -487,8 +471,6 @@ async function materializeCapturedRepositoryWorkspace(
             acceptance: {
               kind: "exact-target",
               verify: async () => {
-                // Recovery restores the accepted checkpoint, including files that
-                // a previous import already installed before session binding.
                 const restored = await inspectAcceptedWorkerWorkspace({
                   ...payload,
                   root,
@@ -502,8 +484,6 @@ async function materializeCapturedRepositoryWorkspace(
               },
             },
             root,
-            // The checkout is unbound until verification. Failed preparation rolls it
-            // back; a crash leaves the immutable checkpoint available for a fresh retry.
             journal: {
               load: async () => undefined,
               begin: async () => assertCurrent(),
@@ -591,8 +571,6 @@ async function materializeCapturedRepositoryWorkspace(
     if (!entry) {
       throw new Error("Session disappeared before repository materialization committed");
     }
-    // Pending publication receipts still own immutable source refs. Session deletion
-    // releases that retained repository row; future turns use the bound local worktree.
   } finally {
     if (!bound) {
       await workspace.rollback?.();

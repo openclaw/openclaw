@@ -14,8 +14,16 @@ import {
   resolveCronAuthenticatedChannelRequester,
 } from "../tools-allow-provenance.js";
 import type { CronJob, CronStoredJob } from "../types.js";
-import { findJobOrThrow, isJobEnabled, isTimeScheduledJob } from "./jobs-scheduling.js";
-import { cronJobMessageActionAuthorityInputsEqual } from "./jobs-tool-policy.js";
+import {
+  findJobOrThrow,
+  isJobEnabled,
+  isRecurringTimeSchedule,
+  isTimeScheduledJob,
+} from "./jobs-scheduling.js";
+import {
+  cronJobMessageActionAuthorityInputsEqual,
+  resolveCronJobRunRevision,
+} from "./jobs-tool-policy.js";
 import {
   discardCommittedJobNotices,
   emit,
@@ -54,7 +62,6 @@ export async function persistUpdatedJob(params: {
     ((previousJob.payload.kind === "script" || nextJob.payload.kind === "script") &&
       !isDeepStrictEqual(previousJob.payload, nextJob.payload));
   const ownerChanged = previousJob.ownerProfileId !== nextJob.ownerProfileId;
-  // A condition edit can replace the first check without changing the polling interval.
   const scheduleChanged =
     (previousJob.trigger?.once === true) !== (nextJob.trigger?.once === true) ||
     !cronSchedulingInputsEqual(previousJob, nextJob) ||
@@ -69,10 +76,22 @@ export async function persistUpdatedJob(params: {
         resolveCronAuthenticatedCallerOrigin(previousJob) ||
         resolveCronAuthenticatedCallerOrigin(nextJob),
       ));
-  if (!isJobEnabled(previousJob) && isJobEnabled(nextJob)) {
-    // Clear any notices left by an older Gateway before this job can receive new ones.
-    await state.deps.discardDeferredSessionEvents?.(nextJob.id);
-  }
+  const disabling =
+    params.jobMutation.kind === "update"
+      ? params.jobMutation.patch.enabled === false
+      : isJobEnabled(previousJob) && !isJobEnabled(nextJob);
+  const keepOverflowForJobCreatedAtMs =
+    !ownerChanged &&
+    !disabling &&
+    !isJobEnabled(previousJob) &&
+    (!isJobEnabled(nextJob) ||
+      (isRecurringTimeSchedule(nextJob.schedule) && !nextJob.trigger?.once))
+      ? previousJob.createdAtMs
+      : undefined;
+  const recovered =
+    !isJobEnabled(previousJob) && isJobEnabled(nextJob)
+      ? await state.deps.discardDeferredSessionEvents?.(nextJob.id, keepOverflowForJobCreatedAtMs)
+      : undefined;
   const previousRevision = resolveCronJobConfigRevision(previousJob);
   await persistCronJobMutation({
     state,
@@ -104,8 +123,9 @@ export async function persistUpdatedJob(params: {
       }
       if (scheduleChanged || ownerChanged) {
         const patch = params.jobMutation.kind === "update" ? params.jobMutation.patch : undefined;
+        const committedJob = findJobOrThrow(state, nextJob.id);
         const oldSource = previousJob.operatorSource?.source;
-        const newSource = nextJob.operatorSource?.source;
+        const newSource = committedJob.operatorSource?.source;
         const intervalOnly =
           !ownerChanged &&
           previousJob.trigger?.once &&
@@ -115,8 +135,6 @@ export async function persistUpdatedJob(params: {
           patch.schedule.anchorMs === undefined &&
           patch.state === undefined &&
           previousJob.state.runningScheduleChangeId === undefined &&
-          // A browser save can attach the first source or reseal the same device for the new schedule.
-          // A replacement or removed source still belongs to the newer edit.
           (!oldSource ||
             isDeepStrictEqual(
               oldSource,
@@ -124,27 +142,17 @@ export async function persistUpdatedJob(params: {
                 ? { ...newSource, sourceRunId: oldSource.sourceRunId }
                 : newSource,
             )) &&
-          resolveCronJobConfigRevision({
-            ...nextJob,
-            schedule: previousJob.schedule,
-            displayName: previousJob.displayName,
-            operatorSource: previousJob.operatorSource,
-          }) === previousRevision;
+          resolveCronJobRunRevision({ ...committedJob, schedule: previousJob.schedule }) ===
+            resolveCronJobRunRevision(previousJob);
         noteActiveCronJobScheduleMutation(
           nextJob.id,
-          intervalOnly
-            ? findJobOrThrow(state, nextJob.id).state.runningScheduleChangeId
-            : undefined,
+          intervalOnly ? committedJob.state.runningScheduleChangeId : undefined,
         );
       }
       try {
         if (ownerChanged) {
           requestActiveCronJobCancellation(nextJob.id, "Cron job ownership transferred.");
-        } else if (
-          params.jobMutation.kind === "update"
-            ? params.jobMutation.patch.enabled === false
-            : isJobEnabled(previousJob) && !isJobEnabled(nextJob)
-        ) {
+        } else if (disabling) {
           requestActiveCronJobCancellation(nextJob.id, "Cron job disabled by operator.");
         }
       } finally {
@@ -166,11 +174,14 @@ export async function persistUpdatedJob(params: {
   const committedJob = findJobOrThrow(state, nextJob.id);
   const toMs = committedJob.state.nextRunAtMs;
   if (ownerChanged || !isJobEnabled(committedJob)) {
-    await discardCommittedJobNotices(state, committedJob.id);
+    await discardCommittedJobNotices(state, committedJob.id, keepOverflowForJobCreatedAtMs);
+  } else if (recovered?.size && toMs !== undefined) {
+    await state.deps.rescheduleDeferredSessionEvents?.(committedJob.id, recovered, toMs);
   } else if (
     isTimeScheduledJob(previousJob) &&
     isTimeScheduledJob(committedJob) &&
-    !isDeepStrictEqual(previousJob.schedule, committedJob.schedule) &&
+    (!isDeepStrictEqual(previousJob.schedule, committedJob.schedule) ||
+      !isDeepStrictEqual(previousJob.pacing, committedJob.pacing)) &&
     toMs !== undefined
   ) {
     const fromMs =
@@ -179,7 +190,7 @@ export async function persistUpdatedJob(params: {
         params.jobMutationSnapshot.nowMs,
         params.jobMutationSnapshot.scheduler?.config.userTimezone,
       ) ?? previousJob.state.nextRunAtMs;
-    if (fromMs !== undefined) {
+    if (fromMs !== undefined && fromMs !== toMs) {
       await state.deps.rescheduleDeferredSessionEvents?.(committedJob.id, fromMs, toMs);
     }
   }

@@ -19,12 +19,9 @@ test(
   { timeout: 30_000 },
   ({ signal }) =>
     fixture.run(async () => {
-      // Minimal Gateway mode intentionally omits worker ownership; this exercises production startup
-      // with no configured cloud profiles, where the core device provider still owns placement.
       process.env.OPENCLAW_TEST_MINIMAL_GATEWAY = "0";
       const harness = await startGatewayServerHarness();
       try {
-        // A Vitest timeout leaves acquisition running; teardown must join and close its late result.
         signal.throwIfAborted();
         await waitForGatewayStartup(harness.port);
         const { ws } = await harness.openClient();
@@ -62,7 +59,6 @@ test("an ordinary token client keeps issuing requests across an unrelated config
   signal,
 }) =>
   fixture.run(async () => {
-    // Config writes must reach the managed reloader, which minimal startup omits.
     process.env.OPENCLAW_TEST_MINIMAL_GATEWAY = "0";
     const token = "policy-currency-fixture-token";
     const gateway = await createGatewaySuiteHarness({

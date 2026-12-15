@@ -1,4 +1,3 @@
-// Direct cold route loads through production HTTP with synthetic Gateway data.
 import { createHash } from "node:crypto";
 import { readFile, writeFile } from "node:fs/promises";
 import { loadavg } from "node:os";
@@ -188,7 +187,6 @@ async function save() {
 }
 let browser: Awaited<ReturnType<typeof chromium.launch>> | undefined;
 try {
-  // Prepare both immutable asset roots before timing; HTTP client caches stay cold.
   if (head) {
     await server.selectBuild(head);
   }
@@ -198,7 +196,6 @@ try {
   });
   for (let pair = 0; pair < pairs; pair++) {
     for (const cell of cells) {
-      // Reverse complete triplets to expose drift; the control always repeats base.
       for (const variant of pair % 2 ? variants.toReversed() : variants) {
         await server.selectBuild(variant.directory);
         const id = `${cell.route}-${cell.viewport}-${cell.theme}-${cell.cpuRate}x-${pair + 1}-${variant.name}`;
@@ -426,8 +423,6 @@ try {
             ),
           };
           if (css) {
-            // Coverage is observed rule use, not dead-CSS or selector deletion authority.
-            // Chromium reports ranges for a rule when any selector matches during boot.
             const filename = `${id}.coverage.json`;
             await writeFile(path.join(output, filename), JSON.stringify(css));
             sample.coverage = {
@@ -463,7 +458,6 @@ try {
               hostLoad,
             }),
           );
-          // Capture after the measured interval; screenshot font/animation settling is not timed.
           if (pair === 0 && cell.cpuRate === cpuRates[0]) {
             await page.locator("openclaw-app").screenshot({
               path: path.join(output, `${id}.png`),

@@ -109,7 +109,6 @@ async function consumeResponse(response: ReturnType<typeof createOpenAIResponses
 }
 
 function runTurnOutsideCollector(run: () => Promise<void>): Promise<void> {
-  // Do not keep the completed caller promise in the collecting test's async frame.
   return new Promise<void>((resolve, reject) => {
     void nextTurn()
       .then(run)
@@ -283,13 +282,11 @@ describe("native OpenAI Responses WebSocket transport", () => {
             ...(failed ? { restoreRequest, degradeCooldownMs: 60_000 } : {}),
           }),
         );
-        // The original client still owns HTTP fallback hooks after socket admission.
         await requestClient.models.list();
       };
       return runWithAiTransportHost(host, () => callers.run(caller, consume));
     };
     try {
-      // Vitest's async matcher retains the rejection until the test finishes.
       for (let index = 0; index < callerCount; index++) {
         await runTurnOutsideCollector(() =>
           failed ? assert.rejects(turn(), /failed after request dispatch/) : turn(),
@@ -299,8 +296,6 @@ describe("native OpenAI Responses WebSocket transport", () => {
         failed ? [] : Array.from({ length: callerCount }, (_, index) => index + 1),
       );
       const control = new WeakRef({ unowned: true });
-      // Keep real cache timers and ALS alive while collecting the completed turn.
-      // Completed SDK promise state can survive the first collection.
       await collectForRetentionCheck("websocket-caller", 2);
       expect(control.deref()).toBeUndefined();
       expect(references.filter((reference) => reference.deref())).toHaveLength(0);

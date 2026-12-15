@@ -41,8 +41,6 @@ function createWizardAccountScope(params: {
 }): { cfg: OpenClawConfig; restore: (cfg: OpenClawConfig) => OpenClawConfig } {
   const accountId = normalizeAccountId(params.accountId);
   const initialChannel = readChannelConfigSection(params.cfg, params.channelKey) ?? {};
-  // An existing accounts map — even empty — makes legacy plugins write account-scoped
-  // while root credentials linger; only a truly absent map may skip promotion.
   if (accountId === DEFAULT_ACCOUNT_ID && initialChannel.accounts === undefined) {
     return { cfg: params.cfg, restore: (cfg) => cfg };
   }
@@ -55,12 +53,8 @@ function createWizardAccountScope(params: {
   const channel = readChannelConfigSection(cfg, params.channelKey) ?? {};
   const previousDefaultAccount = channel.defaultAccount;
 
-  // Some shipped plugins ignore accountId and resolve through defaultAccount.
-  // Scope their callbacks to this wizard run, then restore the operator's default.
   const scopedCfg = writeChannelSection(cfg, params.channelKey, {
     ...channel,
-    // Legacy callbacks use this map to choose account-scoped writes even
-    // when there were no root values to promote into a default account.
     accounts: channel.accounts ?? {},
     defaultAccount: accountId,
   });
@@ -109,7 +103,6 @@ function resolveTextInputKeepMessage(
   currentValue: string,
 ): string {
   if (input.sensitive === true) {
-    // Never pass a configured secret to plugin-owned presentation code.
     return typeof input.keepPrompt === "string"
       ? input.keepPrompt
       : `${input.message} already configured. Keep it?`;
@@ -159,9 +152,6 @@ export function buildChannelSetupWizardAdapterFromSetupWizard(params: {
         : resolveAccountIdForConfigure({ ...accountSelection, label: plugin.meta.label }));
 
       const channel = readChannelConfigSection(cfg, plugin.id) ?? {};
-      // Wizards that explicitly own account selection may use defaultAccount as a
-      // top-level routing label. Only inject temporary scope when generic selection
-      // owns the account or an accounts map proves that scoped storage is in use.
       const shouldScopeAccount =
         wizard.resolveShouldPromptAccountIds === undefined ||
         resolvedShouldPromptAccountIds ||
@@ -213,8 +203,6 @@ export function buildChannelSetupWizardAdapterFromSetupWizard(params: {
           delete credentialValues[key];
         }
       };
-      // Channel-owned contracts own config writes; released legacy adapters remain
-      // supported through the single setup execution compatibility boundary.
       const applyInput = (setupInput: ChannelSetupInput, currentCfg = next) => {
         const setup = resolveChannelSetupExecutionAdapter(plugin);
         if (!setup?.applyAccountConfig) {
@@ -255,8 +243,6 @@ export function buildChannelSetupWizardAdapterFromSetupWizard(params: {
         }
       };
 
-      // The env shortcut is all-or-nothing. Once accepted, skip credential
-      // prompts so the user does not overwrite env-backed setup accidentally.
       if (wizard.envShortcut?.isAvailable(accountContext())) {
         const useEnvShortcut = await prompter.confirm({
           message: wizard.envShortcut.prompt,
@@ -273,8 +259,6 @@ export function buildChannelSetupWizardAdapterFromSetupWizard(params: {
         await showNote(wizard.introNote);
       }
 
-      // Prepare/finalize hooks may derive helper values from credentials.
-      // Keep credentialValues current so later optional steps can reuse them.
       if (wizard.prepare) {
         applyHookResult(await wizard.prepare(hookContext()));
       }
@@ -294,8 +278,6 @@ export function buildChannelSetupWizardAdapterFromSetupWizard(params: {
               })
             : true;
           if (!shouldPrompt) {
-            // A skipped credential can still expose a resolved value for later
-            // text inputs, allowlist resolution, or finalize hooks.
             setCredentialValue(credential.inputKey, resolvedCredentialValue);
             continue;
           }
@@ -381,8 +363,6 @@ export function buildChannelSetupWizardAdapterFromSetupWizard(params: {
             if (currentValue) {
               credentialValues[textInput.inputKey] = currentValue;
               if (textInput.applyCurrentValue) {
-                // Some inputs are derived from existing config but still need
-                // normalization written back before dependent steps run.
                 await applyValue(currentValue);
               }
             }
@@ -457,7 +437,6 @@ export function buildChannelSetupWizardAdapterFromSetupWizard(params: {
             !access.resolveAllowlist ||
             !access.applyAllowlist
           ) {
-            // Open/disabled policies must not reapply stale allowlist entries.
             next = access.setPolicy({ ...accountContext(), policy: accessConfig.policy });
           } else {
             const resolved = await access.resolveAllowlist({
@@ -473,8 +452,6 @@ export function buildChannelSetupWizardAdapterFromSetupWizard(params: {
 
       if (forceAllowFrom && wizard.allowFrom) {
         const allowFrom = wizard.allowFrom;
-        // Allowlist resolution often needs the freshly entered credential, not
-        // only the persisted config, because setup may not have been written yet.
         const credentialInputKey =
           allowFrom.credentialInputKey ??
           wizard.credentials.find((credential) =>

@@ -44,7 +44,6 @@ async function confirmChatNativeRuntimeRecovery(
     if (!ownsSelection()) {
       return false;
     }
-    // Consent is a refusal-only action, not part of ordinary settings or send startup.
     const { confirmNativeRuntimePermissionRecovery } = await retryControlUiImport(
       () => import("./chat-native-runtime-recovery.ts"),
     );

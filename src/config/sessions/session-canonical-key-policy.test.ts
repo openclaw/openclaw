@@ -45,7 +45,6 @@ function fixture(filename = ":memory:") {
   db.exec(`BEGIN; ${OPENCLAW_AGENT_SCHEMA_SQL} COMMIT;`);
   admitSqliteSchema(db);
   const database = { db, agentId: "main" };
-  // Maintenance admission has no physical runtime receipt; it uses the same policy owner.
   assertCanonicalSqliteSessionKeysCurrent(database);
   const read = () => runSqliteReadOperationSync(db, () => readKey(database));
   expect(read()).toBe("main");
@@ -232,7 +231,6 @@ it.each(["tracked", "native", "native-before-begin"] as const)(
       db.exec("UPDATE session_key_contract SET main_key = 'uncommitted'");
       expect(read()).toBe("uncommitted");
       const abort = db.prepare("INSERT INTO policy_abort VALUES (1)");
-      // Direct native stepping models transaction loss outside the tracked mutation wrapper.
       expect(() =>
         mode === "tracked" ? abort.run() : StatementSync.prototype.run.call(abort, {}),
       ).toThrow("policy rollback");

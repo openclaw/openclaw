@@ -125,7 +125,6 @@ it(
       auth: "qa-auth-profile-key",
       recovered: "qa-recovered-profile-key",
     };
-    // The shared auth credential must not become a fallback for the rate-limit proof.
     const rateProviderId = "mock-openai-rate";
     const profileIds = { rate: `${rateProviderId}:rate`, auth: "mock-openai:manual" };
     const requests = { rate: 0, auth: 0, recovered: 0 };
@@ -213,7 +212,6 @@ it(
         } satisfies OpenClawConfig;
         await gateway.state.writeConfig(cfg);
         signal.throwIfAborted();
-        // Exercise retry exhaustion without waiting through the default recovery window.
         await gateway.state.writeJson("agents/rate/agent/settings.json", {
           retry: { provider: { maxRetries: 1 } },
         });
@@ -284,7 +282,6 @@ it(
         };
         const rateStats = await failTurn("rate");
         signal.throwIfAborted();
-        // The synthetic 429 carries no provider timing: record it without a local cooldown.
         expect(rateStats?.lastRateLimitAt).toEqual(expect.any(Number));
         expect(rateStats?.cooldownUntil).toBeUndefined();
         expect(requests.rate).toBe(2);

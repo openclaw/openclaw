@@ -25,7 +25,6 @@ import { setTestPluginRegistry } from "./test-helpers.plugin-registry.js";
 
 installGatewayTestHooks({ scope: "suite" });
 
-// Runs when the production transcript append starts, after the last pre-append caller check.
 const transcriptAppend = vi.hoisted(() => ({ onStart: undefined as (() => void) | undefined }));
 vi.mock("./server-methods/chat-transcript-inject.js", async (importOriginal) => {
   const actual =
@@ -41,7 +40,6 @@ vi.mock("./server-methods/chat-transcript-inject.js", async (importOriginal) => 
   };
 });
 
-// The Team guest shape: a default role bound to visitor-access, viewing others' sessions.
 const roles: GatewayOperatorRolesConfig = {
   default: "guest",
   definitions: {
@@ -111,14 +109,12 @@ test("a guest's plugin RPC sees its visitor grant, owns the session it creates, 
         "visitor-access.probe",
         async ({ client, params, respond }) => {
           const grant = client?.internal?.operatorAccessAuthority?.gatewayAccessGrant ?? null;
-          // Invitation notes are literal: a directive-like token must not change the bytes.
           const text = "Welcome! @Staff invited you. Please test [[audio_as_voice]] replies.";
           const mentions = [{ profileId: staff.id, start: 9, end: 15 }];
           try {
             const sessionKey =
               typeof params.key === "string" ? params.key : `agent:main:dashboard:${randomUUID()}`;
             if (params.describe === true) {
-              // Welcome setup checks that a ready session still exists, as the guest.
               const { session } = await api.runtime.gateway.request<{ session: unknown }>(
                 "sessions.describe",
                 { key: sessionKey, agentId: "main" },
@@ -128,7 +124,6 @@ test("a guest's plugin RPC sees its visitor grant, owns the session it creates, 
               return;
             }
             if (params.create === true) {
-              // A retry after a crash repeats creation against the reserved key.
               await api.runtime.gateway.request("sessions.create", {
                 key: sessionKey,
                 agentId: "main",
@@ -165,7 +160,6 @@ test("a guest's plugin RPC sees its visitor grant, owns the session it creates, 
     const inbox = () =>
       rpcReq<{ items: Array<Record<string, unknown>> }>(staffWs, "mentions.list", {});
     try {
-      // Staff have no visitor grant reference; the guest's handler client carries its grant.
       expect(await probe({ key: "agent:main:main" }, staffWs)).toMatchObject({
         ok: true,
         payload: { grant: null },
@@ -207,7 +201,6 @@ test("a guest's plugin RPC sees its visitor grant, owns the session it creates, 
         { senderProfileId: guest.id, sessionKey, messageId: welcome.payload?.messageId },
       ]);
 
-      // A guest's own welcome session is visible to its plugin RPC until an administrator deletes it.
       const described = await probe({ key: sessionKey, describe: true });
       expect(described.payload, JSON.stringify(described)).toMatchObject({
         session: { key: sessionKey },
@@ -230,7 +223,6 @@ test("a guest's plugin RPC sees its visitor grant, owns the session it creates, 
         payload: { session: null },
       });
 
-      // The seam keeps the caller's own write authority: a guest cannot write staff sessions.
       const staffSession = `agent:main:dashboard:${randomUUID()}`;
       expect(
         (await rpcReq(staffWs, "sessions.create", { key: staffSession, agentId: "main" })).ok,
@@ -239,8 +231,6 @@ test("a guest's plugin RPC sees its visitor grant, owns the session it creates, 
       expect(denied.payload?.error).toContain("Your operator role requires a sandboxed session");
       expect((await history(staffSession)).payload?.messages).toEqual([]);
 
-      // A visitor grant revoked after the append starts does not roll back the
-      // admitted message or its Inbox entry.
       const revokedKey = `agent:main:dashboard:${randomUUID()}`;
       transcriptAppend.onStart = () => {
         transcriptAppend.onStart = undefined;
@@ -250,7 +240,6 @@ test("a guest's plugin RPC sees its visitor grant, owns the session it creates, 
       expect(revoked?.payload?.messageId).toBeUndefined();
       expect(transcriptAppend.onStart).toBeUndefined();
       visitorGrant = new AbortController();
-      // The probe replies before the admitted append settles.
       await expect
         .poll(async () => (await history(revokedKey)).payload?.messages)
         .toMatchObject([

@@ -227,8 +227,6 @@ export function resolveAssistantAttachmentAvailability(
         ),
     )
     .then((availability) => {
-      // Retry can replace a renewal on the same resource. Its aborted or late
-      // completion must not overwrite the new request or reset its retry budget.
       if (resource.pending === pending && isChatMediaResourceCurrent(resource)) {
         if (availability.status === "available") {
           resource.retryAttempted = false;
@@ -293,13 +291,10 @@ export function reportAssistantImageFailure(
     return;
   }
   const resource = observeAssistantAttachment(source, options);
-  // A late image event must not replace a newer metadata denial.
   if (resource.value?.status !== "available") {
     return;
   }
   resetAssistantAttachmentAvailability(resource);
-  // Native IMG errors hide the HTTP status. Never replay a possibly denied or
-  // missing byte request automatically; explicit Retry must recheck admission.
   resource.retryAttempted = true;
   setAssistantAttachmentAvailability(
     resource,
@@ -468,8 +463,6 @@ function scheduleAssistantAttachmentRefresh(
     if (resource.value !== availability) {
       return;
     }
-    // Preserve this generation's retry budget and playable ticket while the
-    // replacement is minted; a checking card would reset native playback.
     notifyChatMediaResourceSubscribers(resource);
   });
 }

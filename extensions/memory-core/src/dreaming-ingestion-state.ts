@@ -64,12 +64,9 @@ export type DailyIngestionState = {
 export type SessionIngestionFileState = {
   mtimeMs: number;
   size: number;
-  /** Canonical hash of the full exported snapshot described by lineCount. */
   contentHash: string;
   lineCount: number;
-  /** IDs observed in the exported snapshot, including lines outside the selection. */
   entryIdsHash?: string;
-  /** Consumption cursor within that snapshot; it may trail lineCount. */
   lastContentLine: number;
   excludedReason?: string;
 };
@@ -216,7 +213,6 @@ export async function writeSessionIngestionState(
   try {
     await Promise.all(writes);
   } finally {
-    // Checkpoint writes must settle before a failed sweep releases its workspace lock.
     await Promise.allSettled(writes);
   }
 }

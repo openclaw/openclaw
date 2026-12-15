@@ -17,12 +17,9 @@ import {
   type TrustedExporterInternalDiagnostics,
 } from "./service.test-helpers.js";
 
-// HTTP scrapes here exercise an authorized operator; the exporter's scope guard is covered by
-// service.http-scope.test.ts.
-vi.mock("openclaw/plugin-sdk/plugin-runtime", () => ({
-  getPluginRuntimeGatewayRequestScope: () => ({
-    client: { connect: { scopes: ["operator.read"] } },
-  }),
+// mock-isolation: scrape metrics with read authority outside a Gateway request.
+vi.mock("openclaw/plugin-sdk/gateway-request-authority", () => ({
+  getGatewayRequestAuthorityV1: () => ({ scopes: ["operator.read"] }),
 }));
 
 const sessionList = {
@@ -583,6 +580,18 @@ openclaw_talk_audio_bytes_sum{brain="agent-consult",event_type="input.audio.delt
     const unsubscribe = vi.fn();
     const outbound = { family: "provider", bytes: 9, chunks: 2, requests: 1 } as const;
     const stopOutbound = vi.fn();
+    const readTurnObjectCensus = vi.fn(() => [
+      {
+        kind: "attempt_context" as const,
+        harness: "codex" as const,
+        trigger: "announce" as const,
+        outcome: "ok" as const,
+        created: 18,
+        finalized: 15,
+        live: 3,
+        liveSettled: 2,
+      },
+    ]);
 
     exporter.service.start({
       config: { diagnostics: { enabled: true } },
@@ -594,6 +603,7 @@ openclaw_talk_audio_bytes_sum{brain="agent-consult",event_type="input.audio.delt
         debug: vi.fn(),
       },
       internalDiagnostics: {
+        readTurnObjectCensus,
         collectOutboundHttpBodyMetrics: () => ({ read: () => [outbound], stop: stopOutbound }),
         emit: (event) => emitted.push(event),
         onEvent: (listener) => {
@@ -608,6 +618,14 @@ openclaw_talk_audio_bytes_sum{brain="agent-consult",event_type="input.audio.delt
     });
 
     expect(listeners).toHaveLength(1);
+    expect(readTurnObjectCensus).not.toHaveBeenCalled();
+    expectMetrics(scrapeMetrics(exporter.handler))(
+      `openclaw_turn_objects_created{harness="codex",kind="attempt_context",outcome="ok",trigger="announce"} 18
+openclaw_turn_objects_finalized{harness="codex",kind="attempt_context",outcome="ok",trigger="announce"} 15
+openclaw_turn_objects_live{harness="codex",kind="attempt_context",outcome="ok",trigger="announce"} 3
+openclaw_turn_objects_live_settled{harness="codex",kind="attempt_context",outcome="ok",trigger="announce"} 2`,
+    );
+    expect(readTurnObjectCensus).toHaveBeenCalledOnce();
     expectDefined(listeners[0], "Prometheus diagnostics listener")(
       {
         ...baseEvent(),
@@ -712,7 +730,6 @@ describe("metrics HTTP handler", () => {
     expect(before).toContain('openclaw_queue_lane_size{lane="main"} 2\n');
     complete(error);
     expect(body.toString()).toBe(error ? before : "");
-    // Releasing a response must leave the store's prepared prefixes intact.
     metrics.record({ type: "queue.lane.enqueue", lane: "main", queueSize: 3 });
     expect(metrics.render()).toContain('openclaw_queue_lane_size{lane="main"} 3\n');
   });

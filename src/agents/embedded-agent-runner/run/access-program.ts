@@ -2,6 +2,7 @@ import { isDeepStrictEqual } from "node:util";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import type { CyberAccessProgram } from "../../../../packages/gateway-protocol/src/schema/sessions-row.js";
 import type { ProviderPlugin } from "../../../plugins/types.js";
+import { recordAccessProgramFallback } from "../../access-program-fallback.js";
 import {
   assertOperatorAccessProgramAllowed,
   readRunOperatorAuthority,
@@ -13,8 +14,13 @@ import { resolveSelectedModelCredential } from "../../model-auth-selected-creden
 import {
   consumesCyberAccessPrograms,
   resolveModelCatalogAccessPrograms,
+  resolveOperatorCompatibleCyberAccessProgram,
 } from "../../model-catalog-access-programs.js";
 import { getPreparedModelFullCatalogAuth } from "../../prepared-model-runtime-auth.js";
+import {
+  isPreparedModelRuntimePublicationSupersededError,
+  PreparedModelRuntimeSupersededBeforeRequestError,
+} from "../../prepared-model-runtime.errors.js";
 import type { AgentRuntimeAuthPlan } from "../../runtime-plan/types.js";
 import type { PreparedEmbeddedAttemptDispatchInput } from "./execution-context.js";
 import type { EmbeddedRunAttemptParams } from "./types.js";
@@ -25,8 +31,6 @@ const accessProgramLabels = {
   daybreak_red: "Daybreak Red",
 } as const;
 
-// OAuth refresh rotates tokens without changing the account that discovery observed.
-// The provider owns account-and-user identity; workspace ids or optional emails are not enough.
 function isSameDiscoveredAccount(
   discovered: AuthProfileCredential | undefined,
   credential: AuthProfileCredential,
@@ -49,17 +53,23 @@ function isSameDiscoveredAccount(
   );
 }
 
-/**
- * Reads the programs the prepared catalog advertises for one attempt's account, model, route,
- * and runtime. Harness-owned auth reads that runtime's native observations.
- */
-async function prepareAttemptAccessPrograms(
+export async function prepareAttemptAccessPrograms(
   attempt: Pick<
     EmbeddedRunAttemptParams,
     "preparedModelRuntime" | "authProfileId" | "authProfileStore" | "provider" | "modelId"
   > & { auth?: AgentRuntimeAuthPlan; runtimeId: string },
   requiredProgram?: CyberAccessProgram,
 ): Promise<() => CyberAccessProgram[] | undefined> {
+  const route = attempt.auth?.modelRoute;
+  if (
+    !consumesCyberAccessPrograms({
+      provider: attempt.provider,
+      runtimeId: attempt.runtimeId,
+      route,
+    })
+  ) {
+    return () => undefined;
+  }
   const runtime = attempt.preparedModelRuntime;
   const profileId = attempt.authProfileId;
   const authStore = attempt.authProfileStore;
@@ -87,10 +97,10 @@ async function prepareAttemptAccessPrograms(
         })
       : undefined;
   const read = () => {
+    if (runtime && !runtime.isCurrent()) {
+      return undefined;
+    }
     const snapshot = runtime?.readFullModelCatalog?.() ?? runtime?.modelCatalog;
-    // Direct discovery belongs to the current prepared runtime generation.
-    // A cold private catalog can reuse shared discovery only for the same account.
-    // A published empty private catalog is authoritative and must not fall back.
     const providerOutcomes =
       selectedCredential?.source === "direct"
         ? (snapshot?.providerOutcomes ?? [])
@@ -122,20 +132,13 @@ async function prepareAttemptAccessPrograms(
         })
       : undefined;
   };
-  const route = attempt.auth?.modelRoute;
   if (
     requiredProgram &&
     runtime?.isCurrent() &&
     account?.isCurrent() !== false &&
     route?.requestTransportOverrides !== "present" &&
-    consumesCyberAccessPrograms({
-      provider: attempt.provider,
-      runtimeId: attempt.runtimeId,
-      route,
-    }) &&
     !read()?.includes(requiredProgram)
   ) {
-    // Discover during preparation only. The final HTTP guard must stay synchronous and live.
     if (selectedCredential?.source === "direct") {
       await runtime.loadFullModelCatalog?.({
         providerIds: [attempt.provider],
@@ -180,10 +183,6 @@ async function prepareAttemptAccessPrograms(
   return read;
 }
 
-/**
- * Programs for one dispatch's Access default, read only for routes that send a program. A saved
- * session choice replaces the default, and a superseded prepared runtime leaves programs unknown.
- */
 export async function readDispatchAccessPrograms(
   input: {
     runInput: Pick<PreparedEmbeddedAttemptDispatchInput["runInput"], "preparedModelRuntime">;
@@ -210,25 +209,30 @@ export async function readDispatchAccessPrograms(
   const auth = runtime.activePreparedAuthPlan;
   const runtimeId = runtime.agentHarness.id;
   if (
-    program !== undefined ||
     !consumesCyberAccessPrograms({ provider, runtimeId, route: auth.modelRoute }) ||
     preparedModelRuntime?.isCurrent() !== true
   ) {
     return undefined;
   }
-  const read = await prepareAttemptAccessPrograms({
-    preparedModelRuntime,
-    authProfileId: runtime.lastProfileId,
-    authProfileStore: input.preparedRuntime.resolveRunAttemptAuthProfileStore(),
-    provider,
-    modelId,
-    auth,
-    runtimeId,
+  const read = await prepareAttemptAccessPrograms(
+    {
+      preparedModelRuntime,
+      authProfileId: runtime.lastProfileId,
+      authProfileStore: input.preparedRuntime.resolveRunAttemptAuthProfileStore(),
+      provider,
+      modelId,
+      auth,
+      runtimeId,
+    },
+    program === "standard" ? undefined : program,
+  ).catch((error: unknown) => {
+    throw isPreparedModelRuntimePublicationSupersededError(error)
+      ? new PreparedModelRuntimeSupersededBeforeRequestError(error)
+      : error;
   });
   return read();
 }
 
-/** Effective Access, including configured defaults, requires current role and account authority. */
 export async function prepareEmbeddedAccessProgramGuard(
   attempt: Pick<
     EmbeddedRunAttemptParams,
@@ -243,29 +247,50 @@ export async function prepareEmbeddedAccessProgramGuard(
   >,
   extraParams?: Record<string, unknown>,
 ): Promise<(() => void) | undefined> {
-  const program =
+  const selected =
     attempt.cyberAccessProgram ?? asOptionalRecord(extraParams?.accessPrograms)?.cyber;
   if (
-    program !== undefined &&
-    program !== "standard" &&
-    program !== "daybreak_blue" &&
-    program !== "daybreak_red"
+    selected !== undefined &&
+    selected !== "standard" &&
+    selected !== "daybreak_blue" &&
+    selected !== "daybreak_red"
   ) {
     throw new Error("Invalid OpenAI cyber access program.");
+  }
+  const readPrograms = await prepareAttemptAccessPrograms(
+    { ...attempt, auth: attempt.runtimePlan?.auth, runtimeId: "openclaw" },
+    selected === "standard" ? undefined : selected,
+  );
+  const initialPrograms = readPrograms();
+  const program = resolveOperatorCompatibleCyberAccessProgram(
+    readRunOperatorAuthority(attempt),
+    initialPrograms,
+    selected,
+  );
+  if (program !== selected && extraParams) {
+    extraParams.accessPrograms = { cyber: program };
+    if (selected !== undefined && program !== undefined) {
+      recordAccessProgramFallback(extraParams, selected, program);
+    }
   }
   const assertRole = () =>
     assertOperatorAccessProgramAllowed(readRunOperatorAuthority(attempt), program);
   assertRole();
-  if (program === undefined || program === "standard") {
+  if (
+    program === undefined ||
+    (program === "standard" &&
+      (initialPrograms === undefined ||
+        initialPrograms.length === 0 ||
+        initialPrograms.includes("standard")))
+  ) {
     return assertRole;
   }
-  const readPrograms = await prepareAttemptAccessPrograms(
-    { ...attempt, auth: attempt.runtimePlan?.auth, runtimeId: "openclaw" },
-    program,
-  );
   const check = () => {
     assertRole();
     const programs = readPrograms();
+    if (program === "standard" && (programs === undefined || programs.length === 0)) {
+      return;
+    }
     if (!programs?.includes(program)) {
       const supported = programs?.map((value) => accessProgramLabels[value]);
       const daybreak = programs?.find((value) => value !== "standard");
@@ -277,7 +302,6 @@ export async function prepareEmbeddedAccessProgramGuard(
           ? `${attempt.modelId} supports ${supported.join(" and ")}${supported.length === 1 ? " only" : ""}. This chat requested ${accessProgramLabels[program]}. ${guidance}`
           : "This Daybreak program is not advertised for the current account, model, and runtime. Turn Daybreak off for this chat or refresh account capabilities.",
         {
-          // A stale session choice says nothing about shared credential health.
           reason: "format",
           provider: attempt.provider,
           model: attempt.modelId,

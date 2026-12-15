@@ -1,4 +1,3 @@
-// TTS integration tests cover host runtime availability behavior.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 describe("tts runtime facade", () => {

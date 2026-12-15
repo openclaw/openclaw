@@ -87,7 +87,6 @@ function browserPanelContent(owner: BrowserPanelPresentation) {
         detach = owner.attach();
       }
     };
-    // Direct Solid hosts settle before their parent inserts them.
     if (owner.inputs.isConnected) {
       connect();
     } else {

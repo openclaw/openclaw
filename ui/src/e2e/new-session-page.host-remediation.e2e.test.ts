@@ -35,7 +35,6 @@ suite.define(() => {
             environments: [
               ...availableDevices("available-device", "Additional computer", 12, true),
               device("paired-device", "Paired device", "available", false),
-              // Keep the phone inventory overflowing independently of composer placement.
               ...availableDevices("additional-device", "Additional device", width === 390 ? 12 : 0),
             ],
           },
@@ -55,7 +54,6 @@ suite.define(() => {
           if (width === 390) {
             await tapRow(row);
           } else {
-            // An unscoped Tab can leave the popover and dismiss it before row.focus().
             await row.focus();
             expect(await row.evaluate((element) => document.activeElement === element)).toBe(true);
             await row.press("Enter");

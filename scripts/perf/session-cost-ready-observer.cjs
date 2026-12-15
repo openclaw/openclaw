@@ -1,4 +1,3 @@
-// Read-only count probe. Omit from latency runs: stack capture adds observer overhead.
 const fs = require("node:fs");
 const path = require("node:path");
 const { syncBuiltinESMExports } = require("node:module");
@@ -21,7 +20,6 @@ if (isMainThread && process.env.SESSION_COST_READY_PROBE) {
       JSON.stringify({ format: "session-cost-ready-probe-v1", pid: process.pid, phases }, null, 2),
     );
   };
-  // Keep completed counts if teardown kills the process before its exit hook.
   setInterval(writeProbe, 1_000).unref();
   const original = globalThis.setTimeout;
   globalThis.setTimeout = new Proxy(original, {

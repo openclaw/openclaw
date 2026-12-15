@@ -8,7 +8,6 @@ import type { AgentMessage } from "../runtime/index.js";
 
 const log = createSubsystemLogger("agents/harness");
 
-/** Runs best-effort after-tool-call hooks for a completed tool invocation. */
 export async function runAgentHarnessAfterToolCallHook(params: {
   toolName: string;
   toolCallId: string;
@@ -23,7 +22,6 @@ export async function runAgentHarnessAfterToolCallHook(params: {
   startedAt?: number;
 }): Promise<void> {
   const adjustedArgs = consumeAdjustedParamsForToolCall(params.toolCallId, params.runId);
-  // Hooks should see adjusted tool params when before_tool_call rewrote them.
   const resolvedArgs =
     adjustedArgs && typeof adjustedArgs === "object"
       ? (adjustedArgs as Record<string, unknown>)
@@ -58,7 +56,6 @@ export async function runAgentHarnessAfterToolCallHook(params: {
   }
 }
 
-/** Runs before-message-write hooks and returns the possibly rewritten message. */
 export function runAgentHarnessBeforeMessageWriteHook(params: {
   message: AgentMessage;
   agentId?: string;
@@ -66,8 +63,6 @@ export function runAgentHarnessBeforeMessageWriteHook(params: {
   prepareAssistantTranscriptMessage?: PrepareAssistantTranscriptMessage;
   skipBeforeMessageWriteHooks?: boolean;
 }): AgentMessage | null {
-  // A hook can mutate the original object or replace it. Only the runtime's
-  // original reply belongs to delivery; newly inserted references remain prose.
   const sourceText =
     params.prepareAssistantTranscriptMessage &&
     params.message.role === "assistant" &&

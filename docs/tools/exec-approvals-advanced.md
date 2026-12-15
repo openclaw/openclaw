@@ -107,6 +107,16 @@ inner executable path instead of the wrapper path. Shell multiplexers
 same way. If a wrapper or multiplexer cannot be safely unwrapped, no allowlist
 entry is persisted automatically.
 
+Package-manager exec forms (`npx`, `npm exec`, `pnpm exec|dlx|node`,
+`yarn exec|dlx`, `bunx`) resolve commands through the project or registry. Their
+allowlist entries therefore match the package manager itself. "Always allow
+here" binds the manager's complete arguments and working directory, so repeating
+the approved command does not prompt again. An entry for `git` does not cover
+`npx git status`; existing inner-command grants require a fresh approval for
+the package-manager command. A manual path-only entry for `npx` grants broad
+access to that package manager. The existing one-shot restrictions for
+`--package`, `-C`, `--workspace`, and inline shell commands still apply.
+
 If you allowlist interpreters like `python3` or `node`, prefer
 `tools.exec.strictInlineEval=true` so inline eval still requires reviewer or
 explicit approval. In strict mode, `allow-always` can still persist benign

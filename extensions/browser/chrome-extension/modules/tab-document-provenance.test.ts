@@ -25,8 +25,6 @@ type TabDocumentProvenance = Pick<TabAccessPolicy, "forwardDocumentEvent" | "nav
   invalidateGroup(group?: { id: number }): void;
 };
 
-// Browser-serialized modules remain plain JavaScript. Keep test-only typing local
-// so direct owner coverage does not alter the packaged resolution topology.
 const { createTabDocumentProvenance } = await vi.importActual<{
   createTabDocumentProvenance: (options: { access: TabDocumentAccess }) => TabDocumentProvenance;
 }>("./tab-document-provenance.js");

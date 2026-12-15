@@ -1,4 +1,3 @@
-// OpenAI web-search minimal assertion tests cover QA Lab native web_search evidence.
 import { spawnSync } from "node:child_process";
 import { writeFileSync } from "node:fs";
 import path from "node:path";
@@ -9,7 +8,6 @@ const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 
 const ASSERTIONS_SCRIPT = "scripts/e2e/lib/openai-web-search-minimal/assertions.mjs";
 const PROMPT = "Return exactly OPENCLAW_SCHEMA_E2E_OK.";
-// Independent synthetic bytes for the Gateway's marked compact-JSON framing.
 const CONTEXT =
   'Conversation info: ⟦openclaw:ctx⟧\n```json\n{"sender":{"id":"test-sender"}}\n```\n\n';
 const FRAMED_PROMPT = `[Mon 2026-09-28 06:00 UTC] ${CONTEXT}${PROMPT}`;

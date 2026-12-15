@@ -4,7 +4,6 @@ import type {
   OpenClawPluginToolContext,
 } from "openclaw/plugin-sdk/core";
 import { createTestPluginApi } from "openclaw/plugin-sdk/plugin-test-api";
-// Whatsapp tests cover agent tools login plugin behavior.
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { startWebLoginWithQr, waitForWebLogin } from "../login-qr-api.js";
 import { registerWhatsAppLoginTool } from "./agent-tools-login.js";
@@ -185,6 +184,7 @@ describe("createWhatsAppLoginTool", () => {
   it.each([
     { label: "explicit start", args: { action: "start" } },
     { label: "omitted action", args: {} },
+    { label: "string force flag", args: { action: "start", force: "true" } },
   ])("passes string timeoutMs through to $label", async ({ args }) => {
     startWebLoginWithQrMock.mockResolvedValueOnce({
       connected: false,

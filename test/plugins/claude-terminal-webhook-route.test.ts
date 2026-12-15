@@ -15,7 +15,6 @@ import {
 } from "../../src/plugins/runtime.js";
 import { withOpenClawTestState } from "../../src/test-utils/openclaw-test-state.js";
 
-// Pairing state is not under test; the node counts as paired so the invoke reaches the policy.
 vi.mock("../../src/infra/device-pairing-node-state.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../src/infra/device-pairing-node-state.js")>()),
   captureNodePairingGeneration: async (nodeId: string) => ({ nodeId, key: `${nodeId}:1` }),
@@ -38,7 +37,6 @@ it("refuses a native terminal start from a webhook route without a requested adm
       },
       plugins: { entries: { anthropic: { enabled: true } } },
     };
-    // The bundled plugin registers its own node-invoke policy through the real loader.
     const registry = await loadOpenClawPluginsAsync({
       config,
       logger: log,

@@ -1,4 +1,3 @@
-/** An opt-in, read-only foreground request while the selected Usage report backfills. */
 import assert from "node:assert/strict";
 import { gatewayOriginScope } from "@openclaw/gateway-client/browser";
 import { generateStoredDeviceIdentity } from "../../src/infra/device-identity-store.ts";
@@ -183,7 +182,6 @@ function overlappingDurations(window: ForegroundHistoryWindow) {
   return durations;
 }
 
-/** Pair by sample and cadence slot. A post-backfill success cannot improve a percentile. */
 export function summarizeForegroundHistory(
   pairs: Array<{ sample: number; base?: ForegroundHistoryWindow; head?: ForegroundHistoryWindow }>,
 ) {
@@ -233,7 +231,6 @@ export function summarizeForegroundHistory(
     coverage,
     base: percentiles(baseLatency),
     head: percentiles(headLatency),
-    // Empty or partial coverage is not permission to infer no regression.
     comparable:
       coverage.length > 0 &&
       coverage.every(

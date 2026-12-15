@@ -122,8 +122,8 @@ You can also write a Template by hand. See
 
 ## Start from someone else's Template
 
-Published Templates live on [ClawHub](/clawhub). Open **ClawHub → Templates**
-to browse and search them. If ClawHub is not pinned, find it in **Pages**. You can also add a Template
+Published Templates live on [ClawHub](/clawhub). Open **Customize → Templates**
+to browse and search them. If Customize is not pinned, find it in **Pages**. You can also add a Template
 from the command line when someone shares its ClawHub reference:
 
 ```bash

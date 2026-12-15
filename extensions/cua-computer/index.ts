@@ -42,8 +42,6 @@ const OBSERVATION_ACTIONS = new Set<ComputerActParams["action"]>([
 ]);
 
 const CuaComputerConfigSchema = z.strictObject({
-  // Keep the shipped daemon setting as a named no-op: strict validation accepts
-  // existing config, but direct SDK commands never receive a binary path.
   driverPath: z.string().optional(),
 });
 
@@ -66,8 +64,6 @@ export default definePluginEntry({
         if (command !== COMPUTER_ACT_COMMAND) {
           throw new Error("unsupported CUA Computer node command");
         }
-        // Node-host owns the exact close envelope. This internal action never enters
-        // the model schema, but it still traverses the same classified policy seam.
         if (isRecord(params) && params.action === "__close_execution") {
           return { level: "ordinary", family: "execution_lifecycle" };
         }
@@ -103,8 +99,6 @@ export default definePluginEntry({
         return await context.invokeNode();
       },
     });
-    // Remote policy must not enable local native control. macOS retains its
-    // app-gated default; Windows/Linux nodes still require plugin enablement.
     if (
       process.platform !== "darwin" &&
       normalizePluginsConfig(api.config.plugins).entries[api.id]?.enabled !== true

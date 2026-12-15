@@ -31,6 +31,7 @@ time. See the [release skill](../../release-openclaw-maintainer/SKILL.md#fast-tr
 
 - Notes committed before fresh full qualification: retain Code SHA as Release SHA, same successful parent/attempt, exact prepared bytes for candidate/publication checks. Required gates/final channel-specific SDK review still apply. Publishers consume sealed acknowledgement; candidate helper retains explicit argument when needed.
 - Notes changed afterward: commit selected entry/permitted record/index updates; optionally run helper with reuse on new Release SHA. Require `policy=split-changelog-release-v1`, `evidenceSha=<code-sha>`, complete `changedPaths`:
+  - The green Code parent must be a direct root (`.evidenceReuse == null`, `.directRoot == true`) and every child’s `sourceParentRunId` must equal that parent’s run ID. A waiver reseal or reuse parent cannot seed this policy. Per-child reuse is exact-target only.
   - Required `CHANGELOG/YYYY.M.PATCH.md`; optional `CHANGELOG.md` and `CHANGELOG/records/YYYY.M.PATCH.md` only.
   - Entry/record additions or modifications; index modifications only. Renames, deletions, other releases, or docs-source edits require fresh product qualification.
   - Historical root-only receipts retain `changelog-only-release-v1`. Reuse product matrix rather than dispatch child lanes; npm preflight/package/install acceptance still test exact Release SHA/new tarballs.

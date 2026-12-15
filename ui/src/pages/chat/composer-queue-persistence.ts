@@ -16,6 +16,7 @@ import {
   type StoredChatOutboxScope,
 } from "../../lib/chat/outbox-store-scope.ts";
 import {
+  addInlineOutboxFailureRuns,
   applyStoredChatOutboxScope,
   notifyStoredChatOutboxChanges,
   readStoredOutboxStore as readStore,
@@ -75,8 +76,6 @@ export function serializeQueueItemForScope(
   }
   const attachments = (item.attachments ?? []).map((attachment) => {
     const { dataUrl: _dataUrl, previewUrl: _previewUrl, ...metadata } = attachment;
-    // A failed migration owns no Blob yet: retain its inline bytes across reload.
-    // Only a payload reference permits removing bytes from the stored queue row.
     if (item.attachmentPayload) {
       return metadata;
     }
@@ -148,10 +147,6 @@ export function admitStoredChatComposerQueueItemResult(
     const migrated = resolvePendingComposerSessions(store, state);
     const storeSessionKey = storedChatOutboxScopeKey(scope);
     const session = store.sessions[storeSessionKey] ?? null;
-    // An edited row and its replacement are one write: the source is retired only
-    // by the write that stores the replacement, so a rejected write leaves the
-    // original queued instead of losing both copies. Filtering before the cap
-    // check also keeps a replacement admissible on a full queue.
     const storedQueue = session?.queue ?? [];
     if (
       replaces &&
@@ -178,6 +173,9 @@ export function admitStoredChatComposerQueueItemResult(
       return "full";
     }
     writeStoredComposerSession(store, storeSessionKey, session, [...queue, serialized]);
+    if (captured.inlineFailureRunIds?.length) {
+      addInlineOutboxFailureRuns(store, storeSessionKey, captured.inlineFailureRunIds);
+    }
     if (captured.awaitingDefaults) {
       store.sessions[storeSessionKey]!.awaitingDefaults = true;
     }
@@ -185,7 +183,6 @@ export function admitStoredChatComposerQueueItemResult(
     const persisted = readStore(storage, target).sessions[storeSessionKey]?.queue?.find(
       (entry) => entry.id === serialized.id,
     );
-    // Verify the captured write before subscribers can change defaults or drain it.
     const admitted = Boolean(persisted && queueItemsEqual(persisted, serialized, scope));
     notifyStoredChatOutboxChanges();
     return admitted ? "admitted" : "storage-failed";
@@ -194,19 +191,12 @@ export function admitStoredChatComposerQueueItemResult(
   }
 }
 
-/**
- * Batch compare-and-set for durable queue rows. A caller passing several rows
- * (a reorder permutation) gets one fresh read, one validation pass over every
- * expected row, one full-document write, and one read-back verification — so
- * the whole set commits or none of it does. A mid-batch storage failure can
- * never leave a permutation half-applied the way a per-row write loop would.
- * A null next row removes it; removing an absent row is a no-op.
- */
 export function updateStoredChatComposerQueueItems(
   state: ChatComposerScope,
   sessionKey: string,
   updates: readonly { expected: ChatQueueItem; next: ChatQueueItem | null }[],
   agentId?: string,
+  discardRejected?: true,
 ): boolean {
   if (updates.length === 0) {
     return true;
@@ -235,11 +225,16 @@ export function updateStoredChatComposerQueueItems(
       if (index < 0 && next === null) {
         continue;
       }
-      // A missing or stale row rejects the whole batch before anything is written.
       if (index < 0 || !queueItemVersionMatches(nextQueue[index]!, expected, scope)) {
         return false;
       }
       if (next === null) {
+        const row = nextQueue[index]!;
+        if (discardRejected && row.sendState === "failed" && row.supersededFailureRunId) {
+          const retired = (store.retiredFailureRuns ??= {});
+          const runId = row.supersededFailureRunId;
+          (retired[storeSessionKey] ??= []).push(runId);
+        }
         nextQueue.splice(index, 1);
       } else {
         const serializedNext = serializeQueueItemForScope(next, scope);

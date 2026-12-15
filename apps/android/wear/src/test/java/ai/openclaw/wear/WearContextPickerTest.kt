@@ -281,6 +281,7 @@ class WearContextPickerTest {
     fun fixture() =
       WearConversationSnapshot(
         gatewayState = WearGatewayState.CONNECTED,
+        activeAgentId = "research-assistant",
         activeSessionId = "watch",
         activeSessionTitle = "Watch research session",
         agents = listOf(WearAgent("research-assistant", "Research assistant", null, true), WearAgent("travel", "Travel assistant", null, false)),

@@ -105,7 +105,6 @@ export function invalidateChatMetadataStore(
     refreshSessionFacts,
   }: Pick<ChatMetadataInvalidation, "commandsChanged" | "refreshSessionFacts"> = {},
 ): void {
-  // Catalog readers share this lifecycle; retire their copies before metadata listeners reload.
   let matchesCatalog: ChatMetadataInvalidation["matchesCatalog"];
   if (catalogInvalidation === "clear") {
     clearModelCatalogCache(client, { requireSnapshot: true });
@@ -133,9 +132,11 @@ export function invalidateChatMetadataForSessionEvent(
 ): void {
   const source = asNullableRecord(payload);
   const changed = readSessionChangedEvent(source);
-  // Deletion publishes its exact key first. The following broad notice refreshes
-  // roster membership and ancestors, not model choices in unrelated chats.
-  if (!changed && source?.reason === "delete") {
+  if (
+    !changed &&
+    (source?.reason === "delete" ||
+      (source?.reason === "cron-bindings-loaded" && source.catalogChanged !== true))
+  ) {
     return;
   }
   const session = asNullableRecord(source?.session);
@@ -158,7 +159,6 @@ export function invalidateChatMetadataForSessionEvent(
     },
     sessionDefaults,
   );
-  // Native owners without a saved-row revision retain lazy activity invalidation.
   if (
     !sessionModelRevision &&
     source?.catalogChanged !== true &&

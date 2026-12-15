@@ -193,7 +193,6 @@ export function createSidebarFullMessageLoader(
       !asOptionalRecord(message["__openclaw"])?.importedFrom &&
       !(message.role === "assistant" && message.stopReason === "error")
     ) {
-      // Imported content and retry-hidden errors can change without a session lifecycle change.
       if (scope.messages.size >= 16) {
         scope.messages.delete(scope.messages.keys().next().value!);
       }

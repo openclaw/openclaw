@@ -63,7 +63,6 @@ function textBlock(id: string, text: string, phase = "final_answer") {
   return { type: "text", text, textSignature: JSON.stringify({ v: 1, id, phase }) };
 }
 
-/** Rendered source links follow the prose; the signature names them so replay can strip them. */
 function citedBlock(id: string, prose: string, sources: string) {
   return {
     type: "text",

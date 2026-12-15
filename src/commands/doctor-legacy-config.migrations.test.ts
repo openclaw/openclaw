@@ -1,4 +1,3 @@
-// Load the shared migration mocks before their production consumers.
 // oxfmt-ignore
 import { mockPluginProviders, useDoctorLegacyConfigFixture } from "./doctor/shared/legacy-config-fixture.test-support.js";
 import { describe, expect, it } from "vitest";
@@ -209,7 +208,6 @@ describe("normalizeCompatibilityConfigValues", () => {
       },
     });
 
-    // No implicit model remains, so the first live fallback becomes the primary.
     expect(result.config.agents?.defaults?.model).toEqual({
       primary: "custom/kept",
       fallbacks: ["openai/gpt-6-astra"],

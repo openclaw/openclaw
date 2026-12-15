@@ -1,17 +1,3 @@
-/**
- * Bounded Codex rollout reader: mixed 8 KiB / 512 KiB synthetic files, repeated
- * changed-file reads (unchanged fingerprints are skipped upstream). Fixture I/O,
- * module loading, and warmup are outside measurement. No Gateway/Team access.
- *
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/codex-catalog-rollouts.ts --mode timing
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/codex-catalog-rollouts.ts --mode allocation
- * Add --module .local/base-rollouts.ts to load a git-show snapshot at its original
- * module URL, preserving relative imports. Alternate base/candidate launch order;
- * compare untraced timing separately from sampled allocation (including dead
- * objects). Defaults: 32 files x 32 passes = 1,024 reader calls per invocation.
- * --files and --passes bound run cost; --mode counts instruments one pass only.
- * This measures the reader owner, not whole-Gateway latency or throughput.
- */
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";

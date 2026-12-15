@@ -27,7 +27,6 @@ function normalizePhoneAllowFromEntries(allowFrom: Array<string | number>): stri
       if (/@g\.us$/i.test(stripped)) {
         return stripped;
       }
-      // WhatsApp LID values are numeric identifiers; test fixtures map them like phone ids.
       const match = stripped.match(/^(\d+)(?:(?::\d+)?@s\.whatsapp\.net|@lid)$/i);
       if (match) {
         return normalizeE164(
@@ -75,8 +74,6 @@ export function installDiscordRegistryHooks() {
     onTestFinished(() => {
       rollbackStagedPluginRegistry(previous);
     });
-    // Stage without retiring the predecessor; roll back after caller cleanup
-    // so its original lifecycle authority survives this temporary fixture.
     stageActivePluginRegistry(createCommandAuthRegistry(), null, "default");
   });
 }

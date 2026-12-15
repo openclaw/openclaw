@@ -355,8 +355,6 @@ it("uses the current account or cloner grant for scheduled writes across warm ca
       expect(restored, JSON.stringify(restored)).toMatchObject({ kind: "completed" });
       expect(handleAction).toHaveBeenCalledTimes(2);
 
-      // Start the same script without any account grant. Only a re-admitted operator
-      // reaches the scheduled writer, even if a previous run warmed this job's runtime.
       const cloner = await recoveryFixture(state.stateDir, profile.id, {
         context: gatewayContext,
         config,
@@ -378,7 +376,6 @@ it("uses the current account or cloner grant for scheduled writes across warm ca
       expect(handoff?.requesterSenderId).toBeUndefined();
       expect(() => handoff?.assertDirectAdapterHandoff?.()).toThrow(/invocation ended/);
 
-      // Both forms existed before copies captured their cloner: missing source, or the manager's source.
       for (const saved of [
         { ...copy, snapshot: undefined },
         { ...copy, clonerId: ensureProfileForEmail("other-cloner@example.test").id },

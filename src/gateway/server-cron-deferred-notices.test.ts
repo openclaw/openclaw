@@ -5,6 +5,8 @@ import { acceptCompactionSuccessor } from "../agents/embedded-agent-runner/compa
 import { captureSessionEventTargetForHost } from "../auto-reply/reply/session-event-handoff.js";
 import { replaceSessionEntrySync } from "../config/sessions/session-accessor.js";
 import { clearCronJobActive, markCronJobActive } from "../cron/active-jobs.js";
+import { resolveCronJobConfigRevision } from "../cron/config-revision.js";
+import { STARTUP_INTERRUPTED_ERROR } from "../cron/execution-error-constants.js";
 import {
   cronTestDeps,
   cronTestInput,
@@ -29,6 +31,15 @@ installRequesterCronAuthorityTestHooks();
 const receiver = { agentId: "main", sessionTarget: `session:${SESSION}` } as const;
 const gateway = () => createGatewayCronTargetResolver(process.env, { warn: vi.fn() });
 
+function noticeStore(jobId: string) {
+  return createCorePluginStateKeyedStore<{ custody?: unknown; [key: string]: unknown }>({
+    ownerId: "core:cron-deferred-notices",
+    namespace: sha256Hex(JSON.stringify([resolveDefaultCronStorePath(process.env), jobId])),
+    retention: "retained",
+    env: process.env,
+  });
+}
+
 async function occurrenceNotices(
   job: ReturnType<typeof cronTestJob>,
   runAtMs: number,
@@ -40,6 +51,7 @@ async function occurrenceNotices(
     cronTestDeps({
       storePath: "unused",
       ...adapter,
+      evaluateCronTrigger: async () => ({ kind: "evaluated", fire: true }),
       resolveSessionEventTarget: adapter.resolveCronTarget,
       runSessionEvent: async ({ sessionPreparation }) => {
         const notices = sessionPreparation!.notices;
@@ -97,6 +109,221 @@ it("delivers a deferred webhook to the unconditional turn after a condition chec
   }
 });
 
+it.each(["keep", "clear"])("delivers on schedule after %s pacing", async (edit) => {
+  const adapter = gateway();
+  const expectedTarget = await captureSessionEventTargetForHost("main", SESSION);
+  const start = Date.parse("2030-01-02T09:00:00Z");
+  const tomorrow = start + 86_400_000;
+  const ready = "R".repeat(1200);
+  const captured = Promise.withResolvers<typeof expectedTarget>();
+  let pendingWake: ReturnType<CronService["wake"]> | undefined;
+  const turns: string[][] = [];
+  let now = start - 1;
+  const cron = new CronService(
+    cronTestDeps({
+      storePath: resolveDefaultCronStorePath(process.env),
+      ...adapter,
+      resolveSessionEventTarget: adapter.resolveCronTarget,
+      nowMs: () => now,
+      runSessionEvent: async ({ sessionPreparation }) => {
+        const notices = sessionPreparation!.notices;
+        turns.push(notices.events.map((event) => event.text));
+        notices.start();
+        if (now === start) {
+          if (edit === "keep") {
+            captured.resolve(expectedTarget);
+            expect(await pendingWake).toEqual({ ok: true });
+            await send(ready);
+            await send(ready);
+            await expect(send("S".repeat(1200))).rejects.toThrow("prompt limit");
+          }
+          return { status: "ok", nextCheck: { delayMs: 300_000 } };
+        }
+        if (now === start + 120_000) {
+          await send("Forced");
+        }
+        return { status: "ok" };
+      },
+    }),
+  );
+  const send = (text: string) =>
+    cron.deferHookWake({
+      agentId: "main",
+      expectedTarget,
+      commitGuard: () => {},
+      hookAction: "wake",
+      text,
+    });
+  try {
+    const job = await cron.add(
+      cronTestInput({
+        ...receiver,
+        pacing: { min: "1m", max: "1h" },
+        schedule: { kind: "cron", expr: "0 9 * * *", tz: "UTC", staggerMs: 0 },
+      }),
+    );
+    if (edit === "keep") {
+      await adapter.deferSessionEvent(ready, job, expectedTarget, () => {}, tomorrow, {
+        revision: resolveCronJobConfigRevision(job),
+        assertCurrent() {},
+        onOutcome() {},
+      });
+      resetSystemEventsForTest();
+      pendingWake = cron.wake({
+        mode: "next-heartbeat",
+        text: "During capture",
+        expectedTarget,
+        captureWakeTarget: () => captured.promise,
+      });
+    }
+    now = start;
+    await cron.run(job.id, "due");
+    if (edit === "clear") {
+      now += 60_000;
+      await send("Ready");
+      now += 60_000;
+      await cron.update(job.id, { pacing: null });
+      now = start + 360_000;
+      await cron.run(job.id, "force");
+    } else {
+      now += 120_000;
+      await cron.run(job.id, "force");
+      now += 180_000;
+      await cron.run(job.id, "due");
+    }
+    now = tomorrow;
+    await cron.run(job.id, "due");
+    expect(turns).toEqual(
+      edit === "clear"
+        ? [[], [], ["Ready"]]
+        : [[], [], ["During capture", ready, "Forced"], [ready]],
+    );
+  } finally {
+    cron.stop();
+  }
+});
+
+it("drains accepted notices in order when their combined text no longer fits one check", async () => {
+  const adapter = gateway();
+  const job = cronTestJob({ ...receiver, id: "converged" });
+  const older = "a".repeat(1200);
+  const newer = "b".repeat(1200);
+  await adapter.deferSessionEvent(older, job, undefined, () => {}, 200);
+  await adapter.deferSessionEvent(newer, job, undefined, () => {}, 100);
+  await adapter.rescheduleDeferredSessionEvents(job.id, 100, 200);
+  resetSystemEventsForTest();
+  const trigger = { script: "return { fire: true };", once: true };
+  for (const receiverJob of [
+    { ...job, schedule: { kind: "at", at: new Date(200).toISOString() } },
+    { ...job, trigger },
+    { ...job, schedule: { kind: "cron", expr: "0 9 * * *" }, trigger },
+  ] as const) {
+    await expect(occurrenceNotices(receiverJob, 200)).rejects.toThrow("prompt limit");
+    resetSystemEventsForTest();
+  }
+  expect(await occurrenceNotices(job, 200)).toEqual([older]);
+  expect(await occurrenceNotices(job, 300)).toEqual([newer]);
+  expect(await occurrenceNotices(job, 400)).toEqual([]);
+});
+
+it.each(["keep", "delete", "disable"])(
+  "handles overdue overflow after a one-shot is corrected (%s)",
+  async (mode) => {
+    const adapter = gateway();
+    const start = Date.parse("2030-01-02T09:00:00Z");
+    const day = 86_400_000;
+    const schedule = { kind: "cron" as const, expr: "0 9 * * *", tz: "UTC", staggerMs: 0 };
+    let now = start - 1;
+    const turns: string[][] = [];
+    const cron = new CronService(
+      cronTestDeps({
+        storePath: resolveDefaultCronStorePath(process.env),
+        ...adapter,
+        nowMs: () => now,
+        resolveSessionEventTarget: adapter.resolveCronTarget,
+        runSessionEvent: async ({ sessionPreparation }) => {
+          const { notices } = sessionPreparation!;
+          turns.push(notices.events.map(({ text }) => text));
+          notices.start();
+          return { status: "ok" };
+        },
+      }),
+    );
+    try {
+      const job = await cron.add(
+        cronTestInput({ ...receiver, schedule, delivery: { mode: "none" } }),
+      );
+      const a = "a".repeat(1200);
+      const b = "b".repeat(1200);
+      await adapter.deferSessionEvent(a, job, undefined, () => {}, start + day);
+      await adapter.deferSessionEvent(b, job, undefined, () => {}, start);
+      await adapter.deferSessionEvent("future", job, undefined, () => {}, start + 2 * day);
+      await cron.update(job.id, {
+        schedule: { kind: "at", at: new Date(start + 900_000).toISOString() },
+        deleteAfterRun: mode === "delete",
+      });
+      now = start + day + 60_000;
+      await cron.run(job.id, "due");
+      expect(turns).toEqual([[a]]);
+      expect(cron.getJob(job.id)).toMatchObject({ enabled: false, state: { lastRunStatus: "ok" } });
+      resetSystemEventsForTest();
+      if (mode === "disable") {
+        await cron.update(job.id, { enabled: false });
+      } else if (mode === "delete") {
+        await cron.update(job.id, { name: "Updated reminder" });
+        await cron.update(job.id, { schedule });
+      } else {
+        now += 60_000;
+        await cron.run(job.id, "force");
+        expect(turns.pop()).toEqual([]);
+      }
+      await cron.update(job.id, { schedule, enabled: true });
+      await cron.run(job.id, "force");
+      now = start + 2 * day;
+      await cron.run(job.id, "due");
+      now += day;
+      await cron.run(job.id, "due");
+      expect(turns).toEqual([[a], [], mode === "disable" ? [] : [b], []]);
+    } finally {
+      cron.stop();
+    }
+  },
+);
+
+it("keeps overflow ahead of later notices still in the live queue", async () => {
+  const adapter = gateway();
+  const job = cronTestJob({ ...receiver, id: "overflow-order" });
+  const a = "a".repeat(1200);
+  const b = "b".repeat(1200);
+  const c = "c".repeat(1200);
+  await adapter.deferSessionEvent(a, job, undefined, () => {}, 100);
+  await adapter.deferSessionEvent(b, job, undefined, () => {}, 200);
+  await adapter.deferSessionEvent(c, job, undefined, () => {}, 300);
+  expect(await occurrenceNotices(job, 250, true, adapter)).toEqual([a]);
+  expect(await occurrenceNotices(job, 300, true, adapter)).toEqual([b]);
+  expect(await occurrenceNotices(job, 400, true, adapter)).toEqual([c]);
+});
+
+it("recovers only the overflow when adoption cleanup was interrupted", async () => {
+  const adapter = gateway();
+  const job = cronTestJob({ ...receiver, id: "interrupted" });
+  const older = "a".repeat(1200);
+  const newer = "b".repeat(1200);
+  await adapter.deferSessionEvent(older, job, undefined, () => {}, 100);
+  await adapter.deferSessionEvent(newer, job, undefined, () => {}, 200);
+  const operations = await import("../plugin-state/plugin-state-operation.js");
+  const store = noticeStore(job.id);
+  {
+    using _ = vi.spyOn(operations, "deletePluginStateKeys").mockRejectedValue(new Error("busy"));
+    expect(await occurrenceNotices(job, 250)).toEqual([older]);
+    expect(await store.count()).toBe(2);
+  }
+  resetSystemEventsForTest();
+  job.state.lastError = STARTUP_INTERRUPTED_ERROR;
+  expect(await occurrenceNotices(job, 300)).toEqual([newer]);
+  expect(await store.count()).toBe(0);
+});
+
 it("retains the notice until adoption, not preparation, and never replays it after restart", async () => {
   const job = cronTestJob({ ...receiver, id: "all-day-reminder" });
   const slot = Date.now() + 60_000;
@@ -123,7 +350,6 @@ it("retains the notice until adoption, not preparation, and never replays it aft
     },
   });
   expect(successor.entry.sessionId).toBe(successorId);
-  // Each restart loses the live queue and creates a new Gateway adapter.
   for (const [offset, start, expected] of [
     [-1, false, []],
     [0, false, ["Bring the umbrella"]],
@@ -135,6 +361,56 @@ it("retains the notice until adoption, not preparation, and never replays it aft
     expect(await occurrenceNotices(job, runningAtMs, start)).toEqual(expected);
   }
 });
+
+it.each(["every", "cron", "at"] as const)(
+  "warns only on the switch to a single %s run with a waiting webhook",
+  async (kind) => {
+    const adapter = gateway();
+    const cron = new CronService(
+      cronTestDeps({
+        storePath: resolveDefaultCronStorePath(process.env),
+        ...adapter,
+        resolveSessionEventTarget: adapter.resolveCronTarget,
+      }),
+    );
+    try {
+      const schedule =
+        kind === "cron"
+          ? { kind: "cron" as const, expr: "0 9 * * *", tz: "UTC" }
+          : { kind: "every" as const, everyMs: 120_000 };
+      const job = await cron.add(cronTestInput({ ...receiver, schedule }));
+      const once =
+        kind === "at"
+          ? { schedule: { kind: "at" as const, at: new Date(Date.now() + 60_000).toISOString() } }
+          : { trigger: { script: "return { fire: true };", once: true } };
+      expect(
+        await cron.deferHookWake({
+          agentId: "main",
+          hookAction: "wake",
+          text: "Bring the umbrella",
+          expectedTarget: await captureSessionEventTargetForHost("main", SESSION),
+          commitGuard() {},
+        }),
+      ).toMatchObject({ eventOutcome: "queued" });
+      expect(await cron.update(job.id, { name: "Weather" })).not.toHaveProperty("warning");
+      resetSystemEventsForTest();
+      const edited = await cron.update(job.id, once);
+      expect(edited).toHaveProperty("warning", expect.stringContaining("waiting webhook notices"));
+      if (kind === "every") {
+        expect(edited.state.nextRunAtMs).toBeLessThan(job.state.nextRunAtMs!);
+        expect(await occurrenceNotices(edited, edited.state.nextRunAtMs!, false, adapter)).toEqual(
+          [],
+        );
+      }
+      expect(cron.getJob(job.id)).not.toHaveProperty("warning");
+      expect(await cron.update(job.id, { name: "Forecast" })).not.toHaveProperty("warning");
+      const empty = await cron.add(cronTestInput({ ...receiver, schedule }));
+      expect(await cron.update(empty.id, once)).not.toHaveProperty("warning");
+    } finally {
+      cron.stop();
+    }
+  },
+);
 
 const scheduleEdits = [
   ["at", "at"],
@@ -218,6 +494,47 @@ it("delivers a notice queued during an hourly run to its rescheduled one-shot", 
   }
 });
 
+it("keeps an accepted notice with a once watcher's running occurrence after a schedule edit", async () => {
+  const adapter = gateway();
+  const slot = Date.parse("2030-01-02T12:00:00Z");
+  let now = slot - 1;
+  const cron = new CronService(
+    cronTestDeps({
+      storePath: resolveDefaultCronStorePath(process.env),
+      ...adapter,
+      resolveSessionEventTarget: adapter.resolveCronTarget,
+      nowMs: () => now,
+    }),
+  );
+  const job = await cron.add(
+    cronTestInput({
+      ...receiver,
+      schedule: { kind: "cron", expr: "0 * * * *", tz: "UTC", staggerMs: 0 },
+      trigger: { script: "return { fire: true };", once: true },
+    }),
+  );
+  await cron.deferHookWake({
+    hookAction: "agent",
+    agentId: "main",
+    text: "Bring the umbrella",
+    expectedTarget: await captureSessionEventTargetForHost("main", SESSION),
+    commitGuard: () => {},
+  });
+  const marker = markCronJobActive(job.id);
+  try {
+    now = slot;
+    const edited = await cron.update(job.id, {
+      schedule: { kind: "cron", expr: "5 * * * *", tz: "UTC", staggerMs: 0 },
+    });
+    expect(await occurrenceNotices({ ...edited, trigger: undefined }, slot, true, adapter)).toEqual(
+      ["Bring the umbrella"],
+    );
+  } finally {
+    clearCronJobActive(job.id, marker);
+    cron.stop();
+  }
+});
+
 it.each(["disable", "remove", "replace conversation"] as const)(
   "does not deliver a retired notice: %s",
   async (action) => {
@@ -254,12 +571,7 @@ it.each([false, true])("refuses a historical notice across compaction: %s", asyn
   const job = cronTestJob({ ...receiver, id: "historical-reminder" });
   const slot = Date.now() + 60_000;
   await gateway().deferSessionEvent("Old saved request", job, undefined, () => {}, slot);
-  const store = createCorePluginStateKeyedStore<{ custody?: unknown; [key: string]: unknown }>({
-    ownerId: "core:cron-deferred-notices",
-    namespace: sha256Hex(JSON.stringify([resolveDefaultCronStorePath(process.env), job.id])),
-    retention: "retained",
-    env: process.env,
-  });
+  const store = noticeStore(job.id);
   const rows = await store.entries();
   expect(rows).toHaveLength(1);
   const { key, value } = rows[0]!;

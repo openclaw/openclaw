@@ -1,4 +1,3 @@
-// SSH-verified node pairing policy and verifier tests.
 import crypto from "node:crypto";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";

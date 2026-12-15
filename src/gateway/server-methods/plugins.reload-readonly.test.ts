@@ -56,7 +56,6 @@ it.each([
           agents: { entries: { main: { workspace: state.workspaceDir } } },
           plugins: { allow: [pluginId], load: { paths: [rootDir] } },
         };
-        // A read-only root include is a supported runtime config, even though install writes cannot own it.
         const includedPath = state.statePath("deployment.json");
         await fs.writeFile(includedPath, JSON.stringify(config));
         await state.writeConfig({ $include: includedPath });

@@ -10,7 +10,6 @@ import {
 } from "../test-utils/openclaw-test-state.js";
 import { collectInstalledSkillsCodeSafetyFindings } from "./audit.deep.runtime.js";
 
-// The skill-workshop plugin's manifest `agentSkillsDir`.
 const resolveWorkshopSkillsDir = (config: OpenClawConfig, agentId: string) =>
   resolveAgentSkillsRoot({ config, agentId, dirName: "workshop-skills" });
 

@@ -12,7 +12,6 @@ import { readDatabase } from "./observations.mjs";
 const read = (file) => JSON.parse(fs.readFileSync(file, "utf8"));
 const write = (file, value) => fs.writeFileSync(file, `${JSON.stringify(value, null, 2)}\n`);
 
-// First conversion may attach forwarding metadata, but must not replace serving bytes.
 function packageDigest(root) {
   const hash = createHash("sha256");
   const visit = (relative) => {
@@ -90,7 +89,7 @@ export function assertPreparedFirstHop(before, run, expectedVersion, trial) {
   );
 }
 
-export async function waitForUpdateActivation(stateDir, runId) {
+export async function waitForUpdateActivation(stateDir, runId, settledFile) {
   const database = path.join(stateDir, "state/openclaw.sqlite");
   const trialPath = path.join(stateDir, "git-install/releases/.trial");
   for (const deadline = Date.now() + 12 * 60_000; Date.now() < deadline;) {
@@ -100,10 +99,17 @@ export async function waitForUpdateActivation(stateDir, runId) {
     }
     const receipt = readDatabase(database, (db) =>
       db
-        .prepare("SELECT run_id AS runId, phase, status FROM update_runs WHERE run_id = ?")
+        .prepare("SELECT run_id AS runId, phase, status, reason FROM update_runs WHERE run_id = ?")
         .get(runId),
     );
     if (receipt && receipt.status !== "running") {
+      if (settledFile) {
+        try {
+          write(settledFile, receipt);
+        } catch (error) {
+          console.error(`Could not capture terminal update receipt: ${String(error)}`);
+        }
+      }
       assertTerminalUpdateReceipt(receipt, "succeeded");
       return;
     }
@@ -133,7 +139,7 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
     fs.copyFileSync(trial, args[4]);
     assertPreparedFirstHop(read(args[0]), read(args[1]), args[2], read(args[4]));
   } else if (command === "wait") {
-    await waitForUpdateActivation(args[1], read(args[0]).runId);
+    await waitForUpdateActivation(args[1], read(args[0]).runId, `${args[0]}.settled`);
   } else if (command === "activated") {
     const prepared = read(args[0]);
     const candidate = read(args[3]);

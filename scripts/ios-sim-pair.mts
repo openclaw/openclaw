@@ -1,9 +1,4 @@
 #!/usr/bin/env node
-// Pairs a fresh iPhone simulator with an isolated local Gateway through the real onboarding UI.
-// Usage: pnpm ios:sim:pair [--profile ios-sim] [--app <OpenClaw.app>]
-// The port comes from the profile's gateway.port. IOS_SIM reuses a simulator by name or UDID;
-// otherwise a new "iPhone 17" is created and deleted again if pairing fails.
-// Prints the simulator UDID on the last line. Requires mobilebuildmcp and a running Gateway.
 import { spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import net from "node:net";
@@ -37,7 +32,6 @@ function fail(message: string): never {
   process.exit(1);
 }
 
-// `quiet` keeps child output out of the failure message when argv or the screen holds a secret.
 function run(command: string, args: string[], options: { quiet?: boolean } = {}): string {
   const result = spawnSync(command, args, {
     cwd: repoRoot,
@@ -51,7 +45,6 @@ function run(command: string, args: string[], options: { quiet?: boolean } = {})
   return result.stdout;
 }
 
-// The built CLI runs as is; run-node refuses to rebuild while a Gateway runs from the same build.
 function openclaw(args: string[], options: { quiet?: boolean } = {}): string {
   return run("node", ["openclaw.mjs", "--profile", profile, ...args], options).trim();
 }
@@ -66,7 +59,6 @@ function gatewayListening(port: number): Promise<boolean> {
   });
 }
 
-// A Gateway that was just started can open its port a few seconds after the process is up.
 async function waitForGateway(port: number): Promise<boolean> {
   for (let attempt = 0; attempt < 30; attempt += 1) {
     if (await gatewayListening(port)) {
@@ -96,7 +88,6 @@ function simulatorUdid(): string {
   );
 }
 
-// Preflight before creating anything.
 if (spawnSync("mobilebuildmcp", ["--version"]).status !== 0) {
   fail("mobilebuildmcp is not installed; see Setup in .agents/skills/ios-e2e/SKILL.md.");
 }
@@ -118,8 +109,6 @@ if (!(await waitForGateway(port))) {
       `node scripts/run-node.mjs --profile ${profile} gateway --bind loopback`,
   );
 }
-// The setup code carries a short-lived bootstrap token; it stays out of output, including
-// failure messages of the commands that receive it.
 const setupCode = openclaw(["qr", "--setup-code-only", "--url", `ws://127.0.0.1:${port}`], {
   quiet: true,
 })
@@ -135,15 +124,12 @@ run("xcrun", ["simctl", "install", udid, app]);
 
 const ui = (args: string[], options: { quiet?: boolean } = {}) =>
   run("mobilebuildmcp", ["ui-automation", ...args, "--simulator-id", udid], options);
-// Snapshot rows read `ref|action|role|label|value|id`; screens behind a sheet are listed too,
-// so match on the label or id and take the last (frontmost) match.
 function ref(pattern: RegExp): string {
   const rows = ui(["snapshot-ui", "--style", "minimal"]).split("\n");
   const row = rows.findLast((line) => pattern.test(line));
   return row?.split("|")[0]?.trim() || fail(`no element matches ${pattern} on screen.`);
 }
 const tap = (pattern: RegExp) => ui(["tap", "--element-ref", ref(pattern)]);
-// The MobileBuildMCP daemon ends any request after 30 s, so each wait stays below that.
 const waitFor = (selector: string[], options: { quiet?: boolean } = {}) =>
   ui(["wait-for-ui", "--predicate", "exists", ...selector, "--timeout-ms", "25000"], options);
 
@@ -160,8 +146,6 @@ function tapOnboardingButton(label: string) {
   };
   let button = readButton();
   if (!button.actions.includes("tap")) {
-    // MobileBuildMCP 2.7.1 bundles AXe 1.8. Its swipe can exit successfully on the Duo
-    // without moving the UI. AXe's scroll-until uses the active display and hit-tests the label.
     const axe = process.env.MOBILEBUILDMCP_AXE_PATH || "axe";
     const help = spawnSync(axe, ["gesture", "--help"], { encoding: "utf8" });
     if (help.status !== 0 || !help.stdout.includes("--until-label")) {
@@ -192,7 +176,6 @@ run("xcrun", [
   udid,
   bundleId,
   "--openclaw-reset-onboarding",
-  // The selectors below match English labels; a reused simulator may run another language.
   "-AppleLanguages",
   "(en)",
   "-AppleLocale",
@@ -202,7 +185,6 @@ tapOnboardingButton("Continue");
 tapOnboardingButton("Connect Manually");
 ui(["type-text", "--element-ref", ref(/Enter setup code/), "--text", setupCode], { quiet: true });
 tap(/\|Apply\|/);
-// Only the success screen shows this button. The setup code is still on screen until then.
 tapOnboardingButton("Go to Chat");
 waitFor(["--identifier", "chat-message-input"]);
 createdUdid = undefined;

@@ -23,7 +23,6 @@ export function createSdkHost(root: string, identity: string) {
   return root;
 }
 
-// Keep artifacts alive through the assertion, then release them before their owning caches.
 export function captureResources() {
   const artifacts: Array<Pick<Artifact, "disposeAsync">> = [];
   const caches: Cache[] = [];

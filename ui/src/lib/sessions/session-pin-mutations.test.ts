@@ -274,7 +274,6 @@ describe("session pin mutations", () => {
       },
       "sessions.list": (raw) => {
         const params = raw as { archived?: unknown };
-        // No primary baseline: only the all-filtered sidebar holds this row.
         return sessionsResult(
           params?.archived === "all"
             ? [bareRow(key, { updatedAt: 1, pinned: true, pinnedAt: 7 })]

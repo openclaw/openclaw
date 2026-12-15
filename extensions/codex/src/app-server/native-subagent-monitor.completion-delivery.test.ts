@@ -397,7 +397,6 @@ describe("Codex native close admission", () => {
       });
       await completions.settle();
       expect(runtime.deliverAgentHarnessCompletion).not.toHaveBeenCalled();
-      // Native close reports the child's previous status, not the close outcome.
       await client.closeAgent({ method: "item/completed", previousStatus: "running" });
       expect(forget).toHaveBeenCalledOnce();
       await parent.unregister();

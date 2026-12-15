@@ -6,14 +6,27 @@ import {
   type ExecFileSyncOptionsWithStringEncoding,
 } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
-import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
-import { pathToFileURL } from "node:url";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { isDeepStrictEqual } from "node:util";
 import { parse as parseYaml } from "yaml";
 import { isRecord as isJsonRecord } from "../packages/normalization-core/src/record-coerce.ts";
 import { checkCandidateNotesCoverage } from "./check-release-notes-range.mts";
+import {
+  buildFullReleaseCandidateRequest,
+  type FullReleaseCandidateRequest,
+  validateFullReleaseCandidateBinding,
+} from "./full-release-candidate-contract.mjs";
 import {
   decodePublicationDispatchEnvelope,
   dispatchEnvelopeFromInputs,
@@ -29,6 +42,7 @@ import {
   formatReleaseStateOutcome,
   isReleaseGhArtifactMissingError,
   MAX_RELEASE_ARTIFACT_BYTES,
+  resolveReleaseQualificationScope,
   validateReleaseStateArtifact,
 } from "./full-release-validation-policy.mjs";
 import { inspectActionsArtifactZipWithPolicy } from "./lib/actions-artifact-archive.mjs";
@@ -50,7 +64,10 @@ import {
   type DispatchRecord,
   type QualificationAdmissionDispatch,
 } from "./lib/full-release-dispatch-request.mts";
-import { execPlainGh } from "./lib/plain-gh.mjs";
+import { manifestContextFromEnvironment } from "./lib/full-release-manifest.mjs";
+import { npmPreparationJobName } from "./lib/full-release-publication-inputs.mjs";
+import { resolveNpmJsonString } from "./lib/npm-json-output.mts";
+import { execPlainGh, plainGhAuthenticatedEnv } from "./lib/plain-gh.mjs";
 import {
   validateCandidateChangelog,
   validateCandidateChangelogSource,
@@ -72,6 +89,7 @@ import {
   revalidateQualificationAdmissionAuthority,
   type QualificationAdmission,
 } from "./release-qualification-admission.mjs";
+import { MACOS_INFO_PLIST } from "./release-version.ts";
 
 export { dispatchInputsDigest } from "./lib/full-release-dispatch-request.mts";
 
@@ -89,7 +107,6 @@ export const FULL_RELEASE_WAIT_TIMEOUT_MINUTES = 720;
 const FULL_RELEASE_GITHUB_POLL_INTERVAL_MS = 2 * 60_000;
 const FULL_RELEASE_PROGRESS_INTERVAL_MS = 15 * 60_000;
 const FULL_RELEASE_RUN_DISCOVERY_DELAYS_MS = [30_000, 60_000, 120_000];
-// A run can wait in the runner queue before its first job uploads the witness.
 const FULL_RELEASE_WITNESS_QUEUE_WAIT_MS = 3 * 60 * 60_000;
 const ACTIVE_RUN_STATUSES = new Set(["requested", "queued", "pending", "waiting", "in_progress"]);
 const RELEASE_DECISION_FILE = "full-release-decision.json";
@@ -98,8 +115,6 @@ const ADMISSION_WORKFLOW = "openclaw-release-prepare.yml";
 const WITNESS_KIND = "openclaw.full-release-dispatch-inputs/v1";
 const WITNESS_FILE = "dispatch-inputs.json";
 const MAX_WITNESS_ARCHIVE_BYTES = 256 * 1024;
-// Extended-stable candidates trail main by tens of thousands of paths; the
-// tooling-lag diff alone exceeds execFileSync's 1 MiB default.
 const MAX_LOCAL_COMMAND_OUTPUT_BYTES = 256 * 1024 * 1024;
 const RUN_PAGE_SIZE = 20;
 const MAX_RUN_PAGES = 5;
@@ -252,7 +267,9 @@ watches the parent run, independently verifies admitted frozen coverage and exac
 child/artifact identities using P, then deletes the temporary
 workflow ref by default. --keep-branch retains that ref. Exact-target and changelog-only Release SHA
 evidence reuse stay enabled; pass -f reuse_evidence=false to force a fresh
-run. Child workflows collect independent failures by default; pass
+run. --dry-run looks up prior parent evidence without dispatching; any match
+is provisional until P authenticates the new admission. Child workflows collect
+independent failures by default; pass
 -f fail_fast=true to cancel only an exact still-active child after Release
 Decision identifies a blocking failure for that child. The release
 branch accepts its final package version or a matching beta prerelease.
@@ -567,7 +584,6 @@ export function parseArgs(argv: string[]) {
   if (!RERUN_GROUPS.has(args.inputs.rerun_group)) {
     throw new Error(`rerun_group must be one of: ${[...RERUN_GROUPS].join(", ")}`);
   }
-  // Build-only admission rejects reused evidence; do not inherit the reuse default.
   if (args.inputs.rerun_group === "build-only") {
     if (args.specifiedInputs.includes("reuse_evidence") && args.inputs.reuse_evidence !== "false") {
       throw new Error("rerun_group=build-only requires fresh qualification; omit reuse_evidence");
@@ -595,6 +611,9 @@ export function parseArgs(argv: string[]) {
     throw new Error(
       "Explicit publication artifacts require candidate admission, rerun_group=all, and reuse_evidence=true",
     );
+  }
+  if (args.inputs.publication_artifact_source_json === "") {
+    delete args.inputs.publication_artifact_source_json;
   }
   if (Object.hasOwn(args.inputs, "trusted_workflow_json")) {
     throw new Error("SHA-pinned release validation reserves trusted_workflow_json");
@@ -879,22 +898,39 @@ function preflightCandidateSigningProvenance(
   return actor;
 }
 
-// pnpm release:candidate applies these gates after validation finishes; check
-// them first so an unpublishable candidate never spends a validation run.
 function validatePublishCandidateChangelog(
   targetSha: string,
   targetContextRef: string,
   targetVersion: string,
+  selection: PublicationSelection | null,
 ) {
   const releaseTag =
     resolveReleaseContextIdentity(targetContextRef, targetVersion)?.releaseTag ??
     `v${targetVersion}`;
   try {
+    let currentLatest: string | undefined;
+    if (selection?.publishOpenclawNpm && selection.npmDistTag === "latest") {
+      const latest: unknown = JSON.parse(
+        run("npm", ["view", "openclaw@latest", "version", "--json", "--silent", "--prefer-online"]),
+      );
+      const latestVersion = resolveNpmJsonString(latest);
+      requireDispatch(
+        latestVersion,
+        "npm latest must return a version string or a single-element string array",
+      );
+      const parsed = parseReleaseVersion(latestVersion);
+      requireDispatch(
+        parsed && classifyReleaseTrain(parsed) === "stable",
+        "npm latest is not a regular stable release",
+      );
+      currentLatest = `v${parsed.version}`;
+    }
     const input = {
       rootDir: process.cwd(),
       repository: REPOSITORY,
       tag: releaseTag,
       targetSha,
+      currentLatest,
     };
     const packaged = parseReleaseVersion(targetVersion);
     const checked =
@@ -1026,8 +1062,6 @@ function warnCandidateToolingLag(candidateSha: string) {
         `${candidateSha}...${mainSha}`,
       ]),
     );
-    // Long-lived release branches can differ from main by tens of thousands of
-    // paths; --shortstat keeps the count bounded instead of buffering every name.
     const changedPathCount = Number(
       /^\s*(\d+) files? changed/u.exec(
         run("git", ["diff", "--no-renames", "--shortstat", candidateSha, mainSha]),
@@ -1055,7 +1089,6 @@ function warnCandidateToolingLag(candidateSha: string) {
       );
     }
   } catch {
-    // Drift reporting is advisory; the independent qualification gates below remain fatal.
     console.warn(
       "WARNING: candidate tooling lag is unavailable because the Git comparison failed; continuing with the existing qualification checks.",
     );
@@ -1076,9 +1109,6 @@ function assertAdmissionContract(admissionWorkflowSha: string, preflightFirst: b
   );
 }
 
-// Main routinely advances between P selection and the admission POST. A newer
-// tip replaces P only when it is trusted main, descends from the selected P,
-// and still declares the admission contract.
 function verifyMainAdmissionAdvance(
   previousSha: string,
   currentSha: string,
@@ -1233,6 +1263,146 @@ function resolveDispatchSelection(workflowSha: string, overrides: Record<string,
   };
 }
 
+function supportsPublicationArtifactSource(workflowSha: string) {
+  const result = runStatus(
+    "git",
+    ["show", `${workflowSha}:scripts/lib/full-release-publication-inputs.mjs`],
+    { stdio: ["ignore", "pipe", "pipe"] },
+  );
+  // The generic lane-input contract predates this key. Inspect the frozen Q
+  // normalizer's allowlist, not another reference to the key or local tooling.
+  const keys = stringValue(result.stdout).match(
+    /^export function normalizePublicationLaneInputs\(value\)\s*\{\s*object\(\s*value,\s*\[([^\]]*)\],\s*["']source-admission lane inputs["']/mu,
+  )?.[1];
+  return (
+    result.status === 0 &&
+    /(?:^|,)\s*["']publication_artifact_source_json["']\s*(?:,|$)/u.test(keys ?? "")
+  );
+}
+
+async function findPublicationArtifactSource(
+  request: FullReleaseCandidateRequest,
+  targetContextRef: string,
+  publicationSelection: PublicationSelection,
+) {
+  const { createReleaseEvidenceClient } = await import("./release-ci-summary.mjs");
+  const { witnessedRun } = await import("./lib/full-release-publication-artifacts.mjs");
+  const client = createReleaseEvidenceClient(REPOSITORY);
+  const route = `repos/${REPOSITORY}/actions/workflows/${WORKFLOW}/runs`;
+  const inventory: unknown = JSON.parse(
+    readGhApi(route, [
+      "-f",
+      "event=workflow_dispatch",
+      "-f",
+      "status=completed",
+      "-f",
+      `per_page=${RUN_PAGE_SIZE}`,
+    ]),
+  );
+  requireDispatch(
+    isJsonRecord(inventory) && Array.isArray(inventory.workflow_runs),
+    "Publication artifact source run inventory is invalid",
+  );
+  // The parent head SHA is Q, not necessarily C. Match the frozen source
+  // admission instead. The hosted selector still authenticates every receipt.
+  for (const parent of inventory.workflow_runs.slice(0, RUN_PAGE_SIZE)) {
+    if (
+      !isJsonRecord(parent) ||
+      parent.status !== "completed" ||
+      !Number.isSafeInteger(parent.id) ||
+      Number(parent.id) < 1 ||
+      !Number.isSafeInteger(parent.run_attempt) ||
+      Number(parent.run_attempt) < 1
+    ) {
+      continue;
+    }
+    const runId = String(parent.id);
+    const plan = client.loadExecutionPlan(runId, (args: string[], options?: CommandOptions) =>
+      execPlainGh(args, { ...GH_READ_OPTIONS, stdio: options?.stdio }),
+    );
+    const source = plan?.sourceAdmission;
+    // The hosted selector reads the original producer dispatches, not aliases.
+    if (
+      !plan?.candidate ||
+      plan.evidenceReuse?.requested ||
+      source?.coverage?.publication_artifact_source_json ||
+      plan.parentRunId !== runId ||
+      !source?.qualificationAdmission ||
+      source.runId !== runId ||
+      source.repository !== REPOSITORY ||
+      source.validationPurpose !== "publish" ||
+      source.candidateSha !== request.targetSha ||
+      source.targetContextRef !== targetContextRef ||
+      !isDeepStrictEqual(source.publicationSelection, publicationSelection)
+    ) {
+      continue;
+    }
+    // A candidate can be sealed even if a separate publication producer failed.
+    const artifactJobs = [
+      npmPreparationJobName(plan.qualificationInputs),
+      "Qualify release npm artifacts",
+      "Prepare exact plugin npm artifacts",
+      "Prepare release Docker artifacts",
+    ] as const;
+    if (
+      !artifactJobs.every((name) =>
+        plan.gates?.some(
+          (gate: unknown) => isJsonRecord(gate) && gate.name === name && gate.result === "success",
+        ),
+      )
+    ) {
+      continue;
+    }
+    const candidate = validateFullReleaseCandidateBinding(plan.candidate);
+    // Match the hosted selector's complete request; Q may differ.
+    if (!isDeepStrictEqual({ ...candidate.request, toolingSha: request.toolingSha }, request)) {
+      continue;
+    }
+    // Gate success can outlive the child receipts. Check the original dispatches
+    // before freezing a pin; hosted verification still authenticates the bytes.
+    try {
+      const jobs = await client.getRunAttemptJobs(runId, 1, { requireComplete: true });
+      const producers = [
+        [artifactJobs[0], "full-release-artifacts.yml"],
+        [artifactJobs[3], "full-release-artifacts.yml"],
+        [artifactJobs[2], "plugin-npm-release.yml"],
+      ] as const;
+      const available = await Promise.allSettled(
+        producers.map(async ([job, workflow]) => {
+          const { run: producer } = await witnessedRun(client, jobs, job, workflow);
+          const name =
+            workflow === "plugin-npm-release.yml"
+              ? "plugin-npm-prepared-" +
+                request.targetSha +
+                "-" +
+                producer.id +
+                "-" +
+                producer.run_attempt
+              : "full-release-artifact-receipt-" + producer.id + "-" + producer.run_attempt;
+          const artifacts = client.getRunArtifacts(String(producer.id));
+          const matches = artifacts.filter((artifact) => artifact.name === name);
+          return (
+            matches.length === 1 &&
+            matches[0].expired === false &&
+            Date.parse(matches[0].expires_at) > Date.now()
+          );
+        }),
+      );
+      if (available.every((result) => result.status === "fulfilled" && result.value)) {
+        return { runId, runAttempt: Number(parent.run_attempt) };
+      }
+    } catch (error) {
+      console.warn(
+        "Skipping unavailable publication artifact source " +
+          runId +
+          ": " +
+          commandFailureMessage(error),
+      );
+    }
+  }
+  return undefined;
+}
+
 function parseGhHttpResponse(output: string) {
   const match = /^HTTP\/[\d.]+ (\d{3})[^\r\n]*\r?\n([\s\S]*?)\r?\n\r?\n([\s\S]*)$/u.exec(output);
   requireDispatch(match, "GitHub response did not include complete HTTP headers");
@@ -1375,7 +1545,6 @@ function readActiveConcurrencyRuns(request: DispatchRequest) {
         );
       }
       if (value.total_count !== total || value.workflow_runs.length !== expectedPageSize) {
-        // Only a well-formed page can be transient: restart every status after a count change.
         return undefined;
       }
       if (statusCount === total) {
@@ -1528,7 +1697,6 @@ async function readDispatchWitness(request: DispatchRequest, observed: DispatchR
       exactMetadata.workflow_run.head_sha === request.workflowSha,
     "Dispatch witness metadata changed from its exact artifact tuple",
   );
-  // Keep credentials and redirects owned by the selected CLI; ZIP bytes must not be decoded.
   const archiveArgs = [
     "api",
     "--method",
@@ -1614,7 +1782,6 @@ async function reconcileDispatch(record: DispatchRecord): Promise<DispatchRun> {
         queuedRun = `${observed.id} (${stringValue(current.status)})`;
       }
       if (await readDispatchWitness(request, observed)) {
-        // Recheck both identity and inventory after the archive read, which can span a rerun.
         assertDispatchRun(
           JSON.parse(readGhApi(`repos/${REPOSITORY}/actions/runs/${observed.id}`)),
           request,
@@ -1628,7 +1795,6 @@ async function reconcileDispatch(record: DispatchRecord): Promise<DispatchRun> {
     }
     let delay = FULL_RELEASE_RUN_DISCOVERY_DELAYS_MS[attempt];
     if (delay === undefined && queuedRun && Date.now() < witnessDeadline) {
-      // The exact run exists but has not reached the job that uploads its input witness.
       console.warn(`dispatch=pending-witness: run ${queuedRun} has not uploaded its witness yet`);
       delay = Math.min(FULL_RELEASE_GITHUB_POLL_INTERVAL_MS, witnessDeadline - Date.now());
     }
@@ -1963,8 +2129,6 @@ function waitForWorkflowRun(
       if (decision?.attempt !== attempt) {
         decision = { attempt, state: "unavailable" };
       }
-      // Metadata is only a readiness hint. Once advertised, keep trying the
-      // authoritative download across status regressions until this attempt validates.
       if (
         decision.state === "unavailable" &&
         (suite.status === "completed" || releaseDecisionAvailable(parentRunId, attempt))
@@ -1999,8 +2163,6 @@ function waitForWorkflowRun(
             `${formatReleaseStateOutcome(releaseDecision)}\nhttps://github.com/openclaw/openclaw/actions/runs/${parentRunId}`,
           );
         }
-        // The workflow uploads one immutable decision per attempt; final success
-        // still requires the parent's terminal conclusion and strict evidence verifier.
         if (releaseDecision?.state === "passed") {
           decision.state = "passed";
         }
@@ -2165,6 +2327,116 @@ export function releaseEvidenceVerifierPath(worktreeRoot: string) {
   return verifier;
 }
 
+function previewEvidenceReuse({
+  targetSha,
+  targetVersion,
+  targetContextRef,
+  workflowSha,
+  branch,
+  selection,
+  verifierSha,
+  verifierRef,
+  quiet = false,
+}: {
+  targetSha: string;
+  targetVersion: string;
+  targetContextRef: string;
+  workflowSha: string;
+  branch: string;
+  selection: ReturnType<typeof resolveDispatchSelection>;
+  verifierSha: string;
+  verifierRef: string;
+  quiet?: boolean;
+}): string | undefined {
+  const root = mkdtempSync(join(tmpdir(), "openclaw-release-reuse-preview-"));
+  try {
+    const { laneInputs, ...intent } = dispatchEnvelopeFromInputs(selection.inputs);
+    const inputs: Record<string, string> = {
+      ...selection.wireInputs,
+      extension_test_exclude_patterns_json: "[]",
+      ...laneInputs,
+    };
+    const scope = resolveReleaseQualificationScope({
+      targetVersion,
+      targetContextRef,
+      releaseProfile: inputs.release_profile,
+      runReleaseSoak: selection.effectiveSoak,
+      rerunGroup: inputs.rerun_group,
+      crossOsSuiteFilter: inputs.cross_os_suite_filter,
+      skipPackageTelegramE2e: inputs.skip_package_telegram_e2e,
+    });
+    const { validationInputs } = manifestContextFromEnvironment(
+      {
+        coverage: { ...inputs, skip_package_telegram_e2e: String(scope.skipPackageTelegramE2e) },
+        projection: { version: targetVersion },
+        targetContextRef,
+      },
+      {},
+    );
+    for (const path of ["package.json", MACOS_INFO_PLIST]) {
+      const output = join(root, path);
+      mkdirSync(dirname(output), { recursive: true });
+      writeFileSync(output, run("git", ["show", `${targetSha}:${path}`]));
+    }
+    const env = plainGhAuthenticatedEnv({ ...process.env, GH_HOST: "github.com" });
+    delete env.GITHUB_OUTPUT;
+    delete env.OPENCLAW_RELEASE_CI_SUMMARY_VALIDATOR;
+    const lookup = spawnSync(
+      "bash",
+      [
+        fileURLToPath(new URL("./github/find-reusable-release-validation.sh", import.meta.url)),
+        "--preview",
+        "--target-sha",
+        targetSha,
+        "--workflow-sha",
+        workflowSha,
+        "--workflow-ref",
+        branch,
+        "--verifier-source-sha",
+        verifierSha,
+        "--trusted-workflow-ref",
+        verifierRef,
+        "--trusted-workflow-full-ref",
+        verifierRef === "main" ? "refs/heads/main" : `refs/tags/${verifierRef}`,
+        "--release-profile",
+        String(selection.inputs.release_profile),
+        "--run-release-soak",
+        String(selection.effectiveSoak),
+        "--inputs-json",
+        JSON.stringify({
+          ...validationInputs,
+          ...publicationIntentInputs(intent),
+          ...(scope.coveragePolicy ? { coveragePolicy: scope.coveragePolicy } : {}),
+        }),
+        "--repo",
+        REPOSITORY,
+        "--repo-dir",
+        root,
+      ],
+      {
+        env,
+        encoding: "utf8",
+        stdio: ["ignore", "pipe", quiet ? "pipe" : "inherit"],
+        timeout: 120_000,
+      },
+    );
+    if (lookup.status !== 0) {
+      console.warn(
+        `Evidence reuse preview unavailable: ${lookup.error?.message ?? `lookup exited ${lookup.status ?? lookup.signal}`}`,
+      );
+      return undefined;
+    }
+    return lookup.stdout.trim();
+  } catch (error) {
+    console.warn(
+      `Evidence reuse preview unavailable: ${error instanceof Error ? error.message : String(error)}`,
+    );
+    return undefined;
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+}
+
 function verifyReleaseEvidence(
   parentRunId: string,
   workflowSha: string,
@@ -2226,8 +2498,6 @@ function preflightPublicationRoute(
   if (publicationSelection) {
     validatePublicationVersionSelection(targetVersion, publicationSelection);
     if (publicationSelection.route === "extended-stable") {
-      // This is planning evidence, not authority: an older line can still use the
-      // publisher's authenticated retired-line decision, checked again at effect.
       try {
         const file: unknown = JSON.parse(
           runGh([
@@ -2331,16 +2601,34 @@ async function main() {
   const workflowSha = candidateOwned
     ? resolveSha(args.workflowSha || targetSha)
     : resolveTrustedWorkflowSha(args.workflowSha, args.trustedWorkflowRef);
-  // Candidate admission freezes the operator-selected Q without requiring main
-  // ancestry. P reads its immutable source from the canonical repository; the
-  // dispatch owner verifies the exact release-ci transport before execution.
   const trustedWorkflowHarness = assertTrustedWorkflowHarness(workflowSha);
+  let discoverPublicationArtifacts =
+    candidateOwned &&
+    publicationIntent.publicationSelection !== null &&
+    trustedWorkflowHarness.contract !== "1" &&
+    args.inputs.rerun_group === "all" &&
+    args.inputs.reuse_evidence === "true" &&
+    !args.specifiedInputs.includes("publication_artifact_source_json");
   if (candidateOwned) {
     const workflow = parseYaml(run("git", ["show", `${workflowSha}:${TRUSTED_WORKFLOW_PATH}`]));
     requireDispatch(
       workflow?.env?.FULL_RELEASE_QUALIFICATION_ADMISSION_CONTRACT === "1",
       "Candidate lacks the frozen qualification admission contract; deliberately backport it, never fall back to main",
     );
+    const explicitSource = Boolean(args.inputs.publication_artifact_source_json);
+    if (
+      (explicitSource || discoverPublicationArtifacts) &&
+      (workflow?.env?.FULL_RELEASE_LANE_INPUTS_CONTRACT !== "1" ||
+        !supportsPublicationArtifactSource(workflowSha))
+    ) {
+      const reason = `Tooling SHA ${workflowSha} does not support publication_artifact_source_json`;
+      requireDispatch(
+        !explicitSource,
+        reason + "; remove the explicit pin or select compatible frozen tooling.",
+      );
+      console.warn(reason + "; skipping automatic artifact pinning.");
+      discoverPublicationArtifacts = false;
+    }
   }
   const admissionWorkflowSha = candidateOwned
     ? resolveTrustedWorkflowSha(args.admissionWorkflowSha, args.admissionWorkflowRef)
@@ -2398,19 +2686,22 @@ async function main() {
       ),
       "Selected qualification baselines must be published stable predecessors",
     );
-    // Freeze explicit selections before admission, just like freshly resolved tuples.
     args.inputs.qualification_baselines_json = JSON.stringify(selectedBaselines);
   }
   const candidateAuthorityActor =
     args.inputs.validation_purpose === "publish"
       ? preflightCandidateSigningProvenance(targetSha, targetContextRef)
       : undefined;
-  // Read target blobs with trusted tooling before creating the workflow ref.
   validatePackageSourceRef(targetSha, {
     allowUnreleasedChangelog: args.inputs.allow_unreleased_changelog === "true",
   });
   if (args.inputs.validation_purpose === "publish") {
-    validatePublishCandidateChangelog(targetSha, targetContextRef, targetVersion);
+    validatePublishCandidateChangelog(
+      targetSha,
+      targetContextRef,
+      targetVersion,
+      publicationIntent.publicationSelection,
+    );
   }
   if (trustedWorkflowHarness.contract === "1") {
     args.inputs.reuse_evidence = "false";
@@ -2429,7 +2720,7 @@ async function main() {
   });
   const branch = `${branchPrefix}${Date.now()}`;
   const remoteBranchRef = `refs/heads/${branch}`;
-  const dispatchInputs = {
+  const dispatchInputs: Record<string, string> = {
     ref: targetSha,
     expected_sha: targetSha,
     ...(trustedWorkflowHarness.contract === RELEASE_ISOLATION_TOOLING_CONTRACT
@@ -2448,7 +2739,71 @@ async function main() {
     ...(targetContextRef !== targetSha ? { target_context_ref: targetContextRef } : {}),
     ...args.inputs,
   };
-  const selection = resolveDispatchSelection(workflowSha, dispatchInputs);
+  let selection = resolveDispatchSelection(workflowSha, dispatchInputs);
+  let aggregatePreview: string | null | undefined;
+  const preview = (quiet?: boolean) =>
+    admissionWorkflowSha &&
+    previewEvidenceReuse({
+      targetSha,
+      targetVersion,
+      targetContextRef,
+      workflowSha,
+      branch,
+      selection,
+      verifierSha: admissionWorkflowSha,
+      verifierRef: args.admissionWorkflowRef,
+      quiet,
+    });
+  const frozenBaselines = args.inputs.qualification_baselines_json;
+  if (discoverPublicationArtifacts && publicationIntent.publicationSelection && frozenBaselines) {
+    try {
+      const baselines: ReturnType<typeof validateQualificationBaselines> =
+        JSON.parse(frozenBaselines);
+      const source = await findPublicationArtifactSource(
+        buildFullReleaseCandidateRequest({
+          repository: REPOSITORY,
+          targetSha,
+          toolingSha: workflowSha,
+          releaseProfile: selection.inputs.release_profile,
+          releaseSoak: selection.effectiveSoak,
+          upgradeSurvivorBaseline: baselines.upgradeBaseline,
+          upgradeSurvivorBaselines: baselines.upgradeSurvivorBaselines.join(" "),
+          upgradeSurvivorScenarios: selection.effectiveSoak ? "reported-issues" : "",
+          allowFrozenTargetScenarioOmissions: false,
+          allowUnreleasedChangelog: selection.inputs.allow_unreleased_changelog === true,
+          packagePublished: Boolean(selection.inputs.release_package_spec),
+          sharedImagePolicy: "no-push-artifact",
+        }),
+        targetContextRef,
+        publicationIntent.publicationSelection,
+      );
+      if (source) {
+        aggregatePreview = preview(!args.dryRun) ?? null;
+      }
+      // Preserve the workflow's ordinary reuse route unless the existing
+      // read-only preview gave a definitive miss, not a transport failure.
+      if (
+        source &&
+        /^Evidence reuse preview: start fresh — (?:no prior successful validation runs|no prior validation run covers [a-f0-9]{40})$/u.test(
+          aggregatePreview ?? "",
+        )
+      ) {
+        const pinned = JSON.stringify(source);
+        selection = resolveDispatchSelection(workflowSha, {
+          ...dispatchInputs,
+          publication_artifact_source_json: pinned,
+        });
+        dispatchInputs.publication_artifact_source_json = pinned;
+        console.log(
+          `Pinned publication artifacts: https://github.com/${REPOSITORY}/actions/runs/${source.runId} (attempt ${source.runAttempt})`,
+        );
+      }
+    } catch (error) {
+      console.warn(
+        `Publication artifact source lookup unavailable: ${commandFailureMessage(error)}`,
+      );
+    }
+  }
   const requestId = randomUUID();
   const requestPath = resolve(
     args.requestFile || join(".artifacts", "full-release-validation", `${requestId}.json`),
@@ -2535,11 +2890,35 @@ async function main() {
     candidateOwned &&
     publicationIntent.validationPurpose === "publish" &&
     selection.inputs.rerun_group === "all" &&
-    !args.inputs.publication_artifact_source_json
+    !dispatchInputs.publication_artifact_source_json
   ) {
     console.warn(
       "Pinned recovery unavailable: no publication_artifact_source_json selected. Ordinary reuse_evidence alone does not retain publication bytes for --prepare-recovery.",
     );
+  }
+
+  if (args.dryRun) {
+    if (
+      !admissionWorkflowSha ||
+      !selection.inputs.reuse_evidence ||
+      selection.inputs.rerun_group !== "all"
+    ) {
+      console.log(
+        "Evidence reuse preview: start fresh — parent reuse is not enabled for this request",
+      );
+    } else if (dispatchInputs.publication_artifact_source_json) {
+      const pinMode = args.inputs.publication_artifact_source_json ? "explicitly" : "automatically";
+      console.log(
+        "Evidence reuse preview: start fresh for product validation — publication artifacts were " +
+          pinMode +
+          " selected",
+      );
+    } else {
+      const result = aggregatePreview === undefined ? preview() : aggregatePreview;
+      if (result) {
+        console.log(result);
+      }
+    }
   }
 
   await executeFrozenDispatch({
@@ -2579,8 +2958,6 @@ async function executeFrozenDispatch(options: {
   );
   const candidateOwned = args.trustedWorkflowRef === "candidate";
   const remoteBranchRef = `refs/heads/${branch}`;
-  // A prepared record has never attempted a workflow POST. An interrupted ref
-  // creation may already have succeeded; only reuse that exact immutable ref.
   const reuseWorkflowRef = record?.refs.workflow === "uncertain";
   let parentRunId: string | undefined;
   let parentConclusion = "";
@@ -2628,8 +3005,6 @@ async function executeFrozenDispatch(options: {
         writeFileSync(payloadPath, payload, { flag: "wx", mode: 0o600 });
       }
       if (reuseWorkflowRef && record) {
-        // Recovery reads can outlive authority. Finish them before the live
-        // admission and signer checks, then re-read Q immediately before POST.
         verifyPreparedTransport(record);
         workflowRefCreated = true;
         requireDispatch(authenticatedAdmission, "Authenticated qualification admission is missing");
@@ -2677,8 +3052,6 @@ async function executeFrozenDispatch(options: {
         payloadPath,
       ];
 
-      // Once dispatch starts, the workflow ref may be needed for GitHub reruns even when
-      // the client loses the response. Cleanup resumes only after verified success.
       dispatchAttempted = true;
       try {
         if (args.dryRun) {
@@ -2698,7 +3071,6 @@ async function executeFrozenDispatch(options: {
         try {
           rmSync(payloadDirectory, { recursive: true, force: true });
         } catch {
-          // A local cleanup failure must not change the observed POST outcome.
           console.warn(
             `Could not remove dispatch payload directory: ${JSON.stringify(payloadDirectory)}`,
           );
@@ -2709,9 +3081,7 @@ async function executeFrozenDispatch(options: {
       let responseStatus = 0;
       try {
         responseStatus = parseGhHttpResponse(dispatchOutput).status;
-      } catch {
-        // A missing or partial response is not evidence that GitHub rejected the POST.
-      }
+      } catch {}
       if ([400, 401, 403, 404, 422].includes(responseStatus)) {
         retain({ ...record, phase: "rejected", error: "http-rejection" });
         throw new Error(`dispatch=rejected: GitHub returned HTTP ${responseStatus}`);
@@ -2736,7 +3106,6 @@ async function executeFrozenDispatch(options: {
       if (parentConclusion === "success") {
         verifyReleaseEvidence(
           parentRunId,
-          // Admission may have advanced P with main before its POST.
           record?.admission?.workflowSha ?? admissionWorkflowSha ?? workflowSha,
           candidateOwned ? args.admissionWorkflowRef : args.trustedWorkflowRef,
           args.inputs.rerun_group === "build-only",

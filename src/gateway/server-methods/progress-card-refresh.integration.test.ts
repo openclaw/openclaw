@@ -144,7 +144,6 @@ async function refreshBurst(f: Fixture, intents: string[]) {
         0: false,
         2: { code: "UNAVAILABLE", retryable: true },
       });
-      // Admission has now settled; retry the unaccepted duplicate with its original key.
       return refreshCard(f, intents[index]!);
     }),
   );
@@ -190,7 +189,6 @@ describe("registered progress refresh admission", () => {
               assertCurrent();
               if (readingTerminalCard) {
                 readingTerminalCard = false;
-                // Revoke after the reader's check, before its caller resumes to publish.
                 queueMicrotask(() => {
                   const { profileId } = caller.authenticatedUserProfile!;
                   setUserProfileRole(profileId, "view");
@@ -327,7 +325,6 @@ describe("registered progress refresh admission", () => {
       expect(response).toHaveBeenCalledExactlyOnceWith(...terminalResponse());
     }
     await putCard(f, "Current status");
-    // A later write cannot retroactively complete either failed intent.
     for (const response of await burst()) {
       expect(response).toHaveBeenCalledExactlyOnceWith(...terminalResponse());
     }
@@ -476,12 +473,10 @@ describe("registered progress refresh admission", () => {
           expect(response).toHaveBeenCalledExactlyOnceWith(...acceptedResponse());
         }
         const runId = acceptedRunId(responses[0]!);
-        // The ACK precedes native steering; keep its incumbent alive until source settlement.
         await rpcSourceTesting.get(runId)?.input.settlement.promise;
         expect(claim).not.toHaveBeenCalled();
         expect(dispatchInboundMessageMock).not.toHaveBeenCalled();
         expect(getAgentRunContext("original-work")).toMatchObject(visibleProjection);
-        // The ACK owns input custody; detached steering must reach the active run before it ends.
         await steeringAccepted.promise;
         await f.finishDispatch();
         const retry = await refreshCard(f, "active-refresh", undefined, { id: "retry-steer" });

@@ -1,4 +1,3 @@
-// Register suite mocks before imports that read the install catalog.
 import "./missing-configured-plugin-install.suite.test-support.js";
 import fs from "node:fs";
 import path from "node:path";
@@ -410,7 +409,6 @@ describe("repairMissingConfiguredPluginInstalls", () => {
       reviewed.push(review.pluginId);
       return accepted ? { reviewToken: review.reviewToken } : undefined;
     };
-    // Keep the existing updater seam, but produce refusal through its real consent owner.
     const update: typeof import("../../../plugins/update.js").updateNpmInstalledPlugins = async (
       params,
     ) => {
@@ -697,7 +695,6 @@ describe("repairMissingConfiguredPluginInstalls", () => {
       let current = true;
       const failure = new Error("update authority revoked after planning");
       const beforePersistentEffect = vi.fn(async () => {
-        // Returning a fulfilled promise still yields before the owner's next statement.
         queueMicrotask(() => {
           current = false;
         });
@@ -759,11 +756,8 @@ describe("repairMissingConfiguredPluginInstalls", () => {
     expect(mockCallArg(installClawHub, 1)).toMatchObject({
       spec: "clawhub:@openclaw/plugin-matrix",
     });
-    expect(result.notices).toEqual(
-      expect.arrayContaining([
-        expect.stringContaining("No clawhub:@openclaw/plugin-matrix@beta release is published"),
-      ]),
-    );
+    expect(result.notices).toBeUndefined();
+    expect(result.warnings).toEqual([]);
   });
 
   it("preserves ClawHub-only install metadata and review notices", async () => {
@@ -2062,7 +2056,6 @@ describe("repairMissingConfiguredPluginInstalls", () => {
             "repair-owned deferred install request",
           );
           const assertOwned = expectDefined(request.assertOwned, "initiating repair authority");
-          // Keep discovery controlled, but publish and roll back real package directories.
           const installed = await installPackageDir(
             requestDeferredPackageDirInstall(
               {

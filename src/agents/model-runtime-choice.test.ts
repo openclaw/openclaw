@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from "vitest";
 import { clearRuntimeConfigSnapshot, setRuntimeConfigSnapshot } from "../config/config.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { createPluginMetadataSnapshotFixture } from "../plugins/plugin-metadata.test-support.js";
+import * as providerModelRoutes from "../plugins/provider-model-routes.js";
 import { createEmptyPluginRegistry } from "../plugins/registry-empty.js";
 import { withTestDir } from "../test-helpers/temp-dir.js";
 import {
@@ -11,6 +12,7 @@ import {
 } from "./cli-backends.test-support.js";
 import { configFor, modelDefinition } from "./model-auth.fixtures.test-support.js";
 import {
+  apiKey,
   authStore as makeAuthStore,
   harnessRegistry,
   oauth,
@@ -29,6 +31,7 @@ import { makeProviderModelFixture } from "./test-helpers/provider-model-fixture.
 import { createSessionsSpawnTool } from "./tools/sessions-spawn-tool.js";
 
 const published = vi.hoisted((): { owner?: PreparedModelRuntimeSnapshot } => ({}));
+// mock-isolation: Serve one fixture-published owner without starting catalog owners.
 vi.mock("./prepared-model-catalog.js", () => ({
   getPublishedPreparedModelCatalogOwnerSnapshot: () => published.owner,
   materializePreparedModelCatalogOwner: (owner: PreparedModelRuntimeSnapshot) => owner,
@@ -38,7 +41,7 @@ vi.mock("./prepared-model-catalog.js", () => ({
     }
     return published.owner.modelCatalog.entries;
   },
-  withPreparedModelCatalogOwner: async <T>(
+  withPublishedPreparedModelCatalogOwner: async <T>(
     _params: unknown,
     read: (owner: PreparedModelRuntimeSnapshot) => T | Promise<T>,
   ) => {
@@ -640,8 +643,6 @@ describe("prepared model support admission", () => {
   };
   const nativeResolved = { kind: "resolved", ref: { provider: "fixture", model: "native" } };
   const nativeRenewal = { provider: "fixture", modelId: "native", runtime: "native-test" };
-  // The shared runtime client stays registered until another agent's turn retires it; only the
-  // owner's native load can register its replacement and return a renewed catalog.
   function publishNativeRenewal(
     config: OpenClawConfig,
     { isCurrent = () => true, row = nativeRow }: { isCurrent?: () => boolean; row?: object } = {},
@@ -675,8 +676,107 @@ describe("prepared model support admission", () => {
     bindPreparedModelRuntimeAuth(owner, { store: makeAuthStore() });
     return { state, reload };
   }
-  // The runtime comes from the catalog row, so only the renewed catalog decides admission.
   const implicitNative = runtimeConfig("fixture/native");
+
+  it.each([
+    ["linked", { authProfileOverrideSource: "user-link" as const }, "unavailable"],
+    ["legacy", {}, "unavailable"],
+    ["automatic", { authProfileOverrideCompactionCount: 0 }, "ready"],
+  ])("applies a %s account pin to a shared native runtime", async (_name, provenance, kind) => {
+    vi.spyOn(providerModelRoutes, "resolveProviderModelRoutes").mockReturnValue({
+      kind: "routes",
+      routes: [
+        {
+          api: "openai-responses",
+          baseUrl: "https://native.invalid/v1",
+          authRequirement: "api-key",
+          requestTransportOverrides: "none",
+          runtimePolicy: { compatibleIds: ["openclaw", "native-test"] },
+        },
+      ],
+    });
+    const registry = harnessRegistry("native-test", {
+      label: "Native test",
+      authBootstrap: "harness",
+      modelCatalogProviderIds: ["native-test", "fixture"],
+      autoSelection: { providerIds: ["native-test"] },
+      supports: ({ modelProvider }) => ({
+        supported: modelProvider?.runtimePolicy?.compatibleIds?.includes("native-test") === true,
+      }),
+      readModelCatalogReadiness: () => ({ accountType: "subscription", authMode: "oauth" }),
+    });
+    const owner = publish(() => true, cfg, {
+      pluginRegistry: registry,
+      modelCatalog: { entries: [nativeRow], routeVariants: [nativeRow] },
+      configuredRuntimeModels: runtimeModel(
+        responseModel("fixture", "native", "https://native.invalid/v1"),
+      ),
+    });
+    bindPreparedModelRuntimeAuth(owner, {
+      store: makeAuthStore({ "fixture:account": apiKey("fixture") }),
+    });
+    const choice = await preparePublishedModelRuntimeChoice({
+      cfg,
+      agentId: "main",
+      provider: "fixture",
+      model: "native",
+      runtimeId: "native-test",
+      sessionEntry: {
+        providerOverride: "fixture",
+        authProfileOverride: "fixture:account",
+        ...provenance,
+      },
+    });
+    expect(choice.kind).toBe(kind);
+  });
+
+  it.each([
+    [undefined, "not-native"],
+    ["native-test", "native-test"],
+  ] as const)(
+    "chooses an explicit-only shared native runtime only when configured (%s)",
+    async (configured, expected) => {
+      const config = configured ? runtimeConfig("fixture/native", configured) : cfg;
+      vi.spyOn(providerModelRoutes, "resolveProviderModelRoutes").mockReturnValue({
+        kind: "routes",
+        routes: [
+          {
+            api: "openai-responses",
+            baseUrl: "https://native.invalid/v1",
+            authRequirement: "api-key",
+            requestTransportOverrides: "none",
+            runtimePolicy: { compatibleIds: ["openclaw", "native-test"] },
+          },
+        ],
+      });
+      const registry = harnessRegistry("native-test", {
+        label: "Native test",
+        authBootstrap: "harness",
+        modelCatalogProviderIds: ["native-test", "fixture"],
+        autoSelection: { providerIds: ["native-test"] },
+        supports: ({ modelProvider }) => ({
+          supported: modelProvider?.runtimePolicy?.compatibleIds?.includes("native-test") === true,
+        }),
+        readModelCatalogReadiness: () => ({ accountType: "subscription", authMode: "oauth" }),
+      });
+      const owner = publish(() => true, config, {
+        pluginRegistry: registry,
+        modelCatalog: { entries: [nativeRow], routeVariants: [nativeRow] },
+        configuredRuntimeModels: runtimeModel(
+          responseModel("fixture", "native", "https://native.invalid/v1"),
+        ),
+      });
+      bindPreparedModelRuntimeAuth(owner, { store: makeAuthStore({}) });
+      const choice = await preparePublishedModelRuntimeChoice({
+        cfg: config,
+        agentId: "main",
+        provider: "fixture",
+        model: "native",
+      });
+      const runtime = choice.kind === "ready" ? choice.runtimeId : choice.kind;
+      expect(runtime === "native-test" ? runtime : "not-native").toBe(expected);
+    },
+  );
 
   it.each(["anthropic", "claude-cli"])(
     "rechecks recovered native auth before admitting %s without a catalog refresh",
@@ -714,7 +814,6 @@ describe("prepared model support admission", () => {
           ref: { provider, model: "claude-opus-5-5" },
         });
         expect(recheckNativeLogin).toHaveBeenCalledExactlyOnceWith({ force: true });
-        // Session model commands select through the published runtime choice.
         Object.assign(owner, { authModes: {} });
         recheckNativeLogin.mockClear();
         await expect(
@@ -740,7 +839,6 @@ describe("prepared model support admission", () => {
     async ({ ownership, source }) => {
       const configured = ownership === "configured";
       const config = configured ? runtimeConfig("fixture/native", "native-test") : implicitNative;
-      // Configured ownership must renew without a row-owned runtime.
       const { nativeRuntime: _, ...configuredRow } = nativeRow;
       const { state, reload } = publishNativeRenewal(config, {
         row: configured ? configuredRow : nativeRow,
@@ -766,15 +864,12 @@ describe("prepared model support admission", () => {
         expect(reload).toHaveBeenCalledTimes(3);
         return;
       }
-      // The load restored the client, but its catalog moved the model to a runtime without
-      // readiness. The renewed catalog decides, not the stale owner row.
       state.registered = false;
       state.renewalRegisters = true;
       const moved = { ...nativeRow, nativeRuntime: "native-retired" };
       state.renewed = { entries: [moved], routeVariants: [moved] };
       expect(await choose()).toMatchObject({ kind: "unavailable" });
       expect(reload).toHaveBeenCalledTimes(3);
-      // A failed load is the rejection's cause; a missing account is not implied.
       state.registered = false;
       reload.mockRejectedValueOnce(new Error("account/read timed out"));
       const failed = await choose();
@@ -784,7 +879,6 @@ describe("prepared model support admission", () => {
       });
       expect(failed).not.toMatchObject({ error: expect.stringContaining("Restore that account") });
       expect(reload).toHaveBeenCalledTimes(4);
-      // A pinned account keeps its host evaluation, so it never renews native readiness.
       expect(await choose("fixture/native@fixture:account")).toMatchObject({ kind: "unavailable" });
       expect(reload).toHaveBeenCalledTimes(4);
     },
@@ -803,7 +897,6 @@ describe("prepared model support admission", () => {
         state.renewed = { entries: [], routeVariants: [] };
       } else {
         reload.mockImplementationOnce(async () => {
-          // A new generation replaces this owner while renewal registers the client.
           current = false;
           state.registered = true;
           return state.renewed;

@@ -1,4 +1,3 @@
-/** Collects core config secret refs during runtime preparation. */
 import {
   findNormalizedProviderKey,
   normalizeProviderId,
@@ -99,7 +98,6 @@ function collectModelOrSkillAssignments(params: {
       inactiveReason: isModel ? "provider is disabled." : "skill entry is disabled.",
       owner: {
         ownerKind: isModel ? "provider" : "capability",
-        // Skill identity is also consumed by prompt filtering and env injection.
         ownerId: isModel ? (normalizeOptionalLowercaseString(id) ?? id) : `skill:${id}`,
         requiredForGateway: false,
         disposition: "isolate",
@@ -373,8 +371,6 @@ function collectMediaRequestAssignments(params: ConfigCollectorParams): void {
       }
       const entry = rawModel as MediaUnderstandingModelConfig;
       const configuredCapabilities = resolveConfiguredMediaEntryCapabilities(entry);
-      // Shared models are active only for enabled capabilities; explicit tags also
-      // keep provider metadata loading lazy when the config already has the answer.
       const capabilities =
         configuredCapabilities ??
         resolveEffectiveMediaEntryCapabilities({
@@ -475,7 +471,6 @@ function collectCronAssignments(params: ConfigCollectorParams): void {
   });
 }
 
-/** Collects SecretRef assignments from core non-plugin config surfaces. */
 export function collectCoreConfigAssignments(params: {
   config: OpenClawConfig;
   defaults: SecretDefaults | undefined;

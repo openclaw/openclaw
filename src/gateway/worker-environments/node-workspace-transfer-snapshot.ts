@@ -14,9 +14,7 @@ const TRANSFER_TIMEOUT_MS = 10 * 60_000;
 
 export type NodeWorkspaceTransferSnapshot = Awaited<ReturnType<typeof captureWorkspaceSnapshot>> & {
   root: string;
-  /** Sparse checkpoint payloads contain only these paths from the complete manifest. */
   blobPaths?: ReadonlySet<string>;
-  /** Opaque checkpoint delta; upstream objects stay on the independently cloned worker. */
   gitPackPath?: string;
 };
 

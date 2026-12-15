@@ -92,7 +92,6 @@ export function resolvePublishedSessionCatalogs(result: CatalogListEnumeration):
         if (!published?.size || catalog.error) {
           return catalog;
         }
-        // The final host set owns withdrawal; pending hosts already occupy their final positions.
         return {
           ...catalog,
           hosts: catalog.hosts.map((host) =>
@@ -126,8 +125,6 @@ export function getSessionCatalogListOperations(
   if (!client) {
     return state;
   }
-  // Providers inherit the exact caller through async scope, including node APIs.
-  // Keep that security boundary without retaining reconnect IDs in a global map.
   let caller = state.callers.get(client);
   if (!caller) {
     caller = {
@@ -163,7 +160,6 @@ export function retireSessionCatalogLists(config: OpenClawConfig): void {
   if (!operations) {
     return;
   }
-  // Host publications can outlive the aggregate response and still contain an archived row.
   operations.retirement.abort();
   catalogListsByConfig.delete(config);
   operations.pending.clear();
@@ -171,7 +167,6 @@ export function retireSessionCatalogLists(config: OpenClawConfig): void {
   operations.pages.clear();
 }
 
-// A bounded delivery lifetime owns cache publication, independently of provider settlement.
 function startProviderOperation(
   operations: CatalogListOperations,
   key: string,
@@ -204,7 +199,6 @@ function startProviderOperation(
       });
     }
     if (enumeration.catalogs[0]!.requiresFreshList) {
-      // A source-owned publication cannot be cached for a later receiver request.
       return enumeration;
     }
     const previousCatalogs = previous && resolvePublishedSessionCatalogs(previous);
@@ -271,7 +265,6 @@ export async function listSessionCatalogWithinBudget(
   if (active.progress !== progress) {
     subscribe(active.progress);
   }
-  // Prepared pages do not wait for discovery; already-settled refreshes still win the race.
   const result = await raceWithTimeout(
     active.result,
     operations.pages.has(key) ? 0 : 1_000,
@@ -316,7 +309,6 @@ export async function listSessionCatalogWithinBudget(
             : {}),
         },
       ],
-      // Preserve the original adoption identity; delivery rechecks current authority.
       instancesByCatalog: cached?.instancesByCatalog ?? new Map([[empty.id, new Map()]]),
     };
   }

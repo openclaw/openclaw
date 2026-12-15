@@ -1,15 +1,3 @@
-/**
- * Sandbox housekeeping owner proof with an isolated real registry and a synthetic
- * Podman command boundary. Run baseline/candidate in counterbalanced fresh processes:
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/sandbox-retention-measure.ts \
- *   --owner src/agents/sandbox/prune.ts --rows 688 --active 10 --iterations 5
- * Add --allocations for equally instrumented allocation samples.
- * Native mode uses ONLY an explicitly named task container and CLI wrapper:
- *   --native-container <name> --native-command <absolute-wrapper> --workspace <guest-path>
- * It proves pre-TTL retention, post-TTL stop, and repeated-sweep quiescence. Native
- * resume/readback belongs to the caller. Neither mode reads an agent transcript DB
- * or scans workspaces: those sizes do not contribute to this owner's work.
- */
 import assert from "node:assert/strict";
 import fs from "node:fs/promises";
 import { Session } from "node:inspector/promises";
@@ -173,7 +161,6 @@ try {
     (await readRegistry()).entries.filter(
       (entry) =>
         entry.idleStoppedAtLastUsedMs === entry.lastUsedAtMs ||
-        // Prior PR revisions recorded stops as provisioning state.
         (entry.runtimeState as string | undefined) === "stopped",
     ).length;
   let stoppedRows = await countStoppedRows();

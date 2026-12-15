@@ -14,6 +14,7 @@ import {
   setNodeRunnerStateChangedListener,
 } from "../node-registry-private.js";
 import { NodeRegistry } from "../node-registry.js";
+import { gatewayHandlerRequest } from "../request-frame.test-support.js";
 import type { GatewayWsClient } from "../server/ws-types.js";
 import { resolveDevicePlacementEligibility } from "../worker-environments/device-placement-eligibility.js";
 import {
@@ -316,8 +317,9 @@ describe("nodeHandlers node.runnerInventory.update", () => {
     await expectCurrentNodes(transport);
     for (const method of ["environments.list", "environments.status"] as const) {
       const respond = vi.fn();
+      const params = method === "environments.list" ? {} : { environmentId: "node:node-1" };
       await environmentsHandlers[method]?.({
-        params: method === "environments.list" ? {} : { environmentId: "node:node-1" },
+        ...gatewayHandlerRequest(method, params),
         respond,
         context: { nodeRegistry: registry, getRuntimeConfig: () => config },
       } as never);

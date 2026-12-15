@@ -15,9 +15,11 @@ import type { OpenClawAgentDatabase } from "../state/openclaw-agent-db-contract.
 import type { DB } from "../state/openclaw-agent-db.generated.js";
 import type { AgentDatabaseExecutionFileIdentity } from "../state/openclaw-agent-execution-contract.js";
 import { TRAJECTORY_RUNTIME_CAPTURE_MAX_BYTES } from "./paths.js";
+import { readTrajectoryArchiveAcknowledgedThrough } from "./runtime-archive.sqlite.js";
 import type {
   TrajectoryRuntimeRetentionInput,
   TrajectoryRuntimeRetentionPlan,
+  TrajectoryRuntimeRetentionPolicy,
 } from "./runtime-retention.contract.js";
 
 const RETENTION_MAX_AGE_MS = 14 * 24 * 60 * 60 * 1_000;
@@ -25,7 +27,15 @@ const GLOBAL_MAX_BYTES = 512 * 1024 * 1024;
 const SWEEP_INTERVAL_MS = 60 * 60 * 1_000;
 const DELETE_RUN_BATCH_SIZE = 16;
 type Run = TrajectoryRuntimeRetentionPlan["runs"][number];
-type RetentionState = { sweptAt?: number; retryAt?: number; pending?: Promise<void> };
+type RetentionState = {
+  sweptAt?: number;
+  retryAt?: number;
+  archiveRetryAt?: number;
+  sweptPolicy?: TrajectoryRuntimeRetentionPolicy;
+  archiveAcknowledgedThrough?: number;
+  sweptAcknowledgedThrough?: number;
+  pending?: Promise<void>;
+};
 type RetentionOwner = OpenClawAgentDatabase | AgentDatabaseExecutionFileIdentity;
 const states = new WeakMap<RetentionOwner, RetentionState>();
 type Sweep = {
@@ -69,13 +79,20 @@ function compareRuns(left: Run, right: Run): number {
     left.newest - right.newest ||
     left.sessionId.localeCompare(right.sessionId) ||
     (left.runId ?? "").localeCompare(right.runId ?? "") ||
-    // SQL supplies native-encoding BINARY keys; JS code-unit order differs for Unicode ties.
     (left.order < right.order ? -1 : left.order > right.order ? 1 : 0)
   );
 }
 
-function readRuns(database: EngineConnection, sessionId?: string, runId?: string | null): Run[] {
-  const db = getNodeSqliteKysely<Pick<DB, "trajectory_runtime_events">>(database);
+function readRuns(
+  database: EngineConnection,
+  sessionId?: string,
+  runId?: string | null,
+  guard = false,
+): Run[] {
+  const db =
+    getNodeSqliteKysely<Pick<DB, "trajectory_runtime_events" | "trajectory_archive_runs">>(
+      database,
+    );
   let query = db
     .selectFrom("trajectory_runtime_events")
     .select(["session_id as sessionId", "run_id as runId"])
@@ -101,17 +118,33 @@ function readRuns(database: EngineConnection, sessionId?: string, runId?: string
   if (runId !== undefined) {
     query = runId === null ? query.where("run_id", "is", null) : query.where("run_id", "=", runId);
   }
-  return executeSqliteQuerySync(database, query).rows.map((row) => ({
+  return executeSqliteQuerySync(
+    database,
+    query.$if(guard, (guarded) =>
+      guarded.select((eb) =>
+        eb
+          .selectFrom("trajectory_archive_runs")
+          .select("archive_cursor")
+          .whereRef(
+            "trajectory_archive_runs.session_id",
+            "=",
+            "trajectory_runtime_events.session_id",
+          )
+          .whereRef("trajectory_archive_runs.run_id", "=", "trajectory_runtime_events.run_id")
+          .as("archiveCursor"),
+      ),
+    ),
+  ).rows.map((row) => ({
     sessionId: row.sessionId,
     runId: row.runId,
     newest: sqliteNumber(row.newest),
     bytes: sqliteNumber(row.bytes),
     events: sqliteNumber(row.events),
+    archiveCursor: row.archiveCursor,
     order: `${row.sessionOrder}/${row.runId === null ? "0" : `1${row.runOrder}`}`,
   }));
 }
 
-/** The read worker performs the sweep's only full-store aggregate. */
 export function prepareTrajectoryRuntimeRetention(
   database: EngineConnection,
   input: TrajectoryRuntimeRetentionInput,
@@ -121,7 +154,10 @@ export function prepareTrajectoryRuntimeRetention(
     sessionId: input.sessionId,
     cutoff: now - RETENTION_MAX_AGE_MS,
     maxBytes: Math.max(1, Math.floor(input.maxGlobalRuntimeBytes ?? GLOBAL_MAX_BYTES)),
-    runs: readRuns(database),
+    archiveAcknowledgedThrough: input.trajectoryArchiveGuard
+      ? readTrajectoryArchiveAcknowledgedThrough(database)
+      : undefined,
+    runs: readRuns(database, undefined, undefined, input.trajectoryArchiveGuard),
   };
 }
 
@@ -133,7 +169,6 @@ function clearPendingSessions(database: EngineConnection) {
   executeSqliteQuerySync(database, pendingSessions(database).deleteFrom(pendingTable));
 }
 
-/** The shared lease is revoked by the coordinator before releasing its native owner. */
 export function beginTrajectoryRuntimeRetention(
   database: EngineConnection,
   lease: Int32Array,
@@ -191,10 +226,19 @@ function currentSweep(database: EngineConnection): Sweep | undefined {
 
 function account(sweep: Sweep, run: Run, sign: number) {
   sweep.totalBytes += sign * run.bytes;
-  if (run.sessionId !== sweep.plan!.sessionId) {
+  if (eligibleRun(sweep.plan!, run)) {
     sweep.unprotectedRuns += sign;
     sweep.expiredRuns += sign * Number(run.newest < sweep.plan!.cutoff);
   }
+}
+
+function eligibleRun(plan: TrajectoryRuntimeRetentionPlan, run: Run) {
+  return (
+    run.sessionId !== plan.sessionId &&
+    (plan.archiveAcknowledgedThrough === undefined ||
+      run.runId === null ||
+      (run.archiveCursor != null && run.archiveCursor <= plan.archiveAcknowledgedThrough))
+  );
 }
 
 function replaceSession(sweep: Sweep, sessionId: string, rows: Run[]) {
@@ -203,13 +247,17 @@ function replaceSession(sweep: Sweep, sessionId: string, rows: Run[]) {
   for (const row of rows) {
     const old = previous?.get(row.runId);
     const run =
-      old && old.newest === row.newest && old.bytes === row.bytes && old.events === row.events
+      old &&
+      old.newest === row.newest &&
+      old.bytes === row.bytes &&
+      old.events === row.events &&
+      old.archiveCursor === row.archiveCursor
         ? old
         : row;
     next.set(run.runId, run);
     if (run !== old) {
       account(sweep, run, 1);
-      if (run.sessionId !== sweep.plan!.sessionId) {
+      if (eligibleRun(sweep.plan!, run)) {
         sweep.additions.push(run);
       }
     }
@@ -222,7 +270,6 @@ function replaceSession(sweep: Sweep, sessionId: string, rows: Run[]) {
   sweep.sessions.set(sessionId, next);
 }
 
-/** Reconcile receipts and advance the sorted cursor before acquiring the writer lock. */
 export function selectTrajectoryRuntimeRetentionBatch(
   database: EngineConnection,
   input: { sweepId: string; snapshot?: TrajectoryRuntimeRetentionPlan },
@@ -237,7 +284,15 @@ export function selectTrajectoryRuntimeRetentionBatch(
     pendingSessions(database).selectFrom(pendingTable).select("session_id"),
   ).rows;
   const receipts = new Map(
-    changed.map(({ session_id }) => [session_id, readRuns(database, session_id)]),
+    changed.map(({ session_id }) => [
+      session_id,
+      readRuns(
+        database,
+        session_id,
+        undefined,
+        (sweep.plan ?? input.snapshot)?.archiveAcknowledgedThrough !== undefined,
+      ),
+    ]),
   );
   if (changed.length) {
     clearPendingSessions(database);
@@ -292,7 +347,6 @@ export function selectTrajectoryRuntimeRetentionBatch(
   return { sweepId: input.sweepId, runs };
 }
 
-/** Only the handed-off batch is queried under the writer lock. */
 export function deleteTrajectoryRuntimeRetention(
   database: OpenClawAgentDatabase,
   batch: ReturnType<typeof selectTrajectoryRuntimeRetentionBatch>,
@@ -306,9 +360,17 @@ export function deleteTrajectoryRuntimeRetention(
       deletedBytes: 0,
       invalidated: 0,
       totalBytes: 0,
+      archiveHeadroom: undefined,
     };
   }
   const db = getNodeSqliteKysely<Pick<DB, "trajectory_runtime_events">>(database.db);
+  const guard = sweep.plan.archiveAcknowledgedThrough !== undefined;
+  const currentPlan = guard
+    ? {
+        ...sweep.plan,
+        archiveAcknowledgedThrough: readTrajectoryArchiveAcknowledgedThrough(database.db),
+      }
+    : sweep.plan;
   let totalBytes = sweep.totalBytes;
   let expiredRuns = sweep.expiredRuns;
   const deleted: Run[] = [];
@@ -320,16 +382,16 @@ export function deleteTrajectoryRuntimeRetention(
     ) {
       continue;
     }
-    const current = readRuns(database.db, run.sessionId, run.runId)[0];
+    const current = readRuns(database.db, run.sessionId, run.runId, guard)[0];
     if (
       current?.newest !== run.newest ||
       current.bytes !== run.bytes ||
-      current.events !== run.events
+      current.events !== run.events ||
+      !eligibleRun(currentPlan, current)
     ) {
       invalidated++;
       break;
     }
-    // Retention removes runtime events only; session/transcript facts remain current.
     withSqliteDatabaseWriteScope(database.db, [], () =>
       executeSqliteQuerySync(
         database.db,
@@ -366,5 +428,6 @@ export function deleteTrajectoryRuntimeRetention(
     deletedBytes,
     invalidated,
     totalBytes,
+    archiveHeadroom: guard ? sweep.plan.maxBytes - totalBytes : undefined,
   };
 }

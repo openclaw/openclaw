@@ -14,6 +14,11 @@ const reason = {
 
 const catalog = {
   chat: {
+    recovery: {
+      tryAt: "Try at {time}",
+      tryingAt: "Trying again at {time}",
+      limitResetsAt: "limit resets at {time}",
+    },
     pendingInputs: {
       steerRefused: {
         no_active_run: "No reply is running. Your message stays queued.",
@@ -23,6 +28,7 @@ const catalog = {
         incompatible: "Settings differ from this reply. Message stays queued.",
         busy: "This message is already being handled. Its position will update shortly.",
       },
+      stuck: "The last reply is stuck. Start a new session.",
       steerUnconfirmed:
         "Couldn’t confirm whether this message joined the reply. Check its position before trying again.",
       steerLoadFailed: "Couldn’t load Steer. Your message is still queued. Reload and try again.",

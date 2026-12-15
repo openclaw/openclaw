@@ -6,7 +6,6 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { buildModelsListResult } from "../gateway/server-methods/models-list-result.js";
 import { resolveTemplatePreferredModel } from "./preferred-model.js";
 
-/** Offline Add uses the same prepared, auth-aware model view as `models list`. */
 export async function resolveLocalTemplatePreferredModel(
   requested: string,
   config: OpenClawConfig,

@@ -77,7 +77,6 @@ export const clawrouterEmbeddingProvider: MemoryEmbeddingProviderAdapter = {
   transport: "remote",
   authProviderId: "clawrouter",
   normalizeModel,
-  // Codec support only; each effect still requires a current qualified catalog offer.
   supportsMultimodalEmbeddings: ({ model }) =>
     /^(?:clawrouter\/)?(?:google|google-gemini|gemini)\/gemini-embedding-2(?:-preview)?$/u.test(
       model.trim(),
@@ -105,7 +104,6 @@ export const clawrouterEmbeddingProvider: MemoryEmbeddingProviderAdapter = {
         AbortSignal.timeout(30_000),
         ...(call?.signal ? [call.signal] : []),
       ]);
-      // The memory transport owns cross-origin credential admission, including remote overrides.
       const client = await resolveRemoteEmbeddingClient({
         provider: "clawrouter",
         options,
@@ -243,7 +241,6 @@ export const clawrouterEmbeddingProvider: MemoryEmbeddingProviderAdapter = {
           : {}),
         errorPrefix: "ClawRouter embeddings failed",
       });
-      // One credential scope supplies both discovery and dispatch; no refresh fallback after admission.
       const vectors = await provider.embedBatch(inputs, { ...call, signal, inputType: role });
       if (voyage && vectors.some((row) => row.length !== (options.dimensions ?? 1024))) {
         throw new Error("Voyage embedding dimensions do not match the admitted request");

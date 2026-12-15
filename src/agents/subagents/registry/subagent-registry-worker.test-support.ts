@@ -34,7 +34,6 @@ export function useSubagentRegistryWorkerFixture() {
   afterEach(async () => {
     vi.restoreAllMocks();
     vi.unstubAllEnvs();
-    // Restore also reconciles uncertain or source-superseded writes before deleting fixture rows.
     await restore();
     const runIds = [...subagentRuns.keys()];
     if (runIds.length) {

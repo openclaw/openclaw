@@ -137,7 +137,6 @@ describe("ModelSetupPage first-run activation ownership", () => {
       }
       publishGatewaySnapshot({ ...snapshot, hello: { ...snapshot.hello } });
       if (entry === "provider sign-in") {
-        // A restarted Gateway lost the wizard: recovery replaces the reconnect notice.
         await waitForText(page, "This setup may have finished");
         expect(page.textContent).not.toContain("Waiting to reconnect");
         modalButton(page, "Close")!.click();
@@ -260,8 +259,6 @@ describe("ModelSetupPage first-run activation ownership", () => {
       await page.updateComplete;
       const signIn = () => authButton(page, "provider-login")!;
       await startAndCancelSignIn(page, original.request);
-      // Explicitly leaving first-run setup releases its intent. Re-entering is
-      // a distinct attempt; the old cancellation acknowledgement is still pending.
       page.routeData = { ...page.routeData!, firstRun: false };
       await page.updateComplete;
       expect(pendingReceipt()).toBeNull();
@@ -472,8 +469,6 @@ describe("ModelSetupPage first-run activation ownership", () => {
           return runningStep({ id: "login", type: "text", message: "Complete login" });
         },
         "wizard.cancel": async () => {
-          // The server settles its status before sending the reply. A resumed
-          // next request sees that outcome even while this transport is delayed.
           if (cancelStatus === "cancelled" || cancelStatus === "error") {
             serverStatus = cancelStatus;
           }

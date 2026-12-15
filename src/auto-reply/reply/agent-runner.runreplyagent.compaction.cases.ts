@@ -2,7 +2,6 @@ import { describe, expect, it, type Mock } from "vitest";
 import { registerAgentSessionLoopTestLifecycle } from "../../agents/sessions/agent-session-loop-correctness.test-support.js";
 import type { SessionEntry } from "../../config/sessions.js";
 import type { ReplyPayload } from "../types.js";
-import { registerAccessProgramNoticeCases } from "./agent-runner.runreplyagent.access-notice.cases.js";
 import type { FollowupRun } from "./queue.js";
 
 type CompactionFixture = {
@@ -12,11 +11,6 @@ type CompactionFixture = {
     storePath: string;
     runOverrides: Partial<FollowupRun["run"]>;
   }) => { run: () => Promise<ReplyPayload | ReplyPayload[] | undefined> };
-  makeSessionFixture: (overrides: Partial<SessionEntry>) => Promise<{
-    sessionEntry: SessionEntry;
-    sessionStore: Record<string, SessionEntry>;
-    storePath: string;
-  }>;
   tempDirs: { make: (prefix: string) => string };
   state: {
     compactEmbeddedAgentSessionMock: Mock;
@@ -24,13 +18,7 @@ type CompactionFixture = {
   };
 };
 
-export function registerReplyCompactionCases({
-  createMinimalRun,
-  makeSessionFixture,
-  state,
-}: CompactionFixture): void {
-  // Shares this fixture: Access notices ride the same final-payload path as compaction notices.
-  registerAccessProgramNoticeCases({ createMinimalRun, makeSessionFixture, state });
+export function registerReplyCompactionCases({ createMinimalRun, state }: CompactionFixture): void {
   registerAgentSessionLoopTestLifecycle();
   describe("runReplyAgent compaction ownership", () => {
     it("surfaces overflow fallback when embedded run returns empty payloads", async () => {
@@ -52,8 +40,8 @@ export function registerReplyCompactionCases({
         throw new Error("expected payload");
       }
       expect(payload.text).toContain("Auto-compaction could not recover this turn");
-      expect(payload.text).toContain("fresh session or using a model with a larger context window");
-      expect(payload.text).toContain("/new");
+      expect(payload.text).toContain("Switch to a model with a larger context window");
+      expect(payload.text).not.toMatch(/\/(?:compact|new)/);
     });
 
     it("surfaces overflow fallback when embedded payload text is whitespace-only", async () => {
@@ -75,8 +63,8 @@ export function registerReplyCompactionCases({
         throw new Error("expected payload");
       }
       expect(payload.text).toContain("Auto-compaction could not recover this turn");
-      expect(payload.text).toContain("fresh session or using a model with a larger context window");
-      expect(payload.text).toContain("/new");
+      expect(payload.text).toContain("Switch to a model with a larger context window");
+      expect(payload.text).not.toMatch(/\/(?:compact|new)/);
     });
   });
 }

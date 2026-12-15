@@ -11,6 +11,8 @@ import { GitHistory } from "./git-history.js";
 import { SqliteIdentityStore } from "./identity-store.js";
 import type { BatchInput } from "./ingestion-contract.js";
 import { PublicationFiles } from "./publication-files.js";
+import { publicationRequestId } from "./publication-request-id.js";
+import { digest } from "./scan-primitives.js";
 import { createKnowledgeService } from "./service.js";
 import { StorageClient } from "./storage-client.js";
 import { KnowledgeStorage } from "./storage.js";
@@ -26,7 +28,6 @@ import {
 
 const tempDirs = useTestTempDirs();
 
-// Guard fields that fence an edit, withdrawal or verification to one observed revision.
 const guard = (r: any) => ({ id: r.id, expectedRevision: r.revision, expectedHash: r.hash });
 
 async function batchFixture() {
@@ -265,7 +266,6 @@ it("source ID/hash receipts survive replacement; changed bytes require reconcili
   expect(second.items![0]!.id).toBe(meeting!.id);
   expect(second.items![0]!.revision).toBe(2);
   expect((await service.records_detail({}, f.owner)).total).toBe(4);
-  // An earlier export returning does not silently return a receipt from the wrong version.
   expect((await service.source_check(f.input.source, f.owner)).state).toBe("changed");
   await service.withdraw(
     { requestId: randomUUID(), ...guard(second.items![0]), reason: "Explicit test withdrawal" },
@@ -503,7 +503,6 @@ it("evidence changed before acceptance rejects the entire batch", async () => {
 it("verification reports unavailable index instead of a false pass", async () => {
   const f = await batchFixture(),
     receipt = await f.service.publish_batch(f.input, f.owner);
-  // A malformed projection is not authoritative data; verification must report failure.
   f.store.withDatabase((db) =>
     db.exec("DROP TABLE keyword_state_v1; CREATE TABLE keyword_state_v1 (wrong TEXT)"),
   );
@@ -531,6 +530,131 @@ function literalClaim(
     evidence: [f.original.evidence!],
   };
 }
+
+it.each(["deleted", "edited", "unavailable", "legacy", "unrelated", "excerpt", "partial"] as const)(
+  "resumes an accepted memory group when the latest row is %s",
+  async (change) => {
+    const f = await batchFixture();
+    const unrelated = change === "unrelated" || change === "excerpt";
+    const partial = change === "partial";
+    const text = "Morgan attended the review.";
+    const entries = ["one", "two"].map((id) => ({ id, text, category: "fact", createdAt: 1234 }));
+    const sha256 = digest(JSON.stringify([digest(text), 1234, "fact"]));
+    const sources = entries.map(({ id }) => {
+      const rowPath = `lancedb:${id}`;
+      const requestId = publicationRequestId(
+        JSON.stringify(["lancedb", f.config.vaultId, "main", rowPath, sha256]),
+      );
+      return { path: rowPath, sha256, requestId, partial };
+    });
+    const claims = [];
+    for (const source of sources) {
+      const requestId = unrelated || partial ? randomUUID() : source.requestId;
+      const attribution = `${source.path} (fact, saved 1970-01-01T00:00:01.234Z)`;
+      const attachment = await f.service.attach(
+        {
+          requestId: change === "unrelated" ? requestId : source.requestId,
+          filename: "memory.txt",
+          attribution,
+          mediaType: "text/plain",
+          offset: 0,
+          data: Buffer.from(text).toString("base64"),
+          final: true,
+        },
+        f.owner,
+      );
+      const body = change === "excerpt" || partial ? "Morgan attended" : text;
+      claims.push({
+        ...literalClaim(f, text, attribution, body),
+        requestId,
+        evidence: [attachment.evidence!],
+      });
+    }
+    const interrupted = new KnowledgeStorage(f.config, f.store, (stage) => {
+      if (stage === "after-accept") {
+        throw new Error("interrupted");
+      }
+    });
+    const recorded = change === "legacy" || unrelated ? undefined : sources;
+    await expect(interrupted.createClaims(claims, f.access(), "agent", recorded)).rejects.toThrow(
+      "interrupted",
+    );
+    const current =
+      change === "deleted" || change === "legacy" ? entries.slice(0, 1) : entries.slice();
+    if (change === "edited") {
+      current[1] = { ...entries[1]!, text: "Morgan changed the meeting." };
+    }
+    const read = vi.fn().mockResolvedValue({ entries: partial ? [] : current });
+    if (change === "unavailable") {
+      read.mockRejectedValueOnce(new Error("Reader unavailable"));
+    }
+    const observe = vi.fn<(progress: { expectsLanceDb?: boolean }) => void>();
+    f.owner.tool.toolBindings = {
+      knowledge_scribe: { kind: "memory", sources: ["memory-md", "lancedb"] },
+      knowledge_memory_import_progress: observe,
+      knowledge_memory_import_expects_lancedb: false,
+      knowledge_memory_import_lancedb: { read },
+    };
+    Object.assign(f.api.runtime.state, {
+      openKeyedStoreV2: () => ({ lookupMany: async () => [] }),
+    });
+    const check = async () => {
+      await f.service.memory_import_progress({ operation: "check", files: [] }, f.owner);
+      return observe.mock.lastCall?.[0].expectsLanceDb;
+    };
+    if (change === "unavailable") {
+      expect(await check()).toBe(true);
+      expect(read).not.toHaveBeenCalled();
+    }
+    const run = () => f.service.memory_import_progress({ operation: "import_lancedb" }, f.owner);
+    if (partial) {
+      const incomplete = { completed: [], saved: 0, lanceDbStatus: "incomplete" };
+      await expect(run()).resolves.toMatchObject(incomplete);
+      expect((await f.service.records_detail({}, f.owner)).total).toBe(2);
+      await expect(run()).resolves.toMatchObject(incomplete);
+      expect(await check()).toBe(true);
+      read.mockResolvedValue({
+        entries: [{ ...entries[0]!, text: "Morgan led the meeting." }, entries[1]!],
+      });
+      await expect(run()).resolves.toMatchObject({ ...incomplete, saved: 2 });
+      expect(await check()).toBe(true);
+      read.mockResolvedValue({ entries });
+      await expect(run()).resolves.toMatchObject({
+        completed: ["lancedb"],
+        saved: 1,
+        alreadyKnown: 1,
+      });
+      expect(await check()).toBe(false);
+      await expect(run()).resolves.toMatchObject({ saved: 0, alreadyKnown: 2 });
+      expect((await f.service.records_detail({}, f.owner)).total).toBe(5);
+      return;
+    }
+    if (unrelated) {
+      expect(await check()).toBe(false);
+      await expect(run()).rejects.toThrow(/publication pending/);
+      expect(interrupted.mutation(f.access(), claims[0]!.requestId).receipt?.state).toBe(
+        "accepted",
+      );
+      return;
+    }
+    const saved = change === "edited" ? 3 : 2;
+    await expect(run()).resolves.toMatchObject({
+      saved,
+      alreadyKnown: 0,
+      ...(change === "unavailable"
+        ? { completed: [], lanceDbStatus: "failed" }
+        : { completed: ["lancedb"] }),
+    });
+    for (const { requestId } of claims) {
+      expect((await f.service.mutation({ requestId }, f.owner)).receipt?.state).toBe("published");
+    }
+    await expect(run()).resolves.toMatchObject({ saved: 0, alreadyKnown: current.length });
+    if (change === "unavailable") {
+      expect(await check()).toBe(false);
+    }
+    expect((await f.service.records_detail({}, f.owner)).total).toBe(saved);
+  },
+);
 
 it("recovers literal claims by source after interruption and regrouping", async () => {
   const f = await batchFixture();
@@ -619,6 +743,11 @@ it("recovers literal claims by source after interruption and regrouping", async 
     ).toBe(raw);
   }
   expect(await writer.createClaims(reordered, access, "agent")).toEqual(saved);
+  const replay = { ...reordered[0]!, expectedOntologyFingerprint: "a".repeat(64) };
+  await expect(writer.createClaims([replay], access, "agent", [])).resolves.toEqual([saved[0]]);
+  await expect(
+    writer.createClaims([{ ...replay, body: "Different intent" }], access, "agent", []),
+  ).rejects.toThrow(/different payload/);
   await expect(
     writer.createClaim({ ...reordered[0]!, body: "changed" }, access, "agent"),
   ).rejects.toThrow(/different payload/);

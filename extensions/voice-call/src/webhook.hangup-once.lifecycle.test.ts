@@ -166,7 +166,6 @@ function eventFacts(id: string, overrides: Record<string, unknown> = {}) {
 
 async function rawCallRows(storePath: string) {
   const env = { ...process.env, OPENCLAW_STATE_DIR: storePath };
-  // Read raw namespaces, not schema-filtered history: invalid persisted calls must be visible.
   const rows = [];
   for (const [namespace, maxEntries] of [
     ["call-record-events", 1_100],
@@ -230,7 +229,6 @@ describe("Mock webhook caller facts over HTTP and SQLite", () => {
       { storePath, preserveActive: true },
     );
 
-    // The first server and manager are fully stopped, but no call.ended has been synthesized.
     await closeOpenClawStateDatabaseByPathAsync(path.join(storePath, "state", "openclaw.sqlite"));
     await withWebhook(
       async ({ manager, send }) => {
@@ -506,8 +504,6 @@ describe("Voice-call webhook lifecycle", () => {
   });
 
   it("answers an over-limit webhook with 413 and then closes the connection", async () => {
-    // Driven over a real socket: the server answers while the sender is still uploading
-    // and then closes, so a mocked response cannot show whether either half happened.
     await withWebhook(
       async ({ url: baseUrl }) => {
         const result = await postRawWebhook({

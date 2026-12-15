@@ -107,7 +107,6 @@ function renderTarget(target: Target, status: BackupStatusResult) {
   );
 }
 
-/** Backup health for the Gateway; storage checks run only when the operator asks. */
 export function BackupsSettings() {
   const context = useApplication();
   const configHash = () => context.runtimeConfig.state.configSnapshot?.hash;
@@ -135,7 +134,6 @@ export function BackupsSettings() {
     method: "backup.status",
     access: hasOperatorReadAccess,
     configHash: "hash",
-    // Every connection receipt retires storage checks started on the previous one.
     onConnectionChange: retireProbes,
   });
   onSettled(() => () => probeRequests.forEach((request) => request.abort()));
@@ -175,13 +173,11 @@ export function BackupsSettings() {
     });
     setProbes((current) => new Map(current).set(name, { hash, result: probeResult }));
   }
-  // A config change can retarget a location, so a check only describes the config it ran under.
   const probeFor = (name: string) => {
     configProjection.read();
     const entry = probes().get(name);
     return entry && entry.hash === configHash() ? entry.result : undefined;
   };
-  // Locations follow the retained status; checks stay disabled until the connection returns.
   const locations = () => result()?.status.locations ?? [];
   const unscheduled = (status: BackupStatusResult) =>
     status.schedules.filter(

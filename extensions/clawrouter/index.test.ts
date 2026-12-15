@@ -148,8 +148,6 @@ describe("ClawRouter plugin", () => {
         errorMessage: "",
         ...overrides,
       });
-    // Mandatory regression: Google preserves the direct router envelope in message,
-    // but projects the HTTP status as code. Neither shape is a shared-key failure.
     expect(classify({ code: "model_not_allowed" })).toBe("route_unavailable");
     expect(classify({ code: "403", errorMessage: `403: ${denied}` })).toBe("route_unavailable");
     for (const overrides of [
@@ -259,7 +257,6 @@ describe("ClawRouter plugin", () => {
       { apiKey: "synthetic-router-key", cacheRetention: "none" },
     );
     await stream.result();
-    // Omitted strictness makes OpenAI require every optional input.
     expect(payloads[0]?.tools).toEqual([
       {
         type: "function",
@@ -631,12 +628,9 @@ describe("ClawRouter plugin", () => {
     vi.stubGlobal("fetch", fetchMock);
     const context = dynamicModelContext();
     await expectPrepared(context);
-    // Another credential never receives the first credential's cached catalog.
     await expect(prepare(context)).resolves.toBeUndefined();
-    // The cached catalog expires while ClawRouter is unreachable.
     clearLiveCatalogCacheForTests();
     await expect(prepare(context)).resolves.toBeUndefined();
-    // Later turns do not wait for the retry, and only one retry runs at a time.
     await expect(prepare(context)).resolves.toBeUndefined();
     await expect(prepare(context)).resolves.toBeUndefined();
     expect(fetchMock).toHaveBeenCalledTimes(4);

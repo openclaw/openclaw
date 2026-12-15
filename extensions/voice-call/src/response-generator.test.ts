@@ -111,7 +111,6 @@ function requireEmbeddedAgentArgs(
   return args;
 }
 
-/** The harness core config mirrors the fake runtime's model defaults through the configured path. */
 const coreConfigWithDefaultModel = {
   agents: { defaults: { model: { primary: "together/Qwen/Qwen2.5-7B-Instruct-Turbo" } } },
 } as OpenClawConfig;
@@ -655,7 +654,6 @@ describe("generateVoiceResponse", () => {
     for (const [args] of runEmbeddedAgent.mock.calls) {
       expect(args.agentId).toBe("voice");
       expect(args.config).toBe(coreConfig);
-      // Runtime toolsAllow has turn lifetime, even when copied from persistent config.
       expect(args.toolsAllow).toBeUndefined();
       expect(args.sessionKey).toBe("agent:voice:voice:15550001111");
     }

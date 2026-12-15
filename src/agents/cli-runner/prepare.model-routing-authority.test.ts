@@ -1,4 +1,3 @@
-// Exercises CLI routing receipts at the exact post-admission dispatch boundary.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { configureExecutionDecisionWorkSink } from "../../audit/execution-decision-work.js";
 import type { ExecutionDecisionWork } from "../../audit/execution-decision-work.types.js";
@@ -75,8 +74,6 @@ function createInterleavedAdmission(params: { kind: AuthorityLoss; runId: string
       ingress: { kind: "system", boundary: "cli-authority-test", state: "present" },
     },
     onAdmitted: () => {
-      // Cross both admission promise continuations, then retire the exact claim
-      // before the CLI producer resumes from its awaited resolver.
       queueMicrotask(() => queueMicrotask(() => queueMicrotask(loseAuthority)));
     },
   });
@@ -130,7 +127,6 @@ describe("CLI model-routing receipt authority", () => {
       ],
     });
     await withEnvAsync({ ANTHROPIC_API_KEY: "synthetic-host-key" }, async () => {
-      // Names only: the child environment the supervisor receives for each trigger.
       const childEnvNames = async (trigger: "cron" | "user") => {
         supervisorSpawnMock.mockClear();
         supervisorSpawnMock.mockResolvedValueOnce(
@@ -228,8 +224,6 @@ describe("CLI model-routing receipt authority", () => {
       authority.close();
     }
 
-    // History preparation now admits before the final routing producer. Reusing
-    // that context rejects the retired claim before any receipt or dispatch.
     expect.soft(preparationError).toMatchObject({
       message: "This agent run is no longer active. Start a new turn to retry.",
     });
@@ -282,8 +276,6 @@ describe("CLI context-window ownership", () => {
     const cold = await prepare();
     expect(cold.contextWindowInfo?.tokens).toBe(200_000);
 
-    // Discovery publishes both provider-qualified and bare keys. The latter cannot
-    // supply a different runtime's native budget on the next turn.
     const discoveredCache = new Map([
       [model, 1_000_000],
       [providerContextTokenCacheKey(catalogProvider, model), 1_000_000],
@@ -292,7 +284,6 @@ describe("CLI context-window ownership", () => {
     const resumed = await prepare();
     expect(resumed.contextWindowInfo?.tokens).toBe(200_000);
 
-    // A provider-owned large window remains usable even without a manifest row.
     discoveredCache.set(providerContextTokenCacheKey(provider, model), 1_000_000);
     replaceDiscoveredContextTokenCache(new Map(discoveredCache));
     const owned = await prepare();

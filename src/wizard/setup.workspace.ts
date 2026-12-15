@@ -47,14 +47,12 @@ export function validateSetupWorkspacePath(workspaceDir: string): string | undef
   }
 }
 
-/** Resolves a proposed setup workspace without silently remapping an existing fleet. */
 export async function resolveSetupWorkspaceSelection(params: {
   baseConfig: OpenClawConfig;
   requestedWorkspaceDir: string;
   prompter: WizardPrompter;
   canConfirmMove?: boolean;
   hasAuthoredRoster?: boolean;
-  /** Workspace already approved by the current setup receipt. */
   approvedWorkspaceDir?: string;
 }): Promise<{
   workspaceDir: string;
