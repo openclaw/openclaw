@@ -1,7 +1,7 @@
 import { createHash, generateKeyPairSync, randomUUID, sign } from "node:crypto";
 import * as crabline from "@openclaw/crabline";
 import { z } from "zod";
-import { GOOGLE_PLAN_QA_CLIENT, GOOGLE_PLAN_TOKEN_URL } from "./google-plan-preload.mjs";
+import { GOOGLE_PLAN_QA_CLIENT, GOOGLE_PLAN_TOKEN_URL } from "./google-plan-wire.mjs";
 
 const PLAN_SCOPE = "https://www.googleapis.com/auth/generative-language.peruserquota";
 const hash = (value: string) => createHash("sha256").update(value).digest("base64url");

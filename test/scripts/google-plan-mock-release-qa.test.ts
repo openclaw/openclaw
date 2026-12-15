@@ -1,3 +1,4 @@
+import { spawnSync } from "node:child_process";
 import { describe, expect, it, vi } from "vitest";
 import { resolveQaParityPackScenarioIds } from "../../extensions/qa-lab/src/agentic-parity.js";
 import {
@@ -9,12 +10,47 @@ import {
   GOOGLE_PLAN_INTERACTIONS_URL,
   GOOGLE_PLAN_QA_PROMPT,
   GOOGLE_PLAN_TOKEN_URL,
-} from "../../extensions/qa-lab/src/providers/mock-openai/google-plan-preload.mjs";
+} from "../../extensions/qa-lab/src/providers/mock-openai/google-plan-wire.mjs";
+import { readQaScenarioPack } from "../../extensions/qa-lab/src/scenario-catalog.js";
+import { buildQaScenarioCommandSteps } from "../../extensions/qa-lab/src/test-file-scenario-runner-commands.js";
+import { resolveTestNodeExecPath } from "../../src/test-utils/node-process.js";
 import { readWorkflow, runWorkflowShellScript } from "./ci-workflow.test-support.js";
 
-const scenarioId = "google-ai-ultra-oauth-mock";
+const scenarioId = "google-ai-ultra-oauth";
 
 describe("Google plan QA in the standard parity suite", () => {
+  it("selects one script and passes the chosen lane without a state path or fallback", () => {
+    const scenarios = readQaScenarioPack().scenarios.filter(({ id }) =>
+      id.startsWith("google-ai-ultra-oauth"),
+    );
+    expect(scenarios.map(({ id }) => id)).toEqual([scenarioId]);
+    const scenario = scenarios[0];
+    if (scenario?.execution.kind !== "script") {
+      throw new Error("Missing canonical Google script");
+    }
+    for (const [providerMode, primaryModel] of [
+      ["mock-openai", "openai/gpt-5.6-luna"],
+      ["live-frontier", "google/gemini-3.5-flash-lite"],
+    ]) {
+      const [step] = buildQaScenarioCommandSteps(
+        { ...scenario, execution: scenario.execution },
+        {
+          outputDir: ".artifacts/qa",
+          repoRoot: process.cwd(),
+          providerMode,
+          primaryModel,
+        },
+      );
+      expect(step?.args.slice(-4)).toEqual([
+        "--provider-mode",
+        providerMode,
+        "--primary-model",
+        primaryModel,
+      ]);
+      expect(step?.args.join(" ")).not.toContain("OPENCLAW_QA_GOOGLE_ULTRA_STATE_DIR");
+    }
+  });
+
   it.each([
     ["beta", "candidate", true],
     ["beta", "baseline", true],
@@ -58,6 +94,22 @@ describe("Google plan QA in the standard parity suite", () => {
 });
 
 describe("Google plan QA process dispatch", () => {
+  it("fails closed when the mock Gateway preload has no fixture handoff", () => {
+    const result = spawnSync(
+      resolveTestNodeExecPath(),
+      [
+        "--import",
+        "./extensions/qa-lab/src/providers/mock-openai/google-plan-preload.mjs",
+        "--eval",
+        'process.stdout.write("gateway-entry-ran")',
+      ],
+      { env: {}, encoding: "utf8" },
+    );
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain("Google plan QA preload is missing its fixture handoff");
+    expect(result.stdout).not.toContain("gateway-entry-ran");
+  });
+
   const fixture = { origin: "http://127.0.0.1:9876", refreshToken: "mock-refresh-qa" };
   const refreshForm = (refresh_token: string) =>
     new URLSearchParams({

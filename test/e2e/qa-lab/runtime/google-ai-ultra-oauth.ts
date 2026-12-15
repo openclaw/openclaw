@@ -4,26 +4,29 @@ import path from "node:path";
 import { z } from "zod";
 import { createQaGatewayChild } from "../../../../extensions/qa-lab/api.js";
 import {
-  seedGooglePlanGrant,
-  startGooglePlanFixture,
-} from "../../../../extensions/qa-lab/src/providers/mock-openai/google-plan-fixture.js";
-import {
   startGooglePlanObserver,
   summarizeGooglePlanWireEvents,
 } from "../../../../extensions/qa-lab/src/providers/mock-openai/google-plan-observer.mjs";
 import {
   GOOGLE_PLAN_QA_PROMPT,
   GOOGLE_PLAN_QA_REPLY,
-} from "../../../../extensions/qa-lab/src/providers/mock-openai/google-plan-preload.mjs";
+} from "../../../../extensions/qa-lab/src/providers/mock-openai/google-plan-wire.mjs";
+import type { QaGoogleUltraProof } from "../../../../extensions/qa-lab/src/providers/shared/google-ultra-proof.js";
 import { runQaGatewayFixture, stopQaGatewayFixture } from "../../../helpers/qa-gateway-cleanup.js";
 import { messageText, sendChat, waitForRun } from "./gateway-recovery.test-support.js";
 import { createQaScriptEvidenceWriter } from "./script-evidence.js";
 import { parseQaProducerOptions } from "./script-options.js";
 
-const SCENARIO_ID = "google-ai-ultra-oauth-mock";
+const SCENARIO_ID = "google-ai-ultra-oauth";
 const MODEL = "google/gemini-flash-lite-latest";
 const PROFILE = "google:qa-plan";
-async function runProof(repoRoot: string) {
+async function runMockProof(
+  repoRoot: string,
+): Promise<
+  QaGoogleUltraProof & { refreshRequests: number; planTurns: number; unexpectedRequests: number }
+> {
+  const { seedGooglePlanGrant, startGooglePlanFixture } =
+    await import("../../../../extensions/qa-lab/src/providers/mock-openai/google-plan-fixture.js");
   const expectedReply = GOOGLE_PLAN_QA_REPLY + "-" + randomUUID();
   const fixture = await startGooglePlanFixture(expectedReply);
   let observer: Awaited<ReturnType<typeof startGooglePlanObserver>> | undefined;
@@ -90,8 +93,8 @@ async function runProof(repoRoot: string) {
       }
       const wire = summarizeGooglePlanWireEvents(observer.readEvents());
       return {
-        scenarioId: SCENARIO_ID,
-        replyVerified,
+        refreshedSelectedOAuthProfile: true,
+        sameProfileTextTurn: true,
         ...wire,
       };
     },
@@ -106,19 +109,26 @@ async function runProof(repoRoot: string) {
   );
 }
 
-const { artifactBase, repoRoot } = parseQaProducerOptions(process.argv.slice(2));
+const argv = process.argv.slice(2);
+const option = (key: string) => {
+  const index = argv.indexOf(key);
+  return index < 0 ? undefined : argv[index + 1];
+};
+const { artifactBase, repoRoot } = parseQaProducerOptions(argv);
+const providerMode = z.enum(["mock-openai", "live-frontier"]).parse(option("--provider-mode"));
+const primaryModel = providerMode === "mock-openai" ? MODEL : (option("--primary-model") ?? "");
 const writer = createQaScriptEvidenceWriter({
   artifactBase,
   repoRoot,
-  providerMode: "mock-openai",
+  providerMode,
   providerId: "google",
-  primaryModel: MODEL,
+  primaryModel,
   logFileName: "google-plan.log",
   evidenceMode: "slim",
   target: {
     id: SCENARIO_ID,
-    title: "Google AI Ultra OAuth mock",
-    sourcePath: "test/e2e/qa-lab/runtime/google-ai-ultra-oauth-mock.ts",
+    title: "Google AI Ultra OAuth refresh and text turn",
+    sourcePath: "test/e2e/qa-lab/runtime/google-ai-ultra-oauth.ts",
   },
 });
 function describeFailure(error: unknown): string {
@@ -132,9 +142,22 @@ function describeFailure(error: unknown): string {
 
 const start = Date.now();
 try {
-  const proof = await runProof(repoRoot);
+  const proof = await (async () => {
+    if (providerMode === "mock-openai") {
+      return await runMockProof(repoRoot);
+    }
+    const { proveGoogleUltraOAuthTurn } =
+      await import("../../../../extensions/qa-lab/src/providers/live-frontier/google-ultra.js");
+    return await proveGoogleUltraOAuthTurn(
+      { providerMode, primaryModel, repoRoot, outputDir: artifactBase },
+      AbortSignal.timeout(165_000),
+    );
+  })();
   const proofFile = "google-plan-proof.json";
-  await fs.writeFile(path.join(artifactBase, proofFile), JSON.stringify(proof));
+  await fs.writeFile(
+    path.join(artifactBase, proofFile),
+    JSON.stringify({ scenarioId: SCENARIO_ID, providerMode, ...proof }),
+  );
   await writer.write({
     status: "pass",
     durationMs: Date.now() - start,

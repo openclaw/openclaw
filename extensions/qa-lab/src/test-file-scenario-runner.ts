@@ -68,7 +68,7 @@ type QaTestFileScenarioRunParams = {
 
 type QaScenarioCommandRunParams = Pick<
   QaTestFileScenarioRunParams,
-  "onCommandOutput" | "outputDir" | "repoRoot"
+  "onCommandOutput" | "outputDir" | "primaryModel" | "providerMode" | "repoRoot"
 > & {
   env: NodeJS.ProcessEnv;
   commandTimeoutMs: number;
@@ -139,10 +139,7 @@ async function runQaTestFileScenario(params: QaScenarioCommandRunParams) {
     const scenarioOutputDir = path.join(params.outputDir, params.scenario.id);
     await fs.mkdir(scenarioOutputDir);
   }
-  const steps = buildQaScenarioCommandSteps(params.scenario, {
-    outputDir: params.outputDir,
-    repoRoot: params.repoRoot,
-  });
+  const steps = buildQaScenarioCommandSteps(params.scenario, params);
   const startedAt = Date.now();
   const logPath = path.join(params.outputDir, `${params.scenario.id}.log`);
   const logChunks: string[] = [];
@@ -544,6 +541,8 @@ export async function runQaTestFileScenarios(params: QaTestFileScenarioRunParams
       commandTimeoutMs,
       onCommandOutput: params.onCommandOutput,
       outputDir: attemptDir,
+      primaryModel: params.primaryModel,
+      providerMode: params.providerMode,
       repoRoot: params.repoRoot,
       scenario: unit.scenario,
     });
