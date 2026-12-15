@@ -187,6 +187,8 @@ export async function noteSessionTranscriptHealth(options?: {
   invocationPurpose?: LegacyStateMigrationInvocationPurpose;
   integrityCheck?: "quick" | "full";
   startupImport?: {
+    deferPluginSettlement: boolean;
+    signal: AbortSignal;
     needsVerification: (target: SessionSqliteMigrationTargetInput) => boolean;
     defer: (
       targets: readonly SessionSqliteMigrationTargetInput[],
@@ -304,7 +306,7 @@ export async function noteSessionTranscriptHealth(options?: {
     cfg = params.cfg,
   ) => {
     if (params.postSessionPluginMigrationPlanBound && !params.postSessionPluginMigration) {
-      return;
+      return undefined;
     }
     if (params.postSessionPluginMigration?.step.requiredness === "not-required") {
       postSessionPluginReceipt = createLegacyStateMigrationStepReceipt(
@@ -314,14 +316,14 @@ export async function noteSessionTranscriptHealth(options?: {
       if (!deferred) {
         params.onStepReceipt?.(postSessionPluginReceipt);
       }
-      return;
+      return undefined;
     }
     if (!params.shouldRepair && params.postSessionPluginMigration) {
       recordPostSessionRefusal({
         code: "repair-not-authorized",
         message: "Post-session plugin repair was planned but Doctor repair was not authorized.",
       });
-      return;
+      return undefined;
     }
     let pluginRepair: MigrationMessages;
     let receiptStep = params.postSessionPluginMigration?.step;
@@ -330,7 +332,11 @@ export async function noteSessionTranscriptHealth(options?: {
         config: cfg ?? {},
         env: params.env,
         maintenanceAuthority,
-        ...(deferred ? { inspectBeforeMaintenance: true } : {}),
+        inspectBeforeMaintenance:
+          params.startupImport?.deferPluginSettlement && !deferred
+            ? "defer"
+            : deferred || params.invocationPurpose === "startup",
+        signal: deferred ? params.startupImport?.signal : undefined,
         ...(maintenanceAuthority &&
         reports.some((report) => hasRetainedDoctorSessionSources(report))
           ? {
@@ -375,6 +381,7 @@ export async function noteSessionTranscriptHealth(options?: {
     if (pluginMessages.length > 0) {
       note(pluginMessages.join("\n"), "Plugin session repair");
     }
+    return pluginRepair.outcome;
   };
   const captureDeferredConfig = (authority: DoctorSqliteMaintenanceAuthority) => {
     const runtimeConfig = getRuntimeConfigSnapshot();
@@ -422,7 +429,9 @@ export async function noteSessionTranscriptHealth(options?: {
       params.invocationPurpose === "startup"
         ? undefined
         : await repairSessionRows(previewTargets, maintenanceAuthority);
-    if (startupImport && deferred.length > 0) {
+    const settlement =
+      deferred.length === 0 ? await settlePlugins([report], maintenanceAuthority) : undefined;
+    if (startupImport && (deferred.length > 0 || settlement === "deferred")) {
       startupImport.defer(
         deferred,
         unverified,
@@ -459,8 +468,6 @@ export async function noteSessionTranscriptHealth(options?: {
           await settlePlugins(imported, captured.authority, true, captured.cfg);
         },
       );
-    } else {
-      await settlePlugins([report], maintenanceAuthority);
     }
     return { entryStateReport: undefined, report, repairs };
   };

@@ -715,13 +715,17 @@ export async function upgradeStateDirectory(params: {
                     ...(startup
                       ? {
                           startupImport: {
+                            deferPluginSettlement: startup.deferInspections,
+                            signal: startup.signal,
                             needsVerification: ({ sqlitePath }) =>
                               isCurrentSqlite(sqlitePath) &&
                               readSqliteDatabaseIntegrityVerification(sqlitePath) === undefined,
                             defer: (targets, unverified, run, settle) => {
                               startup.deferSessionImport(env, targets, unverified, run, settle);
                               log.info(
-                                "Legacy session import is pending agent database integrity verification.",
+                                targets.length > 0
+                                  ? "Legacy session import is pending agent database integrity verification."
+                                  : "Plugin session repair will resume after the Gateway is ready.",
                               );
                             },
                           },

@@ -25,6 +25,10 @@ transcripts requires no import. An unreadable legacy agent directory produces
 a warning and keeps its contents for repair. Required schema migrations and
 explicit Doctor maintenance keep their integrity checks.
 
+Startup inspects post-session plugin migrations before taking the plugin lifecycle
+lease. If repair or certification is pending, the Gateway can serve while that
+work waits for the lease.
+
 Startup preserves an unconfigured implicit primary for a config stamped
 `2026.11.6` or earlier. For an unstamped config, it requires the existing shared
 database's primary `schema_meta.app_version` to name such a release, read before
