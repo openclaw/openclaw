@@ -41,8 +41,10 @@ model menus can add routes at runtime.
 
 Use `--coverage` to read the local `HEAD`, or supply a commit to reproduce a
 particular census. The original command still defaults to the frozen baseline.
-Both modes use local Git objects, including in a sparse checkout. They ignore
-working tree edits and never load plugins, resolve credentials or call providers.
+Coverage mode requires Git with `--no-lazy-fetch` and the requested objects
+available locally. The original command retains Git's normal missing-object
+behavior. Both modes ignore working tree edits and never load plugins, resolve
+provider credentials or call providers.
 
 ```sh
 node test/fixtures/model-profile-parity/inventory.mjs --coverage

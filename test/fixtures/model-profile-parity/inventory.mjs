@@ -5,14 +5,7 @@ const baseline = "821e5c206fb7775ce25ff4e34dc3c7e8a435958e";
 const root = fileURLToPath(new URL("../../../", import.meta.url));
 const unknown = "UNKNOWN";
 
-function git(args, input) {
-  return execFileSync("git", ["--no-lazy-fetch", "-C", root, ...args], {
-    input,
-    maxBuffer: 16 * 1024 * 1024,
-  });
-}
-
-function readManifests(revision) {
+function readManifests(git, revision) {
   const paths = git(["ls-tree", "-r", "--name-only", revision, "--", "extensions"])
     .toString()
     .split("\n")
@@ -409,9 +402,17 @@ if (import.meta.main) {
     throw new Error("Usage: node inventory.mjs [--coverage] [revision]");
   }
   const ref = args[0] ?? (coverage ? "HEAD" : baseline);
+  // Only the opt-in census requires local objects. Preserve normal Git
+  // behavior for historical inventory reads from partial clones.
+  const flags = coverage ? ["--no-lazy-fetch"] : [];
+  const git = (args, input) =>
+    execFileSync("git", [...flags, "-C", root, ...args], {
+      input,
+      maxBuffer: 16 * 1024 * 1024,
+    });
   const revision = git(["rev-parse", "--verify", "--end-of-options", `${ref}^{commit}`])
     .toString()
     .trim();
-  const inventory = buildInventory(revision, readManifests(revision), { coverage });
+  const inventory = buildInventory(revision, readManifests(git, revision), { coverage });
   process.stdout.write(`${JSON.stringify(inventory, null, 2)}\n`);
 }
