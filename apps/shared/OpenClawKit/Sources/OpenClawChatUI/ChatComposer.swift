@@ -127,6 +127,7 @@ struct OpenClawChatComposer: View {
     @State private var focusedEditor: UITextView?
     @Environment(\.isEnabled) var interactionEnabled
     @Environment(\.openClawChatComposerPanels) var composerPanels
+    @State private var slashCommandColumnWidth: CGFloat = 0
     @State var showsPermissionsSheet = false
     @State var showsAddSheet = false
     /// What runs once the "+" sheet is gone: a picker, or the keyboard after a skill went into the draft.
@@ -671,6 +672,12 @@ struct OpenClawChatComposer: View {
             .onPreferenceChange(SlashPanelHeightKey.self) { newHeight in
                 self.slashPanelHeight = newHeight
             }
+            #if os(iOS)
+            .onChange(of: self.slashCommandsUnavailable, initial: true) { _, unavailable in
+                self.postSlashCommandsStatus(unavailable: unavailable)
+            }
+            .onDisappear { self.postSlashCommandsStatus(unavailable: false) }
+            #endif
     }
 
     @ViewBuilder
@@ -993,7 +1000,17 @@ extension OpenClawChatComposer {
         return body.contains(where: \.isWhitespace) ? nil : body
     }
 
+    @ViewBuilder
     var slashCommandPanel: some View {
+        #if os(iOS)
+        self.phoneSlashCommandPanel
+        #else
+        self.listSlashCommandPanel
+        #endif
+    }
+
+    #if !os(iOS)
+    private var listSlashCommandPanel: some View {
         // Query and catalog reads belong to the panel body, not the surrounding composer.
         ChatComposerSection {
             let query = self.slashQuery ?? ""
@@ -1080,6 +1097,109 @@ extension OpenClawChatComposer {
         }
     }
 
+    #endif
+
+    #if os(iOS)
+    private var phoneSlashCommandPanel: some View {
+        ChatComposerSection {
+            let query = self.slashQuery ?? ""
+            let matches = self.viewModel.slashCommandMatches(query: query, filter: .all)
+            let room = self.transcriptRoom?.height ?? 0
+            let rowsLimit = room > 0 ? max(room - 16, 60) : 340
+            if !matches.isEmpty {
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 0) {
+                        ForEach(matches) { command in
+                            Button {
+                                self.selectSlashCommand(command)
+                            } label: {
+                                self.phoneSlashCommandRow(command, query: query)
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel(command.displayInvocation)
+                        }
+                    }
+                    .padding(.vertical, 6)
+                }
+                .onScrollGeometryChange(for: CGFloat.self) { $0.contentSize.height } action: { _, height in
+                    self.slashRowsHeight = height
+                }
+                .frame(height: min(self.slashRowsHeight > 0 ? self.slashRowsHeight : rowsLimit, rowsLimit))
+                .background {
+                    ZStack(alignment: .leading) {
+                        ForEach(matches) { command in
+                            Text(verbatim: command.displayInvocation)
+                                .font(Self.phoneSlashCommandFont)
+                                .fixedSize()
+                        }
+                    }
+                    .hidden()
+                    .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width in
+                        self.slashCommandColumnWidth = width
+                    }
+                }
+                .clipShape(RoundedRectangle(
+                    cornerRadius: CleanChatComposerMetrics.expandedCornerRadius,
+                    style: .continuous))
+                .modifier(CleanChatComposerSurface(cornerRadius: CleanChatComposerMetrics.expandedCornerRadius))
+            }
+        }
+    }
+
+    private static let phoneSlashCommandFont = OpenClawChatTypography.mono(
+        size: 14,
+        weight: .medium,
+        relativeTo: .subheadline)
+
+    private func phoneSlashCommandRow(_ command: OpenClawChatCommandChoice, query: String) -> some View {
+        HStack(spacing: 12) {
+            Self.phoneSlashInvocation(command.displayInvocation, typed: query)
+                .font(Self.phoneSlashCommandFont)
+                .lineLimit(1)
+                .frame(minWidth: self.slashCommandColumnWidth, alignment: .leading)
+            ChatSlashCommandDescription(
+                text: command.description.trimmingCharacters(in: .whitespacesAndNewlines))
+        }
+        .padding(.horizontal, 16)
+        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+        .contentShape(Rectangle())
+    }
+
+    private static func phoneSlashInvocation(_ invocation: String, typed query: String) -> Text {
+        guard !query.isEmpty,
+              let typed = invocation.range(of: "/" + query, options: [.caseInsensitive, .anchored])
+        else {
+            return Text(verbatim: invocation).foregroundStyle(.primary)
+        }
+        return Text(verbatim: String(invocation[typed])).foregroundStyle(.primary)
+            + Text(verbatim: String(invocation[typed.upperBound...])).foregroundStyle(.secondary)
+    }
+
+    private var slashCommandsUnavailable: Bool {
+        self.isSlashPopoverPresented && self.viewModel.slashCommandsErrorText != nil &&
+            self.viewModel.slashCommands.isEmpty
+    }
+
+    private func postSlashCommandsStatus(unavailable: Bool) {
+        let strip = self.viewModel.statusStrip
+        guard unavailable else {
+            strip.clear(Self.slashCommandsStatusID)
+            return
+        }
+        let viewModel = self.viewModel
+        strip.post(OpenClawChatStatus(
+            id: Self.slashCommandsStatusID,
+            priority: Self.slashCommandsStatusPriority,
+            text: String(localized: "Commands unavailable"),
+            tone: .error,
+            action: .init(title: String(localized: "Try again")) { await viewModel.retrySlashCommands() }))
+    }
+
+    private static let slashCommandsStatusID = "slash-commands"
+    private static let slashCommandsStatusPriority = 30
+    #endif
+
+    #if !os(iOS)
     private func slashCommandRow(
         _ command: OpenClawChatCommandChoice,
         isHighlighted: Bool) -> some View
@@ -1131,6 +1251,8 @@ extension OpenClawChatComposer {
         .allowsHitTesting(false)
     }
 
+    #endif
+
     private func selectSlashCommand(_ command: OpenClawChatCommandChoice) {
         guard let inputModel else { return }
         self.suppressNextSlashPopoverUpdate = true
@@ -1165,6 +1287,7 @@ extension OpenClawChatComposer {
         #endif
     }
 
+    #if !os(iOS)
     /// Keyboard-driven row highlight is macOS-only; on touch platforms a
     /// persistent highlight on row 0 would read as a stray selection.
     private var usesSlashKeyboardHighlight: Bool {
@@ -1174,6 +1297,8 @@ extension OpenClawChatComposer {
         false
         #endif
     }
+
+    #endif
 
     private func updateSlashPopoverPresentation() {
         if self.suppressNextSlashPopoverUpdate {
@@ -1686,3 +1811,38 @@ extension OpenClawChatComposer {
         #endif
     }
 }
+
+#if os(iOS)
+private struct ChatSlashCommandDescription: View {
+    let text: String
+    @State private var textWidth: CGFloat = 0
+    @State private var roomWidth: CGFloat = 0
+
+    var body: some View {
+        let overflows = self.textWidth > self.roomWidth + 0.5
+        Text(verbatim: self.text)
+            .font(OpenClawChatTypography.body(size: 15, weight: .regular, relativeTo: .subheadline))
+            .foregroundStyle(.secondary)
+            .lineLimit(1)
+            .fixedSize()
+            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { self.textWidth = $0 }
+            .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
+            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { self.roomWidth = $0 }
+            .clipped()
+            .mask {
+                if overflows, self.roomWidth > 26 {
+                    LinearGradient(
+                        stops: [
+                            .init(color: .black, location: 0),
+                            .init(color: .black, location: (self.roomWidth - 26) / self.roomWidth),
+                            .init(color: .clear, location: 1),
+                        ],
+                        startPoint: .leading,
+                        endPoint: .trailing)
+                } else {
+                    Rectangle()
+                }
+            }
+    }
+}
+#endif

@@ -807,7 +807,8 @@ extension OpenClawChatViewModel {
     }
 
     static func isAssistantMessage(_ message: OpenClawChatMessage) -> Bool {
-        message.role.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "assistant"
+        message.modelFallback == nil &&
+            message.role.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "assistant"
     }
 
     private static func messageWithTimestampIfNeeded(_ message: OpenClawChatMessage) -> OpenClawChatMessage {
@@ -1276,7 +1277,7 @@ extension OpenClawChatViewModel {
     {
         let nextIndex = messages.index(after: userIndex)
         return messages[nextIndex...].contains { message in
-            guard message.role.lowercased() == "assistant", message.streamSegmentID == nil else { return false }
+            guard self.isAssistantMessage(message), message.streamSegmentID == nil else { return false }
             let text = message.content.compactMap(\.text).joined(separator: "\n")
                 .trimmingCharacters(in: .whitespacesAndNewlines)
             return !text.isEmpty || message.errorMessage != nil
@@ -1286,11 +1287,7 @@ extension OpenClawChatViewModel {
     private static func assistantHapticEvent(
         for message: OpenClawChatMessage) -> OpenClawChatHaptics.Event?
     {
-        guard message.role.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "assistant",
-              message.streamSegmentID == nil
-        else {
-            return nil
-        }
+        guard self.isAssistantMessage(message), message.streamSegmentID == nil else { return nil }
         let text = message.content.compactMap(\.text).joined(separator: "\n")
             .trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty || message.errorMessage != nil else { return nil }
