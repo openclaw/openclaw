@@ -304,6 +304,11 @@ describe("transcript input order", () => {
     const next = nativeMessage("user", "Next", 5, { idempotencyKey: "next:user", seq: 5 });
     const rows = (messages: unknown[]) => visibleRows({ ...input, messages }, buildCachedChatItems);
     expect(rows([draft, next])).toEqual(["Draft", "Change", "Next"]);
+    resetChatThreadState(input.paneId);
+    input.runId = null;
+    expect(rows([draft, next])).toEqual(["Draft", "Next", "Change"]);
+    input.runId = "run";
+    expect(rows([draft, next])).toEqual(["Draft", "Change", "Next"]);
     const middle = nativeMessage("user", "Middle", 4, { idempotencyKey: "middle:user", seq: 4 });
     expect(rows([draft, middle, next])).toEqual(["Draft", "Change", "Middle", "Next"]);
     resetChatThreadState(input.paneId);

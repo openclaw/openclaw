@@ -125,9 +125,10 @@ export function placeChatInputs(
     lookupTurn ??= createRunTurnLookup(
       items.filter(
         (item) =>
-          item.kind !== "message" ||
-          !isPendingSendMessage(item.message) ||
-          readSessionMessageIdentity(item.message)?.sendId === currentRunId,
+          !pendingKeys.has(item.key) &&
+          (item.kind !== "message" ||
+            !isPendingSendMessage(item.message) ||
+            readSessionMessageIdentity(item.message)?.sendId === currentRunId),
       ),
     );
     return lookupTurn(runId)?.beforeKey;
@@ -158,7 +159,6 @@ export function placeChatInputs(
       continue;
     }
     if (!orderState.keys.includes(key)) {
-      block.beforeKey = block.targetRunId ? nextTurn(block.targetRunId) : undefined;
       continue;
     }
     followingChatInput ??= chatInputSuccessors(
@@ -233,13 +233,14 @@ export function placeChatInputs(
       pendingKeys.add(key);
       continue;
     }
+    const turnEnd = block.targetRunId ? nextTurn(block.targetRunId) : undefined;
     let index = block.initial ? 0 : insertionCeiling;
     let hasOwnedOutput = false;
     for (const [at, item] of items.entries()) {
       if (at >= index && (block.initial || !block.bypassesQueue)) {
         break;
       }
-      if (block.beforeKey && item.key === block.beforeKey) {
+      if (item.key === block.beforeKey || item.key === turnEnd) {
         index = Math.min(index, at);
       }
       if (!block.runId || item.kind !== "message") {
