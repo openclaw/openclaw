@@ -143,6 +143,13 @@ const schemaCases: Array<[string, unknown, boolean]> = [
     value,
     false,
   ]),
+  ["models.localModels.unloadAfterMs", { pluggedIn: 0, onBattery: 300_000 }, true],
+  ...[-1, 1.5, "300000", null].map((value): [string, unknown, boolean] => [
+    "models.localModels.unloadAfterMs.onBattery",
+    value,
+    false,
+  ]),
+  ["models.localModels.unloadAfterMs", { always: 0 }, false],
   ["models.catalogRefresh", { enabled: false, url: "https://catalog.example.test/v1.json" }, true],
   ["models.catalogRefresh.url", "http://localhost:8080/catalog.json", true],
   ["models.catalogRefresh.enabled", "false", false],

@@ -166,6 +166,7 @@ memoryPage.importMemory
 modelProviders.installedAgents.*
 modelProviders.moreSettings
 modelProviders.profileOrder.*
+models.localModels.unloadAfterMs
 notifications.account.agents
 notifications.account.categories.*
 notifications.account.detailLevel

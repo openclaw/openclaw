@@ -2,15 +2,17 @@ import { spawn, type ChildProcess } from "node:child_process";
 import { createHash } from "node:crypto";
 import { once } from "node:events";
 import path from "node:path";
-import {
-  clampPositiveTimerTimeoutMs,
-  resolvePositiveTimerTimeoutMs,
-} from "@openclaw/normalization-core/number-coercion";
+import { resolvePositiveTimerTimeoutMs } from "@openclaw/normalization-core/number-coercion";
 import { racePromiseWithAbortSignal, sleepWithAbort } from "@openclaw/retry";
 import { omitNullRequestHeaders } from "../../packages/llm-core/src/utils/request-headers.js";
+import {
+  getRuntimeConfigSnapshot,
+  registerRuntimeConfigSnapshotPreparer,
+} from "../config/runtime-snapshot.js";
 import type { ModelProviderLocalServiceConfig } from "../config/types.models.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { toErrorObject } from "../infra/errors.js";
+import { onHostPowerSourceChange } from "../infra/host-power.js";
 import {
   fetchConfiguredLocalOriginWithSsrFGuard,
   type GuardedFetchResult,
@@ -28,6 +30,7 @@ import { shouldDetachChildForProcessTree } from "../process/child-process-tree.j
 import { prepareOomScoreAdjustedSpawnPreservingExecEnv as prepareLocalServiceSpawn } from "../process/linux-oom-score.js";
 import { runInDetachedAsyncContext } from "../shared/detached-async-context.js";
 import { monotonicNow } from "../shared/monotonic-time.js";
+import { resolveLocalModelUnloadAfterMs, unloadAfterDependsOnPower } from "./local-model-policy.js";
 import {
   captureLocalServiceOutput,
   createLocalServiceError,
@@ -56,6 +59,8 @@ const log = createSubsystemLogger("provider-local-service");
 const DEFAULT_READY_TIMEOUT_MS = 120_000;
 const DEFAULT_PROBE_TIMEOUT_MS = 2_000;
 const PROBE_INTERVAL_MS = 250;
+// Node timers don't advance during sleep on Linux, so idle deadlines are wall-clock and rechecked.
+const IDLE_RECHECK_MS = 60_000;
 
 const SDK_PLATFORM_NAMES = new Map([
   ["android", "Android"],
@@ -89,11 +94,16 @@ type ManagedLocalService = {
   startupAbort?: AbortController;
   active: number;
   idleTimer?: NodeJS.Timeout;
+  idleSince?: number;
+  idleStopMs?: number;
   diagnostics?: LocalServiceDiagnostics;
 };
 
 const services = new Map<string, ManagedLocalService>();
+const runHolds = new Map<string, number>();
 let exitHandlerInstalled = false;
+let idlePolicyWatchInstalled = false;
+let stopWatchingPowerSource: (() => void) | undefined;
 
 export function createConfiguredProviderLocalServiceAcquirer(
   getConfig: () => OpenClawConfig,
@@ -161,6 +171,39 @@ export async function ensureModelProviderLocalService(
   );
 }
 
+/** Keeps a model's managed service loaded across an agent run, including tool calls. */
+export function holdModelProviderLocalService(
+  model: Pick<Model, "provider" | "baseUrl">,
+): (() => void) | undefined {
+  const service = getModelProviderLocalService(model);
+  if (!service) {
+    return undefined;
+  }
+  const key = localServiceKey(model.provider, service, resolveHealthUrl(service, model.baseUrl));
+  runHolds.set(key, (runHolds.get(key) ?? 0) + 1);
+  const held = services.get(key);
+  if (held) {
+    clearIdleTimer(held);
+  }
+  let released = false;
+  return () => {
+    if (released) {
+      return;
+    }
+    released = true;
+    const remaining = (runHolds.get(key) ?? 1) - 1;
+    if (remaining > 0) {
+      runHolds.set(key, remaining);
+      return;
+    }
+    runHolds.delete(key);
+    const managed = services.get(key);
+    if (managed) {
+      scheduleIdleStop(key, managed, service);
+    }
+  };
+}
+
 export async function ensureProviderLocalService(
   target: ProviderLocalServiceTarget,
   signal?: AbortSignal | null,
@@ -209,6 +252,7 @@ async function acquireProviderLocalService(
   const outputHeaders = diagnosticHeaders ?? healthHeaders;
   const key = localServiceKey(target.providerId, service, healthUrl);
   installExitHandler();
+  installIdlePolicyWatch();
   let current = services.get(key);
   while (current?.stopping) {
     await waitForAbort(stopManagedService(key, current, "reacquire"), signal);
@@ -549,11 +593,7 @@ function scheduleIdleStop(
   managed: ManagedLocalService,
   service: ModelProviderLocalServiceConfig,
 ) {
-  if (managed.stopping || services.get(key) !== managed) {
-    return;
-  }
-  const idleStopMs = clampPositiveTimerTimeoutMs(service.idleStopMs);
-  if (managed.active > 0) {
+  if (managed.stopping || services.get(key) !== managed || managed.active > 0) {
     return;
   }
   if (!managed.process) {
@@ -565,27 +605,91 @@ function scheduleIdleStop(
     }
     return;
   }
-  if (idleStopMs === undefined) {
+  managed.idleStopMs = service.idleStopMs;
+  if (runHolds.has(key)) {
+    return;
+  }
+  managed.idleSince = Date.now();
+  const config = readIdlePolicyConfig();
+  syncPowerSourceWatch(config);
+  armIdleStop(key, managed, config);
+}
+
+function armIdleStop(key: string, managed: ManagedLocalService, config: OpenClawConfig) {
+  if (managed.idleTimer) {
+    clearTimeout(managed.idleTimer);
+    managed.idleTimer = undefined;
+  }
+  if (managed.idleSince === undefined) {
+    return;
+  }
+  const unloadAfterMs = managed.idleStopMs ?? resolveLocalModelUnloadAfterMs(config);
+  if (unloadAfterMs <= 0) {
+    return;
+  }
+  const remainingMs = managed.idleSince + unloadAfterMs - Date.now();
+  if (remainingMs <= 0) {
+    void stopManagedService(key, managed, "idle").catch((error: unknown) => {
+      log.warn("idle local model service shutdown failed", {
+        error: toErrorObject(error, "Local model service shutdown failed").message,
+      });
+    });
     return;
   }
   managed.idleTimer = runInDetachedAsyncContext(() =>
-    setTimeout(() => {
-      if (managed.active === 0) {
-        void stopManagedService(key, managed, "idle").catch((error: unknown) => {
-          log.warn("idle local model service shutdown failed", {
-            error: toErrorObject(error, "Local model service shutdown failed").message,
-          });
-        });
-      }
-    }, idleStopMs),
+    setTimeout(
+      () => armIdleStop(key, managed, readIdlePolicyConfig()),
+      Math.min(remainingMs, IDLE_RECHECK_MS),
+    ),
   );
   managed.idleTimer.unref();
+}
+
+function rearmIdleServices() {
+  const config = readIdlePolicyConfig();
+  syncPowerSourceWatch(config);
+  for (const [key, managed] of services) {
+    armIdleStop(key, managed, config);
+  }
+}
+
+function readIdlePolicyConfig(): OpenClawConfig {
+  return getRuntimeConfigSnapshot() ?? {};
+}
+
+function syncPowerSourceWatch(config: OpenClawConfig) {
+  const follows =
+    unloadAfterDependsOnPower(config) &&
+    [...services.values()].some(
+      (managed) => managed.idleSince !== undefined && managed.idleStopMs === undefined,
+    );
+  if (follows) {
+    stopWatchingPowerSource ??= onHostPowerSourceChange(rearmIdleServices);
+  } else {
+    stopWatchingPowerSource?.();
+    stopWatchingPowerSource = undefined;
+  }
+}
+
+function installIdlePolicyWatch() {
+  if (idlePolicyWatchInstalled) {
+    return;
+  }
+  idlePolicyWatchInstalled = true;
+  // Preparers run before publication; read the snapshot once it has published.
+  registerRuntimeConfigSnapshotPreparer(() => {
+    queueMicrotask(rearmIdleServices);
+  });
 }
 
 function clearIdleTimer(managed: ManagedLocalService) {
   if (managed.idleTimer) {
     clearTimeout(managed.idleTimer);
     managed.idleTimer = undefined;
+  }
+  if (managed.idleSince !== undefined) {
+    managed.idleSince = undefined;
+    syncPowerSourceWatch(readIdlePolicyConfig());
   }
 }
 
