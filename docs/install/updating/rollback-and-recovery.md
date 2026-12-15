@@ -521,7 +521,7 @@ If a system service also manages this profile, ask the administrator which servi
   unit="openclaw-$profile.service"
   current="openclaw-gateway-$profile.service"
   installed=$(systemctl --system list-unit-files --type=service --no-legend --full)
-  loaded=$(systemctl --system list-units --all --type=service --no-legend --full --plain --state=loaded,masked,error,bad-setting,merged)
+  loaded=$(systemctl --system list-units --all --type=service --no-legend --full --plain)
   while read -r name _; do
     case "$name" in
       "$unit"|"$current"|"${unit%.service}@"*|"${current%.service}@"*)
@@ -540,6 +540,7 @@ If a system service also manages this profile, ask the administrator which servi
   grep -Fxq "Environment=OPENCLAW_PROFILE=$profile" "$file"
   grep -Fxq "Environment=OPENCLAW_SYSTEMD_UNIT=$unit" "$file"
   test "$(systemctl --user show --property=LoadState --value "$current")" = not-found
+  test "$(systemctl --user show --property=ActiveState --value "$current")" = inactive
   backup=$(mktemp -d "$HOME/openclaw-unit-backup.XXXXXXXX")
   printf 'Moving %s to %s\n' "$file" "$backup"
   systemctl --user disable --now "$unit"
@@ -574,10 +575,8 @@ or you’re unsure, leave both files alone.
   dir="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user"
   unit="openclaw-$profile.service"
   current="openclaw-gateway-$profile.service"
-  test -f "$backup/$unit"
-  test ! -L "$backup/$unit"
-  test ! -e "$dir/$unit"
-  test ! -L "$dir/$unit"
+  [[ -f "$backup/$unit" && ! -L "$backup/$unit" ]]
+  [[ ! -e "$dir/$unit" && ! -L "$dir/$unit" ]]
   test ! -L "$dir/$current"
   systemctl --user daemon-reload
   if test -e "$dir/$current"; then
@@ -592,6 +591,7 @@ or you’re unsure, leave both files alone.
     systemctl --user daemon-reload
   fi
   test "$(systemctl --user show --property=LoadState --value "$current")" = not-found
+  test "$(systemctl --user show --property=ActiveState --value "$current")" = inactive
   cp -p -- "$backup/$unit" "$dir/$unit"
   systemctl --user daemon-reload
   systemctl --user enable --now "$unit"
