@@ -622,7 +622,10 @@ suite.define(() => {
         const proof = await page.evaluate(
           () => Reflect.get(window, "__warmReload").read().lateRowFacts,
         );
-        expect(proof).toMatchObject({ measuredPaint: true, visualChanges: 0 });
+        expect(proof, JSON.stringify(proof.changes)).toMatchObject({
+          measuredPaint: true,
+          visualChanges: 0,
+        });
         // ResizeObserver can leave a 1/64 px rounding residual after cached row hydration.
         expect(Math.abs(proof.heightDelta ?? Infinity)).toBeLessThanOrEqual(0.5);
         expect(proof.maximumHeightChange).toBeLessThanOrEqual(0.5);
