@@ -148,6 +148,8 @@ type StoredMcpLoopbackClientGrant = McpLoopbackClientGrant & {
   runtimeOwnerToken: string;
   toolPolicyConfig: OpenClawConfig;
   sessionEventSourcePolicy?: SessionEventSourcePolicy;
+  sessionEventSteerEligible?: true;
+  sessionEventSteerNarrowed?: true;
   admittedRunContext?: AdmittedRunContext;
   personalToolParticipants?: ReplyTurnParticipants;
   withExecRequestTurn?: <T>(run: () => Promise<T>) => Promise<T>;
@@ -287,6 +289,8 @@ export function mintMcpLoopbackClientGrant(
     runtimeOwnerToken,
     toolPolicyConfig: captureRuntimeConfig(params.toolPolicyConfig ?? readRuntimeConfig()),
     sessionEventSourcePolicy: params.sessionEventSourcePolicy,
+    sessionEventSteerEligible: params.sessionEventSteerEligible,
+    sessionEventSteerNarrowed: params.sessionEventSteerNarrowed,
     preparedSandbox: params.preparedSandbox,
     admittedRunContext: params.admittedRunContext,
     personalToolParticipants: params.personalToolParticipants,
@@ -482,6 +486,8 @@ export function resolveMcpLoopbackClientGrant(params: {
       userTurnEntryId?: string;
       getCurrentUserMessages?: OpenClawSharedToolsOptions["getCurrentUserMessages"];
       sessionEventSourcePolicy?: SessionEventSourcePolicy;
+      sessionEventSteerEligible?: true;
+      sessionEventSteerNarrowed?: true;
       admittedRunContext: AdmittedRunContext;
       personalToolParticipants?: ReplyTurnParticipants;
       requestScope?: PluginRuntimeGatewayRequestScope;
@@ -536,6 +542,8 @@ export function resolveMcpLoopbackClientGrant(params: {
     userTurnEntryId: grant.userTurnEntryId,
     getCurrentUserMessages: grant.getCurrentUserMessages,
     sessionEventSourcePolicy: grant.sessionEventSourcePolicy,
+    sessionEventSteerEligible: grant.sessionEventSteerEligible,
+    sessionEventSteerNarrowed: grant.sessionEventSteerNarrowed,
     preparedSandbox: grant.preparedSandbox,
     admittedRunContext,
     personalToolParticipants: grant.personalToolParticipants,

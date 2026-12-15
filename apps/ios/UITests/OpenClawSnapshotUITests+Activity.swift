@@ -981,6 +981,13 @@ extension OpenClawSnapshotUITests {
         open.tap()
         XCTAssertTrue(app.staticTexts["chat-activity-pr-title"].waitForExistence(timeout: 5))
         let action = app.buttons["chat-activity-pr-open"]
+        XCTAssertTrue(app.buttons["chat-activity-pr-menu"].exists)
+        XCTAssertEqual(app.buttons["chat-activity-pr-menu"].frame.midY, action.frame.midY, accuracy: 2)
+        let settled = app.buttons["chat-activity-pr-checks-settled"]
+        XCTAssertTrue(settled.waitForExistence(timeout: 5))
+        XCTAssertTrue(settled.label.contains("16 passed"))
+        XCTAssertFalse(app.staticTexts["Check 1"].exists)
+        settled.tap()
         let rows = app.scrollViews.containing(.staticText, identifier: "Check 16").firstMatch
         XCTAssertTrue(rows.waitForExistence(timeout: 5))
         XCTAssertGreaterThan(rows.frame.maxY, action.frame.maxY)

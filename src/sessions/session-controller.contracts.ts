@@ -546,6 +546,7 @@ export type SessionControllerInput = {
   reject?: (error: unknown) => void;
   task?: (claim: SessionControllerMailboxClaim) => void;
   taskTurnKind?: SessionControllerTurnKind;
+  resolvingControl?: "concurrent" | "serialized" | false;
   mutation?: Mutation;
   withdrawalHolds: number;
   retirementRequested?: boolean;
@@ -740,12 +741,6 @@ export type EmbeddedAgentQueueMessageOptions = ReplyBackendQueueMessageOptions;
 
 export type EmbeddedAgentQueueMessageResult = ReplyBackendQueueMessageResult;
 
-export type ActiveEmbeddedRunSnapshot = {
-  transcriptLeafId: string | null;
-  messages?: unknown[];
-  inFlightPrompt?: string;
-};
-
 export type EmbeddedRunToolAuthorityBinding = (registration: {
   sessionId: string;
   sessionKey?: string;
@@ -803,6 +798,7 @@ export type SessionStopChildrenResult = Readonly<{
   stopped: number;
   failed: number;
   execAborted?: boolean;
+  continuationRetired?: true;
 }>;
 
 export type CapturedSessionControllerEffect = Readonly<{

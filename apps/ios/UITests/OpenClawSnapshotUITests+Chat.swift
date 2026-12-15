@@ -1205,6 +1205,7 @@ extension OpenClawSnapshotUITests {
         let work = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Worked")).firstMatch
         XCTAssertTrue(work.waitForExistence(timeout: 5))
         work.tap()
+        app.buttons["Ran 3 commands"].tap()
         // A command row names what ran: "Ran" once it finished, "Run" while its outcome is unknown
         // (web chat-tool-card-row.solid.tsx:128-139).
         for (command, expectedStatus, verb) in [

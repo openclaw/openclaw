@@ -412,8 +412,36 @@ fetch_canonical_main() {
   fi
 }
 
+published_pr_objects_present() (
+  local head="$1" predecessor="$2" commits parents missing
+  local -a revisions
+  export GIT_NO_REPLACE_OBJECTS=1 GIT_NO_LAZY_FETCH=1 GIT_ALLOW_PROTOCOL=
+  [ "$(pr_git --no-lazy-fetch rev-parse --verify HEAD)" = "$head" ] || return 1
+  parents=$(pr_run_bounded pr_git --no-lazy-fetch log --no-show-signature --no-decorate \
+    --no-notes --format='%H %P' --first-parent --max-count=33 "$head" -- 2>/dev/null) || return 1
+  commits=$(printf '%s\n' "$parents" | awk -v predecessor="$predecessor" -v main="$PR_MAIN_SHA" '
+    $1 == predecessor { found = 1; exit }
+    NF != 2 && !(NF == 3 && $3 == main) { exit 1 }
+    { printf "%s ", $1 }
+    END { if (!found) exit 1 }
+  ') || return 1
+  [ -n "$commits" ] || return 1
+  IFS=' ' read -r -a revisions <<< "$commits"
+  missing=$(pr_run_bounded pr_git --no-lazy-fetch rev-list --objects --no-walk --quiet \
+    --missing=print "${revisions[@]}" -- 2>/dev/null) && [ -z "$missing" ]
+)
+
+published_pr_ref_is_idle() {
+  local common gitdir
+  common=$(pr_git rev-parse --path-format=absolute --git-common-dir) || return 1
+  for gitdir in "$common" "$common"/worktrees/*; do
+    [ ! -e "$gitdir/rebase-merge" ] && [ ! -e "$gitdir/rebase-apply" ] &&
+      [ ! -e "$gitdir/BISECT_START" ] || return 1
+  done
+}
+
 fetch_pr_head() {
-  local pr="$1" expected_sha="$2" destination="${3:-}"
+  local pr="$1" expected_sha="$2" destination="${3:-}" published_from="${5:-}"
   if ! [[ "$expected_sha" =~ ^[0-9a-f]{40}$ ]]; then
     echo "PR head acquisition requires a full lowercase commit SHA for #$pr." >&2
     return 1
@@ -436,18 +464,30 @@ fetch_pr_head() {
   before_identity=$(printf '%s\n' "$before" | pr_identity_json '{number,url,baseRepository,baseRefName,headRefName,headRefOid,headRepository,headRepositoryOwner}' -cS) || return 1
   refspec="$expected_sha"
   [ -z "$destination" ] || refspec="+$expected_sha:$destination"
-  local reused=false local_ref="" visibility_status=0
+  local reused=false local_ref="" current_ref="" visibility_status=0
   if [ -n "$destination" ]; then
     pr_git config --get-regexp '^(fetch|transfer)\.hiderefs$' >/dev/null 2>&1 || visibility_status=$?
     if [ "$visibility_status" -eq 1 ]; then
       local_ref=$(GIT_NO_LAZY_FETCH=1 pr_git --no-lazy-fetch for-each-ref \
         --format='%(refname) %(objectname) %(objecttype) %(symref)' "$destination" 2>/dev/null) || local_ref=""
       if [ "$local_ref" = "$destination $expected_sha commit " ]; then
-        # A dangling commit can need objects that fetch repairs. Reuse only the
-        # already-bound ref, retaining Git's checked-out/rebasing branch refusal.
         GIT_NO_LAZY_FETCH=1 pr_git branch --force --no-track \
           "${destination#refs/heads/}" "$expected_sha" || return 1
         reused=true
+      elif [[ "$published_from" =~ ^[0-9a-f]{40}$ ]] &&
+        [ "$local_ref" = "$destination $published_from commit " ] &&
+        published_pr_objects_present "$expected_sha" "$published_from" && published_pr_ref_is_idle; then
+        current_ref=$(GIT_NO_LAZY_FETCH=1 pr_git --no-lazy-fetch for-each-ref \
+          --format='%(refname) %(objectname) %(objecttype) %(symref)%09%(worktreepath)' "$destination") || return 1
+        if [ "${current_ref%%$'\t'*}" != "$local_ref" ]; then
+          echo "Local PR ref changed during acquisition for #$pr. Re-run review-init." >&2
+          return 1
+        fi
+        if [ "$current_ref" = "$local_ref"$'\t' ]; then
+          GIT_NO_LAZY_FETCH=1 pr_git update-ref --no-deref -m 'publish prepared PR head' \
+            "$destination" "$expected_sha" "$published_from" || return 1
+          reused=true
+        fi
       fi
     fi
   fi

@@ -53,6 +53,7 @@ export function compactCronJobFixture(job: CronJob): CronCompactJob {
     enabled: job.enabled,
     updatedAtMs: job.updatedAtMs,
     scheduleKind: job.schedule.kind,
+    reauthorizationRequired: job.reauthorizationRequired,
     ...(job.schedule.kind === "at" || job.schedule.kind === "every" || job.schedule.kind === "cron"
       ? { schedule: job.schedule }
       : {}),

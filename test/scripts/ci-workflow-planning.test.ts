@@ -3939,9 +3939,21 @@ describe("ci workflow guards", () => {
       performance: false,
     },
     {
+      eventName: "pull_request" as const,
+      changedPaths: ["extensions/telegram/src/monitor.polling-stop.test.ts"],
+      qa: false,
+      performance: false,
+    },
+    {
+      eventName: "push" as const,
+      changedPaths: ["extensions/telegram/src/monitor.polling-stop.test.ts"],
+      qa: true,
+      performance: false,
+    },
+    {
       eventName: "workflow_dispatch" as const,
       releaseGate: true,
-      changedPaths: ["extensions/qa-lab/src/ci-smoke-plan.ts"],
+      changedPaths: ["extensions/telegram/src/monitor.polling-stop.test.ts"],
       qa: true,
       performance: true,
     },
@@ -8242,6 +8254,56 @@ describe("ci workflow guards", () => {
       "Target does not provide a supported deadcode check.",
     );
   });
+
+  it.each([
+    ["node", ["src/process/terminal-pty-node.test.ts"], true],
+    ["node", ["src/process/terminal-pty-node.failure.test.ts"], false],
+    ["node", undefined, true],
+    ["dual-all", ["src/process/terminal-pty-node.test.ts"], true],
+  ] as const)(
+    "provisions Bun with %s for the Node PTY shard selecting %j: %s",
+    (policy, files, requiresBun) => {
+      const manifest = runCiManifestFixture({
+        bundledPlanner: true,
+        bunTestRuntime: true,
+        runtimeJobs: true,
+        historicalCompatibility: false,
+        eventName: "workflow_dispatch",
+        scopeEnv: { OPENCLAW_CI_TEST_RUNTIME_POLICY: policy },
+        changedPaths: ["src/process/terminal-pty-node.test.ts"],
+        nodeTestShards: [
+          {
+            checkName: "checks-node-process",
+            shardName: "process",
+            configs: ["test/vitest/vitest.process.config.ts"],
+            includePatterns: files ? [...files] : undefined,
+            requiresDist: false,
+            runner: "ubuntu-24.04",
+          },
+        ],
+      });
+      expect(manifest.status, manifest.output).toBe(0);
+      const rows = readJsonOutput(manifest.outputs, "checks_node_core_nondist_matrix").include;
+      const row = expectDefined(
+        rows.find((entry: { test_runtime?: string }) => entry.test_runtime !== "bun"),
+        "Node process test row",
+      );
+      expect(row).toMatchObject({
+        test_runtime_policy: policy,
+        ...(policy === "dual-all" ? { test_runtime: "node" } : {}),
+      });
+      const job = readCiWorkflow().jobs["checks-node-core-test-nondist-shard"];
+      const setup = requiredWorkflowStep(job.steps, "Setup pinned Bun test runtime");
+      expect(
+        evaluateWorkflowCondition(setup.if, {
+          eventName: "workflow_dispatch",
+          repository: "openclaw/openclaw",
+          matrix: row,
+          runAttempt: 1,
+        }),
+      ).toBe(requiresBun);
+    },
+  );
 
   it.each(["bun-all", "dual-all"])("schedules independent required %s runtime jobs", (policy) => {
     const targets = ["src/cli/cli-process-diagnostics.test.ts", "src/utils/fixture.test.ts"];

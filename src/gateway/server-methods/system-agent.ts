@@ -43,6 +43,7 @@ import {
   readTranscriptTailAsync,
 } from "../../system-agent/transcript-store.js";
 import { WizardSession } from "../../wizard/session.js";
+import { openFirstRunWelcome, startFirstRunWelcome } from "./first-run-welcome.js";
 import {
   authenticatedProfileUnavailableError,
   isGatewayClientProfilePending,
@@ -124,6 +125,8 @@ async function evictOldestSession(
 }
 
 export const systemAgentHandlers: GatewayRequestHandlers = {
+  "openclaw.setup.welcome": openFirstRunWelcome,
+  "openclaw.setup.welcome.start": startFirstRunWelcome,
   "openclaw.chat.history": defineValidatedGatewayHandler(
     "openclaw.chat.history",
     validateSystemAgentChatHistoryParams,

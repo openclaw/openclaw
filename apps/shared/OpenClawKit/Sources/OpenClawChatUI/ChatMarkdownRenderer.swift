@@ -33,7 +33,7 @@ struct ChatMarkdownRenderer: View {
 
         private var usesTranscriptSize: Bool {
             #if os(iOS)
-            self == .response
+            self != .document
             #else
             false
             #endif
@@ -48,7 +48,10 @@ struct ChatMarkdownRenderer: View {
         }
 
         var proseFont: Font {
-            if self.usesTranscriptSize { return OpenClawChatTypography.transcriptBody }
+            if self.usesTranscriptSize {
+                let font = OpenClawChatTypography.transcriptBody
+                return self == .thinking ? font.italic() : font
+            }
             return self == .thinking ? OpenClawChatTypography.callout.italic() : OpenClawChatTypography.body
         }
 
@@ -82,9 +85,8 @@ struct ChatMarkdownRenderer: View {
                 return ChatMarkdownInlineFonts(
                     base: base, size: spec.size, relativeTo: spec.relativeTo, isHeading: true, ink: ink)
             }
-            let style: Font.TextStyle = self == .thinking ? .callout : .body
             return ChatMarkdownInlineFonts(
-                base: base, size: self.proseSize, relativeTo: style, isHeading: false, ink: ink)
+                base: base, size: self.proseSize, relativeTo: .body, isHeading: false, ink: ink)
             #else
             return nil
             #endif

@@ -285,9 +285,22 @@ async function archiveSessionColdBatch(
         }
         pendingSweeps.delete(storePath);
       }
-      if (included.length > 0 || batch.cleanupSessionIds.length > 0 || batch.freePages > 0) {
+      const cleanupMarks =
+        batch.installCleanupMarks || batch.cleanupMarkVerdicts.length > 0
+          ? { install: batch.installCleanupMarks, verdicts: batch.cleanupMarkVerdicts }
+          : undefined;
+      if (
+        included.length > 0 ||
+        batch.cleanupSessionIds.length > 0 ||
+        batch.freePages > 0 ||
+        cleanupMarks
+      ) {
         await runColdMutation(
-          { kind: "cold-maintain", databaseOptions: input.databaseOptions },
+          {
+            kind: "cold-maintain",
+            databaseOptions: input.databaseOptions,
+            ...(cleanupMarks ? { cleanupMarks } : {}),
+          },
           source,
           assertCurrent,
           options.signal,

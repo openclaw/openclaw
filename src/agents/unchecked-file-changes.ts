@@ -98,7 +98,7 @@ export function createUncheckedFileChanges() {
         }
       }
     },
-    takeNotice(): string | undefined {
+    takeNotice(toolsAvailable = true): string | undefined {
       if (noticeTaken || !ranCommand || changedAt.size === 0) {
         return undefined;
       }
@@ -108,7 +108,10 @@ export function createUncheckedFileChanges() {
       const more =
         paths.length > MAX_LISTED_PATHS ? `, and ${paths.length - MAX_LISTED_PATHS} more` : "";
       const count = paths.length === 1 ? "1 file" : `${paths.length} files`;
-      return `Runtime notice: ${count} changed after your last command ran (${listed}${more}). Re-run the relevant check, or say these changes are untested. Reply with the corrected final answer.`;
+      const ask = toolsAvailable
+        ? "Re-run the relevant check, or say these changes are untested. Reply with the corrected final answer."
+        : "Say which of these changes are untested in your final answer.";
+      return `Runtime notice: ${count} changed after your last command ran (${listed}${more}). ${ask}`;
     },
   };
 }

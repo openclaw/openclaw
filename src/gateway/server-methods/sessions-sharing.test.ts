@@ -56,7 +56,7 @@ import type { GatewayClient, GatewayRequestContext, RespondFn } from "./types.js
 async function listSessions(
   client: GatewayClient,
   params: Record<string, unknown>,
-  overrides: Partial<GatewayRequestContext> = {},
+  overrides: Partial<GatewayRequestContext>,
 ) {
   const requestContext = { ...context(vi.fn()), ...overrides };
   await initializeSessionReadContext(requestContext);

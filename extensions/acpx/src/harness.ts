@@ -6,6 +6,7 @@ import { finiteSecondsToTimerSafeMilliseconds } from "openclaw/plugin-sdk/number
 import type { OpenClawPluginApi, OpenClawPluginServiceContext } from "../runtime-api.js";
 import { renderAgentCommand } from "./command-line.js";
 import { resolveAcpxPluginConfig } from "./config.js";
+import { harnessSessionKey } from "./harness-session-key.js";
 import { createAcpxAgentRegistry } from "./native-agents.js";
 import { resolveNativeCliLaunch } from "./native-cli-launch.js";
 import { runNativeCliSignIn } from "./native-cli-sign-in.js";
@@ -138,6 +139,98 @@ function isAuthRequiredError(error: unknown): boolean {
   );
 }
 
+function agentInspectionOptions(
+  rawConfig: unknown,
+  agentCommand: string[],
+  signal: AbortSignal,
+  workspaceDir?: string,
+) {
+  const config = resolveAcpxPluginConfig({ rawConfig, workspaceDir });
+  return {
+    agentCommand,
+    cwd: workspaceDir ?? config.cwd,
+    signal,
+    agentProcessEnvAllow: config.agentProcessEnvAllow,
+    agentProcessEnvBlock: config.agentProcessEnvBlock,
+    timeoutMs:
+      config.timeoutSeconds === undefined
+        ? undefined
+        : (finiteSecondsToTimerSafeMilliseconds(config.timeoutSeconds) ?? 1),
+  };
+}
+
+export type AcpNativeSessionChat = Record<
+  "agentId" | "sessionId" | "sessionKey" | "workspaceDir" | "cwd",
+  string
+>;
+
+export function createAcpNativeSessionControls(params: {
+  agent: keyof typeof NATIVE_TOOL_REQUIREMENTS;
+  label: string;
+  api: OpenClawPluginApi;
+  getRuntime: (context: OpenClawPluginServiceContext) => Promise<CompleteAcpRuntime>;
+}) {
+  const inspect = () => createAcpxAgentRegistry(params.api.pluginConfig).inspect(params.agent);
+  const launch = () => {
+    const inspection = inspect();
+    if (inspection?.launch.kind !== "installed") {
+      throw new Error(`${params.label} is not installed; refresh the model catalog`);
+    }
+    return inspection.launch.argv;
+  };
+  const session = async (chat: AcpNativeSessionChat) => {
+    const runtime = await params.getRuntime({
+      config: params.api.config,
+      workspaceDir: chat.workspaceDir,
+      stateDir: params.api.runtime.state.resolveStateDir(),
+      logger: params.api.logger,
+    });
+    const sessionKey = harnessSessionKey(chat.agentId, `acp-${params.agent}`, chat.sessionId);
+    const existing = await runtime.findSession({
+      sessionKey,
+      agent: params.agent,
+      agentId: chat.agentId,
+    });
+    return { runtime, sessionKey, cwd: existing?.cwd || chat.cwd };
+  };
+  return {
+    installed: () => inspect()?.launch.kind === "installed",
+    async list(chat: AcpNativeSessionChat, signal: AbortSignal) {
+      const { cwd } = await session(chat);
+      const { listAgentSessions } = await import("acpx/runtime");
+      return await listAgentSessions(
+        agentInspectionOptions(params.api.pluginConfig, launch(), signal, cwd),
+      );
+    },
+    async fork(chat: AcpNativeSessionChat, sessionId: string, signal: AbortSignal) {
+      const { cwd } = await session(chat);
+      const { forkAgentSession } = await import("acpx/runtime");
+      return await forkAgentSession({
+        ...agentInspectionOptions(params.api.pluginConfig, launch(), signal, cwd),
+        sessionId,
+      });
+    },
+    async bind(chat: AcpNativeSessionChat, agentSessionId: string) {
+      const { runtime, sessionKey, cwd } = await session(chat);
+      const target = () => ({
+        agentId: chat.agentId,
+        sessionKey,
+        agent: params.agent,
+        agentCommand: launch(),
+        mode: "persistent" as const,
+        bridgeSession: { agentId: chat.agentId, sessionKey: chat.sessionKey, native: true },
+        cwd,
+        resumeSessionId: agentSessionId,
+      });
+      await runtime.close({
+        handle: await runtime.ensureSession(target()),
+        reason: "agent-session-attached",
+        discardPersistentState: false,
+      });
+    },
+  };
+}
+
 export function createAcpAgentHarness(params: {
   agent: keyof typeof NATIVE_TOOL_REQUIREMENTS;
   label: string;
@@ -163,20 +256,7 @@ export function createAcpAgentHarness(params: {
     agentCommand: string[],
     signal: AbortSignal,
     workspaceDir?: string,
-  ) => {
-    const config = resolveAcpxPluginConfig({ rawConfig: params.api.pluginConfig, workspaceDir });
-    return {
-      agentCommand,
-      cwd: workspaceDir ?? config.cwd,
-      signal,
-      agentProcessEnvAllow: config.agentProcessEnvAllow,
-      agentProcessEnvBlock: config.agentProcessEnvBlock,
-      timeoutMs:
-        config.timeoutSeconds === undefined
-          ? undefined
-          : (finiteSecondsToTimerSafeMilliseconds(config.timeoutSeconds) ?? 1),
-    };
-  };
+  ) => agentInspectionOptions(params.api.pluginConfig, agentCommand, signal, workspaceDir);
   const inspectModels = async <T>(
     options: ReturnType<typeof modelInspectionOptions>,
     run: (options: ReturnType<typeof modelInspectionOptions>) => Promise<T>,
@@ -195,7 +275,7 @@ export function createAcpAgentHarness(params: {
     );
   };
   const resource = (agentId: string, sessionId: string) =>
-    `agent:${agentId}:harness:${id}:${sessionId}`;
+    harnessSessionKey(agentId, id, sessionId);
   const findOwnedSessions = async (
     input: { agentId: string; sessionId: string; sessionKey: string; workspaceDir?: string },
     variants: readonly string[],
