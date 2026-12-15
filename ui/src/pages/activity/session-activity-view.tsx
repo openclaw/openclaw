@@ -173,18 +173,19 @@ export function renderSessionActivityView(props: SessionActivityViewProps) {
   const scrollOffset = () => Math.max(main.scrollTop, page?.scrollTop ?? 0);
   let focusPeople = false;
   const profile = createMemo(() => Boolean(props.filters.personId));
-  const listSearch = createMemo<string>((previous) =>
-    profile() ? (previous ?? "") : sessionActivityLocation(props.filters).search,
-  );
-  const listOffset = createMemo<number>((previous) =>
-    profile() && main ? scrollOffset() : (previous ?? 0),
-  );
+  const listReturn = createMemo<{ search: string; offset: number }>((previous) => {
+    if (profile()) {
+      return { search: previous?.search ?? "", offset: main ? scrollOffset() : 0 };
+    }
+    const search = sessionActivityLocation(props.filters).search;
+    return previous?.search === search ? previous : { search, offset: 0 };
+  });
   createEffect(profile, (showProfile, previous) => {
     if (previous === undefined) {
       return;
     }
     const scroller = page && getComputedStyle(page).overflowY === "auto" ? page : main;
-    scroller.scrollTop = showProfile ? 0 : listOffset();
+    scroller.scrollTop = showProfile ? 0 : listReturn().offset;
     if (!showProfile && focusPeople) {
       main.parentElement
         ?.querySelector<HTMLButtonElement>(".activity-feed__people-trigger")
@@ -365,7 +366,7 @@ export function renderSessionActivityView(props: SessionActivityViewProps) {
       ? renderActivityLoading(
           Boolean(props.filters.personId),
           busy,
-          profile() ? scrollOffset() : listOffset(),
+          profile() ? scrollOffset() : listReturn().offset,
         )
       : undefined;
   const loadingRegion = () => (
@@ -382,6 +383,8 @@ export function renderSessionActivityView(props: SessionActivityViewProps) {
       </Loading>
     </Errored>
   );
+  const restoring = () => props.initialReadPending && !profile() && listReturn().offset > 0;
+  const pendingRows = () => props.recentPending || restoring();
   const sessionList = () => (
     <>
       {days().length > 0 ? (
@@ -424,7 +427,7 @@ export function renderSessionActivityView(props: SessionActivityViewProps) {
             </section>
           )}
         </For>
-      ) : props.recentPending ? undefined : (
+      ) : pendingRows() ? undefined : (
         <section class="activity-feed__empty" role="status">
           {props.filters.query.trim() || props.filters.personId
             ? t("activityFeed.noSessions")
@@ -436,7 +439,7 @@ export function renderSessionActivityView(props: SessionActivityViewProps) {
               )}
         </section>
       )}
-      <Show when={props.recentPending}>{renderActivityLoading(false, true, listOffset())}</Show>
+      <Show when={pendingRows()}>{renderActivityLoading(false, true, listReturn().offset)}</Show>
       {projection().matchedCount > shownCount() ? (
         <p class="activity-feed__footer">
           {t("activityFeed.showing", {
@@ -467,17 +470,16 @@ export function renderSessionActivityView(props: SessionActivityViewProps) {
       <div
         class={["activity-feed__main", { "activity-profile": Boolean(props.filters.personId) }]}
         ref={(element) => (main = element)}
-        style={
-          profileHue() === undefined
-            ? undefined
-            : { "--activity-profile-hue": String(profileHue()) }
-        }
+        style={{
+          "--activity-profile-hue": profileHue() === undefined ? undefined : String(profileHue()),
+          "overflow-anchor": restoring() ? "none" : undefined,
+        }}
       >
         <Show when={props.filters.personId}>
           <div class="activity-profile__wash" aria-hidden="true" />
           <nav class="activity-profile__crumb" aria-label={t("activity.profile.breadcrumb")}>
             <a
-              href={pathForRoute("activity", context.basePath) + listSearch()}
+              href={pathForRoute("activity", context.basePath) + listReturn().search}
               data-app-route
               onClick={(event) => {
                 focusPeople = event.detail === 0 && shouldHandleNavigationClick(event);

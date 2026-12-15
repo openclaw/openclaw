@@ -544,6 +544,44 @@ suite.define(() => {
       },
     ));
 
+  it("returns from a profile without losing scroll when Recent alone is too short", () =>
+    suite.withPage(
+      { locale: "en-US", viewport: { width: 1280, height: 540 } },
+      async ({ page }) => {
+        const gateway = await openProfile(page, null, "light");
+        const feed = page.locator(".activity-feed__main");
+        const offset = () => feed.evaluate((element) => element.scrollTop);
+        await feed.evaluate((element) => {
+          element.scrollTop = 160;
+        });
+        await expect.poll(offset).toBe(160);
+        await page.locator(".activity-feed__people-trigger").click();
+        await page.locator(`[data-activity-person="${maya.id}"]`).click();
+        const back = page.locator(".activity-profile__crumb a");
+        await back.waitFor();
+        const recent = { source: "activity", includePeople: true };
+        const running = { source: "activity", activeOnly: true };
+        const after = await gateway.deferNext("sessions.list", recent);
+        await gateway.deferNext("sessions.list", running);
+        await back.click();
+        await gateway.waitForRequest("sessions.list", { after, match: recent });
+        const rows = fixture(Date.now()).sessions;
+        await gateway.resolveDeferred("sessions.list", chatSessionListResponse(rows.slice(-1)), {
+          match: recent,
+        });
+        await feed.locator("[data-activity-session]").first().waitFor();
+        expect.soft(await offset()).toBe(160);
+        const active = rows
+          .slice(0, -1)
+          .map((row) => Object.assign({}, row, { hasActiveRun: true }));
+        await gateway.resolveDeferred("sessions.list", chatSessionListResponse(active), {
+          match: running,
+        });
+        await expect.poll(() => feed.locator("[data-activity-session]").count()).toBe(rows.length);
+        expect(await offset()).toBe(160);
+      },
+    ));
+
   it("returns from a profile to the outer Activity scroller in landscape", () =>
     suite.withPage({ locale: "en-US", viewport: { width: 844, height: 390 } }, async ({ page }) => {
       await openProfile(page, null, "dark");
