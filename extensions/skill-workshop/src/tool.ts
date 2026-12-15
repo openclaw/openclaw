@@ -165,7 +165,7 @@ export function createSkillWorkshopTool(options: SkillWorkshopToolOptions): AnyA
             view.content,
             ...(others.length > 0 ? [`[Other files: ${others.join(", ")}]`] : []),
           ].join("\n\n"),
-          { draft: view.draft, filePath: view.filePath },
+          { draft: view.draft, filePath: view.filePath, content: view.content },
         );
       }
       if (options.reviewOf) {
@@ -203,7 +203,13 @@ export function createSkillWorkshopTool(options: SkillWorkshopToolOptions): AnyA
       const others = view.files.filter((file) => file !== view.filePath);
       return textResult(
         others.length > 0 ? `${view.content}\n\n[Other files: ${others.join(", ")}]` : view.content,
-        { name, filePath: view.filePath, files: view.files, ...(version ? { version } : {}) },
+        {
+          name,
+          filePath: view.filePath,
+          files: view.files,
+          content: view.content,
+          ...(version ? { version } : {}),
+        },
       );
     }
 
