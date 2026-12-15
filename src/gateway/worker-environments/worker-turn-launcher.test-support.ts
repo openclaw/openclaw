@@ -761,3 +761,57 @@ export function hasLoneSurrogate(value: string): boolean {
     return codePoint >= 0xd800 && codePoint <= 0xdfff;
   });
 }
+
+// Remote-exec helpers (nsb-launcher-b).
+import { runCommandWithTimeout as runRemoteExecFixtureCommand } from "../../process/exec.js";
+
+export function runWorkspaceCommandIn(
+  directory: string,
+): WorkerTunnelHandle["runWorkspaceCommand"] {
+  return async (command) => {
+    command.assertCurrent?.();
+    return await runRemoteExecFixtureCommand([...command.argv], {
+      cwd: directory,
+      input: command.input,
+      timeoutMs: 10_000,
+      signal: command.signal,
+    });
+  };
+}
+
+export const discoverNoSkillResources: WorkerTunnelHandle["runWorkspaceCommand"] = async (
+  command,
+) => {
+  command.assertCurrent?.();
+  if (command.input !== JSON.stringify({ op: "discover" })) {
+    throw new Error("unexpected remote-exec workspace command");
+  }
+  return createCommandResult();
+};
+
+export function createRemoteExecTunnel<Overrides extends Partial<WorkerTunnelHandle>>(
+  overrides: Overrides = {} as Overrides,
+): WorkerTunnelHandle & Overrides {
+  return {
+    environmentId: ENVIRONMENT_ID,
+    ownerEpoch: OWNER_EPOCH,
+    runWorkspaceCommand: vi.fn(discoverNoSkillResources),
+    quiesceWorkspace: vi.fn(async () => ({
+      assertActive: vi.fn(async () => {}),
+      resume: vi.fn(async () => {}),
+    })),
+    syncWorkspace: vi.fn(async () => {
+      throw new Error("unexpected workspace sync");
+    }),
+    reconcileWorkspace: vi.fn(reconcileUnchangedLocalWorkspace),
+    stop: vi.fn(async () => {}),
+    ...overrides,
+  };
+}
+
+export function localReply(text: string, timestamp = Date.now()) {
+  return async () => {
+    await appendWorkerReply(text, timestamp);
+    return { payloads: [{ text }], meta: { durationMs: 1 } };
+  };
+}

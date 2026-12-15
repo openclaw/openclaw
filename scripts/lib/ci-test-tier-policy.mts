@@ -641,7 +641,6 @@ const PR_EXEMPT_RUNTIME_TEST_FILES = [
   "src/gateway/worker-environments/worker-turn-rpc.live-ack.test.ts",
   "src/gateway/worker-environments/worker-turn-rpc.portal.test.ts",
   "src/gateway/worker-environments/worker-turn-rpc.test.ts",
-  "src/gateway/worker-environments/worker-turn-trajectory.test.ts",
   "src/gateway/worker-environments/workspace-git-base.test.ts",
   "src/gateway/worker-environments/workspace-manifest-worker.test.ts",
   "src/gateway/worker-environments/workspace-reconcile-publication.test.ts",
