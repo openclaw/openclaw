@@ -36,7 +36,6 @@ export type AgentHarnessSupportContext = {
     azureApiVersion?: string;
     requestTransportOverrides?: ProviderRouteOverridePresence;
     endpointOverrides?: ProviderRouteOverridePresence;
-    configuredEndpoint?: { api?: string; baseUrl?: string };
     runtimePolicy?: ProviderModelRouteRuntimePolicy;
     preparedAuth?: AgentHarnessPreparedAuthSupport;
     request?: {

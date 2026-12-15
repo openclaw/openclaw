@@ -91,3 +91,17 @@ it.skipIf(process.platform === "win32")("uses vibe-acp unless the operator repla
     argv: [path.join(dir, "custom"), "--acp"],
   });
 });
+
+it("keeps Vibe off until enabled while other native agents default on", () => {
+  const agents = [
+    { id: "vibe", name: "Mistral Vibe", runtimeId: "acp-vibe" },
+    { id: "opencode", name: "OpenCode", runtimeId: "acp-opencode" },
+  ] as const;
+  expect(listAcpxNativeAgents(undefined, agents).map(({ enabled }) => enabled)).toEqual([
+    false,
+    true,
+  ]);
+  expect(
+    listAcpxNativeAgents({ nativeAgents: { vibe: true } }, agents).map(({ enabled }) => enabled),
+  ).toEqual([true, true]);
+});

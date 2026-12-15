@@ -7,6 +7,7 @@ import {
 import type { AuthProfileStore } from "../../auth-profiles.js";
 import { resolveExternalCliAuthOverlayScopeFromSelection } from "../../auth-profiles/external-cli-auth-selection.js";
 import { resolveAgentHarnessAutoSelectionHint } from "../../harness/auto-selection.js";
+import { buildAgentHarnessSupportContext } from "../../harness/support.js";
 import type { AgentHarnessImplementation } from "../../harness/types.js";
 import { hasSyntheticLocalProviderAuthConfig } from "../../model-auth-provider-config.js";
 import {
@@ -168,10 +169,25 @@ export async function prepareEmbeddedRunAuthPlan(params: {
       harness.modelCatalogProviderIds?.includes(params.provider) &&
       resolveAgentHarnessAutoSelectionHint({ harness, provider: params.provider }) !== undefined;
     if (params.nativeSessionRuntime?.auth === "native" || sharedNativeLogin) {
+      const providerRoute = sharedNativeLogin
+        ? buildAgentHarnessSupportContext({
+            config: runParams.config,
+            agentId: runParams.agentId,
+            provider: params.provider,
+            modelId: params.modelId,
+            requestedRuntime: harness.id,
+          }).modelProvider
+        : undefined;
       const plan = buildAgentRuntimeAuthPlan({
         provider: params.provider,
         modelId: params.modelId,
         harnessId: harness.id,
+        ...(providerRoute?.runtimePolicy && {
+          deferredRouteSupport: {
+            requestTransportOverrides: providerRoute.requestTransportOverrides ?? "none",
+            runtimePolicy: providerRoute.runtimePolicy,
+          },
+        }),
         allowHarnessAuthProfileForwarding: false,
         metadataSnapshot: params.preparedModelRuntime?.metadataSnapshot,
         config: runParams.config,

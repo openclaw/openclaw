@@ -192,7 +192,6 @@ export function resolveModelRoutes(
   if (
     context.provider !== "mistral" ||
     context.capability ||
-    context.routeIntent?.runtimeId === "acp-vibe" ||
     context.requestTransportOverrides === "present" ||
     [context.configuredModel, context.configuredProvider, ...(context.observedRoutes ?? [])].some(
       (route) =>

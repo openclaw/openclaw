@@ -392,21 +392,9 @@ export function createAcpAgentHarness(params: {
       if (!params.isEnabled()) {
         return { supported: false, reason: `${params.label} is disabled in Models settings.` };
       }
-      const standardMistralRoute =
-        provider === sharedProvider &&
-        (modelProvider?.api === undefined || modelProvider.api === "openai-completions") &&
-        (modelProvider?.baseUrl === undefined ||
-          modelProvider.baseUrl.replace(/\/+$/, "") === "https://api.mistral.ai/v1");
-      const nativeMistralModel =
-        provider === sharedProvider &&
-        modelProvider?.api === "openai-responses" &&
-        modelProvider.baseUrl === "";
-      if (
-        provider !== id &&
-        !standardMistralRoute &&
-        !nativeMistralModel &&
-        !modelProvider?.runtimePolicy?.compatibleIds?.includes(id)
-      ) {
+      const providerVouches =
+        provider !== id && modelProvider?.runtimePolicy?.compatibleIds?.includes(id) === true;
+      if (provider !== id && !providerVouches) {
         return { supported: false, reason: `${params.label} does not own the ${provider} route` };
       }
       if (requestedRuntime !== id && !(requestedRuntime === "auto" && provider === id)) {
@@ -415,14 +403,9 @@ export function createAcpAgentHarness(params: {
       if (modelProvider?.endpointOverrides === undefined) {
         return { supported: false, reason: "Update OpenClaw to use this native runtime." };
       }
-      const endpoint = modelProvider.configuredEndpoint ?? modelProvider;
-      const officialMistralEndpoint =
-        (standardMistralRoute || nativeMistralModel) &&
-        endpoint.api === "openai-completions" &&
-        endpoint.baseUrl?.replace(/\/+$/, "") === "https://api.mistral.ai/v1";
       if (
-        modelProvider?.requestTransportOverrides === "present" ||
-        (modelProvider.endpointOverrides === "present" && !officialMistralEndpoint) ||
+        modelProvider.requestTransportOverrides === "present" ||
+        (modelProvider.endpointOverrides === "present" && !providerVouches) ||
         modelProvider?.preparedAuth?.source === "profile" ||
         modelProvider?.preparedAuth?.source === "direct" ||
         (modelProvider?.runtimePolicy && !modelProvider.runtimePolicy.compatibleIds?.includes(id))

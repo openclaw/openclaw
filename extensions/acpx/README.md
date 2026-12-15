@@ -45,7 +45,7 @@ missing agents. Explicit ACP commands and bindings keep their existing agent nam
 
 Models settings lists detected agents on the Gateway machine. Turn each native agent on or off
 there, or set `plugins.entries.acpx.config.nativeAgents.<id>` to `false` (`antigravity`, `copilot`, `grok-build`, `kilocode`,
-`opencode`, `pi`, `qoder`, `qwen`, or `vibe`). Missing flags are enabled. Disabling an agent prevents new native turns
+`opencode`, `pi`, `qoder`, `qwen`, or `vibe`). Missing flags are enabled, except `vibe`, which stays off until set to `true`. Disabling an agent prevents new native turns
 and catalog discovery without interrupting a running turn or deleting history. Classic ACP
 commands and `acp.allowedAgents` keep their existing behavior. Detection checks installed
 executables; it does not prove that an agent is logged in or can serve a model.

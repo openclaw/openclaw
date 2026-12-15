@@ -180,7 +180,10 @@ describe("acpx plugin", () => {
     ]) {
       nativePrograms.add(command);
     }
-    let config: OpenClawPluginApi["config"] = { acp: { allowedAgents: ["codex"] } };
+    let config: OpenClawPluginApi["config"] = {
+      acp: { allowedAgents: ["codex"] },
+      plugins: { entries: { acpx: { config: { nativeAgents: { vibe: true } } } } },
+    };
     const methods = vi.fn<OpenClawPluginApi["registerGatewayMethod"]>();
     const reload = vi.fn<OpenClawPluginApi["registerReload"]>();
     const { getHarness } = createHarnessApi({
@@ -285,59 +288,22 @@ describe("acpx plugin", () => {
       },
     } as const;
     expect(vibe.supports(shared).supported).toBe(true);
-    expect(
-      vibe.supports({
-        ...shared,
-        modelProvider: {
-          preparedAuth: { source: "harness" },
-          endpointOverrides: "none",
-          requestTransportOverrides: "none",
-        },
-      }).supported,
-    ).toBe(true);
-    expect(
-      vibe.supports({
-        ...shared,
-        modelProvider: { endpointOverrides: "none", baseUrl: "https://proxy.example/v1" },
-      }).supported,
-    ).toBe(false);
     expect(vibe.supports({ ...shared, requestedRuntime: "auto" }).supported).toBe(false);
-    expect(
-      vibe.supports({
-        ...shared,
-        modelProvider: { ...shared.modelProvider, endpointOverrides: "present" },
-      }).supported,
-    ).toBe(false);
-    const onboarded = {
-      ...shared.modelProvider,
-      endpointOverrides: "present",
-      api: "openai-completions",
-      baseUrl: "https://api.mistral.ai/v1",
-    } as const;
+    const onboarded = { ...shared.modelProvider, endpointOverrides: "present" } as const;
     expect(vibe.supports({ ...shared, modelProvider: onboarded }).supported).toBe(true);
-    const prepared = {
-      endpointOverrides: "present",
-      api: "openai-responses",
-      baseUrl: "",
-      preparedAuth: { source: "harness" },
-    } as const;
-    expect(vibe.supports({ ...shared, modelProvider: prepared }).supported).toBe(false);
-    expect(
-      vibe.supports({ ...shared, modelProvider: { ...prepared, configuredEndpoint: onboarded } })
-        .supported,
-    ).toBe(true);
     expect(
       vibe.supports({
         ...shared,
         modelProvider: {
-          ...prepared,
-          configuredEndpoint: { ...onboarded, baseUrl: "https://proxy.example/v1" },
+          endpointOverrides: "present",
+          api: "openai-completions",
+          baseUrl: "https://api.mistral.ai/v1",
+          preparedAuth: { source: "harness" },
         },
       }).supported,
     ).toBe(false);
     for (const override of [
-      { baseUrl: "https://proxy.example/v1" },
-      { api: "openai-responses" },
+      { runtimePolicy: { compatibleIds: ["openclaw"] } },
       { requestTransportOverrides: "present" },
       { preparedAuth: { source: "direct" } },
     ] as const) {
@@ -442,6 +408,11 @@ export { sendReceipt };`,
           },
         },
         runtime: createPluginRuntimeMock({
+          config: {
+            current: () => ({
+              plugins: { entries: { acpx: { config: { nativeAgents: { vibe: true } } } } },
+            }),
+          },
           state: {
             resolveStateDir: () => {
               throw new Error("Catalog inspection must not resolve runtime state");

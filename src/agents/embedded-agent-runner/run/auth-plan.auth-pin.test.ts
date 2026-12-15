@@ -272,6 +272,8 @@ it.each([
       () => model,
       vibe,
     );
-    expect(prepared.preparedAuthAttempts[0]).toMatchObject(profileId ? { kind, profileId } : { kind });
+    expect(prepared.preparedAuthAttempts[0]).toMatchObject(
+      profileId ? { kind, profileId } : { kind },
+    );
   },
 );
