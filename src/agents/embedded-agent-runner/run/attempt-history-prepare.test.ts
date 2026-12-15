@@ -137,6 +137,7 @@ function createFixture() {
       config: { session: { store: "/tmp/s11-hierarchy/sessions.json" } },
     },
     prepared: {
+      systemPrompt: { systemPromptText: "System prompt" },
       sessionRuntime: {
         agentSession: {
           activeSession: {

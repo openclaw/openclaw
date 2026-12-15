@@ -1,6 +1,6 @@
 import { access, readFile } from "node:fs/promises";
 import path from "node:path";
-import type { CliBackendExecuteContext } from "openclaw/plugin-sdk/cli-backend";
+import type { CliBackendExecuteContextV2 } from "openclaw/plugin-sdk/cli-backend";
 import { formatErrorMessageForDisplay } from "openclaw/plugin-sdk/error-runtime";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import type { OwnedStdioProcess } from "openclaw/plugin-sdk/process-runtime";
@@ -113,7 +113,7 @@ function expectDiagnostic(error: unknown, included: string[], excluded: string[]
 }
 
 async function transportFor(
-  context: CliBackendExecuteContext,
+  context: CliBackendExecuteContextV2,
   options: Partial<Parameters<typeof createClaudeCliTransport>[0]> = {},
 ) {
   const request = withClaudeCliTestDeadline(context);
@@ -160,7 +160,7 @@ function observeChild(
   });
 }
 
-function attachLiveSession(context: CliBackendExecuteContext) {
+function attachLiveSession(context: CliBackendExecuteContextV2) {
   const liveSession = harness.liveSession();
   context.liveSession = liveSession;
   return () => liveSession.current();
