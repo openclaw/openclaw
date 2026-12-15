@@ -15,6 +15,7 @@ type RetiredSessionMetadata = {
 };
 
 export const SESSION_ENTRY_PRIVATE_CLEAR_PATCH = {
+  pendingFirstRunWelcome: undefined,
   forkRequesterUserEntryId: undefined,
   titleFallbackReady: undefined,
   localWorkspaceHandoff: undefined,
@@ -35,6 +36,7 @@ export const SESSION_ENTRY_PRIVATE_CLEAR_PATCH = {
 } satisfies Partial<SessionEntryWithForkRequesterInput>;
 
 const PRIVATE_SESSION_ENTRY_KEYS = [
+  "pendingFirstRunWelcome",
   "forkRequesterUserEntryId",
   "titleFallbackReady",
   "localWorkspaceHandoff",
@@ -75,7 +77,6 @@ function stripPrivateSessionEntryFields(
   for (const key of PRIVATE_SESSION_ENTRY_KEYS) {
     delete projected[key];
   }
-  // Existing databases may retain retired execution-recovery snapshots. Never expose them.
   for (const key of Object.keys(projected)) {
     if (
       key === "pendingExecNotifications" ||
@@ -87,6 +88,8 @@ function stripPrivateSessionEntryFields(
   }
   if (identity === "public") {
     delete projected.delegatedOperatorSource;
+    // Conversation content for the next request, not session metadata.
+    delete projected.idleSummary;
     delete projected.inheritedTelegramPostingRestrictions;
     if (projected.createdActor) {
       projected.createdActor = resolveSessionCreatorActor(projected.createdActor);
@@ -103,7 +106,6 @@ function stripPrivateSessionEntryFields(
   return projected;
 }
 
-/** Internal execution retains the immutable sandbox actor, not its display projection. */
 export function projectExecutionSessionEntry(entry: InternalSessionEntry): SessionEntry {
   return stripPrivateSessionEntryFields(entry, "execution");
 }
@@ -118,7 +120,6 @@ export function projectPublicSessionEntryPatch(
   return stripPrivateSessionEntryFields(patch, "public");
 }
 
-// A completed context rewrite invalidates the previous run snapshot, not the transcript ledger.
 export const COMPACTION_RUN_USAGE_CLEAR_PATCH = {
   usageReport: undefined,
   inputTokens: undefined,
@@ -135,9 +136,7 @@ export function projectCompactionAccountingPatch(
     amount?: number;
     compactionKind?: "context-engine" | "native-harness";
     now?: number;
-    /** Null invalidates an earlier estimate without incrementing the boundary count. */
     tokensAfter?: number | null;
-    /** Omission preserves host suppression; null clears it across the worker boundary. */
     transcriptByteCompactionLatch?: InternalSessionEntry["transcriptByteCompactionLatch"] | null;
   },
 ): Partial<InternalSessionEntry> {

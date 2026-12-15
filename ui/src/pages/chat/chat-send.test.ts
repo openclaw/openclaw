@@ -843,7 +843,6 @@ describe("handleSendChat", () => {
     expect(host.sessionsResult?.sessions[0]).toEqual(previous);
     expect(requestCalls(host.request, "chat.send")).toHaveLength(1);
 
-    // The send ACK is independent of the optional roster start notification.
     handlePageGatewayEvent(asChatPageHost(host), {
       type: "event",
       event: "chat",
@@ -1415,7 +1414,7 @@ describe("handleSendChat", () => {
       pendingSettingsPatches: { "agent:main": settingsPatch.promise },
     });
     admitHostQueueItems(host);
-    const retry = retryQueuedChatMessage(host, "retry-send");
+    const retry = retryQueuedChatMessage(host, "retry-send", { source: "user" });
     expect(await raceWithMacrotask(retry)).toBe("pending");
     expect(requestCalls(host.request, "chat.history")).toHaveLength(0);
     expect(requestCalls(host.request, "chat.send")).toHaveLength(0);
@@ -1448,7 +1447,7 @@ describe("handleSendChat", () => {
     });
 
     for (let attempt = 0; attempt < 2; attempt += 1) {
-      await retryQueuedChatMessage(host, original.id);
+      await retryQueuedChatMessage(host, original.id, { source: "user" });
     }
 
     expect(host.request).not.toHaveBeenCalled();
@@ -1743,9 +1742,6 @@ describe("handleSendChat", () => {
   });
 
   it("skips the full-history reconcile for a never-attempted head behind a known active run", async () => {
-    // Every transcript event re-runs the outbox resume; without the session-row
-    // gate each wakeup issued a 1000-message chat.history only to learn the run
-    // is still active.
     const host = makeChatHost({
       requestHandlers: {
         "chat.history": () => {
@@ -1774,7 +1770,6 @@ describe("handleSendChat", () => {
       text: "wait for the active run",
     });
 
-    // Once the row goes idle the same head reconciles through history again.
     const idleRow = row("agent:main", { hasActiveRun: false, status: "done", updatedAt: 11 });
     host.sessions.reconcile(idleRow);
     host.sessionsResult = createSessionsResult([idleRow]);
@@ -1865,8 +1860,6 @@ describe("handleSendChat", () => {
     const item = queuedMessage("edited-across-panes", "the text being rewritten", {
       sessionKey: "agent:main",
     });
-    // Two panes on one session: the composer holding the edit is pane-local, but
-    // the outbox and the drain lane are shared, and either pane can own the lane.
     const editing = makeChatHost({ client, chatQueue: [item] });
     const peer = makeChatHost({ client, chatQueue: [] });
     const stopEditing = chatOutboxOwner(editing).subscribe(editing);
@@ -1878,7 +1871,6 @@ describe("handleSendChat", () => {
       const recovery = vi
         .spyOn(client, "recoveryScope", "get")
         .mockReturnValue("replacement-recovery-scope");
-      // The peer wakes first; the editing pane has not handled its reconnect yet.
       await resumeStoredChatOutboxes(peer);
 
       expect(requestCalls(request, "chat.send")).toHaveLength(0);
@@ -2313,7 +2305,7 @@ describe("handleSendChat", () => {
       sendError: "Command was interrupted. Review the conversation before retrying.",
     });
 
-    await retryQueuedChatMessage(host, item.id);
+    await retryQueuedChatMessage(host, item.id, { source: "user" });
 
     expect(executeSlashCommandMock).toHaveBeenCalledTimes(1);
     expect(listStoredChatOutboxes(host)).toEqual([]);
@@ -2370,7 +2362,7 @@ describe("handleSendChat", () => {
     expect(executeSlashCommandMock).toHaveBeenCalledTimes(1);
     expect(events).toEqual(["think-failed"]);
 
-    await retryQueuedChatMessage(host, item.id);
+    await retryQueuedChatMessage(host, item.id, { source: "user" });
 
     expect(executeSlashCommandMock).toHaveBeenCalledTimes(2);
     expect(events).toEqual(["think-failed", "think-retried", "following-prompt"]);
@@ -2488,7 +2480,7 @@ describe("handleSendChat", () => {
     expect(sends).toEqual([]);
     expect(requestCalls(host.request, "sessions.reset")).toHaveLength(1);
 
-    await retryQueuedChatMessage(host, successor.id);
+    await retryQueuedChatMessage(host, successor.id, { source: "user" });
     await waitForFast(() => expect(sends).toEqual([successor.text, later.text]));
     expect(listStoredChatOutboxes(host)).toEqual([]);
   });
@@ -2605,7 +2597,7 @@ describe("handleSendChat", () => {
 
     rejectWrites = false;
     setItemSpy.mockRestore();
-    await retryQueuedChatMessage(host, host.chatQueue[0]?.id ?? "missing");
+    await retryQueuedChatMessage(host, host.chatQueue[0]?.id ?? "missing", { source: "user" });
 
     const sendPayloads = requestCalls(host.request, "chat.send").map((call) =>
       requireRecord(call[1], "manual retry payload"),
@@ -2752,7 +2744,7 @@ describe("handleSendChat", () => {
         chatQueue: readback.queue,
       });
       stopRecovered = chatOutboxOwner(recovered).subscribe(recovered);
-      await retryQueuedChatMessage(recovered, item.id);
+      await retryQueuedChatMessage(recovered, item.id, { source: "user" });
       await waitForFast(() => expect(recovered.chatQueue).toEqual([]));
       expect(listStoredChatOutboxes(recovered)).toEqual([]);
       const sends = requestCalls(request, "chat.send");
@@ -2825,7 +2817,6 @@ describe("handleSendChat", () => {
           ],
         });
         if (outcome === "interrupted") {
-          // Another completed adoption must not turn a lost ACK into a tight retry.
           const copy = await outboxPayloadStore.writeOutboxPayload(
             {
               ...sourceOwner,
@@ -2998,7 +2989,7 @@ describe("handleSendChat", () => {
         expect(wireAttempts).toBe(1);
         expect(host.chatQueue).toHaveLength(2);
         for (let attempt = 0; attempt < 2; attempt += 1) {
-          await retryQueuedChatMessage(host, original.id);
+          await retryQueuedChatMessage(host, original.id, { source: "user" });
           await waitForFast(() =>
             expect(loadChatComposerState(host, host.sessionKey).snapshot?.queue[0]).toMatchObject({
               attachmentStorageError: reason,
@@ -3011,7 +3002,7 @@ describe("handleSendChat", () => {
         }
         read.mockRestore();
         if (action === "retry") {
-          await retryQueuedChatMessage(host, original.id);
+          await retryQueuedChatMessage(host, original.id, { source: "user" });
           expectItems(host.chatQueue, { id: successor.id, sendAttempts: 0 });
           const resent = requireRecord(
             requestCalls(request, "chat.send")[1]?.[1],
@@ -3104,7 +3095,7 @@ describe("handleSendChat", () => {
       }
 
       if (state === "failed") {
-        await retryQueuedChatMessage(host, itemId);
+        await retryQueuedChatMessage(host, itemId, { source: "user" });
       }
 
       expect(runIds).toHaveLength(2);
@@ -3323,8 +3314,6 @@ describe("handleSendChat", () => {
           const payload = requireRecord(params, "queued foreground send payload");
           sends.push(payload);
           if (sends.length === 1) {
-            // A fast predecessor can finish before its ACK reaches the browser;
-            // the same drain then retains the foreground submit's leaf binding.
             handleChatGatewayEvent(host, {
               state: "final",
               runId: String(payload.idempotencyKey),
@@ -3414,14 +3403,14 @@ describe("handleSendChat", () => {
 
     expect(host.chatMessage).toBe("");
     expectItems(host.chatQueue, {
-      sendError: "The session switched branches — review and resend.",
+      sendError: "The conversation changed. Check the current branch and try again.",
       sendState: "failed",
     });
     expect(requestCalls(host.request, "chat.send")).toHaveLength(1);
     await waitForFast(() => expect(host.currentSessionId).toBe("replacement-session"));
     const original = expectDefined(host.chatQueue[0], "rejected physical-session send");
 
-    await retryQueuedChatMessage(host, original.id);
+    await retryQueuedChatMessage(host, original.id, { source: "user" });
 
     await waitForFast(() => expect(requestCalls(host.request, "chat.send")).toHaveLength(2));
     const retried = requireRecord(
@@ -3744,8 +3733,6 @@ describe("handleSendChat", () => {
     const item = createQueuedLocalCommand("route-switched-command", "/think", {
       sessionKey: "agent:main:first",
     });
-    // The dispatcher reports failure after the operator navigated away, so its
-    // stale-scope guard withholds the inline error.
     executeSlashCommandMock.mockImplementation(async () => {
       host.sessionKey = "agent:main:second";
       return { failed: true, content: "think mode rejected" };
@@ -3808,7 +3795,6 @@ describe("handleSendChat", () => {
     await toastHost.updateComplete;
     await vi.dynamicImportSettled();
     await waitForSolid(() => expect(document.body.textContent).toContain("gateway auth failed"));
-    // Global rows share one key; the toast must borrow the failed agent's label.
     expect(document.body.textContent).toContain("Writer global chat");
     expect(document.body.textContent).not.toContain("Main global chat");
     document.body.replaceChildren();

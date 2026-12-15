@@ -1,8 +1,3 @@
-/**
- * User-facing tool display formatter.
- *
- * Builds labels and compact details from tool metadata without affecting execution semantics.
- */
 import { asOptionalObjectRecord } from "@openclaw/normalization-core/record-coerce";
 import {
   normalizeLowercaseStringOrEmpty,

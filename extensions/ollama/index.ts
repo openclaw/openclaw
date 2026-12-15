@@ -96,7 +96,6 @@ import { createOllamaUsageHooks } from "./src/usage-registration.js";
 import { createLazyOllamaWebSearchProvider } from "./src/web-search-provider-registration.js";
 
 const loadOllamaSetup = createLazyRuntimeModule(() => import("./src/setup.runtime.js"));
-// Registration needs SecretRef syntax, not the asynchronous credential resolution runtime.
 const resolveConfiguredSecretInputString = createLazyRuntimeMethod(
   createLazyRuntimeModule(() => import("openclaw/plugin-sdk/secret-input-runtime")),
   (runtime) => runtime.resolveConfiguredSecretInputString,
@@ -123,9 +122,7 @@ async function checkWsl2CrashLoopRiskLazily(api: OpenClawPluginApi): Promise<voi
     }
     const { checkWsl2CrashLoopRisk } = await import("./src/wsl2-crash-loop-check.js");
     await checkWsl2CrashLoopRisk(api.logger);
-  } catch {
-    // Advisory-only startup checks must not break provider registration.
-  }
+  } catch {}
 }
 
 function matchesOllamaContextOverflowError(errorMessage: string): boolean {
@@ -220,8 +217,6 @@ async function discoverAppGuidedOllamaModel(
     }
     availableModelNames = [requestedModelId];
   } else {
-    // Ambient discovery must not turn an installed-but-idle model into a
-    // surprise memory allocation. Only /api/ps owns the resident model set.
     const loaded = await fetchLoadedOllamaModelNames(connection.baseUrl, requestOptions);
     if (!loaded.reachable || loaded.models.length === 0) {
       return null;
@@ -229,13 +224,9 @@ async function discoverAppGuidedOllamaModel(
     availableModelNames = loaded.models;
   }
   const { models: installedModels } = await fetchOllamaModels(connection.baseUrl, requestOptions);
-  // Setup already knows its eligible names. Scanning the general catalog first
-  // makes idle models consume its deadline and can hide a resident model past its cap.
   const candidateIds = installedModels
     .filter((candidate) => findAvailableOllamaModelName(candidate.name, availableModelNames))
     .map((candidate) => candidate.name);
-  // Hosted routes may use the static definition from explicit cloud setup;
-  // local models must still exist in /api/tags before activation.
   const configuredCloudModel =
     requestedConfiguredModel && isOllamaCloudModel(requestedConfiguredModel.id)
       ? requestedConfiguredModel
@@ -585,7 +576,6 @@ async function augmentConfiguredOllamaCatalogModels(params: {
   return entries;
 }
 
-// Local and cloud own distinct auth/catalog policy but share native transport and replay rules.
 const createOllamaSharedProviderHooks = (api: OpenClawPluginApi) =>
   ({
     ...buildProviderToolCompatFamilyHooks("llamacpp-gbnf"),
@@ -772,8 +762,6 @@ export default definePluginEntry({
               if (modelId !== discovered.model.id) {
                 return null;
               }
-              // Keep discovery ownership explicit so the live probe and persisted
-              // route use the same local marker, env marker, or configured input.
               return {
                 profiles: [],
                 defaultModel: ctx.modelRef,
@@ -891,8 +879,6 @@ export default definePluginEntry({
         });
         const model = provider?.models?.find((entry) => entry.id === ctx.modelId);
         const baseUrl = readProviderBaseUrl(provider);
-        // A configured row can resolve before discovery. Consult the live model
-        // only for the same native route when no explicit context cap is set.
         return Boolean(
           model &&
           !isHostedOllamaCloud(baseUrl) &&
@@ -977,7 +963,6 @@ export default definePluginEntry({
               showApiKey: discoveryApiKey,
               capContextTokens: true,
             });
-        // Apply the authored window to the discovered cap regardless of how discovery found the model.
         const preparedModel =
           resolvedModel?.contextTokens !== undefined && configuredWindow !== undefined
             ? {
@@ -985,7 +970,6 @@ export default definePluginEntry({
                 contextTokens: Math.min(resolvedModel.contextTokens, configuredWindow),
               }
             : resolvedModel;
-        // Dynamic metadata fills gaps; an explicit map on this native route still wins.
         return preparedModel?.api === "ollama" &&
           configuredModel?.thinkingLevelMap !== undefined &&
           (configuredModel.api ?? dynamicApi) === "ollama" &&

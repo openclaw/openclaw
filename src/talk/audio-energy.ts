@@ -10,7 +10,6 @@ const MULAW_LINEAR_SAMPLES = (() => {
 
 export type AudioEnergyStats = { peak: number; rms: number };
 
-/** Ignore decoded transport silence below -66 dBFS while retaining quiet speech. */
 export function isRealtimeVoiceAudioAudible(
   audio: Buffer,
   format: RealtimeVoiceAudioFormat,
@@ -27,7 +26,6 @@ export function isRealtimeVoiceAudioAudible(
   return false;
 }
 
-/** Read RMS and absolute peak from complete little-endian signed PCM16 samples. */
 export function readPcm16AudioStats(audio: Buffer): AudioEnergyStats {
   let sumSquares = 0;
   let peak = 0;
@@ -40,7 +38,6 @@ export function readPcm16AudioStats(audio: Buffer): AudioEnergyStats {
   return { rms: samples > 0 ? Math.sqrt(sumSquares / samples) : 0, peak };
 }
 
-/** Calculate normalized RMS from G.711 mu-law bytes. */
 export function calculateMulawRms(muLaw: Buffer): number {
   if (muLaw.length === 0) {
     return 0;
@@ -53,7 +50,6 @@ export function calculateMulawRms(muLaw: Buffer): number {
   return Math.sqrt(sumSquares / muLaw.length);
 }
 
-/** Build an OR-threshold gate with optional sustained onset, silence hold, and cooldown. */
 export function createSpeechThresholdGate(options: {
   cooldownMs?: number;
   peakThreshold?: number;

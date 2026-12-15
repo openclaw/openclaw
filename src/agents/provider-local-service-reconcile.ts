@@ -15,7 +15,6 @@ type ModelWithProviderLocalServiceReconciler = {
   [MODEL_PROVIDER_LOCAL_SERVICE_RECONCILER_SYMBOL]?: ProviderLocalServiceReconciler;
 };
 
-/** Carry the prepared provider's reconcile hook through the model transport boundary. */
 export function attachModelProviderLocalServiceReconciler<TModel extends object>(
   model: TModel,
   reconcile: ProviderLocalServiceReconciler | undefined,

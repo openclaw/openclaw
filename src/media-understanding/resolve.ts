@@ -46,7 +46,6 @@ class MediaCliModelUnavailableError extends Error {
   }
 }
 
-/** Resolve executable CLI inputs without making invalid media config startup-fatal. */
 export function resolveCliModelEntry(
   entry: MediaUnderstandingModelConfig,
 ): Result<{ command: string; args: string[] }, MediaCliModelUnavailableError> {
@@ -60,8 +59,6 @@ export function resolveCliModelEntry(
     );
   }
   const args = entry.args;
-  // No stdin is supplied, so empty args cannot carry the attachment. Nonempty
-  // literal/custom argv is a shipped command contract; interpolation is optional.
   if (!Array.isArray(args) || args.length === 0) {
     return err(
       new MediaCliModelUnavailableError(
@@ -76,7 +73,6 @@ export function resolveCliModelEntry(
 const DEFAULT_MEDIA_RUNTIME_TIMEOUT_MS = 30_000;
 const MIN_MEDIA_TIMEOUT_MS = 1000;
 
-/** Converts configured timeout seconds into a timer-safe millisecond deadline. */
 export function resolveTimeoutMs(seconds: number | undefined, fallbackSeconds: number): number {
   const value = typeof seconds === "number" && Number.isFinite(seconds) ? seconds : fallbackSeconds;
   if (typeof value !== "number" || !Number.isFinite(value) || value <= 0) {
@@ -90,7 +86,6 @@ export function resolveTimeoutMs(seconds: number | undefined, fallbackSeconds: n
   );
 }
 
-/** Clamps an already-millisecond runtime timeout to the shared timer bounds. */
 export function resolveMediaRuntimeTimeoutMs(timeoutMs: number | undefined): number {
   return resolveTimerTimeoutMs(timeoutMs, DEFAULT_MEDIA_RUNTIME_TIMEOUT_MS);
 }
@@ -233,8 +228,6 @@ export function resolveScopeDecision(params: {
   const sessionKey = normalizeOptionalLowercaseString(params.ctx.SessionKey) ?? "";
 
   for (const rule of scope.rules ?? []) {
-    // Rules are first-match-wins so operators can place specific denials before
-    // broader default allow rules.
     const match = rule.match ?? {};
     const matchChannel = normalizeOptionalLowercaseString(match.channel);
     const matchChatType = normalizeChatType(match.chatType);
@@ -304,8 +297,6 @@ export function resolveModelEntries(params: {
     );
   }
   if (params.modelOverride) {
-    // An explicit model is a pin (docs/cli/infer.md): it is the only attempt, and it reuses a
-    // configured descriptor (credential owner, transport) only for the same provider/model.
     const provider = normalizeMediaExecutionProviderId(params.modelOverride.provider);
     const model = params.modelOverride.model.trim();
     const candidates = entries.filter(

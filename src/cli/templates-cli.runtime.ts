@@ -177,7 +177,6 @@ export async function runTemplatesInspectCommand(
   }
 }
 
-// Preview inspects existing state; only Add acquires mutation ownership.
 export async function runTemplatesAddCommand(
   sourcePath: string,
   opts: TemplatesAddOptions,
@@ -187,7 +186,6 @@ export async function runTemplatesAddCommand(
       request.mode === "preview"
         ? readCurrentConfigForPolicyCheck({ configPath: resolveConfigPath(), env: process.env })
         : getRuntimeConfig();
-    // Preserve the shipped JSON error code; Labs no longer owns availability.
     if (!isTemplatesEnabled(config)) {
       emitTemplateFailure(opts.json, TEMPLATES_DISABLED_MESSAGE, {
         schemaVersion: TEMPLATE_ADD_PLAN_SCHEMA_VERSION,
@@ -213,14 +211,20 @@ export async function runTemplatesAddCommand(
         coordinate: { packageName: sourcePath },
         mode: request.mode,
         acknowledgeClawHubRisk: opts.acknowledgeClawhubRisk,
-        run: async (source, trust) => {
+        run: async (source, trust, persistSource) => {
           sourceRunStarted = true;
-          await runTemplatesAddFromSource(source, opts, config, request, trust);
+          await runTemplatesAddFromSource(
+            source,
+            opts,
+            config,
+            request,
+            trust,
+            source.source.scripts ? persistSource : undefined,
+          );
           sourceRunFinished = true;
         },
       });
     } catch (error) {
-      // Cleanup must not replace an already reported Add outcome.
       if (sourceRunFinished) {
         runtime.error("Template source cleanup failed after Add; temporary files may remain.");
         return;
@@ -266,6 +270,7 @@ async function runTemplatesAddFromSource(
   config: OpenClawConfig,
   request: TemplateAddLocalRequest,
   trust?: ClawHubTemplateTrust,
+  persistSource?: () => Promise<TemplateReadResult>,
 ): Promise<void> {
   if (!result.ok) {
     emitTemplateFailure(opts.json, formatTemplateDiagnostics(result.diagnostics), {
@@ -471,8 +476,12 @@ async function runTemplatesAddFromSource(
         });
         const { withLocalCronService } = await import("../cron/local-service.js");
         const { createTemplateCronGateway } = await import("../templates/cron-gateway.js");
-        const applied = await withLocalCronService(getRuntimeConfig, async (cron) =>
-          applyTemplateAddPlanStateless(plan, {
+        const applied = await withLocalCronService(getRuntimeConfig, async (cron) => {
+          if (persistSource) {
+            assertCurrent();
+            await persistSource();
+          }
+          return applyTemplateAddPlanStateless(plan, {
             ...conversation,
             config,
             assertCurrent,
@@ -487,10 +496,9 @@ async function runTemplatesAddFromSource(
             consentPlanIntegrity: plan.planIntegrity,
             runtime: opts.json ? { ...runtime, log: () => undefined } : runtime,
             cronGateway: createTemplateCronGateway(cron, getRuntimeConfig, assertCurrent),
-          }),
-        );
+          });
+        });
         if (applied.agentRetained && applied.status !== "complete") {
-          // Offline Add has no resume, so the package BOOTSTRAP.md stays held.
           await seedDeferredWorkspaceDefaults(
             plan.agent.workspace,
             getRuntimeConfig().agents?.defaults,

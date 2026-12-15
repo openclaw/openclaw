@@ -25,6 +25,8 @@ import type { OperatorApprovalTerminalReason } from "../operator-approval-store.
 import type { OperatorApprovalStoreGuard } from "../operator-approval-store.types.js";
 import {
   type ApprovalRecordLookupResult,
+  approvalReaderSessionPolicy,
+  listVisiblePendingApprovalRequests,
   isApprovalRecordVisibleToClient,
   prepareApprovalSessionAccess,
   readApprovalRequestSource,
@@ -33,13 +35,21 @@ import {
   respondPendingApprovalLookupError,
   respondUnknownOrExpiredApproval,
 } from "./approval-record-lookup.js";
-import { approvalReviewer, type ApprovalRequestAuthority } from "./approval-request-authority.js";
-import type { GatewayClient, GatewayRequestContext, RespondFn } from "./types.js";
+import {
+  approvalReviewer,
+  createApprovalRequestAuthority,
+  type ApprovalRequestAuthority,
+} from "./approval-request-authority.js";
+import type {
+  GatewayClient,
+  GatewayRequestContext,
+  GatewayRequestHandler,
+  RespondFn,
+} from "./types.js";
 import { assertValidParams, type Validator } from "./validation.js";
 
 export {
   bindApprovalReviewerDeviceIds,
-  listVisiblePendingApprovalRequests,
   resolvePendingApprovalRecord,
   respondPendingApprovalLookupError,
 } from "./approval-record-lookup.js";
@@ -90,7 +100,6 @@ export function bindApprovalRequesterMetadata<TPayload>(params: {
     assertAdmittedRunOperatorAuthority(authority);
   }
   const runtime = params.client?.internal?.agentRuntimeIdentity;
-  // Runtime routing and spawn identities are host-captured and authenticated, never wire params.
   params.record.requestedByProfileId =
     authority?.profileId ??
     runtime?.approvalRequesterProfileId ??
@@ -132,7 +141,6 @@ export function buildRequestedApprovalEvent<
   return {
     ...(approvalKind ? { approvalKind } : {}),
     id: record.id,
-    // Participation delivery admits only the exact creator/admin, not ordinary reviewers.
     ...(record.participation ? { canDecide: true } : {}),
     request: turnActor ? { ...record.request, turnActor } : record.request,
     createdAtMs: record.createdAtMs,
@@ -177,9 +185,7 @@ function resolveApprovalRequestRecipientConnIds<TPayload>(params: {
       excludeConnId: params.excludeConnId,
       record: params.record,
       filter: (client) =>
-        (params.approvalKind === "exec"
-          ? canResolveParticipationExecApproval(params.record, client)
-          : undefined) ??
+        canResolveParticipationExecApproval(params.record, client) ??
         isApprovalRecordVisibleToClient({
           record: params.record,
           client,
@@ -188,7 +194,6 @@ function resolveApprovalRequestRecipientConnIds<TPayload>(params: {
   );
 }
 
-/** Sends a resolved approval only to clients authorized for its live binding. */
 export function broadcastApprovalResolvedEvent<TPayload>(params: {
   approvalKind: "exec" | "plugin" | "system-agent";
   context: GatewayRequestContext;
@@ -209,7 +214,51 @@ export function broadcastApprovalResolvedEvent<TPayload>(params: {
   params.context.broadcast(eventName, params.event, { dropIfSlow: true });
 }
 
-export async function handleApprovalWaitDecision<TPayload>(params: {
+export function createApprovalReadHandlers<
+  T extends ExecApprovalRequestPayload | PluginApprovalRequestPayload,
+>(
+  kind: "exec" | "plugin",
+  manager: ExecApprovalManager<T>,
+): { list: GatewayRequestHandler; waitDecision: GatewayRequestHandler } {
+  return {
+    list: async (options) => {
+      using authority = createApprovalRequestAuthority(options);
+      const { client, context, respond } = options;
+      const approvals = await listVisiblePendingApprovalRequests({
+        authority,
+        manager,
+        client,
+        approvalKind: kind,
+        ...approvalReaderSessionPolicy(client, context.getRuntimeConfig),
+      });
+      authority.assertCurrent();
+      respond(true, approvals, undefined);
+    },
+    waitDecision: async (options) => {
+      using authority = createApprovalRequestAuthority(options);
+      const { client, context, respond } = options;
+      await handleApprovalWaitDecision({
+        authority,
+        manager,
+        client,
+        inputId: options.params.id,
+        respond,
+        ...approvalReaderSessionPolicy(client, context.getRuntimeConfig),
+        resolveTerminalReason:
+          kind === "exec"
+            ? ({ request }) => {
+                const runId = normalizeOptionalString(request.runId);
+                return runId && context.chatRunState.hasAbortMarker(runId)
+                  ? "run-aborted"
+                  : undefined;
+              }
+            : undefined,
+      });
+    },
+  };
+}
+
+async function handleApprovalWaitDecision<TPayload>(params: {
   manager: ExecApprovalManager<TPayload>;
   authority?: ApprovalRequestAuthority;
   inputId: unknown;
@@ -286,7 +335,6 @@ export async function handleApprovalWaitDecision<TPayload>(params: {
   );
 }
 
-/** Broadcasts or routes a pending approval request, then responds after acceptance/decision. */
 export async function handlePendingApprovalRequest<
   TPayload extends ApprovalTurnSourceFields,
 >(params: {
@@ -341,15 +389,9 @@ export async function handlePendingApprovalRequest<
       undefined,
     );
   });
-  // Observation can close while delivery is preparing; the registered genuine
-  // handoff remains manager-owned and is joined independently of this observer.
   void handoff.observation.catch(() => {});
   try {
     const suppressDelivery = params.suppressDelivery === true;
-    // Cron/automation cards go only to connected approval surfaces (Control
-    // UI, TUI): chat runtimes and turn-source routes would recreate the
-    // per-occurrence spam, while an approval client can end
-    // the recurrence with one allow-always (standing grant).
     const approvalClientsOnly = !suppressDelivery && params.deliverToApprovalClientsOnly === true;
     const approvalClientConnIds = suppressDelivery
       ? null
@@ -402,8 +444,6 @@ export async function handlePendingApprovalRequest<
       suppressDelivery || approvalClientsOnly
         ? false
         : await params.manager.trackActiveWork(params.deliverRequest);
-    // A turn-source route can approve without an active approval client, so keep
-    // the record alive when the originating channel/account can still receive it.
     const pluginRequest =
       params.approvalKind === "plugin" && isPluginApprovalRequest(params.requestEvent)
         ? params.requestEvent
@@ -452,8 +492,6 @@ export async function handlePendingApprovalRequest<
         {
           status: "accepted",
           id: params.record.id,
-          // Agent-side timeouts use this to distinguish delivered prompts from
-          // requests kept pending only because manual /approve routing may work.
           deliveryRoute,
           createdAtMs: params.record.createdAtMs,
           expiresAtMs: params.record.expiresAtMs,
@@ -475,8 +513,6 @@ function respondRepeatedApprovalResolution<TPayload>(
   decision: ExecApprovalDecision,
   respond: RespondFn,
 ): void {
-  // Identical retries are idempotent; a conflicting retry must never replace
-  // or obscure the first durable operator decision.
   if ((record.decision ?? record.consumedDecision) === decision) {
     respond(true, { ok: true }, undefined);
     return;
@@ -490,7 +526,6 @@ function respondRepeatedApprovalResolution<TPayload>(
   );
 }
 
-/** Resolves a pending approval and broadcasts the final decision exactly once. */
 export async function handleApprovalResolve<
   TPayload extends ExecApprovalRequestPayload | PluginApprovalRequestPayload,
 >(params: {
@@ -511,15 +546,12 @@ export async function handleApprovalResolve<
       }
     | null
     | undefined;
-  resolveRecord?: (params: {
-    approvalId: string;
-    decision: ExecApprovalDecision;
-    resolvedBy: string | null;
-    snapshot: ExecApprovalRecord<TPayload>;
-    resolver?: { kind: "channel"; id: string };
-    operatorReview: { reviewerId?: string };
-    guard: OperatorApprovalStoreGuard;
-  }) => Promise<boolean>;
+  grantExpiresAtMs?: number;
+  resolveAutoReview?: (
+    id: string,
+    resolvedBy: string | null,
+    guard: OperatorApprovalStoreGuard,
+  ) => Promise<boolean> | undefined;
   forwardResolved?: (event: ResolvedApprovalEvent<TPayload>) => Promise<void> | void;
   forwardResolvedErrorLabel?: string;
   extraResolvedHandlers?: Array<{
@@ -607,7 +639,6 @@ export async function handleApprovalResolve<
     return;
   }
   using retainedSessionAccess = sessionAccess;
-  // Admission: resolving needs invite access to the approval's session, checked once here.
   if (
     !params.authority.isCurrent() ||
     !(
@@ -654,16 +685,16 @@ export async function handleApprovalResolve<
   };
   let ok: boolean;
   try {
-    ok = params.resolveRecord
-      ? await params.resolveRecord({
-          approvalId: resolved.approvalId,
-          decision: params.decision,
-          resolvedBy,
-          snapshot: resolved.snapshot,
-          resolver,
-          operatorReview,
-          guard,
-        })
+    const options = {
+      guard,
+      operatorReview,
+      ...(params.grantExpiresAtMs !== undefined
+        ? { grantExpiresAtMs: params.grantExpiresAtMs }
+        : {}),
+    };
+    const reviewed = params.resolveAutoReview?.(resolved.approvalId, resolvedBy, guard);
+    ok = reviewed
+      ? await reviewed
       : resolver
         ? (
             await params.manager.resolveDetailed(
@@ -672,20 +703,15 @@ export async function handleApprovalResolve<
               resolver,
               resolvedBy,
               "operator",
-              { guard, operatorReview },
+              options,
             )
           ).outcome === "resolved"
-        : await params.manager.resolve(resolved.approvalId, params.decision, resolvedBy, {
-            guard,
-            operatorReview,
-          });
+        : await params.manager.resolve(resolved.approvalId, params.decision, resolvedBy, options);
   } catch (err) {
     respondFailure(err);
     return;
   }
   if (!ok) {
-    // A concurrent surface can win between the pending lookup and this
-    // resolve; report the recorded conflict, not a missing approval.
     const raced = await params.manager.getSnapshot(resolved.approvalId, params.authority);
     params.authority.assertCurrent();
     if (raced && raced.resolvedAtMs !== undefined) {
@@ -696,8 +722,6 @@ export async function handleApprovalResolve<
     return;
   }
 
-  // The guarded decision is durable. Later session changes cannot undo it,
-  // and this acknowledgment discloses no approval details to reauthorize.
   params.respond(true, { ok: true }, undefined);
 
   const resolvedEvent: ResolvedApprovalEvent<TPayload> = {
@@ -713,6 +737,9 @@ export async function handleApprovalResolve<
     record: resolved.snapshot,
     event: resolvedEvent,
   });
+  if (resolved.snapshot.participation?.creatorOnly) {
+    return;
+  }
   if (params.approvalKind !== "system-agent") {
     params.context.approvalEvents?.publishResolved(params.approvalKind, resolvedEvent as never);
   }
@@ -733,8 +760,6 @@ export async function handleApprovalResolve<
       : null,
   ].filter((entry) => entry !== null);
 
-  // Resolution has already been recorded and broadcast; follow-up hooks are
-  // best-effort so a plugin/channel forwarding failure cannot reopen it.
   for (const followUp of followUps) {
     try {
       await followUp.run(resolvedEvent);

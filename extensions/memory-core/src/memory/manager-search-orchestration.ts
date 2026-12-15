@@ -61,13 +61,9 @@ export abstract class MemorySearchOrchestration extends MemorySearchRetrieval {
     const maxResults = postgres ? Math.min(200, requestedResults) : requestedResults;
     const minScore = opts?.minScore ?? this.settings.query.minScore;
     const hasActiveProject = (opts?.activeProjectKeys?.length ?? 0) > 0;
-    // Rank one shared window before trimming small requests. Preserve the historical
-    // project selection cap and caller-sized selection for ordinary requests above it.
     const candidateMaxResults = hasActiveProject
       ? SEARCH_CANDIDATE_UNIVERSE
       : Math.max(SEARCH_CANDIDATE_UNIVERSE, maxResults);
-    // Retrieval owners apply project ranking and eligibility, including lexical recall.
-    // Only cap the expanded window here so partial and final recall survive together.
     const selectResults = (results: MemoryRetrievalResult[]) =>
       results.slice(0, maxResults).map(({ sourceMtime: _sourceMtime, ...result }) => result);
     const results = await this.searchCandidates(normalizedQuery, {
@@ -86,7 +82,6 @@ export abstract class MemorySearchOrchestration extends MemorySearchRetrieval {
     from?: number;
     lines?: number;
   }): Promise<MemoryReadResult> {
-    // Session-only indexing is local, but explicit file reads still use the workspace owner.
     const access = this.memoryFiles
       ? undefined
       : getAgentWorkspaceAccess(this.workspaceDir, "memoryFiles");
@@ -112,8 +107,6 @@ export abstract class MemorySearchOrchestration extends MemorySearchRetrieval {
         ? uniqueValues(opts.sources).filter((source) => this.sources.has(source))
         : undefined;
     const sourceFilterAllowed = !opts?.sources?.length || (searchSources?.length ?? 0) > 0;
-    // Trusted recall may request recall-only transcripts; ordinary searches use
-    // the configured corpus. Both preparation and later probes share this filter.
     const sourceFilterList = searchSources ?? this.settings.searchSources;
     const hybrid = this.settings.query.hybrid;
     const candidates = Math.min(
@@ -191,7 +184,6 @@ export abstract class MemorySearchOrchestration extends MemorySearchRetrieval {
     const runSearch = async () => {
       opts?.onDebug?.({ backend: "builtin" });
       if (this.purpose === "cli") {
-        // One-shot readers refresh before taking a lease; they have no resident timer.
         this.dirty ||= this.sources.has("memory");
         await this.syncAdmitted(
           { reason: "cli-search" },
@@ -212,9 +204,6 @@ export abstract class MemorySearchOrchestration extends MemorySearchRetrieval {
       if (!hasIndexedContent) {
         await releaseReadGeneration();
         try {
-          // A fresh process can receive its first search before background watch/session
-          // syncs have built the index. Await fresh source discovery, but let the
-          // sync owner decide whether the index needs a full rebuild.
           await this.syncAdmitted(
             { reason: "search-bootstrap" },
             { allowEmbeddingBootstrapFallback: true },
@@ -293,9 +282,6 @@ export abstract class MemorySearchOrchestration extends MemorySearchRetrieval {
           (this.providerLifecycle.mode === "degraded" &&
             this.providerLifecycle.providerId !== this.settings.provider))
       ) {
-        // A failed fallback must yield ownership back to the configured primary.
-        // Reinitialize it before identity validation; leaving the lifecycle pending
-        // makes a valid existing index look mismatched and drops keyword results.
         this.resetProviderInitializationForRetry();
         if (fuseRecallMetadata) {
           await releaseReadGeneration();
@@ -350,7 +336,6 @@ export abstract class MemorySearchOrchestration extends MemorySearchRetrieval {
         if (shouldRepairIdentity) {
           this.recordAutomaticRebuild();
         }
-        // The writer rechecks identity under its lease; another manager may have repaired it.
         await this.syncAdmitted(
           { reason: "search" },
           { allowEmbeddingBootstrapFallback: true },
@@ -364,8 +349,6 @@ export abstract class MemorySearchOrchestration extends MemorySearchRetrieval {
       }
       const repairedIndexIdentity =
         shouldRepairIdentity || shouldUpgradeProviderKey ? refreshSearchIdentity() : indexIdentity;
-      // Format upgrades retain keyword rows only when the identity owner confirms
-      // that every corpus constraint still matches; source/scope changes fail closed.
       const formatUpgradePendingKeywordOnly = (state: MemoryIndexIdentityState): boolean =>
         state.status === "mismatched" &&
         state.owner === "openclaw" &&
@@ -381,8 +364,6 @@ export abstract class MemorySearchOrchestration extends MemorySearchRetrieval {
           "memory search: format upgrade rebuild is pending; serving the existing keyword index",
         );
       }
-      // Reuse the facts captured under this lease. Bootstrap and repair release
-      // it before writing, then reread the published generation before continuing.
       let effectiveIdentity: MemoryIndexIdentityState = repairedIndexIdentity;
       for (let identityAttempt = 0; identityAttempt < 2; identityAttempt += 1) {
         if (!releaseGeneration) {
@@ -447,7 +428,6 @@ export abstract class MemorySearchOrchestration extends MemorySearchRetrieval {
         return results;
       };
 
-      // Reply-path lexical recall skips query embedding and the semantic provider lease.
       if (keywordOnly || !this.provider) {
         this.assertRequiredProviderAvailable("search");
         if (!this.fts.enabled || !this.fts.available) {
@@ -492,8 +472,6 @@ export abstract class MemorySearchOrchestration extends MemorySearchRetrieval {
             break;
           } catch (err) {
             releaseProvider();
-            // Cancellation leaves the provider healthy. A fallback failure is final;
-            // only the first attempt can change provider and invalidate lexical recall.
             if (opts?.signal?.aborted) {
               throw err;
             }
@@ -566,7 +544,6 @@ export abstract class MemorySearchOrchestration extends MemorySearchRetrieval {
           sessionSourceMtimes: this.loadSourceMtimes("sessions", vectorResults),
           memorySourceMtimes: this.loadSourceMtimes("memory", vectorResults),
         });
-        // Recency reorders eligible hits without changing their membership.
         return decayed
           .toSorted(
             (left, right) =>
@@ -595,7 +572,6 @@ export abstract class MemorySearchOrchestration extends MemorySearchRetrieval {
         activeProjectKeys: opts?.activeProjectKeys,
         workspaceDir: this.workspaceDir,
         extraPaths: this.settings.extraPaths,
-        // Vector enrichment runs last, so its facts win for paths in both sets.
         sessionSourceMtimes: this.loadSourceMtimes("sessions", [
           ...keywordResults,
           ...vectorResults,
@@ -630,8 +606,6 @@ export abstract class MemorySearchOrchestration extends MemorySearchRetrieval {
       } finally {
         await releaseReadGeneration();
         if (excludedSources.size > 0 && !database.readOnly) {
-          // Serving excludes immediately. Cleanup uses the source owner's conditional
-          // deletion after releasing the read generation, independently of embeddings.
           const cleanup = this.withManagerOperation(async () => {
             for (const row of excludedSources.values()) {
               await this.deleteIndexedFile(row.path, "sessions", row.hash);

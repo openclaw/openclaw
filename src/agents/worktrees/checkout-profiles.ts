@@ -11,7 +11,6 @@ export type WorktreeSourceProfile = {
   directories: readonly string[];
 };
 
-/** Resolve repository-owned cone lists without consulting mutable checkout files. */
 export async function resolveWorktreeSourceProfile(
   repoRoot: string,
   base: string,
@@ -74,7 +73,6 @@ export async function resolveWorktreeSourceProfile(
             part === ".." ||
             part.toLowerCase() === ".git",
         );
-      // These are literal cone directories, not patterns, commands or C-quoted paths.
       if (
         invalidComponent ||
         containsAsciiControlCharacter(directory) ||
@@ -88,8 +86,6 @@ export async function resolveWorktreeSourceProfile(
     }
   }
   for (const directory of directories) {
-    // Query only the selected entry. A truncated whole-tree inventory must not
-    // silently validate a prefix, and a symlink/submodule is not a cone tree.
     const entry = await requireGitBuffer(
       repoRoot,
       ["ls-tree", "-d", "-z", commit, "--", `:(literal)${directory}`],

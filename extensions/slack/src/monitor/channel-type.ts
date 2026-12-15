@@ -43,7 +43,6 @@ export function normalizeSlackChannelType(
 ): SlackMessageEvent["channel_type"] {
   const normalized = parseSlackChannelType(channelType);
   const inferred = inferSlackChannelType(channelId);
-  // D-prefix channel IDs are always DMs — override a contradicting channel_type.
   if (normalized && inferred !== "im") {
     return normalized;
   }

@@ -244,7 +244,6 @@ describe("rendered skills diagnostics", () => {
   it("keeps exact skill identities in the compact skills_read catalog and its report", () => {
     const names = ["release  notes", "team:deploy", "deploy (prod)", "deploy (stage)", 'say "hi"'];
     const skills = names.map((name) => createFixtureSkillEntry(name).skill);
-    // A description quoting catalog XML must not be mistaken for catalog structure.
     skills[1] = {
       ...skills[1]!,
       description: "Explain <skill><name>example</name></skill> elements",
@@ -263,13 +262,11 @@ describe("rendered skills diagnostics", () => {
       '- "team:deploy": Explain <skill><name>example</name></skill> elements',
     );
     expect(systemPrompt).not.toContain("<location>");
-    // Embedded runs report the rendered catalog; /context and CLI backends pass the stored one.
     for (const skillsPrompt of [rendered, stored]) {
       const report = makeReport({ systemPrompt, skillsPrompt }).skills;
       expect(report.entries.map(({ name }) => name)).toEqual(names);
       expect(report.promptChars).toBe(rendered.length);
     }
-    // With skills_search usable the catalog renders names only and the report still finds it.
     const namesOnly = buildAgentSystemPrompt({
       workspaceDir: "/workspace",
       toolNames: ["skills_read", "skills_search"],

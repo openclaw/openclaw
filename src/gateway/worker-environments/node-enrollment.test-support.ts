@@ -7,7 +7,6 @@ import {
 import { CLOUD_WORKER_PAIRING_SETUP_BOOTSTRAP_PROFILE } from "../../shared/device-bootstrap-profile.js";
 import type { WorkerEnvironmentStore } from "./store.js";
 
-/** Lifecycle fixtures admit their exact setup through the real pairing worker. */
 export async function completeWorkerNodeSetupForTest(params: {
   baseDir: string;
   store: WorkerEnvironmentStore;

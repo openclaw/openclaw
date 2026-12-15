@@ -169,23 +169,22 @@ export async function prepareWorkspaceBuildGroup(
     new PreparedModelRuntimeBuildResources(retainPreparedPluginRegistry);
   await using _ = options.registryResources ? undefined : registryResources;
   registryResources.retainGeneration(reusablePluginGeneration);
-  // Borrowing spans the caller's construction; registry acquisition is selected independently.
   const preparationMetrics = createPluginGenerationMetrics();
-  const preparingRegistries = withPluginGenerationMetrics(preparationMetrics, () =>
-    prepareWorkspacePluginRegistries(
-      input,
-      pluginMetadataSnapshot,
-      (registry) => registryResources.retainRegistry(registry),
-      loadInboundPluginRegistry,
-      preferBuiltPluginArtifacts,
-      reusablePluginGeneration,
-      options.getConfiguredHarnessRuntimes,
-      undefined,
-      options.loadRuntimeRegistry,
-    ),
-  );
   const { inboundPluginRegistry, runtimePluginRegistry, primaryRegistry } =
-    preparingRegistries instanceof Promise ? await preparingRegistries : preparingRegistries;
+    await withPluginGenerationMetrics(preparationMetrics, () =>
+      prepareWorkspacePluginRegistries(
+        input,
+        pluginMetadataSnapshot,
+        (registry) => registryResources.retainRegistry(registry),
+        loadInboundPluginRegistry,
+        preferBuiltPluginArtifacts,
+        reusablePluginGeneration,
+        options.getConfiguredHarnessRuntimes,
+        undefined,
+        options.loadRuntimeRegistry,
+        options.signal,
+      ),
+    );
   const reuseRuntimeFacts =
     reusablePluginGeneration && runtimePluginRegistry === reusablePluginGeneration.pluginRegistry;
   const resources = primaryRegistry && getPluginRegistryInspectionResources(primaryRegistry);
@@ -194,7 +193,6 @@ export async function prepareWorkspaceBuildGroup(
       ? Object.freeze({ registry: primaryRegistry, resources })
       : undefined;
   const runtimePluginMs = performance.now() - runtimePluginStartedAt;
-  // Descendant tasks can retain the scope after this measured phase has finished.
   const pluginPreparation = { ...preparationMetrics };
   prepareOwnedPluginLoadContext(
     input,
@@ -308,8 +306,6 @@ export async function prepareWorkspaceBuildGroup(
       !reuseRuntimeFacts &&
       runtimePluginRegistry?.providers.length
     ) {
-      // Selected owners may supply synthetic auth absent from startup's configured
-      // providers. Carry those exact handles through refresh without rediscovery.
       preparedStaticProviderCatalog = Object.freeze({
         entries: preparedStaticProviderCatalog?.entries ?? [],
         providers: Object.freeze([
@@ -328,7 +324,6 @@ export async function prepareWorkspaceBuildGroup(
       ? 0
       : performance.now() - staticProviderCatalogStartedAt;
     const preparedSyntheticAuthProviders = preparedStaticProviderCatalog?.providers ?? [];
-    // Static Gateway publication consumes discovery entrypoints; the run owns activation.
     const ambientCredentialsStartedAt = performance.now();
     reportStage("ambient credentials");
     const ambientCredentials = await prepareAmbientAgentCredentialsForDiscovery({
@@ -435,8 +430,6 @@ export async function prepareWorkspaceBuildGroup(
             : [
                 ...facts.providerIds,
                 ...Object.keys(facts.credentials).map(normalizeProviderId),
-                // An ended sign-in keeps its account's saved rows, so its models stay known
-                // and their turns report the sign-in instead of an unknown model.
                 ...Object.values(facts.authStore.profiles).flatMap((profile) =>
                   profile.type === "oauth" && isFailedOAuthRefreshFence(profile)
                     ? [normalizeProviderId(profile.provider)]
@@ -489,7 +482,6 @@ export async function prepareWorkspaceBuildGroup(
       pluginGeneration,
     };
   };
-  // Await preparation before releasing any locally owned registry resources.
   return await withPluginRuntimeGenerationScope(
     {
       metadataSnapshot: pluginMetadataSnapshot,
@@ -499,11 +491,9 @@ export async function prepareWorkspaceBuildGroup(
   );
 }
 
-/** Record discovery scope before config projection or auth-owner publication can replace it. */
 export function preparedModelInventoryKeys(input: PreparedModelRuntimeInput) {
   const { models, auth, env } = input.config;
   const normalized = normalizePluginsConfig(input.config.plugins);
-  // Normalized policy is shared and frozen; key absent plugin config as empty without mutating it.
   const plugins = {
     ...normalized,
     entries: Object.fromEntries(
@@ -562,12 +552,8 @@ export async function prepareConfiguredRuntimeFactsBatch(params: {
   for (const facts of params.agentFacts) {
     await nextTurn();
     params.assertCurrent?.(facts.input);
-    // A live inventory owns retention across account changes; saved rows only seed cold owners.
     const excludeGeneratedProviderIds = params.ownedCatalogProviders?.get(facts.input) ?? [];
     const { contents: modelsJsonContents } = await captureModelsJsonSource(facts.input.agentDir);
-    // Signed-in providers whose manifest is their list browse it at once. Scope by current
-    // credentials: config reloads (API-key sign-in rewrites auth.profiles) leave
-    // credential-only providers out of facts.providerIds.
     const staticProviderConfigs = {
       ...loadManifestModelProviderConfigs({
         config: facts.input.config,
@@ -577,7 +563,6 @@ export async function prepareConfiguredRuntimeFactsBatch(params: {
       ...preparedStaticProviderConfigs,
     };
     const oauthProviders = facts.templateAuthStorage.getOAuthProviders();
-    // Root files remain authored inventory even when static preparation returned an empty result.
     const pluginCatalogs = await loadPersistedPluginModelCatalogs(
       facts.input.agentDir,
       facts.configuredGeneratedCatalogPluginIds,
@@ -594,7 +579,6 @@ export async function prepareConfiguredRuntimeFactsBatch(params: {
       staticProviderConfigs,
     });
     const candidates = registriesBySource.get(key) ?? [];
-    // Match executable hooks by identity so distinct AuthStorage closure generations never merge.
     let prepared = candidates.find(
       ({ oauthProviders: cachedProviders }) =>
         cachedProviders.length === oauthProviders.length &&

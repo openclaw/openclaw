@@ -237,7 +237,6 @@ it.for([1, 2])(
           );
         };
         expect(kimiIds(await list(true))).toContain("remote-first");
-        // Remote rows can precede executable provider publication; admit only its completed pair.
         await waitForRows(
           "remote-first",
           (catalog) =>
@@ -266,7 +265,6 @@ it.for([1, 2])(
         expect((await refresh()).status).toBe("updated");
         expect(kimiIds(await list(true))).not.toContain("remote-next");
         await withinTest(preparing.promise, signal);
-        // The candidate's commit stays held below; a picker read that joined it never settles.
         const saved = await withinTest(Promise.all([list(), list(), list()]), signal);
         for (const catalog of saved) {
           expect(kimiIds(catalog)).toContain("remote-first");

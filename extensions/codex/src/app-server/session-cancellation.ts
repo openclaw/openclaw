@@ -6,10 +6,6 @@ import type { CodexAppServerBindingStore } from "./session-binding.js";
 import { retainSharedCodexAppServerClientByInstanceId } from "./shared-client.js";
 import { isSameCodexAppServerThreadOwner } from "./thread-ownership.js";
 
-/**
- * Stop owns admitted descendants and, for session-wide Stop, native commands its
- * finished turns left running, without retiring the session or its native history.
- */
 export async function withCodexSessionDescendantCancellation<T>(
   bindingStore: CodexAppServerBindingStore,
   params: Parameters<NonNullable<AgentHarness["withDescendantCancellation"]>>[0],
@@ -54,7 +50,6 @@ export async function withCodexSessionDescendantCancellation<T>(
       (cancel) =>
         run(async () => {
           const descendants = await cancel();
-          // Run-scoped Stop leaves other turns' retained work with its own owners.
           if (params.requesterTurnRunId !== undefined) {
             return descendants;
           }

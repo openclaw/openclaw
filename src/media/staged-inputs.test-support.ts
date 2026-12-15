@@ -2,7 +2,6 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { ensureStagedInputDirectory, stagedInputDirectory } from "./staged-inputs.js";
 
-/** Real producer markers beside project-owned lookalikes, including valid producer names. */
 export async function createStagedInputOwnershipFixture(root: string) {
   const owned = ["c".repeat(64), "11111111-1111-4111-8111-111111111111"].map(stagedInputDirectory);
   for (const directory of owned) {

@@ -17,11 +17,6 @@ describe("collectMcpAppStyleVariables", () => {
     root.style.setProperty("--bg-elevated", "   ");
     const variables = collectMcpAppStyleVariables();
 
-    // Values cross into a separate origin, where a Control UI token name would
-    // have nothing to resolve against. Browsers substitute nested var()
-    // references when computing a custom property, which is what makes the
-    // published values self-contained; jsdom does not implement that
-    // substitution, so the guarantee is verified in a browser rather than here.
     expect(variables["--color-background-primary"]).toBe("#161920");
     expect(variables).not.toHaveProperty("--color-background-tertiary");
     expect(

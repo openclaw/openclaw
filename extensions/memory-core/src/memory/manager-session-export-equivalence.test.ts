@@ -41,7 +41,6 @@ const assistant = (text: string) => ({ role: "assistant", content: [{ type: "tex
 const long = (label: string) =>
   Array.from({ length: 140 }, (_, index) => `${label} word${index}`).join(" ");
 
-/** user/assistant/toolResult turns with heartbeat, compaction and reset boundaries. */
 const initialEvents = [
   { type: "custom", customType: "metadata", data: {} },
   message("m1", 1, owner("Remember that the staging cluster runs in eu-west-2.")),
@@ -69,7 +68,6 @@ const appendedEvents = [
   message("m12", 13, owner("Appended preference: deploy on Tuesdays.")),
   message("m13", 14, assistant(long("Appended reply"))),
 ];
-// A later reset moves the recall boundary, so the earlier checkpoint's prefix no longer matches.
 const resetEvents = [
   { type: "reset", id: "r2", firstKeptEntryId: "m12", reason: "reset", timestamp: day(15) },
   message("m14", 16, owner("Second reset: keep answers in bullet points.")),
@@ -86,7 +84,6 @@ it("indexes, hashes and ingests a mixed session export identically to the full e
     storePath,
     entry: { sessionId, updatedAt: 1 },
   });
-  // Messages enter through the transcript owner; boundaries name their logical message ids.
   const ids = new Map<string, string>();
   const append = async (events: readonly Record<string, unknown>[]) => {
     for (const { id, ...event } of events) {
@@ -151,8 +148,6 @@ it("indexes, hashes and ingests a mixed session export identically to the full e
         lineCount: scan.fileState.lineCount,
         lastContentLine: scan.fileState.lastContentLine,
       },
-      // The full-export oracle predates logical entry IDs. Its hash and scope describe
-      // the physical source, which the released backfill checkpoint still uses.
       candidates: scan.candidates.map(({ sessionOrigin: _origin, released, ...candidate }) => ({
         ...candidate,
         hash: released.hashes[0],
@@ -220,7 +215,6 @@ it("indexes, hashes and ingests a mixed session export identically to the full e
   expect(resetScan.candidates[0]?.contentIndex).toBe(0);
   expect(thirdIndex.sourceHash).toBe(reset.hash);
   const fingerprint = createHash("sha256").update(JSON.stringify(digest)).digest("hex");
-  // Captured on the full-export implementation (625945b) before the paged export cutover.
   expect({ fingerprint, before: before.hash, after: after.hash, reset: reset.hash }).toEqual(
     EXPECTED,
   );

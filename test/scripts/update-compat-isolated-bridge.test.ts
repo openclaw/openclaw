@@ -16,7 +16,6 @@ const { createTempDir } = createScriptTestHarness();
 const staticSpecifiers = (source: string) =>
   [...source.matchAll(/(?:^|\n)\s*(?:import|export)\s[^;]*?from\s*"([^"]+)"/g)].map((m) => m[1]!);
 
-// Vitest's module runner hides Node's URL-keyed ESM cache, so the updater runs natively.
 const OLD_UPDATER = `
 import fs from "node:fs";
 const shim = await import(process.argv[2]);
@@ -65,7 +64,6 @@ it("runs bridged recovery code against the replaced dependency tree, not the cac
     fs.writeFileSync(path.join(root, file), contents);
   }
   const shim = new URL("../../scripts/lib/update-compat-isolated-bridge.mjs", import.meta.url);
-  // Updaters run on Node even when this suite runs on Bun.
   const output = execFileSync("node", ["updater.mjs", shim.href], {
     cwd: root,
     encoding: "utf8",

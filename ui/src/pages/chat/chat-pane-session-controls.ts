@@ -137,7 +137,6 @@ export function readChatPaneMutationAccess(
   };
 }
 
-/** Without a row, only a read that proved the routed session absent admits its first turn. */
 export function readChatPaneRouteMutationAccess(
   snapshot: ApplicationGatewaySnapshot,
   state: ChatState,
@@ -184,6 +183,7 @@ export function renderChatPaneComposerControls(params: {
     component: typeof ChatPaneModelControl;
   };
   permissionPicker: ChatPermissionPickerProps;
+  openFailureModelPicker?: () => void;
 } {
   const {
     state,
@@ -204,7 +204,6 @@ export function renderChatPaneComposerControls(params: {
   const preferenceAgentId = scopedAgentListParamsForSession(state, sessionKey).agentId;
   const client = state.client;
   const accountSelection = state.chatAccountSelection;
-  // Listing accounts needs operator.read; session-only operators keep the model picker.
   const canListAccounts = hasOperatorReadAccess(state.hello?.auth ?? null);
   const connectionIsCurrent = captureChatConnectionOwner(state);
   const agentScope = scopedAgentParamsForSession(state, sessionKey);
@@ -279,7 +278,6 @@ export function renderChatPaneComposerControls(params: {
   const hasAcceptedHistory = Boolean(
     acceptedHistory && acceptedHistory.sessionId === expectedSessionId,
   );
-  // Background history refreshes must not interrupt gestures for the accepted session.
   const historyLoading = state.chatLoading && !hasAcceptedHistory;
   const agents = state.readChatAgentsList();
   const savedComposer = readChatSessionSnapshot(state.chatMessagesBySession, state, {
@@ -291,7 +289,25 @@ export function renderChatPaneComposerControls(params: {
       : (savedComposer ?? undefined);
   const permissionSnapshot = cachedSessionStatePending ? savedComposer : undefined;
   const snapshotReason = snapshot ? t("chat.modelControls.refreshingSettings") : undefined;
+  const canOpenFailureModelPicker = () =>
+    Boolean(
+      state.client &&
+      !snapshot &&
+      !cachedSessionStatePending &&
+      !modelCatalogState.retired &&
+      selectedChatSessionRow(state)?.modelSelectionLocked !== true &&
+      !state.chatModelSwitchPromises[sessionKey] &&
+      canPatch({ model: null }),
+    );
   return {
+    openFailureModelPicker:
+      modelAccess.allowed && canOpenFailureModelPicker()
+        ? () => {
+            if (canOpenFailureModelPicker()) {
+              state.chatModelPickerOpenSessionKey = sessionKey;
+            }
+          }
+        : undefined,
     composerControls: {
       component: ChatPaneModelControl,
       model: {
@@ -407,7 +423,6 @@ export function renderChatPaneComposerControls(params: {
         },
         onModelPickerOpenChange: (open) => {
           state.chatModelPickerOpenSessionKey = open ? state.sessionKey : null;
-          // The native picker already presents this transition.
         },
         onModelSelect: (next, targetSessionKey, agentRuntime) =>
           modelAccess.allowed && canPatch({ model: next, agentRuntime }, targetSessionKey)
@@ -445,7 +460,6 @@ export function renderChatPaneComposerControls(params: {
             ? selectedSession.invitedPermission
             : selectedSession?.permissionMode,
       pending: permissionPending,
-      // Only the native OpenClaw runtime applies a mode to its running turn; others keep theirs.
       appliesNextTurn:
         selectedSession?.hasActiveRun === true &&
         selectedSession.agentRuntime !== undefined &&
@@ -460,8 +474,6 @@ export function renderChatPaneComposerControls(params: {
         ) {
           return;
         }
-        // Keep the selected mode visible while the exact runtime update settles.
-        // The pending owner rejects duplicates; the shared settings tail serializes later work.
         let change: PendingPermissionChange = {
           expectedSessionId,
           nextMode: permissionMode ?? undefined,
@@ -575,8 +587,6 @@ export function createChatPaneSessionActionCallbacks(params: {
       session,
       runId,
     });
-    // Offline Stop captures intent only. The pane retires runs on client
-    // replacement; replay checks the original client and current action access.
     if (
       snapshot.client &&
       runId &&

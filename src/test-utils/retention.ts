@@ -4,7 +4,6 @@ import path from "node:path";
 import { setImmediate } from "node:timers";
 import { writeHeapSnapshot } from "node:v8";
 
-/** Force a full collection without depending on heap-inspection APIs. */
 export function forceFullGc(): void {
   const bun = (globalThis as typeof globalThis & { Bun?: { gc(full: boolean): unknown } }).Bun;
   if (typeof bun?.gc === "function") {
@@ -27,7 +26,6 @@ export async function expectCollected(...refs: WeakRef<object>[]): Promise<void>
   await expectLiveObjects(refs, 0);
 }
 
-/** Collects between jobs while the fixture keeps its real resource alive. */
 export async function collectForRetentionCheck(label: string, passes = 8): Promise<void> {
   const control = new WeakRef({ unowned: true });
   const directory = process.env.OPENCLAW_RETENTION_SNAPSHOT_DIR;
@@ -35,7 +33,6 @@ export async function collectForRetentionCheck(label: string, passes = 8): Promi
     mkdirSync(directory, { recursive: true });
     writeHeapSnapshot(path.join(directory, `${label}-before.heapsnapshot`));
   }
-  // JSC promise frames can retain completed callers; collect from a native callback.
   for (let pass = 0; pass < passes; pass += 1) {
     await new Promise<void>((resolve, reject) => {
       setImmediate(() => {

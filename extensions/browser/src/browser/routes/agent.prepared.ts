@@ -7,7 +7,6 @@ import { jsonError } from "./utils.js";
 
 type PreparedTabRoute = (context: RouteTabContext) => Promise<void>;
 
-/** Prepare guarded tab actions before profile admission; dispatch remains driver-specific. */
 export function createTabRouteRegistrar(app: BrowserRouteRegistrar, ctx: BrowserRouteContext) {
   return (
     path: string,

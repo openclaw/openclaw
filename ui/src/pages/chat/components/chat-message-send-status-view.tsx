@@ -44,7 +44,6 @@ function SendStatusAction(props: {
           }
           title={props.kind === "discard" ? t("chat.queue.discardPendingMessage") : undefined}
           onClick={(event: MouseEvent) => {
-            // Chromium may retarget click 2 to the next row after removal.
             if (props.kind === "retry" || event.detail <= 1) {
               props.callback?.(props.id);
             }
@@ -137,13 +136,10 @@ export function ChatSendStatus(props: { status: SendStatus; actions: ChatSendSta
 }
 
 export function ChatSteerNow(props: { input?: PendingSteer; onSend?: (runId: string) => void }) {
-  // One row speaks for every waiting steer: Send now when the viewer can use it,
-  // otherwise Steering… on the newest.
   const sendNow = () => Boolean(props.onSend && props.input?.sendNow);
-  const label = () => props.input?.newest && !(props.onSend && props.input.deferToSendNow);
   const queued = () => props.input?.queued && t("chat.queue.states.followup");
   return (
-    <Show when={(sendNow() || label()) && props.input?.steerNow}>
+    <Show when={props.input?.steerNow}>
       {(steerNow) => (
         <div class="chat-steer-now chat-message-source chat-send-status__part">
           {sendNow() && queued() ? <span role="status">{queued()}</span> : null}
@@ -156,13 +152,7 @@ export function ChatSteerNow(props: { input?: PendingSteer; onSend?: (runId: str
               {t("chat.pendingInputs.sendNow")}
             </button>
           ) : (
-            <span
-              role="status"
-              title={queued() || describePendingSteerWait(steerNow())}
-              aria-label={queued() || describePendingSteerWait(steerNow())}
-            >
-              {queued() || t("chat.pendingInputs.steering")}
-            </span>
+            <span role="status">{queued() || describePendingSteerWait(steerNow())}</span>
           )}
         </div>
       )}
@@ -170,7 +160,6 @@ export function ChatSteerNow(props: { input?: PendingSteer; onSend?: (runId: str
   );
 }
 
-/** Earlier undelivered steers keep a delivered message's action-row space for their steer row. */
 export function ChatSteerRow(props: { input?: PendingSteer; onSend?: (runId: string) => void }) {
   return (
     <Show when={props.input}>

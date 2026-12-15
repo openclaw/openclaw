@@ -180,7 +180,6 @@ it.each(["failed removal", "identity-change return"] as const)(
           return token;
         }
         original = token;
-        // A second link invalidates destructive custody without opening or closing the held inode.
         if (mode === "identity-change return") {
           fs.linkSync(tokenPath, extraLink);
         }
@@ -199,7 +198,6 @@ it.each(["failed removal", "identity-change return"] as const)(
       }
       await remove(target, options);
     });
-    // The physical reclaim owner is shared with the child; inject close faults here.
     const collectWarnings = () =>
       duringMaintenance(async (scope) => {
         const result = await captureDirectory.prunePluginNativeCaptureDirectories(
@@ -348,7 +346,6 @@ it.each(["sync", "async"])("preserves custody after partial %s disposal", async 
   const remove = fsPromises.rm.bind(fsPromises);
   const interruptRemoval = (target: fs.PathLike) => {
     if (target === root) {
-      // Recursive rm can unlink the token before encountering a locked payload.
       removeSync(path.join(root, "owner.sqlite"), { force: true });
       throw locked;
     }
@@ -459,7 +456,6 @@ it("reclaims aged tokenless roots and retries locked roots", async () => {
   fs.symlinkSync(unrelated, link, "junction");
   advanceAge();
   const fresh = create(tmpdir(), "openclaw-plugin-build-fresh");
-  // Filesystem timestamps use the real clock even when Date is faked.
   fs.utimesSync(fresh, new Date(), new Date());
   const probe = interceptPluginCaptureReclamation(`
     import promises from 'node:fs/promises';

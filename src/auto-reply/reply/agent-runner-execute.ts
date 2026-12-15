@@ -5,6 +5,7 @@ import {
   type AgentRunTerminalOutcome,
 } from "../../channels/turn/agent-run-terminal-outcome.js";
 import type { SessionEntry } from "../../config/sessions.js";
+import { captureSessionGoalBudget } from "../../config/sessions/goals-transitions.js";
 import { withBeforeAgentReplyObserver } from "../../plugins/before-agent-reply.js";
 import { getGatewayContextResolver } from "../../plugins/runtime/gateway-request-scope.js";
 import type { ReplyOperation } from "../../sessions/session-controller.js";
@@ -12,6 +13,7 @@ import { withCurrentUserTurnInput } from "../../sessions/user-turn-transcript-ru
 import type { UserTurnTranscriptRecorder } from "../../sessions/user-turn-transcript.types.js";
 import { setReplyPayloadMetadata } from "../reply-payload.js";
 import type { ReplyPayload } from "../types.js";
+import { withAgentTurnCompletion } from "./agent-runner-completion.js";
 import {
   resolveReplyRunDeliveryContext,
   resolveSourceReplyPolicy,
@@ -20,7 +22,10 @@ import {
 } from "./agent-runner-core.js";
 import { executeAgentTurn } from "./agent-runner-execution.js";
 import { markPostCompactionModelFailurePayload } from "./agent-runner-failure-reply.js";
-import { accountAgentTurnCompaction } from "./agent-runner-result-accounting.js";
+import {
+  accountAgentTurnCompaction,
+  prepareRejectedGoalUsage,
+} from "./agent-runner-result-accounting.js";
 import { finalizeReplyAgentRun } from "./agent-runner-result.js";
 import type { FinalizeReplyAgentRunInput } from "./agent-runner-result.types.js";
 import { createFollowupRunner } from "./followup-runner.js";
@@ -52,7 +57,6 @@ export function prependCompactionNotices(
   return [...notices, ...(Array.isArray(result) ? result : result ? [result] : [])];
 }
 
-/** Continues a saved stalled request once, retaining its final-feedback obligation. */
 export function continueStalledReplyTurn({
   followupRun,
   queueKey,
@@ -65,25 +69,20 @@ export function continueStalledReplyTurn({
   runFollowupTurn: FinalizeReplyAgentRunInput["runFollowupTurn"];
   guidance?: string;
 }): boolean {
-  // A rerun would hit the same saturated quota.
   if (replyOperation.staleExpiryReason === "rate_limited") {
     return false;
   }
-  // Preflight can stall before admission persists the request. Transcript-only
-  // recovery cannot answer that input; leave its notice with dispatch.
   if (
     followupRun.stalledTurnRecovery ||
     followupRun.userTurnTranscriptRecorder?.hasPersisted() !== true
   ) {
     return false;
   }
-  // Refusing this continuation does not revoke or settle any queued source.
   if (followupRun.operatorAuthority?.signal?.aborted) {
     return false;
   }
   const queuedRequest = !guidance && claimNextQueuedFollowupRequestFrom(queueKey, followupRun);
   if (queuedRequest) {
-    // The handoff owns the same last-resort feedback as a dedicated recovery.
     queuedRequest.stalledTurnRecovery = true;
     followupRun.stalledTurnRecovery = true;
     queuedRequest.currentInboundContext = appendCurrentInboundContext(
@@ -92,8 +91,6 @@ export function continueStalledReplyTurn({
     );
     return true;
   }
-  // Group-thread participants declare no queued reply owner, so a recovery's
-  // answer would be dropped; leave the notice with the stalled turn's dispatch.
   if (followupRun.queuedFollowupReplyDisposition?.kind === "drop") {
     return false;
   }
@@ -173,7 +170,6 @@ export async function executePreparedReplyAgentRun(
       executionOpts,
     );
   } catch (error) {
-    // A stopped run that unwinds with an error still reads as stopped.
     if (terminalOutcome === "completed") {
       terminalOutcome = "failed";
     }
@@ -212,7 +208,6 @@ async function executePreparedReplyAgentRunWithCompletion(
   } = context;
   let activeSessionEntry = getActiveSessionEntry();
 
-  // Queued turns outlive this invocation and must not inherit its terminal buffer.
   const runFollowupTurn = createFollowupRunner({
     resolveGatewayContext: getGatewayContextResolver(replyOperation),
     opts,
@@ -230,7 +225,7 @@ async function executePreparedReplyAgentRunWithCompletion(
   const runStartedAt = Date.now();
   await admitUserTurn(followupRun.userTurnTranscriptRecorder);
   activeSessionEntry = getActiveSessionEntry();
-  // Adoption transfers the accepted input into ordinary execution custody.
+  const admittedGoalBudget = captureSessionGoalBudget(activeSessionEntry?.goal);
   await admitFollowupRunLifecycle(followupRun);
   const runOutcome = await withBeforeAgentReplyObserver(
     {
@@ -303,7 +298,6 @@ async function executePreparedReplyAgentRunWithCompletion(
   activeSessionEntry = getActiveSessionEntry();
 
   if (runOutcome.outcome.kind !== "settled") {
-    // Only captured facts cross cancellation; no successor adoption, hooks, or reply work.
     await accountAgentTurnCompaction({
       compaction: runOutcome.outcome.compaction,
       sessionStore: activeSessionStore,
@@ -314,6 +308,33 @@ async function executePreparedReplyAgentRunWithCompletion(
     return {};
   }
   if (runOutcome.outcome.kind !== "settled") {
+    const goalUsage = prepareRejectedGoalUsage({
+      outcome: runOutcome.outcome,
+      admittedGoalBudget,
+      followupRun,
+    });
+    if (goalUsage) {
+      await withAgentTurnCompletion(
+        {
+          agentId: followupRun.run.agentId,
+          storePath,
+          sessionKey,
+          entry: activeSessionEntry,
+          writer: runOutcome.outcome.sessionWriter,
+          operation: replyOperation,
+          activitySummaryCompletion: context.activitySummaryCompletion,
+          publish(entry) {
+            activeSessionEntry = entry;
+            if (activeSessionStore && sessionKey) {
+              activeSessionStore[sessionKey] = entry;
+            }
+          },
+        },
+        async (completion) => {
+          completion?.patch(goalUsage);
+        },
+      );
+    }
     if (
       runOutcome.outcome.kind === "rejected" &&
       !replyOperation.result &&
@@ -336,6 +357,7 @@ async function executePreparedReplyAgentRunWithCompletion(
     ...context,
     opts: executionOpts,
     activeSessionEntry,
+    admittedGoalBudget,
     preflightCompactionApplied,
     runFollowupTurn,
     execution,

@@ -466,7 +466,6 @@ it("waits for AWS metadata before enrollment", async () => {
   const provider = providerWithRunner(async (argv) => {
     calls.push(argv[1]!);
     if (argv[1] === "inspect" && inspections === 1) {
-      // Keep the background lease timer independent of filesystem scheduling.
       await vi.advanceTimersByTimeAsync(0);
     }
     return readyResult(

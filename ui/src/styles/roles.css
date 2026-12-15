@@ -1,4 +1,3 @@
-/* Settings → Team → Roles. Colors and radii come from base.css tokens. */
 .roles-raw {
   font-family: var(--mono);
   font-size: 11px;

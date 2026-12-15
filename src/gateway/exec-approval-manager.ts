@@ -19,6 +19,7 @@ import type {
   ExecApprovalResolveResult,
   ExecApprovalResolveOptions,
 } from "./exec-approval-manager.types.js";
+import { PARTICIPATION_APPROVAL_DETAIL_REDACTED } from "./exec-approval-participation-detail.js";
 import {
   assertExecApprovalMutationPersistenceCurrent,
   assertUncertainExecApprovalPersistenceCurrent,
@@ -61,7 +62,6 @@ export type {
   OperatorStandingGrantMintSpec,
 } from "./exec-approval-manager.types.js";
 
-/** Approval creation and persistence precede every local wait or delivery handoff. */
 export class ExecApprovalManager<
   TPayload = ExecApprovalRequestPayload,
 > extends ExecApprovalExpiry<TPayload> {
@@ -82,7 +82,6 @@ export class ExecApprovalManager<
     return createExecApprovalRecord(request, timeoutMs, id);
   }
 
-  /** Persist registration before exposing its separate decision promise to delivery. */
   async register(
     record: ExecApprovalRecord<TPayload>,
     _timeoutMs: number,
@@ -112,7 +111,10 @@ export class ExecApprovalManager<
       const approval = await prepareExecApprovalRegistration({
         record,
         kind: this.approvalKind,
-        presentation,
+        presentation:
+          record.participation?.creatorOnly && presentation.kind === "plugin" && presentation.detail
+            ? { ...presentation, detail: PARTICIPATION_APPROVAL_DETAIL_REDACTED }
+            : presentation,
         runtimeEpoch: persistence.runtimeEpoch,
         resolveAudienceSessionKeys: this.options.resolveAudienceSessionKeys,
       });
@@ -166,7 +168,6 @@ export class ExecApprovalManager<
       });
   }
 
-  /** Persist the first verdict, then release the process-local waiter. */
   async resolveDetailed(
     recordId: string,
     decision: ExecApprovalDecision,
@@ -288,8 +289,6 @@ export class ExecApprovalManager<
         });
         this.assertPendingPersistenceCurrent(localEntry);
       }
-      // Only the winning operator decision gets attribution. Set it before
-      // releasing the waiting policy, and never borrow the losing caller's ID.
       if (
         result.outcome === "resolved" &&
         localEntry &&
@@ -308,8 +307,6 @@ export class ExecApprovalManager<
         result.outcome === "expired" ||
         result.outcome === "already-resolved"
       ) {
-        // A confirmed CAS supplies its source; observations retain any stricter
-        // provenance from an earlier uncertain auto-review outcome.
         this.settleLocalFromStore(
           result.record,
           undefined,
@@ -325,7 +322,6 @@ export class ExecApprovalManager<
     }, recordId);
   }
 
-  /** Persist a fail-closed terminal state, then release the local waiter. */
   async forceDenyDetailed(
     recordId: string,
     reason: OperatorApprovalTerminalReason,
@@ -345,7 +341,6 @@ export class ExecApprovalManager<
     const capturedEntry = this.pending.get(recordId);
     const retainedPersistence = capturedEntry?.expiryPersistence;
     const capturedRecord = capturedEntry?.record;
-    // Cancellation closes executable authority before its durable CAS can yield.
     if (!this.retired && status === "cancelled" && capturedRecord) {
       capturedRecord.approvalAuthority = () => false;
     }
@@ -451,7 +446,6 @@ export class ExecApprovalManager<
     return record !== undefined;
   }
 
-  /** Reconciles durable truth with an existing waiter without rehydrating its request. */
   async reconcileDurableLookup(
     initialLookup: ExecApprovalDurableLookup,
     localResolvedBy: string | null = null,
@@ -561,11 +555,6 @@ export class ExecApprovalManager<
     return result.outcome === "resolved";
   }
 
-  /**
-   * Trusted auto-review resolution (identity-matched approval runtime).
-   * Always allow-once; system.run replay validation treats the resulting
-   * record more strictly than an operator decision.
-   */
   async resolveAutoReview(
     recordId: string,
     resolvedBy?: string | null,
@@ -597,7 +586,6 @@ export class ExecApprovalManager<
     return result.outcome === "denied";
   }
 
-  /** The effect owner composes this live guard and the shared consumption CAS in its transaction. */
   prepareConsumeAllowOnce(
     recordId: string,
     consumerId = recordId,
@@ -618,7 +606,6 @@ export class ExecApprovalManager<
   }
 
   async consumeAllowOnce(recordId: string, consumerId = recordId): Promise<boolean> {
-    // Retirement preserves consumption only inside an already-owned genuine handoff.
     const entry = this.pending.get(recordId);
     if (!this.canUseRetainedBinding() || !entry) {
       return false;
@@ -646,7 +633,6 @@ export class ExecApprovalManager<
     }, recordId);
   }
 
-  /** Exact accepted record liveness for owner-bound waits; never grants a decision. */
   isPending(record: ExecApprovalRecord<TPayload>): boolean {
     const entry = this.pending.get(record.id);
     return (
@@ -659,7 +645,6 @@ export class ExecApprovalManager<
     );
   }
 
-  /** Delivery eligibility stays with the exact pending record across adapter awaits. */
   isPendingDeliveryCurrent(record: ExecApprovalRecord<TPayload>): boolean {
     return (
       !this.retired &&
@@ -669,7 +654,6 @@ export class ExecApprovalManager<
     );
   }
 
-  /** Projects an allowed decision only while its exact local binding is retained. */
   projectDecisionIfActive(
     recordId: string,
     decision: ExecApprovalDecision | null,
@@ -679,8 +663,6 @@ export class ExecApprovalManager<
     }
     const record = this.pending.get(recordId)?.record;
     if (!this.canUseRetainedBinding() || !record) {
-      // Durable approval truth is not executable authority. Once the local
-      // binding is gone, stale handoffs must fail closed even if they kept its verdict.
       return null;
     }
     return decision;

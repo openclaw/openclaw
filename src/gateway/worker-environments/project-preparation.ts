@@ -149,7 +149,6 @@ export function createWorkerProjectPreparation(params: {
     throw new Error("Prepared project setup requires operator.admin authorization");
   }
   const abort = new AbortController();
-  // Stop must reach active Git/transport work, not only the next owner check.
   const signal = params.signal ? AbortSignal.any([abort.signal, params.signal]) : abort.signal;
   const seedKey = workerProjectSeedKey(params.project);
   const label =
@@ -159,8 +158,6 @@ export function createWorkerProjectPreparation(params: {
   let active: Promise<PreparationResult> | undefined;
   let preparedWorkspace: PreparationResult["preparedWorkspace"];
   let mergedSetup: unknown;
-  // The serialized pre-enrollment producer invalidates completion before mutation.
-  // Reuse verification only within this operation; replay starts with a fresh scan.
   let verifiedRetained: PreparedProjectVerification | null | undefined;
   const phaseDurationsMs: Record<string, number> = {};
   const collectPhases = (value: unknown) => {
@@ -366,7 +363,6 @@ export function createWorkerProjectPreparation(params: {
       if (!params.revalidateRepositorySource) {
         throw new Error("Repository project preparation has no current source authority");
       }
-      // Retained content does not establish current repository visibility or access.
       await params.revalidateRepositorySource(signal);
       requireCurrent();
     }
@@ -380,8 +376,6 @@ export function createWorkerProjectPreparation(params: {
       requireCurrent();
       return result;
     }
-    // Seed transfer can outlive its caller. Repository code starts only under
-    // the current provisioning owner, and never runs in a later session's HOME.
     const prepared: unknown =
       mergedSetup ??
       JSON.parse(
@@ -482,10 +476,8 @@ export function projectReplayIdentity(project: unknown): unknown {
   if (!isRecord(project)) {
     return project;
   }
-  // Display metadata can change without changing the admitted preparation.
   const identity = { ...project };
   delete identity.label;
-  // Local keys bind shared Git storage; a checkout path is only its transport location.
   if (!Object.hasOwn(identity, "source")) {
     delete identity.root;
   }

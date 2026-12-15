@@ -129,8 +129,6 @@ async function requestAgentFile(
   const advanceWriteRevision = () => {
     state.agentFileWriteRevisions.set(name, (state.agentFileWriteRevisions.get(name) ?? 0) + 1);
   };
-  // Retire reads admitted before a write, and again on settlement for reads
-  // admitted during it: a later read request can still return pre-write bytes.
   if (saving) {
     advanceWriteRevision();
   }
@@ -174,14 +172,12 @@ async function requestAgentFile(
         : res.file.hash
           ? { hash: res.file.hash }
           : undefined;
-      // Reads rebase clean drafts; writes preserve edits made after submission.
       const rebasesDraft =
         resolution === "draft" ||
         !Object.hasOwn(file, "draft") ||
         (file.workspace === res.workspace && file.draft === content) ||
         (!saving && !isAgentFileDirty(file));
       const rebasesVersion = saving || resolution !== undefined || rebasesDraft;
-      // Refresh advances the workspace base while dirty drafts retain their ancestry.
       state.agentFileEditors = {
         ...state.agentFileEditors,
         [name]: {
@@ -287,7 +283,6 @@ async function overwriteAgentFile(
     resolution: "hash",
     onConflictResolved,
   });
-  // Publishing the read can retire its scope before this continuation dispatches a write.
   if (
     !rebased ||
     !state.connected ||
@@ -300,7 +295,6 @@ async function overwriteAgentFile(
   return await requestAgentFile(state, agentId, name, { kind: "write", content });
 }
 
-/** Owns the selected file editor; the agent capability remains the inventory authority. */
 export function createAgentFilePanel(
   state: AgentFilesState &
     AgentFilesViewState & {
@@ -344,7 +338,6 @@ export function createAgentFilePanel(
       sync(agents);
       return;
     }
-    // Keep an initial failure visible until explicit retry or owner retirement.
     if (cached.read && !force) {
       return;
     }
@@ -414,7 +407,6 @@ export function createAgentFilePanel(
         listLoading: inventory.loading,
         onLoadFiles: (agentId: string) => void load(agentId, true),
         onSelectFile(this: void, name: string) {
-          // A cached selection may not start a read to replace the previous file's outcome.
           if (state.agentFileActive !== name && state.agentFileOutcome === state.agentFileRead) {
             state.agentFileOutcome = null;
           }

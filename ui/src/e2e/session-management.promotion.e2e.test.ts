@@ -44,7 +44,6 @@ suite.define(() => {
       });
       const target = page.locator("[data-session-root-drop]");
       await target.waitFor({ state: "visible" });
-      // A flow insertion here cancels native Chromium drag before any drop event.
       expect(await row.boundingBox()).toEqual(before);
       const destination = await target.boundingBox();
       expect(destination).not.toBeNull();

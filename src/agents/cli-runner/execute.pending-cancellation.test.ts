@@ -182,7 +182,6 @@ describe("CLI execution cancellation", () => {
   it.each([true, false])(
     "marks only rejected protocol on interruption (protocol=%s)",
     async (protocol) => {
-      // Reach the fixture's explicit abort even when policy workers start cold.
       vi.useFakeTimers({ toFake: ["Date"] });
       const stop = createAgentRunDirectAbortError("user-stop");
       context.backendResolved.parseJsonlEvent = (line) => {

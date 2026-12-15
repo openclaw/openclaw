@@ -58,7 +58,6 @@ it("bounds the history query, excludes dependency time, and shares one request d
     if (url.pathname.endsWith("/jobs")) {
       return Response.json({ jobs: hostedJobs() });
     }
-    // An unrestricted high-volume listing can omit recent matches.
     const updated_at = url.searchParams.get("created") === created ? at(10) : at(86_400);
     return Response.json({ workflow_runs: [run({ updated_at })] });
   });

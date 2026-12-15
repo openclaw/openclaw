@@ -45,6 +45,7 @@ import * as restartHealthProbe from "../daemon-cli/restart-health-probe.js";
 import * as shared from "./shared.js";
 import { updateStatusCommand as updateStatus } from "./status.js";
 import { registerUpdateStatusWarningTests } from "./status.warnings.test-support.js";
+import * as refusedRestartRecovery from "./update-refused-restart-recovery.js";
 
 const runtime = vi.hoisted(() => ({
   log: vi.fn(),
@@ -196,7 +197,6 @@ it.each([
   }
   vi.spyOn(shared, "resolveUpdateRoot").mockResolvedValue(cli);
   vi.spyOn(restartHealthProbe, "confirmGatewayReachable").mockResolvedValue({
-    // The handshake identifies the serving build even without health-RPC scope.
     reachable: false,
     gatewayVersion: fixture.phase || fixture.name === "unknown build" ? null : "0.0.1",
     gatewayBuildId: "resident-build",
@@ -366,6 +366,42 @@ it.each([
   }
 });
 
+it.each(["late failure", "already reported", "not applicable"] as const)(
+  "reports refused restart recovery inspection once (%s)",
+  async (outcome) => {
+    const message = "Effective LaunchAgent service command could not be inspected.";
+    const nextAction = "Run openclaw triage to investigate the service.";
+    const { runId } = createUpdateRun({ trigger: "cli" });
+    finishUpdateRun(runId, { status: "failed", reason: "service-revalidation-failed", nextAction });
+    const recovery = vi.spyOn(refusedRestartRecovery, "resolveRefusedRestartRecovery");
+    if (outcome === "not applicable") {
+      recovery.mockResolvedValue(undefined);
+    } else {
+      recovery.mockRejectedValue(new Error(message));
+    }
+    if (outcome === "already reported") {
+      service.readCommand.mockRejectedValue(new Error(message));
+    }
+
+    await updateStatus({ json: true });
+    expect(jsonResult().lastRun).toMatchObject({ runId, origin: { nextAction } });
+    expect(recovery).not.toHaveBeenCalled();
+
+    const output = await textStatus();
+    expect(output).toContain("Next: " + nextAction);
+    expect(recovery).toHaveBeenCalledOnce();
+    expect(runtime.log.mock.calls.flat().filter((line) => line.includes(message))).toEqual(
+      outcome === "not applicable"
+        ? []
+        : [
+            (outcome === "already reported"
+              ? "service command unavailable: "
+              : "OpenClaw couldn’t check how to restart the Gateway: ") + message,
+          ],
+    );
+  },
+);
+
 it.each([false, true])("immutable coverage, not package updates (JSON: %s)", async (json) => {
   const immutable = {
     root: "/opt/openclaw",
@@ -489,7 +525,6 @@ it.each([true, false])(
     const admissionKey = "openclaw.sqliteNativeRuntimeAdmission";
     const inheritedAdmission = workerThreads.getEnvironmentData(admissionKey);
     onTestFinished(() => workerThreads.setEnvironmentData(admissionKey, inheritedAdmission));
-    // Module resets retain worker admission; force this fixture to observe its unsafe library.
     workerThreads.setEnvironmentData(admissionKey, undefined);
     vi.resetModules();
     const sqlitePrototype: {
@@ -531,8 +566,6 @@ it.each([true, false])(
         throw error;
       }
     }).toThrow("SQLite support is unavailable or unsafe");
-    // The host SQLite spy cannot cross threads; deliver the same runtime refusal
-    // through the async read owner without replacing status or diagnostic logic.
     workerRead.mockRejectedValue(nativeFailure);
     await expect(command.updateStatusCommand({ json })).resolves.toBeUndefined();
     if (json) {

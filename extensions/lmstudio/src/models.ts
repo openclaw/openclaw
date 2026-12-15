@@ -113,7 +113,6 @@ export function resolveLoadedContextWindow(
   const loadedInstances = Array.isArray(entry.loaded_instances) ? entry.loaded_instances : [];
   let contextWindow: number | null = null;
   for (const instance of loadedInstances) {
-    // Discovery payload is external JSON, so tolerate malformed entries.
     const normalized = asPositiveSafeInteger(instance?.config?.context_length);
     if (normalized === undefined) {
       continue;
@@ -123,13 +122,6 @@ export function resolveLoadedContextWindow(
   return contextWindow;
 }
 
-/**
- * Resolves LM Studio variant ids back to their loadable model key.
- *
- * LM Studio exposes quantized variants separately from the canonical `key`, but
- * `/api/v1/models/load` expects the key. Exact key matches still win so unusual
- * servers that expose a suffix as the real key are preserved.
- */
 export function resolveLmstudioCanonicalModelKey(params: {
   modelKey: string;
   models: LmstudioModelWire[];
@@ -215,7 +207,6 @@ export function toFetchableLmstudioBaseUrl(value: string): string {
   return `http://${value}`;
 }
 
-/** Resolves LM Studio server base URL (without /v1 or /api/v1). */
 export function resolveLmstudioServerBase(configuredBaseUrl?: string): string {
   const configured = configuredBaseUrl?.trim();
   const resolved = configured || LMSTUDIO_DEFAULT_BASE_URL;
@@ -326,10 +317,6 @@ export function buildLmstudioModelName(model: {
   return `${model.displayName} (${tags.join(", ")})`;
 }
 
-/**
- * Shared by the setup layer (persists simple names to config) and the runtime
- * discovery path (which enriches the name with format/state tags).
- */
 export type LmstudioModelBase = {
   id: string;
   displayName: string;
@@ -357,18 +344,11 @@ export function mapLmstudioWireEntry(entry: LmstudioModelWire): LmstudioModelBas
   const loadedContextWindow = resolveLoadedContextWindow(entry);
   const advertisedContextWindow = asPositiveSafeInteger(entry.max_context_length) ?? null;
   const contextWindow = advertisedContextWindow ?? SELF_HOSTED_DEFAULT_CONTEXT_WINDOW;
-  // ModelDefinitionConfig keeps the native maximum in contextWindow. Runtime
-  // budgeting reads contextTokens, so it must reflect what the server actually
-  // serves: a loaded instance is authoritative for its own context, while an
-  // unloaded model is budgeted at the length JIT loading will request — the
-  // same clamp ensureLmstudioModelLoaded applies when it triggers the load.
   const contextTokens =
     loadedContextWindow ?? Math.min(contextWindow, LMSTUDIO_DEFAULT_LOAD_CONTEXT_LENGTH);
   const rawDisplayName = entry.display_name?.trim();
   const reasoningCompat = resolveLmstudioReasoningCompat(entry);
   const trainedForToolUse = entry.capabilities?.trained_for_tool_use;
-  // Native tool training is a positive capability, not proof that LM Studio's
-  // OpenAI-compatible fallback cannot call tools.
   const compat =
     trainedForToolUse === true
       ? { ...reasoningCompat, supportsTools: trainedForToolUse }
@@ -379,8 +359,6 @@ export function mapLmstudioWireEntry(entry: LmstudioModelWire): LmstudioModelBas
     format: entry.format ?? null,
     vision: entry.capabilities?.vision === true,
     trainedForToolUse: entry.capabilities?.trained_for_tool_use === true,
-    // Use the same validity check as resolveLoadedContextWindow so malformed entries
-    // like [null, {}] don't produce a false positive "loaded" tag.
     loaded: loadedContextWindow !== null,
     reasoning: resolveLmstudioReasoningCapability(entry),
     input: entry.capabilities?.vision ? ["text", "image"] : ["text"],
@@ -388,7 +366,6 @@ export function mapLmstudioWireEntry(entry: LmstudioModelWire): LmstudioModelBas
     compat,
     contextWindow,
     contextTokens,
-    // Size the output default to the served context so the prompt keeps room.
     maxTokens: resolveDefaultModelMaxTokens(contextTokens),
   };
 }
@@ -399,7 +376,6 @@ export function mapLmstudioWireModelsToConfig(
   return mapLmstudioWireModels(models, "config");
 }
 
-/** Config persistence keeps plain names; runtime discovery adds state tags and usage compat. */
 export function mapLmstudioWireModels(
   models: LmstudioModelWire[],
   mode: "config" | "runtime",

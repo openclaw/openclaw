@@ -61,7 +61,6 @@ export type CommandPaletteItem = {
   hasPluginIcon?: boolean;
   description?: string;
   searchText?: string;
-  /** Searchable only while the current model catalog permits unrestricted selection. */
   primaryModel?: string;
 };
 
@@ -193,13 +192,10 @@ export function filterCommandPaletteItems(params: {
   ].toSorted((left, right) => right.rank - left.rank);
   const sessions = (category: CommandPaletteItem["category"]) =>
     params.sessionItems.filter((item) => item.category === category);
-  // Commands you named, your sessions, archived sessions, loose command matches by
-  // description or keyword, then message text.
   return [
     ...commandMatches.filter(({ rank }) => rank > metadataRank).map(({ item }) => item),
     ...sessions("chats"),
     ...sessions("archived"),
-    // A separate group keeps loose matches from joining a named match's group up top.
     ...commandMatches
       .filter(({ rank }) => rank === metadataRank)
       .map(({ item }): CommandPaletteItem =>
@@ -361,7 +357,6 @@ export function getCommandPaletteModelItems(
   catalog: Pick<ModelCatalogResult, "models">,
 ): CommandPaletteItem[] {
   return catalog.models.map((model) => ({
-    // Both IDs can contain separators; selection needs a lossless pair.
     id: `model-${JSON.stringify([model.provider, model.id])}`,
     label: model.name || model.id,
     icon: "brain" as const,

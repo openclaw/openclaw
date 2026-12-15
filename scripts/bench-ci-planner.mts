@@ -1,6 +1,4 @@
 #!/usr/bin/env node
-// Linux/GNU time baseline of the real manifest -> optional check-plan CLI flow.
-// Usage and accounting boundaries: scripts/bench-ci-planner.md.
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
@@ -72,7 +70,6 @@ export function parsePlannerOutputs(text: string): Record<string, string> {
 }
 
 export function parsePlannerResources(text: string) {
-  // GNU time's locale-independent %U/%S/%e are seconds, %M is KiB.
   const match = /^planner-resources\t(\d+\.\d+)\t(\d+\.\d+)\t(\d+\.\d+)\t(\d+)\n?$/u.exec(text);
   if (!match) {
     throw new Error("Missing or invalid GNU time resource record");
@@ -92,7 +89,6 @@ export function parsePlannerResources(text: string) {
 }
 
 function plannerEnvironment(workload: string, selection: PlannerCase): NodeJS.ProcessEnv {
-  // Deliberately do not inherit credentials, planner switches, caches, or Node preloads.
   return {
     PATH: process.env.PATH,
     HOME: process.env.HOME,
@@ -143,7 +139,6 @@ export async function measurePlannerStage(options: {
   const startedAt = new Date().toISOString();
   const started = performance.now();
   writeFileSync(outputFile, "");
-  // The planner writes its protocol to a file, so bound that transport as well as pipes.
   const monitor = setInterval(() => {
     if (statSync(outputFile).size > outputLimit) {
       overflow.abort();
@@ -205,8 +200,6 @@ export async function measurePlannerStage(options: {
   } finally {
     clearInterval(monitor);
   }
-  // Cancellation still leaves useful protocol/resource bytes. Read only bounded files;
-  // their presence never repairs a failed status or certifies descendant cleanup.
   if (failure) {
     try {
       if (statSync(outputFile).size <= outputLimit) {
@@ -215,14 +208,10 @@ export async function measurePlannerStage(options: {
       if (existsSync(timeFile) && statSync(timeFile).size <= diagnosticLimit) {
         resources = parsePlannerResources(readFileSync(timeFile, "utf8"));
       }
-    } catch {
-      // Keep the original failure and explicit unavailable metrics.
-    }
+    } catch {}
   }
   const wallMs = performance.now() - started;
   const cancelled = interrupted !== null || options.signal?.aborted === true;
-  // GNU time is an intermediary: a killed planner can lose custody of detached compiler
-  // groups. Never upgrade an interrupted/failed stage to verified descendant cleanup.
   const cleanupValid =
     !failure && exitCode === 0 && !cancelled && !timedOut && !overflow.signal.aborted;
   const scratchRemoved = !hasUnjoinedWork(failure);
@@ -360,7 +349,6 @@ async function runPlannerFlow(workload: string, name: string, signal?: AbortSign
     check: check ? stripOutput(check) : null,
     checkOmissionReason,
     checkInputSha256: check ? digest(manifestOutputs!.check_plan_input_json!) : null,
-    // Exact planner outputs retain selected files/groups/jobs, not a second planner's estimates.
     manifestOutputs,
     checkOutputs,
     userCpuSeconds: valid
@@ -513,7 +501,6 @@ async function main() {
           planReferences.set(selection.name, reference ?? planHash);
         }
         flows.push({ ...result, repetition, ordinal: flows.length + 1, planParity });
-        // Never start more work while a failed stage may still own descendants.
         if (!result.valid || cancellation.signal.aborted) {
           break;
         }

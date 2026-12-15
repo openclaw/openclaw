@@ -25,7 +25,6 @@ export function terminalRepositoryGitHubPublication(
   return row.status === "published" || row.status === "failed";
 }
 
-/** Only an explicit retry can reopen a checkpoint that never recorded a push or PR. */
 export function retryableRepositoryGitHubPublication(
   row: RepositoryGitHubPublicationRow,
   managedInput?: RepositoryGitHubPublicationRow,

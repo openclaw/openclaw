@@ -1,4 +1,3 @@
-// Codex tests cover thread lifecycle.binding plugin behavior.
 import fs from "node:fs/promises";
 import path from "node:path";
 import {
@@ -91,12 +90,7 @@ function createFixedThreadRequest(threadId: string, methods: string[]) {
 }
 
 const PREFLIGHT_METHODS = ["config/read", "configRequirements/read"];
-const COLD_RESUME_METHODS = [
-  ...PREFLIGHT_METHODS,
-  "thread/read",
-  "thread/resume",
-  "thread/inject_items",
-];
+const COLD_RESUME_METHODS = [...PREFLIGHT_METHODS, "thread/read", "thread/resume"];
 const WARM_RESUME_METHODS = [
   ...PREFLIGHT_METHODS,
   "thread/start",
@@ -104,7 +98,6 @@ const WARM_RESUME_METHODS = [
   "thread/read",
   "thread/unsubscribe",
   "thread/resume",
-  "thread/inject_items",
 ];
 const START_THEN_RESUME_METHODS = [
   ...PREFLIGHT_METHODS,
@@ -423,8 +416,6 @@ async function createManualResumeFixture(
   const wire = options.wireClient ? createClientHarness() : undefined;
   const client = wire?.client ?? harness.client;
   if (wire) {
-    // Keep the existing native response fixture behind the real wire client so
-    // its async request guard and synchronous write edge remain under test.
     const appendWrites = wire.writes.push.bind(wire.writes);
     vi.spyOn(wire.writes, "push").mockImplementation((...messages) => {
       const count = appendWrites(...messages);
@@ -448,7 +439,6 @@ async function createManualResumeFixture(
   } else {
     Object.assign(client, {
       initialize: async () => undefined,
-      // This fake closes and exits together; notify the pool's physical-client registry too.
       addTransportExitHandler: client.addCloseHandler.bind(client),
       close: () => harness.close(),
     });
@@ -593,7 +583,6 @@ async function createLeasedLifecycleWireClient(
   } finally {
     start.mockRestore();
   }
-  // Preserve the wire harness's live transport getters.
   return Object.assign(wire, {
     start: (sessionFile: string, workspaceDir: string) =>
       startOrResumeThread({
@@ -972,7 +961,11 @@ describe("Codex app-server thread lifecycle bindings", () => {
         threadId: `thread-warm-${denied}-deny`,
         lifecycle: { action: "resumed" },
       });
-      expect(request.mock.calls.map(([method]) => method)).toEqual(WARM_RESUME_METHODS);
+      expect(request.mock.calls.map(([method]) => method)).toEqual(
+        denied === "ask_user"
+          ? [...WARM_RESUME_METHODS, "thread/inject_items"]
+          : WARM_RESUME_METHODS,
+      );
       const resumeParams = request.mock.calls.find(([method]) => method === "thread/resume")?.[1];
       expect(resumeParams).toMatchObject({ config: expected });
       if (denied === "ask_user") {
@@ -1058,6 +1051,8 @@ describe("Codex app-server thread lifecycle bindings", () => {
         switched.threadId,
         switched.liveThreadOwnership?.release,
         switched.liveThreadConfigFingerprint,
+        undefined,
+        { instructionSources: [path.join(workspaceDir, "AGENTS.override.md")] },
       ),
     ).resolves.toBe(true);
     const restored = await startOrResumeThread({
@@ -1067,6 +1062,7 @@ describe("Codex app-server thread lifecycle bindings", () => {
 
     expect(switched.threadId).toBe(started.threadId);
     expect(restored.threadId).toBe(started.threadId);
+    expect(restored.preparedInstructionSources).toBeNull();
     expect(request.mock.calls.map(([method]) => method)).toEqual([
       ...PREFLIGHT_METHODS,
       "thread/start",
@@ -1152,7 +1148,6 @@ describe("Codex app-server thread lifecycle bindings", () => {
         const rejected = expect(fixture.start()).rejects.toThrow(error);
         if (options.receipt) {
           await fixture.unsubscribed;
-          // Codex's 10s unload confirmation window (thread-lifecycle-adoption.ts).
           await vi.advanceTimersByTimeAsync(10_000);
         }
         await rejected;
@@ -1272,7 +1267,7 @@ describe("Codex app-server thread lifecycle bindings", () => {
         }
         return respond(method);
       });
-      const starting = fixture.start();
+      const starting = fixture.start({ developerInstructions: "updated policy" });
       const settledStart = Promise.allSettled([starting]);
       let mutation: Promise<unknown> | undefined;
       try {
@@ -1541,7 +1536,6 @@ describe("Codex app-server thread lifecycle bindings", () => {
       "## OpenClaw Skills\n\nweather\n\n<AGENT_SOUL>Original persona</AGENT_SOUL>";
     const secondSkills = "## OpenClaw Skills\n\nweather\n\n<AGENT_SOUL>Edited persona</AGENT_SOUL>";
     const started = await startOrResumeThread({ ...common, refreshableInstructions: firstSkills });
-    // Without an inference relay, current context and skills use the native developer carrier.
     const startedRequest = request.mock.calls.find(([method]) => method === "thread/start")?.[1];
     expect(startedRequest).toMatchObject({
       developerInstructions: expect.stringContaining(
@@ -1553,9 +1547,6 @@ describe("Codex app-server thread lifecycle bindings", () => {
     });
     await retainThread(client, started);
 
-    // Editing a skill must reach a live persistent conversation. The catalog is part
-    // of the thread carrier, so warm reuse is invalidated and the same thread is
-    // cold-resumed with the new catalog instead of losing the conversation.
     params.extraSystemPrompt = secondTurnContext;
     params.extraSystemPromptTurnContext = { start: 0, text: secondTurnContext };
     const resumed = await startOrResumeThread({ ...common, refreshableInstructions: secondSkills });
@@ -1565,14 +1556,16 @@ describe("Codex app-server thread lifecycle bindings", () => {
       lifecycle: { action: "resumed" },
     });
     expect(resumed.liveThreadConfigFingerprint).not.toBe(started.liveThreadConfigFingerprint);
-    expect(request.mock.calls.map(([method]) => method)).toEqual(WARM_RESUME_METHODS);
+    expect(request.mock.calls.map(([method]) => method)).toEqual([
+      ...WARM_RESUME_METHODS,
+      "thread/inject_items",
+    ]);
     const resumeParams = request.mock.calls.find(([method]) => method === "thread/resume")?.[1];
     expect(resumeParams).toMatchObject({
       developerInstructions: expect.stringContaining(
         `<thread_policy>\ngeneric policy\n\n${secondTurnContext}`,
       ),
     });
-    // The complete native carrier also replaces stale nonrelay conversation context and skills.
     const injected = request.mock.calls.find(([method]) => method === "thread/inject_items")?.[1];
     expect(injected).toMatchObject({
       threadId: "thread-warm-skills",
@@ -2540,7 +2533,6 @@ describe("Codex app-server thread lifecycle bindings", () => {
         return { status: "unsubscribed" };
       }
       if (request.method === "thread/resume") {
-        // Retirement revokes this preparation, while an unrelated live lease drains.
         releaseSibling = retainSharedCodexAppServerClientIfCurrent(wire.client);
         retireSharedCodexAppServerClientIfCurrent(wire.client);
         return response;
@@ -2732,7 +2724,10 @@ describe("Codex app-server thread lifecycle bindings", () => {
     const resumeParams = request.mock.calls.find(([method]) => method === "thread/resume")?.[1] as
       | Record<string, unknown>
       | undefined;
-    expect(request.mock.calls.map(([method]) => method)).toEqual(COLD_RESUME_METHODS);
+    expect(request.mock.calls.map(([method]) => method)).toEqual([
+      ...COLD_RESUME_METHODS,
+      "thread/inject_items",
+    ]);
     expect(resumeParams?.model).toBe("openai/gpt-oss-20b");
     expect(resumeParams?.modelProvider).toBe("lmstudio");
     expect(binding.threadId).toBe("thread-existing");
@@ -2950,7 +2945,6 @@ describe("Codex app-server thread lifecycle bindings", () => {
         assertRuntime: vi.fn(),
         acceptNativeTurn: vi.fn(),
       };
-      // The host issues the opaque acknowledgment; lifecycle consumes its public contract.
       params.providerReviewAcknowledgment = Object.freeze(methods) as Acknowledgment;
       request.mockClear();
 
@@ -3354,7 +3348,10 @@ describe("Codex app-server thread lifecycle bindings", () => {
       },
     });
 
-    expect(request.mock.calls.map(([method]) => method)).toEqual(COLD_RESUME_METHODS);
+    expect(request.mock.calls.map(([method]) => method)).toEqual([
+      ...COLD_RESUME_METHODS,
+      "thread/inject_items",
+    ]);
     expect(request.mock.calls.find(([method]) => method === "thread/resume")?.[1]).toEqual(
       expect.objectContaining({
         config: {

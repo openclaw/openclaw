@@ -4,8 +4,6 @@ import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs
 import { join } from "node:path";
 import { setTimeout } from "node:timers/promises";
 
-// Receipts cross jobs in the same workflow through needs.<job>.outputs. Never
-// export the Crabbox claim: it contains SSH access and local workspace state.
 const [command, role] = process.argv.slice(2);
 if (
   !["provision", "register", "cleanup"].includes(command) ||
@@ -28,11 +26,18 @@ for (const name of [
   }
 }
 const org = env.GITHUB_REPOSITORY.split("/")[0];
+const attempt =
+  command === "cleanup" && env.BOAT_RUNNER_ATTEMPT
+    ? env.BOAT_RUNNER_ATTEMPT
+    : env.GITHUB_RUN_ATTEMPT;
+if (!/^[1-9]\d*$/.test(attempt)) {
+  throw new Error("Invalid Boat runner workflow attempt.");
+}
 const identity = [
   env.GITHUB_REPOSITORY,
   env.GITHUB_WORKFLOW_REF,
   env.GITHUB_RUN_ID,
-  env.GITHUB_RUN_ATTEMPT,
+  attempt,
   role,
 ].join("\n");
 const hash = createHash("sha256").update(identity).digest("hex");
@@ -63,8 +68,6 @@ const childEnv = {
 };
 
 function run(binary, args, timeout, input) {
-  // Provider diagnostics can include private connection URLs. Report the phase
-  // and exit code here; never put captured stdout/stderr in Actions logs.
   return spawnSync(binary, args, {
     env: childEnv,
     input,
@@ -122,6 +125,7 @@ function runnerReceipt(text) {
 }
 
 if (command === "provision") {
+  const smallNightly = role === "nightly";
   if (!env.BOAT_API_KEY || !env.BOAT_ORG) {
     throw new Error("Set BOAT_API_KEY and BOAT_ORG before provisioning.");
   }
@@ -148,9 +152,9 @@ if (command === "provision") {
       "--slug",
       label,
       "--class",
-      "standard",
+      smallNightly ? "small" : "standard",
       "--type",
-      "default",
+      smallNightly ? "small" : "default",
       "--arch",
       "amd64",
       "--target",
@@ -166,8 +170,6 @@ if (command === "provision") {
     ],
     15 * 60_000,
   );
-  // A failed warmup may already own a VM. Publish only its public identity before
-  // propagating the failure, so an always() cleanup job can still remove it.
   const inspected = run(crabbox, ["inspect", "--provider", "ascii-box", "--id", leaseID, "--json"]);
   if (!inspected.error && inspected.status === 0) {
     const status = JSON.parse(inspected.stdout);
@@ -179,8 +181,6 @@ if (command === "provision") {
       }),
     );
     output("vm", receipt);
-    // Twelve hours of work plus setup and queueing must fit the actual provider
-    // deadline. A requested TTL does not prove the plan accepted it.
     const expires =
       typeof status.expiresAt === "string" && /^\d+$/.test(status.expiresAt)
         ? Number(status.expiresAt)
@@ -219,7 +219,6 @@ if (command === "provision") {
       "--receipt",
       receiptPath,
     ],
-    // Cold registration downloads and installs the runner before configuring it.
     10 * 60_000,
   );
   if (existsSync(receiptPath)) {
@@ -261,66 +260,84 @@ if (command === "provision") {
       if (login.error || login.status !== 0) {
         throw new Error("Boat cleanup authentication failed.");
       }
-      const actual = JSON.parse(
-        checked("boat", ["--no-update", "--json", "info", receipt.id]),
-      ).sandbox;
-      if (
-        actual?.id !== receipt.id ||
-        !Number.isFinite(Date.parse(actual.createdAt)) ||
-        Math.abs(Date.parse(actual.createdAt) - Date.parse(receipt.createdAt)) > 5000
-      ) {
-        throw new Error("Boat VM creation identity changed; refusing deletion.");
+      const inspected = run("boat", ["--no-update", "--json", "info", receipt.id]);
+      const inspectionError = new Error(
+        `Boat VM inspection failed (${inspected.error?.code || inspected.signal || inspected.status}); cleanup is unconfirmed.`,
+      );
+      if (inspected.error || inspected.signal) {
+        throw inspectionError;
       }
-      const deadline = performance.now() + 180_000;
-      let result = run("boat", ["--no-update", "--json", "delete", receipt.id, "--yes"], 30_000);
-      let deletion;
-      for (;;) {
-        let operation;
-        try {
-          operation = JSON.parse(result.stdout).operation;
-        } catch {
-          /* Report unconfirmed deletion below. */
+      let info;
+      try {
+        info = JSON.parse(inspected.stdout);
+      } catch {
+        throw inspectionError;
+      }
+      const missing =
+        inspected.status === 1 &&
+        info?.event === "error" &&
+        info?.code === "not_found" &&
+        info?.status === 404;
+      if (!missing) {
+        if (inspected.status !== 0) {
+          throw inspectionError;
         }
+        const actual = info?.sandbox;
         if (
-          !operation ||
-          !/^bdop_[a-f0-9]{32}$/.test(operation.id) ||
-          operation.targetId !== receipt.id ||
-          !["box", "sandbox"].includes(operation.kind) ||
-          (deletion && (operation.id !== deletion.id || operation.kind !== deletion.kind))
+          actual?.id !== receipt.id ||
+          !Number.isFinite(Date.parse(actual.createdAt)) ||
+          Math.abs(Date.parse(actual.createdAt) - Date.parse(receipt.createdAt)) > 5000
         ) {
-          throw new Error(
-            `Boat deletion is unconfirmed for ${receipt.id}; reconcile before retrying.`,
+          throw new Error("Boat VM creation identity changed; refusing deletion.");
+        }
+        const deadline = performance.now() + 180_000;
+        let result = run("boat", ["--no-update", "--json", "delete", receipt.id, "--yes"], 30_000);
+        let deletion;
+        for (;;) {
+          let operation;
+          try {
+            operation = JSON.parse(result.stdout).operation;
+          } catch {}
+          if (
+            !operation ||
+            !/^bdop_[a-f0-9]{32}$/.test(operation.id) ||
+            operation.targetId !== receipt.id ||
+            !["box", "sandbox"].includes(operation.kind) ||
+            (deletion && (operation.id !== deletion.id || operation.kind !== deletion.kind))
+          ) {
+            throw new Error(
+              `Boat deletion is unconfirmed for ${receipt.id}; reconcile before retrying.`,
+            );
+          }
+          deletion ??= operation;
+          if (
+            result.error ||
+            result.status !== 0 ||
+            !["pending", "processing", "blocked", "completed"].includes(operation.status) ||
+            (operation.status === "completed" &&
+              !Number.isFinite(Date.parse(operation.completedAt))) ||
+            performance.now() >= deadline
+          ) {
+            throw new Error(
+              `Boat deletion ${deletion.id} is not confirmed complete; inspect it with boat deletion status.`,
+            );
+          }
+          if (operation.status === "completed") {
+            break;
+          }
+          await setTimeout(Math.min(2000, deadline - performance.now()));
+          const remaining = Math.floor(deadline - performance.now());
+          if (remaining <= 0) {
+            throw new Error(
+              `Boat deletion ${deletion.id} is not confirmed complete; inspect it with boat deletion status.`,
+            );
+          }
+          result = run(
+            "boat",
+            ["--no-update", "--json", "deletion", "status", deletion.id],
+            Math.min(30_000, remaining),
           );
         }
-        deletion ??= operation;
-        if (
-          result.error ||
-          result.status !== 0 ||
-          !["pending", "processing", "blocked", "completed"].includes(operation.status) ||
-          (operation.status === "completed" &&
-            !Number.isFinite(Date.parse(operation.completedAt))) ||
-          performance.now() >= deadline
-        ) {
-          throw new Error(
-            `Boat deletion ${deletion.id} is not confirmed complete; inspect it with boat deletion status.`,
-          );
-        }
-        if (operation.status === "completed") {
-          break;
-        }
-        // A successful delete request can return before the operation finishes.
-        await setTimeout(Math.min(2000, deadline - performance.now()));
-        const remaining = Math.floor(deadline - performance.now());
-        if (remaining <= 0) {
-          throw new Error(
-            `Boat deletion ${deletion.id} is not confirmed complete; inspect it with boat deletion status.`,
-          );
-        }
-        result = run(
-          "boat",
-          ["--no-update", "--json", "deletion", "status", deletion.id],
-          Math.min(30_000, remaining),
-        );
       }
     } catch (error) {
       failures.push(error.message);

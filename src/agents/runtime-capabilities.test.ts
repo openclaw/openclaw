@@ -1,4 +1,3 @@
-// Verifies runtime channel capabilities derived from channel account config.
 import { describe, expect, it } from "vitest";
 import { resolveRuntimeChannelPromptContext } from "./runtime-capabilities.js";
 

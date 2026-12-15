@@ -150,7 +150,6 @@ beforeAll(async () => {
 });
 
 beforeEach(() => {
-  // Hoisted fault state survives module resets and must not reach the next case.
   Object.assign(spawnState, freshSpawnState());
 });
 
@@ -164,7 +163,6 @@ describe("resolvePodmanSandboxRuntimeInfo", () => {
   describe("on a busy host", () => {
     beforeEach(() => {
       vi.useFakeTimers();
-      // Node's AbortSignal.timeout ignores fake timers; route it through the fake clock.
       vi.spyOn(AbortSignal, "timeout").mockImplementation((ms) => {
         const controller = new AbortController();
         setTimeout(() => controller.abort(new DOMException("timed out", "TimeoutError")), ms);

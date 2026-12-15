@@ -28,7 +28,7 @@ import { sessionNavigationTarget } from "./lib/sessions/route-navigation.ts";
 import {
   createSettingsSearchTextMatcher,
   settingsSearchTitleRank,
-} from "./lib/settings-search-text.ts";
+} from "./lib/settings-navigation.ts";
 
 function expectBase(base: string, ...paths: string[]) {
   for (const path of paths) {
@@ -164,7 +164,6 @@ it("handles direct routes, nested mounts, mount roots, and index.html", () => {
 });
 
 it("never infers a route namespace as a mount base", () => {
-  // Route aliases must not rescope stored gateway settings or asset URLs.
   expectBase(
     "",
     "/settings/config",
@@ -182,7 +181,6 @@ it("reads a namespaced tab reference from the generic URL", () => {
   const ref = { pluginId: "logbook", id: "logbook" };
   expect(pluginTabRefFromSearch("?plugin=logbook&id=logbook")).toEqual(ref);
   expect(pluginTabKey(ref)).toBe("logbook/logbook");
-  // Distinct plugins with the same local tab id stay distinct.
   expect(pluginTabKey({ pluginId: "other", id: "logbook" })).not.toBe(pluginTabKey(ref));
 });
 
@@ -247,6 +245,5 @@ it("lets each page decide its sidebar: its section, Sessions, or none", () => {
   expect(sidebarViewForPage("usage")).toBeUndefined();
   expect(sidebarViewForPage("plugin")).toBeUndefined();
   expect(sidebarViewForPage("plugin", true)).toBe("plugin");
-  // Remote access belongs to the Users section.
   expect(sidebarViewForPage("access")).toBe("online");
 });

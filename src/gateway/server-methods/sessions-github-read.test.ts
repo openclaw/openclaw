@@ -305,7 +305,6 @@ it.each([
     "github-generation",
     "github-account",
   ].map((change) => ({ change, phase: "personal" })),
-  // Credential selection stays fenced even when the later shared read yields.
   ...["connection", "github-generation"].map((change) => ({ change, phase: "shared" })),
 ])("keeps $change owner binding through $phase reads", async ({ change, phase }) => {
   await withPersonalReadFixture(async (fixture) => {

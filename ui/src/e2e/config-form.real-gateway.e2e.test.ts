@@ -23,8 +23,6 @@ const suite = createControlUiE2eSuite({
   name: "Advanced Config form with a real built Gateway",
   startServerBeforeBrowser: true,
   async startServer() {
-    // CI's prebuilt setup binds stamps to clean source and verifies the asset generation.
-    // Explicit entrypoint prevents a missing build from falling back to source preparation.
     for (const file of [
       "dist/index.js",
       "dist/.buildstamp",
@@ -198,7 +196,6 @@ suite.define(() => {
         expect(await lifetime.evaluate((element, original) => element === original, input)).toBe(
           true,
         );
-        // Reload through the existing config owner after the real server rejects its old hash.
         await evaluateControlUiContext(page, (app) => app.runtimeConfig.refresh());
         await expect.poll(() => save.isEnabled()).toBe(true);
         await save.click();
@@ -306,7 +303,6 @@ suite.define(() => {
             if (method === "config.schema" && frame.ok) {
               schemaReceived = true;
             }
-            // Delay only an actual server reply: no Gateway response is manufactured.
             if (method === "config.set" && hold === "ack") {
               hold = undefined;
               release = () => socket.send(message);
@@ -347,7 +343,6 @@ suite.define(() => {
         expect(await level.isEnabled()).toBe(true);
         await level.selectOption({ label: "Error" });
         releaseHeldFrame();
-        // Normal autosaves are silent; observe the existing owner's receipt, read-only.
         await expect
           .poll(() =>
             evaluateControlUiContext(page, (app) => ({
@@ -367,7 +362,6 @@ suite.define(() => {
         hold = "write";
         await level.selectOption({ label: "Debug" });
         await expect.poll(() => Boolean(release)).toBe(true);
-        // The fixture starts with error. This must be a real revision-changing writer.
         expect(await cliJson(["config", "get", "logging.consoleLevel", "--json"])).toBe("error");
         const external = await owner.cli(["config", "set", "logging.consoleLevel", "warn"]);
         expect(external.code, external.stderr).toBe(0);

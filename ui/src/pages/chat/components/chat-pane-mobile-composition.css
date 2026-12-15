@@ -8,7 +8,6 @@
     max-width: 100%;
     min-height: 14px;
     padding: 0;
-    /* Desktop draws its hover padding outside the crumb; mobile has no padding. */
     margin-inline: 0;
     border: 0;
     background: transparent;

@@ -1,18 +1,3 @@
-/**
- * Shared bundled CJS exports across fresh plugin generations, including module-level arrays.
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/plugin-generation-retention.ts retention 25 40
- * Repeat with timing and allocation in separate processes; counts are plugin generations.
- * Append errors to measure auth-publication failures retaining synthetic 256 KiB build graphs:
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/plugin-generation-retention.ts retention 25 40 errors
- * Append decisions to retain a decision provider across sibling plugin replacements:
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/plugin-generation-retention.ts retention 20 40 decisions
- * Append retirement to retain native exports and closed reader scopes across registry disposal:
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/plugin-generation-retention.ts retention 20 40 retirement
- * Uses the real bundled module binder, registry records, invocation views, and physical disposal.
- * Fixtures live under .local and are removed afterward; no Gateway or operator state is accessed.
- * Acceptance: modules retain at most one adopted generation; other scenarios retain no payloads.
- * Timing excludes census GC; allocation samples include collected objects. Compare matched modes.
- */
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import { Session } from "node:inspector/promises";
@@ -30,7 +15,6 @@ const pluginCount = Number(rawPlugins);
 assert(["retention", "timing", "allocation"].includes(mode));
 assert(["modules", "errors", "decisions", "retirement"].includes(scenario));
 if (scenario === "retirement") {
-  // Unbundled disposal has more frames than the production bundle.
   Reflect.set(Error, "stackTraceLimit", 50);
 }
 assert(Number.isSafeInteger(generations) && generations > 0);
@@ -58,7 +42,6 @@ const sources = Array.from({ length: scenario === "modules" ? pluginCount : 0 },
     source,
     'const names = ["knowledge_learn"]; module.exports = { names, execute: () => names[0] };',
   );
-  // Evaluate once outside instance scope, as process-retained bundled CJS code.
   const exported = require(source) as FixtureExports;
   return { id, rootDir, source, exported };
 });
@@ -214,7 +197,6 @@ async function createRetirementWorkload() {
   const { disposePluginRegistryInstances } = await import("../../src/plugins/runtime.js");
   const { createSqliteReadOnlyWorkerScope } =
     await import("../../src/infra/sqlite-readonly-worker-context.js");
-  // Native module values and inherited reader scopes can outlive retired generations.
   const nativeExports: string[][] = [];
   const readScopes: ReturnType<typeof createSqliteReadOnlyWorkerScope>[] = [];
   class GenerationService {
@@ -276,7 +258,6 @@ const generation =
         : moduleGeneration;
 async function census() {
   await setImmediate();
-  // queryObjects performs a full GC, including ephemeron processing.
   const totalInstances = queryObjects(PluginInstance);
   return {
     liveTrackedObjects: instances.filter((reference) => reference.deref() !== undefined).length,

@@ -19,7 +19,6 @@ const enrichmentFields = [
   "activitySummary",
 ] as const;
 
-/** Row identity and one read revision; individual fields do not carry custody records. */
 export function createSessionRowProvenance() {
   type Observation = {
     revision: number;
@@ -82,8 +81,6 @@ export function createSessionRowProvenance() {
       ) {
         return current;
       }
-      // A patch ACK advances updatedAt while retaining the row's earlier sampling time.
-      // Unsampled rows still use the durable-write and read-revision ordering below.
       const currentAt =
         current.snapshotAt === undefined
           ? undefined
@@ -115,7 +112,6 @@ export function createSessionRowProvenance() {
       const older = newer === offered ? current : offered;
       const olderValues: Record<string, unknown> = older;
       const next = { ...newer, key: current.key };
-      // Compact rows and optional enrichment omit fields rather than clearing them.
       for (const field of [
         ...enrichmentFields,
         ...(newer.rowMode === "dashboard" || newer.rowMode === "sidebar"

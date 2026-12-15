@@ -115,7 +115,6 @@ describe("OpenAI-compatible models HTTP API (e2e)", () => {
     try {
       ({ server } = await startModels({
         startGatewayServer: async (...args) => {
-          // Try to steal the socket before the Gateway can finish its awaited startup work.
           const collision = await new Promise<NodeJS.ErrnoException | undefined>((resolve) => {
             competitor.once("error", resolve);
             competitor.listen(port, "127.0.0.1", () => resolve(undefined));

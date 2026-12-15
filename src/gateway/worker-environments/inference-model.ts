@@ -157,19 +157,13 @@ export async function resolveApprovedWorkerModel(params: ResolveApprovedWorkerMo
         ? routeResolution.routes.find((candidate) => candidate.authRequirement === routeRequirement)
         : undefined;
     if (route) {
-      // Worker placement owns the agent harness, while the gateway-owned profile
-      // owns the provider route. Keep those decisions separate or OAuth can be
-      // materialized as a public API-key endpoint and fail before the first token.
       modelConfig = projectProviderModelRouteConfig({
         provider: resolved.ref.provider,
         config: lifecycleConfig,
         route,
       });
     }
-    // Route projection and credential selection are one decision. Pin even an
-    // automatic profile so generic auth fallback cannot cross to another route.
     const prepared = await prepareSimpleCompletionModel({
-      // This session-bound worker owner revalidates the exact live turn after awaited work.
       workerInferenceAuthority: { assertCurrent: params.assertCurrent },
       cfg: modelConfig,
       transport: "provider-stream",

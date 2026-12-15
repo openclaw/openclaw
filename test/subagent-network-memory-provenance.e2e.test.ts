@@ -64,11 +64,9 @@ it.skipIf(process.platform === "win32").for(cases)(
     const codeMode = route === "wait";
     const agentId = codeMode ? "coder" : "main";
     const parentKey = `agent:${agentId}:dashboard:provenance-${route}-${source}`;
-    // With explicit ownership each agent works in <defaults.workspace>/<agentId>.
     const workspace = await mkdtemp(path.join(tmpdir(), "openclaw-provenance-"));
     await mkdir(path.join(workspace, "main"));
     await writeFile(path.join(workspace, "main", "local-note.txt"), `${localFact}\n`);
-    // The steering probe must not carry a fact, or the parent could save it instead of the child's.
     await writeFile(path.join(workspace, "main", "probe.txt"), "steering probe\n");
 
     const externalHits: string[] = [];
@@ -109,7 +107,6 @@ it.skipIf(process.platform === "win32").for(cases)(
                     messageId: `msg_provenance_${ordinal}`,
                     responseId: `resp_provenance_${ordinal}`,
                   });
-            // Deferred tools are reached through the dispatcher, as a real model would.
             const call = (toolName: string, args: object) => {
               const wireName = tools.includes(toolName) ? toolName : "dispatch_action";
               assert(tools.includes(wireName), `${toolName} is not offered: ${tools.join(",")}`);
@@ -127,7 +124,6 @@ it.skipIf(process.platform === "win32").for(cases)(
             }
             if (text.includes(PARENT_TASK)) {
               assert(++parentRequests <= 30, "parent did not finish after child delivery");
-              // Code Mode reaches the same tools through guest code.
               const parentCall = (toolName: string, args: object) => {
                 if (!codeMode) {
                   call(toolName, args);
@@ -180,7 +176,6 @@ it.skipIf(process.platform === "win32").for(cases)(
                 parentCall("agents_wait", { ids: [receipt.runId], awaitResults: true });
                 return;
               }
-              // Keep the first parent run busy until the finished child can steer into it.
               await releaseParent.promise;
               assert(++steerProbes <= 20, "running parent never saw child result");
               if (steerProbes > 1) {
@@ -273,7 +268,6 @@ it.skipIf(process.platform === "win32").for(cases)(
           expect((await waitRun(childRunId)).status).toBe("ok");
           releaseParent.resolve();
         }
-        // The first parent run settles before the wake child answers and after every other write.
         expect((await waitRun(parentRunId)).status).toBe("ok");
         const rowsWhenFirstRunEnded = memoryRows().length;
         releaseChild.resolve();
@@ -313,7 +307,6 @@ it.skipIf(process.platform === "win32").for(cases)(
           rowCertifiesFileBytes: true,
           rowSessionKey: parentKey,
           rowWrittenDuringTest: true,
-          // A wake is a later parent run; steering and agents_wait stay in the first one.
           writtenByFirstParentRun: route !== "wake",
           originClass: source === "network" ? "untrusted" : "agent",
         });

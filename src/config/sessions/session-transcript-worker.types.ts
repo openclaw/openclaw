@@ -67,6 +67,7 @@ import type { ResolvedTranscriptScope } from "./session-accessor.sqlite-scope-he
 import type { CustomMessageReport } from "./session-accessor.sqlite-transcript-reports.types.js";
 import type { SessionTranscriptWatermark } from "./session-accessor.sqlite-transcript-watermark-read.js";
 import type {
+  SessionEntrySummary,
   SessionTranscriptReadScope,
   SessionTranscriptWriteScope,
 } from "./session-accessor.types.js";
@@ -418,7 +419,6 @@ export type SessionTranscriptWorkerInput =
   | SessionEntriesWorkerInput
   | SessionResetRecallWorkerInput;
 
-/** Only the dispatch owner attaches live physical proof; caller-prepared inputs cannot supply it. */
 export type SessionTranscriptWorkerRequest = SessionTranscriptWorkerInput & {
   creationClaim?: AgentCreationClaimWitness;
   validation?: OpenClawAgentDatabaseReadValidation;
@@ -429,7 +429,6 @@ export type SessionTranscriptWorkerRequest = SessionTranscriptWorkerInput & {
 type SessionHistoryDatabaseWorkerInput = Extract<SessionHistoryWorkerInput, { database: unknown }>;
 
 type PreparedHistoryInput<Input> = Input extends unknown ? Omit<Input, "database"> : never;
-/** `pointRead` places an access check on the worker pool's reserved class-0 lane. */
 export type SessionHistoryWorkerRequestOptions = {
   timeoutMs?: number;
   pointRead?: true;
@@ -674,7 +673,7 @@ export type SessionHistoryWorkerDatabase = SessionTranscriptInventoryReaders &
     readArchivedEvictionCandidates: (
       input: Omit<SessionArchivedEvictionCandidatesWorkerInput, "kind" | "database">,
     ) => Promise<ArchivedSessionEvictionBatch>;
-    readArchivePruning: SessionHistoryReader<"session-archive-pruning", "result">;
+    readArchivePruning: CancellableSessionHistoryReader<"session-archive-pruning", "result">;
     readColdMetadata: CancellableSessionHistoryReader<"cold-metadata">;
     readRuntimeTarget: SessionHistoryReader<"session-runtime-target", "target">;
     readColdStorageInventory: SessionHistoryReader<"cold-storage-inventory">;
@@ -705,7 +704,10 @@ export type SessionHistoryWorkerDatabase = SessionTranscriptInventoryReaders &
       signal?: AbortSignal,
     ) => Promise<SessionExactEntriesWorkerResult>;
     readRowFacts: SessionHistoryReader<"session-row-facts">;
-    readStoreProjection: SessionHistoryReader<"session-store-projection">;
+    readStoreProjection: (
+      input: Omit<SessionStoreProjectionWorkerInput, "kind" | "database">,
+      signal?: AbortSignal,
+    ) => Promise<SessionStoreProjectionWorkerResult & { entries: SessionEntrySummary[] }>;
     readEntryPage: (
       scope: SessionEntryListWorkerInput["scope"],
       continuation?: CanonicalSessionReaderContinuation,
@@ -716,6 +718,7 @@ export type SessionHistoryWorkerDatabase = SessionTranscriptInventoryReaders &
     readStoreSummary: SessionHistoryReader<"session-store-summary", "summary">;
     readEntryResult: (
       input: Parameters<SessionHistoryReader<"session-entry-read">>[0],
+      signal?: AbortSignal,
     ) => Promise<
       Result<SessionEntryReadWorkerResult["entry"], unknown> &
         Pick<SessionEntryReadWorkerResult, "source" | "facts">

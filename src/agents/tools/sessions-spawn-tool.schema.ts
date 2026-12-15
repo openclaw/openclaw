@@ -11,7 +11,6 @@ import { SESSIONS_SPAWN_SESSION_SCHEMA } from "./sessions-spawn-visible.schema.j
 
 const SESSIONS_SPAWN_RUNTIMES = ["subagent", "acp"] as const;
 const SESSIONS_SPAWN_SANDBOX_MODES = ["inherit", "require"] as const;
-// ACP execution reaches the tools registry; schema metadata must not import that runtime.
 const SESSIONS_SPAWN_ACP_STREAM_TARGETS = ["parent"] as const;
 
 export const createSessionsSpawnToolSchema = createCachedToolSchema({

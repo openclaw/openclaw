@@ -196,7 +196,6 @@ type WatchRecord = {
   errors?: number;
 };
 
-// This fixture requires the native POSIX process-group join contract.
 it.skipIf(process.platform === "win32").for([".", "test/scripts"])(
   "discovers new files with native owner scopes and discovery dir %s",
   { timeout: 120_000 },

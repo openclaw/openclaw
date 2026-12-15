@@ -24,8 +24,6 @@ export async function evaluateParallelDecision(
     agent?.params,
   ].some((params) => Object.values(params ?? {}).some((value) => value !== undefined));
   const body = encodeParallelDecisionRequest(batch);
-  // The native endpoint has no generation controls. Preserve authored limits/privacy
-  // settings by refusing unsupported controls rather than silently dropping them.
   if (
     context.model.id !== "decisions-fast" ||
     (context.reasoning !== undefined && context.reasoning !== "auto") ||

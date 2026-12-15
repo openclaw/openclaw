@@ -93,7 +93,6 @@ export function registerFreshDoctorDiagnosticTests({
         expect(onDoctorStep).toHaveBeenCalledExactlyOnceWith(
           expect.objectContaining({ name: `${phase} doctor`, exitCode: 0 }),
         );
-        // Terminal replay retains both diagnostic streams, including the live phase.
         expect(vi.mocked(defaultRuntime.error).mock.calls).toEqual([
           [captured.stdout.trimEnd()],
           [captured.stderr.trimEnd()],

@@ -124,7 +124,6 @@ it.each(["global", "bundled", "bundled without package.json"] as const)(
           caches.push(cache);
           const context = { config: configFor(nextWorkspace), env, workspaceDir: nextWorkspace };
           return withPluginCache(cache, () => {
-            // Read the same committed installation facts through both real metadata producers.
             const snapshot = loadPluginMetadataSnapshot({
               ...context,
               allowCurrent: false,
@@ -174,7 +173,6 @@ it.each(["global", "bundled", "bundled without package.json"] as const)(
           return respond.mock.calls[0]?.[1];
         };
         const initialResponse = await call(initial.handler);
-        // First installation can derive metadata; the following settings reload hydrates it.
         for (const preferPersisted of [false, true]) {
           const current = load(preferPersisted);
           expect.soft(current.manifest).toEqual(initial.manifest);
@@ -199,8 +197,6 @@ it.each(["global", "bundled", "bundled without package.json"] as const)(
           expect.soft(registered).toHaveBeenCalledTimes(++expectedRegistrations);
           previous = changed;
         }
-        // A real package metadata edit must still replace the runtime; cache-path
-        // equivalence must not remove description from the loader's full comparison.
         writeDescription("Updated package description");
         const changedDescription = load(false, nextWorkspace);
         expect(changedDescription.manifest.packageDescription).toBe("Updated package description");

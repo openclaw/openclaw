@@ -23,7 +23,6 @@ async function expectPairingToast(toasts: Locator, title: string, nextStep: stri
   expect(await toasts.count()).toBe(1);
   expect(await toast.getByText(title, { exact: true }).isVisible()).toBe(true);
   expect(await toast.getByText(nextStep, { exact: true }).isVisible()).toBe(true);
-  // No diagnostic text, visible or hidden behind a disclosure.
   expect(await toast.locator(".app-toast__body").textContent()).toBe(`${title} ${nextStep}`);
   expect(await toast.locator("details").count()).toBe(0);
   return toast;

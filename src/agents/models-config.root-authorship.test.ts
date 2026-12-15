@@ -5,6 +5,7 @@ import { afterEach, assert, beforeEach, expect, it, vi } from "vitest";
 import type { ModelProviderConfig } from "../config/types.models.js";
 import * as privateFileStoreRuntime from "../infra/private-file-store.js";
 import { createPluginMetadataSnapshotFixture } from "../plugins/plugin-metadata.test-support.js";
+import { captureProviderCatalogExpiries } from "../plugins/provider-catalog-expiry.js";
 import type { ProviderPlugin } from "../plugins/types.js";
 import {
   createOpenClawTestState,
@@ -34,6 +35,9 @@ import {
   PLUGIN_MODEL_CATALOG_GENERATED_BY,
   replacePersistedPluginModelCatalogs,
 } from "./plugin-model-catalog.js";
+import { AuthStorage } from "./sessions/auth-storage.js";
+import { ModelRegistry } from "./sessions/model-registry.js";
+import { startCompletionServer } from "./simple-completion.test-support.js";
 
 const native: ModelProviderConfig = {
   baseUrl: "https://native.example/v1",
@@ -158,7 +162,6 @@ it("keeps manual, implicit, and generated ids literal across replanning", async 
   });
 
   for (let pass = 0; pass < 3; pass++) {
-    // Each pass starts from the prior planned generation, installed only by this fixture.
     await fs.writeFile(rootPath, rootContents);
     await replacePersistedPluginModelCatalogs({
       agentDir,
@@ -192,8 +195,107 @@ it("keeps manual, implicit, and generated ids literal across replanning", async 
   }
 });
 
+function readCatalog(
+  providers: Record<string, ModelProviderConfig>,
+  modelsJsonContents: string | null = null,
+) {
+  return ModelRegistry.fromCapturedSources(AuthStorage.inMemory(), rootPath, {
+    config: configForProviders(providers),
+    modelsJsonContents,
+    pluginCatalogs: loadPersistedPluginModelCatalogsReadOnly(agentDir),
+    pluginMetadataSnapshot: metadata,
+  });
+}
+
+async function refresh(providers: Record<string, ModelProviderConfig>, selected: string) {
+  await captureProviderCatalogExpiries(
+    () => ensureModels(configForProviders(providers), agentDir, context()),
+    { refresh: true, providerIds: [selected] },
+  );
+}
+
+it("reuses a learned custom window only on the same route and respects an explicit cap", async () => {
+  const requests: string[] = [];
+  await using server = await startCompletionServer((req, res) => {
+    requests.push(req.url ?? "");
+    res.setHeader("content-type", "application/json");
+    res.end(JSON.stringify({ data: [{ id: "local", context_length: 524_288 }] }));
+  });
+  const custom = {
+    ...native,
+    baseUrl: server.baseUrl,
+    auth: "none" as const,
+    models: [modelDefinition("local")],
+  };
+  await refresh({ custom }, "custom");
+  const contents = await fs.readFile(rootPath, "utf8");
+  const reload = (provider: ModelProviderConfig) =>
+    readCatalog({ custom: provider }, contents).find("custom", "local")?.contextWindow;
+  expect(reload(custom)).toBe(524_288);
+  expect(reload({ ...custom, baseUrl: server.baseUrl + "/other" })).toBe(128_000);
+  const capped = modelDefinition("local", { contextWindow: 32_768 });
+  const pinned = { ...custom, models: [capped] };
+  expect(reload(pinned)).toBe(32_768);
+
+  await refresh({ custom: pinned, other: manualProvider }, "other");
+  await refresh({ custom, other: manualProvider }, "other");
+  const rewritten = await fs.readFile(rootPath, "utf8");
+  expect(readCatalog({ custom }, rewritten).find("custom", "local")?.contextWindow).toBe(128_000);
+  expect(requests).toEqual(["/v1/models"]);
+});
+
+it("keeps discovered models and restores their defaults when configuration is removed", async () => {
+  const listed = modelDefinition("shared", { contextWindow: 262_144 });
+  const pinned = modelDefinition("shared", { contextWindow: 49_152 });
+  discoverProviders.mockResolvedValue([discovery({ ...native, models: [listed] })]);
+  const providers = {
+    fixture: { ...native, models: [pinned, modelDefinition("removed")] },
+    custom: manualProvider,
+  };
+  await refresh(providers, "fixture");
+  const before = readCatalog(providers);
+  expect(before.find("fixture", "shared")?.contextWindow).toBe(49_152);
+  expect(before.find("fixture", "removed")).toBeDefined();
+
+  discoverProviders.mockResolvedValue([]);
+  const edited = { ...providers, fixture: { ...native, models: [modelDefinition("added")] } };
+  await refresh(edited, "custom");
+  const [saved] = loadPersistedPluginModelCatalogsReadOnly(agentDir);
+  assert(saved);
+  expect(ids(JSON.parse(saved.contents).providers.fixture).toSorted()).toEqual(["added", "shared"]);
+  const after = readCatalog(edited);
+  expect(after.find("fixture", "shared")?.contextWindow).toBe(262_144);
+  expect(after.find("fixture", "removed")).toBeUndefined();
+  expect(after.find("fixture", "added")).toBeDefined();
+});
+
+it("reads an older plugin cache and preserves its models across an unrelated refresh", async () => {
+  const route = {
+    api: "openai-responses",
+    baseUrl: "https://other.example/v1",
+    contextWindow: 98_304,
+  } as const;
+  const models = [modelDefinition("extra", route), ...native.models];
+  await replacePersistedPluginModelCatalogs({
+    agentDir,
+    pluginCatalogWrites: {
+      "plugins/catalog-owner/catalog.json": JSON.stringify({
+        generatedBy: PLUGIN_MODEL_CATALOG_GENERATED_BY,
+        providers: { fixture: { ...native, models } },
+      }),
+    },
+  });
+  const providers = {
+    Fixture: providerEntry(native.baseUrl, { api: "openai-responses" }),
+    fixture: native,
+    custom: manualProvider,
+  };
+  expect(readCatalog(providers).find("fixture", "extra")).toMatchObject(route);
+  await refresh(providers, "custom");
+  expect(readCatalog(providers).find("fixture", "extra")).toMatchObject(route);
+});
+
 it("keeps discovery output under an unowned hook alias out of the root catalog", async () => {
-  // Unowned hook aliases must stay with their producing plugin, never the root catalog.
   discoverProviders.mockResolvedValue([discovery(native, ["fixture-alias"])]);
 
   const planned = await planSource({}, agentDir, context());
@@ -326,7 +428,6 @@ it("preserves an eligible shared-hook output without aliases", async () => {
 });
 
 it("keeps a recovered CLI backend catalog with its plugin when discovery skips it", async () => {
-  // claude-cli/<model> rows are published by the plugin that registers the CLI backend.
   metadata = createPluginMetadataSnapshotFixture({
     plugins: [{ ...catalogOwner, cliBackends: ["fixture-cli"] }],
   });
@@ -340,7 +441,6 @@ it("keeps a recovered CLI backend catalog with its plugin when discovery skips i
     },
   });
 
-  // An authored provider keeps the plan from skipping, so the recovered entry must be placed.
   const planned = await planSource(
     { models: { providers: { configured: native } } },
     agentDir,

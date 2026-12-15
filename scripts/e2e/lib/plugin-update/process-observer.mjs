@@ -14,8 +14,6 @@ function readProc(file) {
   try {
     return fs.readFileSync(file, "utf8");
   } catch (error) {
-    // Descendants can exit or deny ptrace access to environ. Neither is evidence
-    // of a post-core handoff; keep scanning other descendants.
     if (["ENOENT", "ESRCH", "EACCES", "EPERM"].includes(error.code)) {
       return null;
     }
@@ -35,7 +33,6 @@ function descendants(pid, seen) {
     const previous = seen.get(child);
     seen.set(child, {
       pid: child,
-      // process.title overwrites Linux argv; retain previously observed arguments.
       argv:
         previous && hasUpdateArguments(previous.argv)
           ? previous.argv
@@ -58,8 +55,6 @@ export async function observePostCoreCommand(child, label) {
     }
   }, 20);
   try {
-    // The command runner still owns its timeout/cleanup. Join it before surfacing
-    // observer failures so a timer cannot strand a running command or registry.
     const [code, signal] = await once(child, "exit");
     if (observationError) {
       throw new Error(`${label} observation failed after command exit ${code} (${signal})`, {

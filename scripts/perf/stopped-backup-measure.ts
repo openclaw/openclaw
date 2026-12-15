@@ -1,5 +1,3 @@
-// Attribution only; the native update crossing remains the end-to-end proof.
-// node --import ./scripts/tsx.mjs scripts/perf/update-doctor-generation-measure.ts backup-aa stopped-backup-phases 2 . .local/lane2133/fixture
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import { createRequire, syncBuiltinESMExports } from "node:module";
@@ -71,7 +69,6 @@ export async function measureStoppedBackupPhases(options: {
     nativeStatus.loaded && nativeStatus.packageName,
     "Native fs-safe must be enabled and loaded",
   );
-  // This pinned version keeps copy and fsync separate; future versions need requalification.
   assert.equal(
     nativeStatus.packageVersion,
     "0.27.0",
@@ -86,8 +83,7 @@ export async function measureStoppedBackupPhases(options: {
     typeof native.copyFileExclusive === "function" && typeof native.sha256File === "function",
   );
   const output = path.join(local, `stopped-backup-${options.label}`);
-  fs.mkdirSync(output, { mode: 0o700 }); // Never reuse or remove an existing output directory.
-  // Independent bounded-buffer oracle, outside owner timing; it warms source reads.
+  fs.mkdirSync(output, { mode: 0o700 });
   const oracleBeforeCPU = process.cpuUsage();
   const oracleBeforeAt = performance.now();
   const sources = paths.map((sourcePath) => ({

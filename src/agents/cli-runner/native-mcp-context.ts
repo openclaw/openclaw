@@ -1,6 +1,5 @@
 import type { ConversationCapabilityProfileParams } from "../conversation-capability-profile.js";
 
-/** Both native MCP adapters project the same requester facts before selecting runtime policy. */
 export function projectNativeMcpRunContext(run: ConversationCapabilityProfileParams) {
   return {
     sessionId: run.sessionId,

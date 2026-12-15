@@ -74,6 +74,10 @@ it("isolates the main-only scheduling canary while preserving cleanup admission"
   });
   expect(canary["timeout-minutes"]).toBe(10);
   expect(canary.permissions).toEqual({ contents: "read" });
+  const provisionSteps: workflow.WorkflowStep[] = nightly.jobs.boat_nightly_runner.steps;
+  const provision = workflow.requiredWorkflowStep(provisionSteps, "Provision nightly runner");
+  expect(provision.with).toMatchObject({ operation: "provision", role: "nightly" });
+  expect(canary.steps.slice(1, 3)).toEqual(steps.slice(0, 2));
   const admits = (name: string, override = {}) =>
     workflow.evaluateWorkflow(`\${{ ${nightly.jobs[name].if} }}`, { ...context, ...override });
   expect(admits("boat_nightly_runner")).toBe(true);
@@ -281,6 +285,17 @@ it.skipIf(process.platform === "win32")(
 );
 
 it("keeps the nightly watcher on its own Boat runner and always cleans up", () => {
+  expect(nightly.jobs.boat_nightly_runner.outputs.nightly_attempt).toBe(
+    "${{ github.run_attempt }}",
+  );
+  expect(
+    workflow.requiredWorkflowStep(
+      nightly.jobs.cleanup_boat_nightly_runner.steps,
+      "Cleanup nightly runner",
+    ),
+  ).toMatchObject({
+    with: { "runner-attempt": "${{ needs.boat_nightly_runner.outputs.nightly_attempt }}" },
+  });
   const failedProvision = {
     runnerBackend: "boat" as const,
     ref: "refs/heads/main",

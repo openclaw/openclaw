@@ -1,37 +1,3 @@
-/**
- * Synthetic cold-usage refresh and transcript reads through production async owners.
- * Transcript comparison: prepare with --reader all --metadata 10000, then measure fresh
- * copies with --reader match|latest|presence|hydration|all --iterations 128. Each reader
- * is optional; the default usage refresh is unchanged. Use --iterations equal to
- * --sessions for cold first reads, and a separate pass with more iterations for repeat
- * reads (baseline becomes hot, candidate may decompress again). Report both costs.
- * Acceptance: exact outputs and zero read-triggered restores, lower first-read CPU
- * and allocation; report repeated-read CPU/latency/max overhead explicitly. No tail
- * gate below 1,000 p99 samples. Defaults seed about 128 MiB of decoded event content.
- * Metadata-only rows are synthetic sidebar shape, not included in timed reads.
- * Query plans describe indexed access; they do not measure SQLite rows scanned.
- * Prepare once, then copy the CLOSED fixture to a fresh directory for every arm:
- *   node --import ./scripts/tsx.mjs scripts/perf/session-cost-usage-cold-read.ts \
- *     --prepare --state-dir "$PWD/.local/usage-fixture" --sessions 128 --events 64 --body-kib 16
- *   cp -R .local/usage-fixture .local/usage-base-1
- *   node --expose-gc --import ./scripts/tsx.mjs scripts/perf/session-cost-usage-cold-read.ts \
- *     --state-dir "$PWD/.local/usage-base-1" [--allocation | --writer-timing]
- * Run the same script against baseline and candidate source; never reuse mutated state.
- * Refresh runs once over every archived session; every per-session/date token and cost
- * result is checked independently. Cold marker loss counts restores in this isolated
- * flow. Process CPU/RSS cover all worker threads; sampled heap/GC/loop cover only the
- * main isolate. Reservation durations include preparation and delivery, not SQL-lock
- * time. This is owner integration proof, not whole-Gateway load/latency proof.
- * --allocation is a SEPARATE instrumented pass. Worker sampling starts at refresh;
- * workers created during refresh include their imports. Collected objects are included.
- * The output names missing worker profiles; missing coverage is not zero allocation.
- * --writer-timing separately traces native worker DatabaseSync.exec transactions:
- * successful BEGIN IMMEDIATE/EXCLUSIVE return through successful COMMIT/ROLLBACK
- * return. This matches the production SQLite transaction owner. BEGIN lock waits,
- * deferred/autocommit/main-thread transactions and other native APIs are excluded.
- * Missing worker reports or open transactions mean incomplete timing coverage.
- * Timing conclusions must use uninstrumented runs. Fixture creation is never timed.
- */
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { channel } from "node:diagnostics_channel";
@@ -409,7 +375,6 @@ async function measure() {
     storePath: options.path,
     sessionFiles,
   };
-  // Resolve pricing before the measured refresh, as the UI ordinarily does.
   const prepared = prepareUsageCostWorker(requests);
   const fingerprint = await resolveUsageCostPricingFingerprint(config, prepared.agentDir);
   const reader = values.reader;

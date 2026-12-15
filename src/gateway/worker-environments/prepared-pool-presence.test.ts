@@ -197,7 +197,6 @@ it.each(["admission", "effect"] as const)(
     });
     const ready = await fixture.readyReserves();
     const active = await fixture.attach(ready[0]!);
-    // Keep activation authority separate from this presence-only generation.
     fixture.nowMs = 3_000;
     hold = boundary === "effect";
     if (boundary === "admission") {
@@ -450,7 +449,6 @@ it("keeps advancing presence heads exact and coalesces refresh while the reserve
       commit.repeat(40);
     outcomes.push(exact ? "exact" : "refresh");
     if (!exact) {
-      // Replay the recorded refresh cost without real timers or provider calls.
       foregroundMs += 53_000;
     }
     await fixture.attach(candidate);
@@ -483,7 +481,6 @@ it("keeps advancing presence heads exact and coalesces refresh while the reserve
 });
 
 it("retires unused incompatible reserves after a recipe change and claims the new generation", async () => {
-  // Old activation demand cannot retain reserves after preparation compatibility changes.
   fixture.provider.resolvePreparedIdleTimeoutMs = () => 300_000;
   const presence = presencePool(undefined, "worker-turn");
   await presence.owner.setHumanPresence(true);
@@ -508,8 +505,6 @@ it("retires unused incompatible reserves after a recipe change and claims the ne
     state: "attached",
     destroyRequestedAtMs: null,
   });
-  // Refill may have admitted another A reserve after the first claim. Every
-  // unused A obligation must settle before all three B slots are available.
   const obsolete = fixture.reserves().filter((record) => record.preparation?.consumedAtMs === null);
   for (const record of obsolete) {
     expect(record.destroyRequestedAtMs).toBe(61_000);

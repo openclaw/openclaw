@@ -56,7 +56,6 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-/** Simple hash-tracking config.get/config.set/config.apply mock gateway. */
 export function createConfigServerMock() {
   let hashCounter = 1;
   let appliedHash = "hash-1";
@@ -82,7 +81,6 @@ export function createConfigServerMock() {
       if (method === "config.apply") {
         appliedHash = `hash-${hashCounter}`;
       }
-      // Like the real gateway: ack with the persisted snapshot hash.
       return { config: JSON.parse(storedRaw), hash: `hash-${hashCounter}` };
     }
     return {};
@@ -90,10 +88,6 @@ export function createConfigServerMock() {
   return { request, submissions, currentHash: () => `hash-${hashCounter}` };
 }
 
-/**
- * createConfigServerMock variant whose FIRST config.set stays pending until
- * `firstSet` resolves — for exercising mid-flight edits/reverts/teardown.
- */
 export function createDeferredSetServerMock(firstAckConfig?: Record<string, unknown>) {
   const firstSet = deferred<unknown>();
   let hashCounter = 1;

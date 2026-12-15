@@ -28,7 +28,6 @@ import {
   verifyUpdatedGateway,
 } from "./update-command-verification.js";
 
-/** Restore an owned stopped service after writers settle, then verify its installed runtime. */
 export async function verifyUpdateFailureRecovery(params: {
   result: UpdateRunResult;
   root: string;
@@ -107,7 +106,6 @@ export async function verifyUpdateFailureRecovery(params: {
         !params.gatewayStartAttempted &&
         !params.definitionRecovery?.backup &&
         !params.definitionRecovery?.unverified;
-      // An untouched refusal or absent service has no restart to recover.
       if (untouched || params.serviceUpdateVerdict?.kind === "absent") {
         result.steps.push({
           name: "gateway recovery observation",
@@ -146,7 +144,6 @@ export async function verifyUpdateFailureRecovery(params: {
         try {
           result.verification = {
             ...(await readFailedUpdateGatewayState(params.opts.run, env)),
-            // Native process identity alone cannot reconfirm earlier readiness.
             versionMatch: undefined,
             readyz: false,
             coreReady: false,
@@ -176,7 +173,6 @@ export async function verifyUpdateFailureRecovery(params: {
         }));
       params.assertCurrent?.();
       if (
-        // An unverified installer receipt does not prove a start; never repeat a restart.
         params.gatewayStartAttempted !== "restart" &&
         (!params.gatewayStartAttempted || params.definitionRecovery?.unverified) &&
         params.opts.restart !== false &&
@@ -211,7 +207,6 @@ export async function verifyUpdateFailureRecovery(params: {
       });
       params.assertCurrent?.();
       Object.assign(result, appendPluginUpdateWarnings(result, validation.pluginWarnings ?? []));
-      // Observed health cannot override an owner's unsafe restart verdict.
       const restartUnsafe = previousRecovery?.serviceRestartSafe === false && !restartAttempted;
       result.recovery =
         validation.ok && !restartUnsafe
@@ -281,7 +276,6 @@ export async function verifyUpdateFailureRecovery(params: {
       warnRecording,
       run,
     );
-    // Unread history may still prohibit restart until the atomic merge confirms it.
     result.recovery =
       saved?.verification.recovery ??
       (!recorded && result.recovery?.serviceRestartSafe ? undefined : result.recovery);

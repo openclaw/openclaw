@@ -46,8 +46,6 @@ export function resolveNextcloudTalkApiCredentialsResult(params: {
   const result = tryReadSecretFileSync(
     params.apiPasswordFile,
     "Nextcloud Talk API password",
-    // Existing apiPasswordFile paths may be symlinks or hardlinks. Keep that
-    // contract while gaining the shared credential size and pinned-read checks.
     { rejectHardlinks: false },
     { configPath: params.configPath ?? "channels.nextcloud-talk.apiPasswordFile" },
   );

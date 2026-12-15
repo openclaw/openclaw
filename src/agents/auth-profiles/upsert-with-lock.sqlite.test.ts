@@ -354,7 +354,6 @@ it.each(["upsert", "batch"] as const)(
     const current = oauth("current-access", "stable-refresh");
     const refreshed = { ...current, access: "refreshed-access", expires: Date.now() + 120_000 };
     const store = { version: 1, profiles: { [profileId]: current } };
-    // Upserts follow the scoped agent; batches without agentDir follow the scoped shared store.
     const targetDir = writer === "upsert" ? agentDir : undefined;
     await withEnvAsync({ OPENCLAW_STATE_DIR: scopedRoot }, async () => {
       saveAuthProfileStore(store, targetDir);

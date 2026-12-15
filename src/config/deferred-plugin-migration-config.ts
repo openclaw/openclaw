@@ -17,7 +17,6 @@ import type { ConfigFileSnapshot } from "./types.openclaw.js";
 
 const snapshotMigrationFacts = new WeakMap<object, readonly DeferredPluginMigration[]>();
 
-/** Revalidation consumes the same pending generation that admitted this source snapshot. */
 export function setDeferredPluginMigrationConfigFacts(
   source: object,
   pending: readonly DeferredPluginMigration[] | undefined,
@@ -75,7 +74,6 @@ function pluginConfigPaths(config: unknown, pluginId: string): string[][] {
     : [];
 }
 
-/** Empty plugin config has no settings; opaque legacy values still belong to their owner. */
 export function hasDeferredPluginMigrationConfig(
   config: unknown,
   pending: DeferredPluginMigration,
@@ -105,7 +103,6 @@ export function hasDeferredPluginMigrationConfig(
   });
 }
 
-/** Preserve only current source inputs owned by the deferred plugin or the shared session locator. */
 export function resolveDeferredPluginMigrationConfigPaths(params: {
   config: unknown;
   pluginId: string;
@@ -175,7 +172,6 @@ function retainedPluginPaths(
   });
 }
 
-/** Explicit edits must not report success after preservation restores their old values. */
 export function assertDeferredPluginMigrationConfigEditAllowed(params: {
   sourceConfig: unknown;
   nextConfig: OpenClawConfig;
@@ -205,7 +201,6 @@ export function assertDeferredPluginMigrationConfigEditAllowed(params: {
   }
 }
 
-/** The current config snapshot owns retained values; migration receipts contain paths only. */
 export function preserveDeferredPluginMigrationConfig(params: {
   sourceConfig: unknown;
   nextConfig: OpenClawConfig;
@@ -234,7 +229,6 @@ export function preserveDeferredPluginMigrationConfig(params: {
   return isRecord(next) ? next : params.nextConfig;
 }
 
-/** Retained plugin-owned legacy fields are inert until their migration owner becomes available. */
 export function omitDeferredPluginMigrationConfig(
   raw: unknown,
   pending: readonly DeferredPluginMigration[] | undefined,

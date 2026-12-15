@@ -208,7 +208,6 @@ it.each(["complete", "partial"] as const)(
     await expect(runWriteConfigHealth(ctx)).rejects.toBe(error);
     await expect(writeDoctorGatewayConfig(ctx, { gateway: { mode: "local" } })).rejects.toBe(error);
     if (publication === "partial") {
-      // A copied caller may omit the local latch, but cannot reuse the active receipt.
       const copied = { ...ctx, configWriteError: undefined };
       expect(await runWriteConfigHealth(copied)).toBe(false);
       expect(copied.configWriteRefusal).toBe("config-conflict");
@@ -242,7 +241,6 @@ it("retains deferred migration inputs until the final cleanup write with the lat
   expectWrite(ctx, 1, "planning-revision");
   expect(mocks.removeAuthProfilesAcrossOwnerStores).not.toHaveBeenCalled();
 
-  // The runtime config is unchanged, but its persisted retained input must be removed.
   expect(await runWriteConfigHealth(ctx)).toBe(true);
   expectWrite(ctx, 2, "retained-revision");
   expect(ctx.cfgForPersistence).toEqual(ctx.cfg);

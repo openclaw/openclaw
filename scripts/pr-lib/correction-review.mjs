@@ -19,7 +19,15 @@ function readRegular(path) {
   return readFileSync(path, "utf8");
 }
 
-function candidateMetadata(prMeta, incoming, head, jsonOid, anchor, bindingOid, localPreflight) {
+async function candidateMetadata(
+  prMeta,
+  incoming,
+  head,
+  jsonOid,
+  anchor,
+  bindingOid,
+  localPreflight,
+) {
   if (lstatSync(".local/review-transition.json", { throwIfNoEntry: false })) {
     throw new Error(
       "Complete the retained native transition before correction review or publication.",
@@ -35,7 +43,7 @@ function candidateMetadata(prMeta, incoming, head, jsonOid, anchor, bindingOid, 
   }
   // Include both the incoming scope and every fixup path. Candidate metadata is
   // derived in memory; the live incoming-head metadata is never rewritten.
-  const baseline = baselineRefreshCandidate({
+  const baseline = await baselineRefreshCandidate({
     pr: prMeta.number,
     incoming,
     incomingReviewOid: jsonOid,
@@ -53,7 +61,7 @@ function candidateMetadata(prMeta, incoming, head, jsonOid, anchor, bindingOid, 
   };
 }
 
-function runCorrectionReview(
+async function runCorrectionReview(
   command,
   pr,
   incoming,
@@ -83,7 +91,7 @@ function runCorrectionReview(
     throw new Error("Invalid correction-review command or PR number.");
   }
   const { prMeta, findings } = incomingReview(pr, incoming, jsonOid);
-  const candidate = candidateMetadata(
+  const candidate = await candidateMetadata(
     prMeta,
     incoming,
     head,
@@ -164,7 +172,16 @@ if (isDirectRunUrl(process.argv[1], import.meta.url)) {
         "Expected command, PR, incoming/candidate heads and incoming review JSON object ID.",
       );
     }
-    runCorrectionReview(command, Number(pr), incoming, head, jsonOid, anchor, bindingOid, ...extra);
+    await runCorrectionReview(
+      command,
+      Number(pr),
+      incoming,
+      head,
+      jsonOid,
+      anchor,
+      bindingOid,
+      ...extra,
+    );
   } catch (error) {
     console.error(error instanceof Error ? error.message : String(error));
     process.exitCode = 1;

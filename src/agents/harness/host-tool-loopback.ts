@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { getInternalToolResultContentSource } from "../../../packages/agent-core/src/internal-hooks.js";
+import { messageToolOwnsVisibleReply } from "../../auto-reply/source-reply-delivery-mode.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import {
   activateMcpLoopbackClientGrantCapture,
@@ -15,6 +16,9 @@ import {
   resolveMcpLoopbackScopedTools,
 } from "../../gateway/mcp-http.runtime.js";
 import { buildMcpToolSchema } from "../../gateway/mcp-http.schema.js";
+import { createMcpLoopbackToolSearchSurface } from "../../gateway/mcp-http.tool-search.js";
+import { registerTurnObject } from "../../infra/turn-object-census.js";
+import { getPluginToolMeta } from "../../plugins/tool-metadata.js";
 import { isSubagentSessionKey } from "../../sessions/session-key-utils.js";
 import { resolveUserPath } from "../../utils.js";
 import {
@@ -49,6 +53,7 @@ import { applyEmbeddedAttemptToolsAllow } from "../embedded-agent-runner/run/att
 import { readMcpConnectAction, type McpConnectAction } from "../mcp-connect-action.js";
 import { isToolExecutionAllowed } from "../tool-policy-shared.js";
 import { normalizeToolPolicyName } from "../tool-policy.js";
+import { prepareAgentToolSurfacePresentation } from "../tool-surface-model-plan.js";
 import { isAutomationsToolName } from "../tools/automations-tool-name.js";
 import type { AgentHarnessHostAttempt } from "./host-capability-internal.types.js";
 import type { resolveAgentQuestionAnswerAuthority } from "./host-private-capabilities.js";
@@ -89,17 +94,36 @@ export type HarnessToolLoopbackOptions = Readonly<{
   excludedTools?: readonly string[];
 }>;
 
+/** Narrows the turn's admitted tools to plugin tools or the built-in scheduler tool. */
+export type HarnessToolLoopbackSelection = "plugin" | "openclaw";
+
+function isSelectedTool(
+  tool: Parameters<typeof getPluginToolMeta>[0],
+  selection: HarnessToolLoopbackSelection | undefined,
+) {
+  if (selection === undefined) {
+    return true;
+  }
+  if (selection === "openclaw") {
+    return isAutomationsToolName(tool.name);
+  }
+  const meta = getPluginToolMeta(tool);
+  return meta !== undefined && meta.mcp === undefined;
+}
+
 export type HarnessToolLoopback = Readonly<{
   url: string;
   headers: Readonly<Record<string, string>>;
   toolNames: readonly string[];
+  targetToolNames?: readonly string[];
   finalSourceReplySignal?: AbortSignal;
   close: () => Promise<HarnessToolLoopbackFacts>;
 }>;
 
 export async function openHarnessToolLoopback(params: {
-  attempt: AgentHarnessHostAttempt;
+  attempt: AgentHarnessHostAttempt & Partial<Pick<RunCliAgentParams, "sessionEntry" | "storePath">>;
   config: OpenClawConfig | undefined;
+  selection?: HarnessToolLoopbackSelection;
   assertActive: () => void;
   signal: AbortSignal | undefined;
   questionAnswerAuthority?: ReturnType<typeof resolveAgentQuestionAnswerAuthority>;
@@ -177,6 +201,22 @@ export async function openHarnessToolLoopback(params: {
   if (excluded.length) {
     context.excludedToolNames = excluded;
   }
+  const toolSurfacePresentation = prepareAgentToolSurfacePresentation({
+    config,
+    agentId,
+    sessionKey: attempt.sessionKey,
+    forceDirectMessageTool: messageToolOwnsVisibleReply(attempt),
+    modelProvider: attempt.provider,
+    modelId: attempt.modelId,
+    codeModeOverride: false,
+    toolsEnabled: true,
+    isRawModelRun: false,
+    toolsAllow: attempt.toolsAllow,
+    trigger: attempt.trigger,
+  });
+  if (toolSurfacePresentation.toolSearch.enabled) {
+    context.toolSurfacePresentation = toolSurfacePresentation;
+  }
   if (hostOwnedTools === undefined && params.nativeTools) {
     context.nativeSpawnToolAllowlist = applyEmbeddedAttemptToolsAllow(
       params.nativeTools
@@ -209,16 +249,20 @@ export async function openHarnessToolLoopback(params: {
   let cleanup: (() => Promise<void>) | undefined;
   const releaseAll = () => releases.splice(0).forEach((release) => release());
   try {
-    await using loopbackBundleMcp = await prepareCliLoopbackBundleMcp({
-      run,
-      storeAdmission,
-      config,
-      workspaceDir,
-      agentId,
-      agentDir,
-      resolveCapabilityProfile,
-      runtimeToolsAllow: runtimeToolsAllowPolicy,
-    });
+    // A classic selection never serves bundled MCP tools, so it starts none of their servers.
+    await using loopbackBundleMcp =
+      params.selection === undefined
+        ? await prepareCliLoopbackBundleMcp({
+            run,
+            storeAdmission,
+            config,
+            workspaceDir,
+            agentId,
+            agentDir,
+            resolveCapabilityProfile,
+            runtimeToolsAllow: runtimeToolsAllowPolicy,
+          })
+        : undefined;
     assertActive();
     const projection = await prepareCliMcpToolProjection(run, {
       agentId,
@@ -241,13 +285,27 @@ export async function openHarnessToolLoopback(params: {
     assertActive();
     const tools = projection.tools.filter(
       (tool) =>
+        isSelectedTool(tool, params.selection) &&
         !isAgentToolRunPolicyDenied(tool) &&
         (!isCoreCodingSurfaceToolName(tool.name) || hostOwned.has(tool.name)),
     );
+    if (params.selection !== undefined) {
+      if (tools.length === 0) {
+        releaseAll();
+        return undefined;
+      }
+      // This server presents and serves only its own selection, not the run's stable catalog.
+      const selected = new Set(tools.map((tool) => tool.name));
+      context.excludedToolNames = [
+        ...(context.excludedToolNames ?? []),
+        ...projection.tools.flatMap((tool) => (selected.has(tool.name) ? [] : [tool.name])),
+      ];
+    }
+    registerTurnObject("prepared_tools", tools);
     const { mcpGrant } = prepareCliMcpGrant(projection.params, {
       context,
       tools,
-      promptBuildRestrictsTools: false,
+      promptBuildRestrictsTools: params.selection !== undefined,
       hostOwnedTools: hostOwnedTools ?? [],
       nativeAuthorityAllowed: false,
       projectNativeToolAuthority: undefined,
@@ -379,7 +437,12 @@ export async function openHarnessToolLoopback(params: {
       clearMcpLoopbackToolCallCapture(captureKey);
       throw new Error("Harness MCP grant is no longer valid for this Gateway runtime");
     }
-    const toolNames = buildMcpToolSchema(tools).map((tool) => tool.name);
+    const { toolNames, targetToolNames } = listLoopbackToolNames({
+      tools,
+      config,
+      context,
+      signal: params.signal,
+    });
     const turnCleanup = cleanup;
     const bundleMcpCleanup = loopbackBundleMcp?.takeCleanup();
     let closed: Promise<HarnessToolLoopbackFacts> | undefined;
@@ -390,6 +453,7 @@ export async function openHarnessToolLoopback(params: {
         "x-openclaw-cli-capture-key": captureKey,
       }),
       toolNames,
+      ...(targetToolNames ? { targetToolNames } : {}),
       finalSourceReplySignal: finalSourceReply.signal,
       close: () =>
         (closed ??= (async () => {
@@ -429,6 +493,36 @@ export async function openHarnessToolLoopback(params: {
       releaseAll();
     }
     throw error;
+  }
+}
+
+function listLoopbackToolNames(params: {
+  tools: Parameters<typeof buildMcpToolSchema>[0];
+  config: OpenClawConfig;
+  context: ReturnType<typeof buildCliMcpGrantContext>;
+  signal: AbortSignal | undefined;
+}) {
+  const toolSchema = buildMcpToolSchema(params.tools);
+  const presentation = params.context.toolSurfacePresentation;
+  if (!presentation) {
+    return { toolNames: toolSchema.map((tool) => tool.name) };
+  }
+  const surface = createMcpLoopbackToolSearchSurface({
+    presentation,
+    tools: params.tools,
+    toolSchema,
+    config: params.config,
+    context: params.context,
+    signal: params.signal ?? new AbortController().signal,
+    execute: () => Promise.reject(new Error("A tool inventory cannot run tools")),
+  });
+  try {
+    return {
+      toolNames: surface.toolSchema.map((tool) => tool.name),
+      targetToolNames: surface.targetToolNames,
+    };
+  } finally {
+    surface.cleanup();
   }
 }
 

@@ -202,7 +202,6 @@ function resolveLocalPath(params: {
     .filter((base): base is string => base !== null);
   for (const base of bases) {
     const resolved = resolveRealDirectory(path.resolve(base, raw));
-    // Catalog metadata cannot escape the current repo/workspace through symlinks.
     if (resolved && bases.some((root) => isPathInside(root, resolved))) {
       return resolved;
     }
@@ -355,8 +354,6 @@ async function finishOnboardingPluginInstall(
   const cfg = options.install
     ? recordPluginInstall(enableResult.config, options.install)
     : ((await options.prepareConfig?.(enableResult.config)) ?? enableResult.config);
-  // Onboarding has not committed config yet, so invalidate only process-local
-  // discovery. The next lookup recovers the new package alongside persisted records.
   clearLoadInstalledPluginIndexInstallRecordsCache();
   clearPluginMetadataLifecycleCaches();
   await invalidatePluginRuntimeDiscoveryAfterConfigMutation({
@@ -412,7 +409,6 @@ async function runInstallWatchdog<T>(install: (signal: AbortSignal) => Promise<T
     return await withTimeout(ownedInstallPromise, ONBOARDING_PLUGIN_INSTALL_WATCHDOG_TIMEOUT_MS);
   } catch (error) {
     if (isTimeoutError(error)) {
-      // Cancel owned child processes, then retain the lifecycle lease through rollback.
       controller.abort();
       await ownedInstallPromise.catch(() => undefined);
     }
@@ -536,7 +532,6 @@ async function installPluginWithProgress(
     if (timedOut) {
       return { status: "timed_out" };
     }
-    // Archives propagate unexpected errors; ClawHub also owns wizard navigation.
     if (
       (source.kind === "npm-pack" && !(error instanceof ManagedPluginLifecycleError)) ||
       (source.kind === "clawhub" &&
@@ -561,8 +556,6 @@ async function installPluginFromOverride(
   runtime.log?.(
     `Using plugin install override for ${sanitizeTerminalText(entry.pluginId)} from ${PLUGIN_INSTALL_OVERRIDES_ENV} (${ALLOW_PLUGIN_INSTALL_OVERRIDES_ENV}=1).`,
   );
-  // Overrides are explicit operator/developer input and intentionally bypass
-  // catalog trust defaults while still recording the resulting install source.
   const installOutcome = await installPluginWithProgress({
     ...params,
     source: params.override,
@@ -617,7 +610,6 @@ async function installPluginFromOverride(
   });
 }
 
-/** Ensures an onboarding plugin is installed, enabled, and recorded in config. */
 export async function ensureOnboardingPluginInstalled(
   params: OnboardingPluginInstallOptions,
 ): Promise<OnboardingPluginInstallResult> {
@@ -627,8 +619,6 @@ export async function ensureOnboardingPluginInstalled(
     params.onCapabilityConsent ?? createPluginCapabilityConsentPrompter(prompter);
   const installOverride = resolvePluginInstallOverride({ pluginId: entry.pluginId });
   if (installOverride) {
-    // Any install override mutates config/install records, so guard it with the
-    // same write-mode check as normal installs.
     assertConfigWriteAllowedInCurrentMode();
     return await withPluginLifecycleLeaseAsync({}, async () =>
       installPluginFromOverride({
@@ -650,7 +640,6 @@ export async function ensureOnboardingPluginInstalled(
     bundledLocalPath ??
     sourceLinkedLocalPath ??
     (localRoots.some(hasGitWorkspace) ? resolveLocalPath({ entry, roots: localRoots }) : null);
-  // A Git checkout offers a local choice, but cannot silently replace an official install.
   const allowDefaultLocal =
     !entry.trustedSourceLinkedOfficialInstall || Boolean(bundledLocalPath || sourceLinkedLocalPath);
   const rawClawHubSpec = entry.install.clawhubSpec?.trim();
@@ -676,8 +665,6 @@ export async function ensureOnboardingPluginInstalled(
     if (bundledLocalPath) {
       return "local";
     }
-    // Dev builds prefer checked-out local plugins; stable/beta prefer published
-    // artifacts so installed records match the user's release channel.
     switch (next.update?.channel) {
       case "dev":
         return "local";
@@ -695,7 +682,6 @@ export async function ensureOnboardingPluginInstalled(
       : await (async (): Promise<InstallChoice> => {
           const label = entry.label;
           const autoConfirmSingleSource = params.autoConfirmSingleSource;
-          // Bundled plugins are version-locked; remote specs are fallback metadata only.
           const promptClawHubSpec = bundledLocalPath ? null : clawhubSpec;
           const promptNpmSpec = bundledLocalPath ? null : npmSpec;
           const safeLabel = sanitizeTerminalText(label);
@@ -758,7 +744,6 @@ export async function ensureOnboardingPluginInstalled(
         return await finishOnboardingPluginInstall(params, {
           pluginId: installEntry.pluginId,
           prepareConfig: async (enabledConfig) => {
-            // Bundled sources already belong to the release; linked artifacts still require review.
             if (pathsReferToSameDirectory(selectedPath, bundledLocalPath)) {
               return enabledConfig;
             }
@@ -846,9 +831,6 @@ export async function ensureOnboardingPluginInstalled(
     let clawhubSpecs:
       | Awaited<ReturnType<typeof resolveClawHubInstallSpecsForUpdateChannel>>
       | undefined;
-    const onFallback = async (message: string) => {
-      await prompter.note(message, t("wizard.plugins.installTitle"));
-    };
     const { attempt: installOutcome, source: installedSource } = await installWithSourceFallback({
       sources,
       install: async (
@@ -868,7 +850,6 @@ export async function ensureOnboardingPluginInstalled(
         if (source.source === "npm") {
           return await install(npmSpecs?.installSpec ?? source.spec);
         }
-        // Reads ClawHub's release tags, so only when ClawHub is the source being tried.
         clawhubSpecs = await resolveClawHubInstallSpecsForUpdateChannel({
           spec: source.spec,
           updateChannel,
@@ -886,11 +867,10 @@ export async function ensureOnboardingPluginInstalled(
             attempt.status === "completed" &&
             !attempt.result.ok &&
             isUnavailableClawHubTarget(attempt.result),
-          onFallback,
         });
       },
       result: (attempt) => (attempt.status === "completed" ? attempt.result : { ok: false }),
-      onFallback,
+      onFallback: (message) => prompter.note(message, t("wizard.plugins.installTitle")),
     });
     if (installOutcome.status === "timed_out") {
       return await reportPluginInstallTimeout(params, installedSource.spec);

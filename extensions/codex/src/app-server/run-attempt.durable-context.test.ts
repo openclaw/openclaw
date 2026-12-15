@@ -294,7 +294,6 @@ it("does not replay covered history on the same thread after local message-tool 
   };
   let closeHostCapabilities = await bindProductionHarnessHostCapabilitiesForTest(params);
   try {
-    // Keep the history timestamps and attempt deadlines on the same controlled clock.
     vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
     const first = runCodexAppServerAttempt(params);
     await first.waitForTurnAccepted();

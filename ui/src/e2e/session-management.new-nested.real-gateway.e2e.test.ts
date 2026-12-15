@@ -112,8 +112,6 @@ suite.define(() => {
         }
         await roster.locator(".sessions-selection__delete").click();
         const confirmation = await waitForConfirmModal(page);
-        // deleteSelected captured its rows before this real owner publication.
-        // Its post-confirmation reference check must still admit the retained row.
         await client.request("sessions.patch", {
           key: retained,
           label: "Retained selection refreshed",
@@ -137,8 +135,6 @@ suite.define(() => {
         await expect.poll(() => checkbox(retained).isChecked()).toBe(true);
         await confirmation.getByRole("button", { name: "Delete", exact: true }).click();
         await expect.poll(() => checkbox(retained).count()).toBe(0);
-        // Pending deletion hides the row before the Gateway commits it.
-        // Await the matching UI response before reading through another client.
         expect(await deleteResponse.promise).toMatchObject({
           ok: true,
           payload: { deleted: true },

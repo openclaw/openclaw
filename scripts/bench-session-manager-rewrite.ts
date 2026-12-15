@@ -10,8 +10,6 @@ import {
 } from "../src/config/sessions/session-accessor.js";
 import { withOpenClawTestState } from "../src/test-utils/openclaw-test-state.js";
 
-// Run on an idle benchmark host; --check enforces the 50 ms main-thread budget.
-// node --import ./scripts/tsx.mjs scripts/bench-session-manager-rewrite.ts --check
 await withOpenClawTestState({ label: "session-rewrite" }, async (state) => {
   const scope = {
     agentId: "main",

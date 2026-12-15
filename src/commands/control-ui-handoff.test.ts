@@ -294,7 +294,6 @@ it.each(["complete", "broken"] as const)(
           const method = String(request.init?.method);
           responses.push(`${method}:${guarded.response.status}`);
           if (method === "GET" && body === "broken") {
-            // Fault the real body only after guarded fetch has delivered its headers.
             (await diagnosticSocket.promise).destroy();
           }
           return {
@@ -320,7 +319,6 @@ it.each(["complete", "broken"] as const)(
         });
         expect(methods).toEqual(["HEAD", "GET"]);
         expect(responses).toEqual(["HEAD:503", "GET:503"]);
-        // Observe release and socket closure before the server fixture teardown.
         expect(releases).toEqual(["GET", "HEAD"]);
       });
     });

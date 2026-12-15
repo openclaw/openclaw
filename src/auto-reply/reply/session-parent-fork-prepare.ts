@@ -32,8 +32,6 @@ export async function prepareReplySessionParentFork(params: {
   };
   const decision = await resolveParentForkDecision(forkParams);
   if (decision.status === "skip") {
-    // The parent branch is too large to inherit usefully. Start fresh and
-    // mark as handled so the thread does not retry this decision every turn.
     params.warn(
       `skipping parent fork (parent too large): parentKey=${params.parentSessionKey} → sessionKey=${params.sessionKey} ` +
         `parentTokens=${decision.parentTokens} maxTokens=${decision.maxTokens}`,

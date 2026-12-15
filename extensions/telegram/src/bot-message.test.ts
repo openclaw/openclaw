@@ -1,4 +1,3 @@
-// Telegram tests cover bot message plugin behavior.
 import { expectDefined } from "@openclaw/normalization-core";
 import { buildChannelInboundEventContext } from "openclaw/plugin-sdk/channel-inbound";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
@@ -411,7 +410,6 @@ describe("telegram bot message processor", () => {
     dispatchTelegramMessage.mockImplementationOnce(async ({ turnAdoptionLifecycle }) => {
       try {
         await turnAdoptionLifecycle.onAdopted();
-        // The core dispatch has returned, but Telegram still owns these awaited phases.
         await cleanup.promise;
         draftCleaned.resolve();
         await fallback.promise;

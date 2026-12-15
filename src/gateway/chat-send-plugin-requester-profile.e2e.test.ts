@@ -35,7 +35,6 @@ import { connectGatewayClient, disconnectGatewayClient } from "./test-helpers.e2
 import { kernelGatewayTestStateOptions } from "./test-helpers.env.js";
 import { buildMockOpenAiResponsesProvider } from "./test-openai-responses-model.js";
 
-// Real WS authentication, agent orchestration and HTTP effects; only model output and room data are fixtures.
 it(
   "attributes the admitted plugin read and unsent draft to the same person after their tab disconnects",
   { timeout: 180_000 },
@@ -66,7 +65,6 @@ it(
           const body = JSON.parse(await readRequestText(request));
           effects.push(body);
           if (url.pathname === "/draft") {
-            // Named unsent mail artifact, not a new state store; no send route exists.
             await fs.writeFile(
               path.join(home.workspaceDir, "room-draft.eml"),
               "X-Unsent: 1\r\nX-Requester: " +

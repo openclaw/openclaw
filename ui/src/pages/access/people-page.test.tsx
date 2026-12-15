@@ -19,7 +19,6 @@ vi.mock("../../components/solid/select-picker.tsx", async () => ({
   Picker: (await import("./role-picker.test-support.tsx")).TestPicker,
 }));
 
-// Signing needs this browser's owner key from IndexedDB; the tests stand in for it.
 // mock-isolation: the owner device key lives in IndexedDB, which these page tests replace with a fixed signer.
 vi.mock("./owner-signing.ts", () => ({
   thisOwnerDevice: vi.fn(async (link: { ownerDevices?: Array<{ devicePub: string }> }) =>
@@ -54,6 +53,7 @@ describe("Access page", () => {
     const container = document.createElement("div");
     document.body.append(container);
     const onCreate = vi.fn(async () => ({
+      inviteId: "invite-friend",
       email: "friend@example.test",
       url: "https://example.test/#synthetic-invite",
       expiresAt: 1_800_600_000,
@@ -338,7 +338,6 @@ describe("Access page", () => {
       container.querySelector('[aria-labelledby="ocid-access-people"] #ocid-nodes'),
     ).toBeNull();
     expect(button(container, "Refresh")).toBeUndefined();
-    // Owner devices live in the account menu, not on the Access page.
     expect(container.textContent).not.toContain("Old laptop");
   });
 
@@ -649,7 +648,6 @@ describe("Access page", () => {
       linked({ invites: [], members: [member], seq: 4 }),
     ]);
     await vi.waitFor(() => expect(button(container, "Remove")?.disabled).toBe(false));
-    // Something else changed the claw after the page read it (seq 4 -> 6).
     request.mockImplementation(async (method: string) =>
       method === "openclawId.people"
         ? { link: linked({ invites: [], members: [member], seq: 6 }).link }
