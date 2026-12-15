@@ -281,10 +281,23 @@ suite.define(() => {
               const rows = [...element.querySelectorAll(".chat-virtual-row")].map((row) =>
                 row.getBoundingClientRect(),
               );
+              const top = viewport.top + topPadding;
+              const firstRowTop = Math.min(...rows.map((row) => row.top));
+              // At the start of a page the history control precedes the virtual rows.
+              const boundary = element.querySelector(".chat-history-boundary");
+              const header = boundary?.checkVisibility({
+                visibilityProperty: true,
+                opacityProperty: true,
+              })
+                ? boundary.getBoundingClientRect()
+                : null;
               frames.push({
                 scrollTop: element.scrollTop,
                 covered:
-                  Math.min(...rows.map((row) => row.top)) <= viewport.top + topPadding + 1 &&
+                  (firstRowTop <= top + 1 ||
+                    (header !== null &&
+                      header.top <= top + 1 &&
+                      header.bottom >= firstRowTop - 1)) &&
                   Math.max(...rows.map((row) => row.bottom)) >= viewport.bottom - bottomPadding - 1,
               });
             }
