@@ -21,7 +21,10 @@ export function workerTaskUnavailableError<Input, Output>(
   task = slot.task,
 ): Error {
   const progressObserved =
-    slot.ready === true || task?.inputConsumed === true || (task?.exchangeSequence ?? 0) > 0;
+    slot.ready === true ||
+    task?.inputConsumed === true ||
+    task?.progressNotified === true ||
+    (task?.exchangeSequence ?? 0) > 0;
   const stage =
     slot.ready === false
       ? "startup"

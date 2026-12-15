@@ -356,38 +356,45 @@ it("keeps queued and reused tasks in their caller context through preparation an
   expect(observed).toHaveLength(18);
 });
 
-it("reports a running task when an ordinary worker acknowledges input before exiting", async () => {
-  const workerPath = path.join(directories.make("worker-acknowledged-exit-"), "worker.mjs");
-  const receipt = new Int32Array(new SharedArrayBuffer(4));
-  fs.writeFileSync(
-    workerPath,
-    `import { parentPort, workerData } from "node:worker_threads";
+it.each(["consumed", "notification"] as const)(
+  "reports a running task when an ordinary worker sends %s before exiting",
+  async (progress) => {
+    const workerPath = path.join(directories.make("worker-acknowledged-exit-"), "worker.mjs");
+    const receipt = new Int32Array(new SharedArrayBuffer(4));
+    fs.writeFileSync(
+      workerPath,
+      `import { parentPort, workerData } from "node:worker_threads";
     parentPort.on("message", ({ taskId }) => {
       if (typeof taskId !== "number") return;
       const receipt = new Int32Array(workerData);
-      parentPort.postMessage({ status: "consumed", taskId, id: 0 });
+      const status = ${JSON.stringify(progress)};
+      parentPort.postMessage(status === "consumed"
+        ? { status, taskId, id: 0 }
+        : { status, taskId, value: "progress" });
       Atomics.wait(receipt, 0, 0);
       process.exit(77);
     });`,
-  );
-  const pool = createPool({
-    workerUrl: pathToFileURL(workerPath),
-    workerOptions: { workerData: receipt.buffer },
-    restartOnError: false,
-  });
-  await expect(
-    pool.run(
-      { label: "acknowledged-exit" },
-      {
-        timeoutMs: 10_000,
-        onInputConsumed() {
-          Atomics.store(receipt, 0, 1);
-          Atomics.notify(receipt, 0);
+    );
+    const pool = createPool({
+      workerUrl: pathToFileURL(workerPath),
+      workerOptions: { workerData: receipt.buffer },
+      restartOnError: false,
+    });
+    const release = () => {
+      Atomics.store(receipt, 0, 1);
+      Atomics.notify(receipt, 0);
+    };
+    await expect(
+      pool.run(
+        { label: "acknowledged-exit" },
+        {
+          timeoutMs: 10_000,
+          ...(progress === "consumed" ? { onInputConsumed: release } : { onNotification: release }),
         },
-      },
-    ),
-  ).rejects.toThrow(/worker exited with code 77.*exchanges=0 stage=running/);
-});
+      ),
+    ).rejects.toThrow(/worker exited with code 77.*exchanges=0 stage=running/);
+  },
+);
 
 it("rejects a clean exit before a response and recovers capacity", async () => {
   const pool = createPool();
