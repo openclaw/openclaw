@@ -5,11 +5,19 @@ import { cronFailureDetailLines } from "./failure-notification-text.js";
 const GENERIC_DETAIL = "Check automation history for details.";
 
 describe("cronFailureDetailLines", () => {
-  it("prefers a classified failure over producer-authored detail", () => {
-    expect(cronFailureDetailLines("timeout", { kind: "command-exit", exitCode: 7 })).toEqual([
-      "The automation ran out of time.",
-    ]);
-  });
+  it.each([
+    ["timeout", { kind: "command-timeout", mode: "wall-clock" }, "The automation ran out of time."],
+    [
+      "server_error",
+      { kind: "script-failure", source: "trigger", code: "runtime_unavailable" },
+      "The model provider reported a service error.",
+    ],
+  ] as const)(
+    "preserves unlabelled classified %s copy with producer detail in a streak",
+    (reason, detail, expected) => {
+      expect(cronFailureDetailLines(reason, detail, true)).toEqual([expected]);
+    },
+  );
 
   it("uses a distinct explanation for each known cause without exposing reason codes", () => {
     const explanations = FAILOVER_REASONS.filter(
@@ -25,7 +33,7 @@ describe("cronFailureDetailLines", () => {
   it.each(["unknown", "unclassified", undefined] as const)(
     "points to automation history when the cause is not known (%s)",
     (reason) => {
-      expect(cronFailureDetailLines(reason)).toEqual([GENERIC_DETAIL]);
+      expect(cronFailureDetailLines(reason, undefined, true)).toEqual([GENERIC_DETAIL]);
     },
   );
 
@@ -53,7 +61,7 @@ describe("cronFailureDetailLines", () => {
       ],
     ],
   ])("renders closed producer detail %#", (detail, expected) => {
-    expect(cronFailureDetailLines(undefined, detail)).toEqual(expected);
+    expect(cronFailureDetailLines(undefined, detail, true)).toEqual(expected);
   });
 
   it("labels script failures by their producer", () => {

@@ -334,7 +334,13 @@ function buildFailureAlertPayload(params: {
               ? "OpenClaw will check again on a later scheduled run."
               : "After restoring the provider, use Run Now or reschedule this automation.",
           ]
-        : cronFailureDetailLines(errorReason, params.failureNotificationDetail);
+        : cronFailureDetailLines(
+            errorReason,
+            params.failureNotificationDetail,
+            params.consecutiveErrors > 1 &&
+              (params.job.payload.kind === "agentTurn" ||
+                params.job.payload.kind === "systemEvent"),
+          );
   const nextRunAtMs = params.job.state.nextRunAtMs;
   const nextRunTimestamp =
     errorReason === "rate_limit" && isJobEnabled(params.job) && nextRunAtMs !== undefined

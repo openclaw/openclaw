@@ -98,6 +98,45 @@ describe("CronService failure alerts", () => {
       }),
   );
 
+  it.each(["announce", "webhook"] as const)(
+    "describes the latest failure in a mixed-cause streak on %s",
+    (mode) =>
+      withAlerts(async ({ cron, addJob, runJob, sendCronFailureAlert }) => {
+        const route =
+          mode === "announce"
+            ? { channel: "matrix", to: "!automation:example.invalid" }
+            : { to: "https://example.invalid/alerts" };
+        const job = await addJob("Mixed report", {
+          delivery: { mode: "none" },
+          failureAlert: { ...route, mode, after: 2 },
+        });
+        await runJob(job, 0, {
+          status: "error",
+          error: "Synthetic billing failure",
+          errorClassification: { kind: "reason", reason: "billing" },
+        });
+        expect(cron.getJob(job.id)?.state.lastErrorReason).toBe("billing");
+        const error = "Synthetic model lookup failure";
+        await runJob(job, 1, {
+          status: "error",
+          error,
+          errorClassification: { kind: "reason", reason: "model_not_found" },
+        });
+        const alert = expectAlertFields(sendCronFailureAlert, { ...route, mode });
+        expect(alert.text).toBe(
+          [
+            'Automation "Mixed report" failed 2 times in a row',
+            ...(mode === "webhook"
+              ? ["Cause: model_not_found", `Last error: ${error}`]
+              : [
+                  "Latest run: OpenClaw couldn’t find the model this automation uses.",
+                  "In Automations, check this automation’s model and choose an available one.",
+                ]),
+          ].join("\n"),
+        );
+      }),
+  );
+
   it.each([
     [true, "This run sent a message to Telegram."],
     [undefined, "OpenClaw couldn't confirm whether a message reached Telegram."],

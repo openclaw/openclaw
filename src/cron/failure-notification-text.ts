@@ -3,7 +3,10 @@ import type { CronFailureNotificationDetail, CronTriggerFailureCode } from "./ty
 
 const GENERIC_FAILURE_DETAIL = "Check automation history for details.";
 
-const CLASSIFIED_FAILURE_DETAIL: Record<FailoverReason, readonly string[]> = {
+const CLASSIFIED_FAILURE_DETAIL: Record<
+  FailoverReason,
+  readonly [cause: string, ...guidance: string[]] | undefined
+> = {
   auth: ["OpenClaw couldn’t sign in to the model provider."],
   auth_permanent: ["The model provider isn’t accepting the saved sign-in."],
   format: ["The model request wasn’t accepted in its current format."],
@@ -31,8 +34,8 @@ const CLASSIFIED_FAILURE_DETAIL: Record<FailoverReason, readonly string[]> = {
   session_expired: ["The model provider’s session is no longer available."],
   empty_response: ["The model returned no content."],
   no_error_details: ["The model request failed without reporting a cause.", GENERIC_FAILURE_DETAIL],
-  unclassified: [GENERIC_FAILURE_DETAIL],
-  unknown: [GENERIC_FAILURE_DETAIL],
+  unclassified: undefined,
+  unknown: undefined,
 };
 
 const AGENT_STALL_RECOVERY_GUIDANCE: Record<string, string[]> = {
@@ -73,9 +76,18 @@ const SCRIPT_FAILURE_COPY = {
 export function cronFailureDetailLines(
   errorReason: FailoverReason | undefined,
   failureNotificationDetail?: CronFailureNotificationDetail,
+  latestRun = false,
 ): readonly string[] {
   if (errorReason) {
-    return CLASSIFIED_FAILURE_DETAIL[errorReason];
+    const detail = CLASSIFIED_FAILURE_DETAIL[errorReason];
+    if (!detail) {
+      return [GENERIC_FAILURE_DETAIL];
+    }
+    if (latestRun && !failureNotificationDetail) {
+      const [cause, ...guidance] = detail;
+      return [`Latest run: ${cause}`, ...guidance];
+    }
+    return detail;
   }
   if (!failureNotificationDetail) {
     return [GENERIC_FAILURE_DETAIL];
