@@ -12,6 +12,7 @@ import {
   issueOwnerKit,
   ownerPublicKey,
   prepareClawBinding,
+  prepareClawReset,
   proveOwnership,
   type Bytes,
   type GrantInventory,
@@ -255,6 +256,7 @@ async function setup(scheduler?: () => CronService | undefined, publication?: Gr
   }
   return {
     local,
+    host,
     prepareUpgrade,
     connection,
     source,
@@ -1289,4 +1291,218 @@ it("recovers an exact Discovery acknowledgment on startup and keeps route and gr
   expect(rotated.route.revision).toBe(2);
   expect(receipts[4]).toBe(proof);
   expect(sent[4]).not.toHaveProperty("receipt");
+});
+
+it("keeps a signed reset closed through interrupted suspension and lost publication until exact readback and fresh enrollment", async ({
+  state,
+}) => {
+  state.applyEnv();
+  const scheduler = createTestGatewayScheduler();
+  let cron = resetCron(state.stateDir, scheduler);
+  let installed = true;
+  try {
+    const signal = new AbortController().signal;
+    let remote: Awaited<ReturnType<GrantPublisher["read"]>> = null;
+    const { source, authority, recovery, open, owner, host, connection } = await setup(
+      () => (installed ? cron : undefined),
+      {
+        inputs: () => ({
+          membershipRevision: 1,
+          inventory: { subjects: [], nodes: [] },
+          members: [],
+          owners: [],
+          nodes: [],
+          serverKey: peer(1),
+        }),
+        sign: async () => {
+          throw new Error("unexpected signer");
+        },
+        read: async () => remote,
+        send: async () => {
+          remote = authority.current()!.client_trust!.delivery!.pending!.target;
+          return remote;
+        },
+      },
+    );
+    await recovery.publish(signal);
+    const initial = authority.current()!.client_trust!;
+    const lineage = scheduleLineageOfBinding(initial.binding);
+    const local = await cron.add(timer);
+    const retired = await addRemote(cron, lineage);
+    await cron.start();
+    const successor = await gatewaySigner();
+    const issued = await issueOwnerKit(
+      { clawId: "claw", generation: "g2", accountId: "owner" },
+      await gatewayKeyId(successor.publicKey),
+      nativeRecoveryMlDsa87,
+    );
+    const fresh = await provision("owner", 2, issued.context.rootPin, issued.kit);
+    const publisher = source.publication!;
+    publisher.sign = async (_, bytes) => base64urlToBytes(await successor.sign(bytes));
+    let approved = "";
+    let saved = false;
+    let account = true;
+    let custody = true;
+    let outcome: Awaited<
+      ReturnType<NonNullable<ClientRecoveryTrustSource["resetOwner"]>["readOutcome"]>
+    > = null;
+    const publishIfApproved = vi.fn<
+      NonNullable<ClientRecoveryTrustSource["resetOwner"]>["publishIfApproved"]
+    >(async (record) => {
+      const stored = (await readStoredClaw())!.client_trust!;
+      expect(stored.pendingReset?.suspension?.stopRequested).toBe(0);
+      expect(JSON.stringify(record)).not.toContain(fresh.registration.recoveryKey);
+      expect(JSON.stringify(record)).not.toContain(fresh.kit);
+      const plan = await prepareClawReset(record.request);
+      const proof = await plan.prepareProof(record.evidence, nativeMlDsa87);
+      const verified = await proof.verify(record.proof);
+      if (!verified) {
+        throw new Error("unverified");
+      }
+      remote = {
+        checkpoint: verified.checkpoint,
+        route: verified.route,
+        serverKey: verified.serverKey,
+      };
+      outcome = {
+        operationId: record.request.operationId,
+        resetDigest: proof.resetDigest,
+        head: remote,
+      };
+      throw new Error("lost reset acknowledgment");
+    });
+    source.resetOwner = {
+      inputs: () => ({
+        replacement: {
+          generation: "g2",
+          rootPin: issued.context.rootPin,
+          ownerKey: issued.publicKey,
+          gatewayKey: successor.publicKey,
+          recoveryKey: fresh.registration.recoveryKey,
+          grantId: fresh.grant.grantId,
+          scopeDigest: fresh.grant.scopeDigest,
+        },
+        audience: "gateway.local",
+        serverKey: peer(2),
+        inviteIds: ["invite"],
+        approvalIds: [],
+        sessionIds: [],
+      }),
+      directLocalOwner: () => true,
+      verifiesPublishedListing: (_, head) => head === initial.delivery?.accepted,
+      confirmsImpact: (plan) => plan.resetDigest === approved,
+      acknowledgesSavedKit: () => saved,
+      approvesAccount: () => account,
+      verifiesSameHostAndFreshKeys: () => custody,
+      readOutcome: async () => outcome,
+      publishIfApproved,
+    };
+    async function prepare() {
+      const approval = await recovery.prepareReset("local_operator");
+      if (!approval) {
+        throw new Error("missing plan");
+      }
+      const plan = await prepareClawReset(approval.request);
+      const proof = await plan.prepareProof(approval.evidence, nativeMlDsa87);
+      const text = canonicalize({
+        binding: plan.binding,
+        owner: await proveOwnership(issued.kit, proof.owner, nativeRecoveryMlDsa87),
+        gateway: await successor.sign(proof.gateway),
+        currentGateway: await host.sign(proof.currentGateway),
+      });
+      return { approval, commit: () => recovery.commitReset({ proof: text, signal }) };
+    }
+    expect(await recovery.prepareReset("tunnel")).toBeNull();
+    const canceled = await prepare();
+    recovery.cancelReset(canceled.approval.request.operationId);
+    expect(await canceled.commit()).toBe(false);
+    const attempt = await prepare();
+    expect(attempt.approval.impact.affected.map((job) => job.id)).toEqual([retired.id]);
+    await expect(attempt.commit()).rejects.toThrow(/approval/);
+    expect(await attempt.commit()).toBe(false);
+    async function consent() {
+      const proposal = await prepare();
+      approved = proposal.approval.resetDigest;
+      return proposal;
+    }
+    await expect((await consent()).commit()).rejects.toThrow(/approval/);
+    saved = true;
+    account = false;
+    await expect((await consent()).commit()).rejects.toThrow(/approval/);
+    account = true;
+    custody = false;
+    await expect((await consent()).commit()).rejects.toThrow(/approval/);
+    custody = true;
+    remote = null;
+    await expect((await consent()).commit()).rejects.toThrow(/predecessor/);
+    remote = initial.delivery!.accepted;
+    const stale = await consent();
+    await cron.remove(retired.id);
+    const other = await addRemote(cron, lineage);
+    await expect(stale.commit()).rejects.toThrow(/approval/);
+    expect(await stale.commit()).toBe(false);
+    expect(authority.current()?.client_trust).toBe(initial);
+    const confirmed = await consent();
+    const admission = sqliteWorkerOwnerProbe.admission(workerAdmission, (request, grant, admit) => {
+      if (request.stage === "commit" && recovery.status()?.pendingResetOperationId) {
+        installed = false;
+      }
+      return admit(request, grant);
+    });
+    try {
+      await expect(confirmed.commit()).rejects.toThrow(/scheduler changed/);
+    } finally {
+      admission.mockRestore();
+    }
+    expect(JSON.stringify(await readStoredClaw())).not.toContain(issued.kit);
+    expect(JSON.stringify(await readStoredClaw())).not.toContain(owner.kit);
+    cron.stop();
+    await cron.waitForIdle();
+    await closeOpenClawStateDatabaseAsync();
+    installed = true;
+    const reopened = (await open()).clientRecovery;
+    cron = resetCron(state.stateDir, scheduler, reopened.resumeSuspension);
+    await cron.start();
+    expect((await cron.readJob(other.id))?.enabled).toBe(false);
+    expect((await cron.readJob(local.id))?.enabled).toBe(true);
+    source.publishedReset = () => true;
+    expect(await reopened.confirmPublication()).toBe(false);
+    const { signer } = await createBrowserDevice(nativeMlDsa87);
+    expect(await reopened.prepare(connection, signer.keys)).toBeNull();
+    await expect(reopened.publish(signal)).rejects.toThrow();
+    expect(publishIfApproved).not.toHaveBeenCalled();
+    outcome = "unapplied";
+    await expect(reopened.publish(signal)).rejects.toThrow(/lost reset acknowledgment/);
+    await closeOpenClawStateDatabaseAsync();
+    const final = (await open()).clientRecovery;
+    const target = (await readStoredClaw())!.client_trust!.delivery!.pending!.target;
+    const exact = {
+      operationId: confirmed.approval.request.operationId,
+      resetDigest: approved,
+      head: target,
+    };
+    outcome = { ...exact, resetDigest: digest(99) };
+    await expect(final.publish(signal)).rejects.toThrow();
+    expect(await final.prepare(connection, signer.keys)).toBeNull();
+    outcome = exact;
+    await expect(final.publish(signal)).resolves.toMatchObject({ state: "published" });
+    expect(publishIfApproved).toHaveBeenCalledTimes(1);
+    expect(final.status()?.pendingResetOperationId).toBeUndefined();
+    fresh.registration.bindingDigest = target.checkpoint.bindingDigest;
+    Object.assign(owner, fresh);
+    const request = await final.prepare(connection, signer.keys);
+    if (!request) {
+      throw new Error("expected fresh enrollment");
+    }
+    const enrollment = await proveClientRecoveryEnrollment(
+      issued.kit,
+      await clientRecoveryEnrollmentForRequest(request),
+      signer,
+      nativeRecoveryMlDsa87,
+    );
+    expect(await final.complete(connection, request.operationId, enrollment)).toBe(true);
+  } finally {
+    cron.stop();
+    await cron.waitForIdle();
+  }
 });
