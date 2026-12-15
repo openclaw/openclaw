@@ -30,15 +30,16 @@ const CLAUDE_NON_NATIVE_AUTH_ENV_KEYS = [
   "CLAUDE_CODE_USE_BEDROCK",
   "CLAUDE_CODE_USE_VERTEX",
   "CLAUDE_CODE_USE_FOUNDRY",
+  "ANTHROPIC_UNIX_SOCKET",
+] as const;
+// Provider selectors and proxy routes that can make a launch answer with another credential. Only
+// the launch check reads these; history attestation keeps its established list so existing
+// session history boundaries are not rewritten.
+const CLAUDE_LAUNCH_ROUTE_ENV_KEYS = [
+  ...CLAUDE_NON_NATIVE_AUTH_ENV_KEYS,
   "CLAUDE_CODE_USE_ANTHROPIC_AWS",
   "CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD",
   "CLAUDE_CODE_USE_MANTLE",
-  "ANTHROPIC_UNIX_SOCKET",
-] as const;
-// A proxy or gateway behind these can answer with its own credential, so the launch check, unlike
-// history attestation, does not attribute such a launch to the native login.
-const CLAUDE_LAUNCH_ROUTE_ENV_KEYS = [
-  ...CLAUDE_NON_NATIVE_AUTH_ENV_KEYS,
   "ANTHROPIC_BASE_URL",
   "ANTHROPIC_CUSTOM_HEADERS",
 ] as const;

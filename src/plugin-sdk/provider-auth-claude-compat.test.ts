@@ -240,6 +240,19 @@ describe("attestClaudeNativeLoginOwner", () => {
       expect(await attest({ platform: "linux", env })).toBeUndefined();
     });
 
+    it.each([
+      "CLAUDE_CODE_USE_ANTHROPIC_AWS",
+      "CLAUDE_CODE_USE_MANTLE",
+      "CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD",
+      "ANTHROPIC_BASE_URL",
+      "ANTHROPIC_CUSTOM_HEADERS",
+    ])("keeps the attested owner, as before, with the launch-only route %s", async (key) => {
+      const { configDir, env } = configLogin();
+      expect(await attest({ platform: "linux", env: { ...env, [key]: "1" } })).toBe("uuid:uuid-a");
+      writeJson(path.join(configDir, "settings.json"), { env: { [key]: "1" } });
+      expect(await attest({ platform: "linux", env })).toBe("uuid:uuid-a");
+    });
+
     it("has no owner when Claude's managed settings or a drop-in select another login", async () => {
       const { env } = configLogin();
       const options = { platform: "linux" as const, env };
