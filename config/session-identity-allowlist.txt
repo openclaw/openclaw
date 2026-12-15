@@ -501,7 +501,7 @@ src/agents/tools/message-tool-decision.ts	1
 src/agents/tools/message-tool-execution.ts	3
 src/agents/tools/message-tool-turn-authority.ts	1
 src/agents/tools/presence-tool-authority.ts	2
-src/agents/tools/scoped-session-access.ts	8
+src/agents/tools/scoped-session-access.ts	6
 src/agents/tools/session-portal-target.ts	13
 src/agents/tools/session-status-model.ts	2
 src/agents/tools/session-status-tool.ts	4

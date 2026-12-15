@@ -10,6 +10,7 @@ import type {
 } from "../../agents/embedded-agent-runner/result.types.js";
 import type { FailoverReason } from "../../agents/failover/signal.js";
 import type { ModelRef } from "../../agents/model-ref-shared.js";
+import type { RequesterOrigin } from "../../agents/requester-origin.js";
 import type { ResolvedToolPromptFinalizer } from "../../agents/resolved-tool-prompt.types.js";
 import type { FollowupExecWake } from "../../agents/subagents/completion/session-followup-completion.types.js";
 import type { SessionEntryCreationOperation } from "../../config/sessions/session-accessor.sqlite-entry-cache.types.js";
@@ -204,6 +205,8 @@ export type SessionEventExecution = {
   requiredQueuedStartScope?: SessionEventTarget["requiredQueuedStartScope"];
   scheduledOrigin?: true;
   producingRunModel?: ModelRef;
+  requesterOrigin?: RequesterOrigin;
+  requesterSteerEligible?: true;
   pinnedWidgetAuthoring?: true;
   prepareInput?: (
     recorder: UserTurnTranscriptRecorder,
