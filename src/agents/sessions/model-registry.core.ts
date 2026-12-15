@@ -1,6 +1,9 @@
 import { existsSync, readFileSync } from "node:fs";
 import { dirname } from "node:path";
-import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
+import {
+  findNormalizedProviderValue,
+  normalizeProviderId,
+} from "@openclaw/model-catalog-core/provider-id";
 import { projectConfigOntoRuntimeSourceSnapshot } from "../../config/runtime-source-projection.js";
 import type { ModelProviderConfig } from "../../config/types.models.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
@@ -394,9 +397,8 @@ export class ModelRegistry {
       const source = providers[providerId];
       const inherited = source && captureProviderSource(source, "composed");
       const accepted = new Map(inherited?.models?.map((model) => [model.id, model]));
-      const apiChanged = configured.api && inherited?.api && configured.api !== inherited.api;
       const providerRoute =
-        apiChanged || customResult.providers[providerId]?.auth === "none" ? configured : undefined;
+        customResult.providers[providerId]?.auth === "none" ? configured : undefined;
       const current: RegistryProviderSources[string] = {
         api: configured.api ?? inherited?.api,
         baseUrl: configured.baseUrl,
@@ -555,6 +557,12 @@ export class ModelRegistry {
       for (const [providerName, providerConfig] of Object.entries(providers)) {
         if (generated && this.excludeGeneratedProviderIds.has(normalizeProviderId(providerName))) {
           continue;
+        }
+        if (generated && providerConfig.api && providerConfig.models?.length) {
+          const current = findNormalizedProviderValue(this.config?.models?.providers, providerName);
+          if (current?.api && current.api !== providerConfig.api) {
+            providerConfig.models = providerConfig.models.filter((model) => model.api);
+          }
         }
         if (!generated && (providerConfig.models ?? []).length > 0) {
           this.storeProviderRequestConfig(providerName, providerConfig);

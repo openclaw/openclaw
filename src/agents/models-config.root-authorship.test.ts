@@ -252,23 +252,28 @@ it.each([native.api, undefined])("keeps unselected models with provider API %s",
   expect(cached.models[0].api ?? cached.api).toBe(native.api);
 });
 
+function readFixture(fixture: ModelProviderConfig) {
+  const pluginCatalogs = loadPersistedPluginModelCatalogsReadOnly(agentDir);
+  const registry = ModelRegistry.fromCapturedSources(AuthStorage.inMemory(), rootPath, {
+    config: configForProviders({ fixture, custom: manualProvider }),
+    modelsJsonContents: null,
+    pluginCatalogs,
+    pluginMetadataSnapshot: metadata,
+  });
+  expect(registry.getError()).toBeUndefined();
+  return { registry, saved: pluginCatalogs[0] };
+}
+
 async function publishFixture(fixture: ModelProviderConfig, selected: string) {
   const config = configForProviders({ fixture, custom: manualProvider });
   await captureProviderCatalogExpiries(() => ensureModels(config, agentDir, context()), {
     refresh: true,
     providerIds: [selected],
   });
-  const [saved] = loadPersistedPluginModelCatalogsReadOnly(agentDir);
+  const { registry, saved } = readFixture(fixture);
   assert(saved);
   const stored: ModelProviderConfig = JSON.parse(saved.contents).providers.fixture;
   expect(stored.api).toBe(fixture.api ?? native.api);
-  const registry = ModelRegistry.fromCapturedSources(AuthStorage.inMemory(), rootPath, {
-    config,
-    modelsJsonContents: null,
-    pluginCatalogs: [saved],
-    pluginMetadataSnapshot: metadata,
-  });
-  expect(registry.getError()).toBeUndefined();
   for (const model of stored.models) {
     expect(registry.find("fixture", model.id)).toMatchObject({
       api: model.api ?? stored.api,
@@ -280,11 +285,12 @@ async function publishFixture(fixture: ModelProviderConfig, selected: string) {
 }
 
 it("applies config edits without losing unrelated discovery on scoped refresh", async () => {
-  const discovered = modelDefinition("discovered", {
+  const route = {
     api: "openai-responses",
     baseUrl: "https://model.example/v1",
     contextWindow: 98_304,
-  });
+  } as const;
+  const discovered = modelDefinition("discovered", route);
   const removed = modelDefinition("removed");
   const added = modelDefinition("added");
   const publish = async (models: ModelProviderConfig["models"], selected: string) => {
@@ -299,7 +305,9 @@ it("applies config edits without losing unrelated discovery on scoped refresh", 
   const renamed = modelDefinition(discovered.id, { name: "Renamed" });
   expect(await publish([], "custom")).toEqual(["discovered"]);
   for (const api of [native.api, "anthropic-messages"] as const) {
-    const stored = await publishFixture({ ...native, api, models: [renamed, added] }, "custom");
+    const fixture = { ...native, api, models: [renamed, added] };
+    expect(readFixture(fixture).registry.find("fixture", discovered.id)).toMatchObject(route);
+    const stored = await publishFixture(fixture, "custom");
     expect(stored.models.find((row) => row.id === discovered.id)).toMatchObject({
       ...discovered,
       name: renamed.name,
@@ -307,6 +315,12 @@ it("applies config edits without losing unrelated discovery on scoped refresh", 
     const restored = await publishFixture({ ...native, api, models: [] }, "custom");
     expect(restored.models).toMatchObject([discovered]);
   }
+  const redirected = { ...renamed, baseUrl: "https://other.example/v1" };
+  const edited = await publishFixture({ ...native, models: [redirected] }, "custom");
+  expect(edited.models[0]).not.toHaveProperty("contextWindow");
+  const original = { ...native, models: [] };
+  expect(readFixture(original).registry.find("fixture", discovered.id)).toMatchObject(route);
+  expect((await publishFixture(original, "custom")).models).toMatchObject([discovered]);
 });
 
 it("reapplies current overrides to the original plugin row across scoped refreshes", async () => {
@@ -318,7 +332,11 @@ it("reapplies current overrides to the original plugin row across scoped refresh
     return provider.models.find((row) => row.id === listed.id);
   };
   const unnamed = modelDefinition("native-model", { name: "" });
-  discoverProviders.mockResolvedValue([discovery({ ...native, models: [listed, unnamed] })]);
+  const inherited = { ...listed, id: "inherited", baseUrl: "https://model.example/v1" };
+  const unconfigured = modelDefinition("unconfigured");
+  discoverProviders.mockResolvedValue([
+    discovery({ ...native, models: [listed, unnamed, inherited, unconfigured] }),
+  ]);
   expect(await publish("fixture", pinned)).toMatchObject(pinned);
   discoverProviders.mockResolvedValue([]);
   expect(await publish("custom", pinned)).toMatchObject(pinned);
@@ -334,10 +352,29 @@ it("reapplies current overrides to the original plugin row across scoped refresh
   const changed: ModelProviderConfig = {
     ...native,
     api: "openai-responses",
-    models: [...native.models, modelDefinition("shared")],
+    models: [...native.models, modelDefinition("shared"), modelDefinition(inherited.id)],
   };
+  expect(readFixture(native).registry.find("fixture", unconfigured.id)?.api).toBe(native.api);
+  const { registry } = readFixture(changed);
+  expect(registry.find("fixture", unconfigured.id)).toBeUndefined();
+  for (const id of [listed.id, inherited.id]) {
+    expect(registry.find("fixture", id)).toMatchObject({
+      api: changed.api,
+      baseUrl: changed.baseUrl,
+      contextWindow: 128_000,
+    });
+  }
+  const temporary = { ...pinned, api: native.api };
+  const withPin = { ...changed, models: [...native.models, temporary] };
+  const edited = await publishFixture(withPin, "custom");
+  expect(edited.models.find((row) => row.id === listed.id)).toMatchObject(temporary);
+  expect(readFixture(changed).registry.find("fixture", listed.id)).toMatchObject({
+    api: changed.api,
+    contextWindow: 128_000,
+  });
   for (let pass = 0; pass < 2; pass++) {
     const stored = await publishFixture(changed, "custom");
+    expect(ids(stored)).not.toContain(unconfigured.id);
     expect(stored.models.find((row) => row.id === listed.id)).not.toHaveProperty("contextWindow");
   }
 });

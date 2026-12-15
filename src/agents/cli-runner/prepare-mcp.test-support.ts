@@ -549,6 +549,7 @@ export function registerCliMcpPreparationTests({
       admittedRunContext: params.admittedRunContext,
       toolPolicyConfig: {},
       sessionEventSourcePolicy: { toolsAllow: undefined, settings },
+      sessionEventSteerEligible: true,
       messageActionTurnCapability,
       bindQuestionAnswerAuthority: expect.any(Function),
       toolAuth: {
@@ -629,6 +630,48 @@ export function registerCliMcpPreparationTests({
       );
       if (!managed) {
         expect(context.params.cliToolAvailability?.native).toEqual([]);
+      }
+    },
+  );
+
+  it.each<[name: string, eligible: boolean, overrides?: McpRunOverrides]>([
+    ["ordinary", true],
+    ["wildcard tools", true, { toolsAllow: ["*"] }],
+    ["exact tools", false, { toolsAllow: ["message"] }],
+  ])(
+    "carries host-owned wake steering eligibility into the MCP grant for %s",
+    async (_name, eligible, overrides = {}) => {
+      const projectTools = () => ({
+        agentId: "main",
+        tools: [createCliMcpTool("message", "Message", "Send a message")],
+      });
+      const { mint } = mockCliMcpPreparation({
+        resolveMcpLoopbackScopedTools: projectTools,
+        resolveMcpLoopbackPolicyTools: projectTools,
+      });
+      setRawCliBackendForPrepareTest({
+        id: "managed-cli",
+        pluginId: "managed-plugin",
+        bundleMcp: true,
+        bundleMcpMode: "claude-config-file",
+        nativeToolMode: "selectable",
+        hostOwnedTools: ["exec", "process"],
+        toolAvailabilityEnforcement: "execution-args",
+        resolveExecutionArgs: ({ baseArgs }) => baseArgs,
+        config: createJsonlStdinBackendConfig("managed-cli"),
+      });
+      await getFixture().prepare({
+        provider: "managed-cli",
+        agentId: "main",
+        ...overrides,
+        config: { ...createConfig(), ...overrides.config },
+      });
+      expect(mint).toHaveBeenCalledTimes(1);
+      const mintArgs = mint.mock.calls[0]?.[0];
+      if (eligible) {
+        expect(mintArgs).toHaveProperty("sessionEventSteerEligible", true);
+      } else {
+        expect(mintArgs).not.toHaveProperty("sessionEventSteerEligible");
       }
     },
   );
