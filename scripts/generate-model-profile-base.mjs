@@ -71,6 +71,7 @@ const profileSources = /** @type {const} */ ([
     { provider: "deepseek", model: "deepseek-v4-flash" },
   ],
   ["QWEN_38_FLASH", "extensions/qwen/model-profiles/qwen-3-8-flash.yml"],
+  ["VLLM_NEMOTRON_3_SUPER", "extensions/vllm/model-profiles/nemotron-3-super.yml"],
   [
     "XAI_REALTIME_CONVERSATION",
     "extensions/xai/model-profiles/realtime-conversation.yml",
@@ -89,6 +90,7 @@ const profileSources = /** @type {const} */ ([
     { provider: "inworld", task: "speech-synthesis" },
   ],
   ["QWEN_TOKEN_PLAN_GLM_5", "extensions/qwen/model-profiles/token-plan-glm-5.yml"],
+  ["QWEN_TOKEN_PLAN_GLM_5_2", "extensions/qwen/model-profiles/token-plan-glm-5-2.yml"],
   ["QWEN_TOKEN_PLAN_QWEN_38_FLASH", "extensions/qwen/model-profiles/token-plan-qwen-3-8-flash.yml"],
   ["META_MUSE_SPARK_1_3", "extensions/meta/model-profiles/muse-spark-1.3.yml"],
 ]);
