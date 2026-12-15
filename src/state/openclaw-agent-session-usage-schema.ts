@@ -54,17 +54,24 @@ export function decodeSessionNodeUsageFacts(
 }
 
 export function sessionNodeUsageFactsQuery(sessionIds: "history" | readonly string[]) {
-  const sessionId = sql`facts ->> ${`$[${SESSION_NODE_USAGE_FACT_FIELDS.indexOf("sessionId")}]`}`;
-  const where =
+  const [sessionId, rows, where] =
     sessionIds === "history"
-      ? sql`json_type(facts, ${`$[${SESSION_NODE_USAGE_FACT_FIELDS.indexOf("usageFamilySessionIds")}]`}) = 'array'`
-      : sql`${sessionId} IN ${sqliteStringSet(sessionIds)}`;
+      ? [
+          sql`NULL`,
+          sql`session_nodes`,
+          sql`json_type(facts, ${`$[${SESSION_NODE_USAGE_FACT_FIELDS.indexOf("usageFamilySessionIds")}]`}) = 'array'`,
+        ]
+      : [
+          sql`current_session_id`,
+          sql`session_nodes WHERE current_session_id IN ${sqliteStringSet(sessionIds)}`,
+          sql`facts IS NOT NULL`,
+        ];
   return /* kysely-allow-raw: the indexed facts expression is a schema constant. */ sql<{
     session_key: string;
     session_id: string | null;
     facts: string;
-  }>`SELECT session_key, ${sessionId} AS session_id, facts
-    FROM (SELECT session_key, ${SESSION_NODE_USAGE_FACTS} AS facts FROM session_nodes)
+  }>`SELECT session_key, session_id, facts
+    FROM (SELECT session_key, ${sessionId} AS session_id, ${SESSION_NODE_USAGE_FACTS} AS facts FROM ${rows})
     WHERE ${where}`;
 }
 
