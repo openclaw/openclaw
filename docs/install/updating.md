@@ -134,7 +134,12 @@ not a current health check.
 
 An update requested in a chat can send one completion notice when the successor
 Gateway is ready. A run that finishes while the Gateway watches it can also send
-its completion notice. Startup does not send notices for older finished runs.
+its completion notice. Startup does not send notices for older finished runs. The
+notice gives the outcome. It includes a link only when more details are useful
+and the app has a usable address. Clean successes omit the link. In external
+channels, it reads **Open Updates**; in Control UI Chat, it points to
+**Settings → Updates**. Run `openclaw update status` on the Gateway host for
+terminal diagnostics.
 If no route is available, the result remains in `openclaw update status` and the
 Control UI; no notice retry is added.
 
