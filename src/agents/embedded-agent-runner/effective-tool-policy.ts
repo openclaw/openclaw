@@ -11,7 +11,7 @@ import {
   createDelegatedToolExecutionAssertion,
   resolveConversationToolPolicies,
 } from "../conversation-tool-policy-pipeline.js";
-import { holdParticipationTool } from "../participation-ceiling.js";
+import { holdParticipationTool } from "../participation-access-hold.js";
 import { buildDeclaredToolAllowlistContext } from "../tool-policy-declared-context.js";
 import { applyToolPolicyPipeline, type ToolPolicyFilterEvent } from "../tool-policy-pipeline.js";
 import { collectExplicitDenylist } from "../tool-policy.js";

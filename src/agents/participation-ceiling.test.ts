@@ -30,6 +30,7 @@ import { resolveExecDefaults } from "./exec-defaults.js";
 import { gateBoundTool } from "./harness/host-bound-tool.js";
 import { resolveExecToolConfig } from "./lazy-exec-tool.js";
 import { createRequesterYieldCallback } from "./openclaw-tools.requester-yield.js";
+import { holdParticipationTool, rebindHeldParticipationTool } from "./participation-access-hold.js";
 import {
   createParticipationToolGate,
   DEFAULT_PARTICIPATION_TOOLS,
@@ -40,8 +41,6 @@ import {
   intersectParticipationCeilings,
   resolveParticipationTools,
   type ParticipationCeiling,
-  holdParticipationTool,
-  rebindHeldParticipationTool,
 } from "./participation-ceiling.js";
 import {
   createParticipationTestAuthority,

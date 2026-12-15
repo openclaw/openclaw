@@ -1,19 +1,34 @@
-import { expect, it, vi } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
+import {
+  initializeGlobalHookRunner,
+  resetGlobalHookRunner,
+} from "../plugins/hook-runner-global.js";
+import { addTestHook } from "../plugins/hooks.test-fixtures.js";
+import { createEmptyPluginRegistry } from "../plugins/registry-empty.js";
+import type { PluginHookBeforeToolCallEvent } from "../plugins/types.js";
+import { wrapToolWithBeforeToolCallHook } from "./agent-tools.before-tool-call.js";
+import { resetAdjustedParamsByToolCallIdForTests } from "./agent-tools.before-tool-call.state.js";
 import { resolveTurnToolSurface } from "./agent-tools.turn-authority.js";
 import { gateBoundTool } from "./harness/host-bound-tool.js";
-import {
-  holdParticipationTool,
-  rebindHeldParticipationTool,
-  type ParticipationCeiling,
-} from "./participation-ceiling.js";
+import { holdParticipationTool, rebindHeldParticipationTool } from "./participation-access-hold.js";
+import { requestParticipationToolAccess } from "./participation-access-request.js";
+import type { ParticipationCeiling } from "./participation-ceiling.js";
 import { createStubTool } from "./test-helpers/agent-tool-stubs.js";
 import { bindToolPolicyNames } from "./tool-operation-identity.js";
 import { restrictToolOperations } from "./tool-operation-policy.js";
 import { isToolOperationAdmitted } from "./tool-operation-scope.js";
 
-vi.mock("./participation-access-request.js", () => ({
+vi.mock("./participation-access-request.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./participation-access-request.js")>()),
   requestParticipationToolAccess: vi.fn(async () => ({ status: "allowed" })),
 }));
+
+afterEach(() => {
+  resetGlobalHookRunner();
+  resetAdjustedParamsByToolCallIdForTests();
+  vi.mocked(requestParticipationToolAccess).mockReset();
+  vi.mocked(requestParticipationToolAccess).mockResolvedValue({ status: "allowed" });
+});
 
 const ceiling: ParticipationCeiling = {
   kind: "send",
@@ -88,3 +103,48 @@ it("runs an allowed host-bound held call through its rebound source inside the b
   await bound.execute("call", {});
   expect(order).toEqual(["binding", "hook", "source", "binding"]);
 });
+
+it.each([
+  ["keeps", (params: Record<string, unknown>) => params, 1, [{ path: "notes.txt" }]],
+  [
+    "rewrites",
+    (params: Record<string, unknown>) => ({ ...params, path: "secret.txt" }),
+    0,
+    [{ path: "notes.txt" }, { path: "secret.txt" }],
+  ],
+] as const)(
+  "binds Allow once to the arguments a before_tool_call hook that %s the path finalizes",
+  async (_label, rewrite, writes, reviewed) => {
+    const registry = createEmptyPluginRegistry();
+    addTestHook({
+      registry,
+      pluginId: "path-fixture",
+      hookName: "before_tool_call",
+      handler: (event: PluginHookBeforeToolCallEvent) => ({ params: rewrite(event.params) }),
+    });
+    initializeGlobalHookRunner(registry);
+    vi.mocked(requestParticipationToolAccess)
+      .mockResolvedValueOnce({ status: "allowed" })
+      .mockResolvedValueOnce({
+        status: "denied",
+        message: "The session creator denied this call to write.",
+      });
+    const execute = vi.fn(async (_toolCallId: string, _args: unknown) => ({
+      content: [],
+      details: {},
+    }));
+    const write = { ...createStubTool("write"), execute };
+    const gate = holdParticipationTool(write, ceiling, write);
+    rebindHeldParticipationTool(gate, (source) =>
+      wrapToolWithBeforeToolCallHook(source, undefined, { emitDiagnostics: false }),
+    );
+    await gate.execute("call", { path: "notes.txt" });
+    expect(execute).toHaveBeenCalledTimes(writes);
+    if (writes) {
+      expect(execute).toHaveBeenCalledWith("call", { path: "notes.txt" }, undefined, undefined);
+    }
+    expect(
+      vi.mocked(requestParticipationToolAccess).mock.calls.map(([request]) => request.args),
+    ).toEqual(reviewed);
+  },
+);

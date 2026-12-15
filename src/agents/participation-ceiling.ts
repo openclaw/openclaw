@@ -5,7 +5,11 @@ import {
 } from "../config/sessions/session-participation-source.js";
 import { intersectExecPolicyCeilings, type ExecPolicyCeiling } from "../infra/exec-policy.js";
 import { DEFAULT_PARTICIPATION_TOOLS } from "../shared/participation-tools.js";
-import { gateAgentToolExecution, type HeldAgentToolCall } from "./agent-tool-availability.js";
+import {
+  gateAgentToolExecution,
+  type GatedToolResult,
+  type HeldAgentToolCall,
+} from "./agent-tool-availability.js";
 import { AgentHarnessPreflightError } from "./harness/errors.js";
 import { intersectSessionPermissionModes } from "./session-permission-mode.js";
 import { readToolExecutionRefusal } from "./tool-effect-receipt.js";
@@ -125,89 +129,23 @@ function formatParticipationToolRefusal(refusal: ParticipationToolRefusal): stri
     : `${refusal.tool} is outside this participant's access to the session. The session creator can grant it; until then, do not retry ${refusal.tool}. Tell the participant what you would use it for.`;
 }
 
-const heldParticipationCalls = new WeakMap<object, { source: AnyAgentTool; run: AnyAgentTool }>();
-
 export function isParticipationGatedTool(tool: { execute: object }): boolean {
   return readToolExecutionRefusal(tool.execute)?.cause === "participation";
-}
-
-function createParticipationGate<T extends AnyAgentTool>(
-  listed: T,
-  ceiling: ParticipationCeiling,
-  admitted?: AnyAgentTool,
-): T {
-  const refusal = resolveParticipationToolRefusal(ceiling, listed.name);
-  const held =
-    admitted && refusal.status === "requestable" ? { source: admitted, run: admitted } : undefined;
-  const gated = gateAgentToolExecution(
-    listed,
-    formatParticipationToolRefusal(refusal),
-    { participation: refusal },
-    "participation",
-    held ? (call) => holdParticipationToolCall(held.run, refusal, call) : undefined,
-  );
-  const heldRefusal = held && readToolExecutionRefusal(gated.execute)?.held;
-  if (held && heldRefusal) {
-    heldParticipationCalls.set(heldRefusal, held);
-  }
-  return gated;
-}
-
-async function holdParticipationToolCall(
-  run: AnyAgentTool,
-  refusal: ParticipationToolRefusal,
-  call: HeldAgentToolCall,
-) {
-  const { requestParticipationToolAccess } = await import("./participation-access-request.js");
-  const outcome = await requestParticipationToolAccess({
-    refusal,
-    toolCallId: call.toolCallId,
-    args: call.params,
-    signal: call.signal,
-  });
-  if (!outcome) {
-    return call.refuse();
-  }
-  if (outcome.status !== "allowed") {
-    return call.refuse(outcome.message, {
-      participation: {
-        ...refusal,
-        access: outcome.status,
-        ...(outcome.approvalId ? { approvalId: outcome.approvalId } : {}),
-      },
-    });
-  }
-  call.signal?.throwIfAborted();
-  const args = run.prepareArguments ? run.prepareArguments(call.params) : call.params;
-  return await run.execute(call.toolCallId, args, call.signal, call.onUpdate);
 }
 
 export function gateParticipationTool<T extends AnyAgentTool>(
   tool: T,
   ceiling: ParticipationCeiling,
+  hold?: (refusal: ParticipationToolRefusal, call: HeldAgentToolCall) => Promise<GatedToolResult>,
 ): T {
-  return createParticipationGate(tool, ceiling);
-}
-
-export function holdParticipationTool<T extends AnyAgentTool>(
-  tool: T,
-  ceiling: ParticipationCeiling,
-  admitted: AnyAgentTool,
-): T {
-  return createParticipationGate(tool, ceiling, admitted);
-}
-
-export function rebindHeldParticipationTool(
-  gate: AnyAgentTool,
-  wrap: (source: AnyAgentTool) => AnyAgentTool,
-): boolean {
-  const heldRefusal = readToolExecutionRefusal(gate.execute)?.held;
-  const held = heldRefusal && heldParticipationCalls.get(heldRefusal);
-  if (!held) {
-    return false;
-  }
-  held.run = wrap(held.source);
-  return true;
+  const refusal = resolveParticipationToolRefusal(ceiling, tool.name);
+  return gateAgentToolExecution(
+    tool,
+    formatParticipationToolRefusal(refusal),
+    { participation: refusal },
+    "participation",
+    hold && refusal.status === "requestable" ? (call) => hold(refusal, call) : undefined,
+  );
 }
 
 export function createParticipationToolGate(

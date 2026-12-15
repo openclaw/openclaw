@@ -68,7 +68,7 @@ export function isAgentToolRunPolicyDenied(tool: object): boolean {
   return availabilityBindings.get(tool)?.runPolicyDenied === true;
 }
 
-type GatedToolResult = Awaited<ReturnType<AnyAgentTool["execute"]>>;
+export type GatedToolResult = Awaited<ReturnType<AnyAgentTool["execute"]>>;
 
 export type HeldAgentToolCall = {
   toolCallId: string;
