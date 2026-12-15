@@ -150,12 +150,12 @@ function replacementForCandidate(params: {
   const { candidate } = params;
   const step = candidate.sourceStep;
   // A manual executable-only rule leaves argument expansion to the node shell.
+  const manualNode =
+    params.node && candidate.unrestrictedManualArgs && params.satisfiedBy === "allowlist";
   // Replace only the carrier prefix, never the original argument source.
   if (
-    params.node &&
+    manualNode &&
     candidate.pinExecutable &&
-    candidate.unrestrictedManualArgs &&
-    params.satisfiedBy === "allowlist" &&
     step.argv[0] === "command" &&
     step.argv[1] === candidate.sourceSegment.resolution?.effectiveArgv?.[0]
   ) {
@@ -177,7 +177,10 @@ function replacementForCandidate(params: {
       );
     }
   }
-  if (params.mode === "enforced" && hasArgumentShellExpansionSource(params.candidate)) {
+  // Direct steps already replace only the executable span. The directory
+  // guard wraps that replacement and the untouched shell argument tail.
+  const manualDirect = manualNode && !candidate.sourceSegment.resolution?.wrapperChain?.length;
+  if (params.mode === "enforced" && !manualDirect && hasArgumentShellExpansionSource(candidate)) {
     return { ok: false, reason: "shell expansion in enforced arguments" };
   }
   const shouldRewrite =

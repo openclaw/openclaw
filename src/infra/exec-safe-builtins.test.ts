@@ -1,5 +1,5 @@
 import { execFileSync, spawnSync } from "node:child_process";
-import { mkdirSync, realpathSync, symlinkSync } from "node:fs";
+import { mkdirSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
 import { expectDefined } from "@openclaw/normalization-core";
 import { describe, expect, it, vi } from "vitest";
 import { resolveSystemRunExecArgv } from "../node-host/invoke-system-run-allowlist.js";
@@ -523,6 +523,43 @@ describe.skipIf(process.platform === "win32")(
         ).toBe(realpathSync("/tmp"));
       },
     );
+
+    it("keeps a manual glob on a guarded direct node executable", async () => {
+      const cwd = realpathSync(makeExecApprovalsTempDir());
+      const executable = makeExecutable(cwd, "check");
+      writeFileSync(executable, "#!/bin/sh\nprintf '%s\\n' \"$@\"\n");
+      writeFileSync(cwd + "/one.txt", "");
+      writeFileSync(cwd + "/two words.txt", "");
+      const command = `cd '${cwd}' && ./check *.txt`;
+      const result = await evaluateShellAllowlistWithAuthorization({
+        command,
+        cwd,
+        safeBins: new Set(),
+        nodeDirectory: "execution",
+        enforceDirectoryAtLaunch: true,
+        allowlist: [{ pattern: executable }],
+      });
+      expect(result.segmentSatisfiedBy).toEqual(["safeBuiltins", "allowlist"]);
+      const args = expectDefined(
+        await resolveSystemRunExecArgv({
+          argv: ["/bin/sh", "-c", command],
+          plannedAllowlistArgv: undefined,
+          security: "allowlist",
+          isWindows: false,
+          policy: { approvedByAsk: false, analysisOk: true, allowlistSatisfied: true },
+          shellCommand: command,
+          segments: result.segments,
+          segmentSatisfiedBy: result.segmentSatisfiedBy,
+          authorizationPlan: result.authorizationPlan,
+        }),
+        "node argv",
+      );
+      expect(args[2]).toContain("command pwd -P");
+      expect(args[2]).toContain(executable + " *.txt");
+      expect(execFileSync("/bin/sh", args.slice(1), { cwd, encoding: "utf8" })).toBe(
+        "one.txt\ntwo words.txt\n",
+      );
+    });
 
     it.each(["carrier", "glob", "pinned glob", "wrapped glob"])(
       "enforces only required node steps: %s",
