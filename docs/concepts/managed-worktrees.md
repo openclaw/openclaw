@@ -1089,7 +1089,37 @@ directories, both totals are lower bounds and the receipt sets
 scan sets `bytesComplete` to false. Shared file extents can keep some of those bytes
 allocated after deletion.
 
-Orphan cleanup shares the serialized, paced deletion worker and leaves queued or active background deletions with their owner. If a writer adds files during deletion, cleanup defers that directory until the next sweep. In a custom location, retries require the Git marker and stop when the removed record expires. Orphan cleanup retries permission-denied deletion once after restoring owner write permission on directories owned by the Gateway user. It never changes file permissions or follows symlink targets. If the permission repair fails, cleanup reports the orphan and warns once while continuing with other orphans. Automatic passes skip that directory until the Gateway restarts, the directory is replaced, or you run `openclaw worktrees gc --retry-deferred` after repairing access. Spawn broker unavailability instead pauses orphan cleanup until the next sweep, which retries automatically. Gateway orphan deletion shares the removal rate limit and host I/O backoff with checkout and template cleanup.
+Orphan cleanup uses the same deletion worker, removal rate limit, and host I/O
+backoff. It skips queued or active deletions. Before claiming a directory, it
+rechecks registered and pending paths under the allocation lease. Activity on an
+unrelated checkout doesn't stop the sweep.
+
+In the default root, a retired directory with a worktree ID needs a matching
+removed record in the same parent, even when the worker already removed `.git`.
+Cleanup verifies the repository and checks that Git lists neither the original
+nor the retired path. If verification fails, the cleanup receipt identifies the
+preserved directory and what to inspect before retrying, such as the repository
+origin or Git worktree registrations. Cleanup preserves the directory while a restore is pending
+or the repository is unavailable. Automatic sweeps also respect a stored cleanup
+hold. If a retired sibling remains, the receipt includes both paths and the saved
+reason. After repairing the original checkout path, `--retry-deferred` rechecks
+the retirement and lets snapshot expiry verify the repair. If the record already
+expired, GC reports the preserved path in `retiredCheckoutPaths` for inspection,
+even on an explicit retry. Ordinary snapshot expiry waits while the matching
+directory remains. GC reports its path and retries expiry after cleanup without
+delaying unrelated snapshots.
+
+In a custom location, retries require the Git marker and stop when the removed
+record expires. If a process is using the directory or adds files during deletion,
+cleanup defers it to the next sweep. An unavailable spawn broker pauses the
+sweep until the next attempt. On permission
+denial, the worker retries once after restoring owner write permission on
+directories owned by the Gateway user. It never changes file permissions or
+follows symlink targets. Other deletion failures, including worker interruptions,
+produce a warning and leave siblings eligible for cleanup. After 30 minutes, a
+later sweep retries the same directory automatically. A replacement directory is
+checked independently. After repairing access, run
+`openclaw worktrees gc --retry-deferred` to retry immediately.
 
 Idle artifact sweeps skip the allocation lease when all observed checkout directories are already registered and no pending creation or expired snapshot needs work. Unknown paths still take the lease and receive the full cleanup checks. A checkout that becomes unregistered during this read-only inspection is reconsidered on a later sweep.
 

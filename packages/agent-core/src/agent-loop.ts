@@ -97,14 +97,8 @@ export async function runAgentLoop(
   const inputPrompts = prompts.filter((message) => !isOpenClawSystemUpdateMessage(message));
   await emit({ type: "agent_start" });
   await emit({ type: "turn_start" });
-  await commitInputMessages(
-    inputPrompts,
-    state.context,
-    config,
-    emit,
-    newMessages,
-    () => resetToolRepeatState(repeatState),
-    signal,
+  await commitInputMessages(inputPrompts, state.context, config, emit, newMessages, signal, () =>
+    resetToolRepeatState(repeatState),
   );
   if (inputPrompts.length > 0 && newMessages.length === 0) {
     await emit({ type: "agent_end", messages: [] });
@@ -199,11 +193,11 @@ async function runLoop(
       config,
       emit,
       newMessages,
+      signal,
       () => {
         turnTaint.reset();
         resetToolRepeatState(toolRepeatState);
       },
-      signal,
     );
   };
   while (true) {
@@ -221,16 +215,12 @@ async function runLoop(
         firstTurn = false;
       }
 
-      let injectedMessage = false;
-      if (pendingMessages.length > 0) {
-        injectedMessage = await commitPendingMessages();
-        if (!injectedMessage && !hasMoreToolCalls) {
-          continue;
-        }
-      }
-
+      const injectedMessage = pendingMessages.length > 0 && (await commitPendingMessages());
       if (await stopIfAborted()) {
         return newMessages;
+      }
+      if (!injectedMessage && !hasMoreToolCalls) {
+        continue;
       }
 
       if (prepareContinuation) {

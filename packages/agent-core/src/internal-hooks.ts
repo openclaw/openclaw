@@ -102,7 +102,36 @@ export function commitInternalToolTurnInput(
   }
 }
 
-export const pendingSteeringEdits = new WeakMap<AgentMessage, () => Promise<void>>();
+type SteeringPreparation = (
+  signal: AbortSignal,
+  batchStartedAt: number,
+) => Promise<((accepted: boolean) => void) | undefined>;
+const steeringPreparations = new WeakMap<AgentMessage, SteeringPreparation>();
+
+export function setInternalSteeringPreparation(
+  message: AgentMessage,
+  prepare: SteeringPreparation,
+): void {
+  steeringPreparations.set(message, prepare);
+}
+
+export function hasInternalSteeringPreparation(message: AgentMessage): boolean {
+  return steeringPreparations.has(message);
+}
+
+export function prepareInternalSteeringMessage(
+  message: AgentMessage,
+  signal: AbortSignal,
+  batchStartedAt: number,
+) {
+  const prepare = steeringPreparations.get(message);
+  return prepare?.(signal, batchStartedAt).then((finish) => (accepted: boolean) => {
+    if (accepted) {
+      steeringPreparations.delete(message);
+    }
+    finish?.(accepted);
+  });
+}
 
 type InternalSteeringGetter = NonNullable<AgentLoopConfig["getSteeringMessages"]>;
 type InternalSyncSteeringGetter = () => AgentMessage[];

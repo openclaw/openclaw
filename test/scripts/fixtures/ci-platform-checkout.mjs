@@ -1131,6 +1131,10 @@ async function command() {
       const collector = path.join(cwd, "scripts/ci-collect-checks.sh");
       fs.mkdirSync(path.dirname(collector), { recursive: true });
       fs.copyFileSync(new URL("../../../scripts/ci-collect-checks.sh", import.meta.url), collector);
+      fs.copyFileSync(
+        new URL("../../../scripts/ci-check-shard.sh", import.meta.url),
+        path.join(cwd, "scripts/ci-check-shard.sh"),
+      );
     }
     if (linux || cwd !== workspace) {
       const action = path.join(cwd, ".github/actions/setup-node-env");

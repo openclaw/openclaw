@@ -2,17 +2,26 @@ import { SYSTEM_PROMPT_CACHE_BOUNDARY } from "@openclaw/ai/internal/shared";
 import { publishRuntimeToolInputSchema } from "@openclaw/ai/internal/tool-schema";
 import { stableStringify } from "@openclaw/normalization-core";
 import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { bindAgentToolListingScope, bindAgentToolNodeInvocation } from "../agent-tool-metadata.js";
+import type { CodeModeConfig } from "../code-mode-config.types.js";
+import { runUntilCompleted } from "../code-mode.test-support.js";
 import { readGitHubPublicationToolSelection } from "../github-tool-identity-config.js";
+import { createAgentHarnessToolSurfaceRuntimeCore } from "../harness/tool-surface-bridge.js";
+import { resolveBuiltInModelProfile } from "../model-profiles/built-in.js";
 import { projectAgentToolDefinition } from "../prepared-tool-definition.js";
 import { canonicalizeSessionEntry } from "../sessions/session-manager-persistence-entry.js";
 import type { SessionEntry } from "../sessions/session-manager-types.js";
+import { SessionManager } from "../sessions/session-manager.js";
 import * as promptPool from "../sessions/system-prompt-pool.js";
+import { makeProviderModelFixture } from "../test-helpers/provider-model-fixture.js";
 import type { AnyAgentTool } from "../tools/common.js";
 import { createComputerTool } from "../tools/computer-tool.js";
 import { log } from "./logger.js";
+import { prepareMemoryFlushPrefix } from "./run/memory-flush-prefix.js";
 import { selectSessionToolPolicyDigest } from "./run/participation-tool-series.js";
+import type { EmbeddedRunAttemptParams } from "./run/types.js";
 import {
   clearEmbeddedSessionPromptStates,
   buildSystemPromptRouteKey,
@@ -1022,6 +1031,159 @@ describe("session tool surface", () => {
     expect(
       surface([tool("read")], entries, routeKey, postUpgrade).map((entry) => entry.name),
     ).toEqual(["message", "read"]);
+  });
+
+  function codeModeAttempt(defaults: Partial<CodeModeConfig>, config: OpenClawConfig = {}) {
+    const base = resolveBuiltInModelProfile({ runtime: "embedded", task: "chat" });
+    const modelProfile = { ...base, codeMode: { defaults, origins: {} } };
+    return {
+      config,
+      provider: "fixture",
+      modelId: "model",
+      model: { compat: { codeMode: "preferred" } },
+      runtimePlan: { modelProfile },
+    };
+  }
+
+  it.each([false, true])(
+    "re-pins the advertised Code Mode limits with the current handler (restored=%s)",
+    async (restored) => {
+      const entries: SessionEntry[] = [];
+      const turn = (defaults: Partial<CodeModeConfig>) => {
+        const attempt = codeModeAttempt(defaults);
+        const runtime = createAgentHarnessToolSurfaceRuntimeCore({
+          ...attempt,
+          modelProvider: attempt.provider,
+          modelToolsEnabled: true,
+        });
+        onTestFinished(runtime.cleanup);
+        const built = runtime.compactTools([tool("read")]).tools;
+        const policy = selectSessionToolPolicyDigest(
+          attempt,
+          "main",
+          undefined,
+          () => false,
+          runtime.plan,
+        );
+        const pinned = surface(built, entries, routeKey, policy);
+        const execTool = pinned.find((item) => item.name === "exec")!;
+        const waitTool = pinned.find((item) => item.name === "wait")!;
+        const current = built.find((item) => item.name === "exec")!;
+        expect(execTool.description).toBe(current.description);
+        expect(execTool.execute).toBe(current.execute);
+        return { policy, execTool, waitTool };
+      };
+      const first = turn({});
+      expect(first.policy).toBe(resolveSessionToolPolicyDigest({}, "main"));
+      await persist(entries);
+      const original = structuredClone(entries[0]);
+      if (restored) {
+        fixture.reload();
+      }
+      const limits = { timeoutMs: 15000, maxOutputBytes: 1024, maxSnapshotBytes: 2048 };
+      const next = turn(limits);
+      expect(next.policy).not.toBe(first.policy);
+      expect(next.execTool.execute).not.toBe(first.execTool.execute);
+      expect(next.execTool.description).toContain("15000 ms");
+      expect(next.execTool.description).toContain("Cell reply inbox: 2048 bytes");
+      expect(next.execTool.description).toContain("Output/value/errors share 1024 bytes");
+      const result = await runUntilCompleted({ ...next, code: 'text("x".repeat(2048));' });
+      expect(result).toMatchObject({ status: "completed", output: [{ truncated: true }] });
+      await persist(entries);
+      expect(entries).toHaveLength(2);
+      expect(entries[0]).toEqual(original);
+      fixture.reload();
+      expect(turn(limits).policy).toBe(next.policy);
+      await persist(entries);
+      expect(entries).toHaveLength(2);
+    },
+  );
+
+  it.each(["direct", "code-mode:project-move"])(
+    "checks memory flush limits against the saved %s surface before tool planning",
+    async (savedSurface) => {
+      const sessionManager = SessionManager.inMemory();
+      const model = makeProviderModelFixture({
+        id: "model",
+        provider: "fixture",
+        api: "openai-responses",
+        baseUrl: "https://example.test",
+      });
+      function attempt(timeoutMs: number) {
+        return {
+          ...codeModeAttempt({ enabled: true, timeoutMs }),
+          model,
+          sessionManager,
+          sessionPersistence: "detached",
+          prompt: "Save.",
+        } as EmbeddedRunAttemptParams;
+      }
+      const route = buildSystemPromptRouteKey({
+        provider: model.provider,
+        model: model.id,
+        api: model.api,
+        baseUrl: model.baseUrl,
+        harness: "openclaw",
+        surface: savedSurface,
+      });
+      const direct = savedSurface === "direct";
+      const policy = direct
+        ? resolveSessionToolPolicyDigest({}, "main")
+        : selectSessionToolPolicyDigest(attempt(1234), "main", undefined, () => false);
+      const tools = direct ? [tool("read"), tool("write")] : [tool("exec"), tool("wait")];
+      surface(tools, [], route, policy);
+      fixture.prepare("Base.", [], route).commit();
+      await persistSessionSystemPrompt(fixture.state, (type, data) =>
+        sessionManager.appendCustomEntryAsync(type, data),
+      );
+      const flush = (timeoutMs: number) => prepareMemoryFlushPrefix(attempt(timeoutMs), "main");
+      expect(flush(1234)?.memoryFlushPin.prefix).toBe("Base.");
+      expect(flush(5678)?.memoryFlushPin.prefix).toBe(direct ? "Base." : undefined);
+    },
+  );
+
+  it("changes the pin only for effective, advertised Code Mode limits", () => {
+    const policy = (defaults: Partial<CodeModeConfig>, config?: OpenClawConfig) => {
+      const attempt = codeModeAttempt(defaults, config);
+      return selectSessionToolPolicyDigest(attempt, "main", undefined, () => false);
+    };
+    const base = resolveSessionToolPolicyDigest({}, "main");
+    expect(policy({ enabled: false, timeoutMs: 1234 })).toBe(base);
+    expect(policy({ maxSearchLimit: 2 })).toBe(base);
+    expect(policy({ memoryLimitBytes: 32 * 1024 * 1024 })).toBe(base);
+    expect(policy({ timeoutMs: 1 })).toBe(policy({ timeoutMs: 100 }));
+    expect(policy({ timeoutMs: 1 })).not.toBe(base);
+    expect(policy({ maxOutputBytes: 1024 })).not.toBe(base);
+    const smaller = 2 * 1024 * 1024;
+    expect(policy({ memoryLimitBytes: smaller })).toBe(policy({ maxSnapshotBytes: smaller }));
+    expect(policy({ maxSnapshotBytes: smaller })).not.toBe(base);
+    const config = {
+      tools: { codeMode: { enabled: true, timeoutMs: 5678, maxSnapshotBytes: 96 * 1024 * 1024 } },
+    };
+    const configured = resolveSessionToolPolicyDigest(config, "main");
+    expect(policy({ timeoutMs: 1234 }, config)).toBe(configured);
+    expect(policy({ memoryLimitBytes: 32 * 1024 * 1024 }, config)).not.toBe(configured);
+  });
+
+  it("keeps owner and participant digests when Code Mode controls are unavailable", () => {
+    const attempt = codeModeAttempt({ timeoutMs: 1234 });
+    const runtime = createAgentHarnessToolSurfaceRuntimeCore({
+      ...attempt,
+      modelProvider: attempt.provider,
+      modelToolsEnabled: false,
+    });
+    onTestFinished(runtime.cleanup);
+    const guest = { kind: "send", profileId: "guest", sessionKey: "agent:main:shared" } as const;
+    for (const ceiling of [undefined, guest]) {
+      const policy = selectSessionToolPolicyDigest(
+        attempt,
+        "main",
+        ceiling,
+        () => true,
+        runtime.plan,
+      );
+      expect(policy).toBe(resolveSessionToolPolicyDigest({}, "main", undefined, ceiling));
+    }
   });
 
   it.each([false, true])(
