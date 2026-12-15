@@ -7,6 +7,7 @@ import {
   NODE_GATEWAY_METHOD_SCOPE,
   type GatewayMethodDescriptorInput,
   type GatewayMethodHandler,
+  type GatewayMethodServices,
 } from "./descriptor.js";
 
 type CoreGatewayMethodMetadata = Pick<CoreGatewayMethodSpec, "name" | "scope" | "since">;
@@ -72,6 +73,24 @@ export function isDynamicOperatorGatewayMethod(method: string): boolean {
 
 export function isCoreGatewayMethodClassified(method: string): boolean {
   return CORE_GATEWAY_METHOD_SPEC_BY_NAME.has(method);
+}
+
+export function isGatewayMethodAvailable(name: string, services: GatewayMethodServices): boolean {
+  const family = CORE_GATEWAY_METHOD_SPEC_BY_NAME.get(name)?.family;
+  if (family === "sessions-dispatch") {
+    return services.workerPlacementDispatchService;
+  }
+  if (
+    name === "environments.create" ||
+    name === "environments.destroy" ||
+    name.startsWith("environments.session.") ||
+    name === "desktop.launch" ||
+    name === "worker.desktop.observe" ||
+    name === "worker.desktop.launch"
+  ) {
+    return services.workerEnvironmentService;
+  }
+  return true;
 }
 
 export function createCoreGatewayMethodDescriptors(

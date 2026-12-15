@@ -9,6 +9,8 @@ import { createPluginGatewayMethodDescriptor } from "./methods/descriptor.js";
 import { createGatewayMethodRegistry } from "./methods/registry.js";
 import { WRITE_SCOPE } from "./operator-scopes.js";
 import { sendAuthorizationRequest as send } from "./server-methods.authorization.test-support.js";
+import { createRequestGatewayMethodRegistry } from "./server-methods.js";
+import { createLazyCoreHandlers } from "./server-methods/lazy-core-handlers.js";
 import type { GatewayRequestHandler } from "./server-methods/types.js";
 
 const METHOD = "workboard.cards.dispatch";
@@ -89,6 +91,40 @@ describe("gateway method authorization", () => {
         requiredScopes: ["operator.write"],
       },
     });
+  });
+
+  it("keeps excluded methods out of lazy dispatch until the service returns", async () => {
+    const method = "environments.create";
+    const handler: GatewayRequestHandler = ({ respond }) => respond(true, { ok: true });
+    const loadHandlers = vi.fn(async () => ({ [method]: handler }));
+    const extraHandlers = createLazyCoreHandlers({ methods: [method], loadHandlers });
+    for (const workerEnvironmentService of [false, true, false]) {
+      const methodRegistry = createRequestGatewayMethodRegistry(extraHandlers, {
+        workerEnvironmentService,
+        workerPlacementDispatchService: true,
+      });
+      const options = { methodRegistry, extraHandlers };
+      const denied = await send(method, {}, { ...options, scopes: ["operator.read"] });
+      expect(denied).toHaveBeenCalledWith(
+        false,
+        undefined,
+        expect.objectContaining({ code: "FORBIDDEN", message: "missing scope: operator.admin" }),
+      );
+      const respond = await send(method, {}, { ...options, scopes: ["operator.admin"] });
+      if (workerEnvironmentService) {
+        expect(respond).toHaveBeenCalledWith(true, { ok: true });
+      } else {
+        expect(respond).toHaveBeenCalledWith(
+          false,
+          undefined,
+          expect.objectContaining({
+            code: "INVALID_REQUEST",
+            message: `unknown method: ${method}`,
+          }),
+        );
+      }
+    }
+    expect(loadHandlers).toHaveBeenCalledTimes(1);
   });
 
   it("dispatches plugin methods registered after the startup method registry snapshot", async () => {
