@@ -191,8 +191,25 @@ export function createHumanMentionMenu(onOpenChange?: (nextOpen: boolean) => voi
   ) {
     latestInput = input;
     const { value, selectionStart: caret, selectionEnd } = input;
-    const target = directory ? findMentionTarget(value, caret) : null;
     const previous = draft.target;
+    if (
+      intent === "input" &&
+      previous &&
+      draft.search?.kind === "error" &&
+      draft.search.reason === "rejected" &&
+      caret === selectionEnd &&
+      caret <= previous.start
+    ) {
+      const deletedEnd = caret + previous.value.length - value.length;
+      if (
+        previous.start < deletedEnd &&
+        value === previous.value.slice(0, caret) + previous.value.slice(deletedEnd)
+      ) {
+        close(draft);
+        return;
+      }
+    }
+    const target = directory ? findMentionTarget(value, caret) : null;
     const leftTarget =
       intent === "selection" &&
       previous !== null &&
