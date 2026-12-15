@@ -1717,38 +1717,6 @@ describe("agentCommand – LiveSessionModelSwitchError retry", () => {
     },
   );
 
-  it("forwards captionless images without inventing prompt text", async () => {
-    setupSuccessfulAttempt();
-    const images = [
-      {
-        type: "image" as const,
-        mimeType: "image/png",
-        data: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=",
-      },
-      {
-        type: "image" as const,
-        mimeType: "image/tiff",
-        data: "SUkqAAgAAAAJAAABBAABAAAAAQAAAAEBBAABAAAAAQAAAAIBAwABAAAACAAAAAMBAwABAAAAAQAAAAYBAwABAAAAAQAAABEBBAABAAAAegAAABUBAwABAAAAAQAAABYBBAABAAAAAQAAABcBBAABAAAAAQAAAAAAAAAA",
-      },
-    ];
-
-    await runBasicAgentCommand({ message: "", images });
-
-    expectAttempt({ body: "", opts: expect.objectContaining({ images }) });
-  });
-
-  it("rejects blank messages without usable image content", async () => {
-    for (const data of [undefined, "", "not-base64!", "aGVsbG8="]) {
-      await expect(
-        runBasicAgentCommand({
-          message: "  ",
-          images: data === undefined ? [] : [{ type: "image", mimeType: "image/png", data }],
-        }),
-      ).rejects.toThrow("Message (--message) is required");
-    }
-    expect(state.runAgentAttemptMock).not.toHaveBeenCalled();
-  });
-
   it("persists structured transcript media for ACP turns", async () => {
     setupAcpSession();
 

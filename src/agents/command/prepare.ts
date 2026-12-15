@@ -16,7 +16,6 @@ import { assertAgentRunLifecycleGenerationCurrent } from "../../infra/agent-even
 import { resolveAgentExplicitRecipientSession } from "../../infra/outbound/agent-delivery.js";
 import { buildOutboundSessionContext } from "../../infra/outbound/session-context.js";
 import { labelRuntimeContextText } from "../../llm/types.js";
-import { sniffMimeFromBase64 } from "../../media/sniff-mime-from-base64.js";
 import { resolvePluginMetadataSnapshotAsync } from "../../plugins/plugin-metadata-snapshot.js";
 import {
   classifySessionKeyShape,
@@ -75,18 +74,6 @@ export type PreparedAgentCommandRuntimeContext = Readonly<{
   freshChild?: boolean;
 }>;
 
-async function hasValidInlineImages(images: AgentCommandOpts["images"]): Promise<boolean> {
-  if (!images?.length) {
-    return false;
-  }
-  for (const { data, mimeType } of images) {
-    if (!mimeType.startsWith("image/") || (await sniffMimeFromBase64(data)) !== mimeType) {
-      return false;
-    }
-  }
-  return true;
-}
-
 export async function prepareAgentCommandExecution(
   opts: AgentCommandOpts,
   runtime: RuntimeEnv,
@@ -99,7 +86,7 @@ export async function prepareAgentCommandExecution(
   } = opts;
   const isRawModelRun = opts.modelRun === true || opts.promptMode === "none";
   const message = opts.message ?? "";
-  if (!message.trim() && !(await hasValidInlineImages(opts.images))) {
+  if (!message.trim() && !(opts.gatewayImageOnlyTurn && opts.images?.length)) {
     throw new Error("Message (--message) is required");
   }
   const rawExplicitSessionKey = opts.sessionKey?.trim();

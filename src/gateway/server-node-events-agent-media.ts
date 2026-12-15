@@ -140,6 +140,7 @@ export async function prepareNodeAgentMedia({
     images,
     offloadedRefs,
     agentContent: {
+      ...(!message && !documentContext ? { gatewayImageOnlyTurn: true as const } : {}),
       message: documentContext ? [message, documentContext].join("\n\n") : message,
       images: documentImages.length ? [...images, ...documentImages] : images,
       imageOrder: documentImages.length

@@ -59,6 +59,8 @@ export type AgentCommandOpts = {
   transcriptMessage?: string;
   transcriptMedia?: UserTurnInput["media"];
   images?: ImageContent[];
+  /** The Gateway admitted the parsed images as the entire user turn. */
+  gatewayImageOnlyTurn?: true;
   imageOrder?: PromptImageOrderEntry[];
   media?: MediaFact[];
   clientTools?: ClientToolDefinition[];
@@ -189,6 +191,7 @@ export type AgentCommandOpts = {
 };
 
 export const AGENT_COMMAND_PUBLIC_INGRESS_DEFAULTS = {
+  gatewayImageOnlyTurn: undefined,
   clientCaps: undefined,
   gatewayUiCommandTarget: undefined,
   toolBindings: undefined,
