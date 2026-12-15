@@ -422,11 +422,16 @@ it.each([
     const replay = (outcome: string | { interrupted: string }) =>
       saveWorkflowResult(route, agentId, storePath, outcome, sessionKey);
     const repeat = () => replay(status === "stopped" ? { interrupted: expected } : expected);
-    expect(
-      status === "long"
-        ? await withSessionTurn({ ...target, sessionId: entry.sessionId }, repeat)
-        : await repeat(),
-    ).toMatchObject({ ok: true });
+    if (status === "long") {
+      const runtime = await import("../config/sessions/transcript.runtime.js");
+      using append = vi.spyOn(runtime, "appendExactAssistantMessageToSessionTranscript");
+      expect(
+        await withSessionTurn({ ...target, sessionId: entry.sessionId }, repeat),
+      ).toMatchObject({ ok: true });
+      expect(append).toHaveBeenCalledOnce();
+    } else {
+      expect(await repeat()).toMatchObject({ ok: true });
+    }
     expect(result).toMatchObject([
       {
         message: {

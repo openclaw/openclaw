@@ -196,7 +196,8 @@ export async function saveWorkflowResult(
 ) {
   const { appendExactAssistantMessageToSessionTranscript } =
     await import("../config/sessions/transcript.runtime.js");
-  const { buildBackgroundResultMessage } = await import("../sessions/background-session-result.js");
+  const { prepareBackgroundResultMessage } =
+    await import("../sessions/background-session-result.js");
   const target = { sessionKey: destination.key, agentId, storePath };
   const { findTranscriptEvent } = await import("../config/sessions/session-transcript-match.js");
   const { readTranscriptEventMessage } =
@@ -232,53 +233,25 @@ export async function saveWorkflowResult(
       reason: "No visible workflow reply was saved.",
     };
   }
-  const append = (message: ReturnType<typeof buildBackgroundResultMessage>) =>
-    appendExactAssistantMessageToSessionTranscript({
-      ...target,
-      ...sessionEntryViewPrecondition(destination),
-      assertCurrent,
-      message,
-    });
-  const message = buildBackgroundResultMessage({
-    ...target,
-    sessionId: destination.sessionId,
-    text,
-    idempotencyKey,
-    provenance: { kind: "session", sessionKey: sourceKey },
-    displayOnly: !isReply,
-    stopReason: !isReply && "interrupted" in result ? "aborted" : "stop",
-  });
-  try {
-    return await append(message);
-  } catch (error) {
-    if (
-      !isReply ||
-      !(error instanceof Error) ||
-      error.name !== "TranscriptTurnAdmissionConflictError"
-    ) {
-      throw error;
-    }
-    const prior = await findTranscriptEvent(
-      { ...target, sessionId: destination.sessionId },
-      { kind: "idempotency", key: idempotencyKey },
-      undefined,
-      "background-result",
-    );
-    const stored = prior && readTranscriptEventMessage(prior.event);
-    if (
-      !stored ||
-      stored.stopReason !== "stop" ||
-      stored.openclawModelPlacement ===
-        ("openclawModelPlacement" in message ? message.openclawModelPlacement : undefined)
-    ) {
-      throw error;
-    }
-    return append({
-      ...message,
-      excludeFromContext: stored.excludeFromContext === true ? true : undefined,
-      openclawModelPlacement: stored.openclawModelPlacement === "pending" ? "pending" : undefined,
-    });
+  const prepared = await prepareBackgroundResultMessage(
+    { ...target, sessionId: destination.sessionId },
+    {
+      text,
+      idempotencyKey,
+      provenance: { kind: "session", sessionKey: sourceKey },
+      displayOnly: !isReply,
+      stopReason: !isReply && "interrupted" in result ? "aborted" : "stop",
+    },
+  );
+  if (!prepared.ok) {
+    return { ...prepared, code: "unavailable" as const };
   }
+  return appendExactAssistantMessageToSessionTranscript({
+    ...target,
+    ...sessionEntryViewPrecondition(destination),
+    assertCurrent,
+    message: prepared.message,
+  });
 }
 
 export async function deliverWorkflowResult(...args: Parameters<typeof saveWorkflowResult>) {
