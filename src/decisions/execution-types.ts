@@ -6,6 +6,11 @@ export type PrepareDecisionState = (
   signal: AbortSignal,
 ) => Promise<DecisionEntry | undefined>;
 
+export type DecisionPreparation = {
+  readonly prepareState?: PrepareDecisionState;
+  readonly onProfileRejection?: "unavailable";
+};
+
 export type DecisionExecutionLifetime = {
   readonly signal: AbortSignal;
   readonly deadlineMonotonicMs: number;
