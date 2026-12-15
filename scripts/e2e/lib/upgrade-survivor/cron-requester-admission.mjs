@@ -43,8 +43,11 @@ const published = {
   },
 };
 const readJson = (file) => JSON.parse(fs.readFileSync(file, "utf8"));
-const writeJson = (file, value) =>
-  fs.writeFileSync(file, `${JSON.stringify(value, null, 2)}\n`, { mode: 0o600 });
+function writeJson(file, value) {
+  const next = `${file}.${process.pid}.tmp`;
+  fs.writeFileSync(next, `${JSON.stringify(value, null, 2)}\n`, { mode: 0o600 });
+  fs.renameSync(next, file);
+}
 function paths() {
   const runtime = process.env.OPENCLAW_UPGRADE_SURVIVOR_RUNTIME_ROOT;
   const artifacts = process.env.OPENCLAW_UPGRADE_SURVIVOR_ARTIFACT_ROOT;
