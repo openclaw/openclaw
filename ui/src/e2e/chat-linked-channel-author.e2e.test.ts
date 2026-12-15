@@ -9,6 +9,18 @@ const sessionKey = "agent:main:linked-author";
 const profile = { type: "profile" as const, id: "alex" };
 // Presentation fixture only. gateway.linked-channel-display.e2e.test.ts owns
 // real admission, attestation, persistence and generation of these display fields.
+const channelSender = {
+  senderId: "telegram-alex",
+  senderName: "Alex on Telegram",
+  senderIdentity: {
+    type: "observation",
+    id: "telegram-alex",
+    pluginId: "telegram",
+    accountId: "default",
+    senderKind: "human",
+  },
+  transport: { channel: "telegram" },
+};
 const historyMessages = [
   {
     role: "user",
@@ -29,24 +41,25 @@ const historyMessages = [
   },
   {
     role: "user",
+    content: "An earlier channel-only observation.",
+    __openclaw: { ...channelSender, id: "observed-before", seq: 3 },
+  },
+  {
+    role: "user",
     content: "I am continuing from my linked Telegram account.",
     __openclaw: {
       id: "telegram-message",
-      seq: 3,
-      senderId: "telegram-alex",
-      senderName: "Alex on Telegram",
-      senderIdentity: {
-        type: "observation",
-        id: "telegram-alex",
-        pluginId: "telegram",
-        accountId: "default",
-        senderKind: "human",
-      },
-      transport: { channel: "telegram" },
+      seq: 4,
+      ...channelSender,
       senderDisplayProfileId: profile.id,
       senderDisplayName: "Alex",
       senderProfileAvatarUrl: "/api/users/alex/avatar?v=1",
     },
+  },
+  {
+    role: "user",
+    content: "A later channel-only observation.",
+    __openclaw: { ...channelSender, id: "observed-after", seq: 5 },
   },
 ];
 
@@ -101,6 +114,13 @@ suite.define(() => {
           await portrait.evaluate((element: HTMLImageElement) => element.naturalWidth),
         ).toBeGreaterThan(0);
         expect(await telegram.locator(".chat-message-source").textContent()).toContain("Telegram");
+        for (const id of ["observed-before", "observed-after"]) {
+          const peer = page.locator(`.chat-group.user:has([data-entry-id="${id}"])`);
+          expect(await peer.getAttribute("class")).toContain("chat-group--peer");
+          expect(
+            await peer.locator('.chat-avatar-slot img[src*="/api/users/alex/avatar"]').count(),
+          ).toBe(0);
+        }
       },
     );
   });

@@ -81,6 +81,33 @@ function expectHistory(messages: unknown[], shown: number[], folded: number[]) {
 }
 beforeEach(() => resetChatThreadState());
 
+it("groups adjacent channel messages by display association without changing their sender", () => {
+  const observation = {
+    type: "observation",
+    id: "channel-user",
+    pluginId: "telegram",
+    accountId: "default",
+    senderKind: "human",
+  };
+  const profiles = [undefined, "viewer", "viewer", undefined];
+  const rows = profiles.map((profile, index) =>
+    message("user", `Message ${index}`, index + 1, {
+      __openclaw: {
+        senderId: observation.id,
+        senderIdentity: observation,
+        ...(profile ? { senderDisplayProfileId: profile } : {}),
+      },
+    }),
+  );
+  const groups = groupsOf(groupHistory(rows));
+  expect(groups.map((g) => [g.sender?.displayProfileId, g.messages.length])).toEqual([
+    [undefined, 1],
+    ["viewer", 2],
+    [undefined, 1],
+  ]);
+  expect(groups.map((g) => g.sender?.identity)).toEqual([observation, observation, observation]);
+});
+
 it("keeps provider speech separate from answer ownership and completed-work rollups", () => {
   const answer = message("assistant", "The command exited with code 0.", 2);
   const speech = message("assistant", "The command exited with code zero.", 3, {
