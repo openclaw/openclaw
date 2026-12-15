@@ -120,3 +120,12 @@ export function resolveChatModelSnapshot(
       }
     : undefined;
 }
+
+export function isModelCatalogLoading(state: ChatModelCatalogState | undefined) {
+  return Boolean(
+    state &&
+    (state.status === "idle" ||
+      state.status === "loading" ||
+      (state.status === "ready" && state.pendingProviders?.length)),
+  );
+}

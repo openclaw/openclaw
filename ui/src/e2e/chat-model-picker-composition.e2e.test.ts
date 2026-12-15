@@ -10,7 +10,11 @@ import {
   polledVisible,
 } from "./chat-presentation.test-support.ts";
 import { modelAuthStatus, modelPicker } from "./chat-runtime-fixtures.test-support.ts";
-import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
+import { controlUiE2eBuiltModuleRequest } from "./control-ui-built-module.test-support.ts";
+import {
+  createControlUiE2eSuite,
+  holdModuleResponse,
+} from "./control-ui-e2e-suite.test-support.ts";
 
 const suite = createControlUiE2eSuite({
   name: "Control UI mocked Gateway E2E",
@@ -37,6 +41,63 @@ const visualModelOrder = (picker: ReturnType<typeof modelPicker>["picker"]) =>
     );
 
 suite.define(() => {
+  it("keeps the first edits in model search while choices load", async () => {
+    await suite.withPage({ viewport: { width: 1280, height: 800 } }, async ({ page }) => {
+      const panel = await holdModuleResponse(
+        page,
+        controlUiE2eBuiltModuleRequest("ui/src/pages/chat/components/chat-model-picker-panel.tsx"),
+      );
+      const models = [{ id: "echo", name: "Echo", provider: "fixture" }];
+      const gateway = await installMockGateway(page, {
+        agentModel: "fixture/echo",
+        models,
+        methodResponses: {
+          "models.list": { models, accountSelection: { kind: "automatic", label: "Automatic" } },
+          "users.listModelAccounts": {
+            profileId: "test-person",
+            accounts: [
+              {
+                authProfileId: "fixture:alt",
+                label: "Juniper",
+                provider: "fixture",
+                authType: "oauth",
+                selected: false,
+              },
+            ],
+            links: [],
+          },
+        },
+      });
+      await page.goto(new URL("chat", suite.server.baseUrl).href, {
+        waitUntil: "domcontentloaded",
+      });
+      const { composer, trigger, search, option } = modelPicker(page);
+      const draft = composer.locator("textarea").first();
+      await draft.fill("one two");
+      await draft.evaluate((input: HTMLTextAreaElement) => input.setSelectionRange(4, 4));
+      try {
+        await trigger.click();
+        await page.keyboard.type("Juniper");
+        expect(await draft.inputValue()).toBe("one two");
+        await expectBrowser(search).toBeFocused();
+        await expectBrowser(search).toHaveValue("Juniper");
+        await panel.request;
+        await gateway.waitForRequest("users.listModelAccounts");
+      } finally {
+        panel.release();
+      }
+      await expectBrowser(option("account:account:fixture:alt")).toBeVisible();
+      await expectBrowser(search).toBeFocused();
+      await expectBrowser(search).toHaveValue("Juniper");
+      expect(await gateway.getRequests("users.listModelAccounts")).toHaveLength(1);
+      expect(await gateway.getRequests("sessions.patch")).toHaveLength(0);
+      await page.keyboard.press("Enter");
+      expect((await gateway.waitForRequest("sessions.patch")).params).toMatchObject({
+        model: "fixture/echo@fixture:alt",
+      });
+    });
+  });
+
   it.each(["chat", "new"])("opens Saved accounts from the %s model picker", async (route) => {
     await suite.withPage({ viewport: { width: 1280, height: 800 } }, async ({ page }) => {
       const models = [{ id: "echo", name: "Echo", provider: "fixture" }];
