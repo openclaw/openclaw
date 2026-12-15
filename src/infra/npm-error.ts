@@ -4,11 +4,9 @@ import { normalizeSupportDiagnosticErrorCode } from "../logging/diagnostic-suppo
 import { redactSensitiveText } from "../logging/redact.js";
 import { parseRegistryNpmSpec } from "./npm-registry-spec.js";
 
-/** Shared npm error classification for install, metadata, and permission failures. */
 export function parseNpmErrorCode(text: string): string | undefined {
   const explicit = /\bnpm (?:ERR!|error) code ([A-Z][A-Z0-9_]+)/u.exec(text)?.[1];
   if (explicit) {
-    // Local diagnostics retain custom codes; public npm facts apply the shared allowlist.
     return explicit;
   }
   if (
@@ -30,7 +28,6 @@ export function parseNpmErrorCode(text: string): string | undefined {
   );
 }
 
-/** Admit registry specs only; diagnostic URLs, local paths, and shell text stay private. */
 export function npmFailurePackageSpec(text: string): string | undefined {
   const bunTarget =
     /No version matching "([^"\n]+)" found for specifier "([^"\n]+)" \(but package exists\)/u.exec(

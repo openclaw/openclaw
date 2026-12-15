@@ -296,7 +296,6 @@ describe("transient outbox delivery recovery", () => {
         await resumeStoredChatOutboxes(host);
       } else {
         await vi.advanceTimersByTimeAsync(100);
-        // The timer starts a fire-and-forget drain; join its observable outcome.
         await waitForFast(() => {
           expect(send).toHaveBeenCalledTimes(2);
           expect(listStoredChatOutboxes(host)).toStrictEqual([]);

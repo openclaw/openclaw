@@ -73,14 +73,10 @@ export function createHarnessRecorders(runtime: DiagnosticsRecorderRuntime) {
         spanAttrs["openclaw.harness.cleanup_failed"] = true;
       }
     }
-    // Redacted message goes on the span only, never the low-cardinality metric attrs.
     const redactedError = normalizeOtelErrorMessage(privateData.errorMessage);
     if (redactedError) {
       spanAttrs["openclaw.error"] = redactedError;
     }
-    // CLI harnesses attach content at completion rather than startup, so the
-    // prompt must be consumable here as well; setSpanAttrs below preserves any
-    // input.value already recorded on the tracked span at startup.
     if (runtime.captureContent) {
       assignOtelContentAttr(spanAttrs, "input.value", privateData.harnessContent?.userPrompt);
       assignOtelContentAttr(spanAttrs, "output.value", privateData.harnessContent?.finalResponse);
@@ -99,7 +95,6 @@ export function createHarnessRecorders(runtime: DiagnosticsRecorderRuntime) {
     if (evt.type === "harness.run.error" || evt.outcome === "error") {
       span.setStatus({ code: SpanStatusCode.ERROR, message: redactedError ?? errorType });
     }
-    // Aborted runs also retain their context for late children.
     runtime.completeTrackedLifecycleSpan(trackedSpan ? trustedTrace : undefined, span, evt.ts);
   }
 
@@ -119,8 +114,6 @@ export function createHarnessRecorders(runtime: DiagnosticsRecorderRuntime) {
         "openclaw.commentary.content_truncated": evt.contentTruncated,
       };
       assignOtelModelContentAttributes(attrs, privateData.modelContent, runtime.captureContent);
-      // addEvent bypasses setSpanAttrs; apply the same redaction and identifier
-      // policy. Queued commentary precedes queued harness completion.
       span.addEvent(
         "openclaw.agent.commentary",
         redactOtelAttributes(attrs),

@@ -38,7 +38,6 @@ export async function readTalkRealtimeInitialItems(
       const items = preview.filter(
         (item): item is TalkHistoryItem => item.role === "user" || item.role === "assistant",
       );
-      // Retain the newest complete entries within the provider's context budget.
       let remainingBytes = REALTIME_VOICE_CONTEXT_MAX_UTF8_BYTES;
       const newestFirst: TalkHistoryItem[] = [];
       for (const item of items.toReversed()) {

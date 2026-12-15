@@ -199,7 +199,6 @@ describe("GPT-Live offer broker", () => {
   );
 
   it("survives a connecting socket that errors during retry teardown", async () => {
-    // ws emits an unhandled `error` asynchronously when a CONNECTING socket closes.
     class ErrorOnCloseSocket extends FakeSocket {
       constructor() {
         super("manual");

@@ -199,7 +199,6 @@ const diagnostics: Diagnostic[] = [
     excludes: [name, "refs/private/tenant"],
     title: `Update failure: ${id} (`,
   })),
-  // Git prints its progress banner first; the closed cause must survive capture and export.
   ...(
     [
       [
@@ -315,7 +314,6 @@ it.each([
   {
     code: "update-executor-owned",
     sentence: "Another update executor owns this installation. Run openclaw update status",
-    // The executor admission's refusal (its producer is covered in update-repair-cancellation).
     error: () => {
       throw Object.assign(
         new UpdateCommandRecoveryPendingError(

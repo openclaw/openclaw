@@ -84,7 +84,6 @@ it.each([
       reason: kind === "sealed" ? "system-owned" : "system-ownership-unverified",
     });
     expect(JSON.stringify(capability)).not.toContain("manager-secret-canary");
-    // Denial permits only system ownership probes, never user-manager or artifact reads.
     expect(execFileUtf8.mock.calls.map(([command, args]) => [command, args])).toEqual([
       ["systemctl", ["show", "--property=LoadState", "--value", unitName]],
     ]);

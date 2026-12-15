@@ -55,15 +55,14 @@ import { formatForLog } from "./ws-log.js";
 const profileLog = createSubsystemLogger("gateway/user-profiles");
 
 export type AuthenticatedHttpUserProfile = {
-  /** Identity established by the authenticator, independently of display attribution. */
   personProfileId?: string;
   authenticatedUserProfile?: GatewayClient["authenticatedUserProfile"];
-  /** Original authenticated device authority, retained across synthetic execution clients. */
   openclawIdPrincipal?: OpenClawIdTunnelPrincipal;
   preparedSessionProfile?: GatewayClient["preparedSessionProfile"];
   operatorRolePolicy?: GatewayOperatorRoleDefinition;
   operatorAccessAuthority?: GatewayOperatorAccessAuthority | null;
   operatorRoleActor?: GatewayOperatorRoleActor;
+  pairedDeviceAccess?: import("./person-device-token.js").PairedDeviceAccess;
   hasCurrentProfileAuthority?: () => boolean;
 };
 
@@ -85,7 +84,6 @@ function failedHttpProfileAuthentication(error?: unknown): HttpUserProfileAuthRe
   };
 }
 
-// HTTP requests retain membership admission independently of their profile role.
 function withOpenClawIdPrincipal(
   profile: AuthenticatedHttpUserProfile,
   principal: OpenClawIdTunnelPrincipal,
@@ -114,7 +112,6 @@ export async function checkAuthenticatedHttpUserProfile(
   }
 }
 
-/** A signed cookie retains one exact profile reference; current policy still governs its admission. */
 export function checkHttpCookieUserProfile(
   cfg: OpenClawConfig,
   profileId: string | undefined,
@@ -125,7 +122,6 @@ export function checkHttpCookieUserProfile(
   ) {
     return failedHttpProfileAuthentication();
   }
-  // A signed viewer still narrows session sharing when named roles are disabled.
   if (!profileId) {
     return { ok: true, profile: {} };
   }
@@ -136,7 +132,6 @@ export function checkHttpCookieUserProfile(
   }
 }
 
-/** Response disclosure retains the existing profile owner through its last synchronous check. */
 export async function prepareHttpUserProfileCatalog(res: ServerResponse): Promise<boolean> {
   if (res.writableEnded || res.destroyed) {
     return false;
@@ -191,7 +186,6 @@ export async function resolveAuthenticatedHttpUserProfile(params: {
     };
   }
   const readAdmissionPolicy = (cfg: OpenClawConfig) => ({
-    // HTTP admission never consumes WebSocket identity grants.
     auth: { ...cfg.gateway?.auth, identityScopes: undefined },
     roles: cfg.gateway?.roles,
     trustedProxies: cfg.gateway?.trustedProxies,
@@ -220,6 +214,17 @@ export async function resolveAuthenticatedHttpUserProfile(params: {
   };
   assertCurrent();
   const options = { assertCurrent };
+  if (params.authResult.deviceTokenPerson) {
+    const person = params.authResult.deviceTokenPerson;
+    const profile = await prepareHttpProfile(person.profileId, 0, assertCurrent, params.cfg);
+    if (profile.authenticatedUserProfile.profileId !== person.profileId) {
+      throw new Error("Personal device credential identity changed");
+    }
+    return {
+      ...profile,
+      personProfileId: profile.authenticatedUserProfile.profileId,
+    };
+  }
   const authenticatedUserId = normalizeOptionalString(params.authResult.user);
   const rolesConfigured = isNamedOperatorRoleEnforcementEnabled(params.cfg);
   const openclawIdPrincipal =
@@ -238,8 +243,6 @@ export async function resolveAuthenticatedHttpUserProfile(params: {
         openclawIdOwner,
       })
     ) {
-      // An owner device whose OpenClaw ID account is linked to a profile is that person,
-      // matching its Gateway connection. Owner authority still comes from the certificate.
       if (openclawIdOwner) {
         try {
           const linked = await resolveOpenClawIdOwnerProfile();
@@ -256,7 +259,6 @@ export async function resolveAuthenticatedHttpUserProfile(params: {
         const displayName = await resolveHostAccountName();
         assertCurrent();
         const profile = await ensureCanonicalGatewayOwnerProfile(displayName, options);
-        // Shared-secret operators retain their existing authority, regardless of profile roles.
         return await prepareHttpProfile(profile.id, profile.updatedAt, assertCurrent);
       } catch (error) {
         assertCurrent();
@@ -313,8 +315,7 @@ export async function resolveAuthenticatedHttpUserProfile(params: {
       ...profileResult,
       ...(usesSharedSecretGatewayMethod(params.authResult.method)
         ? {}
-        : // Authentication can name an alias. The prepared profile owns its canonical ID.
-          { personProfileId: profileResult.authenticatedUserProfile.profileId }),
+        : { personProfileId: profileResult.authenticatedUserProfile.profileId }),
     };
     const delegation = params.authResult.delegation;
     if (delegation) {
@@ -329,8 +330,6 @@ export async function resolveAuthenticatedHttpUserProfile(params: {
     return prepared;
   } catch (error) {
     assertCurrent();
-    // Attribution enriches authenticated requests; configured role/access policies
-    // make durable profile resolution a prerequisite for authorization.
     if (
       params.authResult.delegation ||
       openclawIdPrincipal?.kind === "member" ||
@@ -385,8 +384,6 @@ async function prepareHttpProfile(
   }
   return {
     ...projectHttpProfile(display, updatedAt, operatorRolePolicy, operatorAccessAuthority),
-    // Identity-derived HTTP authority must not outlive the profile binding that admitted it.
-    // Shared-secret authority remains independent of owner-profile attribution.
     ...(cfg ? { hasCurrentProfileAuthority } : {}),
     ...(cfg
       ? {
@@ -402,7 +399,6 @@ async function prepareHttpProfile(
   };
 }
 
-/** Cookie and media disclosure retain their existing synchronous final policy check. */
 export function resolveHttpProfile(
   profileId: string,
   cfg?: OpenClawConfig,
@@ -421,7 +417,6 @@ export function resolveHttpProfile(
         ),
       )
     : undefined;
-  // An owner certificate carries owner access independently of its linked person's policies.
   const operatorAccessAuthority =
     cfg && openclawIdPrincipal?.kind !== "owner"
       ? resolveGatewayOperatorAccessAuthority(profileId, cfg, { openclawIdPrincipal })

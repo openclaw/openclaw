@@ -1,7 +1,6 @@
 import { flattenMarkdownToPlainText } from "@openclaw/normalization-core/markdown-plain-text";
 import { asOptionalRecord as readRecord } from "@openclaw/normalization-core/record-coerce";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
-import { isHeartbeatOkResponse } from "../auto-reply/heartbeat-filter.js";
 import type { SessionPreviewItem } from "../config/sessions/session-history-read.types.js";
 import { projectAssistantDisplayContent } from "../shared/assistant-display-content.js";
 import { stripEnvelope } from "../shared/chat-envelope.js";
@@ -10,8 +9,7 @@ import {
   isSilentAssistantTranscriptMessage,
 } from "../shared/chat-message-content.js";
 import {
-  asRoleContentMessage,
-  isProjectedForwardedMessage,
+  isHiddenChatMessage,
   stripAssistantMediaDirectivesForDisplay,
   takeAssistantManagedMediaUrlsForDisplay,
 } from "./chat-display-projection.helpers.js";
@@ -48,7 +46,6 @@ function extractUserText(message: Record<string, unknown>): string | undefined {
   return typeof message.text === "string" ? message.text : undefined;
 }
 
-/** Projects text after model-context selection, or applies ordinary display visibility. */
 export function projectSessionDisplayMessage(
   message: unknown,
   options: SessionDisplayProjectionOptions = {},
@@ -57,29 +54,22 @@ export function projectSessionDisplayMessage(
   text: string;
 } | null {
   const entry = readRecord(prepareAssistantHistoryMessage(message));
-  if (!entry || (options.view !== "model-context" && entry.display === false)) {
+  const role = typeof entry?.role === "string" ? entry.role.toLowerCase() : "";
+  if (!entry || (role !== "user" && role !== "assistant")) {
     return null;
   }
-  const role = typeof entry.role === "string" ? entry.role.toLowerCase() : "";
-  if ((role !== "user" && role !== "assistant") || isSilentAssistantTranscriptMessage(entry)) {
-    return null;
-  }
+  const display = options.view !== "model-context";
   const projectedEntry =
-    role === "assistant" && options.view !== "model-context"
-      ? projectAssistantDisplayContent({ ...entry, role })
-      : entry;
-  const extracted =
+    role === "assistant" && display ? projectAssistantDisplayContent({ ...entry, role }) : entry;
+  if (
+    isSilentAssistantTranscriptMessage(entry) ||
+    (display && isHiddenChatMessage({ ...projectedEntry, role }))
+  ) {
+    return null;
+  }
+  let text =
     role === "assistant" ? extractAssistantPhaseText(projectedEntry) : extractUserText(entry);
-  let text = extracted;
-  if (text && role === "assistant" && options.view !== "model-context") {
-    const roleContent = asRoleContentMessage(projectedEntry);
-    if (
-      roleContent &&
-      !isProjectedForwardedMessage(roleContent) &&
-      isHeartbeatOkResponse(roleContent)
-    ) {
-      return null;
-    }
+  if (text && role === "assistant" && display) {
     text = stripAssistantMediaDirectivesForDisplay(
       text,
       takeAssistantManagedMediaUrlsForDisplay(projectedEntry, role).urls,
@@ -116,7 +106,6 @@ export function buildSessionPreviewItems(
   view: "display" | "model-context" = "display",
 ): SessionPreviewItem[] {
   const items: SessionPreviewItem[] = [];
-  // Rejected rows do not consume the limit; older text cannot affect a full preview.
   for (let index = messages.length - 1; index >= 0 && items.length < maxItems; index -= 1) {
     const projected = projectSessionDisplayMessage(messages[index], { maxChars, view });
     if (!projected) {

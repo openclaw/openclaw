@@ -39,7 +39,6 @@ type PackageManager = "pnpm" | "bun" | "npm" | "unknown";
 type GitUpdateOptions = {
   timeoutMs?: number;
   signal?: AbortSignal;
-  /** Reports settled local probes without changing updater failure or process-join semantics. */
   onGitProbeTimeout?: (timeoutMs: number) => void;
 };
 
@@ -154,8 +153,6 @@ export function resolveUpdateRegistryTarget(
   const packageSpecOverride = env.OPENCLAW_UPDATE_PACKAGE_SPEC?.trim();
   const registryOverride = env.NPM_CONFIG_REGISTRY?.trim() || env.npm_config_registry?.trim() || "";
 
-  // A matching package override plus a loopback registry is the explicit local
-  // integration-test seam. Production resolution remains pinned to public npm.
   if (packageSpecOverride === packageName && isLoopbackNpmRegistry(registryOverride)) {
     return { registryUrl: registryOverride, packageName };
   }
@@ -165,7 +162,6 @@ export function resolveUpdateRegistryTarget(
   };
 }
 
-/** Resolves the extended-stable selector and verifies its exact package manifest. */
 export async function resolveExtendedStablePackage(params: {
   installKind: "git" | "package" | "unknown";
   timeoutMs?: number;
@@ -228,7 +224,6 @@ export function formatGitInstallLabel(update: UpdateCheckResult): string | null 
   return parts.join(" · ");
 }
 
-/** Classify installation ownership without reading Git history or dependency state. */
 export async function resolveUpdateInstallKind(
   root: string | null,
   options: GitUpdateOptions = {},
@@ -244,7 +239,6 @@ async function resolveUpdateInstallOwnership(
   if (!root) {
     return { installKind: "unknown" };
   }
-  // On macOS even probing Git can launch the Command Line Tools installer.
   const installOwner = await readInstallOwner(root);
   options.signal?.throwIfAborted();
   if (installOwner) {
@@ -258,8 +252,6 @@ async function resolveUpdateInstallOwnership(
     }
     return { installKind: "immutable", immutable };
   }
-  // An exact checkout root needs a marker unless Git ownership is supplied
-  // explicitly. Avoid spawning Git for packages nested inside another checkout.
   const probeGit =
     process.env.GIT_DIR ||
     process.env.GIT_WORK_TREE ||
@@ -278,7 +270,6 @@ async function resolveUpdateInstallOwnership(
       : null;
   options.signal?.throwIfAborted();
   if (result?.termination === "timeout") {
-    // An expired probe does not establish that this root is a package installation.
     throw createGitCommandError("git rev-parse --show-toplevel", result);
   }
   const gitRoot = result?.code === 0 ? result.stdout.trim() : "";
@@ -290,7 +281,6 @@ async function resolveUpdateInstallOwnership(
   return { installKind: packageName === PUBLIC_NPM_PACKAGE_NAME ? "package" : "unknown" };
 }
 
-/** Read the install and local Git identity needed to select an update channel. */
 export async function resolveUpdateInstallIdentity(params: {
   root: string | null;
   timeoutMs?: number;
@@ -304,8 +294,6 @@ export async function resolveUpdateInstallIdentity(params: {
 }
 
 async function runUpdateGitCommand(root: string, args: string[], options: GitUpdateOptions) {
-  // Keep cancellation non-throwing until parallel probes join. Public discovery
-  // boundaries then raise the owner signal without leaving sibling Git processes behind.
   if (options.signal?.aborted) {
     return null;
   }
@@ -420,8 +408,6 @@ async function checkGitUpdateStatus(params: {
         (await readGit("config", "--get-all", `remote.${fetchTarget.remote}.fetch`))
           ?.split("\n")
           .filter((refspec) => refspec.startsWith("^")) ?? [];
-      // Select one source; Git retains configured destination/force policy. Explicit
-      // exclusions and FETCH_HEAD prevent an unfetched old ref from looking fresh.
       const fetched = await runGit(
         "fetch",
         "--quiet",
@@ -465,11 +451,7 @@ async function checkGitUpdateStatus(params: {
       ? await readGit("rev-list", "--left-right", "--count", `${sha}...${upstreamCommit}`)
       : null;
   if (counts && mergeBases && (await readGit("rev-parse", "--is-shallow-repository")) !== "false") {
-    // A shallow common ancestor can hide commits exposed by another merge parent.
-    // Exact counts require every exclusive commit to descend from every visible
-    // merge base. Hidden ancestry is then common and cannot change the difference.
     for (const mergeBase of mergeBases.split("\n")) {
-      // Use the argument-free form for compatibility with Git before 2.38.
       const ancestryCounts = await Promise.all(
         [
           [sha, upstreamCommit],
@@ -684,8 +666,6 @@ export async function checkUpdateStatus(params: {
   }
   params.signal?.throwIfAborted();
 
-  // Start all local Git reads together; only registry selection needs to wait
-  // for branch/tag identity, independently of worktree and remote freshness.
   const identity = isGit
     ? readGitUpdateIdentity(root, {
         timeoutMs: params.timeoutMs ?? (params.fetchGit ? UPDATE_NETWORK_TIMEOUT_MS : 6000),

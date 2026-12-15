@@ -80,7 +80,6 @@ def run(name, args, env=None, timeout=180, check=True):
                            text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                            timeout=timeout)
     except subprocess.TimeoutExpired as error:
-        # TimeoutExpired may carry bytes even when subprocess.run uses text mode.
         output = lambda value: value.decode(errors="replace") if isinstance(value, bytes) else value or ""
         log.write_text(output(error.stdout) + "\n[stderr]\n" + output(error.stderr))
         command.update(status="timed-out", elapsedSeconds=time.monotonic() - started)
@@ -266,7 +265,6 @@ def probe(cli, env, cfg, peer, expected, name, message="Reply with NATIVE_TLS_OK
             assert any(required_history in payload for payload in peer["payloads"][payload_before:]), name + ": predecessor conversation content was not usable"
     else:
         assert count == 0 and "NATIVE_TLS_OK" not in text, name + ": removed trust still reached HTTP"
-        # No HTTP effect alone is insufficient: require TLS cause from actual process diagnostics.
         log_after = gateway_log.read_bytes()
         assert log_after.startswith(log_before), name + ": log rotated; TLS attribution incomplete"
         logs = log_after[len(log_before):].decode(errors="replace")
@@ -312,7 +310,6 @@ try:
         labels.append((env["OPENCLAW_LAUNCHD_LABEL"], env))
         explicit = str(custom_ca / "root.pem") if scenario.endswith("explicit") else None
         if explicit: env["NODE_EXTRA_CA_CERTS"] = explicit
-        # Native port claim by bind; no other lane is permitted in this hosted job.
         import socket
         with socket.socket() as s:
             s.bind(("127.0.0.1", 0)); port = s.getsockname()[1]
@@ -335,12 +332,10 @@ try:
                 message="Remember " + predecessor_marker + ". Reply with NATIVE_TLS_OK")
             predecessor_sessions = sessions(cli, env, scenario + "-stable-sessions")
             predecessor_pid = snapshot(env, scenario + "-stable", explicit or "/etc/ssl/cert.pem", prefix)
-            # Do not carry install-shell custom CA: the installed-service owner must retain it.
             env.pop("NODE_EXTRA_CA_CERTS", None)
             updated = run(scenario + "-actual-update", [cli, "update", "--tag", candidate, "--yes", "--json", "--timeout", "600"], env, timeout=1000)
             assert json.loads(updated.stdout)["status"] == "ok", "Update refused or skipped candidate activation"
             run(scenario + "-drift-install", [cli, "gateway", "install", "--json"], env, timeout=240)
-        # Inspect retained settings before any probe changes the provider URL.
         retained_cfg = json.loads(Path(env["OPENCLAW_CONFIG_PATH"]).read_text())
         assert retained_cfg["gateway"]["auth"] == cfg["gateway"]["auth"]
         assert retained_cfg["agents"]["defaults"]["workspace"] == str(workspace)
@@ -426,7 +421,6 @@ finally:
         elif results["status"] == "behavior-passed-cleanup-pending":
             results["status"] = "passed"
         checkpoint()
-        # Only evidence is uploaded. Private keys, installed packages and HOME stay disposable.
         manifest = {x.name: hashlib.sha256(x.read_bytes()).hexdigest() for x in evidence.iterdir() if x.is_file()}
         (evidence / "MANIFEST.json").write_text(json.dumps(manifest, indent=2) + "\n")
     if cleanup_failures and "failure" not in results:

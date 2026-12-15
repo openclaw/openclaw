@@ -1,4 +1,3 @@
-/** Stable ClawHub install error codes used by plugin install policy and diagnostics. */
 export const CLAWHUB_INSTALL_ERROR_CODE = {
   INVALID_SPEC: "invalid_spec",
   PACKAGE_NOT_FOUND: "package_not_found",
@@ -19,7 +18,6 @@ export const CLAWHUB_INSTALL_ERROR_CODE = {
   CLAWHUB_DOWNLOAD_BLOCKED: "clawhub_download_blocked",
 } as const;
 
-/** Union of stable ClawHub install error code values. */
 export type ClawHubInstallErrorCode =
   (typeof CLAWHUB_INSTALL_ERROR_CODE)[keyof typeof CLAWHUB_INSTALL_ERROR_CODE];
 
@@ -46,11 +44,6 @@ export function buildClawHubInstallFailure(
   };
 }
 
-/**
- * Detects ClawHub failures caused by a target that is not published, as opposed
- * to a broken install. Channel-aware installs use this to widen the selector
- * instead of failing when the requested release has no artifact.
- */
 export function isUnavailableClawHubTarget(result: { ok: false; code?: string }): boolean {
   return (
     result.code === CLAWHUB_INSTALL_ERROR_CODE.PACKAGE_NOT_FOUND ||

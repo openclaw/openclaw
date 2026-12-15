@@ -129,7 +129,6 @@ describe("resolveGatewayScopedTools swarm collectors", () => {
   });
 
   it("admits the collector through the launch id a queued relaunch retains", async () => {
-    // A relaunch retains the launch id as swarmRunId; both ids must admit the collector.
     const nextRunId = "cli-collector-relaunched";
     await updateCollector(
       (entry) => ({ ...entry, runId: nextRunId, swarmRunId: runId }),
@@ -154,7 +153,6 @@ describe("resolveGatewayScopedTools swarm collectors", () => {
     expect(names).toEqual(["sessions_list"]);
   });
   it("rejects the result when the grant is revoked between construction and execute", async () => {
-    // Cached tools must recheck revocation after the awaited before-tool hook.
     let grantCurrent = true;
     const tools = await resolveTools(collectorSessionKey, {
       isGrantCurrent: () => grantCurrent,

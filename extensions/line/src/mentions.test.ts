@@ -31,8 +31,6 @@ const memberMention = (index: number, length: number): webhook.Mentionee => ({
 
 describe("resolveLineMentionStrippedText", () => {
   it("uses LINE's UTF-16 offsets, so an astral character before the mention does not shift it", () => {
-    // LINE counts webhook text in UTF-16 code units, so "🍎" occupies two of
-    // them and the mention starts at index 3 — the same unit `slice` uses.
     const message = textMessage("🍎 @openclaw3 /status", [selfMention(3, 10)]);
 
     expect(resolveLineMentionStrippedText(message)).toBe("🍎  /status");

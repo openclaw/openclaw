@@ -75,7 +75,8 @@ the reader, downloads, and newly generated notes. New captures skip these rows;
 existing raw archive rows remain unchanged.
 The URL preserves the selected meeting and tab. Opening a meeting with saved
 speech automatically generates missing notes when you have write access. The
-reader shows generation progress and offers a retry if generation fails.
+reader shows generation progress. If generation fails, select **Retry** in
+the notification. After it closes, reopen the meeting to try again.
 
 **Download Markdown** includes the transcript and any stored summary.
 **Download JSONL** exports the reader's public utterance projection, excluding

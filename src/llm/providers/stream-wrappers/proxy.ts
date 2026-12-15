@@ -124,8 +124,6 @@ export function createOpenRouterSystemCacheWrapper(
 ): StreamFn {
   const underlying = baseStreamFn ?? streamSimple;
   return (model, context, options) => {
-    // Keep OpenRouter-specific cache markers on verified OpenRouter routes
-    // (or the provider's default route), but not on arbitrary OpenAI proxies.
     if (
       !isOpenRouterEndpoint(model) ||
       !normalizeOpenRouterModelFamilyId(model.id)?.startsWith("anthropic/")

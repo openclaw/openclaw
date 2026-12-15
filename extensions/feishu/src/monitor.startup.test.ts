@@ -1,4 +1,3 @@
-// Feishu tests cover monitor.startup plugin behavior.
 import { EventDispatcher } from "@larksuiteoapi/node-sdk";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { MAX_TIMER_TIMEOUT_MS } from "openclaw/plugin-sdk/number-runtime";

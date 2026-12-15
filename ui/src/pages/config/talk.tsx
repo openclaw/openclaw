@@ -1,7 +1,4 @@
 import type { TalkCatalogResult } from "@openclaw/gateway-protocol";
-// Curated Talk page: the active mode's cards first, the other mode collapsed, then an Advanced
-// schema editor for the keys no curated control owns (talkSettingsSchema). Provider lists and
-// readiness come from talk.catalog; every control patches the same config draft.
 import { uniqueStrings } from "@openclaw/normalization-core/string-normalization";
 import type { JSX } from "@solidjs/web";
 import { createMemo, createSignal, Errored, Loading, Show } from "solid-js";
@@ -39,13 +36,8 @@ registerEnglishCatalog(registerSettingsEnglish);
 
 export type TalkRealtimeProviderOption = TalkCatalogResult["realtime"]["providers"][number];
 
-/** Which speech-to-text rows a mount shows: Talk's own, the voice notes model, or both. */
 export type TalkTranscriptionParts = { talk: boolean; voiceNotes: boolean };
 
-/**
- * Catalog as the page knows it. `loading`/`unavailable` keep an unread catalog
- * from rendering as a decided "not configured"; only `ready` makes claims.
- */
 export type TalkCatalogState =
   | { kind: "loading" }
   | { kind: "unavailable" }
@@ -55,7 +47,6 @@ export type TalkCatalogState =
       ready: boolean;
       activeProvider: string | null;
       providers: readonly TalkRealtimeProviderOption[];
-      /** Speech-to-text group of the same catalog read. */
       transcription?: TalkCatalogResult["transcription"];
       speech?: TalkCatalogResult["speech"];
     };
@@ -67,17 +58,18 @@ type TalkViewProps = {
   voiceWake?: {
     readState: () => VoiceWakeEditorState;
     scope?: object | null;
+    readPending: boolean;
     saving: boolean;
-    readWriteResult: () => void;
-    onInput: (text: string) => void;
+    canRetry: boolean;
     onRetry: () => void;
+    onInput: (text: string) => void;
+    onRefresh: () => boolean;
   };
   selection: TalkRealtimeSelection;
   catalog: TalkCatalogState;
   catalogScope?: object | null;
   modelDefaultPending?: boolean;
   configBusy: boolean;
-  /** False when config.get sent only the public projection: Talk config values are undisclosed. */
   settingsDisclosed?: boolean;
   agentSettings?: JSX.Element;
   splitVoice?: (catalog: () => TalkCatalogState) => JSX.Element;
@@ -86,18 +78,12 @@ type TalkViewProps = {
   onProviderChange: (providerId: string | null) => void;
   onModelChange: (model: string | null) => void;
   onVoiceChange: (voice: string | null) => void;
-  /**
-   * Speech-to-text section, rendered from the same catalog read. The accessor
-   * keeps one mounted section across catalog re-reads.
-   */
   transcription?: (catalog: () => TalkCatalogState, parts: TalkTranscriptionParts) => JSX.Element;
-  /** Embedded schema editor for the full `talk` section. */
   editor: JSX.Element;
 };
 
 const TALK_PICKER_UNSET = "";
 
-/** Config may name a provider by alias; pickers always speak canonical ids. */
 function findProviderOption(
   providers: readonly TalkRealtimeProviderOption[],
   providerId: string | null,
@@ -110,13 +96,6 @@ function findProviderOption(
   );
 }
 
-/**
- * The provider whose models/voices the pickers offer: the explicitly
- * configured one, else the catalog's credential-based auto-selection. An
- * explicit provider the catalog cannot resolve returns no option — falling
- * back to the active provider would offer another provider's models and let a
- * "Provider default" reset clear that unrelated provider's entry.
- */
 export function selectedTalkProviderOption(
   catalog: TalkCatalogState,
   selection: TalkRealtimeSelection,
@@ -127,11 +106,6 @@ export function selectedTalkProviderOption(
   return findProviderOption(catalog.providers, selection.provider || catalog.activeProvider);
 }
 
-/**
- * Raw config keys under talk.realtime.providers that belong to the selected
- * provider: the configured spelling plus the canonical id and its aliases.
- * Used both to read effective fallback values and to clear them on reset.
- */
 export function talkProviderConfigKeys(
   selection: TalkRealtimeSelection,
   option: TalkRealtimeProviderOption | undefined,
@@ -143,7 +117,6 @@ export function talkProviderConfigKeys(
   );
 }
 
-/** Effective model/voice: top-level override, else the provider entry value. */
 export function effectiveTalkValues(
   selection: TalkRealtimeSelection,
   option: TalkRealtimeProviderOption | undefined,
@@ -164,10 +137,8 @@ type ReadinessGroup = {
   providers: readonly { id: string; label?: string; configured?: boolean }[];
 };
 
-/** One readiness line for a stage: the provider Talk will use and whether it can run. */
 function ReadinessRow(props: {
   title: string;
-  /** The stage can fall back to a general route when no provider is chosen (speech only). */
   generalRoute?: boolean;
   catalog: TalkCatalogState;
   group: (catalog: Extract<TalkCatalogState, { kind: "ready" }>) => ReadinessGroup | undefined;
@@ -189,8 +160,6 @@ function ReadinessRow(props: {
     const group = props.group(catalog);
     const active = group?.activeProvider;
     if (!active && group && props.generalRoute) {
-      // No Talk speech provider is chosen: browser Talk speaks through the general
-      // text-to-speech route, whose readiness the Talk catalog does not report.
       return {
         description: undefined,
         kind: "muted" as const,
@@ -248,10 +217,6 @@ function TalkSettingRow(props: {
   );
 }
 
-/**
- * A free-text row for a value the catalog gives no choices for (an unlisted provider, a model
- * the provider does not enumerate, a provider with no voice inventory), so it stays editable.
- */
 function TalkTextRow(props: {
   field: "provider" | "model" | "voice";
   value: string | null;
@@ -282,7 +247,6 @@ function TalkTextRow(props: {
 function ProviderRow(props: TalkViewProps) {
   const providers = () => (props.catalog.kind === "ready" ? props.catalog.providers : []);
   const selected = () => findProviderOption(providers(), props.selection.provider);
-  // A disabled plugin's configured id must stay visible rather than becoming Auto.
   const unknownConfigured = () =>
     props.selection.provider && !selected() ? props.selection.provider : null;
   const activeLabel = () =>
@@ -293,7 +257,6 @@ function ProviderRow(props: TalkViewProps) {
     activeLabel()
       ? t("talkPage.provider.autoNamed", { provider: activeLabel()! })
       : t("talkPage.provider.auto");
-  // The Gateway reports the route it will use; an older Gateway omits it, so nothing is guessed.
   const route = () => {
     const option = selectedTalkProviderOption(props.catalog, props.selection);
     const authRoute = option?.authRoute;
@@ -431,7 +394,6 @@ function VoiceRow(props: TalkViewProps) {
   const state = createMemo(() => {
     const provider = selectedTalkProviderOption(props.catalog, props.selection);
     const { model, speakerVoice: voice } = effectiveTalkValues(props.selection, provider);
-    // Explicit reset uses public defaults until the config revision acknowledges it.
     const publicModel = props.modelDefaultPending ? provider?.defaultModel : model;
     const publicVoices = provider?.voicesByModel?.[publicModel ?? ""];
     const family = resolveTalkModelFamilySettings(provider, model);
@@ -555,7 +517,6 @@ function scrollToExpandedTalkContent(event: MouseEvent) {
 }
 
 export function Talk(props: TalkViewProps) {
-  // The application theme owner republishes storage changes, so a second tab stays in sync.
   const application = useOptionalApplication();
   const theme = application?.theme ? projectTheme(application.theme) : undefined;
   const [standalone, setChimes] = createSignal(loadSettings());
@@ -572,7 +533,6 @@ export function Talk(props: TalkViewProps) {
   const speechToTextMode = createMemo(
     () => splitMode() || props.selection.mode === "transcription",
   );
-  // The catalog read can suspend, so each render of the rows sits inside the page's boundaries.
   const readinessRows = () => (
     <Errored fallback={(error) => readinessFor({ kind: "failed", error: error() })}>
       <Loading on={props.catalogScope} fallback={readinessFor({ kind: "loading" })}>
@@ -648,7 +608,6 @@ export function Talk(props: TalkViewProps) {
         </Loading>
       </Errored>
     );
-  // Voice notes work in both modes, so Live keeps that row on the page.
   const liveSettings = () => (
     <>
       {liveVoiceSettings()}
@@ -702,10 +661,12 @@ export function Talk(props: TalkViewProps) {
           <VoiceWakeEditor
             readState={props.voiceWake.readState}
             scope={props.voiceWake.scope}
+            readPending={props.voiceWake.readPending}
             saving={props.voiceWake.saving}
-            readWriteResult={props.voiceWake.readWriteResult}
-            onInput={props.voiceWake.onInput}
+            canRetry={props.voiceWake.canRetry}
             onRetry={props.voiceWake.onRetry}
+            onInput={props.voiceWake.onInput}
+            onRefresh={props.voiceWake.onRefresh}
           />
         )}
         <Show when={props.settingsDisclosed !== false}>
@@ -735,7 +696,7 @@ export function Talk(props: TalkViewProps) {
             checked={chimes().talkChimeEnd === true}
             onChange={(enabled) => updateChime("talkChimeEnd", enabled)}
           />
-          {/* Live is always listening; the disabled row keeps the saved choice. */}
+          {}
           <SettingsToggleRow
             setting="local.talkChimeReply"
             title={t("talkPage.chimeReply")}

@@ -51,7 +51,7 @@ const facts = (cfg: OpenClawConfig = {}) => ({
   metadataSnapshot: createPluginMetadataSnapshotFixture(),
 });
 type ViewOptions = Parameters<typeof prepareModelCatalogView>[0];
-const prepare = (options: Partial<ViewOptions> = {}) =>
+const prepare = (options: Partial<ViewOptions>) =>
   prepareModelCatalogView({ ...facts(options.cfg), ...options });
 const paired = (entry: ModelCatalogEntry) => ({ entry, runtimeEntry: entry });
 
@@ -244,7 +244,6 @@ describe("prepared model catalog view", () => {
       });
       const canonical = [row("custom", "discovered"), row("other", "hidden")];
       expect(view.providerInventory(cfg, canonical)).toEqual([]);
-      // Authored provider declarations can omit inventory before config normalization.
       Reflect.deleteProperty(provider, "models");
       expect(view.providerInventory(cfg, canonical)).toEqual(
         discovery === "static" ? [] : [row("custom", "discovered")],
@@ -304,7 +303,7 @@ const nativeResult = (
   availability: boolean | undefined,
   extra: Partial<ModelAuthAvailabilityEvaluation> = {},
 ) => ({ availability, runtimeAuth: { id: "native-test", source: "native" }, ...extra });
-function nativeReader(entry: ModelCatalogEntry = apiEntry, overrides: Partial<ViewOptions> = {}) {
+function nativeReader(entry: ModelCatalogEntry, overrides: Partial<ViewOptions> = {}) {
   const view = prepare({
     snapshot: { entries: [entry], routeVariants: [entry, nativeEntry] },
     pluginRegistry: nativeRegistry(subscriptionReadiness),

@@ -203,7 +203,6 @@ it.each(["", "private-user:private-token@"])(
         cwd: root,
         encoding: "utf8",
         timeout: 10_000,
-        // "network" in the endpoint must not turn this terminal failure into retries.
         env: { ...process.env, npm_config_registry: `https://${credentials}network.example/` },
       },
     );
@@ -262,12 +261,10 @@ it("derives attested release-publish tooling only after the trusted-source check
   }).rejects.toThrow("protected release tooling tag is missing or unreadable.");
   expect(verifyBundle).not.toHaveBeenCalled();
 
-  // An attested commit that does not match the tag's SHA prefix is never derived.
   await verify({
     attestations: attestationsFor(buildProvenancePayload(version, publishRef, "b".repeat(40))),
   }).rejects.toThrow("has no matching workflow revision to verify");
 
-  // A partial explicit override stays strict instead of falling back to derivation.
   verifyDerivedWorkflow.mockClear();
   await verify({ expectedWorkflowRef: publishRef }).rejects.toThrow(
     "does not match the approved workflow ref and SHA",
@@ -511,7 +508,6 @@ it("finishes vendor call graphs while retaining root dependency checks", () => {
     "dist/vendor.js",
     `${calls.join("\n")}\nrequire("root-runtime");`,
   );
-  // A subprocess deadline is necessary because the original synchronous graph scan never yields.
   expect(probeVerifier(packageRoot, "collectInstalledRootDependencyManifestErrors")).toEqual([
     "installed package root is missing declared runtime dependency 'root-runtime' for dist importers: vendor.js. Add it to package.json dependencies/optionalDependencies.",
   ]);

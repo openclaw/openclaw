@@ -13,7 +13,6 @@ import {
   type NodeWorkerChildLifecycleOptions,
 } from "./node-worker-supervisor-ownership.js";
 
-/** Correlated operations belong to the physical child, not to its latest model turn. */
 export class NodeWorkerProcessObservations {
   private readonly pending = new Map<
     string,

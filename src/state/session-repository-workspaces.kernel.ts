@@ -133,7 +133,6 @@ function changed(
   };
 }
 
-/** The caller owns the synchronous transaction and its live commit admission. */
 export function createSessionRepositoryWorkspaceInDatabase(
   db: EngineConnection,
   input: RepositoryWorkspaceCreate,
@@ -267,7 +266,6 @@ export function acceptSessionRepositoryWorkspaceCheckpointInDatabase(
   });
 }
 
-/** Activation calls this in the placement transaction after its active postimage exists. */
 export function bindSessionRepositoryWorkspaceDiskInDatabase(
   db: EngineConnection,
   input: RepositoryWorkspaceDiskBinding,
@@ -329,7 +327,6 @@ export function bindSessionRepositoryWorkspaceDiskInDatabase(
   });
 }
 
-/** Local session binding is verified by the materializer's retained source at both grants. */
 export function retireSessionRepositoryWorkspaceDiskInDatabase(
   db: EngineConnection,
   input: RepositoryWorkspaceDiskRetirement,
@@ -384,8 +381,6 @@ export function retireSessionRepositoryWorkspaceDiskInDatabase(
     ) {
       throw new Error("Repository disk retirement lost its original attachment");
     }
-    // The local worktree is already bound. This export is a retained handoff receipt,
-    // not a new mirror source; pending-result custody still owns physical retirement.
     return {
       disk_authority_json: null,
       checkpoint_ref: input.checkpointRef,
@@ -412,7 +407,6 @@ export function deleteSessionRepositoryWorkspaceInDatabase(
     changed: deleted !== undefined,
   };
 }
-/** Offline retained-owner repair; its caller owns the transaction and live commit admission. */
 export function restoreSessionRepositoryWorkspaceDiskInDatabase(
   db: EngineConnection,
   input: {
@@ -477,8 +471,6 @@ export function restoreSessionRepositoryWorkspaceDiskInDatabase(
       nowMs,
     );
   }
-  // Insert only metadata into the same owner. Ordinary disk binding below still verifies
-  // the exact restored placement, attachment, receipt, base and absence of pending results.
   if (!tableExists(db, table)) {
     ensureSessionRepositoryWorkspaceSchema(db);
   }

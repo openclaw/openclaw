@@ -367,8 +367,6 @@ it.each([
 ] as const)(
   "refuses the next %s at request start after an assertion-only policy revokes access",
   async (_kind, answers) => {
-    // A third-party policy that fails its assertion but never aborts its signal: no push
-    // reaches the connection, so the loss applies when the next request starts.
     let revoked = false;
     const registry = createEmptyPluginRegistry();
     registry.plugins.push(createPluginRecord({ id: "assertion-only-access" }));

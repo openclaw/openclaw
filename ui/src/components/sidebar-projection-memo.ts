@@ -5,8 +5,9 @@ import { isSessionRouteId, type RouteId } from "../app-route-paths.ts";
 import type { ApplicationContext } from "../app/context.ts";
 import { i18n } from "../i18n/index.ts";
 import type { SidebarOutboxSummary } from "../lib/chat/outbox-store-projection.ts";
-import type { SidebarSessionsGrouping } from "../lib/sessions/grouping.ts";
+import type { SidebarSessionSection, SidebarSessionsGrouping } from "../lib/sessions/grouping.ts";
 import { filterVisibleSessionRows } from "../lib/sessions/navigation.ts";
+import { normalizeAgentId } from "../lib/sessions/session-key.ts";
 import {
   projectSidebarHomeSession,
   type SidebarHomeSession,
@@ -56,6 +57,7 @@ export type SidebarProjectionHost = Parameters<typeof canWriteSidebarGroups>[0] 
   readonly sessionSortMode: SidebarSessionSortMode;
   readonly sessionsStatusFilter: SidebarSessionStatusFilter;
   readonly sessionsEmptyGroupsMode: SidebarEmptyGroupsMode;
+  readonly sessionsNestProjectGroups: boolean;
   readonly sessionsShowCron: boolean;
   readonly sessionsShowSystem: boolean;
   readonly sessionsShowPreview: boolean;
@@ -146,8 +148,6 @@ export function memoizedSidebarSections(
   const context = host.sessionDataContext;
   const roster = host.sidebarAgentsMode === "roster" ? host.rosterSessionSource : null;
   const catalogRows = host.catalogSessionRows();
-  // Clearing a group chat's category returns it to Groups, not Other. Don't insert
-  // an empty Other under the pointer when that drag starts.
   const dragged = host.sessionOrganizer.draggingSession;
   const draggingPinToOther = host.sessionOrganizer.draggingPinToOther;
   const showEmptyOther =
@@ -165,6 +165,7 @@ export function memoizedSidebarSections(
       host.collapsedSessionSections,
       host.effectiveSessionsGrouping(),
       host.sessionsEmptyGroupsMode,
+      host.sessionsNestProjectGroups,
       showEmptyOther,
       draggingPinToOther,
       rosterLimits,
@@ -185,17 +186,32 @@ export function memoizedSidebarSections(
       const grouping = host.effectiveSessionsGrouping();
       const pinnedKeys = personalSessionPinKeys(host.sidebarEntries);
       const pinTime = host.gatewayPinTime ?? Date.now();
-      const sections = roster?.agentIds.map((agentId) => ({
-        id: `agent:${agentId}:recent` as const,
-        rows: rows.filter(
-          (row) =>
-            !isListedInPinnedSection(row, pinnedKeys, pinTime) &&
-            host.sessionNavigationAgentId(row) === agentId,
-        ),
-      }));
-      const collapsedSections = new Set(host.collapsedSessionSections);
-      for (const agentId of roster?.collapsedAgentIds ?? []) {
-        collapsedSections.add(`agent:${agentId}:recent`);
+      const sections = roster?.agentIds.map<SidebarSessionSection<SidebarRecentSession>>(
+        (agentId) => ({
+          id: `agent:${agentId}:recent`,
+          rows: [],
+        }),
+      );
+      if (sections) {
+        const byId = new Map(sections.map((section) => [section.id, section.rows]));
+        const multiAgent: SidebarSessionSection<SidebarRecentSession> = {
+          id: "agent:multi",
+          rows: [],
+        };
+        for (const row of rows) {
+          if (isListedInPinnedSection(row, pinnedKeys, pinTime)) {
+            continue;
+          }
+          const agentId = host.sessionNavigationAgentId(row);
+          const shared = row.participants?.some(
+            ({ identity }) =>
+              identity.type === "agent" && normalizeAgentId(identity.id) !== agentId,
+          );
+          (shared ? multiAgent.rows : byId.get(`agent:${agentId}:recent`))?.push(row);
+        }
+        if (multiAgent.rows.length > 0) {
+          sections.push(multiAgent);
+        }
       }
       const personalPins = pinnedKeys.size
         ? sidebarPinnedSessionRows(
@@ -207,7 +223,6 @@ export function memoizedSidebarSections(
       return host.sessionProjection.project({
         rows,
         selectedSessionKey: isSessionRouteId(host.activeRouteId) ? host.getRouteSessionKey() : null,
-        // An eligible personal pin can own an open branch outside every filtered section.
         referencedRows: [...catalogRows.values(), ...personalPins],
         personalPins,
         sections,
@@ -216,11 +231,11 @@ export function memoizedSidebarSections(
         grouping,
         knownGroups: grouping === "category" ? host.knownSessionGroups() : [],
         selfOwnerId: context?.gateway.snapshot.selfUser?.id ?? null,
-        // Normalize gateway order without dropping catalog-lagging categories.
         sectionOrder: host.knownSectionOrder(),
         catalogIds: catalogs.map((catalog) => catalog.id),
-        collapsedSections,
+        collapsedSections: host.collapsedSessionSections,
         emptyGroupsMode: host.sessionsEmptyGroupsMode,
+        nestProjectGroups: grouping === "project" && host.sessionsNestProjectGroups,
         showEmptyOther,
         draggingPinToOther,
         ownerFilter: host.sessionOwnerFilterActive
@@ -228,7 +243,7 @@ export function memoizedSidebarSections(
           : host.sessionInvolvingMeFilterActive
             ? "involvingMe"
             : null,
-        roster: host.sessionData.sessionsResult,
+        roster: roster ? roster.result : host.sessionData.sessionsResult,
         ownerFilterId: host.sessionOwnerFilterId,
         visibleSessionLimits: roster ? rosterLimits : host.sessionData.visibleSessionLimits,
         sortMode: host.effectiveSessionSortMode(),
@@ -264,7 +279,6 @@ export function projectSidebarNavigation(
   const pending = context?.chatSubmissions?.readCreate();
   const creating =
     pending?.creation.admitted === false && pending.creation.sessionKey === routeSessionKey;
-  // The provisional row is rendered separately, without synthesizing an actionable session.
   const admittedKey = creating ? (context?.gateway.snapshot.sessionKey ?? "") : routeSessionKey;
   const navigation = buildSidebarSessionNavigationState({
     context: host.sessionDataContext,
@@ -342,8 +356,6 @@ export function sidebarRowsInputs(
   stableSelection = false,
 ) {
   const data = host.sessionData;
-  // Resolved selection and source facts matter here; a fresh navigation closure
-  // after Gateway selection acknowledgement does not change the row projection.
   return [
     ...sidebarNavigationInputs(host, data.sessionsResult, navigationState, stableSelection),
     host.gatewayPinTime,
@@ -357,8 +369,6 @@ export function sidebarRowsInputs(
     host.sessionOwnerFilterId,
     host.sessionInvolvingMeFilterActive,
     host.sessionDataContext?.gateway.snapshot.selfUser,
-    // Off-window selection is prepended, or appended in roster mode.
-    // Held rows are already covered by the source identities above.
     stableSelection ? null : navigationState.visibleSessionRows[0],
     stableSelection ? null : navigationState.visibleSessionRows.at(-1),
   ];

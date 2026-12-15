@@ -625,7 +625,6 @@ describe("createChatSendReplyDispatch", () => {
         expect(await dispatch.resolveReplyDelivery()).toBe("missing");
         await append("first-answer", assistant());
         expect(await dispatch.resolveReplyDelivery()).toBe("delivered");
-        // A sealed earlier segment without its next committed input is not authority.
         expect(await dispatch.resolveReplyDelivery(8)).toBe("missing");
         await append("next-input", nextInput());
         expect(await dispatch.resolveReplyDelivery(8)).toBe("missing");

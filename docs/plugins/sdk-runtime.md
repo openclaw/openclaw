@@ -89,6 +89,19 @@ waiting, and `resolveAgentRunLifecycleTerminalFacts({ phase, data })` classifies
 success, failure, cancellation, and timeout. Match the event's session and run
 identity before updating plugin state. These helpers grant no execution authority.
 
+## Exec approval waits
+
+When a Gateway-host exec waits for approval inside the run, the `lifecycle`
+stream publishes `phase: "waiting-approval"` with `approvalId`, `toolCallId`,
+`command` and `host`, matching the command and host fields of the `approval`
+stream's `requested` event for handed-off approvals. Show that command rather
+than rebuilding it from earlier `tool` events. The matching
+`phase: "approval-resolved"` event carries only `approvalId` and `toolCallId`.
+With `payload: "metadata"`, strings longer than 256 characters, including long
+commands, are dropped. Gateway clients subscribed in narration mode receive the
+wait and the `approval` stream's `requested` event without `command`, just as
+they receive tool events without arguments.
+
 ## Reply session initialization conflicts
 
 Use `isReplySessionInitConflictError(error)` from
@@ -241,9 +254,11 @@ find the native conversation or rejects the saved checkpoint, the fork can retry
 in a fresh CLI session on the same account using its copy of the conversation
 through the requested reply, within the original timeout.
 When a native fork is unavailable at startup, the CLI starts a fresh session
-with the conversation as context. On the Gateway host, a Claude CLI fork through
-a user message includes its saved images when the source session's
-[history account boundary](/gateway/cli-backends#history-account-boundaries) permits replay.
+with the conversation as context. On the Gateway host, a fresh fork through an
+assistant reply or tool result can include screenshots from user messages in the
+recovered history. A fork through a user message includes that message’s saved
+images. Replay follows the source session’s
+[history account boundary](/gateway/cli-backends#history-account-boundaries).
 If the current account cannot read that history, the plugin receives the reason
 in a failed `onSettled` outcome before Claude runs.
 The usual [CLI image limits](/gateway/cli-backends#images) apply.

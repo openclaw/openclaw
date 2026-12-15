@@ -1,4 +1,3 @@
-// Native transport is simulated; update-command-service-custody.test.ts covers receiver custody.
 import { spawn } from "node:child_process";
 import { once } from "node:events";
 import fs from "node:fs/promises";
@@ -16,13 +15,21 @@ import {
 } from "../../daemon/launchd-service-files.js";
 import { withGatewayServiceUpdateAuthority } from "../../daemon/service-update-authority.js";
 import { readGatewayServiceState, resolveGatewayService } from "../../daemon/service.js";
+import * as gatewayService from "../../daemon/service.js";
 import * as systemdExec from "../../daemon/systemd-exec.js";
 import { gatewayHealthResponse } from "../../gateway/health-response.test-support.js";
 import * as gatewayOwner from "../../infra/gateway-owner-lease.js";
+import {
+  resolveRuntimeWorkerArgv,
+  resolveRuntimeWorkerUrl,
+} from "../../infra/runtime-worker-url.js";
 import { createSqliteReadOnlyWorkerScope } from "../../infra/sqlite-readonly-worker.js";
-import { createUpdateRun } from "../../infra/update-run-ledger.js";
+import { createUpdateRun, getUpdateRun } from "../../infra/update-run-ledger.js";
 import * as processIdentity from "../../shared/pid-alive.js";
+import { stateNativeProcessEntrypoints } from "../../state/native-process-runtime.test-support.js";
 import { closeOpenClawStateDatabaseAsync } from "../../state/openclaw-state-db.js";
+import { resolveOpenClawStateSqlitePath } from "../../state/openclaw-state-db.paths.js";
+import { resolveTestNodeExecPath } from "../../test-utils/node-process.js";
 import { createCommandResult as commandResult } from "../../test-utils/npm-spec-install-test-helpers.js";
 import { mockProcessPlatform } from "../../test-utils/vitest-spies.js";
 import * as runtimeUtils from "../../utils.js";
@@ -34,6 +41,7 @@ import type { UpdateCommandOptions } from "./shared.js";
 import { expectNoCalls as expectUncalled } from "./update-boundary.test-support.js";
 import { registerGenerationRecoveryTests } from "./update-command-generation.test-support.js";
 import { registerRestartOutcomeTests } from "./update-command-restart-outcome.test-support.js";
+import { completeUpdateCommandRun } from "./update-command-run.js";
 import { getNodeRuntimeFixture } from "./update-command-runtime-recovery.test-support.js";
 import type { UpdateServiceDefinitionRecovery } from "./update-command-service-context-types.js";
 import { assertGatewayServiceManagementAllowedForUpdate } from "./update-command-service-plan.js";
@@ -105,7 +113,6 @@ vi.mock("../../daemon/launchd-current-service.js", () => ({
 }));
 vi.mock("../../daemon/service-process-membership.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../daemon/service-process-membership.js")>()),
-  // The simulated manager's Gateway PID has no native cgroup on the test host.
   inspectServiceProcessMembershipSync: (pid: number) => (pid === 4242 ? "outside" : "unknown"),
 }));
 vi.mock("../../daemon/launchd-system.js", async (importOriginal) => ({
@@ -120,7 +127,6 @@ vi.mock("../../infra/restart-stale-pids.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../infra/restart-stale-pids.js")>()),
   cleanStaleGatewayProcessesSync: () => [],
   cleanStaleGatewayProcesses: async () => [],
-  // Simulated service platforms must not read the host's native ancestry.
   inspectSelfAndAncestorPidsSync: () => ({
     pids: new Set([process.pid, process.ppid, 1]),
     complete: true,
@@ -158,12 +164,10 @@ vi.mock("../../daemon/systemd.js", async (importOriginal) => ({
 }));
 vi.mock("../../daemon/systemd-scope.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../daemon/systemd-scope.js")>()),
-  // The fixture writes this user unit; discovery must not inspect the host's system manager.
   findSystemdGatewayInstallation: async () => ({ kind: "user", user: fixtureSystemdTarget() }),
   findInstalledSystemdGatewayScope: mocks.recoveryScope,
   isSystemdServiceAbsent: async () => false,
 }));
-// Native system-manager ownership is fixture I/O; never inspect the host manager.
 vi.mock("../../daemon/systemd-system.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../daemon/systemd-system.js")>()),
   assertNoSystemSystemdOwnership: mocks.systemOwnership,
@@ -184,9 +188,6 @@ vi.mock("../../daemon/systemd-definition-mutation.js", async (importOriginal) =>
   ...(await importOriginal<typeof import("../../daemon/systemd-definition-mutation.js")>()),
   readSystemdDefinitionMutationCapability: mocks.capability,
 }));
-// These platform-mocked lifecycle fixtures do not own a real updater process.
-// Keep the real command/result implementation, but model only its native transport.
-// The real caller's missing/unregistered executor refusals have process tests.
 vi.mock("./update-command-service-command.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("./update-command-service-command.js")>();
   return {
@@ -329,7 +330,6 @@ const recoveryHealth = (
   runtime: { status: running ? "running" : "stopped" },
   portUsage: { port, status: busy ? "busy" : "free", listeners: [], hints: [] },
 });
-// Retain worker imports, not snapshots or authority, across service observations.
 const inspectionWorkers = createSqliteReadOnlyWorkerScope();
 aroundEach((runTest) => inspectionWorkers.run(runTest));
 afterAll(() => inspectionWorkers.close());
@@ -337,7 +337,6 @@ afterAll(() => inspectionWorkers.close());
 beforeEach(async () => {
   vi.clearAllMocks();
   mocks.exit.mockReset();
-  // Select the simulated service runtime without changing real worker and broker runtimes.
   serviceNodeRunner = getNodeRuntimeFixture().execPath;
   mockProcessPlatform("linux");
   ({ root, configPath, envSnapshot, servingOwner } = await createServiceActivationFixture());
@@ -393,6 +392,88 @@ afterEach(async () => {
 });
 
 describe("preserved update activation with real version guards", () => {
+  it("waits for the installed service's startup owner before finalizing the update", async () => {
+    const executable = resolveTestNodeExecPath();
+    const ownerUrl = resolveRuntimeWorkerUrl(stateNativeProcessEntrypoints.gatewayStateOwner);
+    let holder: ReturnType<typeof spawn> | undefined;
+    let exited: Promise<unknown> | undefined;
+    let released = false;
+    let startupReads = 0;
+    const serviceEnv = { ...run.env, OPENCLAW_SYSTEMD_UNIT: "openclaw-selected.service" };
+    const service = resolveGatewayService();
+    vi.spyOn(gatewayService, "resolveGatewayService").mockReturnValue({
+      ...service,
+      readRuntime: async (...args) => {
+        if (holder && !released) {
+          if (args[0].OPENCLAW_SYSTEMD_UNIT !== serviceEnv.OPENCLAW_SYSTEMD_UNIT) {
+            return { status: "running", pid: 4242 };
+          }
+          startupReads++;
+          const response = once(holder, "message");
+          holder.send("release");
+          expect((await response)[0]).toBe("released");
+          released = true;
+          return { status: "running", pid: holder.pid };
+        }
+        return service.readRuntime(...args);
+      },
+    });
+    mocks.child.mockImplementation(async () => {
+      await closeOpenClawStateDatabaseAsync();
+      holder = spawn(
+        executable,
+        [
+          ...resolveRuntimeWorkerArgv(ownerUrl, executable).slice(0, -1),
+          "--input-type=module",
+          "-e",
+          `import { acquireGatewayStateOwner } from ${JSON.stringify(ownerUrl.href)};
+           const owner = acquireGatewayStateOwner({
+             databasePath: ${JSON.stringify(resolveOpenClawStateSqlitePath(run.env))},
+             payload: { pid: process.pid, role: "sqlite-maintenance", createdAt: new Date().toISOString() }
+           });
+           process.on("message", () => { owner.release(); process.send("released"); });
+           process.send("ready");`,
+        ],
+        { env: process.env, stdio: ["ignore", "ignore", "inherit", "ipc"] },
+      );
+      exited = once(holder, "exit");
+      expect((await once(holder, "message"))[0]).toBe("ready");
+      mocks.running = true;
+      return commandResult({ stdout: JSON.stringify({ action: "install", ok: true }) });
+    });
+    mocks.health.mockImplementation(async ({ port }) => ({
+      ...readyRecoveryHealth(port, mocks.running),
+      gatewayVersion: VERSION,
+      gatewayBuildId: "target-build",
+      expectedVersion: VERSION,
+    }));
+    const result = serviceUpdateResult(root, {
+      before: { version: "2026.11.13" },
+      after: { version: VERSION, buildId: "target-build" },
+    });
+    try {
+      const outcome = await activate({ result, refreshServiceEnv: true, serviceEnv });
+      expect(outcome, mocks.error.mock.calls.map(([message]) => String(message)).join("\n")).toBe(
+        "ok",
+      );
+      expect(startupReads).toBe(1);
+      expect(mocks.child.mock.calls.map(([argv]) => argv[3])).toEqual(["install"]);
+      expect(mocks.restart).not.toHaveBeenCalled();
+      expect(completeUpdateCommandRun(result, run)).toMatchObject({
+        status: "ok",
+        runId: run.runId,
+      });
+      expect(getUpdateRun(run.runId, run)).toMatchObject({
+        status: "succeeded",
+        confirmedAtMs: expect.any(Number),
+        verification: { runningVersion: VERSION, runningBuildId: "target-build", readyz: true },
+      });
+    } finally {
+      holder?.kill();
+      await exited;
+    }
+  });
+
   it
     .skipIf(process.platform !== "linux")
     .each([
@@ -405,7 +486,6 @@ describe("preserved update activation with real version guards", () => {
       "revoked authority",
     ] as const)("recovers the installed unit with %s state ownership", async (ownership) => {
     const nativeRestart = mocks.restart.getMockImplementation()!;
-    // Keep the signal, process identity, liveness and shutdown wait real.
     const orphan = spawn(
       process.execPath,
       ["-e", "setInterval(() => {}, 1000); process.send('ready')"],
@@ -432,7 +512,6 @@ describe("preserved update activation with real version guards", () => {
         vi.spyOn(systemdExec, "assertSystemdAvailable").mockResolvedValue(undefined);
       }
       if (ownership === "another supervisor") {
-        // Native restart admission reads the persisted owner in its own transaction.
         await servingOwner.publish("launchd");
       } else {
         const owner = {
@@ -637,7 +716,6 @@ describe("preserved update activation with real version guards", () => {
   it("rejects a target without preservation support before automatic repair, with a JSON diagnostic", async () => {
     const before = await stopForUpdate();
     expect(before.stopped).toBe(true);
-    // Permissions can change after the original preservation verdict.
     mocks.capability.mockResolvedValue({ kind: "writable" });
     const repair = vi
       .spyOn(startRepair, "repairLoadedGatewayServiceForStart")
@@ -649,7 +727,6 @@ describe("preserved update activation with real version guards", () => {
           stderr += text;
         },
       });
-      // Option parsing must reject before the normal restart action can run.
       program
         .command("gateway")
         .command("restart")
@@ -765,7 +842,6 @@ describe("preserved update activation with real version guards", () => {
     expectUncalled(mocks.restart, mocks.listenerPids, mocks.signal);
   });
 
-  // Native start/restart policy and handoff cases live in daemon/launchd*.test.ts.
   it.each(["recovery refusal", "late unknown"])(
     "preserves LaunchAgent artifacts during parent %s activation",
     async (scenario) => {
@@ -849,7 +925,6 @@ describe("preserved update activation with real version guards", () => {
       expect(mocks.doctor).not.toHaveBeenCalled();
       expect(result).toBe(lateDenial ? "restart-health-failed" : "failed");
       if (!lateDenial) {
-        // Writable recovery migrates legacy service metadata before native bootstrap.
         expect((await snapshot()).at(-1)).toEqual(before.at(-1));
         expect(writeFile).toHaveBeenCalled();
       } else {

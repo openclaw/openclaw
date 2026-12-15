@@ -1,4 +1,3 @@
-/** Shared migration findings; CLI reports and startup verification use the same severity. */
 export type DoctorSessionSqliteIssue = {
   code: string;
   message: string;
@@ -35,7 +34,6 @@ export function isSessionSqliteMigrationWarning(issue: DoctorSessionSqliteIssue)
   return SESSION_SQLITE_WARNING_ISSUE_CODES.has(issue.code);
 }
 
-/** Retained archive facts do not establish a current session failure. */
 export function isHistoricalSessionSqliteMigrationIssue(issue: DoctorSessionSqliteIssue): boolean {
   return (
     issue.code === "historical_transcript_deferred" ||

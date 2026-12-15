@@ -25,13 +25,12 @@ export type MediaGenerationCatalogEntry<TCapabilities = unknown> = {
   warnings?: readonly string[];
 };
 
-/** Static catalog metadata that overrides provider defaults for one model. */
 export type MediaGenerationCatalogModelEntry<TCapabilities = unknown> = {
+  label?: string;
   capabilities?: TCapabilities;
   modes?: readonly string[];
 };
 
-/** Provider metadata used to synthesize static media generation catalog entries. */
 export type MediaGenerationCatalogProvider<TCapabilities = unknown> = {
   id: string;
   aliases?: readonly string[];
@@ -70,8 +69,9 @@ export function synthesizeMediaGenerationCatalogEntries<TCapabilities>(params: {
         modelCapabilitiesOverride ??
         params.provider.capabilities,
     };
-    if (params.provider.label) {
-      entry.label = params.provider.label;
+    const label = modelCatalogEntry?.label || params.provider.label;
+    if (label) {
+      entry.label = label;
     }
     if (model === defaultModel) {
       entry.default = true;
@@ -89,7 +89,6 @@ export function synthesizeMediaGenerationCatalogEntries<TCapabilities>(params: {
   });
 }
 
-/** Return unique model ids exposed by a media generation provider. */
 export function listMediaGenerationProviderModels(provider: {
   defaultModel?: string;
   models?: readonly string[];

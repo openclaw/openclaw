@@ -21,7 +21,6 @@ import * as servicePlan from "./update-command-service-plan.js";
 
 const lifetime = createFixtureLifetime();
 beforeEach(() => {
-  // No managed Gateway service takes part; the checkout itself runs the update.
   vi.spyOn(servicePlan, "isGatewayServiceManagementAllowedForUpdate").mockReturnValue(false);
 });
 afterEach(async () => {
@@ -32,7 +31,6 @@ afterEach(async () => {
   }
 });
 
-/** A dev checkout installed the way `npm link` leaves it: package link plus launcher link. */
 async function createNpmLinkedCheckout() {
   const root = await fs.realpath(lifetime.createTempDir("update-interrupted-link-"));
   const fixture = await createLinkedPackageSwapFixture(root, true);
@@ -43,7 +41,6 @@ async function createNpmLinkedCheckout() {
   return { ...fixture, root, entrypoint };
 }
 
-/** Runs the linked swap in a real process that dies while the package path is empty. */
 async function killLinkedSwapBeforeActivation(root: string): Promise<string> {
   const worker = new URL(
     "../../infra/package-update-swap-link.process.test-support.ts",
@@ -91,7 +88,6 @@ describe.skipIf(process.platform === "win32")(
         expect(await inspect()).toEqual({ kind: "owned", interruptedLink: undefined });
 
         const backupRoot = await killLinkedSwapBeforeActivation(fixture.root);
-        // The interruption itself: no package at its path, so the launcher dangles.
         await expect(fs.lstat(fixture.packageRoot)).rejects.toMatchObject({ code: "ENOENT" });
         await expect(fs.realpath(fixture.launcher)).rejects.toMatchObject({ code: "ENOENT" });
         expect((await fs.lstat(backupRoot)).ino).toBe(fixture.linkIdentity);
@@ -101,7 +97,6 @@ describe.skipIf(process.platform === "win32")(
         expect(await fs.readlink(fixture.packageRoot)).toBe(fixture.target);
         expect(await fs.realpath(fixture.launcher)).toBe(fixture.entrypoint);
 
-        // The admitted retry is an ordinary linked swap: it activates and retires the link.
         const transaction = await retain(fixture.params);
         expect(await transaction.complete({ activationVerified: true }, () => {})).toBeUndefined();
         await expectInstallation(fixture.packageRoot, fixture.launcher, true);
@@ -135,7 +130,6 @@ describe.skipIf(process.platform === "win32")(
         const lstat = fs.lstat.bind(fs);
         vi.spyOn(fs, "lstat").mockImplementation(async (...args) => {
           if (String(args[0]) === backup) {
-            // Another process removed the entry between the listing and this read.
             throw Object.assign(new Error("backup entry removed"), { code: "ENOENT" });
           }
           return lstat(...args);
@@ -153,7 +147,6 @@ describe.skipIf(process.platform === "win32")(
         await fs.unlink(fixture.packageRoot);
         await fs.rename(fixture.checkout, backup);
 
-        // Even the directory the update runs from is not moved into the package path.
         expect(
           await inspectNpmGlobalDestination(backup, fixture.params.installTarget),
         ).toMatchObject({ kind: "unknown", cause: "unreadable-layout" });

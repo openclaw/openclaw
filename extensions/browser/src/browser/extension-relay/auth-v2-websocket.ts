@@ -17,7 +17,6 @@ const log = createSubsystemLogger("browser").child("extension-relay");
 
 export function closeRotatedRelaySocket(ws: WebSocket): void {
   ws.close(4003, "browser relay key rotated");
-  // A peer can withhold its close frame. Retirement must still finish.
   setTimeout(() => ws.terminate(), 100).unref();
 }
 
@@ -43,8 +42,6 @@ export function authenticateExtensionWebSocket(params: {
   removePreAuthGuard?: () => void;
 }): void {
   const { ws, authority } = params;
-  // ws closes on receiver/sender errors, but still emits an application error.
-  // Own it before proof and through promotion to borrowed ingress or owner streams.
   ws.on("error", (err) => log.warn(`relay socket error: ${String(err)}`));
   let stage: "hello" | "response" | "authenticated" | "failed" = "hello";
   let preAuthGuardActive = true;
@@ -132,8 +129,6 @@ export function authenticateExtensionWebSocket(params: {
         return;
       }
       stage = "authenticated";
-      // The proof deadline owns only challenge completion. Promotion is now
-      // authoritative, so cold Browser/Gateway preparation must not race it.
       clearTimeout(timer);
       removePreAuthGuard();
       void params

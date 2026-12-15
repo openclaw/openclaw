@@ -98,6 +98,7 @@ async function plan(
     } satisfies EmbeddedRunAttemptParams;
     const seed = surface.compactTools(uncompactedTools);
     const preparedToolBase = {
+      settleSessionEventSteerEligibility() {},
       bindRunAbortDeadline() {},
       toolHookContext: {
         getRunAbortDeadlineAtMs: () => undefined,
@@ -132,6 +133,7 @@ async function plan(
       forceDirectMessageTool: false,
       requireExplicitMessageTarget: false,
       inheritedToolAllowlist: [],
+      childToolPolicyCapture: {},
       additionalInheritedToolNamesRef: [],
       localModelLeanEnabled: false,
       localModelLeanPreserveToolNames: [],
@@ -141,7 +143,6 @@ async function plan(
       toolSearchCatalogRef: surface.toolSearchCatalogRef,
       toolSurfaceRuntime: {
         ...surface,
-        // Fix only upstream compaction facts. The catalog computes every asserted allowlist.
         compactTools: () =>
           visibleTools
             ? {

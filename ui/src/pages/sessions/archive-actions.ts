@@ -1,6 +1,7 @@
 import type { GatewaySessionRow } from "../../api/types.ts";
 import { selectApplicationSession } from "../../app/agent-selection.ts";
 import type { ApplicationContext } from "../../app/context.ts";
+import { retryControlUiImport } from "../../app/stale-chunk-reload.ts";
 import { resolveSessionDisplayName } from "../../lib/session-display.ts";
 import {
   resolveUiDefaultAgentId,
@@ -9,7 +10,6 @@ import {
 import type { SessionsPageMutationResult } from "./mutation-runner.ts";
 import type { SessionsPageRequestScope } from "./request-scope.ts";
 
-/** Page lifetime adapts to the same archive owner used by sidebar and chat. */
 export function createSessionsArchive(host: {
   captureScope: (
     options?: Pick<SessionsPageRequestScope, "allowDeferred">,
@@ -20,7 +20,8 @@ export function createSessionsArchive(host: {
   refresh: (scope: SessionsPageRequestScope) => Promise<unknown>;
   agentId: (key: string, context: ApplicationContext) => string | undefined;
 }) {
-  const loadOperations = () => import("../../components/session-organizer-archive.runtime.ts");
+  const loadOperations = () =>
+    retryControlUiImport(() => import("../../components/session-organizer-archive.runtime.ts"));
 
   function actionHost(scope: SessionsPageRequestScope) {
     return {

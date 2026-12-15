@@ -238,8 +238,6 @@ export const workerTranscriptCommitOperations = {
     );
   },
 
-  // Only the invocation that freshly claimed this row may discard it after a
-  // known rollback. Recovered reservations can describe an already committed batch.
   "placementTranscript.discard": (
     rawInput: WorkerTranscriptCommitOperations["placementTranscript.discard"]["input"],
     { writeAdmitted },

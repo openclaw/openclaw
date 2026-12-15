@@ -21,7 +21,6 @@ const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 beforeEach(() => {
   const access = fs.accessSync;
   vi.spyOn(fs.promises, "access").mockImplementation(async (...args) => access(...args));
-  // Inject owner notifications; directory-watch-host.test.ts proves native transport.
   vi.spyOn(directoryWatch, "watchDirectory").mockImplementation((directory) => {
     const watch = Object.assign(new EventEmitter(), { close() {} });
     try {
@@ -138,7 +137,6 @@ describe("agent directory registry", () => {
     expect(watch).toHaveBeenCalledTimes(initialWatches);
     expect(closes.every((close) => close.mock.calls.length === 0)).toBe(true);
     expect(realpath).not.toHaveBeenCalled();
-    // Destructive admission bypasses the prepared identity even when lookups reuse it.
     const { agentDir } = fleet[0]!;
     expect(normalizePath(agentDir)).toBe(expectedPath);
     expect(realpath).toHaveBeenCalled();

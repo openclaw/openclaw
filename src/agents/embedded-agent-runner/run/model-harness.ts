@@ -42,7 +42,7 @@ export function resolveEmbeddedRunEffectiveModel(
     nativeModelOwned: boolean;
   },
 ) {
-  const { defaultParams, modelParams, agentModelParams, agentParams } =
+  const { defaultParams, modelParams, agentModelParams, agentParams, continueAfterRepetition } =
     resolveModelExtraParamSources({
       config: params.runParams.config,
       provider: params.modelConfigProvider,
@@ -62,7 +62,6 @@ export function resolveEmbeddedRunEffectiveModel(
     ...(params.runParams.fastMode === undefined ? [] : [{ fastMode: params.runParams.fastMode }]),
   ];
   const requestExtraParams: Record<string, unknown> = Object.assign({}, ...sources);
-  // Budget the same winning aliases that request assembly sends.
   requestExtraParams.serviceTier = resolveAliasedParamValue(sources, [
     "serviceTier",
     "service_tier",
@@ -116,6 +115,7 @@ export function resolveEmbeddedRunEffectiveModel(
   });
   return {
     ...resolved,
+    ...(continueAfterRepetition ? { continueAfterRepetition: true } : {}),
     ...(authoredContextTokenCap === undefined ? {} : { authoredContextTokenCap }),
   };
 }

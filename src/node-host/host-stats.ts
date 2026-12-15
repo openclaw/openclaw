@@ -16,7 +16,6 @@ export function sampleNodeHostStats(): NodeHostStatsPayload {
     clampFinite(loads[1]!, 100_000),
     clampFinite(loads[2]!, 100_000),
   ];
-  // Report the user's home volume, independent of the worker's current directory.
   const disk = tryReadDiskSpace(os.homedir());
   const diskTotalBytes =
     disk?.totalBytes == null ? undefined : Math.round(clampFinite(disk.totalBytes));

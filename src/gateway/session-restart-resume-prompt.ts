@@ -3,7 +3,6 @@ export const GATEWAY_RESTART_RESUME_TEXT =
   "A running child resumes on its own only after a graceful restart. Inspect saved work before continuing or replacing a child. " +
   "A stop is not a yield; workspace and publication ownership do not transfer.";
 
-/** Preserve structured provenance even when an operator-supplied ID is unsuitable for prompt text. */
 export function buildGatewayRestartResumeText(
   sourceRunId?: string,
   unresolvedShell = false,

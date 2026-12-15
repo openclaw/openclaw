@@ -287,8 +287,6 @@ it.each<AuditCliCase>([
 );
 
 describe("ClawHub routes mirrored from openclaw/clawhub", () => {
-  // /clawhub/** pages are authored upstream and injected by the publisher, so a
-  // checkout without the ClawHub source has the navigation entries but no pages.
   const buildDocsTree = (
     link: string,
     options: { redirects?: Array<{ source: string; destination: string }>; root?: string } = {},
@@ -341,7 +339,6 @@ describe("ClawHub routes mirrored from openclaw/clawhub", () => {
   });
 
   it("exits clean from the CLI in plain mode for a fragment into a mirrored route", () => {
-    // Resolve source discovery from an owned module root, not the caller's checkout.
     const fixtureRoot = path.join(tempDirs.make("docs-clawhub-mirror-cli-"), "repo");
     const fixtureSync = path.join(fixtureRoot, "scripts", "docs-sync-publish.mjs");
     buildDocsTree(fragment, { root: fixtureRoot });

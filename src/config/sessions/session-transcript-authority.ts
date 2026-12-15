@@ -53,11 +53,6 @@ export function readPreparedSessionTranscriptChange(change: SessionRowChange) {
   return prepared.get(sessionRowChangeSource(change))?.fact;
 }
 
-/**
- * Completeness is not continuity: a rebuild can be complete after dropping old search rows.
- * `forwardSearchAppend` is set by appends and by rewrites the store certified as
- * projection- and admission-preserving, which keep every indexed search row byte-identical.
- */
 export function preservesTranscriptSearchRows(
   value: SessionTranscriptAuthority | undefined,
   previousGeneration?: SessionTranscriptAuthority["generation"],
@@ -75,7 +70,6 @@ export function preservesTranscriptSearchRows(
   );
 }
 
-/** Follow only a contiguous chain of committed corrections strictly beyond the completed turn. */
 export function retainCompletedTurnTranscriptAnchor(
   source: TranscriptEntryAnchor,
   databaseIdentity: SessionTranscriptAuthorityReceipt["source"]["identity"],
@@ -115,7 +109,6 @@ function readFinalTranscriptAuthority(change: SessionRowChange) {
     : undefined;
 }
 
-/** Only the final committed same-session postimage can release a projection waiter. */
 export function readFinalSessionTranscriptProjection(change: SessionRowChange) {
   const committed = readFinalTranscriptAuthority(change);
   return committed?.projectionReady ? committed : undefined;
@@ -153,7 +146,6 @@ function publishTranscriptFact(
   sessionKey: string,
   fact: SqliteCommittedFact<SessionTranscriptAuthority>,
 ): void {
-  // An unmanaged outer BEGIN has no settlement owner; S5 keeps its native guard.
   if (database.db.isTransaction && !hasSqlitePostCommitScope(database.db)) {
     return;
   }
@@ -169,7 +161,6 @@ function publishTranscriptFact(
   });
   const records = staged.get(database.db) ?? new Map<string, SessionTranscriptAuthorityReceipt>();
   const previous = records.get(sessionKey);
-  // Content-preserving materialization must not replace an earlier mutation's postimage.
   if (fact.kind === "unchanged" && previous) {
     return;
   }
@@ -188,7 +179,6 @@ function publishTranscriptFact(
       records.set(sessionKey, receipt);
     },
     commit() {
-      // Later same-session writes replace this receipt before any commit callback runs.
       publication.final = records.get(sessionKey) === receipt;
       remove();
     },
@@ -207,7 +197,6 @@ function publishTranscriptFact(
   );
 }
 
-/** Capture in the existing mutation statement, before COMMIT or savepoint release. */
 export function publishSessionTranscriptAuthority(
   database: OpenClawAgentDatabase,
   context: SessionTranscriptAuthority,
@@ -215,7 +204,6 @@ export function publishSessionTranscriptAuthority(
   const previous = staged.get(database.db)?.get(context.sessionKey)?.facts.get(context.sessionKey);
   let preparedContext = context;
   if (context.lastAssistantMessage === "unchanged") {
-    // A turn can append several messages before its one committed receipt is published.
     if (previous?.kind === "postimage" && previous.value.sessionId === context.sessionId) {
       preparedContext = {
         ...context,
@@ -227,8 +215,6 @@ export function publishSessionTranscriptAuthority(
     }
   }
   const postimage = prepareSessionActorTranscriptAuthority(database, preparedContext);
-  // Workers transfer only the last receipt per key. A later healthy append cannot
-  // turn an earlier rewrite or indeterminate mutation into an all-forward commit.
   const keepForward =
     !previous ||
     previous.kind === "unchanged" ||
@@ -245,7 +231,6 @@ export function publishSessionTranscriptAuthority(
   });
 }
 
-/** A suppressed mutation touch cannot certify the search rows in a committed dirty prefix. */
 export function publishIndeterminateTranscriptAppend(
   database: OpenClawAgentDatabase,
   sessionKey: string,
@@ -253,14 +238,6 @@ export function publishIndeterminateTranscriptAppend(
   publishTranscriptFact(database, sessionKey, { kind: "unknown" });
 }
 
-/**
- * A turn advances its own watermark, so it skips the mutation touch. The projection still needs
- * the receipt: without it every turn looked like an uncertified write and fenced recall.
- * The postimage comes from the actor's committed transcript projection, never a fresh read, and
- * goes through the shared publisher so a rewrite deferred in the same transaction stays attached.
- * The session identity is the caller's resolved scope: `hot.entry` is an optional cache, and a
- * missing entry must not turn a healthy append into an uncertified write.
- */
 export function publishForwardTranscriptAppendFromActor(
   database: OpenClawAgentDatabase,
   actor: NonNullable<ReturnType<typeof readSessionActorTransactionState>>,
@@ -289,7 +266,6 @@ export function publishForwardTranscriptAppendFromActor(
   });
 }
 
-/** Cold materialization and derived-index repair preserve the transcript's content authority. */
 export function publishUnchangedSessionTranscriptAuthority(
   database: Pick<OpenClawAgentDatabase, "db" | "path"> & { agentId?: string },
   sessionKey: string,
@@ -299,14 +275,12 @@ export function publishUnchangedSessionTranscriptAuthority(
 
 export function readStagedSessionTranscriptAuthority(database: { db: EngineConnection }) {
   const records = staged.get(database.db);
-  // Actor-held state stays with its actor; a symbolic owner cannot become a file receipt.
   const transferable = [...(records?.values() ?? [])].filter(
     (receipt) => typeof receipt.source.identity === "string",
   );
   return transferable.length ? transferable : undefined;
 }
 
-/** A following entry write consumes the transcript owner's staged watermark. */
 export function readStagedSessionTranscriptUpdatedAt(
   database: { db: EngineConnection },
   sessionId: string,
@@ -332,7 +306,6 @@ export function parseSessionTranscriptAuthorityReceipts(
   return Array.isArray(value) && value.every(isTranscriptReceipt) ? value : undefined;
 }
 
-/** Confirmed content-preserving operations cannot install or restore a context postimage. */
 export function publishUnchangedSessionTranscriptReceipts(
   receipts: readonly SessionTranscriptAuthorityReceipt[] | undefined,
 ): void {
@@ -350,7 +323,6 @@ export function publishUnchangedSessionTranscriptReceipts(
   publishCommittedSessionTranscriptReceipts(receipts);
 }
 
-/** The native settlement owner publishes these while it still holds the writer FIFO. */
 export function publishCommittedSessionTranscriptReceipts(
   receipts: readonly SessionTranscriptAuthorityReceipt[] | undefined,
 ): void {
@@ -426,7 +398,6 @@ function isTranscriptReceipt(value: unknown): value is SessionTranscriptAuthorit
   return true;
 }
 
-/** Only pending operations retain supersession state; committed facts use the session owner. */
 export function retainSessionTranscriptWorkerPublication(params: {
   agentId: string;
   storePath: string;
@@ -463,11 +434,9 @@ export function retainSessionTranscriptWorkerPublication(params: {
               }
             }
             const transcript = readPreparedSessionTranscriptChange(change);
-            // Materialization preserves content and cannot replace a delayed mutation postimage.
             if (!change.factsInvalidated && transcript?.kind === "unchanged") {
               return;
             }
-            // Only a later transcript publication or identity revocation supersedes this domain.
             if (
               !transcript &&
               "sessionKey" in change &&

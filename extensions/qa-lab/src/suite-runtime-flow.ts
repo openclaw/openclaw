@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { readFileSync, statSync } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -58,12 +59,15 @@ type QaSuiteScenarioFlowEnv = {
 
 const qaSuiteScenarioIdentityDeps = {
   fs,
+  readTextFileSnapshot: (file: string) => ({
+    contents: readFileSync(file, "utf8"),
+    stat: statSync(file),
+  }),
   path,
   sleep,
   randomUUID,
   projectQaToolMessages,
   extractGatewayMessageText,
-  // YAML scenarios resolve these bindings by name; keep the registry statically visible.
   ensureImageGenerationConfigured: suiteRuntimeAgentMedia.ensureImageGenerationConfigured,
   extractMediaPathFromText: suiteRuntimeAgentMedia.extractMediaPathFromText,
   resolveGeneratedImagePath: suiteRuntimeAgentMedia.resolveGeneratedImagePath,
@@ -101,7 +105,7 @@ const qaSuiteScenarioIdentityDeps = {
   hasDiscoveryLabels: discoveryEval.hasDiscoveryLabels,
   reportsDiscoveryScopeLeak: discoveryEval.reportsDiscoveryScopeLeak,
   reportsMissingDiscoveryFiles: discoveryEval.reportsMissingDiscoveryFiles,
-  hasModelSwitchContinuitySignal: modelSwitchEval.hasModelSwitchContinuitySignal,
+  hasModelSwitchReplyShape: modelSwitchEval.hasModelSwitchReplyShape,
   hasModelSwitchRead: modelSwitchEval.hasModelSwitchRead,
   seedModelSwitchMission: modelSwitchEval.seedModelSwitchMission,
   formatMemoryDreamingDay,
@@ -118,10 +122,6 @@ const QA_FAILURE_GATEWAY_SENTINEL_LIMIT = 5;
 const isValidGatewayLogMark = (mark: number | undefined): mark is number =>
   Number.isSafeInteger(mark) && (mark ?? -1) >= 0;
 
-// Gateway log sentinels often name the cause of a wait timeout (for example a
-// channel final reply that failed to deliver) while transport timeouts stay
-// content-free. Attach them to the failed step only: parity classifies
-// scenario-level details by keyword, and appended log text must not move it.
 function appendGatewayLogSentinelEvidence(
   result: QaSuiteScenarioResult,
   gateway: QaSuiteScenarioFlowEnv["gateway"],
@@ -200,7 +200,6 @@ function createQaScenarioDeadline(timeoutMs?: number, whenUnhealthy?: Promise<Er
     }
     throw error;
   });
-  // Transport loss may precede the first step; run() still observes the rejection.
   void transportFailure?.catch(() => {});
   return {
     signal: controller.signal,
@@ -209,16 +208,12 @@ function createQaScenarioDeadline(timeoutMs?: number, whenUnhealthy?: Promise<Er
       if (deadlineTimeoutMs !== undefined) {
         deadline ??= new Promise<never>((_resolve, reject) => {
           const timeoutError = new Error(`QA scenario flow timed out after ${timeoutMs}ms`);
-          // Start at this owner's first operation. Preparation has a separate
-          // budget and must not consume a scenario's complete observation window.
           timer = setTimeout(() => {
             controller.abort(timeoutError);
             reject(timeoutError);
           }, deadlineTimeoutMs);
         });
       }
-      // In-flight calls abort cooperatively. The flow runner fences later actions and
-      // preserves DSL finally cleanup; the suite owner then tears down runtime resources.
       const pending = operation();
       const bounded = deadline ? Promise.race([pending, deadline]) : pending;
       return transportFailure ? await Promise.race([bounded, transportFailure]) : await bounded;
@@ -411,7 +406,6 @@ export async function runQaSuiteScenarioDefinition(params: {
       reset: resetTransportState,
       signal: deadline.signal,
     };
-    // DSL finally actions share the suite owner without the expired acquisition signal.
     const cleanupApi = { ...api, webOpenPage: createWebPageOpener() };
     const initialBoot = env.gateway.evidenceIdentity?.bootSequence;
     const result = await runScenarioFlow({
@@ -431,8 +425,6 @@ export async function runQaSuiteScenarioDefinition(params: {
       result.restartTrace.gatewayRestarts = finalBoot - initialBoot;
     }
     if (result.restartTrace?.turn === "unknown" && typeof vars.sessionKey === "string") {
-      // A failed assistant row can be synthesized before inference. Look for provider output
-      // or an actual model tool call in this scenario's session, not usage or inbound delivery.
       if (await suiteRuntimeAgentSession.hasQaSessionModelOutput(env, vars.sessionKey)) {
         result.restartTrace.turn = "session-model-output";
       }

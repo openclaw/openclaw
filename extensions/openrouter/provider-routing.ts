@@ -132,7 +132,6 @@ export function resolveOpenRouterConfiguredExtraParams(
     readRecord(agent?.params),
   ];
   const merged = Object.fromEntries(sources.flatMap((source) => Object.entries(source ?? {})));
-  // An endpoint preference must not erase inherited privacy or routing constraints.
   const provider = mergeOpenRouterProviderRouting(...sources);
   if (provider) {
     merged.provider = provider;

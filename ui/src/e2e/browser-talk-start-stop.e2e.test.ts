@@ -367,7 +367,6 @@ suite.define(() => {
   it("keeps reduced-motion voice activity readable in a narrow viewport", async () => {
     await suite.withPage({ permissions: ["microphone"] }, async ({ page }) => {
       const gateway = await installTalkGateway(page, googleSession("voice-browser-talk-e2e"), {
-        // A held consult keeps Talk thinking while the still meter is read.
         deferredMethods: ["talk.client.create", "talk.client.toolCall"],
         webSocketPassthroughPrefixes: ["wss://generativelanguage.googleapis.com/"],
       });
@@ -385,7 +384,6 @@ suite.define(() => {
       await page.emulateMedia({ reducedMotion: "reduce" });
       const tapToTalk = page.getByRole("button", { name: "Tap to talk" });
       const activity = page.locator(".agent-chat__voice-activity");
-      // At rest and in reduced motion CSS draws the meter; its shape shows the phase.
       const stillShape = () =>
         activity.evaluate((element) => {
           const before = getComputedStyle(element, "::before");
@@ -426,7 +424,6 @@ suite.define(() => {
         .poll(async () => Number(await activity.getAttribute("data-level")))
         .toBeGreaterThan(0);
       await expect.poll(stillShape).toBe(listeningShape);
-      // Asking the agent switches Talk to thinking; the held consult keeps it there.
       providerSocket.send(
         JSON.stringify({
           toolCall: {
@@ -694,9 +691,6 @@ suite.define(() => {
         text: userText,
         final: true,
       });
-      // Assistant audio transcripts stream as verbatim fragments that can split
-      // words ("I","'m"," Chat","G","PT"); check the regression where
-      // the merge injected spaces mid-word and the turn collapsed while streaming.
       const assistantText =
         "I'm ChatGPT, a conversational AI model designed to help answer questions, brainstorm ideas, and chat about pretty much anything you want to talk about today.";
       for (const char of assistantText) {
@@ -716,7 +710,6 @@ suite.define(() => {
 
       const turnBounds = await page.locator(".agent-chat__voice-turn--assistant").boundingBox();
       expect(turnBounds).not.toBeNull();
-      // A collapsed turn renders one character per line (tall, sliver-wide box).
       expect(turnBounds?.width ?? 0).toBeGreaterThanOrEqual(500);
       expect(turnBounds?.height ?? Number.POSITIVE_INFINITY).toBeLessThanOrEqual(120);
     });
@@ -745,8 +738,6 @@ suite.define(() => {
 
       await feedAudio(page, 0.1, 5);
 
-      // Five 256 ms frames stay inside the 3 s in-flight budget, so every frame is
-      // sent while the deferred appends stall and the session is not torn down.
       await expect
         .poll(() =>
           gateway.getRequests("talk.session.appendAudio").then((requests) => requests.length),
@@ -853,7 +844,9 @@ suite.define(() => {
       await page.getByRole("button", { name: "Tap to talk" }).click();
       await expect
         .poll(() => page.locator(".agent-chat__composer-alert[role=status]").textContent())
-        .toBe("Microphone access is blocked. Allow it in browser site settings to list inputs.");
+        .toBe(
+          "Microphone access is blocked. If this site is blocked in your browser settings, allow microphone access and try again.",
+        );
       expect(await gateway.getRequests("talk.client.create")).toHaveLength(0);
       expect(await gateway.getRequests("talk.session.close")).toHaveLength(0);
       await expect

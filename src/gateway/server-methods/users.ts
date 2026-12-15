@@ -244,7 +244,6 @@ export const usersHandlers: GatewayRequestHandlers = {
     "users.linkAuthProfile",
     validateUsersLinkAuthProfileParams,
     (service, action, params) => service.linkAsync(action, params.authProfileId),
-    // Choosing an existing shared credential remains an explicit admin decision.
     "operator.admin",
   ),
   "users.unlinkAuthProfile": connectHandler(
@@ -381,7 +380,6 @@ export const usersHandlers: GatewayRequestHandlers = {
         try {
           await client.authenticatedGitHubIdentitySync();
         } catch (error) {
-          // A previously attached immutable profile stays usable; unresolved aliases stay hidden.
           syncError = error;
         }
       }
@@ -582,7 +580,6 @@ export const usersHandlers: GatewayRequestHandlers = {
       try {
         assertCurrent();
       } catch {
-        // An implicit merge can retire its requester; the committed receipt still completes.
         canPublish = false;
       }
       if (canPublish) {
@@ -619,7 +616,6 @@ export const usersHandlers: GatewayRequestHandlers = {
       try {
         assertCurrent();
       } catch {
-        // A committed merge can revoke its requester; its receipt still completes the held response.
         canPublish = false;
       }
       if (canPublish) {
