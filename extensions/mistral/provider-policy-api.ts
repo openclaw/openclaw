@@ -3,6 +3,7 @@ import type {
   ProviderThinkingProfile,
 } from "openclaw/plugin-sdk/plugin-entry";
 import type {
+  ModelApi,
   ProviderModelRouteResolution,
   ProviderResolveModelRoutesContext,
 } from "openclaw/plugin-sdk/provider-model-types";
@@ -188,7 +189,8 @@ export function resolveThinkingProfile(
 export function resolveModelRoutes(
   context: ProviderResolveModelRoutesContext,
 ): ProviderModelRouteResolution | null {
-  const { baseUrl, api } = manifest.modelCatalog.providers.mistral;
+  const { baseUrl } = manifest.modelCatalog.providers.mistral;
+  const api: ModelApi = "openai-completions";
   if (
     context.provider !== "mistral" ||
     context.capability ||
