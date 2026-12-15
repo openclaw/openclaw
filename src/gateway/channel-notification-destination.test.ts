@@ -723,7 +723,7 @@ describe("channel notification destination", () => {
 
       expect(await destination.handleApprovalRequested(record(), "exec")).toBe(true);
       expect(mocks.send.mock.calls[0]![0].payloads[0].text).toBe(
-        "Approval requested\nOpen OpenClaw to review this request.\nhttps://claw.example/approve/approval-1",
+        "Approval requested\nReview this request in OpenClaw.\nhttps://claw.example/approve/approval-1",
       );
     });
 

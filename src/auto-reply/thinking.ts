@@ -1,5 +1,8 @@
 import { supportsNativeOpenAIResponsesEndpoint } from "@openclaw/ai/internal/openai-responses-payload-policy";
-import { listMappedModelThinkingLevels } from "@openclaw/model-catalog-core/model-catalog-types";
+import {
+  listDeclaredModelThinkingLevels,
+  listMappedModelThinkingLevels,
+} from "@openclaw/model-catalog-core/model-catalog-types";
 import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import {
   normalizeOptionalLowercaseString,
@@ -54,6 +57,7 @@ type ThinkingLevelOption = {
 
 type RankedThinkingLevelOption = ThinkingLevelOption & {
   rank: number;
+  fallback?: true;
 };
 
 type ResolvedThinkingProfile = {
@@ -134,7 +138,9 @@ function resolveThinkingCatalogEntry(
 }
 
 function normalizeThinkingProfile(
-  profile: ProviderThinkingProfile,
+  profile: Omit<ProviderThinkingProfile, "levels"> & {
+    levels: ReadonlyArray<ProviderThinkingProfile["levels"][number] & { fallback?: true }>;
+  },
   thinkingLevelMap: ThinkingCatalogEntry["thinkingLevelMap"],
   mappedLevels: readonly ("xhigh" | "max")[] = [],
 ): ResolvedThinkingProfile {
@@ -144,10 +150,11 @@ function normalizeThinkingProfile(
     if (!id || id === "persistent") {
       continue;
     }
-    const level = {
+    const level: RankedThinkingLevelOption = {
       id,
       label: normalizeOptionalString(raw.label) ?? id,
       rank: Number.isFinite(raw.rank) ? (raw.rank as number) : THINKING_LEVEL_RANKS[id],
+      ...(raw.fallback ? { fallback: true as const } : {}),
     };
     if (id === "adaptive" || id === "ultra" || thinkingLevelMap?.[id] !== null) {
       byId.set(id, level);
@@ -175,6 +182,7 @@ function buildBaseThinkingProfile(): ResolvedThinkingProfile {
       id,
       label: id,
       rank: THINKING_LEVEL_RANKS[id],
+      fallback: true as const,
     })),
     defaultLevel: undefined,
   };
@@ -309,7 +317,7 @@ function resolveModelThinkingProfile(
     };
   }
 
-  const profile = rowLevels?.length
+  const profile: ResolvedThinkingProfile = rowLevels?.length
     ? {
         levels: rowLevels.map((id) => ({ id, label: id, rank: THINKING_LEVEL_RANKS[id] })),
         defaultLevel: undefined,
@@ -317,6 +325,17 @@ function resolveModelThinkingProfile(
     : buildBaseThinkingProfile();
   if (!rowLevels?.length) {
     appendCatalogAdvancedThinkingLevels(profile, compat, context.thinkingLevelMap);
+    const declared = new Set<string>([
+      ...(rowDefaultLevel ? [rowDefaultLevel] : []),
+      ...listDeclaredModelThinkingLevels(context),
+    ]);
+    for (const level of profile.levels) {
+      if (declared.has(level.id) || level.id === "ultra" || level.id === "adaptive") {
+        delete level.fallback;
+      } else {
+        level.fallback = true;
+      }
+    }
   }
   if (compat?.adaptiveThinking) {
     appendProfileLevel(profile, "adaptive");

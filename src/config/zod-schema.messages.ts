@@ -24,6 +24,7 @@ export const GroupChatSchema = z
     historyLimit: z.number().int().min(0).optional(),
     unmentionedInbound: z.enum(["user_request", "room_event"]).optional(),
     visibleReplies: VisibleRepliesSchema.optional(),
+    providerErrorDetails: z.boolean().optional(),
   })
   .optional();
 
