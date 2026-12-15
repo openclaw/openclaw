@@ -2287,28 +2287,6 @@ describe("keep-warm eligibility", () => {
           expect(promptCacheKeepWarmState.held.get(key, runnerTarget)).toBe(held);
           await expect(readsForeignIdleSummary(held, runner)).resolves.toBe(true);
         }
-        if ("persists" in row) {
-          // The held summary is stored on the row, so a Gateway restart holds it again.
-          const held = expectDefined(promptCacheKeepWarmState.held.get(key, target), "held");
-          const stored = await readSessionEntryReadOnlyInWorker(target);
-          expect(stored?.idleSummary?.source.entryId).toBe(held.source.entryId);
-          expect(stored?.idleSummary?.result.summary).toBe(held.result.summary);
-          clearPromptCacheKeepWarmState();
-          expect(promptCacheKeepWarmState.held.get(key, target)).toBeUndefined();
-          const row = { agentId: "main", sessionKey, storePath: target.storePath };
-          const restored = expectDefined(
-            restoreHeldIdleSummary({ key, target, entry: stored, row, config: undefined }),
-            "restored",
-          );
-          expect(restored.source.entryId).toBe(held.source.entryId);
-          expect(restored.result.summary).toBe(held.result.summary);
-          expect(promptCacheKeepWarmState.held.get(key, target)).toBe(restored);
-          // Discarding it leaves the row too.
-          promptCacheKeepWarmState.held.discard(key, restored);
-          await vi.waitFor(async () =>
-            expect((await readSessionEntryReadOnlyInWorker(target))?.idleSummary).toBeUndefined(),
-          );
-        }
         if ("heldOther" in row) {
           expect(promptCacheKeepWarmState.held.get(key, target)?.route.provider).toBe(
             "idleOff" in row ? undefined : "retiresHeld" in row ? "openai" : "anthropic",
@@ -2572,6 +2550,34 @@ describe("keep-warm eligibility", () => {
           if (row.slot === "summary") {
             expect(promptCacheKeepWarmState.held.get(key, target)).toBeUndefined();
           }
+        }
+        if ("persists" in row) {
+          // The held summary is stored on the row, so a Gateway restart holds it again.
+          const held = expectDefined(promptCacheKeepWarmState.held.get(key, target), "held");
+          const stored = await readSessionEntryReadOnlyInWorker(target);
+          expect(stored?.idleSummary?.source.entryId).toBe(held.source.entryId);
+          expect(stored?.idleSummary?.result.summary).toBe(held.result.summary);
+          clearPromptCacheKeepWarmState();
+          expect(promptCacheKeepWarmState.held.get(key, target)).toBeUndefined();
+          const sessionRow = { agentId: "main", sessionKey, storePath: target.storePath };
+          const restored = expectDefined(
+            restoreHeldIdleSummary({
+              key,
+              target,
+              entry: stored,
+              row: sessionRow,
+              config: undefined,
+            }),
+            "restored",
+          );
+          expect(restored.source.entryId).toBe(held.source.entryId);
+          expect(restored.result.summary).toBe(held.result.summary);
+          expect(promptCacheKeepWarmState.held.get(key, target)).toBe(restored);
+          // Discarding it leaves the row too.
+          promptCacheKeepWarmState.held.discard(key, restored);
+          await vi.waitFor(async () =>
+            expect((await readSessionEntryReadOnlyInWorker(target))?.idleSummary).toBeUndefined(),
+          );
         }
       } finally {
         if (pending) {
