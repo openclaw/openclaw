@@ -3,13 +3,14 @@ import { createHash } from "node:crypto";
 import path from "node:path";
 import { getEnvironmentData } from "node:worker_threads";
 import pg from "pg";
-import { afterEach, expect, it } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import { configSnapshotOperations } from "../../config/config-journal-snapshot.worker.js";
 import {
   configHealthReadOperations,
   readConfigHealthReceipt,
 } from "../../config/io.health-state.kernel.js";
+import { writeConfigMachineStateAsync } from "../../state/config-machine-state-async.js";
 import { machineStateOperations } from "../../state/config-machine-state.worker.js";
 import {
   closeOpenClawStateDatabaseByPathAsync,
@@ -21,8 +22,11 @@ import {
   ensureUserBackgroundSchema,
   writeUserBackgroundImage,
 } from "../../state/user-background.store.js";
+import { authProfileCredentialPublication } from "../../state/user-model-account-authority.js";
 import { ensureProfileForEmail } from "../../state/user-profiles.js";
 import type { WorkerWriteOperationContext } from "../../state/worker-operation-registry.js";
+import { readGatewayLockProcessNamespace } from "../gateway-lock-payload.js";
+import { acquireGatewayStateOwner } from "../gateway-state-owner.js";
 import { retireSqliteDatabaseAdmissionForPath } from "../sqlite-database-admission.js";
 import { runSqliteReadSnapshotSync } from "../sqlite-transaction.js";
 import { withEngineStoreAdmission } from "./admission-scope.js";
@@ -255,6 +259,100 @@ it.skipIf(!connection)(
         }
       } finally {
         await blocker.end();
+      }
+    }
+  },
+);
+
+it.skipIf(!connection)(
+  "keeps normalized credential writes and authority unpublished behind a shared store lock",
+  async () => {
+    const directory = tempDirs.make("state-credential-lock-");
+    const pathname = path.join(directory, "state.sqlite");
+    const options = { path: pathname, env: { ...process.env, OPENCLAW_STATE_DIR: directory } };
+    installDatabaseEngineSelection({
+      effectiveEngines: resolveDatabaseFamilyEngines({ database: { engine: "postgres" } }),
+      postgres: { connection: connection!, schemaPrefix: "state_credential_lock" },
+    });
+    const blocker = new pg.Client({ connectionString: connection });
+    await blocker.connect();
+    let namespace: string | undefined;
+    let owner: ReturnType<typeof acquireGatewayStateOwner> | undefined;
+    let write: Promise<number> | undefined;
+    let unsubscribe: (() => void) | undefined;
+    try {
+      const facts = withEngineStoreAdmission(() => {
+        const database = openOpenClawStateDatabase(options);
+        const physical = getPostgresPhysicalFacts(database.db);
+        assert(physical, "Expected PostgreSQL state admission");
+        owner = acquireGatewayStateOwner({
+          databasePath: pathname,
+          payload: {
+            pid: process.pid,
+            processNamespace: readGatewayLockProcessNamespace(),
+            createdAt: new Date().toISOString(),
+            configPath: path.join(directory, "openclaw.json"),
+            role: "gateway",
+          },
+        });
+        return physical;
+      });
+      namespace = facts.namespace;
+      const initial = { version: 1, profiles: {} };
+      const replacement = { ...initial, order: {} };
+      await writeConfigMachineStateAsync("authProfiles.store", initial, options);
+      const events: string[] = [];
+      const committed: unknown[] = [];
+      unsubscribe = authProfileCredentialPublication.subscribeFacts((change) => {
+        events.push(change.kind);
+        if (change.kind === "committed") {
+          committed.push(change.receipt.facts.get("store"));
+        }
+      });
+      const readRow = async () =>
+        (
+          await blocker.query(
+            `SELECT value_json FROM "${namespace}".config_machine_state WHERE state_key = $1`,
+            ["authProfiles.store"],
+          )
+        ).rows;
+      await blocker.query("BEGIN");
+      await blocker.query("SELECT pg_advisory_xact_lock_shared($1::bigint)", [
+        createHash("sha256").update(facts.storeId).digest().readBigInt64BE().toString(),
+      ]);
+      write = writeConfigMachineStateAsync("  authProfiles.store  ", replacement, options);
+      void write.catch(() => {});
+      await vi.waitFor(async () => {
+        const waiting = await blocker.query(
+          "SELECT pid FROM pg_locks WHERE locktype = 'advisory' AND mode = 'ExclusiveLock' AND NOT granted AND pg_backend_pid() = ANY(pg_blocking_pids(pid))",
+        );
+        expect(waiting.rows).toHaveLength(1);
+      });
+      expect(events).toEqual(["pending"]);
+      expect(committed).toEqual([]);
+      expect(await readRow()).toEqual([{ value_json: JSON.stringify(initial) }]);
+      await blocker.query("ROLLBACK");
+      expect(await write).toBeGreaterThan(0);
+      expect(events).toEqual(["pending", "committed", "settled"]);
+      expect(committed).toEqual([{ kind: "postimage", value: replacement }]);
+      expect(await readRow()).toEqual([{ value_json: JSON.stringify(replacement) }]);
+    } finally {
+      try {
+        await blocker.query("ROLLBACK");
+        await write?.catch(() => {});
+        unsubscribe?.();
+        await closeOpenClawStateDatabaseByPathAsync(pathname);
+      } finally {
+        owner?.release();
+        retireSqliteDatabaseAdmissionForPath(pathname);
+        resetDatabaseEngineSelectionForTest();
+        try {
+          if (namespace) {
+            await blocker.query(`DROP SCHEMA "${namespace}" CASCADE`);
+          }
+        } finally {
+          await blocker.end();
+        }
       }
     }
   },
