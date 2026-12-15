@@ -1,10 +1,12 @@
 import path from "node:path";
 import { PLUGIN_CAPABILITY_CONSENT_REQUIRED } from "../../../../packages/gateway-protocol/src/capability-consent-error-details.js";
+import { applyPluginAutoEnable } from "../../../config/plugin-auto-enable.js";
 import { ensurePluginAllowlisted } from "../../../config/plugins-allowlist.js";
 import type { OpenClawConfig } from "../../../config/types.openclaw.js";
 import type { PluginInstallRecord } from "../../../config/types.plugins.js";
 import { filterRecordsToActive } from "../../../plugins/active-payload-verification.js";
 import type { PluginCapabilityConsentHandler } from "../../../plugins/capability-consent.js";
+import { resolveEffectivePluginActivationState } from "../../../plugins/config-state.js";
 import { prepareConfigForDisabledInstall } from "../../../plugins/enable.js";
 import {
   resolveDefaultPluginExtensionsDir,
@@ -220,12 +222,25 @@ async function runPostCorePluginConvergenceWithLease(
     (pluginId) => convergenceBaseline && !Object.hasOwn(convergenceBaseline, pluginId),
   );
   if (params.configPersistence === "caller" && newPluginIds.length > 0) {
-    const { plugins } = loadPluginManifestRegistryCore({ config, env, installRecords: records });
-    for (const manifest of plugins) {
-      const id = manifest.id;
+    const manifestRegistry = loadPluginManifestRegistryCore({
+      config,
+      env,
+      installRecords: records,
+    });
+    // Startup validates the saved config and the one it auto-enables from it.
+    const startupConfigs = [
+      config,
+      applyPluginAutoEnable({ config, env, manifestRegistry }).config,
+    ];
+    for (const manifest of manifestRegistry.plugins) {
+      const { id, origin, channels: channelIds } = manifest;
       if (
         newPluginIds.includes(resolvePluginManifestInstallOwner(manifest) ?? id) &&
-        resolvePluginConfigEnablement({ config, pluginId: id, manifest }).mode === "missing"
+        resolvePluginConfigEnablement({ config, pluginId: id, manifest }).mode === "missing" &&
+        startupConfigs.some(
+          (rootConfig) =>
+            resolveEffectivePluginActivationState({ id, origin, channelIds, rootConfig }).activated,
+        )
       ) {
         config = prepareConfigForDisabledInstall(config, id);
         if (config.plugins?.allow?.length) {

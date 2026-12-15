@@ -457,6 +457,44 @@ describe("runPostCorePluginConvergence", () => {
     },
   );
 
+  it("leaves a new install outside the allowlist untouched when it is not active", async () => {
+    const stateDir = makeTempDir();
+    const installPath = writeManagedNpmPlugin({
+      stateDir,
+      packageName: "@fixture/inactive",
+      pluginId: "inactive",
+      version: "1.0.0",
+    });
+    writeJson(path.join(installPath, "openclaw.plugin.json"), {
+      id: "inactive",
+      configSchema: {
+        type: "object",
+        required: ["token"],
+        properties: { token: { type: "string" } },
+      },
+    });
+    mockRepairs(
+      { inactive: { source: "npm", spec: "@fixture/inactive", installPath } },
+      { repairedPluginIds: ["inactive"] },
+    );
+    const plugins = { allow: ["existing"], entries: { inactive: {} } };
+
+    const result = await converge(
+      { plugins },
+      {
+        configPersistence: "caller",
+        baselineInstallRecords: {},
+        env: {
+          OPENCLAW_STATE_DIR: stateDir,
+          ...bundledEnv(tempDirs.make("openclaw-post-core-bundled-")),
+        },
+      },
+    );
+
+    expect(result.config.plugins).toEqual(plugins);
+    expect(result.configChanges).toEqual([]);
+  });
+
   it("retires payload and record state before repair across two starts", async () => {
     const stateDir = makeTempDir();
     const bundledRoot = tempDirs.make("openclaw-post-core-bundled-");
