@@ -341,6 +341,10 @@ Gateway restart. OpenShell continues to record authorized memory mutations to
 those resources; retaining their identities does not grant access to them.
 When a provider declares that its resource shares a physical Gateway directory,
 host writes update both ledgers, including while the remote reader is disconnected.
+Tracked host-file deletions also retain bounded legacy-retirement metadata, so a
+later resource sharing that file cannot revive quarantine removed through the
+tracked deletion and owner-recreation flow. Separate remote copies retain their
+own legacy history.
 Canonical sandbox writes use the sandbox transport for provenance reads and
 settlement. Older releases
 without these resource identities retain their earlier remote-memory behavior;

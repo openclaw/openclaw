@@ -2,6 +2,7 @@ import { mkdir, readFile, symlink, unlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, expect, it, vi } from "vitest";
+import { createMemoryWriteProvenanceObserver } from "../agents/memory-write-provenance.js";
 import {
   declareAgentWorkspaceAccess,
   registerAgentWorkspaceAccess,
@@ -69,6 +70,68 @@ test("uses a durable resource identity without restoring a workspace binding", a
       })
     )?.originClass,
   ).toBe("untrusted");
+});
+
+test("preserves tracked deletion recovery when a new shared resource imports legacy state", async ({
+  tempRoot,
+}) => {
+  const physical = path.join(tempRoot, "physical");
+  const first = path.join(tempRoot, "first");
+  const second = path.join(tempRoot, "second");
+  await Promise.all(
+    [physical, first, second].map((root) => mkdir(path.join(root, "memory"), { recursive: true })),
+  );
+  const relativePath = "memory/daily.md";
+  const target = path.join(physical, relativePath);
+  const old = "legacy quarantine";
+  const replacement = "owner recreation";
+  for (const workspaceDir of [physical, first, second]) {
+    await writeLegacy({ workspaceDir, relativePath }, "", old, 1, "untrusted");
+  }
+  await writeFile(target, old);
+  const bind = (workspaceDir: string, id: string) =>
+    registerAgentWorkspaceAccess(workspaceDir, {
+      memoryResource: { version: 1, id, hostRoot: physical },
+      bridge: {
+        readFile: ({ filePath }) => readFile(path.join(physical, filePath)),
+        writeFile: async () => {},
+        stat: async () => null,
+      },
+    });
+  const releaseFirst = bind(first, `test-node:retirement-first:${tempRoot}`);
+  let releaseSecond: (() => void) | undefined;
+  try {
+    expect((await read({ workspaceDir: first, relativePath }))?.originClass).toBe("untrusted");
+    const observer = createMemoryWriteProvenanceObserver({
+      mutationRoot: physical,
+      workspaceDir: physical,
+      resolveHostPath: (filePath) => filePath,
+      resolveOriginClass: () => "agent",
+    });
+    await observer.remove({
+      absolutePath: target,
+      contentBefore: old,
+      commit: () => unlink(target),
+    });
+    await observer.write({
+      absolutePath: target,
+      contentBefore: "",
+      contentAfter: replacement,
+      commit: () => writeFile(target, replacement),
+    });
+    expect((await read({ workspaceDir: first, relativePath }))?.originClass).toBe("agent");
+    releaseSecond = bind(second, `test-node:retirement-second:${tempRoot}`);
+    expect(
+      await Promise.all(
+        [physical, first, second].map(
+          async (workspaceDir) => (await read({ workspaceDir, relativePath }))?.originClass,
+        ),
+      ),
+    ).toEqual(["agent", "agent", undefined]);
+  } finally {
+    releaseSecond?.();
+    releaseFirst();
+  }
 });
 
 test.for(["remote-first", "enclosing-local-first"])(

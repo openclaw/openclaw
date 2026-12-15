@@ -222,6 +222,7 @@ function prepareMemoryResource(resource: WorkspaceMemoryResource): Promise<void>
         await owner.initializeMemoryArtifactResource({
           sourceWorkspaceKey,
           resourceId: resource.id,
+          hostRoot,
         });
       }
       if (hostRoot) {
@@ -236,6 +237,7 @@ function prepareMemoryResource(resource: WorkspaceMemoryResource): Promise<void>
             await owner.initializeMemoryArtifactResource({
               sourceWorkspaceKey,
               resourceId: candidate.id,
+              hostRoot: candidate.hostRoot,
             });
           }
         }

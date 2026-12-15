@@ -153,6 +153,9 @@ provenance is frozen on first use, before local mutation can replace it, includi
 when no remote resource is bound yet. Each canonical resource
 inherits that snapshot; later rebindings cannot import newer host-only records.
 Writes and deletions are then tracked independently of Gateway-local files.
+The owner retains tracked host-file deletion metadata so a newly admitted shared
+resource cannot restore retired legacy quarantine. This does not retire the
+history of a separate remote copy.
 
 The provenance owner retains admitted resource IDs in its bounded SQLite state.
 `listAgentWorkspaceMemoryResourceIds()` returns current and retained IDs without

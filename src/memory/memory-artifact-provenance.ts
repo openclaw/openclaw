@@ -21,6 +21,7 @@ import {
 import {
   normalizeStoredProvenance,
   prepareLegacyMemoryArtifactSnapshot,
+  retireMemoryArtifactHostLegacy,
   openMemoryArtifactProvenanceStore as openStore,
   resourceWorkspaceKey,
   resolveMemoryArtifactQuarantineScope,
@@ -372,6 +373,9 @@ async function captureMemoryArtifactRemoval(
     return undefined;
   }
   return async () => {
+    if (address.resourceId === null) {
+      await retireMemoryArtifactHostLegacy(address);
+    }
     let observation = captured;
     while (observation.value?.reservationId === stored.reservationId) {
       const result = await store.compareAndApply(address.storeKey, observation.comparison, {

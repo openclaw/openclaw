@@ -56,12 +56,25 @@ export async function withMemoryArtifactCopy(params: AgentWorkspaceMemoryCopyV1)
           "Canonical workspace memory resource is not admitted; start its workspace provider first",
         );
       }
-      const source = await readMemoryArtifactProvenanceObservation({
-        workspaceDir: copy.sourceWorkspaceDir,
-        resourceId: null,
-        relativePath: copy.sourceRelativePath,
-        fileHash: sha256Hex(copy.content),
-      });
+      const sourcePath = path.resolve(copy.sourceWorkspaceDir, copy.sourceRelativePath);
+      const sourceHash = sha256Hex(copy.content);
+      let source: Awaited<ReturnType<typeof readMemoryArtifactProvenanceObservation>>;
+      for (const address of [
+        { workspaceDir: copy.sourceWorkspaceDir, relativePath: copy.sourceRelativePath },
+        ...(await prepareAgentWorkspaceMemoryLocalHostTargets(sourcePath)),
+      ]) {
+        const observed = await readMemoryArtifactProvenanceObservation({
+          ...address,
+          resourceId: null,
+          fileHash: sourceHash,
+        });
+        if (
+          observed?.originClass === "untrusted" &&
+          (!source || observed.quarantineMatchScope === "path")
+        ) {
+          source = observed;
+        }
+      }
       const targets = new Map<string, Target>();
       const addTarget = (target: Target) =>
         targets.set(

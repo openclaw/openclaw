@@ -127,6 +127,52 @@ function openLegacySnapshot(sourceKey: string) {
   });
 }
 
+function openMemoryArtifactHostRetirements() {
+  return createCorePluginStateKeyedStore<{
+    version: 1;
+    workspaceKey: string;
+    relativePath: string;
+  }>({
+    ownerId: MEMORY_ARTIFACT_PROVENANCE_OWNER_ID,
+    namespace: "workspace-host-retirements",
+    maxEntries: MEMORY_ARTIFACT_PROVENANCE_MAX_ENTRIES,
+    overflowPolicy: "reject-new",
+  });
+}
+
+export async function retireMemoryArtifactHostLegacy(params: {
+  workspaceKey: string;
+  relativePath: string;
+}): Promise<void> {
+  await openMemoryArtifactHostRetirements().registerIfAbsent(
+    `${params.workspaceKey}:${sha256Hex(params.relativePath)}`,
+    { version: 1, workspaceKey: params.workspaceKey, relativePath: params.relativePath },
+  );
+}
+
+async function isMemoryArtifactHostLegacyRetired(hostPath: string): Promise<boolean> {
+  const store = openMemoryArtifactHostRetirements();
+  for (let root = path.dirname(hostPath); ; root = path.dirname(root)) {
+    const relativePath = normalizeMemoryArtifactRelativePath(
+      path.relative(root, hostPath).split(path.sep).join("/"),
+    );
+    if (relativePath) {
+      const workspaceKey = resourceWorkspaceKey(root, null);
+      const value = await store.lookup(`${workspaceKey}:${sha256Hex(relativePath)}`);
+      if (
+        value?.version === 1 &&
+        value.workspaceKey === workspaceKey &&
+        value.relativePath === relativePath
+      ) {
+        return true;
+      }
+    }
+    if (path.dirname(root) === root) {
+      return false;
+    }
+  }
+}
+
 export async function prepareLegacyMemoryArtifactSnapshot(sourceKey: string) {
   await enqueueKeyedTask({
     tails: legacySnapshots,
@@ -162,6 +208,7 @@ export async function prepareLegacyMemoryArtifactSnapshot(sourceKey: string) {
 export async function initializeMemoryArtifactResource(params: {
   sourceWorkspaceKey: string;
   resourceId: string;
+  hostRoot?: string;
 }): Promise<void> {
   const workspaceKey = resourceWorkspaceKey("", params.resourceId);
   await enqueueKeyedTask({
@@ -180,7 +227,17 @@ export async function initializeMemoryArtifactResource(params: {
         return;
       }
       await prepareLegacyMemoryArtifactSnapshot(sourceKey);
-      const entries = await openLegacySnapshot(sourceKey).entries();
+      const entries: Array<{ value: StoredMemoryArtifactProvenance }> = [];
+      for (const entry of await openLegacySnapshot(sourceKey).entries()) {
+        const relativePath = normalizeMemoryArtifactRelativePath(entry.value.relativePath);
+        if (
+          relativePath &&
+          (!params.hostRoot ||
+            !(await isMemoryArtifactHostLegacyRetired(path.join(params.hostRoot, relativePath))))
+        ) {
+          entries.push(entry);
+        }
+      }
       await mergeResourceProvenance({ ...params, targetWorkspaceKey: workspaceKey, entries });
       await initialized.register(markerKey, { version: 1 });
     },

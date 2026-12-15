@@ -3,13 +3,75 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
 import { expect, it } from "vitest";
-import { registerAgentWorkspaceAccess } from "../agents/workspace-access.js";
+import {
+  admitAgentWorkspaceMemoryResource,
+  declareAgentWorkspaceAccess,
+  registerAgentWorkspaceAccess,
+} from "../agents/workspace-access.js";
 import { withAgentWorkspaceMemoryCopy } from "../agents/workspace-memory-copy.js";
 import { withStateDirEnv } from "../test-helpers/state-dir-env.js";
 import {
   readMemoryArtifactProvenance,
   recordMemoryArtifactWriteProvenance,
 } from "./memory-artifact-provenance.js";
+
+it("preserves quarantine owned by a nested source workspace", async () =>
+  withStateDirEnv("memory-artifact-copy-source-", async ({ tempRoot }) => {
+    const parent = path.join(tempRoot, "parent");
+    const child = path.join(parent, "child");
+    const logical = path.join(tempRoot, "logical");
+    await fs.mkdir(child, { recursive: true });
+    const content = Buffer.from("nested source quarantine");
+    await fs.writeFile(path.join(child, "MEMORY.md"), content);
+    await recordMemoryArtifactWriteProvenance({
+      workspaceDir: child,
+      resourceId: null,
+      relativePath: "MEMORY.md",
+      contentBefore: "",
+      contentAfter: content,
+      originClass: "untrusted",
+      observedAt: 3,
+    });
+    const id = `copy-nested-source:${randomUUID()}`;
+    declareAgentWorkspaceAccess(logical, { version: 1, id });
+    await admitAgentWorkspaceMemoryResource(id);
+    let destination: Uint8Array | undefined;
+    await withAgentWorkspaceMemoryCopy({
+      version: 1,
+      copies: [
+        {
+          sourceWorkspaceDir: parent,
+          sourceRelativePath: "child/MEMORY.md",
+          content,
+          destination: { version: 1, id, relativePath: "MEMORY.md" },
+          readDestination: async () => destination,
+        },
+      ],
+      publish: async () => {
+        destination = content;
+        expect(
+          (
+            await readMemoryArtifactProvenance({
+              workspaceDir: logical,
+              resourceId: id,
+              relativePath: "MEMORY.md",
+              fileHash: sha256Hex(content),
+            })
+          )?.originClass,
+        ).toBe("untrusted");
+      },
+    });
+    expect(
+      (
+        await readMemoryArtifactProvenance({
+          workspaceDir: logical,
+          resourceId: id,
+          relativePath: "MEMORY.md",
+          fileHash: sha256Hex(content),
+        })
+      )?.originClass,
+    ).toBe("untrusted");
+  }));
 
 it.each(["fresh", "unchanged", "unchanged-offline", "partial", "unpublished"])(
   "preserves known quarantine through a %s canonical workspace copy",
