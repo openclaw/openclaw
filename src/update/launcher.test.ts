@@ -494,7 +494,7 @@ describe("resident update launcher", () => {
     "reloads a rewritten launcher in the same process and keeps the trial's downtime",
     async () => {
       const { prefix, launcher } = await fixture(
-        "setTimeout(ready, 200);",
+        "console.log('ARGV ' + JSON.stringify(process.argv.slice(2))); setTimeout(ready, 200);",
         `
         import fs from 'node:fs';
         console.log('OLD');
@@ -511,6 +511,7 @@ describe("resident update launcher", () => {
       run.child.stdin.write("restart\n");
       await output(run.child, '"phase":"committed"', run.stdout);
       expect(run.stdout()).toContain(`RELOADED ${run.child.pid}`);
+      expect(run.stdout()).toContain('ARGV ["gateway","run"]');
       const { outcome } = await readTrial(prefix);
       expect(outcome?.downtimeMs).toBeGreaterThanOrEqual(450);
       expect(outcome?.downtimeMs).toBeLessThan(60_000);

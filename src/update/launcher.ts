@@ -29,6 +29,7 @@ const trialFile = path.join(prefix, "releases", ".trial");
 const budget = ${TRIAL_BUDGET_MS};
 const postUpgradeBudget = ${POST_UPGRADE_BUDGET_MS};
 const valueFlags = new Set(${JSON.stringify([...ROOT_VALUE_FLAGS, ...GATEWAY_RUN_VALUE_FLAGS, "--task-supervisor-child"])});
+const exitedAgo = process.argv[2]?.startsWith("--launcher-exited-ago=") ? process.argv.splice(2, 1)[0].split("=")[1] : undefined;
 const args = process.argv.slice(2);
 // Container routing belongs to the CLI, before any host Gateway start or retry.
 const containerOption = args.find(arg => arg === "--" || arg === "--container" || arg.startsWith("--container="));
@@ -150,8 +151,7 @@ if (!gatewayRun) {
   let crashRestarts = 0;
   let consoleBound = false;
   // Monotonic marks; a reload restores the exit relative to its own time origin: wall clocks can jump between the old child's exit and the new one's ready.
-  let childExitedAt = process.env.OPENCLAW_LAUNCHER_EXITED_AGO ? -Number(process.env.OPENCLAW_LAUNCHER_EXITED_AGO) : undefined;
-  delete process.env.OPENCLAW_LAUNCHER_EXITED_AGO;
+  let childExitedAt = exitedAgo === undefined ? undefined : -Number(exitedAgo);
   let trialStoppedAt;
   function forceKill() {
     if (!child?.pid) return;
@@ -190,7 +190,7 @@ if (!gatewayRun) {
   }
 
   async function start() {
-    try { if (process.execve && fs.readFileSync(self, "utf8") !== loaded) process.execve(process.execPath, [process.execPath, ...process.execArgv, self, ...args], { ...process.env, OPENCLAW_LAUNCHER_EXITED_AGO: String(performance.now() - childExitedAt) }); }
+    try { const next = process.execve && fs.readFileSync(self, "utf8"); if (next && next !== loaded) process.execve(process.execPath, [process.execPath, ...process.execArgv, self, ...(next.includes("--launcher-exited-ago=") ? ["--launcher-exited-ago=" + (performance.now() - childExitedAt)] : []), ...args]); }
     catch (error) { console.error("openclaw: launcher reload skipped: " + error.message); }
     finishSwitch();
     // Loaded lazily: only a Gateway run needs the embedded resolver.
