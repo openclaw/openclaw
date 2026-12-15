@@ -1,6 +1,7 @@
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createPluginRuntimeStore } from "../plugin-sdk/runtime-store.js";
+import { createHookRunner } from "./hooks.js";
 import { runPluginRegisterSyncInRegistry } from "./loader-module-runtime.js";
 import { createPluginRecord } from "./loader-records.js";
 import { PluginInstance } from "./plugin-instance.js";
@@ -482,24 +483,33 @@ describe("plugin service registration identity", () => {
 });
 
 describe("typed hook registration diagnostics", () => {
-  it("warns on NaN and preserves infinite priorities", () => {
+  it("warns once for NaN and dispatches registered hooks in numeric priority order", async () => {
     const { builder, createRecord } = createRegistrationFixture();
-    const record = createRecord("bad-priority-plugin");
-    builder.registerTypedHook(record, "before_tool_call", () => undefined, {
-      priority: Number.NaN,
-    });
-    builder.registerTypedHook(record, "before_tool_call", () => undefined, {
-      priority: Number.POSITIVE_INFINITY,
-    });
-    builder.registerTypedHook(record, "before_tool_call", () => undefined, {
-      priority: 10,
-    });
-
-    expect(builder.registry.typedHooks.map((hook) => hook.priority)).toEqual([
-      undefined,
-      Number.POSITIVE_INFINITY,
-      10,
-    ]);
+    const record = createRecord("priority-plugin");
+    const order: string[] = [];
+    for (const [name, priority] of [
+      ["low", -10],
+      ["invalid", Number.NaN],
+      ["last", Number.NEGATIVE_INFINITY],
+      ["zero", 0],
+      ["first", Number.POSITIVE_INFINITY],
+      ["high", 10],
+    ] as const) {
+      builder.registerTypedHook(
+        record,
+        "before_tool_call",
+        () => {
+          order.push(name);
+        },
+        { priority },
+      );
+    }
+    expect(builder.registry.typedHooks[1]?.priority).toBeUndefined();
+    await createHookRunner(builder.registry).runBeforeToolCall(
+      { toolName: "example", params: {} },
+      { toolName: "example" },
+    );
+    expect(order).toEqual(["first", "high", "invalid", "zero", "low", "last"]);
     expect(builder.registry.diagnostics).toEqual([
       expect.objectContaining({
         pluginId: record.id,

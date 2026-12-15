@@ -7,11 +7,6 @@ import {
   type PluginToolMatcherScope,
 } from "./tool-hook-matcher.js";
 
-function normalizeHookPriority(priority: number | undefined): number {
-  return typeof priority === "number" && !Number.isNaN(priority) ? priority : 0;
-}
-
-/** Get hooks for a specific hook name, sorted by priority (higher first). */
 export function getHooksForName<K extends PluginHookName>(
   registry: HookRunnerRegistry,
   hookName: K,
@@ -22,11 +17,7 @@ export function getHooksForName<K extends PluginHookName>(
   return (registry.typedHooks as PluginHookRegistration<K>[])
     .filter((hook) => hook.hookName === hookName && isHookContextEligible(hook, ctx))
     .filter((hook) => toolName === undefined || pluginToolMatcherCoversTool(hook.matcher, toolName))
-    .toSorted((a, b) => {
-      const pa = normalizeHookPriority(a.priority);
-      const pb = normalizeHookPriority(b.priority);
-      return pb > pa ? 1 : pb < pa ? -1 : 0;
-    });
+    .toSorted((a, b) => (b.priority ?? 0) - (a.priority ?? 0));
 }
 
 export function getToolHookMatcherScope(
