@@ -257,8 +257,10 @@ For a [grouped feature tool](/plugins/feature-plugins#define-operations-once), `
 
 For tools from the plugin's `mcpServers`, use the exact tool name the server
 advertises as the `toolMetadata` key. In Tool Search, MCP tools share the
-plugin's loading budget and need no entry in `contracts.tools`. In Code Mode,
-MCP tools stay in the guest catalog regardless of the hint.
+plugin's loading budget and need no entry in `contracts.tools`.
+`openclaw plugins build` preserves these loading hints when generating the
+native tool list. In Code Mode, MCP tools stay in the guest catalog regardless
+of the hint.
 
 These fields supplement the shared `configSignals` and `authSignals` fields above.
 
