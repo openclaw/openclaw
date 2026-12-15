@@ -16,6 +16,7 @@ import {
 import { resolveCurrentUserProfileDisplay } from "../current-user-profile-display.js";
 import { projectOperatorModelRead } from "../operator-model-presentation.js";
 import { MAX_PAYLOAD_BYTES } from "../payload-limits.js";
+import type { SessionRowReadView } from "../session-row-prepared-read.js";
 import { resolveSessionModelRef } from "../session-utils.js";
 import { readChatHistoryMessageById } from "./chat-history-pages.js";
 import { prepareChatHistorySessionRead } from "./chat-history-session-read.js";
@@ -51,10 +52,10 @@ export const chatMessageGetHandlers: GatewayRequestHandlers = {
         const sessionId = requestedSessionId ?? entry?.sessionId;
         const historyEntry =
           requestedSessionId && requestedSessionId !== entry?.sessionId ? undefined : entry;
-        const withCurrentSession = <T>(consume: () => T) =>
+        const withCurrentSession = <T>(consume: (read: SessionRowReadView) => T) =>
           selection.readRows((read) => {
             signal?.throwIfAborted();
-            return readCurrentSharing(read) ? consume() : undefined;
+            return readCurrentSharing(read) ? consume(read) : undefined;
           });
         const respondNotFound = () => respond(true, { ok: false, unavailableReason: "not_found" });
         const respondMessage = (message: unknown, applyModelPolicy = false) => {
@@ -160,7 +161,7 @@ export const chatMessageGetHandlers: GatewayRequestHandlers = {
             ])
           )[0],
         );
-        await withCurrentSession(() => {
+        await withCurrentSession((read) => {
           const projectedMessage = displayed
             ? projectChatDisplayMessage(displayed, {
                 includeCommentaryFallbacks: true,
@@ -173,7 +174,7 @@ export const chatMessageGetHandlers: GatewayRequestHandlers = {
           const projected = projectedMessage
             ? augmentChatHistoryWithCanvasBlocks([projectedMessage])[0]
             : undefined;
-          respondMessage(projected, true);
+          respondMessage(selection.projectMessage(read, projected), true);
         });
       } finally {
         selection.release();

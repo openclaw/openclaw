@@ -12,8 +12,8 @@ import { resolvePublicLifecycleErrorNotice } from "../shared/assistant-error-for
 
 export function workflowDeliveryState(route: InternalSessionEntry["$backgroundTurn"]) {
   const delivery = route?.delivery;
-  if (!delivery || delivery === "failed") {
-    return delivery;
+  if (typeof delivery !== "object") {
+    return delivery ? "failed" : undefined;
   }
   return isAgentEventLifecycleGenerationCurrent(delivery.pendingGeneration) ? "pending" : "failed";
 }

@@ -87,6 +87,17 @@ export function isOpenClawDeliveryMirrorAssistantMessage(message: unknown): bool
   );
 }
 
+export function workflowResultMessage(value: unknown) {
+  const message = asOptionalRecord(value);
+  if (message?.role !== "assistant") {
+    return undefined;
+  }
+  const key = message.idempotencyKey ?? asOptionalRecord(message.__openclaw)?.idempotencyKey;
+  return typeof key === "string" && key.startsWith(WORKFLOW_RESULT_KEY_PREFIX)
+    ? message
+    : undefined;
+}
+
 export function isOpenClawAutomationResultMessage(message: unknown): boolean {
   const entry = asOptionalRecord(message);
   return (

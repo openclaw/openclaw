@@ -19,6 +19,7 @@ import { NESTED_TOOL_ACTIVITY_CUSTOM_TYPE } from "../sessions/nested-tool-activi
 import { parseCronRunScopeSuffix } from "../sessions/session-key-utils.js";
 import type { InternalSessionTranscriptUpdate } from "../sessions/transcript-events.js";
 import { createDeferredCore } from "../shared/deferred.js";
+import { workflowResultMessage } from "../shared/transcript-only-openclaw-assistant.js";
 import { requiresChannelMentionDisplayRead } from "./chat-display-projection.channel-mentions.js";
 import { isPendingAssistantError } from "./chat-display-projection.core.js";
 import { prepareForwardedMessageCronJobNameResolver } from "./chat-display-projection.cron.js";
@@ -598,6 +599,7 @@ async function handleTranscriptUpdateBroadcast(
       const historyReset =
         message === undefined ||
         projected?.requiresHistoryReset ||
+        Boolean(workflowResultMessage(message)) ||
         (Boolean(projected?.payload) && requiresChannelMentionDisplayRead(message));
       const tool = asOptionalRecord(message);
       const receipt =

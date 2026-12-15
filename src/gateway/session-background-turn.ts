@@ -240,7 +240,11 @@ export async function saveWorkflowResult(
       displayOnly: !isReply,
       stopReason: !isReply && "interrupted" in result ? "aborted" : "stop",
     }),
-    provenance: { kind: "inter_session" as const, sourceSessionKey: sourceKey },
+    provenance: {
+      kind: "inter_session" as const,
+      sourceSessionKey: sourceKey,
+      originSessionId: destination.sourceId,
+    },
   };
   try {
     return await append(message);
@@ -283,7 +287,7 @@ export async function deliverWorkflowResult(...args: Parameters<typeof saveWorkf
     if (saved.ok || saved.code === "session-rebound") {
       delivery = undefined;
     } else if (saved.code === "pending") {
-      delivery = destination.delivery;
+      delivery = "waiting";
     }
   } finally {
     if (delivery !== destination.delivery) {

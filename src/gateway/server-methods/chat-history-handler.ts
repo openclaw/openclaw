@@ -489,8 +489,14 @@ export async function handleChatHistoryRequest({
               );
               return undefined;
             }
-            if (delta.kind === "reset") {
-              respond(true, delta);
+            if (
+              delta.kind === "reset" ||
+              delta.messages.some(
+                (envelope) =>
+                  selection.projectMessage(publicationRead, envelope.message) !== envelope.message,
+              )
+            ) {
+              respond(true, { kind: "reset" });
               return undefined;
             }
             const inFlightRun = readInFlightRun(publicationRead.physicalPaths);
@@ -574,7 +580,11 @@ export async function handleChatHistoryRequest({
       const payload = {
         sessionKey,
         sessionId,
-        messages,
+        messages: Array.isArray(messages)
+          ? messages
+              .map((message) => selection.projectMessage(read, message))
+              .filter((message) => message !== undefined)
+          : messages,
         ...responseFields,
         pendingInputs,
         ...(inputReceipts ? { inputReceipts, inputConsumptions } : {}),

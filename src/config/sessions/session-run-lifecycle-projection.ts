@@ -443,8 +443,13 @@ export function projectSessionLifecyclePatch(
     const reply = params.event.data?.terminalReply;
     if (
       entry.$backgroundTurn?.endedAt === undefined &&
-      patch.status === "done" &&
-      (reply === undefined || asOptionalRecord(reply)?.disposition === "visible")
+      ((patch.status === "done" &&
+        (reply === undefined || asOptionalRecord(reply)?.disposition === "visible")) ||
+        (patch.status === "killed" &&
+          patch.$backgroundTurn.skillName &&
+          params.event.data?.stopReason !== "restart") ||
+        patch.status === "failed" ||
+        patch.status === "timeout")
     ) {
       patch.$backgroundTurn.delivery = { pendingGeneration: params.currentLifecycleGeneration };
     }

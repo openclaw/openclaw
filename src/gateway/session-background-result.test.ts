@@ -279,7 +279,8 @@ it.each([
       if (!pending?.$backgroundTurn) {
         throw new Error("Missing pending destination");
       }
-      expect(hasBackgroundTurnOwner(pending)).toBe(true);
+      expect(pending.$backgroundTurn.delivery).toBe("waiting");
+      expect(hasBackgroundTurnOwner(pending)).toBe(false);
       expect(
         hasBackgroundTurnOwner({
           ...pending,

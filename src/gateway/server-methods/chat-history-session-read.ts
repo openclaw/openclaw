@@ -1,6 +1,8 @@
 import { isPromiseLike } from "@openclaw/normalization-core/promise-like";
+import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { ErrorCodes, errorShape } from "../../../packages/gateway-protocol/src/index.js";
 import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
+import { isSameSessionOccurrence } from "../../config/sessions/session-archive-undo.js";
 import { omitPendingSessionFailure } from "../../config/sessions/session-entry-view.js";
 import type {
   ChatHistoryPage,
@@ -10,14 +12,23 @@ import { readSessionHistoryPageInWorker } from "../../config/sessions/session-hi
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { measureDiagnosticsTimelineSpan } from "../../infra/diagnostics-timeline.js";
 import { isIncognitoSessionKey, scopeLegacySessionKeyToAgent } from "../../routing/session-key.js";
-import { prepareChatHistoryResponsePage } from "../chat-history-response-page.js";
+import { workflowResultMessage } from "../../shared/transcript-only-openclaw-assistant.js";
+import {
+  prepareChatHistoryResponsePage,
+  workflowReplyReference,
+} from "../chat-history-response-page.js";
 import { hasOperatorBoundary } from "../operator-role-policy.js";
 import { SerializedJsonArray } from "../serialized-json.js";
 import { registerDeflatedSegment } from "../server/ws-compression.js";
 import { prepareSessionFastModePresentation } from "../session-fast-mode-presentation.js";
 import { presentSessionPin, usesLegacySessionPins } from "../session-pin-compatibility.js";
 import { resolveRequestedSessionAgentId } from "../session-request-agent.js";
-import { withReadySessionRows, type SessionRowReadView } from "../session-row-prepared-read.js";
+import {
+  withReadySessionRows,
+  prepareSessionRowSharing,
+  toProjectedSessionSharingTarget,
+  type SessionRowReadView,
+} from "../session-row-prepared-read.js";
 import { getSessionRowProjection } from "../session-row-projection-access.js";
 import { hiddenSessionNotFound } from "../session-sharing-policy.js";
 import {
@@ -412,8 +423,54 @@ export async function prepareChatHistorySessionRead({
       return undefined;
     }
     signal?.throwIfAborted();
+    const projectMessage = (read: SessionRowReadView, value: unknown) => {
+      const direct = workflowResultMessage(value);
+      const result = direct ?? workflowReplyReference(value);
+      if (!result || isGatewayAdmin(client)) {
+        return value;
+      }
+      const origin = asOptionalRecord(result.provenance);
+      const key =
+        origin?.sourceSessionKey ?? asOptionalRecord(result.openclawAutomation)?.sessionKey;
+      const sessionId =
+        origin?.originSessionId ??
+        (key === entry?.forkSource?.sessionKey ? entry?.forkSource?.sessionId : undefined);
+      if (typeof key === "string" && typeof sessionId === "string") {
+        const source = read
+          .selectEntries({ key })
+          .find(
+            (row) =>
+              row.agentId === sessionAgentId &&
+              row.storeTarget.storePath === storePath &&
+              isSameSessionOccurrence({ sessionId }, { sessionId: row.entry.sessionId }),
+          );
+        if (
+          source &&
+          prepareSessionRowSharing(read.state.policyConfig, client ?? null).canReadTarget(
+            toProjectedSessionSharingTarget(
+              source,
+              read.readMembership({ key, agentId: sessionAgentId, storePath }),
+            ),
+          )
+        ) {
+          return value;
+        }
+      }
+      if (direct) {
+        return undefined;
+      }
+      const message = asOptionalRecord(value);
+      return {
+        ...message,
+        __openclaw: {
+          ...asOptionalRecord(message?.__openclaw),
+          replyToMessage: { ok: false, unavailableReason: "not_visible" },
+        },
+      };
+    };
     return {
       selectedSession,
+      projectMessage,
       get currentRecord() {
         return currentRecord;
       },
