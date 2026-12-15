@@ -57,13 +57,10 @@ function getPortPool(): PortPool {
   if (values?.length !== 2 || low < 1 || high > 65535 || low > high) {
     throw new Error(`invalid ${host === "win32" ? "Windows" : "Linux"} ephemeral TCP port range`);
   }
-  const preferWindowsBand = host === "win32" && (low > 30_000 || high < 64_999);
-  const start = preferWindowsBand ? 30_000 : 1024;
-  const end = preferWindowsBand ? 64_999 : 65535;
   return (hostPortPool.value = {
     ranges: [
-      { start, end: Math.min(end, low - 1) },
-      { start: Math.max(start, high + 1), end },
+      { start: 1024, end: low - 1 },
+      { start: Math.max(1024, high + 1), end: 65535 },
     ].filter((range) => range.start <= range.end),
     excludesEphemeral: true,
   });

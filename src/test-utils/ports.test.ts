@@ -132,7 +132,7 @@ it.each([
       port,
       defaultOffsets,
       os === "linux" ? [20000, 65000] : os === "win32" ? [49152, 65535] : undefined,
-      os === "linux" ? [1024, 65535] : [30000, 64999],
+      os === "darwin" ? [30000, 64999] : [1024, 65535],
     );
     for (const offset of defaultOffsets) {
       expect(host.probes.get(port + offset), `probe for port ${port + offset}`).toEqual({
@@ -153,16 +153,19 @@ it("uses the configured Windows range for primary and fallback blocks", async ()
       : undefined;
   });
   const port = await allocate();
-  expectBlock(port, defaultOffsets, [45000, 49999], [30000, 64999]);
+  expectBlock(port, defaultOffsets, [45000, 49999]);
   expectBlock(port, defaultOffsets, [occupiedStart!, occupiedStart! + 999]);
   expect(host.windowsReads).toHaveBeenCalledOnce();
   expect(host.rejectPort).not.toHaveBeenCalledWith(0);
 });
 
-it("uses remaining nonprivileged ports when the Windows dynamic range covers the preferred band", async () => {
+it.each([
+  [20000, 45536],
+  [30001, 35535],
+])("uses nonprivileged ports below Windows dynamic range %s + %s", async (start, count) => {
   host.platform.mockReturnValue("win32");
-  host.windowsRange = "Start : 20000\r\nCount : 45536\r\n";
-  expectBlock(await allocate(), defaultOffsets, [20000, 65535], [1024, 19999]);
+  host.windowsRange = `Start : ${start}\r\nCount : ${count}\r\n`;
+  expectBlock(await allocate(), defaultOffsets, [start, 65535], [1024, start - 1]);
 });
 
 it.each(["Start : 49152\r\nCount : 0", "Start : 65000\r\nCount : 1000", "invalid"])(
