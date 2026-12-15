@@ -410,7 +410,10 @@ describe("runPostCorePluginConvergence", () => {
     },
   );
 
-  it("records a newly installed plugin disabled when its required config is missing", async () => {
+  it.each([
+    { name: "no allowlist", allow: undefined },
+    { name: "an allowlist that startup extends", allow: ["existing"] },
+  ])("records a new install missing required config as disabled with $name", async ({ allow }) => {
     const stateDir = makeTempDir();
     const records: Records = {};
     for (const pluginId of ["fresh", "existing", "denied"]) {
@@ -431,8 +434,8 @@ describe("runPostCorePluginConvergence", () => {
       records[pluginId] = { source: "npm", spec: `@fixture/${pluginId}`, installPath };
     }
     mockRepairs(records, { repairedPluginIds: ["existing", "fresh", "denied"] });
-    const cfg = configured("fresh", "existing");
-    cfg.plugins = { ...cfg.plugins, deny: ["denied"] };
+    const cfg = configured("fresh", "existing", "denied");
+    cfg.plugins = { ...cfg.plugins, allow, deny: ["denied"] };
 
     const result = await converge(cfg, {
       configPersistence: "caller",
@@ -443,9 +446,14 @@ describe("runPostCorePluginConvergence", () => {
       },
     });
 
-    expect(result.config.plugins?.entries).toEqual({
-      fresh: { enabled: false },
-      existing: { enabled: true },
+    expect(result.config.plugins).toEqual({
+      allow,
+      deny: ["denied"],
+      entries: {
+        fresh: { enabled: false },
+        existing: { enabled: true },
+        denied: { enabled: true },
+      },
     });
     expect(result.notices?.map((notice) => notice.message)).toEqual([
       'Installed plugin "fresh" without enabling it because it requires configuration first. Configure it, then run `openclaw plugins enable fresh`.',

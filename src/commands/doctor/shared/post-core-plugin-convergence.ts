@@ -1,11 +1,11 @@
 import path from "node:path";
 import { PLUGIN_CAPABILITY_CONSENT_REQUIRED } from "../../../../packages/gateway-protocol/src/capability-consent-error-details.js";
+import { applyPluginAutoEnable } from "../../../config/plugin-auto-enable.js";
 import type { OpenClawConfig } from "../../../config/types.openclaw.js";
 import type { PluginInstallRecord } from "../../../config/types.plugins.js";
 import { filterRecordsToActive } from "../../../plugins/active-payload-verification.js";
 import type { PluginCapabilityConsentHandler } from "../../../plugins/capability-consent.js";
 import { resolveEffectivePluginActivationState } from "../../../plugins/config-state.js";
-import { isPluginEnabledByDefaultForPlatform } from "../../../plugins/default-enablement.js";
 import { prepareConfigForDisabledInstall } from "../../../plugins/enable.js";
 import {
   resolveDefaultPluginExtensionsDir,
@@ -88,12 +88,13 @@ function disableNewInstallsMissingConfig(params: {
   if (params.pluginIds.length === 0) {
     return { config, notices };
   }
-  const registry = loadPluginManifestRegistryCore({
+  const manifestRegistry = loadPluginManifestRegistryCore({
     config,
     env: params.env,
     installRecords: params.records,
   });
-  for (const manifest of registry.plugins) {
+  const active = applyPluginAutoEnable({ config, env: params.env, manifestRegistry }).config;
+  for (const manifest of manifestRegistry.plugins) {
     const owner = resolvePluginManifestInstallOwner(manifest) ?? manifest.id;
     if (
       params.pluginIds.includes(owner) &&
@@ -103,8 +104,7 @@ function disableNewInstallsMissingConfig(params: {
         id: manifest.id,
         origin: manifest.origin,
         channelIds: manifest.channels,
-        rootConfig: config,
-        enabledByDefault: isPluginEnabledByDefaultForPlatform(manifest),
+        rootConfig: active,
       }).activated
     ) {
       config = prepareConfigForDisabledInstall(config, manifest.id);
