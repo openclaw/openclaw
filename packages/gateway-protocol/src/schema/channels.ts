@@ -278,7 +278,7 @@ const TalkCatalogProviderSchema = closedObject({
   id: NonEmptyString,
   label: NonEmptyString,
   configured: Type.Boolean(),
-  local: Type.Optional(Type.Literal(true)),
+  local: Type.Optional(Type.Boolean()),
   apiKeyRequired: Type.Optional(Type.Literal(true)),
   authRoute: Type.Optional(stringLiteralUnion(["api-key", "chatgpt-sign-in"])),
   aliases: Type.Optional(Type.Array(NonEmptyString)),

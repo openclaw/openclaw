@@ -126,6 +126,8 @@ export function buildDeepgramRealtimeTranscriptionProvider({
   return {
     id: "deepgram",
     label: "Deepgram Realtime Transcription",
+    local: false,
+    apiKeyRequired: true,
     aliases: ["deepgram-realtime", "nova-3-streaming"],
     defaultModel: DEFAULT_DEEPGRAM_AUDIO_MODEL,
     autoSelectOrder: 35,

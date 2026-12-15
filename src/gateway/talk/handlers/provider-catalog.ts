@@ -84,15 +84,15 @@ export async function buildTalkTranscriptionCatalog(
       streamingConfig.provider,
       ...Object.keys(streamingConfig.providers),
     ]).map(async (provider) => {
+      const rawConfig = getVoiceProviderConfig({
+        providerConfigs: streamingConfig.providers,
+        provider,
+        configuredProviderId:
+          provider.id === streamingProviderId ? streamingConfig.provider : undefined,
+      });
       let configured =
         !useMedia && transcriptionSelection.ready && provider.id === activeTranscriptionProvider;
       if (!configured) {
-        const rawConfig = getVoiceProviderConfig({
-          providerConfigs: streamingConfig.providers,
-          provider,
-          configuredProviderId:
-            provider.id === streamingProviderId ? streamingConfig.provider : undefined,
-        });
         const rawConfigWithModel =
           streamingConfig.model && rawConfig.model === undefined
             ? { ...rawConfig, model: streamingConfig.model }
@@ -116,8 +116,11 @@ export async function buildTalkTranscriptionCatalog(
         transports: ["gateway-relay"],
         brains: ["none"],
       };
-      if (provider.local === true) {
-        entry.local = true;
+      if (provider.local === true || (provider.local === false && !rawConfig.baseUrl)) {
+        entry.local = provider.local;
+      }
+      if (provider.apiKeyRequired === true) {
+        entry.apiKeyRequired = true;
       }
       if (provider.models?.length) {
         entry.models = [...provider.models];

@@ -4,6 +4,7 @@ import { normalizeNullableString as readTrimmedString } from "@openclaw/normaliz
 import { createMemo, createSignal, Show } from "solid-js";
 import { pathForPluginSettings } from "../../app-route-paths.ts";
 import { providerDisplayLabel } from "../../components/provider-icon-data.ts";
+import { Picker } from "../../components/select-picker.ts";
 import { ModelPicker } from "../../components/solid/model-picker.tsx";
 import {
   SettingsRow,
@@ -16,9 +17,8 @@ import { canonicalModelAuthProviderId } from "../../lib/model-auth.ts";
 import { useApplication } from "../../lib/reactive/context.ts";
 import { t } from "../../lib/reactive/i18n.ts";
 import { navigateToModelProvider } from "../model-providers/navigation.ts";
-import { SettingsPickerRow } from "./settings-select-row.tsx";
 import { TalkInput, TalkSpeechLocale } from "./talk-curated-fields.tsx";
-import { talkProviderStatus, talkProviderStatusLabel } from "./talk-status.ts";
+import { talkProviderStatus } from "./talk-status.ts";
 
 const AUTOMATIC = "";
 
@@ -64,62 +64,111 @@ type TranscriptionProps = {
 
 const MEDIA_UNDERSTANDING = "media-understanding";
 
+type TranscriptionOption = {
+  value: string;
+  label: string;
+  description: string;
+  local?: boolean;
+  setup?: "plugins" | "models";
+  ready?: boolean;
+};
+
+function transcriptionOptions(
+  catalog: TalkTranscriptionCatalog | undefined,
+  selected: string,
+  modelKeyProviders: readonly string[] | undefined,
+): TranscriptionOption[] {
+  const media = catalog?.source === MEDIA_UNDERSTANDING;
+  const providers = media ? catalog.streamingProviders : catalog?.providers;
+  const choices: TranscriptionOption[] = [
+    {
+      value: "",
+      label: t("talkPage.revamp.defaultValue"),
+      description:
+        !selected && catalog?.activeProvider
+          ? t("talkPage.transcription.talkUses", {
+              provider: media
+                ? t("talkPage.transcription.voiceNotesTitle")
+                : providerDisplayLabel(catalog.activeProvider),
+            })
+          : t("talkPage.transcription.automaticHint"),
+    },
+    {
+      value: MEDIA_UNDERSTANDING,
+      label: t("talkPage.transcription.useVoiceNotes"),
+      ready: media ? catalog.ready : undefined,
+      description: t(
+        media && catalog.ready === false
+          ? "talkPage.transcription.voiceNotesNotReady"
+          : "talkPage.transcription.voiceNotesHint",
+      ),
+    },
+  ];
+  for (const provider of providers ?? []) {
+    const status = talkProviderStatus(media ? undefined : catalog, provider);
+    const option: TranscriptionOption = {
+      value: provider.id,
+      label: provider.label,
+      local: provider.local,
+      ready: status === "configured" ? undefined : status === "ready",
+      description: t(
+        status === "ready" ? "talkPage.status.ready" : "talkPage.transcription.untested",
+      ),
+    };
+    if (status === "notConfigured" || status === "notReady") {
+      if (provider.apiKeyRequired) {
+        const inModels =
+          modelKeyProviders?.includes(canonicalModelAuthProviderId(provider.id)) ?? true;
+        option.description = t(
+          inModels ? "talkPage.transcription.checkKey" : "talkPage.transcription.checkEnvironment",
+        );
+        option.setup = inModels ? "models" : undefined;
+      } else {
+        option.description = t(
+          provider.local
+            ? "talkPage.transcription.localSetup"
+            : "talkPage.transcription.checkSetup",
+        );
+        option.setup = "plugins";
+      }
+    }
+    choices.push(option);
+  }
+  if (!choices.some((choice) => choice.value === selected)) {
+    choices.push({
+      value: selected,
+      label: selected,
+      description: t("talkPage.transcription.unavailableProvider"),
+      setup: "plugins",
+    });
+  }
+  const rank = (option: TranscriptionOption) =>
+    option.value === selected ? 0 : option.ready ? 1 : option.ready === false ? 3 : 2;
+  return choices.toSorted((a, b) => rank(a) - rank(b));
+}
+
 function TalkProviderPicker(props: {
   catalog: CatalogState;
   configObject: Record<string, unknown>;
   disabled: boolean;
+  modelKeyProviders?: readonly string[];
 }) {
   const context = useApplication();
   const loaded = () => loadedCatalog(props.catalog);
   const value = () =>
     readTrimmedString(readRecord(readRecord(props.configObject.talk)?.transcription)?.provider) ??
     "";
-  const active = () => {
-    const catalog = loaded();
-    if (!catalog?.activeProvider) {
-      return undefined;
+  const options = createMemo(() =>
+    transcriptionOptions(loaded(), value(), props.modelKeyProviders),
+  );
+  const selected = () => options()[0]!;
+  const changeProvider = (next: string) => {
+    if (next) {
+      context.runtimeConfig.patchForm(["talk", "transcription", "provider"], next);
+    } else {
+      context.runtimeConfig.removeFormValue(["talk", "transcription", "provider"]);
     }
-    return catalog.source === "media-understanding"
-      ? t("talkPage.transcription.localModels")
-      : providerDisplayLabel(catalog.activeProvider);
   };
-  const streaming = () => {
-    const catalog = loaded();
-    return catalog?.source === "media-understanding"
-      ? (catalog.streamingProviders ?? [])
-      : (catalog?.providers ?? []);
-  };
-  const options = createMemo(() => {
-    const known = new Set([MEDIA_UNDERSTANDING, ...streaming().map(({ id }) => id)]);
-    return [
-      {
-        value: "",
-        label: t("talkPage.revamp.defaultValue"),
-        description: active(),
-      },
-      ...streaming().map((provider) => ({
-        value: provider.id,
-        label: provider.label,
-        description: talkProviderStatusLabel(
-          talkProviderStatus(
-            loaded()?.source === "media-understanding" ? undefined : loaded(),
-            provider,
-          ),
-        ),
-        group: t(
-          provider.local === true ? "talkPage.revamp.groupLocal" : "talkPage.revamp.groupCloud",
-        ),
-      })),
-      {
-        value: MEDIA_UNDERSTANDING,
-        label: t("talkPage.transcription.localModels"),
-        group: t("talkPage.revamp.groupConfigured"),
-      },
-      ...(value() && !known.has(value())
-        ? [{ value: value(), label: value(), group: t("talkPage.revamp.groupConfigured") }]
-        : []),
-    ];
-  });
   return (
     <Show
       when={loaded()}
@@ -132,19 +181,57 @@ function TalkProviderPicker(props: {
         />
       }
     >
-      <SettingsPickerRow
+      <SettingsRow
         setting={configSettingId(["talk", "transcription", "provider"])}
         title={t("talkPage.provider.title")}
-        value={value()}
-        options={options()}
-        disabled={props.disabled}
-        onChange={(next) => {
-          if (next) {
-            context.runtimeConfig.patchForm(["talk", "transcription", "provider"], next);
-          } else {
-            context.runtimeConfig.removeFormValue(["talk", "transcription", "provider"]);
-          }
-        }}
+        description={selected().description}
+        control={
+          <>
+            <Picker<TranscriptionOption>
+              params={{
+                label: t("talkPage.provider.title"),
+                value: value(),
+                options: options(),
+                disabled: props.disabled,
+                onChange: changeProvider,
+                renderLeading: (option) =>
+                  option.local === undefined ? undefined : (
+                    <span class="chip">
+                      {t(
+                        option.local ? "talkPage.revamp.groupLocal" : "talkPage.revamp.groupCloud",
+                      )}
+                    </span>
+                  ),
+              }}
+            />
+            <Show when={selected().setup}>
+              {(setup) => (
+                <button
+                  type="button"
+                  class="btn"
+                  disabled={props.disabled}
+                  onClick={() => {
+                    if (setup() === "models") {
+                      navigateToModelProvider(
+                        context,
+                        readTrimmedString(readRecord(props.configObject.talk)?.agentId),
+                        value(),
+                      );
+                    } else {
+                      context.navigate("plugin-settings");
+                    }
+                  }}
+                >
+                  {t(
+                    setup() === "models"
+                      ? "talkPage.transcription.openModels"
+                      : "talkPage.transcription.openPlugins",
+                  )}
+                </button>
+              )}
+            </Show>
+          </>
+        }
       />
     </Show>
   );
@@ -375,6 +462,7 @@ export function TalkTranscriptionSection(props: TranscriptionProps) {
           }
         >
           <TalkProviderPicker
+            modelKeyProviders={props.modelKeyProviders}
             catalog={props.catalog}
             configObject={props.configObject}
             disabled={props.configBusy}

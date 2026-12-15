@@ -110,47 +110,58 @@ describe("talk.catalog handler", () => {
     });
   });
 
-  it("keeps configured streaming choices when Talk explicitly uses media understanding", async () => {
-    mocks.listRealtimeTranscriptionProviders.mockReturnValue([
-      {
-        id: "catalog-streaming",
-        label: "Catalog Streaming",
-        resolveConfig: ({ rawConfig }) => rawConfig,
-        isConfigured: ({ providerConfig }) => providerConfig.apiKey === "catalog-test-key",
-        createSession: () => {
-          throw new Error("Catalog reads must not open a transcription session");
+  it.each([
+    { local: true, baseUrl: undefined, location: { local: true } },
+    { local: false, baseUrl: undefined, location: { local: false } },
+    { local: false, baseUrl: "https://example.test", location: {} },
+  ])(
+    "keeps streaming choices on the media path (local=$local, endpoint=$baseUrl)",
+    async ({ local, baseUrl, location }) => {
+      mocks.listRealtimeTranscriptionProviders.mockReturnValue([
+        {
+          id: "catalog-streaming",
+          label: "Catalog Streaming",
+          local,
+          apiKeyRequired: true,
+          resolveConfig: ({ rawConfig }) => rawConfig,
+          isConfigured: ({ providerConfig }) => providerConfig.apiKey === "catalog-test-key",
+          createSession: () => {
+            throw new Error("Catalog reads must not open a transcription session");
+          },
         },
-      },
-    ]);
-    const respond = await invokeTalkHandler("talk.catalog", {
-      config: {
-        ...voiceCallConfig({
-          streaming: {
-            provider: "catalog-streaming",
-            providers: { "catalog-streaming": { apiKey: "catalog-test-key" } },
-          },
-        }),
-        talk: { transcription: { provider: "media-understanding" } },
-      },
-    });
-    expectRespondOk(respond, {
-      transcription: {
-        source: "media-understanding",
-        ready: false,
-        providers: [],
-        streamingProviders: [
-          {
-            id: "catalog-streaming",
-            label: "Catalog Streaming",
-            configured: true,
-            modes: ["transcription"],
-            transports: ["gateway-relay"],
-            brains: ["none"],
-          },
-        ],
-      },
-    });
-  });
+      ]);
+      const respond = await invokeTalkHandler("talk.catalog", {
+        config: {
+          ...voiceCallConfig({
+            streaming: {
+              provider: "catalog-streaming",
+              providers: { "catalog-streaming": { apiKey: "catalog-test-key", baseUrl } },
+            },
+          }),
+          talk: { transcription: { provider: "media-understanding" } },
+        },
+      });
+      expectRespondOk(respond, {
+        transcription: {
+          source: "media-understanding",
+          ready: false,
+          providers: [],
+          streamingProviders: [
+            {
+              id: "catalog-streaming",
+              label: "Catalog Streaming",
+              ...location,
+              apiKeyRequired: true,
+              configured: true,
+              modes: ["transcription"],
+              transports: ["gateway-relay"],
+              brains: ["none"],
+            },
+          ],
+        },
+      });
+    },
+  );
 
   it("reads independent provider sections while speech availability is pending", async () => {
     const realtimeRead = createDeferred<boolean>();

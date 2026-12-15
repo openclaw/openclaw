@@ -959,26 +959,53 @@ describe("Talk settings page revamp", () => {
     const schema = {
       properties: { talk: { properties: { transcription: { properties: { provider: {} } } } } },
     };
+    const navigate = vi.fn();
     const { page } = await readyTalk({
       schema,
+      navigate,
       catalogRequest: (_, catalog) => ({
         ...catalog,
         transcription: {
+          ready: true,
+          activeProvider: "deepgram",
           providers: [
             { id: "acme", label: "Acme", local: true, configured: false },
-            { id: "deepgram", label: "Deepgram", configured: true },
+            { id: "other", label: "Other", configured: true },
+            { id: "deepgram", label: "Deepgram", local: false, configured: true },
+            { id: "keyed", label: "Keyed", apiKeyRequired: true, configured: false },
           ],
         },
       }),
     });
-    page.configObject = { talk: { realtime: { mode: "stt-tts" } } };
+    const select = (provider: string) => {
+      page.configObject = { talk: { realtime: { mode: "stt-tts" }, transcription: { provider } } };
+      flush();
+    };
+    select("acme");
     await waitForSolid(() => expect(stt(page)).toBeDefined());
-    expect(stt(page)?.params.options).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({ value: "acme", group: t("talkPage.revamp.groupLocal") }),
-        expect.objectContaining({ value: "deepgram", group: t("talkPage.revamp.groupCloud") }),
-      ]),
-    );
+    expect(stt(page)?.params.groupBy).toBeUndefined();
+    expect(stt(page)?.params.options).toMatchObject([
+      { value: "acme", local: true, description: t("talkPage.transcription.localSetup") },
+      { value: "deepgram", local: false, description: t("talkPage.status.ready") },
+      { value: "" },
+      { value: "media-understanding", label: t("talkPage.transcription.useVoiceNotes") },
+      { value: "other", description: t("talkPage.transcription.untested") },
+      { value: "keyed", description: t("talkPage.transcription.checkKey") },
+    ]);
+    const setup = () =>
+      stt(page)?.closest(".settings-row")?.querySelector<HTMLButtonElement>("button.btn");
+    expect(navigate).not.toHaveBeenCalled();
+    setup()?.click();
+    expect(navigate).toHaveBeenCalledWith("plugin-settings");
+    select("keyed");
+    setup()?.click();
+    expect(navigate).toHaveBeenCalledWith("model-providers", { search: "?provider=keyed" });
+    select("missing");
+    expect(stt(page)?.params.options[0]).toMatchObject({
+      value: "missing",
+      label: "missing",
+      description: t("talkPage.transcription.unavailableProvider"),
+    });
     cleanupSolid();
     document.body.replaceChildren();
     const old = await readyTalk();
@@ -1072,7 +1099,7 @@ describe("Talk settings page revamp", () => {
     await waitForSolid(() => expect(picker()).toBeDefined());
     expect(picker()!.params.options.find((option) => option.value === "openai")).toMatchObject({
       label: "OpenAI streaming",
-      description: t("talkPage.status.notReady"),
+      description: t("talkPage.transcription.checkSetup"),
     });
     picker()!.params.onChange("media-understanding");
     expect(runtimeConfig.patchForm).toHaveBeenCalledWith(

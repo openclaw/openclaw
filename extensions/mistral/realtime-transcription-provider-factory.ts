@@ -148,6 +148,8 @@ export function buildMistralRealtimeTranscriptionProvider({
   return {
     id: "mistral",
     label: "Mistral Realtime Transcription",
+    local: false,
+    apiKeyRequired: true,
     aliases: ["mistral-realtime", "voxtral-realtime"],
     defaultModel: MISTRAL_REALTIME_DEFAULT_MODEL,
     autoSelectOrder: 45,

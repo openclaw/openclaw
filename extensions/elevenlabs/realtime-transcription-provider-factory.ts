@@ -129,6 +129,8 @@ export function buildElevenLabsRealtimeTranscriptionProvider({
   return {
     id: "elevenlabs",
     label: "ElevenLabs Realtime Transcription",
+    local: false,
+    apiKeyRequired: true,
     aliases: ["elevenlabs-realtime", "scribe-v2-realtime"],
     defaultModel: ELEVENLABS_REALTIME_DEFAULT_MODEL,
     autoSelectOrder: 40,

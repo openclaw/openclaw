@@ -76,6 +76,8 @@ export function buildOpenAIRealtimeTranscriptionProvider(
   return {
     id: "openai",
     label: "OpenAI Realtime Transcription",
+    local: false,
+    apiKeyRequired: true,
     aliases: ["openai-realtime"],
     defaultModel: OPENAI_REALTIME_TRANSCRIPTION_DEFAULT_MODEL,
     autoSelectOrder: 10,

@@ -73,9 +73,11 @@ Register each capability inside `register(api)` alongside your existing
     providers named in plugin-local config without broadening the active
     registry or bypassing plugin enablement and allow/deny policy.
 
-    Set `local: true` on the provider only if it transcribes audio on the Gateway
-    host. Settings → Talk then lists it under **Local** instead of **Cloud**.
-    This label does not change routing or readiness.
+    Set `local: true` for transcription on the Gateway host or `local: false`
+    for a cloud service. Omit `local` if the location varies or is unknown.
+    Settings → Talk shows a **Local** or **Cloud** badge only for a declared
+    location. Set `apiKeyRequired: true` if the provider requires an API key.
+    These hints do not change routing or readiness.
 
     Prefer `createRealtimeTranscriptionWebSocketSession(...)` - the shared
     helper handles proxy capture, reconnect backoff, close flushing, ready

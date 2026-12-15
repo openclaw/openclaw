@@ -239,6 +239,8 @@ export function createXaiRealtimeTranscriptionProviderMetadata(
   return {
     id: "xai",
     label: "xAI Realtime Transcription",
+    local: false,
+    apiKeyRequired: true,
     aliases: ["xai-realtime", "grok-stt-streaming"],
     autoSelectOrder: 25,
     resolveConfig: ({ rawConfig }) => normalizeXaiRealtimeTranscriptionProviderConfig(rawConfig),
