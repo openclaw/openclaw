@@ -92,16 +92,12 @@ function markdownTokens(text: string): Token[] {
 const SOURCE_FRAME =
   /(?:^|\n)<<<EXTERNAL_UNTRUSTED_CONTENT id="([a-f0-9]{16})">>>\r?\nSource: ([^\r\n]+)\r?\n---\r?\n([\s\S]*?)\r?\n<<<END_EXTERNAL_UNTRUSTED_CONTENT id="\1">>>/u;
 
-// A framed field keeps its source check and loses only the boundary-owned frame, never a marker
-// quoted inside source prose; an unframed field is the text itself. Fetch spills append a
-// diagnostic after the closing marker; it is not page content.
 function sourceProse(value: unknown, name: WebToolName): string | undefined {
   if (typeof value !== "string" || value.length > MAX_SOURCE_FIELD_CHARS) {
     return undefined;
   }
   const source = name === "web_search" ? "Web Search" : "Web Fetch";
   const frame = SOURCE_FRAME.exec(value);
-  // An opening marker without its frame is a clipped envelope, not prose.
   const text = frame
     ? frame[2] === source
       ? frame[3]
@@ -133,10 +129,7 @@ function sourceExcerpt(value: unknown, name: WebToolName): string | undefined {
     return undefined;
   }
   const tokens = markdownTokens(prose);
-  // A page heading or navigation label is not a useful excerpt. Search snippets
-  // may legitimately be short; page previews need a readable paragraph.
   for (const [index, token] of tokens.entries()) {
-    // Display math is its own block; read it like a paragraph.
     const paragraph = token.type === "inline" && tokens[index - 1]?.type === "paragraph_open";
     const block = paragraph ? tokens[index - 1] : token;
     if (
@@ -166,7 +159,6 @@ function readSourceCandidates(
       : !card.outputText || card.outputText.length > 100_000
         ? null
         : (safeParseJsonRecord(card.outputText) ??
-          // A result framed as a whole carries its JSON inside the frame.
           safeParseJsonRecord(SOURCE_FRAME.exec(card.outputText)?.[3] ?? "") ??
           null);
   const external = asNullableRecord(payload?.externalContent);
@@ -187,7 +179,6 @@ function readSourceCandidates(
     if (!keys.some((key) => cited.has(key))) {
       return [];
     }
-    // A spilled result's unframed text can be only the producer's spill notice.
     const prose = (value: unknown) =>
       payload.spill === undefined || (typeof value === "string" && SOURCE_FRAME.test(value))
         ? value
@@ -205,7 +196,6 @@ function readSourceCandidates(
     ];
   };
   if (name === "web_search") {
-    // Provider answer text combines citations; it cannot be assigned to any one page.
     const rows =
       payload.kind === "results"
         ? payload.results
@@ -233,7 +223,6 @@ function readSourceCandidates(
     : [];
 }
 
-/** Projects completed web results from one existing run frame; never fetches source content. */
 export function extractChatSourcePreviews(params: {
   groups: readonly MessageGroup[];
   answer: unknown;
@@ -265,7 +254,6 @@ export function extractChatSourcePreviews(params: {
   if (links.length === 0) {
     return [];
   }
-  // Message and tool-card owners publish immutable snapshots; identity is enough.
   const basePath = params.basePath ?? resolveControlUiPaths(globalThis.location.pathname)[0];
   const inputs: unknown[] = [
     params.runId,
@@ -361,8 +349,6 @@ export function extractChatSourcePreviews(params: {
           candidates.search ??= keys
             .map((key) => sources.get(key)?.search)
             .find((search) => search !== undefined);
-          // Track observed destinations so later refreshes apply even when only
-          // the original URL was cited. A successful final URL ends its old redirect.
           cited.add(canonicalKey);
           for (const key of keys) {
             if (key !== canonicalKey) {

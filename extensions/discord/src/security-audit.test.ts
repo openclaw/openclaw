@@ -104,7 +104,6 @@ describe("Discord security audit findings", () => {
   ] as const)(
     "audits %s native-command allowlists",
     async (_name, dm, allowFrom, expectFinding) => {
-      // Exercise legacy dm.allowFrom input, which is no longer in the config schema.
       const config = {
         ...guildConfig({ channels: { general: { enabled: true } } }, "123"),
         dm,

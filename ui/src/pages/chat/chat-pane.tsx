@@ -21,6 +21,7 @@ type PaneMethods = Pick<
   | "resumeStagedAttachments"
   | "captureNavigationFace"
   | "focusComposerInput"
+  | "stageSelectionComment"
 > & { startRealtimeTalk(playback: GatewaySpeechPlayback): void };
 export type ChatPaneElement = SolidBridgeElement<ChatPaneProps, PaneMethods> &
   Pick<
@@ -40,7 +41,6 @@ const runtimes = new WeakMap<HTMLElement, ChatPaneRuntime>();
 const pendingInputs = new WeakSet<ChatPaneRuntime>();
 
 function synchronizeInputs(runtime: ChatPaneRuntime, host: ChatPaneProps) {
-  // Publish a queued stream before the input change admits its next pane frame.
   runtime.chatState.publishPendingRunState();
   const changes: ChatPaneInputChanges = {
     catalogProfileRelation:
@@ -96,9 +96,7 @@ export const ChatPaneView = defineSolidBridge<ChatPaneProps, PaneMethods>(
       },
       headerElement: { configurable: true, get: () => runtime.headerElement },
     });
-    // The bridge owns input publication, including while this pane's frame is parked.
     synchronizeInputs(runtime, element);
-    // Parent commit work discovers pane membership before child settled callbacks run.
     const unregister = registerChatPane(element);
     onCleanup(() => {
       unregister();
@@ -127,6 +125,8 @@ export const ChatPaneView = defineSolidBridge<ChatPaneProps, PaneMethods>(
       discardStagedAttachments: (host) => runtimes.get(host)?.discardStagedAttachments(),
       resumeStagedAttachments: (host) => runtimes.get(host)?.resumeStagedAttachments(),
       captureNavigationFace: (host) => runtimes.get(host)?.captureNavigationFace(),
+      stageSelectionComment: (host, annotation) =>
+        runtimes.get(host)?.stageSelectionComment(annotation) ?? false,
       focusComposerInput: (host) => runtimes.get(host)?.focusComposerInput() ?? false,
       startRealtimeTalk: (host, playback) => {
         const pane = runtimes.get(host);

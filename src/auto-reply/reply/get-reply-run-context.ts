@@ -1,4 +1,5 @@
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
+import { formatMediaUnderstandingBody } from "../../../packages/media-understanding-common/src/format.js";
 import { resolveAgentConfig } from "../../agents/agent-scope.js";
 import type { CurrentInboundPromptContext } from "../../agents/embedded-agent-runner/run/params.js";
 import { appendCurrentInboundContext } from "../../agents/embedded-agent-runner/run/runtime-context-prompt.js";
@@ -30,6 +31,7 @@ import { updateSessionControllerSourcePolicy } from "../../sessions/session-cont
 import { readSessionInputProfileId } from "../../sessions/session-participant-input.js";
 import { MEDIA_ONLY_USER_TEXT } from "../../sessions/user-turn-media.js";
 import { hasControlCommand } from "../command-detection.js";
+import { readChannelCommandSource } from "../command-source.js";
 import {
   isExplicitFollowupCommandTurn,
   isNativeCommandTurn,
@@ -64,6 +66,7 @@ import {
   OPTIONAL_CURRENT_MESSAGE_MARKER,
   resolveInboundUserContextPromptJoiner,
 } from "./inbound-meta.js";
+import { normalizeInboundTextNewlines } from "./inbound-text.js";
 import { resolveQueueSettings } from "./queue/settings-runtime.js";
 import { resolveReplyOperationRunState } from "./reply-operation-run-state.js";
 import { readReplySourceInput } from "./reply-source-binding.js";
@@ -144,8 +147,6 @@ export async function prepareReplyRunContext(params: RunPreparedReplyParams) {
       : isInternalPromptChannel && opts?.sourceReplyDeliveryMode === undefined
         ? "automatic"
         : opts?.sourceReplyDeliveryMode;
-  // Internal follow-ups retain session delivery policy in CLI binding facts;
-  // their per-turn delivery mode must not rotate a reusable CLI session.
   const isSyntheticTurn = isSyntheticSourceReplyTurn({
     inputProvenance: promptSessionCtx.InputProvenance,
     scheduledAutomation: opts?.scheduledAutomation !== undefined,
@@ -227,8 +228,6 @@ export async function prepareReplyRunContext(params: RunPreparedReplyParams) {
       group: isGroupChat ? { activation: conversation.activation, defaultActivation } : undefined,
       participationEligible: Boolean(groupParticipation),
     });
-  // CLI bindings retain their ordinary creation-time prompt; the selected turn
-  // component is projected separately after participation has been assessed.
   const sessionPromptMode = sessionPromptSourceReplyDeliveryMode ?? "automatic";
   const sessionStableConversationContext = sourceConversationContextByMode[sessionPromptMode];
   const replyOperationRunState = resolveReplyOperationRunState(opts);
@@ -258,8 +257,6 @@ export async function prepareReplyRunContext(params: RunPreparedReplyParams) {
     groupSystemPrompt,
     execOverridePromptHint,
   ].filter(Boolean);
-  // Metadata, conversation guidance and exec state vary per turn; configured policy does not.
-  // CLI binding facts keep the exec hint, so CLI session reuse is unchanged.
   const turnContextText = [
     inboundMetaPrompt,
     sessionStableConversationContext,
@@ -406,7 +403,6 @@ export async function prepareReplyRunContext(params: RunPreparedReplyParams) {
     shouldApplyStartupContext({ cfg, action: startupAction })
       ? await buildSessionStartupContextPrelude({ workspaceDir, cfg })
       : null;
-  // Directive routing already owns stripping and authorization; prepared text is final.
   const baseBodyFinal = isBareSessionReset ? (bareResetPromptState?.prompt ?? "") : baseBody;
   const hasUserBody =
     baseBodyFinal.trim().length > 0 ||
@@ -415,9 +411,6 @@ export async function prepareReplyRunContext(params: RunPreparedReplyParams) {
     hasCurrentReplyTargetContext;
   const hasMediaAttachment = hasInboundMedia(sessionCtx) || (opts?.images?.length ?? 0) > 0;
   if (!hasUserBody && !hasMediaAttachment) {
-    // Skip onReplyStart when typing is suppressed (e.g. sendPolicy deny) —
-    // otherwise channels that wire onReplyStart to typing indicators leak
-    // visible signals even though outbound delivery is suppressed.
     if (!suppressTyping) {
       await typing.onReplyStart();
     }
@@ -456,7 +449,6 @@ export async function prepareReplyRunContext(params: RunPreparedReplyParams) {
         incognito: inboundContextSessionEntry?.incognito,
       })
     : () => false;
-  // Current human context reaches all harnesses without changing the stable system/tool prefix.
   const attributionPrompt = () => {
     const prompt = buildPrAttributionPrompt(
       Boolean(requester?.isCurrent()) &&
@@ -465,7 +457,6 @@ export async function prepareReplyRunContext(params: RunPreparedReplyParams) {
     );
     return prompt ? `${markInboundContextLabel("PR attribution:")}\n${prompt}` : "";
   };
-  // Synthetic turns retain routing facts without inventing user-role inbound context.
   const buildInboundContextState = () => {
     const context = isInternalEvent
       ? undefined
@@ -512,9 +503,6 @@ export async function prepareReplyRunContext(params: RunPreparedReplyParams) {
           context.MediaUnderstanding?.some((output) => output.kind === "audio.transcription") &&
           baseBodyFinal === context.agentText,
       );
-    // Command text intentionally excludes machine transcripts. Prefer the
-    // enriched body only when this event owns an audio output and the body is
-    // still one of its canonical agent-text projections.
     return (
       (hasCompletedAudioBody ? baseBodyFinal : undefined) ??
       normalizeOptionalString(ctx.commandText) ??
@@ -538,9 +526,6 @@ export async function prepareReplyRunContext(params: RunPreparedReplyParams) {
     replyExpectation: terminalReplyExpectation,
   });
 
-  // The current event itself is the user turn body; the context block carries
-  // only the marker, the room backlog, and the reply-policy directive so no
-  // fact is stated twice in one request.
   function buildRoomEventContext(roomContext: string): string {
     const roomContextBlock = roomContext.trim() ? `Room context:\n${roomContext.trim()}` : "";
     return [ROOM_EVENT_PROMPT, roomContextBlock, deliveryDirective].filter(Boolean).join("\n\n");
@@ -584,9 +569,6 @@ export async function prepareReplyRunContext(params: RunPreparedReplyParams) {
           .filter(Boolean)
           .join("\n\n")
       : baseBodyFinal;
-    // Room-event turns and their transcript rows share one attributed chat line
-    // so the active turn replays byte-identically as history; the room-event
-    // marker and directive stay current-turn context only.
     const roomEventBody = isRoomEvent ? resolveRoomEventTranscriptBody() : undefined;
     const effectiveBaseBody =
       roomEventBody ?? (hasUserBody ? resetModelBody : MEDIA_ONLY_USER_TEXT);
@@ -597,16 +579,15 @@ export async function prepareReplyRunContext(params: RunPreparedReplyParams) {
         : isRoomEvent
           ? resolveRoomEventTranscriptBody(ctx.MediaUnderstandingTranscriptText)
           : ctx.MediaUnderstandingTranscriptText;
+    const conversationData = normalizedInboundUserContext
+      ? {
+          kind: "conversation-data" as const,
+          text: projectTelegramCurrentMessageCarrier(normalizedInboundUserContext, sessionCtx),
+        }
+      : undefined;
     const fragments: RuntimeContextFragment[] = [
       ...(isRoomEvent ? [{ kind: "runtime-instruction" as const, text: ROOM_EVENT_PROMPT }] : []),
-      ...(normalizedInboundUserContext
-        ? [
-            {
-              kind: "conversation-data" as const,
-              text: projectTelegramCurrentMessageCarrier(normalizedInboundUserContext, sessionCtx),
-            },
-          ]
-        : []),
+      ...(conversationData ? [conversationData] : []),
       ...(deliveryDirective
         ? [{ kind: "runtime-instruction" as const, text: deliveryDirective }]
         : []),
@@ -641,6 +622,7 @@ export async function prepareReplyRunContext(params: RunPreparedReplyParams) {
       effectiveBaseBody,
       transcriptBody,
       currentInboundContext,
+      conversationData,
     };
   };
 
@@ -648,11 +630,10 @@ export async function prepareReplyRunContext(params: RunPreparedReplyParams) {
     prefixedBody?: string;
     threadContextNote?: string;
     systemEventBlocks?: string[];
-    /** Facts whose model-facing projection is already present in the supplied body. */
     media?: readonly MediaFact[];
   }) => {
     const base = buildReplyPromptEnvelopeBase();
-    const generatedMedia = buildInboundMediaNoteProjection(ctx);
+    const generatedMedia = buildInboundMediaNoteProjection(ctx, params.unavailableMediaIndexes);
     const mediaNote = generatedMedia.text;
     const media = [...generatedMedia.media, ...normalizeMediaFacts(additions.media)];
     const prependMediaNote = (body: string): string =>
@@ -679,11 +660,79 @@ export async function prepareReplyRunContext(params: RunPreparedReplyParams) {
     }
     const annotateBody = (body: string) =>
       annotateInterSessionPromptText(prependMediaNote(body), sessionCtx.InputProvenance);
+    const queuedBody = annotateBody(base.effectiveBaseBody);
+    const lifecycle = opts?.turnAdoptionLifecycle;
+    const read = lifecycle?.readQueuedEdit;
+    const readEditedBodies =
+      lifecycle?.admission === "exclusive" &&
+      read &&
+      inboundEventKind !== "room_event" &&
+      !isBareSessionReset
+        ? async () => {
+            const latest = await read();
+            if (latest === undefined) {
+              return undefined;
+            }
+            const raw = (
+              readChannelCommandSource(sessionCtx)?.text ??
+              sessionCtx.RawBody ??
+              ""
+            ).trim();
+            const outputs = sessionCtx.MediaUnderstanding ?? [];
+            const render = (body: string) =>
+              normalizeInboundTextNewlines(formatMediaUnderstandingBody({ body, outputs }));
+            const original = render(raw);
+            const body = render(latest);
+            const pages = sessionCtx.LinkUnderstanding?.length
+              ? normalizeInboundTextNewlines(`\n\n${sessionCtx.LinkUnderstanding.join("\n")}`)
+              : undefined;
+            const retainedPages = normalizeInboundTextNewlines(
+              params.selectPreparedLinks?.(latest) ?? "",
+            );
+            const replace = (prepared: string) => {
+              const text = normalizeInboundTextNewlines(prepared);
+              if (latest === raw) {
+                return text;
+              }
+              if (!text.startsWith(original)) {
+                return undefined;
+              }
+              const tail = text.slice(original.length);
+              const retained = pages && tail.endsWith(pages) ? tail.slice(0, -pages.length) : tail;
+              return [body, retained.trim(), retainedPages].filter(Boolean).join("\n\n");
+            };
+            const agentText = replace(baseBodyFinal);
+            const transcriptText =
+              ctx.MediaUnderstandingTranscriptText === undefined
+                ? agentText
+                : replace(ctx.MediaUnderstandingTranscriptText);
+            if (agentText === undefined || transcriptText === undefined) {
+              return undefined;
+            }
+            if (base.conversationData && inboundUserContextPromptJoiner === " ") {
+              base.conversationData.text = projectTelegramCurrentMessageCarrier(
+                inboundUserContext.trim(),
+                {
+                  ...sessionCtx,
+                  agentText,
+                  BodyForAgent: agentText,
+                  Body: agentText,
+                },
+              );
+            }
+            return {
+              prompt: annotateBody(agentText || MEDIA_ONLY_USER_TEXT),
+              transcriptPrompt: prependMediaNote(transcriptText || MEDIA_ONLY_USER_TEXT),
+              text: transcriptText,
+            };
+          }
+        : undefined;
     return {
       inboundMediaIndexes: generatedMedia.mediaIndexes,
       ...(media.length > 0 ? { media } : {}),
       prefixedCommandBody: annotateBody(additions.prefixedBody ?? base.effectiveBaseBody),
-      queuedBody: annotateBody(base.effectiveBaseBody),
+      queuedBody,
+      readEditedBodies,
       transcriptCommandBody:
         inboundEventKind === "room_event"
           ? base.transcriptBody

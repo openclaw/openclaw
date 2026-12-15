@@ -961,6 +961,14 @@ change or a Doctor repair, still need a writable config. Plugin convergence
 that does change config needs a config write too, and a refused write still
 fails the update.
 
+When plugin convergence newly installs a plugin that the config activates but
+whose required settings are missing, it records the plugin disabled, as
+`openclaw plugins install` does, so the restarted Gateway still accepts the
+config. If `plugins.allow` has entries, the plugin is added there so it can be
+enabled later. Set `plugins.entries.<id>.config`, then run
+`openclaw plugins enable <id>`. Settings that are present but invalid are left
+for `openclaw doctor --fix`.
+
 A plugin or Doctor failure is owed only when the updater can show what it left
 behind. These failures still fail the command, and roll back a replaced core:
 
@@ -1274,10 +1282,10 @@ operation. The original profile link, role, configured authority, installation
 ownership, and config-write checks still apply. A new update or triage request
 requires fresh authorization.
 
-Outside the resident launcher, a foreground Gateway with `OPENCLAW_NO_RESPAWN`
-enabled refuses `update.run` before starting the updater. Stop the Gateway, run
-`openclaw update`, and start it again, or relaunch it without
-`OPENCLAW_NO_RESPAWN` to allow control-plane updates.
+Outside the resident launcher, a Gateway with `OPENCLAW_NO_RESPAWN` enabled
+refuses `update.run` and scheduled automatic updates with `restart-unavailable`
+before starting the updater. Stop the Gateway, run `openclaw update`, and start
+it again, or relaunch it without `OPENCLAW_NO_RESPAWN` to allow Gateway updates.
 
 Each requested update checks the current local installation and Git upstream
 before accepting its target. Git updates build a detached release worktree;
@@ -1575,7 +1583,7 @@ the sentinel.
 
     On Windows, the release link is an NTFS junction, which needs no administrator rights.
 
-    Dev can walk back up to 10 commits to find the newest buildable version. Confirmed ENOSPC storage failures stop immediately with `preflight-insufficient-space`; free space on the preflight staging and package-manager store filesystems before retrying. Shared package-manager stores are not deleted. Update builds skip TypeScript declaration generation by default. Set `OPENCLAW_RUN_NODE_SKIP_DTS_BUILD=0` to explicitly request declarations. Set `OPENCLAW_UPDATE_PREFLIGHT_LINT=1` to also run source lint during this preflight; lint runs in constrained serial mode because user update hosts are often smaller than CI runners.
+    Dev can walk back up to 10 commits to find the newest buildable version. Confirmed ENOSPC storage failures stop immediately with `preflight-insufficient-space`; free space on the preflight staging and package-manager store filesystems before retrying. Shared package-manager stores are not deleted. Update builds, including each prepared Git release, build runtime JavaScript, plugin assets, and the Control UI but skip TypeScript declaration generation by default. Set `OPENCLAW_RUN_NODE_SKIP_DTS_BUILD=0` to explicitly request declarations. Set `OPENCLAW_UPDATE_PREFLIGHT_LINT=1` to also run source lint during this preflight; lint runs in constrained serial mode because user update hosts are often smaller than CI runners.
 
     The installed updater owns this flow. Installing candidate code cannot change an older updater's staging or activation behavior on that first update.
 
@@ -1736,11 +1744,10 @@ integrity, install-policy, and capability-consent checks still apply to the
 selected package. A fallback to another target resolves that target separately.
 
 ClawHub plugins on the beta channel take the newer of their `beta` and `latest`
-releases, as npm plugins do. If a chosen `@beta` release is unavailable, OpenClaw falls back to the default/latest spec and reports a
-warning naming the requested and used targets.
-Integrity, compatibility, trust, install-policy, and capability-consent failures
-do not trigger fallback. Availability fallback warnings do not fail the core
-update. Pins outside the managed release-pin recovery described above, ranges,
+releases, as npm plugins do. If a chosen `@beta` release is unavailable, OpenClaw
+tries the default/latest release without a warning. Integrity, compatibility,
+trust, install-policy, and capability-consent failures do not trigger fallback.
+Pins outside the managed release-pin recovery described above, ranges,
 and explicit tags other than `beta` retain their selector.
 Doctor can refresh a stale official runtime plugin that is bound to the current
 OpenClaw release cohort. That repair stays on the recorded registry and verifies

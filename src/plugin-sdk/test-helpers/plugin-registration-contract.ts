@@ -1,6 +1,3 @@
-/**
- * Contract suite for bundled plugin registration ownership and manifest auth metadata.
- */
 import { describe, expect, it } from "vitest";
 import { loadPluginManifestRegistryCore } from "../../plugins/manifest-registry.js";
 
@@ -33,7 +30,6 @@ export type PluginRegistrationContractResolver = (
   pluginId: string,
 ) => Omit<PluginRegistrationContractParams, "manifestAuthChoice"> | undefined;
 
-/** Installs tests that pin a bundled plugin's registered provider/tool ownership. */
 export function installPluginRegistrationContract(
   params: PluginRegistrationContractParams,
   resolveRegistration: PluginRegistrationContractResolver,

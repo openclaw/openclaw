@@ -23,7 +23,7 @@ audio mode per call.
 
 Runtime behavior:
 
-- `realtime.enabled` is supported for Twilio and Telnyx.
+- `realtime.enabled` is supported for Twilio and Telnyx. Inbound Telnyx calls can also [denoise caller audio](/plugins/voice-call/realtime-and-streaming#telnyx-noise-suppression) before it reaches the realtime model.
 - `realtime.provider` is optional. If unset, Voice Call selects the first configured realtime voice provider in provider priority order. Providers named in `realtime.providers` are discovered even when another provider is already active; plugin disablement and allow/deny rules still apply.
 - Bundled realtime voice providers: Google Gemini Live (`google`) and OpenAI (`openai`), registered by their provider plugins.
 - Provider-owned raw config lives under `realtime.providers.<providerId>`.
@@ -240,6 +240,48 @@ your public webhook URL with `?type=status` appended, for example
 call event. OpenClaw-created outbound calls configure their callback
 automatically. The callback provides the fastest teardown signal, while stream
 close and the inactivity backstop remain independent of it.
+
+### Telnyx noise suppression
+
+Telnyx can clean the caller's audio before the media stream carries it to the
+realtime model. It is off by default; set `telnyx.noiseSuppression` to `true`
+to turn it on.
+
+```json5
+{
+  plugins: {
+    entries: {
+      "voice-call": {
+        config: {
+          provider: "telnyx",
+          telnyx: {
+            noiseSuppression: true,
+          },
+          realtime: { enabled: true },
+        },
+      },
+    },
+  },
+}
+```
+
+- It runs Krisp with its telephony model (`krisp-viva-tel-v2.kef`) on the audio received from the caller, to reduce background noise and nearby voices before the realtime model hears them. The engine, model, and direction are fixed.
+- How much it helps varies from call to call. It works best when the caller is close to the phone, and a voice playing near the phone can still be heard as the caller.
+- Telnyx bills noise suppression per minute for each call leg, on top of the call itself. See [Telnyx Voice API pricing](https://telnyx.com/pricing/voice-api).
+- Set the number's own noise suppression to `disabled` in Telnyx first (Mission Control Portal, Voice, Phone Numbers, the number, Settings, or `PATCH /v2/phone_numbers/{id}/voice`). A number-level setting engages Telnyx's default engine at answer, and a later `suppression_start` collides with it; Telnyx returns a 500 for that collision rather than a clean 422.
+- Telnyx rejects noise suppression while media streaming is active, so Voice Call answers these calls without the stream, starts suppression, and then starts streaming with the same stream settings.
+- If Telnyx rejects the suppression request, Voice Call logs a warning and streams without suppression. If Telnyx does not reply within 5 seconds, Voice Call logs the suppression as unconfirmed, because Telnyx may still have applied it, and streams on. The call continues either way.
+- If the answer or the later stream start fails, Voice Call hangs up instead of leaving the caller on a silent line. An answer failure can mean Telnyx answered but its response never arrived, so the hangup is best effort.
+- The setting applies to inbound calls only. Outbound dial requests are unchanged, and calls without media streaming are unaffected.
+
+For inbound calls and outbound conversations, Voice Call hangs up if Telnyx
+reports `streaming.failed` or the socket closes before audio connects. This
+applies with or without noise suppression. If Telnyx rejects the hangup, the
+call stays active and the call duration timer can try again.
+
+For outbound calls in `notify` mode, Telnyx plays the message independently
+of the realtime stream. A stream failure leaves playback and the usual
+hangup delay in place.
 
 ### Tool policy
 

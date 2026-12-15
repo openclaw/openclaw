@@ -121,7 +121,6 @@ function writeSourceProjectFixture(root: string) {
 }
 
 function writeSessionCompatibilityFixture(root: string) {
-  // Keep the real augmentation but avoid importing the whole session graph.
   const compatibility = "src/config/sessions/session-entry.test-compat.d.ts";
   writeFixture(root, compatibility, fs.readFileSync(compatibility, "utf8"));
   for (const [file, interfaces] of Object.entries({
@@ -296,7 +295,6 @@ describe("oxlint config", () => {
     write("package.json", '{"type":"module"}');
     writeSourceProjectFixture(root);
     linkDependencies(root);
-    // The original repository graph acquires ESNext through unrelated roots.
     write("src/library-owner.ts", '/// <reference lib="esnext" />\nexport {};');
     write("ui/unrelated.ts", "export {};");
     write("extensions/unrelated.ts", "export {};");

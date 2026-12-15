@@ -1,12 +1,3 @@
-/**
- * Measure session-source preparation plus the consuming node event's JSON decode.
- * Run on each revision with the same script:
- * node --import ./scripts/tsx.mjs scripts/perf/node-event-session-source-measure.mjs [label]
- * Five rounds of 5,000 events per workload; CPU is untraced, allocations use a
- * separate V8 sampling pass including collected objects. No Gateway or disk state.
- * Acceptance: one fewer decode per non-session event, lower allocation and CPU;
- * this owner measurement does not claim a whole-Gateway throughput improvement.
- */
 import { Session } from "node:inspector/promises";
 import os from "node:os";
 import { performance } from "node:perf_hooks";

@@ -230,7 +230,6 @@ describe("remote model catalog overlay", () => {
     expectPrice({ input: 5, output: 20 });
   });
 
-  // 2026.11.3 stores v2 bytes (2026.11.5-beta.1 in the `.v3` slot); readers dispatch on schemaVersion.
   const v2Bundle = {
     ...bundle,
     schemaVersion: 2,

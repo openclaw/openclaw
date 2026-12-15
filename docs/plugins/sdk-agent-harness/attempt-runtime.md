@@ -266,6 +266,11 @@ Without `occurrenceId`, retirement uses `itemId` or the host's source receipt.
 Text without either identity stays live until terminal settlement; matching
 durable text alone never proves ownership.
 
+For a cumulative assistant event whose text is exactly the previous item text
+plus `data.delta`, you can pass that previous text as `assistantAppendBase`.
+The Gateway uses it to merge a matching append without scanning the reply.
+Send corrections as snapshots with the appropriate replacement flag.
+
 The private `openclaw/plugin-sdk/agent-harness-tool-runtime` provides correlated
 execution promises and argument/start snapshots through
 `createAgentHarnessToolExecutionRegistry` and
@@ -375,6 +380,14 @@ Set `event.modelIterations` when the harness observes model calls directly, and
 `event.skillsUsed` from the run's skill-usage record. `ctx.modelIterations` and
 `ctx.skillWorkshopAvailable` are deprecated aliases for those two fields,
 supported through 2026-12-31.
+
+Set `ctx.readOnly` from `params.hostCapabilities.readOnly`, narrowed by any
+stricter native runtime policy. The host captures the admitted session mode and
+participant ceiling before handing control to the harness. Treat an absent
+value as read-only. Delayed work retains this restriction; it does not gain
+write authority when the foreground session's mode changes. Forked-turn outcomes
+report their effective `readOnly` restriction, including a session that became
+read-only before the queued fork started.
 
 Set `completedTurnSource` to the transcript target and entry id of the turn's
 final message. The helpers resolve it once, under the turn lease, and pass

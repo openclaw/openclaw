@@ -37,7 +37,6 @@ it.each([
   });
 });
 
-// CLI failures arrive as raw text or streamed blocks, not structured records.
 it.each([
   {
     result: "bash: nope-not-a-command: command not found",

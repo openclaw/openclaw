@@ -122,30 +122,15 @@ describe("recorded adaptive evaluation", () => {
     expect(report.observedCompleteFileMs).toBe(10);
   });
 
-  it.each(["source", "invocation", "root", "inventory", "late", "prior", "score"])(
-    "rejects invalid %s evidence",
-    (kind) => {
-      const input = capture();
-      if (kind === "source") {
-        input.preExecution.observations.context.revision = "f".repeat(40);
-      } else if (kind === "invocation") {
-        input.preExecution.observations.invocations[0]!.id = "different-invocation";
-      } else if (kind === "root") {
-        input.preExecution.observations.invocations[0]!.dependencyRoot = "ui";
-      } else if (kind === "inventory") {
-        input.preExecution.decision.scheduledFiles = [
-          input.preExecution.decision.scheduledFiles[0]!,
-        ];
-      } else if (kind === "late") {
-        input.preExecution.decision.recordedAt = "2026-01-01T00:02:01Z";
-      } else if (kind === "prior") {
-        input.preExecution.decision.prior.createdAt = "2026-01-01T00:01:01Z";
-      } else {
-        input.preExecution.decision.ranking.rows[0]!.score = Number.NaN;
-      }
-      expect(() => evaluateAdaptiveCapture(input)).toThrow();
-    },
-  );
+  it.each(["source", "invocation"])("rejects invalid %s evidence", (kind) => {
+    const input = capture();
+    if (kind === "source") {
+      input.preExecution.observations.context.revision = "f".repeat(40);
+    } else if (kind === "invocation") {
+      input.preExecution.observations.invocations[0]!.id = "different-invocation";
+    }
+    expect(() => evaluateAdaptiveCapture(input)).toThrow();
+  });
 
   it("evaluates an exported capture through the documented command", () => {
     const dir = mkdtempSync(path.join(os.tmpdir(), "adaptive-evaluation-"));

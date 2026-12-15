@@ -341,14 +341,14 @@ struct OnboardingViewSmokeTests {
         #expect(state.connectionMode == .unconfigured)
     }
 
-    @Test func `use this Mac on the welcome page commits local setup in one action`() {
+    @Test func `Next on the welcome page commits the default local selection`() {
         let state = AppState(preview: true)
         state.onboardingSeen = false
         state.connectionMode = .unconfigured
         let view = OnboardingView(state: state)
 
         #expect(view.activePageIndex == view.welcomePageIndex)
-        #expect(view.buttonTitle == "Use this Mac")
+        #expect(view.buttonTitle == "Next")
         #expect(view.canAdvance)
         view.handleNext()
 

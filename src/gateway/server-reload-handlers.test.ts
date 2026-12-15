@@ -523,8 +523,6 @@ async function withReloadChannelManager(
               }
             },
             stopAccount: async (context) => {
-              // Retire injected stop faults during fixture cleanup; the manager still aborts
-              // and joins every real monitor before the registry is restored by afterEach.
               if (!closing) {
                 await plugin.gateway?.stopAccount?.(context);
               }
@@ -792,10 +790,6 @@ async function withGatewayRestartSignal(
   }
 }
 
-// Other gateway test helpers (test-helpers.mocks.ts, test-helpers.server.ts)
-// set OPENCLAW_SKIP_CHANNELS / OPENCLAW_SKIP_PROVIDERS at module load. When a
-// shared vitest worker imports those helpers before this file runs, the leaked
-// env routes reloads into the skip branch and channel restarts never fire.
 const testGatewayRestartListener = () => {};
 let pluginRegistrySnapshot: ReturnType<typeof captureActivePluginRegistrySnapshot>;
 
@@ -805,8 +799,6 @@ beforeEach((context) => {
   pluginRegistrySnapshot = captureActivePluginRegistrySnapshot();
   stageActivePluginRegistry(createTestRegistry([]), null, "default");
   process.on("SIGUSR2", testGatewayRestartListener);
-  // Reset before handlers capture their lifecycle; resetting a live handler
-  // deliberately revokes its authority to restart cron or channels.
   restartTesting.resetRestartSignalState();
   resetProcessRegistryForTests();
   delete process.env.OPENCLAW_SKIP_CHANNELS;
@@ -1057,7 +1049,6 @@ async function withManagedChannelSecretFixture(
       resolveAccount: (config, requestedAccountId) => {
         const accountId = requestedAccountId ?? "default";
         const { channel, accounts } = readChannel(config);
-        // Teardown can still address a just-removed lifetime.
         const value = accounts[accountId];
         const account = isRecord(value) ? value : {};
         return {
@@ -1145,7 +1136,6 @@ async function withManagedChannelSecretFixture(
   const { requestRecoveryRestart, restartEmitted } = createRecoveryRestartMock();
   let currentSource = initialSource;
   let revision = 0;
-  // Explicit writes own these snapshots; native startup must not invent a competing revision.
   const watcher = installWatcherMock();
   const reloader = startManagedGatewayConfigReloader({
     initialConfig: initialSnapshot.config,
@@ -1416,7 +1406,6 @@ describe("managed channel credential publication", () => {
         expect(await fixture.write(fixture.nextSource(providerPath))).toBe(
           "applied-restart-required",
         );
-        // Restart emission follows asynchronous secret preflight, after the write receipt.
         await fixture.restartEmitted;
         expectCalls(1, fixture.requestRecoveryRestart, fixture.commitRuntimePolicy);
       });
@@ -1609,7 +1598,6 @@ describe("gateway hot reload model state", () => {
         const logReload = makeReloadLogger();
         const { applyHotReload, setState } = createReloadHandlersForTest({ logReload });
         let catalogsAtRefresh: PersistedPluginModelCatalog[][] = [];
-        // A static cache refresh must already see the removal even when discovery is unavailable.
         hoisted.refreshPreparedModelRuntimeSnapshots.mockImplementationOnce(async (config) => {
           expect(config).toBe(nextConfig);
           expect(setState).toHaveBeenCalledOnce();
@@ -1641,7 +1629,6 @@ describe("gateway hot reload model state", () => {
       const { markerPath, releasePath, command, childStarted, spawning, spawn } =
         await createSupervisedExitWatcherFixture(fixtureDir);
       const config = {
-        // This fixture runs cron without a heartbeat wake handler.
         agents: { defaults: { heartbeat: { every: "0m" } } },
         session: { mainKey: "main", store: path.join(fixtureDir, "sessions.json") },
         cron: { enabled: true, store: path.join(fixtureDir, "jobs.json") },
@@ -1858,9 +1845,9 @@ describe("gateway hot reload model state", () => {
         applyHotReload: handlers.applyHotReload,
         hasPendingModelRuntimeReload: handlers.hasPendingModelRuntimeReload,
       });
-      // This unit scenario injects a stable config owner; lease custody has separate integration proof.
       const ownership: Parameters<typeof managed.onHotReload>[2] = {
         isCurrent: () => true,
+        hasNewerSourceObservation: () => false,
         checkpoint: async () => {},
         withRestartPreparation: async (run) => await run(ownership),
         markRuntimeCommitted: vi.fn(),
@@ -2896,7 +2883,6 @@ describe("gateway Gmail hot reload handlers", () => {
           { runtimeConfig },
         ),
       );
-      // Flush the write without advancing the database's recurring WAL maintenance.
       await unrelatedWrite;
 
       expect(activateRuntimeSecrets.prepareSnapshot).not.toHaveBeenCalled();
@@ -3223,8 +3209,6 @@ describe("gateway Gmail hot reload handlers", () => {
         expect(policy.resolve()).toMatchObject({ ok: false, block: { kind } });
         expect(livePty.killed).toBe(false);
         expect(manager.size).toBe(1);
-        // This spawn was admitted before the candidate; failed publication must
-        // not abort it through irreversible session cleanup.
         releaseSpawn.resolve();
         expectTerminalOpen(await pending);
         expect(pendingPty.killed).toBe(false);
@@ -3257,7 +3241,6 @@ describe("gateway Gmail hot reload handlers", () => {
         expect(policy.isEnabled()).toBe(false);
         expect(stopAndDrain).toHaveBeenCalledTimes(cronCleanupFails ? 1 : 0);
         if (cronCleanupFails) {
-          // Drive the idle poll without tying fake-clock progress to real polling ticks.
           await vi.advanceTimersByTimeAsync(500);
           await restartEmitted;
         }
@@ -3646,7 +3629,6 @@ describe("gateway Gmail hot reload handlers", () => {
       if (readiness === "during acceptance") {
         harness.acceptTerminalConfig.mockImplementationOnce((acceptance) => {
           harness.terminalPolicy.acceptConfig(acceptance);
-          // The accepted restart target exists, but its config audit write has not settled.
           harness.watcher.emit("ready");
         });
       }
@@ -3678,7 +3660,6 @@ describe("gateway Gmail hot reload handlers", () => {
         expect(harness.requestRecoveryRestart).not.toHaveBeenCalled();
         hoisted.activeAgentRunCount.value = 1;
         promotionGate.resolve();
-        // Restart preparation reacquires the outer plugin lease after reload root admission ends.
         await leaseClock.waitForFirstLease();
         expect(harness.assertRestartReady).not.toHaveBeenCalled();
         hoisted.activeAgentRunCount.value = 0;
@@ -3750,8 +3731,6 @@ describe("gateway Gmail hot reload handlers", () => {
       harness.writeConfig(harness.invalidConfig, "invalid-b", 2);
       expect(harness.requestRecoveryRestart).not.toHaveBeenCalled();
 
-      // The write listener supersedes the blocked preflight synchronously. Release it before
-      // draining fake timers so Vitest does not need to nest timer advances around the gate.
       releaseEmissionPreflight();
       await emissionAdvance;
       await leaseClock.waitFor(Promise.resolve(clock.wake()));
@@ -4371,7 +4350,6 @@ describe("deferred channel reload lifecycle cancellation", () => {
       ]);
 
       abortPendingChannelReloads();
-      // Status follows the live owner immediately, not the next 500 ms poll.
       expect(getDeferredChannelReloads?.()).toEqual([]);
       await vi.advanceTimersByTimeAsync(500);
       const error = await reloadError;

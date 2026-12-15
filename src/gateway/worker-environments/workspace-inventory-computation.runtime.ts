@@ -109,7 +109,6 @@ export async function executeWorkspaceInventoryComputation(
 ): Promise<WorkspaceInventoryComputationResult> {
   switch (command.type) {
     case "workspace.inventory.staged-directories": {
-      // Exact rsync exemptions, prepared once without walking input file contents.
       const rootDir = command.input.rootDir;
       const root = await fsRoot(rootDir);
       const inbound = await root.stat("media/inbound").catch(() => undefined);
@@ -207,14 +206,10 @@ export async function executeWorkspaceInventoryComputation(
             throw error;
           }
         })();
-        // Gitlinks are directories. Keep their commit in the base repository without
-        // recursively copying nested repositories or their credential-bearing metadata.
         if (!stats || (!stats.isFile() && !stats.isSymbolicLink())) {
           return undefined;
         }
         if (stats.isSymbolicLink()) {
-          // Mirrors the remote manifest guard, but before transfer: macOS openrsync
-          // stat-fails escaping links with an opaque error instead of copying them.
           const symlinkTarget = readlinkSync(absolute);
           if (!isPortableRootContainedSymlink(canonicalRoot, file, symlinkTarget)) {
             throw workspaceInventoryError(

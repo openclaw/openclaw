@@ -111,7 +111,6 @@ it(
     );
     using realpathNative = vi.spyOn(realpathSync, "native");
     expect(dedupeTargets([...targets, ...targets], { defaultAgentId: "agent-0" })).toEqual(targets);
-    // Parent lookup can use fs-safe's native backend; every identity starts here.
     const preparedPaths = realpathNative.mock.calls.flatMap(([pathname]) =>
       typeof pathname === "string" && databasePaths.has(pathname) ? [pathname] : [],
     );

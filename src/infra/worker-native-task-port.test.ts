@@ -11,7 +11,6 @@ import type {
   RetainedNativeWorker,
 } from "./worker-native-lifecycle.types.js";
 
-// These endpoints run on the Gateway main thread; Vitest itself runs in a worker.
 vi.mock("node:worker_threads", async (importOriginal) => ({
   ...(await importOriginal<typeof import("node:worker_threads")>()),
   isMainThread: true,

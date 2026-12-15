@@ -1,4 +1,3 @@
-// Skill contract tests cover full and compact catalog serialization.
 import { formatSkillsForPrompt as upstreamFormatSkillsForPrompt } from "openclaw/plugin-sdk/agent-sessions";
 import { describe, expect, it } from "vitest";
 import { makeSkill } from "../test-support/test-helpers.js";

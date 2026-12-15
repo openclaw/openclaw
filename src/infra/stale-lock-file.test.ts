@@ -1,4 +1,3 @@
-// Covers stale lock-file owner decisions.
 import { afterEach, describe, expect, it, vi } from "vitest";
 import * as pidAlive from "../shared/pid-alive.js";
 import { withMockedPlatform } from "../test-utils/vitest-spies.js";

@@ -53,7 +53,6 @@ it.each(
     const args = `{path:<|"|>${path}<|"|>,options:{enabled:true,limit:2,items:[null,false,<|"|>${item}<|"|>]},<|"|>quoted key<|"|>:<|"|>value<|"|>}`;
     const content = `<|tool_call>call:read${args}<tool_call|>\n<|tool_call>call:status{}<tool_call|>`;
     const { output, events, text } = streamFixture(model);
-    // Split UTF-16 units so even a surrogate pair can straddle provider deltas.
     await text(fragmented ? content.split("") : [content]);
     expect(output.stopReason).toBe("toolUse");
     expect(output.content).toEqual([

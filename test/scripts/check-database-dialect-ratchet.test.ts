@@ -230,6 +230,17 @@ it("distinguishes PostgreSQL staging from SQLite temporary schemas", () => {
   });
 });
 
+it("limits transcript maintenance to TEMP pager settings in the index worker", () => {
+  const { root, write } = fixture();
+  const sql = 'db.exec("PRAGMA temp.cache_size = -16384; PRAGMA main.journal_mode = MEMORY;");';
+  write("src/config/sessions/session-transcript-index-status.worker.ts", sql);
+  write("src/consumer.ts", sql);
+  expect(inventory(root).map((row) => row.matches.map((match) => match.owner))).toEqual([
+    [true, true, false],
+    [false, false, false],
+  ]);
+});
+
 it("excludes generated PostgreSQL SQL and captured catalogs while retaining SQLite JSON debt", () => {
   const { root, write, git } = fixture();
   write("src/sqlite.ts", "export {};\n");

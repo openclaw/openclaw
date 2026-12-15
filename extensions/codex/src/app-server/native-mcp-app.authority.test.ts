@@ -17,8 +17,6 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-// Exercise the actual adapter and client's final transport writes, not a mock
-// request implementation that assumes the adapter forwards its authority.
 it.each([
   { operation: "tool", revoke: "none" },
   { operation: "tool", revoke: "owner" },
@@ -78,8 +76,6 @@ it.each([
     authority.grant = revoke !== "grant";
     await vi.advanceTimersByTimeAsync(1_000);
     const writes = [...harness.writes];
-    // Settle an erroneous retry too, so a regression reports the forbidden I/O
-    // instead of timing out or leaving an unhandled request behind.
     if (writes[1]) {
       const retry = JSON.parse(writes[1]);
       expect(retry.method).toBe(method);

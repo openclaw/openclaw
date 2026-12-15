@@ -36,8 +36,6 @@ function projectGatewayConnectFailure(params: {
   message: string;
   reason?: string;
 }) {
-  // Daemon status is serialized for diagnostics, so raw gateway details must
-  // stop here; only closed classification facts may cross this boundary.
   const failure = classifyGatewayConnectFailure(params);
   const detailCode = readConnectErrorDetailCode(params.details);
   return {
@@ -46,7 +44,6 @@ function projectGatewayConnectFailure(params: {
   };
 }
 
-/** Probe Gateway connectivity or read-capability status with optional RPC verification. */
 export async function probeGatewayStatus(opts: {
   url: string;
   urlOverride?: string;
@@ -177,8 +174,6 @@ export async function probeGatewayStatus(opts: {
         message: error,
         reason: result.close?.reason,
       }),
-      // Probe failure text can echo the credential-bearing target URL (close
-      // reasons, transport errors); status renderers print it verbatim.
       error,
     } as const;
   } catch (err) {

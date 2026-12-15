@@ -41,7 +41,6 @@ import { formatChannelAccountLabel } from "./shared.js";
 
 const CHANNEL_CAPABILITIES_TIMEOUT_MAX_MS = 30_000;
 
-// These CLI waits need a referenced deadline so stalled plugins still produce a report.
 async function runChannelCapabilitiesCheck<T>(params: {
   timeoutMs: number;
   callback: object;
@@ -50,8 +49,6 @@ async function runChannelCapabilitiesCheck<T>(params: {
 }): Promise<T> {
   try {
     const deadline = performance.now() + params.timeoutMs;
-    // Only the terminal CLI applies inspection custody. Gateway/programmatic
-    // callers keep their original policy for joining live plugin calls.
     const instance = getCliPluginInvocationResources() && getPluginValueInstance(params.callback);
     const run = async (expire?: () => void) => {
       const result = await awaitWithinDeadline(
@@ -140,7 +137,6 @@ async function resolveCapabilitiesRuntimeConfig(config: OpenClawConfig, runtime:
   ).effectiveConfig;
 }
 
-/** Print or serialize configured channel capabilities, actions, and optional health probe details. */
 export async function channelsCapabilitiesCommand(
   opts: {
     agent?: string;
@@ -194,7 +190,6 @@ export async function channelsCapabilitiesCommand(
         writeOptions: writeSnapshot?.writeOptions,
         runtime,
       });
-      // The writer refreshes the prepared view used by probes after installation.
       cfg = await resolveCapabilitiesRuntimeConfig(
         await captureRuntimeConfigAsyncReader()(),
         runtime,

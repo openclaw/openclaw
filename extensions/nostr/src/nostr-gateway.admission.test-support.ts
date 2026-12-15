@@ -21,7 +21,6 @@ vi.mock("openclaw/plugin-sdk/channel-inbound", async (importOriginal) => ({
   dispatchInboundDirectDm: agent.dispatch,
 }));
 
-// Registered by the SQLite-owning outbound suite; only downstream agent dispatch is stubbed.
 export function registerNostrGatewayAdmissionTests() {
   const fixture = useNostrAdmissionFixture();
   const approved = new Uint8Array(32).fill(2);
@@ -54,7 +53,6 @@ export function registerNostrGatewayAdmissionTests() {
       error: (message) => errors.push(message),
     };
     const task = startNostrGatewayAccount(context);
-    // Register teardown before waiting for startup; failures cannot leak a socket or monitor.
     h.onStop(async () => {
       abort.abort();
       await task;
@@ -101,7 +99,6 @@ export function registerNostrGatewayAdmissionTests() {
   it("keeps canonical Gateway authorization authoritative for a matching admission author", async () => {
     const config: ResolvedNostrAccount["config"] = { dmPolicy: "allowlist", allowFrom: [key] };
     const h = await start(config);
-    // Exercise the existing current-policy recheck, not a running-server reload.
     config.dmPolicy = "disabled";
     const event = dm(approved, "matching hint is not authorization");
     h.relay.sendIncoming([event]);
@@ -130,7 +127,6 @@ export function registerNostrGatewayAdmissionTests() {
         await withTimeout(h.blocked.promise, 5000);
       }
       await finish(h, [event.id]);
-      // Admission is not authorization: the disabled policy must never dispatch.
       if (config.dmPolicy === "disabled") {
         expect(h.dispatch).not.toHaveBeenCalled();
       }

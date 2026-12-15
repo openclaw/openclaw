@@ -14,7 +14,6 @@ export function shouldDeferAttachmentCard(
   presentation: "inline" | "card" | "preview",
 ): boolean {
   const { attachment } = item;
-  // Players and SVG previews retain their own control lifetimes.
   return (
     needsAttachmentSourceAdmission(attachment) &&
     resolveAttachmentImageKind(attachment) !== "svg" &&

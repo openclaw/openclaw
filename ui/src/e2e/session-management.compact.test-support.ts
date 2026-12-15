@@ -152,7 +152,6 @@ export async function archiveSession(
   await support.activateSelfRemovingControl(menuItem(page.locator(menu), "Archive session"));
 }
 
-/** Closes the held archive's Undo toast, which ends its window and sends the archive. */
 export async function closeArchiveUndoToast(page: Page) {
   const held = page
     .locator("openclaw-toast-host .app-toast")

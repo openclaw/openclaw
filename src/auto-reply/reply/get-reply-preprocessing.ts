@@ -1,5 +1,4 @@
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
-// Optional utility preprocessing keeps its runtime loaders lazy and cancellation explicit.
 import type { ActiveMediaModel } from "../../../packages/media-understanding-common/src/active-model.js";
 import { resolveSessionAgentId } from "../../agents/agent-scope.js";
 import { prepareConversationCapabilityProfile } from "../../agents/conversation-capability-profile.js";
@@ -85,6 +84,7 @@ export async function applyMediaUnderstandingIfNeeded(params: {
 }
 
 export async function applyLinkUnderstandingIfNeeded(params: {
+  onPreparedLinks?: (select: (edited: string) => string) => void;
   ctx: MsgContext;
   cfg: OpenClawConfig;
   signal?: AbortSignal;
@@ -107,7 +107,6 @@ export async function applyLinkUnderstandingIfNeeded(params: {
   }
 }
 
-/** Refuse a changed channel choice before preparing an agent's model or workspace. */
 export async function resolveReplyAgentScope(params: {
   cfg: OpenClawConfig;
   ctx: MsgContext;
@@ -136,7 +135,6 @@ export async function resolveReplyAgentScope(params: {
   return { agentSessionKey, agentId };
 }
 
-/** Expose local attachment paths only when this request can actually read them. */
 export async function canReadReplyAttachmentPaths(params: {
   cfg: OpenClawConfig;
   agentId: string;

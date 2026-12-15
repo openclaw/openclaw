@@ -1,5 +1,4 @@
 #!/usr/bin/env node
-// Git release survivor helpers: what serves, and kill -9 of an updater at a named point.
 import { spawn } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
@@ -29,7 +28,6 @@ const alive = (pid) => {
 const releaseIds = (prefix) =>
   readdir(path.join(prefix, "releases")).filter((name) => !name.startsWith("."));
 
-/** The link, the release it resolves to, and every release a live process holds a lease on. */
 function serving(prefix) {
   const slot = path.join(prefix, "openclaw");
   let realpath = null;
@@ -63,14 +61,6 @@ function processArgv(pid) {
   }
 }
 
-/**
- * Run an updater in its own process group and SIGKILL the whole group once `point` is
- * reached. Each point is recognized by what the updater leaves on disk or runs:
- * - stage: the new release's worktree exists (`releases/<id>/openclaw/.git`), no `node_modules` yet
- * - build: the new release's `node_modules` exists (pnpm install has started)
- * - publish: the release smoke (`<release>/openclaw.mjs --version`) runs; the link has not moved
- * - link-switch: the link names the new release
- */
 async function killAt(point, prefix, out, stdout, stderr, argv) {
   const before = new Set(releaseIds(prefix));
   const slot = path.join(prefix, "openclaw");
@@ -83,7 +73,6 @@ async function killAt(point, prefix, out, stdout, stderr, argv) {
   const exited = new Promise((resolve) => {
     child.once("exit", (code, signal) => resolve({ code, signal }));
   });
-  // The detached child leads its own process group; killing the group takes its descendants too.
   const group = -Number(child.pid);
   const run = { done: false };
   void exited.then(() => {
@@ -130,7 +119,6 @@ async function killAt(point, prefix, out, stdout, stderr, argv) {
     }
     if (observed) {
       try {
-        // The lane simulates a crash at this point: a graceful stop would defeat it.
         process.kill(group, "SIGKILL"); // nosemgrep: security.opengrep.ghsa-jfv4-h8mc-jcp8.immediate-process-tree-sigkill
       } catch {}
       Object.assign(record, {

@@ -60,25 +60,27 @@ it.each<[string, TransportDropScenario]>([
   expect(fixture.failoverRetryController.advanceAuthProfile).not.toHaveBeenCalled();
 });
 
-it("continues settled tool results once without a transport retry or profile rotation", async () => {
+it("continues settled tool results once per model step without a transport retry or profile rotation", async () => {
   const fixture = await recoverAfterTransportDrop({ ...runaway, replaySafe: false });
   expect(fixture.recovery).toMatchObject({ action: "retry", lastRetryFailoverReason: null });
   expect(fixture.markOwnedTranscriptRetry).toHaveBeenCalledOnce();
   expect(fixture.continueFromCurrentTranscript).toHaveBeenCalledExactlyOnceWith({
     unsettledTail: true,
-    includeToolFailureInstruction: false,
+    transcript: fixture.attempt.messagesSnapshot,
   });
   expect(await fixture.recover()).toEqual({ action: "proceed" });
   expect(fixture.continueFromCurrentTranscript).toHaveBeenCalledOnce();
+  fixture.contextRecoveryState
+    .beginAttempt(undefined)
+    .onContextAccountingEvent({ kind: "model", contextTokens: undefined, successful: true });
+  expect(await fixture.recover()).toMatchObject({ action: "retry" });
+  expect(fixture.continueFromCurrentTranscript).toHaveBeenCalledTimes(2);
   expect(sleepWithAbort).not.toHaveBeenCalled();
   expect(fixture.failoverRetryController.transientRetryCount).toBe(0);
   expect(await handleAssistantFailureAfterRecovery(fixture)).toMatchObject({ action: "proceed" });
   expect(fixture.failoverRetryController.advanceAuthProfile).not.toHaveBeenCalled();
 });
 
-// Unattended runs (subagents, tasks) report to their parent through the run terminal outcome.
-// A runaway arrives there as a failure carrying the same cause-and-next-step copy the person
-// sees, never as an empty success, including after visible progress earlier in the turn.
 it.each([
   ["reasoning only", [{ type: "thinking" as const, thinking: "Checking which files changed." }]],
   ["no output", []],
@@ -103,7 +105,6 @@ it.each([
     fallbackExhausted: false,
   });
   expect(outcome).toMatchObject({ status: "error" });
-  // What the parent model reads about its child.
   const findings = prepareChildCompletionFindings([
     {
       childSessionKey: "agent:main:subagent:runaway",

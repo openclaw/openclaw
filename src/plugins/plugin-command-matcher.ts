@@ -17,7 +17,6 @@ function matchesInvocationName(
   aliasScope: PluginCommandAliasScope,
   candidateName: string,
 ): boolean {
-  // Native aliases remain live; preserve their reads even when the command name matches.
   let matched = normalizeOptionalLowercaseString(command.name) === candidateName;
   if (aliasScope.kind === "all") {
     for (const alias of Object.values(command.nativeNames ?? {})) {
@@ -65,7 +64,6 @@ export function matchRegisteredPluginCommand<T extends MatchablePluginCommand>(p
         matchesInvocationName(candidate, params.aliasScope, candidateName),
     );
     if (command) {
-      // The preferred spelling owns argument rejection; do not try another command.
       return args && !command.acceptsArgs ? null : { command, args };
     }
   }

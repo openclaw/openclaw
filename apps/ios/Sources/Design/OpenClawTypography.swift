@@ -408,6 +408,9 @@ enum OpenClawType {
         return cache
     }()
 
+    private static let displayFaceAvailable = UIFont(name: Display.postScriptName, size: 17) != nil
+    private static let bodyFaceAvailable = UIFont(name: Body.postScriptName, size: 17) != nil
+
     private static func makeScaledVariableUIFont(
         _ family: VariableFont,
         weight: CGFloat,
@@ -421,7 +424,8 @@ enum OpenClawType {
         if family == .body {
             variations[self.opticalSizeAxis] = min(max(size, 14), 32)
         }
-        guard UIFont(name: name, size: size) != nil else {
+        let faceAvailable = family == .display ? self.displayFaceAvailable : self.bodyFaceAvailable
+        guard faceAvailable else {
             let fallback = UIFont.systemFont(ofSize: size)
             return self.scaledUIFont(
                 fallback,

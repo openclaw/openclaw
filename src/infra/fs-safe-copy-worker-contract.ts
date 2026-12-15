@@ -36,20 +36,25 @@ export type FsSafeStoreOperation = { rootDir: string } & (
   | { type: "remove-store-file"; relativePath: string }
   | { type: "prune-store"; options: FileStorePruneOptions }
 );
-export type FsSafeStoreCommand = FsSafeStoreOperation & { nativeMode: FsSafeNativeMode };
-
-export type FsSafeExecCommand =
+export type FsSafeStoreCommand = (
+  | FsSafeStoreOperation
   | {
-      type: "exec-scratch";
-      workspaceDir: string;
-      stateDir: string;
-      preferredDir: string;
-      nativeMode: FsSafeNativeMode;
+      type: "publish-guarded-media-buffer";
+      dir: string;
+      id: string;
+      bytes: Uint8Array;
+      decision: SharedArrayBuffer;
     }
-  | { type: "exec-state-paths"; stateDir: string; targets: string[] };
-export type FsSafeExecReply =
-  | { type: "exec-scratch"; directory: string }
-  | { type: "exec-state-paths"; inside: boolean };
+) & { nativeMode: FsSafeNativeMode };
+
+export type FsSafeExecCommand = {
+  type: "exec-scratch";
+  workspaceDir: string;
+  stateDir: string;
+  preferredDir: string;
+  nativeMode: FsSafeNativeMode;
+};
+export type FsSafeExecReply = { type: "exec-scratch"; directory: string };
 
 export type FsSafeBundledIdentityCommand = {
   type: "bundled-plugin-identity";

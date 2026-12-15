@@ -20,6 +20,8 @@ type ResolveLineOutboundMediaOpts = {
   trackingId?: string;
 };
 
+const LINE_PREVIEW_MAX_BYTES = 1_000_000;
+
 const LINE_OUTBOUND_MEDIA_SSRF_POLICY: SsrFPolicy = {
   allowPrivateNetwork: false,
 };
@@ -48,9 +50,6 @@ const LINE_MEDIA_KIND_BY_MIME: Readonly<Record<string, LineOutboundMediaKind | u
   "audio/x-m4a": "audio",
 };
 
-// LINE's native message families accept narrower formats than the shared MIME
-// families. A known but unsupported suffix must remain visible as text instead
-// of becoming a native bubble the provider accepts but the client cannot render.
 function detectLineMediaKindFromUrl(
   url: string,
 ): LineOutboundMediaKind | "unsupported" | undefined {
@@ -92,16 +91,13 @@ function isLineUserTarget(target: string): boolean {
   return /^U/i.test(normalized);
 }
 
-// An image bubble LINE cannot fill renders as blank space the sender never sees,
-// so media the platform will not carry degrades to the URL it was made of — the
-// same shape createLocationMessage uses for a pin LINE will not draw.
-// Reply-token and push delivery share media validation and provider payload construction.
 export async function buildLineMediaMessage(
   mediaUrl: string,
   opts: ResolveLineOutboundMediaOpts,
   target: string,
 ): Promise<messagingApi.Message> {
   let loadedKind: LineOutboundMediaKind | undefined;
+  let needsImagePreview = false;
   const prepareUrl = async (source: string, preview = false): Promise<string> => {
     if (isHttpsUrl(source)) {
       await validateLineMediaUrl(source);
@@ -118,12 +114,13 @@ export async function buildLineMediaMessage(
     await validateLineMediaUrl(publicBaseUrl);
     const { prepareHostedLineMedia } = await import("./hosted-media.js");
     const account = resolveLineAccount({ cfg, accountId: opts.accountId });
+    const maxBytes = (account.config.mediaMaxMb ?? 10) * 1024 * 1024;
     return await prepareHostedLineMedia({
       mediaUrl: source,
       publicBaseUrl,
-      maxBytes: (account.config.mediaMaxMb ?? 10) * 1024 * 1024,
+      maxBytes: preview ? Math.min(maxBytes, LINE_PREVIEW_MAX_BYTES) : maxBytes,
       mediaAccess: opts.mediaAccess,
-      validateBeforePersist: ({ contentType }) => {
+      validateBeforePersist: ({ contentType, buffer }) => {
         const kind = contentType ? LINE_MEDIA_KIND_BY_MIME[contentType] : undefined;
         if (!kind || (preview && kind !== "image")) {
           throw new Error(
@@ -134,6 +131,7 @@ export async function buildLineMediaMessage(
         }
         if (!preview) {
           loadedKind = kind;
+          needsImagePreview = kind === "image" && buffer.length > LINE_PREVIEW_MAX_BYTES;
         }
       },
     });
@@ -151,12 +149,9 @@ export async function buildLineMediaMessage(
           type: "video",
           originalContentUrl: trimmedUrl,
           previewImageUrl,
-          // LINE accepts tracking ids for users although its SDK omits the field.
           ...(isLineUserTarget(target) && opts.trackingId ? { trackingId: opts.trackingId } : {}),
         };
       }
-      // LINE always needs a poster for a video. Explicit kind or video-only
-      // metadata keeps the missing field visible; only URL inference degrades.
       if (kindSource !== "url") {
         throw new Error("LINE video messages require previewImageUrl to reference an image URL");
       }
@@ -172,7 +167,9 @@ export async function buildLineMediaMessage(
       return {
         type: "image",
         originalContentUrl: trimmedUrl,
-        previewImageUrl: previewImageUrl || trimmedUrl,
+        previewImageUrl:
+          previewImageUrl ||
+          (needsImagePreview ? await prepareUrl(mediaUrl.trim(), true) : trimmedUrl),
       };
   }
 }

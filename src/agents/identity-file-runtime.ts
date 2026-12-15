@@ -23,7 +23,6 @@ type IdentityReadRuntime<Worker extends keyof IdentityReadWorkers, Result, Loade
   cached: LruCache<Loaded>;
 };
 
-/** Identity metadata and avatar bytes share admission and cache settlement, not file policy. */
 export function prepareCachedIdentityRead<
   Worker extends keyof IdentityReadWorkers,
   Result,
@@ -88,9 +87,7 @@ export function prepareCachedIdentityRead<
         IdentityReadWorkers[Worker]["snapshot"]
       >({
         workerUrl: resolveRuntimeProcessEntrypointUrl(params.worker),
-        // Bounded file reads must not wait behind unrelated CPU work while serving the UI.
         workerClass: "file-reader",
-        // Identity and avatar refreshes can be several minutes apart.
         idleTimeoutMs: 10 * 60_000,
         maxPendingTasks: 256,
         maxPendingBytes: 1024 * 1024,

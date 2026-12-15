@@ -137,7 +137,6 @@ describe("session catalog entry snapshots", () => {
     const reconfigured = capture();
     expect(reconfigured.sessionEntries.revision).not.toBe(current.sessionEntries.revision);
     expect(reconfigured.entryForSession(key)?.label).toBe("After");
-    // Compare cached capture with the full-rebuild path across deterministic mixed writes.
     let seed = 707;
     for (let index = 0; index < 120; index++) {
       seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;

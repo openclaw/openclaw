@@ -55,13 +55,26 @@ it("localizes native authentication failures", async () => {
 });
 
 it.for([
-  ["denied", "notificationErrors.permissionDenied", undefined],
-  ["default", "notificationErrors.permission", { permission: "default" }],
-] as const)("localizes notification permission failure %s", async ([permission, key, values]) => {
-  const translate = vi.spyOn(i18n, "t").mockReturnValue("localized notification failure");
-  vi.stubGlobal("Notification", { requestPermission: vi.fn().mockResolvedValue(permission) });
-  await expect(subscribeToWebPush({ request: vi.fn() }, () => {})).rejects.toThrow(
-    "localized notification failure",
-  );
-  expect(translate).toHaveBeenCalledWith(key, values);
-});
+  [
+    "denied",
+    "notificationErrors.permissionDenied",
+    undefined,
+    "Notifications are blocked. Allow notifications in this site’s browser permissions.",
+  ],
+  [
+    "default",
+    "notificationErrors.permission",
+    { permission: "default" },
+    "Notification permission not granted (default). Try again and allow notifications if prompted.",
+  ],
+] as const)(
+  "explains notification permission outcome %s without starting subscription",
+  async ([permission, key, values, message]) => {
+    const translate = vi.spyOn(i18n, "t");
+    vi.stubGlobal("Notification", { requestPermission: vi.fn().mockResolvedValue(permission) });
+    const request = vi.fn();
+    await expect(subscribeToWebPush({ request }, () => {})).rejects.toMatchObject({ message });
+    expect(translate).toHaveBeenCalledWith(key, values);
+    expect(request).not.toHaveBeenCalled();
+  },
+);

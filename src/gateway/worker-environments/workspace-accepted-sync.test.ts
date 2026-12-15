@@ -87,7 +87,6 @@ function observeChild(
     }
   });
   return new Promise((resolve, reject) => {
-    // An assertion can enter finally before timeout; retain cancellation until close.
     const onAbort = () => child.kill("SIGTERM");
     child.once("error", reject);
     child.once("close", (code, signal) => {
@@ -451,7 +450,6 @@ describe("accepted workspace publication", () => {
             env,
             stdio: ["ignore", "ignore", "pipe"],
           });
-          // Subscribe at spawn so teardown can join it after the test aborts.
           receiverExited = observeChild(receiverChild);
           await Promise.race([
             waitForFile(receiverMarker, signal),
@@ -496,7 +494,6 @@ describe("accepted workspace publication", () => {
       } finally {
         await releaseReceiver("cleanup").catch(() => undefined);
         if (receiverExited) {
-          // Cleanup hang guard after release was signalled, not a readiness race.
           await withinTest(receiverExited, AbortSignal.timeout(RECEIVER_CLEANUP_MS.release)).catch(
             () => undefined,
           );
@@ -504,7 +501,6 @@ describe("accepted workspace publication", () => {
         if (receiverChild?.exitCode === null && receiverChild.signalCode === null) {
           receiverChild.kill("SIGTERM");
           if (receiverExited) {
-            // Cleanup hang guard after SIGTERM, not a readiness race.
             await withinTest(
               receiverExited,
               AbortSignal.timeout(RECEIVER_CLEANUP_MS.termination),

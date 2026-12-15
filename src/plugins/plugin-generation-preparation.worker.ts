@@ -87,7 +87,6 @@ function createPreparationSession(
   function borrowNativeRoot(root: PluginNativeAdmissionTransfer["roots"][number]): number {
     let id = borrowedRootIds.get(root);
     if (id === undefined) {
-      // A private fork retains actual host custody, never authority from a pathname.
       const reference = requestHost({
         kind: "native-root-reference",
         directory: root.directory,
@@ -127,14 +126,17 @@ function createPreparationSession(
       roots,
       publications: publications.map(([, publication]) => publication.data),
     } satisfies PluginNativeAdmissionTransfer);
-    // Install leases can defer writes beyond source retirement. Hand retry intent
-    // to the admission owner with its native custody, never worker callbacks.
     for (const [key, publication] of publications) {
       if (state.publications.get(key) === publication) {
         state.publications.delete(key);
       }
     }
     return encoded;
+  }
+  function release(resource: Resource) {
+    codec.releaseResource(resource);
+    resources.delete(resource);
+    orphaned.delete(resource);
   }
   function own<T extends Resource>(resource: T): T {
     if (owned.has(resource)) {
@@ -147,15 +149,11 @@ function createPreparationSession(
     const disposeAsync = resource.disposeAsync.bind(resource);
     resource.dispose = () => {
       dispose();
-      codec.releaseResource(resource);
-      resources.delete(resource);
-      orphaned.delete(resource);
+      release(resource);
     };
     resource.disposeAsync = async () => {
       await disposeAsync();
-      codec.releaseResource(resource);
-      resources.delete(resource);
-      orphaned.delete(resource);
+      release(resource);
     };
     return resource;
   }
@@ -241,8 +239,6 @@ function createPreparationSession(
     }
     const root = {
       directory: reference.directory,
-      // The host commits before acknowledging publication and releases custody
-      // after capture cleanup or worker exit. This isolate owns neither physical action.
       commit() {},
       dispose() {},
       async disposeAsync() {},
@@ -252,9 +248,6 @@ function createPreparationSession(
   }
   function scoped<T>(run: () => T): T {
     const current = context;
-    // Each artifact keeps its admission view and recovery custody while sharing execution.
-    // Successful replies transfer every write intent to the host. Keeping writes
-    // in one admission owner prevents stale worker retries replacing newer receipts.
     return withPluginCache(cache, () =>
       withPluginSourceAdmissionPublisher(
         async () => false,
@@ -278,7 +271,6 @@ function createPreparationSession(
     );
     await cache.sourceAdmissions?.dispose();
     throwSettledAggregate(outcomes, "Plugin preparation resources failed to close");
-    // The reader outlives independent runtime/native cleanup, including failed disposal.
     for (const snapshot of snapshotReaders) {
       await snapshot.releaseAsync();
     }
@@ -298,7 +290,6 @@ function createPreparationSession(
           if (command.operation === "capture") {
             const state = nativeAdmissionStateFor();
             state.createRoot = createNativeRoot;
-            // Dependency indexes are global, but only the selected package's receipts are imported.
             state.receiptInventoryComplete = false;
             for (const key of [
               "owners",
@@ -307,15 +298,12 @@ function createPreparationSession(
               "files",
               "namespaces",
             ] as const) {
-              // Import into the owner, then release entries retained by the capture command.
               const target: Map<string, unknown> = state[key];
               command.admission[key].forEach((value, name) => target.set(name, value));
               command.admission[key].clear();
             }
             for (const [key, receipt] of state.receipts) {
               sentReceipts.set(key, receipt);
-              // Transfer preserves shared member data but drops its frozen descriptor. Only
-              // distinct admission shells borrow a published index; live receipts keep their identity.
               for (const [id, persisted] of Object.entries(receipt.nativeNamespaces)) {
                 const current = state.namespaces.get(id);
                 if (current && current !== persisted && current.members === persisted.members) {
@@ -324,7 +312,6 @@ function createPreparationSession(
               }
             }
             if (command.inspection) {
-              // Inspection's host capture wrapper must stay outside worker bootstrap.
               const { inspectPluginGenerationSources, inspectPluginSourceDependencies } =
                 await import("./plugin-generation-source-inspection.js");
               const inspection = command.inspection;
@@ -358,7 +345,6 @@ function createPreparationSession(
                         stateDir: publication.stateDir,
                         capture,
                         binding,
-                        // The host installation owner checks authority before and after this await.
                         assertCurrent: () => {},
                       }),
                     ),
@@ -372,7 +358,6 @@ function createPreparationSession(
               const snapshot = command.sourceSnapshot
                 ? await acquirePluginSourceSnapshot({
                     ...command.sourceSnapshot,
-                    // Index authority belongs to the host; the worker owns artifact validation.
                     assertCurrent: () => {},
                   })
                 : undefined;
@@ -389,14 +374,11 @@ function createPreparationSession(
               if (retained) {
                 failedCapture = retained.source;
                 retained.source.native?.retain(cache);
-                // Unchanged receipts need no transfer reply, but the child must
-                // keep its native files alive after the seed session closes.
                 for (const root of state.roots) {
                   borrowNativeRoot(root);
                 }
               }
               if (retained && !command.independentOperationSource) {
-                // The host reconstructs and verifies this private fork before exposing callbacks.
                 ownRecovery(retained.source);
                 result = retained;
               } else {
@@ -429,8 +411,6 @@ function createPreparationSession(
                   throw new Error("Plugin source custody digest changed during preparation");
                 }
                 if (command.retainSourceCustody) {
-                  // Keep the admitted artifact pristine. Each consumer copies it once,
-                  // with independent custody; no extra seed copy is needed.
                   forkSourceCustody = artifact.retainSourceCustody.bind(artifact);
                 }
                 const captureRecovery = artifact.captureRecoverySource.bind(artifact);
@@ -446,8 +426,6 @@ function createPreparationSession(
                 if (command.retainSourceCustody) {
                   result = { sourceDigest: artifact.sourceDigest };
                 } else if (command.independentOperationSource) {
-                  // The host copies this pinned graph directly into its independent broker claim.
-                  // Keep the seed and its native references until it acknowledges physical custody.
                   if (!artifact.describeSourceCustody) {
                     throw new Error("Plugin operation source custody is unavailable");
                   }
@@ -456,6 +434,11 @@ function createPreparationSession(
                     own(transfer.source.native);
                   }
                   result = transfer;
+                } else if (artifact.takeSourceCustody) {
+                  const custody = artifact.takeSourceCustody();
+                  failedCapture = ownRecovery(custody.source);
+                  release(artifact);
+                  result = custody;
                 } else {
                   const custody = artifact.retainSourceCustody();
                   failedCapture = custody.source;

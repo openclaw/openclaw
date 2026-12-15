@@ -519,7 +519,57 @@ closes. This does not sandbox trusted in-process plugin code.
 
     Gateway-backed runs return the normalized accepted `sessionKey` alongside `runId`. The field is optional in the TypeScript result only so explicit custom runtimes remain compatible.
 
+    `getSessionMessages({ sessionKey, limit, inputRunIds })` can also return optional
+    `inputReceipts` for 1–50 unique nonempty run IDs, including long IDs returned
+    by `run(...)` when a caller supplies an idempotency key. Receipts describe only
+    the current physical session (`sessionId`) and use the same read access as
+    messages. Access is session-scoped, not sender-scoped; receipts do not grant
+    access to another session or to generic Gateway requests.
+    A receipt has `runId` and either `state: "pending"` with optional
+    `cancelled: true`, or `state: "consumed"` with `consumedByEventId`. Queued
+    cancellation remains `pending` with `cancelled: true` because the input never
+    entered the transcript. These are durable input facts, not live queue status.
+    Receipts are independent of the message limit and contain no pending-input
+    content. Omit `inputRunIds` to keep the existing messages-only response. Older
+    or custom runtimes may omit `inputReceipts`; neither an absent field nor a
+    missing receipt proves that retrying is safe.
+
     `waitForRun(...)` returns the standard Gateway wait result. `status` is `"ok"`, `"error"`, `"timeout"`, or `"pending"`; pending is a normal nonterminal observation, not an exception. Optional `error`, `startedAt`, `endedAt`, `stopReason`, `livenessState`, `yielded`, `pendingError`, `timeoutPhase`, `providerStarted`, and `terminalReply` metadata is preserved so callers can distinguish observation timeouts from terminal outcomes. `timeoutMs` bounds the wait call; it does not cancel the run.
+
+    A yielded execution can return `status: "ok"` with `yielded: true`; this does
+    not mean its task finished. Resuming or steering the task can replace its
+    execution ID. Use `getCurrentExecution(...)` to find the newest execution of
+    that same task, rather than guessing from other turns in the session:
+
+    ```typescript
+    const current = await api.runtime.subagent.getCurrentExecution?.({
+      sessionKey,
+      sessionId,
+      lifecycleRevision,
+      taskRunId: runId,
+    });
+    // undefined: this host or custom runtime does not provide the lookup.
+    // null: no matching task in this plugin-owned session incarnation.
+    // Otherwise: { runId, generation }.
+    ```
+
+    Keep the original launch's `runId` as `taskRunId`. Capture `sessionId` and
+    `lifecycleRevision` from the session entry using
+    `api.runtime.agent.session.getSessionEntryAsync(...)`; pass `null` when the
+    revision is absent. Both must still match the current session and the
+    execution's recorded child identity. Only the plugin that owns the session
+    can resolve its tasks, and the caller must retain ordinary session read
+    access. Missing sessions and drafts hidden by the session sharing policy
+    return `null`, even with incorrect task or session identity or when another
+    plugin owns the session. Admission, lifetime, and storage errors still reject
+    the call rather than reporting a missing task.
+
+    The lookup includes retained finished executions after a Gateway restart,
+    without extending retention. `generation` identifies the registry execution,
+    not the Gateway process; older records without it return `0`. Independent
+    follow-ups remain separate tasks even when their metadata is identical.
+    The result is an observation, not execution or recovery authority. It does
+    not change `waitForRun`'s exact-execution access or restart-recovery limits.
 
     <Warning>
     Outside an authorized Gateway request, model overrides require operator opt-in via `plugins.entries.<id>.subagent.allowModelOverride: true` in config. Plugins without that opt-in can use the configured model, but override requests are rejected.

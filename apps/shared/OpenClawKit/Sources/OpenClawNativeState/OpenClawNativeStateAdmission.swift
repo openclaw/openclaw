@@ -6,7 +6,6 @@ import SQLite3
 import Security
 #endif
 
-/// Observes the process owner; native connections never create coordination files.
 struct OpenClawNativeStateAdmission {
     struct DatabaseIdentity: Equatable {
         let device: dev_t
@@ -42,7 +41,6 @@ struct OpenClawNativeStateAdmission {
             databaseURL: databaseURL,
             uid: getuid())
         #else
-        // Sandboxed native profiles cannot share state with a Node maintenance process.
         self.ownerURL = nil
         #endif
         try self.assertAvailable()
@@ -125,7 +123,6 @@ struct OpenClawNativeStateAdmission {
             missing.append(current.lastPathComponent)
             current = parent
         }
-        // Preserve /private on macOS so this key matches Node's realpath result.
         guard let resolved = realpath(current.path, nil) else {
             throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
         }

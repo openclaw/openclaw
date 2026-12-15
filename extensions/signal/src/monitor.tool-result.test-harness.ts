@@ -81,8 +81,6 @@ async function waitForSignalToolResultIngressIdle() {
     throw new Error("Signal tool-result ingress monitor is not initialized");
   }
   await waitForSignalToolResultIngressDispatchIdle();
-  // Canonical idle owns active delivery synchronization. Deferred debounce claims
-  // settle later at turn adoption, so retain a bounded queue drain assertion.
   await vi.waitFor(
     async () => {
       const pending = await queue.listPending({ limit: "all" });
@@ -174,8 +172,6 @@ export function createMockSignalDaemonHandle(
   };
 }
 
-// Use importActual so shared-worker mocks from earlier test files do not leak
-// into this harness's partial overrides.
 vi.mock("openclaw/plugin-sdk/runtime-config-snapshot", async () => ({
   ...(await vi.importActual<typeof import("openclaw/plugin-sdk/runtime-config-snapshot")>(
     "openclaw/plugin-sdk/runtime-config-snapshot",
@@ -344,7 +340,6 @@ export function installSignalToolResultTestHooks() {
       },
     } as unknown as PluginRuntime);
     config = {
-      // Mocked final replies exercise transport behavior independently of harness defaults.
       messages: { responsePrefix: "PFX", visibleReplies: "automatic" },
       session: { store: signalToolResultSessionStore.path },
       channels: {

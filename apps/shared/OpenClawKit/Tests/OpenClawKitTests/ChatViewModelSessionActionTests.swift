@@ -811,6 +811,19 @@ struct ChatViewModelSessionActionTests {
         #expect(await transport.createdParentKeys() == [key])
     }
 
+    @Test func `slash new opens the host new chat page without creating a session`() async {
+        let transport = SessionActionTransport(directCreateSupported: true)
+        let viewModel = OpenClawChatViewModel(sessionKey: "agent:worker:ordinary", transport: transport)
+        var openedNewChat = 0
+        viewModel.openNewChat = { openedNewChat += 1 }
+        viewModel.input = "/new"
+        await viewModel.send()?.value
+        #expect(openedNewChat == 1)
+        #expect(viewModel.input.isEmpty)
+        #expect(viewModel.sessionKey == "agent:worker:ordinary")
+        #expect(await transport.createdParentKeys().isEmpty)
+    }
+
     @Test(arguments: ["worker", "other"])
     func `inheriting creation respects authoritative agent ownership`(agentID: String) async {
         let transport = SessionActionTransport(directCreateSupported: true)
@@ -1226,6 +1239,8 @@ struct ChatViewModelSessionActionTests {
         let viewModel = OpenClawChatViewModel(sessionKey: "main", transport: transport)
         viewModel.sessionBranches = staleBranches
         viewModel.messages = [self.userMessage(entryID: "pre-switch")]
+        let originalSession = viewModel.currentSessionSnapshot()
+        #expect(!viewModel.didRecoverBranch(from: originalSession))
 
         if remoteEvent {
             viewModel.handleTransportEvent(.sessionsChanged(.init(
@@ -1245,6 +1260,10 @@ struct ChatViewModelSessionActionTests {
         #expect(viewModel.sessionBranches.isEmpty)
         #expect(viewModel.hasAppliedLiveHistory == false)
         #expect(viewModel.isLoading)
+        #expect(viewModel.didRecoverBranch(from: originalSession))
+        var otherRoute = originalSession
+        otherRoute.sessionRoutingContract = "another-route"
+        #expect(!viewModel.didRecoverBranch(from: otherRoute))
 
         historyReloadGate.release()
         branchesReloadGate.release()
@@ -1252,6 +1271,8 @@ struct ChatViewModelSessionActionTests {
         #expect(viewModel.sessionBranches == freshBranches)
         #expect(viewModel.isLoading == false)
         #expect(viewModel.sessionBranches.first(where: \.active)?.leafEntryId == "leaf-new")
+        viewModel.switchSession(to: "other")
+        #expect(!viewModel.didRecoverBranch(from: originalSession))
     }
 
     @Test func `branch switch does not dispatch while busy`() async {

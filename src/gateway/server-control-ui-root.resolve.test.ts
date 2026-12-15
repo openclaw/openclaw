@@ -1,4 +1,3 @@
-/** Tests the Gateway-owned Control UI root and background asset lifecycle. */
 import fs from "node:fs";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, onTestFinished, test, vi } from "vitest";

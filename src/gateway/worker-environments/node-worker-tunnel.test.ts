@@ -86,8 +86,6 @@ describe("node worker tunnel manager", () => {
         "-c",
         "user.email=gateway-author@example.invalid",
       ];
-      // The real fallback reader must see the temporary source identity,
-      // without clearing inherited Git policy or changing process.env.
       const runCommand = runCommandWithTimeout;
       const sourceGit = vi
         .spyOn(await import("../../process/exec.js"), "runCommandWithTimeout")
@@ -206,8 +204,6 @@ describe("node worker tunnel manager", () => {
         ).trim();
       const name = readRemoteAuthor("name");
       const email = readRemoteAuthor("email");
-      // The simulated node commits with the identity production persisted there;
-      // caller-owned author overrides must not replace that remote fixture context.
       const commitEnv = {
         ...gitEnv,
         GIT_AUTHOR_NAME: name,
@@ -347,7 +343,6 @@ describe("node worker tunnel manager", () => {
         workspaceTransfer: { ...workspaceTransfer(), close, closeAll },
       });
       await manager.start(startRequest());
-      // A terminal state-database failure revokes the inventory before Gateway shutdown.
       inventoryOpen = false;
 
       if (closed) {

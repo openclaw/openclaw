@@ -6,7 +6,6 @@ import {
   readStateLeaseProcessOwnerStatus,
 } from "./state-lease-process-owner.js";
 
-/** Inspect lease settlement in isolated fixtures, never in a restart observer. */
 export function hasActiveStartupMigrationLeaseForTest({
   env = process.env,
   nowMs = Date.now(),

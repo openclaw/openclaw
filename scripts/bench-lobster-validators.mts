@@ -1,4 +1,3 @@
-// Compare at least five interleaved fresh processes per package version.
 import { createRequire } from "node:module";
 import path from "node:path";
 import { pathToFileURL } from "node:url";

@@ -1,14 +1,45 @@
 import type { ModelDecisionCapabilities } from "@openclaw/model-catalog-core/model-catalog-types";
+import type { AgentProfileV2Requirements } from "agentprofiles";
 import type { DecisionReasoning } from "./input-types.js";
 import type { DecisionBatchV2 } from "./types-v2.js";
 
-/** Facts used for input eligibility; route protocol, billing and grounding are host concerns. */
 type DecisionInputCapabilities = Pick<
   ModelDecisionCapabilities,
   "input" | "questions" | "reasoning" | "limits"
 >;
 
-/** Match admitted evidence against the selected route without collecting more context. */
+export type DecisionRouteFacts = {
+  protocol: ModelDecisionCapabilities["protocol"];
+  resolveEndpointClass: () => string;
+};
+
+export function supportsDecisionRequirements(
+  { capabilities, route }: AgentProfileV2Requirements,
+  facts?: DecisionRouteFacts,
+): boolean {
+  if (capabilities?.some((capability) => capability !== "decision")) {
+    return false;
+  }
+  if (!route) {
+    return true;
+  }
+  if (!facts || route.credentialKinds !== undefined) {
+    return false;
+  }
+  if (route.protocols && !route.protocols.includes(facts.protocol)) {
+    return false;
+  }
+  if (!route.endpointClasses) {
+    return true;
+  }
+  const endpointClass = facts.resolveEndpointClass();
+  return (
+    endpointClass !== "invalid" &&
+    endpointClass !== "default" &&
+    route.endpointClasses.includes(endpointClass)
+  );
+}
+
 export function supportsDecisionInput(
   capability: DecisionInputCapabilities | undefined,
   batch: DecisionBatchV2,

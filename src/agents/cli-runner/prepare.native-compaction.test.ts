@@ -1,6 +1,10 @@
 import fs from "node:fs";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { createSolidPngBuffer } from "../../../test/helpers/image-fixtures.js";
+import {
+  createNoisyPngBuffer,
+  createSolidPngBuffer,
+} from "../../../test/helpers/image-fixtures.js";
+import { makeTextToolResult } from "../../../test/helpers/text-tool-result.js";
 import { makeUserMessage } from "../../../test/helpers/user-message.js";
 import {
   clearRuntimeConfigSnapshot,
@@ -13,11 +17,17 @@ import {
   resolveMcpLoopbackPolicyTools,
   resolveMcpLoopbackScopedTools,
 } from "../../gateway/mcp-http.runtime.js";
+import { sha256Hex } from "../../infra/crypto-digest.js";
 import { saveMediaBuffer } from "../../media/store.js";
 import type {
   CliBackendExecuteContext,
   CliBackendPlugin,
 } from "../../plugins/cli-backend.types.js";
+import {
+  initializeGlobalHookRunner,
+  resetGlobalHookRunner,
+} from "../../plugins/hook-runner-global.js";
+import { createMockPluginRegistry } from "../../plugins/hooks.test-helpers.js";
 import { loadBundledPluginFacade } from "../../test-utils/bundled-plugin-public-surface.js";
 import { testing as cliBackendsTesting } from "../cli-backends.test-support.js";
 import { runPreparedCliAgent } from "../cli-runner.js";
@@ -27,6 +37,7 @@ import {
 } from "../cli-runner.test-helpers.js";
 import { FailoverError } from "../failover-error.js";
 import { SessionManager } from "../sessions/session-manager.js";
+import { makeAgentAssistantMessage } from "../test-helpers/agent-message-fixtures.js";
 import { executePreparedCliRun } from "./execute.js";
 import {
   createManagedRun,
@@ -68,8 +79,8 @@ beforeEach(() => {
             "claude-opus-4-7": "opus",
           },
         },
-        // Only provider I/O is replaced; preparation and execution run their production paths.
         runtimeArtifact: undefined,
+        validateExecution: undefined,
         prepareExecution: async (context) => ({
           ...(await backend.prepareExecution?.(context)),
           async *execute(input: CliBackendExecuteContext) {
@@ -287,6 +298,41 @@ it("restores saved screenshots in fresh and retried plugin forks", async ({ onTe
 
   await fs.promises.unlink(saved.path);
   expect((await prepare()).resumeContext).toBe("[Some requester images could not be included.]");
+
+  const screenshot = createNoisyPngBuffer(880, 880);
+  const fitsWithoutHistory = createNoisyPngBuffer(895, 889);
+  const thumbnail = createNoisyPngBuffer(160, 160);
+  for (const image of [screenshot, fitsWithoutHistory, thumbnail]) {
+    await append("Screenshot", (await saveMediaBuffer(image, "image/png")).id);
+  }
+  const expectedImages = [blue, screenshot, thumbnail].map((image) => sha256Hex(image));
+  const inspect = vi.fn();
+  const modelRequest = vi.fn();
+  initializeGlobalHookRunner(
+    createMockPluginRegistry([
+      { hookName: "before_agent_run", handler: inspect, conversationAccessAllowed: true },
+      { hookName: "before_model_request", handler: modelRequest },
+    ]),
+  );
+  onTestFinished(resetGlobalHookRunner);
+  for (const anchor of [
+    makeAgentAssistantMessage({
+      content: [{ type: "toolCall", id: "inspect", name: "read", arguments: { path: "note.txt" } }],
+      stopReason: "toolUse",
+    }),
+    makeTextToolResult("inspect", "read", "Stored.", false, 2),
+  ]) {
+    await manager.appendMessageAsync(anchor);
+    await runPreparedCliAgent(await prepare());
+    const fresh = sent.at(-1)?.promptContext;
+    expect(
+      fresh?.forkInputImages?.map((image) => sha256Hex(Buffer.from(image.data, "base64"))),
+      anchor.role,
+    ).toEqual(expectedImages);
+    expect(fresh?.appendContext).toContain("Attached screenshots in order: 2, 5, 7.");
+    expect(inspect.mock.lastCall?.[0]).toMatchObject({ images: fresh?.forkInputImages });
+    expect(modelRequest.mock.lastCall?.[0]).toMatchObject({ requestKind: "side_question" });
+  }
 });
 
 it.each([
@@ -306,9 +352,7 @@ it.each([
       tools: { allow: ["read"], ...(workspaceOnly ? { fs: { workspaceOnly: true } } : {}) },
     };
     setRuntimeConfigSnapshot(config);
-    // Only the reply pipeline knows inbound metadata; compaction must still send it.
     await run(config, { prompt: "follow-up", extraSystemPrompt: "TURN-ONLY-INBOUND-METADATA" });
-    // Compaction runs as its own resumed process; read what that process receives.
     let compaction: { argv: string[]; systemPrompt: string } | undefined;
     supervisorSpawnMock.mockImplementationOnce(async (spawn) => {
       if (spawn.mode !== "child") {
@@ -330,7 +374,6 @@ it.each([
 
     const [turn] = sent;
     expect(turn?.systemPrompt).toContain("TURN-ONLY-INBOUND-METADATA");
-    // Turns replace Claude Code's prompt with OpenClaw's; the compaction process must too.
     expect(compaction?.systemPrompt).toBe(turn?.systemPrompt);
     expect(compaction?.argv).not.toContain("--append-system-prompt-file");
     expect(compaction?.argv.at(-1)).toBe("/compact");

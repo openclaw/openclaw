@@ -13,25 +13,11 @@ import { resolveWhatsAppAccount } from "./accounts.js";
 import { getSelfIdentity, getSenderIdentity } from "./identity.js";
 import { resolveWhatsAppGroupConversationId } from "./inbound/group-conversation.js";
 import type { AdmittedWebInboundMessage } from "./inbound/types.js";
+import { normalizeWhatsAppIngressPhone } from "./phone-identity.js";
 import { getWhatsAppRuntime } from "./runtime.js";
 import { isSelfChatMode } from "./targets-runtime.js";
 
 type ResolvedWhatsAppInboundPolicy = ReturnType<typeof resolveWhatsAppInboundPolicy>;
-
-// Brazilian mobiles gained a ninth digit (+55, area code, 9, eight digits), but WhatsApp still
-// identifies many older accounts by the eight-digit form. Mobile numbers began with 6-9 before
-// the change and landlines never do, so dropping that 9 cannot match a different line.
-const BRAZIL_NINTH_DIGIT_MOBILE_RE = /^\+55(\d{2})9([6-9]\d{7})$/;
-
-function normalizeWhatsAppIngressPhone(value: string): string | null {
-  const trimmed = value.trim();
-  if (!trimmed) {
-    return null;
-  }
-  const e164 = normalizeE164(trimmed);
-  const brazilMobile = BRAZIL_NINTH_DIGIT_MOBILE_RE.exec(e164);
-  return brazilMobile ? `+55${brazilMobile[1]}${brazilMobile[2]}` : e164;
-}
 
 export function resolveWhatsAppInboundPolicy(params: {
   cfg: OpenClawConfig;
@@ -99,8 +85,6 @@ export async function resolveWhatsAppIngressAccess(params: {
     accountId: params.policy.account.accountId,
     identity: {
       key: "whatsapp-sender-phone",
-      // Baileys reads the sender from WhatsApp's authenticated stanza metadata (Noise-pinned
-      // linked-device session), never from message text or display names.
       authentication: "verified",
       normalize: normalizeWhatsAppIngressPhone,
       sensitivity: "pii",
@@ -120,7 +104,6 @@ export async function resolveWhatsAppIngressAccess(params: {
       groupAllowFromFallbackToAllowFrom: false,
     },
     providerMissingFallbackApplied: params.policy.providerMissingFallbackApplied,
-    // Keep implicit self access direct-only; groups reuse this list for command ownership.
     allowFrom:
       !params.isGroup &&
       params.policy.account.selfChatMode !== false &&

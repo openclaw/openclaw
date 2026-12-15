@@ -20,7 +20,6 @@ import { describeR2Target, type R2Settings } from "./settings.js";
 
 const PART_BYTES = 64 * 1024 * 1024;
 const MAX_PARTS = 10_000;
-// Scale recovery with object size, not elapsed time on a slow connection.
 const DOWNLOAD_RETRIES_PER_PART = 8;
 
 class R2StorageError extends Error {}
@@ -90,7 +89,6 @@ function storageError(error: unknown, settings: R2Settings, operation: string): 
       );
     }
   }
-  // SDK, stream, and abort-reason errors may contain credentials or signed URLs.
   return new R2StorageError(
     `R2 ${operation} failed; check the bucket settings, credentials, and connection, then retry.`,
   );
@@ -128,8 +126,6 @@ async function* uploadChunks(body: AsyncIterable<Uint8Array>, signal?: AbortSign
   } finally {
     const closing = iterator.return?.();
     if (!exhausted) {
-      // A producer blocked in next() or finally cannot delay multipart cleanup.
-      // Observe its eventual close without retaining the upload or leaking a rejection.
       void closing?.catch(() => {});
     } else {
       await closing;
@@ -171,7 +167,6 @@ export function createR2Backend(
       const parts: CompletedPart[] = [];
       let sizeBytes = 0;
       let used = 0;
-      // Upload sequentially and reuse one part buffer; no queue can retain extra parts.
       const buffer = Buffer.allocUnsafe(PART_BYTES);
       const sendPart = async () => {
         opts.signal?.throwIfAborted();
@@ -217,8 +212,6 @@ export function createR2Backend(
         await sendPart();
       }
       opts.signal?.throwIfAborted();
-      // R2 supports conditional multipart publish (release notes, 2023-08-11).
-      // If-None-Match makes completion atomic; a HeadObject pre-check would race.
       await client.send(
         new CompleteMultipartUploadCommand({
           ...upload,
@@ -230,7 +223,6 @@ export function createR2Backend(
       return { sizeBytes };
     } catch (error) {
       try {
-        // Cleanup must still run when the caller's signal has already aborted.
         await client.send(new AbortMultipartUploadCommand(upload));
       } catch (cleanupError) {
         if (!(cleanupError instanceof S3ServiceException && cleanupError.name === "NoSuchUpload")) {

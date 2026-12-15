@@ -99,7 +99,6 @@ export async function resolveWorkerSessionToolTarget(params: {
   const readRelatedEntry = (key: string) =>
     readWorkerSessionToolEntry(
       key,
-      // Raw lineage keys belong to the source agent unless a fixed store owns them.
       !parseAgentSessionKey(key) &&
         resolvePersistedSessionStoreOwnerForKey(cfg, key).kind === "none"
         ? params.source.agentId
@@ -144,8 +143,6 @@ export async function resolveWorkerSessionToolTarget(params: {
   if (!parentToChild && !childToParent && !siblingToSibling) {
     throw new Error("Worker sessions_send target is outside the authorized session tree");
   }
-  // Session identity owns messaging authority. Target turn admission chooses
-  // its execution placement, including Gateway-local or reclaimed workers.
   return {
     agentId: loaded.agentId,
     sessionKey: loaded.canonicalKey,

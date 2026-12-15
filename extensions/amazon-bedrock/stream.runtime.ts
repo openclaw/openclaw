@@ -53,6 +53,7 @@ import {
   requiresClaudeMandatoryAdaptiveThinking,
   supportsClaudeAdaptiveThinking,
   supportsClaudeNativeXhighEffort,
+  usesClaude5RequestContract,
 } from "openclaw/plugin-sdk/provider-model-shared";
 import type { ConverseProxyTransportFactory } from "openclaw/plugin-sdk/provider-stream-family";
 import {
@@ -84,7 +85,6 @@ import {
 import { buildBedrockSystemPrompt } from "./prompt-cache.runtime.js";
 import {
   isAmazonErgoModel,
-  isClaude5BedrockModel,
   resolveBedrockThinkingProfile,
   supportsBedrockNativeMaxEffort,
 } from "./thinking-policy.js";
@@ -113,8 +113,6 @@ function normalizeAdaptiveClaudeToolChoice(
   return toolChoice;
 }
 
-// OpenClaw synthesizes these caps when the provider's real output limit is unknown.
-// Keep them out of Bedrock adaptive requests so Bedrock can use its native default.
 const OPENCLAW_FALLBACK_MODEL_MAX_TOKENS = new Set([4096, 8192, 16_384]);
 
 function resolveAdaptiveBedrockMaxTokens(
@@ -139,16 +137,13 @@ function streamBedrock(
     const output = buildAssistantMessage({
       model: { api: "bedrock-converse-stream", provider: model.provider, id: model.id },
       content: [],
-      // A stream without a metadata event measured nothing; handleMetadata replaces this.
       usage: { ...createEmptyTransportUsage(), contextUsage: { state: "unavailable" } },
       stopReason: "stop",
     });
 
     const blocks = output.content as Block[];
     const fable5 = resolveClaudeFable5ModelIdentity(model) !== undefined;
-    // Claude classifiers may refuse after partial output. Hold every event until
-    // messageStop proves the response is safe to expose.
-    const refusalBuffer = isClaude5BedrockModel(model)
+    const refusalBuffer = usesClaude5RequestContract(model)
       ? createDeferredEventBuffer<AssistantMessageEvent>(stream)
       : undefined;
     const eventSink = refusalBuffer ?? stream;
@@ -186,7 +181,6 @@ function streamBedrock(
       let block = blocks[index];
 
       if (delta?.text !== undefined) {
-        // If no text block exists yet, create one, as `handleContentBlockStart` is not sent for text blocks
         if (!block) {
           const newBlock: Block = { type: "text", text: "", index: contentBlockIndex };
           output.content.push(newBlock);
@@ -205,8 +199,6 @@ function streamBedrock(
         }
       } else if (delta?.toolUse && block?.type === "toolCall") {
         block.partialJson = (block.partialJson || "") + (delta.toolUse.input || "");
-        // Preview work grows geometrically; raw deltas and the authoritative
-        // sibling-set validation at message completion remain unchanged.
         if (toolArgumentPreviewSchedules.get(block)?.(block.partialJson.length)) {
           block.arguments = parseStreamingJson(block.partialJson);
         }
@@ -313,7 +305,6 @@ function streamBedrock(
           if (block.redacted) {
             const chunks = redactedReasoningChunks.get(event.contentBlockIndex!);
             if (chunks) {
-              // Encode once at the block boundary; encoding every streamed prefix is quadratic.
               let opaqueReasoning = "";
               for (const chunk of chunks) {
                 for (const byte of chunk) {
@@ -381,7 +372,6 @@ function streamBedrock(
         system: buildBedrockSystemPrompt(context.systemPrompt, cacheRetention, cachePoint),
         inferenceConfig: {
           ...(options.maxTokens !== undefined && { maxTokens: options.maxTokens }),
-          // Grok 4.6 Converse profiles reject temperature rather than ignoring it.
           ...(options.temperature !== undefined &&
             !sendsAdaptiveThinking &&
             model.id !== "us.xai.grok-4.6" &&
@@ -389,7 +379,7 @@ function streamBedrock(
         },
         toolConfig,
         additionalModelRequestFields,
-        ...(isClaude5BedrockModel(model)
+        ...(usesClaude5RequestContract(model)
           ? { additionalModelResponseFieldPaths: ["/stop_details"] }
           : {}),
         ...(options.requestMetadata !== undefined && { requestMetadata: options.requestMetadata }),
@@ -487,7 +477,6 @@ function streamBedrock(
         throw new Error(output.errorMessage ?? "An unknown error occurred");
       }
 
-      // Some valid provider streams omit contentBlockStop; never persist their scratch state.
       for (const block of blocks) {
         if (block.index !== undefined && block.type !== "toolCall") {
           handleContentBlockStop({ contentBlockIndex: block.index });
@@ -512,7 +501,6 @@ function streamBedrock(
             refusalBuffer.discard();
             output.content = [];
           }
-          // Keep the name-prefixed message that downstream matchers rely on.
           output.errorMessage = formatBedrockError(error);
           const rejectedEarlierItem =
             output.stopReason === "error"
@@ -524,7 +512,6 @@ function streamBedrock(
         },
       });
     } finally {
-      // The SDK client owns pooled HTTP resources; release them only after its async stream settles.
       client?.destroy();
     }
   })();
@@ -538,7 +525,6 @@ export const streamSimpleBedrock: StreamFunction<"bedrock-converse-stream", Simp
   options,
 ) => streamSimpleBedrockWithTransport(model, context, options);
 
-/** Same native machinery, with one explicit caller-owned serialized HTTP transport. */
 export function createConverseStreamFn(transport: ConverseProxyTransportFactory): StreamFn {
   return (model, context, options) => {
     if (model.api !== "bedrock-converse-stream") {
@@ -589,7 +575,6 @@ function streamSimpleBedrockWithTransport(
     if (supportsAdaptiveThinking(model)) {
       base.maxTokens = resolveAdaptiveBedrockMaxTokens(model, base.maxTokens);
     } else {
-      // An absent caller cap lets the helper fit thinking within the model cap.
       const adjusted = adjustMaxTokensForThinking(
         base.maxTokens,
         model.maxTokens,
@@ -610,22 +595,6 @@ function streamSimpleBedrockWithTransport(
   return streamBedrock(model, context, base, transport);
 }
 
-function resolveClaudeProfileNameModelId(modelName?: string): string | undefined {
-  const normalized =
-    modelName
-      ?.trim()
-      .toLowerCase()
-      .replace(/[\s_.:]+/g, "-") ?? "";
-  if (!normalized.includes("claude")) {
-    return undefined;
-  }
-  const family =
-    /(?:fable-5|mythos-(?:5|preview)|opus-(?:5|4-(?:6|7|8))|sonnet-(?:5|4-6))(?:$|-)/.exec(
-      normalized,
-    )?.[0];
-  return family ? `claude-${family.replace(/-$/, "")}` : undefined;
-}
-
 function isClaudeMythosPreviewModelId(modelId?: string): boolean {
   return /(?:^|-)claude-mythos-preview(?=$|[^a-z0-9])/.test(
     modelId
@@ -635,31 +604,23 @@ function isClaudeMythosPreviewModelId(modelId?: string): boolean {
   );
 }
 
-/** Check canonical metadata and profile names for adaptive Claude support. */
 function supportsAdaptiveThinking(model: Model<"bedrock-converse-stream">): boolean {
-  const profileModelId = resolveClaudeProfileNameModelId(model.name);
   return (
     supportsClaudeAdaptiveThinking(model) ||
-    supportsClaudeAdaptiveThinking({ id: profileModelId }) ||
     isClaudeMythosPreviewModelId(resolveClaudeModelIdentity(model))
   );
 }
 
 function requiresMandatoryAdaptiveThinking(model: Model<"bedrock-converse-stream">): boolean {
-  const profileModelId = resolveClaudeProfileNameModelId(model.name);
   return (
     requiresClaudeMandatoryAdaptiveThinking(model) ||
-    requiresClaudeMandatoryAdaptiveThinking({ id: profileModelId }) ||
     isClaudeMythosPreviewModelId(resolveClaudeModelIdentity(model)) ||
-    resolveClaudeSonnet5ModelIdentity(model) !== undefined ||
-    resolveClaudeSonnet5ModelIdentity({ id: profileModelId }) !== undefined
+    resolveClaudeSonnet5ModelIdentity(model) !== undefined
   );
 }
 
 function resolveMandatoryAdaptiveDefault(model: Model<"bedrock-converse-stream">): ThinkingLevel {
-  const defaultLevel =
-    resolveBedrockThinkingProfile(model.id, model.params).defaultLevel ??
-    resolveBedrockThinkingProfile(resolveClaudeProfileNameModelId(model.name) ?? "").defaultLevel;
+  const defaultLevel = resolveBedrockThinkingProfile(model.id, model.params).defaultLevel;
   switch (defaultLevel) {
     case "minimal":
     case "low":
@@ -669,25 +630,16 @@ function resolveMandatoryAdaptiveDefault(model: Model<"bedrock-converse-stream">
     case "max":
       return defaultLevel;
     default:
-      // Adaptive is a picker mode; the Bedrock payload needs a scalar effort.
       return "high";
   }
 }
 
 function supportsNativeXhighEffort(model: Model<"bedrock-converse-stream">): boolean {
-  const profileModelId = resolveClaudeProfileNameModelId(model.name);
-  return (
-    supportsClaudeNativeXhighEffort(model) ||
-    supportsClaudeNativeXhighEffort({ id: profileModelId })
-  );
+  return supportsClaudeNativeXhighEffort(model);
 }
 
 function supportsNativeMaxEffort(model: Model<"bedrock-converse-stream">): boolean {
-  const profileModelId = resolveClaudeProfileNameModelId(model.name);
-  return (
-    supportsBedrockNativeMaxEffort(model.id, model.params) ||
-    supportsBedrockNativeMaxEffort(profileModelId ?? "")
-  );
+  return supportsBedrockNativeMaxEffort(model.id, model.params);
 }
 
 function mapThinkingLevelToEffort(
@@ -719,11 +671,6 @@ function mapThinkingLevelToEffort(
   }
 }
 
-/**
- * Check if the model is an Anthropic Claude model on Bedrock.
- * Checks both model ID and model name to support application inference profiles
- * whose ARNs don't contain the model name.
- */
 function isAnthropicClaudeModel(model: Model<"bedrock-converse-stream">): boolean {
   if (resolveClaudeModelIdentity(model).startsWith("claude-")) {
     return true;
@@ -783,9 +730,6 @@ function createBedrockToolResult(message: ToolResultMessage): ContentBlock.ToolR
   };
 }
 
-// Converse rejects toolUse/toolResult blocks unless the request also sends a
-// toolConfig. Tool-free calls (settled-turn finalization runs with tools
-// disabled) still need the settled evidence, so it replays as plain text.
 function formatToolCallReplayText(call: ToolCall): string {
   const args = JSON.stringify(coerceTransportToolCallArguments(call.arguments));
   return `[Assistant tool call]: ${call.name}(${args})`;
@@ -829,8 +773,6 @@ function convertMessages(
         break;
       }
       case "assistant": {
-        // Skip assistant messages with empty content (e.g., from aborted requests)
-        // Bedrock rejects messages with empty content arrays
         if (m.content.length === 0) {
           continue;
         }
@@ -858,8 +800,6 @@ function convertMessages(
               break;
             case "thinking": {
               if (c.redacted) {
-                // transformMessages already strips opaque reasoning after a model
-                // switch; this also rejects routes that cannot consume the format.
                 if (!isAnthropicClaudeModel(model)) {
                   continue;
                 }
@@ -891,8 +831,6 @@ function convertMessages(
               if (supportsSignature && normalizedThinkingSignature === "reasoning_content") {
                 continue;
               }
-              // Only Claude accepts signed reasoning. Missing signatures and other
-              // providers replay as text, matching the Anthropic transport.
               if (hasNativeThinkingSignature) {
                 contentBlocks.push({
                   reasoningContent: {
@@ -918,8 +856,6 @@ function convertMessages(
         break;
       }
       case "toolResult": {
-        // Collect all consecutive toolResult messages into a single user message
-        // Bedrock requires all tool results to be in one message
         const group: ToolResultMessage[] = [m];
         let j = i + 1;
         while (true) {
@@ -948,8 +884,6 @@ function convertMessages(
 
         const toolResults = group.map((resultMessage) => createBedrockToolResult(resultMessage));
 
-        // Only Claude keeps tool-result images nested; other routes reject or do not document them.
-        // Keep tool outputs contiguous before labeled images, without rewriting history.
         const attachedImages: ContentBlock[] = [];
         const userContent: ContentBlock[] = !isAnthropicClaudeModel(model)
           ? toolResults.map((block): ContentBlock => {
@@ -986,9 +920,7 @@ function convertMessages(
     }
   }
 
-  // Cache points include their entire prefix, so none may follow transient runtime context.
   if (cachePoint && result.at(-1)?.role === ConversationRole.USER) {
-    // Keep the prior checkpoint reachable when a new turn exceeds AWS's 20-block lookback.
     let remaining = 2;
     for (let index = (firstVolatileMessageIndex ?? result.length) - 1; index >= 0; index--) {
       const message = result[index];
@@ -1056,13 +988,10 @@ function buildAdditionalModelRequestFields(
 ): DocumentType | undefined {
   if (isAmazonErgoModel(model)) {
     const effort = options.reasoning;
-    // Ergo always reasons; lower unsupported off/minimal requests, never send "none".
     return effort
       ? { reasoning_config: effort === "off" || effort === "minimal" ? "low" : effort }
       : undefined;
   }
-  // Mandatory-adaptive Claude routes preserve the public `off` control by
-  // lowering effort instead of silently falling back to the route's default.
   const mandatoryAdaptiveThinking = requiresMandatoryAdaptiveThinking(model);
   const reasoning =
     options.reasoning === "off"
@@ -1084,8 +1013,6 @@ function buildAdditionalModelRequestFields(
   }
 
   if (isAnthropicClaudeModel(model)) {
-    // GovCloud Bedrock currently rejects the Claude thinking.display field.
-    // Omit it there until the GovCloud Converse schema catches up.
     const govCloud = isGovCloudBedrockTarget(model, options);
     const display = govCloud ? undefined : (options.thinkingDisplay ?? "summarized");
     if (supportsAdaptiveThinking(model)) {
@@ -1093,8 +1020,6 @@ function buildAdditionalModelRequestFields(
         thinking: { type: "adaptive", ...(display !== undefined ? { display } : {}) },
         output_config: { effort: mapThinkingLevelToEffort(model, reasoning) },
       };
-      // Same controls as direct API-key requests; GovCloud keeps rejection recovery for the
-      // same schema lag as display.
       const binding = govCloud ? undefined : applyAnthropicThinkingBindingControls(fields, "");
       return binding ? { ...fields, anthropic_beta: binding["anthropic-beta"].split(",") } : fields;
     }
@@ -1106,7 +1031,6 @@ function buildAdditionalModelRequestFields(
       xhigh: 16384,
       max: 16384,
     };
-    // Manual Claude thinking uses the high budget for xhigh.
     const level = reasoning === "xhigh" ? "high" : reasoning;
     return {
       thinking: {
@@ -1146,7 +1070,6 @@ function createImageBlock(mimeType: string, data: string) {
 }
 
 function decodeBedrockBase64(data: string, errorMessage: string): Uint8Array {
-  // Validate before portable decoding so browser runtimes keep working without leaking atob errors.
   const canonicalBase64 = canonicalizeBase64(data);
   if (!canonicalBase64) {
     throw new Error(errorMessage);

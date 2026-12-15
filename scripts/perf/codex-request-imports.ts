@@ -1,24 +1,11 @@
-/**
- * Warm Codex request-owner benchmark with synthetic policy/client boundaries.
- * The real request scope, timeout and cancellation code runs; no Codex process,
- * network, credentials or live state. Reuses a 100-row page over 10,000 thread IDs.
- *
- * node --expose-gc scripts/perf/codex-request-imports.ts
- * Builds only the request owner; the measured child uses native ESM without tsx.
- * Use --owner <saved request.ts> for a baseline, --mode allocation in a separate
- * pass, or --mode counts --assert-single-load for the import-work regression.
- * Alternate base/candidate launch order. Warmup and fixtures are excluded.
- * Acceptance: zero repeated module resolutions, unchanged request/policy counts,
- * lower warm allocation or CPU per request; no whole-Gateway claim.
- */
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { Session } from "node:inspector/promises";
 import { registerHooks } from "node:module";
 import { loadavg } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { dirname, join, resolve, sep } from "node:path";
 import { PerformanceObserver } from "node:perf_hooks";
 import { setImmediate as nextTurn } from "node:timers/promises";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -68,11 +55,6 @@ if (!values["native-owner"]) {
     const fixturePath = join(scratch, "fixture.mjs");
     const nativeOwner = join(scratch, "request.mjs");
     writeFileSync(fixturePath, fixtureSource);
-    symlinkSync(
-      resolve("extensions/codex/node_modules"),
-      join(scratch, "node_modules"),
-      process.platform === "win32" ? "junction" : "dir",
-    );
     await build({
       stdin: {
         contents: source,
@@ -82,15 +64,12 @@ if (!values["native-owner"]) {
       },
       outfile: nativeOwner,
       bundle: true,
-      packages: "external",
       platform: "node",
       format: "esm",
       plugins: [
         {
           name: "synthetic-codex-boundaries",
           setup(builder) {
-            // Keep source-relative resources (for example schema SQL) at their
-            // original locations when bundling this owner outside the dist build.
             builder.onLoad({ filter: /\.[cm]?[jt]s$/ }, async (args) => {
               const contents = readFileSync(args.path, "utf8");
               if (!contents.includes("import.meta")) {
@@ -123,6 +102,19 @@ if (!values["native-owner"]) {
                 ),
               ),
             }));
+            builder.onResolve({ filter: /^[\w@]/ }, async (args) => {
+              if (args.pluginData || args.path.startsWith("node:")) {
+                return undefined;
+              }
+              const { path } = await builder.resolve(args.path, {
+                kind: args.kind,
+                resolveDir: args.resolveDir,
+                pluginData: true,
+              });
+              return path.includes(`${sep}node_modules${sep}`)
+                ? { path: pathToFileURL(path).href, external: true }
+                : undefined;
+            });
           },
         },
       ],
@@ -195,7 +187,6 @@ if (!values["native-owner"]) {
       gc.maxMs = Math.max(gc.maxMs, entry.duration);
     }
   });
-  // Forced GC is preparation; only natural collections during the measured run count.
   globalThis.gc?.();
   await nextTurn();
   observer.observe({ entryTypes: ["gc"] });

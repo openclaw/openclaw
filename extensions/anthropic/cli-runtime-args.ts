@@ -25,7 +25,6 @@ const PROTOCOL_VALUE_FLAGS = new Set([
 ]);
 const TOOL_FLAGS = new Set(["--tools", "--allowedTools", "--allowed-tools"]);
 
-/** Keep prepared CLI arguments, replacing only transport and admission-owned policy. */
 export function prepareClaudeCliTransportArgs(context: CliBackendExecuteContext) {
   const args: string[] = [];
   const allowedTools: string[] = [];
@@ -76,7 +75,6 @@ export function prepareClaudeCliTransportArgs(context: CliBackendExecuteContext)
     if (flag === "--tools") {
       tools = names;
     } else {
-      // Native actions must pass the host hooks, even if argv requested automatic approval.
       allowedTools.push(...names.filter((name) => name.startsWith("mcp__openclaw__")));
     }
   }

@@ -106,6 +106,55 @@ rm -rf /Applications/OpenClaw.app
 - If you used profiles (`--profile` / `OPENCLAW_PROFILE`), repeat steps 3-4 for each state dir (defaults are `~/.openclaw-<profile>`).
 - In remote mode, the state dir lives on the **gateway host**, so run steps 1-4 there too.
 
+## Workspace-only removal
+
+`openclaw uninstall --workspace` keeps state, configuration, credentials, and
+session stores. Preview and removal refuse a selection that would remove retained
+data or whose retained paths cannot be verified.
+
+The same authored-path check covers custom agent directories, session stores,
+and paths used to discover plugins. The Gateway and uninstall shell can expand
+these values differently. Pin the same existing Gateway location before retrying;
+do not substitute the shell's path. Literal relative `session.store` paths remain
+relative to the selected state directory, and `{agentId}` templates remain supported.
+Plugin discovery requires literal fully qualified load and workspace paths.
+
+For deployment-managed or read-only configuration, update the authoritative
+configuration source and regenerate or redeploy it with the same existing absolute
+Gateway paths before retrying. Do not change permissions or edit the generated
+configuration directly, and do not add `--state` to bypass this check.
+
+This cleanup check also refuses a home-relative workspace when the current shell
+expands it to the expected directory: that alone does not establish the retained
+Gateway's home. Pin the same workspace path before retrying; ordinary Gateway
+configuration continues to support home-relative paths.
+
+When a selected state directory ends in `.openclaw`, cleanup conservatively
+protects the sibling `.config/openclaw/gateway.env` as a potential legacy Gateway
+environment file. This also applies to a custom state override whose parent is
+not the current home; it does not establish that the file is currently loaded.
+
+For a file provider that uses `~`, a relative path, or environment substitutions:
+
+1. Inspect the Gateway's actual service definition or foreground launch context.
+   Identify its provider type and the existing credential file it already uses,
+   including its working directory, `HOME`, `USERPROFILE`, and `OPENCLAW_HOME`.
+   Do not infer these from the current CLI shell. Stop if the context is unknown.
+2. In the configuration or include that declares the provider, pin the **same
+   provider type** and the **same existing file** using a literal fully qualified
+   path: an absolute POSIX path or a drive/UNC-qualified Windows path. Do not
+   create, copy, or replace a secret to satisfy cleanup.
+3. Retry preview, then remove only after the preview succeeds:
+
+   ```bash
+   openclaw uninstall --workspace --yes --non-interactive --dry-run
+   openclaw uninstall --workspace --yes --non-interactive
+   ```
+
+Pinning does not make a workspace containing the retained file removable. Keep
+that workspace while the Gateway still depends on it. File-provider runtime
+configuration remains described in the [SecretRef contract](/gateway/secrets/secretref-contract).
+
 ## Manual service removal (CLI not installed)
 
 Use this if the gateway service keeps running but `openclaw` is missing.
@@ -123,7 +172,17 @@ If you used a profile, replace the label and plist name with `ai.openclaw.<profi
 
 ### Linux (systemd user unit)
 
-Default unit name is `openclaw-gateway.service` (or `openclaw-gateway-<profile>.service`). A pre-rename `clawdbot-gateway.service` unit may still exist on machines upgraded from very old installs; `openclaw uninstall` / `openclaw gateway uninstall` detects and removes it automatically.
+Default unit name is `openclaw-gateway.service` (or `openclaw-gateway-<profile>.service`). A pre-rename `clawdbot-gateway.service` unit may still exist on machines upgraded from very old installs. For the default Gateway, `openclaw uninstall` and `openclaw gateway uninstall` also remove the old service and its adjacent backup when systemd identifies a matching Gateway under your home directory. A backup with no service file stays in place.
+
+For an original Clawdbot installation, uninstall checks that `~/.clawdbot` and `~/.openclaw` point to the same directory after migration. It leaves separate folders and custom Clawdbot settings for manual inspection.
+
+If you edited the old service or a drop-in after it started, uninstall leaves it running. Reloading systemd alone does not apply a new data folder to a running process. Check which installation the service belongs to before stopping it.
+
+Inspect the old service manually if it uses a linked or shared directory, selects another profile, or could start, stop, or disable another service. This includes units with `Also=` in `[Install]`. Uninstall also skips a running service that reads an `EnvironmentFile=` and a service with a custom stop command or an `OnFailure=` handler. OpenClaw also leaves the service in place if the systemd user manager sets an OpenClaw home, state directory, profile, or config path. If the service check fails, uninstall reports the failure so you can check the service and retry.
+
+If uninstall leaves the old service in place, run `systemctl --user status clawdbot-gateway.service` to check whether it is still running. With `openclaw gateway uninstall --json`, look for the notice in `warnings`.
+
+If the old service is still running, `openclaw uninstall --all` keeps your state, config, and workspaces and exits with an error. The same applies when you combine `--service` with `--state` or `--workspace`. Check which installation the old service belongs to, stop it, and retry.
 
 ```bash
 systemctl --user disable --now openclaw-gateway.service

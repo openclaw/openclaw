@@ -11,7 +11,7 @@ const linuxRunnerTest = it.skipIf(process.platform === "win32");
 const roots: string[] = [];
 afterEach(() => cleanupTempDirs(roots));
 
-function fixture(mode = "") {
+function fixture(mode = "", role = "decision") {
   const root = mkdtempSync(join(tmpdir(), "boat-runner-test-"));
   roots.push(root);
   const binary = `#!${process.execPath}
@@ -69,7 +69,7 @@ if (args.includes("deletion")) {
     FIXTURE_MODE: mode,
   };
   const run = (command: string, extra: Record<string, string> = {}) =>
-    spawnSync(process.execPath, [resolve("scripts/boat-release-runner.mjs"), command, "decision"], {
+    spawnSync(process.execPath, [resolve("scripts/boat-release-runner.mjs"), command, role], {
       env: { ...env, ...extra },
       encoding: "utf8",
     });
@@ -91,6 +91,21 @@ if (args.includes("deletion")) {
       .map((line) => JSON.parse(line) as string[]);
   return { run, value, calls };
 }
+
+linuxRunnerTest.each([
+  ["nightly", "small", "small"],
+  ["decision", "standard", "default"],
+  ["drain", "standard", "default"],
+])("selects the Boat profile for %s", (role, size, type) => {
+  const f = fixture("", role);
+  expect(f.run("provision").status).toBe(0);
+  const args = expectDefined(
+    f.calls().find(([command]) => command === "warmup"),
+    "Missing Boat warmup command",
+  );
+  expect(args.at(args.indexOf("--class") + 1)).toBe(size);
+  expect(args.at(args.indexOf("--type") + 1)).toBe(type);
+});
 
 linuxRunnerTest("publishes only public identities and cleans up both resources", () => {
   const f = fixture();
@@ -120,6 +135,24 @@ linuxRunnerTest("publishes only public identities and cleans up both resources",
   ).toBe(0);
   expect(f.calls().filter((args) => args.includes("delete"))).toHaveLength(1);
   expect(f.calls().filter((args) => args[1] === "unregister")).toHaveLength(1);
+});
+
+linuxRunnerTest("cleans an earlier attempt using its original allocation identity", () => {
+  const f = fixture();
+  expect(f.run("provision").status).toBe(0);
+  const vm = f.value("vm");
+  expect(f.run("register", { BOAT_VM_RECEIPT: vm }).status).toBe(0);
+  const receipts = { BOAT_VM_RECEIPT: vm, BOAT_RUNNER_RECEIPT: f.value("runner") };
+  expect(f.run("cleanup", { ...receipts, GITHUB_RUN_ATTEMPT: "2" }).status).not.toBe(0);
+  expect(f.calls().some((args) => args.includes("delete"))).toBe(false);
+  expect(
+    f.run("cleanup", {
+      ...receipts,
+      GITHUB_RUN_ATTEMPT: "2",
+      BOAT_RUNNER_ATTEMPT: "1",
+    }).status,
+  ).toBe(0);
+  expect(f.calls().filter((args) => args.includes("delete"))).toHaveLength(1);
 });
 
 linuxRunnerTest.each(["short-ttl", "warmup-failed"])(

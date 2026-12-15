@@ -4,7 +4,7 @@ export function hasEscapedLineContinuation(text: string): boolean {
   return /\\(?:\r\n|[\r\n])/.test(text);
 }
 
-export function hasUnescapedDynamicPattern(text: string): boolean {
+function hasUnescapedDynamicPattern(text: string): boolean {
   for (let index = 0; index < text.length; index += 1) {
     const ch = text[index];
     if (ch === "\\") {
@@ -56,7 +56,6 @@ export function decodeShellText(
   const append = (value: string, sourceEndOffset: number) => {
     decoded += value;
     if (sourceOffsets) {
-      // Source offsets count UTF-16 units, including both halves of an ANSI-C code point.
       for (let remaining = value.length; remaining > 0; remaining -= 1) {
         sourceOffsets.push(sourceEndOffset);
       }

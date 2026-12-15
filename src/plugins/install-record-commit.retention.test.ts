@@ -141,7 +141,6 @@ describe("retained managed npm record commits", () => {
         await rm(target, options);
         if (target === markerPath) {
           tentativeRow = readRow(state.env);
-          // Fail the next real lease verification after removal, before its caller records progress.
           failNextRead = true;
         }
       });

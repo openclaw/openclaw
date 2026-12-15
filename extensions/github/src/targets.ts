@@ -41,7 +41,6 @@ export function parseGitHubReadTarget(value: unknown): GitHubReadTarget | null {
     : null;
 }
 
-/** Job URLs are model-reader inputs; existing UI descriptors keep opening them externally. */
 export function parseGitHubReadParams(value: unknown): {
   target: GitHubReadTarget;
   refresh: boolean;
@@ -87,8 +86,6 @@ export function isValidRepo(value: string): boolean {
     return false;
   }
   const lower = value.toLowerCase();
-  // GitHub accepts dot/underscore/hyphen edge names, including consecutive
-  // periods; only reject standalone path-confusion segments before visibility.
   if (!/^[a-z\d._-]+$/iu.test(value) || lower === "." || lower === "..") {
     return false;
   }
@@ -129,8 +126,6 @@ export function parseGitHubTarget(value: unknown): GitHubTarget | null {
   return { kind, number, owner, repo };
 }
 
-// Descriptor matches only supported document pages; source/download/check links
-// remain external. RPC validation below independently validates every segment.
 export const GITHUB_ITEM_PATH_PATTERN =
   "^/[^/]+/[^/]+/(?:issues/[1-9][0-9]{0,9}|pull/[1-9][0-9]{0,9}(?:/files)?)/?$";
 export const GITHUB_COMMIT_PATH_PATTERN = "^/[^/]+/[^/]+/commit/[a-fA-F0-9]{7,40}/?$";

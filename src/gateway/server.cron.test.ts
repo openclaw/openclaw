@@ -1,4 +1,3 @@
-// Gateway cron integration tests cover RPC projection, authority, runs, and webhook delivery.
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -351,7 +350,6 @@ describe("gateway server cron", () => {
   });
 
   beforeEach(async () => {
-    // Keep polling helpers deterministic even if other tests left fake timers enabled.
     vi.useRealTimers();
     sendCronAnnouncePayloadStrictMock.mockClear();
     await setupCronTestRun();
@@ -701,7 +699,6 @@ describe("gateway server cron", () => {
       storePath: expect.stringContaining("openclaw.sqlite"),
     });
 
-    // Exercise live dispatch; overdue work at startup intentionally waits for recovery pacing.
     await cronState.cron.start();
     const autoRes = await cronState.addJob("auto run test", {
       schedule: { kind: "at", at: new Date(Date.now() - 1).toISOString() },
@@ -827,7 +824,6 @@ describe("gateway server cron", () => {
 
     const { request, add, waitForJob } = await startCronClient();
 
-    // Minimal Gateway startup skips cron recovery; finish it before the timed requests.
     const { getGatewayLifecycleRuntime } = await import("./server-lifecycle-runtime-context.js");
     const runtime = expectDefined(getGatewayLifecycleRuntime(), "Gateway runtime");
     const resolveContext = expectDefined(getGatewayContextResolver(runtime), "Gateway context");
@@ -956,7 +952,6 @@ describe("gateway server cron", () => {
   }, 45_000);
 
   test("persists settled failure-alert outcomes for cron get and list", async ({ signal }) => {
-    // Delivery persistence is independent of cold fallback-session creation and runtime preparation.
     testState.sessionStorePath = path.join(caseDir, "sessions.json");
     await writeSessionStore({
       entries: { main: { sessionId: "cron-failure-alert-session", updatedAt: Date.now() } },
@@ -970,7 +965,7 @@ describe("gateway server cron", () => {
         fetchWithSsrFGuardMock.mockRejectedValueOnce(new Error(error));
       } else if (outcome === "unreached") {
         sendCronAnnouncePayloadStrictMock.mockImplementationOnce(async (params) => {
-          params.onDeliveryAttempt?.(false);
+          params.onDeliveryState?.("not-delivered");
           return { status: "suppressed", reason: "adapter_returned_no_send" };
         });
       }
@@ -1063,8 +1058,67 @@ describe("gateway server cron", () => {
 
   registerCronRepairCases(() => caseDir, startCronClient, sendCronAnnouncePayloadStrictMock);
 
-  test.for(["success", "error"] as const)(
-    "sends one owner-topic repair, then one alert when the failure repeats (turn %s)",
+  test("explains how to keep an automation after its destination gains a worktree", async () => {
+    const ownerKey = "agent:main:dashboard:cron-workspace-owner";
+    const targetKey = "agent:main:dashboard:cron-workspace-target";
+    const foreignTarget = `session:${targetKey}`;
+    const ownerTarget = `session:${ownerKey}`;
+    testState.sessionStorePath = path.join(caseDir, "sessions.json");
+    await writeSessionStore({
+      agentId: "main",
+      entries: {
+        [ownerKey]: { sessionId: "workspace-owner", updatedAt: Date.now() },
+        [targetKey]: { sessionId: "workspace-target", updatedAt: Date.now() },
+      },
+    });
+    const { request } = await startCronClient();
+    const job = makeCronJob("workspace target validation", {
+      schedule: { kind: "every", everyMs: 3_600_000 },
+      sessionTarget: foreignTarget,
+      payload: { kind: "agentTurn", message: "Check the dashboard." },
+      delivery: { mode: "none" },
+      owner: { agentId: "main", sessionKey: ownerKey },
+    });
+    const id = expectCronJobIdFromResponse(await request("cron.add", job));
+    await writeSessionStore({
+      agentId: "main",
+      entries: {
+        [targetKey]: {
+          sessionId: "workspace-target",
+          updatedAt: Date.now(),
+          worktree: {
+            id: "workspace-target-tree",
+            branch: "workspace-target-tree",
+            repoRoot: caseDir,
+          },
+        },
+      },
+    });
+    const refused = {
+      ok: false,
+      error: {
+        code: "INVALID_REQUEST",
+        message: expect.stringContaining(
+          "Edit it to run there or choose “Its own session” instead.",
+        ),
+      },
+    };
+    expect(await request("cron.add", job)).toMatchObject(refused);
+    expect(await request("cron.update", { id, patch: { enabled: false } })).toMatchObject({
+      ok: true,
+    });
+    expect(await request("cron.update", { id, patch: { enabled: true } })).toMatchObject(refused);
+    expect(await request("cron.get", { id })).toMatchObject({
+      ok: true,
+      payload: { id, sessionTarget: foreignTarget, enabled: false },
+    });
+    expect(
+      await request("cron.update", { id, patch: { sessionTarget: ownerTarget, enabled: true } }),
+    ).toMatchObject({ ok: true, payload: { id, sessionTarget: ownerTarget, enabled: true } });
+  });
+
+  test.for(["success", "error", "help"] as const)(
+    "keeps compaction notices out of owner-topic repairs and alerts once on repeat failure (turn %s)",
     { timeout: 45_000 },
     async (outcome, { signal }) => {
       testState.cronEnabled = true;
@@ -1087,8 +1141,6 @@ describe("gateway server cron", () => {
         },
       });
       const { request, run } = await startCronClient();
-      // The retired heartbeat is an ordinary automation; its window and target must
-      // not constrain an independent repair turn in the owner's conversation.
       const proactive = await request(
         "cron.add",
         makeCronJob("Independent periodic check", {
@@ -1108,11 +1160,26 @@ describe("gateway server cron", () => {
       await prepareGatewayReplyRuntimeForTest({ force: true });
       const repairTurnStarted = createDeferred();
       const finishRepairTurn = createDeferred();
-      // A repair's runtime error stays out of the owner chat; the next alert escalates.
-      const chatDelivery = vi.spyOn(routedReplies, "routePreparedReply");
-      const repairTurn = installCronRepairTurn(async () => {
+      const help = "Where can I find the meeting sync instructions?";
+      using chatDelivery = vi.spyOn(routedReplies, "routePreparedReply").mockResolvedValue({
+        ok: true,
+        delivered: true,
+      });
+      using blockDelivery = vi.spyOn(routedReplies, "routeReply").mockResolvedValue({
+        ok: true,
+        delivered: true,
+      });
+      const repairTurn = installCronRepairTurn(async (params) => {
+        await params.onAgentEvent?.({
+          stream: "compaction",
+          data: { phase: "end", completed: true, qualityDegraded: true },
+        });
+        await params.onAgentEvent?.({ stream: "compaction", data: { phase: "context_bounded" } });
         repairTurnStarted.resolve();
         await finishRepairTurn.promise;
+        if (outcome === "help") {
+          return help;
+        }
         return outcome === "error" ? { error: "The model provider timed out." } : "NO_REPLY";
       });
       cronIsolatedRun.mockResolvedValue({ status: "error", error: "scripts/sync.md is missing" });
@@ -1134,7 +1201,6 @@ describe("gateway server cron", () => {
 
         await withinTest(repairTurnStarted.promise, signal);
         expect(gatewayReplyMock).toHaveBeenCalledOnce();
-        // The owner topic's own session and route, as a host system turn: no periodic-job session.
         expect(repairTurn.context()).toMatchObject({
           SessionKey: ownerSessionKey,
           InternalTurnSource: "event",
@@ -1146,17 +1212,24 @@ describe("gateway server cron", () => {
         });
         expect(sendCronAnnouncePayloadStrictMock).not.toHaveBeenCalled();
 
-        // The next failure means the repair did not work: the user hears once, even while the
-        // repair turn still works (accepted edge for jobs that run faster than their repair).
         await run(jobId);
         await vi.waitFor(() => expect(sendCronAnnouncePayloadStrictMock).toHaveBeenCalledOnce());
         expect(cronIsolatedRun).toHaveBeenCalledTimes(2);
+        expect(blockDelivery).not.toHaveBeenCalled();
       } finally {
         finishRepairTurn.resolve();
       }
-      expect(chatDelivery).not.toHaveBeenCalled();
-      chatDelivery.mockRestore();
-      // Then the same failure stays quiet until its daily reminder.
+      if (outcome === "help") {
+        await vi.waitFor(() => expect(chatDelivery).toHaveBeenCalledOnce());
+        expect(chatDelivery.mock.calls[0]?.[0]).toMatchObject({
+          channel: "telegram",
+          to: group,
+          threadId: 42,
+          plan: { payload: { text: help } },
+        });
+      } else {
+        expect(chatDelivery).not.toHaveBeenCalled();
+      }
       await run(jobId);
       expect(sendCronAnnouncePayloadStrictMock).toHaveBeenCalledOnce();
       expect(gatewayReplyMock).toHaveBeenCalledOnce();

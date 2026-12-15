@@ -20,24 +20,28 @@ extension ChatTranscriptPresentation {
     func toolItems(in messages: some Sequence<OpenClawChatMessage>, live: [OpenClawChatPendingToolCall])
         -> [ChatToolActivityItem]
     {
+        let liveByRun = Dictionary(grouping: live, by: \.runID)
         var seen = Set<String>()
         return messages.flatMap { message in
-            ChatToolActivity.items(message: message, liveTools: live.filter { $0.runID == message.workRunID })
+            let pending = live.isEmpty ? [] : liveByRun[message.workRunID] ?? []
+            return ChatToolActivity.items(message: message, liveTools: pending)
                 .flatMap { self.repeats.attempts[$0.id] ?? [$0] }
         }.filter { $0.isVisible && seen.insert($0.id).inserted }
     }
 
     func toolItems(for run: String, live: [OpenClawChatPendingToolCall]) -> [ChatToolActivityItem] {
+        let start = self.activeTurnStart.flatMap { $0.run == run ? $0 : nil }
         var joined = self.narratedStretch.flatMap { $0.run == run ? $0.messages : nil } ?? []
         // An open live sheet follows its stretch when history replaces it with a settled disclosure.
-        for row in self.rows {
-            if case let .completedWork(work) = row, work.isActivityRun,
+        for index in self.rows.indices.dropFirst(start?.row ?? 0) {
+            if case let .completedWork(work) = self.rows[index], work.isActivityRun,
                work.messages.contains(where: { $0.workRunID == run })
             { joined.formUnion(work.messages.map(\.id)) }
         }
         return self.toolItems(
-            in: self.inspectionRows.lazy.compactMap(\.workMessage)
-                .filter { $0.workRunID == run || joined.contains($0.id) },
+            in: self.inspectionRows.indices.dropFirst(start?.inspectionRow ?? 0).lazy.compactMap { index in
+                self.inspectionRows[index].workMessage
+            }.filter { $0.workRunID == run || joined.contains($0.id) },
             live: live)
     }
 }
@@ -150,9 +154,9 @@ struct ChatToolGroupRow: View {
     let open: () -> Void
     var body: some View {
         Button(action: self.open) {
-            ChatToolRowLabel(asset: "wrench", disclosure: .zero) {
+            ChatToolRowLabel(symbol: "rectangle.stack", disclosure: .zero) {
                 Text(verbatim: ChatCompletedWorkSummary.label(work: self.work, liveTools: self.liveTools))
-                    .lineLimit(1)
+                    .font(OpenClawChatTypography.callout)
             }
             // Keep the settled label on the working line’s baseline without moving the answer below it.
             .padding(.bottom, ChatTypingIndicatorBubble.inspectionPadding)
@@ -294,6 +298,7 @@ struct ChatToolGroupSheet: View {
                     .navigationDestination(for: String.self) { id in
                         if let step = steps.first(where: { $0.id == id }), case let .tool(_, tool) = step {
                             ChatToolStepDetail(step: tool, openChat: self.openChat)
+                                .containerBackground(Color(uiColor: .systemGroupedBackground), for: .navigation)
                         }
                     }
                 }
@@ -419,7 +424,7 @@ private struct ToolSheetStep {
     }
 
     var subtitle: String? {
-        if self.item.commandPreview != nil { return nil }
+        if self.item.commandText != nil { return nil }
         if self.item.addressedSessionKey != nil {
             return self.item.namesChatInTitle ? nil : self.chatName ?? self.item.callLabel
         }
@@ -488,19 +493,14 @@ private struct ChatToolStepDetail: View {
     }
 
     private func block(title: LocalizedStringKey, copyLabel: LocalizedStringKey, text: String) -> some View {
-        VStack(alignment: .leading, spacing: 2) {
-            HStack {
-                Text(title).font(OpenClawChatTypography.footnote)
-                Spacer()
-                ChatCopyButton(text: text, label: copyLabel, symbolSize: 15)
-            }
-            .foregroundStyle(.secondary)
+        ChatSection(title) {
+            ChatCopyButton(text: text, label: copyLabel, symbolSize: 15).padding(.trailing, -14)
+        } content: {
             Text(verbatim: text)
                 .font(OpenClawChatTypography.mono(size: 14, relativeTo: .footnote))
                 .textSelection(.enabled)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(14)
-                .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 12))
+                .chatReadingText()
+                .chatSectionSurface()
         }
     }
 }

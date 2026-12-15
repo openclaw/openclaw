@@ -42,6 +42,7 @@ import {
 import {
   findTranscriptEventInRows,
   readLatestAssistantTextFromDatabase,
+  readTranscriptEventAtSeqInTransaction,
   readTranscriptHeaderFromDatabase,
 } from "./session-accessor.sqlite-transcript-metadata-read.js";
 import { canRebasePreparedAssistantInTransaction } from "./session-accessor.sqlite-transcript-parent.js";
@@ -70,6 +71,8 @@ import {
   transcriptEventNavigationSql,
   transcriptEventResetNavigationSql,
 } from "./transcript-payload.js";
+
+export { readTranscriptEventAtSeqInTransaction };
 
 export type SqliteTranscriptSnapshotRow = {
   eventJson: string;
@@ -134,7 +137,6 @@ export function createTranscriptIdentityReader(
     }
     return runSqliteReadOperationSync(database.db, () => {
       assertTransactionUsable(database.db);
-      // The singleton keeps cold-state evidence even when this identity is absent.
       const row = (read ??= prepareRead())(eventId).rows[0]!;
       assertTransactionUsable(database.db);
       if (row.cold) {
@@ -159,7 +161,6 @@ export function loadTranscriptEventsSync(scope: SessionTranscriptReadScope): Tra
   return loadTranscriptReadSnapshotSync(scope).events;
 }
 
-/** Pair loaded bytes with the watermark that also fences opaque navigation edits. */
 export function loadTranscriptReadSnapshotSync(
   scope: SessionTranscriptReadScope,
   options: { readOnly?: boolean; resolvedScope?: ResolvedTranscriptReadScope } = {},
@@ -191,7 +192,6 @@ export function loadTranscriptReadSnapshotSync(
   return result.value;
 }
 
-/** Reads a complete maintenance transcript and its lifecycle snapshot from one transaction. */
 export function inspectTranscriptEventsSync(scope: SessionTranscriptReadScope): {
   events: TranscriptEvent[];
   snapshot: SessionStateDeleteSnapshot;
@@ -218,7 +218,6 @@ export function inspectTranscriptEventsSync(scope: SessionTranscriptReadScope): 
   return result.value;
 }
 
-/** Validates a prepared assistant using indexed identities and returns its exact mutation fence. */
 export function validatePreparedAssistantAppendSync(
   scope: SessionTranscriptReadScope,
   preparedParentId: string | null,
@@ -250,14 +249,12 @@ export function validatePreparedAssistantAppendSync(
   );
 }
 
-/** Loads only the first transcript row for header metadata hot paths. */
 export function loadTranscriptHeaderSync(scope: SessionTranscriptReadScope): unknown {
   const resolved = resolveSqliteTranscriptReadScope(scope);
   const database = openOpenClawAgentDatabase(toDatabaseOptions(resolved));
   return readTranscriptHeaderFromDatabase(database, resolved.sessionId);
 }
 
-/** Reads one checkpoint row so incremental consumers can reject transcript rewrites. */
 export function readTranscriptEventAtSeqSync(
   scope: SessionTranscriptReadScope,
   seq: number,
@@ -269,29 +266,6 @@ export function readTranscriptEventAtSeqSync(
   });
 }
 
-/** Reads one raw row within the caller's already validated transcript snapshot. */
-export function readTranscriptEventAtSeqInTransaction(
-  database: Pick<OpenClawAgentDatabase, "db">,
-  sessionId: string,
-  seq: number,
-): SessionTranscriptEventRow | undefined {
-  const row = executeSqliteQueryTakeFirstSync(
-    database.db,
-    getSessionKysely(database.db)
-      .selectFrom("transcript_events")
-      .select(["event_json", "event_zstd", "event_utf8_bytes", "seq"])
-      .where("session_id", "=", sessionId)
-      .where("seq", "=", seq),
-  );
-  return row
-    ? {
-        event: JSON.parse(readTranscriptPayload(row)) as TranscriptEvent,
-        seq: sqliteNumber(row.seq),
-      }
-    : undefined;
-}
-
-/** Select the same fenced rows for synchronous materialization and worker transfer. */
 export function prepareTranscriptEventReadQuery(
   database: Pick<OpenClawAgentDatabase, "db">,
   sessionId: string,
@@ -317,7 +291,6 @@ export function loadTranscriptEventsFromDatabase(
   return readTranscriptEventsFromDatabase(database, sessionId, Array.from, options);
 }
 
-/** Consume synchronously: the iterator must not outlive its fenced native snapshot. */
 function readTranscriptEventsFromDatabase<T>(
   database: Pick<OpenClawAgentDatabase, "db">,
   sessionId: string,
@@ -366,7 +339,6 @@ export function readTranscriptSnapshot(
   return { events, digest };
 }
 
-/** Reads canonical transcript text without parsing JSON for snapshot comparison. */
 export function readTranscriptEventRows(
   database: Pick<OpenClawAgentDatabase, "db">,
   sessionId: string,
@@ -427,7 +399,6 @@ export function appendSqliteTranscriptSnapshotDigestRow(
   };
 }
 
-/** Keep byte/sequence stale-write checks without retaining the discarded transcript. */
 export function readTranscriptEventRowsDigest(
   database: Pick<OpenClawAgentDatabase, "db">,
   sessionId: string,
@@ -441,7 +412,6 @@ export function readTranscriptEventRowsDigest(
   return digest;
 }
 
-/** Extends a snapshot already verified in this transaction with only newly appended rows. */
 export function extendSqliteTranscriptDigest(
   database: Pick<OpenClawAgentDatabase, "db">,
   sessionId: string,
@@ -482,7 +452,6 @@ export function isSqliteTranscriptDigestUnchanged(
   );
 }
 
-/** Reads exact transcript storage rows for guarded doctor rewrites. */
 export function readTranscriptStorageRowsDigest(
   database: OpenClawAgentDatabase,
   sessionId: string,
@@ -533,7 +502,6 @@ export function readTranscriptStorageRows(
   });
 }
 
-/** Reads transcript freshness and byte size without materializing event rows. */
 export function readTranscriptStatsSync(scope: SessionTranscriptReadScope): SessionTranscriptStats {
   const resolved = resolveSqliteTranscriptReadScope(scope);
   const database = openOpenClawAgentDatabase(toDatabaseOptions(resolved));
@@ -589,7 +557,6 @@ export function findTranscriptEventInDatabase(
       if (prefilter && !findTranscriptEventInRows([row], prefilter)) {
         continue;
       }
-      // Identity TEXT already is the canonical payload, including exceptional JSON.
       const payload = prefilter
         ? executeSqliteQueryTakeFirstSync(
             database.db,
@@ -607,7 +574,6 @@ export function findTranscriptEventInDatabase(
   });
 }
 
-/** Match assistant identity without decoding unrelated message bodies under the writer lock. */
 export function findAssistantTranscriptEventInDatabase(
   database: Pick<OpenClawAgentDatabase, "db">,
   sessionId: string,

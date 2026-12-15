@@ -1,6 +1,3 @@
-// Owner-only sizing/accounting proof; no Gateway, database, or LRU timing claim.
-// node --expose-gc scripts/perf/transcript-size-memo-measure.mjs OWNER.ts cpu entries
-// Repeat with allocation; omit entries for copy-on-write transcript appends.
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
@@ -34,7 +31,6 @@ class CountedWeakMap extends WeakMap {
     return super.set(key, value);
   }
 }
-// Keep fixtures and callbacks in the production realm; scope the extracted owner privately.
 const owner = runInThisContext(
   stripTypeScriptTypes(`
 (function (WeakMap) {
@@ -96,7 +92,6 @@ const report = {
   sourceSha256: createHash("sha256").update(source).digest("hex"),
 };
 if (mode === "table") {
-  // Hold rows as a second cache would, including after the replica itself is evicted.
   const fixtures = Array.from({ length: 16 }, (_session, i) =>
     transcript(
       Array.from({ length: 64 }, (_, j) => row(j)),
@@ -177,7 +172,6 @@ if (mode === "table") {
     dependencySessionIds: [`session-${index}`],
     writeToken: "synthetic:1",
   }));
-  // Entry publications are deeply frozen before production byte accounting.
   function freezeFixture(value) {
     if (value && typeof value === "object") {
       for (const child of Object.values(value)) {
@@ -194,7 +188,6 @@ if (mode === "table") {
           const rows = Array.from({ length: 256 }, (_, i) => row(i));
           return Array.from({ length: 129 }, (_, i) => transcript(rows.slice(0, 128 + i)));
         });
-  // Warm the code on disjoint rows; fixture construction is outside measurement.
   for (let i = 0; i < 1000; i++) {
     if (workload === "entries") {
       owner.estimateReplicaBytes(entryFixtures[i % entryFixtures.length]);
@@ -202,7 +195,6 @@ if (mode === "table") {
       owner.retainTranscript(cell, transcript([row(i)]));
     }
   }
-  // Seed each memo before timing so every measured retain appends exactly one row.
   for (const sequence of fixtures) {
     owner.retainTranscript(cell, sequence.shift());
   }

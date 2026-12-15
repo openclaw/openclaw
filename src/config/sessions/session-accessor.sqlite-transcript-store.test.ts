@@ -15,7 +15,6 @@ import { readSessionTranscriptBoundedMessageTailPage } from "./session-accessor.
 import type { TranscriptEvent } from "./session-accessor.sqlite-contract.js";
 import { readActiveTranscriptStats } from "./session-accessor.sqlite-history.test-support.js";
 import {
-  readTranscriptEventAtSeqInTransaction,
   readTranscriptEventRows,
   readTranscriptEventRowsDigest,
   readTranscriptSnapshot,
@@ -23,6 +22,7 @@ import {
   readTranscriptStorageRows,
   type SqliteTranscriptSnapshotRow,
 } from "./session-accessor.sqlite-read.js";
+import { readTranscriptEventAtSeqInTransaction } from "./session-accessor.sqlite-transcript-metadata-read.js";
 import {
   readTranscriptGenerationInTransaction,
   readTranscriptMutationStateInTransaction,
@@ -106,7 +106,6 @@ it("captures the replacement's stored rows after media normalization and duplica
       event: JSON.parse(rows[0]!.eventJson),
       seq: 0,
     });
-    // Expanded compressed text stays in JavaScript; only the small identity row crosses SQLite.
     expect(reads.textBytes.payload).toBe(Buffer.byteLength(rows[1]!.eventJson) * 2);
     expect(reads.blobBytes.payload).toBeGreaterThan(0);
     reads.restore();
@@ -614,8 +613,6 @@ it("rebuilds a suffix whose selected anchor is removed by the same rewrite", asy
     const options = { maxMessages: 10, maxBytes: 64 * 1024, offset: 0 };
     expect(readSessionTranscriptBoundedMessageTailPage(scope, options).totalMessages).toBe(3);
 
-    // The retained message still names its removed parent. Canonical navigation keeps the
-    // reachable suffix, but the incremental planner must not retain that deleted anchor.
     replaceTranscriptSuffixForTest(scope, events, [header, tail], 1);
     await waitForSessionTranscriptIndexReconcile(scope);
 

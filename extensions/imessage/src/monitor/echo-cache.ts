@@ -12,9 +12,6 @@ type SentMessageLookup = {
 
 export type SentMessageCache = ReturnType<typeof createSentMessageCache>;
 
-// Echo arrival observed at ~2.2s on M4 Mac Mini (SQLite poll interval is the bottleneck).
-// 4s provides ~80% margin. If echoes arrive after TTL expiry, the system degrades to
-// duplicate delivery (noisy but not lossy) — never message loss.
 const SENT_MESSAGE_TEXT_TTL_MS = 4_000;
 const SENT_MESSAGE_ID_TTL_MS = 60_000;
 
@@ -49,7 +46,6 @@ export function createSentMessageCache() {
     scope: string,
     lookup: SentMessageLookup,
     options: {
-      // Self-chat SQLite row IDs differ from outbound GUIDs; allow text matching after an ID miss.
       skipIdShortCircuit?: boolean;
       includePendingText?: boolean;
     } = {},

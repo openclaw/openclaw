@@ -20,7 +20,6 @@ import {
   type CanonicalSessionReaderContinuation,
 } from "./session-canonical-key.js";
 
-/** Select listing facts without hydrating the store; creation retains only its target payloads. */
 export function readSelectedSessionEntriesInDatabase(
   database: OpenClawAgentReadOnlyDatabase,
   sessionKeys: readonly string[],
@@ -94,9 +93,6 @@ export function readSelectedSessionEntriesInDatabase(
           ),
       );
     }
-    // Warm admission permits raw metadata changes. The listing contract still
-    // rejects delivery-canonical sibling drift, so include its existing dirty set.
-    // Older readers have no dirty set and retain their full validation inventory.
     const selectedQuery = query.select((eb) =>
       options.transcriptSessionIds === undefined
         ? eb.val(0).as("transcript_selected")

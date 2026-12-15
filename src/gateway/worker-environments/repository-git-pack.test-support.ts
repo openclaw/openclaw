@@ -156,8 +156,6 @@ export async function fixture(fixtureOptions: { setupRecipe?: boolean; bulk?: bo
   const fetches: { argv: string[]; settled: boolean; configCount: number; configKeys: string[] }[] =
     [];
   const failedDiagnostics: string[] = [];
-  // Only translate the admitted network boundary. Git transport, authentication,
-  // object selection, cancellation, and the emitted pack all execute for real.
   vi.spyOn(gitExec, "executeGitCommand").mockImplementation(async (cwd, args, options) => {
     if (!args.includes(URL)) {
       return executeGitCommand(cwd, args, options);

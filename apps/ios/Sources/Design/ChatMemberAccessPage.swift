@@ -62,8 +62,7 @@ struct ChatMemberAccessPage: View {
             HStack {
                 Spacer()
                 Button { self.dismiss() } label: { Text("Done").fixedSize() }
-                    .buttonStyle(.glass)
-                    .controlSize(.large)
+                    .openClawFloatingAction()
                     .accessibilityIdentifier("chat-member-access-done")
             }
             .padding(.horizontal, 16)

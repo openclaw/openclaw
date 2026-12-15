@@ -429,7 +429,6 @@ describe("webHandlers web.login.wait", () => {
     );
   });
 
-  // WhatsApp admits a personal phone's linked number as its channel starts.
   it("reports the link when the started channel changes config", async () => {
     const loginWithQrWait = vi.fn().mockResolvedValue({ connected: true, message: "connected" });
     mocks.listChannelPlugins.mockReturnValue([provider({ loginWithQrWait })]);

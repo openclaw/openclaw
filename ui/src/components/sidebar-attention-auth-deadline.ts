@@ -8,7 +8,6 @@ registerModelProviderAuthEnglish();
 
 const WARNING_WINDOW_MS = 24 * 60 * 60_000;
 
-/** Fixed Google plan grants are distinct from ordinary access-token renewal. */
 export function planDeadlineItems(
   status: ModelAuthStatusResult | null,
   agentId: string | null,
@@ -26,7 +25,6 @@ export function planDeadlineItems(
       ) {
         continue;
       }
-      // A renewed grant gets a new notice; routine access-token renewal does not.
       const signature = JSON.stringify([provider.provider, profile.profileId, deadline]);
       const account = profile.email || profile.displayName || profile.profileId;
       const label = profile.planLabel || provider.displayName;
@@ -54,7 +52,6 @@ export function planDeadlineItems(
   return entries;
 }
 
-/** Local grant windows need no extra auth RPC or Gateway event. */
 export function nextChangeAt(status: ModelAuthStatusResult | null, now: number): number {
   let next = Infinity;
   for (const provider of status?.providers ?? []) {
