@@ -24,14 +24,6 @@ const PDF_PREVIEW_MAX_BYTES = 16 * 1024 * 1024;
 const PDF_PREVIEW_TIMEOUT_MS = 10_000;
 const PDF_VIEWER_FRAGMENT = "#view=FitH&navpanes=0&zoom=page-width&pagemode=none";
 
-export function isPdfAttachment(rawMimeType: string, filename: string): boolean {
-  const mimeType = rawMimeType.split(";", 1)[0]?.trim().toLowerCase() ?? "";
-  return (
-    mimeType === "application/pdf" ||
-    ((!mimeType || mimeType === "application/octet-stream") && /\.pdf$/i.test(filename))
-  );
-}
-
 export function ChatPdfPreview(props: {
   src: string;
   sourceIdentity: string;

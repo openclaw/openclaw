@@ -1,6 +1,7 @@
 /* @vitest-environment jsdom */
 
 import { expect, it, onTestFinished, vi } from "vitest";
+import { configSnapshot } from "../../lib/config/config-snapshot.test-support.ts";
 import { setPluginEnabled, type PluginCatalogItem } from "../../lib/plugins/index.ts";
 import { flush, waitForSolid } from "../../test-helpers/solid-settle.ts";
 import {
@@ -342,6 +343,125 @@ it("keeps Dreams empty when no configured agent is available", async () => {
   expect(element.querySelector("openclaw-agent-memory-panel")).toBeNull();
   expect(element.querySelector("openclaw-agent-select")).toBeNull();
   expect(element.textContent).not.toContain("Schedule (cron)");
+});
+
+it("keeps Dreaming off at startup and drops a confirmation when memory turns off", async () => {
+  const { element, context } = createPage({
+    routeData: memoryTabRoute("dreams"),
+    methods: ["config.patch"],
+    bootstrapConfig: { plugins: { slots: { memory: "memory-core" } } },
+  });
+  const toggle = await waitForSolid(() => {
+    const input = element.querySelector<HTMLInputElement>("[role='switch']");
+    expect(input?.checked).toBe(false);
+    return input!;
+  });
+  toggle.click();
+  await waitForSolid(() => expect(element.querySelector("openclaw-modal-dialog")).not.toBeNull());
+  const off = { plugins: { slots: { memory: "none" } } };
+  context.runtimeConfig.state.configSnapshot = configSnapshot(off);
+  element.configObject = off;
+  await waitForSolid(() => expect(element.querySelector("openclaw-modal-dialog")).toBeNull());
+});
+
+it("keeps live Dreaming status and refresh without offering an unsupported switch", async () => {
+  const diary = deferred<{ found: false }>();
+  let holdDiary = false;
+  const saved = { plugins: { slots: { memory: "knowledge" } } };
+  const { element, context, publishPluginGeneration, setPhase } = buildPage({
+    configObject: {},
+    routeData: memoryTabRoute("dreams"),
+    methods: ["doctor.memory.status", "doctor.memory.dreamDiary", "config.patch"],
+    settingsRequest: async (method) =>
+      method === "doctor.memory.status"
+        ? { dreaming: { enabled: true, timezone: "Europe/Vienna" } }
+        : method === "doctor.memory.dreamDiary" && holdDiary
+          ? diary.promise
+          : {},
+  });
+  onTestFinished(() => element.remove());
+  context.runtimeConfig.patch = vi.fn(async () => true);
+  const firstRead = deferred<null>();
+  const lookup = vi.mocked(context.runtimeConfig.lookupSchemaPath);
+  const supported = { schema: { additionalProperties: false }, children: [{ key: "dreaming" }] };
+  lookup.mockReturnValueOnce(firstRead.promise).mockResolvedValue(supported);
+  context.runtimeConfig.state.configSnapshot = configSnapshot(saved);
+  mountMemoryPage(element);
+  await waitText(element, "Europe/Vienna");
+  expect(
+    lookup.mock.calls.filter(([path]) => path === "plugins.entries.knowledge.config"),
+  ).toHaveLength(1);
+  expect(element.querySelector("[role='switch']")).toBeNull();
+  expect(element.querySelector("button[aria-label='Refresh']")).not.toBeNull();
+  firstRead.resolve(null);
+  await firstRead.promise;
+  flush();
+  expect(element.querySelector("[role='switch']")).toBeNull();
+  setPhase("disconnected");
+  setPhase("connected");
+  const toggle = await waitForSolid(() => {
+    const control = element.querySelector<HTMLInputElement>("[role='switch']");
+    expect(control?.disabled).toBe(false);
+    return control!;
+  });
+  toggle.click();
+  await waitForSolid(() => expect(element.querySelector("openclaw-modal-dialog")).not.toBeNull());
+  const recheck = deferred<Awaited<ReturnType<typeof context.runtimeConfig.lookupSchemaPath>>>();
+  lookup.mockImplementationOnce(() => recheck.promise);
+  const reads = lookup.mock.calls.length;
+  publishPluginGeneration(2);
+  await waitForSolid(() => expect(lookup.mock.calls.length).toBeGreaterThan(reads));
+  expect(element.querySelector("[role='switch']")).toBe(toggle);
+  recheck.resolve(supported);
+  await waitForSolid(() => {
+    expect(element.querySelector("[role='switch']")).toBe(toggle);
+    expect(element.querySelector("openclaw-modal-dialog")).not.toBeNull();
+  });
+  lookup.mockRejectedValueOnce(new Error("Disconnected"));
+  publishPluginGeneration(3);
+  const confirmButton = () =>
+    waitForSolid(() => {
+      const button = element.querySelector<HTMLButtonElement>(
+        ".oc-dialog__footer button:last-child",
+      );
+      expect(button?.disabled).toBe(false);
+      return button!;
+    });
+  await waitForSolid(() => expect(element.querySelector("[role='switch']")).toBeNull());
+  (await confirmButton()).click();
+  await waitForSolid(() => expect(element.querySelector("openclaw-modal-dialog")).toBeNull());
+  expect(context.runtimeConfig.patch).toHaveBeenCalledOnce();
+  const refresh = element.querySelector<HTMLButtonElement>("button[aria-label='Refresh']")!;
+  holdDiary = true;
+  refresh.focus();
+  refresh.click();
+  await waitForSolid(() => expect(refresh.getAttribute("aria-busy")).toBe("true"));
+  expect(refresh.disabled).toBe(false);
+  expect(document.activeElement).toBe(refresh);
+  diary.resolve({ found: false });
+  await waitForSolid(() => expect(element.querySelector("[role='switch']")).not.toBeNull());
+  expect(document.activeElement).toBe(refresh);
+
+  element.querySelector<HTMLInputElement>("[role='switch']")!.click();
+  const saveLookup = deferred<typeof supported>();
+  lookup.mockReturnValueOnce(saveLookup.promise);
+  const beforeSave = lookup.mock.calls.length;
+  (await confirmButton()).click();
+  await waitForSolid(() => expect(lookup.mock.calls.length).toBeGreaterThan(beforeSave));
+  lookup.mockResolvedValueOnce({ schema: { additionalProperties: false }, children: [] });
+  publishPluginGeneration(4);
+  await waitForSolid(() => expect(element.querySelector("[role='switch']")).toBeNull());
+  expect(element.textContent).toContain("Europe/Vienna");
+  expect(element.querySelector("openclaw-modal-dialog")).toBeNull();
+  publishPluginGeneration(5);
+  await waitForSolid(() => expect(element.querySelector("[role='switch']")).not.toBeNull());
+  element.querySelector<HTMLInputElement>("[role='switch']")!.click();
+  const nextConfirm = await confirmButton();
+  saveLookup.resolve(supported);
+  await saveLookup.promise;
+  expect(await confirmButton()).toBe(nextConfirm);
+  expect(context.runtimeConfig.patch).toHaveBeenCalledOnce();
+  expect(element.querySelector(".oc-dialog [role='alert']")).toBeNull();
 });
 
 it("loads each Dreams target once when the existing agent key changes", async () => {

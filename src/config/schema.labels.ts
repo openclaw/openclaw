@@ -61,6 +61,7 @@ export const FIELD_LABELS: Record<string, string> = {
   "logging.audit.enabled": "Audit Ledger Enabled",
   "logging.audit.executionIdentity": "Execution Identity Audit",
   "logging.audit.messages": "Message Audit Scope",
+  "logging.audit.profileChanges": "Profile Change Audit",
   diagnostics: "Diagnostics",
   "diagnostics.otel": "OpenTelemetry",
   "diagnostics.cacheTrace": "Cache Trace",
@@ -497,6 +498,7 @@ export const FIELD_LABELS: Record<string, string> = {
   "cron.enabled": "Automations Enabled",
   "cron.defaultTools": "Automation Default Tools",
   "cron.skipMissedJobs": "Skip Missed Recurring Automations",
+  "cron.labelResults": "Label Announced Automation Results",
   "cron.webhookToken": "Automations Webhook Bearer Token",
   "cron.webhookSsrfPolicy": "Automations Webhook SSRF Policy",
   "cron.webhookSsrfPolicy.dangerouslyAllowPrivateNetwork":
