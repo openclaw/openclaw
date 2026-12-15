@@ -2183,12 +2183,17 @@ describe("runCodexAppServerAttempt", () => {
     expect(inputText).not.toContain("calibrated delta block 0:");
   });
   it("calibrates continuity from the latest response while retaining whole-turn usage", async () => {
-    const { sessionFile, params } = createRunFixture({ provider: "openai" });
+    const { sessionFile, params } = createRunFixture();
     const sessionManager = openRunSession(sessionFile);
     for (let index = 0; index < 12; index += 1) {
-      sessionManager.appendMessage(
-        assistantMessage(`density block ${index}: ${"x".repeat(128_000)}`, Date.now() + 1 + index),
-      );
+      sessionManager.appendMessage({
+        ...assistantMessage(
+          `density block ${index}: ${"x".repeat(128_000)}`,
+          Date.now() + 1 + index,
+        ),
+        provider: params.provider,
+        model: params.modelId,
+      });
     }
     sessionManager.appendMessage(
       userMessage("density anchor: keep going with the migration", Date.now() + 20),
@@ -2211,6 +2216,9 @@ describe("runCodexAppServerAttempt", () => {
     await harness.completeTurn({ threadId: "thread-1", turnId: "turn-1" });
     expect((await run).attemptUsage?.total).toBe(294_000);
     const inputText = turnInput(harness.requests);
+    expect(inputText).not.toContain("[OpenClaw context handoff]");
+    expect(inputText).toContain("density anchor: keep going with the migration");
+    expect(inputText).not.toContain("density block 0:");
     const binding = await readCodexAppServerBinding(sessionFile);
     expect(binding?.continuityCalibration).toEqual({
       promptChars: inputText.length,
