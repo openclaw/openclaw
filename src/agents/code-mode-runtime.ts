@@ -11,6 +11,7 @@ import type { CodeModeFailureCode } from "./code-mode-executor-types.js";
 import type { CodeModeNamespaceRuntime } from "./code-mode-namespaces.js";
 import { CODE_MODE_RESULTS_API_FILE } from "./code-mode-results-api.js";
 import { MAX_CODE_MODE_PENDING_TOOL_CALLS } from "./code-mode-worker-types.js";
+import { BASE_CODE_MODE_DEFAULTS } from "./model-profiles/base.generated.js";
 import type { ToolSearchConfig } from "./tool-search.js";
 import { asToolParamsRecord, ToolInputError } from "./tools/common.js";
 
@@ -62,50 +63,44 @@ function normalizeCodeModeRawConfig(
   return value;
 }
 
-function readCodeModeRawConfig(
-  config?: OpenClawConfig,
-  agentId?: string,
-  model?: { provider: string; modelId: string },
-): CodeModeOptions {
-  const globalRaw: CodeModeOptions = normalizeCodeModeRawConfig(config?.tools?.codeMode) ?? {
-    enabled: "auto",
-  };
-  const agent = config && agentId ? resolveAgentConfig(config, agentId) : undefined;
-  const agentRaw = normalizeCodeModeRawConfig(agent?.tools?.codeMode);
-  const key = model
-    ? normalizeAgentModelRefForConfig(modelKey(model.provider, model.modelId))
-    : undefined;
-  return {
-    ...globalRaw,
-    ...agentRaw,
-    enabled:
-      (key ? agent?.models?.[key]?.codeMode : undefined) ??
-      agentRaw?.enabled ??
-      (key ? config?.agents?.defaults?.models?.[key]?.codeMode : undefined) ??
-      globalRaw.enabled,
-  };
-}
-
 export function resolveCodeModeConfig(
   config?: OpenClawConfig,
   agentId?: string,
   model?: { provider: string; modelId: string },
+  profileDefaults: Readonly<Partial<CodeModeConfig>> = BASE_CODE_MODE_DEFAULTS,
 ): CodeModeConfig {
-  const raw = readCodeModeRawConfig(config, agentId, model);
-  const limit = (key: CodeModeLimit, fallback: number, min: number, max: number) =>
-    clampNumber(asPositiveInteger(raw[key]) ?? fallback, min, max);
-  const maxSearchLimit = limit("maxSearchLimit", 50, 1, 50);
+  const globalRaw: CodeModeOptions = normalizeCodeModeRawConfig(config?.tools?.codeMode) ?? {
+    enabled: profileDefaults.enabled ?? BASE_CODE_MODE_DEFAULTS.enabled,
+  };
+  const agent = config && agentId ? resolveAgentConfig(config, agentId) : undefined;
+  const agentRaw = normalizeCodeModeRawConfig(agent?.tools?.codeMode);
+  const raw = { ...globalRaw, ...agentRaw };
+  const key = model
+    ? normalizeAgentModelRefForConfig(modelKey(model.provider, model.modelId))
+    : undefined;
+  const limit = (field: CodeModeLimit, min: number, max: number) =>
+    clampNumber(
+      asPositiveInteger(raw[field]) ?? profileDefaults[field] ?? BASE_CODE_MODE_DEFAULTS[field],
+      min,
+      max,
+    );
+  const maxSearchLimit = limit("maxSearchLimit", 1, 50);
   return {
-    enabled: raw.enabled ?? false,
-    executor: raw.executor ?? "node",
-    mode: "only",
-    timeoutMs: limit("timeoutMs", 10_000, 100, 60_000),
-    memoryLimitBytes: limit("memoryLimitBytes", 64 * 1024 * 1024, 1024 * 1024, 1024 * 1024 * 1024),
-    maxOutputBytes: limit("maxOutputBytes", 64 * 1024, 1024, 10 * 1024 * 1024),
-    maxSnapshotBytes: limit("maxSnapshotBytes", 10 * 1024 * 1024, 1024, 256 * 1024 * 1024),
-    maxPendingToolCalls: limit("maxPendingToolCalls", 16, 1, MAX_CODE_MODE_PENDING_TOOL_CALLS),
-    snapshotTtlSeconds: limit("snapshotTtlSeconds", 900, 1, 24 * 60 * 60),
-    searchDefaultLimit: limit("searchDefaultLimit", 8, 1, maxSearchLimit),
+    enabled:
+      (key ? agent?.models?.[key]?.codeMode : undefined) ??
+      agentRaw?.enabled ??
+      (key ? config?.agents?.defaults?.models?.[key]?.codeMode : undefined) ??
+      globalRaw.enabled ??
+      false,
+    executor: raw.executor ?? profileDefaults.executor ?? BASE_CODE_MODE_DEFAULTS.executor,
+    mode: profileDefaults.mode ?? BASE_CODE_MODE_DEFAULTS.mode,
+    timeoutMs: limit("timeoutMs", 100, 60_000),
+    memoryLimitBytes: limit("memoryLimitBytes", 1024 * 1024, 1024 * 1024 * 1024),
+    maxOutputBytes: limit("maxOutputBytes", 1024, 10 * 1024 * 1024),
+    maxSnapshotBytes: limit("maxSnapshotBytes", 1024, 256 * 1024 * 1024),
+    maxPendingToolCalls: limit("maxPendingToolCalls", 1, MAX_CODE_MODE_PENDING_TOOL_CALLS),
+    snapshotTtlSeconds: limit("snapshotTtlSeconds", 1, 24 * 60 * 60),
+    searchDefaultLimit: limit("searchDefaultLimit", 1, maxSearchLimit),
     maxSearchLimit,
   };
 }

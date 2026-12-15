@@ -31,6 +31,7 @@ import { describeCodeModeNamespacesForPrompt } from "./code-mode-namespaces.js";
 import { markCodeModePermissionChangeResult } from "./code-mode-permission-change.js";
 import { getPreparedCodeModeCatalogBindings } from "./code-mode-prepared-catalog.js";
 import {
+  type CodeModeConfig,
   isCodeModeEngagedForModel,
   readCode,
   readRunId,
@@ -310,9 +311,12 @@ function renderCompletedText(
   return parts.join("\n") || "(no output)";
 }
 
-export function createCodeModeTools(ctx: CodeModeToolContext): AnyAgentTool[] {
+export function createCodeModeTools(
+  ctx: CodeModeToolContext & { codeModeConfig?: CodeModeConfig },
+): AnyAgentTool[] {
   const runtimeRefresh = captureAgentPluginRuntimeRefresh();
-  const config = resolveCodeModeConfig(ctx.runtimeConfig ?? ctx.config, ctx.agentId);
+  const config =
+    ctx.codeModeConfig ?? resolveCodeModeConfig(ctx.runtimeConfig ?? ctx.config, ctx.agentId);
   const resultBudget = resolveToolResultBudget(ctx.modelContextWindowTokens);
   const formatResult = (
     rawResult: Awaited<ReturnType<typeof runCodeModeExec | typeof runWait>>,

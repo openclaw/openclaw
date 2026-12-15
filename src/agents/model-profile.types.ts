@@ -1,4 +1,5 @@
 import type { AgentProfileV2Origin, AgentProfileV2Resolved } from "agentprofiles";
+import type { CodeModeConfig } from "./code-mode-runtime.js";
 
 export type ModelProfileToolSearchDefaults = {
   enabled: boolean;
@@ -7,15 +8,19 @@ export type ModelProfileToolSearchDefaults = {
   maxSearchLimit: number;
 };
 
-export type ToolSearchProjection = Readonly<{
-  defaults: Readonly<Partial<ModelProfileToolSearchDefaults>>;
-  origins: Readonly<Partial<Record<keyof ModelProfileToolSearchDefaults, AgentProfileV2Origin>>>;
+export type ToolDefaultsProjection<T> = Readonly<{
+  defaults: Readonly<Partial<T>>;
+  origins: Readonly<Partial<Record<keyof T, AgentProfileV2Origin>>>;
 }>;
 
 export type PreparedModelProfile = Readonly<{
   resolved: AgentProfileV2Resolved;
-  toolSearch?: ToolSearchProjection;
+  toolSearch?: ToolDefaultsProjection<ModelProfileToolSearchDefaults>;
+  codeMode?: ToolDefaultsProjection<CodeModeConfig>;
 }>;
+
+export type EmbeddedModelProfile = PreparedModelProfile &
+  Required<Pick<PreparedModelProfile, "toolSearch" | "codeMode">>;
 
 export type ProviderModelProfileClassesContext = Readonly<{
   provider: string;

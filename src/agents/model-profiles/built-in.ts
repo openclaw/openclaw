@@ -1,6 +1,10 @@
 import { parseAgentProfileV2Yaml } from "agentprofiles";
 import { prepareOpenClawModelProfiles } from "../model-profile.js";
-import type { ProviderModelProfilePolicy, PreparedModelProfile } from "../model-profile.types.js";
+import type {
+  EmbeddedModelProfile,
+  ProviderModelProfilePolicy,
+  PreparedModelProfile,
+} from "../model-profile.types.js";
 import {
   GPT5_PROMPT_CLASS,
   resolveModelProfileClasses,
@@ -128,7 +132,7 @@ export function resolveBuiltInModelProfile(
   context: BuiltInContext & { runtime: "embedded" },
   selection?: BuiltInSelection,
   policy?: ProviderModelProfilePolicy,
-): PreparedModelProfile & Required<Pick<PreparedModelProfile, "toolSearch">>;
+): EmbeddedModelProfile;
 export function resolveBuiltInModelProfile(
   context: BuiltInContext,
   selection?: BuiltInSelection,

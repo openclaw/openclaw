@@ -3,6 +3,7 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { setPluginToolMeta } from "../plugins/tool-metadata.js";
 import { runWithAgentRingZeroTools } from "./agent-tools.ring-zero-context.js";
 import { createCodeModeHarness } from "./code-mode.test-support.js";
+import { selectSessionToolPolicyDigest } from "./embedded-agent-runner/run/participation-tool-series.js";
 import { createAgentHarnessToolSurfaceRuntimeCore } from "./harness/tool-surface-bridge.js";
 import * as modelProfiles from "./model-profiles/built-in.js";
 import { createStubTool } from "./test-helpers/agent-tool-stubs.js";
@@ -32,6 +33,27 @@ const basePlanParams: AgentToolSurfacePlanParams = {
 };
 
 describe("resolveAgentToolSurfacePlan", () => {
+  it("keeps the participant pin separate when the selected profile enables Code Mode", () => {
+    const base = modelProfiles.resolveBuiltInModelProfile({ runtime: "embedded", task: "chat" });
+    const codeMode = { defaults: { enabled: true }, origins: {} };
+    const attempt = {
+      provider: "test",
+      modelId: "model",
+      runtimePlan: { modelProfile: { ...base, codeMode } },
+    };
+    const ceiling = { kind: "send", profileId: "guest", sessionKey: "agent:main:shared" } as const;
+    const owner = selectSessionToolPolicyDigest(attempt, "main", undefined, () => true);
+    expect(selectSessionToolPolicyDigest(attempt, "main", ceiling, () => true)).not.toBe(owner);
+    expect(
+      selectSessionToolPolicyDigest(
+        { ...attempt, codeModeOverride: false },
+        "main",
+        ceiling,
+        () => true,
+      ),
+    ).toBe(owner);
+  });
+
   it("uses configured selection at standalone intake and preserves authoritative plans", () => {
     const config: OpenClawConfig = { agents: { defaults: { modelProfile: "unknown/missing" } } };
     expect(() => resolveAgentToolSurfacePlan({ ...basePlanParams, config })).toThrow();

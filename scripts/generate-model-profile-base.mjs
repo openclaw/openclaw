@@ -19,6 +19,7 @@ const source = new URL("../src/agents/model-profiles/base.yml", import.meta.url)
 const target = new URL("../src/agents/model-profiles/base.generated.ts", import.meta.url);
 const yaml = readFileSync(source, "utf8");
 const baseProfile = parseAgentProfileV2Yaml(yaml);
+const tools = baseProfile.spec["openclaw.ai"].embedded.chat.defaults.tools;
 const generated = await formatDefaultTable(
   target,
   [
@@ -26,12 +27,10 @@ const generated = await formatDefaultTable(
     "export const BASE_MODEL_PROFILE_YAML =",
     "  " + JSON.stringify(yaml) + ";",
     "",
-    "// Resolved at generation time so Tool Search need not load the profile registry.",
-    "export const BASE_TOOL_SEARCH_DEFAULTS = Object.freeze(",
-    "  " +
-      JSON.stringify(baseProfile.spec["openclaw.ai"].embedded.chat.defaults.tools.toolSearch) +
-      ",",
-    ");",
+    "// Workers and headless tools read these tables without loading the profile registry.",
+    `export const BASE_TOOL_SEARCH_DEFAULTS = Object.freeze(${JSON.stringify(tools.toolSearch)});`,
+    "",
+    `export const BASE_CODE_MODE_DEFAULTS = Object.freeze(${JSON.stringify(tools.codeMode)});`,
     "",
   ].join("\n"),
 );

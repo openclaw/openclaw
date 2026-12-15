@@ -3,6 +3,56 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { resolveCodeModeConfig } from "./code-mode-runtime.js";
 
 describe("Code Mode configuration", () => {
+  it("uses the original Code Mode limits without a model or authored settings", () => {
+    expect(resolveCodeModeConfig()).toEqual({
+      enabled: "auto",
+      executor: "node",
+      mode: "only",
+      timeoutMs: 10000,
+      memoryLimitBytes: 67108864,
+      maxOutputBytes: 65536,
+      maxSnapshotBytes: 10485760,
+      maxPendingToolCalls: 16,
+      snapshotTtlSeconds: 900,
+      searchDefaultLimit: 8,
+      maxSearchLimit: 50,
+    });
+  });
+
+  it("applies partial defaults below authored settings and within execution limits", () => {
+    const defaults = {
+      enabled: true,
+      executor: undefined,
+      timeoutMs: 1,
+      maxSearchLimit: 100,
+      maxPendingToolCalls: 99999,
+    };
+    const config: OpenClawConfig = {
+      agents: {
+        defaults: { models: { "test/model": { codeMode: false } } },
+        entries: { ops: { tools: { codeMode: { timeoutMs: 2345 } } } },
+      },
+    };
+    expect(resolveCodeModeConfig(config, undefined, undefined, defaults)).toMatchObject({
+      enabled: true,
+      executor: "node",
+      timeoutMs: 100,
+      maxSearchLimit: 50,
+      maxPendingToolCalls: 128,
+    });
+    expect(resolveCodeModeConfig(config, "ops", undefined, defaults)).toMatchObject({
+      enabled: true,
+      timeoutMs: 2345,
+    });
+    const model = { provider: "test", modelId: "model" };
+    expect(resolveCodeModeConfig(config, "ops", model, defaults).enabled).toBe(false);
+    for (const codeMode of [{}, { timeoutMs: 3456 }, false]) {
+      expect(resolveCodeModeConfig({ tools: { codeMode } }, "ops", model, defaults).enabled).toBe(
+        false,
+      );
+    }
+  });
+
   it("model on overrides global off", () => {
     const cfg: OpenClawConfig = {
       tools: { codeMode: { enabled: false, timeoutMs: 1234, maxOutputBytes: 4096 } },

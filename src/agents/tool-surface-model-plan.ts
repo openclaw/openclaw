@@ -2,7 +2,7 @@ import type { AgentToolSurfacePresentation } from "../../packages/gateway-protoc
 import { getActiveAgentRingZeroTools } from "./agent-tools.ring-zero-context.js";
 import { isCodeModeEngagedForModel, resolveCodeModeConfig } from "./code-mode.js";
 import { resolveModelProfileSelection } from "./model-profile-selection.js";
-import { toolSearchDefaultsSchema } from "./model-profile.js";
+import { profileCodeModeDefaultsSchema, profileToolSearchDefaultsSchema } from "./model-profile.js";
 import { BASE_TOOL_SEARCH_PROFILE, resolveBuiltInModelProfile } from "./model-profiles/built-in.js";
 import { normalizeToolPolicyName, readToolAllowlistIntersection } from "./tool-policy-shared.js";
 import {
@@ -15,8 +15,6 @@ import {
   type AgentToolSurfacePlanParams,
 } from "./tool-surface-plan.js";
 
-const profileToolSearchDefaultsSchema = toolSearchDefaultsSchema.partial();
-
 export function resolveAgentToolSurfacePlan(params: AgentToolSurfacePlanParams) {
   const restrictions = params.toolsAllow
     ? (readToolAllowlistIntersection(params.toolsAllow) ?? [params.toolsAllow])
@@ -26,14 +24,6 @@ export function resolveAgentToolSurfacePlan(params: AgentToolSurfacePlanParams) 
     restrictions.some(
       (allow) => allow.length === 1 && normalizeToolPolicyName(allow[0] ?? "") === "message",
     );
-  const codeModeConfig = resolveCodeModeConfig(
-    params.config,
-    params.agentId,
-    params.modelProvider && params.modelId
-      ? { provider: params.modelProvider, modelId: params.modelId }
-      : undefined,
-  );
-  codeModeConfig.enabled = params.codeModeOverride ?? codeModeConfig.enabled;
   const { runtimeConfig, selectedToolConfig } = selectAgentToolSurfaceRuntimeConfig(
     params,
     completionPrivateMessageOnly,
@@ -60,6 +50,17 @@ export function resolveAgentToolSurfacePlan(params: AgentToolSurfacePlanParams) 
         },
         resolveModelProfileSelection(runtimeConfig, params.agentId),
       );
+  const codeModeConfig = resolveCodeModeConfig(
+    params.config,
+    params.agentId,
+    params.modelProvider && params.modelId
+      ? { provider: params.modelProvider, modelId: params.modelId }
+      : undefined,
+    params.runtimePlan && modelProfile?.codeMode
+      ? profileCodeModeDefaultsSchema.parse(modelProfile.codeMode.defaults)
+      : modelProfile?.codeMode?.defaults,
+  );
+  codeModeConfig.enabled = params.codeModeOverride ?? codeModeConfig.enabled;
   const toolSearch = modelProfile?.toolSearch ?? BASE_TOOL_SEARCH_PROFILE;
   const toolSearchDefaults =
     params.runtimePlan && modelProfile?.toolSearch
@@ -104,7 +105,7 @@ export function resolveAgentToolSurfacePlan(params: AgentToolSurfacePlanParams) 
   const toolSearchControlsEnabled =
     toolsAvailable && !codeModeControlsEnabled && toolSearchConfig.enabled;
   return {
-    codeModeConfig,
+    codeModeConfig: Object.freeze(codeModeConfig),
     codeModeControlsEnabled,
     toolSearchControlsEnabled,
     toolSearchConfig,
