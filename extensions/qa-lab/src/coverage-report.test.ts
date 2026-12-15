@@ -525,11 +525,9 @@ describe("qa coverage report", () => {
       { requiredProvider: "test-provider", requiredModel: "test-model" },
     ].map((config, index) => {
       const scenario = scenarioWithCoverage({ primary: [TEST_EXECUTABLE_COVERAGE_ID] });
-      return {
-        ...scenario,
-        id: `model-lane-${index}`,
-        execution: { ...scenario.execution, config },
-      };
+      scenario.id = `model-lane-${index}`;
+      scenario.execution.config = config;
+      return scenario;
     });
     const report = renderQaScenarioMatchesMarkdownReport({
       query: "model-lane",
