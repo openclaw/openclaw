@@ -529,7 +529,9 @@ export async function applyDirectoryContext(
       if (head === "cd" && !builtin && !context.remoteExecution) {
         continue;
       }
-      if (head === "cd" && !/^cd[ \t]+\.$/u.test(step.text.trim())) {
+      const literalNoOp =
+        step.argv.length === 2 && step.argv[1] === "." && !/[$`]/u.test(step.text);
+      if (head === "cd" && !literalNoOp) {
         candidate.allowAlways = false;
       }
       // Earlier stages cannot change the parent. The final stage may run in it.
@@ -537,7 +539,7 @@ export async function applyDirectoryContext(
         continue;
       }
       if (head === "cd" && group.candidates.length === 1) {
-        if (/^cd[ \t]+\.$/u.test(step.text.trim())) {
+        if (literalNoOp) {
           continue;
         }
         if (step.indirectStatus) {

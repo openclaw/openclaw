@@ -683,7 +683,8 @@ async function evaluateSegments(
 // Segment resolution and mutable script bindings still use the request directory.
 // Reuse them only for commands whose executable lookup does not depend on it.
 function hasIndependentLookup(segment: ExecCommandSegment, context: ExecAllowlistContext): boolean {
-  const independent = (token: string | undefined) => {
+  const execution = resolveExecutionTargetResolution(segment.resolution);
+  const independent = (token: string | undefined, resolved = execution) => {
     if (!token || token.startsWith("~")) {
       return false;
     }
@@ -691,18 +692,26 @@ function hasIndependentLookup(segment: ExecCommandSegment, context: ExecAllowlis
       return true;
     }
     const search = context.env?.PATH ?? process.env.PATH;
-    return (
-      !token.includes("/") &&
-      search !== undefined &&
-      search.split(":").every((dir) => path.isAbsolute(dir))
-    );
+    if (token.includes("/") || search === undefined) {
+      return false;
+    }
+    // PATH entries after the selected executable cannot influence its lookup.
+    for (const dir of search.split(":")) {
+      if (!path.isAbsolute(dir)) {
+        return false;
+      }
+      if (resolved?.rawExecutable === token && resolved.resolvedPath === path.join(dir, token)) {
+        return true;
+      }
+    }
+    return true;
   };
   const argv = segment.resolution?.effectiveArgv ?? segment.argv;
   const target = resolvePolicyTargetResolution(segment.resolution);
   return (
     independent(segment.argv[0]) &&
     independent(argv[0]) &&
-    (!target || independent(target.rawExecutable)) &&
+    (!target || independent(target.rawExecutable, target)) &&
     !isShellWrapperSegment(segment) &&
     !POWERSHELL_WRAPPERS.has(normalizeExecutableToken(argv[0] ?? ""))
   );
@@ -767,7 +776,14 @@ async function evaluateAuthorizationPlan(params: {
           platform: params.context.platform,
         })
       ) {
-        satisfiedBy = "safeBuiltins";
+        // An uncertain executable match must not silently change dispatch.
+        const explicit = await resolveSegmentAllowlistMatch({
+          segment: candidate.sourceSegment,
+          context: { ...params.context, cwd: candidate.effectiveCwd ?? undefined },
+        });
+        if (!explicit.match) {
+          satisfiedBy = "safeBuiltins";
+        }
       }
       if (
         candidate.effectiveCwd &&
