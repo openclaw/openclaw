@@ -236,11 +236,11 @@ export function handleChatInputHistoryKey(
   const active = (state.chatInputHistory ??= beginRound(state, recovery));
   const { items, index } = active;
   let nextIndex = index + (up ? 1 : -1);
-  while (!state.connected && typeof items[nextIndex] === "object") nextIndex += up ? 1 : -1;
-  if (nextIndex < items.length) {
-    if (up) return selectChatInput(state, active, nextIndex);
-    const next = items[nextIndex];
-    if (typeof next === "object") return null;
+  if (!up) {
+    let next = items[nextIndex];
+    while (typeof next === "object") {
+      next = items[--nextIndex];
+    }
     active.index = nextIndex;
     state.chatMessage = next ?? active.draft;
     state.chatMentions = nextIndex === -1 ? active.mentions : [];
@@ -248,6 +248,12 @@ export function handleChatInputHistoryKey(
       resetChatInputHistoryNavigation(state);
     }
     return "down";
+  }
+  while (!state.connected && typeof items[nextIndex] === "object") {
+    nextIndex++;
+  }
+  if (nextIndex < items.length) {
+    return selectChatInput(state, active, nextIndex);
   }
   if (items.length < CHAT_INPUT_HISTORY_LIMIT && extend) {
     const pending = extend(active);

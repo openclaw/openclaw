@@ -625,3 +625,24 @@ it("keeps a pending dictation send bound to the action that started it", async (
   expect(firstSend).toHaveBeenCalledOnce();
   expect(laterSend).not.toHaveBeenCalled();
 });
+
+it("keeps Enter from sending the replaced prompt while a recalled prompt loads", async () => {
+  const recall = createDeferred<"up" | null>();
+  const onSend = vi.fn();
+  const { view, input, enter } = mountOwnedComposer({
+    onSend,
+    onHistoryKeydown: () => recall.promise,
+  });
+  input("Previous short prompt");
+  const textarea = view.textarea();
+  textarea.setSelectionRange(0, 0);
+  textarea.dispatchEvent(
+    new KeyboardEvent("keydown", { key: "ArrowUp", bubbles: true, cancelable: true }),
+  );
+  enter();
+  expect(onSend).not.toHaveBeenCalled();
+  recall.resolve("up");
+  await recall.promise;
+  enter();
+  expect(onSend).toHaveBeenCalledOnce();
+});

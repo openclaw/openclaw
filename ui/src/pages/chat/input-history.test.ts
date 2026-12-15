@@ -476,3 +476,33 @@ it("recovers the complete selected prompt from loaded and unloaded history", asy
   await press("ArrowDown");
   expect(state.chatMessage).toBe("Unsent draft");
 });
+
+it("returns to the mentioned draft after reconnecting past a prompt skipped offline", async () => {
+  const request = vi.fn();
+  const { state } = createNativeShowEarlierPane(request);
+  const mentions = [{ profileId: "sam", start: 4, end: 8 }];
+  state.connected = false;
+  state.currentSessionId = "saved-session";
+  state.handleChatDraftChange("Ask @Sam tomorrow", mentions);
+  state.chatMessages = [
+    { role: "user", timestamp: 1, content: "Older complete prompt" },
+    {
+      role: "user",
+      timestamp: 2,
+      content: "Excerpt",
+      __openclaw: { id: "newer", truncated: true },
+    },
+  ];
+  await state.handleChatInputHistoryKey(recallKey("ArrowUp"));
+  expect(state.chatMessage).toBe("Older complete prompt");
+  state.connected = true;
+  const caret = state.chatMessage.length;
+  await state.handleChatInputHistoryKey({
+    key: "ArrowDown",
+    selectionStart: caret,
+    selectionEnd: caret,
+  });
+  expect(state.chatMessage).toBe("Ask @Sam tomorrow");
+  expect(state.chatMentions).toEqual(mentions);
+  expect(request).not.toHaveBeenCalled();
+});

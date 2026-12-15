@@ -134,7 +134,11 @@ export function createComposerKeyDownHandler({
         if (typeof result === "string") {
           restoreHistoryCaret(target, result);
         } else {
+          state.pendingRecallRevision = revision;
           void result.then((direction) => {
+            if (state.pendingRecallRevision === revision) {
+              state.pendingRecallRevision = null;
+            }
             if (
               direction &&
               state.editRevision === revision &&
@@ -157,7 +161,7 @@ export function createComposerKeyDownHandler({
     const sendShortcutMatches = sendShortcut === "enter" || event.metaKey || event.ctrlKey;
     if (event.key === "Enter" && !event.shiftKey && sendShortcutMatches) {
       // Holding send is one action, even after the draft clears into the queue.
-      if (event.repeat) {
+      if (event.repeat || state.pendingRecallRevision === state.editRevision) {
         event.preventDefault();
         return;
       }
