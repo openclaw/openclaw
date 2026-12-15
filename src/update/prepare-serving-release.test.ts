@@ -954,8 +954,8 @@ describe("preparing the selected Git release", () => {
       const slot = path.join(prefix, "openclaw");
       await fs.writeFile(path.join(serving, "dist", "index.js"), "");
       const sibling = mockSiblingSystemdGateway({
-        entrypoint: path.join(slot, "dist", "index.js"),
-        unitPath: path.join(root, ".config/systemd/user/openclaw-gateway-sibling.service"),
+        prefix,
+        unitDir: path.join(root, ".config/systemd/user"),
       });
       sibling.live = observed === "before staging";
       const publish = updateStore.publishStaging;

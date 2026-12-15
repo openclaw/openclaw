@@ -1,37 +1,51 @@
+import path from "node:path";
 import { vi } from "vitest";
 import * as inspect from "./inspect.js";
 import * as service from "./service.js";
 
-export function mockSiblingSystemdGateway(params: { entrypoint: string; unitPath: string }) {
+export function mockSiblingSystemdGateway(params: { prefix: string; unitDir: string }) {
   const sibling = { live: true };
+  const units: Record<string, { profile: string; entrypoint: string; live: () => boolean }> = {
+    "openclaw-gateway.service": {
+      profile: "default",
+      entrypoint: path.join(params.prefix, "openclaw-launcher.mjs"),
+      live: () => true,
+    },
+    "openclaw-gateway-sibling.service": {
+      profile: "sibling",
+      entrypoint: path.join(params.prefix, "openclaw", "dist", "index.js"),
+      live: () => sibling.live,
+    },
+  };
   vi.spyOn(inspect, "listManagedOpenClawGatewayServices").mockResolvedValue({
-    services: [
-      {
-        platform: "linux",
-        label: "openclaw-gateway-sibling.service",
-        detail: "sibling profile",
-        scope: "user",
-        sourcePath: params.unitPath,
-      },
-    ],
+    services: Object.keys(units).map((label) => ({
+      platform: "linux" as const,
+      label,
+      detail: label,
+      scope: "user" as const,
+      sourcePath: path.join(params.unitDir, label),
+    })),
     errors: [],
   });
   const read = service.readGatewayServiceState;
   vi.spyOn(service, "readGatewayServiceState").mockImplementation(async (gateway, input) => {
-    if (input?.systemdReadTarget?.unitPath !== params.unitPath) {
+    const unitPath = input?.systemdReadTarget?.unitPath;
+    const unit = unitPath ? units[path.basename(unitPath)] : undefined;
+    if (!unit) {
       return await read(gateway, input);
     }
+    const { profile, entrypoint, live } = unit;
     return {
       installed: true,
       loadState: { status: "loaded" },
-      running: sibling.live,
+      running: live(),
       env: input.env ?? {},
       command: {
-        programArguments: [process.execPath, params.entrypoint, "gateway", "--port", "19789"],
-        environment: { OPENCLAW_PROFILE: "sibling" },
-        sourcePath: params.unitPath,
+        programArguments: [process.execPath, entrypoint, "gateway"],
+        environment: { OPENCLAW_PROFILE: profile },
+        sourcePath: unitPath,
       },
-      runtime: { status: sibling.live ? "running" : "stopped" },
+      runtime: { status: live() ? "running" : "stopped" },
     };
   });
   return sibling;

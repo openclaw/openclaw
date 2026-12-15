@@ -174,10 +174,7 @@ describe("update command admission with fresh state", () => {
       fixture.root = selected;
       const slot = path.join(prefix, "openclaw");
       fs.symlinkSync(selected, slot, "junction");
-      mockSiblingSystemdGateway({
-        entrypoint: path.join(slot, "dist", "index.js"),
-        unitPath: path.join(path.dirname(prefix), "openclaw-gateway-sibling.service"),
-      });
+      mockSiblingSystemdGateway({ prefix, unitDir: path.dirname(prefix) });
 
       await updateCommand({ tag: "2026.9.2", dryRun: true, json: true, restart: false });
 

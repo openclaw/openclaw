@@ -2,6 +2,10 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { assertManagedGatewayArtifactPublication } from "../cli/update-cli/update-command-service-revalidation.js";
+import {
+  findPinnedGatewayReleaseEntry,
+  gatewayServiceCommandOverlapsPhysicalInstallation,
+} from "../daemon/service-layout.js";
 import { ignoreMissingPath } from "../infra/errno.js";
 import { resolveLoadedCommitHash } from "../infra/git-commit.js";
 import { readPackageReleaseSlotSync } from "../infra/package-release-slot-path.js";
@@ -117,19 +121,28 @@ export async function captureServingRelease(params: {
   };
 }
 
+export async function assertNoLiveSlotSibling(slot: string, env: NodeJS.ProcessEnv) {
+  await assertManagedGatewayArtifactPublication({
+    roots: [slot],
+    env,
+    timeoutMs: 10_000,
+    assertCurrent: () => {},
+    updateInstallKind: "unknown",
+    shouldRestart: false,
+    inspectOverlap: async (root, command) =>
+      Boolean(
+        command &&
+        (await findPinnedGatewayReleaseEntry(command, path.join(root, "..", "releases"))),
+      ) && (await gatewayServiceCommandOverlapsPhysicalInstallation(root, command)),
+  });
+}
+
 export async function verifyServingRelease(release: ServingRelease, env?: NodeJS.ProcessEnv) {
   if (!release.selection) {
     return;
   }
   if (env) {
-    await assertManagedGatewayArtifactPublication({
-      roots: [release.selection.slot],
-      env,
-      timeoutMs: 10_000,
-      assertCurrent: () => {},
-      updateInstallKind: "unknown",
-      shouldRestart: false,
-    });
+    await assertNoLiveSlotSibling(release.selection.slot, env);
   }
   const actual = await capturePackageReleaseSlot(release.selection.slot);
   if (
