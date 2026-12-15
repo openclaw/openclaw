@@ -223,10 +223,9 @@ describe("model fallback transcript dividers", () => {
       expect(items).toEqual([
         expect.objectContaining({
           kind: "notice",
-          key: expect.stringContaining("notice:idle-handoff:"),
+          key: expect.stringContaining("notice:context-handoff:"),
           icon: "arrowLeftRight",
-          label: "Context handoff after idle",
-          handoffDetail: "Earlier messages omitted: 20 · Full history still saved",
+          label: "Earlier messages omitted: 20 · Full history still saved",
         }),
       ]);
       expect(items[0]).not.toHaveProperty("modelChange");

@@ -248,17 +248,14 @@ export function buildChatItems(
       // Every reply of the request records its view, failed attempts included.
       const handoff = readContextHandoffFact(msg);
       // A cold return of the same model has no change to relabel; its turn gets its own line.
-      if (handoff?.idle && !handoffs.has(`idle:${handoff.route}`)) {
-        handoffs.set(`idle:${handoff.route}`, handoff);
+      if (handoff?.idle && !handoffs.has("idle")) {
+        handoffs.set("idle", handoff);
         items.push({
           kind: "notice",
-          key: `notice:idle-handoff:${itemKey}`,
+          key: `notice:context-handoff:${itemKey}`,
           timestamp: rawMessageTimestamp(msg) ?? Date.now(),
           icon: "arrowLeftRight",
-          label: t("chat.systemNotice.idleHandoff"),
-          handoffDetail: t("chat.systemNotice.contextHandoffDetail", {
-            omitted: String(handoff.omitted),
-          }),
+          label: t("chat.systemNotice.contextHandoffDetail", { omitted: String(handoff.omitted) }),
           text: "",
         });
       } else if (handoff && !handoffs.has(handoff.route)) {

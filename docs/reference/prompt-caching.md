@@ -522,8 +522,8 @@ reply plus the cache lifetime), the request gets the same bounded
 model switch gets: no model call, and nothing is compacted or rewritten. The
 Gateway logs `idle return view for`. The request's replies record the view as
 an idle handoff, and the session's later turns rebuild the same prefix from
-that record, so they read the cache again. The Control UI marks that turn
-**Context handoff after idle**. A warm return, a smaller prompt, a turn that
+that record, so they read the cache again. The Control UI marks that turn with the
+number of earlier messages omitted. A warm return, a smaller prompt, a turn that
 ended waiting on tools or subagents, an operator fork, and sessions keep-warm
 never pings (such as cron runs) keep the full history. `compaction.idle: false`
 or `compaction.enabled: false` stop new idle views; a view already open stays,

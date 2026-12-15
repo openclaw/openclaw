@@ -313,6 +313,7 @@ it("declares the history rewrite only on the turn a cold return opens an idle vi
     fixture.messages.push(...extra, { role: "user", content: "Back again", timestamp: 3 });
     Object.assign(fixture.input.prepared.sessionRuntime, {
       sessionManager: { getSessionTarget: () => undefined, getBranch: () => [] },
+      transport: { effectiveExtraParams: {} },
     });
     Object.assign(fixture.input.prepared.toolCatalog.toolSearchRunPlan, {
       capabilityToolNames: new Set(),
