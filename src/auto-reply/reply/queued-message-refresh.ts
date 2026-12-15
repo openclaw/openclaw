@@ -35,14 +35,17 @@ export function bindQueuedMessageRefresh(
       !rendered && !source.summaryLine && source.prompt.endsWith(MEDIA_ONLY_USER_TEXT);
     const original = mediaOnly ? MEDIA_ONLY_USER_TEXT : rendered;
     const body = mediaOnly ? original : (source.summaryLine ?? original);
-    const offset = source.prompt.length - body.length;
-    const prefix = source.prompt.slice(0, offset);
+    const prompt = source.prompt.trim() === body ? body : source.prompt;
+    const offset = prompt.length - body.length;
+    const prefix = prompt.slice(0, offset);
     const transcript =
-      source.transcriptPrompt && normalizeInboundTextNewlines(source.transcriptPrompt);
+      source.transcriptPrompt === source.prompt
+        ? prompt
+        : source.transcriptPrompt && normalizeInboundTextNewlines(source.transcriptPrompt);
     const emptyTranscript = !rendered && transcript === prefix.trimEnd();
     if (
       !body.startsWith(original) ||
-      !source.prompt.endsWith(body) ||
+      !prompt.endsWith(body) ||
       (transcript !== undefined && !emptyTranscript && !transcript.startsWith(prefix + original))
     ) {
       return undefined;
@@ -71,7 +74,7 @@ export function bindQueuedMessageRefresh(
       };
       edited = {
         summaryLine: update(body, 0),
-        prompt: update(source.prompt, offset),
+        prompt: update(prompt, offset),
         transcriptPrompt:
           transcript === undefined
             ? undefined

@@ -500,11 +500,13 @@ function editableSteer(text: string, read: (signal: AbortSignal) => Promise<stri
   bindQueuedMessageRefresh(
     createQueueTestRun({
       prompt: text,
+      transcriptPrompt: text,
+      summaryLine: text.trim(),
       userTurnTranscriptRecorder: recorder,
       turnAdoptionLifecycle: {
         admission: "exclusive",
         onAdopted() {},
-        queuedMessage: { original: text, read },
+        queuedMessage: { original: text.trim(), read },
       },
     }),
     {},
@@ -521,8 +523,9 @@ it.each(["accepted", "declined", "stale"] as const)(
     const submission = createDeferredCore<Context["messages"]>();
     let latest = "South desk";
     await withHeldPrompt(session, held, async (queue) => {
-      await queue("North desk", {
-        userTurnTranscriptRecorder: editableSteer("North desk", async () => latest),
+      const original = "  North desk  ";
+      await queue(original, {
+        userTurnTranscriptRecorder: editableSteer(original, async () => latest),
       });
       const options = streamMocks.streamSimple.mock.calls[0]?.[2];
       expect(options?.onActiveResponse).toBeDefined();
