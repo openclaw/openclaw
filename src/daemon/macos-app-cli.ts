@@ -137,7 +137,7 @@ export async function resolveMacosAppServicePath(
   }
   if (!dirs.length) {
     const defaults = getMinimalServicePathPartsFromEnv({ platform: "darwin", env: params.env });
-    return [bin, ...defaults].join(":");
+    return [...defaults, bin].join(":");
   }
   const existing = resolveExecutableFromPathEnv("openclaw", dirs, params.env, {
     cwd: params.command.workingDirectory ?? "/",

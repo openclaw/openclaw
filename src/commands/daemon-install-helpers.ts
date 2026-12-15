@@ -665,16 +665,6 @@ export async function buildGatewayInstallPlan(params: {
     warn: params.warn,
     title: "Gateway runtime",
   });
-  const servicePathDirs = resolveDaemonServicePathDirs({
-    runtimePath,
-    argv: params.serviceCli && [
-      params.serviceCli.executable,
-      ...(params.serviceCli.entrypoint ? [params.serviceCli.entrypoint] : []),
-    ],
-    env: serviceInputEnv,
-    platform,
-    durableCliPlanned: durableCliReplacement !== undefined,
-  });
   const appBinDir =
     platform !== "darwin" || wrapperPath
       ? undefined
@@ -696,7 +686,16 @@ export async function buildGatewayInstallPlan(params: {
         ? resolveGatewayLaunchAgentLabel(serviceInputEnv.OPENCLAW_PROFILE)
         : undefined,
     platform,
-    extraPathDirs: appBinDir ? [appBinDir, ...(servicePathDirs ?? [])] : servicePathDirs,
+    extraPathDirs: resolveDaemonServicePathDirs({
+      runtimePath,
+      argv: params.serviceCli && [
+        params.serviceCli.executable,
+        ...(params.serviceCli.entrypoint ? [params.serviceCli.entrypoint] : []),
+      ],
+      env: serviceInputEnv,
+      platform,
+      durableCliPlanned: durableCliReplacement !== undefined,
+    }),
   });
 
   const { environment, environmentValueSources } = await buildGatewayInstallEnvironment({

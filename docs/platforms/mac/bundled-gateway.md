@@ -157,8 +157,8 @@ Enabling an existing service from the app preserves its saved runtime pin.
 If the pin is invalid, enabling fails with the CLI error; reinstall explicitly with
 `--runtime` or `--runtime-path` to replace the saved pin.
 Disabling it uninstalls the LaunchAgent, which removes the pin.
-When the app owns its profile's CLI launcher, new services put that launcher first
-on `PATH` so plugins can run `openclaw`. Restarting or refreshing the saved service
+New app-managed services add the profile’s CLI directory at the end of `PATH`
+so other tools keep their priority. Restarting or refreshing the saved service
 keeps any working `openclaw` command already on its `PATH`. The app adds its
 launcher only if the service cannot find the command. A temporary launcher
 keeps the app CLI on the serving build. If another `openclaw` sits beside

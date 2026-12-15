@@ -100,12 +100,18 @@ function isolateGatewayCli(
   root: string,
 ) {
   try {
-    const cli = resolveExecutableFromPathEnv("openclaw", [...existingPathParts], process.env, {
+    let cli = resolveExecutableFromPathEnv("openclaw", [...existingPathParts], process.env, {
       cwd: tryProcessCwd(),
       useCache: false,
     });
     if (!cli) {
       return undefined;
+    }
+    if (path.dirname(cli) === path.dirname(process.execPath)) {
+      const bin = path.join(resolveGatewayStateDir(process.env), "bin");
+      if (existingPathParts.has(bin)) {
+        cli = path.join(bin, "openclaw");
+      }
     }
     const configured = os.tmpdir();
     const tmp = path.isAbsolute(configured)
@@ -258,16 +264,11 @@ export function ensureOpenClawCliOnPath() {
     return;
   }
 
-  const toolDirs = [...existingPathParts, ...normalizeStringEntries(append)];
-  if (appRoot && (process.env.OPENCLAW_STATE_DIR || process.env.HOME)) {
-    const bin = path.join(resolveGatewayStateDir(process.env), "bin");
-    if (toolDirs[0] === bin) {
-      toolDirs.shift();
-      toolDirs.push(bin);
-    }
-  }
-  const first = appRoot ? prepend : normalizeStringEntries(prepend);
-  const merged = uniqueStrings([...first, ...toolDirs]).join(path.delimiter);
+  const merged = uniqueStrings([
+    ...(appRoot ? prepend : normalizeStringEntries(prepend)),
+    ...existingPathParts,
+    ...normalizeStringEntries(append),
+  ]).join(path.delimiter);
   if (merged) {
     const cliDir = appRoot && isolateGatewayCli(existingPathParts, merged, appRoot);
     process.env.PATH = cliDir ? `${cliDir}${path.delimiter}${merged}` : merged;

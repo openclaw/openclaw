@@ -2,6 +2,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
+import { isExecutableFile } from "../infra/executable-path.js";
 import { resolveIdentityPathViaExistingAncestorSync } from "../infra/path-existence.js";
 import { matchesVersionManagerPath } from "../shared/version-manager-path.js";
 
@@ -124,6 +125,15 @@ export function mergeServicePath(
       }
     }
     const position = (segment: string) => rank.get(normalizeOrderEntry(segment));
+    if (
+      appBinDir &&
+      (position(appBinDir) !== undefined ||
+        !segments.some(
+          (dir) => position(dir) !== undefined && isExecutableFile(path.join(dir, "openclaw")),
+        ))
+    ) {
+      addPath(appBinDir);
+    }
     const shared = segments
       .filter((segment) => position(segment) !== undefined)
       .toSorted((a, b) => (position(a) ?? 0) - (position(b) ?? 0));
