@@ -212,6 +212,9 @@ it.each(["unmock", "replacement"])("recovers via a root-relative %s", async (act
         ...(await importOriginal<typeof import("../helpers/promise.ts")>()),
         createDeferred: () => "replaced",
       }));
+      const explicit =
+        await vi.importMock<typeof import("../helpers/promise.ts")>("../helpers/promise.ts");
+      expect(explicit.createDeferred()).toBe("replaced");
       expect((await import("../helpers/promise.ts")).createDeferred()).toBe("replaced");
     }
     await __vitest_mocker__.resolveMocks();
