@@ -1,11 +1,11 @@
 import type { ModelAuthStatusResult } from "../api/types.ts";
 import { t } from "../i18n/index.ts";
-import { registerSidebarAttentionEnglish } from "../i18n/locales/en-sidebar-attention.ts";
+import { registerModelProviderAuthEnglish } from "../i18n/locales/en-model-provider-auth.ts";
 import { formatRelativeTimestamp } from "../lib/format.ts";
 import { modelAccountLabel } from "../lib/model-account-label.ts";
 import { listEffectiveModelAuthProviders, needsAccountReconnect } from "../lib/model-auth.ts";
 import type { SidebarAttentionItem } from "./sidebar-attention-entries.ts";
-registerSidebarAttentionEnglish();
+registerModelProviderAuthEnglish();
 
 const WARNING_WINDOW_MS = 24 * 60 * 60_000;
 

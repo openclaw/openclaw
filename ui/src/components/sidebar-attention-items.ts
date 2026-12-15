@@ -1,7 +1,7 @@
 import type { ModelAuthStatusProfile, ModelAuthStatusResult } from "../api/types.ts";
 import { routeSearch } from "../app-route-paths.ts";
 import { t } from "../i18n/index.ts";
-import { registerSidebarAttentionEnglish } from "../i18n/locales/en-sidebar-attention.ts";
+import { registerModelProviderAuthEnglish } from "../i18n/locales/en-model-provider-auth.ts";
 import { clampText, formatTimeAgo } from "../lib/format.ts";
 import { modelAccountLabel } from "../lib/model-account-label.ts";
 import {
@@ -12,7 +12,7 @@ import {
 import { accountScope } from "./sidebar-attention-dismissals.ts";
 import type { SidebarAttentionItem } from "./sidebar-attention-entries.ts";
 
-registerSidebarAttentionEnglish();
+registerModelProviderAuthEnglish();
 
 const ALERT_QUESTION_MAX_LENGTH = 1_000;
 
