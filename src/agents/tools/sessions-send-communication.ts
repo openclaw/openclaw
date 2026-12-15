@@ -537,7 +537,7 @@ export async function prepareSessionsSendCommunication(params: {
         : undefined;
     if (continuation && !ownerRequest) {
       throw new SessionCommunicationDeniedError(
-        "This worker conversation no longer has an active delegation.",
+        "This worker conversation no longer has an active delegation. Report the interruption to the owner and wait for a new direct request.",
       );
     }
     const dispatchMessage = ownerRequest ? message : (params.dispatchMessage ?? message);

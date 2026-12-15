@@ -4,6 +4,7 @@ import { assert, expect, it, vi } from "vitest";
 import { loadSessionEntry } from "../config/sessions/session-accessor.js";
 import { readSessionTranscriptRunId } from "../sessions/transcript-events.js";
 import { recordAgentProvenance } from "../state/agent-provenance.js";
+import { testInlineWorkerReply } from "./gateway.orchestrator-inline.test-support.js";
 import {
   enableProofSessionOrchestrator,
   expectProofIdle,
@@ -313,6 +314,8 @@ it("continues a delegated worker conversation after the owner turn finishes", as
   expect(entry?.parentSessionKey).toBeUndefined();
   expect(entry?.permissionMode).toBe("read-only");
 }, 60000);
+
+testInlineWorkerReply("research", "loses history access before completion", true);
 
 it("lets only a direct owner turn create a top-level worker as the user and exchange messages", async ({
   signal,
