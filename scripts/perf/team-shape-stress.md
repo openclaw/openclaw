@@ -503,7 +503,7 @@ do not consume this jitter allowance; sustained sender under-rate invalidates th
 This opt-in scenario extends the same controller with real Gateway processes,
 throwaway Git workspaces, input receipts, metadata churn, and three restart legs
 (managed intent plus SIGTERM, raw SIGTERM, and deliberately injected SIGKILL).
-It is never run automatically by CI.
+It is never run automatically by CI. The source controller binds the selected\ncandidate\'s built native process owner for the campaign and releases that binding\non exit; it does not run a source-loader hook inside the native ownership process.
 
 Every workload session is created through `sessions.create`; the controller waits
 for the returned key before sending turns or starting metadata churn, matching the

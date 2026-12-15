@@ -9,6 +9,9 @@ import { parseArgs } from "node:util";
 import { isGatewayProtocolResponseError } from "../../packages/gateway-client/src/protocol-request.ts";
 import { GATEWAY_STARTUP_ADMISSION_WAIT_MS } from "../../packages/gateway-protocol/src/startup-unavailable.ts";
 import { isRecord } from "../../packages/normalization-core/src/record-coerce.ts";
+import { runtimeProcessEntrypoints } from "../../src/infra/runtime-process-entrypoints.ts";
+import { resolveRuntimeWorkerUrl } from "../../src/infra/runtime-worker-url.ts";
+import { bindInheritedNativeProcessOwner } from "../../src/process/supervisor/inherited-process-lineage.ts";
 import { connectRestartClient } from "../../test/gateway-restart.test-support.ts";
 import { createOpenClawTestInstance } from "../../test/helpers/openclaw-test-instance.ts";
 import { BASE_GATEWAY_BENCH_CONFIG } from "../lib/gateway-bench-runtime.ts";
@@ -70,6 +73,17 @@ export async function runRestartStress(argv: string[]) {
       "Build the isolated candidate first; dist/entry.js is required (see team-shape-stress.md)",
     );
   });
+  const nativeOwner = resolveRuntimeWorkerUrl({
+    ...runtimeProcessEntrypoints.serviceChildGroupAnchor,
+    root: candidate,
+  });
+  using processOwner = {
+    entrypoint: nativeOwner,
+    [Symbol.dispose]: bindInheritedNativeProcessOwner(nativeOwner.href),
+  };
+  if (!(await stat(processOwner.entrypoint)).isFile()) {
+    throw new Error("Built native process owner must be a regular file");
+  }
   await mkdir(output, { mode: 0o700 });
   const revision = execFileSync("git", ["rev-parse", "HEAD"], {
     cwd: candidate,
@@ -277,6 +291,20 @@ export async function runRestartStress(argv: string[]) {
         errors.push(`audit evidence ${stage}/${name}: ${message}`);
       }
     };
+    const metricsProbe = probe("metrics", async () => {
+      const response = await fetch(`http://127.0.0.1:${instance.port}/api/diagnostics/prometheus`, {
+        headers: { authorization: `Bearer ${instance.gatewayToken}` },
+        signal: AbortSignal.any([abort.signal, AbortSignal.timeout(10_000)]),
+      });
+      if (!response.ok) {
+        throw new Error(`Audit metrics scrape returned HTTP ${response.status}`);
+      }
+      sample.metrics = (await response.text())
+        .split("\n")
+        .filter((line) =>
+          /^openclaw_(audit_|diagnostic_async_queue_|telemetry_exporter_)/u.test(line),
+        );
+    });
     await probe("health", async () => {
       const began = performance.now();
       await client!.request("health", {});
@@ -299,20 +327,7 @@ export async function runRestartStress(argv: string[]) {
         executions.push(await client!.request("audit.run.inspect", { runId }));
       });
     }
-    await probe("metrics", async () => {
-      const response = await fetch(`http://127.0.0.1:${instance.port}/api/diagnostics/prometheus`, {
-        headers: { authorization: `Bearer ${instance.gatewayToken}` },
-        signal: AbortSignal.any([abort.signal, AbortSignal.timeout(10_000)]),
-      });
-      if (!response.ok) {
-        throw new Error(`Audit metrics scrape returned HTTP ${response.status}`);
-      }
-      sample.metrics = (await response.text())
-        .split("\n")
-        .filter((line) =>
-          /^openclaw_(audit_|diagnostic_async_queue_|telemetry_exporter_)/u.test(line),
-        );
-    });
+    await metricsProbe;
     sample.completedAt = Date.now();
   };
   const tracked = new Set<object>();
