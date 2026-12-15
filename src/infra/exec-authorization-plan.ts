@@ -496,16 +496,21 @@ function parseLiteralCd(step: CommandStep): DirectoryEffect {
   if (/^\.(?:\/+\.)*\/*$/u.test(target) && !/[$`]/u.test(step.text)) {
     return "unchanged";
   }
-  // Relative and home paths depend on live shell state.
   if (
-    !path.posix.isAbsolute(target) ||
     !/^cd(?:[ \t]+-[LP]+)*(?:[ \t]+--)?[ \t]+(?:'[^']*'|"[^"$`\\]*"|[a-zA-Z0-9_./-]+)$/u.test(
       step.text.trim(),
-    ) ||
+    )
+  ) {
+    return "unknown";
+  }
+  // A plain builtin failure keeps the input directory even when the
+  // successful destination depends on live shell state.
+  if (
+    !path.posix.isAbsolute(target) ||
     target.split("/").includes("..") ||
     target.startsWith("//")
   ) {
-    return "unknown";
+    return { destination: null };
   }
   return { destination: path.posix.resolve(target) };
 }
@@ -528,7 +533,7 @@ async function resolveCdDirectory(
   return physical === normalized || physical === context.cwd ? physical : null;
 }
 
-type DirectoryEffect = "unchanged" | { destination: string } | "unknown";
+type DirectoryEffect = "unchanged" | { destination: string | null } | "unknown";
 
 function directoryEffect(
   candidate: ExecAuthorizationCandidate,
@@ -619,7 +624,10 @@ export async function applyDirectoryContext(
         continue;
       }
       if (typeof effect === "object" && group.candidates.length === 1) {
-        passed = await resolveCdDirectory(effect.destination, context);
+        passed =
+          effect.destination === null
+            ? null
+            : await resolveCdDirectory(effect.destination, context);
       } else {
         passed = null;
         failed = null;

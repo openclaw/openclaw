@@ -1,4 +1,5 @@
 import { spawnSync } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import { realpathSync } from "node:fs";
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -76,6 +77,7 @@ it.each(readers)(
 
 it.skipIf(process.platform === "win32").each([
   ["command true && /bin/pwd", "allowlist", 0],
+  ["cd ./missing-subdir || /bin/pwd", "safeBuiltins", 0],
   ["cd /dev/null || ! /bin/pwd", "safeBuiltins", 1],
 ] as const)("runs a saved v1 directory grant with %s", async (command, firstMatch, status) => {
   // Frozen pre-change record for /bin/pwd without arguments in /tmp.
@@ -104,7 +106,7 @@ it.skipIf(process.platform === "win32").each([
   openOpenClawStateDatabase();
   const saved = await loadExecApprovalsReadOnlyAsync();
   const result = await evaluateShellAllowlistWithAuthorization({
-    command,
+    command: command.replace("missing-subdir", () => `missing-${randomUUID()}`),
     cwd: "/tmp",
     env: { PATH: "/bin" },
     enforceDirectoryAtLaunch: true,
