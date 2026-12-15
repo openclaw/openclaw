@@ -1,4 +1,3 @@
-import { sanitizeInlineImageBase64 } from "@openclaw/media-core/inline-image-data-url";
 import { parseStrictNonNegativeInteger } from "@openclaw/normalization-core/number-coercion";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { resolveSessionStableReplyMode } from "../../auto-reply/reply/session-stable-reply-mode.js";
@@ -17,6 +16,7 @@ import { assertAgentRunLifecycleGenerationCurrent } from "../../infra/agent-even
 import { resolveAgentExplicitRecipientSession } from "../../infra/outbound/agent-delivery.js";
 import { buildOutboundSessionContext } from "../../infra/outbound/session-context.js";
 import { labelRuntimeContextText } from "../../llm/types.js";
+import { sniffMimeFromBase64 } from "../../media/sniff-mime-from-base64.js";
 import { resolvePluginMetadataSnapshotAsync } from "../../plugins/plugin-metadata-snapshot.js";
 import {
   classifySessionKeyShape,
@@ -75,6 +75,18 @@ export type PreparedAgentCommandRuntimeContext = Readonly<{
   freshChild?: boolean;
 }>;
 
+async function hasValidInlineImages(images: AgentCommandOpts["images"]): Promise<boolean> {
+  if (!images?.length) {
+    return false;
+  }
+  for (const { data, mimeType } of images) {
+    if (!mimeType.startsWith("image/") || (await sniffMimeFromBase64(data)) !== mimeType) {
+      return false;
+    }
+  }
+  return true;
+}
+
 export async function prepareAgentCommandExecution(
   opts: AgentCommandOpts,
   runtime: RuntimeEnv,
@@ -87,17 +99,8 @@ export async function prepareAgentCommandExecution(
   } = opts;
   const isRawModelRun = opts.modelRun === true || opts.promptMode === "none";
   const message = opts.message ?? "";
-  if (!message.trim()) {
-    const images = opts.images;
-    if (
-      !images?.length ||
-      !images.every(
-        ({ data, mimeType }) =>
-          sanitizeInlineImageBase64({ base64: data, mimeType })?.mimeType === mimeType,
-      )
-    ) {
-      throw new Error("Message (--message) is required");
-    }
+  if (!message.trim() && !(await hasValidInlineImages(opts.images))) {
+    throw new Error("Message (--message) is required");
   }
   const rawExplicitSessionKey = opts.sessionKey?.trim();
   const requestedSessionId = opts.sessionId?.trim() || undefined;

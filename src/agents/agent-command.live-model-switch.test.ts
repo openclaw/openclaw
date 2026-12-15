@@ -1717,13 +1717,18 @@ describe("agentCommand – LiveSessionModelSwitchError retry", () => {
     },
   );
 
-  it("forwards a captionless image without inventing prompt text", async () => {
+  it("forwards captionless images without inventing prompt text", async () => {
     setupSuccessfulAttempt();
     const images = [
       {
         type: "image" as const,
         mimeType: "image/png",
         data: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=",
+      },
+      {
+        type: "image" as const,
+        mimeType: "image/tiff",
+        data: "SUkqAAgAAAAJAAABBAABAAAAAQAAAAEBBAABAAAAAQAAAAIBAwABAAAACAAAAAMBAwABAAAAAQAAAAYBAwABAAAAAQAAABEBBAABAAAAegAAABUBAwABAAAAAQAAABYBBAABAAAAAQAAABcBBAABAAAAAQAAAAAAAAAA",
       },
     ];
 
