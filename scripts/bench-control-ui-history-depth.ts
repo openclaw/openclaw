@@ -33,6 +33,10 @@ const { values } = parseArgs({
   options: {
     "bundle-dir": { type: "string", default: "dist/control-ui" },
     "compare-bundle-dir": { type: "string" },
+    control: { type: "boolean", default: false },
+    "retained-heap": { type: "boolean", default: false },
+    "reply-delay-ms": { type: "string", default: "0" },
+    gesture: { type: "string" },
     pairs: { type: "string", default: "1" },
     messages: { type: "string", default: "30000" },
     pages: { type: "string", default: "0" },
@@ -52,13 +56,22 @@ const { values } = parseArgs({
 });
 if (values.help) {
   console.log(
-    "Usage: node --import ./scripts/tsx.mjs scripts/bench-control-ui-history-depth.ts [--bundle-dir <built UI>] [--compare-bundle-dir <head UI> --pairs N] [--messages 30000] [--pages N] [--skills N] [--other-sessions N --inject-interval-ms 1000] [--cpu-throttle 4] [--profile-pages 1,20] [--output <dir>]",
+    "Usage: node --import ./scripts/tsx.mjs scripts/bench-control-ui-history-depth.ts [--bundle-dir <built UI>] [--compare-bundle-dir <head UI> --pairs N --control] [--messages 30000] [--pages N] [--gesture wheel|read|fling|reverse] [--reply-delay-ms N] [--retained-heap] [--skills N] [--other-sessions N --inject-interval-ms 1000] [--cpu-throttle 4] [--profile-pages 1,20] [--output <dir>]",
   );
   process.exit(0);
 }
 const integer = (flag: keyof typeof values, min: number, max: number) =>
   parseBenchmarkInteger(String(values[flag]), `--${flag}`, min, max);
+if (
+  values.gesture !== undefined &&
+  !["wheel", "read", "fling", "reverse"].includes(values.gesture)
+) {
+  throw new Error("Expected --gesture wheel, read, fling or reverse");
+}
 const options = {
+  retainedHeap: values["retained-heap"],
+  replyDelayMs: integer("reply-delay-ms", 0, 10_000),
+  gesture: values.gesture,
   pairs: integer("pairs", 1, 100),
   messages: integer("messages", 10, 1_000_000),
   pages: integer("pages", 0, 10_000),
@@ -83,6 +96,7 @@ const bundles = [
     label: values["compare-bundle-dir"] ? "base" : "bundle",
     dir: path.resolve(values["bundle-dir"]),
   },
+  ...(values.control ? [{ label: "control", dir: path.resolve(values["bundle-dir"]) }] : []),
   ...(values["compare-bundle-dir"]
     ? [{ label: "head", dir: path.resolve(values["compare-bundle-dir"]) }]
     : []),
@@ -107,22 +121,29 @@ type BenchPane = HTMLElement & {
   state?: { chatMessages: unknown[] };
 };
 type ProbeResult = {
+  wheelAtMs: number | null;
+  settledMs: number | null;
   before: number;
   after: number;
   wheels: number;
   wheelToChangeMs: number | null;
   wheelToIdleMs: number | null;
+  wheelToStableLineMs: number | null;
+  anchorBefore: number | null;
+  anchorAfter: number | null;
+  frames: number;
   longTasks: { count: number; totalMs: number; maxMs: number };
   renderedRows: number;
 };
 type ProbeWindow = typeof window & {
   historyDepthProbe: {
     arm: () => void;
-    state: () => { started: boolean; idle: boolean };
+    state: () => { started: boolean; changed: boolean; idle: boolean };
     result: () => ProbeResult;
   };
 };
 type HistoryRpc = {
+  limit?: number;
   method: string;
   sentAt: number;
   receivedAt?: number;
@@ -249,6 +270,7 @@ function trackHistoryRpc(page: Page) {
         return;
       }
       const record: HistoryRpc = {
+        limit: typeof history.limit === "number" ? history.limit : undefined,
         method: String(frame.method),
         sentAt: Date.now(),
         cursor: typeof history.cursor === "string",
@@ -303,17 +325,56 @@ async function waitForHistoryQuiet(page: Page, inFlight: () => number, settleMs:
 }
 
 async function installProbe(page: Page) {
-  await page.evaluate(() => {
+  await page.evaluate((gesture) => {
+    const read = gesture === "read";
     const pane = document.querySelector<BenchPane>(
       "openclaw-chat-pane.chat-pane-cache__pane--active:not([inert])",
     )!;
     const longTasks: Array<{ start: number; end: number }> = [];
+    const thread = pane.querySelector<HTMLElement>(".chat-thread")!;
+    const lines = () => {
+      const visible = new Map<string, number>();
+      if (!gesture) {
+        return visible;
+      }
+      const bounds = thread.getBoundingClientRect();
+      for (const bubble of thread.querySelectorAll<HTMLElement>("[data-entry-id]")) {
+        if (bubble.closest("[data-prepared-row]")) {
+          continue;
+        }
+        const text = bubble.querySelector(".chat-text");
+        if (!text || !text.checkVisibility({ opacityProperty: true, visibilityProperty: true })) {
+          continue;
+        }
+        const range = document.createRange();
+        range.selectNodeContents(text);
+        for (const [index, rect] of Array.from(range.getClientRects()).entries()) {
+          if (
+            rect.height > 32 ||
+            rect.width < 8 ||
+            rect.top < bounds.top ||
+            rect.bottom > bounds.bottom
+          ) {
+            continue;
+          }
+          if (text.contains(document.elementFromPoint(rect.x + 4, rect.y + rect.height / 2))) {
+            visible.set(`${bubble.dataset.entryId}:${index}`, rect.top - bounds.top);
+          }
+        }
+      }
+      return visible;
+    };
     new PerformanceObserver((list) => {
       for (const entry of list.getEntries()) {
         longTasks.push({ start: entry.startTime, end: entry.startTime + entry.duration });
       }
     }).observe({ type: "longtask", buffered: true });
     type Sample = {
+      frames: number;
+      anchor?: [string, number];
+      after?: number;
+      older?: Set<string>;
+      stable?: { key: string; top: number; since: number; confirmed: boolean };
       first: unknown;
       before: number;
       wheels: number;
@@ -340,6 +401,7 @@ async function installProbe(page: Page) {
     (window as ProbeWindow).historyDepthProbe = {
       arm() {
         const sample: Sample = {
+          frames: 0,
           first: pane.state!.chatMessages[0],
           before: pane.state!.chatMessages.length,
           wheels: 0,
@@ -347,16 +409,58 @@ async function installProbe(page: Page) {
         current = sample;
         let quietFrames = 0;
         const tick = () => {
+          if (sample !== current) {
+            return;
+          }
           const now = performance.now();
+          if (sample.wheelAt === undefined) {
+            requestAnimationFrame(tick);
+            return;
+          }
+          sample.frames += 1;
+          const positions = lines();
           if (sample.changeAt === undefined && pane.state!.chatMessages[0] !== sample.first) {
             sample.changeAt = now;
+            if (gesture) {
+              const messages = pane.state!.chatMessages;
+              sample.older = new Set(
+                messages.slice(0, messages.length - sample.before).flatMap((message) => {
+                  const id = (message as { __openclaw?: { id?: string } })["__openclaw"]?.id;
+                  return id ? [id] : [];
+                }),
+              );
+            }
+          }
+          if (sample.changeAt === undefined && thread.scrollTop < 1 && positions.size) {
+            sample.anchor = positions.entries().next().value;
+          }
+          const prior = sample.stable;
+          if (prior && Math.abs((positions.get(prior.key) ?? Infinity) - prior.top) < 1) {
+            prior.confirmed = true;
+          } else if (sample.older) {
+            const older = sample.older;
+            const line = [...positions].find(([key]) =>
+              older.has(key.slice(0, key.lastIndexOf(":"))),
+            );
+            sample.stable = line
+              ? { key: line[0], top: line[1], since: now, confirmed: false }
+              : undefined;
           }
           if (sample.changeAt !== undefined) {
+            if (sample.anchor && sample.after === undefined) {
+              sample.after = positions.get(sample.anchor[0]);
+            }
             quietFrames =
-              !pane.loadingOlder && pane.historyIntentTimer === null ? quietFrames + 1 : 0;
-            if (quietFrames >= 2) {
+              !pane.loadingOlder &&
+              pane.historyIntentTimer === null &&
+              (!read || sample.stable?.confirmed || now - sample.changeAt > 1000)
+                ? quietFrames + 1
+                : 0;
+            if (quietFrames >= 2 && sample.idleAt === undefined) {
               sample.idleAt = now;
-              return;
+              if (!gesture) {
+                return;
+              }
             }
           }
           requestAnimationFrame(tick);
@@ -365,23 +469,40 @@ async function installProbe(page: Page) {
       },
       state: () => ({
         started: current !== undefined && started(current),
+        changed: current?.changeAt !== undefined,
         idle: current?.idleAt !== undefined,
       }),
       result() {
         const sample = current!;
+        current = undefined;
         const start = sample.wheelAt ?? Infinity;
         const end = performance.now();
+        const positions = lines();
         const durations = longTasks
           .filter((task) => task.end >= start && task.start <= end)
           .map((task) => task.end - task.start);
         const elapsed = (at: number | undefined) =>
           at !== undefined && sample.wheelAt !== undefined ? at - sample.wheelAt : null;
         return {
+          wheelAtMs: sample.wheelAt === undefined ? null : performance.timeOrigin + sample.wheelAt,
+          settledMs: elapsed(end),
           before: sample.before,
           after: pane.state!.chatMessages.length,
           wheels: sample.wheels,
           wheelToChangeMs: elapsed(sample.changeAt),
           wheelToIdleMs: elapsed(sample.idleAt),
+          wheelToStableLineMs:
+            sample.stable?.confirmed &&
+            Math.abs((positions.get(sample.stable.key) ?? Infinity) - sample.stable.top) < 1
+              ? elapsed(sample.stable.since)
+              : null,
+          anchorBefore: sample.anchor?.[1] ?? null,
+          anchorAfter: read
+            ? (sample.after ?? null)
+            : sample.anchor
+              ? (positions.get(sample.anchor[0]) ?? null)
+              : null,
+          frames: sample.frames,
           longTasks: {
             count: durations.length,
             totalMs: durations.reduce((sum, value) => sum + value, 0),
@@ -391,7 +512,7 @@ async function installProbe(page: Page) {
         };
       },
     };
-  });
+  }, options.gesture);
 }
 
 async function startProfiler(page: Page) {
@@ -408,6 +529,7 @@ async function startProfiler(page: Page) {
 }
 
 type PageRecord = ProbeResult & {
+  retainedMb?: number;
   page: number;
   profiled: boolean;
   scriptMs: number | null;
@@ -451,6 +573,31 @@ async function runSample(params: {
       ),
     );
     const rpc = trackHistoryRpc(page);
+    if (options.replyDelayMs) {
+      await page.routeWebSocket(/.*/, (socket) => {
+        const server = socket.connectToServer();
+        const pending = new Set<string>();
+        socket.onMessage((data) => {
+          const frame = JSON.parse(data.toString()) as {
+            id?: string;
+            method?: string;
+            params?: { cursor?: string };
+          };
+          if (frame.id && frame.method === "chat.history" && frame.params?.cursor) {
+            pending.add(frame.id);
+          }
+          server.send(data);
+        });
+        server.onMessage((data) => {
+          const { id } = JSON.parse(data.toString()) as { id?: string };
+          if (id && pending.delete(id)) {
+            setTimeout(() => socket.send(data), options.replyDelayMs);
+          } else {
+            socket.send(data);
+          }
+        });
+      });
+    }
     const bootStarted = Date.now();
     await page.goto(url.toString());
     const login = page.getByRole("link", { name: "Log in", exact: true });
@@ -508,6 +655,13 @@ async function runSample(params: {
       let started = false;
       for (let attempt = 0; attempt < wheelAttempts && !started; attempt += 1) {
         await page.mouse.wheel(0, wheelDeltaY);
+        if (
+          index === 1 &&
+          attempt === 0 &&
+          (options.gesture === "reverse" || options.gesture === "fling")
+        ) {
+          await page.mouse.wheel(0, options.gesture === "reverse" ? 480 : wheelDeltaY);
+        }
         started = await page
           .waitForFunction(() => (window as ProbeWindow).historyDepthProbe.state().started, null, {
             timeout: wheelAttemptTimeoutMs,
@@ -518,6 +672,14 @@ async function runSample(params: {
           );
       }
       if (started) {
+        if (options.gesture === "read") {
+          await page.waitForFunction(
+            () => (window as ProbeWindow).historyDepthProbe.state().changed,
+            null,
+            { timeout: pageTimeoutMs },
+          );
+          await page.mouse.wheel(0, -360);
+        }
         await page.waitForFunction(
           () => (window as ProbeWindow).historyDepthProbe.state().idle,
           null,
@@ -529,7 +691,13 @@ async function runSample(params: {
       const { metrics } = await measurement.stop();
       const endedAt = Date.now();
       const probe = await page.evaluate(() => (window as ProbeWindow).historyDepthProbe.result());
+      if (options.retainedHeap) {
+        await throttle.send("HeapProfiler.collectGarbage");
+      }
       const record: PageRecord = {
+        retainedMb: options.retainedHeap
+          ? (await throttle.send("Runtime.getHeapUsage")).usedSize / 1024 / 1024
+          : undefined,
         page: index,
         profiled,
         ...probe,
@@ -567,7 +735,7 @@ async function runSample(params: {
       console.log(
         `[history-depth] ${bundle.label} page ${index}: ${probe.before} -> ${probe.after} messages, wheel->change ${probe.wheelToChangeMs?.toFixed(0) ?? "n/a"} ms, script ${metrics.scriptMs?.toFixed(0) ?? "n/a"} ms${profiled ? " (profiled)" : ""}`,
       );
-      if (!started) {
+      if (!started || probe.after <= probe.before) {
         stalled = true;
         break;
       }
