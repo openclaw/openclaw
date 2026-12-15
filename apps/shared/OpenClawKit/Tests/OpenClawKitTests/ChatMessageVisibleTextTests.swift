@@ -33,6 +33,22 @@ private func thinkingContent(_ thinking: String) -> OpenClawChatMessageContent {
 
 @Suite("ChatMessageVisibleText")
 struct ChatMessageVisibleTextTests {
+    @Test func `assistant citation controls`() {
+        let marker = "\u{E200}cite\u{E202}turn1view0\u{E202}turn1view1\u{E201}"
+        let link = "[Source](https://example.org/guide)"
+        let raw = "Answer. \(marker)\n\n\(link)"
+        let assistant = OpenClawChatMessage(role: "assistant", content: [textContent(raw)], timestamp: 1)
+        let user = OpenClawChatMessage(role: "user", content: [textContent(raw)], timestamp: 2)
+        let controls = OpenClawChatMessage(role: "assistant", content: [textContent(marker)], timestamp: 3)
+
+        #expect(ChatMessageVisibleText.copyText(in: assistant) == "Answer.\n\n\(link)")
+        #expect(ChatMessageVisibleText.copyText(in: user) == raw)
+        #expect(!ChatMessageVisibleText.hasVisibleText(in: controls))
+        #expect(AssistantTextParser.visibility(in: marker) == .empty)
+        #expect(AssistantTextParser.visibility(in: "<think>Notes</think>\(marker)") == .thinking)
+        #expect(AssistantTextParser.visibleSegments(from: "A \(marker)B").map(\.text) == ["A B"])
+    }
+
     @Test func `assistant visible text skips non text blocks`() {
         let message = OpenClawChatMessage(
             role: "assistant",
