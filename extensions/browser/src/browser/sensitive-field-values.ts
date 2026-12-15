@@ -474,7 +474,13 @@ export async function redactSensitiveAXNodeValues(
   redactAXLabels(nodes, sensitive);
 }
 
-type LabelFragment = { depth: number; text: string; mask: () => void; first: number };
+type LabelFragment = {
+  depth: number;
+  text: string;
+  mask: () => void;
+  first: number;
+  children?: LabelFragment[];
+};
 type LabelScope = { depth: number; fragments: LabelFragment[] };
 
 export class SnapshotLabelFragments {
@@ -502,9 +508,10 @@ export class SnapshotLabelFragments {
   add(depth: number, text: string, mask: () => void) {
     const { fragments } = this.scopes.at(-1)!;
     const parent = this.ancestors.at(-1);
-    const first =
-      parent?.text === text && parent === fragments.at(-1) ? parent.first : fragments.length;
-    const fragment = { depth, text, mask, first };
+    const fragment: LabelFragment = { depth, text, mask, first: fragments.length };
+    if (parent && fragments[parent.first] === parent) {
+      (parent.children ??= []).push(fragment);
+    }
     fragments.push(fragment);
     this.ancestors.push(fragment);
   }
@@ -514,6 +521,19 @@ export class SnapshotLabelFragments {
       const { fragments } = this.scopes.pop()!;
       if (fragments.length < 2) {
         continue;
+      }
+      for (const { children, text, first } of fragments) {
+        if (
+          children &&
+          normalizeSnapshotText(children.map((child) => child.text).join("")).replaceAll(
+            " ",
+            "",
+          ) === normalizeSnapshotText(text).replaceAll(" ", "")
+        ) {
+          for (const child of children) {
+            child.first = first;
+          }
+        }
       }
       const distinct = fragments.filter((fragment, i) => fragment.first === i);
       const matched = new Set<number>();

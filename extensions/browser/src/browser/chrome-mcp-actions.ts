@@ -19,7 +19,7 @@ import {
 } from "./chrome-mcp-contracts.js";
 import { extractJsonMessage, extractSnapshot } from "./chrome-mcp-result.js";
 import {
-  ChromeMcpFieldInspectionTimeout,
+  ChromeMcpInspectionTimeout,
   callTargetTool,
   getChromeMcpRoutingState,
   resolveChromeMcpSnapshotRef,
@@ -95,7 +95,7 @@ async function redactChromeMcpSensitiveFieldValues(
               args: [documentUid, ...uids],
               waitForStableDom: false,
             },
-            { signal, timeoutMs: remaining, optionalFieldInspection: true },
+            { signal, timeoutMs: remaining, preserveSessionOnTimeout: true },
           ),
         );
         if (Array.isArray(result)) {
@@ -106,7 +106,7 @@ async function redactChromeMcpSensitiveFieldValues(
         if (target.session.transport.pid === null) {
           throw error;
         }
-        if (error instanceof ChromeMcpFieldInspectionTimeout) {
+        if (error instanceof ChromeMcpInspectionTimeout) {
           return uids.map(() => null);
         }
       }

@@ -1497,7 +1497,7 @@ function buttonDocument(suffix = "", name?: string): ChromeMcpSnapshotNode {
 describe("Chrome MCP snapshot identity and lifetime", () => {
   installChromeMcpSessionTestHooks();
 
-  it.each(["field", "child URL"])(
+  it.each(["field", "child URL", "final URL"])(
     "preserves sibling refs on a %s inspection timeout",
     async (timeout) => {
       const clicks: unknown[] = [];
@@ -1511,7 +1511,7 @@ describe("Chrome MCP snapshot identity and lifetime", () => {
             ),
           evaluate_script: (call) => {
             if (call.arguments?.pageId === 2) {
-              if (timeout === "child URL" && !call.arguments.args) {
+              if (timeout !== "field" && !call.arguments.args) {
                 return textResult(JSON.stringify("https://page-2.example"));
               }
               throw new SdkError(SdkErrorCode.RequestTimeout, "Request timed out");
@@ -1530,7 +1530,7 @@ describe("Chrome MCP snapshot identity and lifetime", () => {
       const close = vi.spyOn(session.client, "close");
       const sibling = targets[0]!;
       const ref = (await takeChromeMcpSnapshot(sibling)).children![0]!.id!;
-      if (timeout === "child URL") {
+      if (timeout !== "field") {
         await expect(
           takeChromeMcpSnapshot({
             ...targets[1]!,

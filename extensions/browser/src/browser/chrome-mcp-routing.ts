@@ -122,9 +122,9 @@ export function resolveChromeMcpSnapshotRef(
   return resolved;
 }
 
-type RoutedCallOptions = ChromeMcpCallOptions & { optionalFieldInspection?: true };
+type RoutedCallOptions = ChromeMcpCallOptions & { preserveSessionOnTimeout?: true };
 
-export class ChromeMcpFieldInspectionTimeout extends Error {}
+export class ChromeMcpInspectionTimeout extends Error {}
 
 async function callTool(
   profileName: string,
@@ -154,13 +154,16 @@ async function callTool(
     const timedOut = timeoutMs && err instanceof SdkError && err.code === MCP_REQUEST_TIMEOUT_CODE;
     if (
       timedOut &&
-      options.optionalFieldInspection &&
+      options.preserveSessionOnTimeout &&
       !signal?.aborted &&
       lease.session.transport.pid !== null
     ) {
-      throw new ChromeMcpFieldInspectionTimeout("Browser field inspection timed out.", {
-        cause: err,
-      });
+      throw new ChromeMcpInspectionTimeout(
+        "Browser document inspection timed out. Retry the request.",
+        {
+          cause: err,
+        },
+      );
     }
     if (!lease.temporary && lease.owner.isCurrent(lease.session)) {
       await lease.owner.close(lease.session);
@@ -363,13 +366,11 @@ export async function withChromeMcpTarget<T>(
                     ...(uid ? { args: [uid] } : {}),
                     waitForStableDom: false,
                   },
-                  remaining === undefined
-                    ? undefined
-                    : {
-                        signal: params.signal,
-                        timeoutMs: remaining,
-                        optionalFieldInspection: true,
-                      },
+                  {
+                    signal: params.signal,
+                    timeoutMs: remaining ?? params.timeoutMs,
+                    preserveSessionOnTimeout: true,
+                  },
                 ),
               )
             : observedUrl;

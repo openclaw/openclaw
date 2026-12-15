@@ -393,6 +393,8 @@ describe.runIf(process.env.OPENCLAW_BROWSER_SNAPSHOT_E2E === "1")(
           <a href="/help"><img alt="Alpha"><img alt="BetaGamma"></a>
           <section aria-label="Account 123456"><p>Region content</p></section>
           <h2>Unrelated heading</h2>
+          <input type="password" value="AlphaBetaGammaDelta">
+          <h2 aria-label="Records"><span role="group" aria-label="AlphaBeta"><strong>Alpha</strong><em>Beta</em></span><span role="group" aria-label="GammaDelta"><strong>Gamma</strong><em>Delta</em></span></h2>
           <input type="password" value="RedRedBlueSky">
           <h2 aria-label="Weather"><img alt="Red"><strong><img alt="Red"></strong><span role="group" aria-label="Blue"><strong>Blue</strong></span><img alt="Sky"></h2>
           <input type="password" value="OfficeMaple">
@@ -487,7 +489,7 @@ describe.runIf(process.env.OPENCLAW_BROWSER_SNAPSHOT_E2E === "1")(
             for (const [format, snapshot] of Object.entries(snapshots)) {
               const output = JSON.stringify(snapshot);
               expect(output, `${state} ${format}`).not.toMatch(
-                /SECRET-|Alpha|Beta|Gamma|ShortKey|LongTail|123 456|Red|Blue|Sun|Sky/,
+                /SECRET-|Alpha|Beta|Gamma|Delta|ShortKey|LongTail|123 456|Red|Blue|Sun|Sky/,
               );
               expect(output.replace(/[\u200b\u00ad]/g, ""), format).not.toContain("765432");
               expect(output, format).toContain("visible@example.test");
