@@ -443,7 +443,12 @@ describe("models.authStatus", () => {
         }),
       },
       usageStats: {
-        "openai:default": { lastUsed: 42, disabledUntil: 43, disabledReason: "auth_permanent" },
+        "openai:default": {
+          lastUsed: 41,
+          lastInheritedUse: 42,
+          disabledUntil: 43,
+          disabledReason: "auth_permanent",
+        },
       },
     });
     mocks.buildAuthHealthSummary.mockReturnValue(createOpenAiCodexOauthHealthSummary());

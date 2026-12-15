@@ -576,7 +576,10 @@ export const modelsAuthStatusHandlers: GatewayRequestHandlers = {
           profiles: prov.profiles.map((prof) => {
             const metadata = resolveAuthProfileMetadata({ cfg, store, profileId: prof.profileId });
             const usageStats = readAuthProfileUsageStats(store, prof.profileId);
-            const lastUsedAt = usageStats?.lastUsed;
+            const lastUsedAt = Math.max(
+              usageStats?.lastUsed ?? 0,
+              usageStats?.lastInheritedUse ?? 0,
+            );
             const blockedActive = isActiveUnusableWindow(usageStats?.blockedUntil, now);
             const blockedUntil = blockedActive ? usageStats?.blockedUntil : undefined;
             const blockedModel =

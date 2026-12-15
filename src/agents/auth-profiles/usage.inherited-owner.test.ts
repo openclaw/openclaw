@@ -623,6 +623,7 @@ describe("inherited auth-profile usage persistence", () => {
     expect(persistedMain?.lastGood?.openai).toBe(BACKUP_ID);
     expect(persistedMain?.usageStats?.[PRIMARY_ID]).toMatchObject({
       lastUsed,
+      lastInheritedUse: expect.any(Number),
       errorCount: 0,
     });
     for (const field of [
