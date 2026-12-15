@@ -160,6 +160,7 @@ type SessionsSendDeliveryParams = {
   sessionKey: string;
   sessionStoreTarget: Pick<GatewaySessionStoreTarget, "agentId" | "canonicalKey" | "storePath">;
   allowActiveRunQueueDelivery?: boolean;
+  ownerRequest?: boolean;
   expectedSessionId?: string;
   preparedTargetSessionId?: string;
   retainAcceptance?: boolean;
@@ -228,8 +229,13 @@ export async function trySessionsSendActiveRunDelivery(
     ) {
       throw new Error("active run session incarnation changed");
     }
-    const { inputProvenance, message: messageText } = params.sendParams;
-    if (activeOperation && activeRunSessionId && messageText) {
+    if (activeOperation && activeRunSessionId && params.sendParams.message) {
+      const inputProvenance = params.ownerRequest
+        ? { ...params.sendParams.inputProvenance, ownerDelegated: true as const }
+        : params.sendParams.inputProvenance;
+      const messageText = params.ownerRequest
+        ? annotateInterSessionPromptText(params.sendParams.message, inputProvenance)
+        : params.sendParams.message;
       const requesterOrigin = selection.requesterOrigin;
       if (!requesterOrigin && params.currentConversationOrigin !== "server-session") {
         return {};

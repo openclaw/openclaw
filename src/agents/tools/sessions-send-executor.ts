@@ -628,6 +628,7 @@ export async function executeSessionsSend(
           expectedSessionId,
           preparedTargetSessionId: targetSessionEntry?.sessionId,
           assertSendCurrent: communication.assertCurrent,
+          ownerRequest: communication.ownerRequest,
           prepareFallback: async (fallbackSessionKey) => {
             const fallback = await readSession(fallbackSessionKey, targetAgentId);
             return prepareSessionsSendCommunication({

@@ -149,7 +149,9 @@ it.each([
   60_000,
 );
 
-it("lets only a direct owner turn create a top-level worker as the user and exchange messages", async () => {
+it("lets only a direct owner turn create a top-level worker as the user and exchange messages", async ({
+  signal,
+}) => {
   const marker = "PROVENANCE_SOURCE_orchestrator";
   const orchestrator = "agent:research:dashboard:orchestrator";
   const restricted = "agent:deployment:dashboard:restricted";
@@ -157,9 +159,11 @@ it("lets only a direct owner turn create a top-level worker as the user and exch
   const results = new Map<string, Record<string, unknown> | undefined>();
   const tools = new Map<string, string[]>();
   const prompts = new Map<string, string>();
+  const guidance = `${marker}_GUIDANCE`;
+  using steering = await observeProofSteeringAdmission(guidance);
   registerProofModelScript(
     marker,
-    ({ prompt, modelInput, result, output, tools: available, sessionCreateParameters }) => {
+    async ({ prompt, modelInput, result, output, tools: available, sessionCreateParameters }) => {
       if (!available.length) {
         return { text: "Worker session" };
       }
@@ -174,7 +178,16 @@ it("lets only a direct owner turn create a top-level worker as the user and exch
       if (step === "OPEN" || step === "MANUAL") {
         return { text: "Worker started" };
       }
-      if (step === "CHECK" || step === "BRIEF" || step === "UNRELATED") {
+      if (step === "BUSY") {
+        await gateway.client.request("chat.send", {
+          sessionKey: orchestrator,
+          message: `${marker}_STEER`,
+          idempotencyKey: randomUUID(),
+        });
+        await steering.waitForAdmission(busy, signal);
+        return { text: "Started" };
+      }
+      if (["CHECK", "BRIEF", "UNRELATED", "GUIDANCE"].includes(step)) {
         return { text: "Worker ready" };
       }
       if (issued.has(step)) {
@@ -183,7 +196,19 @@ it("lets only a direct owner turn create a top-level worker as the user and exch
       }
       issued.add(step);
       if (step === "EMPTY") {
-        return { tool: { name: "sessions_create", args: { agentId: "main" } } };
+        return { tool: { name: "sessions_create", args: {} } };
+      }
+      if (step === "STEER") {
+        return {
+          tool: {
+            name: "sessions_send",
+            args: {
+              sessionKey: results.get("CREATE")?.sessionKey,
+              message: guidance,
+              timeoutSeconds: 0,
+            },
+          },
+        };
       }
       if (step === "ASSIGN" || step === "OTHER") {
         const own = step === "ASSIGN";
@@ -253,6 +278,10 @@ it("lets only a direct owner turn create a top-level worker as the user and exch
   expect(results.get("SEND")).toMatchObject({ status: "ok", sessionKey, reply: "Worker ready" });
   await start(restricted, `${marker}_RESTRICTED`);
   await start(restricted, `${marker}_RELAY`);
+  const busy = start(sessionKey, `${marker}_BUSY`);
+  await busy;
+  expect(results.get("STEER")).toMatchObject({ status: "accepted", targetDisposition: "steered" });
+  expect(tools.get("GUIDANCE")?.toSorted()).toEqual(tools.get("BUSY")?.toSorted());
   await start(orchestrator, `${marker}_EMPTY`);
   await start(orchestrator, `${marker}_ASSIGN`);
   expect(results.get("ASSIGN")).toMatchObject({
@@ -261,9 +290,10 @@ it("lets only a direct owner turn create a top-level worker as the user and exch
   });
   await start(orchestrator, `${marker}_OTHER`);
   expect(prompts.get("UNRELATED")).toContain("[Inter-session message]");
-  for (const step of ["OPEN", "CHECK", "BRIEF"]) {
-    expect(prompts.get(step), step).toContain("[Owner-delegated request]");
-    expect(prompts.get(step), step).not.toContain("[Inter-session message]");
+  expect(results.get("EMPTY")?.sessionKey).toMatch(/^agent:research:dashboard:/);
+  for (const step of ["OPEN", "CHECK", "BRIEF", "GUIDANCE"]) {
+    expect.soft(prompts.get(step), step).toContain("[Owner-delegated request]");
+    expect.soft(prompts.get(step), step).not.toContain("[Inter-session message]");
   }
   expect(prompts.get("PEER")).toContain("[Inter-session message]");
   await recordAgentProvenance("research", { createdVia: "agent", creatorAgentId: "deployment" });
