@@ -452,12 +452,7 @@ function failureCause(params: {
   errorReason?: FailoverReason;
   failureNotificationDetail?: CronFailureNotificationDetail;
 }) {
-  return (
-    params.errorReason ??
-    readOperatorRefusalCause(params.error) ??
-    params.failureNotificationDetail ??
-    params.error?.trim()
-  );
+  return params.errorReason ?? params.failureNotificationDetail ?? params.error?.trim();
 }
 
 function failureIncident(params: {
@@ -712,13 +707,13 @@ export function finalizeCronFailureNotifications(
     return;
   }
   const incident = recordUnresolvedFailure(params.job, params.result.failureNotificationDetail);
+  if (params.replay) {
+    return;
+  }
   const streakCount =
     params.result.status === "error"
       ? recordErrorStreak(incident, params.job, params.result)
       : undefined;
-  if (params.replay) {
-    return;
-  }
   if (
     (params.result.status === "error" || params.result.status === "skipped") &&
     !params.pendingTransientRetry
