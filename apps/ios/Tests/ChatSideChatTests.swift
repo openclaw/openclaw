@@ -38,6 +38,11 @@ struct ChatSideChatTests {
         #expect(ChatSideChatClient.failure(deadline) == "Side chat timed out")
     }
 
+    @Test func `questions are trimmed like the Gateway trims them`() {
+        #expect(ChatSideChatDraft("\u{FEFF}Which files changed?\u{2028} ").question == "Which files changed?")
+        #expect(!ChatSideChatDraft("\u{FEFF}\u{00A0}\n").canSend)
+    }
+
     @Test func `side chat needs read access, not only session access`() {
         #expect(ChatSideChatClient.canRead(scopes: ["operator.read"]))
         #expect(ChatSideChatClient.canRead(scopes: ["operator.write"]))

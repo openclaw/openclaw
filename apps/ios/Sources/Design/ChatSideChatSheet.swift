@@ -125,8 +125,11 @@ struct ChatSideChatDraft {
     let question: String
     let isTooLong: Bool
 
+    private static let gatewayTrimmed = CharacterSet.whitespacesAndNewlines
+        .union(CharacterSet(charactersIn: "\u{FEFF}"))
+
     init(_ text: String) {
-        self.question = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.question = text.trimmingCharacters(in: Self.gatewayTrimmed)
         self.isTooLong = self.question.unicodeScalars.count > 400
     }
 
