@@ -11,7 +11,7 @@ import { currentUpdateCheckLifecycle } from "../../infra/update-check-lifecycle.
 import { devUpdateTargetFromGitTarget } from "../../infra/update-dev-target.js";
 import { resolveStartupInstallStatus } from "../../infra/update-install-status.js";
 import type { StartupInstallStatus } from "../../infra/update-install-status.types.js";
-import { renderUpdateRunNotice } from "../../infra/update-run-notice.js";
+import { renderUpdateRunNotice } from "../../infra/update-run-conversation-notice.js";
 import { UPDATE_RESTART_WAIT_STEP } from "../../infra/update-run-record.js";
 import {
   createUpdateRunAsync,
