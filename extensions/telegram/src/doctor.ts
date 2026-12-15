@@ -36,7 +36,11 @@ import {
   resolveTelegramWebhookPathConflict,
 } from "./webhook-route.js";
 
-type TelegramAllowFromInvalidHit = { path: string; entry: string; inAccessGroup?: boolean };
+type TelegramAllowFromInvalidHit = {
+  path: string;
+  entry: string;
+  kind: "sender" | "groupReference" | "groupMember";
+};
 type TelegramApiRootBotEndpointHit = {
   path: string;
   pathSegments: string[];
@@ -155,13 +159,17 @@ function scanTelegramInvalidAllowFromEntries(cfg: OpenClawConfig): TelegramAllow
               const member = String(value).trim();
               const id = member.replace(/^(telegram|tg):/i, "");
               if (member && member !== "*" && !isNumericTelegramSenderUserId(id)) {
-                hits.push({ path, entry: member, inAccessGroup: true });
+                hits.push({ path, entry: member, kind: "groupMember" });
               }
             });
           }
           continue;
         }
-        hits.push({ path: pathLabel, entry: normalizeOptionalString(String(entry)) ?? "" });
+        hits.push({
+          path: pathLabel,
+          entry: normalizeOptionalString(String(entry)) ?? "",
+          kind: name ? "groupReference" : "sender",
+        });
       }
     }
   }
@@ -172,22 +180,28 @@ function collectTelegramInvalidAllowFromWarnings(params: {
   hits: TelegramAllowFromInvalidHit[];
   doctorFixCommand: string;
 }): string[] {
-  const hits = params.hits.filter((hit) => !hit.inAccessGroup);
-  const groupHit = params.hits.find((hit) => hit.inAccessGroup);
-  const groupWarnings = groupHit
-    ? [
-        `- ${sanitizeForLog(groupHit.path)} contains an invalid sender entry (e.g. ${sanitizeForLog(groupHit.entry)}); use positive numeric Telegram user IDs.`,
-      ]
-    : [];
-  if (hits.length === 0) {
-    return groupWarnings;
+  const warnings: string[] = [];
+  const senders = params.hits.filter((hit) => hit.kind === "sender");
+  if (senders.length > 0) {
+    const sampleEntry = sanitizeForLog(senders[0]?.entry ?? "@");
+    warnings.push(
+      `- Telegram allowFrom contains ${senders.length} invalid sender ${senders.length === 1 ? "entry" : "entries"} (e.g. ${sampleEntry}); Telegram authorization requires positive numeric sender user IDs.`,
+      `- Run "${params.doctorFixCommand}" to auto-resolve @username entries to numeric IDs (requires a Telegram bot token). Move negative chat IDs under channels.telegram.groups instead of allowFrom.`,
+    );
   }
-  const sampleEntry = sanitizeForLog(hits[0]?.entry ?? "@");
-  return [
-    `- Telegram allowFrom contains ${hits.length} invalid sender entries (e.g. ${sampleEntry}); Telegram authorization requires positive numeric sender user IDs.`,
-    `- Run "${params.doctorFixCommand}" to auto-resolve @username entries to numeric IDs (requires a Telegram bot token). Move negative chat IDs under channels.telegram.groups instead of allowFrom.`,
-    ...groupWarnings,
-  ];
+  const reference = params.hits.find((hit) => hit.kind === "groupReference");
+  if (reference) {
+    warnings.push(
+      `- ${sanitizeForLog(reference.path)} references an invalid sender group (${sanitizeForLog(reference.entry)}). Check the group name or define a message.senders group in accessGroups.`,
+    );
+  }
+  const member = params.hits.find((hit) => hit.kind === "groupMember");
+  if (member) {
+    warnings.push(
+      `- ${sanitizeForLog(member.path)} contains an invalid sender entry (e.g. ${sanitizeForLog(member.entry)}); use positive numeric Telegram user IDs.`,
+    );
+  }
+  return warnings;
 }
 
 function scanTelegramBotEndpointApiRoots(cfg: OpenClawConfig): TelegramApiRootBotEndpointHit[] {
@@ -335,7 +349,7 @@ async function maybeRepairTelegramAllowFromUsernames(cfg: OpenClawConfig): Promi
   config: OpenClawConfig;
   changes: string[];
 }> {
-  const hits = scanTelegramInvalidAllowFromEntries(cfg).filter((hit) => !hit.inAccessGroup);
+  const hits = scanTelegramInvalidAllowFromEntries(cfg).filter((hit) => hit.kind === "sender");
   if (hits.length === 0) {
     return { config: cfg, changes: [] };
   }

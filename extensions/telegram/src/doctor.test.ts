@@ -416,11 +416,12 @@ describe("telegram doctor", () => {
       accessGroups,
     });
     expect(warnings).toEqual([
-      expect.stringContaining("5 invalid sender entries (e.g. tg:accessGroup:owners)"),
+      expect.stringContaining("1 invalid sender entry (e.g. tg:accessGroup:owners)"),
       expect.stringContaining(DOCTOR_FIX_COMMAND),
+      expect.stringContaining("invalid sender group (accessGroup:ghost)"),
       expect.stringMatching(/accessGroups\.owners\.members\.telegram .*\(e\.g\. alice\)/),
     ]);
-    expect(warnings[2]).not.toContain("--fix");
+    expect(warnings.slice(2).join(" ")).not.toContain("--fix");
   });
 
   it("accepts numeric Telegram access group members", async () => {
@@ -439,8 +440,7 @@ describe("telegram doctor", () => {
     const cfg: OpenClawConfig = telegramConfig({ allowFrom: ["accessGroup:0"] });
     Object.assign(cfg, accessGroups === undefined ? {} : { accessGroups });
     expect(await collectPreviewWarnings(cfg)).toEqual([
-      expect.stringContaining("1 invalid sender entries (e.g. accessGroup:0)"),
-      expect.stringContaining(DOCTOR_FIX_COMMAND),
+      expect.stringContaining("invalid sender group (accessGroup:0)"),
     ]);
   });
 
@@ -473,6 +473,32 @@ describe("telegram doctor", () => {
     expect(warnings[0]).toContain("object map keyed by Telegram group/chat id");
     expect(warnings[1]).toContain('channels.telegram.groups."-1001234567890".topics."99"');
     expect(warnings[1]).toContain(DOCTOR_FIX_COMMAND);
+  });
+
+  it("does not request a bot token to repair a missing group", async () => {
+    const cfg = telegramConfig({ allowFrom: ["accessGroup:ghost"] });
+    const warnings = await collectPreviewWarnings(cfg);
+    expect(warnings).toEqual([expect.stringContaining("accessGroup:ghost")]);
+    expect(warnings[0]).toContain("accessGroups");
+    expect(warnings[0]).not.toContain(DOCTOR_FIX_COMMAND);
+    const result = await repairConfig(cfg);
+    expect(resolveCommandSecretRefsViaGatewayMock).not.toHaveBeenCalled();
+    expect(lookupTelegramChatIdMock).not.toHaveBeenCalled();
+    expect(result.config).toBe(cfg);
+    expect(result.changes).toEqual([]);
+  });
+
+  it("repairs only the username alongside a missing group", async () => {
+    lookupTelegramChatIdMock.mockResolvedValue("222");
+    const cfg = telegramConfig({ botToken: "123:abc", allowFrom: ["accessGroup:ghost", "@bob"] });
+    const warnings = await collectPreviewWarnings(cfg);
+    expect(warnings).toContainEqual(expect.stringContaining("accessGroup:ghost"));
+    expect(warnings).toContainEqual(expect.stringContaining(DOCTOR_FIX_COMMAND));
+    const result = await repairConfig(cfg);
+    expect(lookupTelegramChatIdMock.mock.calls).toEqual([
+      [expect.objectContaining({ chatId: "@bob" })],
+    ]);
+    expect(result.config.channels?.telegram?.allowFrom).toEqual(["accessGroup:ghost", "222"]);
   });
 
   it("repairs @username entries to numeric ids", async () => {
