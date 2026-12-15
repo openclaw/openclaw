@@ -247,7 +247,7 @@
     },
     "nativeAgents": {
       "label": "Native agents",
-      "help": "Choose which installed agents can be used for new chat turns. Missing flags are enabled, except Mistral Vibe, which stays off until enabled. Running turns and classic ACP sessions are unchanged."
+      "help": "Choose which installed agents can be used for new chat turns. Installed agents are enabled by default. Running turns and classic ACP sessions are unchanged."
     },
     "agents": {
       "label": "Agent Commands",
