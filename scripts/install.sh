@@ -3335,6 +3335,9 @@ async function ownsCheckout(owner, checkout, env, prefix, entry) {
 '
 
 resolve_running_git_launcher() {
+    if [[ -n "${OPENCLAW_STATE_DIR:-}" ]]; then
+        OPENCLAW_STATE_DIR="$(resolve_openclaw_user_path "$OPENCLAW_STATE_DIR")" || return 1
+    fi
     cd "$2" || return 1
     "$1" --import tsx --input-type=module -e '
 import fs from "node:fs";

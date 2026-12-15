@@ -3343,7 +3343,7 @@ esac
     writeFileSync(installer, script);
     const result = runInstallShell(`
       source "${installer}"
-      export OPENCLAW_STATE_DIR="$(cd "$HOME" && pwd -P)/state"
+      export OPENCLAW_STATE_DIR="$(cd "$HOME" && pwd -P)/.openclaw"
       prefix="$OPENCLAW_STATE_DIR/git-install"
       export release="$prefix/releases/selected/openclaw"
       launcher="$(node --import tsx --input-type=module -e 'import { writeLauncher } from "./src/update/launcher.ts"; console.log(await writeLauncher(process.argv[1]))' "$prefix")"
@@ -3433,7 +3433,8 @@ JS
         legacyRoot="$prefix/releases/old/lib/node_modules/openclaw" install_openclaw_from_git "$repo"
       ) && exit 1
       test -s "$repo/.openclaw-launcher"
-      OPENCLAW_VERSION=release-fix install_openclaw_from_git "$repo"
+      cd -P "$HOME"
+      OPENCLAW_STATE_DIR=./.openclaw OPENCLAW_VERSION=release-fix install_openclaw_from_git "$repo"
       test "$(git -C "$repo" rev-parse HEAD)" = "$OPENCLAW_VERSION"
       grep -F "$OPENCLAW_VERSION" "$release/dist/build-info.json" || { echo "Still serving the old revision"; exit 1; }
       "$serviceNode" "$serviceEntry" daemon status --no-probe --json | grep -F "$release"
