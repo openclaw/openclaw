@@ -161,10 +161,7 @@ export function ownsThinkingProfile(
   return compat?.defaultThinkingLevel !== undefined || (compat?.thinkingLevels?.length ?? 0) > 0;
 }
 
-export function listMappedModelThinkingLevels(model: {
-  api?: string | null;
-  compat?: unknown;
-}): ModelCatalogThinkingLevel[] {
+function resolveScalarEffortCompat(model: { api?: string | null; compat?: unknown }) {
   const compat = asOptionalRecord(model.compat);
   const efforts = compat?.supportedReasoningEfforts;
   const api = resolveOpenAIThinkingApi(model.api);
@@ -176,12 +173,36 @@ export function listMappedModelThinkingLevels(model: {
     compat?.supportsReasoningEffort === false ||
     (Array.isArray(efforts) && efforts.length === 0)
   ) {
-    return [];
+    return undefined;
   }
-  const mapping = asOptionalRecord(compat?.reasoningEffortMap);
   const accepted = Array.isArray(efforts)
     ? efforts.flatMap((effort) => (typeof effort === "string" ? [effort.trim()] : []))
     : undefined;
+  return { compat, accepted };
+}
+
+export function listDeclaredModelThinkingLevels(model: {
+  api?: string | null;
+  compat?: unknown;
+}): ModelCatalogThinkingLevel[] {
+  const scalar = resolveScalarEffortCompat(model);
+  const declared = new Set<string>(listMappedModelThinkingLevels(model));
+  for (const effort of scalar?.accepted ?? []) {
+    declared.add(effort === "none" ? "off" : effort);
+  }
+  return MODEL_CATALOG_THINKING_LEVELS.filter((level) => declared.has(level));
+}
+
+export function listMappedModelThinkingLevels(model: {
+  api?: string | null;
+  compat?: unknown;
+}): ModelCatalogThinkingLevel[] {
+  const scalar = resolveScalarEffortCompat(model);
+  if (!scalar) {
+    return [];
+  }
+  const { compat, accepted } = scalar;
+  const mapping = asOptionalRecord(compat?.reasoningEffortMap);
   const canonical = new Map<string, string>();
   for (const [level, effort] of Object.entries(mapping ?? {})) {
     const key = level.trim().toLowerCase();

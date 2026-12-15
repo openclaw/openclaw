@@ -1,5 +1,8 @@
 import { supportsNativeOpenAIResponsesEndpoint } from "@openclaw/ai/internal/openai-responses-payload-policy";
-import { listMappedModelThinkingLevels } from "@openclaw/model-catalog-core/model-catalog-types";
+import {
+  listDeclaredModelThinkingLevels,
+  listMappedModelThinkingLevels,
+} from "@openclaw/model-catalog-core/model-catalog-types";
 import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import {
   normalizeOptionalLowercaseString,
@@ -321,12 +324,9 @@ function resolveModelThinkingProfile(
     appendCatalogAdvancedThinkingLevels(profile, compat, context.thinkingLevelMap);
     const declared = new Set<string>([
       ...(rowDefaultLevel ? [rowDefaultLevel] : []),
-      ...listMappedModelThinkingLevels(context),
+      ...listDeclaredModelThinkingLevels(context),
       ...Object.entries(context.thinkingLevelMap ?? {}).flatMap(([id, value]) =>
         value == null ? [] : [id],
-      ),
-      ...(compat?.supportedReasoningEfforts ?? []).flatMap(
-        (effort) => normalizeThinkLevel(effort) ?? [],
       ),
     ]);
     for (const level of profile.levels) {

@@ -221,6 +221,16 @@ it("marks fallback effort levels per route without touching the saved level", ()
       reasoning: true,
       compat: { supportedReasoningEfforts: ["none", "low", "medium", "high"] },
     }),
+    catalogEntry("custom", "opted-out", {
+      api: "openai-completions",
+      reasoning: true,
+      compat: { supportsReasoningEffort: false, supportedReasoningEfforts: ["low", "high"] },
+    }),
+    catalogEntry("custom", "aliased", {
+      api: "openai-completions",
+      reasoning: true,
+      compat: { supportedReasoningEfforts: ["on", "high"] },
+    }),
   ];
   const entry = session("route-switch", { thinkingLevel: "high" });
   const project = (model: string) => {
@@ -241,6 +251,8 @@ it("marks fallback effort levels per route without touching the saved level", ()
   expect(project("unknown")).toEqual(["off?", "minimal?", "low?", "medium?", "high?", "ultra"]);
   expect(project("confirmed")).toEqual(["medium", "high", "ultra"]);
   expect(project("declared")).toEqual(["off", "minimal?", "low", "medium", "high", "ultra"]);
+  expect(project("opted-out")).toEqual(["off?", "minimal?", "low?", "medium?", "high?", "ultra"]);
+  expect(project("aliased")).toEqual(["off?", "minimal?", "low?", "medium?", "high", "ultra"]);
   expect(entry.thinkingLevel).toBe("high");
 });
 
