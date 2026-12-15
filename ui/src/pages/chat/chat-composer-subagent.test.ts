@@ -760,7 +760,9 @@ describe("subagent composer", () => {
           return button;
         });
         reply!.click();
+        expect(state.chatReplyTarget?.text).toBe("Review complete.");
         draw();
+        await import("./components/chat-composer-reply-preview.tsx");
         await waitForSolid(() =>
           expect(container.querySelector(".chat-reply-preview__text")?.textContent).toBe(
             "Review complete.",
