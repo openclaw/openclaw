@@ -269,6 +269,7 @@ export const usageHandlers: GatewayRequestHandlers = {
         ? {
             ...(activity ? { creatorsOnly: true } : {}),
             size: Math.max(0, p.offset ?? 0) + limit,
+            ...(effectiveAgentId ? { hydrate: { offset: Math.max(0, p.offset ?? 0), limit } } : {}),
             sort: p.sort ?? "recent",
             ascending: p.sortDirection === "asc",
             selected: p.selectedSessions ?? [],
@@ -509,16 +510,13 @@ export const usageHandlers: GatewayRequestHandlers = {
             ...(overviewSummaries && !summed ? { overviewUsage: overviewSummaries.usage } : {}),
             ...(summed ? { summed } : {}),
             sessionRevision: loadedSessionRevision,
-            changeKeys:
-              specificKey === null
-                ? new Set(
-                    summedAgents
-                      ? summedAgents.flatMap(({ report }) =>
-                          report.rangeKeys.concat(Object.keys(report.entries)),
-                        )
-                      : visibleEntries.map((entry) => entry.key),
-                  )
-                : "any",
+            changeKeys: summedAgents
+              ? new Set(
+                  summedAgents.flatMap(({ report }) =>
+                    report.rangeKeys.concat(Object.keys(report.entries)),
+                  ),
+                )
+              : "any",
           };
         },
       });
