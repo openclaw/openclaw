@@ -185,9 +185,7 @@ function resolveApprovalRequestRecipientConnIds<TPayload>(params: {
       excludeConnId: params.excludeConnId,
       record: params.record,
       filter: (client) =>
-        (params.approvalKind === "exec"
-          ? canResolveParticipationExecApproval(params.record, client)
-          : undefined) ??
+        canResolveParticipationExecApproval(params.record, client) ??
         isApprovalRecordVisibleToClient({
           record: params.record,
           client,
@@ -739,6 +737,9 @@ export async function handleApprovalResolve<
     record: resolved.snapshot,
     event: resolvedEvent,
   });
+  if (resolved.snapshot.participation?.creatorOnly) {
+    return;
+  }
   if (params.approvalKind !== "system-agent") {
     params.context.approvalEvents?.publishResolved(params.approvalKind, resolvedEvent as never);
   }
