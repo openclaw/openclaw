@@ -680,14 +680,18 @@ describe("prepared reply routing", () => {
     "returned success",
     "misplaced file",
     "only file misplaced",
+    "wrong twice",
+    "wrong thread",
+    "missing group",
     "group",
     "declined file",
     "ambiguous",
     "refused",
   ] as const)("recovers missing parts through the session-event caller (%s)", async (mode) => {
     const misplaced = mode === "misplaced file";
-    const lone = mode === "only file misplaced";
-    const group = mode === "group" || misplaced;
+    const wrong = mode === "wrong twice" || mode === "wrong thread";
+    const lone = mode === "only file misplaced" || wrong;
+    const group = mode === "group" || misplaced || mode === "missing group";
     const declined = mode === "declined file";
     const calls: { to: string; text: string; files: string[] }[] = [];
     const finish = async (
@@ -696,7 +700,23 @@ describe("prepared reply routing", () => {
       >[0]["onDeliveryResult"],
     ) => {
       if (calls.length > 1) {
+        if (mode === "wrong twice") {
+          return message("again", otherRoom);
+        }
+        if (mode === "wrong thread") {
+          return { ...message("again"), threadId: "777" };
+        }
         return message("retry");
+      }
+      if (mode === "missing group") {
+        const first = message("first", otherRoom);
+        await onDeliveryResult?.(first);
+        throw createChannelPartialDeliveryError(refused(), {
+          visibleReplySent: true,
+          content: "ABC",
+          receipt: createMessageReceiptFromOutboundResults({ results: [first], kind: "media" }),
+          mediaProgress: { accepted: 1, attempted: 2 },
+        });
       }
       if (lone) {
         return message("elsewhere", otherRoom);
@@ -800,13 +820,16 @@ describe("prepared reply routing", () => {
           ? [
               {
                 to: room.to,
-                text: lone ? "ABC" : misplaced ? "" : "B",
-                files: lone ? [one] : group ? [two] : [],
+                text: lone || mode === "missing group" ? "ABC" : misplaced ? "" : "B",
+                files: mode === "missing group" ? [one, two] : lone ? [one] : group ? [two] : [],
               },
             ]
           : []),
       ]);
-      expect(failed).toBe(!retry);
+      expect(failed).toBe(wrong || !retry);
+      if (wrong) {
+        expect(delivery.delivered).toBe(false);
+      }
     } finally {
       clearRuntimeConfigSnapshot();
     }
