@@ -29,11 +29,9 @@ const execFileAsync = promisify(execFile);
 
 export { git } from "./git-fixture.test-support.js";
 
-export async function removeForExpiry(
-  service: ManagedWorktreeService,
+export async function waitForRetiredCheckoutCleanup(
   record: Pick<ManagedWorktreeRecord, "id" | "path">,
 ) {
-  const result = await service.remove({ id: record.id, reason: "retention" });
   await expect
     .poll(
       async () => {
@@ -43,6 +41,14 @@ export async function removeForExpiry(
       { timeout: 65_000 },
     )
     .toEqual([]);
+}
+
+export async function removeForExpiry(
+  service: ManagedWorktreeService,
+  record: Pick<ManagedWorktreeRecord, "id" | "path">,
+) {
+  const result = await service.remove({ id: record.id, reason: "retention" });
+  await waitForRetiredCheckoutCleanup(record);
   return result;
 }
 
