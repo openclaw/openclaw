@@ -2,7 +2,7 @@ import {
   normalizeCommandBody,
   resolveTextCommand,
 } from "../auto-reply/commands-registry-normalize.js";
-import { resolveUsageCostArgument } from "../auto-reply/commands-registry.shared.js";
+import { resolveUsageCostArgument } from "../auto-reply/commands-registry.data.js";
 
 export { loadCommandArgMenuModelCatalog } from "../auto-reply/command-arg-menu-catalog.js";
 export { normalizeCommandBody };

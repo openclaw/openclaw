@@ -33,11 +33,6 @@ export function shouldForwardModelCommandToServer(rawArgs: string): boolean {
   return ["default", "list", "status"].includes(normalized) || /\s/u.test(args);
 }
 
-export function resolveUsageCostArgument(args?: string) {
-  const value = args?.trim().toLowerCase();
-  return value?.startsWith("cost") ? value : undefined;
-}
-
 type BuiltinCommandArgument = NonNullable<ChatCommandDefinition["args"]>[number];
 type BuiltinCommandArgumentOptions = Omit<
   BuiltinCommandArgument,
@@ -477,7 +472,6 @@ export function buildBuiltinChatCommands(
       "standard",
       {
         modelIndependent: "always",
-        activeRunSafe: (args) => args.toLowerCase() === "cost",
         ...choiceMenu("mode", "off, tokens, full, or cost", ["off", "tokens", "full", "cost"]),
       },
     ),
