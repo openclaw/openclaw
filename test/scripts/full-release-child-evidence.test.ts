@@ -123,16 +123,23 @@ function sealed(data = fixture(), runAttempt = 1) {
 }
 
 describe("full release child evidence producer", () => {
-  it("waits for every workload job before sealing any release child", () => {
+  it("waits for every required workload job before sealing any release child", () => {
     for (const filename of new Set(releaseChildSpecs().map((spec) => spec.workflow))) {
       const workflow = parse(readFileSync(`.github/workflows/${filename}`, "utf8")) as {
-        jobs: Record<string, { needs?: string[]; uses?: string }>;
+        jobs: Record<
+          string,
+          { needs?: string[]; uses?: string; "continue-on-error"?: boolean | string }
+        >;
       };
       const sealJob = workflow.jobs.seal_release_child_evidence;
       expect(sealJob?.uses).toBe("./.github/workflows/full-release-child-evidence.yml");
       expect(sealJob?.needs?.toSorted()).toEqual(
-        Object.keys(workflow.jobs)
-          .filter((name) => name !== "seal_release_child_evidence")
+        Object.entries(workflow.jobs)
+          .filter(
+            ([name, job]) =>
+              name !== "seal_release_child_evidence" && job["continue-on-error"] !== true,
+          )
+          .map(([name]) => name)
           .toSorted(),
       );
     }
