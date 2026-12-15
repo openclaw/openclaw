@@ -2,10 +2,11 @@ import type { TalkCatalogResult } from "@openclaw/gateway-protocol";
 import type { JSX } from "@solidjs/web";
 import { action, createMemo, createOptimistic, createSignal, onSettled } from "solid-js";
 import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
+import type { ModelAuthStatusResult } from "../../api/types.ts";
 import type { ApplicationContext } from "../../app/context.ts";
 import { hasOperatorReadAccess } from "../../app/operator-access.ts";
 import { formatUiError, UserFacingError } from "../../lib/format-error.ts";
-import { canonicalModelAuthProviderId, loadModelAuthStatus } from "../../lib/model-auth.ts";
+import { loadModelAuthStatus } from "../../lib/model-auth.ts";
 import { projectNativeDeviceSettings } from "../../lib/reactive/application-native.ts";
 import { useApplication } from "../../lib/reactive/context.ts";
 import { projectRuntimeConfig } from "../../lib/reactive/domain-capabilities.ts";
@@ -381,9 +382,8 @@ function createTalkSettings(context: ApplicationContext, props: TalkSettingsPage
   const catalogScope = createMemo(() => catalogSource.read().connection);
   const [modelDefaultResetIntent, setModelDefaultResetIntent] =
     createSignal<ModelDefaultResetIntent | null>(null);
-  const [modelKeyProviders, setModelKeyProviders] = createSignal<readonly string[] | undefined>(
-    undefined,
-  );
+  const [modelCapabilities, setModelCapabilities] =
+    createSignal<ModelAuthStatusResult["providerCapabilities"]>(undefined);
   let lastCatalogConfigRevision: string | null | undefined;
 
   const refreshOnFocus = () => {
@@ -407,7 +407,7 @@ function createTalkSettings(context: ApplicationContext, props: TalkSettingsPage
       return;
     }
     catalogState.connection = connection;
-    setModelKeyProviders(undefined);
+    setModelCapabilities(undefined);
     catalogState.value = { kind: client && connected ? "loading" : "unavailable" };
     if (!client || !connected) {
       catalogState.read = catalogState.value;
@@ -436,7 +436,7 @@ function createTalkSettings(context: ApplicationContext, props: TalkSettingsPage
         if (catalogState.connection !== connection || catalogState.read !== read) {
           return;
         }
-        loadModelKeyProviders(client, connection, value);
+        loadModelCapabilities(client, connection, value);
         catalogState.value = value;
         catalogState.read = value;
         catalogSource.publish();
@@ -453,7 +453,7 @@ function createTalkSettings(context: ApplicationContext, props: TalkSettingsPage
     );
   }
 
-  function loadModelKeyProviders(
+  function loadModelCapabilities(
     client: GatewayClient,
     connection: CatalogConnection,
     loaded: TalkCatalogState,
@@ -461,7 +461,7 @@ function createTalkSettings(context: ApplicationContext, props: TalkSettingsPage
     const agentId =
       (loaded.kind === "ready" && loaded.transcription?.keyOwnerAgentId) ||
       context.gateway.snapshot.assistantAgentId;
-    setModelKeyProviders(undefined);
+    setModelCapabilities(undefined);
     if (!agentId) {
       return;
     }
@@ -472,11 +472,7 @@ function createTalkSettings(context: ApplicationContext, props: TalkSettingsPage
           catalogState.value === loaded &&
           modelAuth.providerCapabilities
         ) {
-          setModelKeyProviders(
-            modelAuth.providerCapabilities
-              .filter((entry) => entry.apiKeySupported)
-              .map(({ provider }) => canonicalModelAuthProviderId(provider)),
-          );
+          setModelCapabilities(modelAuth.providerCapabilities);
         }
       },
       () => {},
@@ -645,7 +641,7 @@ function createTalkSettings(context: ApplicationContext, props: TalkSettingsPage
     catalog,
     catalogScope,
     modelDefaultResetIntent,
-    modelKeyProviders,
+    modelCapabilities,
     changeModel,
     changeVoice,
     changeProvider,
@@ -735,7 +731,7 @@ export function TalkSettingsPage(props: TalkSettingsPageProps) {
           <TalkTranscriptionSection
             configObject={props.configObject ?? {}}
             catalog={transcriptionCatalog(catalog())}
-            modelKeyProviders={settings.modelKeyProviders()}
+            modelCapabilities={settings.modelCapabilities()}
             configBusy={configBusy()}
             showTalkRows={parts.talk}
             showVoiceNotes={parts.voiceNotes}

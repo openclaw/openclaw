@@ -80,11 +80,12 @@ export async function buildTalkTranscriptionCatalog(
     streamingConfig.provider,
     config,
   );
+  const registered = listTalkTranscriptionProviders(config, [
+    streamingConfig.provider,
+    ...Object.keys(streamingConfig.providers),
+  ]);
   const streamingProviders = await settleTalkCatalogTasks(
-    listTalkTranscriptionProviders(config, [
-      streamingConfig.provider,
-      ...Object.keys(streamingConfig.providers),
-    ]).map(async (provider) => {
+    registered.map(async (provider) => {
       const rawConfig = getVoiceProviderConfig({
         providerConfigs: streamingConfig.providers,
         provider,
@@ -147,7 +148,7 @@ export async function buildTalkTranscriptionCatalog(
   );
   return {
     source: transcriptionConfig.source,
-    ...(streamingProviders.some((entry) => entry.authRoute === "api-key" || entry.local === false)
+    ...(registered.some((provider) => provider.apiKeyRequired || provider.local === false)
       ? { keyOwnerAgentId: tryResolveAmbientOwnerAgentId(config) }
       : {}),
     ...(useMedia ? { streamingProviders } : {}),

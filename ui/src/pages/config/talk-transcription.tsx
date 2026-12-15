@@ -2,6 +2,7 @@ import type { TalkCatalogResult } from "@openclaw/gateway-protocol";
 import { asOptionalRecord as readRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeNullableString as readTrimmedString } from "@openclaw/normalization-core/string-coerce";
 import { createMemo, createSignal, Show } from "solid-js";
+import type { ModelAuthStatusResult } from "../../api/types.ts";
 import { pathForPluginSettings } from "../../app-route-paths.ts";
 import { providerDisplayLabel } from "../../components/provider-icon-data.ts";
 import { Picker } from "../../components/select-picker.ts";
@@ -52,10 +53,15 @@ function splitModelRef(ref: string): AudioModelEntry | null {
   return match ? { provider: match[1]!, model: match[2]! } : null;
 }
 
+function providerCapability(entries: ModelAuthStatusResult["providerCapabilities"], id: string) {
+  const canonical = canonicalModelAuthProviderId(id);
+  return entries?.find((entry) => canonicalModelAuthProviderId(entry.provider) === canonical);
+}
+
 type TranscriptionProps = {
   configObject: Record<string, unknown>;
   catalog: TalkTranscriptionCatalog | "loading" | "unavailable" | { failed: unknown };
-  modelKeyProviders?: readonly string[];
+  modelCapabilities?: ModelAuthStatusResult["providerCapabilities"];
   configBusy: boolean;
   showTalkRows: boolean;
   showVoiceNotes: boolean;
@@ -76,7 +82,7 @@ type TranscriptionOption = {
 function transcriptionOptions(
   catalog: TalkTranscriptionCatalog | undefined,
   saved: string,
-  modelKeyProviders: readonly string[] | undefined,
+  modelCapabilities: ModelAuthStatusResult["providerCapabilities"],
   hasKeyOwner: boolean,
 ): TranscriptionOption[] {
   const media = catalog?.source === MEDIA_UNDERSTANDING;
@@ -96,7 +102,13 @@ function transcriptionOptions(
     {
       value: "",
       label: t("talkPage.revamp.defaultValue"),
-      description: t("talkPage.transcription.automaticHint"),
+      description:
+        !selected &&
+        catalog?.source &&
+        catalog.source !== "talk" &&
+        (media || catalog.activeProvider)
+          ? talkRowState(catalog, undefined).description
+          : t("talkPage.transcription.automaticHint"),
     },
     {
       value: MEDIA_UNDERSTANDING,
@@ -124,8 +136,9 @@ function transcriptionOptions(
       ),
     };
     if (status === "notConfigured" || status === "notReady") {
+      const capability = providerCapability(modelCapabilities, provider.id);
       if (provider.authRoute === "api-key" || provider.apiKeyRequired) {
-        const inModels = modelKeyProviders?.includes(canonicalModelAuthProviderId(provider.id));
+        const inModels = modelCapabilities && Boolean(capability?.apiKeySupported);
         option.description = t(
           inModels && !hasKeyOwner
             ? "talkPage.transcription.noKeyOwner"
@@ -136,9 +149,14 @@ function transcriptionOptions(
                 : "talkPage.transcription.checkEnvironment",
         );
         option.setup = hasKeyOwner && inModels ? "models" : undefined;
-      } else if (provider.local === false) {
-        option.description = t("talkPage.transcription.checkAuth");
-        if (hasKeyOwner && modelKeyProviders?.includes(canonicalModelAuthProviderId(provider.id))) {
+      } else if (
+        !provider.local &&
+        (capability?.loginOptions?.length || capability?.apiKeySupported)
+      ) {
+        option.description = t(
+          hasKeyOwner ? "talkPage.transcription.checkAuth" : "talkPage.transcription.noKeyOwner",
+        );
+        if (hasKeyOwner) {
           option.setup = "models";
         }
       } else {
@@ -169,7 +187,7 @@ function TalkProviderPicker(props: {
   catalog: CatalogState;
   configObject: Record<string, unknown>;
   disabled: boolean;
-  modelKeyProviders?: readonly string[];
+  modelCapabilities?: ModelAuthStatusResult["providerCapabilities"];
 }) {
   const context = useApplication();
   const loaded = () => loadedCatalog(props.catalog);
@@ -178,7 +196,7 @@ function TalkProviderPicker(props: {
     "";
   const keyOwner = () => loaded()?.keyOwnerAgentId;
   const options = createMemo(() =>
-    transcriptionOptions(loaded(), value(), props.modelKeyProviders, Boolean(keyOwner())),
+    transcriptionOptions(loaded(), value(), props.modelCapabilities, Boolean(keyOwner())),
   );
   const selected = () => options()[0]!;
   const changeProvider = (next: string) => {
@@ -426,7 +444,8 @@ export function TalkTranscriptionSection(props: TranscriptionProps) {
     const provider = preferredProvider();
     return (
       provider !== undefined &&
-      (props.modelKeyProviders?.includes(canonicalModelAuthProviderId(provider.id)) ?? true)
+      (!props.modelCapabilities ||
+        providerCapability(props.modelCapabilities, provider.id)?.apiKeySupported)
     );
   };
   const voiceNotesDescription = () => {
@@ -471,7 +490,7 @@ export function TalkTranscriptionSection(props: TranscriptionProps) {
           }
         >
           <TalkProviderPicker
-            modelKeyProviders={props.modelKeyProviders}
+            modelCapabilities={props.modelCapabilities}
             catalog={props.catalog}
             configObject={props.configObject}
             disabled={props.configBusy}

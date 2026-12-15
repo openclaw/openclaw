@@ -969,6 +969,7 @@ describe("Talk settings page revamp", () => {
         providerCapabilities: [
           { provider: "keyed", apiKeySupported: true },
           { provider: "no-editor", apiKeySupported: false },
+          { provider: "signin", apiKeySupported: false, loginOptions: [{ id: "oauth" }] },
         ],
       },
       catalogRequest: (_, catalog) => ({
@@ -989,6 +990,7 @@ describe("Talk settings page revamp", () => {
               configured: false,
             },
             { id: "no-editor", label: "No Editor", authRoute: "api-key", configured: false },
+            { id: "signin", label: "Sign in", configured: false },
           ],
         },
       }),
@@ -1018,6 +1020,7 @@ describe("Talk settings page revamp", () => {
       { value: "other", description: t("talkPage.transcription.untested") },
       { value: "keyed", description: t("talkPage.transcription.checkKey") },
       { value: "no-editor", description: t("talkPage.transcription.checkEnvironment") },
+      { value: "signin", description: t("talkPage.transcription.checkAuth") },
     ]);
     const setup = () =>
       stt(page)?.closest(".settings-row")?.querySelector<HTMLButtonElement>("button.btn");
@@ -1026,6 +1029,11 @@ describe("Talk settings page revamp", () => {
     expect(navigate).toHaveBeenCalledWith("plugin-settings");
     select("no-editor");
     expect(setup()).toBeNull();
+    select("signin");
+    setup()?.click();
+    expect(navigate).toHaveBeenCalledWith("model-providers", {
+      search: "?provider=signin&connect=1",
+    });
     select("KEY-ALIAS");
     expect(stt(page)?.params.value).toBe("keyed");
     setup()?.click();
