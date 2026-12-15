@@ -445,6 +445,14 @@ describe("WhatsApp durable receive", () => {
       live: ["A", "B"],
     },
     {
+      scenario: "a folded mention after its original receipt completes separately",
+      batches: [["part", "B", "revision"]],
+      mentionedEdit: "revision",
+      completedOriginal: true,
+      live: ["revision\nB"],
+      replay: ["B"],
+    },
+    {
       scenario: "a folded edit with ad context and crossed timestamps",
       batches: [["part", "first", "revision"], ["next"]],
       tied: false,
@@ -569,6 +577,9 @@ describe("WhatsApp durable receive", () => {
       }
       if (recovering) {
         recoveredIds.push(id);
+        if (scenario.completedOriginal && id === "part") {
+          return { kind: "completed" };
+        }
         if (scenario.longBackoff && id === "A1") {
           replayDeadline = lifecycle.deferredHeartbeatIntervalMs!;
         }
@@ -768,7 +779,7 @@ describe("WhatsApp durable receive", () => {
     if (tied && !scenario.longBackoff) {
       expect(recoveredIds).toEqual(surviving);
     }
-    if (scenario.uncheckpointed || failingMember) {
+    if (scenario.uncheckpointed || failingMember || scenario.completedOriginal) {
       expect(recoveredTurns).toEqual(savedTurns);
     }
     await completed(scenario.longBackoff ? [...surviving, "C"] : surviving);
