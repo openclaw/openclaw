@@ -215,9 +215,9 @@ function AppSidebarContent(
           if (event.key !== "Escape" || event.defaultPrevented || event.isComposing) {
             return;
           }
-          if (current.sidebarMenus.sessionMenu) {
+          if (current.sidebarMenus.sessionMenu || current.sidebarMenus.agentMenuPosition) {
             event.preventDefault();
-            current.sidebarMenus.closeSessionMenu();
+            current.sidebarMenus.dismissTransientMenus();
           } else if (current.selectedSessionKeys.size) {
             current.clearSessionSelection();
           }

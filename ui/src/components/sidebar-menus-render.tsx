@@ -1,6 +1,6 @@
 import { getObserver } from "@solidjs/signals";
 import { dynamic, type JSX } from "@solidjs/web";
-import { createMemo, lazy, Loading, Show } from "solid-js";
+import { createMemo, lazy, Loading, onCleanup, Show } from "solid-js";
 import { isRailSectionPin } from "../app-navigation.ts";
 import { gatewayPresentationScope } from "../app/gateway-presentation-scope.ts";
 import { isMobileNavLayout } from "../app/mobile-nav-layout.ts";
@@ -67,6 +67,7 @@ import { isUpdateAttentionForced } from "./sidebar-attention-dismissals.ts";
 import { isReleaseUpdateAvailable } from "./sidebar-attention-update.ts";
 import type { SidebarMenusOwner } from "./sidebar-menus-types.ts";
 import type { SidebarMenus } from "./sidebar-menus.tsx";
+import { createSidebarRendererLoader } from "./sidebar-renderer-loader.tsx";
 import { useAvatarGatewayContext } from "./solid/identity-avatar-view.ts";
 import type { MenuEntry } from "./solid/menu.tsx";
 
@@ -78,9 +79,20 @@ const OpenClawIdIdentityMenu = lazy(() => import("./openclaw-id/identity-menu.ts
 });
 
 export const SidebarAgentMenu = lazy(async () => {
-  await retryControlUiImport(PendingSessionCreate.preload);
+  await PendingSessionCreate.preload();
   return { default: renderSidebarAgentMenu };
 });
+
+function AgentMenu(props: Parameters<typeof SidebarAgentMenu>[0]) {
+  const renderer = createSidebarRendererLoader(SidebarAgentMenu.preload);
+  onCleanup(renderer.dispose);
+  void renderer.load().catch(() => undefined);
+  return (
+    <renderer.Boundary>
+      <SidebarAgentMenu {...props} />
+    </renderer.Boundary>
+  );
+}
 
 const AgentCreateDialog = lazy(() => import("./agent-create-dialog.tsx"), {
   export: "AgentCreateDialog",
@@ -211,7 +223,7 @@ function renderSidebarMenus(
               : undefined;
           });
           return (
-            <SidebarAgentMenu
+            <AgentMenu
               {...{
                 position: menu,
                 ref: menuRef,
