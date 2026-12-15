@@ -3094,7 +3094,13 @@ protect_git_gateway_rollback() {
         case "$entry" in
             /*/git-install/openclaw-launcher.mjs) prefix="${entry%/*}" ;;
             list-failed) ui_error "Could not check Git worktrees for a Gateway rollback copy."; return 1 ;;
-            "worktree "*/git-install/releases/*/openclaw) prefix="${entry#worktree }"; prefix="${prefix%/releases/*}" ;;
+            "worktree "*/git-install/releases/*/openclaw)
+                local release="${entry#worktree }"
+                prefix="${release%/releases/*}"
+                if [[ ! -s "${gateway_status_before:-}" && ( "$prefix/openclaw" -ef "$release" || "$prefix/lib/node_modules/openclaw" -ef "$release" ) ]]; then
+                    if [[ -z "${git_gateway_status_entry:-}" ]]; then git_gateway_status_entry="$release/dist/entry.js"; else git_gateway_status_entry=ambiguous; fi
+                fi
+                ;;
             *) continue ;;
         esac
         [[ "$prefix" != "$previous_prefix" ]] || continue
@@ -3138,7 +3144,7 @@ protect_git_gateway_rollback() {
 }
 
 install_openclaw_from_git() {
-    local repo_dir="$1" wrapper_node="" wrapper_entry="" ref_bin="" service_node="" launcher="" binding="" git_gateway_release_seen=false
+    local repo_dir="$1" wrapper_node="" wrapper_entry="" ref_bin="" service_node="" launcher="" binding="" git_gateway_release_seen=false git_gateway_status_entry=""
     local repo_url="https://github.com/openclaw/openclaw.git"
 
     mkdir -p "$(dirname "$repo_dir")"
@@ -3187,6 +3193,9 @@ install_openclaw_from_git() {
         protect_git_gateway_rollback "$repo_dir" || return $?
     fi
     if [[ -n "$wrapper_node" ]]; then
+        if [[ ! -s "$gateway_status_before" && "$git_gateway_status_entry" == /* && -f "$git_gateway_status_entry" ]]; then
+            OPENCLAW_RELEASE_LAUNCHER_FORWARDED=1 capture_gateway_status_before_install "$repo_dir" "$wrapper_node" "$git_gateway_status_entry"
+        fi
         if ! gateway_before_install="$(macos_gateway_runtime_from_status "$wrapper_node" "$repo_dir" git < "$gateway_status_before")"; then
             ui_error "Could not check the Gateway. Check the saved service and try again."
             return 1

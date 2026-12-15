@@ -3688,7 +3688,12 @@ CLI
       chmod +x "$wrapper"; export PATH="$HOME/.local/bin:$PATH"
       detect_os_or_die() { OS=macos; }; npm() { return 1; }
       ensure_node() { :; }; ensure_pnpm() { :; }
-      run_pnpm() { if [[ "$3" == build ]]; then ln -sfn "$release" "$GIT_DIR"; fi; }
+      run_pnpm() {
+        if [[ "$3" == build ]]; then
+          if [[ -f restore-entry ]]; then mv restore-entry "$2/dist/entry.js"; fi
+          ln -sfn "$release" "$GIT_DIR"
+        fi
+      }
       cp "$wrapper" original-wrapper
       echo "$prefix/openclaw-launcher.mjs" > source/.git/openclaw-launcher
       echo '{"phase":"committed"}' > "$prefix/releases/.trial"
@@ -3745,9 +3750,14 @@ CLI
       ln -s "$project/src/update/launcher.ts" linked/launcher-writer.ts
       git -C linked add launcher-writer.ts
       git -C linked add src/update/launcher.ts
+      echo 'import "./dist/entry.js";' > linked/openclaw.mjs
+      git -C linked add openclaw.mjs
       git -C linked -c user.name=test -c user.email=test@example.invalid commit -qm older
       OPENCLAW_VERSION="$(git -C linked rev-parse HEAD)"
       rm "$wrapper"
+      mkdir -p "$release/dist"
+      cp linked/dist/entry.js "$release/dist/entry.js"
+      mv linked/dist/entry.js restore-entry
       LEGACY_CHECKOUT=1 main > missing-wrapper.log || { cat missing-wrapper.log; exit 1; }
       grep -Fq "[4/4] Verifying installation" missing-wrapper.log || { cat missing-wrapper.log; exit 1; }
       test "$(cat prepared)" = "$OPENCLAW_VERSION"
