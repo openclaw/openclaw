@@ -103,6 +103,13 @@ export function createProviderRegistrars(state: PluginRegistryState) {
       );
       return;
     }
+    if (id === "codex" && record.origin === "config" && !canClaimReservedCommandOwnership(record)) {
+      reportRegistrationError(
+        record,
+        'agent harness id "codex" requires verified deployment ownership',
+      );
+      return;
+    }
     const existing = registry.agentHarnesses.find((entry) => entry.harness.id === id);
     if (existing) {
       const ownerDetail = existing.pluginId ? ` (owner: ${existing.pluginId})` : "";

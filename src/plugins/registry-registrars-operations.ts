@@ -25,6 +25,7 @@ import type {
   PluginGatewayAccessPolicy,
   PluginGatewayAccessPolicyV2,
 } from "./gateway-access-policy.types.js";
+import { ownsDeployedCodex } from "./installed-plugin-record-match.js";
 import { PluginInstanceUnavailableError } from "./plugin-instance-error.js";
 import { getPluginInstance } from "./plugin-instance-scope.js";
 import type { WidgetPresenter } from "./plugin-registration.types.js";
@@ -63,10 +64,12 @@ function isOfficialCodexPluginRecord(
   return sourcePath.includes("/node_modules/@openclaw/codex");
 }
 
-export function canClaimReservedCommandOwnership(
-  record: Pick<PluginRecord, "id" | "origin" | "packageName" | "rootDir" | "source">,
-) {
+function isBundledPluginOrGlobalCodex(record: PluginRecord) {
   return record.origin === "bundled" || isOfficialCodexPluginRecord(record);
+}
+
+export function canClaimReservedCommandOwnership(record: PluginRecord) {
+  return isBundledPluginOrGlobalCodex(record) || ownsDeployedCodex(record);
 }
 
 export function createOperationRegistrars(state: PluginRegistryState) {
@@ -461,7 +464,7 @@ export function createOperationRegistrars(state: PluginRegistryState) {
         pluginName: record.name,
         pluginRoot: record.rootDir,
         allowReservedCommandNames,
-        allowOwnerStatusExposure: canClaimReservedCommandOwnership(record),
+        allowOwnerStatusExposure: isBundledPluginOrGlobalCodex(record),
       },
       record.contracts?.commandRuntimeCapabilities,
     );

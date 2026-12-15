@@ -7,6 +7,7 @@ import {
   resolvePluginCandidateInstallOwner,
 } from "./candidate-install-owner.js";
 import { isConversationAccessAccepted } from "./declared-surface-hash.js";
+import { getDeploymentVerifier, type DeploymentVerifier } from "./deployment-verifier.js";
 import type { PluginCandidate } from "./discovery.js";
 import { isImmutableGitCommitRef, parseGitPluginSpec } from "./git-source-spec.js";
 import {
@@ -20,6 +21,7 @@ import {
 import { isPathInside } from "./path-safety.js";
 import { pluginCacheRealpathSync } from "./plugin-cache-files.js";
 import type { PluginTrust } from "./plugin-trust.js";
+import type { PluginRecord } from "./registry-types.js";
 
 function resolveCandidateInstallOwner(params: {
   candidate: PluginCandidate;
@@ -78,19 +80,23 @@ export function matchesInstalledPluginRecord(params: {
   );
 }
 
-type DeploymentVerifier = {
-  readAuthenticatedApproval: (pluginId: string) =>
-    | Readonly<{
-        pluginId: string;
-        packageName: string;
-        version: string;
-        root: string;
-        entry: string;
-        closureSha256: Uint8Array;
-      }>
-    | undefined;
-  measureImmutableClosureSha256: (canonicalRoot: string) => Uint8Array | undefined;
-};
+const codexDeployments = new WeakMap<
+  PluginTrust,
+  { root: string; entry: string; version: string }
+>();
+
+export function ownsDeployedCodex(record: PluginRecord): boolean {
+  const proof = record.trust && codexDeployments.get(record.trust);
+  return Boolean(
+    proof &&
+    record.origin === "config" &&
+    record.id === "codex" &&
+    record.packageName === "@openclaw/codex" &&
+    record.packageVersion === proof.version &&
+    record.rootDir === proof.root &&
+    record.source === proof.entry,
+  );
+}
 
 function matchesDeployment(
   candidate: PluginCandidate,
@@ -167,14 +173,33 @@ export function resolvePluginTrust(
   ) {
     reason = "origin-path";
   } else if (!record || !installOwner) {
-    reason =
-      origin === "config" &&
-      verifier &&
-      params.manifestId &&
-      !Object.hasOwn(params.installRecords, params.manifestId) &&
-      matchesDeployment(params.candidate, params.manifestId, verifier)
-        ? "trusted-official"
-        : "record-missing";
+    const { candidate, manifestId } = params;
+    reason = "record-missing";
+    if (origin === "config" && manifestId && !Object.hasOwn(params.installRecords, manifestId)) {
+      if (manifestId === "codex") {
+        const host = getDeploymentVerifier();
+        if (
+          host &&
+          candidate.packageName === "@openclaw/codex" &&
+          candidate.packageVersion &&
+          matchesDeployment(candidate, manifestId, host)
+        ) {
+          const trust: PluginTrust = {
+            origin,
+            registryPath: params.registryPath,
+            reason: "verified-codex-deployment",
+          };
+          codexDeployments.set(trust, {
+            root: candidate.rootDir,
+            entry: candidate.source,
+            version: candidate.packageVersion,
+          });
+          return trust;
+        }
+      } else if (verifier && matchesDeployment(candidate, manifestId, verifier)) {
+        reason = "trusted-official";
+      }
+    }
   } else if (!matchesInstalledPluginRecord({ ...params, installPathOnly: true })) {
     reason = "install-path-mismatch";
   } else if (record.source === "archive") {

@@ -6,6 +6,7 @@ export type PluginTrust = {
   reason:
     | "bundled"
     | "trusted-official"
+    | "verified-codex-deployment"
     | "record-missing"
     | "owner-ambiguous"
     | "origin-path"
