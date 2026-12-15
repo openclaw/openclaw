@@ -1,4 +1,4 @@
-import { createMemo, onSettled, Show } from "solid-js";
+import { createMemo, createSignal, onSettled, Show } from "solid-js";
 import { foldSearchCase } from "../../../../../src/shared/search-case.js";
 import { localEditorFilePath } from "../../../app/native-editor-locality.runtime.ts";
 import { createMarkdownRef } from "../../../components/markdown-dom-ref.ts";
@@ -9,6 +9,7 @@ import { PanelLoadingSkeleton } from "../../../components/solid/panel-loading-sk
 import { registerCodeBlocksEnglish } from "../../../i18n/locales/en-code-blocks.ts";
 import "../../../components/tooltip.ts";
 import { registerFilePreviewEnglish } from "../../../i18n/locales/en-file-preview.ts";
+import { selectAssetPreview } from "../../../lib/asset-preview.ts";
 import { clearCompositionEnd, recordCompositionEnd } from "../../../lib/ime.ts";
 import { t } from "../../../lib/reactive/i18n.ts";
 import { createLayoutMeasurement } from "../../../lib/reactive/layout-measurement.ts";
@@ -27,6 +28,7 @@ import {
   SidebarFileMobileTextControls,
   mobileFileTextMenuActions,
 } from "./chat-sidebar-file-mobile.tsx";
+import { StlPreview } from "./chat-stl-preview.tsx";
 
 export { DesktopFileNavigation, FileAction } from "./chat-sidebar-file-chrome.tsx";
 
@@ -130,6 +132,17 @@ export function SidebarFile(props: {
   };
   const mountKey = createMemo(() => props.controls?.mountKey ?? props.content);
   const mountIdentity = createMemo(() => ({ key: mountKey() }));
+  const [sourceKey, setSourceKey] = createSignal<ReturnType<typeof mountIdentity>>();
+  const stl = () =>
+    !props.controls?.editing &&
+    !props.controls?.searchOpen &&
+    !props.controls?.dirty &&
+    !props.content.line &&
+    selectAssetPreview(
+      { title: props.content.name, mimeType: props.content.mimeType },
+      "workspace",
+    ) === "stl";
+  const showModel = () => stl() && sourceKey() !== mountIdentity();
   return (
     <section
       class={[
@@ -277,6 +290,20 @@ export function SidebarFile(props: {
           class={["sidebar-file-view__document", { "sidebar-file-mobile__body": mobile() }]}
           hidden={!mobile() && props.controls?.workspace?.showingFolder}
         >
+          <Show when={stl()}>
+            <div class="sidebar-file-toolbar">
+              <button
+                type="button"
+                class="btn btn--sm"
+                onClick={() => setSourceKey(showModel() ? mountIdentity() : undefined)}
+              >
+                {showModel() ? t("chat.detailPanel.viewSource") : t("chat.detailPanel.preview")}
+              </button>
+            </div>
+            <Show when={showModel()}>
+              <StlPreview title={props.content.name} source={{ text: props.content.content }} />
+            </Show>
+          </Show>
           <Show when={props.controls?.htmlPreview}>
             {(preview) => (
               <div class="chat-html-preview" hidden={preview().source}>
@@ -288,7 +315,10 @@ export function SidebarFile(props: {
           </Show>
           <div
             class="sidebar-file-view__canvas"
-            hidden={Boolean(props.controls?.htmlPreview && !props.controls.htmlPreview.source)}
+            hidden={
+              showModel() ||
+              Boolean(props.controls?.htmlPreview && !props.controls.htmlPreview.source)
+            }
           >
             <Show when={desktop()}>
               <div class="sidebar-file-view__floating-copy">
