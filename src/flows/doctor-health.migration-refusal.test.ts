@@ -185,7 +185,10 @@ describe("Doctor refused-migration maintenance outcome", () => {
       const runtime = createDoctorRuntime();
       await runDoctorHealthFlow(runtime, repairOptions);
       expect(runtime.error).toHaveBeenCalledWith(cleanupFailure.message);
-      expect(doctorMaintenance.beginDoctorMaintenance).toHaveBeenCalledOnce();
+      // Explicit Doctor owns the live integrity scope; automatic callers omit it.
+      expect(doctorMaintenance.beginDoctorMaintenance).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ integrityCheck: "quick" }),
+      );
       expect(mocks.runContributions).toHaveBeenCalledOnce();
       expect(maintenance.finish).toHaveBeenCalledOnce();
     });

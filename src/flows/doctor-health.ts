@@ -231,6 +231,7 @@ async function runDoctorHealthFlowWithResult(
     maintenance = await measure("doctor.maintenance.begin", () =>
       beginDoctorMaintenance({
         options: maintenanceOptions,
+        integrityCheck: options.fullIntegrityCheck ? "full" : "quick",
         interactiveRepair,
         root,
         runtime: repairRuntime,

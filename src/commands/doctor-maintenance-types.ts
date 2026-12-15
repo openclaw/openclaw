@@ -10,8 +10,8 @@ export type DoctorMaintenanceParams = {
   options: DoctorOptions;
   env?: NodeJS.ProcessEnv;
   waitForMaintenance?: boolean;
-  /** Automatic startup callers (systemd activation) never scan live databases. */
-  noLiveIntegrityCheck?: true;
+  /** Explicit Doctor's live integrity scope; automatic callers omit it and never scan. */
+  integrityCheck?: "quick" | "full";
   interactiveRepair?: boolean;
   root: string | null;
   runtime: RuntimeEnv;
