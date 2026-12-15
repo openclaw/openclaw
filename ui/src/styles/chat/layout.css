@@ -468,7 +468,8 @@ openclaw-pending-session-create {
     --chat-notice-space: min(6.75rem, 30cqh);
   }
 
-  :scope:has(.chat-topbar-notices--recall) :is(.chat-thread-viewport, .chat-thread) {
+  :scope:has(.chat-topbar-notices--recall) .chat-thread-viewport,
+  :scope:has(.chat-topbar-notices--recall) .chat-thread {
     --chat-thread-padding-top: var(--chat-notice-space);
   }
 

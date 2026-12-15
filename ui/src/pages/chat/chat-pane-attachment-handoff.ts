@@ -249,14 +249,20 @@ export class ChatPaneComposerHandoff {
       ].flat(),
       [attachments, ...Object.values(fallbacks).map((fallback) => fallback.attachments)],
     );
-    targetState.chatMessage = sourceState.chatMessage;
     const recall = activeChatInputRecall(sourceState);
-    targetState.chatInputRecall = recall && {
-      ...recall,
-      sessionKey: targetState.sessionKey,
-      pending: recall.pending && { input: recall.pending.input },
-    };
-    targetState.chatMentions = sourceState.chatMentions;
+    const sessionId = targetState.currentSessionId;
+    if (recall && sessionId && sessionId !== recall.sessionId) {
+      targetState.chatInputRecall = undefined;
+      Object.assign(targetState, recall.draft);
+    } else {
+      targetState.chatMessage = sourceState.chatMessage;
+      targetState.chatMentions = sourceState.chatMentions;
+      targetState.chatInputRecall = recall && {
+        ...recall,
+        sessionKey: targetState.sessionKey,
+        pending: recall.pending && { input: recall.pending.input },
+      };
+    }
     targetState.chatGoalDraftMode = sourceState.chatGoalDraftMode;
     targetState.chatReplyTarget = sourceState.chatReplyTarget;
     targetState.chatQueuedEdit = sourceState.chatQueuedEdit;

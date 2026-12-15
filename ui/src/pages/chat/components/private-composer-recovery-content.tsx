@@ -1,6 +1,5 @@
 import { For, createSignal } from "solid-js";
 import { registerChatComposerEnglish } from "../../../i18n/locales/en-chat-composer.ts";
-import { registerChatDraftActionsEnglish } from "../../../i18n/locales/en-chat-draft-actions.ts";
 import { copyToClipboard } from "../../../lib/clipboard.ts";
 import { downloadBlobFile } from "../../../lib/download.ts";
 import { t, registerEnglishCatalog } from "../../../lib/reactive/i18n.ts";
@@ -8,7 +7,6 @@ import { getChatAttachmentBlob } from "../attachment-payload-store.ts";
 import type { PrivateComposerDraft } from "./private-composer-recovery-dialog.tsx";
 
 registerEnglishCatalog(registerChatComposerEnglish);
-registerEnglishCatalog(registerChatDraftActionsEnglish);
 
 export function PrivateComposerRecoveryDialog(
   props: PrivateComposerDraft & { finish: (discard: boolean) => void },

@@ -654,7 +654,7 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
       onToggleRealtimeCamera: () => void state.toggleRealtimeTalkCamera(),
       onSwitchRealtimeCamera: () => void state.switchRealtimeTalkCamera(),
       recallError:
-        recall?.pending && !recall.pending.request
+        recall?.pending && (!recall.pending.request || recall.pending.retrying)
           ? {
               retry: this.messageRecallRetry(state),
               dismiss: () => cancelPendingRecall(state, recall),

@@ -104,6 +104,8 @@ export function controlUiStableChunkName(id: string): string | undefined {
     case "ui/src/components/solid/modal-dialog.css":
     case "ui/src/components/solid/modal-scroll-lock.css":
       return "route-controls-runtime";
+    case "ui/src/app/control-ui-environment-presentation.runtime.ts":
+      return "control-ui-environment-presentation";
     case "ui/src/pages/chat/chat-view-notices-content.tsx":
     case "ui/src/pages/chat/chatgpt-usage-limit.tsx":
       return "chat-notices-runtime";

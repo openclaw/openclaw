@@ -27,6 +27,7 @@ type ChatInputRecall = {
   pending?: {
     input: ChatInputHistoryKeyInput;
     request?: Promise<boolean>;
+    retrying?: boolean;
     resume?: () => void;
   };
 };
@@ -100,9 +101,17 @@ function isCapped(message: unknown) {
 }
 
 export function hasCappedChatInput(messages: readonly unknown[] = []) {
-  return messages.some(
-    (message) => asOptionalRecord(message)?.role === "user" && isCapped(message),
-  );
+  let remaining = CHAT_INPUT_HISTORY_LIMIT;
+  for (let i = messages.length - 1; i >= 0 && remaining > 0; i--) {
+    const entry = asOptionalRecord(messages[i]);
+    if (entry?.role === "user") {
+      if (isCapped(entry) && nativeHistoryMessageSourceId(entry)) {
+        return true;
+      }
+      remaining--;
+    }
+  }
+  return false;
 }
 
 function collectChatInputHistory(state: ChatInputHistoryState): ChatInputRecall["items"] {
@@ -221,6 +230,9 @@ export function handleChatInputHistoryKey(
       round.items[index] = normalized;
       return select(normalized);
     });
-  state.chatInputRecall = { ...round, pending: { input, request: pending } };
+  state.chatInputRecall = {
+    ...round,
+    pending: { input, request: pending, retrying: Boolean(round.pending) },
+  };
   return pending;
 }

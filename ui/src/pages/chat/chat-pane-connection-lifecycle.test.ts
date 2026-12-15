@@ -421,7 +421,13 @@ describe("chat pane connection lifecycle", () => {
           state.lastError = null;
           const chat = pane.render().layout!.primary.chat;
           expect(chat.isRecallPending?.()).toBe(true);
-          chat.recallError!.dismiss();
+          const retry = createDeferred<{ ok: boolean }>();
+          load.mockReturnValueOnce(retry.promise);
+          chat.recallError!.retry!();
+          const loading = pane.render().layout!.primary.chat;
+          expect(loading.recallError?.retry).toBeUndefined();
+          loading.recallError!.dismiss();
+          retry.resolve({ ok: false });
           state.chatMessages = [preview, { role: "user", content: "Newer prompt" }];
           await press("ArrowUp");
           expect(state.chatMessage).toBe("Newer prompt");
