@@ -501,7 +501,7 @@ describe("detailed notification content", () => {
       )!;
     const short = question("Deploy to staging or production?");
     const labels = { sessionLabel: "Launch" };
-    const body = "An agent is waiting for your answer.";
+    const body = "Waiting for your answer.";
     expect(renderNotificationCopy(short, "private", labels)).toEqual({
       title: "Agent question",
       body,
