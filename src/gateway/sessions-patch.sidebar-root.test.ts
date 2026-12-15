@@ -52,6 +52,18 @@ describe("persistent sidebar roots", () => {
     );
   });
 
+  test("keeps the existing explicit category assignment for archived children", async () => {
+    const { patch } = child({ archivedAt: 42, sidebarParentKey: "agent:main:dashboard:chosen" });
+    const moved = expectPatchOk(await patch({ category: "Projects", sidebarRoot: true }));
+    expect(moved).toMatchObject({
+      archivedAt: 42,
+      category: "Projects",
+      sidebarRoot: true,
+      parentSessionKey: parent,
+    });
+    expect(moved.sidebarParentKey).toBeUndefined();
+  });
+
   test("keeps promotion across archive and restore", async () => {
     const { patch } = child({ sidebarRoot: true, pinnedAt: 10 });
     for (const archived of [true, false]) {

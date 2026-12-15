@@ -82,8 +82,10 @@ export function applySessionPatchLifecycleFlags(params: {
   archivedBy?: SessionEntry["archivedBy"];
 }): ErrorShape | undefined {
   const { patch, next, existingEntry, storeKey, now, archivedBy } = params;
+  const assigningCategory = patch.sidebarRoot === true && Boolean(patch.category?.trim());
   if (
-    (patch.sidebarParentKey !== undefined || patch.sidebarRoot !== undefined) &&
+    (patch.sidebarParentKey !== undefined ||
+      (patch.sidebarRoot !== undefined && !assigningCategory)) &&
     (next.archivedAt !== undefined || patch.archived === true)
   ) {
     return invalid("Restore the session before moving it.").error;
