@@ -104,7 +104,68 @@ it.each([
   expect(view.queryByRole("alert")).toBeNull();
 });
 
-it.each(["standup", "ask", "analyze"] as const)(
+it.each([
+  { action: "Pause capture", title: "Couldn’t confirm the capture change." },
+  { action: "Analyze now", title: "Couldn’t confirm that analysis started." },
+  { action: "Generate" },
+  { action: "Regenerate" },
+  { action: "Ask" },
+])(
+  "scopes a late $action rejection to its owner after changing days",
+  async ({ action, title }) => {
+    const pending = Promise.withResolvers<unknown>();
+    onTestFinished(() => pending.resolve({}));
+    const request = vi.fn(() => pending.promise);
+    if (action === "Regenerate") {
+      request.mockResolvedValueOnce({
+        day: initialStatus.today,
+        text: "Retained standup",
+        updatedMs: 1,
+      });
+    }
+    const client = clientFor(request);
+    const view = mountSolid(() => (
+      <Logbook initialClient={client} getRetired={() => neverRetired} />
+    ));
+    await waitForSolid(() =>
+      expect(view.queryByRole("button", { name: "Pause capture" })).not.toBeNull(),
+    );
+    if (action === "Regenerate") {
+      view.getByRole("button", { name: "Generate" }).click();
+      await waitForSolid(() => expect(view.queryByText("Retained standup")).not.toBeNull());
+    } else if (action === "Ask") {
+      const input = view.getByRole("textbox") as HTMLInputElement;
+      input.value = "What changed today?";
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+      flush();
+    }
+    view.getByRole("button", { name: action }).click();
+    view.getByRole("button", { name: "Previous day" }).click();
+    await waitForSolid(() =>
+      expect(view.container.querySelector(".logbook__day")?.textContent).toBe("2025-12-31"),
+    );
+    pending.reject(new Error("Late Logbook refusal."));
+    await waitForSolid(() => {
+      const name = action === "Regenerate" ? "Generate" : action;
+      const button = view.getByRole("button", { name });
+      expect((button as HTMLButtonElement).disabled).toBe(false);
+      expect(button.getAttribute("aria-busy")).not.toBe("true");
+    });
+    expect(view.queryByRole("alert")).toBeNull();
+    if (title) {
+      expect(showToast).toHaveBeenCalledExactlyOnceWith({
+        severity: "error",
+        message: title,
+        description: "Late Logbook refusal.",
+      });
+    } else {
+      expect(showToast).not.toHaveBeenCalled();
+    }
+    expect(request).toHaveBeenCalledTimes(action === "Regenerate" ? 2 : 1);
+  },
+);
+
+it.each(["capture", "standup", "ask", "analyze"] as const)(
   "retires a held %s action before replacing its view",
   async (kind) => {
     const pending = Promise.withResolvers<unknown>();
@@ -135,7 +196,12 @@ it.each(["standup", "ask", "analyze"] as const)(
       flush();
     }
     const button = view.getByRole("button", {
-      name: kind === "standup" ? "Generate" : kind === "ask" ? "Ask" : "Analyze now",
+      name: {
+        capture: "Pause capture",
+        standup: "Generate",
+        ask: "Ask",
+        analyze: "Analyze now",
+      }[kind],
     });
     if (kind === "analyze") {
       button.focus();

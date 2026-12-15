@@ -207,10 +207,14 @@ export function createLogbook(
       try {
         await run(current, isCurrent);
       } catch (error) {
-        if (isCurrent()) {
+        if (
+          isCurrent() &&
+          getRetired?.() === routeLifetime &&
+          (pending !== "standupLoading" || dayLifetime === actionDay)
+        ) {
           if (pending === "askLoading" || (pending === "standupLoading" && retainedStandup)) {
             setError(formatUiError(error), pending);
-          } else if (dayLifetime === actionDay && getRetired?.() === routeLifetime) {
+          } else {
             const title =
               pending === "capturePending"
                 ? "logbook.actions.captureUnconfirmed"
