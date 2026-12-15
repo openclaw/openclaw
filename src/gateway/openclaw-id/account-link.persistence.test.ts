@@ -37,6 +37,9 @@ beforeAll(async () => {
     "fetch",
     vi.fn(async (input: RequestInfo | URL) => {
       const url = input instanceof Request ? input.url : input.toString();
+      if (url.endsWith("/invite-token")) {
+        return Response.json({ token: "sealed-invitation" });
+      }
       if (url.endsWith("/.well-known/openid-configuration")) {
         const endpoint = (path: string) => `${ISSUER}/oauth2/${path}`;
         return Response.json({
@@ -152,6 +155,16 @@ it("links an admin's profile to the claw owner account through the owner browser
     expect(await as(setup, register)).toMatchObject({ ok: false, code: "not_direct" });
     expect(await as(owner, {}, "openclawId.people")).toMatchObject({
       payload: { link: { existingProfiles: [{ id: profile.id }] } },
+    });
+    const token = {
+      action: "invite_token",
+      email: PROFILE_EMAIL,
+      expiresAt: invite.cap.body.expires_at,
+    };
+    expect(await as(setup, token)).toMatchObject({ ok: false, code: "not_owner" });
+    expect(await as(owner, token)).toMatchObject({
+      ok: true,
+      payload: { token: "sealed-invitation" },
     });
     expect(await as(owner, register)).toMatchObject({ ok: true });
     const mail = await redemptionMail({

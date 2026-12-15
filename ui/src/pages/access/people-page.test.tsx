@@ -127,6 +127,10 @@ describe("Access page", () => {
         expect.objectContaining({ action: "register_invite", existingProfileId: "person-mia" }),
       ),
     );
+    await vi.waitFor(() => expect(container.querySelector(".ocid-access__url")).not.toBeNull());
+    const url = container.querySelector(".ocid-access__url")?.textContent ?? "";
+    expect(url).toContain("&invite_token=sealed-invitation");
+    expect(url).not.toContain("friend@example.test");
     const { signAsOwner } = await import("./owner-signing.ts");
     expect(signAsOwner).toHaveBeenLastCalledWith(
       expect.anything(),

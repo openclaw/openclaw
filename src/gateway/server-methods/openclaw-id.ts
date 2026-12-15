@@ -596,6 +596,34 @@ export const openclawIdHandlers: GatewayRequestHandlers = {
       });
       return;
     }
+    if (params.action === "invite_token") {
+      if (!(await isOwnerCaller(service, opts))) {
+        return refuse(opts, { code: "not_owner", detail: "Only owners can create invitations." });
+      }
+      const issuer = opts.context.getRuntimeConfig().gateway?.openclawId?.issuerUrl;
+      if (!issuer) {
+        return refuse(opts, { code: "unconfigured", detail: "OpenClaw ID is not configured." });
+      }
+      const { email, expiresAt } = params;
+      if (
+        typeof email !== "string" ||
+        typeof expiresAt !== "number" ||
+        !Number.isSafeInteger(expiresAt)
+      ) {
+        return refuse(opts, { code: "malformed", detail: "Invalid invitation." });
+      }
+      const token = await accountSignIn.inviteToken(issuer, email, expiresAt);
+      if (!token) {
+        opts.respond(
+          false,
+          undefined,
+          errorShape(ErrorCodes.UNAVAILABLE, "OpenClaw ID is unavailable"),
+        );
+        return;
+      }
+      opts.respond(true, { token });
+      return;
+    }
     const isMemberInvite = params.action === "register_invite";
     if (isMemberInvite || params.action === "register_node_invite") {
       const proofKey = decodeInviteProofKey(params.proofKey);
@@ -642,7 +670,7 @@ export const openclawIdHandlers: GatewayRequestHandlers = {
       refuse(opts, {
         code: "malformed",
         detail:
-          "action must be check_name, prepare, commit, publish, submit, register_invite, register_node_invite, rebind_* or unlink*",
+          "action must be check_name, prepare, commit, publish, submit, invite_token, register_invite, register_node_invite, rebind_* or unlink*",
       });
       return;
     }

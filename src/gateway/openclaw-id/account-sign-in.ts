@@ -272,6 +272,28 @@ export function createOpenClawIdSignIn(
   };
 
   return {
+    async inviteToken(issuerUrl: string, email: string, expiresAt: number) {
+      const url = new URL("/invite-token", issuerUrl);
+      if (url.protocol !== "https:" && !LOOPBACK_HOSTNAMES.has(url.hostname)) {
+        return null;
+      }
+      const response = await fetchJson(
+        fetchImpl,
+        url,
+        {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ email, expiresAt }),
+          redirect: "error",
+          signal: AbortSignal.timeout(8000),
+        },
+        "issuer_unavailable",
+      );
+      return !isRefusal(response) && response.httpOk
+        ? optionalText(asRecord(response.body).token)
+        : null;
+    },
+
     async begin(params: {
       issuerUrl: string;
       clientId: string;
