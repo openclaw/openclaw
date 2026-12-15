@@ -117,7 +117,8 @@ export async function deleteRetiredCheckout(
         throw new Error(reason);
       }
     }
-    if (path.dirname(path.dirname(key)) === (await defaultWorktreeRootKey(env))) {
+    const defaultRoot = await defaultWorktreeRootKey(env).catch(() => undefined);
+    if (path.dirname(path.dirname(key)) === defaultRoot) {
       await fs.unlink(marker).catch(missingPathOrThrow);
     }
     onQueued?.();

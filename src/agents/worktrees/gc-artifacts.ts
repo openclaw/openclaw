@@ -3,7 +3,6 @@ import type { Dirent } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
 import type { OpenClawConfig } from "../../config/config.js";
-import { resolveStateDir } from "../../config/paths.js";
 import { materializeErrorStack } from "../../infra/error-graph-internal.js";
 import { hasErrnoCode, isMissingPathError } from "../../infra/errors.js";
 import { lstatIfExists } from "../../infra/path-existence.js";
@@ -122,26 +121,27 @@ export async function collectRetiredWorktreeArtifacts({
   const expired = records.filter(
     (record) => record.removedAt !== undefined && record.removedAt < expiresBefore,
   );
-  const worktreesRoot = path.join(resolveStateDir(context.environment), "worktrees");
-  const entries = await fs
-    .readdir(worktreesRoot, {
-      withFileTypes: true,
-    })
-    .catch((error: unknown) => {
-      if (isMissingPathError(error)) {
-        return [];
-      }
-      progress.error("orphans", error);
-      return undefined;
-    });
+  let defaultRoot: string | undefined;
+  let entries: Dirent[] | undefined;
+  try {
+    defaultRoot = await defaultWorktreeRootKey(context.environment);
+    entries = defaultRoot ? await fs.readdir(defaultRoot, { withFileTypes: true }) : [];
+  } catch (error) {
+    progress.error("orphans", error);
+  }
   let hasOrphanCandidates =
     entries?.some((entry) => entry.isDirectory() && entry.name !== WORKTREE_TEMPLATE_DIRECTORY) ??
     false;
-  if (hasOrphanCandidates && entries && expired.length === 0 && pending.length === 0) {
-    hasOrphanCandidates = await hasUnregisteredArtifacts(worktreesRoot, entries, records);
+  if (
+    defaultRoot &&
+    hasOrphanCandidates &&
+    entries &&
+    expired.length === 0 &&
+    pending.length === 0
+  ) {
+    hasOrphanCandidates = await hasUnregisteredArtifacts(defaultRoot, entries, records);
   }
-  if (entries && !hasOrphanCandidates && records.some((record) => record.removedAt !== undefined)) {
-    const defaultRoot = await defaultWorktreeRootKey(context.environment);
+  if (!hasOrphanCandidates) {
     for (const parent of customRetirementParents(records, defaultRoot)) {
       try {
         if (!(await lstatIfExists(parent))?.isDirectory()) {
@@ -229,6 +229,7 @@ export async function collectRetiredWorktreeArtifacts({
             orphansDeleted = await reconcileOrphans(
               context.environment,
               getConfig,
+              { defaultRoot, entries },
               [...pendingRecords, ...currentRecords],
               pendingRecords.map((record) => record.path),
               guard,
@@ -303,6 +304,7 @@ export async function collectRetiredWorktreeArtifacts({
 async function reconcileOrphans(
   env: NodeJS.ProcessEnv,
   getConfig: (() => OpenClawConfig) | undefined,
+  { defaultRoot, entries }: { defaultRoot?: string; entries?: Dirent[] },
   records: ManagedWorktreeRecord[],
   pendingPaths: readonly string[],
   guard: WorktreeAllocationGuard,
@@ -323,10 +325,9 @@ async function reconcileOrphans(
   for (const pendingPath of pendingPaths) {
     managedPaths.add(worktreePathKey(pendingPath));
   }
-  const defaultRoot = await defaultWorktreeRootKey(env);
   const parents = new Set<string>();
-  if (defaultRoot) {
-    for (const entry of await fs.readdir(defaultRoot, { withFileTypes: true })) {
+  if (defaultRoot && entries) {
+    for (const entry of entries) {
       if (entry.isDirectory() && entry.name !== WORKTREE_TEMPLATE_DIRECTORY) {
         parents.add(path.join(defaultRoot, entry.name));
       }
@@ -364,8 +365,8 @@ async function reconcileOrphans(
     const root = path.dirname(fingerprintPath);
     const custom = root !== defaultRoot;
     if (
-      custom &&
-      (!customRoots.has(root) || !(await lstatIfExists(fingerprintPath))?.isDirectory())
+      (custom && !customRoots.has(root)) ||
+      !(await lstatIfExists(fingerprintPath))?.isDirectory()
     ) {
       continue;
     }
@@ -517,7 +518,7 @@ async function reconcileOrphans(
     }
   }
   for (const candidate of orphanFailures.keys()) {
-    if (!candidates.has(candidate)) {
+    if (entries && !candidates.has(candidate)) {
       orphanFailures.delete(candidate);
     }
   }

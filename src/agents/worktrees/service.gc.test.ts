@@ -358,6 +358,11 @@ describe("ManagedWorktreeService garbage collection", () => {
     const initial = new ManagedWorktreeService({ env, getConfig });
     const record = await initial.create({ repoRoot: repo, name: "interrupted", baseRef: "HEAD" });
     const parent = path.dirname(record.path);
+    const brokenDefault = layout === "ancestor" && process.platform !== "win32";
+    if (brokenDefault) {
+      await fs.symlink("worktrees", path.join(stateDir, "worktrees"));
+    }
+    let retired: string | undefined;
     const run = commandRunner.runCommandWithTimeout;
     {
       using worker = vi.spyOn(commandRunner, "runCommandWithTimeout");
@@ -366,6 +371,7 @@ describe("ManagedWorktreeService garbage collection", () => {
         if (!target.startsWith(path.join(parent, `.openclaw-removing-${record.id}.`))) {
           return run(argv, options);
         }
+        retired = target;
         return {
           code: RETIRED_CHECKOUT_IN_USE,
           termination: "exit",
@@ -377,7 +383,7 @@ describe("ManagedWorktreeService garbage collection", () => {
       });
       await initial.remove({ id: record.id, reason: "manual" });
     }
-    const [retired] = await fs.readdir(parent);
+    expect(retired).toBeDefined();
     const unrelated = path.join(
       parent,
       `.openclaw-removing-${record.id}.01234567-89ab-4def-8abc-0123456789ab`,
@@ -390,11 +396,17 @@ describe("ManagedWorktreeService garbage collection", () => {
       await fs.rename(repo, path.join(root, "offline"));
     }
     const restarted = new ManagedWorktreeService({ env, getConfig });
-    expect((await restarted.gc()).orphansDeleted).toBe(1);
+    const result = await restarted.gc();
+    expect(result.orphansDeleted).toBe(1);
+    if (brokenDefault) {
+      expect(result.issues).toContainEqual(
+        expect.objectContaining({ stage: "orphans", reason: expect.stringContaining("ELOOP") }),
+      );
+    }
     if (layout === "ancestor") {
       expect(await fs.readFile(path.join(unrelated, "keep"), "utf8")).toBe("private");
     }
-    await expect(fs.stat(path.join(parent, retired!))).rejects.toMatchObject({ code: "ENOENT" });
+    await expect(fs.stat(retired!)).rejects.toMatchObject({ code: "ENOENT" });
   });
 
   it("resumes a registered retirement only after removal is recorded", async () => {
