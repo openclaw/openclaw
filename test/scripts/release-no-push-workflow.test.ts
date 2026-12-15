@@ -1335,20 +1335,23 @@ describe("release validation no-push transport", () => {
     const acceptance = job(release, "package_acceptance_release_checks");
     const revision = "a".repeat(40);
     for (const phase of ["candidate", "all"]) {
-      const binding = (expected_sha: string, package_mode = "artifact") =>
+      const binding = (expected_sha: string, package_mode = "artifact", source_sha = "") =>
         evaluateWorkflowExpression(preparePackage.outputs?.qualification_source_sha, {
           repository: "openclaw/openclaw",
           eventName: "workflow_dispatch",
           runAttempt: 1,
           inputs: { expected_sha },
           resolveTargetOutputs: { revision, phase, package_mode },
+          steps: { package: { outputs: { source_sha } } },
         });
       expect(binding(revision)).toBe(revision);
       expect(binding("")).toBe("");
       expect(binding("b".repeat(40))).toBe("");
-      expect(binding(revision, "source")).toBe(revision);
-      expect(binding("", "source")).toBe("");
-      expect(binding(revision, "published")).toBe("");
+      expect(binding(revision, "source", revision)).toBe(revision);
+      expect(binding("", "source", revision)).toBe(revision);
+      expect(binding(revision, "source")).toBe("");
+      expect(binding(revision, "published", revision)).toBe("");
+      expect(binding("", "published", revision)).toBe("");
     }
     expectReadOnlyPackagePermission(preparePackage);
     expectReadOnlyPackagePermission(live);

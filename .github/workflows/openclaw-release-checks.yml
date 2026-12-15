@@ -915,7 +915,7 @@ jobs:
       package_version: ${{ steps.package.outputs.package_version || fromJSON(needs.resolve_target.outputs.candidate_artifact_json || '{}').packageVersion }}
       prepublish_plugin_registry_json: ${{ steps.registry_identity.outputs.json }}
       source_sha: ${{ steps.package.outputs.source_sha || fromJSON(needs.resolve_target.outputs.candidate_artifact_json || '{}').packageSourceSha }}
-      qualification_source_sha: ${{ (needs.resolve_target.outputs.package_mode == 'artifact' || needs.resolve_target.outputs.package_mode == 'source') && inputs.expected_sha != '' && inputs.expected_sha == needs.resolve_target.outputs.revision && needs.resolve_target.outputs.revision || '' }}
+      qualification_source_sha: ${{ needs.resolve_target.outputs.package_mode == 'source' && steps.package.outputs.source_sha || needs.resolve_target.outputs.package_mode == 'artifact' && inputs.expected_sha != '' && inputs.expected_sha == needs.resolve_target.outputs.revision && needs.resolve_target.outputs.revision || '' }}
       upgrade_baseline: ${{ steps.upgrade_baseline.outputs.value }}
       upgrade_survivor_baselines: ${{ steps.upgrade_survivor_profile.outputs.baselines }}
       upgrade_survivor_scenarios: ${{ steps.upgrade_survivor_profile.outputs.scenarios }}
