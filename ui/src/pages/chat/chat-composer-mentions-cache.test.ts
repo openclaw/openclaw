@@ -6,6 +6,7 @@ import { createDeferred } from "../../../../test/helpers/promise.js";
 import { GatewayBrowserClient, GatewayRequestError } from "../../api/gateway.ts";
 import {
   composerFixture,
+  mention,
   people,
   resetMentionComposerFixture,
 } from "./chat-composer-mentions.test-support.ts";
@@ -81,6 +82,34 @@ describe("mention query cache", () => {
       expect(view.request).toHaveBeenCalledTimes(3);
     }
   });
+
+  it.each([
+    { kind: "chat", initial: "Ask @alex and ", mentions: [] },
+    { kind: "new-session", initial: "Ask @alex and ", mentions: [] },
+    { kind: "chat", initial: "Ask @Alex and ", mentions: [mention("profile-alex-online", 4, 9)] },
+    {
+      kind: "new-session",
+      initial: "Ask @Alex and ",
+      mentions: [mention("profile-alex-online", 4, 9)],
+    },
+  ] as const)(
+    "dismisses a rejected trigger without searching earlier text in $kind",
+    async ({ kind, initial, mentions }) => {
+      const view = composerFixture(kind, initial, mentions);
+      view.request.mockRejectedValueOnce(
+        new GatewayRequestError({ code: "INVALID_REQUEST", message: "Session was not found." }),
+      );
+      await view.search(initial + "@", { data: "@" });
+      expect(view.query('[role="status"]')?.textContent).toContain(
+        "People search rejected. Remove the @.",
+      );
+      await view.search(initial, { inputType: "deleteContentBackward", data: null });
+      expect.soft(view.query('[role="listbox"]')).toBeNull();
+      expect.soft(view.request).toHaveBeenCalledTimes(1);
+      view.expectValue(initial, mentions);
+      expect(view.send).not.toHaveBeenCalled();
+    },
+  );
 
   it.each(["close", "replace owner"])(
     "does not publish an old refresh after %s",
