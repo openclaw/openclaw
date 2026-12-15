@@ -321,6 +321,10 @@ export function defineSingleProviderPluginEntry(options: SingleProviderPluginOpt
             ),
           );
           const buildProvider = provider.catalog.buildProvider ?? buildManifestProvider;
+          const { liveModelDiscovery } = provider.catalog;
+          const modelDiscovery = liveModelDiscovery === true ? undefined : liveModelDiscovery;
+          const usesManifestDefaults =
+            buildProvider === buildManifestProvider && !modelDiscovery?.projectRows;
           catalog = {
             order: "simple",
             run: async (ctx: ProviderCatalogContext): Promise<ProviderCatalogResult> => {
@@ -330,31 +334,24 @@ export function defineSingleProviderPluginEntry(options: SingleProviderPluginOpt
               ) {
                 return null;
               }
-              const defaults =
-                buildProvider === buildManifestProvider ? ctx.manifestModelDefaults : undefined;
-              let seed: ReturnType<typeof buildManifestProvider> | undefined;
-              const buildCatalogProvider = defaults
-                ? () => (seed = buildManifestProvider())
-                : buildProvider;
+              const defaults = usesManifestDefaults ? ctx.manifestModelDefaults : undefined;
               let result: ProviderCatalogResult;
-              if (provider.catalog.liveModelDiscovery) {
+              if (liveModelDiscovery) {
                 result = await buildOpenAICompatibleProviderCatalog({
                   ctx,
                   providerId,
                   providerAliases: [...(provider.aliases ?? []), ...(provider.hookAliases ?? [])],
-                  buildProvider: buildCatalogProvider,
+                  buildProvider,
                   discoveryMode: provider.catalog.discoveryMode,
                   ...(provider.catalog.allowExplicitBaseUrl ? { allowExplicitBaseUrl: true } : {}),
-                  ...(provider.catalog.liveModelDiscovery === true
-                    ? {}
-                    : { modelDiscovery: provider.catalog.liveModelDiscovery }),
+                  ...(modelDiscovery ? { modelDiscovery } : {}),
                 });
               } else {
                 const run = () =>
                   buildSingleProviderApiKeyCatalog({
                     ctx,
                     providerId,
-                    buildProvider: buildCatalogProvider,
+                    buildProvider,
                     ...(provider.catalog.allowExplicitBaseUrl
                       ? { allowExplicitBaseUrl: true }
                       : {}),
@@ -366,7 +363,7 @@ export function defineSingleProviderPluginEntry(options: SingleProviderPluginOpt
               return defaults && result && "provider" in result
                 ? {
                     ...result,
-                    provider: applyProviderManifestModelDefaults(result.provider, defaults, seed),
+                    provider: applyProviderManifestModelDefaults(result.provider, defaults),
                   }
                 : result;
             },

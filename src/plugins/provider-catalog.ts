@@ -163,7 +163,6 @@ function buildManifestCatalogModel(
 export function applyProviderManifestModelDefaults(
   provider: ModelProviderConfig,
   defaults: ProviderCatalogContext["manifestModelDefaults"],
-  seed?: ModelProviderConfig,
 ): ModelProviderConfig {
   if (!defaults?.models.length) {
     return provider;
@@ -171,12 +170,7 @@ export function applyProviderManifestModelDefaults(
   let changed = false;
   const models = provider.models.map((model) => {
     const source = defaults.models.find((row) => row.id === model.id);
-    const baseline = seed?.models.find((row) => row.id === model.id);
-    if (
-      !source ||
-      (seed &&
-        (!baseline || model.compat?.defaultThinkingLevel !== baseline.compat?.defaultThinkingLevel))
-    ) {
+    if (!source) {
       return model;
     }
     changed = true;

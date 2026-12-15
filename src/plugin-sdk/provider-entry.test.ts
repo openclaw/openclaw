@@ -328,7 +328,7 @@ it.each([
   expect(fetchGuard).toHaveBeenCalledOnce();
 });
 
-it.each(["low", undefined] as const)(
+it.each(["low", "off", "high", undefined] as const)(
   "preserves an account projection's exact default %s",
   async (defaultThinkingLevel) => {
     const { buildOpenAICompatibleLiveModels } = await import("./provider-catalog-live-runtime.js");
