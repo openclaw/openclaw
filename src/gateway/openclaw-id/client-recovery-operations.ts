@@ -7,6 +7,7 @@ import {
   utf8,
   type BrowserDeviceKeys,
   type ClientRecoveryRequest,
+  type ClawBinding,
 } from "../../../packages/openclaw-id-protocol/src/index.js";
 import type { GatewayCronServiceContract } from "../server-cron-contract.js";
 import { emptyRecord, type StoredClaw } from "./claw-store.js";
@@ -15,6 +16,7 @@ import {
   prepareClientRecovery,
   type RecoveryAuthority,
 } from "./client-recovery.js";
+import { prepareJointBinding, type LocalBindingOwner } from "./joint-binding.js";
 import type { GenerationLineage } from "./schedule-lineage.js";
 
 type Binding = RecoveryAuthority["binding"];
@@ -28,6 +30,7 @@ type Reset = {
   successor: Registration;
 };
 export type ClientRecoveryTrustSource = {
+  binding?: LocalBindingOwner;
   authenticatedAccount(connection: object): string | null;
   approvedRegistration(accountId: string): Registration | null;
   liveGrant(binding: Binding, accountId: string): Grant | null;
@@ -75,6 +78,7 @@ type Subject = {
 };
 export type ClientTrust = {
   binding: Binding;
+  publicBinding: ClawBinding | null;
   revision: number;
   digest: string;
   subjects: Subject[];
@@ -117,6 +121,8 @@ async function advance(
   );
   return {
     binding,
+    publicBinding:
+      previous?.binding.bindingDigest === binding.bindingDigest ? previous.publicBinding : null,
     revision,
     digest,
     subjects: membership.map(({ registration, devices }) => ({
@@ -143,6 +149,7 @@ export function createClientRecoveryOperations(owner: {
   scheduler?: () => ResetScheduler | undefined;
 }) {
   const { serialize, load, commit, source } = owner;
+  let pendingBinding: Awaited<ReturnType<typeof prepareJointBinding>> = null;
   function assertOwner(cron: ResetScheduler, storeKey: string) {
     if (owner.scheduler?.() !== cron || !storeKey || cron.getStoreKey?.() !== storeKey) {
       throw new Error("OpenClaw ID reset scheduler changed");
@@ -194,12 +201,16 @@ export function createClientRecoveryOperations(owner: {
     return { authority, pending };
   }
   function available(trust: ClientTrust, mlDsa87: string, ed25519?: string) {
-    return !trust.subjects.some(
-      ({ registration, devices }) =>
-        registration.recoveryKey === mlDsa87 ||
-        devices.some(
-          (device) => device.keys.ed25519 === ed25519 || device.keys.mlDsa87 === mlDsa87,
-        ),
+    return (
+      trust.publicBinding?.ownerKey !== mlDsa87 &&
+      trust.publicBinding?.gatewayKey !== mlDsa87 &&
+      !trust.subjects.some(
+        ({ registration, devices }) =>
+          registration.recoveryKey === mlDsa87 ||
+          devices.some(
+            (device) => device.keys.ed25519 === ed25519 || device.keys.mlDsa87 === mlDsa87,
+          ),
+      )
     );
   }
   return {
@@ -217,29 +228,60 @@ export function createClientRecoveryOperations(owner: {
         }
       );
     },
+    prepareBinding() {
+      return serialize(async () => {
+        pendingBinding = null;
+        pendingBinding = await prepareJointBinding(await load(), source);
+        return pendingBinding ? structuredClone(pendingBinding.approval) : null;
+      });
+    },
+    commitBinding(proof: string) {
+      return serialize(async () => {
+        const pending = pendingBinding;
+        pendingBinding = null;
+        const current = await load();
+        if (!pending || current !== pending.current || !(await pending.verify(proof))) {
+          return false;
+        }
+        pending.assertApproved();
+        const { binding: statement, approval, subjects } = pending;
+        const trust = current?.client_trust;
+        const binding = bindingOf({ ...statement, bindingDigest: approval.bindingDigest });
+        const next = await advance(trust, binding, subjects);
+        next.publicBinding = statement;
+        await commit(
+          {
+            ...(current ?? emptyRecord(binding.clawId)),
+            hostname: statement.hostname,
+            client_trust: next,
+          },
+          () => {
+            if (owner.current() !== current) {
+              throw new Error("OpenClaw ID binding predecessor changed");
+            }
+            pending.assertApproved();
+          },
+        );
+        return true;
+      });
+    },
     register(accountId: string) {
       return serialize(async () => {
         const current = await load();
         const trust = current?.client_trust;
         const registration = structuredClone(source?.approvedRegistration(accountId));
         if (
+          !current ||
+          !trust ||
+          trust.pendingReset ||
           !registration ||
           !validRegistration(registration) ||
-          registration.accountId !== accountId ||
-          current?.authority ||
-          current?.binding ||
-          trust?.pendingReset
+          registration.accountId !== accountId
         ) {
           return false;
         }
         const binding = bindingOf(registration);
-        if (current && current.claw_id !== binding.clawId) {
-          return false;
-        }
-        if (!trust && registration.role !== "owner") {
-          return false;
-        }
-        const subjects = trust?.subjects ?? [];
+        const subjects = trust.subjects;
         const previous = subjects.find((s) => s.registration.accountId === accountId);
         const currentGrant = () => {
           const grant = source?.liveGrant(binding, accountId);
@@ -250,14 +292,13 @@ export function createClientRecoveryOperations(owner: {
           );
         };
         if (
-          trust &&
-          (!isDeepStrictEqual(binding, trust.binding) ||
-            registration.role !== "member" ||
-            !available(trust, registration.recoveryKey) ||
-            (previous &&
-              (previous.registration.role !== "member" ||
-                previous.registration.grantId === registration.grantId)) ||
-            !currentGrant())
+          !isDeepStrictEqual(binding, trust.binding) ||
+          registration.role !== "member" ||
+          !available(trust, registration.recoveryKey) ||
+          (previous &&
+            (previous.registration.role !== "member" ||
+              previous.registration.grantId === registration.grantId)) ||
+          !currentGrant()
         ) {
           return false;
         }
@@ -265,11 +306,9 @@ export function createClientRecoveryOperations(owner: {
           ...subjects.filter((s) => s !== previous),
           { registration, devices: [], pending: null },
         ]);
-        await commit({ ...(current ?? emptyRecord(binding.clawId)), client_trust: next }, () => {
+        await commit({ ...current, client_trust: next }, () => {
           assertSame(source?.approvedRegistration(accountId), registration);
-          if (trust) {
-            assertSame(currentGrant(), true);
-          }
+          assertSame(currentGrant(), true);
         });
         return true;
       });

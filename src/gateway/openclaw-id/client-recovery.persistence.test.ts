@@ -3,8 +3,14 @@ import { expect, vi } from "vitest";
 import {
   bytesToBase64url,
   formatEd25519PublicKey,
-  sha256,
-  utf8,
+  canonicalize,
+  gatewayKeyId,
+  issueOwnerKit,
+  ownerPublicKey,
+  prepareClawBinding,
+  proveOwnership,
+  type Bytes,
+  type GrantInventory,
   clientRecoveryEnrollmentForRequest,
   clientRecoveryPublicKey,
   createBrowserDevice,
@@ -40,6 +46,7 @@ import {
   scheduleLineageOfBinding,
   type ClientRecoveryTrustSource,
 } from "./client-recovery-operations.js";
+import type { BindingApproval, LocalBindingOwner } from "./joint-binding.js";
 import { createOpenClawIdService } from "./service.js";
 import { setOpenClawIdTunnelPrincipalLookup } from "./tunnel-principal.js";
 
@@ -49,6 +56,7 @@ async function provision(
   role: ClientRecoveryContext["role"],
   generation = 1,
   rootPin = digest(generation),
+  ownerKit?: string,
 ) {
   const identity = {
     role,
@@ -57,7 +65,7 @@ async function provision(
     rootPin,
     clawId: "claw",
   };
-  const kit = await issueClientRecoveryKit(identity);
+  const kit = ownerKit ?? (await issueClientRecoveryKit(identity));
   const registration = {
     ...identity,
     bindingDigest: digest(generation + 2),
@@ -68,12 +76,69 @@ async function provision(
   return { kit, registration, grant };
 }
 
-async function setup(
-  scheduler?: () => CronService | undefined,
-  approvedOwner?: Awaited<ReturnType<typeof provision>>,
+async function gatewaySigner() {
+  const { publicKey, handle } = await nativeMlDsa87.generate();
+  return {
+    publicKey: bytesToBase64url(publicKey),
+    sign: async (message: Bytes) => bytesToBase64url(await nativeMlDsa87.sign(handle, message)),
+  };
+}
+
+async function signApproval(
+  approval: BindingApproval,
+  kit: string,
+  gateway: Awaited<ReturnType<typeof gatewaySigner>>,
+  prior?: Awaited<ReturnType<typeof gatewaySigner>>,
 ) {
-  const owner = approvedOwner ?? (await provision("owner"));
-  const member = await provision("member");
+  const plan = await prepareClawBinding(approval.request);
+  expect(plan.bindingDigest).toBe(approval.bindingDigest);
+  return canonicalize({
+    binding: plan.binding,
+    owner: await proveOwnership(kit, plan.owner, nativeRecoveryMlDsa87),
+    gateway: await gateway.sign(plan.gateway),
+    ...(prior && plan.currentOwner && plan.currentGateway
+      ? {
+          currentOwner: await proveOwnership(kit, plan.currentOwner, nativeRecoveryMlDsa87),
+          currentGateway: await prior.sign(plan.currentGateway),
+        }
+      : {}),
+  });
+}
+
+async function setup(scheduler?: () => CronService | undefined) {
+  const host = await gatewaySigner();
+  const issued = await issueOwnerKit(
+    { clawId: "claw", generation: "g1", accountId: "owner" },
+    await gatewayKeyId(host.publicKey),
+    nativeRecoveryMlDsa87,
+  );
+  const owner = await provision("owner", 1, issued.context.rootPin, issued.kit);
+  const member = await provision("member", 1, issued.context.rootPin);
+  const local: {
+    inputs: ReturnType<LocalBindingOwner["inputs"]>;
+    approved: BindingApproval | null;
+    custody: boolean;
+  } = {
+    custody: true,
+    approved: null,
+    inputs: {
+      kind: "setup",
+      initial: { ...issued.context, hostname: "synthetic.example.test" },
+      audience: "gateway.local",
+      ownerKey: issued.publicKey,
+      gatewayKey: host.publicKey,
+      inventory: {
+        subjects: [
+          {
+            grant: owner.grant,
+            registration: { ...owner.registration, bindingDigest: null },
+            devices: [],
+          },
+        ],
+        nodes: [],
+      },
+    },
+  };
   const connection = {};
   let account = owner;
   const source: ClientRecoveryTrustSource = {
@@ -81,7 +146,19 @@ async function setup(
       caller === connection ? account.registration.accountId : null,
     approvedRegistration: (id) =>
       id === account.registration.accountId ? account.registration : null,
-    liveGrant: () => account.grant,
+    binding: {
+      inputs: () => local.inputs,
+      hasLocalKeyCustodyAndContinuity: () => local.custody,
+      approves: (approval) =>
+        approval.request.challenge === local.approved?.request.challenge &&
+        approval.bindingDigest === local.approved.bindingDigest,
+    },
+    liveGrant: (_, id) =>
+      id === owner.grant.accountId
+        ? owner.grant
+        : id === member.grant.accountId
+          ? member.grant
+          : null,
     approvedReset: () => null,
     publishedReset: () => false,
     notifyOwners: async () => false,
@@ -95,7 +172,42 @@ async function setup(
   const authority = await open();
   const recovery = authority.clientRecovery;
   expect(await recovery.register("member")).toBe(false);
-  expect(await recovery.register("owner")).toBe(true);
+  expect(await recovery.register("owner")).toBe(false);
+  const approval = await recovery.prepareBinding();
+  if (!approval) {
+    throw new Error("expected setup approval");
+  }
+  local.approved = approval;
+  const setupProof = await signApproval(approval, issued.kit, host);
+  expect(await recovery.commitBinding(setupProof)).toBe(true);
+  expect(await recovery.commitBinding(setupProof)).toBe(false);
+  owner.registration.bindingDigest = approval.bindingDigest;
+  member.registration.bindingDigest = approval.bindingDigest;
+  async function prepareUpgrade() {
+    const trust = authority.current()!.client_trust!;
+    const successor = await gatewaySigner();
+    const inventory: GrantInventory = {
+      subjects: trust.subjects.map(({ registration, devices }) => ({
+        grant: registration.role === "owner" ? owner.grant : member.grant,
+        registration,
+        devices: devices.map(({ keys, scopeDigest }) => ({ keys, scopeDigest })),
+      })),
+      nodes: [{ nodeId: "node", grantId: "node-1", keyId: digest(30), scopeDigest: digest(31) }],
+    };
+    local.inputs = {
+      kind: "upgrade",
+      audience: "gateway.local",
+      inventory,
+      ownerKey: await ownerPublicKey(issued.kit, issued.context, 1, nativeRecoveryMlDsa87),
+      gatewayKey: successor.publicKey,
+    };
+    const challenge = await recovery.prepareBinding();
+    if (!challenge) {
+      throw new Error("expected upgrade approval");
+    }
+    const proof = await signApproval(challenge, issued.kit, successor, host);
+    return { challenge, proof, inventory };
+  }
   async function request() {
     const { signer } = await createBrowserDevice(nativeMlDsa87);
     expect(await recovery.prepare({}, signer.keys)).toBeNull();
@@ -112,6 +224,8 @@ async function setup(
     return { pending, proof };
   }
   return {
+    local,
+    prepareUpgrade,
     connection,
     source,
     owner,
@@ -703,23 +817,29 @@ it("retains a scheduled grant across a jointly signed key change but not a new g
   setRuntimeConfigSnapshot(config);
   const scheduler = createTestGatewayScheduler();
   let cron = resetCron(state.stateDir, scheduler);
-  const originalKey = await nativeMlDsa87.generate();
-  const replacementKey = await nativeMlDsa87.generate();
-  const pin = bytesToBase64url(await sha256(originalKey.publicKey));
-  const owner = await provision("owner", 1, pin);
-  const original = {
-    clawId: owner.registration.clawId,
-    generation: owner.registration.generation,
-    rootPin: pin,
-    bindingDigest: owner.registration.bindingDigest,
-  };
+  const {
+    source,
+    owner,
+    member,
+    authority,
+    open,
+    prepareUpgrade,
+    local: control,
+    recovery,
+    connection,
+    request,
+    asMember,
+  } = await setup(() => cron);
+  const original = authority.current()!.client_trust!.binding;
+  const pin = original.rootPin;
+  const originalKey = authority.current()!.client_trust!.publicBinding!.ownerKey;
   const peerKey = `iroh:${"7c".repeat(32)}`;
   let verified = original;
-  let grantId = owner.grant.grantId;
+  const grantId = owner.grant.grantId;
   const principal = () => ({
     kind: "owner" as const,
     peerKey,
-    authority: { ...scheduleLineageOfBinding(verified), grantId },
+    authority: { ...scheduleLineageOfBinding(verified), grantId: owner.grant.grantId },
   });
   setOpenClawIdTunnelPrincipalLookup((key) => (key === peerKey ? principal() : undefined));
   const context = createContext([], () => config);
@@ -770,38 +890,71 @@ it("retains a scheduled grant across a jointly signed key change but not a new g
         }),
       },
     });
-    const nextPub = bytesToBase64url(replacementKey.publicKey);
-    expect(nextPub).toHaveLength(3456);
-    const change = utf8(JSON.stringify({ previous: original, nextPub }));
-    for (const signer of [originalKey, replacementKey]) {
-      const signature = await nativeMlDsa87.sign(signer.handle, change);
-      expect(await nativeMlDsa87.verify(signer.publicKey, change, signature)).toBe(true);
-    }
-    const upgraded = await provision(
-      "owner",
-      1,
-      bytesToBase64url(await sha256(replacementKey.publicKey)),
-    );
-    upgraded.registration.bindingDigest = bytesToBase64url(await sha256(change));
-    const { source, authority, open } = await setup(() => cron, upgraded);
-    verified = authority.current()!.client_trust!.binding;
-    expect(verified.rootPin).not.toBe(original.rootPin);
+    const ownerDevice = await request();
+    expect(
+      await recovery.complete(connection, ownerDevice.pending.operationId, ownerDevice.proof),
+    ).toBe(true);
+    asMember();
+    expect(await recovery.register("member")).toBe(true);
+    const pending = await request();
+    const before = authority.current()!.client_trust!;
+    const { challenge, proof } = await prepareUpgrade();
+    control.approved = challenge;
+    expect(
+      await Promise.all([recovery.commitBinding(proof), recovery.commitBinding(proof)]),
+    ).toEqual([true, false]);
+    const updated = authority.current()!.client_trust!;
+    verified = updated.binding;
+    expect(verified.rootPin).toBe(pin);
+    expect(verified.bindingDigest).toBe(challenge.bindingDigest);
     expect(verified.generation).toBe(original.generation);
-    expect(upgraded.grant.grantId).toBe(grantId);
+    expect(updated.publicBinding).toMatchObject({
+      revision: 1,
+      keyRevision: 1,
+      predecessorDigest: original.bindingDigest,
+      grantDigest: challenge.request.grantDigest,
+    });
+    expect(updated.publicBinding?.grantDigest).not.toBe(before.publicBinding?.grantDigest);
+    expect(updated.subjects).toEqual(
+      before.subjects.map(({ registration, devices }) => ({
+        registration: { ...registration, bindingDigest: challenge.bindingDigest },
+        devices,
+        pending: null,
+      })),
+    );
+    expect(await recovery.complete(connection, pending.pending.operationId, pending.proof)).toBe(
+      false,
+    );
     cron.stop();
     await cron.waitForIdle();
     await closeOpenClawStateDatabaseAsync();
     cron = resetCron(state.stateDir, scheduler);
     context.cron = cron;
     const restored = await open();
-    expect(restored.current()?.client_trust?.binding).toEqual(verified);
+    expect(restored.current()?.client_trust).toEqual(updated);
+    expect(await restored.clientRecovery.commitBinding(proof)).toBe(false);
+    const { signer } = await createBrowserDevice(nativeMlDsa87);
+    const fresh = await restored.clientRecovery.prepare(connection, signer.keys);
+    if (!fresh) {
+      throw new Error("missing post-upgrade challenge");
+    }
+    expect(fresh.bindingDigest).toBe(verified.bindingDigest);
+    const recovered = await proveClientRecoveryEnrollment(
+      member.kit,
+      await clientRecoveryEnrollmentForRequest(fresh),
+      signer,
+      nativeRecoveryMlDsa87,
+    );
+    expect(await restored.clientRecovery.complete(connection, fresh.operationId, recovered)).toBe(
+      true,
+    );
     const saved = await cron.readJob(job.id);
     if (!saved) {
       throw new Error("job disappeared");
     }
     expect(saved.operatorSource?.source.snapshot.openclawIdPrincipal).toEqual(principal());
     expect(JSON.stringify(saved)).not.toContain(pin);
-    expect(JSON.stringify(saved)).not.toContain(bytesToBase64url(originalKey.publicKey));
+    expect(JSON.stringify(saved)).not.toContain(originalKey);
     const restore = () =>
       restoreCronOperatorSource({
         job: saved,
@@ -812,9 +965,9 @@ it("retains a scheduled grant across a jointly signed key change but not a new g
     const admitted = await restore();
     expect(admitted).toBeDefined();
     admitted?.release();
-    grantId = "replacement-grant";
+    owner.grant.grantId = "replacement-grant";
     await expect(restore()).rejects.toThrow();
-    grantId = owner.grant.grantId;
+    owner.grant.grantId = grantId;
     const service = previewService(restored, state.stateDir);
     try {
       expect(await service.resetImpact("local_operator")).toMatchObject({
@@ -851,4 +1004,82 @@ it("retains a scheduled grant across a jointly signed key change but not a new g
     await scheduler.stop();
     clearRuntimeConfigSnapshot();
   }
+});
+
+it("requires fresh local approval, host custody and both roles, not possession of copied keys", async ({
+  state,
+}) => {
+  state.applyEnv();
+  const { local, source, owner, recovery, prepareUpgrade, open } = await setup();
+  const before = await readStoredClaw();
+  expect(await recovery.prepareBinding()).toBeNull();
+  const unapproved = await prepareUpgrade();
+  await expect(recovery.commitBinding(unapproved.proof)).rejects.toThrow(/approval/);
+  local.approved = unapproved.challenge;
+  expect(await recovery.commitBinding(unapproved.proof)).toBe(false);
+  const expired = await prepareUpgrade();
+  local.approved = expired.challenge;
+  const clock = vi.spyOn(Date, "now").mockReturnValue(expired.challenge.expiresAtMs);
+  try {
+    await expect(recovery.commitBinding(expired.proof)).rejects.toThrow(/approval/);
+  } finally {
+    clock.mockRestore();
+  }
+  const copied = await prepareUpgrade();
+  local.approved = copied.challenge;
+  local.custody = false;
+  await expect(recovery.commitBinding(copied.proof)).rejects.toThrow(/approval/);
+  expect(await recovery.prepareBinding()).toBeNull();
+  local.custody = true;
+  const partial = await prepareUpgrade();
+  local.approved = partial.challenge;
+  expect(
+    await recovery.commitBinding(partial.proof.replace('"currentGateway":', '"missing":')),
+  ).toBe(false);
+  const changed = await prepareUpgrade();
+  local.approved = changed.challenge;
+  source.liveGrant = () => ({ ...owner.grant, grantId: "new-grant" });
+  await expect(recovery.commitBinding(changed.proof)).rejects.toThrow(/approval/);
+  source.liveGrant = () => owner.grant;
+  if (!local.inputs) {
+    throw new Error("missing binding");
+  }
+  local.inputs.ownerKey = owner.registration.recoveryKey;
+  expect(await recovery.prepareBinding()).toBeNull();
+  const outstanding = await prepareUpgrade();
+  local.approved = outstanding.challenge;
+  await closeOpenClawStateDatabaseAsync();
+  expect(await (await open()).clientRecovery.commitBinding(outstanding.proof)).toBe(false);
+  expect(await readStoredClaw()).toEqual(before);
+});
+
+it("rechecks complete inventory at SQLite admission and leaves all registrations intact on failure", async ({
+  state,
+}) => {
+  state.applyEnv();
+  const { recovery, prepareUpgrade, local, asMember, request } = await setup();
+  asMember();
+  expect(await recovery.register("member")).toBe(true);
+  await request();
+  const original = await readStoredClaw();
+  const { proof, challenge, inventory } = await prepareUpgrade();
+  local.approved = challenge;
+  const dispatch = sqliteWorkerOwnerProbe.command(stateWriter, async (command, args, scope) => {
+    if (command.type === "pluginState.replace") {
+      inventory.nodes[0]!.scopeDigest = digest(18);
+    }
+    return scope.execute(command, args);
+  });
+  try {
+    await expect(recovery.commitBinding(proof)).rejects.toThrow();
+  } finally {
+    dispatch.mockRestore();
+  }
+  expect(await recovery.commitBinding(proof)).toBe(false);
+  expect(await readStoredClaw()).toEqual(original);
+  if (!local.inputs) {
+    throw new Error("missing input");
+  }
+  local.inputs.inventory = { ...inventory, subjects: inventory.subjects.slice(0, 1) };
+  expect(await recovery.prepareBinding()).toBeNull();
 });
