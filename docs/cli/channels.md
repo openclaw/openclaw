@@ -41,6 +41,8 @@ embedded tabs and line breaks as visible escapes. JSON preserves the original la
 
 Disabling a plugin does not uninstall it. Its channels remain `installed: true` in the inventory; with `--all`, an installed channel without configured accounts has `origin: "available"` even when its plugin is disabled.
 
+When you set `channels.<id>.enabled` to `false`, the channel stays in the inventory. The agent skips its tools, actions and prompt hints. WebChat still offers the standard reply action.
+
 In an explicit multi-agent setup, workspace-scoped channel plugins come from
 `agents.defaults.systemAgent.agentId`. Without that owner, `channels list`
 returns the shared bundled, managed, and global inventory with a diagnostic;
