@@ -1,7 +1,9 @@
 import Foundation
 import OpenClawKit
 import OpenClawProtocol
+import SwiftUI
 import Testing
+import UIKit
 @testable import OpenClaw
 @testable import OpenClawChatUI
 
@@ -1278,6 +1280,14 @@ struct IOSGatewayChatTransportTests {
                 #expect(!model.isNewChatDraft)
             } else {
                 #expect(model.canSelectNewChatDraftProject)
+                if destination == .workspace {
+                    let appModel = NodeAppModel()
+                    try #require(!appModel.isOperatorGatewayConnected)
+                    let picker = ChatDraftProjectPicker(viewModel: model, agentID: "reviewer")
+                        .environment(appModel)
+                    let host = UIHostingController(rootView: picker)
+                    #expect(host.sizeThatFits(in: CGSize(width: 402, height: 400)).height >= 44)
+                }
                 #expect(!model.canChangeNewChatDraftAgent)
                 try #require(!model.startNewChatDraft(agentID: "other"))
                 #expect(model.sessionKey == key)

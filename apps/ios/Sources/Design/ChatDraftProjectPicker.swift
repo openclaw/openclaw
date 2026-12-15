@@ -40,6 +40,18 @@ struct ChatDraftProjectPicker: View {
                 .accessibilityValue(self.viewModel.requiresNewChatDestination
                     ? self.title : self.viewModel.newChatDraftProject?.name ?? String(localized: "Agent workspace"))
                 .accessibilityIdentifier("chat-draft-project-picker")
+            } else if self.viewModel.requiresNewChatDestination {
+                let key = self.viewModel.sessionKey
+                Button {
+                    self.viewModel.selectNewChatDraftProject(nil, for: key)
+                } label: {
+                    Label("Agent workspace", systemImage: "folder")
+                        .font(OpenClawType.subheadSemiBold)
+                        .frame(minHeight: 44)
+                }
+                .buttonStyle(.bordered)
+                .disabled(!self.viewModel.canSelectNewChatDraftProject)
+                .accessibilityIdentifier("chat-draft-agent-workspace")
             }
         }
         .task(id: self.appModel.isOperatorGatewayConnected) {

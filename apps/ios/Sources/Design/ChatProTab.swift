@@ -423,12 +423,7 @@ struct ChatProTab: View {
                         : AnyView(self.chatHeader.toastTopBar()))
                 .environment(
                     \.openClawChatComposerAccessory,
-                    viewModel.isNewChatDraft ? nil : AnyView(
-                        ChatSessionApproval(
-                            sessionKey: viewModel.sessionKey,
-                            agentID: self.appModel.chatAgentId,
-                            agentName: self.agentDisplayName)
-                            .id(viewModel.sessionKey)))
+                    self.composerAccessory(for: viewModel))
                 .environment(\.openClawChatShowsDisconnectNotice, self.startFirstGatewaySetup != nil)
                 // A pending connection disables the transcript and composer, while the sidebar
                 // stays usable so the person can get to Gateway settings.
@@ -491,6 +486,23 @@ struct ChatProTab: View {
                 self.appModel.mainSessionKey)
     }
 
+    private func draftProjectPicker(for viewModel: OpenClawChatViewModel) -> some View {
+        ChatDraftProjectPicker(viewModel: viewModel, agentID: self.currentAgentID)
+            .id(viewModel.sessionKey)
+    }
+
+    private func composerAccessory(for viewModel: OpenClawChatViewModel) -> AnyView? {
+        if viewModel.isNewChatDraft {
+            guard viewModel.requiresNewChatDestination, !self.appModel.isOperatorGatewayConnected else { return nil }
+            return AnyView(self.draftProjectPicker(for: viewModel))
+        }
+        return AnyView(ChatSessionApproval(
+            sessionKey: viewModel.sessionKey,
+            agentID: self.appModel.chatAgentId,
+            agentName: self.agentDisplayName)
+            .id(viewModel.sessionKey))
+    }
+
     @ViewBuilder
     private func newChatIdentity(viewModel: OpenClawChatViewModel) -> some View {
         let agents = self.appModel.displayAgents
@@ -532,8 +544,9 @@ struct ChatProTab: View {
                     .font(OpenClawType.title3SemiBold)
                     .allowsHitTesting(false)
             }
-            ChatDraftProjectPicker(viewModel: viewModel, agentID: self.currentAgentID)
-                .id(viewModel.sessionKey)
+            if self.appModel.isOperatorGatewayConnected {
+                self.draftProjectPicker(for: viewModel)
+            }
         }
         .padding(.horizontal, OpenClawProMetric.pagePadding)
     }
