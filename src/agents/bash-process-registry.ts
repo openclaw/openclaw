@@ -152,7 +152,7 @@ export function createProcessSession(
 
 const pollWaiters = new WeakMap<ProcessSession, Set<() => void>>();
 const runningSessions = new Map<string, ProcessSession>();
-const yieldWaiters = new Map<string, Set<ProcessSession>>();
+const yieldWaiters = new Map<string, Map<ProcessSession, string | undefined>>();
 const pendingYieldWakes = new WeakSet<ProcessSession>();
 const finishedSessions = new Map<string, ProcessSession & { endedAt: number; expiresAt: number }>();
 let processSessionStartOrders = new WeakMap<object, number>();
@@ -270,10 +270,7 @@ function queueProcessChange(session: ProcessSession) {
 
 export function waitForExecYieldWake(runId: string, sessionKey: string) {
   const sessions = yieldWaiters.get(runId);
-  if (
-    !sessions ||
-    !Array.from(sessions).every((session) => session.notifySessionTarget?.sessionKey === sessionKey)
-  ) {
+  if (!sessions || !Array.from(sessions.values()).every((target) => target === sessionKey)) {
     return undefined;
   }
   const wake = createDeferredCore<boolean>();
@@ -283,7 +280,7 @@ export function waitForExecYieldWake(runId: string, sessionKey: string) {
       wake.resolve(adopted);
     }
   };
-  for (const session of sessions) {
+  for (const session of sessions.keys()) {
     session.yieldWakeListeners ??= new Set();
     session.yieldWakeListeners.add(settled);
   }
@@ -314,8 +311,8 @@ function detachYieldWaiter(session: ProcessSession) {
 export function markProcessAwaitedByYield(session: ProcessSession, runId?: string) {
   detachYieldWaiter(session);
   if (runId) {
-    const waiters = yieldWaiters.get(runId) ?? new Set<ProcessSession>();
-    waiters.add(session);
+    const waiters = yieldWaiters.get(runId) ?? new Map<ProcessSession, string | undefined>();
+    waiters.set(session, session.notifySessionTarget?.sessionKey);
     yieldWaiters.set(runId, waiters);
     session.yieldWaiterRunId = runId;
   }
@@ -329,7 +326,7 @@ export function markProcessAwaitedByYield(session: ProcessSession, runId?: strin
 
 export function retireExecYieldWake(runId: string, sessionKey: string, agentId?: string) {
   const writes: Promise<void>[] = [];
-  for (const session of yieldWaiters.get(runId) ?? []) {
+  for (const session of yieldWaiters.get(runId)?.keys() ?? []) {
     if (!matchesProcessOwner(session, { agentId, sessionKey })) {
       continue;
     }
