@@ -28,6 +28,7 @@ import type { AgentTool } from "../runtime/index.js";
 import { resolveTranscriptPolicy } from "../transcript-policy.js";
 import { buildAgentRuntimeAuthPlan } from "./auth.js";
 import type {
+  AgentRuntimeCachePreference,
   AgentRuntimeDeliveryPlan,
   AgentRuntimePlan,
   BuildAgentRuntimeDeliveryPlanParams,
@@ -117,6 +118,10 @@ export function buildAgentRuntimePlan(params: BuildAgentRuntimePlanParams): Agen
   const config = asOpenClawConfig(params.config);
   const model = asProviderRuntimeModel(params.model);
   const modelApi = params.modelApi ?? params.model?.api ?? undefined;
+  // Snapshot the wire route before a retry can retarget the same catalog entry.
+  // Keep the endpoint private to the plan, outside the observable reference.
+  const wireModelId = params.model?.id;
+  const baseUrl = params.model?.baseUrl;
   const transport = params.resolvedTransport;
   const harness = params.harnessRuntime ?? params.harnessId ?? "openclaw";
   const toolPlanningMetadataSnapshot = resolvePreparedMetadataSnapshot(params);
@@ -142,16 +147,29 @@ export function buildAgentRuntimePlan(params: BuildAgentRuntimePlanParams): Agen
             agentId: params.agentId,
             provider: params.provider,
             modelId: params.modelId,
-            wireModelId: params.model?.id,
+            wireModelId,
             modelParams: params.model?.params,
             runtime: harness,
             policy: profilePolicy,
             previous: params.preparedModelProfile,
           }).modelProfile);
-  let cachePreference: AgentRuntimePlan["transport"]["cachePreference"];
-  const resolveTransportCachePreference = () => {
-    if (harness !== "openclaw" && harness !== "embedded") {
+  let cachePreference: AgentRuntimeCachePreference | undefined;
+  const resolveTransportCachePreference: NonNullable<
+    AgentRuntimePlan["transport"]["resolveCachePreference"]
+  > = (target) => {
+    if (
+      (harness !== "openclaw" && harness !== "embedded") ||
+      target.provider !== params.provider ||
+      target.modelId !== params.modelId ||
+      target.model.provider !== params.provider ||
+      target.model.api !== modelApi ||
+      target.model.id !== wireModelId ||
+      target.model.baseUrl !== baseUrl
+    ) {
       return undefined;
+    }
+    if (cachePreference) {
+      return cachePreference;
     }
     const resolved = resolveTransportProfile()?.resolved;
     const context = resolved?.context;
@@ -160,7 +178,7 @@ export function buildAgentRuntimePlan(params: BuildAgentRuntimePlanParams): Agen
       context.task !== "chat" ||
       context.providerId !== params.provider ||
       context.canonicalModelId !== params.modelId ||
-      (context.wireModelId !== undefined && context.wireModelId !== params.model?.id)
+      (context.wireModelId !== undefined && context.wireModelId !== wireModelId)
     ) {
       return undefined;
     }
@@ -169,10 +187,11 @@ export function buildAgentRuntimePlan(params: BuildAgentRuntimePlanParams): Agen
       return undefined;
     }
     const origin = resolved?.origins["/behavior/chat/defaults/cache/retention"];
-    return (cachePreference ??= Object.freeze({
+    cachePreference = Object.freeze({
       retention,
       ...(origin ? { origin: Object.freeze({ ...origin }) } : {}),
-    }));
+    });
+    return cachePreference;
   };
   const modelProfile = Object.hasOwn(params, "modelProfile")
     ? params.modelProfile
@@ -351,9 +370,7 @@ export function buildAgentRuntimePlan(params: BuildAgentRuntimePlanParams): Agen
     }),
     outcome: { classifyRunResult: classifyEmbeddedAgentRunResultForModelFallback },
     transport: {
-      get cachePreference() {
-        return resolveTransportCachePreference();
-      },
+      resolveCachePreference: resolveTransportCachePreference,
       get extraParams() {
         return (memoizedTransportExtraParams ??= resolveTransportExtraParams());
       },

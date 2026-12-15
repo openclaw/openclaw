@@ -246,6 +246,12 @@ function preparedAgent(
   });
   const agent = { streamFn: stream ?? createOpenAIResponsesTransportStreamFn() };
   const attached = attachModelProviderRuntimePluginHandle(model, handle);
+  const cachePreference = () =>
+    plan.transport.resolveCachePreference?.({
+      provider: model.provider,
+      modelId: model.id,
+      model: attached,
+    });
   applyExtraParamsToAgent(
     agent,
     handle.config,
@@ -260,10 +266,10 @@ function preparedAgent(
     undefined,
     {
       preparedExtraParams: plan.transport.extraParams,
-      cachePreference: plan.transport.cachePreference,
+      cachePreference: cachePreference(),
     },
   );
-  return { plan, agent, model: attached, modelProfile };
+  return { plan, agent, model: attached, modelProfile, cachePreference };
 }
 
 function completeWire() {
@@ -285,14 +291,14 @@ describe("prepared cache runtime consumer", () => {
   it.each(["none", "short", "long"] as const)(
     "keeps %s and its real origin outside explicit extra params",
     (retention) => {
-      const { plan, modelProfile } = preparedAgent(retention);
-      expect(plan.transport.cachePreference).toEqual({
+      const { plan, modelProfile, cachePreference } = preparedAgent(retention);
+      expect(cachePreference()).toEqual({
         retention,
         origin: modelProfile.resolved.origins["/behavior/chat/defaults/cache/retention"],
       });
-      expect(Object.isFrozen(plan.transport.cachePreference)).toBe(true);
-      expect(Object.isFrozen(plan.transport.cachePreference?.origin)).toBe(true);
-      expect(plan.transport.cachePreference).toBe(plan.transport.cachePreference);
+      expect(Object.isFrozen(cachePreference())).toBe(true);
+      expect(Object.isFrozen(cachePreference()?.origin)).toBe(true);
+      expect(cachePreference()).toBe(cachePreference());
       expect(plan.transport.extraParams).not.toHaveProperty("cacheRetention");
     },
   );
@@ -420,25 +426,25 @@ describe("prepared cache runtime consumer", () => {
     expect(explicit).not.toHaveProperty("cacheRetentionDefault");
   });
   it("omits the preference when the profile has no cache leaf", () => {
-    expect(preparedAgent().plan.transport.cachePreference).toBeUndefined();
+    expect(preparedAgent().cachePreference()).toBeUndefined();
   });
 });
 
 describe("prepared cache applicability and precedence", () => {
   it("uses the prepared transport profile while prompt selection remains deferred", () => {
     const { modelProfile } = preparedAgent("long");
-    const { plan } = preparedAgent("long", undefined, {
+    const { plan, cachePreference } = preparedAgent("long", undefined, {
       modelProfile: undefined,
       preparedModelProfile: { modelProfile, policy: undefined },
     });
     expect(plan.modelProfile).toBeUndefined();
-    expect(plan.transport.cachePreference?.retention).toBe("long");
+    expect(cachePreference()?.retention).toBe("long");
   });
   it.each(["codex", "claude"])(
     "does not project an embedded transport preference for %s",
     (harnessRuntime) => {
       expect(
-        preparedAgent("long", undefined, { harnessRuntime }).plan.transport.cachePreference,
+        preparedAgent("long", undefined, { harnessRuntime }).cachePreference(),
       ).toBeUndefined();
     },
   );
@@ -455,16 +461,16 @@ describe("prepared cache applicability and precedence", () => {
       };
       const profile = { ...modelProfile, resolved: { ...modelProfile.resolved, context } };
       expect(
-        preparedAgent("long", undefined, { modelProfile: profile }).plan.transport.cachePreference,
+        preparedAgent("long", undefined, { modelProfile: profile }).cachePreference(),
       ).toBeUndefined();
     },
   );
   it("does not invent missing leaf origin", () => {
     const { modelProfile } = preparedAgent("long");
     const profile = { ...modelProfile, resolved: { ...modelProfile.resolved, origins: {} } };
-    expect(
-      preparedAgent("long", undefined, { modelProfile: profile }).plan.transport.cachePreference,
-    ).toEqual({ retention: "long" });
+    expect(preparedAgent("long", undefined, { modelProfile: profile }).cachePreference()).toEqual({
+      retention: "long",
+    });
   });
   it.each([
     {

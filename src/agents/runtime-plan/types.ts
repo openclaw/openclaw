@@ -168,6 +168,11 @@ export type AgentRuntimeDeliveryPlan = {
     | undefined;
 };
 
+export type AgentRuntimeCachePreference = Readonly<{
+  retention: CacheRetention;
+  origin?: AgentProfileV2Origin;
+}>;
+
 export type AgentRuntimePlan = {
   resolvedRef: AgentRuntimeResolvedRef;
   readonly modelProfile?: PreparedModelProfile;
@@ -215,10 +220,11 @@ export type AgentRuntimePlan = {
     }) => ModelFallbackResultClassification;
   };
   transport: {
-    readonly cachePreference?: Readonly<{
-      retention: CacheRetention;
-      origin?: AgentProfileV2Origin;
-    }>;
+    resolveCachePreference?(target: {
+      provider: string;
+      modelId: string;
+      model: AgentRuntimeModel;
+    }): AgentRuntimeCachePreference | undefined;
     extraParams: Record<string, unknown>;
     resolveExtraParams(params?: {
       extraParamsOverride?: Record<string, unknown>;

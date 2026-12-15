@@ -50,7 +50,7 @@ import type { ProviderModelProfilePolicy, PreparedModelProfile } from "../model-
 import { resolveBuiltInModelProfile } from "../model-profiles/built-in.js";
 import { createOpenAICompletionsPayloadPolicyWrapper } from "../openai-completions-payload-policy.js";
 import type { ModelCallUrgency } from "../run-trigger.js";
-import type { AgentRuntimePlan, AgentRuntimeTransport } from "../runtime-plan/types.js";
+import type { AgentRuntimeCachePreference, AgentRuntimeTransport } from "../runtime-plan/types.js";
 import type { AgentOptions, StreamFn } from "../runtime/index.js";
 import type { SettingsManager } from "../sessions/index.js";
 import { log } from "./logger.js";
@@ -285,7 +285,7 @@ function createStreamFnWithExtraParams(
   baseStreamFn: StreamFn | undefined,
   inputExtraParams: Record<string, unknown> | undefined,
   provider: string,
-  cachePreference?: AgentRuntimePlan["transport"]["cachePreference"],
+  cachePreference?: AgentRuntimeCachePreference,
   model?: ProviderRuntimeModel,
 ): StreamFn | undefined {
   if ((!inputExtraParams || Object.keys(inputExtraParams).length === 0) && !cachePreference) {
@@ -553,7 +553,7 @@ export function applyExtraParamsToAgent(
   resolvedTransport?: AgentRuntimeTransport,
   options?: {
     preparedExtraParams?: Record<string, unknown>;
-    cachePreference?: AgentRuntimePlan["transport"]["cachePreference"];
+    cachePreference?: AgentRuntimeCachePreference;
     transportConfig?: OpenClawConfig;
     modelCallUrgency?: ModelCallUrgency;
     fallbackActive?: boolean;

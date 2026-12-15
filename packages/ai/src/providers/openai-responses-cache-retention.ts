@@ -1,8 +1,5 @@
 import { resolveOpenAICompletionsCompat } from "../transports/openai-completions-compat.js";
-import {
-  isOfficialOpenAIResponsesBaseUrl,
-  supportsNativeOpenAIResponsesEndpoint,
-} from "../transports/openai-responses-endpoint.js";
+import { resolveOpenAIResponsesProfileCachePolicy } from "../transports/openai-responses-payload-policy.js";
 import type { CacheRetention, Model, OpenAICompletionsCompat, StreamOptions } from "../types.js";
 import { resolveCacheRetention } from "./cache-retention.js";
 import { resolveOpenAIPromptCacheParams } from "./openai-prompt-cache.js";
@@ -18,14 +15,8 @@ export function resolveOpenAIResponsesCacheRetention(
   if (
     options?.cacheRetention !== undefined ||
     options?.promptCacheTtl !== undefined ||
-    (typeof process !== "undefined" && process.env.OPENCLAW_CACHE_RETENTION === "long") ||
     (fallback !== "none" && fallback !== "short" && fallback !== "long") ||
-    !(
-      supportsNativeOpenAIResponsesEndpoint(model) ||
-      (model.api === "openclaw-openai-responses-transport" &&
-        model.provider.trim().toLowerCase() === "openai" &&
-        isOfficialOpenAIResponsesBaseUrl(model.baseUrl))
-    )
+    !resolveOpenAIResponsesProfileCachePolicy(model)
   ) {
     return resolveCacheRetention(options?.cacheRetention);
   }
@@ -39,5 +30,5 @@ export function resolveOpenAIResponsesCacheRetention(
       return resolveCacheRetention(options?.cacheRetention);
     }
   }
-  return fallback;
+  return resolveCacheRetention(undefined, fallback);
 }

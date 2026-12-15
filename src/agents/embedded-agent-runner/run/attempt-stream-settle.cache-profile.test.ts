@@ -25,7 +25,7 @@ const { createFixture } = await vi.hoisted(
 afterEach(() => vi.unstubAllEnvs());
 
 describe("attempt prepared cache preference", () => {
-  it.each(["matched", "aliased", "retargeted", "absent"] as const)(
+  it.each(["matched", "aliased", "retargeted", "wire-only", "base-only", "absent"] as const)(
     "composes %s preference without replacing the provider stream",
     async (route) => {
       vi.stubEnv("OPENCLAW_CACHE_RETENTION", undefined);
@@ -100,10 +100,14 @@ describe("attempt prepared cache preference", () => {
           },
           modelProfile,
         });
-        const model =
-          route === "retargeted"
-            ? attachModelProviderRuntimePluginHandle({ ...selected, id: "gpt-6.1-terra" }, handle)
-            : selected;
+        const model = attachModelProviderRuntimePluginHandle(
+          {
+            ...selected,
+            ...(route === "retargeted" || route === "wire-only" ? { id: "gpt-6.1-terra" } : {}),
+            ...(route === "base-only" ? { baseUrl: "https://proxy.invalid/v1" } : {}),
+          },
+          handle,
+        );
         const fixture = await createFixture({ exerciseTerminalMerges: false });
         Object.assign(fixture.input.attempt, {
           config: {},
