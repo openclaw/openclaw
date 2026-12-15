@@ -131,7 +131,7 @@ it("retains the published DeepSeek Flash default in an installed cold catalog", 
           provider: "deepseek",
           model: flash.id,
           agentRuntime: "openclaw",
-          catalog: rows,
+          catalog: [...rows],
           providerPolicySource: { providers: [] },
         }),
       ).toEqual({ requestedLevel: "high", level: "high", supported: true });
