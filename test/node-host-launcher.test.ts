@@ -699,7 +699,7 @@ process.exit(0);
     const releaseA = await release("git-a", "2026.9.1");
     const releaseB = await release("git-b", "2026.9.2");
     await fs.symlink(
-      path.relative(gitInstall, releaseA),
+      process.platform === "win32" ? releaseA : path.relative(gitInstall, releaseA),
       slot,
       process.platform === "win32" ? "junction" : "dir",
     );
@@ -736,7 +736,7 @@ process.exit(0);
       // Switch selection to B and make A old enough to be collectible.
       await fs.rm(slot, { force: true });
       await fs.symlink(
-        path.relative(gitInstall, releaseB),
+        process.platform === "win32" ? releaseB : path.relative(gitInstall, releaseB),
         slot,
         process.platform === "win32" ? "junction" : "dir",
       );

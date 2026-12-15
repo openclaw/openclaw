@@ -53,7 +53,7 @@ it("runs CLI commands before activation and follows the selected release afterwa
   expect(after.code).toBe(17);
 });
 
-it("holds the release lease while a CLI process started from a prepared release runs", async () => {
+it("holds the release lease while a process started from a prepared release runs the CLI", async () => {
   const root = dirs.make("entry-release-lease-");
   const prefix = path.join(root, "git-install");
   const release = path.join(prefix, "releases", "r1", "openclaw");
@@ -67,8 +67,9 @@ it("holds the release lease while a CLI process started from a prepared release 
     nodeExecutable: resolveTestNodeExecPath(),
     nodeArgs: [
       `--import=data:text/javascript,${encodeURIComponent(probe)}`,
-      path.join(release, "dist", "entry.js"),
-      "--version",
+      path.join(release, "dist", "index.js"),
+      "config",
+      "file",
     ],
     nodeArgsPolicy: "caller",
     cwd: release,
