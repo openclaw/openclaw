@@ -125,7 +125,7 @@ export async function agentsUpdateBindingsCommand(
     }
 
     const { parseBindingSpecs } = await import("./agents.bindings.js");
-    const parsed = parseBindingSpecs({ agentId, specs, config: cfg });
+    const parsed = parseBindingSpecs({ agentId, specs, config: cfg, operation });
     if (parsed.errors.length > 0) {
       throwExpectedCliError(parsed.errors.join("\n"));
     }

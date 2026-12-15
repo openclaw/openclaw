@@ -40,9 +40,14 @@ function bindingMatchIdentityKey(match: AgentRouteBinding["match"]) {
   ]);
 }
 
+function bindingTargetKey({ agentId, match }: AgentRouteBinding) {
+  return JSON.stringify([normalizeAgentId(agentId), bindingMatchKey(match)]);
+}
+
 export function applyAgentBindings(cfg: OpenClawConfig, bindings: AgentRouteBinding[]) {
   const existingRoutes = [...listRouteBindings(cfg)];
   const nonRouteBindings = (cfg.bindings ?? []).filter((binding) => !isRouteBinding(binding));
+  const requestedTargets = new Set(bindings.map(bindingTargetKey));
   const existingMatchMap = new Map<string, string>();
   for (const binding of existingRoutes) {
     const key = bindingMatchKey(binding.match);
@@ -74,7 +79,8 @@ export function applyAgentBindings(cfg: OpenClawConfig, bindings: AgentRouteBind
           (candidate) =>
             !normalizeOptionalString(candidate.match.accountId) &&
             normalizeAgentId(candidate.agentId) === agentId &&
-            bindingMatchIdentityKey(candidate.match) === bindingMatchIdentityKey(binding.match),
+            bindingMatchIdentityKey(candidate.match) === bindingMatchIdentityKey(binding.match) &&
+            !requestedTargets.has(bindingTargetKey(candidate)),
         )
       : -1;
     if (upgradeIndex >= 0) {
@@ -182,7 +188,9 @@ function buildChannelBinding(params: {
   config: OpenClawConfig;
   agentId: string;
   explicitAccountId?: string;
+  unbindTargets?: ReadonlySet<string>;
 }): AgentRouteBinding {
+  const match: AgentRouteBinding["match"] = { channel: params.channel };
   let accountId = params.explicitAccountId?.trim();
   if (!accountId) {
     const plugin =
@@ -196,17 +204,20 @@ function buildChannelBinding(params: {
     if (pluginAccountId?.trim()) {
       accountId = pluginAccountId.trim();
     } else if (plugin) {
-      const accountIds = plugin.config.listAccountIds(params.config);
+      const accountConfig = { ...params.config, bindings: undefined };
+      const accountIds = plugin.config.listAccountIds(accountConfig);
       if (accountIds.length > 1) {
         accountId = "*";
       } else if (plugin.meta.forceAccountBinding) {
-        accountId = resolveChannelDefaultAccountId({ plugin, cfg: params.config, accountIds });
-      } else if (accountIds[0] !== DEFAULT_ACCOUNT_ID) {
+        accountId = resolveChannelDefaultAccountId({ plugin, cfg: accountConfig, accountIds });
+      } else if (
+        accountIds[0] !== DEFAULT_ACCOUNT_ID &&
+        !params.unbindTargets?.has(bindingTargetKey({ agentId: params.agentId, match }))
+      ) {
         accountId = accountIds[0];
       }
     }
   }
-  const match: AgentRouteBinding["match"] = { channel: params.channel };
   if (accountId) {
     match.accountId = accountId;
   }
@@ -233,11 +244,16 @@ export function buildChannelBindings(params: {
 export function parseBindingSpecs(params: {
   agentId: string;
   specs?: string[];
+  operation?: "bind" | "unbind";
   config: OpenClawConfig;
 }): { bindings: AgentRouteBinding[]; errors: string[] } {
   const bindings: AgentRouteBinding[] = [];
   const errors: string[] = [];
   const specs = params.specs ?? [];
+  const unbindTargets =
+    params.operation === "unbind"
+      ? new Set(listRouteBindings(params.config).map(bindingTargetKey))
+      : undefined;
   const agentId = normalizeAgentId(params.agentId);
   let manifestChannelIds: Set<string> | undefined;
   for (const raw of specs) {
@@ -294,6 +310,7 @@ export function parseBindingSpecs(params: {
         config: params.config,
         agentId,
         explicitAccountId: accountId,
+        unbindTargets,
       }),
     );
   }

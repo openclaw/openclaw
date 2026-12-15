@@ -1,4 +1,5 @@
 import { afterAll, assert, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { createAccountListHelpers } from "../channels/plugins/account-helpers.js";
 import type { ChannelPlugin } from "../channels/plugins/types.public.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { resolveAgentRoute } from "../routing/resolve-route.js";
@@ -22,6 +23,14 @@ vi.mock("../channels/plugins/index.js", () => ({ getLoadedChannelPlugin: () => u
 type BindingPlugin = Pick<ChannelPlugin, "id" | "meta" | "capabilities" | "config"> & {
   setupContract?: Pick<NonNullable<ChannelPlugin["setupContract"]>, "resolveBindingAccountId">;
 };
+const telegramAccounts = createAccountListHelpers("telegram", {
+  additionalAccountIds: (cfg) =>
+    (cfg.bindings ?? []).flatMap(({ match }) =>
+      match.channel === "telegram" && match.accountId && match.accountId !== "*"
+        ? [match.accountId]
+        : [],
+    ),
+});
 vi.mock("../channels/plugins/bundled.js", () => ({
   getBundledChannelSetupPlugin: (channel: string): BindingPlugin | undefined => {
     const id = channel.trim().toLowerCase();
@@ -35,7 +44,7 @@ vi.mock("../channels/plugins/bundled.js", () => ({
       config: {
         listAccountIds: (cfg) => {
           if (id === "telegram") {
-            return Object.keys(cfg.channels?.telegram?.accounts ?? {});
+            return telegramAccounts.listAccountIds(cfg);
           }
           return id === "whatsapp" ? ["default", "biz"] : [];
         },
@@ -71,6 +80,7 @@ const expectNoCalls = (...mocks: ReturnType<typeof vi.fn>[]) =>
 const unknownAgent = (id: string) =>
   `Agent "${id}" not found. Run openclaw agents list to see configured agents.`;
 const explicitAgents = { ownership: "explicit" as const, entries: { main: {}, ops: {} } };
+const workChannel = { telegram: { defaultAccount: "work", accounts: { work: {} } } };
 type Rejection = [Parameters<typeof update>[0], UpdateOptions, string];
 
 describe("agents bind/unbind commands", () => {
@@ -112,7 +122,7 @@ describe("agents bind/unbind commands", () => {
   it("binds and unbinds the only named account when the channel is selected", async () => {
     const config: OpenClawConfig = {
       agents: explicitAgents,
-      channels: { telegram: { defaultAccount: "work", accounts: { work: {} } } },
+      channels: workChannel,
     };
     setConfig(config);
     await update("bind", { agent: "ops", bind: ["telegram"] });
@@ -131,6 +141,62 @@ describe("agents bind/unbind commands", () => {
     await update("unbind", { agent: "ops", bind: ["telegram"] });
     expect(writeConfigFileMock).toHaveBeenLastCalledWith({ ...config, bindings: undefined });
   });
+
+  it.each([
+    { name: "alone", keep: undefined },
+    { name: "alongside a named route", keep: [route("telegram", "work", "ops")] },
+  ])("unbinds the existing bare route $name", async ({ keep }) => {
+    const config = { agents: explicitAgents, channels: workChannel };
+    setConfig({ ...config, bindings: [...(keep ?? []), route("telegram", undefined, "ops")] });
+    await update("unbind", { agent: "ops", bind: ["telegram"] });
+    expect(writeConfigFileMock).toHaveBeenCalledExactlyOnceWith({ ...config, bindings: keep });
+  });
+
+  it("ignores another agent's and peer-specific routes when unbinding the sole account", async () => {
+    const keep = [
+      route("telegram"),
+      {
+        agentId: "ops",
+        match: { channel: "telegram", peer: { kind: "direct" as const, id: "42" } },
+      },
+    ];
+    const config = { agents: explicitAgents, channels: workChannel };
+    setConfig({ ...config, bindings: [...keep, route("telegram", "work", "ops")] });
+    await update("unbind", { agent: "ops", bind: ["telegram"] });
+    expect(writeConfigFileMock).toHaveBeenCalledExactlyOnceWith({ ...config, bindings: keep });
+  });
+
+  it.each([
+    { channels: { telegram: {} }, expected: route("telegram", undefined, "ops") },
+    { channels: workChannel, expected: route("telegram", "work", "ops") },
+  ])(
+    "ignores a stale route when inferring a binding for $channels",
+    async ({ channels, expected }) => {
+      const old = route("telegram", "old");
+      const config = { agents: explicitAgents, channels, bindings: [old] };
+      setConfig(config);
+      await update("bind", { agent: "ops", bind: ["telegram"] });
+      expect(writeConfigFileMock).toHaveBeenCalledExactlyOnceWith({
+        ...config,
+        bindings: [old, expected],
+      });
+      expect(runtime.exit).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([{ bind: ["telegram:default", "telegram"] }, { bind: ["telegram", "telegram:default"] }])(
+    "keeps both requested scopes when binding $bind over a bare route",
+    async ({ bind }) => {
+      const bare = route("telegram", undefined, "ops");
+      const config = { agents: explicitAgents, channels: workChannel, bindings: [bare] };
+      setConfig(config);
+      await update("bind", { agent: "ops", bind });
+      expect(writeConfigFileMock).toHaveBeenCalledExactlyOnceWith({
+        ...config,
+        bindings: [bare, route("telegram", "work", "ops")],
+      });
+    },
+  );
 
   it("matches channel case-insensitively for bind conflicts and unbind removal (gh-184636)", async () => {
     const config = {
