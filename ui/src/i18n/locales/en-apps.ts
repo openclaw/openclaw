@@ -3,6 +3,8 @@ import { en } from "./en.ts";
 
 const enApps = {
   appsPage: {
+    missingApp:
+      "This app isn’t available in this chat. If a local plugin needs an account, sign in on its page in Settings and open the link in a new chat.",
     sectionMobile: "On your phone",
     havePhone: "Already have the app?",
     pairDevice: "Pair your device",
