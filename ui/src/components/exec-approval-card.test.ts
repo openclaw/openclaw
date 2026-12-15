@@ -550,7 +550,7 @@ describe("exec approval card", () => {
     "expands a participant call's truncated arguments in place on the %s surface",
     async (variant) => {
       const full = JSON.stringify(
-        { path: "notes.txt", content: `a  b${"x".repeat(20_000)}` },
+        { path: "notes.txt", content: `a  b${"x".repeat(20_000)}\u2066c\u202Ed` },
         null,
         2,
       );
@@ -589,17 +589,25 @@ describe("exec approval card", () => {
       const source = createApplicationGateway(
         createApplicationGatewaySnapshot({ client: client as never, phase: "connected" }),
       );
-      renderSurface(request, variant, undefined, undefined, true, {
+      const onDecision = vi.fn();
+      renderSurface(request, variant, onDecision, undefined, true, {
         gateway: source.gateway,
       } as unknown as ApplicationContext);
       container.querySelector<HTMLButtonElement>("[data-approval-arguments-show-all]")?.click();
-      await waitForSolid(() => expect(text("[data-approval-arguments]")).toBe(full));
+      await waitForSolid(() =>
+        expect(text("[data-approval-arguments]")).toBe(
+          full.replace("\u2066c\u202Ed", "\\u{2066}c\\u{202E}d"),
+        ),
+      );
       expect(client.request).toHaveBeenCalledExactlyOnceWith("approval.get", {
         id: request.id,
         includeReviewEvidence: true,
       });
       expect(container.querySelector("[data-approval-arguments-show-all]")).toBeNull();
-      expect(buttons().some((button) => button.textContent?.includes("Allow"))).toBe(true);
+      buttons()
+        .find((button) => button.textContent?.includes("Allow"))!
+        .click();
+      expect(onDecision).toHaveBeenCalledExactlyOnceWith(request.id, "allow-once");
     },
   );
 

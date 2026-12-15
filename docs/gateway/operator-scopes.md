@@ -537,9 +537,11 @@ and the session creator gets an access request in their connected approval
 clients, such as the Control UI. The request names the participant, the tool, and
 the call's arguments. Long arguments are shortened on the request and marked as
 truncated; an allowed call still runs with the full arguments. The Control UI
-approval card and inbox show the arguments as sent, and **Show all** loads the
-full arguments in place. The terminal UI shows them with control characters
-escaped, and the iPhone app shows them on the approval card and review sheet.
+approval card and inbox show the arguments with invisible and directional
+control characters escaped, and **Show all** loads the full arguments in place,
+escaped the same way. The terminal UI also escapes control characters, the
+iPhone app shows the arguments on the approval card and review sheet, and the
+Android app shows them on its approval card.
 An approval client released before this feature can offer **Allow once**
 without showing the arguments. Only the session
 creator can answer it; administrators and other approval reviewers can't, and it

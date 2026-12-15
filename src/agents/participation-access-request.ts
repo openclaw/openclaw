@@ -125,7 +125,7 @@ export async function requestParticipationToolAccess(params: {
       return {
         status: "pending",
         ...(approvalId ? { approvalId } : {}),
-        message: `An earlier call already asked the session creator for access to ${tool}, and that request is still waiting. This call did not run and was not added to that request. Do not retry ${tool} until the participant says access was granted.`,
+        message: `An earlier call already asked the session creator for access to ${tool}, and that request is still waiting. This call did not run and was not added to that request. The creator's answer releases only that earlier call; it grants no access and never runs this one. Do not retry ${tool} now.`,
       };
     }
     return {

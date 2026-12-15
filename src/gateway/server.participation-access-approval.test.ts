@@ -131,7 +131,7 @@ it("holds a participant's call outside their access for the session creator", as
       };
       const fileA = path.join(state.workspaceDir, "allowed-once.txt");
       const fileB = path.join(state.workspaceDir, "denied.txt");
-      const longContent = `ALLOWED_ONCE${"x".repeat(20_000)}`;
+      const longContent = `ALLOWED_ONCE\u2066a\u202Eb${"x".repeat(20_000)}\u202E`;
 
       script = [
         (response) => writeToolCall(response, "write", { path: fileA, content: longContent }),
@@ -144,7 +144,8 @@ it("holds a participant's call outside their access for the session creator", as
         request: { toolName: "write", turnActor: { id: carol.id } },
       });
       const detail = String(allowCard.request.detail);
-      expect(detail).toContain("ALLOWED_ONCE");
+      expect(detail).toContain("ALLOWED_ONCE\\u{2066}a\\u{202E}b");
+      expect(detail).not.toMatch(/[\u2066\u202E]/u);
       expect(Array.from(detail).length).toBeLessThanOrEqual(16_384);
       expect(detail.endsWith("…[truncated]")).toBe(true);
       expect(allowCard.request.allowedDecisions).toEqual(["allow-once", "deny"]);
@@ -263,6 +264,7 @@ it("holds a participant's call outside their access for the session creator", as
       expect(requests).toHaveLength(4);
       const lsOutputs = outputs.slice(-2).join("\n");
       expect(lsOutputs).toMatch(/already asked the session creator for access to ls/);
+      expect(lsOutputs).toMatch(/releases only that earlier call; it grants no access/);
 
       script = [
         (response) => writeToolCall(response, "write", { path: fileB, content: "STOPPED" }),

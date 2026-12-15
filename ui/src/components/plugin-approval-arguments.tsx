@@ -3,6 +3,7 @@ import {
   validateApprovalGetResult,
   type ApprovalGetResult,
 } from "../../../packages/gateway-protocol/src/approval-result-validators.js";
+import { escapeApprovalReviewText } from "../../../src/infra/exec-approval-text-sanitize.ts";
 import type { ExecApprovalRequest } from "../app/exec-approval.ts";
 import { useOptionalApplication } from "../lib/reactive/context.ts";
 import { t } from "../lib/reactive/i18n.ts";
@@ -41,7 +42,7 @@ export function PluginApprovalArguments(props: { approval: ExecApprovalRequest }
         result.approval.id === id &&
         typeof result.reviewEvidence === "string"
       ) {
-        setFull({ id, text: result.reviewEvidence });
+        setFull({ id, text: escapeApprovalReviewText(result.reviewEvidence) });
       } else {
         setFailed(id);
       }
