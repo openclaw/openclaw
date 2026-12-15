@@ -919,8 +919,7 @@ describe("system prompt memory and runtime cache boundary", () => {
     const prepare = vi.fn(async () => ["## Memory Recall", recall]);
     registerMemoryPromptPreparation("memory-wiki", prepare);
     const params = {
-      toolNames: ["WIKI_SEARCH", "read"],
-      capabilityToolNames: ["WIKI_SEARCH"],
+      toolNames: ["WIKI_SEARCH"],
       agentId: "main",
       agentSessionKey: "agent:main:main",
     };
@@ -928,7 +927,6 @@ describe("system prompt memory and runtime cache boundary", () => {
       buildPromptParts({
         preparedMemoryPrompt: await prepareAgentMemoryPrompt({ enabled: true, ...params }),
         toolNames: params.toolNames,
-        capabilityToolNames: params.capabilityToolNames,
         runtimeInfo: { agentId: params.agentId, sessionKey: params.agentSessionKey },
       });
     const first = await buildMemoryPrompt();

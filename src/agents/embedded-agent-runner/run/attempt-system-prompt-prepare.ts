@@ -17,6 +17,7 @@ import {
   readAdmittedRunOperatorAuthority,
   resolveAdmittedRunActiveAssertion,
 } from "../../admitted-run-context.js";
+import { isAgentToolExecutionAvailable } from "../../agent-tool-availability.js";
 import { isHostSystemTurn } from "../../agent-tools.turn-authority.js";
 import {
   buildBootstrapPromptWarningNotice,
@@ -293,6 +294,23 @@ export async function prepareEmbeddedAttemptSystemPrompt(params: {
   const projectKey = attempt.preparedModelRuntime?.projectKey ?? undefined;
   const includeMemorySection =
     !params.activeContextEngine || params.activeContextEngine.info.id === "legacy";
+  const readPromptCapabilities = () => {
+    const names = [...params.capabilityToolNames];
+    if (
+      params.codeModeActive &&
+      params.toolSearchCatalogRef &&
+      !params.toolSearchCatalogRef.current?.entries.some(
+        (entry) =>
+          entry.source === "openclaw" &&
+          entry.name === "exec" &&
+          isAgentToolExecutionAvailable(entry.tool),
+      )
+    ) {
+      return names.filter((name) => name !== "exec").toSorted();
+    }
+    return names.toSorted();
+  };
+  const initialCapabilities = readPromptCapabilities();
   const prepareToolContextSections = async (toolNames: Iterable<string>, sandboxed: boolean) => {
     const toolContext = { toolNames, sandboxed };
     using _ = observeDiagnosticsTimelinePhases("attempt.system-prompt.tool-context");
@@ -324,7 +342,7 @@ export async function prepareEmbeddedAttemptSystemPrompt(params: {
     projectMemoryBootstrap,
     preparedTtsPreferences,
   ] = await settleCurrentReadPreparations([
-    prepareToolContextSections(params.capabilityToolNames, sandboxInfo?.enabled === true),
+    prepareToolContextSections(initialCapabilities, sandboxInfo?.enabled === true),
     effectivePromptMode === "full" && activeProjectKeys.length > 0
       ? prepareProjectMemoryBootstrap({
           cfg: attempt.config ?? {},
@@ -424,8 +442,7 @@ export async function prepareEmbeddedAttemptSystemPrompt(params: {
       workerPlacement: params.workerPlacement,
       deferredToolsDirectlyCallable: params.deferredToolsDirectlyCallable,
       sandboxInfo,
-      // oxlint-disable-next-line unicorn/no-array-sort -- The materialized set array is private.
-      capabilityToolNames: [...params.capabilityToolNames].sort(),
+      capabilityToolNames: initialCapabilities,
       tools: initialPromptTools,
       contextFiles: params.bootstrap.contextFiles,
       bootstrapMode: params.bootstrap.bootstrapMode,
@@ -471,8 +488,7 @@ export async function prepareEmbeddedAttemptSystemPrompt(params: {
   const readToolPromptInputs = (tools: PromptTools, permissionChanged = false) => ({
     mode: attempt.permissionMode,
     tools,
-    // oxlint-disable-next-line unicorn/no-array-sort -- The materialized set array is private.
-    capabilities: [...params.capabilityToolNames].sort(),
+    capabilities: readPromptCapabilities(),
     catalogEntries: params.toolSearchCatalogRef?.current?.entries,
     permissionChanged,
     usageRanking: params.getUsageRanking?.(),

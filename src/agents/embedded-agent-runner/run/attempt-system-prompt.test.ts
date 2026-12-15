@@ -657,6 +657,31 @@ describe("buildAttemptSystemPrompt", () => {
     expect(prompts[2]).toBe(prompts[0]);
   });
 
+  it("does not treat the Code Mode JavaScript control as a shell", async () => {
+    const { prepared, refreshSystemPrompt } = await preparePermissionPrompt({
+      codeModeActive: true,
+      suppliedTools: [tool("sessions_spawn")],
+    });
+    expectText(
+      prepared.systemPromptText,
+      ["Run JavaScript Code Mode"],
+      ["git worktree add", "## Exec Approvals", "authorized CLI/API", "read docs first"],
+    );
+    const shell = await refreshSystemPrompt(prepared.systemPromptText, [tool("exec")]);
+    expectText(shell, ["git worktree add", "## Exec Approvals"]);
+  });
+
+  it("prepares memory from callable readers even when the schema is retained", async () => {
+    registerTestMemoryPromptBuilder(({ availableTools }) =>
+      availableTools.has("read") ? ["Reader available."] : [],
+    );
+    const { prepared, capabilityToolNames, effectiveTools } = await preparePermissionPrompt();
+    expect(prepared.systemPromptText).toContain("Reader available.");
+    capabilityToolNames.delete("read");
+    const refresh = await prepared.prepareToolPrompt!(effectiveTools);
+    expect(refresh(prepared.systemPromptText)).not.toContain("Reader available.");
+  });
+
   it("removes and restores direct MCP instructions without changing the schema", async () => {
     const search = tool("research_search");
     setPluginToolMeta(search, {

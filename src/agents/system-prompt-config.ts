@@ -59,7 +59,7 @@ export async function buildConfiguredAgentSystemPrompt(params: ConfiguredAgentSy
       if (source !== "mcp") {
         renderParams.toolNames.push(tool.name);
         if (
-          renderParams.deferredToolsDirectlyCallable &&
+          (renderParams.deferredToolsDirectlyCallable || renderParams.workerPlacement) &&
           renderParams.capabilityToolNames &&
           TOOL_SEARCH_CONTROL_TOOL_NAMES.has(tool.name) &&
           !renderParams.capabilityToolNames.includes(tool.name)

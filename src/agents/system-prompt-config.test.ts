@@ -121,23 +121,25 @@ function reasoningConfig(
 }
 
 describe("buildConfiguredAgentSystemPrompt", () => {
-  it("lists executable discovery controls but not refusal-only schemas", async () => {
-    const tools = ["tool_search", "tool_describe", "dispatch_action"].map((name) => ({
-      name,
-      parameters: {},
-    }));
-    const render = () =>
-      buildPrompt({ tools, capabilityToolNames: ["read"], deferredToolsDirectlyCallable: true });
-    const allowed = await render();
-    for (const tool of tools) {
-      expect(allowed).toContain(`- ${tool.name}`);
-      markAgentToolExecutionUnavailable(tool);
-    }
-    const restricted = await render();
-    for (const tool of tools) {
-      expect(restricted).not.toContain(`- ${tool.name}`);
-    }
-  });
+  it.each([{ deferredToolsDirectlyCallable: true }, { workerPlacement: true }])(
+    "lists executable discovery controls but not refusal-only schemas: %j",
+    async (surface) => {
+      const tools = ["tool_search", "tool_describe", "dispatch_action"].map((name) => ({
+        name,
+        parameters: {},
+      }));
+      const render = () => buildPrompt({ tools, capabilityToolNames: ["read"], ...surface });
+      const allowed = await render();
+      for (const tool of tools) {
+        expect(allowed).toContain(`- ${tool.name}`);
+        markAgentToolExecutionUnavailable(tool);
+      }
+      const restricted = await render();
+      for (const tool of tools) {
+        expect(restricted).not.toContain(`- ${tool.name}`);
+      }
+    },
+  );
 
   it("suggests a project only when this conversation can move to a registered destination", async () => {
     const workspace = {
