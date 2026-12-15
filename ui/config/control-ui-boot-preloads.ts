@@ -20,12 +20,10 @@ const chatInteractionEntries = new Set([
   "ui/src/pages/chat/components/chat-context-breakdown.tsx",
   "ui/src/components/markdown-live.ts",
   "ui/src/pages/chat/components/chat-details-environment-body.tsx",
-  "ui/src/pages/chat/chat-pane-session-operations.ts",
   "ui/src/pages/chat/chat-send-delivery.runtime.ts",
   "ui/src/pages/chat/chat-live-events.runtime.ts",
   "ui/src/pages/chat/tool-stream.ts",
   "ui/src/pages/chat/chat-command-dispatch.runtime.ts",
-  "ui/src/pages/chat/chat-pane-session-operations.runtime.ts",
 ]);
 const offlineEntries = new Set([
   "ui/src/components/login-gate-solid.tsx",

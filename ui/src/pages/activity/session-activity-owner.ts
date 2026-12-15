@@ -31,6 +31,23 @@ function summaryRowKey(row: Pick<GatewaySessionRow, "key" | "agentId">): string 
   return JSON.stringify([row.agentId ?? parseAgentSessionKey(row.key)?.agentId, row.key]);
 }
 
+function eventNamesProfile(session: unknown, profileId: string | undefined): boolean {
+  const row = asNullableRecord(session);
+  if (!row || !profileId) {
+    return false;
+  }
+  const matches = (actor: unknown) => {
+    const identity = asNullableRecord(asNullableRecord(actor)?.identity);
+    return identity?.type === "profile" && identity.id === profileId;
+  };
+  return (
+    matches(row.createdActor) ||
+    matches(asNullableRecord(row.owner)?.actor) ||
+    (Array.isArray(row.participants) && row.participants.some(matches)) ||
+    (Array.isArray(row.expandedParticipants) && row.expandedParticipants.some(matches))
+  );
+}
+
 function summaryRevision(row: GatewaySessionRow): string {
   return JSON.stringify([
     row.sessionId,
@@ -321,7 +338,8 @@ export function createSessionActivity(notify: () => void) {
 
   function invalidate(payload?: unknown): void {
     if (connected && currentClient && currentFilters) {
-      const reason = asNullableRecord(payload)?.reason;
+      const event = asNullableRecord(payload);
+      const reason = event?.reason;
       if (reason === "sharing" || reason === "profile-identity") {
         void load(currentClient, currentFilters, "authority");
         return;
@@ -330,6 +348,18 @@ export function createSessionActivity(notify: () => void) {
         return;
       }
       const change = readSessionActivityChange(payload);
+      const key = change?.key ?? event?.sessionKey;
+      if (
+        reason === "patch" &&
+        currentFilters.personId &&
+        currentResult &&
+        typeof key === "string" &&
+        !currentResult.sessions.some((row) => row.key === key) &&
+        !eventNamesProfile(event?.session, resolvedPersonId)
+      ) {
+        eventRefresh.scheduleFallback();
+        return;
+      }
       if (change) {
         const next =
           currentResult && !currentFilters.personId && !currentFilters.query
@@ -459,6 +489,7 @@ export function createSessionActivity(notify: () => void) {
       limit: 100,
       includePeople: true,
       excludeSubagents: true,
+      excludeCron: true,
       excludeSystem: true,
       includeActivitySummary: true,
       sortBy: "activity",

@@ -11,12 +11,28 @@ extension OpenClawChatSQLiteTranscriptCache {
         messages: [OpenClawChatMessage],
         canonicalMessageIdempotencyKeys: Set<String>) async
     {
+        await self.storeCanonicalTranscript(
+            sessionKey: sessionKey,
+            agentID: agentID,
+            messages: messages,
+            canonicalMessageIdempotencyKeys: canonicalMessageIdempotencyKeys,
+            confirmedOlderIDs: [])
+    }
+
+    func storeCanonicalTranscript(
+        sessionKey: String,
+        agentID: String?,
+        messages: [OpenClawChatMessage],
+        canonicalMessageIdempotencyKeys: Set<String>,
+        confirmedOlderIDs: Set<UUID>) async
+    {
         self.observeCanonicalMessageIdempotencyKeys(canonicalMessageIdempotencyKeys)
         // Every local user echo uses the `<runId>:user` convention. Requiring
         // explicit gateway proof also rejects a canceled echo captured by an
         // overlapping history reconciliation before its state row was deleted.
         guard !self.isRetired else { return }
         let canonicalOnly = Array(messages.reversed().lazy.filter { message in
+            if confirmedOlderIDs.contains(message.id) { return true }
             guard let key = message.idempotencyKey,
                   key.hasSuffix(":user"),
                   message.role.lowercased() == "user"

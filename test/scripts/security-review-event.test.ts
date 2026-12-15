@@ -450,7 +450,6 @@ describe("automatic security review event resolution", () => {
         },
         responses: { [permissionPath]: reply({ role_name }) },
       });
-      // Keep the head-only matrix: frozen native admission names this exact job.
       expect(result.matrix).toEqual({ include: [{ pr: 42, head }] });
       expect(result.requests).toEqual([
         get(pullPath()),

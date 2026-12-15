@@ -1,21 +1,18 @@
-import type { SessionsUsageResult } from "../../../../src/shared/usage-types.js";
+import type { ActivityUsageResult } from "../../../../src/shared/usage-types.js";
 
-type CreatorUsage = NonNullable<SessionsUsageResult["aggregates"]["byCreator"]>[number];
+type CreatorUsage = NonNullable<ActivityUsageResult["aggregates"]["byCreator"]>[number];
 
 export type PersonUsageDay = {
   date: string;
   tokens: number;
   sessions: number;
-  /** Before the person joined: no line is drawn. */
-  absent: boolean;
 };
 
 export type PersonUsage = {
   days: PersonUsageDay[];
   tokens: number;
   sessions: number;
-  /** Index of the join day when it falls inside the period. */
-  joinedIndex: number | null;
+  joinedDate: string | null;
 };
 
 /** The longest period the profile offers; one report serves every shorter period. */
@@ -43,7 +40,7 @@ export function periodDates(days: number, now: number): string[] {
 }
 
 export function findPersonUsage(
-  result: SessionsUsageResult,
+  result: ActivityUsageResult,
   personId: string,
   dates: readonly string[],
 ): { creator: CreatorUsage | undefined } | null {
@@ -92,27 +89,21 @@ export function projectPersonUsage(
   // A profile can predate its record; recorded usage before the join date always shows.
   const joined = joinedAt === undefined ? undefined : localDateKey(joinedAt);
   const firstUsage = values.find((day) => day.tokens > 0 || day.sessions > 0)?.date;
-  const start =
-    joined && joined > first && (firstUsage === undefined || firstUsage >= joined)
-      ? joined
-      : undefined;
-  const days = values.map((day) =>
-    Object.assign(day, { absent: start !== undefined && day.date < start }),
-  );
-  const joinedIndex = start === undefined ? null : days.findIndex((day) => !day.absent);
+  const start = joined && joined >= first && (!firstUsage || firstUsage >= joined) ? joined : null;
+  const days = start ? values.filter((day) => day.date >= start) : values;
   return {
     days,
     tokens: days.reduce((sum, day) => sum + day.tokens, 0),
     sessions,
-    joinedIndex: joinedIndex === -1 ? null : joinedIndex,
+    joinedDate: days.length ? start : null,
   };
 }
 
 export type UsageCurve = {
   line: string;
   area: string;
-  /** Per day: x as a fraction of the width, y as a fraction of the height (null when absent). */
-  points: Array<{ x: number; y: number | null }>;
+  /** Per day: x as a fraction of the width, y as a fraction of the height. */
+  points: Array<{ x: number; y: number }>;
 };
 
 /** Monotone cubic (Fritsch–Carlson): passes through each value and never overshoots. */
@@ -158,15 +149,10 @@ export function usageCurve(days: readonly PersonUsageDay[], height: number): Usa
   const bottom = 1;
   const count = days.length;
   const max = Math.sqrt(Math.max(1, ...days.map((day) => day.tokens)));
-  const x = (index: number) => (count === 1 ? 500 : (index / (count - 1)) * 1000);
+  const x = (index: number) => (count === 1 ? 0 : (index / (count - 1)) * 1000);
   const y = (tokens: number) => top + (1 - Math.sqrt(tokens) / max) * (height - top - bottom);
-  const drawn: Array<readonly [number, number]> = [];
-  const points = days.map((day, index) => {
-    if (!day.absent) {
-      drawn.push([x(index), y(day.tokens)]);
-    }
-    return { x: x(index) / 1000, y: day.absent ? null : y(day.tokens) / height };
-  });
+  const drawn = days.map((day, index) => [x(index), y(day.tokens)] as const);
+  const points = drawn.map(([left, value]) => ({ x: left / 1000, y: value / height }));
   if (drawn.length < 2) {
     return { line: "", area: "", points };
   }
