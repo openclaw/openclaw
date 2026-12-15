@@ -486,6 +486,7 @@ it.each([
   "outbound",
   "inbound",
   "estimated inbound",
+  "incomplete inbound",
   "undelivered inbound",
   "playing inbound",
   "delivery gap inbound",
@@ -506,9 +507,11 @@ it.each([
     if (direction === "inbound") {
       await vi.advanceTimersByTimeAsync(1_000);
       expect(triggerGreeting).toHaveBeenCalledOnce();
-      if (delivered || continuous) {
+      if (delivered || continuous || scenario === "incomplete inbound") {
         firstRequest.onAudio(modelAudio(100));
-        if (!continuous) {
+        if (scenario === "incomplete inbound") {
+          firstRequest.onResponseDone?.({ status: "incomplete", message: "Cut short" });
+        } else if (!continuous) {
           firstRequest.onResponseDone?.({ status: "completed" });
         }
         if (scenario === "estimated inbound") {
@@ -518,10 +521,11 @@ it.each([
           await first.acknowledgePlayback();
         }
       } else if (scenario === "playing inbound") {
+        firstRequest.onAudio(Buffer.alloc(8_000, 0xff));
         firstRequest.onResponseDone?.({ status: "completed" });
-        firstRequest.onEvent?.({ direction: "client", type: "response.create" });
+        firstRequest.onEvent?.({ direction: "server", type: "response.created" });
         firstRequest.onAudio(modelAudio(3_000));
-        await vi.advanceTimersByTimeAsync(500);
+        await vi.advanceTimersByTimeAsync(1_200);
         await first.acknowledgePlayback();
       } else if (scenario === "delivery gap inbound") {
         firstRequest.onAudio(modelAudio(100));
