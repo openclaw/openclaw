@@ -85,7 +85,7 @@ describe("gateway method registry", () => {
     const environments = [
       "environments.create",
       "environments.destroy",
-      "environments.session.status",
+      "environments.prepare",
       "environments.session.create",
       "environments.session.destroy",
       "environments.session.exec",

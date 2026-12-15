@@ -86,7 +86,10 @@ export function isGatewayMethodAvailable(name: string, services: GatewayMethodSe
   if (
     name === "environments.create" ||
     name === "environments.destroy" ||
-    name.startsWith("environments.session.") ||
+    name === "environments.prepare" ||
+    name === "environments.session.create" ||
+    name === "environments.session.destroy" ||
+    name === "environments.session.exec" ||
     name === "desktop.launch" ||
     name === "worker.desktop.observe" ||
     name === "worker.desktop.launch"
