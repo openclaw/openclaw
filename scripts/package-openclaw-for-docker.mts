@@ -178,6 +178,7 @@ export function parseArgs(argv: string[]) {
       pnpmPack: false,
       runtimeOnly: false,
       skipBuild: false,
+      qualificationSourceSha: "",
       sourceDir: ROOT_DIR,
     },
     [
@@ -189,6 +190,9 @@ export function parseArgs(argv: string[]) {
       booleanFlag("--pnpm-pack", "pnpmPack"),
       booleanFlag("--runtime-only", "runtimeOnly"),
       booleanFlag("--skip-build", "skipBuild"),
+      stringFlag("--qualification-source-sha", "qualificationSourceSha", {
+        rejectShortOptions: true,
+      }),
       stringFlag("--source-dir", "sourceDir", { rejectShortOptions: true }),
     ],
     {
@@ -1142,6 +1146,9 @@ async function main() {
     [
       path.join(ROOT_DIR, "scripts/check-openclaw-package-tarball.mjs"),
       "--require-bundled-workspace-deps",
+      ...(options.qualificationSourceSha
+        ? [`--qualification-source-sha=${options.qualificationSourceSha}`]
+        : []),
       tarball,
     ],
     sourceDir,

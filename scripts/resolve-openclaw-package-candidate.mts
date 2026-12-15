@@ -81,6 +81,7 @@ type PackageCandidateOptions = {
   packageRef: string;
   packageSha256: string;
   qualificationSourceSha: string;
+  qualificationVersion: string;
   packageSpec: string;
   packageUrl: string;
   pluginRegistryOutputDir: string;
@@ -163,6 +164,7 @@ Options:
   --trusted-source-policy <file>
                               Repo-controlled trusted URL source policy. Default: ${TRUSTED_PACKAGE_SOURCE_POLICY}
   --qualification-source-sha <sha>  FRV artifact only; requires an independent --package-sha256 and fetched source commit.
+  --qualification-version <version>  Expected artifact version; required for qualified registry preparation.
   --artifact-dir <dir>        Directory containing exactly one .tgz for source=artifact.
   --output-name <name>        Output tarball filename. Default: ${DEFAULT_OUTPUT_NAME}
   --metadata <file>           Write package metadata JSON.
@@ -183,6 +185,7 @@ export function parseArgs(argv: readonly string[]) {
     packageRef: "",
     packageSha256: "",
     qualificationSourceSha: "",
+    qualificationVersion: "",
     packageSpec: "",
     packageUrl: "",
     pluginRegistryOutputDir: "",
@@ -199,6 +202,7 @@ export function parseArgs(argv: readonly string[]) {
         [
           ["--artifact-dir", "artifactDir"],
           ["--qualification-source-sha", "qualificationSourceSha"],
+          ["--qualification-version", "qualificationVersion"],
           ["--github-output", "githubOutput"],
           ["--metadata", "metadata"],
           ["--output-dir", "outputDir"],
@@ -241,15 +245,14 @@ export function parseArgs(argv: readonly string[]) {
       },
     },
   );
-  if (options.qualificationSourceSha) {
-    if (
-      options.source !== "artifact" ||
-      !/^[a-f0-9]{40}$/u.test(options.qualificationSourceSha) ||
-      options.pluginRegistryOutputDir
-    ) {
-      throw new Error("Qualification requires an exact artifact source SHA and no registry build");
+  if (options.qualificationSourceSha || options.qualificationVersion) {
+    if (options.source !== "artifact" || !/^[a-f0-9]{40}$/u.test(options.qualificationSourceSha)) {
+      throw new Error("Qualification requires an exact artifact source SHA");
     }
     assertSha256(options.packageSha256);
+    if (options.pluginRegistryOutputDir && !options.qualificationVersion) {
+      throw new Error("Qualified registry preparation requires --qualification-version");
+    }
   }
   validatePackedTarballOutputName(options.outputName);
   return options;
@@ -625,6 +628,9 @@ async function resolveTrustedRepoRef(ref: string) {
   await run("git", ["fetch", "--tags", "origin", "+refs/tags/*:refs/tags/*"]);
 
   const selectedSha = await revParseTrustedInputRef(ref);
+  if (/^[a-f0-9]{40}$/iu.test(ref) && selectedSha !== ref.toLowerCase()) {
+    throw new Error("Resolved commit differs from the selected package source");
+  }
   const isMainAncestor = await run("git", [
     "merge-base",
     "--is-ancestor",
@@ -721,32 +727,6 @@ async function installPackageSourceDeps(sourceDir: string) {
     ],
     { cwd: sourceDir },
   );
-}
-
-// Called only after the workflow authenticates the artifact and checks the full package tuple.
-export async function prepareTrustedPluginRegistry(params: {
-  sourceSha: string;
-  candidateVersion: string;
-  outputDir: string;
-  requiredPackages: string[];
-}) {
-  if (!/^[a-f0-9]{40}$/u.test(params.sourceSha) || !params.candidateVersion) {
-    throw new Error("Registry preparation requires an exact source SHA and version");
-  }
-  const { selectedSha, sourceDir } = await preparePackageSourceWorktree(params.sourceSha);
-  let resolveError: unknown;
-  try {
-    if (selectedSha !== params.sourceSha) {
-      throw new Error("Registry checkout differs from the selected qualification source");
-    }
-    await installPackageSourceDeps(sourceDir);
-    return createPrepublishPluginRegistryArtifact({ ...params, repoRoot: sourceDir });
-  } catch (error) {
-    resolveError = error;
-    throw error;
-  } finally {
-    await cleanupPackageSourceWorktree(sourceDir, { resolveError });
-  }
 }
 
 async function moveNewestPackedTarball(outputDir: string, packOutput: string, outputName: string) {
@@ -1455,6 +1435,8 @@ async function resolveCandidate(options: PackageCandidateOptions) {
   let packageTrustedReason = "";
   let packageTrustedSourceId = "";
   let packageWorktreeDir = "";
+  let frozenSourceSha = "";
+  let pkg: Awaited<ReturnType<typeof readPackageJson>>;
   let packageBuildSourceSha: string | undefined;
   let pluginRegistrySource: Awaited<ReturnType<typeof preparePackageSourceWorktree>> | undefined;
   let digest: string | undefined;
@@ -1472,11 +1454,15 @@ async function resolveCandidate(options: PackageCandidateOptions) {
         pluginRegistrySource = packageSource;
       }
       packageSourceSha = packageSource.selectedSha;
+      if (packageRef.toLowerCase() === packageSourceSha) {
+        frozenSourceSha = packageSourceSha;
+      }
       packageTrustedReason = packageSource.trustedReason;
       validatePackageSourceDir(packageSource.sourceDir, { allowUnreleasedChangelog: true });
       await installPackageSourceDeps(packageSource.sourceDir);
       await run("node", [
         "scripts/package-openclaw-for-docker.mjs",
+        ...(frozenSourceSha ? ["--qualification-source-sha", frozenSourceSha] : []),
         "--allow-unreleased-changelog",
         "--source-dir",
         packageSource.sourceDir,
@@ -1567,6 +1553,40 @@ async function resolveCandidate(options: PackageCandidateOptions) {
         `source must be one of: ref, npm, url, trusted-url, artifact. Got: ${options.source}`,
       );
     }
+    digest ??= await assertExpectedSha256(target, options.packageSha256);
+    console.error(`Checking OpenClaw package tarball: ${target}`);
+    const checkStartedAt = Date.now();
+    await run(
+      "node",
+      [
+        path.join(ROOT_DIR, "scripts/check-openclaw-package-tarball.mjs"),
+        ...(frozenSourceSha ? [`--qualification-source-sha=${frozenSourceSha}`] : []),
+        target,
+        ...(options.qualificationSourceSha
+          ? [`--qualification-artifact=${options.qualificationSourceSha}:${digest}`]
+          : []),
+      ],
+      {
+        cwd: frozenSourceSha ? packageWorktreeDir : ROOT_DIR,
+        timeoutMs: 5 * 60 * 1000,
+      },
+    );
+    console.error(
+      `OpenClaw package tarball check finished in ${Math.round((Date.now() - checkStartedAt) / 1000)}s`,
+    );
+    pkg = await readPackageJson(target);
+    if (pkg.name !== "openclaw") {
+      throw new Error(
+        `package candidate must be named "openclaw"; got: ${pkg.name || "<missing>"}`,
+      );
+    }
+    if (!pkg.version) {
+      throw new Error("package candidate package.json has no version");
+    }
+
+    if (options.qualificationVersion && pkg.version !== options.qualificationVersion) {
+      throw new Error("Qualified artifact differs from the declared version");
+    }
     if (options.pluginRegistryOutputDir && !pluginRegistrySource) {
       if (options.source !== "npm" && options.source !== "artifact") {
         throw new Error(
@@ -1609,26 +1629,6 @@ async function resolveCandidate(options: PackageCandidateOptions) {
     }
   }
 
-  digest ??= await assertExpectedSha256(target, options.packageSha256);
-  console.error(`Checking OpenClaw package tarball: ${target}`);
-  const checkStartedAt = Date.now();
-  await run(
-    "node",
-    [
-      "scripts/check-openclaw-package-tarball.mjs",
-      target,
-      ...(options.qualificationSourceSha
-        ? [`--qualification-artifact=${options.qualificationSourceSha}:${digest}`]
-        : []),
-    ],
-    {
-      timeoutMs: 5 * 60 * 1000,
-    },
-  );
-  console.error(
-    `OpenClaw package tarball check finished in ${Math.round((Date.now() - checkStartedAt) / 1000)}s`,
-  );
-  const pkg = await readPackageJson(target);
   if (!packageSourceSha) {
     packageSourceSha = packageBuildSourceSha ?? (await readPackageBuildSourceSha(target));
     if (packageSourceSha && !packageTrustedReason) {
@@ -1657,13 +1657,6 @@ async function resolveCandidate(options: PackageCandidateOptions) {
     tarball: path.relative(ROOT_DIR, target),
     version: pkg.version,
   };
-
-  if (pkg.name !== "openclaw") {
-    throw new Error(`package candidate must be named "openclaw"; got: ${pkg.name || "<missing>"}`);
-  }
-  if (!pkg.version) {
-    throw new Error("package candidate package.json has no version");
-  }
 
   if (options.metadata) {
     await fs.mkdir(path.dirname(path.resolve(ROOT_DIR, options.metadata)), { recursive: true });

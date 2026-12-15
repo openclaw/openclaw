@@ -1346,7 +1346,9 @@ describe("release validation no-push transport", () => {
       expect(binding(revision)).toBe(revision);
       expect(binding("")).toBe("");
       expect(binding("b".repeat(40))).toBe("");
-      expect(binding(revision, "ref")).toBe("");
+      expect(binding(revision, "source")).toBe(revision);
+      expect(binding("", "source")).toBe("");
+      expect(binding(revision, "published")).toBe("");
     }
     expectReadOnlyPackagePermission(preparePackage);
     expectReadOnlyPackagePermission(live);

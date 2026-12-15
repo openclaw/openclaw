@@ -3837,18 +3837,6 @@ function runPackageAcceptanceResolveScript(params: {
   const nodePath = resolve(binDir, "node");
   const artifactPath = resolve(artifactDir, "openclaw-current.tgz");
   writeExecutable(resolve(binDir, "git"), "#!/bin/sh\nexit 0\n");
-  const registryPath = resolve(workdir, "registry-input.json");
-  mkdirSync(resolve(workdir, "scripts"));
-  writeFileSync(
-    resolve(workdir, "scripts/resolve-openclaw-package-candidate.mts"),
-    `
-    import { writeFileSync } from "node:fs";
-    export function prepareTrustedPluginRegistry(input) {
-      writeFileSync("registry-input.json", JSON.stringify(input));
-      return { manifestSha256: "c".repeat(64) };
-    }
-  `,
-  );
   const artifactBody = "package acceptance artifact";
   writeFileSync(artifactPath, artifactBody);
   writeFileSync(
@@ -3894,8 +3882,6 @@ fi
   });
   return {
     args: readOptionalText(capturePath),
-    registry: readOptionalText(registryPath),
-    output: readOptionalText(outputPath),
     result,
   };
 }
@@ -8943,7 +8929,7 @@ test "$package_manager" = "pnpm@12.1.0"
     expect(ambiguous.result.stderr).toContain("Prerelease plugin registry inputs disagree.");
   });
 
-  it("prepares the trusted Telegram registry only after exact artifact verification", () => {
+  it("requests the same Telegram registry fallback with the exact qualification tuple", () => {
     const input = {
       source: "artifact",
       telegramMode: "mock-openai",
@@ -8951,15 +8937,12 @@ test "$package_manager" = "pnpm@12.1.0"
     } as const;
     const generated = runPackageAcceptanceResolveScript(input);
     expect(generated.result.status, generated.result.stderr).toBe(0);
-    expect(generated.args).not.toContain("--plugin-registry-output-dir");
     expect(generated.args).toContain(`--qualification-source-sha\n${input.qualificationSha}\n`);
-    expect(JSON.parse(generated.registry)).toEqual({
-      sourceSha: input.qualificationSha,
-      candidateVersion: "2026.8.26",
-      outputDir: ".artifacts/package-acceptance-telegram-plugin-registry",
-      requiredPackages: ["@openclaw/codex"],
-    });
-    expect(generated.output).toContain(`qualified_registry_sha256=${"c".repeat(64)}\n`);
+    expect(generated.args).toContain("--qualification-version\n2026.8.26\n");
+    expect(generated.args).toContain(
+      "--plugin-registry-output-dir\n.artifacts/package-acceptance-telegram-plugin-registry\n",
+    );
+    expect(generated.args).toContain('--required-plugin-packages-json\n["@openclaw/codex"]\n');
     for (const override of [
       { wrongVersion: true },
       { failResolver: true },
@@ -8967,7 +8950,6 @@ test "$package_manager" = "pnpm@12.1.0"
     ]) {
       const rejected = runPackageAcceptanceResolveScript({ ...input, ...override });
       expect(rejected.result.status).not.toBe(0);
-      expect(rejected.registry).toBe("");
     }
     for (const override of [
       { telegramMode: "none" } as const,
@@ -8976,7 +8958,6 @@ test "$package_manager" = "pnpm@12.1.0"
     ]) {
       const skipped = runPackageAcceptanceResolveScript({ ...input, ...override });
       expect(skipped.result.status, skipped.result.stderr).toBe(0);
-      expect(skipped.registry).toBe("");
       expect(skipped.args).not.toContain("--plugin-registry-output-dir");
     }
   });

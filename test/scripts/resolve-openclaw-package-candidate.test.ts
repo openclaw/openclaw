@@ -23,7 +23,6 @@ import {
   main,
   moveNewestPackedTarballForTest,
   parseArgs,
-  prepareTrustedPluginRegistry,
   readArtifactPackageCandidateMetadata,
   resolveNpmPackageCandidatePackRunner,
   runCommandForTest,
@@ -42,6 +41,7 @@ import { isProcessAlive } from "../helpers/process-wait.js";
 import { startProcessWatchdogFixture } from "../helpers/process-watchdog.js";
 import { createDeferred, withinTest } from "../helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
+import { createRegistrySource, sha256, VERSION } from "./prepublish-plugin-registry.fixture.js";
 
 vi.mock("node:https", () => ({ request: vi.fn() }));
 
@@ -166,7 +166,8 @@ async function createArtifactFixture(
   {
     buildInfo,
     packageSourceSha,
-  }: { buildInfo?: string | { commit: string }; packageSourceSha?: string },
+    version,
+  }: { buildInfo?: string | { commit: string }; packageSourceSha?: string; version?: string },
 ) {
   const dir = autoTempDirs.make(prefix);
   const artifactDir = path.join(dir, "artifact");
@@ -175,7 +176,7 @@ async function createArtifactFixture(
   const nodeLog = path.join(dir, "node.log");
   await mkdir(artifactDir);
   await mkdir(binDir);
-  await createPackageTarball(artifactDir, buildInfo);
+  await createPackageTarball(artifactDir, buildInfo, version);
   if (packageSourceSha !== undefined) {
     await writeFile(
       path.join(artifactDir, "package-candidate.json"),
@@ -1112,6 +1113,88 @@ printf '[{"filename":"openclaw-%s.tgz"}]\\n' "$version"
     await expect(missing(`${target}.tmp`)).resolves.toBe(true);
   });
 
+  it("binds both frozen ref checks and emits the shared registry receipt on qualified import", async () => {
+    const source = createRegistrySource(autoTempDirs.make("openclaw-ref-source-"), [
+      "@openclaw/codex",
+    ]);
+    const sha = source.sourceSha;
+    const fixture = await createArtifactFixture("openclaw-ref-", {
+      buildInfo: { commit: sha },
+      version: VERSION,
+    });
+    await writeFile(
+      path.join(fixture.binDir, "git"),
+      `#!/bin/sh
+set -e
+export PATH="\${PATH#*:}"
+case "$1" in
+  fetch|merge-base) exit 0 ;;
+  rev-parse) git -C "$FIXTURE_SOURCE" rev-parse HEAD ;;
+  worktree)
+    git -C "$FIXTURE_SOURCE" "$@"
+    if [ "$2" = add ]; then
+      printf '## ${VERSION}\\n\\n- Verify the selected source for Docker package builds.\\n' > "$4/CHANGELOG.md"
+    fi ;;
+  *) exec git "$@" ;;
+esac
+`,
+    );
+    await writeFile(path.join(fixture.binDir, "pnpm"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+    await writeFile(
+      path.join(fixture.binDir, "node"),
+      `#!/bin/sh
+printf '%s %s\\n' "$PWD" "$*" >> "$FAKE_NODE_LOG"
+if [ "$1" = scripts/package-openclaw-for-docker.mjs ]; then
+  while [ "$1" != --output-dir ]; do shift || exit 1; done
+  cp "${fixture.artifactDir}/openclaw.tgz" "$2/openclaw-current.tgz"
+fi
+`,
+    );
+    vi.stubEnv("RUNNER_TEMP", fixture.dir);
+    vi.stubEnv("FIXTURE_SOURCE", source.repoRoot);
+    try {
+      await withArtifactFixtureCommands(fixture, async () => {
+        const packed = path.join(fixture.dir, "output");
+        const args = ["--source", "ref", "--output-dir", packed, "--package-ref"];
+        await expect(main([...args, "b".repeat(40)])).rejects.toThrow("differs from the selected");
+        expect(await missing(fixture.nodeLog)).toBe(true);
+        await main([...args, sha]);
+        const [pack, verify = ""] = (await readFile(fixture.nodeLog, "utf8")).trim().split("\n");
+        expect(pack).toContain(`--qualification-source-sha ${sha}`);
+        expect(verify).toContain(`--qualification-source-sha=${sha}`);
+        expect(pack).toContain(`--source-dir ${verify.split(" ")[0]} `);
+
+        const output = path.join(fixture.dir, "github-output");
+        await main([
+          "--source",
+          "artifact",
+          "--artifact-dir",
+          packed,
+          "--output-dir",
+          path.join(fixture.dir, "qualified"),
+          "--package-sha256",
+          sha256(path.join(packed, "openclaw-current.tgz")),
+          "--qualification-source-sha",
+          sha,
+          "--qualification-version",
+          VERSION,
+          "--plugin-registry-output-dir",
+          fixture.registryDir,
+          "--required-plugin-packages-json",
+          '["@openclaw/codex"]',
+          "--github-output",
+          output,
+        ]);
+        const manifest = sha256(path.join(fixture.registryDir, "prepublish-plugin-registry.json"));
+        expect(await readFile(output, "utf8")).toContain(
+          `plugin_registry_manifest_sha256=${manifest}\n`,
+        );
+      });
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
   it("only forwards the selected qualification commit after authenticating the artifact", async () => {
     const sha = "a".repeat(40);
     const fixture = await createArtifactFixture("openclaw-qualified-", {
@@ -1130,18 +1213,21 @@ printf '[{"filename":"openclaw-%s.tgz"}]\\n' "$version"
       await expect(
         main([...args, "--qualification-source-sha", "b".repeat(40), "--package-sha256", digest]),
       ).rejects.toThrow("build commit differs");
-      await expect(
-        main([
-          ...qualified,
-          "--package-sha256",
-          digest,
-          "--plugin-registry-output-dir",
-          fixture.registryDir,
-        ]),
-      ).rejects.toThrow("no registry build");
+      const registry = [
+        ...qualified,
+        "--package-sha256",
+        digest,
+        "--plugin-registry-output-dir",
+        fixture.registryDir,
+      ];
+      await expect(main(registry)).rejects.toThrow("--qualification-version");
       expect(await missing(fixture.nodeLog)).toBe(true);
       await main([...args, "--package-sha256", digest]);
       expect(await readFile(fixture.nodeLog, "utf8")).not.toContain("--qualification");
+      await expect(main([...registry, "--qualification-version", "wrong"])).rejects.toThrow(
+        "differs from the declared version",
+      );
+      expect(await missing(fixture.gitLog)).toBe(true);
       await main([...qualified, "--package-sha256", digest]);
       expect(await readFile(fixture.nodeLog, "utf8")).toContain(
         `--qualification-artifact=${sha}:${digest}`,
@@ -1274,15 +1360,6 @@ esac
     process.env.FAKE_SOURCE_SHA = sourceSha;
     try {
       await withArtifactFixtureCommands(fixture, async () => {
-        await expect(
-          prepareTrustedPluginRegistry({
-            sourceSha,
-            candidateVersion: "2026.8.26",
-            outputDir: fixture.registryDir,
-            requiredPackages: ["@openclaw/codex"],
-          }),
-        ).rejects.toThrow("not reachable from an OpenClaw branch or release tag");
-        expect(await readFile(fixture.gitLog, "utf8")).not.toContain("worktree add");
         await expect(
           main([
             ...fixture.args,
