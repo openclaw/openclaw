@@ -802,8 +802,10 @@ extension OpenClawChatViewModel {
         message.removedSavedText = trimmed == nil ? nil : saved
         if let index = self.messages.lastIndex(where: { $0.isInterruptedReply && $0.workRunID == run }) {
             let existing = self.messages[index]
+            // A stop carrying a message is authoritative; a message-less repeat keeps the richer row.
+            let detailed = displayed != nil || receivedContent != nil
             if self.provisionalFinalMessagesByID[existing.id] != nil, !content.isEmpty,
-               message.rawText.hasPrefix(existing.rawText), message.content != existing.content
+               detailed || message.rawText.hasPrefix(existing.rawText), message.content != existing.content
             {
                 var updated = self.messages
                 updated[index].content = content
@@ -828,7 +830,10 @@ extension OpenClawChatViewModel {
 
     /// Advertised run IDs also list queued inputs, so only the run's own events or output count.
     private func runStarted(_ run: String) -> Bool {
-        self.liveRunStateStorage[run] != nil || self.streamingAssistantRunID == run ||
+        // Retiring a run records a terminal entry with no sequence or output; that is not a start.
+        let state = self.liveRunStateStorage[run]
+        return state.map { $0.sequence > 0 || $0.outputTokens != nil || $0.hasAgentAssistantText } == true ||
+            self.streamingAssistantRunID == run ||
             self.turnToolCallsById.values.contains { $0.runID == run } ||
             self.messages.contains { $0.workRunID == run && Self.isAssistantMessage($0) }
     }
