@@ -16,6 +16,7 @@ import {
   makeMockCommandResolution,
   makeMockExecutableResolution,
 } from "./exec-approvals-test-helpers.js";
+import { normalizeExecApprovals } from "./exec-approvals.js";
 import { buildAuthorizedShellCommandFromPlan } from "./exec-authorization-render.js";
 import { buildCwdBoundHashedArgPattern } from "./exec-command-resolution.js";
 import { isSafeBuiltinSegment } from "./exec-safe-builtins.js";
@@ -115,6 +116,8 @@ describe.skipIf(process.platform === "win32")(
       ["true | cd .; git status", "/tmp", true],
       ["true | cd -P . && git status", "/tmp", true],
       ["true | cd /; git status", "/tmp", false],
+      ["cd / || # explain fallback\ngit status", "/tmp", true],
+      ["cd / && # first\n# second\ngit status", "/", true],
       ["cd / || git status", "/tmp", true],
       ["cd / && pwd && git status", "/", true],
       ["cd /; git status", "/", false],
@@ -521,6 +524,46 @@ describe.skipIf(process.platform === "win32")(
         ).toBe(realpathSync("/tmp"));
       },
     );
+
+    it("runs a saved v1 directory grant after a local command carrier", async () => {
+      // Frozen pre-change record for /bin/pwd without arguments in /tmp.
+      const saved = normalizeExecApprovals({
+        version: 1,
+        agents: {
+          main: {
+            allowlist: [
+              { pattern: "**/true" },
+              {
+                pattern: "**/pwd",
+                source: "allow-always",
+                argPattern:
+                  "sha256:cwd-argv:v1:228bb99df892c8b9d3665ea681772168d500cd289b648a6241036d9b010c2310",
+              },
+            ],
+          },
+        },
+      });
+      const result = await evaluateShellAllowlistWithAuthorization({
+        command: "command true && /bin/pwd",
+        cwd: "/tmp",
+        env: { PATH: "/bin" },
+        enforceDirectoryAtLaunch: true,
+        safeBins: new Set(),
+        allowlist: saved.agents?.main?.allowlist ?? [],
+      });
+      expect(result.segmentSatisfiedBy).toEqual(["allowlist", "allowlist"]);
+      const rendered = buildAuthorizedShellCommandFromPlan({
+        plan: expectDefined(result.authorizationPlan, "expected shell plan"),
+        mode: "enforced",
+        segmentSatisfiedBy: result.segmentSatisfiedBy,
+      });
+      if (!rendered.ok) {
+        throw new Error(rendered.reason);
+      }
+      expect(
+        execFileSync("/bin/sh", ["-c", rendered.command], { cwd: "/tmp", encoding: "utf8" }).trim(),
+      ).toBe(realpathSync("/tmp"));
+    });
 
     it("preserves a spaced argument inside an escaped directory guard", async () => {
       const cwd = makeExecApprovalsTempDir();

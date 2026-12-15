@@ -1415,6 +1415,9 @@ describe("processGatewayAllowlist", () => {
         ...(headless ? { trigger: "cron" } : { turnSourceChannel: "webchat" }),
       });
 
+      expect(allowlistMock).toHaveBeenCalledWith(
+        expect.objectContaining({ enforceDirectoryAtLaunch: true }),
+      );
       expect(result.execCommandOverride).toBe(enforcedCommand);
       expectAuthorization({
         source: "ask-fallback",

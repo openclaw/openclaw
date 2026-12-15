@@ -30,7 +30,11 @@ export function followingOperator(node: TreeSitterNode): ParsedEdge {
     if (!kind) {
       break;
     }
-    const operand = next.nextNamedSibling;
+    let operand = next.nextNamedSibling;
+    // Comments are trivia, but an intervening assignment is a real operand.
+    while (operand?.type === "comment") {
+      operand = operand.nextNamedSibling;
+    }
     const target = operand?.type === "pipeline" ? operand.firstNamedChild : operand;
     return { nodeId: node.id, kind, targetId: target?.id };
   }
