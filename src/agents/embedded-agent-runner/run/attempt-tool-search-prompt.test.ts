@@ -137,7 +137,8 @@ it("keeps explicit task creation discoverable in Code Mode and removes revoked c
 });
 
 it("replaces and restores a run grant when only dispatch reachability changes", async () => {
-  const { runtime, sourceTools, prepared } = await promptFixture();
+  const { runtime, sourceTools, prepared, capabilityToolNames } = await promptFixture();
+  capabilityToolNames.add("skill_library");
   const { tools } = runtime.compactTools([...sourceTools, createStubTool("skill_library")]);
   const grants = () =>
     prepared.runtimeContextFragments?.map((fragment) => fragment.text).join("\n");
@@ -149,6 +150,26 @@ it("replaces and restores a run grant when only dispatch reachability changes", 
   expect(grants()).toContain(NO_RUN_GRANTED_TOOLS);
   (await prepared.prepareToolPrompt!(tools))(hidden);
   expect(grants()).toContain("- skill_library (core)");
+});
+
+it("drops only the exact-ID grant when directory dispatch is refused", async () => {
+  const { runtime, prepared, capabilityToolNames } = await promptFixture(false, "directory");
+  const foreign = createMcpStubTool("remote", "lookup");
+  foreign.name = "skill_library";
+  const grants = ["skill_library", "suggest_task"];
+  for (const name of grants) {
+    capabilityToolNames.add(name);
+  }
+  const { tools } = runtime.compactTools([...grants.map(createStubTool), foreign]);
+  const snapshot = () =>
+    prepared.runtimeContextFragments?.map((fragment) => fragment.text).join("\n");
+  const initial = (await prepared.prepareToolPrompt!(tools))(prepared.systemPromptText);
+  expect(snapshot()).toContain("openclaw:core:skill_library");
+  (await prepared.prepareToolPrompt!(tools.filter((tool) => tool.name !== "dispatch_action")))(
+    initial,
+  );
+  expect(snapshot()).not.toContain("skill_library");
+  expect(snapshot()).toContain("suggest_task");
 });
 
 it("does not recommend a deferred skill through a refused dispatcher", async () => {

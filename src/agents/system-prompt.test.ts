@@ -518,6 +518,21 @@ describe("buildAgentSystemPrompt", () => {
     },
   );
 
+  it("uses qualified dispatch rather than a colliding direct reader for skill files", () => {
+    expectPromptText(
+      renderPrompt({
+        toolNames: ["dispatch_action"],
+        capabilityToolNames: ["read"],
+        deferredToolsDirectlyCallable: true,
+        exactDispatchIds: new Map([["read", "openclaw:core:read"]]),
+        skillsPrompt: SKILLS,
+        docsPath: "/docs",
+      }),
+      ['"id":"openclaw:core:read","args":{"path":"<location>"}', "read docs first."],
+      ["with `read` before acting", "read docs first (`read`"],
+    );
+  });
+
   it("uses a callable reader instead of a visible but denied skill tool", () => {
     const params = { toolNames: ["read", "skills_read"], skillsPrompt: SKILLS };
     expectPromptText(

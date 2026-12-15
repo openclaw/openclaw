@@ -583,7 +583,7 @@ export async function prepareEmbeddedAttemptSystemPrompt(params: {
       }
       const runGrantedTools = runGrantedToolsListed
         ? (params.runGrantedToolDirectory?.() ??
-          buildRunGrantedToolDirectory(params.toolSearchCatalogRef))
+          buildRunGrantedToolDirectory(params.toolSearchCatalogRef, promptCapabilities))
         : !params.codeModeActive &&
             (params.toolSearchDirectoryEnabled || params.runGrantedToolDirectory)
           ? NO_RUN_GRANTED_TOOLS

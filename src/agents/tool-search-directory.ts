@@ -145,7 +145,10 @@ export const RUN_GRANTED_TOOLS_HEADING =
   "Granted deferred tools, current until a later list replaces this one (use them like the deferred tools in the system prompt):";
 export const NO_RUN_GRANTED_TOOLS = `${RUN_GRANTED_TOOLS_HEADING}\nnone (earlier grants have ended; other deferred tools are unaffected)`;
 
-export function buildRunGrantedToolDirectory(catalogRef: ToolSearchCatalogRef | undefined): string {
+export function buildRunGrantedToolDirectory(
+  catalogRef: ToolSearchCatalogRef | undefined,
+  callableNames?: ReadonlySet<string>,
+): string {
   const entries = catalogRef?.current?.entries ?? [];
   const nameCounts = new Map<string, number>();
   for (const entry of entries) {
@@ -156,6 +159,7 @@ export function buildRunGrantedToolDirectory(catalogRef: ToolSearchCatalogRef | 
       (entry) =>
         !entry.directVisible &&
         isRunGrantedDirectoryEntry(entry) &&
+        (!callableNames || callableNames.has(entry.name)) &&
         isAgentToolExecutionAvailable(entry.tool),
     )
     .map((entry) => {

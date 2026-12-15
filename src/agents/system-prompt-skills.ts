@@ -29,9 +29,15 @@ export function buildSkillsSection(params: {
 }) {
   const { availableTools, visibleTools } = params;
   const installedSkillRead = availableTools.has("skills_read");
+  const readerId = params.exactDispatchIds?.get("read");
+  const fileReader = readerId
+    ? `\`${TOOL_CALL_RAW_TOOL_NAME}\` with \`{"id":${JSON.stringify(readerId)},"args":{"path":"<location>"}}\``
+    : params.readToolName
+      ? `\`${params.readToolName}\``
+      : undefined;
   const canAccess = params.codeModeActive
     ? visibleTools.has("exec") && installedSkillRead
-    : Boolean(params.readToolName) || installedSkillRead;
+    : Boolean(fileReader) || installedSkillRead;
   const installedSkillSearch = availableTools.has("skills_search");
   const skillsPrompt =
     canAccess && !(params.codeModeActive && installedSkillSearch)
@@ -69,7 +75,7 @@ export function buildSkillsSection(params: {
                 ? `\`<available_skills>\` lists names only; load an exact name that clearly fits by ${readCall} before acting.`
                 : installedSkillRead
                   ? `Scan \`<available_skills>\` for a matching workflow; load a known name or clear match by ${readCall} before acting.`
-                  : `Scan \`<available_skills>\` for a matching workflow; read exact \`<location>\` with \`${params.readToolName}\` before acting.`,
+                  : `Scan \`<available_skills>\` for a matching workflow; read exact \`<location>\` with ${fileReader} before acting.`,
           ]
         : [
             params.codeModeActive && installedSkillRead

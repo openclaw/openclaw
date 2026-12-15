@@ -274,6 +274,7 @@ function prepareAgentSystemPrompt(params: AgentSystemPromptParams) {
   const hasAutomations = availableTools.has(AUTOMATIONS_TOOL_NAME);
   const readToolName =
     (availableTools.has("read") &&
+      !params.exactDispatchIds?.has("read") &&
       (visibleTools.has("read") || params.deferredToolsDirectlyCallable)) ||
     promptSurface === "cli_backend"
       ? resolveToolName("read")
