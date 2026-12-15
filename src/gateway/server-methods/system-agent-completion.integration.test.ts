@@ -214,6 +214,18 @@ const cases: ConfigApprovalCase[] = [
       'config set mcp.servers.docs {enabled:false,args:["--token","synthetic-malformed-secret"]',
   }),
   fixedCase(
+    "an explicit index into a missing provider record reaches the writer",
+    configSet(
+      "models.providers[0].apiKey",
+      { source: "env", provider: "default", id: "SYNTHETIC_MISSING_PROVIDER_TOKEN" },
+      {},
+      {
+        outcome: "writer-reject",
+        visible: ["SYNTHETIC_MISSING_PROVIDER_TOKEN"],
+      },
+    ),
+  ),
+  fixedCase(
     "environment selectors remain bound to source configuration",
     configSet(
       "mcp.servers.docs",
