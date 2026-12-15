@@ -100,21 +100,83 @@ openclaw-assistant-panel {
   font-weight: 600;
 }
 
-.assistant-panel-session-link {
-  margin-inline: -6px;
-  padding: calc((var(--rail-header-action-size) - 1lh) / 2) 6px;
-  border-radius: var(--radius-md);
-  text-decoration: none;
-  transition: background var(--duration-fast) var(--ease-out);
-}
+.assistant-panel--home {
+  --chat-mobile-pane-header-height: 75px;
 
-.assistant-panel-session-link:hover {
-  background: var(--surface-hover);
-  text-decoration: none;
-}
+  & .assistant-panel-title {
+    position: absolute;
+    inset: 6px calc(2 * var(--rail-header-action-size) + 18px) auto;
+    justify-content: center;
+    pointer-events: none;
+  }
 
-.assistant-panel-session-link:focus-visible {
-  outline-offset: 1px;
+  & .assistant-panel-identity {
+    display: inline-flex;
+    flex-direction: column;
+    align-items: center;
+    max-width: 100%;
+    border-radius: var(--radius-md);
+    color: var(--text);
+    pointer-events: auto;
+  }
+
+  & .assistant-panel-identity__avatar {
+    width: 44px;
+  }
+
+  & .assistant-panel-identity__name {
+    max-width: 100%;
+    margin-top: 4px;
+    padding: 3px 10px 2px;
+    overflow: hidden;
+    border-radius: var(--radius-full);
+    background: var(--bg-hover);
+    font-weight: 600;
+    line-height: 16px;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    transition: background var(--duration-fast) var(--ease-out);
+  }
+
+  & .assistant-panel-identity:hover > .assistant-panel-identity__name {
+    background: linear-gradient(var(--surface-hover), var(--surface-hover)), var(--bg-hover);
+  }
+
+  & > .assistant-panel-header {
+    position: absolute;
+    z-index: 1;
+    inset: 0 0 auto;
+    justify-content: flex-end;
+    border: 0;
+  }
+
+  & > .assistant-panel-header::before {
+    position: absolute;
+    z-index: -1;
+    inset: 0 0 auto;
+    height: 93px;
+    background: linear-gradient(var(--rail-header-background) 69px, transparent);
+    content: "";
+    pointer-events: none;
+  }
+
+  & .assistant-panel-context,
+  & .assistant-panel-loading {
+    margin-top: 75px;
+  }
+
+  & .chat-thread-viewport,
+  & .chat-thread {
+    --chat-thread-padding-top: calc(var(--chat-mobile-pane-header-height) + 12px);
+  }
+
+  &:has(.agent-chat__search-bar, .chat-history-error--inline) {
+    --chat-mobile-pane-header-height: 0px;
+
+    & .chat-main__conversation-column {
+      margin-top: 93px;
+    }
+  }
 }
 
 .assistant-panel[hidden] {

@@ -279,6 +279,14 @@ describe("shouldCreateBundleMcpRuntimeForAttempt", () => {
     expect(mcp(["group:plugins"])).toBe(true);
     expect(mcp(["bundle-mcp"])).toBe(true);
     expect(mcp(["strict__strict_probe"])).toBe(true);
+    const check = (allow: string[]) =>
+      shouldCreateBundleMcpRuntimeForAttempt({
+        toolsEnabled: true,
+        toolsAllow: { mode: "exact", allow },
+        resolveConfiguredMcpNamespaces: () => ["strict__"],
+      });
+    expect(check(["group:plugins", "bundle-mcp", "strict__*"])).toBe(false);
+    expect(check(["strict__strict_probe"])).toBe(true);
   });
 });
 
@@ -289,5 +297,12 @@ describe("shouldCreateBundleLspRuntimeForAttempt", () => {
     expect(lsp([])).toBe(false);
     expect(lsp(["memory_search"])).toBe(false);
     expect(lsp(["lsp_hover_typescript"])).toBe(true);
+    const check = (allow: string[]) =>
+      shouldCreateBundleLspRuntimeForAttempt({
+        toolsEnabled: true,
+        toolsAllow: { mode: "exact", allow },
+      });
+    expect(check([" LSP_HOVER_TYPESCRIPT "])).toBe(true);
+    expect(check(["group:plugins", "bundle-lsp", "lsp_*"])).toBe(false);
   });
 });

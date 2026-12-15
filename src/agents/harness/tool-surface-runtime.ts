@@ -88,12 +88,11 @@ export function prepareAgentHarnessToolSurface(
       },
     },
   };
+  const exact = isExactToolGrant(input.runtimeToolAllowlist) || isExactToolGrant(input.toolsAllow);
   const plan: PreparedPlan = {
     codeModeConfig: Object.freeze(resolveCodeModeConfig(params.config)),
-    codeModeControlsEnabled:
-      presentation.codeMode.enabled && !isExactToolGrant(input.runtimeToolAllowlist),
-    toolSearchControlsEnabled:
-      presentation.toolSearch.enabled && !isExactToolGrant(input.runtimeToolAllowlist),
+    codeModeControlsEnabled: presentation.codeMode.enabled && !exact,
+    toolSearchControlsEnabled: presentation.toolSearch.enabled && !exact,
     toolSearchConfig: boundPreparedToolSearchConfig(presentation.toolSearch),
     toolSearchProfileDefaults: undefined,
     toolSearchRuntimeConfig: {

@@ -650,6 +650,7 @@ describe("abortChatRunById", () => {
       message: {
         role: "assistant",
         content: [{ type: "text", text: "  Partial reply  " }],
+        __openclaw: { runId, idempotencyKey: `${runId}:assistant` },
         timestamp: now.getTime(),
       },
     });
