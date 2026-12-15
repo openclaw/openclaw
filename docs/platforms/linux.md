@@ -905,7 +905,8 @@ cat /proc/<child-pid>/oom_score_adj
 
 When the write succeeds, the expected value for covered children is `1000`.
 If `/proc` is unavailable or unwritable, the child still runs without the OOM
-bias. The Gateway process itself keeps its normal score (usually `0`).
+bias, and the shim discards the error from the failed write. The Gateway
+process itself keeps its normal score (usually `0`).
 
 The systemd unit's `OOMPolicy=continue` keeps the Gateway service alive when
 a transient child is selected by the OOM killer instead of marking the whole

@@ -35,7 +35,7 @@ import {
 } from "../infra/diagnostic-events.js";
 import type {
   CliBackendConfig,
-  CliBackendExecute,
+  CliBackendExecuteV2,
   CliBackendLiveSessionHandle,
 } from "../plugins/cli-backend.types.js";
 import { getGlobalHookRunner } from "../plugins/hook-runner-global.js";
@@ -184,7 +184,7 @@ async function admitPreparedContext(
   return admission;
 }
 
-async function usePluginLiveBackend(context: PreparedCliRunContext, execute: CliBackendExecute) {
+async function usePluginLiveBackend(context: PreparedCliRunContext, execute: CliBackendExecuteV2) {
   const backend: CliBackendConfig = {
     command: "/bin/sh",
     args: [],
@@ -206,9 +206,9 @@ async function usePluginLiveBackend(context: PreparedCliRunContext, execute: Cli
 async function warmedPluginContext(
   overrides: PreparedContextOverrides,
   execute: (
-    execution: Parameters<CliBackendExecute>[0],
+    execution: Parameters<CliBackendExecuteV2>[0],
     attempt: number,
-  ) => ReturnType<CliBackendExecute>,
+  ) => ReturnType<CliBackendExecuteV2>,
 ) {
   let attempts = 0;
   let liveHandle: CliBackendLiveSessionHandle | undefined;
@@ -1973,7 +1973,7 @@ describe("runCliAgent reliability", () => {
       },
     ];
 
-    async function* warmRefusal(execution: Parameters<CliBackendExecute>[0], before?: unknown) {
+    async function* warmRefusal(execution: Parameters<CliBackendExecuteV2>[0], before?: unknown) {
       const capability = execution.liveSession;
       const warm = capability?.current();
       if (!capability || !warm) {
@@ -1988,7 +1988,7 @@ describe("runCliAgent reliability", () => {
     }
 
     async function* freshProcess(
-      execution: Parameters<CliBackendExecute>[0],
+      execution: Parameters<CliBackendExecuteV2>[0],
       fail: boolean,
       fork = true,
     ) {
@@ -2036,7 +2036,7 @@ describe("runCliAgent reliability", () => {
     async function warmAuthFixture(
       name: string,
       attempt: (
-        execution: Parameters<CliBackendExecute>[0],
+        execution: Parameters<CliBackendExecuteV2>[0],
         attempt: number,
       ) => AsyncIterable<unknown>,
     ) {

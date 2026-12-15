@@ -5349,7 +5349,15 @@ jobs:
             --disable-index-store -Xswiftc -gline-tables-only
           )
           if [[ "$OPENCLAWKIT_TEST_EXECUTION" == "parallel" ]]; then
-            openclawkit_test_args+=(--parallel)
+            logical_cpu="$(sysctl -n hw.logicalcpu)"
+            if [[ ! "$logical_cpu" =~ ^[1-9][0-9]*$ ]]; then
+              echo "Invalid macOS logical CPU count: $logical_cpu" >&2
+              exit 1
+            fi
+            # Match the app suite's bound on concurrently active Swift Testing cases.
+            swift_test_width=$(( logical_cpu < 12 ? logical_cpu : 12 ))
+            echo "[openclawkit] Swift Testing parallelization width: $swift_test_width"
+            openclawkit_test_args+=(--experimental-maximum-parallelization-width "$swift_test_width")
           else
             openclawkit_test_args+=(--no-parallel)
           fi
