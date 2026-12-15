@@ -17,7 +17,6 @@ import type { SessionsListResult } from "../src/gateway/session-utils.types.js";
 import { loadOrCreateDeviceIdentity } from "../src/infra/device-identity.js";
 import { extractAssistantPhaseText } from "../src/shared/chat-message-content.js";
 import { createControlUiE2eArtifactDir } from "../ui/src/test-helpers/control-ui-e2e-artifacts.js";
-import { waitForControlUiGatewayReady } from "../ui/src/test-helpers/control-ui-e2e-readiness.js";
 import { controlUiSessionUrl } from "../ui/src/test-helpers/control-ui-e2e.js";
 import { acquireGatewayTestClient } from "./helpers/gateway-client.js";
 import { createOpenClawTestInstance } from "./helpers/openclaw-test-instance.js";
@@ -264,7 +263,8 @@ it.skipIf(!isLiveTestEnabled() || process.platform === "win32")(
         const url = new URL(
           controlUiSessionUrl(`http://127.0.0.1:${instance.port}/`, SESSION_KEY, "dashboard"),
         );
-        url.hash = new URL(issued.browserUrl).hash;
+        const handoffUrl = new URL("/", url);
+        handoffUrl.hash = new URL(issued.browserUrl).hash;
         browser = await chromium.launch({ headless: true });
         const page = await browser.newPage({
           viewport: { width: 1440, height: 900 },
@@ -285,8 +285,16 @@ it.skipIf(!isLiveTestEnabled() || process.platform === "win32")(
             widgetRequests.add(`${kind}:request-failed`);
           }
         });
-        expect((await page.goto(url.toString()))?.status()).toBe(200);
-        await waitForControlUiGatewayReady(page);
+        // Resolve the dashboard only after this browser has its own authoritative roster.
+        // A cold link can settle on Main before the resumed session is discoverable.
+        expect((await page.goto(handoffUrl.toString()))?.status()).toBe(200);
+        await page.waitForFunction(() => {
+          const state = window.openclawControlUi?.snapshot();
+          return state?.gatewayPhase === "connected" && state.ready && state.rosterReady;
+        });
+        await page.evaluate((pathname) => {
+          window.openclawControlUi!.navigate("dashboard", { pathname });
+        }, url.pathname);
         const widget = page.frameLocator(".board-widget__frame").frameLocator("iframe");
         try {
           await widget.getByRole("heading", { name: "Restart chart", exact: true }).waitFor();
@@ -304,6 +312,9 @@ it.skipIf(!isLiveTestEnabled() || process.platform === "win32")(
           );
           throw error;
         }
+        expect(await page.evaluate(() => window.openclawControlUi?.snapshot().sessionKey)).toBe(
+          SESSION_KEY,
+        );
         expect(await widget.getByRole("img", { name: "LOC by day" }).textContent()).toContain(
           "200",
         );
