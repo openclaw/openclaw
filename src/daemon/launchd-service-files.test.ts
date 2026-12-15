@@ -3,11 +3,12 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { PassThrough } from "node:stream";
 import { fileURLToPath } from "node:url";
-import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { runNodeScript } from "../../test/helpers/run-node-script.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { recoverInstalledLaunchAgent } from "../cli/daemon-cli/launchd-recovery.js";
 import { stubNodeRuntime } from "../cli/update-cli/update-command-runtime-recovery.test-support.js";
+import { buildGatewayInstallPlan } from "../commands/daemon-install-helpers.js";
 import { MACOS_APP_INSTALL_OWNER_MARKER } from "../commands/test-runtime-config-helpers.js";
 import { ensureOpenClawCliOnPath } from "../infra/path-env.js";
 import * as exitCleanup from "../infra/process-exit-cleanup.js";
@@ -417,6 +418,28 @@ describe.skipIf(process.platform === "win32")("LaunchAgent file restoration", ()
       spawnSync("openclaw", [], { cwd: env.HOME, env: childEnv, encoding: "utf8" }).stdout?.trim();
     expect.soft(run({ ...saved?.environment, OPENCLAW_LAUNCHER_IPC: "1" })).toBe("app");
 
+    const previous = path.join(release, "previous");
+    await writeFile(path.join(previous, "bun"), "#!/bin/sh\nexit 1\n", 0o755);
+    await writeFile(path.join(previous, "openclaw"), "#!/bin/sh\necho old\n", 0o755);
+    await save(`${previous}:/usr/bin:/bin`, path.join(previous, "bun"));
+    const replacement = path.join(env.HOME, "replacement/bun");
+    await writeFile(replacement, '#!/bin/sh\nexec /bin/sh "$@"\n', 0o755);
+    const existingCommand = await readLaunchAgentProgramArguments(env);
+    const reinstall = await buildGatewayInstallPlan({
+      env: { ...env, PATH: previous },
+      platform: "darwin",
+      port: 18789,
+      runtime: "bun",
+      runtimePath: replacement,
+      serviceCli: { executable: replacement, entrypoint: entry },
+      existingCommand,
+      existingEnvironment: existingCommand?.environment,
+    });
+    vi.mocked(runtimePaths.resolvePinnedDaemonRuntimePath).mockResolvedValue(replacement);
+    await serviceFiles.stageLaunchAgentBunRuntime({ env, runtimePath: replacement });
+    await serviceFiles.rewriteLaunchAgentPlistForRestart({ env, label, plistPath });
+    const switched = await readLaunchAgentProgramArguments(env);
+
     const operator = path.join(env.HOME, "operator ");
     const preferred = path.join(operator, "openclaw");
     await writeFile(
@@ -424,24 +447,50 @@ describe.skipIf(process.platform === "win32")("LaunchAgent file restoration", ()
       '#!/bin/sh\n[ "$1" != delegated ] || exit 1\nprintf "operator "\nexec openclaw delegated\n',
       0o755,
     );
-    const sibling = path.join(path.dirname(cli.serviceBun), "openclaw");
-    await writeFile(sibling, "#!/bin/sh\necho sibling\n", 0o755);
-    await save(`${operator}:/usr/bin:/bin`, cli.serviceBun);
+    const sibling = path.join(path.dirname(replacement), "openclaw");
+    await save(`${operator}:${previous}:/usr/bin:/bin`, path.join(previous, "bun"));
+    await serviceFiles.stageLaunchAgentBunRuntime({ env, runtimePath: replacement });
     await serviceFiles.rewriteLaunchAgentPlistForRestart({ env, label, plistPath });
     const restarted = await readLaunchAgentProgramArguments(env);
     mockProcessPlatform("darwin");
-    vi.spyOn(process, "execPath", "get").mockReturnValue(cli.serviceBun);
-    vi.spyOn(process, "argv", "get").mockReturnValue([cli.serviceBun, entry, "gateway"]);
-    const serviceEnv = { ...restarted?.environment, OPENCLAW_PATH_BOOTSTRAPPED: undefined };
-    await withEnvAsync(serviceEnv, async () => {
+    vi.spyOn(process, "execPath", "get").mockReturnValue(replacement);
+    vi.spyOn(process, "argv", "get").mockReturnValue([replacement, entry, "gateway"]);
+    const withGateway = async (
+      environment: NodeJS.ProcessEnv | undefined,
+      check: () => void | Promise<void>,
+    ) => {
+      let cleanup: (() => void) | undefined;
       vi.spyOn(exitCleanup, "registerProcessExitCleanup").mockImplementationOnce((close) => {
-        onTestFinished(close);
+        cleanup = close;
         return vi.fn();
       });
-      ensureOpenClawCliOnPath();
+      await withEnvAsync({ ...environment, OPENCLAW_PATH_BOOTSTRAPPED: undefined }, async () => {
+        try {
+          ensureOpenClawCliOnPath();
+          await check();
+        } finally {
+          cleanup?.();
+        }
+      });
+    };
+    expect.soft(reinstall.environment.PATH?.split(":")).toContain(previous);
+    for (const environment of [reinstall.environment, switched?.environment]) {
+      await withGateway(environment, () => {
+        expect.soft(run()).toBe("app");
+      });
+    }
+    await writeFile(sibling, "#!/bin/sh\necho sibling\n", 0o755);
+    await withGateway(restarted?.environment, async () => {
       expect(run()).toBe("operator sibling");
       await fs.unlink(preferred);
       expect(run()).toBe("sibling");
+      await fs.unlink(sibling);
+      const tools = path.join(env.HOME, "plugin tools");
+      await writeFile(path.join(tools, "openclaw"), "#!/bin/sh\necho plugin\n", 0o755);
+      const plugin = { ...process.env, PATH: `${process.env.PATH}:${tools}` };
+      expect.soft(run(plugin)).toBe("plugin");
+      await fs.unlink(path.join(previous, "openclaw"));
+      expect(run(plugin)).toBe("plugin");
     });
   });
 

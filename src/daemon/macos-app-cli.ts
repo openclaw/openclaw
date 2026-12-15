@@ -10,7 +10,7 @@ import { shellEscapeBackslash as quote } from "../shared/shell-quote.js";
 import { isDisposableInstallPath } from "./durable-service-entrypoint.js";
 import { resolveGatewayStateDir } from "./paths.js";
 import { getMinimalServicePathPartsFromEnv } from "./service-env.js";
-import { hasNonRuntimeCli, runtimeCliPaths } from "./service-path-policy.js";
+import { hasNonRuntimeCli, retiredRuntimeClis, runtimeCliPaths } from "./service-path-policy.js";
 import type { GatewayServiceCommandSnapshot, GatewayServiceEnv } from "./service-types.js";
 
 export function macosAppCliScripts(state: string, profile: string) {
@@ -138,26 +138,35 @@ export async function resolveMacosAppCliBinDir(params: {
   }
 }
 
-export async function resolveMacosAppServicePath(
+export async function resolveMacosAppServiceEnv(
   env: GatewayServiceEnv,
   command: GatewayServiceCommandSnapshot,
-): Promise<string | undefined> {
+  previousRuntime?: string,
+): Promise<Record<string, string>> {
   const { resolveGatewayServicePackage } = await import("./service-layout.js");
   const { mergeGatewayServiceEnv } = await import("./service-env-merge.js");
   const { packageRootReal } = await resolveGatewayServicePackage(command);
   const effectiveEnv = mergeGatewayServiceEnv(env, command);
   const bin = await resolveMacosAppCliBinDir({ root: packageRootReal ?? null, env: effectiveEnv });
-  const servicePath = command.environment?.PATH;
   const runtime = command.programArguments[0];
-  const dirs = servicePath?.split(":").filter(Boolean) ?? [];
-  if (!bin || !runtime || dirs.includes(bin)) {
-    return servicePath;
+  if (!bin || !runtime) {
+    return {};
   }
+  const dirs = command.environment?.PATH?.split(":").filter(Boolean) ?? [];
   if (!dirs.length) {
     const defaults = getMinimalServicePathPartsFromEnv({ platform: "darwin", env: effectiveEnv });
-    return [...defaults, bin].join(":");
+    return { PATH: [...defaults, bin].join(":") };
   }
-  return hasNonRuntimeCli(dirs, runtime, command.workingDirectory)
-    ? servicePath
-    : [...dirs, bin].join(":");
+  const cwd = command.workingDirectory ?? "/";
+  const absolute = dirs.map((dir) => (path.isAbsolute(dir) ? dir : `${cwd}/${dir}`));
+  const updates: Record<string, string> = {};
+  const saved = command.environment?.OPENCLAW_SERVICE_RETIRED_CLI;
+  const retired = retiredRuntimeClis(absolute, bin, runtime, previousRuntime, saved);
+  if (retired && retired !== saved) {
+    updates.OPENCLAW_SERVICE_RETIRED_CLI = retired;
+  }
+  if (!dirs.includes(bin) && !hasNonRuntimeCli(absolute, runtime, retired)) {
+    updates.PATH = [...dirs, bin].join(":");
+  }
+  return updates;
 }

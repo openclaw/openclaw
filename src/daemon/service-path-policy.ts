@@ -48,16 +48,61 @@ export function runtimeCliPaths(runtime: string, executable?: string): string[] 
   return [...paths].map((file) => path.join(path.dirname(file), "openclaw"));
 }
 
-export function hasNonRuntimeCli(dirs: string[], runtime: string, cwd = "/"): boolean {
-  const siblings = runtimeCliPaths(runtime).map((file) => safeStatSync(file));
-  return dirs.some((dir) => {
-    const directory = path.isAbsolute(dir) ? dir : `${cwd}/${dir}`;
-    const file = `${directory}/openclaw`;
-    if (!isExecutableFile(file)) {
-      return false;
+function cliFileId(file: string): string | undefined {
+  const stat = safeStatSync(file);
+  return stat ? `${stat.dev}:${stat.ino}` : undefined;
+}
+
+// Keep the old runtime directory in place for other tools. Only its conflicting
+// CLI file loses priority, including when PATH names it through a link.
+export function appCliSearchDirs(dirs: string[], retired?: string) {
+  const excluded: string[] = [];
+  if (!retired) {
+    return { search: dirs, excluded };
+  }
+  const ids = new Set(retired.split(","));
+  const search: string[] = [];
+  for (const dir of dirs) {
+    const file = `${dir}/openclaw`;
+    if (ids.has(cliFileId(file) ?? "")) {
+      excluded.push(file);
+    } else {
+      search.push(dir);
     }
-    const cli = safeStatSync(file);
-    return !siblings.some((stat) => stat && cli && stat.dev === cli.dev && stat.ino === cli.ino);
+  }
+  return { search, excluded };
+}
+
+export function retiredRuntimeClis(
+  dirs: string[],
+  bin: string,
+  runtime: string,
+  previous: string | undefined,
+  retired: string | undefined,
+): string | undefined {
+  if (!previous || previous === runtime || !path.isAbsolute(previous)) {
+    return retired;
+  }
+  const ids = new Set(retired?.split(","));
+  for (const file of runtimeCliPaths(previous)) {
+    const id = cliFileId(file);
+    if (id && isExecutableFile(file)) {
+      ids.add(id);
+    }
+  }
+  if (!ids.size) {
+    return undefined;
+  }
+  const saved = new Set(dirs.map((dir) => cliFileId(`${dir}/openclaw`)));
+  saved.delete(cliFileId(path.join(bin, "openclaw")));
+  return [...ids].filter((id) => saved.has(id)).join(",") || undefined;
+}
+
+export function hasNonRuntimeCli(dirs: string[], runtime: string, retired?: string): boolean {
+  const siblings = new Set(runtimeCliPaths(runtime).map(cliFileId));
+  return appCliSearchDirs(dirs, retired).search.some((dir) => {
+    const file = `${dir}/openclaw`;
+    return isExecutableFile(file) && !siblings.has(cliFileId(file));
   });
 }
 
@@ -66,7 +111,7 @@ export function mergeServicePath(
   existingPath: string | undefined,
   tmpDir: string | undefined,
   platform: NodeJS.Platform,
-  appCli?: { bin: string; runtime: string },
+  appCli?: { bin: string; runtime: string; retired?: string },
 ): string | undefined {
   const segments: string[] = [];
   const seen = new Set<string>();
@@ -161,7 +206,7 @@ export function mergeServicePath(
       if (saved !== undefined) {
         const before = ordered.findIndex((dir) => (position(dir) ?? -1) > saved);
         ordered.splice(before < 0 ? ordered.length : before, 0, bin);
-      } else if (!hasNonRuntimeCli(shared, runtime)) {
+      } else if (!hasNonRuntimeCli(shared, runtime, appCli.retired)) {
         ordered.push(bin);
       }
     }

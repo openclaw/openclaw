@@ -27,7 +27,11 @@ import {
   readManagedServiceEnvKeysFromEnvironment,
   writeManagedServiceEnvKeysToEnvironment,
 } from "../daemon/service-managed-env.js";
-import { mergeServicePath, normalizeServicePathForCompare } from "../daemon/service-path-policy.js";
+import {
+  mergeServicePath,
+  normalizeServicePathForCompare,
+  retiredRuntimeClis,
+} from "../daemon/service-path-policy.js";
 import {
   resolveManagedGatewayServiceCommand,
   type GatewayServiceCommandConfig,
@@ -165,7 +169,7 @@ async function buildGatewayInstallEnvironment(params: {
   authStore?: AuthProfileStore;
   warn?: DaemonInstallWarnFn;
   serviceEnvironment: Record<string, string | undefined>;
-  appCli?: { bin: string; runtime: string };
+  appCli?: { bin: string; runtime: string; retired?: string };
   existingEnvironment?: Record<string, string | undefined>;
   existingEnvironmentValueSources?: Record<
     string,
@@ -699,24 +703,37 @@ export async function buildGatewayInstallPlan(params: {
     }),
   });
 
+  const previous = resolveManagedGatewayServiceCommand(params.existingCommand);
+  const retired =
+    appBinDir && executable
+      ? retiredRuntimeClis(
+          serviceEnvironment.PATH?.split(":") ?? [],
+          appBinDir,
+          executable,
+          previous?.environment?.OPENCLAW_WRAPPER ? undefined : previous?.programArguments[0],
+          existingEnvironment.OPENCLAW_SERVICE_RETIRED_CLI,
+        )
+      : undefined;
+  if (retired) {
+    serviceEnvironment.OPENCLAW_SERVICE_RETIRED_CLI = retired;
+  }
   const { environment, environmentValueSources } = await buildGatewayInstallEnvironment({
     env: serviceInputEnv,
     config: params.config,
     authStore: params.authStore,
     warn: params.warn,
     serviceEnvironment,
-    appCli: appBinDir && executable ? { bin: appBinDir, runtime: executable } : undefined,
+    appCli: appBinDir && executable ? { bin: appBinDir, runtime: executable, retired } : undefined,
     existingEnvironment,
     existingEnvironmentValueSources: params.existingEnvironmentValueSources,
     platform,
   });
 
   if (platform === "linux" && environment.PATH) {
-    environment.PATH = repairLinuxGatewayRuntimePath(
-      environment.PATH,
-      resolveManagedGatewayServiceCommand(params.existingCommand),
-      { programArguments, environment },
-    );
+    environment.PATH = repairLinuxGatewayRuntimePath(environment.PATH, previous, {
+      programArguments,
+      environment,
+    });
   }
 
   return {

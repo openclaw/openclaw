@@ -29,7 +29,7 @@ import {
   readLaunchAgentProgramArgumentsFromFile,
 } from "./launchd-plist.js";
 import { assertNoSystemLaunchDaemonOwnership } from "./launchd-system.js";
-import { resolveMacosAppServicePath } from "./macos-app-cli.js";
+import { resolveMacosAppServiceEnv } from "./macos-app-cli.js";
 import { formatLine, normalizeWindowsPathSeparators } from "./output.js";
 import { resolveDaemonHomeDir, resolveGatewayStateDir } from "./paths.js";
 import { resolveGatewaySupervisorLogPaths } from "./restart-logs.js";
@@ -625,18 +625,22 @@ async function captureManagedGatewayLaunchAgent(env: GatewayServiceEnv, requireS
   };
   const publish = async (programArguments: string[], sqliteLibrary?: string) => {
     const sources = command.environmentValueSources;
-    const librarySource = sources?.OPENCLAW_SQLITE_LIBRARY;
-    const servicePath = await resolveMacosAppServicePath(env, { ...command, programArguments });
-    const pathUpdate = servicePath !== command.environment?.PATH ? servicePath : undefined;
-    const pathInFile =
-      hasEnvironmentFileSource(sources?.PATH) || (sources?.PATH === undefined && prefix.length > 0);
-    if ((sqliteLibrary && hasEnvironmentFileSource(librarySource)) || (pathUpdate && pathInFile)) {
-      const fileEntries = Object.entries({
-        ...command.environment,
-        ...(sqliteLibrary ? { OPENCLAW_SQLITE_LIBRARY: sqliteLibrary } : {}),
-        ...(pathUpdate ? { PATH: pathUpdate } : {}),
-      }).filter(
-        ([key]) => hasEnvironmentFileSource(sources?.[key]) || (key === "PATH" && pathInFile),
+    const updates = await resolveMacosAppServiceEnv(env, { ...command, programArguments }, runtime);
+    if (sqliteLibrary) {
+      updates.OPENCLAW_SQLITE_LIBRARY = sqliteLibrary;
+    }
+    const inlineEnvironment: Record<string, string> = {};
+    const source = (key: string) =>
+      sources?.[key] ?? (prefix.length && key !== "OPENCLAW_SQLITE_LIBRARY" ? "file" : "inline");
+    const inFile = (key: string) => hasEnvironmentFileSource(source(key));
+    for (const [key, value] of Object.entries(updates)) {
+      if (hasInlineEnvironmentSource(source(key))) {
+        inlineEnvironment[key] = value;
+      }
+    }
+    if (Object.keys(updates).some(inFile)) {
+      const fileEntries = Object.entries({ ...command.environment, ...updates }).filter(([key]) =>
+        inFile(key),
       );
       await publishServiceFile({
         filePath: resolveLaunchAgentEnvFilePath(env, label),
@@ -646,14 +650,6 @@ async function captureManagedGatewayLaunchAgent(env: GatewayServiceEnv, requireS
         beforeRename: () => assertNoSystemLaunchDaemonOwnership(label),
       });
     }
-    const inlineEnvironment = {
-      ...(sqliteLibrary && hasInlineEnvironmentSource(librarySource)
-        ? { OPENCLAW_SQLITE_LIBRARY: sqliteLibrary }
-        : {}),
-      ...(pathUpdate && (hasInlineEnvironmentSource(sources?.PATH) || !pathInFile)
-        ? { PATH: pathUpdate }
-        : {}),
-    };
     const contents = await retargetLaunchAgentPlist(
       saved.contents,
       [...prefix, ...programArguments],
@@ -1052,10 +1048,7 @@ export async function rewriteLaunchAgentPlistForRestart({
       !existing.environment?.OPENCLAW_WRAPPER &&
       isGatewayServiceEnv(existing.environment ?? {})
     ) {
-      const servicePath = await resolveMacosAppServicePath(env, existing);
-      if (servicePath !== undefined) {
-        canonicalEnvironment.PATH = servicePath;
-      }
+      Object.assign(canonicalEnvironment, await resolveMacosAppServiceEnv(env, existing));
     }
     const plist = await prepareLaunchAgentPlist({
       env,
