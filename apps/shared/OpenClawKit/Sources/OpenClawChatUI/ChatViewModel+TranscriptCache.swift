@@ -89,9 +89,6 @@ extension OpenClawChatViewModel {
     func replaceMessages(
         _ messages: [OpenClawChatMessage], narrationSettled: Bool = false, restoringCache: Bool = false)
     {
-        #if os(iOS)
-        let messages = self.projectingStoppedReplies(messages)
-        #endif
         // Do not publish a narration mutation for an unchanged history response.
         var narration = self.narration
         let reconciled = narration.reconcile(messages, settled: narrationSettled)
@@ -163,11 +160,15 @@ extension OpenClawChatViewModel {
             let start = boundary.map { self.messages.index(after: $0) } ?? self.messages.startIndex
             let recorded = self.messages[start...].contains { message in
                 #if os(iOS)
+                // A stop carries its run's whole text, so live words can follow text earlier rows recorded.
+                let covers = message.rawText.hasPrefix(live) ||
+                    (message.isInterruptedReply && message.rawText.contains(live))
                 let settled = message.isCompletedReply || message.isInterruptedReply
                 #else
+                let covers = message.rawText.hasPrefix(live)
                 let settled = message.isCompletedReply
                 #endif
-                return settled && message.rawText.hasPrefix(live) &&
+                return settled && covers &&
                     (message.workRunID == runID || self.provisionalFinalMessagesByID[message.id]?.runId == runID)
             }
             return recorded ? nil : text

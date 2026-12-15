@@ -780,15 +780,10 @@ extension OpenClawChatViewModel {
 
     private func appendInterruptedReply(run: String, event: OpenClawChatEventPayload? = nil) {
         let received = event?.message.flatMap { try? GatewayPayloadDecoding.decode($0, as: OpenClawChatMessage.self) }
-        let eventWords = event.flatMap(OpenClawChatEventText.assistantText(from:))
-        // The stop carries the run's whole text; rows already recorded for the run keep their part.
-        let tail = eventWords.flatMap { Self.unrecordedText($0, run: run, in: self.messages) }
-        let words = eventWords == nil
-            ? (self.streamingAssistantRunID == run ? self.liveText(self.streamingAssistantText) : nil)
-            : tail
-        let receivedContent = received.flatMap { Self.isAssistantMessage($0) && !$0.content.isEmpty ? $0.content : nil }
-            .map { tail == eventWords ? $0 : Self.replacingText(in: $0, with: tail) }
-        let content = receivedContent ?? words.map { [OpenClawChatMessageContent(type: "text", text: $0)] } ?? []
+        let words = event.flatMap(OpenClawChatEventText.assistantText(from:)) ??
+            (self.streamingAssistantRunID == run ? self.liveText(self.streamingAssistantText) : nil)
+        let content = received.flatMap { Self.isAssistantMessage($0) && !$0.content.isEmpty ? $0.content : nil } ??
+            words.map { [OpenClawChatMessageContent(type: "text", text: $0)] } ?? []
         var message = OpenClawChatMessage(
             role: "assistant",
             content: content,
@@ -821,44 +816,19 @@ extension OpenClawChatViewModel {
         self.appendTerminalReply(message, runId: run)
     }
 
-    /// A stopped reply shows only text no earlier row of its run records. A saved stop repeats that text and
-    /// lacks the blocks only the live stop carried.
-    func projectingStoppedReplies(_ messages: [OpenClawChatMessage]) -> [OpenClawChatMessage] {
+    /// A stop carries its run's whole text, so a stopped reply shows only what no earlier row of the run
+    /// records. The stored content stays as received; this projection always starts from it.
+    static func projectingStoppedReplies(_ messages: [OpenClawChatMessage]) -> [OpenClawChatMessage] {
         guard messages.contains(where: \.isOwnerAborted) else { return messages }
-        var previous: [UUID: OpenClawChatMessage] = [:]
-        for message in self.messages where message.isInterruptedReply {
-            previous[message.id] = message
-        }
         var result = messages
-        for index in result.indices where result[index].isInterruptedReply {
-            result[index] = Self.adoptingSavedInterruption(
-                result[index],
-                over: previous[result[index].id] ?? result[index],
-                among: Array(result[..<index]),
-                incomingID: result[index].id)
-        }
-        return result
-    }
-
-    private static func adoptingSavedInterruption(
-        _ adopted: OpenClawChatMessage,
-        over existing: OpenClawChatMessage,
-        among messages: [OpenClawChatMessage],
-        incomingID: UUID) -> OpenClawChatMessage
-    {
-        guard existing.isInterruptedReply, let run = adopted.workRunID ?? existing.workRunID else { return adopted }
-        var result = adopted
-        let others = messages.filter { $0.id != existing.id && $0.id != incomingID }
-        let text = ChatPayloadDecoding.trimmedNonEmptyString(adopted.rawText)
-        let tail = text.flatMap { Self.unrecordedText($0, run: run, in: others) }
-        if tail != text {
-            result.content = Self.replacingText(in: adopted.content, with: tail)
-        }
-        for block in existing.content
-            where !ChatMessageVisibleText.isVisibleContentType(block.type, role: "assistant") &&
-            !result.content.contains(block)
-        {
-            result.content.append(block)
+        for index in messages.indices where messages[index].isInterruptedReply {
+            guard let run = messages[index].workRunID,
+                  let text = ChatPayloadDecoding.trimmedNonEmptyString(messages[index].rawText)
+            else { continue }
+            let tail = Self.unrecordedText(text, run: run, in: messages[..<index])
+            if tail != text {
+                result[index].content = Self.replacingText(in: messages[index].content, with: tail)
+            }
         }
         return result
     }
@@ -875,7 +845,11 @@ extension OpenClawChatViewModel {
         }
     }
 
-    private static func unrecordedText(_ text: String, run: String, in messages: [OpenClawChatMessage]) -> String? {
+    private static func unrecordedText(
+        _ text: String,
+        run: String,
+        in messages: ArraySlice<OpenClawChatMessage>) -> String?
+    {
         var rest = Substring(text)
         for message in messages where Self.isAssistantMessage(message) && message.workRunID == run &&
             !message.isInterruptedReply

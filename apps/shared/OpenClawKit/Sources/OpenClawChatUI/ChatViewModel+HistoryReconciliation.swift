@@ -235,7 +235,14 @@ extension OpenClawChatViewModel {
         }
         #if os(iOS)
         if existing.isInterruptedReply, incoming.role.lowercased() == "assistant" {
+            // The saved row has no blocks that only the live stop carried, such as an inline widget.
             adopted.isOwnerAborted = true
+            for block in existing.content
+                where !ChatMessageVisibleText.isVisibleContentType(block.type, role: "assistant") &&
+                !adopted.content.contains(block)
+            {
+                adopted.content.append(block)
+            }
         }
         #endif
         adopted.timestamp = incoming.timestamp ?? existing.timestamp
@@ -991,9 +998,6 @@ extension OpenClawChatViewModel {
             request.id >= self.latestAppliedRunSnapshotRequestID &&
             unmatchedProvisionalFinalIDs.isEmpty &&
             (isDelta || !preservingOptimisticLocalMessages || !incoming.isEmpty)
-        #if os(iOS)
-        nextMessages = self.projectingStoppedReplies(nextMessages)
-        #endif
         replaceMessages(nextMessages, narrationSettled: narrationSettled)
         confirmOutboxCommands(
             in: incoming,

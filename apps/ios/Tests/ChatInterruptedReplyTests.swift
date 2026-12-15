@@ -195,8 +195,34 @@ final class ChatInterruptedReplyTests: XCTestCase {
         self.assertSingleStoppedTail(in: model)
         let recorded = await cache.stored
         let stored = try XCTUnwrap(recorded)
-        XCTAssertEqual(stored.filter { $0.rawText.contains("Saved.") }.count, 1)
-        XCTAssertEqual(stored.filter(\.isInterruptedReply).map(\.rawText), ["Tail."])
+        XCTAssertEqual(stored.filter(\.isInterruptedReply).map(\.rawText), ["Saved.\n\nTail."])
+        let reopened = OpenClawChatViewModel.projectingStoppedReplies(stored)
+        XCTAssertEqual(reopened.filter { $0.rawText.contains("Saved.") }.count, 1)
+        XCTAssertEqual(reopened.filter(\.isInterruptedReply).map(\.rawText), ["Tail."])
+        XCTAssertEqual(reopened.first(where: \.isInterruptedReply)?.content.compactMap(\.type), ["text", "canvas"])
+    }
+
+    func testStopKeepsTextThatRepeatsAnEarlierRow() async throws {
+        let transport = Transport(history: #"""
+        {"sessionKey":"main","messages":[
+         {"role":"user","content":"Go","timestamp":1},
+         {"role":"assistant","stopReason":"toolUse","timestamp":2,"__openclaw":{"runId":"r","id":"h1"},
+          "content":[{"type":"text","text":"Saved."},{"type":"toolCall","id":"c1","name":"exec","arguments":{}}]},
+         {"role":"assistant","content":"Saved.\n\nSaved.\n\nTail.","timestamp":3,
+          "__openclaw":{"runId":"r","id":"h2"},"openclawAbort":{"aborted":true,"runId":"r"}}]}
+        """#)
+        let model = OpenClawChatViewModel(sessionKey: "main", transport: transport)
+        defer { model.detachTransport() }
+        model.pendingRuns.insert("r")
+        let abort = try JSONDecoder().decode(OpenClawChatEventPayload.self, from: Data(#"""
+        {"sessionKey":"main","runId":"r","state":"aborted",
+         "message":{"role":"assistant","content":"Saved.\n\nSaved.\n\nTail."}}
+        """#.utf8))
+        await model.handleTransportEvent(.chat(abort))?.value
+        XCTAssertEqual(model.transcriptMessages.filter(\.isInterruptedReply).map(\.rawText), ["Saved.\n\nTail."])
+        _ = await model.refreshHistoryAfterRun()
+        XCTAssertEqual(model.transcriptMessages.filter(\.isInterruptedReply).map(\.rawText), ["Saved.\n\nTail."])
+        XCTAssertEqual(model.messages.filter(\.isInterruptedReply).map(\.rawText), ["Saved.\n\nSaved.\n\nTail."])
     }
 
     func testAnyTranscriptUpdateShowsOnlyTheStoppedTail() throws {
