@@ -51,6 +51,16 @@ cleanup() {
   [[ -z "$CAPABILITIES_DIR" ]] || rmdir "$CAPABILITIES_DIR" >/dev/null 2>&1 || true
 }
 
+report_gateway_failure() {
+  local failure_log
+  docker_e2e_docker_cmd inspect -f 'Gateway state: status={{.State.Status}} exit={{.State.ExitCode}} oom={{.State.OOMKilled}}' "$GW_NAME" || true
+  docker_e2e_docker_cmd logs --tail 120 "$GW_NAME" 2>&1 || true
+  # The Gateway redirects output to a file, which docker exec cannot read after exit.
+  failure_log="$(mktemp)" || return 0
+  docker_e2e_docker_cmd cp "$GW_NAME:/tmp/gateway-net-e2e.log" "$failure_log" && tail -n 120 "$failure_log" || true
+  rm -f "$failure_log"
+}
+
 run_suspension_phase() {
   local stage="$1"
   DOCKER_COMMAND_TIMEOUT="$CLIENT_TIMEOUT" run_logged_print "gateway-network-suspension-$stage" \
@@ -90,7 +100,7 @@ docker_e2e_docker_cmd run -d \
 echo "Waiting for gateway to come up..."
 if ! docker_e2e_wait_container_bash "$GW_NAME" 180 0.5 "source scripts/lib/openclaw-e2e-instance.sh; openclaw_e2e_probe_tcp 127.0.0.1 $PORT"; then
   echo "Gateway failed to start"
-  docker_e2e_tail_container_file_if_running "$GW_NAME" /tmp/gateway-net-e2e.log 120
+  report_gateway_failure
   exit 1
 fi
 
@@ -157,7 +167,7 @@ if [[ "$restarted_container_id" != "$container_id" ]]; then
 fi
 if ! docker_e2e_wait_container_bash "$GW_NAME" 180 0.5 "source scripts/lib/openclaw-e2e-instance.sh; openclaw_e2e_probe_http http://127.0.0.1:$PORT/readyz ok 400"; then
   echo "Gateway failed to restart"
-  docker_e2e_tail_container_file_if_running "$GW_NAME" /tmp/gateway-net-e2e.log 120
+  report_gateway_failure
   exit 1
 fi
 restart_duration_ms="$(((SECONDS - phase_started) * 1000))"
