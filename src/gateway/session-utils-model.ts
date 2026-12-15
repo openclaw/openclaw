@@ -181,7 +181,9 @@ function resolveGatewayModelThinkingFacts(
       providerPolicySource: { providers: [] },
     });
   }
-  const thinkingLevels = thinkingProfile.levels.map(({ id, label }) => ({ id, label }));
+  const thinkingLevels = thinkingProfile.levels.map(({ id, label, fallback }) =>
+    fallback ? { id, label, fallback } : { id, label },
+  );
   const facts = { profile: thinkingProfile, metadata: { thinkingLevels, thinkingDefault } };
   params.rowContext?.thinkingFactsByModelRef.set(key, facts);
   return facts;

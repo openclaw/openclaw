@@ -1227,9 +1227,6 @@ importers:
 
   extensions/discord:
     dependencies:
-      '@discord/embedded-app-sdk':
-        specifier: 2.5.0
-        version: 2.5.0(patch_hash=016b529034315344702f9c7ac79ce5538b0934cf55381229946597b54343fdfd)
       '@discordjs/voice':
         specifier: 0.19.2
         version: 0.19.2(@emnapi/core@1.11.3)(@emnapi/runtime@1.11.3)
@@ -1255,6 +1252,9 @@ importers:
         specifier: 4.6.7
         version: 4.6.7
     devDependencies:
+      '@discord/embedded-app-sdk':
+        specifier: 2.5.0
+        version: 2.5.0(patch_hash=016b529034315344702f9c7ac79ce5538b0934cf55381229946597b54343fdfd)
       '@openclaw/plugin-sdk':
         specifier: workspace:*
         version: link:../../packages/plugin-sdk

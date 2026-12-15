@@ -262,7 +262,7 @@ export function isDirectVisibleCatalogTool(
 const MAX_DIRECT_MCP_SCHEMA_BYTES = 8_192;
 
 export function selectDirectMcpToolNames(
-  tools: readonly AnyAgentTool[],
+  tools: readonly CatalogTool[],
   pinnedToolNames: ReadonlySet<string> | undefined,
   selection?: ToolSearchSelection,
 ): Set<string> {
@@ -275,7 +275,9 @@ export function selectDirectMcpToolNames(
     const { source, mcp } = classifyAgentToolSource(tool);
     return (
       source === "mcp" &&
-      (explicitPlacement || !mcp?.instructions) &&
+      (explicitPlacement ||
+        !mcp?.instructions ||
+        (pinnedToolNames && getPluginToolMeta(tool)?.alwaysLoadedRank !== undefined)) &&
       nameCounts.get(tool.name) === 1
     );
   });

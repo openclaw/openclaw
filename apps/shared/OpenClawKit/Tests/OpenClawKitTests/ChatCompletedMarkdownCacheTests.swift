@@ -4,6 +4,37 @@ import Testing
 
 struct ChatCompletedMarkdownCacheTests {
     @Test(arguments: [false, true]) @MainActor
+    func `inline image snapshots stay mounted without evicting completed text`(placesImages: Bool) throws {
+        let pixel = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIHWP4////GQAJ+wP/2hN8NwAAAABJRU5ErkJggg=="
+        let source = "Before.\n\n![Pixel](data:image/png;base64,\(pixel))\n\nAfter."
+        let imageSnapshot = ChatMarkdownRenderSnapshot(text: source, isComplete: true, placesImages: placesImages)
+        let images = imageSnapshot.images + imageSnapshot.blocks.compactMap { block in
+            if case let .image(image) = block { image } else { nil }
+        }
+        try #require(images.count == 1)
+        try #require(images[0].image != nil)
+        let cache = ChatCompletedMarkdownCache(entryLimit: 1)
+        var textBuilds = 0
+        var imageBuilds = 0
+        func readText() {
+            _ = cache.snapshot(for: .init(text: "Text", isComplete: true, defaultDisclosureSummary: "")) {
+                textBuilds += 1
+                return ChatMarkdownRenderSnapshot(text: "Text", isComplete: true)
+            }
+        }
+        readText()
+        for _ in 0..<2 {
+            _ = cache.snapshot(for: .init(text: source, isComplete: true, defaultDisclosureSummary: "")) {
+                imageBuilds += 1
+                return imageSnapshot
+            }
+        }
+        readText()
+        #expect(imageBuilds == 2)
+        #expect(textBuilds == 1)
+    }
+
+    @Test(arguments: [false, true]) @MainActor
     func `shared hits survive a scan under count or byte pressure`(bytePressure: Bool) {
         let cache = ChatCompletedMarkdownCache(
             entryLimit: bytePressure ? 64 : 4,
@@ -116,15 +147,14 @@ struct ChatCompletedMarkdownCacheTests {
         }
     }
 
-    @Test @MainActor func `count and byte limits evict without retaining prefixes or images`() {
+    @Test @MainActor func `count and byte limits evict without retaining prefixes`() {
         let cache = ChatCompletedMarkdownCache(entryLimit: 2, sourceByteLimit: 5)
         var builds: [String] = []
-        func read(_ text: String, complete: Bool = true, image: Bool = false) {
+        func read(_ text: String, complete: Bool = true) {
             let input = ChatMarkdownPreparation.Input(text: text, isComplete: complete, defaultDisclosureSummary: "")
             _ = cache.snapshot(for: input) {
                 builds.append(text)
-                return ChatMarkdownRenderSnapshot(
-                    blocks: [], images: image ? [.init(label: "fixture", image: nil)] : [])
+                return ChatMarkdownRenderSnapshot(blocks: [])
             }
         }
         read("a")
@@ -134,12 +164,10 @@ struct ChatCompletedMarkdownCacheTests {
         read("123456")
         read("s", complete: false)
         read("s", complete: false)
-        read("i", image: true)
-        read("i", image: true)
         read("b")
         read("c")
         read("a")
-        #expect(builds == ["a", "b", "123456", "123456", "s", "s", "i", "i", "c", "a"])
+        #expect(builds == ["a", "b", "123456", "123456", "s", "s", "c", "a"])
         read("12345")
         read("12345")
         read("a")
