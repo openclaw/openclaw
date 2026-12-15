@@ -6198,6 +6198,7 @@ jobs:
             -only-testing:OpenClawTests/GatewayIngressControllerTests
             -only-testing:OpenClawTests/GatewayIngressLoginPreparationTests
             -only-testing:OpenClawTests/GatewayAccessDeviceAuthBindingTests
+            -only-testing:OpenClawTests/AgentDeepLinkDispatchTests
             -only-testing:OpenClawTests/GatewayConnectionControllerTests
             -only-testing:OpenClawTests/LegacyManualGatewayMigrationTests
             -only-testing:OpenClawTests/GatewayOperatorFleetTests
@@ -6242,6 +6243,9 @@ jobs:
             "${test_args[@]}" \
             "$test_action"
           run_check "iOS Access restart proof" python3 scripts/ios-access-restart-proof.py "${IOS_SIMULATOR_ID:?}"
+          if [[ "$HISTORICAL_TARGET" != "true" && "$IOS_FROZEN_TARGET" != "true" ]]; then
+            run_check "iOS personal-node Gateway proof" python3 scripts/ios-personal-node-proof.py "${IOS_SIMULATOR_ID:?}"
+          fi
           finish_checks
 
       - name: Record iOS build-cache input metadata

@@ -1,6 +1,12 @@
 import { randomUUID } from "node:crypto";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
-import path from "node:path";
+import {
+  createServer as createHttpServer,
+  request as httpRequest,
+  type IncomingMessage,
+} from "node:http";
+import { connect as connectSocket, type Socket } from "node:net";
+import nodePath from "node:path";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { afterAll, afterEach, assert, beforeEach, describe, expect, test, vi } from "vitest";
 import { WebSocket } from "ws";
@@ -2463,12 +2469,91 @@ test("tells only a personal node connection that it is personal", async () => {
   expect(helloAuth(sharedNode)).not.toHaveProperty("personalNode");
 });
 
+async function nativeProofProxy(gatewayPort: number) {
+  const sockets = new Set<Socket>();
+  const headersFor = (request: IncomingMessage) => ({
+    ...request.headers,
+    "x-forwarded-user": "operator@example.com",
+    "x-forwarded-for": "203.0.113.10",
+    "x-forwarded-proto": "https",
+  });
+  const proxy = createHttpServer((request, response) => {
+    const upstream = httpRequest(
+      {
+        hostname: "127.0.0.1",
+        port: gatewayPort,
+        path: request.url,
+        method: request.method,
+        headers: headersFor(request),
+      },
+      (reply) => {
+        response.writeHead(reply.statusCode ?? 502, reply.headers);
+        reply.pipe(response);
+      },
+    );
+    upstream.on("error", () => {
+      response.writeHead(502);
+      response.end();
+    });
+    request.pipe(upstream);
+  });
+  proxy.on("connection", (socket) => {
+    sockets.add(socket);
+    socket.once("close", () => sockets.delete(socket));
+  });
+  proxy.on("upgrade", (request, socket, head) => {
+    const upstream = connectSocket(gatewayPort, "127.0.0.1", () => {
+      const headers = Object.entries(headersFor(request))
+        .flatMap(([name, value]) =>
+          value === undefined
+            ? []
+            : (Array.isArray(value) ? value : [value]).map((part) => `${name}: ${part}\r\n`),
+        )
+        .join("");
+      upstream.write(`${request.method} ${request.url} HTTP/1.1\r\n${headers}\r\n`);
+      if (head.length) {
+        upstream.write(head);
+      }
+      socket.pipe(upstream);
+      upstream.pipe(socket);
+    });
+    sockets.add(upstream);
+    upstream.once("close", () => {
+      sockets.delete(upstream);
+      socket.destroy();
+    });
+    upstream.once("error", () => socket.destroy());
+    socket.once("error", () => upstream.destroy());
+    socket.once("close", () => upstream.destroy());
+  });
+  await new Promise<void>((resolve, reject) => {
+    proxy.once("error", reject);
+    proxy.listen(0, "127.0.0.1", () => {
+      proxy.off("error", reject);
+      resolve();
+    });
+  });
+  const address = proxy.address();
+  assert(address && typeof address !== "string");
+  return {
+    port: address.port,
+    close: async () => {
+      for (const socket of sockets) {
+        socket.destroy();
+      }
+      await new Promise<void>((resolve, reject) => {
+        proxy.close((error) => (error ? reject(error) : resolve()));
+      });
+    },
+  };
+}
+
 const nativeProofDirectory = process.env.OPENCLAW_NATIVE_PERSONAL_PROOF_DIR;
 
 test.skipIf(!nativeProofDirectory)(
   "proves personal enrollment through a real native app",
   async () => {
-    const directory = path.resolve(nativeProofDirectory!);
+    const directory = nodePath.resolve(nativeProofDirectory!);
     const platform = process.env.OPENCLAW_NATIVE_PERSONAL_PLATFORM;
     expect(["android", "ios"]).toContain(platform);
     const before = process.env.OPENCLAW_NATIVE_PERSONAL_EXPECT === "before";
@@ -2487,127 +2572,185 @@ test.skipIf(!nativeProofDirectory)(
       },
     });
     const port = await sharedProxyPort();
+    const proxy = await nativeProofProxy(port);
     const headers = trustedProxyHeaders();
     delete headers.origin;
-    await withBrowserWs(port, headers, async (owner) => {
-      expect(
-        (
-          await connectReq(owner, {
-            skipDefaultAuth: true,
-            client: NATIVE_UI_CLIENT,
-            scopes: READ_WRITE,
-            deviceIdentityPath: identityPath,
-          })
-        ).ok,
-      ).toBe(true);
-      const ownSession = await rpcReq<{ key: string }>(owner, "sessions.create", {
-        agentId: "main",
-        label: "Native personal proof",
-      });
-      expect(ownSession.ok).toBe(true);
-      await withBrowserWs(
-        port,
-        { ...headers, "x-forwarded-user": "other@example.com" },
-        async (other) => {
-          expect(
-            (
-              await connectReq(other, {
-                skipDefaultAuth: true,
-                client: NATIVE_UI_CLIENT,
-                scopes: READ_WRITE,
-                deviceIdentityPath: deviceIdentityPath("native-proof-other"),
-              })
-            ).ok,
-          ).toBe(true);
-          const otherSession = await rpcReq<{ key: string }>(other, "sessions.create", {
-            agentId: "main",
-            label: "Other person's native proof",
-          });
-          expect(otherSession.ok).toBe(true);
-          await mkdir(directory, { recursive: true });
-          await writeFile(
-            path.join(directory, "gateway.json"),
-            JSON.stringify({
-              port,
-              sessionKey: ownSession.payload!.key,
-              deniedSessionKey: otherSession.payload!.key,
-              platform,
-              expected: before ? "manual-pairing" : "personal-enrollment",
-            }),
-            { flag: "wx" },
-          );
-          await vi.waitFor(
-            async () => {
-              const result = asOptionalRecord(
-                JSON.parse(await readFile(path.join(directory, "native-result.json"), "utf8")),
-              );
-              expect(result?.outcome).toBe(before ? "manual-pairing" : "personal-enrollment");
-            },
-            { timeout: 480_000, interval: 250 },
-          );
-          const pairing = await listDevicePairing();
-          const personal = pairing.paired.filter((device) => device.tokens?.node?.person);
-          if (before) {
-            expect(personal).toEqual([]);
+    try {
+      await withBrowserWs(port, headers, async (owner) => {
+        expect(
+          (
+            await connectReq(owner, {
+              skipDefaultAuth: true,
+              client: NATIVE_UI_CLIENT,
+              scopes: READ_WRITE,
+              deviceIdentityPath: identityPath,
+            })
+          ).ok,
+        ).toBe(true);
+        const ownSession = await rpcReq<{ key: string }>(owner, "sessions.create", {
+          agentId: "main",
+          label: "Native personal proof",
+        });
+        expect(ownSession.ok).toBe(true);
+        await withBrowserWs(
+          port,
+          { ...headers, "x-forwarded-user": "other@example.com" },
+          async (other) => {
             expect(
-              pairing.pending.some(
-                (request) => request.role === "node" || request.roles?.includes("node"),
-              ),
+              (
+                await connectReq(other, {
+                  skipDefaultAuth: true,
+                  client: NATIVE_UI_CLIENT,
+                  scopes: READ_WRITE,
+                  deviceIdentityPath: deviceIdentityPath("native-proof-other"),
+                })
+              ).ok,
             ).toBe(true);
-          } else {
-            expect(personal).toHaveLength(1);
-            const phone = personal[0]!;
-            const ownerProfile = (await getPairedDevice(identity.deviceId))?.tokens?.operator
-              ?.person?.profileId;
-            expect(ownerProfile).toEqual(expect.any(String));
-            expect(phone.tokens?.node?.person).toEqual({ profileId: ownerProfile });
-            expect(phone.tokens?.operator?.person?.profileId).toBe(ownerProfile);
-            expect(phone.tokens?.node?.scopes).toEqual([]);
-            expect(phone.tokens?.operator?.scopes).not.toContain("operator.admin");
-            expect(phone.tokens?.operator?.scopes).not.toContain("operator.pairing");
-            expect(
-              (await listNodePairing()).pending.some(
-                (request) => request.nodeId === phone.deviceId,
-              ),
-            ).toBe(true);
-            const inventory = await rpcReq<{ nodes: Array<{ nodeId: string }> }>(
-              other,
-              "node.list",
-              {},
+            const otherSession = await rpcReq<{ key: string }>(other, "sessions.create", {
+              agentId: "main",
+              label: "Other person's native proof",
+            });
+            expect(otherSession.ok).toBe(true);
+            await mkdir(directory, { recursive: true });
+            const metadataParams = { agentId: "main", sessionKey: ownSession.payload!.key };
+            const diagnostics = [];
+            for (const [method, params] of [
+              ["chat.metadata", metadataParams],
+              ["chat.metadata", { agentId: "main" }],
+              ["models.list", { ...metadataParams, view: "configured", includeDetails: true }],
+            ] as const) {
+              const response = await rpcReq(owner, method, params);
+              diagnostics.push({
+                method,
+                sessionScoped: "sessionKey" in params,
+                ok: response.ok,
+                error: response.error,
+              });
+            }
+            await writeFile(
+              nodePath.join(directory, "metadata-diagnostics.json"),
+              JSON.stringify(diagnostics),
+              { flag: "wx" },
             );
-            expect(inventory.ok).toBe(true);
-            expect(inventory.payload!.nodes.map((node) => node.nodeId)).not.toContain(
-              phone.deviceId,
+            await writeFile(
+              nodePath.join(directory, "gateway.json"),
+              JSON.stringify({
+                port: proxy.port,
+                gatewayPort: port,
+                sessionKey: ownSession.payload!.key,
+                deniedSessionKey: otherSession.payload!.key,
+                platform,
+                expected: before ? "manual-pairing" : "personal-enrollment",
+              }),
+              { flag: "wx" },
             );
+            let pairingRecorded = false;
+            let nativeResult: Record<string, unknown> | undefined;
             await vi.waitFor(
               async () => {
-                const history = await rpcReq(owner, "chat.history", {
-                  sessionKey: ownSession.payload!.key,
-                });
-                expect(history.ok).toBe(true);
-                expect(JSON.stringify(history.payload)).toContain(`native-personal-${platform}`);
+                if (!before && !pairingRecorded) {
+                  const devices = (await listDevicePairing()).paired.filter(
+                    (device) => device.tokens?.node?.person,
+                  );
+                  if (devices.length === 1) {
+                    const phone = devices[0]!;
+                    const ownerProfile = (await getPairedDevice(identity.deviceId))?.tokens
+                      ?.operator?.person?.profileId;
+                    expect(phone.tokens?.node?.person).toEqual({ profileId: ownerProfile });
+                    expect(phone.tokens?.operator?.scopes).not.toContain("operator.admin");
+                    expect(phone.tokens?.operator?.scopes).not.toContain("operator.pairing");
+                    await writeFile(
+                      nodePath.join(directory, "pairing-result.json"),
+                      JSON.stringify({
+                        platform,
+                        accountBound: true,
+                        nodeId: phone.deviceId,
+                        operatorScopes: phone.tokens?.operator?.scopes,
+                        capabilityConsentPending: (await listNodePairing()).pending.some(
+                          (request) => request.nodeId === phone.deviceId,
+                        ),
+                      }),
+                      { flag: "wx" },
+                    );
+                    pairingRecorded = true;
+                  }
+                }
+                nativeResult = asOptionalRecord(
+                  JSON.parse(
+                    await readFile(nodePath.join(directory, "native-result.json"), "utf8"),
+                  ),
+                );
+                expect(nativeResult).toBeDefined();
               },
-              { timeout: 30_000, interval: 250 },
+              { timeout: 480_000, interval: 250 },
             );
-            const deniedHistory = await rpcReq(other, "chat.history", {
-              sessionKey: otherSession.payload!.key,
-            });
-            expect(deniedHistory.ok).toBe(true);
-            expect(JSON.stringify(deniedHistory.payload)).not.toContain("native-personal-denied");
-          }
-          await writeFile(
-            path.join(directory, "gateway-result.json"),
-            JSON.stringify({
-              outcome: before ? "baseline-reproduced" : "verified",
-              platform,
-              accountBound: !before,
-              capabilityConsentPending: !before,
-            }),
-            { flag: "wx" },
-          );
-        },
-      );
-    });
+            expect(nativeResult?.outcome).toBe(before ? "manual-pairing" : "personal-enrollment");
+            const pairing = await listDevicePairing();
+            const personal = pairing.paired.filter((device) => device.tokens?.node?.person);
+            if (before) {
+              expect(personal).toEqual([]);
+              expect(
+                pairing.pending.some(
+                  (request) => request.role === "node" || request.roles?.includes("node"),
+                ),
+              ).toBe(true);
+            } else {
+              expect(personal).toHaveLength(1);
+              const phone = personal[0]!;
+              const ownerProfile = (await getPairedDevice(identity.deviceId))?.tokens?.operator
+                ?.person?.profileId;
+              expect(ownerProfile).toEqual(expect.any(String));
+              expect(phone.tokens?.node?.person).toEqual({ profileId: ownerProfile });
+              expect(phone.tokens?.operator?.person?.profileId).toBe(ownerProfile);
+              expect(phone.tokens?.node?.scopes).toEqual([]);
+              expect(phone.tokens?.operator?.scopes).not.toContain("operator.admin");
+              expect(phone.tokens?.operator?.scopes).not.toContain("operator.pairing");
+              expect(
+                (await listNodePairing()).pending.some(
+                  (request) => request.nodeId === phone.deviceId,
+                ),
+              ).toBe(true);
+              const inventory = await rpcReq<{ nodes: Array<{ nodeId: string }> }>(
+                other,
+                "node.list",
+                {},
+              );
+              expect(inventory.ok).toBe(true);
+              expect(inventory.payload!.nodes.map((node) => node.nodeId)).not.toContain(
+                phone.deviceId,
+              );
+              await vi.waitFor(
+                async () => {
+                  const history = await rpcReq(owner, "chat.history", {
+                    sessionKey: ownSession.payload!.key,
+                  });
+                  expect(history.ok).toBe(true);
+                  expect(JSON.stringify(history.payload)).toContain(`native-personal-${platform}`);
+                },
+                { timeout: 30_000, interval: 250 },
+              );
+              const deniedHistory = await rpcReq(other, "chat.history", {
+                sessionKey: otherSession.payload!.key,
+              });
+              expect(deniedHistory.ok).toBe(true);
+              expect(JSON.stringify(deniedHistory.payload)).not.toContain("native-personal-denied");
+            }
+            await writeFile(
+              nodePath.join(directory, "gateway-result.json"),
+              JSON.stringify({
+                outcome: before ? "baseline-reproduced" : "verified",
+                platform,
+                accountBound: !before,
+                capabilityConsentPending: !before,
+              }),
+              { flag: "wx" },
+            );
+          },
+        );
+      });
+    } finally {
+      await proxy.close();
+    }
   },
   540_000,
 );
