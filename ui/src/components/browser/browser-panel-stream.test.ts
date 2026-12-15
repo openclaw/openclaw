@@ -368,6 +368,36 @@ describe("Browser panel streaming", () => {
     },
   );
 
+  it.each([false, true])(
+    "only lets a running list finish recovery after the stream closes (running: %s)",
+    async (running) => {
+      const stopped = { running: false, tabs: [] };
+      const survivor = { running: true, tabs: [both.tabs[1]] };
+      const lists = [both, stopped, running ? survivor : stopped, survivor];
+      const { controller, calls } = setup(async ({ method, path }) => {
+        if (method === "DELETE") {
+          throw new Error("Close not acknowledged");
+        }
+        return path === "/tabs" ? lists.shift() : undefined;
+      });
+      const socket = await start(controller);
+      const closing = controller.closeTab("tab-a");
+      await flush();
+      socket.disconnect(4004, "target_closed");
+      await flush();
+      expect(controller.running).toBe(true);
+      await vi.advanceTimersByTimeAsync(2_000);
+      const current = sockets.at(-1)!;
+      current.receive(nextReady);
+      current.receive(screencastFrame(NEXT_URL));
+      await closing;
+      await flush();
+      expect(calls("/tabs")).toHaveLength(running ? 3 : 4);
+      expect(controller.activeTargetId).toBe("tab-b");
+      expect(controller.view?.targetId).toBe("tab-b");
+    },
+  );
+
   it("keeps the tab when the first check confirms the close did not take effect", async () => {
     const { controller, calls } = setup(async ({ method }) => {
       if (method === "DELETE") {

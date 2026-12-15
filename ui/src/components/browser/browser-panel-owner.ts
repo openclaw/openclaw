@@ -200,6 +200,7 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
       }
       const invocation = operations.beginSnapshot(client);
       const current = () => invocation.isCurrent() && !operations.isSupersededSnapshot(invocation);
+      const duringClose = !afterClose && pendingCloses.size > 0;
       if (!errorFromAction) {
         panel.setState("errorText", null);
       }
@@ -215,6 +216,9 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
             panel.setState("running", null);
             panel.setState("errorText", t("common.offline"));
           }
+          return;
+        }
+        if (duringClose && !snapshot.running) {
           return;
         }
         const selected = snapshot.tabs.find(
@@ -260,7 +264,7 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
           panel.setState("view", null);
         }
       } catch (error) {
-        if (current() && !errorFromAction && pendingCloses.size === 0) {
+        if (current() && !errorFromAction && !duringClose && pendingCloses.size === 0) {
           panel.reportError(error);
         }
       } finally {
