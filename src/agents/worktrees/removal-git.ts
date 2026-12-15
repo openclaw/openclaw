@@ -247,11 +247,20 @@ export async function prepareSnapshotBranchDeletion(
   return deletionOptions;
 }
 
-function wrapWorktreePermissionError(target: string, error: unknown): never {
+const RAW_PATH_SEP = Buffer.from(path.sep);
+
+function joinRawPath(dir: Buffer, name: Buffer): Buffer {
+  return dir.length > 0 && dir[dir.length - 1] === RAW_PATH_SEP[0]
+    ? Buffer.concat([dir, name])
+    : Buffer.concat([dir, RAW_PATH_SEP, name]);
+}
+
+function wrapWorktreePermissionError(target: string | Buffer, error: unknown): never {
   if (hasErrnoCode(error, "EACCES") || hasErrnoCode(error, "EPERM")) {
+    const displayTarget = Buffer.isBuffer(target) ? target.toString("utf8") : target;
     throw Object.assign(
       new Error(
-        `Permission denied: cannot remove worktree entries inside ${target}; restore directory permissions and retry.`,
+        `Permission denied: cannot remove worktree entries inside ${displayTarget}; restore directory permissions and retry.`,
         { cause: error },
       ),
       { code: "EACCES" },
@@ -268,7 +277,8 @@ export async function assertWorktreeRemovable(
     return;
   }
   signal?.throwIfAborted();
-  const rootStat = await fs.lstat(rootPath).catch(missingPathOrThrow);
+  const rootBuffer = Buffer.from(rootPath);
+  const rootStat = await fs.lstat(rootBuffer).catch(missingPathOrThrow);
   if (!rootStat) {
     return;
   }
@@ -281,16 +291,47 @@ export async function assertWorktreeRemovable(
   if (!rootStat.isDirectory()) {
     return;
   }
-  const pending = [rootPath];
+  const pending: Buffer[] = [rootBuffer];
   while (pending.length > 0) {
     signal?.throwIfAborted();
     const dir = pending.pop()!;
     let entries;
     try {
-      entries = await fs.readdir(dir, { withFileTypes: true });
+      entries = await fs.readdir(dir, { encoding: "buffer", withFileTypes: true });
     } catch (error) {
       if (isMissingPathError(error)) {
         continue;
+      }
+      if (hasErrnoCode(error, "EACCES") || hasErrnoCode(error, "EPERM")) {
+        const stat = await fs.lstat(dir).catch(missingPathOrThrow);
+        if (!stat) {
+          continue;
+        }
+        if (
+          stat.isDirectory() &&
+          stat.nlink <= 2 &&
+          typeof process.geteuid === "function" &&
+          stat.uid === process.geteuid()
+        ) {
+          const originalMode = stat.mode & 0o7777;
+          if ((originalMode & 0o400) === 0) {
+            let empty = false;
+            try {
+              await fs.chmod(dir, originalMode | 0o400);
+              try {
+                const rawNames = await fs.readdir(dir, { encoding: "buffer" });
+                empty = rawNames.length === 0;
+              } finally {
+                await fs.chmod(dir, originalMode).catch(() => undefined);
+              }
+            } catch {
+              empty = false;
+            }
+            if (empty) {
+              continue;
+            }
+          }
+        }
       }
       wrapWorktreePermissionError(dir, error);
     }
@@ -307,7 +348,20 @@ export async function assertWorktreeRemovable(
     }
     for (const entry of entries) {
       if (entry.isDirectory()) {
-        pending.push(path.join(dir, entry.name));
+        pending.push(joinRawPath(dir, entry.name));
+      } else if (
+        !entry.isFile() &&
+        !entry.isSymbolicLink() &&
+        !entry.isBlockDevice() &&
+        !entry.isCharacterDevice() &&
+        !entry.isFIFO() &&
+        !entry.isSocket()
+      ) {
+        const child = joinRawPath(dir, entry.name);
+        const childStat = await fs.lstat(child).catch(missingPathOrThrow);
+        if (childStat?.isDirectory()) {
+          pending.push(child);
+        }
       }
     }
   }
@@ -343,9 +397,6 @@ export async function removeManagedCheckout(
           }
         };
         if (requireLossless || budget === "recovery") {
-          if (requireLossless) {
-            await assertWorktreeRemovable(record.path, queueSignal);
-          }
           return await remove();
         }
         const link = await fs.readFile(path.join(record.path, ".git"));

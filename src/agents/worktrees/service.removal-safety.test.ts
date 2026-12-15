@@ -531,6 +531,125 @@ describe("managed removal custody", () => {
       }
     },
   );
+
+  it.runIf(process.platform === "linux" && process.geteuid?.() !== 0)(
+    "preserves raw non-UTF-8 directory bytes in the lossless removability walk",
+    async () => {
+      await fs.writeFile(path.join(repo, ".gitignore"), ".openclaw/\n");
+      await git(repo, "add", ".gitignore");
+      await git(repo, "commit", "-m", "ignore scratch root");
+      await git(repo, "push", "origin", "main");
+      const created = await materialize("non-utf8-readonly");
+      const rawScratch = Buffer.concat([
+        Buffer.from(path.join(created.path, ".openclaw", "tmp")),
+        Buffer.from("/raw-"),
+        Buffer.from([0xff]),
+      ]);
+      const lockedDir = Buffer.concat([rawScratch, Buffer.from("/locked")]);
+      const nestedFile = Buffer.concat([lockedDir, Buffer.from("/keep.txt")]);
+      await fs.mkdir(lockedDir, { recursive: true });
+      await fs.writeFile(nestedFile, "keep-raw\n");
+      const adminDir = path.resolve(
+        created.path,
+        await git(created.path, "rev-parse", "--git-dir"),
+      );
+      const originalIndex = await fs.readFile(path.join(adminDir, "index"));
+
+      await fs.chmod(lockedDir, 0o555);
+      try {
+        await expect(service.removeIfLossless(created.id)).rejects.toThrow(/permission denied/i);
+        expect(await fs.readFile(nestedFile, "utf8")).toBe("keep-raw\n");
+        expect((await fs.stat(adminDir)).isDirectory()).toBe(true);
+        expect(await fs.readFile(path.join(adminDir, "index"))).toEqual(originalIndex);
+        expect(await git(repo, "worktree", "list", "--porcelain")).toContain(
+          `worktree ${await fs.realpath(created.path)}`,
+        );
+        await expect(
+          git(repo, "show-ref", "--verify", `refs/openclaw/removals/${created.id}`),
+        ).rejects.toThrow();
+      } finally {
+        await fs.chmod(lockedDir, 0o755);
+      }
+
+      await expect(service.removeIfLossless(created.id)).resolves.toBe(true);
+      await expect(fs.lstat(created.path)).rejects.toMatchObject({ code: "ENOENT" });
+    },
+  );
+
+  it.runIf(process.platform !== "win32" && process.geteuid?.() !== 0)(
+    "allows an empty ignored mode-000 directory while refusing a non-empty mode-000 directory",
+    async () => {
+      await fs.writeFile(path.join(repo, ".gitignore"), ".openclaw/\n");
+      await git(repo, "add", ".gitignore");
+      await git(repo, "commit", "-m", "ignore scratch root");
+      await git(repo, "push", "origin", "main");
+
+      const emptyCheckout = await materialize("empty-000");
+      const emptyLocked = path.join(emptyCheckout.path, ".openclaw", "tmp", "empty-000");
+      await fs.mkdir(emptyLocked, { recursive: true });
+      await fs.chmod(emptyLocked, 0o000);
+      try {
+        await expect(service.removeIfLossless(emptyCheckout.id)).resolves.toBe(true);
+        await expect(fs.lstat(emptyCheckout.path)).rejects.toMatchObject({ code: "ENOENT" });
+      } finally {
+        await fs.chmod(emptyLocked, 0o755).catch(() => undefined);
+      }
+
+      const nonemptyCheckout = await materialize("nonempty-000");
+      const nonemptyLocked = path.join(nonemptyCheckout.path, ".openclaw", "tmp", "nonempty-000");
+      const nestedFile = path.join(nonemptyLocked, "keep.txt");
+      await fs.mkdir(nonemptyLocked, { recursive: true });
+      await fs.writeFile(nestedFile, "keep-000\n");
+      const adminDir = path.resolve(
+        nonemptyCheckout.path,
+        await git(nonemptyCheckout.path, "rev-parse", "--git-dir"),
+      );
+      await fs.chmod(nonemptyLocked, 0o000);
+      try {
+        await expect(service.removeIfLossless(nonemptyCheckout.id)).rejects.toThrow(
+          /permission denied/i,
+        );
+        expect((await fs.lstat(nonemptyLocked)).mode & 0o777).toBe(0o000);
+        expect((await fs.stat(adminDir)).isDirectory()).toBe(true);
+        await expect(
+          git(repo, "show-ref", "--verify", `refs/openclaw/removals/${nonemptyCheckout.id}`),
+        ).rejects.toThrow();
+        await fs.chmod(nonemptyLocked, 0o755);
+        expect(await fs.readFile(nestedFile, "utf8")).toBe("keep-000\n");
+      } finally {
+        await fs.chmod(nonemptyLocked, 0o755).catch(() => undefined);
+      }
+
+      await expect(service.removeIfLossless(nonemptyCheckout.id)).resolves.toBe(true);
+      await expect(fs.lstat(nonemptyCheckout.path)).rejects.toMatchObject({ code: "ENOENT" });
+    },
+  );
+
+  it.runIf(process.platform !== "win32" && process.geteuid?.() !== 0)(
+    "runs the lossless permission walk only once for an ordinary checkout removal",
+    async () => {
+      const created = await materialize("single-preflight-walk");
+      const readdir = fs.readdir.bind(fs);
+      let bufferDirentWalks = 0;
+      vi.spyOn(fs, "readdir").mockImplementation((async (
+        target: Parameters<typeof fs.readdir>[0],
+        options?: Parameters<typeof fs.readdir>[1],
+      ) => {
+        if (
+          typeof options === "object" &&
+          options !== null &&
+          options.encoding === "buffer" &&
+          options.withFileTypes === true
+        ) {
+          bufferDirentWalks += 1;
+        }
+        return await readdir(target, options as never);
+      }) as typeof fs.readdir);
+
+      await expect(service.removeIfLossless(created.id)).resolves.toBe(true);
+      expect(bufferDirentWalks).toBe(1);
+    },
+  );
 });
 
 describe("managed exact-state retirement", () => {
