@@ -15,7 +15,7 @@ export function parseIngestOptions(argv, repeatedName) {
   return {
     options,
     repeated,
-    need(name) {
+    need: (name) => {
       const value = options.get(name);
       if (!value) {
         throw new Error("--" + name + " is required");
