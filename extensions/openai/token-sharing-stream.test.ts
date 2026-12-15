@@ -83,7 +83,12 @@ it.each([false, true])(
         }),
       },
     );
-    expect(limit).toBeUndefined();
+    if (!completion) {
+      expect(limit).toEqual({
+        maxTokens: undefined,
+        additionalInput: { tools: [{ type: "web_search" }] },
+      });
+    }
     expect(options).toMatchObject({ transport: "sse", replayResponsesItemIds: false });
     expect(Object.fromEntries(new Headers(omitNullRequestHeaders(options?.headers)))).toMatchObject(
       {

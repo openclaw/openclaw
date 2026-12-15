@@ -59,18 +59,18 @@ const wrapOpenAIResponsesProviderStreamFn: NonNullable<
   const wrapped: NonNullable<ReturnType<typeof wrapOpenAIResponsesProviderStreamFn>> = async (
     ...args
   ) => (await loadStream())(...args);
-  if (!(ctx.auth?.mode === "oauth" && ctx.auth.authFlow === TOKEN_SHARING_AUTH_FLOW)) {
-    wrapped.resolveRequestOutputTokens = async (model, _options, limit) => {
-      if (model.api === "openai-chatgpt-responses" || isOpenAICodexBaseUrl(model.baseUrl)) {
-        return undefined;
-      }
-      if (!(await loadResponsesStream()).addsHostedSearch(ctx, model)) {
-        return limit;
-      }
-      const budget = limit && typeof limit === "object" ? limit : { maxTokens: limit };
-      return { ...budget, additionalInput: { tools: [{ type: "web_search" }] } };
-    };
-  }
+  const sharing = ctx.auth?.mode === "oauth" && ctx.auth.authFlow === TOKEN_SHARING_AUTH_FLOW;
+  wrapped.resolveRequestOutputTokens = async (model, _options, transportLimit) => {
+    if (model.api === "openai-chatgpt-responses" || isOpenAICodexBaseUrl(model.baseUrl)) {
+      return undefined;
+    }
+    const limit = sharing ? undefined : transportLimit;
+    if (!(await loadResponsesStream()).addsHostedSearch(ctx, model)) {
+      return limit;
+    }
+    const budget = limit && typeof limit === "object" ? limit : { maxTokens: limit };
+    return { ...budget, additionalInput: { tools: [{ type: "web_search" }] } };
+  };
   return wrapped;
 };
 
