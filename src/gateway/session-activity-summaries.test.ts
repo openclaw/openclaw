@@ -65,6 +65,7 @@ import { expectCollected } from "../test-utils/retention.js";
 import { createDirectChatContext } from "./server-chat.agent-events.test-helpers.js";
 import { dispatchGatewayRequestInProcess } from "./server-in-process-dispatch.js";
 import { handleChatAbortRequest } from "./server-methods/chat-abort-handler.js";
+import * as activeRuns from "./server-methods/session-active-runs.js";
 import {
   callSessionSharingHandler,
   sessionSharingTestContext,
@@ -1162,12 +1163,19 @@ describe("Activity recap lifecycle with the canonical session store", () => {
     const second = makeConversation("agent:main:second", "second");
     const third = makeConversation("agent:main:third", "third");
     const refused = makeConversation("agent:main:refused", "refused");
-    const removed = makeConversation("agent:main:removed", "removed");
-    for (const other of [second, refused, removed, third]) {
+    const resumed = makeConversation("agent:main:resumed", "resumed");
+    for (const other of [second, refused, resumed, third]) {
       await seedConversation(other.scope, "Summarize");
     }
     await service.dispose();
     service = createService(createTestGatewayScheduler("fake-timers"));
+    const readSource = recapSource.readActivitySummarySource;
+    vi.spyOn(recapSource, "readActivitySummarySource").mockImplementationOnce(async (request) => {
+      const source = await readSource(request);
+      await messages(1, 1);
+      terminal(service);
+      return source;
+    });
     const firstCall = holdCompletion();
     const secondCall = holdCompletion();
     vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout", "performance"] });
@@ -1187,30 +1195,33 @@ describe("Activity recap lifecycle with the canonical session store", () => {
       expect(pair.every((signal) => !signal.aborted)).toBe(true);
       vi.mocked(utilityCompletion.hasAvailableUtilityCompletionAuth).mockResolvedValueOnce(false);
       await ensureRecap(refused.target);
-      await advance(15);
+      await advance(14);
+      await ensureRecap(resumed.target);
+      await ensureRecap(third.target);
+      await advance(1);
       expect(pair.every((signal) => !signal.aborted)).toBe(true);
       await vi.waitFor(() => expect(view(refused.scope)?.state).toBe("unavailable"));
-      await ensureRecap(removed.target);
-      await ensureRecap(third.target);
-      await advance(14);
-      await deleteSessionEntryLifecycle({
-        agentId: "main",
-        archiveTranscript: false,
-        storePath: currentStore(),
-        target: { canonicalKey: removed.target.key, storeKeys: [removed.target.key] },
-      });
+      await advance(13);
+      const resolveActive = activeRuns.resolveVisibleActiveSessionRunState;
+      vi.spyOn(activeRuns, "resolveVisibleActiveSessionRunState").mockImplementation((params) =>
+        params.canonicalKey === resumed.target.key ? { active: true } : resolveActive(params),
+      );
       await ensureRecap(third.target);
       expect(pair.every((signal) => !signal.aborted)).toBe(true);
       await advance(1);
       await vi.waitFor(() => expect(pair.map((signal) => signal.aborted)).toEqual([true, false]));
+      expect(view(resumed.scope)?.state).toBe("stale");
+      await advance(1);
       expect(complete).toHaveBeenCalledTimes(2);
       await awaitPublication(
         () => firstCall.completion.resolve(result("Late")),
-        () => view(third.scope)?.state === "current",
+        () => view(third.scope)?.state === "current" && view()?.state === "current",
       );
-      expect(complete).toHaveBeenCalledTimes(3);
-      expect(complete.mock.calls[2]![0].sessionKey).toBe(third.target.key);
-      expect(read()?.activitySummary).toBeUndefined();
+      expect(complete.mock.calls.slice(2).map(([call]) => call.sessionKey)).toEqual([
+        third.target.key,
+        target.key,
+      ]);
+      expect(read()?.activitySummary).toMatchObject(summary(2));
     } finally {
       vi.useRealTimers();
     }
