@@ -20,6 +20,7 @@ import type { ModelRequestHeaders, StreamOptions, UserMessage } from "../types.j
 import {
   recordResponsesContinuationState,
   resolveResponsesContinuationRequest,
+  sanitizeWebSocketRequest,
   type ResponsesContinuationRequest,
   type ResponsesContinuationState,
   type ResponsesContinuationStatus,
@@ -302,11 +303,6 @@ function acquireWebSocket(
   };
   websocketSessionCache.set(cacheKey, entry);
   return createCachedWebSocketLease(cacheKey, entry, false);
-}
-
-function sanitizeWebSocketRequest(request: Record<string, unknown>): ResponsesContinuationRequest {
-  const { stream: _stream, background: _background, ...websocketRequest } = request;
-  return websocketRequest as ResponsesContinuationRequest;
 }
 
 async function nextWebSocketMessage(

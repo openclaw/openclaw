@@ -47,6 +47,7 @@ type StreamMessage =
   | { type: "message"; message: Record<string, unknown> };
 
 const transport = vi.hoisted(() => ({
+  setupFailures: [] as Error[],
   handshakeMessages: [] as StreamMessage[],
   responseBatches: [] as StreamMessage[][],
   sdkOutcomes: [] as Array<Error | SdkResponse>,
@@ -76,6 +77,10 @@ vi.mock("openai/resources/responses/ws.js", () => ({
     ) {
       transport.wsClients.push(client);
       transport.wsOptions.push(options);
+      const failure = transport.setupFailures.shift();
+      if (failure) {
+        throw failure;
+      }
     }
 
     send(request: Record<string, unknown>) {
@@ -518,59 +523,87 @@ describe("native OpenAI Responses WebSocket client integration", () => {
     });
   });
 
-  it("keeps restored effort controls on SSE when the socket closes before dispatch", async () => {
-    const selected = { ...model, id: "gpt-6-astra" };
-    transport.responseBatches.push(
-      reply("resp_first", "first answer"),
-      reply("resp_second", "second answer"),
-    );
-    const messages: Context["messages"] = [user("first", 1)];
-    messages.push(await run(history(...messages), { model: selected }), user("second", 2));
-    messages.push(
-      await run(history(...messages), { model: selected, reasoningEffort: "high" }),
-      user("third", 3),
-    );
-    cleanupSessionResources();
-    transport.handshakeMessages.push({ type: "close", code: 1006 });
-    transport.sdkOutcomes.push(
-      sdkEvent(completedEvent("resp_fallback", "third answer")),
-      sdkCompletion("resp_cooldown"),
-    );
-    const answer = await run(history(...messages), { model: selected, reasoningEffort: "medium" });
-    expect(answer.stopReason).toBe("stop");
-    expectCounts(2, 1);
-    expect(transport.sdkRequests[0]).toMatchObject({
-      stream: true,
-      reasoning: { effort: "low" },
-      input: [
-        { role: "user" },
-        { role: "assistant" },
-        { type: "configuration_update", reasoning: { effort: "high" } },
-        { role: "user" },
-        { role: "assistant" },
-        { type: "configuration_update", reasoning: { effort: "medium" } },
-        { role: "user" },
-      ],
-    });
-    expect(transport.sdkRequests[0]).not.toHaveProperty("previous_response_id");
-    messages.push(answer, user("fourth", 4));
-    const cooldown = await run(history(...messages), {
-      model: selected,
-      reasoningEffort: "medium",
-    });
-    expect(cooldown.stopReason).toBe("stop");
-    expectCounts(2, 2, 2);
-    const retry = transport.sdkRequests[1];
-    expect(retry?.reasoning).toMatchObject({ effort: "low" });
-    expect(retry?.input).toContainEqual({
-      type: "configuration_update",
-      reasoning: { effort: "high" },
-    });
-    expect(retry?.input).toContainEqual({
-      type: "configuration_update",
-      reasoning: { effort: "medium" },
-    });
-  });
+  it.each(["setup", "handshake"])(
+    "keeps restored effort controls through %s failure, cooldown and reconnect",
+    async (failure) => {
+      const selected = { ...model, id: "gpt-6-astra" };
+      transport.responseBatches.push(
+        reply("resp_first", "first answer"),
+        reply("resp_second", "second answer"),
+      );
+      const messages: Context["messages"] = [user("first", 1)];
+      messages.push(await run(history(...messages), { model: selected }), user("second", 2));
+      messages.push(
+        await run(history(...messages), { model: selected, reasoningEffort: "high" }),
+        user("third", 3),
+      );
+      cleanupSessionResources();
+      if (failure === "setup") {
+        transport.setupFailures.push(new Error("setup failed"));
+      } else {
+        transport.handshakeMessages.push({ type: "close", code: 1006 });
+      }
+      transport.sdkOutcomes.push(
+        sdkEvent(completedEvent("resp_fallback", "third answer")),
+        sdkEvent(completedEvent("resp_cooldown", "fourth answer")),
+      );
+      const answer = await run(history(...messages), {
+        model: selected,
+        reasoningEffort: "medium",
+      });
+      expect(answer.stopReason).toBe("stop");
+      expectCounts(2, 1);
+      expect(transport.sdkRequests[0]).toMatchObject({
+        stream: true,
+        reasoning: { effort: "low" },
+        input: [
+          { role: "user" },
+          { role: "assistant" },
+          { type: "configuration_update", reasoning: { effort: "high" } },
+          { role: "user" },
+          { role: "assistant" },
+          { type: "configuration_update", reasoning: { effort: "medium" } },
+          { role: "user" },
+        ],
+      });
+      expect(transport.sdkRequests[0]).not.toHaveProperty("previous_response_id");
+      messages.push(answer, user("fourth", 4));
+      const cooldown = await run(history(...messages), {
+        model: selected,
+        reasoningEffort: "medium",
+      });
+      expect(cooldown.stopReason).toBe("stop");
+      expectCounts(2, 2, 2);
+      const retry = transport.sdkRequests[1];
+      expect(retry?.reasoning).toMatchObject({ effort: "low" });
+      expect(retry?.input).toContainEqual({
+        type: "configuration_update",
+        reasoning: { effort: "high" },
+      });
+      expect(retry?.input).toContainEqual({
+        type: "configuration_update",
+        reasoning: { effort: "medium" },
+      });
+      messages.push(cooldown, user("fifth", 5));
+      cleanupSessionResources();
+      transport.responseBatches.push(reply("resp_reconnected", "fifth answer"));
+      const connected = await run(history(...messages), {
+        model: selected,
+        reasoningEffort: "medium",
+      });
+      expect(connected.stopReason).toBe("stop");
+      expectCounts(3, 2, 3);
+      expect(transport.wsRequests[2]?.reasoning).toMatchObject({ effort: "low" });
+      expect(transport.wsRequests[2]?.input).toContainEqual({
+        type: "configuration_update",
+        reasoning: { effort: "high" },
+      });
+      expect(transport.wsRequests[2]?.input).toContainEqual({
+        type: "configuration_update",
+        reasoning: { effort: "medium" },
+      });
+    },
+  );
 
   it("awaits the SSE response hook before start after a WebSocket fallback", async () => {
     transport.handshakeMessages.push({ type: "error", error: new Error("connect failed") });

@@ -133,7 +133,7 @@ export function restoreResponsesReasoningState(
   const prepared = replayResponsesReasoningUpdates(previous, request, outputLength);
   if (
     responsesContinuationPrefixFingerprint(
-      (prepared.input ?? []).slice(0, inputLength + outputLength),
+      responsesTranscriptInput((prepared.input ?? []).slice(0, inputLength + outputLength)),
     ) !== prefixHash
   ) {
     return undefined;

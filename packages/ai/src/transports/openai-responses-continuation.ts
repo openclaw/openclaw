@@ -3,11 +3,7 @@ import type { Context, Message, Model, ModelRequestHeaders } from "@openclaw/llm
 import { writeStableStringify } from "@openclaw/normalization-core";
 import { sha256StableValue } from "@openclaw/normalization-core/node-crypto";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
-import type {
-  ResponseInput,
-  ResponseInputItem,
-  ResponseOutputItem,
-} from "openai/resources/responses/responses.js";
+import type { ResponseInput, ResponseOutputItem } from "openai/resources/responses/responses.js";
 import { getAiTransportHost, resolveAiTransportHeaderSentinels } from "../host.js";
 import {
   getSessionResourceOwnerId,
@@ -85,6 +81,13 @@ export type ResponsesContinuationStatus =
   | "history_shorter"
   | "no_previous_response"
   | "request_changed";
+
+export function sanitizeWebSocketRequest(
+  request: Record<string, unknown>,
+): ResponsesContinuationRequest {
+  const { stream: _stream, background: _background, ...websocketRequest } = request;
+  return websocketRequest as ResponsesContinuationRequest;
+}
 
 function requestWithoutInput(request: ResponsesContinuationRequest): ResponsesContinuationRequest {
   const {
@@ -454,18 +457,20 @@ export function responsesContinuationPrefixFingerprint(
 
 type ContinuationInput = NonNullable<ResponsesContinuationRequest["input"]>;
 
-function hasUserRole(item: ContinuationInput[number] | undefined) {
+type UserInput = Extract<ContinuationInput[number], { role: string }> & { role: "user" };
+
+function hasUserRole(item: ContinuationInput[number] | undefined): item is UserInput {
   return item !== undefined && "role" in item && item.role === "user";
 }
 
-function isUserInput(
-  item: ContinuationInput[number] | undefined,
-): item is ResponseInputItem.Message & { role: "user" } {
-  return item?.type === "message" && item.role === "user" && Array.isArray(item.content);
+function userContent(item: UserInput) {
+  return typeof item.content === "string"
+    ? [{ type: "input_text" as const, text: item.content }]
+    : item.content;
 }
 
 function runtimeFacts(item: ContinuationInput[number] | undefined) {
-  const part = isUserInput(item) ? item.content.at(-1) : undefined;
+  const part = hasUserRole(item) && Array.isArray(item.content) ? item.content.at(-1) : undefined;
   return part?.type === "input_text" &&
     RESPONSES_RUNTIME_FACTS in part &&
     part[RESPONSES_RUNTIME_FACTS] === part.text
@@ -474,21 +479,25 @@ function runtimeFacts(item: ContinuationInput[number] | undefined) {
 }
 
 export function responsesTranscriptInput(input: ContinuationInput): ContinuationInput {
-  const first = input.findIndex(isUserInput);
+  const first = input.findIndex(hasUserRole);
   const user = input[first];
-  if (!isUserInput(user) || !runtimeFacts(user)) {
+  if (!hasUserRole(user) || !runtimeFacts(user)) {
     return input;
   }
   let transcript: ContinuationInput | undefined;
   for (let i = first + 1; i < input.length; i++) {
     const item = input[i];
-    const facts = runtimeFacts(item);
-    if (!facts || !isUserInput(item)) {
+    if (!hasUserRole(item)) {
       continue;
     }
-    transcript ??= [...input];
-    transcript[i] = { ...item, content: item.content.slice(0, -1) };
-    transcript[first] = { ...user, content: [...user.content.slice(0, -1), facts] };
+    const facts = runtimeFacts(item);
+    if (facts) {
+      transcript ??= [...input];
+      transcript[i] = { ...item, content: userContent(item).slice(0, -1) };
+      transcript[first] = { ...user, content: [...userContent(user).slice(0, -1), facts] };
+    } else if (typeof item.content === "string") {
+      (transcript ??= [...input])[i] = { ...item, content: userContent(item) };
+    }
   }
   return transcript ?? input;
 }
@@ -553,7 +562,7 @@ function replayResponsesHistory(
   ) {
     return request;
   }
-  const first = current.findIndex(isUserInput);
+  const first = current.findIndex(hasUserRole);
   const facts = runtimeFacts(current[first]);
   if (!facts || !runtimeFacts(previous.input[first])) {
     return request;
@@ -570,23 +579,19 @@ function replayResponsesHistory(
       continue;
     }
     const item = current[i];
-    if (!isUserInput(item)) {
+    if (!hasUserRole(item)) {
       return request;
     }
-    const content = i === first ? item.content.slice(0, -1) : item.content;
+    const content = i === first ? userContent(item).slice(0, -1) : userContent(item);
     (input ??= [...current])[i] = { ...item, content: [...content, prior] };
   }
   if (active !== facts.text) {
     const index = current.findLastIndex(hasUserRole);
     const item = current[index];
-    if (index < baselineLength || !item || !("role" in item) || item.role !== "user") {
+    if (index < baselineLength || !hasUserRole(item)) {
       return request;
     }
-    const content =
-      typeof item.content === "string"
-        ? [{ type: "input_text" as const, text: item.content }]
-        : item.content;
-    (input ??= [...current])[index] = { ...item, content: [...content, facts] };
+    (input ??= [...current])[index] = { ...item, content: [...userContent(item), facts] };
   }
   return input ? { ...request, input } : request;
 }

@@ -91,6 +91,9 @@ it.each([
       replayResponsesItemIds: true,
       onPayload: (payload: unknown) => {
         assert(isRecord(payload) && Array.isArray(payload.input));
+        if (!toolTurn && transport === "sse" && payload.input.length >= 3) {
+          payload.input[2] = { role: "user", content: "next" };
+        }
         if (server.requests.length === 3 && edit) {
           return {
             ...payload,
