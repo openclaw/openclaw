@@ -372,7 +372,7 @@ describe("prepared native catalog readiness", () => {
     },
   );
 
-  it("keeps a provider-approved shared native route ready", () => {
+  it("keeps a provider-approved shared native route ready unless a profile is pinned", () => {
     vi.spyOn(providerModelRoutes, "resolveProviderModelRoutes").mockReturnValue({
       kind: "routes",
       routes: [
@@ -398,6 +398,14 @@ describe("prepared native catalog readiness", () => {
       pluginRegistry: registry,
     });
     expect(read(host, "native-test")).toMatchObject({ availability: true });
+    const pinned = nativeReader(nativeEntry, {
+      snapshot: { entries: [nativeEntry], routeVariants: [nativeEntry] },
+      pluginRegistry: registry,
+      preferredProfileId: "custom:pinned",
+      pinnedProfileId: "custom:pinned",
+      profileProvider: "custom",
+    });
+    expect(pinned(host, "native-test")).toBe(host);
   });
 
   it("keeps native readiness unknown before the first discovery", () => {

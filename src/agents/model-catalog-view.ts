@@ -333,9 +333,9 @@ export function prepareModelCatalogView(params: {
         entry.nativeRuntime === runtime ||
         routes.variantsOf(entry)?.some((variant) => variant.nativeRuntime === runtime) === true;
       const provider = normalizeProviderId(entry.provider);
+      const sameProvider =
+        !params.profileProvider || normalizeProviderId(params.profileProvider) === provider;
       if (prepared.hostConfigured === undefined) {
-        const sameProvider =
-          !params.profileProvider || normalizeProviderId(params.profileProvider) === provider;
         const configured = resolveMergedModelProviderConfig(params.cfg, provider);
         const modelKey = (id: string) =>
           stripSelfProviderModelPrefix(provider, splitTrailingAuthProfile(id).model.trim()).trim();
@@ -374,6 +374,7 @@ export function prepareModelCatalogView(params: {
         (registration) => registration.harness.id === runtime,
       )?.harness;
       const explicitSharedLogin =
+        !(sameProvider && params.pinnedProfileId) &&
         observedNative &&
         (runtimeId === runtime ||
           host.requestedRuntimeId === runtime ||
