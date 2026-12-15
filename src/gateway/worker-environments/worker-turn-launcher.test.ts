@@ -70,36 +70,33 @@ describe("worker turn launcher local placement", () => {
   });
   afterEach(() => fx.cleanupWorkerTurnLauncherTest({ reuseReadWorkers: true }));
 
-  it.each(["worker-turn", "remote-exec"] as const)(
-    "refuses participating %s before a worker claim, credentials, or local fallback",
-    async (executionMode) => {
-      await fx.seedActivePlacement(executionMode);
-      const original = fx.placements.get(fx.SESSION_ID);
-      const environments = fx.unusedEnvironments();
-      vi.mocked(environments.get).mockReturnValue(fx.attachedEnvironment());
-      const provider = createLauncher({ environments });
-      const runLocal = vi.fn(localResult);
-      const input = {
-        ...fx.turn("participant-worker"),
-        ...prepareParticipationTestRun({
-          kind: "send",
-          profileId: "guest",
-          sessionKey: fx.SESSION_KEY,
-        }),
-      };
-      await expect(provider.executeTurn(runIdentity(input.runId), input, runLocal)).rejects.toThrow(
-        "Participating inputs require Gateway-local OpenClaw execution. Worker placements cannot enforce their permission ceiling; use a Gateway-local OpenClaw session.",
-      );
-      expect(fx.placements.get(fx.SESSION_ID)).toEqual(original);
-      expectUncalled(
-        runLocal,
-        environments.acquireTurnCredential,
-        environments.startTunnel,
-        environments.ensureRetainedRunning,
-        environments.inspectTurnLease,
-      );
-    },
-  );
+  it("refuses participating remote-exec input before a worker claim or local fallback", async () => {
+    await fx.seedActivePlacement();
+    const original = fx.placements.get(fx.SESSION_ID);
+    const environments = fx.unusedEnvironments();
+    vi.mocked(environments.get).mockReturnValue(fx.attachedEnvironment());
+    const provider = createLauncher({ environments });
+    const runLocal = vi.fn(localResult);
+    const input = {
+      ...fx.turn("participant-worker"),
+      ...prepareParticipationTestRun({
+        kind: "send",
+        profileId: "guest",
+        sessionKey: fx.SESSION_KEY,
+      }),
+    };
+    await expect(provider.executeTurn(runIdentity(input.runId), input, runLocal)).rejects.toThrow(
+      "Participating inputs require Gateway-local OpenClaw execution. Worker placements cannot enforce their permission ceiling; use a Gateway-local OpenClaw session.",
+    );
+    expect(fx.placements.get(fx.SESSION_ID)).toEqual(original);
+    expectUncalled(
+      runLocal,
+      environments.acquireTurnCredential,
+      environments.startTunnel,
+      environments.ensureRetainedRunning,
+      environments.inspectTurnLease,
+    );
+  });
 
   it("keeps participating Gateway-local turns on their own admitted execution path", async () => {
     const runLocal = vi.fn(localResult);
@@ -125,20 +122,15 @@ describe("worker turn launcher local placement", () => {
     expect(prepared.sandbox).toBeNull();
     prepared.assertCurrent();
     sql.expectIdle();
-    await fx.seedActivePlacement("remote-exec");
+    await fx.seedActivePlacement();
     sql.clear();
     expect(prepared.assertCurrent).toThrow("placement changed");
     sql.expectIdle();
   });
 
-  it.each([
-    ["worker-turn", "inference"],
-    ["remote-exec", "inference"],
-    ["worker-turn", "runtime"],
-    ["remote-exec", "runtime"],
-  ] as const)(
-    "reads current %s %s placement facts without caller-thread SQL",
-    async (executionMode, kind) => {
+  it.each(["inference", "runtime"] as const)(
+    "reads current remote-exec %s placement facts without caller-thread SQL",
+    async (kind) => {
       const environment = {
         ...fx.attachedEnvironment(),
         providerId: "device",
@@ -160,13 +152,11 @@ describe("worker turn launcher local placement", () => {
         using sql = scopedObservation(observeMainThreadSql());
         expect(await read(identity)).toBe(absent);
         sql.expectIdle();
-        await fx.seedActivePlacement(executionMode);
+        await fx.seedActivePlacement();
         sql.clear();
-        const expected =
-          executionMode === "worker-turn" ? (kind === "inference" ? true : "openclaw") : absent;
-        expect(await read(identity)).toBe(expected);
+        expect(await read(identity)).toBe(absent);
         if (kind === "runtime") {
-          expect(await read({ sessionId: fx.SESSION_ID })).toBe(expected);
+          expect(await read({ sessionId: fx.SESSION_ID })).toBe(absent);
         }
         for (const mismatch of [
           { sessionId: "other-session" },
@@ -683,7 +673,7 @@ describe("worker turn launcher local placement", () => {
   it.each(["current", "placement-replaced", "node-replaced"] as const)(
     "prepares an exact remote sandbox (%s)",
     async (scenario) => {
-      await fx.seedActivePlacement("remote-exec");
+      await fx.seedActivePlacement();
       const environment =
         scenario === "placement-replaced"
           ? fx.attachedEnvironment()

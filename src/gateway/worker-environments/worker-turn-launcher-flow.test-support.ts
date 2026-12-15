@@ -174,3 +174,42 @@ export function remoteExecEnvironment(
     }),
   };
 }
+
+export function createRemoteExecTunnel(
+  overrides: Partial<WorkerTunnelHandle> = {},
+): WorkerTunnelHandle {
+  return {
+    environmentId: ENVIRONMENT_ID,
+    ownerEpoch: OWNER_EPOCH,
+    runWorkspaceCommand: vi.fn(),
+    quiesceWorkspace: vi.fn(async () => ({
+      assertActive: vi.fn(async () => {}),
+      resume: vi.fn(async () => {}),
+    })),
+    reconcileWorkspace: vi.fn(reconcileUnchangedLocalWorkspace),
+    syncWorkspace: vi.fn(async () => {
+      throw new Error("unexpected workspace sync");
+    }),
+    stop: vi.fn(async () => {}),
+    ...overrides,
+  };
+}
+
+export async function appendNativeRunnerReply(text: string, timestamp: number) {
+  await (
+    await openSessionManager()
+  ).appendMessageAsync(makeAgentAssistantMessage({ content: [{ type: "text", text }], timestamp }));
+  return { payloads: [{ text }], meta: { durationMs: 1 } };
+}
+
+export function nativeRunnerReply(text: string, timestamp: number) {
+  return () => appendNativeRunnerReply(text, timestamp);
+}
+
+export function currentTurnClaim() {
+  const claim = placements.get(SESSION_ID)?.turnClaim;
+  if (!claim) {
+    throw new Error("expected the native runner to hold a turn claim");
+  }
+  return claim;
+}

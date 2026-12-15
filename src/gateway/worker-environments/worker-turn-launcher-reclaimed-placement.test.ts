@@ -24,9 +24,9 @@ import { getDiagnosticSessionActivitySnapshot } from "../../logging/diagnostic-r
 import { setCommandLaneConcurrency } from "../../process/command-queue.js";
 import { waitForSessionRunEnd } from "../../sessions/session-controller.native-runtime.js";
 import { STALE_WORKER_BUILD_REASON } from "./admission.js";
-import type { WorkerTurnTunnelHandle } from "./tunnel-contract.js";
 import {
-  completeTurn,
+  appendNativeRunnerReply,
+  createRemoteExecTunnel,
   installLauncherTest,
   createLauncher,
   environmentForTunnel,
@@ -36,8 +36,6 @@ import {
   runIdentity,
 } from "./worker-turn-launcher-flow.test-support.js";
 import {
-  createWorkerTurnTunnel,
-  reconcileUnchangedLocalWorkspace,
   SESSION_ID,
   SESSION_KEY,
   attachedEnvironment,
@@ -93,7 +91,7 @@ function queuedWorkerRun(runId: string) {
 function expectPlacement(runId: string | null, state = "active") {
   expect(placements.get(SESSION_ID)).toMatchObject({
     state,
-    turnClaim: runId === null ? null : { owner: "worker", runId },
+    turnClaim: runId === null ? null : { owner: "local", ownerEpoch: null, runId },
   });
 }
 
@@ -121,7 +119,7 @@ describe("worker turn launcher reclaimed placement", () => {
     expectPlacement(null, "reclaimed");
   });
 
-  it("redispatches a reclaimed placement before launching the worker turn", async () => {
+  it("redispatches a reclaimed placement before running the remote-exec turn", async () => {
     const reclaimed = await seedReclaimedPlacement();
     const runId = "run-reclaimed-worker";
     const contextTtlMs = 1;
@@ -155,23 +153,16 @@ describe("worker turn launcher reclaimed placement", () => {
       }
       return active;
     };
-    const launchTurn = vi.fn<WorkerTurnTunnelHandle["launchTurn"]>(async (request) => {
-      request.onDispatchReady?.();
+    const runLocal = vi.fn(async () => {
       workerStarted.resolve();
       await resumeWorker.promise;
       expectPlacement(runId);
-      return completeTurn(request, "Redispatched worker reply", 51);
+      return await appendNativeRunnerReply("Redispatched worker reply", 51);
     });
     const environments = environmentForTunnel({
-      startTunnel: vi.fn(async () =>
-        createWorkerTurnTunnel({
-          launchTurn,
-          reconcileWorkspace: vi.fn(reconcileUnchangedLocalWorkspace),
-        }),
-      ),
+      startTunnel: vi.fn(async () => createRemoteExecTunnel()),
     });
     const provider = createLauncher({ environments, redispatchPlacement });
-    const runLocal = vi.fn(localResult);
     const onAdmitted = vi.fn(() => {
       expectPlacement(runId);
       releaseQueuedContext?.("admitted");
@@ -195,7 +186,7 @@ describe("worker turn launcher reclaimed placement", () => {
       clock.mockReturnValue(admissionAt + contextTtlMs + 1);
       expect(sweepStaleRunContexts(contextTtlMs)).toBe(0);
       expect(getAgentRunContext(runId)).toBeDefined();
-      expect(placements.get(SESSION_ID)?.turnClaim).toMatchObject({ owner: "worker", runId });
+      expectPlacement(runId);
 
       clock.mockReturnValue(admissionAt);
       resumeWorker.resolve();
@@ -221,8 +212,7 @@ describe("worker turn launcher reclaimed placement", () => {
     );
     expect(result.payloads).toEqual([{ text: "Redispatched worker reply" }]);
     expect(redispatchCalls).toBe(1);
-    expect(launchTurn).toHaveBeenCalledOnce();
-    expect(runLocal).not.toHaveBeenCalled();
+    expect(runLocal).toHaveBeenCalledOnce();
     await waitForSessionRunEnd(SESSION_ID, null);
     expectPlacement(null);
   });

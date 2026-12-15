@@ -49,18 +49,16 @@ afterEach(async () => {
 });
 
 it.each([
-  { mode: "worker-turn", scenario: "current" },
-  { mode: "remote-exec", scenario: "current" },
-  { mode: "worker-turn", scenario: "revoked" },
-  { mode: "remote-exec", scenario: "claim-replaced" },
-  { mode: "worker-turn", scenario: "placement-drained" },
-  { mode: "remote-exec", scenario: "loader-failed" },
-  { mode: "worker-turn", scenario: "cancelled" },
-  { mode: "remote-exec", scenario: "cancelled" },
+  "current",
+  "revoked",
+  "claim-replaced",
+  "placement-drained",
+  "loader-failed",
+  "cancelled",
 ] as const)(
-  "retains admission and the exact claim across $mode loading: $scenario",
-  async ({ mode, scenario }) => {
-    await fixture.seedActivePlacement(mode);
+  "retains admission and the exact claim across remote-exec loading: %s",
+  async (scenario) => {
+    await fixture.seedActivePlacement();
     const claimTurn = vi.spyOn(fixture.placements, "claimTurn");
     const loadStarted = createDeferredCore();
     const releaseLoad = createDeferredCore();
@@ -235,7 +233,7 @@ it("does not load worker execution for a local turn", async () => {
 });
 
 it("loads the sandbox only for eligible placement requests", async () => {
-  await fixture.seedActivePlacement("remote-exec");
+  await fixture.seedActivePlacement();
   const failure = new Error("selected load reached");
   const load = vi.fn(() => {
     throw failure;
@@ -253,7 +251,7 @@ it("loads the sandbox only for eligible placement requests", async () => {
 it.each(["current", "revoked"] as const)(
   "rechecks the remote-exec placement after sandbox loading: %s",
   async (scenario) => {
-    await fixture.seedActivePlacement("remote-exec");
+    await fixture.seedActivePlacement();
     const loadStarted = createDeferredCore();
     const releaseLoad = createDeferredCore();
     const createSandbox = vi.fn<typeof import("./placement-sandbox.js").createPlacementSandbox>();
