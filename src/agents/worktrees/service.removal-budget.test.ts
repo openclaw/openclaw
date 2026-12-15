@@ -332,8 +332,9 @@ it("re-arms stopped scratch clones without an explicit retry and preserves live 
     (await fs.readdir(directory)).find((name) => name.endsWith(".pack"))!,
   );
   const records = await materialize(["scratch-idle", "scratch-live"], { ownerId: "fixture-owner" });
+  const scratchClone = ".openclaw/tmp/landing/native";
   for (const record of records) {
-    const clone = path.join(record.path, ".openclaw/tmp/landing/native");
+    const clone = path.join(record.path, scratchClone);
     await fs.mkdir(path.dirname(clone), { recursive: true });
     await git(repo, "clone", "--local", repo, clone);
     await deferWorktreeCleanup(env, {
@@ -342,21 +343,30 @@ it("re-arms stopped scratch clones without an explicit retry and preserves live 
       retry: { stage: "nested-repository", attempts: 3, elapsedMs: 0, retryAt: null },
     });
   }
-  expect((await fs.stat(pack)).nlink).toBe(3);
+  const { dev, ino, nlink } = await fs.stat(pack);
+  expect(nlink).toBe(3);
+  const waitForPackLinks = (expected: number) =>
+    vi.waitUntil(async () => {
+      const current = await fs.stat(pack);
+      expect(current).toMatchObject({ dev, ino });
+      return current.nlink === expected;
+    }, 45_000);
   const lease = await acquireWorktreeRunLease(records[1]!.id, { env });
   try {
     const pace = vi.fn(async () => {});
     expect((await makeService(env).gc({ beforeRemoval: pace })).removed).toEqual([records[0]!.id]);
     expect(pace).toHaveBeenCalledOnce();
-    expect((await fs.stat(pack)).nlink).toBe(2);
     await fs.access(records[1]!.path);
+    await waitForPackLinks(2);
+    const livePack = path.join(records[1]!.path, scratchClone, path.relative(repo, pack));
+    expect(await fs.stat(livePack)).toMatchObject({ dev, ino });
   } finally {
     await lease.release();
   }
   expect((await makeService(env).gc({ readOwnerState: () => "idle" })).removed).toEqual([]);
   await updateRegistryWorktree(env, records[1]!.id, { lastActiveAt: 1 });
   expect((await makeService(env).gc()).removed).toEqual([records[1]!.id]);
-  expect((await fs.stat(pack)).nlink).toBe(1);
+  await waitForPackLinks(1);
 });
 
 it.each([
