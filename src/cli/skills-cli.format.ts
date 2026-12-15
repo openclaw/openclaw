@@ -32,9 +32,30 @@ type SkillsCheckOptions = {
   agent?: string;
 };
 
-function appendClawHubHint(output: string): string {
+function formatDiscoveryWarning(report: SkillStatusReport, agentId?: string): string | undefined {
+  if (!report.discoveryLimits?.length) {
+    return undefined;
+  }
+  const lines = [
+    "Skill discovery was incomplete; some skills were not examined.",
+    ...report.discoveryLimits.map(
+      ({ source, dir, maxSkillsLoadedPerSource }) =>
+        terminalText`${source}: ${dir} reached skills.limits.maxSkillsLoadedPerSource=${maxSkillsLoadedPerSource}.`,
+    ),
+  ];
+  if (report.discoveryLimits.some(({ source }) => source === "openclaw-workshop")) {
+    const selectedAgent = report.agentId ?? agentId;
+    const command = formatCliCommand(
+      `openclaw skills workshop list${selectedAgent ? ` --agent ${quoteCliArg(selectedAgent)}` : ""} --json`,
+    );
+    lines.push(`Inspect saved Workshop skills with \`${command}\`. Saved does not mean eligible.`);
+  }
+  return lines.join("\n");
+}
+
+function appendClawHubHint(output: string, warning?: string): string {
   const command = formatCliCommand("openclaw skills");
-  return `${output}\n\nTip: use \`${command} search\`, \`${command} install\`, and \`${command} update\` for ClawHub-backed skills.`;
+  return `${output}${warning ? `\n\n${theme.warn(warning)}` : ""}\n\nTip: use \`${command} search\`, \`${command} install\`, and \`${command} update\` for ClawHub-backed skills.`;
 }
 
 function formatSkillStatus(skill: SkillStatusEntry, detailed = false): string {
@@ -110,11 +131,14 @@ export function formatSkillsList(
   const isReadyForAgent = (skill: SkillStatusEntry) =>
     skill.eligible && !skill.blockedByAgentFilter;
   const skills = opts.eligible ? report.skills.filter(isReadyForAgent) : report.skills;
+  const warning = formatDiscoveryWarning(report, agentId);
 
   if (opts.json) {
     return formatSkillsJson({
       workspaceDir: report.workspaceDir,
       managedSkillsDir: report.managedSkillsDir,
+      discoveryLimits: report.discoveryLimits,
+      warning,
       skills: skills.map((s) => ({
         name: s.name,
         description: s.description,
@@ -139,7 +163,7 @@ export function formatSkillsList(
     const message = opts.eligible
       ? `No eligible skills found. Run \`${formatInventoryListCommand("skills", agentId)}\` to see all skills.`
       : "No skills found.";
-    return appendClawHubHint(message);
+    return appendClawHubHint(message, warning);
   }
 
   return appendClawHubHint(
@@ -161,6 +185,7 @@ export function formatSkillsList(
         };
       }),
     }),
+    warning,
   );
 }
 
@@ -174,14 +199,21 @@ export function formatSkillInfo(
   const skill = resolveSkillStatusEntry(report.skills, requestedName);
 
   if (!skill) {
+    const warning = formatDiscoveryWarning(report, agentId);
+    const error = report.discoveryLimits?.length
+      ? `Skill "${requestedName}" was not found in the loaded inventory; discovery was incomplete.`
+      : `Skill "${requestedName}" not found.`;
     if (opts.json) {
       return formatSkillsJson({
-        ...formatCliJsonFailure(`Skill "${requestedName}" not found.`),
+        ...formatCliJsonFailure(error),
         skill: requestedName,
+        discoveryLimits: report.discoveryLimits,
+        warning,
       });
     }
     return appendClawHubHint(
-      terminalText`Skill "${requestedName}" not found. Run \`${formatInventoryListCommand("skills", agentId)}\` to see available skills.`,
+      terminalText`${error} Run \`${formatInventoryListCommand("skills", agentId)}\` to see available skills.`,
+      warning,
     );
   }
 

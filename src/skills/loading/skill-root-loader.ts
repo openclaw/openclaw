@@ -24,6 +24,7 @@ import { resolveSkillTelemetrySourceValue } from "./source.js";
 import { resolveAllowedSkillSymlinkTargetRealPaths, tryRealpath } from "./symlink-targets.js";
 import { resolveWorkspaceSkillDirectories } from "./workspace-skill-roots.js";
 import type {
+  SkillDiscoveryLimit,
   WorkspaceSkillSourcePlan,
   WorkspaceSkillSources,
 } from "./workspace-skill-sources.types.js";
@@ -48,6 +49,7 @@ type SkillSourceRead = {
   entries: (SourceEntry & { publishedTarget?: string })[];
   remaining?: DeferredSkill[];
   confirmedLinks?: ReadonlyMap<string, number>;
+  discoveryLimits?: SkillDiscoveryLimit[];
 };
 
 function deferSkill(dir: string, load: DeferredSkill["read"], sourceOrder?: number): DeferredSkill {
@@ -157,6 +159,7 @@ export function loadSkillRootRecords(
     terminal?: true;
     acceptDirectChild?: Parameters<typeof discoverSkillCandidates>[0]["acceptDirectChild"];
     onDiagnostic?: (diagnostic: LocalSkillLoadDiagnostic) => void;
+    onDiscoveryLimit?: (limit: SkillDiscoveryLimit) => void;
   },
   remaining?: DeferredSkill[],
 ): LoadedSkillRecord[] {
@@ -244,6 +247,11 @@ export function loadSkillRootRecords(
       loadedSkills.length >= maxSkillsLoadedPerSource
     ) {
       if (!remaining) {
+        params.onDiscoveryLimit?.({
+          source: params.source,
+          dir: path.resolve(params.dir),
+          maxSkillsLoadedPerSource,
+        });
         break;
       }
       remaining.push(deferSkill(candidate.skillDir, (accept) => loadCandidate(candidate, accept)));
@@ -391,6 +399,7 @@ export function loadWorkspaceSkillSourceEntries(
   plan: WorkspaceSkillSourcePlan,
   config?: OpenClawConfig,
   batch?: SkillSourceReadBatch,
+  discoveryLimits?: SkillDiscoveryLimit[],
 ): WorkspaceSkillSources["entries"] {
   const grouped = new Map<string, WorkspaceSkillSources["entries"]>();
   const roots: readonly ResolvedPluginSkillRoot[] = plan.pluginSkillRoots;
@@ -426,9 +435,14 @@ export function loadWorkspaceSkillSourceEntries(
     const sourceOrder = order ?? index;
     const result = readSource(batch, [plugin ? "plugin" : "root", input], () => {
       const remaining: DeferredSkill[] | undefined = plugin ? [] : undefined;
-      const entries = loadSkillRootRecords(input, remaining).map(createSkillEntry);
-      return { entries, remaining };
+      const limits: SkillDiscoveryLimit[] = [];
+      const entries = loadSkillRootRecords(
+        { ...input, onDiscoveryLimit: (limit) => limits.push(limit) },
+        remaining,
+      ).map(createSkillEntry);
+      return { entries, remaining, discoveryLimits: limits };
     });
+    discoveryLimits?.push(...(result.discoveryLimits ?? []));
     if (plugin) {
       pluginOrders.set(root.dir, sourceOrder);
       addPluginRead(result, sourceOrder);

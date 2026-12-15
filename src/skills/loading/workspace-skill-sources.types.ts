@@ -8,11 +8,18 @@ export type ResolvedSkillDiscoveryLimits = {
   maxSkillFileBytes: number;
 };
 
+export type SkillDiscoveryLimit = {
+  source: string;
+  dir: string;
+  maxSkillsLoadedPerSource: number;
+};
+
 export type WorkspaceSkillSources = {
   entries: Array<SkillEntry & { sourceOrder?: number }>;
   executionEntries: SkillEntry[];
   runtime: { platform: string; bins: string[] };
   status?: WorkspaceSkillStatusFacts;
+  discoveryLimits?: SkillDiscoveryLimit[];
 };
 
 export type WorkspaceSkillSourceRequest = {

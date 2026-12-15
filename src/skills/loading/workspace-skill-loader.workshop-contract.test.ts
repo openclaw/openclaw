@@ -2,7 +2,9 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { afterEach, assert, describe, expect, it } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
+import { formatSkillInfo, formatSkillsList } from "../../cli/skills-cli.format.js";
 import { withEnvAsync } from "../../test-utils/env.js";
+import { prepareWorkspaceSkillStatus } from "../discovery/status.js";
 import { closeSkillsWatchers } from "../runtime/refresh.js";
 import { loadWorkspaceSkills } from "./workspace-skill-loader.js";
 import { buildSkillSnapshot } from "./workspace-skill-prompt.js";
@@ -26,6 +28,67 @@ async function writeSkill(root: string, name: string, description: string) {
 }
 
 describe("Workshop discovery contract", () => {
+  it("distinguishes a partial Workshop inventory from a missing skill on cold and warm reads", async () => {
+    for (const count of [200, 201]) {
+      const home = tempDirs.make("workshop-limit-");
+      await withEnvAsync(
+        { HOME: home, OPENCLAW_HOME: undefined, OPENCLAW_STATE_DIR: path.join(home, ".openclaw") },
+        async () => {
+          const workspace = path.join(home, "workspace");
+          const agentDir = path.join(home, ".openclaw", "agents", "unit", "agent");
+          const root = path.join(agentDir, "workshop-skills");
+          const config = {
+            plugins: { allow: ["skill-workshop"] },
+            agents: { entries: { unit: { agentDir, workspace, skills: [] } } },
+            skills: { load: { watch: false } },
+          };
+          for (let index = 1; index <= count; index++) {
+            await writeSkill(root, `sample-${String(index).padStart(3, "0")}`, "Saved procedure");
+          }
+          for (let read = 0; read < 2; read++) {
+            const { report } = await prepareWorkspaceSkillStatus(workspace, {
+              config,
+              agentId: "unit",
+              managedSkillsDir: path.join(home, "managed"),
+            });
+            const list = JSON.parse(formatSkillsList(report, { json: true }));
+            expect(
+              list.skills.filter(
+                (skill: { source: string }) => skill.source === "openclaw-workshop",
+              ),
+            ).toHaveLength(200);
+            const found = JSON.parse(formatSkillInfo(report, "sample-200", { json: true }));
+            expect(found).toMatchObject({ eligible: true, modelVisible: true });
+            const missing = JSON.parse(formatSkillInfo(report, "sample-201", { json: true }));
+            if (count === 200) {
+              expect(list.discoveryLimits).toBeUndefined();
+              expect(list.warning).toBeUndefined();
+              expect(missing.error.message).toBe('Skill "sample-201" not found.');
+              continue;
+            }
+            const limits = [
+              { source: "openclaw-workshop", dir: root, maxSkillsLoadedPerSource: 200 },
+            ];
+            expect(list.discoveryLimits).toEqual(limits);
+            expect(missing.discoveryLimits).toEqual(limits);
+            expect(missing.error.message).toContain("discovery was incomplete");
+            for (const output of [
+              list.warning,
+              missing.warning,
+              formatSkillsList(report, {}),
+              formatSkillInfo(report, "sample-201", {}),
+            ]) {
+              expect(output).toContain("openclaw-workshop");
+              expect(output).toContain("maxSkillsLoadedPerSource=200");
+              expect(output).toContain("skills workshop list --agent unit --json");
+            }
+          }
+        },
+      );
+      await closeSkillsWatchers(true);
+    }
+  });
+
   it("P1: resolves every precedence tier through the loader and prompt snapshot", async () => {
     const home = tempDirs.make("workshop-precedence-");
     await withEnvAsync(
