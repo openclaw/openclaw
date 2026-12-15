@@ -16,6 +16,7 @@ import {
   shouldRefreshBuildStampForRestoredArtifacts,
   updateWatchBuildDetection,
   writeBuildAndRuntimePostBuildStamps,
+  writeSnapshot,
 } from "../../scripts/check-gateway-watch-regression.mts";
 import {
   BUILD_STAMP_FILE,
@@ -192,6 +193,88 @@ function expectExit(
     readyBeforeWindow: ready,
   });
 }
+
+it.each([false, true])(
+  "collects snapshot paths and stats once with missing runtime=%s",
+  (missingRuntime) => {
+    const root = tempDirs.make("openclaw-watch-snapshot-");
+    fs.mkdirSync(path.join(root, "dist/nested/deep"), { recursive: true });
+    fs.writeFileSync(path.join(root, "dist/root.txt"), "hello");
+    fs.writeFileSync(path.join(root, "dist/nested/a.bin"), Buffer.alloc(3));
+    fs.writeFileSync(path.join(root, "dist/nested/deep/b.txt"), "hi");
+    if (!missingRuntime) {
+      fs.mkdirSync(path.join(root, "dist-runtime"));
+      fs.writeFileSync(path.join(root, "dist-runtime/runtime.js"), "run");
+    }
+    vi.spyOn(process, "cwd").mockReturnValue(root);
+    const reads = vi.spyOn(fs, "readdirSync");
+    const output = path.join(root, "evidence");
+    const result = writeSnapshot(output);
+    expect(result.dist).toEqual({
+      exists: true,
+      files: 3,
+      directories: 3,
+      symlinks: 0,
+      entries: 6,
+      apparentBytes: 10,
+    });
+    expect(result.distRuntime).toEqual(
+      missingRuntime
+        ? { exists: false, files: 0, directories: 0, symlinks: 0, entries: 0, apparentBytes: 0 }
+        : { exists: true, files: 1, directories: 1, symlinks: 0, entries: 2, apparentBytes: 3 },
+    );
+    expect(fs.readFileSync(path.join(output, "paths.txt"), "utf8")).toBe(
+      [
+        "dist",
+        "dist/nested",
+        "dist/nested/a.bin",
+        "dist/nested/deep",
+        "dist/nested/deep/b.txt",
+        "dist/root.txt",
+        ...(missingRuntime
+          ? ["dist-runtime (missing)"]
+          : ["dist-runtime", "dist-runtime/runtime.js"]),
+        "",
+      ].join("\n"),
+    );
+    expect(JSON.parse(fs.readFileSync(path.join(output, "snapshot.json"), "utf8"))).toEqual(result);
+    expect(reads).toHaveBeenCalledTimes(missingRuntime ? 3 : 4);
+  },
+);
+
+it.skipIf(process.platform === "win32").each([false, true])(
+  "preserves snapshot symlinks with root symlink=%s",
+  (rootSymlink) => {
+    const root = tempDirs.make("openclaw-watch-symlinks-");
+    const source = path.join(root, rootSymlink ? "target" : "dist");
+    fs.mkdirSync(path.join(source, "sub"), { recursive: true });
+    fs.writeFileSync(path.join(source, "file.txt"), "hi");
+    fs.writeFileSync(path.join(source, "sub/file.txt"), "run");
+    fs.symlinkSync("sub", path.join(source, "alias"));
+    fs.symlinkSync("missing", path.join(source, "broken"));
+    if (rootSymlink) fs.symlinkSync(source, path.join(root, "dist"));
+    vi.spyOn(process, "cwd").mockReturnValue(root);
+    const output = path.join(root, "evidence");
+    const result = writeSnapshot(output);
+    expect(result.dist).toEqual(
+      rootSymlink
+        ? { exists: true, files: 0, directories: 0, symlinks: 1, entries: 1, apparentBytes: 0 }
+        : { exists: true, files: 2, directories: 2, symlinks: 2, entries: 6, apparentBytes: 5 },
+    );
+    expect(fs.readFileSync(path.join(output, "paths.txt"), "utf8")).toBe(
+      [
+        "dist",
+        "dist/alias",
+        "dist/broken",
+        "dist/file.txt",
+        "dist/sub",
+        "dist/sub/file.txt",
+        "dist-runtime (missing)",
+        "",
+      ].join("\n"),
+    );
+  },
+);
 
 it("routes numeric flags through strict non-negative parsing", () => {
   expect(parseArgs(["--window-ms", "0"])).toMatchObject({ windowMs: 0 });

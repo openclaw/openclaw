@@ -239,40 +239,6 @@ function normalizePath(filePath: string): string {
   return filePath.replaceAll("\\", "/");
 }
 
-function listTreeEntries(rootName: string): string[] {
-  const rootPath = path.join(process.cwd(), rootName);
-  if (!fs.existsSync(rootPath)) {
-    return [`${rootName} (missing)`];
-  }
-
-  const entries = [rootName];
-  const queue = [rootPath];
-  while (queue.length > 0) {
-    const current = queue.pop();
-    if (!current) {
-      continue;
-    }
-    let dirents;
-    try {
-      dirents = fs.readdirSync(current, { withFileTypes: true });
-    } catch (error) {
-      if (error && typeof error === "object" && "code" in error && error.code === "ENOENT") {
-        continue;
-      }
-      throw error;
-    }
-    for (const dirent of dirents) {
-      const fullPath = path.join(current, dirent.name);
-      const relativePath = normalizePath(path.relative(process.cwd(), fullPath));
-      entries.push(relativePath);
-      if (dirent.isDirectory()) {
-        queue.push(fullPath);
-      }
-    }
-  }
-  return entries.toSorted((a, b) => a.localeCompare(b));
-}
-
 function humanBytes(bytes: number): string {
   if (bytes < 1024) {
     return `${bytes}B`;
@@ -286,9 +252,10 @@ function humanBytes(bytes: number): string {
   return `${(bytes / (1024 * 1024 * 1024)).toFixed(1)}G`;
 }
 
-function snapshotTree(rootName: string): TreeSnapshot {
-  const rootPath = path.join(process.cwd(), rootName);
-  const stats = {
+function snapshotTree(rootName: string): { paths: string[]; stats: TreeSnapshot } {
+  const cwd = process.cwd();
+  const rootPath = path.join(cwd, rootName);
+  const stats: TreeSnapshot = {
     exists: fs.existsSync(rootPath),
     files: 0,
     directories: 0,
@@ -296,53 +263,61 @@ function snapshotTree(rootName: string): TreeSnapshot {
     entries: 0,
     apparentBytes: 0,
   };
-
   if (!stats.exists) {
-    return stats;
+    return { paths: [`${rootName} (missing)`], stats };
   }
 
-  const queue = [rootPath];
+  const paths = [rootName];
+  const queue = [{ filePath: rootPath, collectStats: true }];
   while (queue.length > 0) {
     const current = queue.pop();
     if (!current) {
       continue;
     }
-    const currentStats = lstatIfExists(current);
-    if (!currentStats) {
-      continue;
-    }
-    stats.entries += 1;
-    if (currentStats.isDirectory()) {
-      stats.directories += 1;
-      for (const dirent of fs.readdirSync(current, { withFileTypes: true })) {
-        queue.push(path.join(current, dirent.name));
+    let collectChildStats = current.collectStats;
+    if (current.collectStats) {
+      const currentStats = lstatIfExists(current.filePath);
+      if (!currentStats) {
+        continue;
       }
-      continue;
+      stats.entries += 1;
+      if (currentStats.isDirectory()) {
+        stats.directories += 1;
+      } else if (currentStats.isSymbolicLink()) {
+        stats.symlinks += 1;
+        collectChildStats = false;
+      } else if (currentStats.isFile()) {
+        stats.files += 1;
+        stats.apparentBytes += currentStats.size;
+      }
+      if (current.filePath !== rootPath && !currentStats.isDirectory()) {
+        continue;
+      }
     }
-    if (currentStats.isSymbolicLink()) {
-      stats.symlinks += 1;
-      continue;
-    }
-    if (currentStats.isFile()) {
-      stats.files += 1;
-      stats.apparentBytes += currentStats.size;
+    for (const dirent of fs.readdirSync(current.filePath, { withFileTypes: true })) {
+      const filePath = path.join(current.filePath, dirent.name);
+      paths.push(normalizePath(path.relative(cwd, filePath)));
+      if (collectChildStats || dirent.isDirectory()) {
+        queue.push({ filePath, collectStats: collectChildStats });
+      }
     }
   }
-
-  return stats;
+  return { paths: paths.toSorted((a, b) => a.localeCompare(b)), stats };
 }
 
-function writeSnapshot(snapshotDir: string): {
+export function writeSnapshot(snapshotDir: string): {
   generatedAt: string;
   dist: TreeSnapshot;
   distRuntime: TreeSnapshot;
 } {
   fs.mkdirSync(snapshotDir, { recursive: true });
-  const pathEntries = [...listTreeEntries("dist"), ...listTreeEntries("dist-runtime")];
+  const distInventory = snapshotTree("dist");
+  const runtimeInventory = snapshotTree("dist-runtime");
+  const pathEntries = [...distInventory.paths, ...runtimeInventory.paths];
   fs.writeFileSync(path.join(snapshotDir, "paths.txt"), `${pathEntries.join("\n")}\n`, "utf8");
 
-  const dist = snapshotTree("dist");
-  const distRuntime = snapshotTree("dist-runtime");
+  const dist = distInventory.stats;
+  const distRuntime = runtimeInventory.stats;
   const snapshot = {
     generatedAt: new Date().toISOString(),
     dist,
