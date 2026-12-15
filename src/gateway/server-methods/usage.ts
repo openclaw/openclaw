@@ -292,9 +292,16 @@ export const usageHandlers: GatewayRequestHandlers = {
         creatorKey,
         projection: p.projection === "overview" ? "overview" : "detail",
         includeAllContext,
-        ...(sqlOverview ? { summedPage: JSON.stringify(sqlOverview) } : {}),
+        ...(sqlOverview
+          ? {
+              summedPage: JSON.stringify(sqlOverview),
+              page: { offset: Math.max(0, p.offset ?? 0), limit },
+            }
+          : {}),
         ...(visibilityIdentity ? { visibilityIdentity } : {}),
-        load: async () => {
+        shareRead: sessionCap === undefined || visibilityIdentity !== undefined,
+        load: async (sharedBudget) => {
+          const readBudget = sharedBudget ?? budget;
           const now = Date.now();
           const loadedSessionRevision = readSessionRowChangeRevision();
           const pickedCreator = creatorKey === undefined ? undefined : safeParseJson(creatorKey);
@@ -307,7 +314,7 @@ export const usageHandlers: GatewayRequestHandlers = {
                 )
               : creatorKey && [creatorKey];
           const summedAgents = sqlOverview
-            ? await budget.read(
+            ? await readBudget.read(
                 async () =>
                   loadUsageOverviewSqlAgents({
                     config,
@@ -352,7 +359,7 @@ export const usageHandlers: GatewayRequestHandlers = {
                 keeps: (agentId, key) =>
                   selectedKeys.has(key) || pageRows.has(usageOverviewRowKey({ agentId, key })),
               })
-            : await budget.read(
+            : await readBudget.read(
                 () =>
                   selectUsageSessions({
                     config,
@@ -384,7 +391,7 @@ export const usageHandlers: GatewayRequestHandlers = {
           }
 
           if (includeAllContext) {
-            await budget.read(
+            await readBudget.read(
               () => loadUsageSessionContext(mergedEntries, visibilityFilter),
               () => undefined,
             );
@@ -392,7 +399,7 @@ export const usageHandlers: GatewayRequestHandlers = {
           const sessions: SessionUsageEntry[] = [];
           const summaryParams = {
             entries: mergedEntries,
-            read: budget.read,
+            read: readBudget.read,
             config,
             startMs,
             endMs,
@@ -478,7 +485,7 @@ export const usageHandlers: GatewayRequestHandlers = {
           }
 
           if (overviewSummaries && !summarizing && !summed) {
-            await budget.read(
+            await readBudget.read(
               () =>
                 prepareUsageOverviewUsage({
                   usage: overviewSummaries.usage,
@@ -492,7 +499,7 @@ export const usageHandlers: GatewayRequestHandlers = {
           return {
             updatedAt: now,
             sessions,
-            cacheStatus: budget.exhausted()
+            cacheStatus: readBudget.exhausted()
               ? {
                   cachedFiles: 0,
                   pendingFiles: 0,
@@ -501,8 +508,8 @@ export const usageHandlers: GatewayRequestHandlers = {
                   status: "partial" as const,
                 }
               : cacheStatus,
-            ...(budget.exhausted()
-              ? { partial: { reason: "time-budget" as const, message: budget.hint } }
+            ...(readBudget.exhausted()
+              ? { partial: { reason: "time-budget" as const, message: readBudget.hint } }
               : summarizing
                 ? { partial: summarizing }
                 : {}),
