@@ -1,5 +1,4 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
-import type { Compilable } from "kysely";
 import type {
   SessionTranscriptSourceCursor,
   SessionTranscriptSourcePageOptions,
@@ -45,8 +44,6 @@ export function readSessionTranscriptSourcePageFromProjection(
     throw new Error("Archive source cursors require the archive reader");
   }
   const db = getActiveTranscriptKysely(projection.database);
-  const takeFirst = <Row>(query: Compilable<Row>) =>
-    executeSqliteQueryTakeFirstSync(projection.database.db, query);
   const sessionId = projection.resolved.sessionId;
   const window = resolveTranscriptBoundaryWindow(projection);
   const activeEventCount =
@@ -89,7 +86,8 @@ export function readSessionTranscriptSourcePageFromProjection(
     selectedIds.length > 0 &&
     selectedIds.length <= SOURCE_PAGE_MAX_MESSAGES
   ) {
-    const uncovered = takeFirst(
+    const uncovered = executeSqliteQueryTakeFirstSync(
+      projection.database.db,
       db
         .selectFrom("transcript_events as event")
         .select("event.seq")
@@ -139,37 +137,6 @@ export function readSessionTranscriptSourcePageFromProjection(
   const activeEvents: SessionTranscriptMessageEvent[] = [];
   const offPathEvents: SessionTranscriptMessageEvent[] = [];
   let contiguousActiveRange: { min: number; max: number } | null | undefined;
-  const readContiguousActiveRange = () => {
-    if (contiguousActiveRange !== undefined) {
-      return contiguousActiveRange;
-    }
-    if (
-      snapshot.activeEventCount <= 0 ||
-      snapshot.activeEventCount !== projection.state.activeEventCount
-    ) {
-      contiguousActiveRange = null;
-      return null;
-    }
-    const minRow = takeFirst(
-      db
-        .selectFrom("session_transcript_active_events")
-        .select((eb) => eb.fn.min<number | null>("event_seq").as("seq"))
-        .where("session_id", "=", sessionId),
-    );
-    const maxRow = takeFirst(
-      db
-        .selectFrom("session_transcript_active_events")
-        .select((eb) => eb.fn.max<number | null>("event_seq").as("seq"))
-        .where("session_id", "=", sessionId),
-    );
-    const min = normalizeSqliteNumber(minRow?.seq ?? null);
-    const max = normalizeSqliteNumber(maxRow?.seq ?? null);
-    contiguousActiveRange =
-      min !== undefined && max !== undefined && max - min + 1 === snapshot.activeEventCount
-        ? { min, max }
-        : null;
-    return contiguousActiveRange;
-  };
   let consumed = 0;
   let bytes = 0;
   while (cursor && consumed < SOURCE_PAGE_MAX_MESSAGES) {
@@ -207,9 +174,42 @@ export function readSessionTranscriptSourcePageFromProjection(
             .where("position", "<", snapshot.activeEventCount)
             .orderBy("position", "asc")
       ).limit(remaining);
+    if (
+      kind === "off-path" &&
+      !(matchedSeqs && matchedSeqs.length > 0) &&
+      contiguousActiveRange === undefined
+    ) {
+      if (
+        snapshot.activeEventCount <= 0 ||
+        snapshot.activeEventCount !== projection.state.activeEventCount
+      ) {
+        contiguousActiveRange = null;
+      } else {
+        const minRow = executeSqliteQueryTakeFirstSync(
+          projection.database.db,
+          db
+            .selectFrom("session_transcript_active_events")
+            .select((eb) => eb.fn.min<number | null>("event_seq").as("seq"))
+            .where("session_id", "=", sessionId),
+        );
+        const maxRow = executeSqliteQueryTakeFirstSync(
+          projection.database.db,
+          db
+            .selectFrom("session_transcript_active_events")
+            .select((eb) => eb.fn.max<number | null>("event_seq").as("seq"))
+            .where("session_id", "=", sessionId),
+        );
+        const min = normalizeSqliteNumber(minRow?.seq ?? null);
+        const max = normalizeSqliteNumber(maxRow?.seq ?? null);
+        contiguousActiveRange =
+          min !== undefined && max !== undefined && max - min + 1 === snapshot.activeEventCount
+            ? { min, max }
+            : null;
+      }
+    }
     const contiguousActive =
       kind === "off-path" && !(matchedSeqs && matchedSeqs.length > 0)
-        ? readContiguousActiveRange()
+        ? (contiguousActiveRange ?? null)
         : null;
     const offPathExhausted =
       contiguousActive !== null &&
