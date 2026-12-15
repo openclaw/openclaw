@@ -155,8 +155,10 @@ inherits that snapshot; later rebindings cannot import newer host-only records.
 Writes and deletions are then tracked independently of Gateway-local files.
 
 The provenance owner retains admitted resource IDs in its bounded SQLite state.
-`listAgentWorkspaceMemoryResourceIds()` admits current declarations and returns
-the retained IDs, including resources no workspace currently selects. Providers
+`listAgentWorkspaceMemoryResourceIds()` returns current and retained IDs without
+admitting new resources, including resources no workspace currently selects. The
+registered file capabilities admit an explicit resource before access; providers
+can await `admitAgentWorkspaceMemoryResource(id)` during startup. Providers
 may use their own ID format to recognize formerly selected resources after a
 Gateway restart. These IDs grant no file, node, or workspace-read access. An
 inventory-capacity failure stops a new resource's mutation before file effects.

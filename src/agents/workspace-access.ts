@@ -74,6 +74,7 @@ type WorkspaceBinding = {
   active: boolean;
   declaration?: true;
   memoryResource: AgentWorkspaceMemoryResourceV1;
+  memoryIdentityDeclared: boolean;
 };
 type WorkspaceMemoryResource = {
   id: string;
@@ -143,7 +144,8 @@ function resolveMemoryResource(key: string, resource?: AgentWorkspaceMemoryResou
 function createMemoryBinding(
   key: string,
   resource: AgentWorkspaceMemoryResourceV1,
-): Pick<WorkspaceBinding, "memoryResource"> {
+  memoryIdentityDeclared: boolean,
+): Pick<WorkspaceBinding, "memoryResource" | "memoryIdentityDeclared"> {
   const activeRoots = [...bindings].flatMap(([workspace, binding]) =>
     workspace !== key &&
     binding.active &&
@@ -170,7 +172,7 @@ function createMemoryBinding(
   retained.workspaceDir = key;
   retained.revision++;
   memoryResources.set(resource.id, retained);
-  return { memoryResource: resource };
+  return { memoryResource: resource, memoryIdentityDeclared };
 }
 
 function prepareMemoryResource(resource: WorkspaceMemoryResource): Promise<void> {
@@ -212,6 +214,7 @@ export function declareAgentWorkspaceAccess(
       ...createMemoryBinding(
         key,
         resolveMemoryResource(key, typeof resource === "number" ? undefined : resource),
+        resource !== undefined && typeof resource !== "number",
       ),
     };
     bindings.set(key, binding);
@@ -255,9 +258,15 @@ export async function prepareAgentWorkspaceMemoryResourceIdentity(
 }
 
 export async function listAgentWorkspaceMemoryResourceIds(): Promise<string[]> {
-  await prepareMemoryResources(new Set(memoryResources.keys()));
+  const declared = [...memoryResources.keys()];
   const owner = await import("../memory/memory-artifact-provenance-store.js");
-  return owner.listMemoryArtifactResourceIdentities();
+  return [...new Set([...declared, ...(await owner.listMemoryArtifactResourceIdentities())])];
+}
+
+export async function admitAgentWorkspaceMemoryResource(resourceId: string): Promise<void> {
+  if (!(await prepareAgentWorkspaceMemoryResourceIdentity(resourceId))) {
+    throw new WorkspaceAccessUnavailableError("Workspace memory resource is not declared");
+  }
 }
 
 export async function prepareAgentWorkspaceMemoryResourceById(
@@ -322,7 +331,12 @@ export function registerAgentWorkspaceAccess(
   if (bindings.get(key)?.active) {
     throw new Error(`Workspace access is already registered: ${key}`);
   }
-  const binding: WorkspaceBinding = { active: true, ...createMemoryBinding(key, memoryResource) };
+  const memoryIdentityDeclared =
+    access.memoryResource !== undefined || declared?.memoryIdentityDeclared === true;
+  const binding: WorkspaceBinding = {
+    active: true,
+    ...createMemoryBinding(key, memoryResource, memoryIdentityDeclared),
+  };
   const lifetime = new AbortController();
   const assertCurrent = () => assertBindingCurrent(key, binding);
   const guardCall =
@@ -336,22 +350,31 @@ export function registerAgentWorkspaceAccess(
       assertActive();
       return result;
     };
+  const guardFileCall = <Args extends unknown[], Result>(
+    call: (...args: Args) => Promise<Result>,
+    assertActive = assertCurrent,
+  ) =>
+    guardCall(async (...args: Args) => {
+      if (memoryIdentityDeclared) await admitAgentWorkspaceMemoryResource(memoryResource.id);
+      assertActive();
+      return call(...args);
+    }, assertActive);
   const bridge: AgentWorkspaceAccess["bridge"] = {
-    readFile: guardCall((params) => access.bridge.readFile(params)),
-    writeFile: guardCall((params) => access.bridge.writeFile(params)),
-    stat: guardCall((params) => access.bridge.stat(params)),
+    readFile: guardFileCall((params) => access.bridge.readFile(params)),
+    writeFile: guardFileCall((params) => access.bridge.writeFile(params)),
+    stat: guardFileCall((params) => access.bridge.stat(params)),
   };
   const createFileExclusive = access.bridge.createFileExclusive?.bind(access.bridge);
   if (createFileExclusive) {
-    bridge.createFileExclusive = guardCall(createFileExclusive);
+    bridge.createFileExclusive = guardFileCall(createFileExclusive);
   }
   const readFileWithSource = access.bridge.readFileWithSource?.bind(access.bridge);
   if (readFileWithSource) {
-    bridge.readFileWithSource = guardCall(readFileWithSource);
+    bridge.readFileWithSource = guardFileCall(readFileWithSource);
   }
   const readDirectory = access.bridge.readDirectory?.bind(access.bridge);
   if (readDirectory) {
-    bridge.readDirectory = guardCall(readDirectory);
+    bridge.readDirectory = guardFileCall(readDirectory);
   }
   const boundAccess: AgentWorkspaceAccess = {
     memoryResource: Object.freeze({ ...memoryResource }),
@@ -373,7 +396,7 @@ export function registerAgentWorkspaceAccess(
     };
     const guardMemoryCall = <Args extends unknown[], Result>(
       call: (...args: Args) => Promise<Result>,
-    ) => guardCall(call, assertMemoryCurrent);
+    ) => guardFileCall(call, assertMemoryCurrent);
     const maintenance = memoryFiles.maintenance;
     boundAccess.memoryFiles = Object.freeze<MemoryWorkspaceFiles>({
       assertCurrent: assertMemoryCurrent,
@@ -387,6 +410,9 @@ export function registerAgentWorkspaceAccess(
               rename: guardMemoryCall(maintenance.rename.bind(maintenance)),
               resolveWritePath: guardMemoryCall(maintenance.resolveWritePath.bind(maintenance)),
               async commitContent(params) {
+                assertMemoryCurrent();
+                if (memoryIdentityDeclared)
+                  await admitAgentWorkspaceMemoryResource(memoryResource.id);
                 assertMemoryCurrent();
                 await maintenance.commitContent(params);
                 try {
@@ -415,6 +441,8 @@ export function registerAgentWorkspaceAccess(
       readForIndexing: guardMemoryCall((filePath) => memoryFiles.readForIndexing(filePath)),
       buildMultimodalChunk: guardMemoryCall((entry) => memoryFiles.buildMultimodalChunk(entry)),
       async watch(request, onChange, signal) {
+        assertMemoryCurrent();
+        if (memoryIdentityDeclared) await admitAgentWorkspaceMemoryResource(memoryResource.id);
         assertMemoryCurrent();
         const active = AbortSignal.any([signal, lifetime.signal]);
         active.throwIfAborted();

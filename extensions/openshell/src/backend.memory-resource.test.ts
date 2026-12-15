@@ -1,5 +1,6 @@
 import path from "node:path";
 import {
+  admitAgentWorkspaceMemoryResource,
   declareAgentWorkspaceAccess,
   listAgentWorkspaceMemoryResourceIds,
 } from "openclaw/plugin-sdk/agent-workspace-runtime";
@@ -89,7 +90,7 @@ it("identifies current and retained canonical workspaces on the selected node", 
         },
         pluginConfig: resolveOpenShellPluginConfig({
           mode: "remote",
-          worker: createWorkerFixture({ agentId: "main", remoteRoot: "/agent/canonical" }),
+          worker: createWorkerFixture(),
         }),
       });
       const backend = (await factory({
@@ -103,7 +104,16 @@ it("identifies current and retained canonical workspaces on the selected node", 
       const callsBefore = sandboxMocks.runSshSandboxCommand.mock.calls.length;
       expect(await resolve("/agent/canonical/src/main.ts")).toBeUndefined();
       expect(sandboxMocks.runSshSandboxCommand.mock.calls.length).toBe(callsBefore);
+      workspaces.foreign = { nodeId: "c".repeat(64), remoteRoot: "/agent/foreign" };
       expect(await resolve("/sandbox/MEMORY.md")).toBeUndefined();
+      expect(
+        sandboxMocks.runSshSandboxCommand.mock.calls.some(
+          ([params]) =>
+            params.remoteCommand.includes("readlink -n -f --") &&
+            params.remoteCommand.includes("/agent/foreign"),
+        ),
+      ).toBe(false);
+      delete workspaces.foreign;
       expect(await resolve("/agent/canonical/MEMORY.md")).toEqual({
         version: 1,
         id: JSON.stringify(["node", nodeId, "/agent/canonical"]),
@@ -144,6 +154,7 @@ it("identifies current and retained canonical workspaces on the selected node", 
       const formerId = JSON.stringify(["node", nodeId, formerRoot]);
       retainedRoots.push(formerRoot);
       declareAgentWorkspaceAccess(path.join(workspace.dir, "former"), { version: 1, id: formerId });
+      await admitAgentWorkspaceMemoryResource(formerId);
       expect(await listAgentWorkspaceMemoryResourceIds()).toContain(formerId);
       expect(await resolve(`${formerRoot}/MEMORY.md`)).toEqual({
         version: 1,

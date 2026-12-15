@@ -18,7 +18,10 @@ import {
   withMemoryWriteProvenance,
 } from "./memory-write-provenance.js";
 import { withGatewayToolCallerIdentity } from "./tools/gateway-caller-context.js";
-import { registerAgentWorkspaceAccess } from "./workspace-access.js";
+import {
+  listAgentWorkspaceMemoryResourceIds,
+  registerAgentWorkspaceAccess,
+} from "./workspace-access.js";
 
 afterEach(() => resetPluginStateStoreForTests());
 
@@ -69,6 +72,7 @@ it("refuses a new canonical mutation when the resource inventory is full", async
       ).rejects.toThrow();
       expect(commit).not.toHaveBeenCalled();
       expect(await fs.readFile(target, "utf8")).toBe("owner note");
+      expect(await listAgentWorkspaceMemoryResourceIds()).toContain("capacity:0");
     } finally {
       release();
     }

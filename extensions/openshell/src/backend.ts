@@ -280,8 +280,7 @@ class OpenShellSandboxBackendImpl {
 
   private async resolveMemoryResource(remotePath: string, signal?: AbortSignal) {
     const worker = this.params.execContext.config.worker;
-    const workspace = worker?.agentWorkspace;
-    if (!worker || !workspace) {
+    if (!worker) {
       return undefined;
     }
     const segments = remotePath.split("/");
@@ -294,13 +293,6 @@ class OpenShellSandboxBackendImpl {
     const fileTransfer = asOptionalRecord(
       this.params.config.plugins?.entries?.["file-transfer"]?.config,
     );
-    const candidates: Array<{
-      nodeId: string;
-      configuredRoot: string;
-      canonicalRoot?: string;
-      relativePath: string;
-    }> = [];
-    const roots = new Map<string, string | undefined>();
     const retained = (await listAgentWorkspaceMemoryResourceIds()).flatMap((id) => {
       const parsed: unknown = safeParseJson(id);
       return Array.isArray(parsed) &&
@@ -311,39 +303,18 @@ class OpenShellSandboxBackendImpl {
         ? [{ nodeId: parsed[1], remoteRoot: parsed[2] }]
         : [];
     });
-    for (const value of [
+    const configured = [
       ...Object.values(asOptionalRecord(fileTransfer?.workspaces) ?? {}),
       ...retained,
-    ]) {
-      const configured = asOptionalRecord(value);
-      if (
-        typeof configured?.remoteRoot !== "string" ||
-        !path.posix.isAbsolute(configured.remoteRoot) ||
-        typeof configured.nodeId !== "string"
-      )
-        continue;
-      const configuredRoot = path.posix.resolve(configured.remoteRoot);
-      if (!roots.has(configuredRoot)) {
-        const resolved = await this.runRemoteShellScript({
-          script: 'exec readlink -n -f -- "$1"',
-          args: [configuredRoot],
-          allowFailure: true,
-          signal,
-        });
-        const canonicalRoot = resolved.stdout.toString("utf8");
-        roots.set(
-          configuredRoot,
-          resolved.code === 0 && path.posix.isAbsolute(canonicalRoot) ? canonicalRoot : undefined,
-        );
-      }
-      const canonicalRoot = roots.get(configuredRoot);
-      const relativePath = normalizeMemoryArtifactRelativePath(
-        path.posix.relative(canonicalRoot ?? configuredRoot, remotePath),
-      );
-      if (relativePath)
-        candidates.push({ nodeId: configured.nodeId, configuredRoot, canonicalRoot, relativePath });
-    }
-    if (candidates.length === 0) return undefined;
+    ].flatMap((value) => {
+      const entry = asOptionalRecord(value);
+      return typeof entry?.remoteRoot === "string" &&
+        path.posix.isAbsolute(entry.remoteRoot) &&
+        typeof entry.nodeId === "string"
+        ? [{ nodeId: entry.nodeId, root: path.posix.resolve(entry.remoteRoot) }]
+        : [];
+    });
+    if (configured.length === 0) return undefined;
     const result = await this.runRemoteShellScript({
       script: 'exec env "$1" "$2" "$3" node identity --json',
       args: [
@@ -363,18 +334,33 @@ class OpenShellSandboxBackendImpl {
       throw new Error("Could not identify the OpenShell canonical workspace node");
     }
     const matches = new Map<string, { version: 1; id: string; relativePath: string }>();
-    for (const candidate of candidates) {
-      if (candidate.nodeId !== identity.deviceId) continue;
-      if (!candidate.canonicalRoot)
-        throw new Error("Could not resolve the OpenShell canonical workspace root");
-      if (candidate.canonicalRoot !== candidate.configuredRoot) {
+    const roots = new Set(
+      configured.filter((entry) => entry.nodeId === identity.deviceId).map((entry) => entry.root),
+    );
+    for (const configuredRoot of roots) {
+      const resolved = await this.runRemoteShellScript({
+        script: 'exec readlink -n -f -- "$1"',
+        args: [configuredRoot],
+        allowFailure: true,
+        signal,
+      });
+      const canonicalRoot = resolved.stdout.toString("utf8");
+      if (resolved.code !== 0 || !path.posix.isAbsolute(canonicalRoot)) {
+        if (normalizeMemoryArtifactRelativePath(path.posix.relative(configuredRoot, remotePath)))
+          throw new Error("Could not resolve the OpenShell canonical workspace root");
+        continue;
+      }
+      const relativePath = normalizeMemoryArtifactRelativePath(
+        path.posix.relative(canonicalRoot, remotePath),
+      );
+      if (!relativePath) continue;
+      if (canonicalRoot !== configuredRoot) {
         throw new Error(
-          "File Transfer canonical workspace must use its resolved root: " +
-            candidate.canonicalRoot,
+          "File Transfer canonical workspace must use its resolved root: " + canonicalRoot,
         );
       }
-      const id = JSON.stringify(["node", identity.deviceId, candidate.canonicalRoot]);
-      matches.set(id, { version: 1, id, relativePath: candidate.relativePath });
+      const id = JSON.stringify(["node", identity.deviceId, canonicalRoot]);
+      matches.set(id, { version: 1, id, relativePath });
     }
     if (matches.size > 1)
       throw new Error("OpenShell memory mutation overlaps multiple canonical workspaces");
