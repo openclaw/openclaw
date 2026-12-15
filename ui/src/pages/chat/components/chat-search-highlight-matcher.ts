@@ -113,6 +113,7 @@ function readBlock(
   let hasMath = false;
   let previousMath: ReturnType<typeof getRenderedMarkdownMathSource>;
   let afterRoot = false;
+  let scriptLayer: HTMLElement | undefined;
   let cells: BlockText["cells"];
   let block: Element | null | undefined;
   const append = (text: string) => {
@@ -126,6 +127,13 @@ function readBlock(
   );
   while (walker.nextNode()) {
     const node = walker.currentNode;
+    if (scriptLayer && !scriptLayer.contains(node)) {
+      if (scriptLayer.closest(".msupsub")?.contains(node)) {
+        continue;
+      }
+      append(" ");
+      scriptLayer = undefined;
+    }
     let target: SearchTarget;
     let text: string;
     const math = getRenderedMarkdownMathSource(node);
@@ -162,13 +170,18 @@ function readBlock(
     } else if (node instanceof HTMLElement && node.parentElement?.matches(ROOT_LIST)) {
       afterRoot = true;
       continue;
+    } else if (
+      node instanceof HTMLElement &&
+      node.matches(".msupsub > .vlist-t > .vlist-r:first-child > .vlist > :only-child")
+    ) {
+      scriptLayer = node;
+      append(" ");
+      continue;
     } else {
       append(
         node instanceof Element && node.localName === "br"
           ? "\n"
-          : node instanceof HTMLElement &&
-              (node.classList.contains("mspace") ||
-                node.matches(".msupsub > .vlist-t > .vlist-r:first-child > .vlist > :only-child"))
+          : node instanceof HTMLElement && node.classList.contains("mspace")
             ? " "
             : IMAGE_BARRIER,
       );

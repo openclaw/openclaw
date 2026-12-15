@@ -322,17 +322,18 @@ describe("Control UI lazy LaTeX rendering", () => {
     expect(signInView).toEqual([true, true]);
   });
 
-  it("reveals a base and its single script without selecting the whole equation", async () => {
-    for (const content of [String.raw`\(x^2+\text{suffix}\)`, String.raw`\(x_2+\text{suffix}\)`]) {
+  it("reveals a phrase across a single script without selecting the whole equation", async () => {
+    for (const content of [String.raw`\(x^2y+z\)`, String.raw`\(x_2y+z\)`]) {
       const host = mount(content);
       await typeset(host);
-      const search = compileTranscriptSearch("x 2");
+      const search = compileTranscriptSearch("x 2 y");
       expect(search.matches!({ role: "assistant", content })).toBe(true);
       const matcher = search.highlightMatcher!;
-      expect(matcher.firstMatch(host)?.range.toString()).toBe("x2");
+      expect(matcher.firstMatch(host)?.range.toString().replaceAll("\u200b", "")).toBe("x2y");
       expect(matcher.matchBlock(host).nodes.map(({ node }) => node.textContent)).toEqual([
         "x",
         "2",
+        "y",
       ]);
     }
   });
