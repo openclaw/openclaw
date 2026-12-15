@@ -31,7 +31,7 @@ export async function finalizeRestartUpdateRun(
   const updateRunId = payload.stats?.runId;
   let updateRun = updateRunId ? await getUpdateRun(updateRunId, options) : undefined;
   if (updateRun?.status === "running") {
-    if (!updateRun.origin.sessionKey && payload.sessionKey) {
+    if (updateRun.trigger === "chat" && !updateRun.origin.sessionKey && payload.sessionKey) {
       updateRun = await recordUpdateRunPhase(
         updateRun.runId,
         updateRun.phase,

@@ -2190,15 +2190,14 @@ Managed systemd or launchd updates can stop the Gateway before an intermediate
 notice is delivered. The complete four-message sequence is not guaranteed for
 those installations; the durable run report remains available after reconnect.
 
-Updates started from the Control UI or the desktop and mobile apps do not add
-progress or result messages to the conversation. This includes `/update`, agent
-requests, and updates started from Settings. Open Settings → Updates for the
-full report, including failures. The Control UI and desktop apps also show a
-notification that reconnects to the same run after a Gateway restart.
+If you send `/update` in chat or ask an agent there to update OpenClaw, the
+Gateway sends notices only to the requesting conversation. This also works on
+mobile clients that do not have an Updates screen.
 
-Other runs with an internal origin session receive these notices in that session’s
-transcript. Passing only `sessionKey` is enough; the caller does not need to
-supply `deliveryContext`.
+Starting an update from Settings or a terminal does not post to any chat,
+even if a conversation is open. Follow the result in Settings → Updates or in
+the terminal. A session key alone does not request chat delivery.
+
 Before stopping the managed service, the updater waits for the serving Gateway
 to finish its restart notice attempt. That wait is capped at 10 seconds so a
 stalled notice cannot block activation.

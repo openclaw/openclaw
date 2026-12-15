@@ -666,7 +666,7 @@ describe("scheduleRestartSentinelWake", () => {
     "uses the durable update outcome on boot ($channel, already terminal: $terminal)",
     async ({ terminal, channel }) => {
       const record = createUpdateRun({
-        trigger: "api",
+        trigger: "chat",
         before: { version: "2026.9.1" },
         target: { version: resolveRuntimeServiceVersion() },
       });
@@ -771,13 +771,19 @@ describe("scheduleRestartSentinelWake", () => {
     );
     mocks.deliveryContextFromSession.mockImplementation(deliveryRead.deliveryContextFromSession);
     mocks.mergeDeliveryContext.mockImplementation(delivery.mergeDeliveryContext);
-    const updateRun = createUpdateRun({ trigger: "api", origin: { sessionKey } });
+    const updateRun = createUpdateRun({
+      trigger: "chat",
+      origin: {
+        sessionKey,
+        requester: { channel: "webchat" },
+        deliveryContext: { channel: "webchat" },
+      },
+    });
     mocks.readRestartSentinel.mockResolvedValue(
       sentinelFixture({
         kind: "update",
         status: "ok",
         ts: 123,
-        sessionKey,
         stats: { mode: "npm", runId: updateRun.runId },
       }),
     );
@@ -1257,42 +1263,6 @@ describe("scheduleRestartSentinelWake", () => {
     },
   );
 
-  it("preserves an explicit targetless CLI note", async () => {
-    const sessionKey = "agent:ops:main";
-    const entry = { sessionId: "system-note", updatedAt: 1 };
-    const storePath = testState.statePath("agents", "ops", "sessions", "sessions.json");
-    await upsertSessionEntryCore({ agentId: "ops", sessionKey, storePath }, entry);
-    mocks.loadSessionEntryAsync.mockResolvedValue(
-      sessionFixture(sessionKey, entry, { agentId: "ops", storePath }),
-    );
-    const transcript = await vi.importActual<typeof import("../config/sessions/transcript.js")>(
-      "../config/sessions/transcript.js",
-    );
-    mocks.appendAssistantMessageToSessionTranscript.mockImplementation(
-      transcript.appendAssistantMessageToSessionTranscript,
-    );
-    const run = createUpdateRun({ trigger: "cli" });
-    finishUpdateRun(run.runId, { status: "failed" });
-    mocks.readRestartSentinel.mockResolvedValue(
-      sentinelFixture({
-        kind: "update",
-        status: "error",
-        ts: 123,
-        message: "explicit follow-up",
-        stats: { runId: run.runId },
-      }),
-    );
-    await wakeRestartSentinel();
-    expect(mocks.appendAssistantMessageToSessionTranscript).toHaveBeenCalledExactlyOnceWith(
-      expect.objectContaining({
-        sessionKey,
-        text: renderUpdateRunSummary(getUpdateRun(run.runId)!),
-      }),
-    );
-    expect(mocks.enqueueSessionEvent).not.toHaveBeenCalled();
-    expect(getUpdateRun(run.runId)?.verification.noticeDelivered).toBe(true);
-  });
-
   it("consumes an app update after restart without posting the result to its session", async () => {
     const sessionKey = "agent:main:dashboard:update";
     const run = createUpdateRun({
@@ -1317,23 +1287,37 @@ describe("scheduleRestartSentinelWake", () => {
     expect(mocks.clearSentinel).toHaveBeenCalledWith(123, queueContext.environment);
   });
 
-  it("keeps a targetless Control UI update out of the ambient chat", async () => {
-    const run = createUpdateRun({ trigger: "control-ui" });
-    finishUpdateRun(run.runId, { status: "succeeded" });
-    mocks.deliveryContextFromSession.mockReturnValue({ channel: "whatsapp", to: "+15550002" });
-    mocks.readRestartSentinel.mockResolvedValue(
-      sentinelFixture({ kind: "update", status: "ok", ts: 123, stats: { runId: run.runId } }),
-    );
+  it.each(["control-ui", "cli", "api", "campaign"] as const)(
+    "keeps a targetless %s update out of the ambient chat even with a note",
+    async (trigger) => {
+      const run = createUpdateRun({ trigger });
+      if (trigger === "cli" || trigger === "control-ui") {
+        finishUpdateRun(run.runId, { status: "succeeded" });
+      }
+      mocks.deliveryContextFromSession.mockReturnValue({ channel: "whatsapp", to: "+15550002" });
+      mocks.readRestartSentinel.mockResolvedValue(
+        sentinelFixture({
+          kind: "update",
+          status: "ok",
+          ts: 123,
+          ...(trigger === "api" || trigger === "cli" ? { sessionKey: "agent:main:selected" } : {}),
+          message: "Update completed",
+          stats: { runId: run.runId },
+        }),
+      );
 
-    await wakeRestartSentinel();
+      await wakeRestartSentinel();
 
-    expect(mocks.enqueueDeliveryOnce).not.toHaveBeenCalled();
-    expect(sessionDeliveryPublications).toEqual([]);
-    expect(mocks.deliverOutboundPayloads).not.toHaveBeenCalled();
-    expect(mocks.resolveSystemMainSessionTarget).not.toHaveBeenCalled();
-    expect(mocks.clearSentinel).toHaveBeenCalledWith(123, queueContext.environment);
-    expect(getUpdateRun(run.runId)?.verification.noticeDelivered).toBe(false);
-  });
+      expect(mocks.appendAssistantMessageToSessionTranscript).not.toHaveBeenCalled();
+      expect(mocks.enqueueDeliveryOnce).not.toHaveBeenCalled();
+      expect(sessionDeliveryPublications).toEqual([]);
+      expect(mocks.deliverOutboundPayloads).not.toHaveBeenCalled();
+      expect(mocks.resolveSystemMainSessionTarget).not.toHaveBeenCalled();
+      expect(mocks.clearSentinel).toHaveBeenCalledWith(123, queueContext.environment);
+      expect(getUpdateRun(run.runId)?.origin.sessionKey).toBeUndefined();
+      expect(getUpdateRun(run.runId)?.verification.noticeDelivered).toBe(false);
+    },
+  );
 
   it("records targetless non-delivery when system-agent ownership is missing", async () => {
     mocks.resolveSystemMainSessionTarget.mockImplementation(() => {

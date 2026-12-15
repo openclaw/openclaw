@@ -12,6 +12,7 @@ import { logVerbose } from "../../globals.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { renderUpdateRunSummary } from "../../infra/update-run-notice.js";
 import type { UpdateRunRecord } from "../../infra/update-run-record.js";
+import { isInternalMessageChannel } from "../../utils/message-channel.js";
 import { commandReply, defineGatewayControlCommand } from "./command-gates.js";
 import type { CommandHandler } from "./commands-types.js";
 import { resolveReplyOperationRunState } from "./reply-operation-run-state.js";
@@ -20,6 +21,10 @@ export const handleUpdateCommand: CommandHandler = defineGatewayControlCommand(
   "/update",
   async (params) => {
     try {
+      const channel = params.command.channel ?? params.ctx.Provider;
+      if (isInternalMessageChannel(channel)) {
+        await params.opts?.userTurnTranscriptRecorder?.persistApproved();
+      }
       const gatewayOptions = {
         resolveGatewayContext:
           readChannelContextGatewayContextResolver(params.ctx) ?? getInProcessGatewayToolContext,
@@ -31,7 +36,7 @@ export const handleUpdateCommand: CommandHandler = defineGatewayControlCommand(
           sessionKey: params.sessionKey,
           note: "/update",
           requester: {
-            channel: params.command.channel ?? params.ctx.Provider,
+            channel,
             accountId: params.ctx.AccountId,
             senderId: params.command.senderId,
           },

@@ -273,43 +273,70 @@ it("refuses before preparing a release when the Gateway may not replace its proc
 });
 
 it.each([
-  [GATEWAY_CLIENT_IDS.CONTROL_UI, { requester: { channel: INTERNAL_MESSAGE_CHANNEL } }],
-  [GATEWAY_CLIENT_IDS.CONTROL_UI, {}],
-  [GATEWAY_CLIENT_IDS.IOS_APP, { requester: { channel: INTERNAL_MESSAGE_CHANNEL } }],
-  [GATEWAY_CLIENT_IDS.ANDROID_APP, { requester: { channel: INTERNAL_MESSAGE_CHANNEL } }],
-  [GATEWAY_CLIENT_IDS.MACOS_APP, {}],
-  [GATEWAY_CLIENT_IDS.LINUX_APP, {}],
-] as const)(
-  "shows the %s update in the app instead of the conversation: %j",
-  async (id, params) => {
-    const { payload, broadcast } = await invoke(params, {
-      connect: {
-        client: {
-          id,
-          mode:
-            id === GATEWAY_CLIENT_IDS.CONTROL_UI
-              ? GATEWAY_CLIENT_MODES.WEBCHAT
-              : GATEWAY_CLIENT_MODES.UI,
+  GATEWAY_CLIENT_IDS.CONTROL_UI,
+  GATEWAY_CLIENT_IDS.MACOS_APP,
+  GATEWAY_CLIENT_IDS.IOS_APP,
+  GATEWAY_CLIENT_IDS.ANDROID_APP,
+])("keeps a %s chat request in its originating conversation", async (id) => {
+  const sessionKey = "agent:main:dashboard:requesting-chat";
+  const { payload } = await invoke(
+    { sessionKey, requester: { channel: INTERNAL_MESSAGE_CHANNEL } },
+    { connect: { client: { id, mode: GATEWAY_CLIENT_MODES.UI } } },
+  );
+  expect(payload.noticeInApp).toBeUndefined();
+  const run = expectDefined(await getUpdateRunAsync(payload.runId), "chat update");
+  expect(run.origin.sessionKey).toBe(sessionKey);
+  expect(run.origin.noticeSurface).toBeUndefined();
+  expect(run.origin.deliveryContext).toEqual({ channel: INTERNAL_MESSAGE_CHANNEL });
+});
+
+it.each([GATEWAY_CLIENT_IDS.CONTROL_UI, GATEWAY_CLIENT_IDS.CLI])(
+  "ignores the selected session on a non-chat %s request, including restart",
+  async (id) => {
+    prepareUpdate.mockResolvedValueOnce({ status: "current", pluginsChanged: true } as never);
+    const { payload, broadcast } = await invoke(
+      { sessionKey: "agent:main:dashboard:selected", deliveryContext: { channel: "webchat" } },
+      {
+        connect: {
+          client: {
+            id,
+            mode:
+              id === GATEWAY_CLIENT_IDS.CLI
+                ? GATEWAY_CLIENT_MODES.CLI
+                : GATEWAY_CLIENT_MODES.WEBCHAT,
+          },
         },
       },
-    });
-    expect(payload).toMatchObject({ ok: true, noticeInApp: true });
-    expect(payload.acknowledgement).toBeUndefined();
-    expect((await getUpdateRunAsync(payload.runId))?.origin.noticeSurface).toBe("app");
-    expect(broadcast).toHaveBeenCalledWith(
-      "update.run.changed",
-      expect.objectContaining({ runId: payload.runId, status: "running" }),
     );
+    const run = expectDefined(await getUpdateRunAsync(payload.runId), "non-chat update");
+    expect(run.origin.sessionKey).toBeUndefined();
+    expect(run.origin.deliveryContext).toBeUndefined();
+    await vi.waitFor(() =>
+      expect(scheduleGatewayRestart).toHaveBeenCalledWith(
+        expect.objectContaining({ sessionKey: undefined }),
+      ),
+    );
+    if (id === GATEWAY_CLIENT_IDS.CONTROL_UI) {
+      expect(run.origin.noticeSurface).toBe("app");
+      expect(payload).toMatchObject({ ok: true, noticeInApp: true });
+      expect(payload.acknowledgement).toBeUndefined();
+      expect(broadcast).toHaveBeenCalledWith(
+        "update.run.changed",
+        expect.objectContaining({ runId: payload.runId, status: "running" }),
+      );
+    } else {
+      expect(run.origin.noticeSurface).toBeUndefined();
+    }
   },
 );
 
-it("keeps an agent-initiated mobile update out of the conversation", async () => {
-  const notifier = await preparePolicyCase({});
-  notifier.mockRestore();
+it("uses the originating chat for a mobile agent tool request", async () => {
+  await preparePolicyCase({});
+  const sessionKey = "agent:main:main";
   const result = await withGatewayToolCallerIdentity(
     {
       agentId: "main",
-      sessionKey: "agent:main:main",
+      sessionKey,
       turnSourceChannel: INTERNAL_MESSAGE_CHANNEL,
       operatorAuthority: createTestOperatorAuthority({
         profileId: "owner",
@@ -319,7 +346,8 @@ it("keeps an agent-initiated mobile update out of the conversation", async () =>
     },
     () => createGatewayTool({ senderIsOwner: true }).execute("update", { action: "update.run" }),
   );
-  expect(result.details).toMatchObject({ ok: true, noticeInApp: true, acknowledgement: undefined });
+  expect(result.details).not.toHaveProperty("noticeInApp");
+  expect((await listUpdateRunsAsync())[0]?.origin.sessionKey).toBe(sessionKey);
 });
 
 it.each(["git", "package"] as const)(
@@ -649,7 +677,7 @@ it.each(["revoked", "reassigned", "unchanged", "webchat", "channel-less"])(
         change === "channel-less"
           ? { senderId: "owner" }
           : { channel, accountId: "primary", senderId: "owner" },
-        change === "channel-less" ? "api" : change === "webchat" ? "control-ui" : "chat",
+        change === "channel-less" ? "api" : "chat",
         change === "channel-less" ? undefined : sessionKey,
       );
       expect(result.details).toMatchObject({ ok: true, status: "ok" });
@@ -735,11 +763,6 @@ it.each([
     expect(payload.message).toContain("commands.restart");
     expect(notifier).not.toHaveBeenCalled();
   } else {
-    await expectPolicyAccepted(
-      payload,
-      requester,
-      source === "chat" ? "chat" : source === "api" ? "api" : "control-ui",
-      sessionKey,
-    );
+    await expectPolicyAccepted(payload, requester, source === "api" ? "api" : "chat", sessionKey);
   }
 });

@@ -149,7 +149,10 @@ async function loadRestartSentinelStartupTask(params: {
   if (payload.kind === "update") {
     recordLatestUpdateRestartSentinel(payload);
   }
-  const sessionKey = payload.sessionKey?.trim();
+  const sessionKey =
+    updateRun && updateRun.trigger !== "chat"
+      ? updateRun.origin.sessionKey
+      : (updateRun?.origin.sessionKey ?? payload.sessionKey?.trim());
   const message = formatRestartSentinelMessage(payload);
   const updateRunId = updateRun?.runId;
   let noticeMessage = updateRun ? renderUpdateRunSummary(updateRun) : message;
@@ -235,24 +238,15 @@ async function loadRestartSentinelStartupTask(params: {
     }
 
     if (!routedSessionKey) {
-      if (
-        updateRun?.trigger === "control-ui" &&
-        !updateRun.origin.sessionKey &&
-        !updateRun.origin.deliveryContext
-      ) {
-        await recordUpdateRunNoticeSkipped(updateRun.runId, "no delivery target", env);
+      if (payload.kind === "update") {
+        if (updateRun && updateRun.verification.noticeDelivered === undefined) {
+          await recordUpdateRunNoticeSkipped(updateRun.runId, "no delivery target", env);
+        }
         await clearRestartSentinelIfRevision(sentinelRevision, env);
         return { status: "ran" as const };
       }
-      const targetlessCliOutcome =
-        payload.kind === "update" &&
-        updateRun?.trigger === "cli" &&
-        !updateRun.origin.sessionKey &&
-        !updateRun.origin.deliveryContext;
       const controlPlaneOnlyAcknowledgement =
-        (payload.kind === "config-patch" ||
-          payload.kind === "config-apply" ||
-          targetlessCliOutcome) &&
+        (payload.kind === "config-patch" || payload.kind === "config-apply") &&
         (typeof payload.message !== "string" || payload.message.trim().length === 0) &&
         !payload.deliveryContext &&
         payload.threadId == null;

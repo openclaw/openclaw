@@ -13,7 +13,6 @@ import { updateInstallationMismatch } from "../../update/installation-identity.j
 import { isInternalMessageChannel } from "../../utils/message-channel.js";
 import { readGatewayRequestMutationAuthority } from "./session-mutation-guards.js";
 import type { GatewayRequestHandlerOptions } from "./types.js";
-import { appUpdateNoticePublisher } from "./update-app-notice.js";
 import { assertValidParams } from "./validation.js";
 
 export async function admitGatewayUpdateRequest(
@@ -98,13 +97,9 @@ export async function admitGatewayUpdateRequest(
     authority.assertCurrent,
     normalizeUpdateChannel(context.getRuntimeConfig().update?.channel),
   );
-  const ok = run.status === "running" || run.status === "succeeded" || run.status === "skipped";
-  const publishAppUpdate = ok ? appUpdateNoticePublisher(request) : undefined;
-  publishAppUpdate?.(run);
   respond(true, {
     runId: run.runId,
-    ok,
-    ...(publishAppUpdate ? { noticeInApp: true } : {}),
+    ok: run.status === "running" || run.status === "succeeded" || run.status === "skipped",
     result: {
       status:
         run.status === "running" || run.status === "skipped"
