@@ -212,7 +212,7 @@ it("continues a delegated worker conversation after the owner turn finishes", as
       }
       newRoot = result ?? { error: output };
       answers.push("final");
-      return { text: "Done" };
+      return { text: "The revised draft passed review." };
     }
     if (notice && (followed || JSON.stringify(result?.messages)?.includes(`${marker}_DRAFT`))) {
       if (followed) {
@@ -279,6 +279,24 @@ it("continues a delegated worker conversation after the owner turn finishes", as
   expect(yieldRefusal).toBeUndefined();
   expect(answers).toEqual(["draft", "final"]);
   expect(inspected.size).toBe(2);
+  const history = await gateway.client.request<{ messages: unknown[] }>("chat.history", {
+    sessionKey: coordinator,
+    limit: 80,
+  });
+  const visible = history.messages
+    .filter(isRecord)
+    .filter((m) => m.role === "assistant" && m.display !== false)
+    .map((m) => JSON.stringify(m.content));
+  expect(visible.filter((text) => text.includes("The revised draft passed review."))).toHaveLength(
+    1,
+  );
+  expect(
+    visible.some(
+      (text) =>
+        text.includes("Read the conversation with sessions_history") ||
+        text.includes(`${marker}_FINAL`),
+    ),
+  ).toBe(false);
   expect(redirect).toMatchObject({
     error: expect.stringContaining("only continue its original conversation"),
   });

@@ -294,6 +294,7 @@ export function prepareSessionsSendReplyContext(params: {
 }
 
 export async function finishSessionsSendReply(params: {
+  historyUnavailable?: boolean;
   start: SessionsSendStart;
   completion?: FollowupRequest["completion"];
   registryCompletion: boolean;
@@ -371,6 +372,15 @@ export async function finishSessionsSendReply(params: {
       sessionKey: replyContext.displayKey,
       targetDisposition: start.targetDisposition,
       delivery: delayedDelivery,
+      ...(params.historyUnavailable && start.targetDisposition === "queued"
+        ? {
+            replyWait: {
+              status: "unavailable",
+              reason:
+                "The worker received the message, but you cannot read its history. Do not resend. For future requests, set timeoutSeconds above zero to wait for a reply inline.",
+            },
+          }
+        : {}),
     });
   const startReplyFlow = (
     notifyRequesterOnWaitFailure: boolean,

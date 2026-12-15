@@ -18,6 +18,7 @@ export type InputProvenance = {
   sourceRole?: "subagent";
   sourceRelation?: "parent";
   ownerDelegated?: true;
+  workerReview?: true;
   sourcePromptPrefix?: string;
   sourceSummary?: string;
   jobId?: string;
@@ -124,6 +125,13 @@ export function normalizeInputProvenance(value: unknown): InputProvenance | unde
     (record.sourceTool === "sessions_create" || record.sourceTool === "sessions_send")
   ) {
     provenance.ownerDelegated = true;
+  }
+  if (
+    record.workerReview === true &&
+    record.kind === "inter_session" &&
+    record.sourceTool === "subagent_announce"
+  ) {
+    provenance.workerReview = true;
   }
   if (record.sourceRole === "subagent") {
     provenance.sourceRole = "subagent";

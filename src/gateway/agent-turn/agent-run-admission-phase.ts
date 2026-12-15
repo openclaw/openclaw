@@ -637,6 +637,7 @@ export async function prepareAgentRunDispatch(
       params.inputProvenance.sourceTool === "subagent_announce" &&
       params.inputProvenance.sourceSessionKey === worker.sessionKey
     ) {
+      params.inputProvenance.workerReview = true;
       activeRunAbort.entry.adapter.workerContinuation = {
         worker,
         profileId: owner.profileId,
