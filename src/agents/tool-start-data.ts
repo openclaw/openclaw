@@ -2,6 +2,7 @@ import type { AssistantHistoryMessage } from "../llm/types.js";
 
 type ToolStartRecord = {
   startTime: number;
+  toolName?: string;
   toolUsageId?: string;
   args: unknown;
   hideFromChannelProgress?: boolean;

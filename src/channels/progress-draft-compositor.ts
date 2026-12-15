@@ -359,8 +359,36 @@ export function createChannelProgressDraftCompositor(params: ChannelProgressDraf
     return await renderAfterRetraction();
   };
 
-  const mergeLine = (line: ChannelProgressDraftCompositorLine) =>
-    toolRuns ? toolRuns.merge(lines, line) : mergeUncompactedLine(lines, line);
+  const mergeLine = (line: ChannelProgressDraftCompositorLine, replacesItemId?: string) => {
+    const replaceId = replacesItemId?.trim();
+    if (!replaceId || (typeof line === "object" && line.id?.trim() === replaceId)) {
+      return toolRuns ? toolRuns.merge(lines, line) : mergeUncompactedLine(lines, line);
+    }
+    if (toolRuns) {
+      const base = toolRuns.remove(lines, replaceId);
+      return toolRuns.merge(base, line);
+    }
+    const replaceIndex = lines.findIndex(
+      (entry) => typeof entry === "object" && entry.id?.trim() === replaceId,
+    );
+    if (replaceIndex < 0) {
+      return mergeUncompactedLine(lines, line);
+    }
+    const lineId = typeof line === "object" ? line.id?.trim() : undefined;
+    if (
+      lineId &&
+      lines.some(
+        (entry, index) =>
+          index !== replaceIndex && typeof entry === "object" && entry.id?.trim() === lineId,
+      )
+    ) {
+      const without = removeChannelProgressDraftLine(lines, replaceId);
+      return mergeUncompactedLine(without, line);
+    }
+    const next = [...lines];
+    next[replaceIndex] = line;
+    return next;
+  };
 
   const noteProgress = async (
     line?: ChannelProgressDraftCompositorLine,
@@ -396,7 +424,7 @@ export function createChannelProgressDraftCompositor(params: ChannelProgressDraf
       (isChannelProgressPriorityLine(progressLine) ||
         (typeof progressLine === "object" && progressLine.status?.toLowerCase() === "failed"));
     const shouldStartImmediately = shouldStoreLine && isChannelProgressAttentionLine(progressLine);
-    const nextLines = shouldStoreLine ? mergeLine(progressLine) : lines;
+    const nextLines = shouldStoreLine ? mergeLine(progressLine, options?.replacesItemId) : lines;
     const lineChanged = nextLines !== lines;
     const hasUnconfirmedRender = params.update && formatDraftText(nextLines) !== lastRenderedText;
     const diffStatChanged =

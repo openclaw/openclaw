@@ -1,16 +1,9 @@
 import { expect, it, vi } from "vitest";
+import { preamble, toolStart } from "./dispatch.compact-progress.test-support.js";
 import {
-  checkpoint as runCheckpoint,
-  emitSlackToolProgressTestEvent,
-  preamble,
-  toolStart,
-} from "./dispatch.compact-progress.test-support.js";
-import {
-  appendSlackStreamMock,
   chunksOf,
   dispatchCardsScenario,
   expectStreamMessages,
-  harness,
   type NativeStreamCall,
   planTitlesOf,
   rejectAppendAndRolloverStop,
@@ -222,83 +215,4 @@ it("keeps today's tool rows when toolProgress is explicitly true", async () => {
 
   const messages = expectStreamMessages();
   expect(messages.flatMap((message) => taskRowsOf(message, /^tool_1$/u))).not.toHaveLength(0);
-});
-
-it("does not complete an already-sent or in-flight native task card when a running row is hidden by an update", async () => {
-  const hideRunning = (itemId: string, toolCallId: string) => ({
-    kind: "item" as const,
-    itemKind: "tool",
-    itemId,
-    toolCallId,
-    name: "bash",
-    title: "Exec",
-    phase: "update",
-    status: "running",
-    hideFromChannelProgress: true,
-  });
-  let midTurnSentStatuses: unknown[] = [];
-  let midTurnInFlightStatuses: unknown[] = [];
-  let midTurnUnsent: unknown[] = [];
-  await dispatchCardsScenario({
-    progress: { toolProgress: true },
-    events: [
-      toolStart({ command: "pnpm test" }, { itemId: "tool-sent" }),
-      // Flush the initial start inside the 1s throttle window so tool-unsent stays buffered.
-      runCheckpoint(() => vi.advanceTimersByTimeAsync(10)),
-      toolStart({ command: "pnpm build" }, { itemId: "tool-unsent" }),
-      hideRunning("tool-unsent", "unsent"),
-      hideRunning("tool-sent", "sent"),
-      settle,
-      runCheckpoint(async () => {
-        const reply = harness.capturedReplyOptions;
-        let markAppendStarted!: () => void;
-        let releaseAppend!: () => void;
-        const appendStarted = new Promise<void>((resolve) => {
-          markAppendStarted = resolve;
-        });
-        const appendGate = new Promise<void>((resolve) => {
-          releaseAppend = resolve;
-        });
-        appendSlackStreamMock.mockImplementationOnce(async () => {
-          markAppendStarted();
-          await appendGate;
-        });
-        const startInFlight = emitSlackToolProgressTestEvent(
-          reply,
-          toolStart({ command: "pnpm lint" }, { itemId: "tool-inflight" }),
-          0,
-        );
-        await appendStarted;
-        await reply?.onItemEvent?.({
-          kind: "tool",
-          itemId: "tool-inflight",
-          toolCallId: "inflight",
-          name: "bash",
-          title: "Exec",
-          phase: "update",
-          status: "running",
-          hideFromChannelProgress: true,
-        });
-        releaseAppend();
-        await startInFlight;
-      }),
-      settle,
-      runCheckpoint(async () => {
-        const messages = expectStreamMessages();
-        midTurnSentStatuses = messages.flatMap((message) =>
-          taskRowsOf(message, /^tool_sent$/u).map((row) => row.status),
-        );
-        midTurnInFlightStatuses = messages.flatMap((message) =>
-          taskRowsOf(message, /^tool_inflight$/u).map((row) => row.status),
-        );
-        midTurnUnsent = messages.flatMap((message) => taskRowsOf(message, /^tool_unsent$/u));
-      }),
-    ],
-  });
-
-  expect(midTurnUnsent).toHaveLength(0);
-  expect(midTurnSentStatuses.length).toBeGreaterThan(0);
-  expect(midTurnSentStatuses).not.toContain("complete");
-  expect(midTurnInFlightStatuses.length).toBeGreaterThan(0);
-  expect(midTurnInFlightStatuses).not.toContain("complete");
 });

@@ -142,7 +142,6 @@ describe("tool result ordering", () => {
   });
 
   it("shows one pending progress row per dispatched call without collapsing identical sibling calls", async () => {
-    const h = createSubscribedCodeModeHarness({ name: "pending-dispatch-progress" });
     const deleteCurrent = vi.fn(async () => {});
     const progress = createChannelProgressDraftCompositor({
       preparedItems: true,
@@ -159,8 +158,41 @@ describe("tool result ordering", () => {
       update: () => true,
       deleteCurrent,
     });
-    const invalid: unknown[] = [];
+    const callbackItems: Array<Record<string, unknown>> = [];
     let chain = Promise.resolve();
+    const h = createSubscribedCodeModeHarness({
+      name: "pending-dispatch-progress",
+      onAgentEvent: (event) => {
+        if (event.stream !== "item") {
+          return;
+        }
+        const data = event.data as Record<string, unknown>;
+        callbackItems.push(data);
+        chain = chain.then(async () => {
+          await progress.pushItemEvent({
+            itemId: typeof data.itemId === "string" ? data.itemId : undefined,
+            toolCallId: typeof data.toolCallId === "string" ? data.toolCallId : undefined,
+            kind: typeof data.kind === "string" ? data.kind : undefined,
+            name: typeof data.name === "string" ? data.name : undefined,
+            title: typeof data.title === "string" ? data.title : undefined,
+            phase:
+              data.phase === "start" || data.phase === "update" || data.phase === "end"
+                ? data.phase
+                : undefined,
+            status: typeof data.status === "string" ? data.status : undefined,
+            meta: typeof data.meta === "string" ? data.meta : undefined,
+            progressText: typeof data.progressText === "string" ? data.progressText : undefined,
+            replacesItemId:
+              typeof data.replacesItemId === "string" ? data.replacesItemId : undefined,
+            hideFromChannelProgress: data.hideFromChannelProgress === true ? true : undefined,
+            suppressChannelProgress: data.suppressChannelProgress === true ? true : undefined,
+            commandBearing: data.commandBearing === true ? true : undefined,
+          });
+        });
+      },
+    });
+    const broadcastItems: AgentActivityItem[] = [];
+    const invalid: unknown[] = [];
     const stop = subscribeToAgentEvents((event) => {
       if (event.runId !== h.runId || event.stream !== "item") {
         return;
@@ -169,10 +201,7 @@ describe("tool result ordering", () => {
         invalid.push(event.data);
         return;
       }
-      const data = event.data;
-      chain = chain.then(async () => {
-        await progress.pushItemEvent(data);
-      });
+      broadcastItems.push(event.data);
     });
     const started = [createDeferred<void>(), createDeferred<void>()];
     const release = [createDeferred<void>(), createDeferred<void>()];
@@ -229,6 +258,28 @@ describe("tool result ordering", () => {
       expect(new Set(lineIds()).size).toBe(2);
       expect(lineIds()).not.toContain("tool:outer-search-1");
       expect(lineIds()).not.toContain("tool:outer-search-2");
+      expect(
+        broadcastItems.some(
+          (item) =>
+            (item.itemId === "tool:outer-search-1" || item.itemId === "tool:outer-search-2") &&
+            item.phase === "update" &&
+            item.hideFromChannelProgress === true,
+        ),
+      ).toBe(false);
+      expect(callbackItems).toContainEqual(
+        expect.objectContaining({
+          name: "web_search",
+          phase: "start",
+          replacesItemId: "tool:outer-search-1",
+        }),
+      );
+      expect(callbackItems).toContainEqual(
+        expect.objectContaining({
+          name: "web_search",
+          phase: "start",
+          replacesItemId: "tool:outer-search-2",
+        }),
+      );
 
       release[0]!.resolve();
       release[1]!.resolve();
@@ -244,6 +295,170 @@ describe("tool result ordering", () => {
     } finally {
       release[0]!.resolve();
       release[1]!.resolve();
+      progress.cancel();
+      stop();
+      h.dispose();
+    }
+  });
+
+  it("routes public dispatched tool progress to the surviving nested row and suppresses duplicate wrapper updates", async () => {
+    const rendered: string[] = [];
+    const progress = createChannelProgressDraftCompositor({
+      preparedItems: true,
+      entry: {
+        streaming: {
+          mode: "progress",
+          progress: { toolProgress: true, maxLines: 12, maxLineChars: 160 },
+        },
+      },
+      mode: "progress",
+      active: true,
+      seed: "discord:web-fetch-progress",
+      toolIcons: true,
+      shouldStartNow: () => true,
+      update: (text) => {
+        rendered.push(text);
+        return true;
+      },
+    });
+    const callbackItems: Array<Record<string, unknown>> = [];
+    let chain = Promise.resolve();
+    const h = createSubscribedCodeModeHarness({
+      name: "routed-web-fetch-progress",
+      onAgentEvent: (event) => {
+        if (event.stream !== "item") {
+          return;
+        }
+        const data = event.data as Record<string, unknown>;
+        callbackItems.push(data);
+        chain = chain.then(async () => {
+          await progress.pushItemEvent({
+            itemId: typeof data.itemId === "string" ? data.itemId : undefined,
+            toolCallId: typeof data.toolCallId === "string" ? data.toolCallId : undefined,
+            kind: typeof data.kind === "string" ? data.kind : undefined,
+            name: typeof data.name === "string" ? data.name : undefined,
+            title: typeof data.title === "string" ? data.title : undefined,
+            phase:
+              data.phase === "start" || data.phase === "update" || data.phase === "end"
+                ? data.phase
+                : undefined,
+            status: typeof data.status === "string" ? data.status : undefined,
+            meta: typeof data.meta === "string" ? data.meta : undefined,
+            progressText: typeof data.progressText === "string" ? data.progressText : undefined,
+            replacesItemId:
+              typeof data.replacesItemId === "string" ? data.replacesItemId : undefined,
+            hideFromChannelProgress: data.hideFromChannelProgress === true ? true : undefined,
+            suppressChannelProgress: data.suppressChannelProgress === true ? true : undefined,
+            commandBearing: data.commandBearing === true ? true : undefined,
+          });
+        });
+      },
+    });
+    const invalid: unknown[] = [];
+    const stop = subscribeToAgentEvents((event) => {
+      if (event.runId === h.runId && event.stream === "item") {
+        if (!Value.Check(AgentActivityItemSchema, event.data)) {
+          invalid.push(event.data);
+        }
+      }
+    });
+    const started = createDeferred<void>();
+    const release = createDeferred<void>();
+    registerHeadlessToolSearchCatalog({
+      catalogRef: h.catalogRef,
+      tools: [
+        {
+          ...createStubTool("web_fetch"),
+          execute: async (_id, _args, _signal, onUpdate) => {
+            started.resolve();
+            onUpdate?.({
+              content: [],
+              details: undefined,
+              progress: {
+                text: "Fetching page content...",
+                visibility: "channel",
+                privacy: "public",
+                id: "web_fetch:fetching",
+              },
+            });
+            await release.promise;
+            return jsonResult({ ok: true });
+          },
+        },
+      ],
+    });
+    const dispatcher = expectDefined(
+      createToolSearchTools(h).find((tool) => tool.name === TOOL_CALL_RAW_TOOL_NAME),
+      "dispatcher",
+    );
+    const args = { id: "web_fetch", args: { url: "https://example.com" } };
+    const lineIds = () =>
+      progress.getSnapshot().lines.map((line) => (typeof line === "string" ? line : line.id));
+    try {
+      const pending = h.subscription.runToolLifecycle({
+        toolName: dispatcher.name,
+        toolCallId: "outer-fetch",
+        args,
+        execute: async (onStart) => {
+          onStart();
+          return dispatcher.execute("outer-fetch", args, undefined, (partialResult) =>
+            h.emit({
+              type: "tool_execution_update",
+              toolName: dispatcher.name,
+              toolCallId: "outer-fetch",
+              partialResult,
+            }),
+          );
+        },
+      });
+      await started.promise;
+      await chain;
+
+      h.emit({
+        type: "tool_execution_update",
+        toolName: dispatcher.name,
+        toolCallId: "outer-fetch",
+        partialResult: { content: [], details: { phase: "internal" } },
+      });
+      await chain;
+
+      expect(lineIds()).toHaveLength(1);
+      const survivingId = lineIds()[0];
+      expect(survivingId).toBeDefined();
+      expect(survivingId).not.toBe("tool:outer-fetch");
+      expect(rendered.at(-1)).toContain("Fetching page content...");
+
+      expect(callbackItems).toContainEqual(
+        expect.objectContaining({
+          itemId: survivingId,
+          name: "web_fetch",
+          phase: "update",
+          progressText: "Fetching page content...",
+        }),
+      );
+      const routedUpdate = callbackItems.find(
+        (item) => item.itemId === survivingId && item.phase === "update",
+      );
+      expect(routedUpdate?.hideFromChannelProgress).toBeFalsy();
+      expect(callbackItems).toContainEqual(
+        expect.objectContaining({
+          itemId: "tool:outer-fetch",
+          phase: "update",
+          suppressChannelProgress: true,
+        }),
+      );
+      const internalUpdate = callbackItems.find(
+        (item) => item.itemId === "tool:outer-fetch" && item.phase === "update",
+      );
+      expect(internalUpdate?.hideFromChannelProgress).toBeFalsy();
+
+      release.resolve();
+      await pending;
+      await chain;
+      expect(invalid).toEqual([]);
+      expect(lineIds()).toEqual([survivingId]);
+    } finally {
+      release.resolve();
       progress.cancel();
       stop();
       h.dispose();

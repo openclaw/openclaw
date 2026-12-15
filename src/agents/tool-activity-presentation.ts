@@ -3,33 +3,21 @@ import type { AgentItemEventData } from "../infra/agent-activity-events.js";
 type CompletedCall = { toolCallId?: string; activity?: AgentItemEventData };
 type StartOptions = { activity?: AgentItemEventData; hideWhileRunning?: boolean };
 type ActivityNode = {
+  id: string;
   started: boolean;
   parent?: ActivityNode;
   children: Set<ActivityNode>;
   shownChildren: number;
-  shownRunningChildren: number;
   shown: boolean;
-  shownWhileRunning: boolean;
   hideWhileRunning: boolean;
+  replacedWhileRunning: boolean;
   startActivity?: AgentItemEventData;
-  hiddenWhileRunning?: boolean;
   call?: CompletedCall;
 };
 
 function isVisibleActivity(activity: AgentItemEventData | undefined): boolean {
   return Boolean(
     activity && !activity.hideFromChannelProgress && !activity.suppressChannelProgress,
-  );
-}
-
-function shouldHideRunning(node: ActivityNode): boolean {
-  return Boolean(
-    !node.call &&
-    node.hideWhileRunning &&
-    (node.shownRunningChildren > 0 || node.shownChildren > 0) &&
-    node.startActivity &&
-    !node.startActivity.hideFromChannelProgress &&
-    !node.hiddenWhileRunning,
   );
 }
 
@@ -40,13 +28,13 @@ export class ToolActivityPresentation {
   private node(id: string): ActivityNode | null {
     if (!this.nodes.has(id)) {
       this.nodes.set(id, {
+        id,
         started: false,
         children: new Set(),
         shownChildren: 0,
-        shownRunningChildren: 0,
         shown: false,
-        shownWhileRunning: false,
         hideWhileRunning: false,
+        replacedWhileRunning: false,
       });
     }
     return this.nodes.get(id)!;
@@ -69,12 +57,12 @@ export class ToolActivityPresentation {
     node.started = true;
     node.startActivity = options?.activity;
     node.hideWhileRunning = options?.hideWhileRunning === true;
+    node.replacedWhileRunning = false;
     const parent = parentId && parentId !== id ? this.node(parentId) : undefined;
     if (parent) {
       node.parent = parent;
       parent.children.add(node);
       parent.shownChildren += Number(node.shown);
-      parent.shownRunningChildren += Number(node.shownWhileRunning);
       let ancestor: ActivityNode | undefined = node.children.size > 0 ? parent : undefined;
       while (ancestor && ancestor !== node) {
         ancestor = ancestor.parent;
@@ -97,7 +85,6 @@ export class ToolActivityPresentation {
       node.parent = undefined;
       parent.children.delete(node);
       parent.shownChildren -= Number(node.shown);
-      parent.shownRunningChildren -= Number(node.shownWhileRunning);
       this.refresh(parent);
     }
   }
@@ -106,26 +93,20 @@ export class ToolActivityPresentation {
     for (let current: ActivityNode | undefined = node; current; current = current.parent) {
       const activity = current.call?.activity;
       if (
-        (current.shownChildren > 0 &&
-          activity?.status === "completed" &&
-          !activity.hideFromChannelProgress) ||
-        shouldHideRunning(current)
+        current.shownChildren > 0 &&
+        activity?.status === "completed" &&
+        !activity.hideFromChannelProgress
       ) {
         this.changed.add(current);
       }
       const shown = current.shownChildren > 0 || isVisibleActivity(activity);
-      const shownWhileRunning =
-        current.shownRunningChildren > 0 || (!activity && isVisibleActivity(current.startActivity));
-      if (shown === current.shown && shownWhileRunning === current.shownWhileRunning) {
+      if (shown === current.shown) {
         break;
       }
       if (current.parent) {
         current.parent.shownChildren += Number(shown) - Number(current.shown);
-        current.parent.shownRunningChildren +=
-          Number(shownWhileRunning) - Number(current.shownWhileRunning);
       }
       current.shown = shown;
-      current.shownWhileRunning = shownWhileRunning;
     }
   }
 
@@ -134,13 +115,60 @@ export class ToolActivityPresentation {
     if (node) {
       node.call = call;
       node.startActivity = undefined;
-      node.hiddenWhileRunning = false;
+      node.replacedWhileRunning = false;
       this.refresh(node);
     }
   }
 
-  isHiddenWhileRunning(id: string): boolean {
-    return this.nodes.get(id)?.hiddenWhileRunning === true;
+  resolveReplacedRunningItemId(childId: string): string | undefined {
+    const node = this.nodes.get(childId);
+    if (!node || node.call || !isVisibleActivity(node.startActivity)) {
+      return undefined;
+    }
+    for (let current = node.parent; current; current = current.parent) {
+      if (
+        !current.call &&
+        current.hideWhileRunning &&
+        current.startActivity &&
+        !current.startActivity.hideFromChannelProgress &&
+        !current.replacedWhileRunning
+      ) {
+        current.replacedWhileRunning = true;
+        return current.startActivity.itemId;
+      }
+    }
+    return undefined;
+  }
+
+  isReplacedWhileRunning(id: string): boolean {
+    return this.nodes.get(id)?.replacedWhileRunning === true;
+  }
+
+  resolveRunningProgressTargetId(id: string): string | undefined {
+    const root = this.nodes.get(id);
+    if (!root || root.call) {
+      return undefined;
+    }
+    const queue = [...root.children];
+    const visited = new Set<ActivityNode>([root]);
+    const matches: ActivityNode[] = [];
+    while (queue.length > 0) {
+      const desc = queue.shift()!;
+      if (visited.has(desc)) {
+        continue;
+      }
+      visited.add(desc);
+      if (!desc.call && !desc.hideWhileRunning && isVisibleActivity(desc.startActivity)) {
+        matches.push(desc);
+        if (matches.length > 1) {
+          return undefined;
+        }
+      }
+      for (const child of desc.children) {
+        queue.push(child);
+      }
+    }
+    return matches.length === 1 ? matches[0]!.id : undefined;
   }
 
   *drain(): Iterable<AgentItemEventData> {
@@ -153,9 +181,6 @@ export class ToolActivityPresentation {
       ) {
         call.activity = { ...call.activity, hideFromChannelProgress: true };
         yield call.activity;
-      } else if (shouldHideRunning(node) && node.startActivity) {
-        node.hiddenWhileRunning = true;
-        yield { ...node.startActivity, phase: "update", hideFromChannelProgress: true };
       }
     }
     this.changed.clear();

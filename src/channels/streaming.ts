@@ -156,6 +156,7 @@ export type ChannelProgressDraftLineInput =
       itemId?: string;
       toolCallId?: string;
       itemKind?: string;
+      replacesItemId?: string;
       hideFromChannelProgress?: boolean;
       suppressChannelProgress?: boolean;
       title?: string;

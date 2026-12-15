@@ -173,6 +173,9 @@ export function createAgentRunEventHandler(params: {
         title: readStringValue(evt.data.title),
         phase: itemPhase,
         status: itemStatus,
+        ...(readStringValue(evt.data.replacesItemId)
+          ? { replacesItemId: readStringValue(evt.data.replacesItemId) }
+          : {}),
         ...(evt.data.hideFromChannelProgress === true ? { hideFromChannelProgress: true } : {}),
         ...(evt.data.suppressChannelProgress === true ? { suppressChannelProgress: true } : {}),
         ...(itemToolCallId ? { toolCallId: itemToolCallId } : {}),

@@ -62,6 +62,7 @@ export type ChannelProgressDraftCompositorParams = {
 
 export type ChannelProgressDraftNoteOptions = {
   toolName?: string;
+  replacesItemId?: string;
   startImmediately?: boolean;
   flush?: boolean;
   reasoningLine?: boolean;

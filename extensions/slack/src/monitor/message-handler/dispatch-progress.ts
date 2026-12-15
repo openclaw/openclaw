@@ -25,10 +25,7 @@ import {
 import { createSlackDraftStream } from "../../draft-stream.js";
 import { formatSlackError } from "../../errors.js";
 import { SLACK_TEXT_LIMIT } from "../../limits.js";
-import {
-  buildSlackProgressTextBlocks,
-  resolveSlackNativeLineTaskId,
-} from "../../progress-blocks.js";
+import { buildSlackProgressTextBlocks } from "../../progress-blocks.js";
 import { applyAppendOnlyStreamUpdate } from "../../stream-mode.js";
 import { appendSlackStream } from "../../streaming.js";
 import { resolveExplicitSlackProgressTitle } from "./dispatch-helpers.js";
@@ -743,13 +740,6 @@ export function createSlackProgressRuntime(runtimeParams: {
     progressDraft,
     progressWorkCounter,
     commentaryProgressEnabled,
-    hasSentNativeTask: (itemId?: string) => {
-      if (!useNativeProgressStreaming || delivery.streamFailed || !itemId) {
-        return false;
-      }
-      const taskId = resolveSlackNativeLineTaskId({ id: itemId });
-      return Boolean(taskId && nativeStream.hasSentTask(taskId));
-    },
     async cancel() {
       progressDraft.cancel();
       await cancelNativeUpdates();

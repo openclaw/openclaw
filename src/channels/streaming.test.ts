@@ -769,3 +769,77 @@ it("stores a channel's reasoning rows on a quiet draft but not its tool rows", a
     progress.cancel();
   }
 });
+
+it("replaces superseded running wrapper rows in-place when replacesItemId is supplied", async () => {
+  const rendered: string[] = [];
+  const progress = createChannelProgressDraftCompositor({
+    preparedItems: true,
+    active: true,
+    mode: "progress",
+    seed: "replaces-item-id",
+    toolIcons: true,
+    entry: { streaming: { mode: "progress", progress: { toolProgress: true, maxLines: 8 } } },
+    shouldStartNow: () => true,
+    update: (text) => {
+      rendered.push(text);
+      return true;
+    },
+  });
+  try {
+    await progress.pushItemEvent({
+      itemId: "tool:outer-1",
+      toolCallId: "outer-1",
+      kind: "tool",
+      name: "dispatch_action",
+      title: "dispatch_action",
+      phase: "start",
+      status: "running",
+    });
+    await progress.pushItemEvent({
+      itemId: "tool:other",
+      toolCallId: "other",
+      kind: "tool",
+      name: "read",
+      title: "Read",
+      meta: "foo.ts",
+      phase: "start",
+      status: "running",
+    });
+    expect(
+      progress.getSnapshot().lines.map((line) => (typeof line === "string" ? line : line.id)),
+    ).toEqual(["tool:outer-1", "tool:other"]);
+
+    await progress.pushItemEvent({
+      itemId: "tool:inner-1",
+      toolCallId: "inner-1",
+      replacesItemId: "tool:outer-1",
+      kind: "tool",
+      name: "web_fetch",
+      title: "Web Fetch",
+      meta: "https://example.com",
+      phase: "start",
+      status: "running",
+    });
+    expect(
+      progress.getSnapshot().lines.map((line) => (typeof line === "string" ? line : line.id)),
+    ).toEqual(["tool:inner-1", "tool:other"]);
+
+    await progress.pushItemEvent({
+      itemId: "tool:inner-1",
+      toolCallId: "inner-1",
+      kind: "tool",
+      name: "web_fetch",
+      title: "Web Fetch",
+      progressText: "Fetching page content...",
+      phase: "update",
+      status: "running",
+    });
+    expect(
+      progress.getSnapshot().lines.map((line) => (typeof line === "string" ? line : line.id)),
+    ).toEqual(["tool:inner-1", "tool:other"]);
+    expect(rendered.at(-1)).toContain("Fetching page content...");
+    expect(rendered.at(-1)).not.toContain("dispatch_action");
+  } finally {
+    progress.cancel();
+  }
+});

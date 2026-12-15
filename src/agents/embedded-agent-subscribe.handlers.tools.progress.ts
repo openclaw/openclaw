@@ -105,21 +105,50 @@ export function handleToolExecutionUpdate(
   const liveResult = isExecTool ? execUpdate?.result : sanitizeToolResult(partial);
   const toolProgress = isExecTool ? undefined : readChannelToolProgress(liveResult);
   const hideFromChannelProgress =
-    explicitHideFromChannelProgress ||
-    ctx.state.toolActivityPresentation.isHiddenWhileRunning(toolCallId) ||
-    (routineAutomation && !toolProgress);
-  const itemData = {
-    ...projectAgentToolActivity({
-      toolCallId,
-      name: toolName,
-      phase: "update",
-      args,
-      meta: toolMeta?.meta,
-      hideFromChannelProgress,
-    }),
-    commandBearing: toolMeta?.commandBearing,
-    ...(toolProgress ? { progressText: toolProgress, meta: undefined } : {}),
-  };
+    explicitHideFromChannelProgress || (routineAutomation && !toolProgress);
+  const replacedWhileRunning =
+    ctx.state.toolActivityPresentation.isReplacedWhileRunning(toolCallId);
+  const routedTargetId =
+    replacedWhileRunning && toolProgress
+      ? ctx.state.toolActivityPresentation.resolveRunningProgressTargetId(toolCallId)
+      : undefined;
+  const targetStartData = routedTargetId
+    ? toolStartData.get(buildToolStartKey(ctx.params.runId, routedTargetId))
+    : undefined;
+  const targetMeta = routedTargetId ? ctx.state.toolMetaById.get(routedTargetId) : undefined;
+  const targetArgs = routedTargetId
+    ? (peekAdjustedParamsForToolCall(routedTargetId, ctx.params.runId) ?? targetStartData?.args)
+    : undefined;
+  const targetToolName = routedTargetId ? (targetStartData?.toolName ?? toolName) : toolName;
+  const itemData = routedTargetId
+    ? {
+        ...projectAgentToolActivity({
+          toolCallId: routedTargetId,
+          name: targetToolName,
+          phase: "update",
+          args: targetArgs,
+          meta: targetMeta?.meta,
+          hideFromChannelProgress,
+        }),
+        commandBearing: targetMeta?.commandBearing,
+        progressText: toolProgress,
+        meta: undefined,
+      }
+    : {
+        ...projectAgentToolActivity({
+          toolCallId,
+          name: toolName,
+          phase: "update",
+          args,
+          meta: toolMeta?.meta,
+          hideFromChannelProgress,
+        }),
+        commandBearing: toolMeta?.commandBearing,
+        ...(toolProgress ? { progressText: toolProgress, meta: undefined } : {}),
+        ...(replacedWhileRunning && !hideFromChannelProgress
+          ? { suppressChannelProgress: true }
+          : {}),
+      };
   const updateData = (includeResult: boolean) => ({
     phase: "update" as const,
     name: toolName,

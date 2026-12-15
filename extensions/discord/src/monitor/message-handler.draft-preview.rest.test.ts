@@ -508,4 +508,58 @@ describe("Discord draft preview REST lifecycle", () => {
     expect([...visible]).toEqual([]);
     expect(requests).toEqual(["POST", "DELETE", "DELETE", "DELETE"]);
   });
+
+  it("replaces a running dispatcher wrapper row in-place with its nested web_fetch progress", async () => {
+    const { controller, visible } = createContinuationHarness();
+    await pushTool(controller, "dispatch_action", "outer-fetch");
+    await advancePreview(controller);
+    expectCard(visible, ["Tool Call"]);
+
+    await controller.pushItemEvent({
+      ...projectAgentToolActivity({
+        name: "web_fetch",
+        toolCallId: "nested-fetch",
+        phase: "start",
+        args: { url: "https://example.com" },
+      }),
+      replacesItemId: "tool:outer-fetch",
+    });
+    await advancePreview(controller);
+    expectCard(visible, ["Web Fetch"], ["Tool Call"]);
+
+    await controller.pushItemEvent({
+      ...projectAgentToolActivity({
+        name: "web_fetch",
+        toolCallId: "nested-fetch",
+        phase: "update",
+        args: { url: "https://example.com" },
+      }),
+      progressText: "Fetching page content...",
+      meta: undefined,
+    });
+    await advancePreview(controller);
+    expectCard(visible, ["Web Fetch", "Fetching page content..."], ["Tool Call"]);
+
+    await controller.pushItemEvent(
+      projectAgentToolActivity({
+        name: "web_fetch",
+        toolCallId: "nested-fetch",
+        phase: "result",
+        status: "completed",
+        args: { url: "https://example.com" },
+      }),
+    );
+    await controller.pushItemEvent(
+      projectAgentToolActivity({
+        name: "dispatch_action",
+        toolCallId: "outer-fetch",
+        phase: "result",
+        status: "completed",
+        hideFromChannelProgress: true,
+      }),
+    );
+    await advancePreview(controller);
+    expectCard(visible, ["Web Fetch"], ["Tool Call"]);
+    expect([...visible.values()][0]!.split("\n")).toHaveLength(1);
+  });
 });
