@@ -633,6 +633,7 @@ export type CronUpdateInput = CronJobPatch;
 export type CronUpdateOptions = Pick<
   CronAddOptions,
   | "operatorSource"
+  | "directGatewayCapture"
   | "operatorSourceExecutionRevision"
   | "toolsAllowProvenance"
   | "toolsAllowExecTarget"
@@ -649,6 +650,7 @@ export type CronUpdateOptions = Pick<
   expectedOfferedOwner?: string;
   requireOwnerReauthorization?: true;
   operatorSourceCaptured?: true;
+  editorProfileId?: string;
   adoptPersonalOwner?: CronStoredJob["owner"];
   watchedCommandExited?: true;
   bindSourceConversation?: NonNullable<CronStoredJob["sourceConversation"]>;
