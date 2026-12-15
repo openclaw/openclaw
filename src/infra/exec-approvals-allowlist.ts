@@ -736,11 +736,12 @@ async function evaluateAuthorizationPlan(params: {
     async (candidate) => {
       let match: ExecAllowlistEntry | null = null;
       let satisfiedBy: ExecSegmentSatisfiedBy = null;
-      if (
-        candidate.trustMode !== "prompt-only" &&
-        (candidate.effectiveCwd === undefined ||
-          hasIndependentLookup(candidate.sourceSegment, params.context))
-      ) {
+      const sameDirectory =
+        typeof candidate.effectiveCwd === "string" && candidate.effectiveCwd === params.context.cwd;
+      const independent =
+        candidate.effectiveCwd === undefined ||
+        hasIndependentLookup(candidate.sourceSegment, params.context);
+      if (candidate.trustMode !== "prompt-only" && (sameDirectory || independent)) {
         const context =
           candidate.effectiveCwd === undefined
             ? params.context
@@ -758,11 +759,25 @@ async function evaluateAuthorizationPlan(params: {
           allowSkills,
           skillBinTrust,
         });
+      } else if (
+        candidate.trustMode !== "prompt-only" &&
+        params.context.allowShellBuiltins &&
+        isSafeBuiltinSegment({
+          segment: candidate.sourceSegment,
+          platform: params.context.platform,
+        })
+      ) {
+        satisfiedBy = "safeBuiltins";
+      }
+      if (
+        candidate.effectiveCwd &&
+        satisfiedBy &&
+        satisfiedBy !== "safeBuiltins" &&
+        (!independent || isCwdBoundHashedArgPattern(match?.argPattern))
+      ) {
+        candidate.requiredCwd = candidate.effectiveCwd;
       }
       if (match) {
-        if (candidate.effectiveCwd && isCwdBoundHashedArgPattern(match.argPattern)) {
-          candidate.requiredCwd = candidate.effectiveCwd;
-        }
         result.allowlistMatches.push(match);
       }
       result.segments.push(candidate.sourceSegment);

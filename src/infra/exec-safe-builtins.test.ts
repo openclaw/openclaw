@@ -207,6 +207,52 @@ describe.skipIf(process.platform === "win32")(
       }
     });
 
+    it("keeps directory builtins with a relative PATH entry", async () => {
+      const result = await evaluateShellAllowlistWithAuthorization({
+        command: "cd / && pwd",
+        cwd: "/tmp",
+        env: { PATH: "/usr/bin:/bin:bin" },
+        enforceDirectoryAtLaunch: true,
+        safeBins: new Set(),
+        allowlist: [],
+      });
+      expect(result.segmentSatisfiedBy).toEqual(["safeBuiltins", "safeBuiltins"]);
+    });
+
+    it.each([false, true])(
+      "guards same-directory relative executable lookup (bound %s)",
+      async (bound) => {
+        const dir = makeExecApprovalsTempDir();
+        const executable = makeExecutable(dir, "check");
+        const result = await evaluateShellAllowlistWithAuthorization({
+          command: `cd ${dir} && ./check`,
+          cwd: dir,
+          enforceDirectoryAtLaunch: true,
+          safeBins: new Set(),
+          allowlist: [
+            bound
+              ? {
+                  pattern: executable,
+                  source: "allow-always",
+                  argPattern: buildCwdBoundHashedArgPattern(["./check"], dir, process.platform),
+                }
+              : { pattern: executable },
+          ],
+        });
+        expect(result.segmentSatisfiedBy).toEqual(["safeBuiltins", "allowlist"]);
+        const rendered = buildAuthorizedShellCommandFromPlan({
+          plan: expectDefined(result.authorizationPlan, "expected plan"),
+          mode: "enforced",
+          segmentSatisfiedBy: result.segmentSatisfiedBy,
+        });
+        expect(rendered).toMatchObject({
+          ok: true,
+          command: expect.stringContaining("command pwd -P"),
+        });
+        expect(rendered).toMatchObject({ ok: true, command: expect.stringContaining(executable) });
+      },
+    );
+
     it("preserves an explicit cd executable and request directory", async () => {
       const dir = makeExecApprovalsTempDir();
       const executable = makeExecutable(dir, "cd");
