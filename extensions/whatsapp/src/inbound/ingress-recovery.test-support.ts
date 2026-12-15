@@ -276,6 +276,9 @@ export async function requeueWhatsAppQuestion(
       const claims = await queue.listClaims();
       expect(claims).toHaveLength(1);
       if (policy) {
+        if (!restart && policy.initialLimit === 0) {
+          expect(claims[0]!.metadata).toBeUndefined();
+        }
         if (!restart && mappingPath) {
           expect(
             Object.values(claims[0]!.metadata!.groupHistory!)[0]!.entries[0]!.senderIds,

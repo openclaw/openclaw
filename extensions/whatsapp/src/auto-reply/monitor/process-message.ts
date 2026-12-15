@@ -518,6 +518,7 @@ export async function processMessage(params: {
                           const checkpoint = ingressHistory.capture(
                             params.route.sessionKey,
                             history,
+                            params.msg.event.revision ? [ingressHistory.ingressId] : undefined,
                           );
                           trackBackgroundTask(params.backgroundTasks, checkpoint);
                           return checkpoint;

@@ -188,7 +188,14 @@ export function createWhatsAppIngressMonitor(params: {
           replayPollMs: Math.max(1, params.pollIntervalMs),
           read: (sessionKey) => restored?.groupHistory?.[sessionKey],
           capture: (sessionKey, snapshot, batchIds, membership) => {
-            if (adopted || !refreshClaim) {
+            if (
+              adopted ||
+              !refreshClaim ||
+              (!batchIds &&
+                !snapshot.entries.length &&
+                !snapshot.truncated &&
+                !metadata.groupHistory?.[sessionKey])
+            ) {
               return pending;
             }
             const ingressIds = batchIds ?? [claim.id];
