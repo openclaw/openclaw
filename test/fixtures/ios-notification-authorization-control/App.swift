@@ -5,9 +5,17 @@ import UIKit
 private final class AuthorizationCallbackArrival: @unchecked Sendable {
     private let lock = NSLock()
     private var arrived = false
+    private var firstElapsedMs: Int?
 
-    func mark() {
-        self.lock.withLock { self.arrived = true }
+    func mark(elapsedMs: Int? = nil) {
+        self.lock.withLock {
+            if !self.arrived { self.firstElapsedMs = elapsedMs }
+            self.arrived = true
+        }
+    }
+
+    func elapsedMs() -> Int? {
+        self.lock.withLock { self.firstElapsedMs }
     }
 
     func snapshot() -> Bool {
@@ -69,6 +77,7 @@ final class ControlSceneDelegate: UIResponder, UIWindowSceneDelegate {
         self.startedAt = ProcessInfo.processInfo.systemUptime
         self.initialTimerActive = true
         self.write("initial-settings-started")
+        self.writeObservation()
         DispatchQueue.main.asyncAfter(deadline: .now() + 10) {
             guard !self.finished, self.initialTimerActive else { return }
             self.initialTimerActive = false
@@ -76,11 +85,13 @@ final class ControlSceneDelegate: UIResponder, UIWindowSceneDelegate {
             self.write("initial-settings-timeout")
         }
         let arrival = self.initialSettingsArrival
+        let requestStartedAt = ProcessInfo.processInfo.systemUptime
         UNUserNotificationCenter.current().getNotificationSettings { @Sendable [weak self, arrival] settings in
-            arrival.mark()
+            arrival.mark(elapsedMs: Int((ProcessInfo.processInfo.systemUptime - requestStartedAt) * 1000))
             let status = settings.authorizationStatus.rawValue
             let fresh = settings.authorizationStatus == .notDetermined
             DispatchQueue.main.async {
+                self?.writeObservation()
                 guard let self, !self.finished, self.initialTimerActive else { return }
                 self.initialTimerActive = false
                 self.initialSettingsReceived = true
@@ -159,11 +170,27 @@ final class ControlSceneDelegate: UIResponder, UIWindowSceneDelegate {
         if let code = self.errorCode { result["errorCode"] = code }
         if let status = self.authorizationStatus { result["authorizationStatus"] = status }
         if let setting = self.notificationCenterSetting { result["notificationCenterSetting"] = setting }
+        self.save(result, name: "notification-control.json")
+    }
+
+    private func writeObservation() {
+        var result: [String: Any] = [
+            "schema": 1,
+            "initialSettingsArrived": self.initialSettingsArrival.snapshot(),
+            "observationElapsedMs": Int((ProcessInfo.processInfo.systemUptime - self.startedAt) * 1000),
+        ]
+        if let elapsed = self.initialSettingsArrival.elapsedMs() {
+            result["initialSettingsArrivalMs"] = elapsed
+        }
+        self.save(result, name: "notification-observation.json")
+    }
+
+    private func save(_ result: [String: Any], name: String) {
         do {
             let directory = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
             let data = try JSONSerialization.data(withJSONObject: result, options: [.sortedKeys])
-            try data.write(to: directory.appendingPathComponent("notification-control.json"), options: .atomic)
+            try data.write(to: directory.appendingPathComponent(name), options: .atomic)
         } catch {
             print("NOTIFICATION_CONTROL_WRITE_FAILED")
         }

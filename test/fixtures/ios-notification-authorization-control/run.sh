@@ -5,7 +5,7 @@ fixture_dir="$(cd "$(dirname "$0")" && pwd)"
 work="$(mktemp -d "$RUNNER_TEMP/notification-control.XXXXXX")"
 proof="$RUNNER_TEMP/notification-authorization-control.json"
 bundle="dev.openclaw.notification-authorization-control"
-runtime="${CONTROL_OLDER_RUNTIME:?older runtime was not selected}"
+runtime="com.apple.CoreSimulator.SimRuntime.iOS-27-2"
 device="com.apple.CoreSimulator.SimDeviceType.iPhone-17-Pro"
 sim=""
 interrupted=0
@@ -14,10 +14,8 @@ python3 - <<'PY'
 import json, os
 with open(os.environ['CONTROL_PROOF'], 'w') as f:
     json.dump({'schema': 1, 'kind': 'minimal-notification-authorization',
-               'sourceSha': os.environ['GITHUB_SHA'], 'comparisonRole':'older-sdk-reference',
-               'qualifiesCurrentTarget':False,
-               'simulatorUIWasRunning':{'1':True,'0':False}.get(os.environ.get('CONTROL_OLDER_GUI_PRESENT')),
-               'status': 'failed',
+               'sourceSha': os.environ['GITHUB_SHA'], 'comparisonRole':'late-callback-observation',
+               'qualifiesCurrentTarget':False, 'status': 'failed',
                'stage': 'setup', 'cleanupConfirmed': False}, f)
 PY
 
@@ -113,11 +111,9 @@ d.update(xcode=version[0].removeprefix('Xcode '), xcodeBuild=version[1].removepr
          runtimeIdentifier=os.environ['CONTROL_RUNTIME'],deviceType=os.environ['CONTROL_DEVICE'],
          architecture=platform.machine(),appSourceSha256=hashlib.sha256((w/'App.swift').read_bytes()).hexdigest())
 p.write_text(json.dumps(d))
-assert d['xcode']=='26.3' and d['xcodeBuild']=='17C529','control Xcode mismatch'
+assert d['xcode']=='27.1' and d['xcodeBuild']=='27A9275','control Xcode mismatch'
 runtime=next((r for r in json.loads((w/'runtimes.json').read_text())['runtimes'] if r['identifier']==d['runtimeIdentifier'] and r.get('isAvailable') is True),None)
 assert runtime is not None, 'control runtime unavailable'
-version=tuple(int(x) for x in runtime['version'].split('.'))
-assert version[0]==26 and version >= (26,2), 'wrong reference runtime'
 d['runtimeVersion']=runtime.get('version'); d['runtimeBuild']=runtime.get('buildversion')
 for key, flag in [('macOS','-productVersion'),('macOSBuild','-buildVersion')]:
     value=subprocess.run(['sw_vers',flag],capture_output=True,text=True,timeout=5)
@@ -146,6 +142,7 @@ xcrun simctl bootstatus "$sim" -b >/dev/null
 xcrun simctl install "$sim" "$work/build/Build/Products/Debug-iphonesimulator/NotificationAuthorizationControl.app"
 capture_services before-launch || true
 stage launch
+export CONTROL_LAUNCH_MONOTONIC="$(python3 -c 'import time; print(time.monotonic())')"
 xcrun simctl launch --terminate-running-process "$sim" "$bundle" >/dev/null
 container="$(xcrun simctl get_app_container "$sim" "$bundle" data)"
 probe_status=0
@@ -156,7 +153,8 @@ allowed={'schema','state','applicationState','callbackReceived','callbackArrived
 states={'initial-settings-started','initial-settings-timeout','initial-state-unexpected','request-started','callback-received','passed','failed','authorization-timeout','final-settings-timeout'}
 terminal={'passed','failed','initial-settings-timeout','initial-state-unexpected','authorization-timeout','final-settings-timeout'}
 latest=None
-deadline=time.monotonic()+45
+launch=float(os.environ['CONTROL_LAUNCH_MONOTONIC'])
+deadline=min(time.monotonic()+45,launch+60)
 while time.monotonic()<deadline:
     if result.exists() and result.stat().st_size<=4096:
         value=json.loads(result.read_text())
@@ -176,7 +174,29 @@ while time.monotonic()<deadline:
         latest=value
         if value['state'] in terminal: break
     time.sleep(0.2)
+observationPath=result.with_name('notification-observation.json')
+def readObservation():
+    if time.monotonic()>=launch+60: return None
+    try:
+        if observationPath.stat().st_size>4096: return None
+        value=json.loads(observationPath.read_text())
+        if not isinstance(value,dict) or set(value)-{'schema','initialSettingsArrived','observationElapsedMs','initialSettingsArrivalMs'}: return None
+        if type(value.get('schema')) is not int or value['schema']!=1 or type(value.get('initialSettingsArrived')) is not bool: return None
+        if value['initialSettingsArrived'] != ('initialSettingsArrivalMs' in value): return None
+        if type(value.get('observationElapsedMs')) is not int or not 0<=value['observationElapsedMs']<=120000: return None
+        if 'initialSettingsArrivalMs' in value and (type(value['initialSettingsArrivalMs']) is not int or not 0<=value['initialSettingsArrivalMs']<=120000): return None
+        return value
+    except (OSError,ValueError,TypeError): return None
+observation=readObservation()
+if latest and latest.get('state')=='initial-settings-timeout':
+    while time.monotonic()<launch+60:
+        observation=readObservation()
+        if observation and observation['initialSettingsArrived']: break
+        time.sleep(0.2)
 d=json.loads(p.read_text()); d['app']=latest; d['stage']='complete'
+d['lateObservation']={'status':'unavailable'} if observation is None else {'status':'arrived' if observation['initialSettingsArrived'] else 'not-observed',**observation}
+d['hostObservationMs']=int((time.monotonic()-launch)*1000)
+d['observationDeadlineFromLaunchMs']=60000
 d['status']='passed' if latest and latest['state']=='passed' else 'failed'
 if not latest or latest['state'] not in terminal: d['failure']='host-deadline'
 p.write_text(json.dumps(d,indent=2))
