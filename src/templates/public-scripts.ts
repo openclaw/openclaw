@@ -2,7 +2,7 @@ import { isUtf8 } from "node:buffer";
 import { relative, sep } from "node:path";
 import { stringify } from "yaml";
 import { MAX_WORKSPACE_BOOTSTRAP_FILE_BYTES } from "../agents/workspace-bootstrap-read.js";
-import { root as fsSafeRoot } from "../infra/fs-safe.js";
+import { root as fsSafeRoot, type ReadResult } from "../infra/fs-safe.js";
 import { inspectTemplateBundledSkill } from "./bundled-skill-metadata.js";
 import { snapshotTemplateDependencyDirectory } from "./dependency-directory.js";
 import { TEMPLATE_SCRIPTS } from "./manifest-contract.js";
@@ -61,12 +61,26 @@ export async function separatePublicTemplateScripts(
   const scriptPaths = new Map<string, string>();
   const withheldWorkspacePaths: string[] = [];
   const withheldSkillSources: string[] = [];
+  const relocated = new Set<string>();
+  const include = (path: string, { buffer, stat }: ReadResult) => {
+    const source = TEMPLATE_SCRIPTS + "/" + path;
+    return (
+      !owned(source) &&
+      !excludedScriptDestination(portableTemplatePathKey(path)) &&
+      (relocated.has(source) ||
+        scriptPath.test(path) ||
+        executableScript(path, stat.mode) ||
+        (buffer[0] === 35 && buffer[1] === 33)) &&
+      isUtf8(buffer) &&
+      !buffer.includes(0)
+    );
+  };
   const readScripts = async (entryPaths = new Map<string, string>()) =>
     (await root.exists(TEMPLATE_SCRIPTS))
       ? await snapshotTemplateDependencyDirectory({
           rootDir: directory,
           path: TEMPLATE_SCRIPTS,
-          importedScriptPaths: purpose === "import" ? entryPaths : undefined,
+          importedScripts: purpose === "import" ? { paths: entryPaths, include } : undefined,
         }).catch((error: unknown) => {
           if (purpose === "publish") {
             throw error;
@@ -76,7 +90,6 @@ export async function separatePublicTemplateScripts(
       : undefined;
   const originalScripts = purpose === "import" ? await readScripts(scriptPaths) : undefined;
   const directSources = new Set<string>();
-  const relocated = new Set<string>();
   const ambiguous = new Set<string>();
   const separate = async (
     source: string,
@@ -285,10 +298,7 @@ export async function separatePublicTemplateScripts(
       continue;
     }
     const key = portableTemplatePathKey(path);
-    if (
-      (purpose === "import" && excludedScriptDestination(key)) ||
-      conflictsWithTemplatePath(targets, key)
-    ) {
+    if (ambiguous.has(key) || conflictsWithTemplatePath(targets, key)) {
       if (purpose === "publish") {
         throw new TemplateProjectError(
           "project_invalid",
@@ -296,20 +306,6 @@ export async function separatePublicTemplateScripts(
         );
       }
       continue;
-    }
-    if (purpose === "import") {
-      const { buffer, stat } = await root.read(source);
-      if (
-        ambiguous.has(key) ||
-        !isUtf8(buffer) ||
-        buffer.includes(0) ||
-        (!relocated.has(source) &&
-          !scriptPath.test(path) &&
-          !executableScript(path, stat.mode) &&
-          !(buffer[0] === 35 && buffer[1] === 33))
-      ) {
-        continue;
-      }
     }
     targets.add(key);
     const skillManifest = skillManifests.get(key.split("/", 2).join("/"));

@@ -31,7 +31,10 @@ export async function snapshotTemplateDependencyDirectory(params: {
   rootDir: string;
   path?: string;
   omit?: string[];
-  importedScriptPaths?: Map<string, string>;
+  importedScripts?: {
+    paths: Map<string, string>;
+    include: (path: string, read: ReadResult) => boolean;
+  };
 }): Promise<TemplateDirectorySnapshot> {
   const excluded = (path: string) =>
     portableTemplatePathKey(path)
@@ -60,7 +63,7 @@ export async function snapshotTemplateDependencyDirectory(params: {
     throw new Error("Bundled dependency must be a regular directory.");
   }
   const walked = await walkDirectory(directory, {
-    maxDepth: params.importedScriptPaths
+    maxDepth: params.importedScripts
       ? MAX_TEMPLATE_DIRECTORY_DEPTH
       : MAX_TEMPLATE_DIRECTORY_DEPTH + 1,
     maxEntries: MAX_TEMPLATE_DIRECTORY_ENTRIES,
@@ -75,7 +78,7 @@ export async function snapshotTemplateDependencyDirectory(params: {
   }
   const root = await fsSafeRoot(directory);
   const files: TemplateDirectorySnapshot["files"] = [];
-  const portablePaths = params.importedScriptPaths ?? new Map<string, string>();
+  const portablePaths = params.importedScripts?.paths ?? new Map<string, string>();
   const omitted = new Set(params.omit);
   let byteLength = 0;
   for (const entry of walked.entries.toSorted((a, b) =>
@@ -107,14 +110,13 @@ export async function snapshotTemplateDependencyDirectory(params: {
         maxBytes: MAX_MANAGED_FILE_BYTES,
       });
     } catch (error) {
-      if (
-        params.importedScriptPaths &&
-        error instanceof FsSafeError &&
-        error.code === "too-large"
-      ) {
+      if (params.importedScripts && error instanceof FsSafeError && error.code === "too-large") {
         continue;
       }
       throw error;
+    }
+    if (params.importedScripts && !params.importedScripts.include(path, read)) {
+      continue;
     }
     byteLength += read.buffer.byteLength;
     if (byteLength > MAX_TEMPLATE_DIRECTORY_BYTES) {

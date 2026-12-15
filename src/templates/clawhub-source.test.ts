@@ -4,7 +4,11 @@ import { validateTemplatesCatalogDetailResult } from "@openclaw/gateway-protocol
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createTrackedTempDirs } from "../test-utils/tracked-temp-dirs.js";
 import { materializeTemplateDependencyDirectory } from "./dependency-directory.js";
-import { MAX_TEMPLATE_DIRECTORY_DEPTH } from "./source-limits.js";
+import {
+  MAX_MANAGED_FILE_BYTES,
+  MAX_TEMPLATE_DIRECTORY_BYTES,
+  MAX_TEMPLATE_DIRECTORY_DEPTH,
+} from "./source-limits.js";
 
 const mocks = vi.hoisted(() => ({
   list: vi.fn(),
@@ -1155,7 +1159,10 @@ describe("verified ClawHub Template source", () => {
     await fs.writeFile(path.join(fixtureRoot, notes.source), "Keep these notes.");
     await fs.writeFile(path.join(fixtureRoot, deep, "deep.py"), "print(3)");
     await fs.writeFile(path.join(scripts, "large.dat"), Buffer.alloc(2 * 1024 * 1024));
-    await fs.writeFile(path.join(scripts, "README.md"), "Read this first.");
+    const asset = Buffer.alloc(MAX_MANAGED_FILE_BYTES, 65);
+    for (let index = 0; index < MAX_TEMPLATE_DIRECTORY_BYTES / asset.length; index++) {
+      await fs.writeFile(path.join(scripts, "notes-" + index + ".txt"), asset);
+    }
     await fs.writeFile(path.join(scripts, "logo.png"), Buffer.from([137, 80, 78, 71, 0]));
     await fs.writeFile(path.join(scripts, "brief.py"), "print(1)");
     await fs.writeFile(path.join(scripts, "brief"), "\uFEFF#!/bin/sh\necho hello");
