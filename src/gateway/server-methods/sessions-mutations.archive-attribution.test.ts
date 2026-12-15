@@ -324,6 +324,42 @@ it("rejects archived destinations and keeps surviving chats outside the archived
   expect(readSession(key)?.archivedAt).toBeUndefined();
 });
 
+it("checks a hidden parent without disclosing its key when archiving a readable branch", async () => {
+  const key = "agent:main:dashboard:surviving-branch";
+  const child = "agent:main:dashboard:surviving-child";
+  await seedSession(key, { sidebarParentKey: "agent:main:dashboard:hidden", updatedAt: 25 });
+  await seedSession(child, { parentSessionKey: key });
+  const archive = (hiddenAt: number) =>
+    invokePatchSession(
+      {
+        targets: [
+          {
+            ...organizationTarget(child),
+            expectedSidebarAncestors: [
+              {
+                key,
+                expectedSessionId: key,
+                expectedSidebarRoot: false,
+                expectedSidebarParentKey: { hiddenAt },
+                expectedCategory: null,
+              },
+            ],
+          },
+          { ...organizationTarget(key), expectedSidebarParentKey: { hiddenAt } },
+        ],
+        patch: { archived: true },
+      },
+      client(),
+      "sessions.patchMany",
+    );
+  await archive(24);
+  expect(readSession(key)?.archivedAt).toBeUndefined();
+  expect(readSession(child)?.archivedAt).toBeUndefined();
+  await archive(25);
+  expect(readSession(key)?.archivedAt).toEqual(expect.any(Number));
+  expect(readSession(child)?.archivedAt).toEqual(expect.any(Number));
+});
+
 it("moves under a surviving chat and restores an orphaned origin without accepting a missing destination", async () => {
   const key = "agent:main:dashboard:orphan";
   const parent = "agent:main:dashboard:survivor";

@@ -47,6 +47,7 @@ export function projectSessionPatchRowFields(
       sidebarRoot: entry.sidebarRoot,
       sidebarParentKey: entry.sidebarParentKey,
       visibleSidebarParentKey: undefined,
+      sidebarParentHidden: undefined,
     });
     if (patch.sidebarParentKey && patch.category === undefined) {
       fields.push({ category: entry.category });

@@ -600,7 +600,11 @@ it("requires management of both the moved chat and its sidebar destination", () 
     }
     await setVisibility(sidebarParentKey, "draft");
     const rows = (await listSessions(client, { rowMode: "sidebar" }, requestContext))?.sessions;
-    expect(rows?.find((row) => row.key === key)).toMatchObject({ sidebarRoot: true });
+    expect(rows?.find((row) => row.key === key)).toMatchObject({
+      sidebarRoot: false,
+      sidebarParentHidden: true,
+      visibleSidebarParentKey: null,
+    });
     expect(rows?.find((row) => row.key === key)?.sidebarParentKey).toBeUndefined();
     expect(rows?.some((row) => row.key === sidebarParentKey)).toBe(false);
   }));

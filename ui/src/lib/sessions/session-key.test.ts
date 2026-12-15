@@ -188,6 +188,7 @@ const pinRow = (key: string, parentSessionKey?: string, spawnedBy?: string) => (
 const mainRoot = "agent:main:main";
 it.each([
   [pinRow("main:dashboard:ordinary"), true],
+  [{ ...pinRow("main:dashboard:hidden-parent"), sidebarParentHidden: true }, false],
   [pinRow("main:dashboard:ordinary", mainRoot), true],
   [pinRow("other:dashboard:ordinary", mainRoot), false],
   [pinRow("main:dashboard:spawned", mainRoot, mainRoot), false],

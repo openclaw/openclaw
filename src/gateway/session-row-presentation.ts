@@ -744,7 +744,8 @@ export function prepareProjectedSessionPresentation(
     }
     if (hideSidebarParent) {
       delete row.sidebarParentKey;
-      row.sidebarRoot = true;
+      row.visibleSidebarParentKey = null;
+      row.sidebarParentHidden = true;
     }
     presentSessionPin(row, personalPin);
     row.childOwnerSessionKeys = [...childOwnerSessionKeys];

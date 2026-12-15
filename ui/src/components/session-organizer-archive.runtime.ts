@@ -152,6 +152,12 @@ async function collectArchiveTree(
   return rows;
 }
 
+function expectedSidebarParent(row: GatewaySessionRow) {
+  return row.sidebarParentHidden && row.updatedAt != null
+    ? { hiddenAt: row.updatedAt }
+    : (row.sidebarParentKey ?? null);
+}
+
 function archiveTreeTargets(
   tree: readonly ArchiveTreeRow[],
   scope: SidebarSessionMutationScope,
@@ -169,7 +175,7 @@ function archiveTreeTargets(
     hasAutomation: row.hasAutomation,
     archiveGuard: {
       expectedSidebarRoot: row.sidebarRoot === true,
-      expectedSidebarParentKey: row.sidebarParentKey ?? null,
+      expectedSidebarParentKey: expectedSidebarParent(row),
       expectedCategory: row.category ?? null,
       expectedArchived: false,
       ...(ancestors.length > 0
@@ -179,7 +185,7 @@ function archiveTreeTargets(
               agentId: resolveUiSessionRowAgentId(ancestor, scope.selectedAgentId),
               expectedSessionId: ancestor.sessionId!,
               expectedSidebarRoot: ancestor.sidebarRoot === true,
-              expectedSidebarParentKey: ancestor.sidebarParentKey ?? null,
+              expectedSidebarParentKey: expectedSidebarParent(ancestor),
               expectedCategory: ancestor.category ?? null,
             })),
           }

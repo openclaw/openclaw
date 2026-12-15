@@ -94,18 +94,26 @@ const SessionsPatchMutationProperties = {
   ),
 };
 
+const ExpectedSidebarParent = Type.Optional(
+  Type.Union([
+    NonEmptyString,
+    Type.Null(),
+    closedObject({ hiddenAt: Type.Number({ minimum: 0 }) }),
+  ]),
+);
+
 const SessionSidebarAncestorExpectationSchema = closedObject({
   key: NonEmptyString,
   agentId: Type.Optional(NonEmptyString),
   expectedSessionId: NonEmptyString,
   expectedSidebarRoot: Type.Boolean(),
-  expectedSidebarParentKey: Type.Optional(Type.Union([NonEmptyString, Type.Null()])),
+  expectedSidebarParentKey: ExpectedSidebarParent,
   expectedCategory: Type.Union([SessionLabelString, Type.Null()]),
 });
 
 const SessionOrganizationExpectations = {
   expectedSidebarRoot: Type.Optional(Type.Boolean()),
-  expectedSidebarParentKey: Type.Optional(Type.Union([NonEmptyString, Type.Null()])),
+  expectedSidebarParentKey: ExpectedSidebarParent,
   expectedCategory: Type.Optional(Type.Union([SessionLabelString, Type.Null()])),
   expectedArchived: Type.Optional(Type.Boolean()),
   expectedSidebarAncestors: Type.Optional(

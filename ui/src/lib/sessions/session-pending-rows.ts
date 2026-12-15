@@ -30,6 +30,7 @@ export const optimisticSessionRowFields = [
   "snoozedUntil",
   "category",
   "sidebarRoot",
+  "sidebarParentHidden",
   "sidebarParentKey",
   "visibleSidebarParentKey",
   "label",
@@ -65,7 +66,10 @@ export type SessionPatchRowFact = {
     | { icon: GatewaySessionRow["icon"] }
     | { color: GatewaySessionRow["color"] }
     | { category: GatewaySessionRow["category"] }
-    | Pick<GatewaySessionRow, "sidebarRoot" | "sidebarParentKey" | "visibleSidebarParentKey">
+    | Pick<
+        GatewaySessionRow,
+        "sidebarRoot" | "sidebarParentKey" | "visibleSidebarParentKey" | "sidebarParentHidden"
+      >
     | { snoozedUntil: GatewaySessionRow["snoozedUntil"] }
     | Pick<GatewaySessionRow, "hiddenFromInvolvingMe">
     | SessionPinFields

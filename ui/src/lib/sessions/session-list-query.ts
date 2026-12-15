@@ -332,6 +332,7 @@ export function canApplySessionListSnapshot(
       existing.controlOwnerSessionKey !== next.controlOwnerSessionKey ||
       existing.parentSessionKey !== next.parentSessionKey ||
       existing.sidebarRoot !== next.sidebarRoot ||
+      existing.sidebarParentHidden !== next.sidebarParentHidden ||
       existing.sidebarParentKey !== next.sidebarParentKey ||
       existing.visibleSidebarParentKey !== next.visibleSidebarParentKey ||
       (options.involvingMe === true &&

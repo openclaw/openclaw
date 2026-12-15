@@ -20,7 +20,10 @@ import {
   assertSessionPatchCommitAllowed,
   unexpectedPatchError,
 } from "./sessions-patch-errors.js";
-import { prepareSessionPatchSidebarAncestors } from "./sessions-patch-sidebar-ancestors.js";
+import {
+  matchesSidebarParent,
+  prepareSessionPatchSidebarAncestors,
+} from "./sessions-patch-sidebar-ancestors.js";
 import type {
   MutationOutcome,
   MutationTarget,
@@ -72,8 +75,7 @@ export function resolveSessionPatchTargetError(
     (patch.expectedSessionId !== undefined && entry?.sessionId !== patch.expectedSessionId) ||
     (patch.expectedSidebarRoot !== undefined &&
       (entry?.sidebarRoot === true) !== patch.expectedSidebarRoot) ||
-    (patch.expectedSidebarParentKey !== undefined &&
-      (entry?.sidebarParentKey ?? null) !== patch.expectedSidebarParentKey) ||
+    !matchesSidebarParent(entry, patch.expectedSidebarParentKey) ||
     (patch.expectedCategory !== undefined &&
       (entry?.category ?? null) !== patch.expectedCategory) ||
     (patch.expectedArchivedAt !== undefined && entry?.archivedAt !== patch.expectedArchivedAt) ||

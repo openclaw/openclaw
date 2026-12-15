@@ -12,6 +12,19 @@ import { sessionChangedError } from "./sessions-patch-errors.js";
 type Ancestor = NonNullable<SessionsPatchParams["expectedSidebarAncestors"]>[number];
 type Read = Awaited<ReturnType<typeof prepareSessionMutationFacts>>;
 
+export function matchesSidebarParent(
+  entry: SessionEntry | undefined,
+  expected: SessionsPatchParams["expectedSidebarParentKey"],
+) {
+  if (expected === undefined) {
+    return true;
+  }
+  if (expected !== null && typeof expected === "object") {
+    return Boolean(entry?.sidebarParentKey && entry.updatedAt === expected.hiddenAt);
+  }
+  return (entry?.sidebarParentKey ?? null) === expected;
+}
+
 export async function prepareSessionPatchSidebarAncestors(params: {
   cfg: OpenClawConfig;
   getCurrentConfig: () => OpenClawConfig;
@@ -78,8 +91,7 @@ export async function prepareSessionPatchSidebarAncestors(params: {
           (expected &&
             (entry.sessionId !== expected.expectedSessionId ||
               (entry.sidebarRoot === true) !== expected.expectedSidebarRoot ||
-              (expected.expectedSidebarParentKey !== undefined &&
-                (entry.sidebarParentKey ?? null) !== expected.expectedSidebarParentKey) ||
+              !matchesSidebarParent(entry, expected.expectedSidebarParentKey) ||
               (entry.category ?? null) !== expected.expectedCategory))
         ) {
           throw changed();

@@ -103,8 +103,9 @@ export function isPinnableUiSessionRow(row: {
   spawnedBy?: string | null;
   sidebarRoot?: boolean;
   sidebarParentKey?: string | null;
+  sidebarParentHidden?: boolean;
 }): boolean {
-  if (isSubagentSessionKey(row.key)) {
+  if (row.sidebarParentHidden || isSubagentSessionKey(row.key)) {
     return false;
   }
   if (row.sidebarRoot) {
