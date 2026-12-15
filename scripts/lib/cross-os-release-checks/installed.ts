@@ -487,12 +487,26 @@ export async function startManualGatewayFromInstalledCli(params: {
   env: NodeJS.ProcessEnv;
   logPath: string;
 }): Promise<GatewayHandle> {
+  const managedHandoff = params.lane.name === "installer-fresh" && shouldUseManagedGatewayService();
+  // Model setup runs after the managed stop. Never adopt or evict a listener that
+  // appeared in the meantime, including on a manual startup retry.
+  if (managedHandoff && (await canConnectToLoopbackPort(params.lane.gatewayPort))) {
+    throw new Error(`Gateway port ${params.lane.gatewayPort} is occupied after managed uninstall.`);
+  }
   mkdirSync(dirname(params.logPath), { recursive: true });
   const launchLogOffset = readLogFileSize(params.logPath);
   const gatewayLog = createWriteStream(params.logPath, { flags: "a" });
   const invocation = resolveInstalledCliInvocation(
     params.cliPath,
-    ["gateway", "run", "--bind", "loopback", "--port", String(params.lane.gatewayPort), "--force"],
+    [
+      "gateway",
+      "run",
+      "--bind",
+      "loopback",
+      "--port",
+      String(params.lane.gatewayPort),
+      ...(managedHandoff ? [] : ["--force"]),
+    ],
     {
       env: params.env,
       platform: process.platform,

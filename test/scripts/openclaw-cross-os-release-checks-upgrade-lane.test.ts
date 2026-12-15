@@ -2,7 +2,7 @@ import { type ChildProcessByStdio, spawn, spawnSync } from "node:child_process";
 import { EventEmitter } from "node:events";
 import { mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
-import { tmpdir } from "node:os";
+import { tmpdir, userInfo } from "node:os";
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -36,10 +36,12 @@ vi.mock("node:net", async (importOriginal) => {
 
 vi.mock("node:os", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:os")>();
-  return { ...actual, tmpdir: vi.fn(actual.tmpdir) };
+  return { ...actual, tmpdir: vi.fn(actual.tmpdir), userInfo: vi.fn(actual.userInfo) };
 });
 
 const mocks = vi.hoisted(() => ({
+  exerciseManagedGatewayLifecycle: vi.fn(),
+  waitForInstalledGatewayToStop: vi.fn(),
   ensureLocalNpmShim: vi.fn(),
   ensureDevUpdateGitInstall: vi.fn(),
   installPackageSpec: vi.fn(),
@@ -67,9 +69,14 @@ vi.mock(import("../../scripts/lib/cross-os-release-checks/install.ts"), async (i
   installPackageSpec: mocks.installPackageSpec,
   installTarballPackage: mocks.installTarballPackage,
   readInstalledMetadata: mocks.readInstalledMetadata,
+  readInstalledMetadataFromCliPath: mocks.readInstalledMetadata,
   readInstalledVersion: mocks.readInstalledVersion,
   runBundledPluginPostinstall: mocks.runBundledPluginPostinstall,
-  runInstalledBrowserOverrideImportSmoke: async ({ prefixDir }) => {
+  runInstalledBrowserOverrideImportSmoke: async ({ lane, prefixDir }) => {
+    if (lane.name === "installer-fresh") {
+      expect(mocks.runInstallerSmoke).toHaveBeenCalledOnce();
+      return "pass";
+    }
     // The tarball install is simulated, so the package probe belongs to the same fixture.
     expect(mocks.installTarballPackage).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -83,6 +90,7 @@ vi.mock(import("../../scripts/lib/cross-os-release-checks/install.ts"), async (i
 
 vi.mock(import("../../scripts/lib/cross-os-release-checks/runtime.ts"), async (importOriginal) => ({
   ...(await importOriginal()),
+  exerciseManagedGatewayLifecycle: mocks.exerciseManagedGatewayLifecycle,
   runAgentTurn: mocks.runAgentTurn,
   runDashboardSmoke: mocks.runDashboardSmoke,
   runModelsSet: mocks.runModelsSet,
@@ -107,6 +115,8 @@ vi.mock(
     resolveInstallerTargetVersion: mocks.resolveInstallerTargetVersion,
     runInstalledAgentTurn: mocks.runAgentTurn,
     runInstalledCli: mocks.runOpenClaw,
+    resolveInstalledGatewayStopArgs: async () => ["gateway", "stop"],
+    waitForInstalledGatewayToStop: mocks.waitForInstalledGatewayToStop,
     runInstalledModelsSet: mocks.runInstalledModelsSet,
     runInstallerSmoke: mocks.runInstallerSmoke,
     startManualGatewayFromInstalledCli: mocks.startGateway,
@@ -118,6 +128,7 @@ vi.mock(
 import {
   runDevUpdateSuite,
   runFreshLane,
+  runInstallerFreshSuite,
   runUpgradeLane,
 } from "../../scripts/lib/cross-os-release-checks/lanes.ts";
 
@@ -260,6 +271,7 @@ describe("cross-OS manual gateway lane evidence", () => {
     vi.restoreAllMocks();
     vi.unstubAllEnvs();
     vi.mocked(tmpdir).mockRestore();
+    vi.mocked(userInfo).mockRestore();
     vi.mocked(rmSync).mockRestore();
     vi.mocked(spawn).mockRestore();
     vi.mocked(spawnSync).mockRestore();
@@ -268,6 +280,71 @@ describe("cross-OS manual gateway lane evidence", () => {
       mock.mockReset();
     }
   });
+
+  it.each(["removed", "failed", "replaced"])(
+    "retires the Windows installer task before manual gateway setup (%s)",
+    async (outcome) => {
+      const home = join(logsDir, "account");
+      mkdirSync(home);
+      vi.mocked(userInfo).mockReturnValue({
+        homedir: home,
+        username: "fixture",
+        shell: null,
+        uid: -1,
+        gid: -1,
+      });
+      const build = { ...candidate, candidateTgz: join(logsDir, "candidate.tgz") };
+      writeFileSync(build.candidateTgz, "fixture");
+      windows();
+      const events: string[] = [];
+      mocks.exerciseManagedGatewayLifecycle.mockImplementation(async () =>
+        events.push("lifecycle"),
+      );
+      mocks.waitForInstalledGatewayToStop.mockImplementation(async () => events.push("stopped"));
+      mocks.runOpenClaw.mockImplementation(async ({ args }) => {
+        const action = args[1];
+        events.push(action);
+        if (action === "uninstall" && outcome === "failed") {
+          throw new Error("fixture uninstall failed");
+        }
+        return jsonResult({
+          service: { loaded: outcome === "replaced" && events.includes("manual") },
+        });
+      });
+      mocks.runInstalledModelsSet.mockImplementation(async () => events.push("models"));
+      mocks.startGateway.mockImplementation(async () => {
+        events.push("manual");
+        if (outcome === "replaced") {
+          mkdirSync(join(home, ".openclaw"), { recursive: true });
+          writeFileSync(join(home, ".openclaw", "replacement"), "preserve");
+        }
+        return gatewayFixture();
+      });
+      const result = runInstallerFreshSuite({ ...upgradeParams(), build });
+      if (outcome === "failed") {
+        await expect(result).rejects.toThrow(/cleanup|uninstall/iu);
+        expect(mocks.runInstalledModelsSet).not.toHaveBeenCalled();
+        expect(mocks.startGateway).not.toHaveBeenCalled();
+        return;
+      }
+      if (outcome === "replaced") {
+        await expect(result).rejects.toThrow(/registered again/iu);
+        expect(readFileSync(join(home, ".openclaw", "replacement"), "utf8")).toBe("preserve");
+      } else {
+        await expect(result).resolves.toMatchObject({ status: "pass" });
+      }
+      expect(events).toEqual([
+        "status",
+        "lifecycle",
+        "stop",
+        "uninstall",
+        "stopped",
+        "models",
+        "manual",
+        "status",
+      ]);
+    },
+  );
 
   it("passes inherited Windows temp directories to the published updater", async () => {
     const shortTemp = join(logsDir, "TEMP~1");
