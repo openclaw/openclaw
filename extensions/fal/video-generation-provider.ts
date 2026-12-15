@@ -388,6 +388,7 @@ export function buildFalVideoGenerationProvider(): VideoGenerationProvider {
       const model = normalizeOptionalString(req.model) || DEFAULT_FAL_VIDEO_MODEL;
       validateFalVideoReferenceInputs(req, model);
       const { baseUrl, headers, dispatcherPolicy } = await resolveFalHttpRequestConfig({
+        model,
         req,
         capability: "video",
       });

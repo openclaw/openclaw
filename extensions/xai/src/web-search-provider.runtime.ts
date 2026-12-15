@@ -170,17 +170,24 @@ type XaiResolvedWebSearchAuth = {
   profileId?: string;
 };
 
-async function resolveXaiProviderAuthCredential(params: {
+type XaiWebSearchAuthContext = {
   config?: Record<string, unknown>;
   agentDir?: string;
-  credentialPrecedence?: "profile-first" | "env-first";
-  forceRefresh?: boolean;
-  profileId?: string;
+  modelId: string;
   signal?: AbortSignal;
-}): Promise<XaiResolvedWebSearchAuth | undefined> {
+};
+
+async function resolveXaiProviderAuthCredential(
+  params: XaiWebSearchAuthContext & {
+    credentialPrecedence?: "profile-first" | "env-first";
+    forceRefresh?: boolean;
+    profileId?: string;
+  },
+): Promise<XaiResolvedWebSearchAuth | undefined> {
   params.signal?.throwIfAborted();
   try {
     const resolved = await resolveApiKeyForProvider({
+      modelId: params.modelId,
       provider: XAI_PROVIDER_ID,
       cfg: params.config,
       agentDir: params.agentDir,
@@ -213,13 +220,12 @@ async function resolveXaiProviderAuthCredential(params: {
   }
 }
 
-async function resolveXaiProviderApiKeyProfileFallback(params: {
-  config?: Record<string, unknown>;
-  agentDir?: string;
-  signal?: AbortSignal;
-}): Promise<XaiResolvedWebSearchAuth | undefined> {
+async function resolveXaiProviderApiKeyProfileFallback(
+  params: XaiWebSearchAuthContext,
+): Promise<XaiResolvedWebSearchAuth | undefined> {
   params.signal?.throwIfAborted();
   const usableProfiles = await listUsableProviderAuthProfileIdsAsync({
+    modelId: params.modelId,
     agentDir: params.agentDir,
     cfg: params.config,
     provider: XAI_PROVIDER_ID,
@@ -231,10 +237,9 @@ async function resolveXaiProviderApiKeyProfileFallback(params: {
 
   for (const profileId of usableProfiles.profileIds) {
     const resolved = await resolveXaiProviderAuthCredential({
+      ...params,
       agentDir: usableProfiles.agentDir,
-      config: params.config,
       profileId,
-      signal: params.signal,
     }).catch(() => {
       params.signal?.throwIfAborted();
       return undefined;
@@ -248,18 +253,15 @@ async function resolveXaiProviderApiKeyProfileFallback(params: {
 }
 
 async function resolveXaiWebSearchAuth(
-  ctx: { config?: Record<string, unknown>; agentDir?: string; signal?: AbortSignal },
+  ctx: XaiWebSearchAuthContext,
   searchConfig?: Record<string, unknown>,
   options?: { forceRefresh?: boolean; profileId?: string },
 ): Promise<XaiResolvedWebSearchAuth | undefined> {
   let providerAuth: XaiResolvedWebSearchAuth | undefined;
   try {
     providerAuth = await resolveXaiProviderAuthCredential({
-      agentDir: ctx.agentDir,
-      config: ctx.config,
-      forceRefresh: options?.forceRefresh,
-      profileId: options?.profileId,
-      signal: ctx.signal,
+      ...ctx,
+      ...options,
     });
   } catch (error) {
     ctx.signal?.throwIfAborted();
@@ -285,7 +287,7 @@ async function resolveXaiWebSearchAuth(
 }
 
 async function resolveXaiWebSearchApiKeyFallback(
-  ctx: { config?: Record<string, unknown>; agentDir?: string; signal?: AbortSignal },
+  ctx: XaiWebSearchAuthContext,
   searchConfig?: Record<string, unknown>,
 ): Promise<XaiResolvedWebSearchAuth | undefined> {
   ctx.signal?.throwIfAborted();
@@ -298,10 +300,8 @@ async function resolveXaiWebSearchApiKeyFallback(
   }
 
   const providerAuth = await resolveXaiProviderAuthCredential({
-    agentDir: ctx.agentDir,
-    config: ctx.config,
+    ...ctx,
     credentialPrecedence: "env-first",
-    signal: ctx.signal,
   }).catch(() => {
     ctx.signal?.throwIfAborted();
     return undefined;
@@ -310,11 +310,7 @@ async function resolveXaiWebSearchApiKeyFallback(
     return providerAuth;
   }
 
-  return await resolveXaiProviderApiKeyProfileFallback({
-    agentDir: ctx.agentDir,
-    config: ctx.config,
-    signal: ctx.signal,
-  });
+  return await resolveXaiProviderApiKeyProfileFallback(ctx);
 }
 
 function isXaiUnauthorizedError(error: unknown): boolean {
@@ -342,8 +338,13 @@ export async function executeXaiWebSearchProviderTool(
     signal: executionContext?.signal,
     operation: "xAI web search",
   });
-  const authContext = { ...ctx, signal };
   try {
+    const grok = asNonArrayRecord(searchConfig?.grok);
+    const model = resolveNormalizedXaiToolModel({
+      config: grok,
+      defaultModel: XAI_DEFAULT_MODEL_ID,
+    });
+    const authContext = { config: ctx.config, agentDir: ctx.agentDir, signal, modelId: model };
     const auth = await resolveXaiWebSearchAuth(authContext, searchConfig);
     signal?.throwIfAborted();
     if (!auth) {
@@ -357,10 +358,9 @@ export async function executeXaiWebSearchProviderTool(
 
     const { query } = readWebSearchQueryAndCount(args);
 
-    const grok = asNonArrayRecord(searchConfig?.grok);
     const request = {
       query,
-      model: resolveNormalizedXaiToolModel({ config: grok, defaultModel: XAI_DEFAULT_MODEL_ID }),
+      model,
       endpoint: resolveXaiResponsesEndpoint(grok.baseUrl),
       timeoutSeconds,
       inlineCitations: grok.inlineCitations === true,

@@ -439,6 +439,7 @@ function prepareOpenAIPlatformAuthOptions(
   return {
     provider: "openai",
     cfg: params.cfg,
+    modelId: params.model,
     ...(params.cfg && params.agentId
       ? { agentDir: resolveAgentDir(params.cfg, params.agentId) }
       : {}),
@@ -449,6 +450,7 @@ function prepareOpenAIPlatformAuthOptions(
 
 export async function resolveOpenAIRealtimePlatformAuth(
   params: {
+    model?: string;
     configuredApiKey: string | undefined;
     cfg: RealtimeVoiceBrowserSessionCreateRequest["cfg"] | undefined;
     agentId?: string;
@@ -488,6 +490,7 @@ export async function resolveOpenAIQuicksilverBridgeAuth(
     const { resolveAgentDir } = runtime;
     const subscriptionAuth = await resolveOpenAIChatGptSubscriptionAuth(
       {
+        model: params.model,
         cfg: params.cfg,
         agentDir:
           params.cfg && params.agentId ? resolveAgentDir(params.cfg, params.agentId) : undefined,

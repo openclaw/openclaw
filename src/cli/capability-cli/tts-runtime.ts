@@ -83,6 +83,7 @@ export async function runTtsConvert(params: {
     const effectiveCfg = await injectTtsAuthProfileApiKey({
       cfg,
       provider: ttsProvider,
+      modelId: params.modelId,
       channelId: params.channel,
     });
     if (effectiveCfg !== cfg) {
@@ -139,6 +140,7 @@ export async function runTtsConvert(params: {
 }
 
 async function injectTtsAuthProfileApiKey(params: {
+  modelId?: string;
   cfg: OpenClawConfig;
   provider?: string;
   channelId?: string;
@@ -154,7 +156,8 @@ async function injectTtsAuthProfileApiKey(params: {
     return cfg;
   }
   const effectiveTtsConfig = resolveTtsConfig(cfg, { channelId: params.channelId });
-  if (ttsProviderConfigHasApiKey(effectiveTtsConfig.providerConfigs[providerId])) {
+  const configured = effectiveTtsConfig.providerConfigs[providerId];
+  if (ttsProviderConfigHasApiKey(configured)) {
     return cfg;
   }
 
@@ -176,6 +179,7 @@ async function injectTtsAuthProfileApiKey(params: {
     return cfg;
   }
   const auth = await resolveApiKeyForProviderCore({
+    modelId: params.modelId ?? normalizeOptionalString(configured?.model ?? configured?.modelId),
     provider: providerId,
     cfg,
   }).catch(() => undefined);

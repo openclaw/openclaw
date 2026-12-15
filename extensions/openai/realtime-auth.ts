@@ -7,6 +7,7 @@ export const OPENAI_CHATGPT_SUBSCRIPTION_PROFILE_TYPES = ["oauth", "token"] as c
 
 export async function resolveOpenAIChatGptSubscriptionAuth(
   params: {
+    model?: string;
     cfg?: OpenClawConfig;
     agentDir?: string;
   },
@@ -15,6 +16,7 @@ export async function resolveOpenAIChatGptSubscriptionAuth(
   const lookup = {
     provider: "openai",
     capability: "realtime-voice",
+    modelId: params.model,
     cfg: params.cfg,
     agentDir: params.agentDir,
     includeExternalCliAuth: false,

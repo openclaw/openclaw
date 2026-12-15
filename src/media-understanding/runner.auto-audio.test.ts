@@ -297,6 +297,7 @@ describe("runCapability provider options", () => {
       providerRegistry: registry({ deepgram: { transcribeAudio } }),
       request: { language: "en-GB", modelOverride: { provider: "deepgram", model: "nova-3" } },
     });
+    expect(resolveAuth).toHaveBeenCalledWith(expect.objectContaining({ modelId: "nova-3" }));
     expect(transcribeAudio.mock.calls[0]?.[0]).toMatchObject({
       model: "nova-3",
       language: "en-GB",

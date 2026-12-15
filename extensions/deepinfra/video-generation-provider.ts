@@ -134,7 +134,7 @@ export function buildDeepInfraVideoGenerationProvider(options?: {
       }
       const { baseUrl, allowPrivateNetwork, headers, dispatcherPolicy } =
         await resolveProviderApiKeyHttpRequestConfig({
-          req,
+          req: { ...req, model },
           missingApiKeyMessage: "DeepInfra API key missing",
           baseUrl: configuredBaseUrl,
           defaultBaseUrl: DEEPINFRA_BASE_URL,

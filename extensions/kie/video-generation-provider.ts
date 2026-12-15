@@ -313,6 +313,7 @@ export function buildKieVideoGenerationProvider(): VideoGenerationProvider {
       const imageUrl = image?.url ? remoteImageUrl(image.url) : undefined;
       const base64Data = image && !imageUrl ? imageUploadData(image, model) : undefined;
       const auth = await resolveApiKeyForProvider({
+        modelId: model,
         provider: "kie",
         cfg: req.cfg,
         agentDir: req.agentDir,

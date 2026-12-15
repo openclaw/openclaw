@@ -264,7 +264,9 @@ describe("buildElevenLabsRealtimeTranscriptionProvider", () => {
     await session.connect();
     expect(apiKeys).toEqual([expected]);
     const lookup = { provider: "elevenlabs", cfg: {}, profileTypes: ["api_key"] };
-    expect(savedKey.mock.calls).toEqual(expected === "saved-key" ? [[lookup], [lookup]] : []);
+    expect(savedKey.mock.calls).toEqual(
+      expected === "saved-key" ? [[lookup], [{ ...lookup, modelId: "scribe_v2_realtime" }]] : [],
+    );
   });
 
   it("rejects whitespace-only environment keys when connecting", async () => {

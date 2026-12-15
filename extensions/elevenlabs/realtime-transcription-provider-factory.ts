@@ -144,6 +144,7 @@ export function buildElevenLabsRealtimeTranscriptionProvider({
         }))),
     createSession: (req) => {
       const config = normalizeProviderConfig(req.providerConfig);
+      const modelId = config.modelId ?? ELEVENLABS_REALTIME_DEFAULT_MODEL;
       const directApiKey = resolveElevenLabsRealtimeApiKey(config);
       const baseUrl = normalizeElevenLabsRealtimeBaseUrl(config.baseUrl);
       const sampleRate = config.sampleRate ?? ELEVENLABS_REALTIME_DEFAULT_SAMPLE_RATE;
@@ -161,7 +162,7 @@ export function buildElevenLabsRealtimeTranscriptionProvider({
         callbacks: req,
         url: () => {
           const url = new URL(`${baseUrl}/v1/speech-to-text/realtime`);
-          url.searchParams.set("model_id", config.modelId ?? ELEVENLABS_REALTIME_DEFAULT_MODEL);
+          url.searchParams.set("model_id", modelId);
           url.searchParams.set("audio_format", audioFormat);
           url.searchParams.set("commit_strategy", commitStrategy);
           url.searchParams.set("include_timestamps", "false");
@@ -190,6 +191,7 @@ export function buildElevenLabsRealtimeTranscriptionProvider({
           const apiKey =
             directApiKey ||
             (await resolveProviderAuthProfileApiKey({
+              modelId,
               provider: "elevenlabs",
               cfg: req.cfg,
               profileTypes: ["api_key"],

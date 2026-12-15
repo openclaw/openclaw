@@ -53,6 +53,7 @@ function normalizeLmstudioModel(model: string, providerId?: string): string {
 
 async function resolveLmstudioApiKey(
   options: MemoryEmbeddingProviderCreateOptions,
+  modelId: string,
   providerId?: string,
 ): Promise<string | undefined> {
   const selectedProviderId = providerId?.trim();
@@ -65,6 +66,7 @@ async function resolveLmstudioApiKey(
   }
   try {
     return await resolveLmstudioRuntimeApiKey({
+      modelId,
       config: options.config,
       agentDir: options.agentDir,
     });
@@ -152,7 +154,7 @@ export async function createLmstudioEmbeddingProvider(
     ? undefined
     : remoteApiKey?.trim() ||
       (providerOwnsDestination
-        ? await resolveLmstudioApiKey(options, resolvedProvider?.providerId)
+        ? await resolveLmstudioApiKey(options, model, resolvedProvider?.providerId)
         : undefined);
   const headers =
     buildLmstudioAuthHeaders({

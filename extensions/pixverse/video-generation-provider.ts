@@ -175,7 +175,12 @@ export function buildPixVerseVideoGenerationProvider(): VideoGenerationProvider 
         throw new Error("PixVerse image-to-video supports at most one input image.");
       }
 
+      const model =
+        normalizeOptionalString(req.model)
+          ?.replace(/^pixverse\//iu, "")
+          .toLowerCase() || DEFAULT_PIXVERSE_MODEL_ID;
       const auth = await resolveApiKeyForProvider({
+        modelId: model,
         provider: PIXVERSE_PROVIDER_ID,
         cfg: req.cfg,
         agentDir: req.agentDir,
@@ -185,10 +190,6 @@ export function buildPixVerseVideoGenerationProvider(): VideoGenerationProvider 
         throw new Error("PixVerse API key missing");
       }
 
-      const model =
-        normalizeOptionalString(req.model)
-          ?.replace(/^pixverse\//iu, "")
-          .toLowerCase() || DEFAULT_PIXVERSE_MODEL_ID;
       const fetchFn = fetch;
       const providerConfig = req.cfg?.models?.providers?.[PIXVERSE_PROVIDER_ID];
       const deadline = createProviderOperationDeadline({

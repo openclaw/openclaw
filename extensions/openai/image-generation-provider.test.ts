@@ -642,6 +642,9 @@ describe("openai image generation provider", () => {
       background: "transparent",
       providerOptions: { openai: { outputCompression: 60 } },
     });
+    expect(resolveApiKeyForProviderMock).toHaveBeenCalledWith(
+      expect.objectContaining({ modelId: "gpt-image-1.5" }),
+    );
     expect(jsonRequestCall().body).toEqual({
       model: "gpt-image-1.5",
       prompt: "Transparent sticker",

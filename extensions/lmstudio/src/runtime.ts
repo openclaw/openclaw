@@ -172,6 +172,7 @@ export async function resolveLmstudioRequestContext(params: {
 }
 
 export async function resolveLmstudioRuntimeApiKey(params: {
+  modelId?: string;
   config?: OpenClawConfig;
   agentDir?: string;
   env?: NodeJS.ProcessEnv;
@@ -208,6 +209,7 @@ export async function resolveLmstudioRuntimeApiKey(params: {
   let resolved: Awaited<ReturnType<typeof resolveApiKeyForProvider>>;
   try {
     resolved = await resolveApiKeyForProvider({
+      modelId: params.modelId,
       provider: LMSTUDIO_PROVIDER_ID,
       cfg: config,
       agentDir: params.agentDir,

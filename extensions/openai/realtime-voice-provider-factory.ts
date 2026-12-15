@@ -214,6 +214,7 @@ export function buildOpenAIRealtimeVoiceProvider(
           instructions: buildOpenAIQuicksilverInstructions(model, req.instructions),
         };
         const authParams = {
+          model,
           configuredApiKey: config.apiKey,
           cfg: req.cfg,
           agentId: req.agentId,
@@ -223,8 +224,7 @@ export function buildOpenAIRealtimeVoiceProvider(
             {
               ...bridgeConfig,
               logger: options?.logger ?? { debug: () => undefined, warn: () => undefined },
-              resolveAuth: () =>
-                resolveOpenAIQuicksilverBridgeAuth({ ...authParams, model }, context),
+              resolveAuth: () => resolveOpenAIQuicksilverBridgeAuth(authParams, context),
             },
             context,
           );
@@ -265,7 +265,9 @@ export function buildOpenAIRealtimeVoiceProvider(
       const logger = options?.logger ?? { warn: () => undefined };
       const { resolveAgentDir } = context;
       const config = normalizeProviderConfig(req.providerConfig);
+      const model = req.model ?? config.model ?? OPENAI_REALTIME_DEFAULT_MODEL;
       const authParams = {
+        model,
         configuredApiKey: config.apiKey,
         cfg: req.cfg,
         agentId: req.agentId,
@@ -279,7 +281,6 @@ export function buildOpenAIRealtimeVoiceProvider(
         throw new Error("OpenAI Realtime browser sessions do not support Azure endpoints yet");
       }
 
-      const model = req.model ?? config.model ?? OPENAI_REALTIME_DEFAULT_MODEL;
       if (isOpenAIGptLiveModel(model)) {
         if (!quicksilverBroker) {
           throw new Error("OpenAI GPT-Live browser session broker is unavailable");
@@ -290,7 +291,7 @@ export function buildOpenAIRealtimeVoiceProvider(
           instructions: buildOpenAIQuicksilverInstructions(model, req.instructions),
           voice: req.voice ?? config.voice,
         };
-        const auth = await resolveOpenAIQuicksilverBridgeAuth({ ...authParams, model }, context);
+        const auth = await resolveOpenAIQuicksilverBridgeAuth(authParams, context);
         return await quicksilverBroker.createBrowserSession(quicksilverRequest, auth);
       }
       const voice =
@@ -414,6 +415,7 @@ export function buildOpenAIRealtimeVoiceProvider(
         }
         const subscriptionAuth = await resolveOpenAIChatGptSubscriptionAuth(
           {
+            model,
             cfg: req.cfg,
             agentDir: req.cfg ? resolveAgentDir(req.cfg, req.agentId) : undefined,
           },

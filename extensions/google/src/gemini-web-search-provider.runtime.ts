@@ -201,6 +201,12 @@ export async function executeGeminiSearch(
 
   const gemini = searchConfig?.gemini;
   const geminiConfig: GeminiConfig = isRecord(gemini) ? gemini : {};
+  const configuredModel = normalizeOptionalString(geminiConfig.model);
+  const planModel =
+    configuredModel && GOOGLE_PLAN_MODEL_IDS.has(configuredModel)
+      ? configuredModel
+      : GOOGLE_PLAN_DEFAULT_MODEL_ID;
+  const apiModel = configuredModel ?? DEFAULT_GEMINI_WEB_SEARCH_MODEL;
   let apiKey = resolveGeminiRuntimeApiKey(geminiConfig);
   let auth: ResolvedProviderAuth | undefined;
   const profileId =
@@ -210,6 +216,7 @@ export async function executeGeminiSearch(
   if (!apiKey) {
     try {
       auth = await resolveApiKeyForProvider({
+        modelId: planModel === apiModel ? apiModel : undefined,
         provider: "google",
         cfg: authContext?.config,
         agentDir: authContext?.agentDir,
@@ -252,12 +259,7 @@ export async function executeGeminiSearch(
       return unsupported;
     }
   }
-  const configuredModel = normalizeOptionalString(geminiConfig?.model);
-  const model = planAuth
-    ? configuredModel && GOOGLE_PLAN_MODEL_IDS.has(configuredModel)
-      ? configuredModel
-      : GOOGLE_PLAN_DEFAULT_MODEL_ID
-    : (configuredModel ?? DEFAULT_GEMINI_WEB_SEARCH_MODEL);
+  const model = planAuth ? planModel : apiModel;
   const baseUrl = normalizeGoogleApiBaseUrl(
     normalizeOptionalString(geminiConfig?.baseUrl) ??
       normalizeOptionalString(geminiConfig?.providerBaseUrl),
@@ -320,6 +322,7 @@ export async function executeGeminiSearch(
         throw error;
       }
       const refreshed = await resolveApiKeyForProvider({
+        modelId: model,
         provider: "google",
         cfg: authContext?.config,
         agentDir: authContext?.agentDir,

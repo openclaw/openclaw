@@ -239,9 +239,7 @@ export function buildOpenRouterMusicGenerationProvider(): MusicGenerationProvide
       }
       const { baseUrl, allowPrivateNetwork, headers, dispatcherPolicy } =
         await resolveOpenRouterGenerationRequestContext({
-          cfg: req.cfg,
-          agentDir: req.agentDir,
-          authStore: req.authStore,
+          req,
           capability: "audio",
           jsonContentType: true,
         });

@@ -124,7 +124,10 @@ describe.each(["audio", "video"] as const)("Google %s execution authentication",
             const send = capability === "audio" ? provider.transcribeAudio : provider.describeVideo;
             expect(send).toBeTypeOf("function");
             const execute = async () => {
-              const auth = await resolveProviderExecutionAuth(params);
+              const auth = await resolveProviderExecutionAuth({
+                ...params,
+                modelId: params.entry.model,
+              });
               return executeProviderRequest("google", auth, (requestAuth) =>
                 send!({
                   ...requestAuth,

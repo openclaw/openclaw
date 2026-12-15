@@ -24,6 +24,7 @@ import {
 import { warnPluginSdkDeprecation } from "./sdk-deprecation.js";
 
 type ProviderAuthProfileLookup = {
+  modelId?: string;
   provider: string;
   cfg?: OpenClawConfig;
   agentDir?: string;
@@ -53,6 +54,7 @@ function prepareProviderAuthProfileResolution(params: ProviderAuthProfileResolut
     select: (store: AuthProfileStore) => ({
       store,
       profileIds: resolveAuthProfileOrder({
+        forModel: params.modelId,
         cfg: params.cfg,
         store,
         provider: params.provider,

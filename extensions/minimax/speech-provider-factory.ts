@@ -224,6 +224,7 @@ export function buildMinimaxSpeechProvider({
     synthesize: async (req) => {
       const config = readMinimaxProviderConfig(req.providerConfig, req.cfg);
       const overrides = readMinimaxOverrides(req.providerOverrides);
+      const model = overrides.model ?? config.model ?? MINIMAX_TTS_MODELS[0];
       const { resolveProviderAuthProfileApiKey } =
         await import("openclaw/plugin-sdk/provider-auth");
       const apiKey = resolveSpeechProviderApiKey(
@@ -231,6 +232,7 @@ export function buildMinimaxSpeechProvider({
         config.apiKey
           ? undefined
           : await resolveProviderAuthProfileApiKey({
+              modelId: model,
               cfg: req.cfg,
               provider: MINIMAX_PORTAL_PROVIDER_ID,
             }),
@@ -256,7 +258,7 @@ export function buildMinimaxSpeechProvider({
             "Content-Type": "application/json",
           },
           body: JSON.stringify({
-            model: overrides.model ?? config.model ?? MINIMAX_TTS_MODELS[0],
+            model,
             text: req.text,
             stream: false,
             output_format: "hex",

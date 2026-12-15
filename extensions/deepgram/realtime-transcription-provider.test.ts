@@ -113,7 +113,9 @@ it.each([
   session.close();
   expect(requests[0]?.headers.authorization).toBe(authorization);
   expect(savedKey.mock.calls).toEqual(
-    authorization === "Token saved-key" ? [[savedKeyLookup], [savedKeyLookup]] : [],
+    authorization === "Token saved-key"
+      ? [[savedKeyLookup], [{ ...savedKeyLookup, modelId: "nova-3" }]]
+      : [],
   );
 });
 

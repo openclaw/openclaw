@@ -215,7 +215,12 @@ export async function isMediaModelEntryAvailable(params: {
       });
     }
     if (!(capability === "audio" && provider.transcribeAudioWithContext)) {
-      await resolveProviderExecutionAuth({ ...params, providerId, provider });
+      await resolveProviderExecutionAuth({
+        ...params,
+        providerId,
+        provider,
+        modelId: entry.model?.trim() || provider.defaultModels?.[capability],
+      });
     }
     return true;
   } catch {
@@ -224,6 +229,7 @@ export async function isMediaModelEntryAvailable(params: {
 }
 
 export async function resolveProviderExecutionAuth(params: {
+  modelId: string | undefined;
   configuredModelIndex?: number;
   resolveModelBearerToken?: ResolveModelBearerToken;
   capability: MediaUnderstandingCapability;
@@ -259,6 +265,7 @@ export async function resolveProviderExecutionAuth(params: {
       provider: params.providerId,
       capability: params.capability,
       cfg: params.cfg,
+      modelId: params.modelId,
       profileId: params.entry.profile,
       preferredProfile: params.entry.preferredProfile,
       agentDir: params.agentDir,

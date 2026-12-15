@@ -163,6 +163,7 @@ export function buildMistralRealtimeTranscriptionProvider({
         }))),
     createSession: (req) => {
       const config = normalizeProviderConfig(req.providerConfig);
+      const modelId = config.model ?? MISTRAL_REALTIME_DEFAULT_MODEL;
       const directApiKey = config.apiKey || normalizeMistralApiKey(process.env.MISTRAL_API_KEY);
       const baseUrl = normalizeMistralRealtimeBaseUrl(config.baseUrl);
       let partialText = "";
@@ -199,7 +200,7 @@ export function buildMistralRealtimeTranscriptionProvider({
         url: () => {
           const base = new URL(`${baseUrl}/`);
           const url = new URL("v1/audio/transcriptions/realtime", base);
-          url.searchParams.set("model", config.model ?? MISTRAL_REALTIME_DEFAULT_MODEL);
+          url.searchParams.set("model", modelId);
           url.searchParams.set(
             "target_streaming_delay_ms",
             String(config.targetStreamingDelayMs ?? MISTRAL_REALTIME_DEFAULT_DELAY_MS),
@@ -211,6 +212,7 @@ export function buildMistralRealtimeTranscriptionProvider({
             directApiKey ||
             normalizeMistralApiKey(
               await resolveProviderAuthProfileApiKey({
+                modelId,
                 provider: "mistral",
                 cfg: req.cfg,
                 profileTypes: ["api_key"],

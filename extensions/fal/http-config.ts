@@ -10,6 +10,7 @@ import { normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runti
 const DEFAULT_FAL_BASE_URL = "https://fal.run";
 
 export async function resolveFalHttpRequestConfig(params: {
+  model: string;
   req: {
     cfg?: OpenClawConfig;
     agentDir?: string;
@@ -18,6 +19,7 @@ export async function resolveFalHttpRequestConfig(params: {
   capability: ProviderRequestCapability;
 }): Promise<ReturnType<typeof resolveProviderHttpRequestConfig>> {
   const auth = await resolveApiKeyForProvider({
+    modelId: params.model,
     provider: "fal",
     cfg: params.req.cfg,
     agentDir: params.req.agentDir,

@@ -220,9 +220,7 @@ export function buildOpenRouterImageGenerationProvider(): ImageGenerationProvide
     async generateImage(req) {
       const { baseUrl, allowPrivateNetwork, headers, dispatcherPolicy } =
         await resolveOpenRouterGenerationRequestContext({
-          cfg: req.cfg,
-          agentDir: req.agentDir,
-          authStore: req.authStore,
+          req,
           capability: "image",
           jsonContentType: false,
         });

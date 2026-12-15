@@ -283,6 +283,7 @@ export function buildDeepgramRealtimeTranscriptionProvider({
           const apiKey =
             directApiKey ||
             (await resolveProviderAuthProfileApiKey({
+              modelId: config.model,
               provider: "deepgram",
               cfg: req.cfg,
               profileTypes: ["api_key"],

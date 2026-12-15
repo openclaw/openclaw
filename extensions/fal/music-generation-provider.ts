@@ -115,7 +115,7 @@ export function buildFalMusicGenerationProvider(): MusicGenerationProvider {
       const model = normalizeOptionalString(req.model) ?? DEFAULT_FAL_MUSIC_MODEL;
       const body = buildFalMusicRequestBody(req, model);
       const { baseUrl, allowPrivateNetwork, headers, dispatcherPolicy } =
-        await resolveFalHttpRequestConfig({ req, capability: "audio" });
+        await resolveFalHttpRequestConfig({ req, model, capability: "audio" });
       const payload = await postJsonResponse<unknown>({
         url: `${baseUrl}/${model}`,
         headers,

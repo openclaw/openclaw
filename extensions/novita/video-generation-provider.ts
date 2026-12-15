@@ -262,7 +262,7 @@ export function buildNovitaVideoGenerationProvider(): VideoGenerationProvider {
         .replace(/\/openai\/v1$/, "");
       const { baseUrl, headers, allowPrivateNetwork, dispatcherPolicy } =
         await resolveProviderApiKeyHttpRequestConfig({
-          req,
+          req: { ...req, model },
           missingApiKeyMessage: "Novita API key missing",
           baseUrl: configuredBase ?? DEFAULT_BASE_URL,
           defaultBaseUrl: DEFAULT_BASE_URL,

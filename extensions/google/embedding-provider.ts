@@ -273,6 +273,7 @@ async function resolveGeminiEmbeddingClient(
     path: "memory.search.remote.apiKey",
   });
   const remoteBaseUrl = remote?.baseUrl?.trim();
+  const model = normalizeGeminiModel(options.model);
   const providerConfig = options.config.models?.providers?.google;
   const providerBaseUrl = normalizeGeminiBaseUrl(
     normalizeOptionalString(providerConfig?.baseUrl) || DEFAULT_GOOGLE_API_BASE_URL,
@@ -290,6 +291,7 @@ async function resolveGeminiEmbeddingClient(
           await resolveApiKeyForProvider({
             provider: "google",
             capability: "embedding",
+            modelId: model,
             cfg: options.config,
             agentDir: options.agentDir,
           }),
@@ -336,7 +338,6 @@ async function resolveGeminiEmbeddingClient(
         provider: "google",
         primaryApiKey: apiKey,
       });
-  const model = normalizeGeminiModel(options.model);
   const modelPath = model.startsWith("models/") ? model : `models/${model}`;
   const outputDimensionality = resolveGeminiOutputDimensionality(model, options.dimensions);
   debugEmbeddingsLog("memory embeddings: gemini client", {

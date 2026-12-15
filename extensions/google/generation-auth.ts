@@ -3,11 +3,12 @@ import { resolveApiKeyForProvider } from "openclaw/plugin-sdk/provider-auth-runt
 import type { GoogleGenerationCapability } from "./model-auth-policy.js";
 
 export async function resolveGoogleGenerationApiKey(
-  req: Pick<ImageGenerationRequest, "cfg" | "agentDir" | "authStore">,
+  req: Pick<ImageGenerationRequest, "cfg" | "agentDir" | "authStore" | "model">,
   capability: GoogleGenerationCapability,
 ): Promise<string> {
   const { apiKey } = await resolveApiKeyForProvider({
     provider: "google",
+    modelId: req.model,
     cfg: req.cfg,
     agentDir: req.agentDir,
     store: req.authStore,

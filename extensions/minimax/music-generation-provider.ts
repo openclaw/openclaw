@@ -103,10 +103,8 @@ export function buildMinimaxMusicGenerationProvider(
       const operationTimeoutMs = req.timeoutMs ?? DEFAULT_OPERATION_TIMEOUT_MS;
       const { baseUrl, allowPrivateNetwork, headers, dispatcherPolicy } =
         await resolveMinimaxMediaRequestConfig({
-          cfg: req.cfg,
+          req,
           providerId,
-          agentDir: req.agentDir,
-          authStore: req.authStore,
           capability: "audio",
         });
       const deadline = createProviderOperationDeadline({

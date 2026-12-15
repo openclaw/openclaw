@@ -350,6 +350,7 @@ export function buildOpenAIRealtimeTranscriptionProvider(
           let bearer = config.apiKey;
           if (!bearer) {
             const authToken = await runtime.resolveProviderAuthProfileApiKey({
+              modelId: session.audio.input.transcription.model,
               provider: "openai",
               cfg: config.cfg,
               profileTypes: ["api_key"],

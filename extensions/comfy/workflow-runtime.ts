@@ -441,6 +441,7 @@ export async function runComfyWorkflow(params: {
           : (
               await resolveApiKeyForProvider({
                 provider: "comfy",
+                modelId: providerModel,
                 cfg: params.cfg,
                 agentDir: params.agentDir,
                 store: params.authStore,

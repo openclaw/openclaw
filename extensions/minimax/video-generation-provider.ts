@@ -557,10 +557,8 @@ export function buildMinimaxVideoGenerationProvider(
       const h3Body = h3Spec ? buildMinimaxH3RequestBody(req, model, h3Spec) : undefined;
       const { baseUrl, allowPrivateNetwork, headers, dispatcherPolicy } =
         await resolveMinimaxMediaRequestConfig({
-          cfg: req.cfg,
+          req,
           providerId,
-          agentDir: req.agentDir,
-          authStore: req.authStore,
           capability: "video",
         });
       const deadline = createProviderOperationDeadline({

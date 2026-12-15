@@ -83,12 +83,12 @@ export async function resolveRemoteEmbeddingClient(params: {
   defaultBaseUrl: string;
   normalizeModel: (model: string) => string;
 }): Promise<RemoteEmbeddingClient> {
+  const model = params.normalizeModel(params.options.model);
   const client = await resolveRemoteEmbeddingBearerClient({
     provider: params.provider,
     capability: params.capability,
-    options: params.options,
+    options: { ...params.options, model },
     defaultBaseUrl: params.defaultBaseUrl,
   });
-  const model = params.normalizeModel(params.options.model);
   return { ...client, model };
 }

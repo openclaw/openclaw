@@ -24,6 +24,7 @@ function request(
 ) {
   return {
     cfg: {},
+    model: "fixture-model",
     agentDir: "/nonexistent-agent-dir",
     authStore: { version: 1, profiles },
   };

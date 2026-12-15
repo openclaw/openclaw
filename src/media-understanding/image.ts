@@ -364,6 +364,7 @@ export async function describeImagesWithModelPayloadTransformCore(
                 : normalizeMediaProviderId(requestedProvider);
             const auth = await resolveApiKeyForProviderCore({
               provider: authProvider,
+              modelId: params.model,
               cfg: params.cfg,
               secretSentinels: true,
               profileId: params.profile,

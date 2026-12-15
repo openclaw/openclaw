@@ -1,6 +1,7 @@
 import { resolveProviderHttpRequestConfig } from "../media-understanding/shared.js";
 
 type ProviderApiKeyRequest = {
+  model?: string;
   cfg?: Parameters<typeof import("./provider-auth-runtime.js").resolveApiKeyForProvider>[0]["cfg"];
   agentDir?: string;
   authStore?: Parameters<
@@ -20,6 +21,7 @@ export async function resolveProviderApiKeyHttpRequestConfig(
   const { resolveApiKeyForProvider } = await import("./provider-auth-runtime.js");
   const auth = await resolveApiKeyForProvider({
     provider: http.provider,
+    modelId: req.model,
     cfg: req.cfg,
     agentDir: req.agentDir,
     store: req.authStore,

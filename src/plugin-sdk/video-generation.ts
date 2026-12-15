@@ -102,7 +102,9 @@ export function buildDashscopeVideoGenerationProvider(
       if (options.credentialPolicy?.acceptsBaseUrl?.(providerConfig?.baseUrl) === false) {
         throw new Error(options.credentialPolicy.unsupportedMessage);
       }
+      const model = req.model?.trim() || DEFAULT_DASHSCOPE_WAN_VIDEO_MODEL;
       const auth = await resolveApiKeyForProvider({
+        modelId: model,
         provider: options.providerId,
         cfg: req.cfg,
         agentDir: req.agentDir,
@@ -134,7 +136,7 @@ export function buildDashscopeVideoGenerationProvider(
 
       return await runDashscopeVideoGenerationTask({
         providerLabel: options.taskLabel,
-        model: req.model?.trim() || DEFAULT_DASHSCOPE_WAN_VIDEO_MODEL,
+        model,
         req,
         url: `${aigcBaseUrl}/api/v1/services/aigc/video-generation/video-synthesis`,
         headers,

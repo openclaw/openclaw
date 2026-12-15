@@ -103,6 +103,7 @@ describe("OpenAI realtime voice browser authentication", () => {
     await connecting;
 
     expect(resolveProviderAuthProfileApiKeyMock).toHaveBeenCalledWith({
+      modelId: "gpt-realtime-2",
       provider: "openai",
       cfg,
       agentDir: expect.stringContaining("voice-agent"),

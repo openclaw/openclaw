@@ -358,6 +358,7 @@ describe("buildOpenAIRealtimeTranscriptionProvider", () => {
       "OpenAI Realtime transcription requires an OpenAI Platform API key",
     );
     expect(providerAuthMocks.resolveProviderAuthProfileApiKey).toHaveBeenCalledWith({
+      modelId: "gpt-4o-transcribe",
       provider: "openai",
       cfg,
       profileTypes: ["api_key"],

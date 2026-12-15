@@ -425,6 +425,7 @@ export async function runProviderEntry(params: {
       const auth = await resolveProviderExecutionAuth({
         ...params,
         entry: authEntry,
+        modelId: model,
         providerId,
         provider,
       });
@@ -472,16 +473,6 @@ export async function runProviderEntry(params: {
       `Video attachment ${params.attachmentIndex + 1} base64 payload ${estimatedBase64Bytes} exceeds ${maxBase64Bytes}`,
     );
   }
-  const auth = await resolveProviderExecutionAuth({
-    ...params,
-    providerId,
-    provider,
-  });
-  const { baseUrl, headers, request } = resolveProviderRequestContext({
-    ...params,
-    config: await resolveSectionRequest(),
-    providerId,
-  });
   const model =
     entry.model?.trim() ||
     (await import("./defaults.js")).resolveDefaultMediaModel({
@@ -492,6 +483,17 @@ export async function runProviderEntry(params: {
       providerRegistry: params.providerRegistry,
     }) ||
     entry.model;
+  const auth = await resolveProviderExecutionAuth({
+    ...params,
+    providerId,
+    modelId: model,
+    provider,
+  });
+  const { baseUrl, headers, request } = resolveProviderRequestContext({
+    ...params,
+    config: await resolveSectionRequest(),
+    providerId,
+  });
   const result = await executeProviderRequest(
     providerId,
     auth,

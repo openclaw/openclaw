@@ -130,6 +130,7 @@ export async function resolveRemoteEmbeddingBearerClient(params: {
     resolveApiKeyForProvider({
       provider: params.provider,
       capability: params.capability,
+      modelId: params.options.model,
       modelBaseUrl: baseUrl,
       cfg: params.options.config,
       agentDir: params.options.agentDir,

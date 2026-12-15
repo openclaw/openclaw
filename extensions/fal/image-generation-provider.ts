@@ -535,6 +535,7 @@ export function buildFalImageGenerationProvider(): ImageGenerationProvider {
         throw new Error(`fal ${requestedModel} does not support outputFormat overrides`);
       }
       const { baseUrl, headers, dispatcherPolicy } = await resolveFalHttpRequestConfig({
+        model,
         req,
         capability: "image",
       });

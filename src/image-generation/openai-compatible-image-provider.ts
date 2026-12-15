@@ -124,7 +124,9 @@ export function createOpenAiCompatibleImageGenerationProvider(
             }.`,
         );
       }
+      const model = normalizeModel(req.model, options.defaultModel);
       const auth = await resolveApiKeyForProvider({
+        modelId: model,
         provider: options.id,
         cfg: req.cfg,
         agentDir: req.agentDir,
@@ -170,7 +172,6 @@ export function createOpenAiCompatibleImageGenerationProvider(
         transport: "http",
       });
 
-      const model = normalizeModel(req.model, options.defaultModel);
       const count = resolveCount({ req, mode });
       const requestParams = { req, inputImages, model, count, mode };
       const requestBody =

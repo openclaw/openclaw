@@ -266,10 +266,15 @@ function inferImageUploadFileName(params: {
   return `image-${params.index + 1}.${ext}`;
 }
 
-async function resolveOptionalImageAuth(req: ImageGenerationRequest, apiKeyOnly = false) {
+async function resolveOptionalImageAuth(
+  req: ImageGenerationRequest,
+  modelId: string,
+  apiKeyOnly = false,
+) {
   const { resolveApiKeyForProvider } = await import("openclaw/plugin-sdk/provider-auth-runtime");
   try {
     return await resolveApiKeyForProvider({
+      modelId,
       provider: "openai",
       capability: "image-generation",
       cfg: apiKeyOnly ? forceOpenAIImageApiKeyAuth(req.cfg) : req.cfg,
@@ -347,15 +352,13 @@ function isCodexModelUnavailableBody(body: string | undefined, model: string): b
 
 async function generateOpenAICodexImage(params: {
   req: ImageGenerationRequest;
+  model: string;
   apiKey: string;
   authMode?: unknown;
 }): Promise<ImageGenerationResult> {
-  const { req, apiKey } = params;
+  const { req, apiKey, model } = params;
   const timeoutMs = resolveOpenAIImageTimeoutMs(req.timeoutMs);
   const { createSubsystemLogger: createLogger } = await import("openclaw/plugin-sdk/logging-core");
-  const model = resolveOpenAIImageRequestModel(req, {
-    allowTransparentDefaultReroute: true,
-  });
   const log = createLogger("image-generation/openai");
   log.info(
     `image auth selected: provider=openai mode=${sanitizeLogValue(
@@ -543,19 +546,25 @@ export function buildOpenAIImageGenerationRuntime(
           await resolveRequestAuthStore(req, modelAuth),
           modelAuth,
         );
+      const model = resolveOpenAIImageRequestModel(req, {
+        allowTransparentDefaultReroute: publicOpenAIBaseUrl,
+      });
       let imageAuth:
         | NonNullable<Awaited<ReturnType<typeof resolveApiKeyForProvider>>>
         | null
         | undefined;
       if (explicitOpenAIApiKeyConfig) {
-        const directAuth = await resolveOptionalImageAuth(req, true);
+        const directAuth = await resolveOptionalImageAuth(req, model, true);
         imageAuth =
           directAuth?.apiKey && (directAuth.mode === undefined || directAuth.mode === "api-key")
             ? directAuth
             : null;
       }
       if (useCodexResponseTransportRoute) {
-        const codexAuth = await resolveOptionalImageAuth(req);
+        const codexModel = resolveOpenAIImageRequestModel(req, {
+          allowTransparentDefaultReroute: true,
+        });
+        const codexAuth = await resolveOptionalImageAuth(req, codexModel);
         if (!codexAuth?.apiKey) {
           throw new Error("OpenAI Codex OAuth missing");
         }
@@ -565,13 +574,14 @@ export function buildOpenAIImageGenerationRuntime(
           return generateOpenAICodexImage({
             req,
             apiKey: codexAuth.apiKey,
+            model: codexModel,
             authMode: codexAuth.mode,
           });
         }
       }
 
       if (imageAuth === undefined) {
-        imageAuth = await resolveOptionalImageAuth(req);
+        imageAuth = await resolveOptionalImageAuth(req, model);
       }
       if (
         !explicitDirectOpenAIConfig &&
@@ -582,6 +592,7 @@ export function buildOpenAIImageGenerationRuntime(
           return generateOpenAICodexImage({
             req,
             apiKey: imageAuth.apiKey,
+            model,
             authMode: imageAuth.mode,
           });
         }
@@ -636,9 +647,6 @@ export function buildOpenAIImageGenerationRuntime(
           transport: "http",
         });
 
-      const model = resolveOpenAIImageRequestModel(req, {
-        allowTransparentDefaultReroute: publicOpenAIBaseUrl,
-      });
       const count = resolveIntegerOption(req.count, 1, { min: 1, max: OPENAI_MAX_IMAGE_RESULTS });
       const timeoutMs = resolveOpenAIImageTimeoutMs(req.timeoutMs, { isAzure });
       const operation = isEdit ? "OpenAI image edit" : "OpenAI image generation";

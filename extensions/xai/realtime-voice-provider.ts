@@ -13,6 +13,7 @@ import { XaiRealtimeVoiceBridge } from "./realtime-voice-bridge.js";
 import {
   normalizeXaiRealtimeBaseUrl,
   normalizeXaiRealtimeProviderConfig,
+  XAI_REALTIME_DEFAULT_MODEL,
 } from "./realtime-voice-config.js";
 
 export function buildXaiRealtimeVoiceProvider(): RealtimeVoiceProviderPlugin {
@@ -24,18 +25,19 @@ export function buildXaiRealtimeVoiceProvider(): RealtimeVoiceProviderPlugin {
     }),
     createBridge: (req) => {
       const config = normalizeXaiRealtimeProviderConfig(req.providerConfig);
+      const model = config.model ?? XAI_REALTIME_DEFAULT_MODEL;
       assertXaiRealtimeVoiceRequestSupported(req);
       return new XaiRealtimeVoiceBridge({
         ...req,
         baseUrl: normalizeXaiRealtimeBaseUrl(config.baseUrl),
-        model: config.model,
+        model,
         voice: config.voice,
         vadThreshold: config.vadThreshold,
         silenceDurationMs: config.silenceDurationMs,
         prefixPaddingMs: config.prefixPaddingMs,
         reasoningEffort: config.reasoningEffort,
         sessionResumption: config.sessionResumption,
-        resolveApiKey: () => resolveXaiRealtimeApiKey(config.apiKey, req.cfg, req.agentId),
+        resolveApiKey: () => resolveXaiRealtimeApiKey(config.apiKey, req.cfg, model, req.agentId),
       });
     },
   };

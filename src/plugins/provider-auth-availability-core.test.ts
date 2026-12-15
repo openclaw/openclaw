@@ -96,14 +96,27 @@ describe("capability-aware provider auth", () => {
     "keeps persisted profile fallback and ordering (async: %s)",
     async (useAsync) => {
       const empty = authProfiles({});
+      const persisted: AuthProfileStore = {
+        ...store,
+        usageStats: {
+          "openai:key": {
+            cooldownReason: "rate_limit",
+            cooldownModel: "chat",
+            cooldownUntil: Date.now() + 60_000,
+          },
+        },
+      };
       const params = {
         ...local,
+        modelId: "transcription",
         cfg: { auth: { order: { openai: ["openai:key", "openai:codex"] } } },
       };
       const fallbackAuth = createProviderAuthAvailability({
         ...authStore,
         loadAuthProfileStoreForSecretsRuntime: () => empty,
         loadAuthProfileStoreForRuntimeAsync: async () => empty,
+        loadAuthProfileStoreWithoutExternalProfiles: () => persisted,
+        loadAuthProfileStoreWithoutExternalProfilesAsync: async () => persisted,
       });
       const result = useAsync
         ? await fallbackAuth.listUsableProviderAuthProfileIdsAsync(params)

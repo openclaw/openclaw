@@ -6,6 +6,7 @@ import { normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runti
 export async function resolveXaiRealtimeApiKey(
   configApiKey: string | undefined,
   cfg: OpenClawConfig | undefined,
+  modelId: string,
   agentId?: string,
 ): Promise<string> {
   const direct =
@@ -15,6 +16,7 @@ export async function resolveXaiRealtimeApiKey(
   }
   const auth = await resolveApiKeyForProvider({
     provider: "xai",
+    modelId,
     cfg,
     ...(cfg && agentId ? { agentDir: resolveAgentDir(cfg, agentId) } : {}),
   });

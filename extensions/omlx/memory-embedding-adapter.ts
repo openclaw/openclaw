@@ -54,6 +54,7 @@ export const omlxEmbeddingProvider: MemoryEmbeddingProviderAdapter = {
           apiKey = (
             await resolveApiKeyForProvider({
               provider: providerId,
+              modelId: options.model,
               cfg: config,
               agentDir: options.agentDir,
             })

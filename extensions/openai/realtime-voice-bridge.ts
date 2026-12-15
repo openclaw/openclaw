@@ -255,6 +255,7 @@ export class OpenAIRealtimeBridge extends OpenAIRealtimeProtocol implements Real
   }> {
     const auth = await requireOpenAIRealtimePlatformAuth(
       {
+        model,
         configuredApiKey: this.config.apiKey,
         cfg: this.config.cfg,
         agentId: this.config.agentId,
