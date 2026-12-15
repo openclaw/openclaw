@@ -614,6 +614,9 @@ export async function prepareSubagentContinuationAccounting(params: {
           }
         } catch (error) {
           childChainTokensToFold = accumulatedChildTokens;
+          if (requesterCohort) {
+            await payRequesterCohort();
+          }
           let owed = accumulatedChildTokens;
           childChainFold = {
             cohortId: cohort.cohortId,
