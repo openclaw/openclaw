@@ -5,7 +5,6 @@ import type { WorkboardUiState } from "../../lib/workboard/types.ts";
 type ReadingTab = WorkboardUiState["detailTab"];
 const slot = "card-reading-position";
 
-// One bookmark per browser tab and authenticated plugin account. It never opens a card.
 export function cardReadingPosition(
   getStorage: (() => ControlUiHost["recoveryStorage"]) | undefined,
   scope: string,
@@ -21,9 +20,7 @@ export function cardReadingPosition(
     if (isRecord(value) && value.scope === scope) {
       saved = value;
     }
-  } catch {
-    // Browser storage is optional and a retired view cannot read a new account's bookmark.
-  }
+  } catch {}
   const savedTab = saved?.tab;
   if (
     savedTab === "overview" ||
@@ -44,7 +41,6 @@ export function cardReadingPosition(
       const column = row?.closest<HTMLElement>(".workboard-column__cards");
       const board = column?.closest<HTMLElement>(".workboard-board");
       if (saved) {
-        // Native scroll setters clamp to the current layout, including negative RTL scrollLeft.
         if (board && typeof saved.left === "number") {
           board.scrollLeft = saved.left;
         }
@@ -59,7 +55,6 @@ export function cardReadingPosition(
       if (top !== undefined) {
         body.scrollTop = top;
         clamped = body.scrollTop;
-        // Session history can arrive after the drawer. Only follow its growth until the reader moves.
         if (tab !== "session" || clamped >= top - 1) {
           top = undefined;
         }
@@ -84,9 +79,7 @@ export function cardReadingPosition(
     clear() {
       try {
         storage?.removeItem(slot);
-      } catch {
-        // Dismissal still works if browser storage is unavailable.
-      }
+      } catch {}
       storage = undefined;
     },
   };

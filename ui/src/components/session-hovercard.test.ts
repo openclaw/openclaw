@@ -231,7 +231,6 @@ describe("session hovercard", () => {
     );
     expect(container.querySelector(".session-hovercard__pr-count")?.textContent).toBe("31");
     expect(container.querySelector(".session-hovercard__more")?.textContent).toContain("29 more");
-    // The branch PR can also belong to receipts outside the bounded task preview.
     renderCard(
       {
         pullRequests: snapshot({

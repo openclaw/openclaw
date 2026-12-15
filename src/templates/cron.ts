@@ -30,7 +30,6 @@ export type TemplateCronGateway = {
     input: Record<string, unknown>,
     options?: {
       commitGuard?: () => void;
-      /** Native operation identity; never sourced from the Template. */
       schedulerJobId?: string;
       captureOwnerProfileId?: (ownerProfileId: string | undefined) => void;
     },
@@ -192,7 +191,6 @@ async function templateSchedulesNeedSetup(
   return statuses.some((status) => status.state !== "authorized");
 }
 
-/** Add ordinary agent-owned automations without a Template lifecycle reference. */
 export async function installTemplateCronJobsStateless(
   plan: TemplateAddPlan,
   options: TemplateMutationStateOptions & {
@@ -231,7 +229,6 @@ export async function installTemplateCronJobsStateless(
         refs,
       );
     }
-    // Unresolved Template-wide setup pauses every declaration, preserving its schedule and scratch.
     const needsSetup = await templateSchedulesNeedSetup(plan, options);
     assertCurrent();
     for (const action of actions) {
@@ -322,8 +319,6 @@ export async function installTemplateCronJobsStateless(
           );
         }
       } catch (error) {
-        // A lost acknowledgement may follow a commit. A declaration key, even
-        // with identical settings and owner, cannot identify this attempt.
         const live =
           ref.nativeOwnership &&
           (await options.gateway.get?.(schedulerJobId).catch(() => undefined));
@@ -348,8 +343,6 @@ export async function installTemplateCronJobsStateless(
         );
       }
       refs.push({ ...ref, status: "complete", schedulerJobId });
-      // The scheduler has created this job even if importing scratch or enabling
-      // it subsequently fails. The rollback owner decides whether its ID survives.
       const job = ref.job;
       created = {
         kind: "automation-created",
@@ -405,20 +398,15 @@ export async function installTemplateCronJobsStateless(
       assertCurrent();
     }
   } catch (error) {
-    // No slot stays pending after a terminal install error. On publication failure,
-    // replay the completed slot's exact idempotent receipt, never a false failure.
     for (const slot of slots.slice(settled)) {
       try {
         assertCurrent();
         await options.onSetupOutcome?.(
           created ?? { kind: "automation-failed", declarationId: slot.slotId, name: slot.name },
         );
-      } catch {
-        // Notice delivery must not replace the installer failure or discard retained jobs.
-      }
+      } catch {}
       created = undefined;
     }
-    // Once scratch is exposed, a later Add failure cannot prove that it is still ours.
     throw new TemplateCronInstallError(
       scratchWriteAttempted
         ? "cron_scratch_import_incomplete"

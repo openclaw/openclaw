@@ -17,12 +17,10 @@ type NodeWorkerNativeInferenceModel = {
   credential: string;
 };
 
-/** Node-owned canonical model snapshot retained outside every worker child. */
 export type NodeWorkerNativeInferenceSnapshot = {
   models: ReadonlyMap<string, NodeWorkerNativeInferenceModel>;
 };
 
-/** Capture worker-compatible models and their already-resolved node-local credentials. */
 export function snapshotNodeWorkerNativeInference(
   config: OpenClawConfig,
   env: NodeJS.ProcessEnv,
@@ -100,7 +98,6 @@ export function resolveNodeWorkerNativeInferenceWorkspace(
   return realpathSync(descriptor.assignment.workspaceDir);
 }
 
-/** Project the node's configured models and one exact managed workspace into a child. */
 export function projectNodeWorkerNativeInference(
   snapshot: NodeWorkerNativeInferenceSnapshot,
   descriptor: WorkerLaunchDescriptor,

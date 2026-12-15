@@ -72,7 +72,6 @@ const read: WorkerTaskHandler<OpenClawStateReadReply> = async function read(
       input.command.type === "subagents.sessionList"
         ? await import("../agents/subagents/registry/subagent-registry.store.sqlite.js")
         : undefined;
-    // Finish the selected owner's import before fresh admission, not during stream execution.
     const readStream =
       input.command.type === "subagents.restore" ||
       input.command.type === "meetingTranscripts.export"
@@ -80,8 +79,6 @@ const read: WorkerTaskHandler<OpenClawStateReadReply> = async function read(
             sourceAdmitted = true;
           })
         : undefined;
-    // A literal require bundles the initializer with the worker without evaluating the
-    // ledger schema for unrelated reads. Unbundled ESM uses its normal module loader.
     const statusRead: typeof import("../infra/update-run-status-snapshot.js") | undefined =
       input.command.type !== "updateRuns.status"
         ? undefined
@@ -120,8 +117,6 @@ const read: WorkerTaskHandler<OpenClawStateReadReply> = async function read(
     const executeRead = async (): Promise<OpenClawStateReadReply> => {
       const quarantineStorePath = resolveQuarantineStorePath(input.context.environment);
       if (input.checkFreshAdmission) {
-        // A schema owner can arrive after host dispatch. Wait before entering the read,
-        // never replay a domain operation or borrow an offline maintenance owner.
         withStateDatabaseColdAdmission(
           { databasePath: input.databasePath, busyTimeoutMs: OPENCLAW_SQLITE_BUSY_TIMEOUT_MS },
           () =>
@@ -198,8 +193,6 @@ const read: WorkerTaskHandler<OpenClawStateReadReply> = async function read(
           undefined,
           quarantineStorePath,
         );
-        // Release the shared reader before filesystem discovery; forward encoded facts
-        // through the host without expanding the inventory on the Gateway thread.
         return {
           ok: true,
           type: command.type,

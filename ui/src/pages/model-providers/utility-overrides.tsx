@@ -4,7 +4,6 @@ import { handleNavigationClick } from "../../lib/navigation-click.ts";
 import { t } from "../../lib/reactive/i18n.ts";
 import { modelCatalogRef, type AgentUtilityOverride, type ModelPickerEntry } from "./data.ts";
 
-/** Names the agents whose own utility settings win over the default, linking to each Overview. */
 export function UtilityOverrides(props: {
   overrides: AgentUtilityOverride[];
   models: ModelPickerEntry[];
@@ -12,7 +11,6 @@ export function UtilityOverrides(props: {
   onOpen: (agentId: string) => void;
 }) {
   const modelLabels = createMemo(() => {
-    // A saved picker alias or account pin is not a catalog name for another agent's selection.
     const catalog = props.models.filter((model) => model.selectionRef === undefined);
     const labels = new Map<string, string>();
     for (const group of Map.groupBy(catalog, (model) => model.name.trim().toLowerCase()).values()) {

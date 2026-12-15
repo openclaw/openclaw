@@ -81,8 +81,6 @@ function runExclusiveSharingMutation<T>(
   lifecycleStorePath: string,
   run: () => Promise<T>,
 ): Promise<T> {
-  // Sharing and lifecycle mutations share one exact-row fence so authorization
-  // cannot change between archive's stop and commit boundaries.
   return runSessionMutation({
     diagnosticLabel: "sharing",
     target: captureSessionTarget({
@@ -120,8 +118,6 @@ function sharingActorStorageRef(facts: SharingActorFacts): string {
 }
 
 function projectSessionMemberEvidence(member: StoredSessionMember): SessionMemberEvidence {
-  // Sentinel ids satisfy the existing non-null storage contract only. Project
-  // actor evidence here so persistence markers never become protocol identities.
   const common = {
     identityId: member.identityId,
     addedAt: member.addedAt,
@@ -134,8 +130,6 @@ function projectSessionMemberEvidence(member: StoredSessionMember): SessionMembe
     member.addedBy === UNATTRIBUTED_SHARING_ACTOR_STORAGE_REF ||
     LEGACY_SYNTHETIC_SHARING_ACTOR_STORAGE_REFS.has(member.addedBy)
   ) {
-    // Beta builds stored fabricated operator ids before actor evidence became
-    // tri-state. Discard those unshipped values instead of presenting principals.
     return common;
   }
   return { ...common, addedBy: member.addedBy };
@@ -230,15 +224,12 @@ function createSessionMembersListHandler(
           const prepared = loadPublicSessionShareTokenCodec();
           if (prepared instanceof Promise) {
             tokenCodec = await prepared;
-            // Foreign publication can reveal a cold codec after discovery. Its wait
-            // ends the read phase; authorize only the fresh row from the same target.
             evidence = await readEvidence();
           } else {
             tokenCodec = prepared;
           }
         }
         const { entry } = evidence;
-        // Rows keep raw profile IDs; list each person once, under their merge head.
         const storedMembers = projectSessionMemberProfiles(evidence.members);
         const publicShareGrant = resolveSessionPublicShare(entry);
         const currentCfg = context.getRuntimeConfig();
@@ -269,9 +260,13 @@ function createSessionMembersListHandler(
           actor,
           profiles,
         });
-        for (const member of projectedMembers) {
-          if (!identities.some((identity) => identity.id === member.identityId)) {
-            identities.push({ type: "human", id: member.identityId });
+        if (projectedMembers.length > 0) {
+          const identityIds = new Set(identities.map((identity) => identity.id));
+          for (const { identityId } of projectedMembers) {
+            if (!identityIds.has(identityId)) {
+              identityIds.add(identityId);
+              identities.push({ type: "human", id: identityId });
+            }
           }
         }
         identities.sort(
@@ -279,8 +274,6 @@ function createSessionMembersListHandler(
             (left.label ?? left.id).localeCompare(right.label ?? right.id) ||
             left.id.localeCompare(right.id),
         );
-        // Persisted provenance deliberately has no current profile label or avatar.
-        // Project it at the same display boundary as session rows; never change the access identity.
         const storedOwner = resolveSessionCreatorActor(entry.createdActor);
         const owner = sessionCreatorProfileId(storedOwner)
           ? projectSessionActor(storedOwner, new Map(), currentCfg)
@@ -399,7 +392,6 @@ function createSessionMemberMutationHandler(
           }
           grantedAccess = grant.value;
         } else {
-          // Removing a person removes every row granted to one of their merged profiles.
           const person = sessionMemberProfileId(params.identityId);
           let removed: { access?: StoredSessionMember["access"] } | undefined;
           for (const member of (await readSessionMembersInWorker(scope)).members) {
@@ -525,8 +517,6 @@ export const sessionSharingHandlers: GatewayRequestHandlers = {
             return changed ? { publicShare: publicShareGrant } : null;
           },
           {
-            // Entry patches await preparation before committing. Recheck current
-            // sharing authority on the synchronous commit edge, after that await.
             ...sessionEntryCommitGuardOptions(access.assertCurrent),
           },
         );
@@ -542,7 +532,6 @@ export const sessionSharingHandlers: GatewayRequestHandlers = {
           });
         }
       });
-      // Withhold the token unless authority holds and the committed grant is still this request's.
       const { target: published } = access.current();
       const committed = await readSessionMembersInWorker({
         agentId: published.agentId,
@@ -602,9 +591,6 @@ export const sessionSharingHandlers: GatewayRequestHandlers = {
           sessionKey: current.canonicalKey,
           storePath: current.storePath,
         };
-        // The lifecycle fence excludes canonical reset/recreate. Keep the exact
-        // session-id check at the storage boundary so an out-of-band row
-        // replacement still cannot inherit this visibility change.
         let inspected = false;
         let changed = false;
         const commitGuard = composeSessionSourceAssertion(
@@ -685,7 +671,6 @@ export const sessionSharingHandlers: GatewayRequestHandlers = {
           sessionKey: target.storeKey,
           storePath: target.storePath,
         };
-        // A person's access spans every row granted to one of their merged profiles.
         const person = sessionMemberProfileId(params.identityId);
         let changed:
           | { changed: boolean; previousAccess?: SessionMemberPermissionLevel }
@@ -737,7 +722,6 @@ export const sessionSharingHandlers: GatewayRequestHandlers = {
             access: params.access,
             ts,
           });
-          // Start Stop in the commit continuation; join its I/O outside the mutation.
           stopped = stopWorkLosingSessionWrite(
             context,
             target,

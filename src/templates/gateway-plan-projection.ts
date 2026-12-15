@@ -234,7 +234,6 @@ export function plansMatchAcrossSourceRoots(params: {
   );
 }
 
-/** Gateway reviews never forward local diagnostic text. */
 function projectPlanBlockerMessage(diagnostic: TemplateAddPlan["blockers"][number]): string {
   if (diagnostic.code === "mcp_server_collision" && diagnostic.mcpServerName) {
     return templateMcpServerCollisionMessage(diagnostic.mcpServerName);
@@ -242,7 +241,6 @@ function projectPlanBlockerMessage(diagnostic: TemplateAddPlan["blockers"][numbe
   if (diagnostic.code !== "plugin_disabled") {
     return "Resolve this OpenClaw state conflict before continuing.";
   }
-  // Preflight sets this field only after displayableTemplatePluginId accepted the id.
   return diagnostic.allowlistPluginId
     ? templatePluginAllowlistReviewMessage(diagnostic.allowlistPluginId)
     : "This plugin is disabled. Enable it in Plugins; reinstall it there first if needed.";

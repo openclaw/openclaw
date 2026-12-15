@@ -103,7 +103,6 @@ export async function adoptNewerMainOAuthCredential(params: {
   return null;
 }
 
-/** Validate and mirror the current shared credential before peer settlement. */
 async function resolveAuthoritativeSharedOAuthCredentialUnderLock(params: {
   profileId: string;
   candidate: OAuthCredential;
@@ -192,7 +191,6 @@ async function updateOAuthStore(
     : updateAuthProfileStoreWithLock(params);
 }
 
-/** Claim against the persisted credential, which may differ from an adopted bootstrap token. */
 export async function persistOAuthRefreshClaim(params: {
   personalStore?: PersonalAuthProfileStore;
   agentDir?: string;
@@ -209,8 +207,6 @@ export async function persistOAuthRefreshClaim(params: {
     profileId: params.profileId,
     assertCurrent: params.assertCurrent,
     updater: (store) => {
-      // Admit before this claim publishes its own pending-credential denial.
-      // Accepted claim persistence and refresh settlement retain their native owner.
       params.assertAdmission?.();
       if (!isExactOAuthCredential(store.profiles[params.profileId], params.expected)) {
         return false;
@@ -265,8 +261,6 @@ export async function settleOAuthRefreshClaim(params: {
         persisted = true;
         return true;
       }
-      // A reconnect or newer owner generation wins. The stale refresh may use
-      // that live credential for this call, but it never overwrites it.
       credential = isSafeOAuthPostClaimSettlement(params.generation, existing) ? existing : null;
       return false;
     },
@@ -385,10 +379,6 @@ export async function settleOAuthRefreshPeerClaimsUnderLock(params: {
   });
 }
 
-/**
- * A running Gateway owns shared credentials and their refresh. Another process uses a still-valid
- * token as is and refuses before any write; it never refreshes beside the owner.
- */
 export async function resolveOAuthAccessBesideStateOwner(
   credential: OAuthCredential,
   params: Parameters<typeof buildValidatedOAuthAccess>[1] & {
@@ -397,7 +387,6 @@ export async function resolveOAuthAccessBesideStateOwner(
   },
 ): Promise<ResolvedOAuthAccess | undefined> {
   const { readActiveGatewayLockIdentity } = await import("../../infra/gateway-lock.js");
-  // An exec run can redirect its own state while it retains the original credential scope.
   const env = getScopedAuthProfileEnv() ?? process.env;
   const owner = await readActiveGatewayLockIdentity({ env, includeEmbedded: true });
   if (!owner || owner.pid === process.pid) {
@@ -417,7 +406,6 @@ export async function resolveOAuthAccessBesideStateOwner(
   });
 }
 
-/** Restore completed transient work; observer timeouts never enter this rollback. */
 export async function rollbackTransientOAuthRefreshClaim(
   claim: Extract<OAuthRefreshClaim, { kind: "claimed" }>,
   claims: readonly OAuthRefreshPeerClaim[],

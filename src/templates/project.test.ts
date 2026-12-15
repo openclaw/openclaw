@@ -427,7 +427,6 @@ describe("Template project packages", () => {
       const canonical = await lstat(join(project, "CLAW.md"));
       const folded = await lstat(join(project, "claw.md")).catch(() => undefined);
       if (folded && canonical.dev === folded.dev && canonical.ino === folded.ino) {
-        // This collision needs two distinct case-folded names, unavailable on this filesystem.
         skip();
         return;
       }

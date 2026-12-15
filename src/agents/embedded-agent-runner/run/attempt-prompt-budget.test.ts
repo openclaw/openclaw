@@ -1,5 +1,3 @@
-// Byte budgets for what the embedded runtime sends, built by the production attempt pipeline:
-// tool base, bundle tools, catalog compaction, then the system prompt.
 import { afterEach, expect, it, vi } from "vitest";
 import { clearRuntimeConfigSnapshot, setRuntimeConfigSnapshot } from "../../../config/io.js";
 import type { OpenClawConfig } from "../../../config/types.openclaw.js";
@@ -34,7 +32,6 @@ vi.mock("../../../plugins/providers.runtime-core.js", () => {
     }),
   };
 });
-// Budgets cover core output; installed plugins, MCP servers and paired nodes vary by host.
 vi.mock("../../openclaw-plugin-tools.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../openclaw-plugin-tools.js")>()),
   resolveOpenClawPluginToolsForOptions: () => [],
@@ -67,7 +64,6 @@ async function prepareRoute(route: {
   sessionKey: string;
   attempt: Partial<EmbeddedRunAttemptInternalParams>;
   contextFiles: Array<{ path: string; content: string }>;
-  /** A fresh install still runs BOOTSTRAP.md; a configured agent recorded setup complete. */
   bootstrapMode: "full" | "none";
 }) {
   setRuntimeConfigSnapshot(config);
@@ -148,7 +144,6 @@ async function prepareRoute(route: {
       bootstrapMode: route.bootstrapMode,
       bootstrapCompleted: route.bootstrapMode === "none",
     },
-    // The checkout path appears in the prompt; pin it so every host measures the same bytes.
     referencePaths: { docsPath: "/repo/docs", sourcePath: "/repo" },
     capabilityToolNames: catalog.toolSearchRunPlan.capabilityToolNames,
     effectiveTools: catalog.effectiveTools,

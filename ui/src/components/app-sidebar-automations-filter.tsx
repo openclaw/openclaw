@@ -25,7 +25,6 @@ registerEnglishCatalog(registerCronEnglish);
 
 type Choice = Exclude<keyof AutomationsFilter, "agentId">;
 
-/** One picker over a filter field, offering only that field's values. */
 function choice<K extends Choice>(
   key: K,
   label: string,
@@ -45,7 +44,6 @@ function choice<K extends Choice>(
   };
 }
 
-/** The Automations sidebar filter: the choices the Automations table offered, applied to the list. */
 export function renderSidebarAutomationsFilterMenuForMenus(
   menus: SidebarMenus,
   host: SidebarMenusOwner,
@@ -63,7 +61,6 @@ export function AutomationsFilter() {
 }
 
 function automationFilterOptions(context: ApplicationContext | undefined) {
-  // Unset follows the agent selected now; the sidebar list resolves it the same way.
   const agentValue = () => {
     const agentId = automationsFilter().agentId;
     return agentId === null

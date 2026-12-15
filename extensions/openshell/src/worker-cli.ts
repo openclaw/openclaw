@@ -72,8 +72,6 @@ async function runOpenShellWorker(config: OpenClawConfig, sandbox: string, optio
   requireName(sandbox);
   const target = await readPairingTarget(options.targetFile);
   const argv = buildOpenShellBaseArgv(plugin);
-  // OpenShell owns attachment epochs, readiness, and the bounded wait. A failure
-  // stops before creating the node process; no alternate inference route exists.
   for (const provider of plugin.providers) {
     const attached = await runUtf8CommandWithTimeout(
       [...argv, "sandbox", "provider", "attach", sandbox, provider, "--wait"],
@@ -123,8 +121,6 @@ async function runOpenShellWorker(config: OpenClawConfig, sandbox: string, optio
     failures.push(error);
   }
   try {
-    // Piped exec has no remote cancellation. OpenShell stop joins the dedicated
-    // sandbox's authoritative Stopped phase, even after an ambiguous exec error.
     const stopped = await runUtf8CommandWithTimeout([...argv, "sandbox", "stop", sandbox], {
       timeoutMs: plugin.timeoutMs,
       killProcessTree: true,

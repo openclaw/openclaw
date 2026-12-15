@@ -1,12 +1,3 @@
-/**
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/session-involvement-measure.ts
- * [--owner-file /absolute/path/base-session-row-selection.ts] [--allocation]
- * [--iterations 1000] [--changed 100]
- * Run five alternating base/candidate pairs, separately for CPU and allocation.
- * Each operation replaces 100 of 10k mixed-involvement rows, then selects a page
- * for one of 50 viewers. --changed 0 measures the unchanged-roster control.
- * Saved owner source uses the candidate's unchanged imports, via a load hook.
- */
 import assert from "node:assert/strict";
 import { Session, type HeapProfiler } from "node:inspector/promises";
 import { registerHooks } from "node:module";

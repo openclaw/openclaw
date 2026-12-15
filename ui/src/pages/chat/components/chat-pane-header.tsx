@@ -71,10 +71,7 @@ function DetailsGlyph() {
 }
 
 export function ChatPaneHeader(props: ChatPaneHeaderProps) {
-  // Pane activation must not replace the pointer target before its click.
   const detailsGlyph = <DetailsGlyph />;
-  // One retained picker follows Dashboard between its side and main surfaces.
-  // Its facts come directly from this reactive native header projection.
   const dashboardControls = (
     <ChatDashboardMenu
       {...props}
@@ -374,7 +371,7 @@ function ChatPaneHeaderChrome(
                   }
                 >
                   <div class="chat-pane__connection">
-                    {/* Visual only: the app shell's live region owns connection announcements. */}
+                    {}
                     <span class="chat-pane__connection-state">
                       <span
                         class={[
@@ -446,7 +443,7 @@ function ChatPaneHeaderChrome(
             {(sharing) => <ChatSessionSharing {...sharing()} />}
           </Show>
           {props.details}
-          {/* The observed row (and its menu) retires offline; cached Details stays local. */}
+          {}
           <Show
             when={
               !props.session &&
@@ -497,7 +494,7 @@ function ChatPaneHeaderChrome(
             />
           </Show>
         </div>
-        {/* Inactive panes hide session actions, but must keep their close control. */}
+        {}
         <Show when={!props.mergedChrome && props.onClosePane}>
           <IconButton
             class="chat-pane__close"

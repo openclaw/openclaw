@@ -71,7 +71,6 @@ import type { AgentCommandOpts } from "./types.js";
 export type PreparedAgentCommandRuntimeContext = Readonly<{
   config: OpenClawConfig;
   pluginGeneration: PreparedModelRuntimePluginGeneration;
-  /** One-shot creation fact from the isolated child's in-process launch owner. */
   freshChild?: boolean;
 }>;
 
@@ -138,7 +137,6 @@ export async function prepareAgentCommandExecution(
     classifySessionKeyShape(rawExplicitSessionKey) === "legacy_or_alias" &&
     !isUnscopedSessionKeySentinel(rawExplicitSessionKey),
   );
-  // Storage sentinels keep their logical key; resolveSession validates the separate owner.
   let explicitSessionKey = toSessionKey ?? rawExplicitSessionKey;
   if (toSessionKey === undefined && !isUnscopedSessionKeySentinel(rawExplicitSessionKey)) {
     const unscopedOwnerAgentId =
@@ -319,19 +317,22 @@ export async function prepareAgentCommandExecution(
       assertPreparationCurrent();
       assertAgentDatabaseAdmitted(sessionAgentId);
     };
-    const acpResolution = sessionKey
-      ? await acpManager.resolveSessionAsync({
-          cfg,
-          sessionKey,
-          agentId: sessionAgentId,
-          assertCurrent: assertAcpPreparationCurrent,
-        })
-      : null;
+    const resolveAcpSession = (key: string) =>
+      acpManager.resolveSessionAsync({
+        cfg,
+        sessionKey: key,
+        agentId: sessionAgentId,
+        assertCurrent: assertAcpPreparationCurrent,
+      });
+    let acpResolution = sessionKey ? await resolveAcpSession(sessionKey) : null;
     assertAcpPreparationCurrent();
-    // Configured run cwd is a Gateway-local path; ACP-placed sessions ("ready" or
-    // "stale") execute on their own node with a node-owned execCwd, so the config
-    // fallback applies only to ordinary sessions and never bridges into a node.
-    const isAcpPlacedSession = acpResolution !== null && acpResolution.kind !== "none";
+    const configuredAcpTarget =
+      !isRawModelRun && sessionEntryRaw && acpResolution?.kind === "none"
+        ? opts.configuredAcpTarget
+        : undefined;
+    const isAcpPlacedSession =
+      configuredAcpTarget !== undefined ||
+      (acpResolution !== null && acpResolution.kind !== "none");
     if (isAcpPlacedSession) {
       assertParticipationRuntime(commandOpts.operatorAuthority?.participationCeiling, "acp");
     }
@@ -381,7 +382,6 @@ export async function prepareAgentCommandExecution(
     });
     commandOpts = {
       ...commandOpts,
-      // Seed the same reusable policy before the first row and on later completion turns.
       cliSessionBindingFacts: commandOpts.cliSessionBindingFacts ?? {
         sourceReplyDeliveryMode: sessionStableReplyMode,
       },
@@ -390,12 +390,10 @@ export async function prepareAgentCommandExecution(
         inputProvenance: commandOpts.inputProvenance,
       })
         ? {
-            // Direct Gateway wakes have no inbound dispatcher to apply effective reply policy.
             sourceReplyDeliveryMode: commandOpts.sourceReplyDeliveryMode ?? sessionStableReplyMode,
           }
         : {}),
     };
-    // Built only for the error, since it loads the selected model's bundled row.
     const formatThinkingLevelsHint = () =>
       formatThinkingLevels(
         configuredModel?.provider,
@@ -451,8 +449,6 @@ export async function prepareAgentCommandExecution(
         sessionKey: sessionKey ?? undefined,
         sessionEntry: sessionEntryRaw ?? undefined,
       });
-      // The bootstrap ritual is a conversation with the user. One-shot runs have no later turn
-      // to finish it; subagent runs and their completion wakes are not user turns.
       await ensureAgentWorkspace({
         dir: agentWorkspaceDir,
         ensureBootstrapFiles:
@@ -514,6 +510,21 @@ export async function prepareAgentCommandExecution(
           }
           promptMessage = expansion.body;
         }
+      }
+      if (configuredAcpTarget && sessionKey) {
+        const { ensureConfiguredAcpSession } =
+          await import("../../acp/persistent-bindings.lifecycle.js");
+        const placed = await ensureConfiguredAcpSession({
+          assertActive: assertAcpPreparationCurrent,
+          cfg,
+          sessionKey,
+          spec: resolvedCwd ? { ...configuredAcpTarget, cwd: resolvedCwd } : configuredAcpTarget,
+        });
+        if (!placed.ok) {
+          throw new Error(placed.error);
+        }
+        acpResolution = await resolveAcpSession(sessionKey);
+        assertAcpPreparationCurrent();
       }
       const acpRuntimeContext = projectRuntimeContextFragments(opts.runtimeContextFragments ?? []);
       const body =

@@ -102,8 +102,6 @@ function createLazyXaiRealtimeTranscriptionSession(
           loadedSession.close();
           return;
         }
-        // connect() synchronously reopens a closed provider session. Starting it
-        // first keeps explicit-reconnect audio from being silently discarded.
         const providerConnect = loadedSession.connect();
         for (const audio of pendingAudio.drain()) {
           loadedSession.sendAudio(audio);
@@ -200,7 +198,6 @@ export function createLazyXaiRealtimeTranscriptionProvider(
   return {
     ...createXaiRealtimeTranscriptionProviderMetadata(context),
     createSession: (req) => {
-      // Preserve synchronous config validation even though transport code loads on connect().
       normalizeXaiRealtimeTranscriptionProviderConfig(req.providerConfig);
       return createLazyXaiRealtimeTranscriptionSession(req, loadProvider);
     },

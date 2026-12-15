@@ -164,7 +164,6 @@ describe.skipIf(!mixedAgentConnection).each(mixedAgentPairs)(
       await upsertSessionEntryCore(scope, { sessionId: "retirement-before", updatedAt: 1 });
       const database = inAdmission(() => openOpenClawAgentDatabase(options));
       const shared = inAdmission(() => openOpenClawStateDatabase(options));
-      // Synchronous close revokes workers but does not join their native lease release.
       await drainAgentDatabaseResources({ path: database.path }, async () =>
         inAdmission(() => closeOpenClawAgentDatabaseByPath(database.path)),
       );
@@ -258,7 +257,6 @@ describe.skipIf(!mixedAgentConnection).each(mixedAgentPairs)(
               .identity.key;
             let stopWorker: (() => Promise<number>) | undefined;
             let stopped: Promise<number> | undefined;
-            // Forward with the original Worker receiver; intercept only this synthetic deletion.
             // oxlint-disable-next-line typescript/unbound-method
             const postMessage = Worker.prototype.postMessage;
             vi.spyOn(Worker.prototype, "postMessage").mockImplementation(function (

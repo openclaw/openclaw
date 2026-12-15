@@ -3,7 +3,6 @@ import type { EngineConnection } from "../../infra/sql-connection.js";
 import { ownsStreamSource } from "../stream-schedule.js";
 import { loadedCronStoreFromRows, loadCronRows } from "./row-codec.js";
 
-/** Expected source supplied only by the retained stream execution owner. */
 export type CronSandboxStreamSource = {
   storeKey: string;
   jobId: string;
@@ -11,7 +10,6 @@ export type CronSandboxStreamSource = {
   sourceIdentity: string;
 };
 
-/** The custody worker calls the cron owner inside the same admitted transaction. */
 export function assertCronSandboxStreamSourceInDatabase(
   db: EngineConnection,
   source: CronSandboxStreamSource,

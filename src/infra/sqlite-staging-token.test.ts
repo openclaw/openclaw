@@ -24,7 +24,6 @@ it("keeps read custody after creator release and rejects late readers after reti
   retirement(true);
   expect(() => acquireSqliteStagingToken(directory, "read")).toThrow(SqliteStagingRetiredError);
   expect(() => acquireSqliteStagingToken(directory, "create")).toThrow(SqliteStagingRetiredError);
-  // Interrupted payload removal can reacquire an already committed retirement.
   acquireSqliteStagingToken(directory, "reclaim")(true);
 });
 
@@ -51,7 +50,6 @@ it("refuses an existing WAL token even when acquired by a creator", () => {
   );
 });
 
-// Windows prevents this replacement while the original descriptor remains retained.
 it.runIf(process.platform !== "win32")(
   "refuses replacement of the captured staging token before any native transaction or pragma",
   () => {

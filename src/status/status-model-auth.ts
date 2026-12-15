@@ -75,7 +75,6 @@ async function resolveClaudeCliStatusAuth(
   }
 }
 
-/** Status borrows the account and route selected by the prepared model owner. */
 export function createStatusModelResolver(params: StatusModelContext) {
   const { owner, sessionEntry } = params;
   const authStore = owner && getPreparedModelRuntimeAuthStore(owner);
@@ -110,8 +109,6 @@ export function createStatusModelResolver(params: StatusModelContext) {
   }): Promise<StatusModelAuth & { endpoint?: string }> => {
     const decisions = await preparation;
     const { provider, model, runtimeId } = selection;
-    // Preserve SDK and built-in auth diagnostics; route display only borrows an
-    // existing prepared owner and never starts discovery or resolves credentials.
     const usesHostAuth =
       !owner ||
       !runtimeId ||
@@ -167,8 +164,6 @@ export function createStatusModelResolver(params: StatusModelContext) {
     const endpoint = evaluation.selectedRoute?.baseUrl
       ? formatModelEndpointUrl(evaluation.selectedRoute.baseUrl)
       : undefined;
-    // Prepared auth remains authoritative without a route; provider-wide labels
-    // can prefer another stored credential over an explicitly configured key.
     if (hasAuthOverride || cli || (usesHostAuth && !evaluation.selectedCredential)) {
       return { ...auth, endpoint };
     }

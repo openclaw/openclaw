@@ -106,14 +106,12 @@ export function seedMemoryForgetTombstones(
 }
 
 export async function verifyMemoryDatabaseCorruptionForTest(pathname: string): Promise<void> {
-  // Replaced files cannot reuse the original connection's clean integrity receipt.
   const replacementPath = `${pathname}.replacement`;
   await fs.copyFile(pathname, replacementPath);
   await fs.rename(replacementPath, pathname);
   const env = { ...process.env };
   const controller = new AbortController();
   openOpenClawStateDatabase({ env });
-  // A failed synchronous FULL open only latches locally; startup publishes durable quarantine.
   const verification = prepareAgentDatabaseStartupVerification(
     { agentId: "main", paths: [pathname], env, signal: controller.signal },
     {
@@ -262,8 +260,6 @@ export function createMemoryCoreTestHarness() {
     if (!fixtureRoot) {
       return;
     }
-    // The agent close releases its leases through shared state and reopens it, so the
-    // shared handle is released second; otherwise Windows fails the removal with EBUSY.
     closeOpenClawAgentDatabasesForTest();
     await closeOpenClawStateDatabaseAsync();
     resetPluginStateStoreForTests();

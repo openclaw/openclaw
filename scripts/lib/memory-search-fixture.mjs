@@ -1,4 +1,3 @@
-// Deterministic PGMEMSTORE corpus. Construct on demand so --help never allocates vectors.
 import { createHash } from "node:crypto";
 
 export const identity = {

@@ -1,4 +1,3 @@
-/** Search an inclusive integer interval; return min when no probed value fits. */
 export function largestFittingValue(
   min: number,
   max: number,

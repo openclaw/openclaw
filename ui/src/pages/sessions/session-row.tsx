@@ -41,9 +41,14 @@ export function getAgentIdentity(
   return Object.hasOwn(agentIdentityById, agentId) ? (agentIdentityById[agentId] ?? null) : null;
 }
 
-type SessionFact = { key: string; text: string; icon?: "gitBranch" | "server"; mono?: boolean };
+export type SessionFact = {
+  key: string;
+  text: string;
+  icon?: "gitBranch" | "server" | "globe";
+  mono?: boolean;
+};
 
-function sessionFacts(row: GatewaySessionRow): SessionFact[] {
+export function sessionFacts(row: GatewaySessionRow): SessionFact[] {
   const facts: SessionFact[] = [];
   const group = normalizeOptionalString(row.category);
   if (group) {
@@ -80,7 +85,7 @@ function rowAgentId(row: GatewaySessionRow, fallback: string): string {
   return parseAgentSessionKey(row.key)?.agentId ?? row.agentId ?? fallback;
 }
 
-function SessionAgentAvatar(props: {
+export function SessionAgentAvatar(props: {
   agentId: string;
   agents: SessionsProps["agents"];
   agentIdentityById: SessionsProps["agentIdentityById"];
@@ -99,7 +104,7 @@ function SessionAgentAvatar(props: {
   return <AgentIdentityAvatar agent={agent()} class="session-row__agent" />;
 }
 
-function isViewerUnread(row: GatewaySessionRow, viewerProfileId: string | null): boolean {
+export function isViewerUnread(row: GatewaySessionRow, viewerProfileId: string | null): boolean {
   if (!row.unread || !viewerProfileId) {
     return false;
   }
@@ -113,9 +118,17 @@ function isViewerUnread(row: GatewaySessionRow, viewerProfileId: string | null):
   );
 }
 
-function SessionStateSlot(props: { row: GatewaySessionRow; unread: boolean; idle: string }) {
+export function SessionStateSlot(props: {
+  row: GatewaySessionRow;
+  unread: boolean;
+  idle: string;
+  showQueued?: boolean;
+}) {
   const state = createMemo(() => {
     const row = props.row;
+    if (row.status === "queued" && props.showQueued) {
+      return "queued" as const;
+    }
     if (row.status === "queued" || isSessionRunStateActive(row)) {
       return "running" as const;
     }
@@ -132,6 +145,9 @@ function SessionStateSlot(props: { row: GatewaySessionRow; unread: boolean; idle
           role="img"
           aria-label={t("sessionsView.statusRunning")}
         />
+      </Show>
+      <Show when={state() === "queued"}>
+        <span class="session-row__time">{t("sessionsView.statusQueued")}</span>
       </Show>
       <Show when={state() === "failed"}>
         <span class="session-row__error" role="img" aria-label={t("sessionsView.statusFailed")}>

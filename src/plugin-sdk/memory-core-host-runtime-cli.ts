@@ -1,7 +1,3 @@
-/**
- * Public SDK subpath for memory host CLI runtime utilities and terminal helpers.
- */
-
 export { formatErrorMessage, withManager } from "../cli/cli-utils.js";
 export { resolveCommandSecretRefsViaGateway } from "../cli/command-secret-gateway.js";
 export { getMemoryEmbeddingCommandSecretTargetIds } from "../cli/command-secret-targets.js";

@@ -1,12 +1,3 @@
-// Bundle each revision's src/config/sessions/session-source-authority.ts with:
-// node_modules/.bin/esbuild <source> --bundle --platform=node --format=esm --outfile=<arm>.mjs
-// node --expose-gc scripts/perf/session-source-recheck-measure.mjs \
-//   --base <base.mjs> --candidate <candidate.mjs> --iterations 5000 --pairs 5
-// Acceptance: fewer issued-source checks and sampled bytes with no repeatable CPU
-// regression. Serial AB/BA; separate timing/allocation passes (1024-byte sampling).
-// 64 caller graphs, 8 forwarding layers and 8 synchronous effects per synthetic
-// turn. Repeat with --opaque to keep every callback live as an opaque boundary.
-// This isolates composition, not model turns, SQLite IO or Gateway latency.
 import assert from "node:assert/strict";
 import { Session } from "node:inspector/promises";
 import { loadavg } from "node:os";

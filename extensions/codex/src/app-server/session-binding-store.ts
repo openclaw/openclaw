@@ -1,4 +1,3 @@
-/** Binding reads with lazy mutation, lease, and auth machinery. */
 import {
   createCodexManagedThreadStore,
   type CodexManagedThreadStore,
@@ -21,7 +20,6 @@ import type { CodexAppServerBindingStore, CodexBindingStateStore } from "./sessi
 export { CODEX_APP_SERVER_BINDING_MAX_ENTRIES, CODEX_APP_SERVER_BINDING_NAMESPACE };
 export type { StoredCodexAppServerBinding } from "./session-binding.js";
 
-/** Keeps lifecycle/auth loading behind mutations while sharing the canonical read codec. */
 export function createLazyCodexAppServerBindingStore(
   state: CodexBindingStateStore,
   managedThreadState?: Parameters<typeof createCodexManagedThreadStore>[0],

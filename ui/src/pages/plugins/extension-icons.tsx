@@ -6,7 +6,6 @@ function Frame() {
   return <rect x="2" y="3" width="20" height="18" rx="2" />;
 }
 
-// Keep contribution artwork with the lazy plugin page, not the startup icon catalog.
 const extensionShapes = {
   page: () => (
     <>

@@ -1,21 +1,24 @@
 import type { ChildProcess } from "node:child_process";
+import { StringDecoder } from "node:string_decoder";
 import { prepareChildRuntimeFailure } from "../../infra/child-runtime-viability.js";
 import { hasErrnoCode } from "../../infra/errno.js";
 import { redactToolPayloadText } from "../../logging/redact.js";
 import { truncateUtf8Suffix } from "../../utils/utf8-truncate.js";
 import { SpawnBrokerError } from "./protocol.js";
 
-/** Capture the final stderr tail before the owner reports the child's exit. */
 export function observeBrokerChildDiagnostics(child: ChildProcess): () => Promise<Error> {
   const execPath = process.execPath;
   let started = false;
   child.once("message", () => {
     started = true;
   });
+  const decoder = new StringDecoder("utf8");
   let stderrTail = "";
-  child.stderr?.setEncoding("utf8").on("data", (chunk: string) => {
-    stderrTail = truncateUtf8Suffix(stderrTail + chunk, 2048);
-  });
+  const append = (text: string) => {
+    stderrTail = truncateUtf8Suffix(stderrTail + text, 2048);
+  };
+  child.stderr?.on("data", (chunk: Buffer) => append(decoder.write(chunk)));
+  child.stderr?.once("end", () => append(decoder.end()));
   return async () => {
     const stderr = redactToolPayloadText(stderrTail).trim();
     return (

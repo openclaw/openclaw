@@ -94,8 +94,6 @@ export function isTerminalExecutorOutcome({
   status,
   endedAt,
 }: Pick<ExecutorWaitOutcome, "status" | "endedAt">): boolean {
-  // Non-timeout terminal observations need not include timestamps. Only use the
-  // end time for timeout, where a wait deadline is distinct from a stopped run.
   return (
     status === "ok" ||
     status === "error" ||

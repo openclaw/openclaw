@@ -49,7 +49,6 @@ export class LmstudioModelLoadError extends Error {
     smallerInstanceLoaded: boolean,
     cause: unknown,
   ) {
-    // Only an undersized resident instance makes chat's JIT fallback unsafe.
     const requiredContextLength = smallerInstanceLoaded ? attemptedContextLength : undefined;
     super(
       requiredContextLength === undefined
@@ -101,7 +100,6 @@ async function fetchLmstudioEndpoint(params: {
   return {
     response,
     release: async () => {
-      // A capture tee must not delay the guard's bounded dispatcher release.
       if (!response.bodyUsed) {
         void response.body?.cancel().catch(() => undefined);
       }
@@ -110,7 +108,6 @@ async function fetchLmstudioEndpoint(params: {
   };
 }
 
-/** Reports transport reachability separately from HTTP and model-list validation failures. */
 export async function fetchLmstudioModels(params: {
   baseUrl?: string;
   apiKey?: string;
@@ -173,7 +170,6 @@ export async function fetchLmstudioModels(params: {
         models: validModels,
       };
     } catch (error) {
-      // The shared reader also throws on body transport failures, which stay unreachable.
       if (!(error instanceof Error) || error.message !== LMSTUDIO_INVALID_MODEL_LIST_MESSAGE) {
         throw error;
       }
@@ -252,7 +248,6 @@ export type LmstudioPreparedModel = {
   instanceId?: string;
 };
 
-/** Keeps the public model/cache identity stable for embedding and SDK callers. */
 export async function ensureLmstudioModelLoaded(params: LmstudioModelLoadParams): Promise<string> {
   return (await prepareLmstudioModelForInference(params)).modelKey;
 }
@@ -328,7 +323,6 @@ export async function prepareLmstudioModelForInference(
         headers: requestHeaders,
         body: JSON.stringify({
           model: canonicalModelKey,
-          // Ask LM Studio to load with our default target, capped to the model's own limit.
           context_length: contextLengthForLoad,
         }),
       },
@@ -343,7 +337,6 @@ export async function prepareLmstudioModelForInference(
         const bodyRead = await readResponseTextPrefix(response, LMSTUDIO_ERROR_BODY_LIMIT_BYTES, {
           chunkTimeoutMs: 10_000,
         });
-        // A truncated credential cannot be identified safely; drop the entire diagnostic.
         const detail = bodyRead.truncated
           ? ""
           : redactLmstudioLoadError(bodyRead.text, requestHeaders);
@@ -351,9 +344,6 @@ export async function prepareLmstudioModelForInference(
           `LM Studio model load failed (${response.status})${detail ? `: ${detail}` : ""}`,
         );
       }
-      // Read the success body through the shared byte-capped reader so a misbehaving
-      // or compromised LM Studio server cannot stream an unbounded JSON payload into
-      // memory before we parse it. Malformed JSON is wrapped with our own label.
       const payload = await readProviderJsonResponse<LmstudioLoadResponse>(
         response,
         "LM Studio model load",

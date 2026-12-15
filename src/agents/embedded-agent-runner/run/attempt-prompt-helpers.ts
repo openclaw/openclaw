@@ -6,6 +6,7 @@ import type {
   ContextEngineSessionTarget,
 } from "../../../context-engine/types.js";
 import type { HookRunner } from "../../../plugins/hooks.js";
+import type { ProjectMemoryBudget } from "../../../plugins/project-memory-budget.js";
 import type {
   PluginHookAgentContext,
   PluginHookBeforePromptBuildResult,
@@ -49,6 +50,8 @@ export async function resolvePromptBuildHookResult(params: {
   hookCtx: PluginHookAgentContext;
   hookRunner?: PromptBuildHookRunner | null;
   refreshContinuation?: boolean;
+  beforePromptHooks?: () => Promise<void>;
+  projectMemoryBudget?: ProjectMemoryBudget;
 }): Promise<ResolvedPromptBuildHookResult> {
   const turnContext = await resolvePluginTurnContext(params);
   const logHookFailure = (hookName: string) => (hookErr: unknown) => {
@@ -63,6 +66,7 @@ export async function resolvePromptBuildHookResult(params: {
             messages: params.messages,
           },
           params.hookCtx,
+          params.projectMemoryBudget,
         )
         .catch(logHookFailure("before_prompt_build"))
     : undefined;
@@ -108,7 +112,6 @@ export function resolvePromptModeForSession(sessionKey?: string): "minimal" | "f
   return isSubagentSessionKey(sessionKey) || isCronSessionKey(sessionKey) ? "minimal" : "full";
 }
 
-/** User-visible runs warn when transcript repair had to merge an orphaned user turn. */
 export function shouldWarnOnOrphanedUserRepair(
   trigger: EmbeddedRunAttemptParams["trigger"],
 ): boolean {
@@ -290,14 +293,6 @@ function promptAlreadyIncludesQueuedUserMessage(prompt: string, orphanText: stri
   );
 }
 
-/**
- * Merges a trailing user message that was queued in transcript history but not
- * present in the active prompt.
- *
- * External user leaves are eligible to remain canonical (`removeLeaf: false`);
- * the session boundary owns whether the prompt replaces their transcript leaf.
- * Empty or stale internal leaves are always detached.
- */
 export function mergeOrphanedTrailingUserPrompt(params: {
   prompt: string;
   leafMessage: { content?: unknown; provenance?: unknown };
@@ -311,7 +306,6 @@ export function mergeOrphanedTrailingUserPrompt(params: {
     return { prompt: params.prompt, merged: false, removeLeaf: true };
   }
   if (promptAlreadyIncludesQueuedUserMessage(params.prompt, orphanText)) {
-    // Text is already in the active prompt; keep the leaf for later turns.
     return { prompt: params.prompt, merged: false, removeLeaf: false };
   }
 
@@ -327,10 +321,6 @@ export function mergeOrphanedTrailingUserPrompt(params: {
   };
 }
 
-/**
- * Whether an attempt's file and media reads stay inside its workspace: a participation ceiling, a
- * required workspace or configured `tools.fs.workspaceOnly`.
- */
 export function resolveAttemptFsWorkspaceOnly(params: {
   config?: OpenClawConfig;
   sessionAgentId?: string;

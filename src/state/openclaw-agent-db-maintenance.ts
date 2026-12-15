@@ -32,12 +32,10 @@ import type { OpenClawStateLeaseContext } from "./openclaw-state-lease.js";
 
 const agentDbLog = createSubsystemLogger("state/agent-db");
 
-/** Require exact agent ownership without requiring the latest schema. */
 export function assertOpenClawAgentDatabaseOwner(
   database: DatabaseSync,
   options: { agentId: string; pathname: string },
 ): NonNullable<ReturnType<typeof readExistingAgentSchemaMeta>> {
-  // Explicit maintenance inspects the current file, including external damage after admission.
   invalidateSqliteSchemaFacts(database);
   const agentId = normalizeAgentId(options.agentId);
   const metadata = readExistingAgentSchemaMeta(database);
@@ -55,7 +53,6 @@ export function assertOpenClawAgentDatabaseOwner(
   return metadata;
 }
 
-/** Require the exact agent owner and a compatible current schema before offline file maintenance. */
 export function assertOpenClawAgentDatabaseForMaintenance(
   database: DatabaseSync,
   options: { agentId: string; pathname: string; allowStartupIndexRepair?: boolean },
@@ -82,7 +79,6 @@ export function assertOpenClawAgentDatabaseForMaintenance(
   );
 }
 
-/** Upgrade or repair a supported owned schema before strict offline maintenance. */
 export async function migrateOpenClawAgentDatabaseForMaintenance(
   options: { agentId: string; pathname: string; env?: NodeJS.ProcessEnv; register?: boolean },
   maintenance: OpenClawStateLeaseContext,
@@ -142,8 +138,6 @@ export async function migrateOpenClawAgentDatabaseForMaintenance(
       return changes.length > 0;
     };
     if (userVersion === AGENT_MEDIA_SCHEMA_VERSION) {
-      // v17 checks integrity inside its additive-schema transaction; repair only
-      // physical indexes here so rejected migrations still roll schema changes back.
       await repairIndexes();
     }
     const operation = ensureOpenClawAgentDatabaseSchemaSteps(database, {
@@ -174,7 +168,6 @@ export async function migrateOpenClawAgentDatabaseForMaintenance(
   }
 }
 
-/** Doctor prepares pending stores through their deletion owner without completing cleanup. */
 export async function preparePendingAgentDeletionDatabasesForMaintenance(
   options: { targets: readonly { agentId: string; path: string }[]; env: NodeJS.ProcessEnv },
   maintenance: OpenClawStateLeaseContext,

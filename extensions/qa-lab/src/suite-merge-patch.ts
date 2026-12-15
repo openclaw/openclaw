@@ -2,7 +2,6 @@ import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 
 const QA_MERGE_PATCH_BLOCKED_KEYS = new Set(["__proto__", "constructor", "prototype"]);
 
-/** Prototype-mutating keys a patch may never carry into a config. */
 export function isQaMergePatchBlockedKey(key: string): boolean {
   return QA_MERGE_PATCH_BLOCKED_KEYS.has(key);
 }

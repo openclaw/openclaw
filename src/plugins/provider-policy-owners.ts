@@ -19,7 +19,6 @@ function collectProviderPolicyRefs(plugin: PluginManifestRecord): Set<string> {
   const refs = new Set(declared);
   for (const [alias, target] of Object.entries(plugin.providerAuthAliases ?? {})) {
     const ref = normalizeProviderId(alias);
-    // An alias can name a declared provider, but cannot extend another alias's ownership.
     if (typeof target === "string" && declared.has(normalizeProviderId(target))) {
       refs.add(ref);
     }
@@ -49,7 +48,6 @@ function buildProviderPolicyOwnerIndex(registry: ProviderPolicyRegistry): Provid
   return index;
 }
 
-/** Only snapshot finalization registers immutable registries with their owning generation. */
 export function registerProviderPolicyOwnerIndexes(
   snapshot: Pick<PluginMetadataSnapshot, "plugins" | "manifestRegistry">,
   cache: PluginCache,
@@ -85,7 +83,6 @@ export function resolveBundledProviderPolicyOwner(
   return owner;
 }
 
-/** Lists trusted installed plugins that own a provider policy reference. */
 export function listTrustedExternalProviderPolicyOwners(
   providerId: string,
   registry: ProviderPolicyRegistry,
@@ -105,7 +102,6 @@ export function listTrustedExternalProviderPolicyOwners(
     .toSorted((left, right) => left.id.localeCompare(right.id));
 }
 
-/** Lists policy owners available from bundled code or trusted installed plugins. */
 export function listProviderPolicyOwners(
   providerId: string,
   registry: ProviderPolicyRegistry,

@@ -19,11 +19,6 @@ type ActiveSkillEnvEntry = {
   count: number;
 };
 
-/**
- * Tracks env var keys that are currently injected by skill overrides.
- * Used by ACP harness spawn to strip skill-injected keys so they don't
- * leak to child processes (e.g., OPENAI_API_KEY leaking to Codex CLI).
- */
 const activeSkillEnvEntries = new Map<string, ActiveSkillEnvEntry>();
 
 export function getActiveSkillEnvKeysCore(): ReadonlySet<string> {

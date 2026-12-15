@@ -54,8 +54,6 @@ export function createOpenAIRealtimeSessionLease(params: {
       }
       clearTimeout(session.timer);
       const { promise: closing, resolve, reject } = createDeferred<void>();
-      // Retirement removes admission before callbacks; the cleanup capability and
-      // reservation remain owned until the remote operation actually settles.
       session.closing = closing;
       const complete = () => {
         retiringSessions.delete(session.token);
@@ -115,7 +113,6 @@ export function createOpenAIRealtimeSessionLease(params: {
       deliver: () => Promise<boolean>,
     ) => {
       if (!(await deliver()) || signal.aborted) {
-        // Late delivery joins retirement without resetting a failed attempt's retry budget.
         await (session.initialRetirement ?? activeSessionLease.close(session));
       }
     },

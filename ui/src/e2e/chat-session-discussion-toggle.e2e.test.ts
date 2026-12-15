@@ -56,7 +56,6 @@ suite.define(() => {
 
       await expect.poll(() => discussionPanel.count()).toBe(1);
       await expect.poll(() => closeDiscussion.isVisible()).toBe(true);
-      // The lazy panel must be registered, not an empty custom-element host.
       await expect
         .poll(() =>
           page.locator("openclaw-session-discussion").evaluate((node) => node.childElementCount),

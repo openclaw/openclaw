@@ -242,7 +242,6 @@ describe("Claude subprocess diagnostics through the direct CLI transport", () =>
       const finished = vi.fn();
       waiting = session.waitForExit().then(finished);
       void waiting.catch(() => {});
-      // Let a prematurely resolved exit promise run before releasing startup.
       await Promise.resolve();
       expect(finished).not.toHaveBeenCalled();
       release.resolve();
@@ -340,7 +339,6 @@ describe("Claude subprocess diagnostics through the direct CLI transport", () =>
         process.exit(${exitCode});
       `);
       context.env.OPENCLAW_MCP_TOKEN = "opaque-early-exit-fixture";
-      // Exceed the pipe buffer so the ignored initialization cannot finish writing.
       context.systemPrompt = LARGE_INPUT;
       const error = await failureOf(collect(context));
       expectFailure(
@@ -366,8 +364,6 @@ describe("Claude subprocess diagnostics through the direct CLI transport", () =>
       const releaseDiagnostics = createDeferred<void>();
       const inputErrors: unknown[] = [];
       const expectPipeFailures = () => {
-        // A closed write and the queued stream error can both notify the adapter.
-        // Cancellation must survive every pipe failure, not depend on their count.
         expect(inputErrors.length).toBeGreaterThan(0);
         for (const error of inputErrors) {
           expect(error).toMatchObject({ code: "EPIPE" });
@@ -499,7 +495,6 @@ describe("Claude subprocess diagnostics through the direct CLI transport", () =>
         childExited,
       }).toEqual({ disposedAtAbort: false, aborted: true, childExited: false });
       if (send) {
-        // The relay may accept the initial write before its downstream pipe fails.
         await send.catch((error: unknown) => {
           expect(error).toMatchObject({ code: "EPIPE" });
         });
@@ -510,7 +505,6 @@ describe("Claude subprocess diagnostics through the direct CLI transport", () =>
     },
   );
 
-  // POSIX process groups survive root exit; Windows cannot enumerate a spontaneously exited root.
   it.skipIf(process.platform === "win32")(
     "reports failure and reaps a descendant that inherited stderr",
     async ({ signal }) => {
@@ -667,7 +661,6 @@ it("discovers native models without a turn, resolving aliases and retaining unma
     expect.objectContaining({
       id: "claude-future[1m]",
       name: "Future",
-      // The menu, not the model id, decides off and Fast for models OpenClaw has never seen.
       params: { claudeCodeFastMode: true, nativeModelAliases: ["future"] },
       thinkingLevelMap: {
         off: null,
@@ -692,7 +685,6 @@ it("discovers native models without a turn, resolving aliases and retaining unma
   ]);
 });
 
-// Shape captured from Claude Code 2.1.314's logged-in initialize menu on 2026-11-10.
 it("keeps Claude Code's alias selectors on the models its menu resolves them to", async () => {
   const models = [
     ["default", "claude-opus-5-5", "Default (recommended)"],

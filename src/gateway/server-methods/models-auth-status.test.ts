@@ -965,7 +965,6 @@ describe("models.authStatus", () => {
       if (change === "directory") {
         mocks.resolveAgentDir.mockReturnValue("/tmp/rebound-agent");
       } else {
-        // The prepared owner can advance before the ambient snapshot revision.
         preparedAuthStore = createAuthProfileStoreFixture({
           "openai:default": oauthCredential("openai", {
             access: "second-access",

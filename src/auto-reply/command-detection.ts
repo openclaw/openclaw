@@ -1,4 +1,3 @@
-/** Command detectors used by inbound authorization and control-command routing. */
 import type { OpenClawConfig } from "../config/types.js";
 import { matchPluginCommand } from "../plugins/commands.js";
 import { listChatCommands, listChatCommandsForConfig } from "./commands-registry-list.js";
@@ -21,7 +20,6 @@ function hasNormalizedControlCommand(normalizedBody: string, cfg?: OpenClawConfi
   );
 }
 
-/** Returns true when text starts with a configured control command alias. */
 export function hasControlCommand(
   text?: string,
   cfg?: OpenClawConfig,
@@ -32,7 +30,6 @@ export function hasControlCommand(
 
 export { hasControlCommand as isControlCommandMessage };
 
-/** Returns true when a command starts a new transcript rather than resetting in place. */
 export function isSessionBoundaryCommandText(
   text?: string,
   options?: CommandNormalizeOptions,
@@ -43,18 +40,10 @@ export function isSessionBoundaryCommandText(
   );
 }
 
-/**
- * Coarse detection for inline directives/shortcuts (e.g. "hey /status") so channel monitors
- * can decide whether to compute CommandAuthorized for a message.
- *
- * This intentionally errs on the side of false positives; CommandAuthorized only gates
- * command/directive execution, not normal chat replies.
- */
 export function hasInlineCommandTokens(text?: string): boolean {
   return /(?:^|\s)[/!][a-z]/i.test(text ?? "");
 }
 
-/** Detects command syntax without broadening it for channel authorization metadata. */
 function hasCommandSyntax(
   text?: string,
   cfg?: OpenClawConfig,
@@ -68,18 +57,14 @@ function hasCommandSyntax(
     return true;
   }
   const commandBody = text?.match(/(?:^|\s)(\/\s+[a-z][\s\S]*)/i)?.[1];
-  // Only active registered commands affect ingress authorization and mention gating.
-  // This keeps spaced syntax aligned with canonical `/name` command ownership.
   return commandBody ? matchPluginCommand(commandBody) !== null : false;
 }
 
-/** Returns true when a message may need command authorization metadata. */
 export function shouldComputeCommandAuthorized(
   text?: string,
   cfg?: OpenClawConfig,
   options?: CommandNormalizeOptions,
 ): boolean {
-  // A required group mention can precede the bang; execution strips that mention later.
   const bangCandidate = text?.match(/(?:^|\s)(![\s\S]*)/)?.[1];
   return hasCommandSyntax(text, cfg, options) || isBangCommandInput(bangCandidate);
 }

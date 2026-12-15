@@ -1,4 +1,3 @@
-// Root-owned integration may combine the public Slack plugin with the durable queue runtime.
 import { text as readBodyText } from "node:stream/consumers";
 import { sendDurableMessageBatch } from "openclaw/plugin-sdk/channel-outbound";
 import {

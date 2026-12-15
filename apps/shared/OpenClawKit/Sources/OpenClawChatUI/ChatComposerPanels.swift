@@ -77,7 +77,7 @@ final class ChatComposerPanelController {
             self.dismiss()
             return
         }
-        // The picker opens with the keyboard down; the composer gets it back when the sheet closes.
+        // The picker opens with the keyboard down; the composer gets it back as the sheet closes.
         self.returnsFocus = panel == .model && composerFocused
         self.opensAccounts = false
         self.panel = panel
@@ -90,7 +90,17 @@ final class ChatComposerPanelController {
     }
 
     func dismiss() {
+        self.pickerWillLeave()
         self.panel = nil
+    }
+
+    /// The picker sheet started to leave, by its own close, a pick, a tap outside or a swipe down. The keyboard is
+    /// asked for now so it rises with the sheet's exit; asked from `onDismiss`, it came up only after the sheet was
+    /// gone and the composer had dropped.
+    func pickerWillLeave() {
+        guard self.panel == .model, self.returnsFocus else { return }
+        self.returnsFocus = false
+        self.focusRequest += 1
     }
 
     /// Bumped when VoiceOver closes the effort bar, so its chip takes the VoiceOver cursor back.
@@ -109,13 +119,9 @@ final class ChatComposerPanelController {
         self.panel = .model
     }
 
-    /// Runs once the picker sheet is gone, however it closed: the keyboard follows if it was up.
+    /// Runs once the picker sheet is gone, however it closed.
     func pickerDidDismiss() {
-        if self.returnsFocus {
-            self.focusRequest += 1
-        }
         self.opensAccounts = false
-        self.returnsFocus = false
     }
 }
 
@@ -165,6 +171,8 @@ struct ChatComposerPanelHost: ViewModifier {
                         onPick: { self.controller.dismiss() },
                         onClose: { self.controller.dismiss() })
                         .openClawSheetHeaderEdge()
+                        // A tap outside or a swipe sets the binding only once the sheet is gone.
+                        .background(SheetWillDismissReporter { self.controller.pickerWillLeave() })
                 })
             .onChange(of: self.viewModel.sessionKey) { _, _ in self.controller.dismiss() }
             // A change to effort, speed or the model that didn't save says so in the app's toast.
@@ -260,6 +268,50 @@ struct ChatComposerPanelExpansion<Content: View>: View {
 
     var body: some View {
         self.content(self.isFocused || self.panels?.panel != nil)
+    }
+}
+
+/// Reports when the sheet it sits in starts to leave. SwiftUI tells a sheet's binding and `onDismiss` only once a
+/// system dismissal (a tap outside, a swipe down) has finished. A swipe that springs back is not a leave.
+struct SheetWillDismissReporter: UIViewControllerRepresentable {
+    let action: () -> Void
+
+    func makeUIViewController(context: Context) -> Reporter {
+        Reporter(action: self.action)
+    }
+
+    func updateUIViewController(_ reporter: Reporter, context: Context) {
+        reporter.action = self.action
+    }
+
+    final class Reporter: UIViewController {
+        var action: () -> Void
+
+        init(action: @escaping () -> Void) {
+            self.action = action
+            super.init(nibName: nil, bundle: nil)
+        }
+
+        @available(*, unavailable)
+        required init?(coder: NSCoder) {
+            nil
+        }
+
+        override func viewWillDisappear(_ animated: Bool) {
+            super.viewWillDisappear(animated)
+            var sheet: UIViewController = self
+            while let parent = sheet.parent {
+                sheet = parent
+            }
+            guard sheet.isBeingDismissed else { return }
+            guard let transition = sheet.transitionCoordinator, transition.isInteractive else {
+                self.action()
+                return
+            }
+            transition.notifyWhenInteractionChanges { [weak self] context in
+                if !context.isCancelled { self?.action() }
+            }
+        }
     }
 }
 

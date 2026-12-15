@@ -28,7 +28,6 @@ export const PluginCredentialInspectionSchema = Type.Union([
   closedObject({ kind: Type.Literal("environment"), envVar: text }),
   closedObject({ kind: Type.Literal("reference"), ref: reference, unresolved: Type.Boolean() }),
 ]);
-/** An admin can inspect only a credential advertised by this installed plugin, at this revision. */
 export const PluginsCredentialsInspectParamsSchema = closedObject({
   pluginId: text,
   path,

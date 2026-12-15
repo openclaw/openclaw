@@ -16,7 +16,6 @@ const methods = [
 type Boundary = (typeof methods)[number];
 type Bucket = "data" | "unknown";
 
-/** No path is exempt: classification supplements the unfiltered native-call ledger. */
 export function observeReconcileHostSqlite(paths: { data: string[] }) {
   const sqlite = requireNodeSqlite();
   const NativeDatabase = sqlite.DatabaseSync;
@@ -36,9 +35,7 @@ export function observeReconcileHostSqlite(paths: { data: string[] }) {
     if (!location && database) {
       try {
         location = database.location() ?? undefined;
-      } catch {
-        /* Closed/unknown handles remain counted. */
-      }
+      } catch {}
     }
     calls.push({ method, bucket: classify(location), location, sql });
   };

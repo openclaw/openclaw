@@ -1,7 +1,5 @@
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 
-// Reply completeness is process-local metadata. Keep it off config objects so
-// frozen runtime snapshots and identity-keyed caches remain valid.
 const replyConfigRuntimeModes = new WeakMap<OpenClawConfig, "fast" | "full">();
 
 export function markReplyConfigRuntimeMode<T extends OpenClawConfig>(

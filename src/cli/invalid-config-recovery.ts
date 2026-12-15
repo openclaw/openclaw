@@ -4,10 +4,8 @@ import { ExitError, type RuntimeEnv } from "../runtime.js";
 import { formatCliCommand } from "./command-format.js";
 import { isTerminalInteractive } from "./terminal-interactivity.js";
 
-/** Offer a consent-gated doctor repair, then retry the failed operation once. */
 export async function offerInvalidConfigRecovery(params: {
   runtime: RuntimeEnv;
-  /** An unresolved database target permits only Doctor's file-backed config repair. */
   runDoctor?: () => Promise<void>;
   retry: () => Promise<void>;
 }): Promise<boolean> {

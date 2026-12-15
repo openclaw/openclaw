@@ -31,8 +31,6 @@ export async function assertProviderAuthReady(params: {
   const databasePath = params.agentDir
     ? resolveAuthProfileDatabasePath(params.agentDir)
     : undefined;
-  // Pending credential files own their providers' auth routes until Doctor commits
-  // and archives them; do not fall through to env/config credentials.
   if (await hasLegacyAuthProfileCredentialSourceAsync(params.agentDir, env)) {
     await loadAuthProfileStoreForRuntimeAsync(
       params.agentDir,
@@ -50,7 +48,5 @@ export async function assertProviderAuthReady(params: {
     params.provider,
     params.cfg,
   );
-  // A failed explicit ref owns the provider. Stop before profile/env discovery so requests cannot
-  // silently switch credentials while this configured owner is cold.
   assertRuntimeProviderSecretOwnerAvailable({ cfg: params.cfg, provider: params.provider });
 }

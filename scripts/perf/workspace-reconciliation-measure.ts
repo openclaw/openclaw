@@ -1,26 +1,3 @@
-/**
- * Synthetic reconciliation ownership and responsiveness proof (no operator state).
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/workspace-reconciliation-measure.ts \
- *   --root /task/proof --count 20000 --bytes 24576 --workload apply
- * Workloads: patch, apply, conflict-apply, conflicts. --source selects a pinned
- * checkout for alternating baseline/candidate and A/A controls. --measure cpu
- * or allocation records a separate diagnostic run at --profile <filename>.
- * conflict-apply uses real Git through a task-local wrapper: after apply succeeds,
- * a child restores half the files to base before Git completion reaches the host.
- * This deterministically models local edits between apply and final preflight;
- * unrelated conflicts occupy the other half. Measured concurrent fixture writes stay off main.
- * Acceptance: identical outcomes, <=200ms maximum main-thread heartbeat gap,
- * bounded rejection above 50k changed paths, and no unexplained >=20% regression.
- * Use an external process timeout for baseline stalls. Fixture preparation and
- * cleanup are outside measurement. Filesystem choice belongs to --root/TMPDIR;
- * these owners do not read agent/session databases, so no database is padded.
- * --workload replay --count 11175 --bytes 7420 --unchanged 50825 creates 62k
- * synthetic files / 1.05 GB. First apply creates an ~83 MB incompressible journal;
- * measure the same plan again after application. --revision pins only the apply
- * owner for A/A and interleaved A/B comparisons; worker implementations are unchanged.
- * Acceptance: replay preserves all files/conflicts and writes no journal. Report
- * initial and replay pack bytes separately; this does not prove production plan identity.
- */
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
@@ -187,7 +164,6 @@ try {
       restorePaths,
       JSON.stringify(entries.slice(0, half).map((entry) => path.join(root, entry.path))),
     );
-    // Actual Git performs the mutation; only the competing writer's timing is controlled.
     await fs.writeFile(
       path.join(bin, "git"),
       `#!${process.execPath}
@@ -283,7 +259,6 @@ process.exit(result.status ?? 1);
         ).length,
       };
     } else if (values.workload === "patch") {
-      // The baseline exported patch generation from recovery; the candidate owns it in the worker adapter.
       const patch = await (worker.prepareWorkspacePatch ?? recovery.createWorkspacePatch)({
         root,
         stagingRoot,
@@ -331,7 +306,6 @@ process.exit(result.status ?? 1);
     }
   }
   inspector?.disconnect();
-  // Give the existing worker owner its one-second idle-GC window on both arms.
   await delay(1500);
   globalThis.gc?.();
   const retained = process.memoryUsage();

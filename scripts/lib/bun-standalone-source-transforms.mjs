@@ -70,8 +70,6 @@ function handler(plugin, name) {
   if (typeof hook.handler === "function" && !hook.filter) {
     return hook.handler;
   }
-  // Evaluate the filter shapes the build plugins declare, as Rolldown does natively,
-  // including its forward-slash id normalization.
   const { id, code, ...unsupported } = hook.filter ?? {};
   if (
     typeof hook.handler === "function" &&
@@ -174,8 +172,6 @@ function applyEdits(initialContents, edits) {
   return contents;
 }
 
-// Only value references are replaced. Type annotations, strings, property names,
-// and references shadowed by a runtime binding retain their original bytes.
 function defineEdits(program, definitions) {
   const primitiveDefinitions = new Map();
   for (const [name, replacement] of definitions) {
@@ -184,9 +180,7 @@ function defineEdits(program, definitions) {
       if (value === null || ["string", "number", "boolean"].includes(typeof value)) {
         primitiveDefinitions.set(name, value);
       }
-    } catch {
-      // An arbitrary define expression still substitutes, but cannot be folded here.
-    }
+    } catch {}
   }
   const scopes = new WeakMap();
   const root = { parent: null, names: new Set(), function: true };
@@ -289,11 +283,55 @@ function defineEdits(program, definitions) {
       ? { value: primitiveDefinitions.get(name), defined: true }
       : undefined;
   };
+  const constant = (node, scope) => {
+    if (node.type === "UnaryExpression" && ["typeof", "!"].includes(node.operator)) {
+      const operand = constant(node.argument, scope);
+      return (
+        operand && {
+          value: node.operator === "!" ? !operand.value : typeof operand.value,
+          defined: operand.defined,
+        }
+      );
+    }
+    if (node.type === "LogicalExpression" && ["&&", "||"].includes(node.operator)) {
+      const left = constant(node.left, scope);
+      if (!left || Boolean(left.value) !== (node.operator === "&&")) {
+        return left;
+      }
+      const right = constant(node.right, scope);
+      return right && { value: right.value, defined: left.defined || right.defined };
+    }
+    if (node.type === "BinaryExpression" && ["===", "!=="].includes(node.operator)) {
+      const left = constant(node.left, scope);
+      const right = constant(node.right, scope);
+      return (
+        left &&
+        right && {
+          value: (left.value === right.value) === (node.operator === "==="),
+          defined: left.defined || right.defined,
+        }
+      );
+    }
+    return primitive(node, scope);
+  };
+  const isConstantExit = (node) => {
+    if (
+      node.type !== "IfStatement" ||
+      node.alternate ||
+      node.consequent.type !== "BlockStatement" ||
+      !["ReturnStatement", "ThrowStatement"].includes(node.consequent.body.at(-1)?.type)
+    ) {
+      return false;
+    }
+    const test = constant(node.test, scopes.get(node));
+    return Boolean(test?.defined && test.value);
+  };
+  const mentions = (node, names) =>
+    (node.type === "Identifier" && names.has(node.name)) ||
+    children(node).some(([, child]) => mentions(child, names));
   function visit(node, parent, key, inPattern = false) {
     const scope = scopes.get(node);
     if (node.type.startsWith("TS")) {
-      // These TypeScript nodes contain runtime expressions; declarations and
-      // type-only children must keep their source bytes.
       if (
         [
           "TSAsExpression",
@@ -323,18 +361,10 @@ function defineEdits(program, definitions) {
       }
       return;
     }
-    if (node.type === "BinaryExpression" && ["===", "!=="].includes(node.operator)) {
-      const left = primitive(node.left, scope);
-      const right = primitive(node.right, scope);
-      if (left && right && (left.defined || right.defined)) {
-        const equal = left.value === right.value;
-        // Fold only comparisons made constant by this config. Otherwise the
-        // checker sees e.g. "production" === "test" as a source type error.
-        edits.push({
-          start: node.start,
-          end: node.end,
-          value: String(node.operator === "===" ? equal : !equal),
-        });
+    if (node.type === "BinaryExpression") {
+      const comparison = constant(node, scope);
+      if (comparison?.defined) {
+        edits.push({ start: node.start, end: node.end, value: String(comparison.value) });
         return;
       }
     }
@@ -380,6 +410,22 @@ function defineEdits(program, definitions) {
             node.type.endsWith("Pattern") ||
             (node.type === "VariableDeclarator" && childKey === "id");
       visit(child, node, childKey, pattern);
+    }
+    if (node.type === "BlockStatement") {
+      const exit = node.body.findIndex(isConstantExit);
+      const reachable = node.body.slice(0, exit + 1);
+      const unreachable = exit < 0 ? [] : node.body.slice(exit + 1);
+      const declared = new Set();
+      for (const statement of unreachable) {
+        for (const { id } of statement.declarations ?? [statement]) {
+          bindingNames(id, declared);
+        }
+      }
+      if (unreachable.length && !reachable.some((statement) => mentions(statement, declared))) {
+        const start = reachable.at(-1).end;
+        const end = unreachable.at(-1).end;
+        edits.push({ start, end: start, value: " else {" }, { start: end, end, value: " }" });
+      }
     }
   }
   visit(program, null, "");
@@ -532,7 +578,6 @@ export function createStandaloneSourceTransforms({
             runtimePath: safeRuntimePath(result?.runtimePath ?? runtimePath),
           };
         })();
-        // Hooks receive a synchronous reference; the adapter joins every emission before returning.
         emissions.set(reference, promised);
         promised.catch(() => {});
         return reference;
@@ -613,7 +658,6 @@ export function createStandaloneSourceTransforms({
       await Promise.all([...emissions].map(async ([id, pending]) => [id, await pending])),
     );
     const definitions = configDefinitions(config);
-    // import.meta is not an identifier chain; rewrite its emitted references independently.
     const ast = programOf(parse, contents, filename);
     const edits = defineEdits(ast, definitions);
     function visit(node) {

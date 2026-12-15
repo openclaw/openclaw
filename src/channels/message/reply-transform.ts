@@ -1,4 +1,3 @@
-// Invokes a public channel reply transform without detaching its messaging receiver.
 import {
   copyReplyPayloadMetadata,
   setReplyPayloadMetadata,

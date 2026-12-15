@@ -184,9 +184,6 @@ export const agentWaitHandler: GatewayRequestHandlers["agent.wait"] = async ({
       }),
   );
   const full = observation.result;
-  // A completed run's `payloads` are session content. Callers admitted above by run id keep the
-  // status and the capped reply preview; the payloads need the session read. An omitted
-  // (undefined) field is absent on the wire.
   const result =
     !("payloads" in full) ||
     full.payloads === undefined ||
@@ -200,7 +197,6 @@ export const agentWaitHandler: GatewayRequestHandlers["agent.wait"] = async ({
 };
 
 export const agentHandlers: GatewayRequestHandlers = {
-  // Resolve the actual run handler before dispatch rechecks caller authority.
   ...createLazyCoreHandlers({
     methods: ["agent"],
     loadHandlers: createLazyPromise(

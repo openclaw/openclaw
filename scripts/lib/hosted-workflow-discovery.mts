@@ -44,7 +44,6 @@ function readPages(read: ReadJson, endpoint: string, key: string) {
   throw new Error(`Incomplete hosted workflow discovery: ${key}.`);
 }
 
-/** Check links discover IDs only; the run API owns identity and outcome. */
 export function loadHostedWorkflowRunsFromChecks(context: DiscoveryContext, read: ReadJson) {
   const prefix = `repos/${context.repo}`;
   const suites = readPages(read, `${prefix}/commits/${context.sha}/check-suites`, "check_suites");
@@ -169,8 +168,6 @@ export function loadHostedWorkflowRunsFromChecks(context: DiscoveryContext, read
     if (run.workflow_id !== workflow.id) {
       throw new Error(`Hosted workflow run ${runId} has the wrong workflow.`);
     }
-    // A shared commit can have unrelated PRs and ordinary manual runs. They
-    // remain out of scope; malformed identities above still fail discovery.
     if (
       (run.pull_requests.length > 0 && !run.pull_requests.some((pr) => pr.number === context.pr)) ||
       (run.pull_requests.length === 0 &&

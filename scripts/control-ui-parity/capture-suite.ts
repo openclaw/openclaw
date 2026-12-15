@@ -28,7 +28,6 @@ const suite = createControlUiE2eSuite({
   name: "Control UI visual parity",
   startServerBeforeBrowser: true,
   browserLaunchOptions: {
-    // Apply static animation changes before the compositor samples the frame.
     args: [
       "--enable-features=CDPScreenshotNewSurface",
       "--force-color-profile=srgb",
@@ -59,7 +58,6 @@ suite.define(() => {
           ),
           profiles: selectedProfiles,
           scenes: selectedScenes.map((scene) => scene.id),
-          // Hash the recipe source, not absolute fixture paths, so two worktrees compare.
           recipes: await Promise.all(
             [
               "capture-suite.ts",
@@ -132,7 +130,6 @@ suite.define(() => {
                     await route.abort();
                     return;
                   }
-                  // The visible connection URL must not inherit the server's random port.
                   const response = await route.fetch({
                     url: new URL(`${url.pathname}${url.search}`, suite.server.baseUrl).href,
                   });
@@ -140,8 +137,6 @@ suite.define(() => {
                     const body = await page.evaluate(
                       (source) => {
                         const document = new DOMParser().parseFromString(source, "image/svg+xml");
-                        // SVG image timelines are isolated from the page's Web Animations API.
-                        // Removing only SMIL instructions samples the asset's base presentation.
                         for (const animation of document.querySelectorAll(
                           "animate, animateMotion, animateTransform, set",
                         )) {
@@ -158,10 +153,7 @@ suite.define(() => {
                 });
                 await page.clock.setFixedTime(fixedTime);
                 await page.addInitScript(() => {
-                  // A fixed draw keeps module-level decorative salts independent of load order.
                   Math.random = () => 0.42;
-                  // Keep native frame delivery for readiness, but sample JS animation time
-                  // independently of network and renderer speed (including canvas mascots).
                   let frameTime = 0;
                   Object.defineProperty(performance, "now", { value: () => frameTime });
                   const requestFrame = window.requestAnimationFrame.bind(window);
@@ -199,7 +191,6 @@ suite.define(() => {
                 await scene.prepare?.(page, gateway);
                 if (scene.route === "new-session") {
                   await page.evaluate(() => {
-                    // Finish the typed New Session placeholder at a fixed animation sample.
                     window.dispatchEvent(new CustomEvent("parity-frame-time", { detail: 3_000 }));
                   });
                 }
@@ -217,7 +208,6 @@ suite.define(() => {
                 expect(pageErrors, "Synthetic scene must render without uncaught errors").toEqual(
                   [],
                 );
-                // The invitation is never part of visual evidence, even after fixture changes.
                 expect(await page.locator(".community-invite").count()).toBe(0);
                 const frame = await takeControlUiScreenshotFrame(
                   page,

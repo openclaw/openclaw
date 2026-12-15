@@ -8,7 +8,6 @@ export function annotationEvidence(m: Partial<Envelope>): Evidence[] {
   ];
 }
 
-/** `byId` resolves a stable ID to every record carrying it (a scan's index). */
 export function annotationProblems(
   m: Envelope,
   byId: (id: string) => readonly LoadedRecord[],

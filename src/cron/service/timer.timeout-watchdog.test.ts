@@ -373,6 +373,29 @@ it("returns cancellation attribution before the core finishes its owned cleanup 
   }
 });
 
+it("gives CPU-starved isolated setup time to run but still bounds a hung runner", async () => {
+  const job = agentJob("busy-setup", 600);
+  const runner = pendingRunner();
+  const { state, advance } = await fixture(job, { runIsolatedAgentJob: runner.run });
+  const cpu = vi.spyOn(process, "threadCpuUsage").mockImplementation(() => ({
+    user: performance.now() * 1_000,
+    system: 0,
+  }));
+  const run = executeJobCoreWithTimeout(state, job);
+  try {
+    const signal = await runner.started.promise;
+    await advance(175_000);
+    expect(signal?.aborted).toBe(false);
+    await advance(65_000);
+    expect(signal?.aborted).toBe(true);
+    expect((await run).isolatedAgentSetupTimeout?.timeoutMs).toBe(240_000);
+  } finally {
+    cpu.mockRestore();
+    runner.result.resolve(done);
+    await drain(run, runner.result.promise);
+  }
+});
+
 it("notifies setup timeout after startup catch-up finalization", async () => {
   const job = agentJob("startup-setup-timeout", 120);
   const runner = pendingRunner();
@@ -577,9 +600,11 @@ it("re-arms the pre-execution watchdog when a fallback runner returns to setup (
   const sendCronFailureAlert = vi.fn<NonNullable<CronServiceDeps["sendCronFailureAlert"]>>(
     async () => {},
   );
+  const onIsolatedAgentSetupTimeout = vi.fn();
   const { state, advance } = await fixture(job, {
     cleanupTimedOutAgentRun,
     sendCronFailureAlert,
+    onIsolatedAgentSetupTimeout,
     runIsolatedAgentJob: runner.run,
   });
   const timer = onTimer(state);
@@ -587,7 +612,7 @@ it("re-arms the pre-execution watchdog when a fallback runner returns to setup (
   await advance(60_100);
   await timer;
   const diagnostic =
-    "cron: isolated agent run stalled before execution start (last phase: runtime-plugins)";
+    "cron: agent run stalled before execution start (last phase: runtime-plugins) — check this automation's run history for a later attempt before retrying.";
   const result = requireJob(state, job.id);
   expect(signal?.aborted).toBe(true);
   expect(result.state.lastStatus).toBe("error");
@@ -600,4 +625,5 @@ it("re-arms the pre-execution watchdog when a fallback runner returns to setup (
   expect(cleanupTimedOutAgentRun).toHaveBeenCalledOnce();
   expect(sendCronFailureAlert).toHaveBeenCalledOnce();
   expect(sendCronFailureAlert.mock.calls[0]?.[0].payload.text).toContain("Cause: timeout");
+  expect(onIsolatedAgentSetupTimeout).not.toHaveBeenCalled();
 });

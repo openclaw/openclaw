@@ -1,7 +1,6 @@
 import { readFileSync } from "node:fs";
 import { runReleaseToolingGh } from "../release-tooling-identity.mjs";
 
-/** A boundary excluded from the range cannot hide commits on its included side. */
 export function assertCompleteReleaseRange(
   /** @type {(...args: string[]) => string} */ git,
   /** @type {string} */ range,
@@ -23,7 +22,6 @@ export function assertCompleteReleaseRange(
   }
 }
 
-/** Fetch both stable verification tips to the depth justified by one exact GitHub comparison. */
 export function fetchCompleteReleaseRange(
   /** @type {(...args: string[]) => string} */ git,
   /** @type {string} */ base,
@@ -56,18 +54,21 @@ export function fetchCompleteReleaseRange(
   ) {
     throw new Error("Could not establish a bounded stable release history window.");
   }
-  git(
-    "fetch",
-    "--no-tags",
-    "--no-recurse-submodules",
-    "--refmap=",
-    "--filter=blob:none",
-    "--depth=" + (Math.max(...distances) + 1),
-    "origin",
-    base,
-    head,
-  );
-  assertCompleteReleaseRange(git, base + "..." + head);
+  if (git("rev-parse", "--is-shallow-repository").trim() === "true") {
+    git(
+      "fetch",
+      "--no-tags",
+      "--no-recurse-submodules",
+      "--no-auto-maintenance",
+      "--refmap=",
+      "--filter=blob:none",
+      "--depth=" + (Math.max(...distances) + 1),
+      "origin",
+      base,
+      head,
+    );
+    assertCompleteReleaseRange(git, base + "..." + head);
+  }
   if (
     git("merge-base", base, head).trim() !== comparison.merge_base_commit?.sha ||
     Number(git("rev-list", "--count", base + ".." + head)) !== comparison.ahead_by ||

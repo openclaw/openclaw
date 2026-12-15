@@ -82,9 +82,6 @@ export const openrouterMediaUnderstandingProvider: MediaUnderstandingProvider = 
       });
     const { temperature: rawTemperature, ...upstreamOptions } = params.query ?? {};
     const temperature = asFiniteNumber(rawTemperature);
-    // OpenRouter forwards provider.options.<slug> only to the provider serving the request.
-    // OpenClaw's providerOptions are flat, so the model's author prefix names that provider
-    // (elevenlabs/scribe-v2 -> elevenlabs); models served under another slug ignore them.
     const upstreamSlug = model.includes("/") ? model.slice(0, model.indexOf("/")) : undefined;
 
     const payload = await postJsonResponse({

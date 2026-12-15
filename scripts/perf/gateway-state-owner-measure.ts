@@ -1,4 +1,3 @@
-// Real retained ownership assertions; fixture creation and profiling setup stay outside capture.
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import fs, { existsSync, mkdirSync, readFileSync, writeFileSync, writeSync } from "node:fs";
@@ -123,7 +122,6 @@ const ownerSources = new Map(
   }),
 );
 const loadedOwners = new Set<string>();
-// Both baseline and candidate use this same transform and retain canonical module identities.
 const hooks = registerHooks({
   load(url, context, nextLoad) {
     const replacement = url.startsWith("file:") ? ownerSources.get(fileURLToPath(url)) : undefined;
@@ -162,7 +160,6 @@ try {
     : undefined;
   const batch = async () => {
     const captured = captureSandbox ? await captureSandbox() : owner;
-    // The baseline sandbox API returned its assertion directly.
     const assertCurrent = typeof captured === "function" ? captured : captured.assertCurrent;
     for (let index = 0; index < assertionsPerOperation; index++) {
       assertCurrent();

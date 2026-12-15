@@ -34,6 +34,7 @@ import { registerChatPermissionsEnglish } from "../../ui/src/i18n/locales/en-cha
 import { registerChatProviderReviewEnglish } from "../../ui/src/i18n/locales/en-chat-provider-review.ts";
 import { registerChatPublicQrEnglish } from "../../ui/src/i18n/locales/en-chat-public-qr.ts";
 import { registerChatQuestionPanelEnglish } from "../../ui/src/i18n/locales/en-chat-question-panel.ts";
+import { registerChatRecallEnglish } from "../../ui/src/i18n/locales/en-chat-recall.ts";
 import { registerChatSessionOptionalEnglish } from "../../ui/src/i18n/locales/en-chat-session-optional.ts";
 import { registerChatSessionSharingEnglish } from "../../ui/src/i18n/locales/en-chat-session-sharing.ts";
 import { registerChatSessionEnglish } from "../../ui/src/i18n/locales/en-chat-session.ts";
@@ -126,8 +127,6 @@ import {
 } from "./control-ui-i18n-catalog-values.ts";
 import type { TranslationMap } from "./control-ui-i18n-sync-plan.ts";
 
-// Host-only source composition for generation, verification, and Vite. The locale
-// loader tracks these imports and reloads them in an isolated namespace.
 const localesDir = path.resolve(
   path.dirname(fileURLToPath(import.meta.url)),
   "../../ui/src/i18n/locales",
@@ -173,6 +172,7 @@ const sourceFiles = [
   "en-chat-command-results.ts",
   "en-chat-commands.ts",
   "en-chat-composer.ts",
+  "en-chat-recall.ts",
   "en-chat-worktree.ts",
   "en-chat-details.ts",
   "en-chat-goals.ts",
@@ -267,7 +267,6 @@ export function loadControlUiStartupCatalog(): TranslationMap {
 }
 
 export function loadControlUiSourceCatalog(): TranslationMap {
-  // Keep canonical translation order when summary copy moves out of the lazy CI catalog.
   const { automationNoChecks, ...pullRequests } = registerGitHubEnglish.catalog.chat.pullRequests;
   const { automationRetry, ...ciPullRequests } = registerChatCiEnglish.catalog.chat.pullRequests;
   const agentChip: TranslationMap = {};
@@ -292,7 +291,6 @@ export function loadControlUiSourceCatalog(): TranslationMap {
   }
   const sessionsView: TranslationMap = {};
   const menuCopy = registerSessionMenuEnglish.catalog.sessionsView;
-  // Menu leaves retain their original positions in the canonical translation memory.
   const menuBefore = new Map<string, keyof typeof menuCopy>([
     ["subagentPrefix", "communication"],
     ["actionRequiresScope", "actionUnavailable"],
@@ -332,7 +330,6 @@ export function loadControlUiSourceCatalog(): TranslationMap {
   for (const [key, value] of Object.entries(
     registerSessionOrganizationEnglish.catalog.sessionsView,
   )) {
-    // Deferred deletion leaves keep their original canonical order.
     if (key === "archiveSessionTitle") {
       Object.assign(sessionsView, registerSessionDeletionEnglish.catalog.sessionsView);
     }
@@ -365,7 +362,6 @@ export function loadControlUiSourceCatalog(): TranslationMap {
     registerChatSessionEnglish.catalog.chat.sessionDetails,
   )) {
     sessionDetails[key] = value;
-    // Rejoin deferred copy at its original positions to preserve translation-memory order.
     if (key === "automationError") {
       sessionDetails.automationUpdateError = optionalSessionDetails.automationUpdateError;
     } else if (key === "automationUnavailable") {
@@ -421,7 +417,6 @@ export function loadControlUiSourceCatalog(): TranslationMap {
       Object.assign(mentions, registerChatMentionInviteEnglish.catalog.chat.mentions);
     }
   }
-  // Keep source translation order while the composer notice copy follows its lazy view.
   const workspaceConflict: TranslationMap = {};
   for (const [key, value] of Object.entries(
     registerChatSessionOptionalEnglish.catalog.chat.workspaceConflict,
@@ -435,7 +430,6 @@ export function loadControlUiSourceCatalog(): TranslationMap {
     }
   }
   Object.assign(workspaceConflict, registerChatSessionEnglish.catalog.chat.workspaceConflict);
-  // Rejoin cold leaves at their original positions for translation-memory source order.
   const sessionSharing: TranslationMap = {};
   const sharingCopy = registerChatSessionSharingEnglish.catalog.chat.sessionSharing;
   for (const [key, value] of Object.entries(
@@ -515,7 +509,6 @@ export function loadControlUiSourceCatalog(): TranslationMap {
   const coldHeader = registerChatSessionOptionalEnglish.catalog.chat.sessionHeader;
   for (const [key, value] of Object.entries(hotHeader)) {
     sessionHeader[key] = value;
-    // Rejoin labels from the lazy header menu and versions panel in translation-memory order.
     if (key === "continueInTerminal") {
       sessionHeader[key] = { ...hotHeader.continueInTerminal, ...coldHeader.continueInTerminal };
     } else if (key === "branches") {
@@ -530,7 +523,6 @@ export function loadControlUiSourceCatalog(): TranslationMap {
     }
   }
   const modelControls: TranslationMap = {};
-  // Settings-only help retains its original translation-memory order.
   for (const [key, value] of Object.entries(
     registerModelControlsEnglish.catalog.chat.modelControls,
   )) {
@@ -541,7 +533,6 @@ export function loadControlUiSourceCatalog(): TranslationMap {
   }
   const toolCards: TranslationMap = {};
   const toolContent = registerChatToolContentEnglish.catalog.chat.toolCards;
-  // Deferred widget leaves retain their original translation-memory positions.
   const { canvas, showRawDetails, hideRawDetails, widgetActions, ...widgetExports } =
     registerChatToolWidgetsEnglish.catalog.chat.toolCards;
   for (const [key, value] of Object.entries(registerChatToolLabelsEnglish.catalog.chat.toolCards)) {
@@ -639,14 +630,11 @@ export function loadControlUiSourceCatalog(): TranslationMap {
     }
     sidebar[key] = value;
   }
-  // Read fragment data without registering it into the shared runtime catalog.
-  // en.ts's empty anchors retain source order for extracted whole subtrees.
   return mergeControlUiTranslationMaps(
     {
       skillDiscovery: registerSkillLibraryEnglish.catalog.skillDiscovery,
       skillLibrary: registerSkillLibraryEnglish.catalog.skillLibrary,
     },
-    // Preserve partial-fragment key order while keeping shared labels eager.
     {
       ...en,
       subtitles: registerRouteSubtitlesEnglish.catalog.subtitles,
@@ -775,6 +763,7 @@ export function loadControlUiSourceCatalog(): TranslationMap {
         composer: {
           ...registerChatSessionSharingEnglish.catalog.chat.composer,
           ...registerChatComposerEnglish.catalog.chat.composer,
+          ...registerChatRecallEnglish.catalog.chat.composer,
           ...registerChatTalkRelayEnglish.catalog.chat.composer,
           ...registerChatWorktreeEnglish.catalog.chat.composer,
           menu: registerChatComposerMenuEnglish.catalog.chat.composer.menu,
