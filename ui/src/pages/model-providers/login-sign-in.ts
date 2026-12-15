@@ -248,6 +248,11 @@ export function createLoginSignIn(
       .find((choice) => choice.id === recovery.authChoice);
     if (selected) {
       adopt(selected, allowSetup);
+    } else if (recovery.authChoice === CLAUDE_SUBSCRIPTION_CHOICE) {
+      claudeSubscription = true;
+      authProviderId = "anthropic";
+      authProviderLabel = t("modelProviders.login.claudeSubscription");
+      mode = "access";
     }
     own(scope);
     startStatus = authStatus;
