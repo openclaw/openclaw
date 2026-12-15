@@ -324,13 +324,11 @@ export async function deliverWorkflowResult(...args: Parameters<typeof saveWorkf
     }
     expected = claim;
   }
-  let delivery: typeof destination.delivery = result === undefined ? "waiting" : "failed";
+  let delivery: typeof destination.delivery = typeof result === "object" ? "failed" : "waiting";
   try {
     const saved = await saveWorkflowResult(...args);
     if (saved.ok || saved.code === "session-rebound") {
       delivery = undefined;
-    } else if (saved.code === "pending") {
-      delivery = "waiting";
     }
   } finally {
     await updateDelivery(delivery);

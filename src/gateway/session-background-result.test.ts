@@ -195,7 +195,8 @@ it.each([
       );
     await settle("another-run", "other");
     expect(await messages()).toEqual([]);
-    const late = status === "transcript-only" || status === "long" || status === "repaired";
+    const movedAgain = status === "long" || status === "next move" || status === "transcript-only";
+    const late = movedAgain || status === "repaired";
     if (status === "retry" || status === "read failure" || status === "next move") {
       const fault =
         status === "read failure"
@@ -215,18 +216,14 @@ it.each([
         await settle(runId, answer);
         expect(await messages()).toEqual([]);
         expect(hasBackgroundTurnOwner(read()!)).toBe(false);
-        using projection = await createTestProjection({ cfg, modelCatalog: [] });
-        await projection.ensureMaterialized();
-        expect(
-          prepareProjectedSessionPresentation(projection).snapshot({ key, agentId }).row
-            ?.workflowResultUnavailable,
-        ).toBe(true);
       } finally {
         fault.mockRestore();
       }
     }
     if (status === "missing" || status === "empty") {
       await settle(runId, answer);
+    }
+    if (["missing", "empty", "retry", "read failure", "next move"].includes(status)) {
       using projection = await createTestProjection({ cfg, modelCatalog: [] });
       await projection.ensureMaterialized();
       expect(
@@ -276,17 +273,18 @@ it.each([
         "first copy retains its notice",
       ).toBe(true);
     };
-    if (["next move", "missing", "empty", "stop overlap", "error overlap"].includes(status)) {
+    if (["missing", "empty", "stop overlap", "error overlap"].includes(status)) {
       await moveAgain();
       return;
     }
     if (late) {
-      await settle(runId, answer, 150);
+      if (status !== "next move") {
+        await settle(runId, answer, 150);
+      }
       const pending = read();
       if (!pending?.$backgroundTurn) {
         throw new Error("Missing pending destination");
       }
-      expect(pending.$backgroundTurn.delivery).toBe("waiting");
       expect(hasBackgroundTurnOwner(pending)).toBe(false);
       expect(
         hasBackgroundTurnOwner({
@@ -298,7 +296,7 @@ it.each([
         }),
       ).toBe(false);
       expect(await messages()).toEqual([]);
-      if (status === "long") {
+      if (status === "long" || status === "next move") {
         await moveAgain();
       }
       using projection = await createTestProjection({ cfg, modelCatalog: [] });
@@ -387,6 +385,8 @@ it.each([
           );
         }
         await Promise.all(deliveries);
+        expect(await messages(), "late reply reaches the first copy").toHaveLength(1);
+        expect(pending.$backgroundTurn.delivery).toBe("waiting");
         expect(reserved, "reserve during a late write").toBe(true);
       } finally {
         append.mockRestore();
@@ -407,7 +407,7 @@ it.each([
       }
       await settle(runId, answer);
     }
-    if (status === "long" || status === "transcript-only") {
+    if (movedAgain) {
       expect(read()?.$backgroundTurn?.runId).toBe("second");
       expect(
         loadSessionEntry({ ...target, readConsistency: "latest" })?.$workflowResultUnavailable,
@@ -418,7 +418,7 @@ it.each([
     const expected = status === "stopped" ? "workflow" : answer;
     const result = await messages();
     expect(read()?.$backgroundTurn?.delivery).toBeUndefined();
-    expect(hasBackgroundTurnOwner(read()!)).toBe(status === "long" || status === "transcript-only");
+    expect(hasBackgroundTurnOwner(read()!)).toBe(movedAgain);
     const replay = (outcome: string | { interrupted: string }) =>
       saveWorkflowResult(route, agentId, storePath, outcome, sessionKey);
     const repeat = () => replay(status === "stopped" ? { interrupted: expected } : expected);

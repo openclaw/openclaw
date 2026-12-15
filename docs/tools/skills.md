@@ -583,8 +583,11 @@ metadata:
   chat through the last completed reply. The original chat keeps running the
   task with its existing tools and approvals.
 
-The copy shows live steps, elapsed time, output tokens when available, and
-**Stop**. A completed text result appears in both chats. Anyone who can
+If you can read the original chat, the copy shows live steps, elapsed time
+and output tokens when available. You can use **Stop** in the copy if you
+can stop the workflow in the original.
+
+A completed text result appears in both chats. Anyone who can
 read the copy can read its result, including people with a public link if
 you publish the copy. Check who can read the copy before sharing it.
 
