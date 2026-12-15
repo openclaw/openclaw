@@ -22,6 +22,7 @@ const formatOptions = JSON5.parse(readFileSync(new URL(".oxfmtrc.jsonc", root), 
 const profileSources = /** @type {const} */ ([
   ["GPT5", "src/agents/model-profiles/gpt-5.yml"],
   ["GOOGLE_GEMINI_3_5_FLASH", "extensions/google/model-profiles/gemini-3-5-flash.yml"],
+  ["GOOGLE_GEMINI_4_ARGON", "extensions/google/model-profiles/gemini-4-argon.yml"],
   ["OPENAI_GPT5", "extensions/openai/model-profiles/gpt-5.yml"],
   ["OPENAI", "extensions/openai/model-profiles/openai.yml"],
   ["ANTHROPIC_OPUS_55", "extensions/anthropic/model-profiles/opus-5-5.yml"],
