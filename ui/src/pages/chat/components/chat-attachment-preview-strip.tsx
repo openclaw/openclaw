@@ -175,15 +175,10 @@ function AttachmentTile(props: {
                       </span>
                     ) : (
                       <span class="chat-attachment-file__type">
-                        {failed() && (
-                          <span class="sr-only" role="status">
-                            {failureLabel()}
-                          </span>
-                        )}
                         <button
                           type="button"
                           class="chat-attachment-compress"
-                          title={failed() ? failureLabel() : t("chat.attachments.compressionHint")}
+                          title={failed() ? undefined : t("chat.attachments.compressionHint")}
                           disabled={props.controls.disabled}
                           onClick={() => props.entry.read.compress?.()}
                         >
@@ -210,6 +205,11 @@ function AttachmentTile(props: {
               ) : (
                 <CompactAttachmentFile attachment={att()} />
               )}
+              <Show when={preparing() && failed()}>
+                <div class="chat-attachment-error" role="status">
+                  {failureLabel()}
+                </div>
+              </Show>
               <Show when={reading() && !preparing()}>
                 <span
                   class="chat-attachment-loading"

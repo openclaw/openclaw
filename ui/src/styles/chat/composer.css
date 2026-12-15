@@ -1495,6 +1495,20 @@
   background: var(--card-highlight);
 }
 
+.chat-attachment-thumb--preparation.chat-attachment-thumb--error {
+  align-self: flex-start;
+  min-height: 56px;
+  height: auto;
+}
+
+.chat-attachment-error {
+  padding: 0 13px 7px 7px;
+  color: var(--danger);
+  font-size: 12px;
+  line-height: 16px;
+  overflow-wrap: anywhere;
+}
+
 .chat-attachment-file {
   display: flex;
   align-items: center;

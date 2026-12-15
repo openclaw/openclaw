@@ -216,11 +216,14 @@ suite.define(() => {
         await page.locator(".agent-chat__composer-combobox textarea").fill("Keep this draft.");
         const expectError = async (error: string) => {
           await expect.poll(() => button(page, "Send message").isEnabled()).toBe(true);
-          await page
-            .locator(".chat-attachment-thumb")
-            .getByRole("status")
-            .filter({ hasText: error })
-            .waitFor();
+          const tile = page.locator(".chat-attachment-thumb--error");
+          const status = tile.getByRole("status");
+          await status.waitFor();
+          expect(await status.count()).toBe(1);
+          expect(await status.textContent()).toBe(error);
+          const bounds = await status.boundingBox();
+          expect(bounds?.width).toBeGreaterThan(8);
+          expect(bounds?.height).toBeGreaterThan(8);
           await button(page, "Retry compression").waitFor();
           expect(await page.locator(".app-toast").count()).toBe(0);
           expect(await page.locator(".agent-chat__composer-combobox textarea").inputValue()).toBe(
@@ -229,15 +232,19 @@ suite.define(() => {
         };
         await upload(page, "invalid.mp4", Buffer.alloc(256 * 1024));
         await button(page, "Compress to fit").click();
-        await expectError("Could not compress video. Try again.");
+        await expectError("Couldn’t compress this video. Try again.");
         await button(page, "Remove invalid.mp4").click();
+        expect(await page.locator(".chat-attachment-thumb--error").count()).toBe(0);
         await upload(page, "unsupported.mp4");
         await button(page, "Compress to fit").click();
-        await expectError("This browser cannot compress this video.");
+        await expectError(
+          "This browser can’t compress this video. Attach a smaller video instead.",
+        );
         unavailable = false;
         await button(page, "Retry compression").click();
         await page.locator(".chat-attachment-thumb--preparation").waitFor({ state: "detached" });
         await button(page, "Remove unsupported.mp4").waitFor();
+        expect(await page.locator(".chat-attachment-thumb--error").count()).toBe(0);
         expect(await gateway.getRequests("chat.send")).toEqual([]);
         expect(await button(page, "Send message").isEnabled()).toBe(true);
       },
