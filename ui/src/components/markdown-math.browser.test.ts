@@ -166,6 +166,7 @@ describe("Control UI lazy LaTeX rendering", () => {
     const equation = String.raw`\(\frac{${"x+".repeat(35)}25\text{ ms}}{2}\)`;
     const search = compileTranscriptSearch("25 ms");
     expect(search.matches!({ role: "assistant", content: equation })).toBe(true);
+    expect(search.matches!({ role: "assistant", content: "\\(25 \\text{ms}\\)" })).toBe(false);
     const host = mount(`Result: ${equation}. The limit is 25 ms.`);
     host.style.width = "180px";
     await typeset(host);

@@ -48,7 +48,7 @@ const visibleTexts = new WeakMap<
 >();
 
 export function mathSearchLabel(source: string): string | undefined {
-  const label = source.replace(/\\text\s*\{([^{}\\]*)\}/gu, "$1");
+  const label = source.replace(/\s*\\text\s*\{([^{}\\]*)\}\s*/gu, "$1");
   return label === source ? undefined : label.normalize("NFC");
 }
 
