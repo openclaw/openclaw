@@ -16,37 +16,37 @@ async function identifyInboundFile(
   const direct = buildInboundMediaUriFromPath(location);
   const uri = direct ?? (typeof url === "string" ? url : undefined);
   if (!uri || (direct && url !== undefined && url !== location && url !== direct)) {
-    return;
+    return undefined;
   }
   const reference = parseInboundMediaUri(uri);
   if (!reference || uri !== `media://inbound/${reference.id}`) {
-    return;
+    return undefined;
   }
   const mediaDir = getMediaDir();
   if (direct && location !== path.join(mediaDir, "inbound", reference.id)) {
-    return;
+    return undefined;
   }
   const store = await fsRoot(mediaDir);
   await using saved = await store.open(`inbound/${reference.id}`, { symlinks: "reject" });
   const { digest, bytes } = await sha256File(saved.handle, { maxBytes: STAGED_INPUT_MAX_BYTES });
   if (!direct) {
     if (!cwd || cwd !== workspaceDir || !path.isAbsolute(cwd)) {
-      return;
+      return undefined;
     }
     const relative = path.relative(cwd, location).split(path.sep).join("/");
     if (path.join(cwd, relative) !== location) {
-      return;
+      return undefined;
     }
     const root = await fsRoot(cwd);
     if (!(await createStagedInputPathMatcher(root)(relative))) {
-      return;
+      return undefined;
     }
     await using staged = await root.open(relative, { symlinks: "reject" });
     if (
       staged.stat.size !== bytes ||
       (await sha256File(staged.handle, { maxBytes: bytes })).digest !== digest
     ) {
-      return;
+      return undefined;
     }
   }
   return digest;
