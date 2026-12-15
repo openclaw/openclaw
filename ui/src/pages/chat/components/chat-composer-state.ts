@@ -102,6 +102,10 @@ export function composerDraftKey(
   return `${props.currentAgentId}\u0000${props.sessionKey}`;
 }
 
+export function isComposerRecallPending(state: ChatComposerState, props: ChatComposerProps) {
+  return state.pendingRecallRevision === state.editRevision || props.isRecallInterrupted?.();
+}
+
 export function trackComposerRecall(
   state: ChatComposerState,
   key: "ArrowUp" | "ArrowDown",

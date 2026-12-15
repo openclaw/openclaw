@@ -408,12 +408,13 @@ describe("chat pane connection lifecycle", () => {
         state.handleChatInputHistoryKey({ key, selectionStart: 0, selectionEnd: 0 });
       const lookup = press("ArrowUp");
       await waitForSolid(() => expect(load).toHaveBeenCalledTimes(1));
-      if (action !== "interrupted") {
+      const interrupted = action === "interrupted" || action === "other error";
+      if (!interrupted) {
         first.resolve({ ok: false });
         expect(await lookup).toBe(false);
       }
       disconnect(pane);
-      if (action === "interrupted") {
+      if (interrupted) {
         first.resolve({ ok: false });
         await lookup;
         expect(pane.render().layout!.primary.chat.isRecallInterrupted?.()).toBe(true);
@@ -455,6 +456,7 @@ describe("chat pane connection lifecycle", () => {
         expect(state.chatMessage).toBe(action === "edited" ? "New text" : "Unsent");
         expect(state.lastError).toBe(action === "other error" ? "Another request failed" : null);
         expect(load).toHaveBeenCalledTimes(1);
+        expect(pane.render().layout!.primary.chat.isRecallInterrupted?.()).toBe(false);
         return;
       }
       await waitForSolid(() => expect(state.chatMessage).toBe("Notes in full"));

@@ -637,8 +637,14 @@ export abstract class ChatPaneContext extends ChatPaneLifecycle {
       if (pending) {
         pending.resume = () => {
           pending.resume = undefined;
-          if (clientIsCurrent()) {
-            this.messageRecallRetry(state)?.();
+          if (!clientIsCurrent()) {
+            return;
+          }
+          const retry = this.messageRecallRetry(state);
+          if (retry) {
+            retry();
+          } else if (state.chatInputRecall?.pending === pending) {
+            state.chatInputRecall.pending = undefined;
           }
         };
       }

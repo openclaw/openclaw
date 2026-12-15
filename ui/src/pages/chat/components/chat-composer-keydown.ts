@@ -6,7 +6,11 @@ import type { GoalComposer } from "./chat-composer-goal-mode.tsx";
 import type { HumanMentionMenuHost } from "./chat-composer-mention-menu-state.ts";
 import type { SkillMenuHost } from "./chat-composer-skill-menu-state.ts";
 import type { SlashMenuHost } from "./chat-composer-slash-menu-state.ts";
-import { commitComposerDraft, trackComposerRecall } from "./chat-composer-state.ts";
+import {
+  commitComposerDraft,
+  isComposerRecallPending,
+  trackComposerRecall,
+} from "./chat-composer-state.ts";
 import type { ChatComposerProps, ChatComposerState } from "./chat-composer-types.ts";
 
 type ComposerKeyDownDeps = {
@@ -167,7 +171,7 @@ export function createComposerKeyDownHandler({
 
     const sendShortcutMatches = sendShortcut === "enter" || event.metaKey || event.ctrlKey;
     if (event.key === "Enter" && !event.shiftKey && sendShortcutMatches) {
-      if (event.repeat || state.pendingRecallRevision === state.editRevision) {
+      if (event.repeat || isComposerRecallPending(state, props)) {
         event.preventDefault();
         return;
       }

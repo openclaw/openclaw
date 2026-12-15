@@ -723,6 +723,12 @@ it.each(["edit", "settle"])(
     await recall.promise;
     flush();
     expect(findPrimaryButton(view.container).disabled).toBe(false);
+    if (action === "settle") {
+      view.update({ isRecallInterrupted: () => true });
+      expect(enter()).toBe(false);
+      expect(onSend).not.toHaveBeenCalled();
+      view.update({ isRecallInterrupted: () => false });
+    }
     enter();
     expect(onSend).toHaveBeenCalledOnce();
   },
