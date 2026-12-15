@@ -488,9 +488,11 @@ export async function prepareUpdate(params: {
       if (!prepared.ok) {
         return await fail(
           prepared.reason,
-          firstSwitch
-            ? `The dev build at ${target.kind === "git" ? target.sha.slice(0, 12) : target.version} could not be built. Nothing changed and the current version is still running. Run \`openclaw update --channel dev\` again after the next dev commit, or stay on your current channel with \`openclaw update\`.`
-            : "The new version could not be built. The current version is still running.",
+          prepared.reason === "package-download-timeout"
+            ? "The package download timed out. Check npm registry connectivity and retry the same update. The current version is still running."
+            : firstSwitch
+              ? `The dev build at ${target.kind === "git" ? target.sha.slice(0, 12) : target.version} could not be built. Nothing changed and the current version is still running. Run \`openclaw update --channel dev\` again after the next dev commit, or stay on your current channel with \`openclaw update\`.`
+              : "The new version could not be built. The current version is still running.",
           prepared.stderrTail,
         );
       }

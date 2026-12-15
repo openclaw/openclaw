@@ -55,6 +55,12 @@ export async function preparePackage(params: {
       killProcessTree: true,
     });
     if (result.code !== 0 || result.killed || result.signal) {
+      if (
+        argv[params.npm.length] === "pack" &&
+        /^npm (?:error|ERR!) code EIDLETIMEOUT\s*$/mu.test(result.stderr)
+      ) {
+        reason = "package-download-timeout";
+      }
       throw new Error(result.stderr || result.stdout || `${argv[0]} exited ${result.code}`);
     }
     return result.stdout;

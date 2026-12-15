@@ -82,6 +82,25 @@ describe("Git prepared release iroh binding", () => {
 });
 
 describe("release preparation", () => {
+  it.each([
+    ["EIDLETIMEOUT", "package-download-timeout"],
+    ["EACCES", "package-install-failed"],
+  ])("reports npm pack %s without losing stderr", async (code, reason) => {
+    const result = await preparePackage({
+      staging: process.cwd(),
+      spec: "openclaw@latest",
+      npm: [
+        process.execPath,
+        "-e",
+        `console.error("npm error code ${code}"); process.exit(1)`,
+        "--",
+      ],
+      node: process.execPath,
+      timeoutMs: 10_000,
+    });
+    expect(result).toMatchObject({ ok: false, reason, stderrTail: expect.stringContaining(code) });
+  });
+
   it("advertises the running writer schema versions to update preflight", async () => {
     const manifest = JSON.parse(
       await fs.readFile(new URL("../../package.json", import.meta.url), "utf8"),
