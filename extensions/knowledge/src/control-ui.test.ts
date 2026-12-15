@@ -557,7 +557,7 @@ it("points to Recent or Browse when the selected record is unavailable", async (
   );
 });
 
-it("keeps a pending scribe assessment across the periodic refresh", async () => {
+it.each(["list", "detail"])("keeps a pending %s setup across refresh", async (view) => {
   vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
   onTestFinished(() => {
     vi.useRealTimers();
@@ -565,7 +565,7 @@ it("keeps a pending scribe assessment across the periodic refresh", async () => 
   const { calls, release } = mount(
     ["scribe_assess"],
     [],
-    { view: "scribes" },
+    { view: "scribes", scribe: view === "detail" ? "knowledge:p-notes" : "" },
     {
       canAdmin: true,
       roster: [],
@@ -585,12 +585,14 @@ it("keeps a pending scribe assessment across the periodic refresh", async () => 
     },
   );
   await shows("Learn from Notes");
-  const list = $(".scribes")!;
-  list.querySelector<HTMLButtonElement>(".scribe-row button")!.click();
+  const pane = view === "detail" ? ".scribe-detail" : ".scribes";
+  const initial = $(pane)!;
+  const setup = `${pane} .scribe-actions .knowledge-primary`;
+  $(setup)!.click();
   await vi.waitFor(() => expect(calls).toContain("scribe_assess"));
   await vi.advanceTimersByTimeAsync(30000);
-  await vi.waitFor(() => expect($(".scribes")).not.toBe(list));
-  expect($(".scribes .scribe-row button")?.hasAttribute("disabled")).toBe(true);
+  await vi.waitFor(() => expect($(pane)).not.toBe(initial));
+  expect($(setup)?.hasAttribute("disabled")).toBe(true);
   release("scribe_assess");
   await shows("Only formatting rules.");
 });

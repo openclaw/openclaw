@@ -507,6 +507,20 @@ function activeRow(ui: Page, snapshot: ScribeSnapshot) {
   return row;
 }
 
+function preserveDraftSetup(node: HTMLElement, snapshot: ScribeSnapshot, enabled: boolean) {
+  const { scribe } = snapshot;
+  if (scribe.drafted && enabled) {
+    node.dataset.readingKey = `scribe:${scribe.id}`;
+    node.dataset.preserveSignature = JSON.stringify([
+      scribe.drafted,
+      snapshot.status,
+      snapshot.session?.key,
+      snapshot.session?.sessionId,
+      snapshot.session?.archived,
+    ]);
+  }
+}
+
 function availableRow(
   ui: Page,
   snapshot: ScribeSnapshot,
@@ -516,16 +530,7 @@ function availableRow(
   const { scribe } = snapshot;
   const startable = canStart(ui, scribe);
   const row = el("div", undefined, "scribe-row");
-  if (scribe.drafted && startable) {
-    row.dataset.readingKey = `scribe:${scribe.id}`;
-    row.dataset.preserveSignature = JSON.stringify([
-      scribe.drafted,
-      snapshot.status,
-      snapshot.session?.key,
-      snapshot.session?.sessionId,
-      snapshot.session?.archived,
-    ]);
-  }
+  preserveDraftSetup(row, snapshot, startable);
   const copy = el("span", undefined, "scribe-copy");
   copy.append(
     el("span", scribeTitle(scribe), "scribe-title"),
@@ -728,6 +733,7 @@ function detail(ui: Page, snapshot: ScribeSnapshot, detection: ScribeDetection) 
       "knowledge-button knowledge-primary knowledge-small",
     );
     again.disabled = !canStart(ui, scribe);
+    preserveDraftSetup(actions, snapshot, !again.disabled);
     actions.append(again);
   }
   head.append(scribeTile(scribe), heading, actions);
