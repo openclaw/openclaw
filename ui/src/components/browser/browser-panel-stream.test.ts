@@ -332,6 +332,9 @@ describe("Browser panel streaming", () => {
         if (path === "/tabs/tab-b") {
           throw new Error("Close not acknowledged");
         }
+        if (path === "/screenshot" && outcome === "disconnected") {
+          throw new Error("Preview unavailable");
+        }
         if (path !== "/tabs") {
           return undefined;
         }
@@ -345,7 +348,7 @@ describe("Browser panel streaming", () => {
         }
         return reads === 4 && recovers ? remaining : stopped;
       });
-      await start(controller);
+      const socket = await start(controller);
       const closing = controller.closeTab("tab-b");
       await flush();
       expect(controller.errorText).toBeNull();
@@ -355,10 +358,16 @@ describe("Browser panel streaming", () => {
       const other = overlap ? controller.closeTab("tab-c") : undefined;
       await vi.advanceTimersByTimeAsync(2_000);
       await other;
-      expect(await closing).toBe(false);
+      expect(await closing).toBe(outcome === "recovered" ? "verified" : false);
       expect(reads).toBe(outcome === "suspended" ? 2 : 4);
       expect(calls("/tabs/tab-b")).toHaveLength(1);
       expect(calls("/start")).toHaveLength(0);
+      if (outcome === "disconnected") {
+        socket.disconnect(1006);
+        await vi.advanceTimersByTimeAsync(0);
+        expect(calls("/screenshot")).toHaveLength(1);
+        expect(controller.tabCheckFailed).toBe(true);
+      }
       expect(controller.errorText).toBe(
         outcome === "disconnected" ? "Couldn’t check which tabs are open." : null,
       );

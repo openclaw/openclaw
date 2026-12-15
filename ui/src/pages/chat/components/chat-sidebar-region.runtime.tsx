@@ -203,6 +203,7 @@ function Region(props: RegionProps, host: RegionElement) {
       await host.updateComplete;
       if (
         closed !== false &&
+        closed !== "verified" &&
         (props.presentation === "desktop" || props.mobileHost) &&
         isCurrentClose() &&
         sidebarActivePanel(props.layout)?.id === active.id &&

@@ -569,14 +569,14 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
       }
     },
 
-    async closeTab(targetId: string): Promise<boolean> {
+    async closeTab(targetId: string): Promise<boolean | "verified"> {
       if (host.fixedTab) {
         return false;
       }
       if (native.tabs.some((tab) => tab.id === targetId)) {
         return (await native.send({ type: "close", tabId: targetId })) && pendingCloses.size === 0;
       }
-      let confirmed = false;
+      let outcome: boolean | "verified" = false;
       await panel.runAction(async (client) => {
         const close = closeBrowserTab(client, targetId);
         pendingCloses.add(close);
@@ -584,17 +584,20 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
           pendingCloses.has(close) && operations.isLive(operations.epoch, client);
         try {
           await close;
-          confirmed = current();
+          outcome = current();
         } catch {
           if (current()) {
             operations.invalidateSnapshots();
             await panel.refreshAll(client);
+            if (current() && panel.running && !panel.tabs.some((tab) => tab.id === targetId)) {
+              outcome = "verified";
+            }
           }
           return;
         } finally {
           pendingCloses.delete(close);
         }
-        if (!confirmed) {
+        if (!outcome) {
           return;
         }
         operations.forgetNavigation(client, targetId);
@@ -642,7 +645,7 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
         }
       }, false);
       await host.updateComplete;
-      return confirmed && pendingCloses.size === 0;
+      return pendingCloses.size === 0 && outcome;
     },
 
     toggleControl(): void {

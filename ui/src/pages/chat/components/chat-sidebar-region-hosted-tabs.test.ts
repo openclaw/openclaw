@@ -371,7 +371,7 @@ it("keeps remote and native fallback icons when no favicon is available", async 
 });
 
 async function startCloseAll(removeTab: boolean) {
-  const { panel, region, shell, changed } = await mount({ tabs: [firstTab] });
+  const { panel, region, shell, changed } = await mount();
   const confirmation = createDeferred();
   const finishCloseAll = vi.fn(() => true);
   region.presentation = "desktop";
@@ -382,11 +382,13 @@ async function startCloseAll(removeTab: boolean) {
     openPanel: vi.fn(),
     finishCloseAll,
   };
-  panel.closeHostedTab.mockImplementation(async () => {
+  panel.closeHostedTab.mockImplementation(async (id: string) => {
     await confirmation.promise;
     if (removeTab) {
-      await changed([]);
+      await changed(panel.hostedTabs.filter((tab) => tab.id !== id));
+      return id === firstTab.id ? "verified" : true;
     }
+    return false;
   });
   await region.updateComplete;
   shell.querySelector<HTMLButtonElement>('button[aria-label="Panel position"]')!.click();
@@ -403,9 +405,10 @@ async function startCloseAll(removeTab: boolean) {
 }
 
 it("closes hosted resources sequentially while presenting close-all progress", async () => {
-  const { region, confirmation, finishCloseAll } = await startCloseAll(true);
+  const { panel, region, confirmation, finishCloseAll } = await startCloseAll(true);
   confirmation.resolve();
   await vi.waitFor(() => expect(finishCloseAll).toHaveBeenCalledOnce());
+  expect(panel.closeHostedTab.mock.calls).toEqual([[firstTab.id], [secondTab.id]]);
   expect(region.callbacks!.closeSlot).toHaveBeenCalledWith("browser");
 });
 
