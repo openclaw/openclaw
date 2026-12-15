@@ -1134,45 +1134,64 @@ describe("secrets apply", () => {
     );
   });
 
-  it("applies provider upserts and deletes from plan", async () => {
-    const { apiKey: _key, ...openai } = createOpenAiProviderConfig();
+  it("keeps the provider needed by a migrated account in the included recovery file", async () => {
+    const file = path.join(fixture.stateDir, "secrets.json");
+    await writeConfig({ secrets: { $include: "secrets.json" } });
+    await writeJsonFile(file, { providers: { existing: { source: "env" } } });
+    const ref = { ...OPENAI_API_KEY_ENV_REF, provider: "saved" };
+    await apply({
+      ...targetPlan({ ...createAuthTarget(), ref }),
+      providerUpserts: { saved: { source: "env" } },
+    });
+    expect(await readJsonFile(`${file}.bak`)).toHaveProperty("providers.saved.source", "env");
+  });
+
+  it("applies provider edits and restores a key through the built-in provider", async () => {
+    const filemain = { source: "file", path: "/tmp/new-secrets.json", mode: "json" } as const;
     await writeConfig({
       secrets: {
         providers: {
-          envmain: { source: "env" },
+          default: { source: "env", allowlist: ["OLD_KEY"] },
           fileold: { source: "file", path: "/tmp/old-secrets.json", mode: "json" },
         },
       },
-      models: { providers: { openai } },
+      models: { providers: { openai: createOpenAiProviderConfig() } },
     });
 
-    const plan = createPlan({
-      providerUpserts: {
-        filemain: { source: "file", path: "/tmp/new-secrets.json", mode: "json" },
-      },
-      providerDeletes: ["fileold"],
-      targets: [],
+    await apply({
+      ...targetPlan(createOpenAiProviderTarget()),
+      providerUpserts: { filemain },
+      providerDeletes: ["default", "fileold"],
     });
-
-    const nextConfig = await project(plan);
-    expect(nextConfig.secrets?.providers?.fileold).toBeUndefined();
-    expect(nextConfig.secrets?.providers?.filemain).toEqual({
-      source: "file",
-      path: "/tmp/new-secrets.json",
-      mode: "json",
-    });
+    const config = await readJsonFile(fixture.configPath);
+    expect(config).toHaveProperty("secrets.providers", { filemain });
+    const backup = await readJsonFile(`${fixture.configPath}.bak`);
+    expect(backup).toHaveProperty("secrets.providers.fileold.path", "/tmp/old-secrets.json");
+    await expect(
+      resolveSecretRefValue(OPENAI_API_KEY_ENV_REF, { config: backup, env: fixture.env }),
+    ).resolves.toBe(fixture.env.OPENAI_API_KEY);
   });
 
-  it("enables plugin owners for plugin-managed exec provider upserts", async () => {
+  it("enables a plugin allowed through an include without copying the allowlist", async () => {
+    const hooks = { allowConversationAccess: false };
+    const plugins = { $include: "plugins.json", allow: ["openai"] };
+    await writeJsonFile(path.join(fixture.stateDir, "plugins.json"), { allow: ["vault"] });
     await writeConfig({
-      plugins: { entries: { vault: { hooks: { allowConversationAccess: false } } } },
+      plugins: { ...plugins, entries: { vault: { hooks } } },
+      models: { providers: { openai: createOpenAiProviderConfig() } },
     });
+    const plan = createPluginProviderPlan();
+    const ref = { source: "exec" as const, provider: "vault", id: "providers/openai/apiKey" };
+    plan.targets = [createOpenAiProviderTarget({ ref })];
+    vi.spyOn(await import("./resolve.js"), "resolveSecretRefValue").mockResolvedValue("synthetic");
 
-    const nextConfig = await project(createPluginProviderPlan());
-    expect(nextConfig.plugins?.entries?.vault).toEqual({
-      hooks: { allowConversationAccess: false },
-      enabled: true,
-    });
+    await apply(plan, true, true);
+
+    const vault = { hooks, enabled: true };
+    expect(await readJsonFile(fixture.configPath)).toHaveProperty("plugins.entries.vault", vault);
+    const backup = await readJsonFile(`${fixture.configPath}.bak`);
+    expect(backup.plugins).toEqual({ ...plugins, entries: { vault } });
+    expect(backup).toHaveProperty("secrets.providers", plan.providerUpserts);
   });
 
   it.each([

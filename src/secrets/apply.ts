@@ -22,7 +22,6 @@ import {
 import { normalizeProviderId } from "../agents/model-selection.js";
 import { replaceConfigFile, resolveStateDir, type OpenClawConfig } from "../config/config.js";
 import { readConfigIncludeFileWithGuards } from "../config/includes.js";
-import { coerceConfig } from "../config/io.read-helpers.js";
 import { formatJsonFileValue } from "../config/mutate.include-io.js";
 import { resolveIncludeOwnedWriteCandidate } from "../config/mutate.js";
 import {
@@ -236,32 +235,41 @@ function prepareSecretsBackup(
   prefix: readonly string[],
   targets: ResolvedPlanTargetEntry[],
   plan: SecretsApplyPlan,
-  authoredRoot?: OpenClawConfig,
+  authored: unknown,
 ): string {
   const backup = { value: parseJsonWithJson5Fallback(raw) };
+  const relative = (path: string[]) =>
+    prefix.every((part, index) => path[index] === part)
+      ? ["value", ...path.slice(prefix.length)]
+      : undefined;
   let changed = false;
+  const copyEdit = (path: string[]) => {
+    const field = relative(path);
+    if (!field) {
+      return;
+    }
+    const value = getPath({ value: authored }, field);
+    if (value !== undefined) {
+      changed = setPathCreateStrict(backup, field, value) || changed;
+    } else if (getPath(backup, field) !== undefined) {
+      changed = deletePathStrict(backup, field) || changed;
+    }
+  };
   for (const { target, resolved } of targets) {
-    if (
-      resolved.entry.configFile !== "openclaw.json" ||
-      !prefix.every((part, index) => resolved.pathSegments[index] === part)
-    ) {
-      continue;
+    if (resolved.entry.configFile === "openclaw.json") {
+      const field = relative(resolved.pathSegments);
+      if (field && getPath(backup, field) != null) {
+        changed = setPathExistingStrict(backup, field, target.ref) || changed;
+      }
     }
-    const field = ["value", ...resolved.pathSegments.slice(prefix.length)];
-    const previous = getPath(backup, field);
-    if (previous === undefined || previous === null) {
-      continue;
-    }
-    changed = setPathExistingStrict(backup, field, target.ref) || changed;
     const alias = target.ref.provider;
-    const provider = plan.providerUpserts?.[alias] && authoredRoot?.secrets?.providers?.[alias];
-    if (provider) {
-      changed =
-        applyProviderPlanMutations({
-          config: coerceConfig(backup.value),
-          upserts: { [alias]: provider },
-          deletes: undefined,
-        }) || changed;
+    const upsert = plan.providerUpserts?.[alias];
+    if (upsert || plan.providerDeletes?.includes(alias)) {
+      copyEdit(["secrets", "providers", alias]);
+    }
+    if (upsert?.source === "exec" && "pluginIntegration" in upsert) {
+      const id = normalizePluginConfigId(upsert.pluginIntegration.pluginId);
+      copyEdit(["plugins", "entries", id, "enabled"]);
     }
   }
   if (!changed) {
@@ -301,14 +309,11 @@ async function projectPlanState(params: {
   const warnings: string[] = [];
   const configPath = resolveUserPath(snapshot.path);
 
-  const providerConfigChanged = applyProviderPlanMutations({
+  let configChanged = applyProviderPlanMutations({
     config: nextConfig,
     upserts: params.plan.providerUpserts,
     deletes: params.plan.providerDeletes,
   });
-  if (providerConfigChanged) {
-    changedFiles.add(configPath);
-  }
 
   const authStores = new Map<string, ProjectedAuthStore>();
   const resolvedTargets = params.plan.targets.map((target) => ({
@@ -317,7 +322,6 @@ async function projectPlanState(params: {
   }));
   const scrubbedValues = new Set<string>();
   const providerTargets = new Set<string>();
-  let configChanged = false;
 
   for (const { target, resolved } of resolvedTargets) {
     if (resolved.entry.configFile === "auth-profile-store") {
@@ -350,8 +354,8 @@ async function projectPlanState(params: {
 
   if (configChanged) {
     changedFiles.add(configPath);
-    writeOptions.prepareBackup = (raw, boundary, authoredRoot) =>
-      prepareSecretsBackup(raw, boundary, resolvedTargets, params.plan, authoredRoot);
+    writeOptions.prepareBackup = (raw, boundary, authored) =>
+      prepareSecretsBackup(raw, boundary, resolvedTargets, params.plan, authored);
     if (!params.write) {
       const include = snapshot.includeProvenance?.length
         ? resolveIncludeOwnedWriteCandidate({ snapshot, nextConfig, writeOptions, io })
@@ -364,7 +368,9 @@ async function projectPlanState(params: {
           })
         : snapshot.raw;
       if (raw !== null) {
-        writeOptions.prepareBackup(raw, include?.boundaryPath ?? []);
+        const boundary = include?.boundaryPath ?? [];
+        const value = include ? getPath(include.nextConfig, [...boundary]) : nextConfig;
+        writeOptions.prepareBackup(raw, boundary, value);
       }
     }
   }

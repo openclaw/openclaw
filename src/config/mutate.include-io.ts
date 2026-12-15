@@ -295,7 +295,8 @@ export async function writeRootBoundJsonFile(params: {
       previousRaw:
         currentRaw === null
           ? null
-          : (params.prepareBackup?.(currentRaw, params.includeBoundaryPath ?? []) ?? currentRaw),
+          : (params.prepareBackup?.(currentRaw, params.includeBoundaryPath ?? [], params.value) ??
+            currentRaw),
       content,
       warn: (message) => {
         if (!params.skipOutputLogs) {
