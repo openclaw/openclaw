@@ -60,7 +60,10 @@ function buildSandboxInnerPortBridgeHtml(): string {
   try{
     const channel=new MessageChannel();
     const endpoint=channel.port1;
-    endpoint.onmessage=(event)=>{
+    // A microtask can still run during native dispatch. Start a fresh task
+    // before any App-observable work so window.event cannot expose the port.
+    const defer=windowRef.setTimeout.bind(windowRef);
+    const handlePacket=(event)=>{
       try{
         const packet=apply(portDataGetter,event,[]);
         if(packet?.type==="openclaw:relay-challenge"){
@@ -77,6 +80,7 @@ function buildSandboxInnerPortBridgeHtml(): string {
         windowRef.dispatchEvent(message);
       }catch{}
     };
+    endpoint.onmessage=(event)=>defer(()=>handlePacket(event),0);
     parentRef.postMessage({type:"openclaw:sandbox-inner-port",token:"OPENCLAW_INNER_PORT_TOKEN"},"*",[channel.port2]);
   }catch{}
 })();</script>`;

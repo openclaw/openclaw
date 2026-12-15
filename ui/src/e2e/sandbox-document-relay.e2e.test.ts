@@ -350,18 +350,21 @@ suite.define(() => {
             top.postMessage({probe:'private-port-exposed',packet:args[0]?.type},'*');
             return nativePortPost.apply(this,args);
           };
+          const replyContext=[];
           const nativeDispatch=window.dispatchEvent;
           window.dispatchEvent=function(event){
+            replyContext.push(["dispatch",window.event===undefined]);
             if(event.data?.nonce)parent.postMessage({probe:'nonce-leaked'},'*');
             return nativeDispatch.call(this,event);
           };
           const NativeMessageEvent=window.MessageEvent;
           window.MessageEvent=function(type,options){
+            replyContext.push(["constructor",window.event===undefined]);
             if(options?.data?.nonce)parent.postMessage({probe:'nonce-leaked'},'*');
             return new NativeMessageEvent(type,options);
           };
           addEventListener('message',e=>{
-            parent.postMessage({probe:'app-received',data:e.data,sourceIsParent:e.source===parent,origin:e.origin},'*');
+            parent.postMessage({probe:'app-received',replyContext,data:e.data,sourceIsParent:e.source===parent,origin:e.origin},'*');
             if(e.data?.probe==='navigate')location=${JSON.stringify(new URL("document-relay-replacement", suite.server.baseUrl).href)};
           });
           parent.postMessage({probe:'app-ready'},'*');
@@ -391,6 +394,10 @@ suite.define(() => {
           expect.objectContaining({
             probe: "app-received",
             data: { probe: "original-reply" },
+            replyContext: [
+              ["constructor", true],
+              ["dispatch", true],
+            ],
             sourceIsParent: true,
             origin: source.origin,
           }),
