@@ -384,12 +384,28 @@ describe("execution identity context storage", () => {
         now: RETENTION_MS + 1000,
         contextId: "ctx-after-expiry",
       });
+      expect(work.counts.count).toBe(1);
       expect(work.counts.delete).toBe(1);
       expect(
         rows(opened.db, "SELECT context_id FROM execution_identity_contexts").map(
           (row) => row.context_id,
         ),
       ).toEqual(["ctx-after-expiry"]);
+
+      for (let i = 0; i < 5; i++) {
+        store.prepare(`run-overflow-${i}`, {
+          now: RETENTION_MS + 2000 + i,
+          contextId: `ctx-overflow-${i}`,
+          limits: { maxRows: 3, pruneBatchRows: 2 },
+        });
+      }
+      expect(work.counts.count).toBe(1);
+      expect(work.counts.delete).toBe(4);
+      expect(
+        rows(opened.db, "SELECT context_id FROM execution_identity_contexts").map(
+          (row) => row.context_id,
+        ),
+      ).toEqual(["ctx-overflow-2", "ctx-overflow-3", "ctx-overflow-4"]);
     } finally {
       work.restore();
     }

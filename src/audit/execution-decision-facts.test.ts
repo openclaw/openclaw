@@ -952,16 +952,32 @@ describe("execution decision facts", () => {
       expect(work.counts.count).toBe(1);
       expect(work.counts.delete).toBe(0);
 
-      // Advancing past retention triggers expiry pruning and refreshes cached bounds.
+      // Advancing past retention triggers expiry pruning and refreshes cached bounds without recounting.
       recordExecutionDecisionFactInDatabase(receipt("after-expiry", RETENTION_MS + 1000), {
         ...database,
         database: opened,
         now: RETENTION_MS + 1000,
       });
+      expect(work.counts.count).toBe(1);
       expect(work.counts.delete).toBe(1);
       expect(
         opened.db.prepare("SELECT COUNT(*) AS count FROM execution_decision_facts").get(),
       ).toEqual({ count: 1 });
+
+      // Steady-state overflow pruning carries forward rowCount and never re-runs COUNT(*).
+      for (let i = 0; i < 5; i++) {
+        recordExecutionDecisionFactInDatabase(receipt(`overflow-${i}`, RETENTION_MS + 2000 + i), {
+          ...database,
+          database: opened,
+          now: RETENTION_MS + 2000 + i,
+          limits: { maxRows: 3, pruneBatchRows: 2 },
+        });
+      }
+      expect(work.counts.count).toBe(1);
+      expect(work.counts.delete).toBe(4);
+      expect(
+        opened.db.prepare("SELECT COUNT(*) AS count FROM execution_decision_facts").get(),
+      ).toEqual({ count: 3 });
     } finally {
       work.restore();
     }

@@ -4,7 +4,8 @@ import { OPENCLAW_DATABASE_SCHEMA_DOCS_URL } from "../state/openclaw-state-db-co
 import { resolveRuntimeServiceCommit, VERSION } from "../version.js";
 import { executeWithCachedStatement } from "./kysely-sync-cache-state.js";
 import { resolveOpenClawPackageRootSync } from "./openclaw-root.js";
-import type { EngineConnection } from "./sql-connection.js";
+import { isPostgresSqlConnection, type EngineConnection } from "./sql-connection.js";
+import { normalizeSqliteNumber } from "./sqlite-number.js";
 import { StartupMaintenanceRequiredError } from "./startup-maintenance-required.js";
 
 const SQLITE_SCHEMA_VERSION_ERROR_NAME = "SqliteSchemaVersionError";
@@ -30,6 +31,19 @@ export function readSqliteUserVersion(db: DatabaseSync): number {
     statement.get(),
   );
   return Number(row?.user_version ?? 0);
+}
+
+export function readSqliteDataVersion(db: EngineConnection): number | undefined {
+  if (isPostgresSqlConnection(db)) {
+    return undefined;
+  }
+  const row = executeWithCachedStatement(db, "PRAGMA data_version", [], (statement) =>
+    statement.get(),
+  );
+  const raw = row?.data_version;
+  return typeof raw === "number" || typeof raw === "bigint"
+    ? normalizeSqliteNumber(raw)
+    : undefined;
 }
 
 export function readSqliteWriterAppVersion(database: EngineConnection): string | undefined {

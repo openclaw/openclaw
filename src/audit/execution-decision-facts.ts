@@ -6,9 +6,8 @@ import {
   executeSqliteQueryTakeFirstSync,
   getNodeSqliteKysely,
 } from "../infra/kysely-sync.js";
-import { isPostgresSqlConnection, type EngineConnection } from "../infra/sql-connection.js";
+import type { EngineConnection } from "../infra/sql-connection.js";
 import { normalizeSqliteNumber } from "../infra/sqlite-number.js";
-import { stageSqliteTransactionState } from "../infra/sqlite-post-commit.js";
 import { tableExists } from "../state/openclaw-state-db-schema-helpers.js";
 import type { DB as OpenClawStateKyselyDatabase } from "../state/openclaw-state-db.generated.js";
 import {
@@ -18,6 +17,7 @@ import {
   type OpenClawStateDatabaseOptions,
 } from "../state/openclaw-state-db.js";
 import { createOpenClawStateSchemaEnsurer } from "../state/openclaw-state-feature-schema-ensure.js";
+import { createAuditRetentionPruner } from "./audit-retention-cache.js";
 
 type ExecutionDecisionDatabase = Pick<
   OpenClawStateKyselyDatabase,
@@ -45,23 +45,6 @@ const EXECUTION_DECISION_FACT_MAX_ROWS = 250_000;
 const EXECUTION_DECISION_FACT_PRUNE_BATCH_ROWS = 1_024;
 const EXECUTION_DECISION_FACT_SUMMARY_MAX_ROWS = 128;
 const EXECUTION_DECISION_SELECTOR_PREFIX = "decision-fact:";
-
-type ExecutionDecisionRetentionState = {
-  rowCount: number;
-  nextExpiryAt: number;
-  dataVersion: number;
-};
-
-const decisionFactRetention = new WeakMap<EngineConnection, ExecutionDecisionRetentionState>();
-
-function readSqliteDataVersion(db: EngineConnection): number | undefined {
-  if (isPostgresSqlConnection(db)) {
-    return undefined;
-  }
-  // sqlite-allow-raw -- PRAGMA data_version detects committed writes from other connections.
-  const row = db.prepare("PRAGMA data_version").get() as { data_version?: unknown } | undefined;
-  return normalizeSqliteNumber(row?.data_version ?? null);
-}
 
 const ensureExecutionDecisionFactSchema = createOpenClawStateSchemaEnsurer({
   table: "execution_decision_facts",
@@ -192,24 +175,24 @@ function deleteExpiredDecisionFacts(db: EngineConnection, now: number, limit: nu
   );
 }
 
-function readDecisionFactRetention(
-  db: EngineConnection,
-): Omit<ExecutionDecisionRetentionState, "dataVersion"> {
+function readDecisionFactCount(db: EngineConnection): number {
   const row = executeSqliteQueryTakeFirstSync(
     db,
     decisionDb(db)
       .selectFrom("execution_decision_facts")
-      .select((eb) => [
-        eb.fn.countAll<number>().as("count"),
-        eb.fn.min<number | null>("occurred_at").as("oldest"),
-      ]),
+      .select((eb) => eb.fn.countAll<number>().as("count")),
   );
-  return {
-    rowCount: normalizeSqliteNumber(row?.count ?? null) ?? 0,
-    nextExpiryAt:
-      (normalizeSqliteNumber(row?.oldest ?? null) ?? Number.POSITIVE_INFINITY) +
-      EXECUTION_DECISION_FACT_RETENTION_MS,
-  };
+  return normalizeSqliteNumber(row?.count ?? null) ?? 0;
+}
+
+function readOldestDecisionFactOccurredAt(db: EngineConnection): number | undefined {
+  const row = executeSqliteQueryTakeFirstSync(
+    db,
+    decisionDb(db)
+      .selectFrom("execution_decision_facts")
+      .select((eb) => eb.fn.min<number | null>("occurred_at").as("oldest")),
+  );
+  return normalizeSqliteNumber(row?.oldest ?? null);
 }
 
 function deleteOverflowDecisionFacts(db: EngineConnection, limit: number) {
@@ -226,53 +209,15 @@ function deleteOverflowDecisionFacts(db: EngineConnection, limit: number) {
   );
 }
 
-function pruneDecisionFactsAfterInsert(
-  db: EngineConnection,
-  now: number,
-  insertedAt: number,
-  limits: { maxRows: number; pruneBatchRows: number },
-): void {
-  stageSqliteTransactionState(db, {
-    commit: () => {},
-    rollback: () => decisionFactRetention.delete(db),
-    invalidate: () => decisionFactRetention.delete(db),
-  });
-  const dataVersion = readSqliteDataVersion(db);
-  const cached = dataVersion === undefined ? undefined : decisionFactRetention.get(db);
-  let retention =
-    cached && cached.dataVersion === dataVersion
-      ? {
-          rowCount: cached.rowCount + 1,
-          nextExpiryAt: Math.min(
-            cached.nextExpiryAt,
-            insertedAt + EXECUTION_DECISION_FACT_RETENTION_MS,
-          ),
-        }
-      : readDecisionFactRetention(db);
-  let remaining = limits.pruneBatchRows;
-  let pruned = false;
-  if (remaining > 0 && retention.nextExpiryAt < now) {
-    const expired = deleteExpiredDecisionFacts(db, now, remaining);
-    const deleted = Number(expired.numAffectedRows ?? 0n);
-    retention.rowCount = Math.max(0, retention.rowCount - deleted);
-    remaining = Math.max(0, remaining - deleted);
-    pruned = true;
-  }
-  if (remaining > 0 && retention.rowCount > limits.maxRows) {
-    const overflow = Math.min(remaining, Math.max(0, retention.rowCount - limits.maxRows));
-    if (overflow > 0) {
-      const deleted = Number(deleteOverflowDecisionFacts(db, overflow).numAffectedRows ?? 0n);
-      retention.rowCount = Math.max(0, retention.rowCount - deleted);
-      pruned = pruned || deleted > 0;
-    }
-  }
-  if (pruned) {
-    retention = readDecisionFactRetention(db);
-  }
-  if (dataVersion !== undefined) {
-    decisionFactRetention.set(db, { ...retention, dataVersion });
-  }
-}
+const decisionFactRetentionPruner = createAuditRetentionPruner({
+  retentionMs: EXECUTION_DECISION_FACT_RETENTION_MS,
+  readRowCount: readDecisionFactCount,
+  readOldestTimestamp: readOldestDecisionFactOccurredAt,
+  deleteExpired: (db, now, limit) =>
+    Number(deleteExpiredDecisionFacts(db, now, limit).numAffectedRows ?? 0n),
+  deleteOverflow: (db, limit) =>
+    Number(deleteOverflowDecisionFacts(db, limit).numAffectedRows ?? 0n),
+});
 
 export function recordExecutionDecisionFactInDatabase(
   receipt: unknown,
@@ -336,7 +281,7 @@ export function recordExecutionDecisionFactInDatabase(
           receipt_json: receiptJson,
         })),
       );
-      pruneDecisionFactsAfterInsert(
+      decisionFactRetentionPruner.pruneAfterInsert(
         db,
         options.now ?? Date.now(),
         receipt.occurredAt,
@@ -608,7 +553,7 @@ export function pruneExpiredExecutionDecisionFactsInDatabase(params: {
   }
   return runOpenClawStateWriteTransaction(
     ({ db }) => {
-      decisionFactRetention.delete(db);
+      decisionFactRetentionPruner.invalidate(db);
       return Number(
         deleteExpiredDecisionFacts(
           db,
