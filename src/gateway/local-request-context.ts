@@ -148,7 +148,7 @@ async function createLocalGatewayRequestContext(
     broadcastToConnIds: () => {},
     nodeSendToSession: () => {},
     nodeSendToAllSubscribed: () => {},
-    nodeSubscribe: () => {},
+    nodeSubscribe: () => false,
     nodeUnsubscribe: () => {},
     nodeUnsubscribeAll: () => {},
     hasConnectedTalkNode: async () => false,

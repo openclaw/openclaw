@@ -38,6 +38,34 @@ async function pairNode(name: string) {
   return paired.identity;
 }
 
+async function pairCompanion(name: string) {
+  const identity = await pairNode(name);
+  await pairDeviceIdentity({
+    name,
+    role: "operator",
+    scopes: ["operator.read"],
+    clientId: GATEWAY_CLIENT_NAMES.NODE_HOST,
+    clientMode: GATEWAY_CLIENT_MODES.NODE,
+  });
+  return identity;
+}
+
+function connectReader(
+  port: number,
+  deviceIdentity: Awaited<ReturnType<typeof pairNode>>,
+  scopes = ["operator.read"],
+) {
+  return connectGatewayClient({
+    url: `ws://127.0.0.1:${port}`,
+    token: "secret",
+    role: "operator",
+    scopes,
+    clientName: GATEWAY_CLIENT_NAMES.NODE_HOST,
+    mode: GATEWAY_CLIENT_MODES.NODE,
+    deviceIdentity,
+  });
+}
+
 function connectNode(
   port: number,
   deviceIdentity: Awaited<ReturnType<typeof pairNode>>,
@@ -97,7 +125,8 @@ function chatEvents(events: ReceivedNodeEvent[], runId: string) {
 
 describeWithGatewayServer("gateway node chat subscriptions over WebSocket", (getStarted) => {
   test("delivers canonical chat events across reconnect and stops after an alias unsubscribe", async () => {
-    const identity = await pairNode("canonical-chat-subscription-reconnect");
+    const identity = await pairCompanion("canonical-chat-subscription-reconnect");
+    const reader = await connectReader(getStarted().port, identity);
     const firstEvents: ReceivedNodeEvent[] = [];
     const reconnectEvents: ReceivedNodeEvent[] = [];
     let first: GatewayClient | undefined;
@@ -106,6 +135,7 @@ describeWithGatewayServer("gateway node chat subscriptions over WebSocket", (get
     const recordDisconnection = devicePairingNode.recordPairedNodeDisconnection;
     const disconnectHistory = vi.spyOn(devicePairingNode, "recordPairedNodeDisconnection");
     await using cleanup = new AsyncDisposableStack();
+    cleanup.defer(() => reader.stopAndWait());
     cleanup.defer(() => reconnected?.stopAndWait());
     cleanup.defer(() => first?.stopAndWait());
     cleanup.defer(() => disconnectHistory.mockRestore());
@@ -152,7 +182,8 @@ describeWithGatewayServer("gateway node chat subscriptions over WebSocket", (get
   });
 
   test("delivers final and error terminals through one canonical node subscription", async () => {
-    const identity = await pairNode("canonical-chat-terminal-fanout");
+    const identity = await pairCompanion("canonical-chat-terminal-fanout");
+    const reader = await connectReader(getStarted().port, identity);
     const events: ReceivedNodeEvent[] = [];
     let node: GatewayClient | undefined = undefined;
     let operator: GatewayClient | undefined;
@@ -161,6 +192,7 @@ describeWithGatewayServer("gateway node chat subscriptions over WebSocket", (get
     let runId = finalRunId;
     let terminal = createDeferred<Record<string, unknown>>();
     await using cleanup = new AsyncDisposableStack();
+    cleanup.defer(() => reader.stopAndWait());
     cleanup.defer(() => node?.stopAndWait());
     cleanup.defer(() => operator?.stopAndWait());
     cleanup.defer(() => {

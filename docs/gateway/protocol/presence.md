@@ -232,6 +232,21 @@ Each client connection keeps its own per-client sequence number, so broadcasts
 stay monotonically ordered on that socket even when different clients see
 different scope-filtered subsets of the event stream.
 
+### Legacy node chat streams
+
+New chat clients should use the operator connection and
+`sessions.messages.subscribe`. A legacy node can send `chat.subscribe` through
+`node.event` only while an operator connection on the same device can read the
+requested session. The Gateway checks that reader again before sending queued
+content. A stored operator credential alone does not authorize the stream.
+
+After the operator reconnects, legacy clients should repeat `chat.subscribe`
+automatically and refresh history through an authorized operator request. A
+retryable `UNAVAILABLE` response means the node connection or pairing could not
+be verified; retry after reconnecting. `FORBIDDEN` means the companion needs
+session read access. Repeating an authorized subscription preserves pending
+deliveries for its original reader.
+
 ### Optional live tool output
 
 `sessions.messages.subscribe` accepts `includeLiveToolOutput: true` to request

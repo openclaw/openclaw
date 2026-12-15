@@ -1,5 +1,8 @@
 import { safeParseJson } from "@openclaw/normalization-core/json-coercion";
-import { validateNodeEventParams } from "../../../packages/gateway-protocol/src/index.js";
+import {
+  ErrorCodes,
+  validateNodeEventParams,
+} from "../../../packages/gateway-protocol/src/index.js";
 import {
   captureNodePairingGeneration,
   isNodePairingGenerationCurrent,
@@ -11,7 +14,7 @@ import { NodeWorkerProcessesChangedSchema } from "../../worker/worker-process-ob
 import { pairingBindingForSession } from "../node-registry-pairing.js";
 import type { NodeEventContext, NodeEventHandleResult } from "../server-node-events-types.js";
 import { resolveDispatchableNodeSession, respondPairingChanged } from "./nodes.shared.js";
-import { respondUnavailableOnThrow } from "./response.js";
+import { respondError, respondUnavailableOnThrow } from "./response.js";
 import type { GatewayRequestHandlers, RespondFn } from "./types.js";
 import { assertValidParams } from "./validation.js";
 
@@ -31,6 +34,12 @@ export const nodeEventHandlers: GatewayRequestHandlers = {
     const publishResult = (result: NodeEventHandleResult) => {
       if (result.reason === "pairing_changed") {
         respondPairingChanged(respond);
+      } else if (result.reason === "operator_read_required") {
+        respondError(
+          respond,
+          ErrorCodes.FORBIDDEN,
+          "A connected operator on this device must be able to read the session to subscribe to session events.",
+        );
       } else {
         respond(true, result, undefined);
       }
@@ -134,25 +143,12 @@ export const nodeEventHandlers: GatewayRequestHandlers = {
         nodeSession !== undefined &&
         nodeSession.connId === client?.connId &&
         nodeSession.permissions?.accessibility === true;
-      const bindSubscription =
-        (method: "nodeSubscribe" | "nodeUnsubscribe"): NodeEventContext["nodeSubscribe"] =>
-        async (subscriptionNodeId, sessionKey, subscriptionConnId) => {
-          if (
-            subscriptionNodeId !== nodeId ||
-            !subscriptionConnId ||
-            subscriptionConnId !== client?.connId ||
-            !(await isEventConnectionCurrent())
-          ) {
-            return;
-          }
-          context[method](subscriptionNodeId, sessionKey, subscriptionConnId);
-        };
       const nodeContext: NodeEventContext = {
         deps: context.deps,
         broadcast: context.broadcast,
         nodeSendToSession: context.nodeSendToSession,
-        nodeSubscribe: bindSubscription("nodeSubscribe"),
-        nodeUnsubscribe: bindSubscription("nodeUnsubscribe"),
+        nodeSubscribe: context.nodeSubscribe,
+        nodeUnsubscribe: context.nodeUnsubscribe,
         broadcastVoiceWakeChanged: context.broadcastVoiceWakeChanged,
         addChatRun: context.addChatRun,
         removeChatRun: context.removeChatRun,

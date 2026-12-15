@@ -77,7 +77,6 @@ vi.mock("./session-utils-store-worker.js", () => ({
 import { waitForFast } from "../../test/helpers/vitest-wait.js";
 import { getRuntimeConfig } from "../config/io.js";
 import { makeClient, registerNodeSession } from "./node-registry.test-helpers.js";
-import type { GatewayBroadcastOpts } from "./server-broadcast-types.js";
 import { createGatewayBroadcaster } from "./server-broadcast.js";
 import {
   agentBroadcastCalls,
@@ -2218,6 +2217,7 @@ describe("agent event handler", () => {
     const pairing = createDeferred();
     let delayed = false;
     const runtime = createGatewayNodeSessionRuntime({
+      captureNodeSessionRead: () => () => true,
       broadcast: vi.fn(),
       resolveCurrentPairingState: async () => {
         if (delayed) {
@@ -2238,8 +2238,8 @@ describe("agent event handler", () => {
     runtime.nodeSubscribe("node-a", "agent:main:global", "conn-node");
     const sends: Promise<void>[] = [];
     harness.nodeSendToSession.mockImplementation(
-      (key: string, event: string, payload: unknown, opts?: GatewayBroadcastOpts) => {
-        sends.push(runtime.nodeSendToSession(key, event, payload, opts));
+      (...args: Parameters<typeof runtime.nodeSendToSession>) => {
+        sends.push(runtime.nodeSendToSession(...args));
       },
     );
     const claimId = claimOwnedRun(runId, { sessionKey, agentId: "main" });

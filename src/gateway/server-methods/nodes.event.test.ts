@@ -8,6 +8,11 @@ import { awaitGateBeforeSettlement, createDeferred } from "../../../test/helpers
 import { startMcpHttpFixture } from "../../agents/agent-bundle-mcp-lifecycle.test-support.js";
 import { createMcpClientElicitationHandler } from "../../agents/mcp-client-elicitation.js";
 import {
+  clearRuntimeConfigSnapshot,
+  getRuntimeConfigSnapshot,
+  setRuntimeConfigSnapshot,
+} from "../../config/runtime-snapshot.js";
+import {
   NODE_MCP_ELICITATION_CAPABILITY,
   NODE_MCP_TOOLS_CALL_COMMAND,
 } from "../../infra/node-commands.js";
@@ -539,3 +544,25 @@ it.each([
     expect(h.active()?.nodeId).toBe(accepted ? "node-1" : undefined);
   },
 );
+
+it("admits a canonical chat subscription with one current pairing check", async () => {
+  const previousConfig = getRuntimeConfigSnapshot();
+  setRuntimeConfigSnapshot({});
+  onTestFinished(() => {
+    if (previousConfig) {
+      setRuntimeConfigSnapshot(previousConfig);
+    } else {
+      clearRuntimeConfigSnapshot();
+    }
+  });
+  const h = new NodeEventHarness();
+  const client = h.register("chat-reader");
+  expect(
+    await h.send(client, { sessionKey: "main" }, "chat.subscribe"),
+  ).toHaveBeenCalledExactlyOnceWith(
+    true,
+    { ok: true, event: "chat.subscribe", handled: true, reason: "subscribed" },
+    undefined,
+  );
+  expect(h.resolvePairing).toHaveBeenCalledTimes(1);
+});

@@ -1,20 +1,28 @@
 import { expect, test, vi } from "vitest";
 import { WebSocket } from "ws";
 import { createDeferred } from "../../test/helpers/promise.js";
+import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
+import { upsertSessionEntryCore } from "../config/sessions/session-accessor.js";
 import type { AgentEventRuntimePayload } from "../infra/agent-events.js";
 import { NODE_WORKER_SUPERVISOR_PROTOCOL_FEATURE } from "../infra/node-runner-inventory.js";
+import { createTestGatewayScheduler } from "../test-utils/gateway-scheduler-clock.js";
+import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { GATEWAY_EVENT_NODE_RUNNER_INVENTORY_CHANGED } from "./events.js";
 import { updateNodeRunnerInventory } from "./node-registry-private.js";
 import type { GatewayBroadcastOpts } from "./server-broadcast-types.js";
+import { makeClient as makeBroadcastClient } from "./server-broadcast.test-helpers.js";
 import {
   createChatRunState,
   createSessionEventSubscriberRegistry,
   createSessionMessageSubscriberRegistry,
 } from "./server-chat-state.js";
 import { createAgentEventHandler } from "./server-chat.js";
+import { createGatewayConnectionState } from "./server-connection-state.js";
 import { broadcastChatTerminal } from "./server-methods/chat-broadcast.js";
 import { createGatewayNodeSessionRuntime } from "./server-node-session-runtime.js";
+import { dispatchProfile } from "./server/client-fixtures.test-support.js";
 import type { GatewayWsClient } from "./server/ws-types.js";
+import { createSessionRowProjection } from "./session-row-projection.js";
 
 const assistantMessage = (text: string) => ({
   role: "assistant",
@@ -28,6 +36,7 @@ function createRuntime(
   const pairing = { identity: "identity-a", generation: generation ?? undefined, present: true };
   const runtime = createGatewayNodeSessionRuntime({
     broadcast: vi.fn(),
+    captureNodeSessionRead: () => () => true,
     resolveCurrentPairingState: async () => (pairing.present ? { ...pairing } : undefined),
     isPairingStateCurrent: (_nodeId, expected) =>
       pairing.present &&
@@ -649,4 +658,83 @@ test("accepts nodes that declare Talk command support", async () => {
     commands: ["talk.ptt.start"],
   });
   await expect(runtime.hasTalkNodeConnected()).resolves.toBe(true);
+});
+
+test("preserves queued replies and their original reader across repeat subscriptions", async () => {
+  await withOpenClawTestState({ scenario: "minimal", prepareProfileCatalog: true }, async () => {
+    const cfg = {};
+    setRuntimeConfigSnapshot(cfg);
+    const readable = "agent:main:node-readable";
+
+    await upsertSessionEntryCore(
+      { agentId: "main", sessionKey: readable },
+      {
+        sessionId: readable,
+        updatedAt: 1,
+        visibility: "draft",
+        createdActor: { type: "human", source: "profile", id: "reader" },
+      },
+    );
+    const connections = createGatewayConnectionState({
+      cfg,
+      scheduler: createTestGatewayScheduler(),
+      bootId: "node-fanout-session-scope",
+    });
+    const projection = await createSessionRowProjection({ cfg, modelCatalog: [] });
+    const detach = connections.attachSessionRowProjection(projection);
+    const client = makeBroadcastClient("reader", "operator", ["operator.read"]).client;
+    client.connect.device = { id: "node-a" } as GatewayWsClient["connect"]["device"];
+    client.authenticatedUserProfile = dispatchProfile("reader");
+    client.preparedSessionProfile = {
+      profileId: "reader",
+      aliases: new Set(["reader"]),
+      role: null,
+    };
+    connections.clients.add(client);
+    const entered = createDeferred();
+    const resume = createDeferred();
+    let delayed = false;
+    const runtime = createRuntime({
+      captureNodeSessionRead: connections.captureNodeSessionRead,
+      resolveCurrentPairingState: async () => {
+        if (delayed) {
+          entered.resolve();
+          await resume.promise;
+        }
+        return { identity: "identity-a", generation: "generation-a" };
+      },
+    });
+    const node = registerNode(runtime, "node", "generation-a");
+    try {
+      await projection.ensureMaterialized();
+      expect(runtime.nodeSubscribe("node-a", readable, "node")).toBe(true);
+      delayed = true;
+      const final = runtime.nodeSendToSession(readable, "chat", { state: "final" });
+      await entered.promise;
+      const error = runtime.nodeSendToSession(readable, "chat", { state: "error" });
+      expect(runtime.nodeSubscribe("node-a", readable, "node")).toBe(true);
+      resume.resolve();
+      await Promise.all([final, error]);
+      expect(node.frames.map((frame) => JSON.parse(frame).payload)).toEqual([
+        { state: "final" },
+        { state: "error" },
+      ]);
+
+      runtime.nodeSendToAllSubscribed("health", { healthy: true });
+      runtime.nodeSendToAllSubscribed("tick", { tick: 1 });
+      await vi.waitFor(() =>
+        expect(node.frames.map((frame) => JSON.parse(frame).payload)).toEqual([
+          { state: "final" },
+          { state: "error" },
+          { healthy: true },
+          { tick: 1 },
+        ]),
+      );
+    } finally {
+      resume.resolve();
+      detach();
+      projection.dispose();
+      await connections.mentionInbox.dispose();
+    }
+  });
 });
