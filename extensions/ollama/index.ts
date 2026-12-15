@@ -587,7 +587,10 @@ const createOllamaSharedProviderHooks = (api: OpenClawPluginApi) =>
       }
       const { resolveOllamaModelOptions } = await import("./src/stream.runtime.js");
       const { num_predict, num_ctx } = resolveOllamaModelOptions(model, options.maxTokens);
-      const maxTokens = asPositiveFiniteNumber(num_predict) ?? null;
+      const maxTokens =
+        typeof model.params?.format === "object" && model.params.format !== null
+          ? null
+          : (asPositiveFiniteNumber(num_predict) ?? null);
       const contextWindow = asPositiveFiniteNumber(num_ctx);
       return contextWindow === undefined ? maxTokens : { maxTokens, contextWindow };
     },

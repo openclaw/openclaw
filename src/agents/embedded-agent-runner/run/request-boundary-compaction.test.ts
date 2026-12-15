@@ -1004,6 +1004,8 @@ describe("warm text compaction at the request boundary", () => {
   it.each([
     [model, { maxTokens: 512 }, true, false],
     [model, { maxTokens: 512 }, true, true],
+    [model, { maxTokens: 512, onPayload: () => ({ max_tokens: 3000 }) }, false, false],
+    [model, { maxTokens: 512, responseFormat: { type: "json_schema" } }, false, false],
     [
       { ...model, api: "openai-completions", provider: "lmstudio", maxTokens: 8_192 },
       { maxTokens: 128, reasoning: "off" },
@@ -1034,6 +1036,7 @@ describe("warm text compaction at the request boundary", () => {
     [google, googleOptions, false, false, "google"],
     [{ ...native, params: { num_predict: 3_000 } }, {}, false, false, "ollama"],
     [{ ...native, params: { num_predict: -1 } }, {}, false, false, "ollama"],
+    [{ ...native, params: { format: { type: "object" } } }, explicitReply, false, false, "ollama"],
     [converse, { maxTokens: 1_200, reasoning: "off" }, true, false, "amazon-bedrock"],
     [converse, { maxTokens: 3_000, reasoning: "off" }, false, false, "amazon-bedrock"],
     [

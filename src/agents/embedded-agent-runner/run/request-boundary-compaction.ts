@@ -176,7 +176,7 @@ export function createRequestBoundaryCompaction(params: {
       thinkingBudgets: options?.thinkingBudgets,
     });
     assertActive();
-    const { maxTokens: reservation, contextWindow } =
+    const { maxTokens, contextWindow } =
       limit !== null && typeof limit === "object"
         ? limit
         : { maxTokens: limit, contextWindow: undefined };
@@ -419,13 +419,13 @@ export function createRequestBoundaryCompaction(params: {
     const afterToolResult =
       context.messages.findLast((message) => !hasRuntimeContextMarker(message))?.role ===
       "toolResult";
+    const reservation =
+      options?.responseFormat || hasMutableModelPayloadHook(options?.onPayload) ? null : maxTokens;
     const bounded =
       typeof reservation === "number" && Number.isFinite(reservation) && reservation > 0;
     if (
       !afterToolResult &&
       !requestAnchor &&
-      !options?.responseFormat &&
-      !hasMutableModelPayloadHook(options?.onPayload) &&
       bounded &&
       outgoing.estimatedPromptTokens + reservation <= contextTokens &&
       createFreshLlmBoundaryTokenEstimator({ ...context, fixedTokenPressure })({
