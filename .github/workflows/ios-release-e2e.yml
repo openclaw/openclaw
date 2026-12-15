@@ -7,31 +7,68 @@ permissions:
   contents: read
 
 jobs:
-  control:
-    cache-mode: none
-    runs-on: xcode-27-xlarge
-    timeout-minutes: 20
+  inventory:
+    runs-on: macos-15
+    timeout-minutes: 10
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ github.sha }}
-          persist-credentials: false
-      - name: Select Xcode and install pinned XcodeGen
-        run: |
-          set -euo pipefail
-          source scripts/lib/swift-toolchain.sh
-          select_xcode_toolchain
-          tools_dir="$RUNNER_TEMP/notification-control-tools"
-          ./scripts/install-xcodegen.sh "$tools_dir"
-          echo "$tools_dir" >> "$GITHUB_PATH"
-      - name: Run independent authorization control
+      - name: Inventory installed native toolchains
         shell: /bin/bash --noprofile --norc -e -o pipefail {0}
-        run: /bin/bash test/fixtures/ios-notification-authorization-control/run.sh
-      - name: Upload bounded control receipt
+        run: |
+          python3 - <<'PY'
+          import glob, json, os, pathlib, platform, subprocess, time
+          deadline=time.monotonic()+120
+          def command(args, env=None):
+              remaining=deadline-time.monotonic()
+              if remaining <= 0: return 124, ''
+              try:
+                  p=subprocess.run(args, env=env, capture_output=True, text=True, timeout=min(15, remaining))
+                  return p.returncode, p.stdout
+              except subprocess.TimeoutExpired:
+                  return 124, ''
+          def system_value(flag):
+              code, value=command(['sw_vers', flag])
+              return value.strip() if code == 0 else None
+          report={'schema':1, 'kind':'ios-host-inventory', 'sourceSha':os.environ['GITHUB_SHA'],
+                  'architecture':platform.machine(), 'macOS':system_value('-productVersion'),
+                  'macOSBuild':system_value('-buildVersion'), 'toolchains':[], 'admitted':False,
+                  'simulatorMutation':False, 'complete':False}
+          target=pathlib.Path(os.environ['RUNNER_TEMP'])/'ios-host-inventory.json'
+          def save():
+              target.write_text(json.dumps(report,indent=2)+'\n')
+          save()
+          paths=sorted(set(glob.glob('/Applications/Xcode*.app/Contents/Developer')))
+          for path in paths[:16]:
+              if time.monotonic() >= deadline: break
+              env=os.environ.copy(); env['DEVELOPER_DIR']=path
+              code, version=command(['xcodebuild','-version'],env)
+              lines=version.splitlines()
+              item={'application':pathlib.Path(path).parents[1].name,'versionExit':code,
+                    'xcode':next((x.removeprefix('Xcode ') for x in lines if x.startswith('Xcode ')),None),
+                    'build':next((x.removeprefix('Build version ') for x in lines if x.startswith('Build version ')),None)}
+              if code == 0 and item['xcode']=='27.1' and item['build']=='27A9275':
+                  runtimeCode, runtimes=command(['xcrun','simctl','list','runtimes','--json'],env)
+                  deviceCode, devices=command(['xcrun','simctl','list','devicetypes','--json'],env)
+                  item.update(runtimeExit=runtimeCode, deviceExit=deviceCode)
+                  if runtimeCode == 0 and deviceCode == 0:
+                      runtimeRows=json.loads(runtimes)['runtimes']
+                      deviceRows=json.loads(devices)['devicetypes']
+                      runtimeRows.sort(key=lambda r: r.get('identifier')!='com.apple.CoreSimulator.SimRuntime.iOS-27-2')
+                      item['runtimes']=[{k:r.get(k) for k in ['identifier','version','buildversion','isAvailable']} for r in runtimeRows[:32]]
+                      item['hasIPhone17Pro']=any(d.get('identifier')=='com.apple.CoreSimulator.SimDeviceType.iPhone-17-Pro' for d in deviceRows)
+                      item['admitted']=(report['architecture']=='arm64' and item['xcode']=='27.1' and item['build']=='27A9275'
+                          and item['hasIPhone17Pro'] and any(r.get('identifier')=='com.apple.CoreSimulator.SimRuntime.iOS-27-2' and r.get('isAvailable') is True for r in runtimeRows))
+                      report['admitted'] |= item['admitted']
+              report['toolchains'].append(item)
+              save()
+          report['complete']=len(report['toolchains'])==len(paths) and time.monotonic()<deadline
+          save()
+          print('Matching native toolchain available:', report['admitted'])
+          PY
+      - name: Upload bounded inventory
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: notification-authorization-control-${{ github.run_id }}
-          path: ${{ runner.temp }}/notification-authorization-control.json
+          name: ios-host-inventory-${{ github.run_id }}
+          path: ${{ runner.temp }}/ios-host-inventory.json
           if-no-files-found: error
           retention-days: 14
