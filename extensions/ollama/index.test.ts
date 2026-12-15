@@ -1,6 +1,10 @@
 import { expectDefined } from "@openclaw/normalization-core";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
-import type { ProviderAuthMethod, ProviderRuntimeModel } from "openclaw/plugin-sdk/plugin-entry";
+import type {
+  OpenClawPluginApi,
+  ProviderAuthMethod,
+  ProviderRuntimeModel,
+} from "openclaw/plugin-sdk/plugin-entry";
 import { createTestPluginApi } from "openclaw/plugin-sdk/plugin-test-api";
 import { createPluginRuntimeMock } from "openclaw/plugin-sdk/plugin-test-runtime";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -116,6 +120,23 @@ function registerProviders(pluginConfig: Record<string, unknown>, config: OpenCl
 function registerOllamaCloudProvider() {
   return registerProviders({}).find((provider) => provider.id === "ollama-cloud");
 }
+
+describe("Ollama gateway methods", () => {
+  it("registers the pull methods and no llmman search methods", () => {
+    const registerGatewayMethod = vi.fn<OpenClawPluginApi["registerGatewayMethod"]>();
+    plugin.register(
+      createTestPluginApi({
+        id: "ollama",
+        runtime: createPluginRuntimeMock(),
+        registerGatewayMethod,
+      }),
+    );
+    expect(registerGatewayMethod.mock.calls.map(([name]) => name)).toEqual([
+      "ollama.pull.start",
+      "ollama.pull.cancel",
+    ]);
+  });
+});
 
 describe("Ollama unknown-model hints", () => {
   it("distinguishes local discovery from a cloud key", () => {

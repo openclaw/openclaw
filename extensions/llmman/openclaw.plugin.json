@@ -2,7 +2,8 @@
   "id": "llmman",
   "categories": ["models"],
   "activation": {
-    "onStartup": false
+    "onStartup": false,
+    "onProviders": ["llmman"]
   },
   "enabledByDefault": true,
   "providers": ["llmman"],

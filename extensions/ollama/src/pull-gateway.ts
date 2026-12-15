@@ -1,7 +1,7 @@
 import type { OpenClawPluginApi } from "openclaw/plugin-sdk/plugin-entry";
 import { findNormalizedProviderKey } from "openclaw/plugin-sdk/provider-model-metadata";
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
-import { OLLAMA_DEFAULT_BASE_URL } from "./defaults.js";
+import { LLMMAN_DEFAULT_BASE_URL, OLLAMA_DEFAULT_BASE_URL } from "./defaults.js";
 import { readProviderBaseUrl } from "./provider-base-url.js";
 import { resolveOllamaApiBase } from "./provider-models.js";
 
@@ -12,7 +12,7 @@ const OLLAMA_PULL_PROGRESS_EVENT = "plugin.ollama.pull.progress";
 const PULL_SERVERS = {
   llmman: {
     label: "llmman",
-    defaultBaseUrl: "http://127.0.0.1:17434/v1",
+    defaultBaseUrl: LLMMAN_DEFAULT_BASE_URL,
     cancelsServerWork: false,
   },
   ollama: { label: "Ollama", defaultBaseUrl: OLLAMA_DEFAULT_BASE_URL, cancelsServerWork: true },

@@ -1,8 +1,9 @@
 import { defineSingleProviderPluginEntry } from "openclaw/plugin-sdk/provider-entry";
 import manifest from "./openclaw.plugin.json" with { type: "json" };
+import { LLMMAN_DEFAULT_BASE_URL } from "./src/defaults.js";
+import { registerLlmmanSearchGatewayMethod } from "./src/search-gateway.js";
 
 const PROVIDER_ID = "llmman";
-const LLMMAN_DEFAULT_BASE_URL = "http://127.0.0.1:17434/v1";
 
 export function formatLlmmanModelName(id: string): string {
   return id.replace(/^docker\.io\/(?:ai\/(?=.))?(?=.)/s, "").replace(/(?<=.):latest$/s, "");
@@ -10,6 +11,7 @@ export function formatLlmmanModelName(id: string): string {
 
 export default defineSingleProviderPluginEntry({
   id: PROVIDER_ID,
+  register: registerLlmmanSearchGatewayMethod,
   name: "llmman Provider",
   description: "Bundled llmman provider plugin",
   manifest,

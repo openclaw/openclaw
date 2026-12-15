@@ -1258,6 +1258,48 @@ const enSettings = {
       cancelFailed: "Could not cancel the pull: {reason}",
       stopWatchingFailed: "Could not stop watching the pull: {reason}",
       unexpectedReply: "The Gateway sent an unexpected reply.",
+      search: {
+        title: "Search models",
+        description:
+          "Search Docker Hub and Hugging Face through llmman. Choosing a result fills the model field; nothing downloads until you press Pull.",
+        inputLabel: "Search Docker Hub and Hugging Face",
+        placeholder: "qwen, llama, gemma…",
+        hint: "Select the search box to see popular models, or type to search.",
+        loading: "Searching…",
+        popular: "Popular models",
+        results: "Results ({count})",
+        resultsLabel: "Model search results",
+        select: "Use {name}. {details}",
+        registryDocker: "Docker Hub",
+        registryHuggingFace: "Hugging Face",
+        pulls: "{count} pulls",
+        likes: "{count} likes",
+        updated: "Updated {time}",
+        sizeFit: "{size}, {percent}% of the llmman server’s model memory",
+        sizeOnly: "{size}",
+        fitComfortable: "Comfortable fit on the llmman server",
+        fitTight: "Tight fit on the llmman server",
+        fitHighUse: "High memory use: little headroom on the llmman server",
+        fitUnknown: "Fit unknown",
+        retry: "Retry search for {query}",
+        retryPopular: "Retry loading popular models",
+        empty: "No models found.",
+        emptyHint: "Try another name, or type a model reference below and press Pull.",
+        emptyPopular: "No popular models are available right now.",
+        failed:
+          "Search failed ({reason}). You can still type a model reference below and press Pull.",
+        unsupported:
+          "This llmman server cannot search models. Update llmman to a release that includes /llmman/search, or type a model reference below and press Pull.",
+        keyRequired:
+          "This llmman server requires an API key. Set the llmman API key in the llmman row on this page, then retry, or find a model with llmman search in a terminal.",
+        keyRejected:
+          "This llmman server rejected the API key. Replace the llmman API key in the llmman row on this page, then retry, or find a model with llmman search in a terminal. A key that comes from models.providers.llmman.apiKey or LLMMAN_API_KEY has to be changed there.",
+        unreachable:
+          "Could not reach the llmman server to search. Check that it is running, then retry, or type a model reference below and press Pull.",
+        timeout: "The search took too long. Retry, or type a model reference below and press Pull.",
+        registry:
+          "llmman could not reach Docker Hub or Hugging Face. Retry shortly, or type a model reference below and press Pull.",
+      },
     },
     updated: "Updated {time}",
     status: {

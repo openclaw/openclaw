@@ -23,6 +23,8 @@ import {
   type ModelPullProvider,
   type ModelPullRun,
 } from "./model-pull.ts";
+import { createModelSearchPanel } from "./model-search-panel.tsx";
+import { MODEL_SEARCH_METHOD } from "./model-search.ts";
 
 registerEnglishCatalog(registerSettingsEnglish);
 
@@ -82,12 +84,19 @@ function PullProgress(props: { run: ModelPullRun; onCancel: () => void }) {
   );
 }
 
-export function createModelPullSection(gateway: ApplicationGateway) {
+export function createModelPullSection(
+  gateway: ApplicationGateway,
+  selectedAgentId: () => string = () => "",
+) {
   const owner = modelPullOperations(gateway);
   const view = projectOwner(owner, (source) => source.state);
   const gatewayState = projectGateway(gateway);
   const canPull = createMemo(() =>
     canCallGatewayMethod(gatewayState.read().snapshot, MODEL_PULL_START_METHOD, "operator.admin"),
+  );
+  const ModelSearchPanel = createModelSearchPanel(gateway);
+  const canSearch = createMemo(() =>
+    canCallGatewayMethod(gatewayState.read().snapshot, MODEL_SEARCH_METHOD, "operator.admin"),
   );
   const state = () => view.read();
   const run = () => state().run;
@@ -162,6 +171,18 @@ export function createModelPullSection(gateway: ApplicationGateway) {
               />
             }
           />
+          <Show when={selected() === "llmman" && canSearch()}>
+            <For each={[selectedAgentId()]}>
+              {(agentId) => (
+                <ModelSearchPanel
+                  agentId={agentId}
+                  selected={state().model}
+                  disabled={running()}
+                  onSelect={(model) => owner.setModel(model)}
+                />
+              )}
+            </For>
+          </Show>
           <SettingsRow
             info
             stacked

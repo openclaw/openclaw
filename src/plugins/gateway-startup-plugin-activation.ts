@@ -14,7 +14,10 @@ import type {
   ConfiguredVoiceProviderIds,
   NormalizedPluginsConfig,
 } from "./gateway-startup-plugin-contracts.js";
-import { manifestOwnsConfiguredModelProvider } from "./gateway-startup-plugin-providers.js";
+import {
+  manifestActivatesOnConfiguredProvider,
+  manifestOwnsConfiguredModelProvider,
+} from "./gateway-startup-plugin-providers.js";
 import type { InstalledPluginIndex, InstalledPluginIndexRecord } from "./installed-plugin-index.js";
 import type { PluginManifestRecord } from "./manifest-registry.js";
 import { normalizePluginPolicyId } from "./plugin-policy-id.js";
@@ -40,6 +43,7 @@ type GatewayStartupActivationParams = PluginStartupActivationParams & {
   autoSelectWebSearchProvider: boolean;
   autoSelectSpeechProvider: boolean;
   configuredModelProviderIds: ReadonlySet<string>;
+  configuredActivationProviderIds: ReadonlySet<string>;
   configuredGenerationProviderIds: ConfiguredGenerationProviderIds;
   configuredVoiceProviderIds: ConfiguredVoiceProviderIds;
   configuredMemoryEmbeddingProviderIds: ReadonlySet<string>;
@@ -296,6 +300,12 @@ export function canStartGatewayStartupPlugin(params: GatewayStartupActivationPar
       manifest,
       configuredModelProviderIds: params.configuredModelProviderIds,
     }) &&
+      passesPluginStartupPolicy(params, "provider")) ||
+    (plugin.origin === "bundled" &&
+      manifestActivatesOnConfiguredProvider({
+        manifest,
+        configuredActivationProviderIds: params.configuredActivationProviderIds,
+      }) &&
       passesPluginStartupPolicy(params, "provider")) ||
     (manifestOwnsConfiguredContractGroup(manifest, params.configuredGenerationProviderIds) &&
       passesPluginStartupPolicy(params, "provider")) ||

@@ -1,6 +1,8 @@
 import fs from "node:fs";
 import http from "node:http";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
+import type { OpenClawPluginApi } from "openclaw/plugin-sdk/plugin-entry";
+import { createTestPluginApi } from "openclaw/plugin-sdk/plugin-test-api";
 import {
   capturePluginRegistration,
   requireRegisteredProvider,
@@ -124,6 +126,7 @@ it("declares an app-guided API-key choice and local pricing", () => {
   expect(manifest.nonSecretAuthMarkers).toBeUndefined();
   expect(manifest).toMatchObject({
     id: "llmman",
+    activation: { onStartup: false, onProviders: ["llmman"] },
     providers: ["llmman"],
     modelPricing: { providers: { llmman: { external: false } } },
     modelCatalog: { discovery: { llmman: "refreshable" } },
@@ -293,4 +296,13 @@ it("distinguishes failed refreshes from successful empty listings and recovers",
 
 it("stays off without a credential", async () => {
   await expect(catalog({}, undefined)).resolves.toBeNull();
+});
+
+it("registers the search methods as administrator operations", () => {
+  const registerGatewayMethod = vi.fn<OpenClawPluginApi["registerGatewayMethod"]>();
+  plugin.register(createTestPluginApi({ id: "llmman", registerGatewayMethod }));
+  expect(registerGatewayMethod.mock.calls.map(([name, , options]) => [name, options])).toEqual([
+    ["llmman.search", { scope: "operator.admin" }],
+    ["llmman.search.cancel", { scope: "operator.admin" }],
+  ]);
 });

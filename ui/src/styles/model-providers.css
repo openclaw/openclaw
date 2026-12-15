@@ -718,3 +718,136 @@ button.provider-row__summary:hover {
     grid-column: 1 / -1;
   }
 }
+
+.model-search {
+  display: grid;
+  gap: var(--space-2);
+  inline-size: 100%;
+  min-inline-size: 0;
+}
+
+/* The region has a fixed height so status text, the error alert and the result rows swap
+   inside it without moving the Model field and Pull button below the search. */
+.model-search__region {
+  display: grid;
+  grid-template-rows: 2.75rem minmax(0, 1fr);
+  gap: var(--space-2);
+  block-size: 20rem;
+  min-inline-size: 0;
+}
+
+.model-search__status {
+  overflow: hidden;
+  color: var(--muted);
+  font-size: var(--control-ui-text-sm);
+  line-height: 1.35;
+}
+
+.model-search__body {
+  min-block-size: 0;
+  overflow-y: auto;
+}
+
+.model-search__empty {
+  margin: 0;
+  color: var(--muted);
+  font-size: var(--control-ui-text-sm);
+  overflow-wrap: anywhere;
+}
+
+.model-search__list {
+  display: grid;
+  gap: var(--space-1);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.model-search__list[data-stale="true"] {
+  opacity: 0.55;
+}
+
+.model-search__row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: var(--space-1) var(--space-3);
+  align-items: center;
+  inline-size: 100%;
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  text-align: start;
+  cursor: pointer;
+}
+
+.model-search__row:hover:not(:disabled) {
+  border-color: var(--border-hover);
+  background: var(--bg-hover);
+}
+
+.model-search__row:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.model-search__row[aria-pressed="true"] {
+  border-color: var(--accent);
+}
+
+.model-search__row:disabled {
+  cursor: default;
+  opacity: 0.6;
+}
+
+.model-search__name {
+  min-inline-size: 0;
+  overflow-wrap: anywhere;
+  color: var(--text-strong);
+  font-weight: 600;
+}
+
+.model-search__meta {
+  color: var(--muted);
+  font-size: var(--control-ui-text-xs);
+}
+
+.model-search__fit {
+  grid-column: 2;
+  grid-row: 1 / span 2;
+  padding: 2px var(--space-2);
+  border: 1px solid var(--border-strong);
+  border-radius: 999px;
+  color: var(--text-strong);
+  font-size: var(--control-ui-text-xs);
+  white-space: nowrap;
+}
+
+.model-search__fit[data-fit="comfortable"] {
+  border-color: var(--ok);
+  background: var(--ok-subtle);
+}
+
+.model-search__fit[data-fit="tight"] {
+  border-color: var(--warn);
+  background: var(--warn-subtle);
+}
+
+.model-search__fit[data-fit="high"] {
+  border-color: var(--danger);
+  background: var(--danger-subtle);
+}
+
+@media (max-width: 640px) {
+  .model-search__row {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .model-search__fit {
+    grid-column: 1;
+    grid-row: auto;
+    justify-self: start;
+  }
+}

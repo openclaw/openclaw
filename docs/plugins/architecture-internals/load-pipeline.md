@@ -95,6 +95,9 @@ loading before broader registry materialization:
   harness runtime id in `activation.onAgentHarnesses`
 - startup plugin selection adds plugins whose `activation.onConfigPaths`
   entries are present and enabled in config
+- startup plugin selection adds bundled plugins whose `activation.onProviders`
+  entries match a provider with a `models.providers` entry or a saved account in
+  `auth.profiles`; plugins installed from elsewhere are not added by this rule
 - Gateway startup planning uses `activation.onStartup` for explicit startup
   imports; plugins without startup metadata load only through narrower
   activation triggers

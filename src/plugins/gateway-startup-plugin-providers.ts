@@ -174,6 +174,34 @@ function configuredModelProviderNeedsRuntimePlugin(params: {
   return params.manifestModelProviders.providerIds.has(params.providerId);
 }
 
+export function collectConfiguredActivationProviderIds(
+  config: OpenClawConfig,
+): ReadonlySet<string> {
+  const ids = new Set<string>();
+  for (const providerId of Object.keys(config.models?.providers ?? {})) {
+    ids.add(normalizeProviderId(providerId));
+  }
+  for (const profile of Object.values(config.auth?.profiles ?? {})) {
+    if (isRecord(profile) && typeof profile.provider === "string") {
+      ids.add(normalizeProviderId(profile.provider));
+    }
+  }
+  ids.delete("");
+  return ids;
+}
+
+export function manifestActivatesOnConfiguredProvider(params: {
+  manifest: PluginManifestRecord | undefined;
+  configuredActivationProviderIds: ReadonlySet<string>;
+}): boolean {
+  return (
+    params.configuredActivationProviderIds.size > 0 &&
+    (params.manifest?.activation?.onProviders ?? []).some((providerId) =>
+      params.configuredActivationProviderIds.has(normalizeProviderId(providerId)),
+    )
+  );
+}
+
 export function manifestOwnsConfiguredModelProvider(params: {
   manifest: PluginManifestRecord | undefined;
   configuredModelProviderIds: ReadonlySet<string>;

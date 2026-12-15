@@ -730,7 +730,7 @@ export function createModelProviders(
     };
   }
   return {
-    ModelPullSection: createModelPullSection(context.gateway),
+    ModelPullSection: createModelPullSection(context.gateway, selectedAgentId),
     viewProps,
     installedAgents,
     discovery,

@@ -27,6 +27,7 @@ import {
 } from "./gateway-startup-plugin-config.js";
 import type { GatewayStartupPluginPlan } from "./gateway-startup-plugin-contracts.js";
 import {
+  collectConfiguredActivationProviderIds,
   collectConfiguredAgentModelProviderIds,
   collectConfiguredGenerationProviderIds,
   collectConfiguredMemoryEmbeddingProviderIds,
@@ -119,6 +120,7 @@ export function resolveGatewayStartupPluginPlanFromRegistry(params: {
       activationSourceConfig,
       params.manifestRegistry,
     ),
+    configuredActivationProviderIds: collectConfiguredActivationProviderIds(activationSourceConfig),
     configuredGenerationProviderIds: collectConfiguredGenerationProviderIds(activationSourceConfig),
     configuredVoiceProviderIds: collectConfiguredVoiceProviderIds(activationSourceConfig),
     configuredMemoryEmbeddingProviderIds:
