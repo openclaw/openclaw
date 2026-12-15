@@ -1,7 +1,7 @@
 import DOMPurify from "dompurify";
 import { CONTROL_UI_ROOT_PUBLIC_ASSETS } from "../../../src/gateway/control-ui-root-assets.js";
-import { routeIdFromPath } from "../app-route-paths.ts";
-import { currentControlUiBasePath } from "../app/browser.ts";
+import { pathForRoute, routeIdFromPath } from "../app-route-paths.ts";
+import { resolveControlUiPaths } from "../app/browser.ts";
 
 const allowedTags = [
   "a",
@@ -349,6 +349,17 @@ export function isControlUiRoutePath(pathname: string): boolean {
     return false;
   }
   return routeIdFromPath(pathname, basePath) !== null;
+}
+
+export function currentControlUiBasePath(): string {
+  if (typeof window === "undefined") {
+    return "";
+  }
+  return resolveControlUiPaths(window.location.pathname)[0];
+}
+
+export function isMountedUpdatesHref(href: string): boolean {
+  return href.trim() === pathForRoute("updates", currentControlUiBasePath());
 }
 
 function pathSegments(pathname: string): string[] {

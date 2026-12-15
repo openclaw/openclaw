@@ -1,6 +1,5 @@
 import { pruneMapToMaxSize } from "../../../src/infra/map-size.ts";
 import { stripUnsupportedCitationControlMarkers } from "../../../src/shared/text/citation-control-markers.js";
-import { currentControlUiBasePath } from "../app/browser.ts";
 import { ensureCustomElementDefined } from "../app/lazy-custom-element.ts";
 import { i18n, t } from "../i18n/index.ts";
 import { truncateText } from "../lib/format.ts";
@@ -28,9 +27,11 @@ import {
   type MarkdownRenderOptions,
 } from "./markdown-render-options.ts";
 import {
+  currentControlUiBasePath,
+  isControlUiRoutePath,
+  isMountedUpdatesHref,
   markdownSanitizer,
   normalizeDocsRootHref,
-  isControlUiRoutePath,
 } from "./markdown-sanitizer.ts";
 import { streamingMarkdownStableHtml } from "./markdown-streaming-state.ts";
 import { isMarkdownBlockArtText, normalizeMarkdownLineBreaks } from "./markdown-text.ts";
@@ -88,6 +89,11 @@ function hasMarkdownContentName(node: Node): boolean {
   return [...node.childNodes].some(hasMarkdownContentName);
 }
 
+function isMarkdownHostFileHref(href: string): boolean {
+  // A mount like /home/ops can otherwise make this route look like a workspace file.
+  return isHostLocalMarkdownFileHref(href) && !isMountedUpdatesHref(href);
+}
+
 function decorateMarkdownAnchor(node: Element): void {
   if (!(node instanceof HTMLAnchorElement)) {
     return;
@@ -97,7 +103,7 @@ function decorateMarkdownAnchor(node: Element): void {
     return;
   }
 
-  if (isHostLocalMarkdownFileHref(href)) {
+  if (isMarkdownHostFileHref(href)) {
     node.removeAttribute("href");
     return;
   }
@@ -144,7 +150,7 @@ function decorateMarkdownAnchor(node: Element): void {
   node.setAttribute("target", "_blank");
 }
 
-const markdownParser = createMarkdownParser();
+const markdownParser = createMarkdownParser(isMarkdownHostFileHref);
 
 export function parseMarkdownTokens(source: string, options: MarkdownRenderEnv) {
   return markdownParser.parse(source, options);

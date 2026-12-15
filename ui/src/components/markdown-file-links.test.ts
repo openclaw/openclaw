@@ -2,7 +2,11 @@ import { expect, it, vi } from "vitest";
 import { shortestFileLabels } from "./file-kind.ts";
 import { markdownFileLinkFromEvent } from "./markdown-file-links.ts";
 import type { MarkdownRenderOptions } from "./markdown-render-options.ts";
-import { htmlFragment, withControlUiBasePath } from "./markdown.test-support.ts";
+import {
+  htmlFragment,
+  toStreamingMarkdownParts,
+  withControlUiBasePath,
+} from "./markdown.test-support.ts";
 import { toSanitizedMarkdownHtml } from "./markdown.ts";
 
 const render = (source: string, options: MarkdownRenderOptions = { fileLinks: true }) =>
@@ -177,38 +181,52 @@ it("keeps authored URL and session destinations out of workspace file handling",
   );
 });
 
-it("preserves the mounted Updates link without treating other host paths as app routes", () => {
-  const updates = "/home/ops/settings/updates";
-  const other = "/home/other/settings/updates";
-  const sibling = "/home/ops/settings/updates.txt";
-  const source = [
-    "[Check Settings → Updates in the Control UI](" + updates + ")",
-    "[Other mount](" + other + ")",
-    "[File](" + sibling + ")",
-    "[Explicit file](file://" + updates + ")",
-  ].join(" ");
-  withControlUiBasePath("/home/ops", () => {
-    const fragment = render(source);
-    const link = fragment.querySelector('a[data-app-route][href="/home/ops/settings/updates"]');
-    expect(link?.textContent).toBe("Check Settings → Updates in the Control UI");
-    expect(fileLinks(fragment).map((node) => node.dataset.filePath)).toEqual([
-      other,
-      sibling,
-      updates,
-    ]);
-  });
-  withControlUiBasePath("/home/other", () => {
-    const fragment = render(source);
-    expect(
-      fragment.querySelector('a[data-app-route][href="/home/other/settings/updates"]'),
-    ).not.toBeNull();
-    expect(fileLinks(fragment).map((node) => node.dataset.filePath)).toEqual([
-      updates,
-      sibling,
-      updates,
-    ]);
-  });
-});
+it.each(["completed", "streaming"] as const)(
+  "preserves only the mounted Updates link in %s Markdown",
+  (mode) => {
+    const updates = "/home/ops/settings/updates";
+    const other = "/home/other/settings/updates";
+    const sibling = "/home/ops/settings/updates.txt";
+    const source = [
+      "See",
+      "[Check Settings → Updates in the Control UI](" + updates + ")",
+      "[Other mount](" + other + ")",
+      "[File](" + sibling + ")",
+      "[Explicit file](file://" + updates + ")",
+    ].join(" ");
+    const renderAtMount = () =>
+      mode === "completed"
+        ? render(source)
+        : htmlFragment(
+            toStreamingMarkdownParts(
+              source + "\n\nTail",
+              { fileLinks: true },
+              "mounted-updates-link",
+            )[0],
+          );
+    withControlUiBasePath("/home/ops", () => {
+      const fragment = renderAtMount();
+      const link = fragment.querySelector('a[data-app-route][href="/home/ops/settings/updates"]');
+      expect(link?.textContent).toBe("Check Settings → Updates in the Control UI");
+      expect(fileLinks(fragment).map((node) => node.dataset.filePath)).toEqual([
+        other,
+        sibling,
+        updates,
+      ]);
+    });
+    withControlUiBasePath("/home/other", () => {
+      const fragment = renderAtMount();
+      expect(
+        fragment.querySelector('a[data-app-route][href="/home/other/settings/updates"]'),
+      ).not.toBeNull();
+      expect(fileLinks(fragment).map((node) => node.dataset.filePath)).toEqual([
+        updates,
+        sibling,
+        updates,
+      ]);
+    });
+  },
+);
 
 it("scopes authored relative file links to document readers without changing message links", () => {
   const source = [

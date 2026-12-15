@@ -122,7 +122,9 @@ function formatGitHubLinkLabel(url: URL): string {
   return ["github.com", ...path].join("/");
 }
 
-export function createMarkdownParser(): MarkdownItParser {
+export function createMarkdownParser(
+  isHostFileHref = isHostLocalMarkdownFileHref,
+): MarkdownItParser {
   const markdownParser = new MarkdownIt({
     html: true,
     breaks: true,
@@ -309,7 +311,7 @@ export function createMarkdownParser(): MarkdownItParser {
                   ? localTarget !== undefined
                     ? localTarget
                     : (parseMarkdownFileLinkTarget(decodedHref, { authored: true }) ??
-                      (isHostLocalMarkdownFileHref(decodedHref)
+                      (isHostFileHref(decodedHref)
                         ? splitMarkdownFileLineSuffix(decodedHref.trim())
                         : null))
                   : null);
