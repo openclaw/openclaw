@@ -6,6 +6,7 @@ import {
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import { registerAgentHarness } from "../../agents/harness/registry.js";
 import type { PairedDevice } from "../../infra/device-pairing.types.js";
+import { NODE_WORKER_SANDBOX_EXEC_VERSION } from "../../infra/node-runner-inventory.js";
 import { createEmptyPluginRegistry } from "../../plugins/registry-empty.js";
 import {
   getActivePluginRegistry,
@@ -103,6 +104,7 @@ function connectedNode(deviceId: string, available: number): NodeWorkerSuperviso
       capacity: { total: Math.max(2, available), available },
       capturedExecPolicy: true,
       promptContext: 1,
+      sandboxExec: NODE_WORKER_SANDBOX_EXEC_VERSION,
     },
     commands: ["system.run"],
   });

@@ -4,6 +4,7 @@ import type { EnvironmentSummary } from "../../../packages/gateway-protocol/src/
 import { getRuntimeConfig, setRuntimeConfigSnapshot } from "../../config/config.js";
 import { upsertSessionEntryCore } from "../../config/sessions/session-accessor.js";
 import { clearAgentRunContext } from "../../infra/agent-run-registry.js";
+import { NODE_WORKER_SANDBOX_EXEC_VERSION } from "../../infra/node-runner-inventory.js";
 import { withPluginRuntimeGatewayContextResolver } from "../../plugins/runtime/gateway-request-scope.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import type { NodeWorkerSupervisorNodeProof } from "../node-registry-private.js";
@@ -43,6 +44,7 @@ function connectedNode(deviceId: string): NodeWorkerSupervisorNodeProof {
     workerHost: {
       capturedExecPolicy: true,
       promptContext: 1,
+      sandboxExec: NODE_WORKER_SANDBOX_EXEC_VERSION,
     },
     commands: ["system.run"],
   });

@@ -223,7 +223,7 @@ it("required worker inference overrides persisted runtime", () => {
 });
 
 it.each([
-  ["openclaw", undefined, "worker-turn", { requiredNodeCommands: [], consumesWorkerSlot: true }],
+  ["openclaw", undefined, "remote-exec", { requiredNodeCommands: [], consumesWorkerSlot: false }],
   [
     "ordered-harness",
     remotePlacement(["runtime.zeta.v1", "runtime.alpha.v1", "runtime.zeta.v1"]),
@@ -260,8 +260,8 @@ it.each([
   [
     "openclaw",
     {
-      executionMode: "worker-turn",
-      devicePlacement: { requiredNodeCommands: [], consumesWorkerSlot: true },
+      executionMode: "remote-exec",
+      devicePlacement: { requiredNodeCommands: [], consumesWorkerSlot: false },
     },
   ],
 ] as const)("resolves CLI placement with runtime override %s", (agentRuntimeOverride, expected) => {
@@ -275,7 +275,7 @@ it.each([
 });
 
 it.each([
-  ["anthropic:api", ["anthropic:claude-cli", "anthropic:api"], "worker-turn"],
+  ["anthropic:api", ["anthropic:claude-cli", "anthropic:api"], "remote-exec"],
   ["anthropic:claude-cli", ["anthropic:api"], undefined],
 ] as const)("%s overrides auth order", (authProfileOverride, order, expected) => {
   registerCliBackend("anthropic");
@@ -314,7 +314,7 @@ it.each(["provider-policy", "auto", "unclaimed"] as const)(
           }
         : {},
     );
-    expect(caps.executionMode).toBe(kind === "unclaimed" ? "worker-turn" : "remote-exec");
+    expect(caps.executionMode).toBe("remote-exec");
   },
 );
 
@@ -336,14 +336,14 @@ it("sessions.patch rejects incompatible worker-turn runtimes", async () => {
 
 it("sessions.patch allows auto fallback and rechecks execution mode", async () => {
   const placement = activePlacement("s8");
-  let executionMode: "worker-turn" | "remote-exec" = "worker-turn";
+  let executionMode: "worker-turn" | "remote-exec" = "remote-exec";
   const prepared = await prepareRuntimePatch("some-provider", "some-model", () => ({
     ...placement,
     executionMode,
   }));
   try {
     expect(prepared.validate()).toBeUndefined();
-    executionMode = "remote-exec";
+    executionMode = "worker-turn";
     expect(prepared.validate()).toContain("cannot change cloud placement execution mode");
   } finally {
     prepared.release();

@@ -21,6 +21,7 @@ describe("provider lease admission before a fresh turn claim", () => {
     inspect: WorkerProvider["inspect"],
     destroy = vi.fn(async () => {}),
     node = false,
+    unmigrated = false,
   ) {
     const placements = createWorkerSessionPlacementStore({ database: support.testState.stateDb });
     const provision = vi.fn(async () => {
@@ -61,7 +62,7 @@ describe("provider lease admission before a fresh turn claim", () => {
     const placement = await advancePlacementFixtureToActive(
       placements,
       support.testState.stateDb,
-      { ...identity, executionMode: "remote-exec" },
+      { ...identity, executionMode: unmigrated ? "worker-turn" : "remote-exec" },
       { environmentId, ownerEpoch: environment.ownerEpoch, seedEnvironment: false },
     );
     const claim = (signal?: AbortSignal, assertCurrent?: () => void) =>
@@ -92,7 +93,7 @@ describe("provider lease admission before a fresh turn claim", () => {
       status: "active",
       sharedHost: false,
     }));
-    const f = await fixture(inspect, undefined, true);
+    const f = await fixture(inspect, undefined, true, true);
     const error = await f.claim().catch((caught: unknown) => caught);
     expect(renderAgentHarnessPreflightUserMessage(error)).toContain("openclaw doctor --fix");
     f.expectUnclaimed();

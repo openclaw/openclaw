@@ -153,7 +153,7 @@ it("scopes an outdated v6 host to OpenClaw and refreshes eligibility from curren
     expect(await node("openclaw")).not.toHaveProperty("issues");
     expect(await select("openclaw")).toEqual(eligible);
     await publish();
-    expect(isPlacementCurrent(admitted, admittedRequirement)).toBe(false);
+    expect(isPlacementCurrent(admitted, admittedRequirement)).toBe(true);
     expect(transport.isCurrent(admitted, false, [CODEX_COMMAND])).toBe(true);
     expect(await select("openclaw")).toMatchObject({ ok: false });
     await publish(true);

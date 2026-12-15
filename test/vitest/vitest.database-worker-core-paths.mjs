@@ -1486,7 +1486,6 @@ export const databaseWorkerCoreTestFiles = [
   "src/gateway/server-methods/chat-send-projection-cancellation.test.ts",
   "src/gateway/session-row-projection.recovery.test.ts",
   "src/gateway/session-transcript-readers.test.ts",
-  "src/gateway/worker-environments/worker-turn-transcript-footprint.test.ts",
   "src/plugin-sdk/channel-inbound.test.ts",
   "src/plugin-sdk/session-transcript-mirror-runtime.test.ts",
   "src/plugin-sdk/session-store-runtime.test.ts",

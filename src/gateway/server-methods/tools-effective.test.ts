@@ -700,14 +700,14 @@ describe("tools.effective handler", () => {
     expect(runtimeMocks.resolveEffectiveToolInventory).toHaveBeenCalledTimes(2);
   });
 
-  it.each(["matched", "wrong agent", "wrong key", "worker turn", "inactive"])(
+  it.each(["matched", "wrong agent", "wrong key", "inactive"])(
     "projects remote-exec sandbox policy with local mode off (%s)",
     async (scenario) => {
       const placement =
         scenario === "inactive"
           ? localPlacement()
           : activePlacement("session-1", {
-              executionMode: scenario === "worker turn" ? "worker-turn" : "remote-exec",
+              executionMode: "remote-exec",
               agentId: scenario === "wrong agent" ? "other" : "main",
               sessionKey: scenario === "wrong key" ? "agent:main:other" : "main:abc",
             });

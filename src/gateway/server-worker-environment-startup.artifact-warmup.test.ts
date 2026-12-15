@@ -56,7 +56,7 @@ function createRegistry() {
     provider: {
       id: "cloud",
       requiresNodeEnrollment: true,
-      supportedExecutionModes: ["worker-turn"],
+      supportedExecutionModes: ["remote-exec"],
       resolveAllocation: async () => ({ leaseId: "unused", sharedHost: false }),
       provision: async () => {
         throw new Error("warmup must not allocate");
@@ -116,7 +116,7 @@ it("prepares immutable archives after startup so the first dispatch builds nothi
           }
           const beforeDispatch = construction.kinds.length;
           const started = performance.now();
-          const admitted = await prepare({ executionMode: "worker-turn", install: "bundle" });
+          const admitted = await prepare({ executionMode: "remote-exec", install: "bundle" });
           const usedCpu = process.cpuUsage(cpu);
           samples.push({
             mode,
@@ -127,7 +127,7 @@ it("prepares immutable archives after startup so the first dispatch builds nothi
             totalConstructions: construction.kinds.length - initial,
           });
           expect(admitted.artifacts).toMatchObject({ enabledPluginIds: [] });
-          expect(await prepare({ executionMode: "worker-turn", install: "bundle" })).toEqual(
+          expect(await prepare({ executionMode: "remote-exec", install: "bundle" })).toEqual(
             admitted,
           );
         } finally {

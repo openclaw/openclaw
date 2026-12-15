@@ -117,7 +117,7 @@ function refreshPlacementBundle(bundleHash: string) {
 
 async function createBuildRecoveryHarness(
   options: {
-    rejection?: "recorded" | "admission" | "pending refresh" | "disconnected" | "handoff";
+    rejection?: "admission" | "pending refresh" | "disconnected";
     repeated?: boolean;
     pendingResult?: boolean;
     refreshInPlace?: boolean;
@@ -145,17 +145,11 @@ async function createBuildRecoveryHarness(
       error: STALE_WORKER_BUILD_REASON,
     };
   };
-  if (rejection === "recorded") {
-    retire();
-  }
   let replaced = false;
   const attemptClaimIds: string[] = [];
   const runClaimIds: string[] = [];
   const runLocal = vi.fn(async () => {
     runClaimIds.push(currentTurnClaim().claimId);
-    if (rejection === "handoff") {
-      throw new StaleWorkerBuildError();
-    }
     return await appendNativeRunnerReply(replacementReply, 51);
   });
   const destroy = vi.fn(async () => environment);
@@ -182,7 +176,7 @@ async function createBuildRecoveryHarness(
       if (options.pendingResult) {
         await worker.placements.markWorkspaceResultPending(claim);
       }
-      if (rejection !== "handoff" && (!replaced || options.repeated)) {
+      if (!replaced || options.repeated) {
         if (rejection === "disconnected") {
           throw disconnected();
         }
@@ -583,7 +577,6 @@ it("bounds reconnect admission by the caller's timeout", async () => {
 it.each([
   { rejection: "admission", refreshInPlace: true },
   { rejection: "pending refresh", refreshInPlace: true },
-  { rejection: "recorded", refreshInPlace: false },
   { rejection: "admission", refreshInPlace: false },
 ] as const)(
   "continues the same turn after $rejection (refreshInPlace=$refreshInPlace)",
@@ -684,22 +677,6 @@ it.each([
     });
   },
 );
-
-it("does not retry a build error after worker handoff", async () => {
-  const waitForAdmissionNode = vi.fn(async () => {});
-  const harness = await createBuildRecoveryHarness({
-    rejection: "handoff",
-    waitForAdmissionNode,
-  });
-  await expect(harness.execute()).rejects.toThrow(STALE_WORKER_BUILD_REASON);
-  expect(harness.redispatchPlacement).not.toHaveBeenCalled();
-  expect(harness.runLocal).toHaveBeenCalledOnce();
-  expect(waitForAdmissionNode).not.toHaveBeenCalled();
-  expect(worker.placements.get(worker.SESSION_ID)).toMatchObject({
-    state: "failed",
-    turnClaim: null,
-  });
-});
 
 it("fails a pending local result in place instead of replacing the worker", async () => {
   const harness = await createBuildRecoveryHarness({ pendingResult: true });

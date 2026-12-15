@@ -368,7 +368,7 @@ test.each(["channel", "incognito", "shared"] as const)(
       });
       expect(placements.get(identity.sessionId)).toMatchObject({
         state: "requested",
-        executionMode: "worker-turn",
+        executionMode: "remote-exec",
         sessionKey: key,
       });
       expect(dispatch.mock.calls[0]?.[0]).toMatchObject({
@@ -621,7 +621,7 @@ test.each(["unallocated", "missing", "different", "matching"] as const)(
       { sessionId: identity.sessionId, updatedAt: Date.now() },
     );
     const placements = createWorkerSessionPlacementStore();
-    const requested = await placements.startDispatch({ ...identity, executionMode: "worker-turn" });
+    const requested = await placements.startDispatch({ ...identity, executionMode: "remote-exec" });
     const provisioning = await placements.transition({
       sessionId: identity.sessionId,
       from: "requested",

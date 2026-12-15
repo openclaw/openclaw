@@ -4,6 +4,7 @@ import { awaitGateBeforeSettlement } from "../../../test/helpers/promise.js";
 import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
 import { replaceSessionEntry } from "../../config/sessions/session-accessor.sqlite-entry.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { NODE_WORKER_SANDBOX_EXEC_VERSION } from "../../infra/node-runner-inventory.js";
 import { createEmptyPluginRegistry } from "../../plugins/registry-empty.js";
 import {
   getActivePluginRegistry,
@@ -129,7 +130,11 @@ it.each([
         await release.promise;
       };
       const node = createNodeWorkerBundleTestNode({
-        workerHost: { capturedExecPolicy: true, promptContext: 1 },
+        workerHost: {
+          capturedExecPolicy: true,
+          promptContext: 1,
+          sandboxExec: NODE_WORKER_SANDBOX_EXEC_VERSION,
+        },
       });
       const allocate = vi.fn(async () => ({
         leaseId: "synthetic-lease",

@@ -445,7 +445,7 @@ describe("worker session tool topology", () => {
           sessionId: CHILD.sessionId,
           sessionKey: spawnState.childSessionKey,
           agentId: CHILD.agentId,
-          executionMode: "worker-turn",
+          executionMode: "remote-exec",
           profileId: "cloud-profile",
           inheritedProfile: {
             providerId: "fake",
