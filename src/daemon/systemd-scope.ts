@@ -19,6 +19,7 @@ import {
   resolveNewStateDir,
   resolveStateDir,
 } from "../config/paths.js";
+import { decodeShellText } from "../infra/command-explainer/shell-text.js";
 import { hasErrnoCode, ignoreMissingPath } from "../infra/errno.js";
 import { classifyOpenClawArgv } from "../infra/gateway-process-argv.js";
 import { resolveRequiredHomeDir } from "../infra/home-dir.js";
@@ -427,7 +428,8 @@ export async function resolveLegacySystemdUninstallTarget(
   }
   const unit = parseKeyValueOutput(result.stdout, "=");
   const unitPath = unit.fragmentpath;
-  const retained = unit.substate === "running" ? "running" : "kept";
+  const pid = parseStrictPositiveInteger(unit.mainpid);
+  const retained = unit.substate === "running" || pid ? "running" : "kept";
   if (!unitPath && retained !== "running") {
     return undefined;
   }
@@ -450,8 +452,20 @@ export async function resolveLegacySystemdUninstallTarget(
   }
 
   const home = os.userInfo().homedir;
-  if (!isPathInside(home, unitPath)) {
+  const outsideHome = !isPathInside(home, unitPath);
+  if (outsideHome && unitName !== resolveLegacyGatewayProfileUnit(env.OPENCLAW_PROFILE)) {
     return retained;
+  }
+  const manager = await execSystemctlUser(env, ["show-environment"], 5000);
+  if (manager.termination !== "exit" || manager.code !== 0) {
+    throw new Error(inspectionFailed);
+  }
+  if (outsideHome) {
+    const value = manager.stdout.match(/^XDG_CONFIG_HOME=(.*)$/mu)?.[1];
+    const configHome = value && decodeShellText(value, "ansi-c");
+    if (!configHome || path.join(configHome, "systemd", "user", unitName) !== unitPath) {
+      return retained;
+    }
   }
   const definition = await fs.lstat(unitPath).catch(ignoreMissingPath);
   if (
@@ -515,7 +529,6 @@ export async function resolveLegacySystemdUninstallTarget(
   }
   let startedAt: number | undefined;
   if (unit.activestate !== "inactive") {
-    const pid = parseStrictPositiveInteger(unit.mainpid);
     const launch =
       pid && (await fs.readFile(`/proc/${pid}/environ`, "utf8").catch(() => undefined));
     if (!launch) {
@@ -551,10 +564,6 @@ export async function resolveLegacySystemdUninstallTarget(
     if (lines.some((line) => /^\s*Also\s*=\s*\S/u.test(line))) {
       return retained;
     }
-  }
-  const manager = await execSystemctlUser(env, ["show-environment"], 5000);
-  if (manager.termination !== "exit" || manager.code !== 0) {
-    throw new Error(inspectionFailed);
   }
   if (
     manager.stdout

@@ -2178,6 +2178,8 @@ describe("stored provider compaction checkpoints", () => {
   const ciphertext =
     "gAAAAABpQnQrXzzZqcAfo3unbAY-ku84xgsvB0fpLkbDvSh3WS5qzfSCmcgwr8_abcdefghijvK2RyV2GQ4ohzcfYwhRwTvY76TvR7Tvr_";
   const serverSummary = "SERVER-SIDE-SUMMARY-SENTINEL";
+  const legacySignature = "RETIRED-COMPACTION-SIGNATURE";
+  const legacyTool = "retired_compaction_tool";
   const openAIModel = {
     id: "gpt-5.4",
     name: "GPT-5.4",
@@ -2227,6 +2229,10 @@ describe("stored provider compaction checkpoints", () => {
         type: "anthropic-compaction",
         data: serverSummary,
         encryptedContent: ciphertext,
+        signature: legacySignature,
+        tool_changes: [
+          { type: "tool_removal", tool: { type: "tool_reference", name: legacyTool } },
+        ],
         replayIndex: 0,
       },
     ],
@@ -2250,6 +2256,9 @@ describe("stored provider compaction checkpoints", () => {
     const sent = JSON.stringify(requests);
     expect(sent).not.toContain(ciphertext);
     expect(sent).not.toContain(serverSummary);
+    expect(sent).not.toContain(legacySignature);
+    expect(sent).not.toContain(legacyTool);
+    expect(sent).not.toContain('"tool_changes"');
     expect(sent).not.toContain('"type":"compaction"');
   }
 
