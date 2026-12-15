@@ -531,7 +531,7 @@ const enSettings = {
       title: "Speech to text",
       unavailableHint: "Connect to the Gateway to check speech-to-text readiness.",
       failedHint: "Couldn’t check whether speech to text is ready.",
-      readyWithoutProvider: "A local transcription model is ready.",
+      readyWithoutProvider: "Transcription is ready.",
       useVoiceNotes: "Use voice note settings",
       voiceNotesNotReady: "Check the voice notes model.",
       voiceNotesHint: "Use the same audio model as voice notes.",

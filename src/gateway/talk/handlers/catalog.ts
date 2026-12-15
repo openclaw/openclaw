@@ -111,6 +111,7 @@ function readTalkCatalog(
   // Keep warm results across unrelated saves, never across dictation routes.
   const route = [
     tryResolveAmbientOwnerAgentId(config),
+    getRuntimeAuthProfileStoreCredentialsRevision(),
     config.talk?.transcription?.provider,
     config.plugins?.entries?.["voice-call"]?.config?.streaming,
     config.agents?.defaults?.voiceModel,
@@ -140,7 +141,6 @@ function readTalkCatalog(
     registry,
     getPluginRegistryVersion(registry),
     metadataSnapshot,
-    getRuntimeAuthProfileStoreCredentialsRevision(),
     getActiveSecretsRuntimeSnapshotRevisionState(),
     isSecretOwnerAvailable("capability", "talk:speech"),
     isSecretOwnerAvailable("capability", "talk:realtime"),

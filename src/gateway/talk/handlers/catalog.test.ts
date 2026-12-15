@@ -2,6 +2,7 @@ import { expectDefined } from "@openclaw/normalization-core/expect";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { ErrorCodes } from "../../../../packages/gateway-protocol/src/index.js";
 import { createDeferred } from "../../../../test/helpers/promise.js";
+import * as authSnapshots from "../../../agents/auth-profiles/runtime-snapshots.js";
 import type { OpenClawConfig } from "../../../config/config.js";
 import {
   assertSecretInputResolved,
@@ -136,6 +137,35 @@ describe("talk.catalog handler", () => {
         providers: [{ id: "openai", configured: true, selectionId: "openai-realtime" }],
       },
     });
+  });
+
+  it("refreshes dictation on the first read after adding or removing a provider key", async () => {
+    const revision = vi.spyOn(authSnapshots, "getRuntimeAuthProfileStoreCredentialsRevision");
+    const config = voiceCallConfig({ streaming: { provider: "deepgram" } });
+    const context = { getRuntimeConfig: () => config };
+    let configured = false;
+    mocks.listRealtimeTranscriptionProviders.mockReturnValue([
+      {
+        id: "deepgram",
+        label: "Deepgram",
+        isConfigured: () => configured,
+        createSession: () => {
+          throw new Error("unexpected session");
+        },
+      },
+    ]);
+    try {
+      for (const [version, ready] of [false, true, false].entries()) {
+        configured = ready;
+        revision.mockReturnValue(version);
+        const respond = await invokeTalkHandler("talk.catalog", { config, context });
+        expect(mockCallArg(respond, 0, 1)).toMatchObject({
+          transcription: { ready, providers: [{ id: "deepgram", configured: ready }] },
+        });
+      }
+    } finally {
+      revision.mockRestore();
+    }
   });
 
   it("does not retain the previous setup owner or cleared Talk override on the first read after saving", async () => {
