@@ -722,6 +722,8 @@ function* projectSessionPatchSteps(
     validateModelSelection = createSessionAccessProgramValidation({
       operatorAuthority: params.operatorAuthority,
       entry: next,
+      accessContext:
+        "model" in patch && patch.cyberAccessProgram === undefined ? "model-change" : undefined,
       validateModelSelection,
     });
     const error = validateModelSelection();

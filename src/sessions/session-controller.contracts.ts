@@ -507,7 +507,7 @@ export type SessionControllerInput = {
     deliveryRoute?: DeliveryContext;
     run<T>(run: () => Promise<T>): Promise<T>;
   }>;
-  phase: "preparing" | "waiting" | "injecting" | "claimed" | "consumed";
+  phase: "preparing" | "waiting" | "injecting" | "claimed" | "replying" | "consumed";
   readonly injectionOrder: {
     readonly resolved: boolean;
     settled: Promise<boolean>;
@@ -546,6 +546,7 @@ export type SessionControllerInput = {
   reject?: (error: unknown) => void;
   task?: (claim: SessionControllerMailboxClaim) => void;
   taskTurnKind?: SessionControllerTurnKind;
+  resolvingControl?: "concurrent" | "serialized" | false;
   mutation?: Mutation;
   withdrawalHolds: number;
   retirementRequested?: boolean;
@@ -553,6 +554,13 @@ export type SessionControllerInput = {
   retirementPending?: boolean;
   payload: "unbound" | "ready" | "summary";
 };
+
+export function holdsSessionControllerTurnOrder(input: SessionControllerInput): boolean {
+  return (
+    (input.phase !== "replying" || input.retirementRequested === true) &&
+    !input.claim?.operation?.admissionRetired
+  );
+}
 
 export type SessionControllerMailboxClaim = {
   readonly mailbox: SessionControllerMailbox;
@@ -739,12 +747,6 @@ export type EmbeddedAgentQueueHandle = {
 export type EmbeddedAgentQueueMessageOptions = ReplyBackendQueueMessageOptions;
 
 export type EmbeddedAgentQueueMessageResult = ReplyBackendQueueMessageResult;
-
-export type ActiveEmbeddedRunSnapshot = {
-  transcriptLeafId: string | null;
-  messages?: unknown[];
-  inFlightPrompt?: string;
-};
 
 export type EmbeddedRunToolAuthorityBinding = (registration: {
   sessionId: string;

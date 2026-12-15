@@ -456,11 +456,17 @@ describe("onboard (non-interactive): gateway and remote auth", () => {
         await import("../infra/state-migrations.daemon-runtime-pins.js");
       initializeFreshDaemonRuntimePinMigration(process.env);
       gatewayReachableState.mock = vi.fn(async () => ({ ok: true }));
+      using welcome = vi
+        .spyOn(await import("../gateway/call.js"), "callGatewayCli")
+        .mockResolvedValue({ sessionKey: null });
 
       await withMockedPlatform("win32", () =>
         runNonInteractiveSetup(createOnboardLocalDaemonOptions(stateDir), runtime),
       );
 
+      expect(welcome).not.toHaveBeenCalledWith(
+        expect.objectContaining({ method: "openclaw.setup.welcome" }),
+      );
       expect(healthCommandMock).toHaveBeenCalledWith(
         expect.objectContaining({ timeoutMs: 90_000 }),
         expect.anything(),

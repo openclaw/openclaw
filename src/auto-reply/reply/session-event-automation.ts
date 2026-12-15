@@ -272,29 +272,49 @@ export async function settleSessionEventTurn(params: {
       throw new Error("Automation result has no admitted conversation generation");
     }
     const { commitCronConversationResult } = await import("../../cron/conversation-result.js");
-    const committed = await commitCronConversationResult({
+    const runStartedAt = automation.job.state.runningAtMs ?? params.runStartedAt;
+    const deliveryAttemptFence = {
+      beforeAttempt: async () => {
+        await params.prepareCurrent();
+        await automation.deliveryAttemptFence?.beforeAttempt();
+        params.assertCurrent();
+      },
+      assertCurrent: () => {
+        params.assertCurrent();
+        automation.deliveryAttemptFence?.assertCurrent();
+      },
+    };
+    let committed = await commitCronConversationResult({
       config: params.config,
       agentId: params.agentId,
       jobId: automation.job.id,
-      runStartedAt: automation.job.state.runningAtMs ?? params.runStartedAt,
+      runStartedAt,
       idempotencyKey: `cron-current-completion:${runId}`,
       turn,
       conversation: { sessionKey: params.sessionKey },
       displayOnly: true,
       payloads,
       signal: params.signal,
-      deliveryAttemptFence: {
-        beforeAttempt: async () => {
-          await params.prepareCurrent();
-          await automation.deliveryAttemptFence?.beforeAttempt();
-          params.assertCurrent();
-        },
-        assertCurrent: () => {
-          params.assertCurrent();
-          automation.deliveryAttemptFence?.assertCurrent();
-        },
-      },
+      deliveryAttemptFence,
     });
+    if (committed.ok && automation.resultConversation) {
+      settled.automationResult.diagnostics = mergeCronRunDiagnostics(
+        settled.automationResult.diagnostics,
+        committed.diagnostics,
+      );
+      const { labelCronDeliveryPayloads } =
+        await import("../../cron/isolated-agent/delivery-payload-normalization.js");
+      committed = await commitCronConversationResult({
+        config: params.config,
+        agentId: params.agentId,
+        jobId: automation.job.id,
+        runStartedAt,
+        conversation: automation.resultConversation,
+        payloads: labelCronDeliveryPayloads(payloads, automation.job),
+        signal: params.signal,
+        deliveryAttemptFence,
+      });
+    }
     if (!committed.ok) {
       throw new Error(committed.reason);
     }

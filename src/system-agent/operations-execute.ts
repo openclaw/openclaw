@@ -1,6 +1,7 @@
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import { buildAgentMainSessionKey, normalizeAgentId } from "../routing/session-key.js";
 import type { RuntimeEnv } from "../runtime.js";
+import type { TuiBoundGateway } from "../tui/tui-types.js";
 import { resolveUserPath, shortenHomePath } from "../utils.js";
 import { t } from "../wizard/i18n/index.js";
 import { isReservedSystemAgentId, SYSTEM_AGENT_ID } from "./agent-id.js";
@@ -575,12 +576,46 @@ export async function executeSystemAgentOperation(
       const session = agentId ? buildAgentMainSessionKey({ agentId }) : undefined;
       const { runTui } = await import("../tui/tui.js");
       const useEmbeddedTui = !overview.gateway.reachable;
+      let welcome: { session: string; boundGateway: TuiBoundGateway } | undefined;
+      if (opts.onboarding && !useEmbeddedTui) {
+        const [{ requestOnboardingWelcome }, { resolveGatewayCredentialsWithSecretInputs }] =
+          await Promise.all([
+            import("../commands/onboard-welcome.js"),
+            import("../gateway/credentials-secret-inputs.js"),
+          ]);
+        const { config } = await readConfigFileSnapshotLazy();
+        const auth = await resolveGatewayCredentialsWithSecretInputs({ config }).catch(
+          () => undefined,
+        );
+        if (auth) {
+          const key = await requestOnboardingWelcome(config, {
+            ...auth,
+            expectUrl: overview.gateway.url,
+          });
+          if (key) {
+            welcome = {
+              session: key,
+              boundGateway: {
+                url: overview.gateway.url,
+                ...auth,
+                ...(config.gateway?.mode === "remote"
+                  ? {
+                      configuredRemote: true,
+                      tlsFingerprint: config.gateway.remote?.tlsFingerprint,
+                    }
+                  : {}),
+              },
+            };
+          }
+        }
+      }
       const result = await runTui({
         local: useEmbeddedTui,
         session,
+        ...welcome,
         deliver: false,
         historyLimit: 200,
-        ...(operation.agentDraft === "hatch"
+        ...(operation.agentDraft === "hatch" && !welcome
           ? { message: t("wizard.finalize.bootstrapHatchMessage") }
           : {}),
       });

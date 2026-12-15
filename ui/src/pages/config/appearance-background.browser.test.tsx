@@ -341,6 +341,7 @@ it("leaves the background page while an upload is still pending", async () => {
 });
 
 it("toasts an upload rejection once and preserves the ordinary replacement controls", async () => {
+  await import("../../lib/toast-view.tsx");
   const first = createDeferred<UsersBackgroundResult>();
   const second = createDeferred<UsersBackgroundResult>();
   let uploads = 0;
