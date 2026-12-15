@@ -227,7 +227,9 @@ export function prepareCliMcpGrant(
   const mediatedReadAllowed = options.tools.some((tool) => toolPolicyNames(tool).includes("read"));
   const nativeReadAllowed =
     nativeAuthorityAllowed &&
-    (run.cliToolAvailability === undefined || run.cliToolAvailability.native.length > 0);
+    (run.cliToolAvailability === undefined ||
+      (run.cliToolAvailability.native.length > 0 &&
+        (projectNativeToolAuthority?.(run.cliToolAvailability.native).includes("read") ?? false)));
   const admittedReadAllowed =
     run.disableTools !== true && (nativeReadAllowed || mediatedReadAllowed);
   const grantContext =

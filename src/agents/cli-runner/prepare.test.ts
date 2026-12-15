@@ -2462,6 +2462,12 @@ describe("prepareCliRunContext", () => {
             ? {}
             : { cliToolAvailability: { native: selected, openClaw: ["message"] } },
         );
+      if (selected === undefined) {
+        expect(projectNativeToolAuthority).not.toHaveBeenCalled();
+      } else {
+        expect(projectNativeToolAuthority).toHaveBeenCalledExactlyOnceWith(selected);
+        projectNativeToolAuthority.mockClear();
+      }
       capture.activate("native-capture", () => {});
       observe(observed);
 

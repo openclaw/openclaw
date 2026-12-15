@@ -239,6 +239,12 @@ it.each<[string, Tools | undefined, { name: string }[], boolean | undefined]>([
     undefined,
   ],
   ["a native read tool", { native: ["Read"], openClaw: [] }, [], undefined],
+  [
+    "a native search tool without read",
+    { native: ["WebSearch"], openClaw: ["view_image"] },
+    [{ name: "view_image" }],
+    false,
+  ],
 ])("derives the admitted read decision for %s", (_label, cliToolAvailability, tools, expected) => {
   const { mcpGrant } = prepareCliMcpGrant(
     { ...ordinary.params, cliToolAvailability },
@@ -247,7 +253,10 @@ it.each<[string, Tools | undefined, { name: string }[], boolean | undefined]>([
       tools,
       promptBuildRestrictsTools: false,
       nativeAuthorityAllowed: true,
-      projectNativeToolAuthority: (names) => (names.includes("Read") ? ["read"] : []),
+      projectNativeToolAuthority: (names) =>
+        names.flatMap((name) =>
+          name === "Read" ? ["read"] : name === "WebSearch" ? ["web_search"] : [],
+        ),
     },
   );
   expect(mcpGrant?.context.admittedReadAllowed).toBe(expected);
