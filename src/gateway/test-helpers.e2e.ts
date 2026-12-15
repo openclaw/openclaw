@@ -64,7 +64,7 @@ export async function connectGatewayClient(params: {
   commands?: string[];
   permissions?: Record<string, boolean>;
   instanceId?: string;
-  deviceIdentity?: DeviceIdentity;
+  deviceIdentity?: DeviceIdentity | null;
   onEvent?: (evt: { event?: string; payload?: unknown }) => void;
   onHelloOk?: (hello: HelloOk) => void;
   onClose?: GatewayClientOptions["onClose"];
@@ -84,24 +84,26 @@ export async function connectGatewayClient(params: {
   const platform = params.platform ?? process.platform;
   const identityRoot = process.env.OPENCLAW_STATE_DIR ?? process.env.HOME ?? os.tmpdir();
   const deviceIdentity =
-    params.deviceIdentity ??
-    loadOrCreateDeviceIdentity({
-      path: (() => {
-        const safe = normalizeLowercaseStringOrEmpty(
-          `${params.clientName ?? GATEWAY_CLIENT_NAMES.TEST}-${params.mode ?? GATEWAY_CLIENT_MODES.TEST}-${platform}-${params.deviceFamily ?? "none"}-${role}`.replace(
-            /[^a-zA-Z0-9._-]+/g,
-            "_",
-          ),
-        );
-        return path.join(
-          identityRoot,
-          "test-device-identities",
-          safe,
-          "client",
-          "credentials.sqlite",
-        );
-      })(),
-    });
+    params.deviceIdentity === null
+      ? null
+      : (params.deviceIdentity ??
+        loadOrCreateDeviceIdentity({
+          path: (() => {
+            const safe = normalizeLowercaseStringOrEmpty(
+              `${params.clientName ?? GATEWAY_CLIENT_NAMES.TEST}-${params.mode ?? GATEWAY_CLIENT_MODES.TEST}-${platform}-${params.deviceFamily ?? "none"}-${role}`.replace(
+                /[^a-zA-Z0-9._-]+/g,
+                "_",
+              ),
+            );
+            return path.join(
+              identityRoot,
+              "test-device-identities",
+              safe,
+              "client",
+              "credentials.sqlite",
+            );
+          })(),
+        }));
   return await acquireGatewayTestClient(
     {
       url: params.url,
@@ -318,6 +320,7 @@ export async function startGatewayWithClient(
     secure?: boolean;
     tlsFingerprint?: string;
     clientName?: GatewayClientName;
+    deviceIdentity?: DeviceIdentity | null;
     modelCatalog?: ModelCatalogTarget;
     mode?: GatewayClientMode;
     origin?: string;
@@ -377,6 +380,7 @@ export async function startGatewayWithClient(
       edgeAuthHeaders: params.edgeAuthHeaders,
       tlsFingerprint: params.tlsFingerprint,
       clientName: params.clientName,
+      deviceIdentity: params.deviceIdentity,
       modelCatalog: params.modelCatalog,
       mode: params.mode,
       origin: params.origin,
