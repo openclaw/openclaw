@@ -161,7 +161,6 @@ describe.skipIf(process.platform === "win32")("stable closeout GitHub backoff", 
     expect(result.error).toBeUndefined();
     expect(result.status, result.stderr).toBe(0);
     expect(result.stdout.trim().split("\n").filter(Boolean)).toEqual(downloads);
-    // Downloads are stubbed without evidence; either path must stop before verification.
     expect(readFileSync(output, "utf8")).toBe("should_closeout=false\n");
   });
 

@@ -157,11 +157,15 @@ describe("transcript projection", () => {
     await refresh();
     expect(thread.container.textContent).not.toContain("Waiting for a background command");
     await refresh(["background-command"]);
-    expect(thread.container.textContent).toContain("Waiting for a background command");
+    const command = thread.query('.chat-group--working [role="status"]');
+    expect(command?.textContent).toBe("Waiting for a background command");
+    expect(command?.querySelector('svg[aria-hidden="true"]')).not.toBeNull();
+    expect(command?.querySelector("button, a, summary")).toBeNull();
     expect(thread.query(".chat-reading-indicator")).toBeNull();
     await refresh(["message"]);
     expect(thread.container.textContent).not.toContain("Waiting for a background command");
     expect(thread.container.textContent).toContain("Waiting for a message");
+    expect(thread.query('[role="status"] svg')).toBeNull();
     expect(thread.query(".chat-reading-indicator")).toBeNull();
     await refresh();
     expect(thread.container.textContent).not.toContain("Waiting for a message");
@@ -380,6 +384,10 @@ describe("transcript projection", () => {
           ),
       );
       const earlierReasoning = { itemId: "earlier", text: "Earlier thought", startedAt: 3_500 };
+      const reasoning = (text: string) => ({
+        runId: "active",
+        items: [earlierReasoning, { itemId: "thinking", text, startedAt: 4_000 }],
+      });
       const props = {
         ...threadProps("projection-scale", "agent:main:projection-scale", messages),
         runId: "active",
@@ -393,13 +401,7 @@ describe("transcript projection", () => {
           updatedAt: 1,
           reasoningLevel: "on",
         },
-        reasoning:
-          kind === "reasoning"
-            ? {
-                runId: "active",
-                items: [earlierReasoning, { itemId: "thinking", text: "Reply", startedAt: 4_000 }],
-              }
-            : null,
+        reasoning: kind === "reasoning" ? reasoning("Reply") : null,
       };
       const transcript = createTestTranscript(props.paneId);
       const build = vi.spyOn(chatThreadBuild, "buildChatItems");
@@ -420,10 +422,7 @@ describe("transcript projection", () => {
         if (kind === "answer") {
           props.stream = stream;
         } else {
-          props.reasoning = {
-            runId: "active",
-            items: [earlierReasoning, { itemId: "thinking", text: stream, startedAt: 4_000 }],
-          };
+          props.reasoning = reasoning(stream);
         }
         reads = 0;
         project();

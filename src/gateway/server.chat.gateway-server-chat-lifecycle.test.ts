@@ -10,13 +10,11 @@ import * as acpSessionMetadata from "../acp/runtime/session-meta-readonly.js";
 import type { MessagingToolSourceReplyPayload } from "../agents/embedded-agent-messaging.types.js";
 import { buildSourceReplyPayloadState } from "../agents/embedded-agent-runner/run/source-reply-payloads.js";
 import * as embeddedAgent from "../agents/embedded-agent.js";
+import { FailoverError } from "../agents/failover-error.js";
 import { getReplyFromConfig } from "../auto-reply/reply/get-reply.js";
 import { loadSessionEntry } from "../config/sessions/session-accessor.js";
 import * as entryReads from "../config/sessions/session-entry-read-runtime.js";
-import {
-  SessionReplayAdmissionConflictError,
-  SessionWorkStartChangedError,
-} from "../config/sessions/work-start-error.js";
+import { SessionReplayAdmissionConflictError } from "../config/sessions/work-start-error.js";
 import { emitAgentEvent } from "../infra/agent-events.js";
 import {
   claimAgentRunContext,
@@ -430,11 +428,13 @@ describe("gateway server chat lifecycle", () => {
     },
   );
 
-  test.each([true, false])(
-    "chat.send waits for failure history unless replay conflicted (%s)",
-    async (replayConflict) => {
+  test.each(["replay", "failure", "timeout"] as const)(
+    "chat.send reports a terminal failure before saving it to history (%s)",
+    async (failureType) => {
+      const replayConflict = failureType === "replay";
+      const timeout = failureType === "timeout";
       await withMainSessionStore(async () => {
-        const runId = `idem-held-failure-notice-${replayConflict}`;
+        const runId = `idem-held-failure-notice-${failureType}`;
         const copy =
           "I couldn't start your request because the conversation changed. Please send your message again.";
         const reader = await openBrowser();
@@ -462,10 +462,22 @@ describe("gateway server chat lifecycle", () => {
             terminals.push(frame.payload);
           }
         };
+        const observedTerminals: unknown[] = [];
+        const collectObserved = (data: RawData) => {
+          const frame = JSON.parse(rawDataToString(data));
+          if (
+            frame.event === "chat" &&
+            frame.payload?.runId === runId &&
+            frame.payload.state === "error"
+          ) {
+            observedTerminals.push(frame.payload);
+          }
+        };
         ws.on("message", collect);
-        const readNotices = async () => {
+        reader.on("message", collectObserved);
+        const readNotices = async (client = reader) => {
           const history = await rpcReq<{ messages: Array<Record<string, unknown>> }>(
-            reader,
+            client,
             "chat.history",
             { sessionKey: "main" },
           );
@@ -477,34 +489,85 @@ describe("gateway server chat lifecycle", () => {
         runEmbeddedAgent.mockRejectedValueOnce(
           replayConflict
             ? new SessionReplayAdmissionConflictError()
-            : new SessionWorkStartChangedError("Synthetic non-replay failure"),
+            : new FailoverError(
+                timeout
+                  ? "Synthetic provider request timed out."
+                  : "The selected model does not support Ultrafast.",
+                { reason: timeout ? "timeout" : "format" },
+              ),
         );
         mockGetReplyFromConfigOnce((...args) => getReplyFromConfig(...args));
-        const shown = terminalEvent(ws, runId);
+        const shown = replayConflict
+          ? terminalEvent(ws, runId)
+          : onceMessage(
+              ws,
+              (frame) =>
+                frame.event === "agent" &&
+                frame.payload?.runId === runId &&
+                frame.payload.stream === "notice" &&
+                asOptionalRecord(frame.payload.data)?.phase === "chat_error",
+            );
+        void shown.catch(() => undefined);
+        const observed = terminalEvent(reader, runId);
         try {
-          await sendChatAndExpectStarted(runId, "Synthetic replay request");
-          if (replayConflict) {
-            expect((await shown).payload).toMatchObject({ state: "error", errorMessage: copy });
-          }
+          await sendChatAndExpectStarted(runId, "Synthetic failing request");
           await writing.promise;
           expect(await readNotices()).toEqual([]);
+          const feedback = (await shown).payload;
+          expect(feedback).toMatchObject(
+            replayConflict
+              ? { state: "error", errorMessage: copy }
+              : {
+                  stream: "notice",
+                  data: {
+                    phase: "chat_error",
+                    message: expect.any(String),
+                    ...(timeout ? { error: { errorKind: "timeout" } } : {}),
+                  },
+                },
+          );
           expect(terminals).toHaveLength(replayConflict ? 1 : 0);
-          release.resolve();
-          expect((await shown).payload).toMatchObject({ state: "error" });
-          if (!replayConflict) {
-            expect(await readNotices()).toMatchObject([{ openclawRunError: { runId } }]);
-          }
-          await settleGatewayFixture();
           if (replayConflict) {
-            expect(await readNotices()).toMatchObject([
-              { openclawRunError: { runId, summary: copy, summaryAsTitle: true } },
-            ]);
+            await observed;
+          } else {
+            expect(await readNotices()).toEqual([]);
+            expect(observedTerminals).toHaveLength(0);
           }
-          expect(await readNotices()).toHaveLength(1);
+          const historyReady = replayConflict ? undefined : terminalEvent(ws, runId);
+          release.resolve();
+          expect((await observed).payload).toMatchObject({ state: "error" });
+          if (historyReady) {
+            const terminal = (await historyReady).payload;
+            expect(terminal).toMatchObject({
+              errorMessage: asOptionalRecord(feedback?.data)?.message,
+              ...(timeout ? { errorKind: "timeout" } : {}),
+            });
+            const detail = asOptionalRecord(asOptionalRecord(feedback?.data)?.error);
+            for (const key of ["errorKind", "errorDetail", "stopReason"]) {
+              expect(detail?.[key]).toEqual(terminal?.[key]);
+            }
+            expect(await readNotices(ws)).toHaveLength(1);
+          }
+          if (replayConflict) {
+            await settleGatewayFixture();
+          }
+          const notices = await readNotices();
+          expect(notices).toHaveLength(1);
+          expect(notices).toMatchObject([
+            {
+              openclawRunError: {
+                runId,
+                ...(replayConflict ? { summary: copy, summaryAsTitle: true } : {}),
+              },
+            },
+          ]);
+          await settleGatewayFixture();
           expect(terminals).toHaveLength(1);
+          expect(observedTerminals).toHaveLength(1);
         } finally {
           release.resolve();
           ws.off("message", collect);
+          reader.off("message", collectObserved);
           reader.close();
         }
       });

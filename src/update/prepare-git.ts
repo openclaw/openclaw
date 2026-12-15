@@ -1,7 +1,8 @@
 import { constants as fsConstants } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
-import { formatErrorMessage, hasErrnoCode } from "../infra/errors.js";
+import { ignoreMissingPath } from "../infra/errno.js";
+import { formatErrorMessage } from "../infra/errors.js";
 import { resolveExecutablePathAsync } from "../infra/executable-path.js";
 import { gitCommandArgv, gitReadOnlyEnvironment } from "../infra/git-exec.js";
 import {
@@ -17,7 +18,6 @@ import {
   resolveGitUpdateCommandEnv,
   shouldInstallWithoutScriptsOnWindows,
 } from "../infra/update-runner-git-commands.js";
-import { fetchGitUpdateTarget } from "../infra/update-runner-git-target.js";
 import type { RunStepOptions } from "../infra/update-runner-types.js";
 import type { UpdateStepResult } from "../infra/update-step-result.js";
 import { runCommandWithTimeout } from "../process/exec.js";
@@ -30,12 +30,7 @@ export type PrepareResult =
 const IROH_CRATE = "crates/openclaw-iroh-node";
 const IROH_BUILD_STEP = "build:iroh";
 async function hasNativeArtifact(file: string): Promise<boolean> {
-  const stat = await fs.lstat(file).catch((error: unknown) => {
-    if (!hasErrnoCode(error, "ENOENT")) {
-      throw error;
-    }
-    return undefined;
-  });
+  const stat = await fs.lstat(file).catch(ignoreMissingPath);
   return stat?.isFile() === true && stat.size > 0;
 }
 
@@ -97,7 +92,7 @@ export async function prepareGit(params: {
     PATH: `${path.dirname(params.node)}${path.delimiter}${process.env.PATH ?? ""}`,
   };
   const steps: UpdateStepResult[] = [];
-  let reason = "fetch-failed";
+  let reason = "worktree-failed";
   let cleanupManager: (() => Promise<void>) | undefined;
   let restoreWorkspace: (() => Promise<void>) | undefined;
   const remaining = () => {
@@ -122,7 +117,7 @@ export async function prepareGit(params: {
     timeoutMs: remaining(),
     env,
     stepIndex: steps.length,
-    totalSteps: 4,
+    totalSteps: 1,
     results: steps,
     progress: {
       onStepStart: async ({ name: stepName }) => {
@@ -137,20 +132,6 @@ export async function prepareGit(params: {
   });
   try {
     if (!params.replayedRoot) {
-      await fs.mkdir(params.staging, { recursive: true });
-      const fetched = await fetchGitUpdateTarget({
-        root: params.checkout,
-        channel: "dev",
-        devTarget: { mode: "detached", ref: params.sha },
-        name: "fetch",
-        step,
-        workStep: step,
-        steps,
-      });
-      if (!fetched.ok) {
-        throw new Error(steps.at(-1)?.stderrTail || "Could not fetch the selected Git revision.");
-      }
-      reason = "worktree-failed";
       await addGitCandidateWorktree(params.checkout, releaseRoot, params.sha, step);
     }
     const run = async (

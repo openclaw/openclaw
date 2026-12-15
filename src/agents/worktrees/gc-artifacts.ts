@@ -13,6 +13,7 @@ import {
   withWorktreeMutationLease,
   type WorktreeAllocationGuard,
 } from "./allocation.js";
+import { isSandboxWritableWorktreeSource } from "./checkout-policy.js";
 import type { WorktreeGcProgress } from "./gc-progress.js";
 import { worktreePathExists } from "./git.js";
 import {
@@ -30,6 +31,7 @@ import {
 import { readPendingWorktrees } from "./pending-slots.js";
 import { captureWorktreeRegistryReadGuard, readRegistryWorktrees } from "./registry-read.js";
 import { worktreeGcRevision } from "./registry-read.kernel.js";
+import { RetiredCheckoutInUseError } from "./removal-errors.js";
 import { deleteRetiredCheckout, isRetiredCheckoutDeletionPending } from "./removal-git.js";
 import { captureWorktreeRunEndContext } from "./run-end-lifecycle.js";
 import { retireExpiredManagedWorktreeSnapshot } from "./snapshot-host.js";
@@ -83,6 +85,7 @@ export async function collectRetiredWorktreeArtifacts({
   orphanFailures,
   guard: callerGuard,
   beforeRemoval = () => {},
+  automatic,
 }: {
   env: NodeJS.ProcessEnv;
   getConfig?: () => OpenClawConfig;
@@ -94,6 +97,7 @@ export async function collectRetiredWorktreeArtifacts({
   orphanFailures: WorktreeOrphanFailures;
   guard: WorktreeMutationGuard;
   beforeRemoval?: () => void;
+  automatic?: boolean;
 }): Promise<{ orphansDeleted: number; snapshotsPruned: number }> {
   const context = captureWorktreeRunEndContext(env);
   let orphansDeleted = 0;
@@ -124,10 +128,24 @@ export async function collectRetiredWorktreeArtifacts({
     orphanFailures.clear();
   }
   const branchOwners = [...records, ...pending.map(({ record }) => record)];
+  const retiringRepositories = new Set(expired.map((record) => record.repoRoot));
+  for (const record of records) {
+    if (record.removedAt === undefined || record.removedAt >= expiresBefore) {
+      retiringRepositories.delete(record.repoRoot);
+    }
+  }
   const repositories = new Set<string>();
   for (const repoRoot of new Set(branchOwners.map((record) => record.repoRoot))) {
     try {
       if (!(await worktreePathExists(repoRoot))) {
+        continue;
+      }
+      if (
+        automatic &&
+        getConfig &&
+        !retiringRepositories.has(repoRoot) &&
+        (await isSandboxWritableWorktreeSource({ repoRoot }, getConfig(), env))
+      ) {
         continue;
       }
       if (
@@ -419,6 +437,10 @@ async function reconcileOrphans(
         deleted += 1;
       } catch (error) {
         assertCurrent();
+        if (error instanceof RetiredCheckoutInUseError) {
+          progress.record("orphans", "deferred", error.message, candidate);
+          continue;
+        }
         progress.error("orphans", error, candidate);
         if (hasErrnoCode(error, "ERR_SPAWN_BROKER_UNAVAILABLE")) {
           log.warn(

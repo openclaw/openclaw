@@ -430,7 +430,11 @@ export class WorkerTaskPoolCore<Input, Output> {
         prepareWorkerTaskInput(
           task,
           (input) => {
-            task.diagnosticLabel = this.host.describeTask?.(this.options.workerUrl, input);
+            task.diagnosticLabel = this.host.describeTask?.(
+              this.options.workerUrl,
+              input,
+              task.options.diagnosticOperation,
+            );
             sendWorkerTaskInput({
               slot,
               task,
@@ -666,7 +670,11 @@ export class WorkerTaskPoolCore<Input, Output> {
     if (slot.retiring) {
       return;
     }
-    if (nativeFailure && slot.ready === false) {
+    if (
+      nativeFailure &&
+      slot.ready === false &&
+      !(slot.worker && this.host.stoppedByCoTenant?.(slot.worker))
+    ) {
       this.bootstrap.fail(error);
     }
     if (slot.worker) {

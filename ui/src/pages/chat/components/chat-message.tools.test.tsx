@@ -529,12 +529,15 @@ describe("grouped chat rendering", () => {
     expectCount(".chat-tool-msg-summary", 4);
   });
 
-  it("keeps one readable label for standalone tool results with duplicate names", async () => {
-    const message = createToolResultMessage("call-heartbeat", "heartbeat_respond", [
-      { type: "tool_result", name: "heartbeat_respond", text: "Acknowledged" },
-    ]);
+  function renderStandaloneResult(id: string, name: string, text: string, ...media: object[]) {
+    return renderToolMessage(
+      createToolResultMessage(id, name, [{ type: "tool_result", name, text }, ...media]),
+      { isToolMessageExpanded: () => false },
+    );
+  }
 
-    await renderToolMessage(message, { isToolMessageExpanded: () => false });
+  it("keeps one readable label for standalone tool results with duplicate names", async () => {
+    await renderStandaloneResult("call-heartbeat", "heartbeat_respond", "Acknowledged");
 
     const summary = requireElement(".chat-tool-msg-summary", HTMLButtonElement);
     expect(summary.textContent?.trim()).toBe("Heartbeat Respond");
@@ -586,15 +589,14 @@ describe("grouped chat rendering", () => {
     },
   );
 
+  function previewImage(alt: string) {
+    return { type: "image", data: "cG5n", mimeType: "image/png", alt };
+  }
+
   it.each(["image only", "text then image", "image then text"])(
     "keeps inspected images in tool details with %s",
     async (order) => {
-      const images = ["one", "two", "three"].map((alt) => ({
-        type: "image",
-        data: "cG5n",
-        mimeType: "image/png",
-        alt,
-      }));
+      const images = ["one", "two", "three"].map(previewImage);
       const imageCall = createToolCall("inspect", "view_image", {
         path: "/tmp/avatar-previews.png",
       });
@@ -669,10 +671,7 @@ describe("grouped chat rendering", () => {
       createToolResultMessage(
         id,
         "view_image",
-        [
-          { type: "text", text: "Inspection completed" },
-          { type: "image", data: "cG5n", mimeType: "image/png", alt: id },
-        ],
+        [{ type: "text", text: "Inspection completed" }, previewImage(id)],
         { timestamp: ++timestamp, isError: false },
       ),
     ];
@@ -834,7 +833,7 @@ describe("grouped chat rendering", () => {
       [
         toolResultGroup("call-image", "image", [
           { type: "text", text: "Generated image" },
-          { type: "image", data: "cG5n", mimeType: "image/png", alt: "Generated preview" },
+          previewImage("Generated preview"),
         ]),
       ],
       { isToolMessageExpanded: () => true },
@@ -848,13 +847,8 @@ describe("grouped chat rendering", () => {
   });
 
   it("keeps omitted media visible beside a standalone tool result", async () => {
-    await renderToolMessage(
-      createToolResultMessage("call-history-image", "read_file", [
-        { type: "tool_result", name: "read_file", text: "Read completed" },
-        { type: "image", omitted: true, bytes: 2048 },
-      ]),
-      { isToolMessageExpanded: () => false },
-    );
+    const omitted = { type: "image", omitted: true, bytes: 2048 };
+    await renderStandaloneResult("call-history-image", "read_file", "Read completed", omitted);
     expectPresent(".chat-tool-msg-summary");
     expect(harness.view.textContent).toContain("Omitted from history");
     expect(harness.view.textContent).toContain("2.0 KB");

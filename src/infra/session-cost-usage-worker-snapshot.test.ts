@@ -77,6 +77,9 @@ const SESSION_NODES_SQL = `CREATE TABLE session_nodes (
   session_key TEXT NOT NULL PRIMARY KEY, current_session_id TEXT NOT NULL,
   entry_json TEXT NOT NULL, updated_at INTEGER NOT NULL
 ) STRICT`;
+const SESSION_WINDOWS_SQL = `CREATE TABLE session_windows (
+  session_id TEXT NOT NULL PRIMARY KEY, session_key TEXT NOT NULL, transcript_updated_at INTEGER
+) STRICT`;
 const pricingFingerprint = "synthetic-pricing";
 function cacheDatabase() {
   const db = new (requireNodeSqlite().DatabaseSync)(":memory:");
@@ -85,10 +88,8 @@ function cacheDatabase() {
     expires_at INTEGER, updated_at INTEGER NOT NULL, PRIMARY KEY (scope, key)
   )`);
   db.exec(SESSION_NODES_SQL);
-  db.exec(`CREATE TABLE session_windows (
-    session_id TEXT NOT NULL PRIMARY KEY, session_key TEXT NOT NULL, transcript_updated_at INTEGER
-  ) STRICT;
-  CREATE TABLE transcript_events (
+  db.exec(SESSION_WINDOWS_SQL);
+  db.exec(`CREATE TABLE transcript_events (
     session_id TEXT NOT NULL, seq INTEGER NOT NULL, PRIMARY KEY (session_id, seq)
   ) STRICT;
   CREATE TABLE transcript_rewrite_watermarks (
@@ -218,13 +219,41 @@ function execute(
   );
 }
 
+it("identifies a transcript deleted after full refresh selection", async () => {
+  const file = path.join(tempDirs.make("usage-disappeared-"), "gone.jsonl");
+  fs.writeFileSync(file, "{}\n");
+  const corrupt = path.join(path.dirname(file), "bad.jsonl.zst");
+  fs.writeFileSync(corrupt, "invalid");
+  const bad = { ...reportFile(corrupt, 2), stats: fs.statSync(corrupt) };
+  fixture.inventory.mockResolvedValue([bad, reportFile(file, 1)]);
+  const db = cacheDatabase();
+  borrowDatabase(db);
+  try {
+    const result = await execute({ kind: "refresh", pricingFingerprint }, async (request) => {
+      if (isRecord(request) && request.kind === "refresh-session" && fs.existsSync(file)) {
+        fs.unlinkSync(file);
+      }
+      return { input: undefined, consumed() {} };
+    });
+    expect(result).toMatchObject({
+      unreadableFiles: [{ sessionFile: corrupt }],
+      disappearedDuringScan: [file],
+    });
+  } finally {
+    db.close();
+  }
+});
+
 it.for([
-  { selected: false, scanMs: 11_000 },
-  { selected: true, scanMs: 11_000 },
-  { selected: true, scanMs: 0 },
+  { selected: false, scanMs: 11_000, loss: "none" },
+  { selected: false, scanMs: 11_000, loss: "scan" },
+  { selected: false, scanMs: 0, loss: "checkpoint" },
+  { selected: true, scanMs: 11_000, loss: "none" },
+  { selected: true, scanMs: 0, loss: "none" },
+  { selected: true, scanMs: 0, loss: "none", replayBytes: 12 * 1024 * 1024 },
 ])(
-  "batches whole transcripts and retains pending selectors ($selected, $scanMs ms)",
-  async ({ selected, scanMs }) => {
+  "batches whole transcripts and retains pending selectors ($selected, $scanMs ms, loss: $loss, bytes: $replayBytes)",
+  async ({ selected, scanMs, loss, replayBytes }) => {
     const root = tempDirs.make("usage-batch-quantum-");
     const entry = createUsageTranscriptEntry(7, { cost: 1 });
     Object.assign(entry.message.usage, { output: 3, totalTokens: 10 });
@@ -232,6 +261,9 @@ it.for([
     const files: UsageCostTranscriptFile[] = ["a", "b"].map((name) => {
       const filePath = path.join(root, `${name}.jsonl`);
       fs.writeFileSync(filePath, text);
+      if (replayBytes) {
+        fs.truncateSync(filePath, replayBytes);
+      }
       const stats = fs.statSync(filePath);
       return {
         kind: "jsonl",
@@ -243,6 +275,16 @@ it.for([
         inode: stats.ino,
       };
     });
+    const open = fs.promises.open;
+    using _ =
+      loss === "checkpoint"
+        ? vi.spyOn(fs.promises, "open").mockImplementation((file, ...args) => {
+            if (file === files[0]!.filePath) {
+              fs.unlinkSync(file);
+            }
+            return open(file, ...args);
+          })
+        : undefined;
     fixture.inventory.mockResolvedValue(files);
     const requested = [
       files[0]!,
@@ -262,6 +304,7 @@ it.for([
           kind: "refresh",
           pricingFingerprint,
           maxFiles: 50,
+          ...(replayBytes ? { background: true } : {}),
           sessionFiles: selected ? requested.map((file) => file.sourcePath) : undefined,
         },
         async (value) => {
@@ -275,6 +318,9 @@ it.for([
             }
             output = true;
           } else if (isRecord(value) && value.kind === "refresh-session") {
+            if (loss === "scan" && now === 0) {
+              fs.unlinkSync(files[0]!.filePath);
+            }
             now += scanMs;
           } else if (isRecord(value) && value.kind === "pricing" && Array.isArray(value.input)) {
             output = value.input.map(() => undefined);
@@ -282,12 +328,16 @@ it.for([
           return { input: output, consumed() {} };
         },
       );
-      expect(batches).toEqual(scanMs ? [1] : [2]);
-      expect(written).toEqual((scanMs ? files.slice(0, 1) : files).map((file) => file.filePath));
+      expect(now).toBe(scanMs);
+      const deferred = scanMs > 0 || replayBytes !== undefined;
+      const committed = files.slice(loss === "none" ? 0 : 1, deferred ? 1 : 2);
+      expect(batches).toEqual(committed.length ? [committed.length] : []);
+      expect(written).toEqual(committed.map((file) => file.filePath));
       expect(result).toEqual({
         kind: "refresh",
-        changed: true,
-        ...(scanMs
+        changed: committed.length > 0,
+        ...(loss !== "none" ? { disappearedDuringScan: [files[0]!.sourcePath] } : {}),
+        ...(deferred
           ? {
               remainingFiles: (selected ? requested.slice(1) : files.slice(1)).map((file) => ({
                 sessionFile: file.sourcePath,
@@ -532,6 +582,7 @@ it("adds rollup facts to report tables created before them, again after a rollba
       pricing_fingerprint TEXT NOT NULL, rollup_updated_at INTEGER NOT NULL
     ) STRICT`);
     db.exec(SESSION_NODES_SQL);
+    db.exec(SESSION_WINDOWS_SQL);
     const columns = () =>
       db
         .prepare("SELECT name FROM pragma_table_info('session_usage_sources')")

@@ -2081,7 +2081,13 @@ selection and skips their refresh. `OPENCLAW_DEV_SOURCE_ROOT` is not required.
 
 Managed npm plugins on the beta channel use the same newest-of-beta/latest
 selection, including official plugins such as `@openclaw/codex`. An older beta
-tag cannot hold a plugin behind the current stable release. Startup repair
+tag cannot hold a plugin behind the current stable release. For unversioned and
+`@latest` selectors, when the selected tag requires a newer plugin API or OpenClaw version than the installed core
+exposes, OpenClaw installs the newest older beta or stable release that the
+core supports. If no published release is compatible, the plugin step reports
+the incompatibility. Explicit tags such as `@beta`, exact versions and
+release-cohort pins (such as `openclaw plugins update` targeting the host
+version) stay strict. Startup repair
 leaves already-current packages in place so a no-op refresh does not require
 another restart.
 
@@ -2141,6 +2147,14 @@ owner's instructions: restoring source alone does not restore state.
 These diagnostics also enter the warning log, subject to normal logging settings
 and rotation. After resolving the refusal cause, retry the update. Once the
 upgrade succeeds, subsequent updates check the new version before activation.
+
+### Check for updates in Settings
+
+For self-managed npm package installs on Stable or Beta, **Settings → Updates →
+Check for updates** checks the npm registry even when background checks are off.
+Stable checks the `latest` tag. Beta follows the same policy as `openclaw update
+status`, comparing `beta` and `latest`. If the check fails, retry it. Checking does
+not install an update, restart the Gateway, or change an existing update hold.
 
 ### From chat
 

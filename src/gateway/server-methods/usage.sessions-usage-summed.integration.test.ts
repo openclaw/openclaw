@@ -19,6 +19,7 @@ import * as usageWorkerRuntime from "../../infra/session-cost-usage-worker-runti
 import * as sessionCostUsage from "../../infra/session-cost-usage.js";
 import { discoverAllSessions, loadSessionCostSummary } from "../../infra/session-cost-usage.js";
 import type { CostUsageSummary } from "../../infra/session-cost-usage.types.js";
+import { drainGlobalSingletonLifecycleState } from "../../shared/global-singleton.js";
 import type { SessionsUsageResult } from "../../shared/usage-types.js";
 import {
   openOpenClawAgentDatabase,
@@ -38,6 +39,7 @@ import * as usageOverviewSql from "./usage-overview-sql.js";
 import * as usageResultCache from "./usage-result-cache.js";
 import * as usageSessionSelection from "./usage-session-selection.js";
 import {
+  contextReport,
   invokeUsage,
   usageClient,
   usageMessage,
@@ -80,49 +82,59 @@ const settled = (value: unknown): unknown =>
     ),
   );
 
+async function seedSharedUsage(state: {
+  sessionsDir(agentId: string): string;
+  workspaceDir: string;
+}) {
+  const viewer = ensureProfileForEmail("viewer@usage.test");
+  const owner = ensureProfileForEmail("owner@usage.test");
+  const agentId = "main";
+  const storePath = path.join(state.sessionsDir(agentId), "sessions.json");
+  const scope = (sessionId: string) => ({
+    agentId,
+    sessionId,
+    sessionKey: `agent:main:dashboard:${sessionId}`,
+    storePath,
+  });
+  const first = scope("shared");
+  const second = scope("owned");
+  const now = Date.now() - 60_000;
+  for (const [target, creator, tokens] of [
+    [first, owner.id, 17],
+    [second, viewer.id, 23],
+  ] as const) {
+    await upsertSessionEntryCore(target, {
+      sessionId: target.sessionId,
+      updatedAt: now,
+      visibility: "shared",
+      createdActor: { type: "human", source: "profile", id: creator },
+    });
+    await writeUsage(target, state.workspaceDir, tokens, now);
+  }
+  return { viewer, owner, agentId, scope, first, second, now };
+}
+
+const rowTokens = (result: SessionsUsageResult) =>
+  result.sessions.reduce((sum, row) => sum + (row.usage?.totalTokens ?? 0), 0);
+
 it.for([
-  { projection: "overview", changes: 0 },
-  { projection: "overview", changes: 1 },
-  { projection: "overview", changes: 2 },
-  { projection: "detail", changes: 0 },
-  { projection: "detail", changes: 1 },
-  { projection: "detail", changes: 2 },
-  { projection: "detail", changes: "grant" },
+  { projection: "overview", change: "none" },
+  { projection: "overview", change: "remove" },
+  { projection: "overview", change: "grant" },
+  { projection: "detail", change: "none" },
+  { projection: "detail", change: "remove" },
+  { projection: "detail", change: "grant" },
 ] as const)(
-  "keeps $projection totals consistent with the visible rows with $changes access changes",
-  async ({ projection, changes }) => {
+  "checks $projection access once at admission when access changes ($change) during the read",
+  async ({ projection, change }) => {
     await withOpenClawTestState(
       { label: "usage-publication", prepareProfileCatalog: true },
       async (state) => {
-        const viewer = ensureProfileForEmail("viewer@usage.test");
-        const owner = ensureProfileForEmail("owner@usage.test");
         using _ = { [Symbol.dispose]: (await prepareUserProfileCatalog()).release };
         await state.writeConfig(usageRoleConfig({ plugins: { enabled: false } }, "invited"));
         const config = await captureRuntimeConfigAsyncReader()();
-        const agentId = "main";
-        const storePath = path.join(state.sessionsDir(agentId), "sessions.json");
-        const scope = (sessionId: string) => ({
-          agentId,
-          sessionId,
-          sessionKey: `agent:main:dashboard:${sessionId}`,
-          storePath,
-        });
-        const first = scope("shared");
-        const second = scope("owned");
-        const now = Date.now() - 60_000;
-        for (const [target, creator, tokens] of [
-          [first, owner.id, 17],
-          [second, viewer.id, 23],
-        ] as const) {
-          await upsertSessionEntryCore(target, {
-            sessionId: target.sessionId,
-            updatedAt: now,
-            visibility: "shared",
-            createdActor: { type: "human", source: "profile", id: creator },
-          });
-          await writeUsage(target, state.workspaceDir, tokens, now);
-        }
-        if (changes !== "grant") {
+        const { viewer, owner, agentId, first, second } = await seedSharedUsage(state);
+        if (change !== "grant") {
           await addSessionMember(first, { identityId: viewer.id, addedBy: owner.id });
         }
         await refreshUsage({ config, agentId, waitForRefresh: true });
@@ -134,16 +146,11 @@ it.for([
         let reads = 0;
         const completeRead = async () => {
           reads += 1;
-          if (changes === "grant") {
-            if (reads === 1) {
-              await addSessionMember(first, { identityId: viewer.id, addedBy: owner.id });
-            }
-          } else if (reads <= changes) {
-            if (reads === 1) {
-              await removeSessionMember(first, viewer.id, undefined, first.sessionId);
-            } else {
-              bumpGatewayAccessRevision();
-            }
+          if (change === "grant") {
+            await addSessionMember(first, { identityId: viewer.id, addedBy: owner.id });
+          } else if (change === "remove") {
+            await removeSessionMember(first, viewer.id, undefined, first.sessionId);
+            bumpGatewayAccessRevision();
           }
         };
         using observers = new DisposableStack();
@@ -159,22 +166,11 @@ it.for([
                 return result;
               }),
           );
-        } else if (changes === "grant") {
+        } else {
           const load = sessionCostUsage.loadSessionCostSummariesFromCache;
           observers.use(
             vi
               .spyOn(sessionCostUsage, "loadSessionCostSummariesFromCache")
-              .mockImplementation(async (params) => {
-                const result = await load(params);
-                await completeRead();
-                return result;
-              }),
-          );
-        } else {
-          const load = sessionCostUsage.loadUsageLatencyFromCache;
-          observers.use(
-            vi
-              .spyOn(sessionCostUsage, "loadUsageLatencyFromCache")
               .mockImplementation(async (params) => {
                 const result = await load(params);
                 await completeRead();
@@ -191,29 +187,21 @@ it.for([
               { context, client: usageClient(viewer.id) },
             ),
           );
-          expect(reads).toBe(changes === 0 ? 1 : 2);
-          if (changes === 2) {
-            expect(ok).toBe(false);
-            expect(payload).toBeUndefined();
-            expect(error).toMatchObject({
-              code: "UNAVAILABLE",
-              retryable: true,
-              details: { code: "SESSION_ACCESS_REFRESHING" },
-            });
-            return;
-          }
           expect(ok, JSON.stringify(error)).toBe(true);
+          expect(reads).toBe(1);
           const result = payload as SessionsUsageResult;
-          const bothVisible = changes === 0 || changes === "grant";
-          expect(result.totals.totalTokens).toBe(bothVisible ? 40 : 23);
-          expect(result.sessions.map((row) => row.key).toSorted()).toEqual(
-            (bothVisible ? [first.sessionKey, second.sessionKey] : [second.sessionKey]).toSorted(),
-          );
-          expect(result.aggregates.sessionCount).toBe(bothVisible ? 2 : 1);
+          const admitted =
+            change === "grant" || (change === "remove" && projection === "detail")
+              ? [second.sessionKey]
+              : [first.sessionKey, second.sessionKey];
+          expect(result.sessions.map((row) => row.key).toSorted()).toEqual(admitted.toSorted());
+          expect(result.totals.totalTokens).toBe(admitted.length === 1 ? 23 : 40);
+          expect(result.totals.totalTokens).toBe(rowTokens(result));
+          expect(result.aggregates.sessionCount).toBe(admitted.length);
           if (projection === "overview") {
             expect(result.overview).toMatchObject({
-              total: changes === 0 ? 2 : 1,
-              unfilteredSessionCount: changes === 0 ? 2 : 1,
+              total: admitted.length,
+              unfilteredSessionCount: admitted.length,
             });
           }
         } finally {
@@ -224,7 +212,231 @@ it.for([
   },
 );
 
-it("sums the unfiltered overview in SQL exactly like per-session rows", async () => {
+it.for(["owner", "invited viewer"] as const)(
+  "answers the %s overview when sessions are created and access changes during every read",
+  async (who) => {
+    await withOpenClawTestState(
+      { label: "usage-admission", prepareProfileCatalog: true },
+      async (state) => {
+        using _ = { [Symbol.dispose]: (await prepareUserProfileCatalog()).release };
+        await state.writeConfig(usageRoleConfig({ plugins: { enabled: false } }, "invited"));
+        const config = await captureRuntimeConfigAsyncReader()();
+        const { viewer, owner, agentId, scope, first, now } = await seedSharedUsage(state);
+        await addSessionMember(first, { identityId: viewer.id, addedBy: owner.id });
+        await refreshUsage({ config, agentId, waitForRefresh: true });
+        const projection = await sessionRows.ready();
+        const context = bindSessionRowProjection(
+          createDirectChatContext({ getRuntimeConfig: () => config }),
+          () => projection,
+        );
+        let reads = 0;
+        const load = usageOverviewSql.loadUsageOverviewSqlAgents;
+        using observers = new DisposableStack();
+        observers.use(
+          vi
+            .spyOn(usageOverviewSql, "loadUsageOverviewSqlAgents")
+            .mockImplementation(async (params) => {
+              const result = await load(params);
+              reads += 1;
+              const created = scope(`created-${reads}`);
+              await upsertSessionEntryCore(created, {
+                sessionId: created.sessionId,
+                updatedAt: now,
+                createdActor: { type: "human", source: "profile", id: owner.id },
+              });
+              bumpGatewayAccessRevision();
+              return result;
+            }),
+        );
+        try {
+          const [ok, payload, error] = usageReply(
+            await invokeUsage(
+              "sessions.usage",
+              { agentId, range: "all", projection: "overview" },
+              config,
+              {
+                context,
+                client: who === "owner" ? usageClient() : usageClient(viewer.id),
+              },
+            ),
+          );
+          expect(ok, JSON.stringify(error)).toBe(true);
+          expect(reads).toBe(1);
+          const result = payload as SessionsUsageResult;
+          expect(result.totals.totalTokens).toBe(40);
+          expect(result.totals.totalTokens).toBe(rowTokens(result));
+          expect(result.sessions).toHaveLength(2);
+        } finally {
+          await sessionRows.dispose();
+        }
+      },
+    );
+  },
+);
+
+it.for(["owner", "invited viewer"] as const)(
+  "reuses the %s overview snapshot after session creation and reloads after changes it shows",
+  async (who) => {
+    await withOpenClawTestState(
+      { label: "usage-snapshot-reuse", prepareProfileCatalog: true },
+      async (state) => {
+        using _ = { [Symbol.dispose]: (await prepareUserProfileCatalog()).release };
+        await state.writeConfig(usageRoleConfig({ plugins: { enabled: false } }, "invited"));
+        const config = await captureRuntimeConfigAsyncReader()();
+        const { viewer, owner, agentId, scope, first, now } = await seedSharedUsage(state);
+        await addSessionMember(first, { identityId: viewer.id, addedBy: owner.id });
+        await refreshUsage({ config, agentId, waitForRefresh: true });
+        const projection = await sessionRows.ready();
+        const context = bindSessionRowProjection(
+          createDirectChatContext({ getRuntimeConfig: () => config }),
+          () => projection,
+        );
+        const client = who === "owner" ? usageClient() : usageClient(viewer.id);
+        using observers = new DisposableStack();
+        const worker = observers.adopt(vi.spyOn(usageWorkerRuntime, "runUsageCostWorker"), (spy) =>
+          spy.mockRestore(),
+        );
+        const overviewReads = () =>
+          worker.mock.calls.filter(([, operation]) => operation.kind === "overview-sql").length;
+        const read = async () => {
+          const [ok, payload, error] = usageReply(
+            await invokeUsage(
+              "sessions.usage",
+              { agentId, range: "all", projection: "overview" },
+              config,
+              { context, client },
+            ),
+          );
+          expect(ok, JSON.stringify(error)).toBe(true);
+          return payload as SessionsUsageResult;
+        };
+        try {
+          expect((await read()).totals.totalTokens).toBe(40);
+          const loaded = overviewReads();
+          for (let index = 0; index < 3; index += 1) {
+            const created = scope(`created-${index}`);
+            await upsertSessionEntryCore(created, {
+              sessionId: created.sessionId,
+              updatedAt: now,
+              createdActor: { type: "human", source: "profile", id: owner.id },
+            });
+            bumpGatewayAccessRevision();
+          }
+          expect((await read()).totals.totalTokens).toBe(40);
+          expect(overviewReads()).toBe(loaded);
+          await drainGlobalSingletonLifecycleState("restart");
+          observers.defer((await prepareUserProfileCatalog()).release);
+          expect((await read()).totals.totalTokens).toBe(40);
+          expect(overviewReads()).toBe(loaded + 1);
+          await removeSessionMember(first, viewer.id, undefined, first.sessionId);
+          const changed = await read();
+          expect(overviewReads()).toBe(loaded + 2);
+          expect(changed.totals.totalTokens).toBe(who === "owner" ? 40 : 23);
+          expect(changed.totals.totalTokens).toBe(rowTokens(changed));
+        } finally {
+          await sessionRows.dispose();
+        }
+      },
+    );
+  },
+);
+
+it("reloads a keyed read after any session is created, since a new exact key can take it over", async () => {
+  await withOpenClawTestState(
+    { label: "usage-keyed-reload", prepareProfileCatalog: true },
+    async (state) => {
+      using _ = { [Symbol.dispose]: (await prepareUserProfileCatalog()).release };
+      await state.writeConfig(usageRoleConfig({ plugins: { enabled: false } }, "invited"));
+      const config = await captureRuntimeConfigAsyncReader()();
+      const { owner, agentId, scope, first, now } = await seedSharedUsage(state);
+      await refreshUsage({ config, agentId, waitForRefresh: true });
+      const projection = await sessionRows.ready();
+      const context = bindSessionRowProjection(
+        createDirectChatContext({ getRuntimeConfig: () => config }),
+        () => projection,
+      );
+      using observers = new DisposableStack();
+      const select = observers.adopt(
+        vi.spyOn(usageSessionSelection, "selectUsageSessions"),
+        (spy) => spy.mockRestore(),
+      );
+      const read = async () => {
+        const [ok, payload, error] = usageReply(
+          await invokeUsage(
+            "sessions.usage",
+            { agentId, key: first.sessionKey, range: "all" },
+            config,
+            { context, client: usageClient() },
+          ),
+        );
+        expect(ok, JSON.stringify(error)).toBe(true);
+        return payload as SessionsUsageResult;
+      };
+      try {
+        expect((await read()).totals.totalTokens).toBe(17);
+        expect((await read()).totals.totalTokens).toBe(17);
+        const loaded = select.mock.calls.length;
+        const created = scope("created");
+        await upsertSessionEntryCore(created, {
+          sessionId: created.sessionId,
+          updatedAt: now,
+          createdActor: { type: "human", source: "profile", id: owner.id },
+        });
+        expect((await read()).totals.totalTokens).toBe(17);
+        expect(select.mock.calls.length).toBe(loaded + 1);
+      } finally {
+        await sessionRows.dispose();
+      }
+    },
+  );
+});
+
+it("reloads a restricted per-session overview after access is granted", async () => {
+  await withOpenClawTestState(
+    { label: "usage-fallback-grant", prepareProfileCatalog: true },
+    async (state) => {
+      using _ = { [Symbol.dispose]: (await prepareUserProfileCatalog()).release };
+      await state.writeConfig(usageRoleConfig({ plugins: { enabled: false } }, "invited"));
+      const config = await captureRuntimeConfigAsyncReader()();
+      const { viewer, owner, agentId, first } = await seedSharedUsage(state);
+      await refreshUsage({ config, agentId, waitForRefresh: true });
+      const projection = await sessionRows.ready();
+      const context = bindSessionRowProjection(
+        createDirectChatContext({ getRuntimeConfig: () => config }),
+        () => projection,
+      );
+      using observers = new DisposableStack();
+      observers.adopt(
+        vi.spyOn(usageOverviewSql, "loadUsageOverviewSqlAgents").mockResolvedValue(undefined),
+        (spy) => spy.mockRestore(),
+      );
+      const read = async () => {
+        const [ok, payload, error] = usageReply(
+          await invokeUsage(
+            "sessions.usage",
+            { agentId, range: "all", projection: "overview" },
+            config,
+            { context, client: usageClient(viewer.id) },
+          ),
+        );
+        expect(ok, JSON.stringify(error)).toBe(true);
+        return payload as SessionsUsageResult;
+      };
+      try {
+        expect((await read()).totals.totalTokens).toBe(23);
+        await addSessionMember(first, { identityId: viewer.id, addedBy: owner.id });
+        bumpGatewayAccessRevision();
+        const granted = await read();
+        expect(granted.totals.totalTokens).toBe(40);
+        expect(granted.sessions).toHaveLength(2);
+      } finally {
+        await sessionRows.dispose();
+      }
+    },
+  );
+});
+
+it("sums the unfiltered overview in SQL and shows the same rows as per-session reads", async () => {
   await withOpenClawTestState({ label: "usage-summed" }, async (state) => {
     await state.writeConfig({
       agents: { ownership: "explicit", entries: { main: {}, opus: {} } },
@@ -241,7 +453,12 @@ it("sums the unfiltered overview in SQL exactly like per-session rows", async ()
       ] as const;
       const creators: Array<Partial<SessionEntry>> = [
         { createdActor: { type: "human", source: "profile", id: ada.id } },
-        { createdActor: { type: "agent", id: "main" } },
+        {
+          createdActor: { type: "agent", id: "main" },
+          chatType: "group",
+          modelOverride: "override-model",
+          providerOverride: "override-provider",
+        },
         {
           createdActor: { type: "human", source: "channel", id: "u1" },
           delivery: {
@@ -287,6 +504,7 @@ it("sums the unfiltered overview in SQL exactly like per-session rows", async ()
             updatedAt: base,
             label: `${agentId} ${index}`,
             ...creators[index % creators.length],
+            ...(index % 5 === 2 ? { systemPromptReport: contextReport(base, index) } : {}),
           });
           if (agentId === "main" && index === 4) {
             const retained = `agent:main:dashboard:retained-${index}`;
@@ -481,12 +699,9 @@ it("sums the unfiltered overview in SQL exactly like per-session rows", async ()
             results.filter((result) => result.kind === "overview-sql"),
             label,
           ).toHaveLength(2);
-          expect(loaded.flat().length, label).toBeLessThanOrEqual(
-            (order.selectedDays && order.selectedSessions
-              ? summed.overview!.tableSessionCount
-              : summed.sessions.length) + (order.selectedSessions?.length ?? 0),
-          );
-          expect(comparable(summed), label).toEqual(comparable(await perSession(params)));
+          expect(loaded, label).toEqual([]);
+          const projected = await perSession(params);
+          expect(comparable(summed), label).toEqual(comparable(projected));
           if (order.selectedSessions?.includes("agent:opus:dashboard:summed-opus-9")) {
             expect(summed.overview?.selectedRows, label).toContainEqual(
               expect.objectContaining({
@@ -498,7 +713,25 @@ it("sums the unfiltered overview in SQL exactly like per-session rows", async ()
           }
         }
       }
+      const { agentScope: _agentScope, ...agentRequest } = request;
+      for (const order of [
+        { sort: "tokens", offset: 7 },
+        { sort: "recent", sortDirection: "asc", offset: 3 },
+        { sort: "cost", offset: 2, selectedSessions: ["agent:main:dashboard:summed-main-13"] },
+      ]) {
+        for (const groupBy of ["family", "instance"]) {
+          const params = { ...agentRequest, agentId: "main", groupBy, ...order };
+          const label = JSON.stringify(params);
+          const summed = await readUsage(params);
+          expect(summed.sessions.length, label).toBeGreaterThan(0);
+          expect(comparable(summed), label).toEqual(comparable(await perSession(params)));
+        }
+      }
       const families = await readUsage({ ...request, groupBy: "family" });
+      expect(families.sessions.filter((row) => row.hasContextWeight).length).toBeGreaterThan(0);
+      expect(families.sessions).toContainEqual(
+        expect.objectContaining({ chatType: "group", modelOverride: "override-model" }),
+      );
       expect(families.aggregates.tools.tools).toEqual([
         { name: "exec", count: 4 },
         { name: "read", count: 4 },
@@ -677,6 +910,13 @@ it.each([false, true])(
           await refresh();
           const before = (await readUsage(request)).totals;
           expect(before.totalTokens).toBe(123);
+          const profile = await readUsage({
+            ...request,
+            creatorKey: JSON.stringify(["profile", ada.id]),
+            projection: "activity",
+          });
+          expect(profile).not.toHaveProperty("sessions");
+          expect(creatorTokens(profile)).toEqual({ [ada.id]: 103 });
           expect(before.totalCost).toBeCloseTo(0.03, 9);
           expect(await readCost()).toBe(123);
           if (withFiles) {
@@ -1077,6 +1317,21 @@ it("sums an operator's view in SQL by the session filter's rule, deleted session
                 comparable(await perSession(params, client)),
               );
               expect(summed.creatorOptions?.length, boundary.name).toBeGreaterThan(0);
+              if (groupBy === "instance" && range === "7d") {
+                const creatorKey = JSON.stringify(["profile", bob.id]);
+                const profile = { ...params, projection: "activity", creatorKey };
+                const expectedCreator = summed.aggregates.byCreator?.filter(
+                  (row) => row.key === creatorKey,
+                );
+                for (const read of [summedRead, perSession]) {
+                  const result = await read(profile, client);
+                  expect(settled(result.aggregates), boundary.name).toEqual(
+                    settled({ byCreator: expectedCreator }),
+                  );
+                  expect(result).not.toHaveProperty("sessions");
+                  expect(result).not.toHaveProperty("creatorOptions");
+                }
+              }
               for (const { key: creatorKey } of summed.creatorOptions ?? []) {
                 const picked = { ...params, creatorKey };
                 expect(comparable(await summedRead(picked, client)), boundary.name).toEqual(

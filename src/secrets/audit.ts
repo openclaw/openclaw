@@ -48,7 +48,8 @@ import {
 } from "./resolve.js";
 import { isExpectedResolvedSecretValue } from "./secret-value.js";
 import { isNonEmptyString, isRecord, parseEnvValue } from "./shared.js";
-import { listAgentModelsJsonPaths, listSecretsDotEnvPaths } from "./storage-scan.js";
+import { listSecretsDotEnvPaths } from "./storage-paths.js";
+import { listAgentModelsJsonPaths } from "./storage-scan.js";
 import type { DiscoveredConfigSecretTarget } from "./target-registry-types.js";
 import { discoverConfigSecretTargets } from "./target-registry.js";
 
