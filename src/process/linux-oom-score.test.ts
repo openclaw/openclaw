@@ -6,6 +6,7 @@ import path from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import {
+  OOM_SCORE_WRAP_SCRIPT as wrapScript,
   resolveOomScoreWrappedCommand,
   spawnWithInheritedOomScore,
 } from "./linux-oom-score-spawn.js";
@@ -16,7 +17,6 @@ import {
   type OomScoreAdjustedSpawn,
 } from "./linux-oom-score.js";
 
-const wrapScript = 'echo 1000 > /proc/self/oom_score_adj 2>/dev/null; exec "$0" "$@"';
 const carrierPrefix = "OC_INTERNAL_OOM_EXEC_";
 const linux = { platform: "linux", env: {}, shellAvailable: () => true } as const;
 const bashAvailable = fs.existsSync("/bin/bash");
@@ -56,6 +56,22 @@ it.each([
 ])("rejects unrelated/incomplete wrapper ($command, $args)", ({ command, args }) => {
   expect(resolveOomScoreWrappedCommand(command, args)).toBeUndefined();
 });
+
+it.runIf(process.platform !== "win32").each(policies)(
+  "keeps the child's stderr intact when the OOM score file cannot be opened",
+  (prepare) => {
+    const prepared = prepare("/bin/sh", ["-c", "printf out; printf err >&2; exit 7"], {
+      ...linux,
+      env: { OPENCLAW_CHILD_OOM_SCORE_ADJ: "1" },
+    });
+    expect(prepared.args[1]).toContain("/proc/self/oom_score_adj");
+    prepared.args[1] = prepared.args[1]!.replace(
+      "/proc/self/oom_score_adj",
+      "/dev/null/oom_score_adj",
+    );
+    expect(spawnPrepared(prepared)).toMatchObject({ status: 7, stdout: "out", stderr: "err" });
+  },
+);
 
 it("adjusts a distinct child argv0 without a shell", () => {
   const argv0 = "/opt/shims/claude";
