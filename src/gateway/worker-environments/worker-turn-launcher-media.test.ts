@@ -1,7 +1,11 @@
 import fs from "node:fs/promises";
 import path from "node:path";
-import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { createSolidPngBuffer } from "../../../test/helpers/image-fixtures.js";
+import {
+  installSessionPlacementAdmissionProvider,
+  withSessionPlacementTurnAdmission,
+} from "../../agents/session-placement-admission.js";
 import {
   claimAgentRunDelegatedAuthority,
   releaseAgentRunDelegatedAuthority,
@@ -11,7 +15,10 @@ import { MediaReferenceError } from "../../media/inbound-media-uri.js";
 import { readPersistedMediaFacts } from "../../media/media-facts.js";
 import { saveMediaBuffer } from "../../media/store.js";
 import { waitForSessionRunEnd } from "../../sessions/session-controller.native-runtime.js";
-import type { UserTurnInput } from "../../sessions/user-turn-input.types.js";
+import type {
+  PersistedUserTurnMessage,
+  UserTurnInput,
+} from "../../sessions/user-turn-input.types.js";
 import { createUserTurnTranscriptRecorder } from "../../sessions/user-turn-transcript.js";
 import { closeStateDatabaseForTest } from "../../test-utils/database-cleanup.js";
 import { projectWorkerSessionTurnClaim } from "./placement-record.js";
@@ -90,8 +97,13 @@ async function harness() {
       destroy: async () => environment,
     }),
   });
-  const observed: Array<{ prompt: string; transcriptPrompt?: string; files: Map<string, Buffer> }> =
-    [];
+  onTestFinished(installSessionPlacementAdmissionProvider(provider));
+  const observed: Array<{
+    prompt: string;
+    transcriptPrompt?: string;
+    files: Map<string, Buffer>;
+    transcriptMessage?: PersistedUserTurnMessage;
+  }> = [];
   const readStaged = async (prompt: string) => {
     const files = new Map<string, Buffer>();
     const match = /"(openclaw-inbound-[^"/]+)\/"/u.exec(prompt);
@@ -106,16 +118,21 @@ async function harness() {
   };
   const execute = async (input: Parameters<typeof provider.executeTurn>[1]) => {
     const runLocal = vi.fn(async () => {
+      const transcriptMessage = await input.userTurnTranscriptRecorder?.resolveMessage();
       observed.push({
         prompt: input.prompt,
         transcriptPrompt: input.transcriptPrompt,
         files: await readStaged(input.prompt),
+        ...(transcriptMessage ? { transcriptMessage } : {}),
       });
       return { payloads: [{ text: "attachments received" }], meta: { durationMs: 1 } };
     });
     try {
+      if (!input.admittedRunContext && input.preparedRunAdmission) {
+        input.admittedRunContext = await input.preparedRunAdmission.admit("embedded");
+      }
       return {
-        result: await provider.executeTurn(runIdentity(input.runId), input, runLocal),
+        result: await withSessionPlacementTurnAdmission(runIdentity(input.runId), input, runLocal),
         runLocal,
       };
     } catch (error) {
@@ -196,10 +213,16 @@ describe("remote-exec turn media boundary", () => {
     });
 
     await waitForSessionRunEnd(SESSION_ID, null);
-    const userMessages = await users();
-    expect(userMessages).toHaveLength(2);
-    expect(readPersistedMediaFacts(userMessages[0]!)).toMatchObject(media);
-    expect(JSON.stringify(userMessages)).not.toContain("openclaw-inbound-");
+    expect(await users()).toEqual([]);
+    const runnerMessages = rig.observed.slice(0, 2).map(({ transcriptMessage }) => {
+      expect(transcriptMessage).toBeDefined();
+      return transcriptMessage!;
+    });
+    expect(readPersistedMediaFacts(runnerMessages[0]!)).toMatchObject(media);
+    expect(readPersistedMediaFacts(runnerMessages[1]!)).toMatchObject([
+      ref(followup, "text/plain"),
+    ]);
+    expect(JSON.stringify(runnerMessages)).not.toContain("openclaw-inbound-");
     await expect(fs.readFile(image.path)).resolves.toEqual(png);
     expect(placements.get(SESSION_ID)).toMatchObject({ state: "active", turnClaim: null });
     for (const input of [first, second, plain]) {
@@ -246,10 +269,8 @@ describe("remote-exec turn media boundary", () => {
       const controller = new AbortController();
       const saved = await save(Buffer.from("document"), "text/plain", "document.txt");
       let closedAtBoundary: boolean | undefined;
-      rig.intercept.mockImplementation(async (command) => {
-        if (attachmentOperation(command) !== "write" || closedAtBoundary !== undefined) {
-          return;
-        }
+      let closureError: unknown;
+      const close = async () => {
         if (closure === "caller") {
           controller.abort(new Error("caller cancelled"));
         } else if (closure === "admission") {
@@ -263,12 +284,23 @@ describe("remote-exec turn media boundary", () => {
         } else if (closure === "lifecycle") {
           rotateAgentRunRegistryLifecycleGeneration();
         } else {
-          const placement = placements.get(SESSION_ID);
+          const placement = await placements.getAsync(SESSION_ID);
           const claim = placement && projectWorkerSessionTurnClaim(placement);
           if (!claim) {
             throw new Error("missing active claim");
           }
           await placements.releaseTurn(claim);
+        }
+      };
+      rig.intercept.mockImplementation(async (command) => {
+        if (attachmentOperation(command) !== "write" || closedAtBoundary !== undefined) {
+          return;
+        }
+        try {
+          await close();
+        } catch (error) {
+          closureError = error;
+          throw error;
         }
         let closed = false;
         try {
@@ -300,6 +332,7 @@ describe("remote-exec turn media boundary", () => {
         }
         input.preparedRunAdmission.close();
       }
+      expect(closureError).toBeUndefined();
       expect(closedAtBoundary).toBe(closure !== "unrelated");
       expect(
         rig.intercept.mock.calls.filter(([command]) => attachmentOperation(command) === "write"),
