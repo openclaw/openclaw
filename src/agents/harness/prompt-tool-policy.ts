@@ -4,7 +4,11 @@ import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { rememberBoundedKey } from "../../infra/dedupe.js";
 import { logWarn } from "../../logger.js";
 import type { PluginHookToolRoute } from "../../plugins/hook-agent-context.types.js";
-import { buildPluginToolMetadataKey, getPluginToolMeta } from "../../plugins/tool-metadata.js";
+import {
+  buildPluginToolMetadataKey,
+  classifyAgentToolSource,
+  getPluginToolMeta,
+} from "../../plugins/tool-metadata.js";
 import {
   finalizeAgentToolAvailability,
   isAgentToolExecutionAvailable,
@@ -159,7 +163,7 @@ function filterTools<T extends NamedTool>(
     : applyEmbeddedAttemptToolsAllow([...tools], toolsAllow, { toolMeta });
 }
 
-export function exactIdOnlyPromptNames(entries: readonly ToolSearchCatalogEntry[]): Set<string> {
+function exactIdOnlyPromptNames(entries: readonly ToolSearchCatalogEntry[]): Set<string> {
   const seen = new Set<string>();
   const exact = new Set<string>();
   for (const entry of entries) {
@@ -171,7 +175,7 @@ export function exactIdOnlyPromptNames(entries: readonly ToolSearchCatalogEntry[
   return exact;
 }
 
-export function canInvokePromptCatalog(
+function canInvokePromptCatalog(
   callableTools: readonly NamedTool[],
   codeMode: boolean,
   directDirectory: boolean,
@@ -181,6 +185,72 @@ export function canInvokePromptCatalog(
   }
   const route = codeMode ? CODE_MODE_EXEC_TOOL_NAME : TOOL_CALL_RAW_TOOL_NAME;
   return callableTools.some((tool) => normalizeToolPolicyName(tool.name) === route);
+}
+
+export function selectNativePromptRoutes(
+  tools: readonly NamedTool[],
+  catalogEntries: readonly ToolSearchCatalogEntry[] | undefined,
+  params: {
+    capabilityToolNames: Iterable<string>;
+    codeModeActive?: boolean;
+    toolSearchDirectoryEnabled: boolean;
+    deferredToolsDirectlyCallable?: boolean;
+  },
+) {
+  const directNative = new Set(
+    tools
+      .filter((tool) => classifyAgentToolSource(tool).source === "openclaw")
+      .map((tool) => tool.name),
+  );
+  const catalogReachable =
+    (!params.codeModeActive && !params.toolSearchDirectoryEnabled) ||
+    canInvokePromptCatalog(
+      tools,
+      params.codeModeActive === true,
+      params.deferredToolsDirectlyCallable === true,
+    );
+  const capabilities = new Set(params.capabilityToolNames);
+  if (!catalogReachable) {
+    for (const name of capabilities) {
+      if (!directNative.has(name)) {
+        capabilities.delete(name);
+      }
+    }
+  }
+  const exactDispatchIds = new Map<string, string>();
+  if (!params.codeModeActive && catalogEntries && catalogReachable) {
+    for (const name of exactIdOnlyPromptNames(catalogEntries)) {
+      if (!capabilities.has(name) || directNative.has(name)) {
+        continue;
+      }
+      if (directNative.has(TOOL_CALL_RAW_TOOL_NAME)) {
+        const native = catalogEntries.filter(
+          (entry) =>
+            entry.name === name &&
+            entry.source === "openclaw" &&
+            isAgentToolExecutionAvailable(entry.tool),
+        );
+        if (native.length === 1 && native[0]) {
+          exactDispatchIds.set(name, native[0].id);
+          continue;
+        }
+      }
+      capabilities.delete(name);
+    }
+  }
+  if (
+    params.codeModeActive &&
+    catalogEntries &&
+    !catalogEntries?.some(
+      (entry) =>
+        entry.source === "openclaw" &&
+        entry.name === "exec" &&
+        isAgentToolExecutionAvailable(entry.tool),
+    )
+  ) {
+    capabilities.delete("exec");
+  }
+  return { capabilities: [...capabilities].toSorted(), catalogReachable, exactDispatchIds };
 }
 
 export function createAgentHarnessPromptToolPolicy<T extends NamedTool>(params: {

@@ -68,7 +68,7 @@ export function classifyAgentToolSource(tool: object): {
   return { source: "openclaw", sourceName: pluginId || "core" };
 }
 
-export function copyPluginToolMeta(source: AnyAgentTool, target: AnyAgentTool): void {
+export function copyPluginToolMeta(source: AnyAgentTool, target: Pick<AnyAgentTool, "name">): void {
   const meta = pluginToolMeta.get(source);
   if (meta) {
     pluginToolMeta.set(target, meta);

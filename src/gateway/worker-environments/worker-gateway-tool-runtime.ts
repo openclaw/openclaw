@@ -27,6 +27,7 @@ import {
   applyEmbeddedAttemptToolsAllow,
   applyEmbeddedToolEntryCap,
 } from "../../agents/embedded-agent-runner/run/attempt-tool-construction-plan.js";
+import { selectNativePromptRoutes } from "../../agents/harness/prompt-tool-policy.js";
 import { createAgentHarnessToolSurfaceRuntimeCore } from "../../agents/harness/tool-surface-bridge.js";
 import { consumeMcpCodeModeGuestResult } from "../../agents/mcp-content.js";
 import { projectAgentToolDefinition } from "../../agents/prepared-tool-definition.js";
@@ -34,7 +35,12 @@ import { readToolExecutionRefusal } from "../../agents/tool-effect-receipt.js";
 import { toolPolicyNames } from "../../agents/tool-operation-identity.js";
 import { buildRunGrantedToolDirectory } from "../../agents/tool-search.js";
 import type { AnyAgentTool } from "../../agents/tools/common.js";
-import { getPluginToolMeta, setPluginToolMeta } from "../../plugins/tool-metadata.js";
+import {
+  classifyAgentToolSource,
+  copyPluginToolMeta,
+  getPluginToolMeta,
+  setPluginToolMeta,
+} from "../../plugins/tool-metadata.js";
 import type { WorkerConnectionIdentity } from "./connection-identity.js";
 import type {
   WorkerGatewayToolRuntime,
@@ -263,15 +269,37 @@ export function createWorkerGatewayToolRuntime(params: {
           const projected = runtime
             .compactTools(tools, { prepared: { preserveToolNames: [] } })
             .promptToolPolicy.apply();
+          const promptRoutes = selectNativePromptRoutes(
+            projected.tools.filter(isAgentToolExecutionAvailable),
+            runtime.toolSearchCatalogRef?.current?.entries,
+            {
+              capabilityToolNames: tools
+                .filter(
+                  (tool) =>
+                    isAgentToolExecutionAvailable(tool) &&
+                    classifyAgentToolSource(tool).source === "openclaw",
+                )
+                .map((tool) => tool.name),
+              codeModeActive: runtime.codeModeControlsEnabled,
+              toolSearchDirectoryEnabled: runtime.toolSearchControlsEnabled,
+            },
+          );
           modelTools = {
-            tools: projected.tools.map(({ name, description, parameters }) => ({
-              name,
-              description,
-              parameters,
-            })),
+            tools: projected.tools.map((tool) => {
+              const { name, description, parameters } = tool;
+              const schema = { name, description, parameters };
+              copyPluginToolMeta(tool, schema);
+              return isAgentToolExecutionAvailable(tool)
+                ? schema
+                : markAgentToolExecutionUnavailable(schema);
+            }),
+            promptRoutes,
             toolSchemaDirectoryPrompt: projected.toolSchemaDirectoryPrompt,
             runGrantedToolDirectory: projected.toolSchemaDirectoryPrompt
-              ? buildRunGrantedToolDirectory(runtime.toolSearchCatalogRef)
+              ? buildRunGrantedToolDirectory(
+                  runtime.toolSearchCatalogRef,
+                  new Set(promptRoutes.capabilities),
+                )
               : undefined,
           };
         } finally {

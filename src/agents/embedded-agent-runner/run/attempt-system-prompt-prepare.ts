@@ -7,7 +7,6 @@ import {
   resolveProviderSystemPromptContribution,
   transformProviderSystemPrompt,
 } from "../../../plugins/provider-runtime.js";
-import { classifyAgentToolSource } from "../../../plugins/tool-metadata.js";
 import { getReplyOperationSessionReader } from "../../../sessions/session-controller.session-reader.js";
 import { settleCurrentReadPreparations } from "../../../shared/current-read-authority.js";
 import { joinPresentTextSegments } from "../../../shared/text/join-segments.js";
@@ -26,10 +25,7 @@ import {
 } from "../../bootstrap-budget.js";
 import { buildCodeModeCatalogPrompt } from "../../code-mode.js";
 import { resolveOpenClawReferencePaths } from "../../docs-path.js";
-import {
-  canInvokePromptCatalog,
-  exactIdOnlyPromptNames,
-} from "../../harness/prompt-tool-policy.js";
+import { selectNativePromptRoutes } from "../../harness/prompt-tool-policy.js";
 import {
   buildCurrentTurnInstructions,
   splitExtraSystemPrompt,
@@ -46,7 +42,7 @@ import type { buildConfiguredAgentSystemPrompt } from "../../system-prompt-confi
 import { buildSystemPromptReport } from "../../system-prompt-report.js";
 import { toolPolicyRestrictsTools } from "../../tool-policy.js";
 import { NO_RUN_GRANTED_TOOLS } from "../../tool-search-directory.js";
-import { TOOL_CALL_RAW_TOOL_NAME, type ToolSearchConfig } from "../../tool-search-protocol.js";
+import type { ToolSearchConfig } from "../../tool-search-protocol.js";
 import type { ToolSearchCatalogRef } from "../../tool-search.js";
 import { buildRunGrantedToolDirectory, buildToolSchemaDirectoryPrompt } from "../../tool-search.js";
 import type { ToolUsageRankingSnapshot } from "../../tool-usage-ranking.js";
@@ -99,6 +95,7 @@ export async function prepareEmbeddedAttemptSystemPrompt(params: {
   referencePaths?: Awaited<ReturnType<typeof resolveOpenClawReferencePaths>>;
   remoteWorkspace?: boolean;
   workerPlacement?: boolean;
+  projectedPromptRoutes?: () => ReturnType<typeof selectNativePromptRoutes> | undefined;
   toolSchemaDirectoryPrompt?: () => string | undefined;
   runGrantedToolDirectory?: () => string | undefined;
   bootstrap: PreparedBootstrap;
@@ -306,67 +303,10 @@ export async function prepareEmbeddedAttemptSystemPrompt(params: {
     const tools = effectiveTools.filter(
       (tool) => (!allowed || allowed.has(tool.name)) && isAgentToolExecutionAvailable(tool),
     );
-    const directNative = new Set(
-      tools
-        .filter((tool) => classifyAgentToolSource(tool).source === "openclaw")
-        .map((tool) => tool.name),
-    );
     const catalogEntries = params.toolSearchCatalogRef?.current?.entries;
-    const catalogReachable =
-      (!params.codeModeActive && !params.toolSearchDirectoryEnabled) ||
-      canInvokePromptCatalog(
-        tools,
-        params.codeModeActive === true,
-        params.deferredToolsDirectlyCallable === true,
-      );
-    const capabilities = new Set(params.capabilityToolNames);
-    if (!catalogReachable) {
-      for (const name of capabilities) {
-        if (!directNative.has(name)) {
-          capabilities.delete(name);
-        }
-      }
-    }
-    const exactDispatchIds = new Map<string, string>();
-    if (!params.codeModeActive && catalogEntries && catalogReachable) {
-      for (const name of exactIdOnlyPromptNames(catalogEntries)) {
-        if (!capabilities.has(name) || directNative.has(name)) {
-          continue;
-        }
-        if (directNative.has(TOOL_CALL_RAW_TOOL_NAME)) {
-          const native = catalogEntries.filter(
-            (entry) =>
-              entry.name === name &&
-              entry.source === "openclaw" &&
-              isAgentToolExecutionAvailable(entry.tool),
-          );
-          if (native.length === 1 && native[0]) {
-            exactDispatchIds.set(name, native[0].id);
-            continue;
-          }
-        }
-        capabilities.delete(name);
-      }
-    }
-    if (
-      params.codeModeActive &&
-      params.toolSearchCatalogRef &&
-      !catalogEntries?.some(
-        (entry) =>
-          entry.source === "openclaw" &&
-          entry.name === "exec" &&
-          isAgentToolExecutionAvailable(entry.tool),
-      )
-    ) {
-      capabilities.delete("exec");
-    }
-    return {
-      tools,
-      capabilities: [...capabilities].toSorted(),
-      catalogEntries,
-      catalogReachable,
-      exactDispatchIds,
-    };
+    const routes =
+      params.projectedPromptRoutes?.() ?? selectNativePromptRoutes(tools, catalogEntries, params);
+    return { tools, catalogEntries, ...routes };
   };
   const initialInputs = selectPromptTools(params.effectiveTools);
   const { capabilities: initialCapabilities, tools: initialPromptTools } = initialInputs;

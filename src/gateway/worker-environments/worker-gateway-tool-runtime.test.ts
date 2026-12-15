@@ -32,6 +32,7 @@ import {
 } from "../../agents/code-mode.test-support.js";
 import { projectMcpCallToolResult } from "../../agents/mcp-content.js";
 import { stringEnum } from "../../agents/schema/string-enum.js";
+import { buildConfiguredAgentSystemPrompt } from "../../agents/system-prompt-config.js";
 import { bindToolPolicyNames } from "../../agents/tool-operation-identity.js";
 import { isToolOperationAdmitted } from "../../agents/tool-operation-scope.js";
 import { createToolSurfacePresentationForTest } from "../../agents/tool-surface-plan.test-support.js";
@@ -410,6 +411,50 @@ it.each(["legacy worker", "oversized guest result"])(
     expect(result.content).toContainEqual({ type: "text", text: "created item 42" });
     expect(result).not.toHaveProperty("mcpGuestResult");
     expect(execute).toHaveBeenCalledTimes(1);
+  },
+);
+
+it.each([false, true])(
+  "keeps exact native skill dispatch in worker prompts (direct MCP: %s)",
+  async (directMcp) => {
+    const foreign = tool("skills_read");
+    setPluginToolMeta(foreign, {
+      pluginId: "bundle-mcp",
+      optional: false,
+      mcp: {
+        serverName: "remote",
+        safeServerName: "remote",
+        toolName: "lookup",
+        operation: "tool",
+      },
+    });
+    const { runtime } = fixture([], async () => ({
+      tools: [tool("skills_read"), tool("skills_search"), foreign],
+      policy,
+      presentation: createToolSurfacePresentationForTest({
+        tools: {
+          codeMode: false,
+          toolSearch: {
+            enabled: true,
+            mode: "tools",
+            ...(directMcp ? { include: [{ source: "openclaw" as const }] } : {}),
+          },
+        },
+      }),
+    }));
+    const render = async () => {
+      const projection = await runtime.getPromptProjection(identity);
+      return buildConfiguredAgentSystemPrompt({
+        workspaceDir: "/workspace",
+        workerPlacement: true,
+        tools: projection.tools,
+        capabilityToolNames: projection.promptRoutes?.capabilities,
+        exactDispatchIds: projection.promptRoutes?.exactDispatchIds,
+      });
+    };
+    expect(await render()).toContain('"id":"openclaw:core:skills_read"');
+    runtime.applyPromptToolsAllow(["skills_search"]);
+    expect(await render()).not.toContain('"id":"openclaw:core:skills_read"');
   },
 );
 
