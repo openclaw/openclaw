@@ -211,6 +211,105 @@ it("gates inventory on current hello, propagates failures, and retires removed n
   }
 });
 
+it("keeps admitted plugin invokes on their runtime and settles requests after shutdown", async () => {
+  const command = "fixture.plugin";
+  const operator = new GatewayClient({});
+  transport.clients.at(-1)!.request.mockResolvedValue({
+    nodes: [
+      {
+        nodeId: "paired-fixture-node",
+        commands: [command],
+        approvalState: "approved",
+        connected: true,
+        paired: true,
+        sessionHost: true,
+      },
+    ],
+  });
+  const runtime = () => ({
+    invoke: vi.fn(async () => {}),
+    handleInput: vi.fn(),
+    cancel: vi.fn(),
+    setLocalMcpAllowed: vi.fn(),
+    cancelAll: vi.fn(async () => {}),
+    tryPauseForUpdate: vi.fn(async () => true),
+    resumeAfterUpdate: vi.fn(),
+    updateGatewayConnection: vi.fn(),
+    close: vi.fn(async () => {}),
+  });
+  const first = runtime();
+  const replacement = runtime();
+  const entered = createDeferred();
+  const resume = createDeferred();
+  const afterInvoke = vi.fn(async () => {});
+  const host = await createPairedNodeWorkerHost({
+    gateway: {
+      wsUrl: "ws://fixture.invalid",
+      token: "fixture-token",
+      runtimeEnv: { OPENCLAW_STATE_DIR: "gateway-fixture-state" },
+    },
+    operator,
+    root: tempDirs.make("openclaw-paired-node-dispatch-"),
+    pluginRuntime: {
+      manifest: { caps: ["fixture"], commands: [command] },
+      workerHostingEnabled: false,
+      preparedWorkspacesEnabled: false,
+      nativeInferenceEnabled: false,
+      initialInventory: { skills: null, pluginTools: [] },
+      start: vi.fn(() => replacement).mockReturnValueOnce(first),
+    },
+    beforeInvoke: async (frame) => {
+      if (frame.id === "admitted") {
+        entered.resolve();
+        await resume.promise;
+      }
+    },
+    afterInvoke,
+  });
+  onTestFinished(() => host.stop());
+  const client = transport.clients.at(-1)!;
+  const invoke = (id: string) => ({ id, nodeId: "paired-fixture-node", command });
+  client.options.onEvent?.({
+    type: "event",
+    event: "node.invoke.request",
+    payload: invoke("admitted"),
+  });
+  await entered.promise;
+  await host.stopPluginCommands();
+  resume.resolve();
+  await host.waitForInvokes();
+  expect(first.invoke).toHaveBeenCalledExactlyOnceWith(invoke("admitted"));
+
+  client.request.mockClear();
+  client.options.onEvent?.({
+    type: "event",
+    event: "node.invoke.request",
+    payload: invoke("unavailable"),
+  });
+  await host.waitForInvokes();
+  expect(client.request).toHaveBeenCalledExactlyOnceWith("node.invoke.result", {
+    id: "unavailable",
+    nodeId: "paired-fixture-node",
+    ok: false,
+    error: { code: "UNAVAILABLE", message: "paired worker plugin runtime is unavailable" },
+  });
+  expect(host.invokeErrors).toEqual([
+    expect.objectContaining({ message: "paired worker plugin runtime is unavailable" }),
+  ]);
+  expect(afterInvoke).toHaveBeenCalledTimes(1);
+
+  await host.connect();
+  transport.clients.at(-1)!.options.onEvent?.({
+    type: "event",
+    event: "node.invoke.request",
+    payload: invoke("recovered"),
+  });
+  await host.waitForInvokes();
+  expect(replacement.invoke).toHaveBeenCalledExactlyOnceWith(invoke("recovered"));
+  expect(first.invoke).toHaveBeenCalledTimes(1);
+  expect(afterInvoke).toHaveBeenCalledTimes(2);
+});
+
 it.each(["keyless", "keyed"] as const)("refreshes waits on %s notices", async (notice) => {
   const { outcomes, client, observe, changed, onEvent } = settlementFixture();
   const keys = ["agent:qa:workspace-a", "agent:qa:workspace-b"];

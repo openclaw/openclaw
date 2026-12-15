@@ -30,6 +30,7 @@ import {
   NODE_WORKSPACE_GIT_INSPECTION_VERSION,
   NODE_WORKSPACE_RESULT_VERSION,
 } from "../../../../src/infra/node-runner-inventory.js";
+import { createNodeInvokeResponder } from "../../../../src/node-host/client.js";
 import {
   coerceNodeInvokeInputPayload,
   coerceNodeInvokeCancelPayload,
@@ -579,20 +580,26 @@ export async function createPairedNodeWorkerHost(
     options.onInvoke?.(frame);
     const task = Promise.resolve()
       .then(async () => await options.beforeInvoke?.(frame, host))
-      .then(
-        async () =>
-          await (options.pluginRuntime?.manifest.commands.includes(frame.command)
-            ? receiverRuntime?.invoke(frame)
-            : handleInvoke(frame, receiver, { current: async () => [] }, undefined, {
-                workerBundleInstaller: bundleInstaller,
-                workerSupervisor: supervisor,
-                workerWorkspace: workspace,
-                gatewayUrl:
-                  frame.command === NODE_WORKER_SUPERVISOR_LAUNCH_COMMAND
-                    ? (options.workerGatewayUrl ?? options.gateway.wsUrl)
-                    : (options.workspaceGatewayUrl?.(frame) ?? options.gateway.wsUrl),
-              })),
-      )
+      .then(async () => {
+        if (options.pluginRuntime?.manifest.commands.includes(frame.command)) {
+          if (!receiverRuntime) {
+            const error = new Error("paired worker plugin runtime is unavailable");
+            await createNodeInvokeResponder(receiver, frame).error("UNAVAILABLE", error.message);
+            throw error;
+          }
+          await receiverRuntime.invoke(frame);
+          return;
+        }
+        await handleInvoke(frame, receiver, { current: async () => [] }, undefined, {
+          workerBundleInstaller: bundleInstaller,
+          workerSupervisor: supervisor,
+          workerWorkspace: workspace,
+          gatewayUrl:
+            frame.command === NODE_WORKER_SUPERVISOR_LAUNCH_COMMAND
+              ? (options.workerGatewayUrl ?? options.gateway.wsUrl)
+              : (options.workspaceGatewayUrl?.(frame) ?? options.gateway.wsUrl),
+        });
+      })
       .then(async () => await options.afterInvoke?.(frame, host))
       .catch((error: unknown) => {
         invokeErrors.push(error);

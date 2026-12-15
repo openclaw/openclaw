@@ -585,7 +585,7 @@ export class ExtensionRelayBridge {
               identities.set(tab, targetId);
             });
           } catch (error) {
-            skipped.set(tab, classifyPageRefusal(error, url));
+            skipped.set(tab, classifyPageRefusal(error, url, tabId));
           }
         }),
       );
