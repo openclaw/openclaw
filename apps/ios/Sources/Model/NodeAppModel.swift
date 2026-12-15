@@ -1660,7 +1660,6 @@ final class NodeAppModel {
             }
             self.gatewayHealthMonitor.stop()
             self.backgroundedAt = Date()
-            if case .probe = self.pendingForegroundRecovery?.step { self.pendingForegroundRecovery = nil }
             self.beginBackgroundConnectionGracePeriod()
             if self.voiceNoteRecorder.isRecording || self.voiceNoteRecorder.isRequestingPermission {
                 // Cancel first: releasing the voice-note suppression reason can

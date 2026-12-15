@@ -764,6 +764,13 @@ final class ChatSendHydrationTests: XCTestCase {
         await fixture.armHealth()
         app.setScenePhase(.active)
         await fixture.waitForHeldHealth()
+        app.setScenePhase(.inactive)
+        app.setScenePhase(.background)
+        try await fixture.releaseHealth()
+
+        await fixture.armHealth()
+        app.setScenePhase(.active)
+        await fixture.waitForHeldHealth()
         let monitor = expectation(description: "An unhealthy foreground reply starts the monitor without a retry wait")
         try await fixture.releaseHealth(ok: false, nextHealth: monitor)
         await self.fulfillment(of: [monitor], timeout: 3)
