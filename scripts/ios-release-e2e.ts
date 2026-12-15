@@ -73,13 +73,15 @@ type Diagnostic = {
   context: string[];
 };
 
-function summarizeUnclassifiedBuildFailure(output: string): string[] {
+export function summarizeXcodeFailure(output: string): string[] {
   const lines = output
     .replace(/\u001b\[[0-?]*[ -/]*[@-~]/gu, "")
     .split(/\r?\n/u)
     .map((line) => line.trim())
     .filter(Boolean);
-  const errors = lines.filter((line) => /error:|fatal:|failed|could not|unable/iu.test(line));
+  const errors = lines.filter((line) =>
+    /error:|fatal:|failed|recorded an issue|could not|unable/iu.test(line),
+  );
   return [
     ...new Set(
       (errors.length ? errors : lines).slice(-8).map((line) =>
@@ -130,7 +132,7 @@ export class OperationError extends Error {
         ...[...new Set(locations)].slice(0, 8).map((location) => `swift-location:${location}`),
       );
       if (code === "exit" && this.diagnostic.context.length === 0) {
-        this.diagnostic.context.push(...summarizeUnclassifiedBuildFailure(output));
+        this.diagnostic.context.push(...summarizeXcodeFailure(output));
         if (this.diagnostic.context.length === 0)
           this.diagnostic.context.push("xcode-output-empty");
       }

@@ -17,6 +17,7 @@ import {
   MODEL_REF,
   OperationError,
   operationError,
+  summarizeXcodeFailure,
   testRunnerEnv,
   type Mode,
   type Operation,
@@ -31,8 +32,12 @@ import {
   summarizeIOSBuildTiming,
 } from "./ios-release-e2e-diagnostics.js";
 import { prepareIOSReleaseGateway } from "./ios-release-gateway.js";
-import { IOS_SIMULATOR_CAPABILITY_SUITE } from "./ios-simulator-capabilities.js";
+import {
+  IOS_SIMULATOR_CAPABILITY_SUITE,
+  IOS_SIMULATOR_CAPABILITY_TESTS,
+} from "./ios-simulator-capabilities.js";
 import { waitForIOSSimulatorHeadroom } from "./ios-simulator-headroom.js";
+import { summarizeTestResultShape } from "./ios-test-results.mjs";
 import { hasUnjoinedWork, runManagedCommand } from "./managed-child-process.mjs";
 
 const DEVICE_TYPE = "com.apple.CoreSimulator.SimDeviceType.iPhone-17-Pro";
@@ -221,6 +226,9 @@ export async function createNativeDependencies(options: {
       const context = (await failureContext) ?? [];
       if (code !== 0) {
         const failure = new OperationError(operation, "exit", code, `${stderr}\n${stdout}`);
+        if (options.capabilitySuite && operation === "native-test") {
+          failure.diagnostic.context.push(...summarizeXcodeFailure(`${stderr}\n${stdout}`));
+        }
         failure.diagnostic.context.push(...context);
         throw failure;
       }
@@ -965,45 +973,61 @@ export async function createNativeDependencies(options: {
               currentTest = "capabilities";
               requireLiveFixture();
               const resultBundle = path.join(root, `trial-${index}-capabilities.xcresult`);
-              await command(
-                "native-test",
-                "xcodebuild",
-                [
-                  "-xctestrun",
-                  xctestrunPath,
-                  "-parallel-testing-enabled",
-                  "NO",
-                  "-destination",
-                  `platform=iOS Simulator,id=${udid}`,
-                  "-resultBundlePath",
-                  resultBundle,
-                  "-collect-test-diagnostics",
-                  "never",
-                  `-only-testing:${IOS_SIMULATOR_CAPABILITY_SUITE}`,
-                  "test-without-building",
-                ],
-                {
-                  cwd: clientRoot,
-                  env: {
-                    TEST_RUNNER_OPENCLAW_SIMULATOR_FIDELITY: "1",
-                    TEST_RUNNER_OPENCLAW_FIDELITY_LOOPBACK_URL: mockHealthUrl,
+              const readResults = async () =>
+                JSON.parse(
+                  await command("test-results", "xcrun", [
+                    "xcresulttool",
+                    "get",
+                    "test-results",
+                    "tests",
+                    "--path",
+                    resultBundle,
+                    "--compact",
+                  ]),
+                );
+              try {
+                await command(
+                  "native-test",
+                  "xcodebuild",
+                  [
+                    "-xctestrun",
+                    xctestrunPath,
+                    "-parallel-testing-enabled",
+                    "NO",
+                    "-destination",
+                    `platform=iOS Simulator,id=${udid}`,
+                    "-resultBundlePath",
+                    resultBundle,
+                    "-collect-test-diagnostics",
+                    "never",
+                    `-only-testing:${IOS_SIMULATOR_CAPABILITY_SUITE}`,
+                    "test-without-building",
+                  ],
+                  {
+                    cwd: clientRoot,
+                    env: {
+                      TEST_RUNNER_OPENCLAW_SIMULATOR_FIDELITY: "1",
+                      TEST_RUNNER_OPENCLAW_FIDELITY_LOOPBACK_URL: mockHealthUrl,
+                    },
+                    timeoutMs: 600_000,
+                    signal: fixtureSignal,
                   },
-                  timeoutMs: 600_000,
-                  signal: fixtureSignal,
-                },
-              );
+                );
+              } catch (error) {
+                if (error instanceof OperationError && error.diagnostic.code === "exit") {
+                  try {
+                    fixtureEvidence.capabilityResults = summarizeTestResultShape(
+                      await readResults(),
+                      IOS_SIMULATOR_CAPABILITY_TESTS,
+                    );
+                  } catch {
+                    fixtureEvidence.capabilityResultsUnavailable = true;
+                  }
+                }
+                throw error;
+              }
               requireLiveFixture();
-              return JSON.parse(
-                await command("test-results", "xcrun", [
-                  "xcresulttool",
-                  "get",
-                  "test-results",
-                  "tests",
-                  "--path",
-                  resultBundle,
-                  "--compact",
-                ]),
-              );
+              return readResults();
             },
             async test(test) {
               currentTest = test === IOS_RELEASE_TESTS[0] ? "live-chat" : "reader";

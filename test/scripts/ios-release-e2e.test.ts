@@ -1106,6 +1106,8 @@ it.each([
   "cancel-during-headroom",
   "capability-headroom-timeout",
   "capability-headroom-timeout-simslim",
+  "capability-test-failure",
+  "capability-test-results-failure",
   "gateway-start-failure",
   "setup-status-timeout",
   "setup-status-failure",
@@ -1595,6 +1597,13 @@ it.each([
         throw new Error("native test selection missing");
       }
       selectedTest = testArgument.slice("-only-testing:".length);
+      if (scenario.startsWith("capability-test-")) {
+        stdout.write(
+          "SimulatorCapabilityFidelityTests.swift:15: Expectation failed: synthetic check\n",
+        );
+        stderr.write("fatal: Authorization: Bearer private-native-token\n");
+        return 65;
+      }
       const reader = selectedTest === IOS_RELEASE_TESTS[1];
       lifecycle.push(reader ? "reader-test" : "live-test");
       if (!reader && scenario !== "test-exit") {
@@ -1760,6 +1769,9 @@ it.each([
       );
       stdout.write(appContainer);
     } else if (args.includes("xcresulttool")) {
+      if (scenario === "capability-test-results-failure") {
+        throw new Error("private result read failure");
+      }
       stdout.write(JSON.stringify(result(selectedTest)));
     }
     return 0;
@@ -1920,6 +1932,25 @@ it.each([
         expect(
           commandsWith(arm === "stock" ? "bootstatus" : "scripts/ios-simulator-prepare.sh"),
         ).toHaveLength(1);
+        if (scenario.startsWith("capability-test-")) {
+          const failure = await resources.testCapabilities!().catch((error: unknown) => error);
+          expect(failure).toMatchObject({
+            diagnostic: {
+              operation: "native-test",
+              code: "exit",
+              exitCode: 65,
+              context: containing([expect.stringContaining("Expectation failed: synthetic check")]),
+            },
+          });
+          expect(JSON.stringify(failure)).not.toContain("private-native-token");
+          expect(commandsWith("xcresulttool")).toHaveLength(1);
+          expectFixtures(
+            proof,
+            scenario === "capability-test-results-failure"
+              ? { capabilityResultsUnavailable: true }
+              : { capabilityResults: matching({ results: ["Passed"] }) },
+          );
+        }
       } finally {
         await resources.cleanup();
       }
