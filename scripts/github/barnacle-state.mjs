@@ -1,9 +1,9 @@
-// Canonical GitHub facts and immutable identities shared by Barnacle decision owners.
 export const BARNACLE = new Map([
   [257215752, 2729701],
   [264559031, 2971289],
 ]);
 const CLAWSWEEPER = 274271284;
+const SECURITY_BOUNDARY = "merge-risk: 🚨 security-boundary";
 const PROTECTED = new Set([
   "maintainer",
   "pinned",
@@ -20,11 +20,10 @@ const PROTECTED = new Set([
   "clawsweeper:needs-security-review",
   "security-review-required",
   "security-sensitive-changed",
-  "merge-risk: 🚨 security-boundary",
+  SECURITY_BOUNDARY,
 ]);
 const ROLES = new Set(["admin", "maintain", "write"]);
 const ASSOCIATIONS = new Set(["OWNER", "MEMBER", "COLLABORATOR"]);
-// REST timeline names: https://docs.github.com/en/rest/using-the-rest-api/issue-event-types.
 const ACTIVITY_EVENTS = new Set([
   "renamed",
   "reopened",
@@ -81,11 +80,12 @@ export const verifiedComment = (comment, body, expectedAppId, existing = false) 
   (existing || comment.performed_via_github_app.id === expectedAppId);
 export const labelsOf = (pr) =>
   (pr.labels ?? []).map((label) => (typeof label === "string" ? label : label.name).toLowerCase());
-export function cheapProtection(pr) {
+export function cheapProtection(pr, policy = "response") {
   if (pr.state !== "open" || pr.merged || pr.locked) {
     return "closed-or-merged";
   }
-  if (labelsOf(pr).some((label) => PROTECTED.has(label))) {
+  const advisoryLabel = policy === "stale" && pr.head ? SECURITY_BOUNDARY : null;
+  if (labelsOf(pr).some((label) => label !== advisoryLabel && PROTECTED.has(label))) {
     return "protected-label";
   }
   if (!pr.head && labelsOf(pr).includes("enhancement")) {
@@ -97,8 +97,6 @@ export function cheapProtection(pr) {
   return null;
 }
 
-// updated_at includes our own writes and review bots. Compare the actual
-// admission facts; human content edits are separately verified by the snapshot.
 export function admissionKey(item) {
   return JSON.stringify([
     item.state,
@@ -150,7 +148,6 @@ export function securityProtection(comments, pr) {
     if (comment.user?.id !== CLAWSWEEPER || comment.performed_via_github_app?.id !== 3306130) {
       continue;
     }
-    // Human text is explanatory; only the review owner's exact-head markers are authority.
     for (const marker of comment.body.matchAll(
       /<!--\s*clawsweeper-(security|verdict|review-state):([a-z-]+)([\s\S]*?)-->/g,
     )) {
@@ -333,8 +330,6 @@ async function contentEdits(io, contents) {
     }
     protection = "incomplete-edit-history";
   };
-  // Bot comments need history even when REST timestamps match: a human can edit
-  // within the creation second. Human creation already covers that same instant.
   for (let offset = 0; offset < contents.length; offset += 25) {
     const batch = contents.slice(offset, offset + 25);
     if (batch.some((content) => !content.nodeId)) {

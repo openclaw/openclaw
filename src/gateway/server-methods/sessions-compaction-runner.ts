@@ -34,7 +34,6 @@ type GatewaySessionCompactionParams = {
   storePath: string;
 };
 
-/** Prepare eligibility and owner metadata without materializing a host transcript. */
 export async function prepareGatewaySessionCompaction(
   params: GatewaySessionCompactionParams,
 ): Promise<{
@@ -109,9 +108,7 @@ export async function prepareGatewaySessionCompaction(
         if (!preflight.compactable) {
           reason = preflight.reason;
         }
-      } catch {
-        // Malformed preparation reaches the normal execution error owner.
-      }
+      } catch {}
     }
     return { entry, preparedSession, reason };
   }
@@ -133,7 +130,6 @@ export async function prepareGatewaySessionCompaction(
         sessionTarget: prepared.sessionTarget,
         entry: runtimeEntry,
         primaryConversation,
-        source: prepared.source,
       }
     : undefined;
   return {
@@ -148,7 +144,6 @@ export async function runGatewaySessionCompaction(
   params: GatewaySessionCompactionParams,
   host: Parameters<typeof compactEmbeddedAgentSession>[1],
 ): Promise<Awaited<ReturnType<typeof compactEmbeddedAgentSession>>> {
-  // The lifecycle owner already selected and revalidated this exact current window.
   const transcriptTarget = {
     agentId: params.agentId,
     sessionId: params.sessionId,
@@ -159,7 +154,6 @@ export async function runGatewaySessionCompaction(
   if (!resolvedModel) {
     return { ok: false, compacted: false, reason: NO_MODEL_CONFIGURED_MESSAGE };
   }
-  // Capture the foreground window before a separate compaction.model is selected.
   const configuredWindow = floorPositiveFiniteNumber(
     resolveContextTokensForModel({
       cfg: params.cfg,
@@ -200,8 +194,6 @@ export async function runGatewaySessionCompaction(
       sessionFile: transcriptTarget.sessionKey,
       workspaceDir,
       config: params.cfg,
-      // Current delivery owns the account; origin can retain historical identity.
-      // Group session keys do not carry an account themselves.
       agentAccountId:
         params.entry.delivery?.kind === "external"
           ? params.entry.delivery.context?.accountId

@@ -15,7 +15,6 @@ import { parseTimeoutMsWithFallback } from "./parse-timeout.js";
 const MAX_NATIVE_HOOK_STDIN_BYTES = 1024 * 1024;
 const MAX_INEXACT_NUMBER_PATHS_LENGTH = 64 * 1024;
 
-/** User-facing flags for the native hook relay command. */
 export type NativeHookRelayCliOptions = Partial<
   Record<(typeof NATIVE_HOOK_RELAY_VALUE_FLAGS)[keyof typeof NATIVE_HOOK_RELAY_VALUE_FLAGS], string>
 >;
@@ -40,7 +39,6 @@ class NativeHookRelayDeadlineError extends Error {
   }
 }
 
-/** Parse and run the internal native relay directly from the process argument vector. */
 export async function runNativeHookRelayCliFromArgv(argv: string[]): Promise<number> {
   const relayIndex = argv.findIndex((arg, index) => arg === "relay" && argv[index - 1] === "hooks");
   if (relayIndex < 0) {
@@ -64,13 +62,6 @@ export async function runNativeHookRelayCliFromArgv(argv: string[]): Promise<num
   return await runNativeHookRelayCli(opts);
 }
 
-/**
- * Run one native hook relay invocation from stdin JSON to stdout/stderr response streams.
- *
- * Codex starts its hook timeout before spawning this process and treats a hook it
- * kills as non-blocking. The deadline therefore counts from process start
- * (`performance.now()` origin), so slow startup still leaves time to refuse.
- */
 export async function runNativeHookRelayCli(opts: NativeHookRelayCliOptions): Promise<number> {
   const { stdin, stdout, stderr } = process;
   const provider = readRequiredOption(opts.provider, "provider");
@@ -127,7 +118,6 @@ export async function runNativeHookRelayCli(opts: NativeHookRelayCliOptions): Pr
     try {
       const remoteCredential = opts.remoteCredential;
       if (remoteCredential) {
-        // Dedicated mode never falls back to local storage or operator credentials.
         return writeResponse(
           await withNativeHookRelayDeadline(deadline, () =>
             invokeRemoteNativeHookRelay(
@@ -161,8 +151,6 @@ export async function runNativeHookRelayCli(opts: NativeHookRelayCliOptions): Pr
         ) {
           throw error;
         }
-        // Fall through to the gateway path for embedded/local gateway cases and
-        // older registrations that predate the direct relay bridge.
       }
       const response = await withNativeHookRelayDeadline(deadline, () =>
         callGatewayLazy<NativeHookRelayProcessResponse>({
@@ -186,11 +174,6 @@ export async function runNativeHookRelayCli(opts: NativeHookRelayCliOptions): Pr
   }
 }
 
-/**
- * Codex forwards the model's number text verbatim, and JSON.parse is the first
- * lossy step. Only here can a rewrite still learn which tool arguments would
- * change if it re-serialized them.
- */
 function parsePreToolUseStdin(rawInput: string): unknown {
   const inexactKeys = new Map<object, Set<string>>();
   const payload: unknown = JSON.parse(
@@ -286,7 +269,6 @@ function formatRelayCliError(prefix: string, error: unknown): string {
 
 function createNativeHookRelayDeadline(timeoutMs: number) {
   const controller = new AbortController();
-  // performance.now() counts from process start, where Codex's hook timeout began.
   const expiresAtMs = timeoutMs;
   const timer = setSafeTimeout(
     () => controller.abort(new NativeHookRelayDeadlineError(timeoutMs)),
@@ -319,13 +301,10 @@ async function withNativeHookRelayDeadline<T>(
 ): Promise<T> {
   remainingNativeHookRelayDeadlineMs(deadline);
   try {
-    // The deadline aborts the actual transport. Join its socket/worker cleanup
-    // before emitting a response; a losing Promise.race branch is still live work.
     const result = await run();
     remainingNativeHookRelayDeadlineMs(deadline);
     return result;
   } catch (error) {
-    // Promise reactions may precede an overdue timer after an event-loop stall.
     remainingNativeHookRelayDeadlineMs(deadline);
     throw error;
   }

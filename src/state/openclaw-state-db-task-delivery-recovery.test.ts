@@ -71,7 +71,6 @@ it.each(["unchanged", "payload changed", "shape changed", "preservation failed"]
         vi.spyOn(privateDirectory, "createPrivateSqliteTempDirectory").mockImplementation(
           async (...args) => {
             const recovery = await create(...args);
-            // An exclusive backup creation must fail without leaving incomplete owned output.
             if (args[1].startsWith("openclaw-task-delivery-recovery-")) {
               fs.writeFileSync(path.join(recovery, "database.sqlite"), "incomplete fixture output");
             }

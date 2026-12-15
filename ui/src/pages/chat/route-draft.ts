@@ -33,7 +33,6 @@ export function locationWithoutDraft(
   return { ...location, ...destination, search: search ? `?${search}` : "" };
 }
 
-// A one-shot route draft belongs only to its matching pane until the page consumes it.
 export function routeDraft(
   data: RouteDraftData | null | undefined,
   consumed: RouteDraftData | null,

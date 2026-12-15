@@ -8,7 +8,6 @@ import type {
 } from "openclaw/plugin-sdk/agent-harness-runtime";
 import { expectTypeOf } from "vitest";
 
-// Retains synchronous harness factories from v2026.9.8 with awaited replacements.
 type Host = AgentHarnessAttemptParamsV2["hostCapabilities"];
 type SyncHostFactory = NonNullable<Host["createToolSurface"]>;
 type AsyncHostFactory = NonNullable<Host["createToolSurfaceAsync"]>;

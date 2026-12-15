@@ -187,7 +187,6 @@ function readPlacementOwner(gateway: WireGateway, key: string) {
 function expectDrainingWithoutTurnExecution(gateway: WireGateway, key: string): void {
   const placement = readPlacementOwner(gateway, key);
   const claimId = placement?.turn_claim_id;
-  // The interrupted-drain sweep may already own the workspace result, not a chat turn.
   const recoveryClaim = claimId?.startsWith("reclaim-") ? claimId : null;
   expect(placement).toMatchObject({
     state: "draining",
@@ -374,7 +373,6 @@ describe("paired node worker lifecycle wire", () => {
   let gateway: WireGateway;
   let operator: GatewayClient;
 
-  // Each case owns its node, workspace and sessions; Gateway startup is not under test.
   beforeAll(async () => {
     provider = await startPairedNodeWorkerLifecycleProvider([
       HOLD_REVOKED,
@@ -412,6 +410,47 @@ describe("paired node worker lifecycle wire", () => {
   });
 
   it(
+    "resumes startup when the device reconnects during bundle installation",
+    async (context) => {
+      let host: PairedNodeWorkerHost | undefined;
+      let published: PublishedWireWorkspace | undefined;
+      let interrupted = false;
+      await runQaGatewayTestFixture(
+        context,
+        async ({ createTempDir }) => {
+          const root = createTempDir("paired-node-provisioning-reconnect-");
+          published = await createPublishedWireWorkspace(root);
+          host = await createPairedNodeWorkerHost({
+            gateway,
+            operator,
+            root,
+            beforeInvoke: async (frame, device) => {
+              if (frame.command === NODE_WORKER_BUNDLE_INSTALL_COMMAND && !interrupted) {
+                interrupted = true;
+                await device.disconnect();
+                await device.connect();
+              }
+            },
+          });
+          const key = await createSession(operator, published, "provisioning-reconnect");
+          await dispatchNodeSession(gateway, key, host.identity.deviceId);
+          expect(interrupted).toBe(true);
+          expect(bundleInstallFrames(host)).toHaveLength(2);
+        },
+        async () => {
+          await host?.stop();
+        },
+        async () => {
+          if (published) {
+            await closeWireServer(published.server);
+          }
+        },
+      );
+    },
+    TEST_TIMEOUT_MS,
+  );
+
+  it(
     "negotiates legacy capability and reconnects the same device before worker execution",
     { timeout: TEST_TIMEOUT_MS },
     async (context) => {
@@ -433,7 +472,6 @@ describe("paired node worker lifecycle wire", () => {
               identity: null,
               onEvent: (event) => {
                 if (event.event === "sessions.changed" && isRecord(event.payload)) {
-                  // Refresh the placement; an earlier embedded snapshot cannot prove settlement.
                   caseSettlement.onEvent({
                     event: event.event,
                     payload: { sessionKey: event.payload.sessionKey },
@@ -449,7 +487,6 @@ describe("paired node worker lifecycle wire", () => {
               label: "capability-modern",
               bundlePrewarm: true,
             });
-            // Current supervisor, old capability declaration: negotiation, not an old binary upgrade.
             legacyNode = await createPairedNodeWorkerHost({
               gateway,
               operator: caseOperator,
@@ -590,8 +627,6 @@ describe("paired node worker lifecycle wire", () => {
         }
         expect(processIsAlive(oldPid)).toBe(true);
 
-        // Lose both cancellation channels: the worker must remain unconfirmed
-        // until the node's real environment stop proves physical cleanup.
         cancellationGate.block(unconfirmedRunId);
         const commandStart = workerNode.frames.length;
         const stopEntered = createDeferred();
@@ -665,8 +700,6 @@ describe("paired node worker lifecycle wire", () => {
           pending_claim_id: null,
           pending_run_id: null,
         });
-        // A successful background final save already completed reclaim. A failed drain
-        // still needs explicit recovery before a replacement can use the session.
         if (stoppedPlacement.state === "failed") {
           if (typeof stoppedPlacement.generation !== "number") {
             throw new Error("failed placement omitted its recovery generation");
@@ -785,13 +818,10 @@ describe("paired node worker lifecycle wire", () => {
         const bundleHash = retainedPlacement.workerBundleHash;
         expect(bundleHash).toMatch(/^[a-f0-9]{64}$/u);
 
-        // Local and node-placed sessions share the Gateway without sharing failure state.
         await expectSuccessfulTurn(operator, retainedKey, "WIRE-NODE-BASELINE");
         await settlement.wait(operator, retainedKey, signal);
         await expectSuccessfulTurn(operator, localKey, "WIRE-LOCAL-BASELINE");
 
-        // Stop-and-continue moves reconcile the source before returning local, never pass through
-        // reclaimed, and the same session can dispatch back to its paired node afterward.
         const sourcePlacement = await describePlacement(gateway, retainedKey);
         expect(sourcePlacement).toMatchObject({
           state: "active",
@@ -820,7 +850,6 @@ describe("paired node worker lifecycle wire", () => {
           { timeoutMs: PROOF_TIMEOUT_MS },
         )) as { placement?: Placement };
         expect(movedLocal.placement).toMatchObject({ state: "local" });
-        // Session displays may lag the move; its committed owner must already be local.
         expect(readPlacementOwner(gateway, retainedKey)).toMatchObject({
           state: "local",
           turn_claim_owner: null,
@@ -842,7 +871,6 @@ describe("paired node worker lifecycle wire", () => {
         await expectSuccessfulTurn(operator, retainedKey, "WIRE-MOVED-BACK");
         await settlement.wait(operator, retainedKey, signal);
 
-        // Bundle maintenance reports only the public status/version projection and repairs loss.
         const expectBundle = (
           phase: "before-loss" | "after-loss" | "after-repair",
           status: "installed" | "missing",
@@ -870,8 +898,6 @@ describe("paired node worker lifecycle wire", () => {
         await waitForNewRetainCommand(retainCountBeforeRepair);
         await expectBundle("after-repair", "installed");
 
-        // An offline runner fails before handoff, leaves the active placement retryable, and
-        // does not terminalize the independent local session.
         await workerNode.disconnect();
         await waitForNodeDisconnected(operator, nodeId);
         const offlineRunId = await startTurn(operator, repairedKey, "WIRE-OFFLINE-ATTEMPT");
@@ -889,8 +915,6 @@ describe("paired node worker lifecycle wire", () => {
         await settlement.wait(operator, repairedKey, signal);
         await workerNode.waitForWorkersIdle();
 
-        // Two nonterminal real worker children consume both physical slots. The third turn
-        // records a bounded capacity failure at the public RPC/history/placement boundaries.
         const holdAKey = await createSession(operator, published, "capacity-a");
         const holdBKey = await createSession(operator, published, "capacity-b");
         const capacityKey = await createSession(operator, published, "capacity-c");
@@ -932,8 +956,6 @@ describe("paired node worker lifecycle wire", () => {
         await expect(waitForTurn(operator, holdBRunId)).resolves.toMatchObject({ status: "ok" });
         await settlement.wait(operator, holdBKey, signal);
 
-        // Revocation fences placement before responding but cannot prove remote extinction.
-        // Keep the exact attachment pending cleanup rather than invent a terminal environment.
         const removalKey = await createSession(operator, published, "role-removal");
         const removalPlacement = await dispatchNodeSession(gateway, removalKey, nodeId);
         const removalEnvironment = (await readEnvironments(operator)).find(

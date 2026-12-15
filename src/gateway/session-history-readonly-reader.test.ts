@@ -437,7 +437,6 @@ it.each([
         );
       try {
         await replace("first.txt");
-        // Cold canonical admission uses a publication scope, which cannot populate derived caches.
         await owner.run(target.database, () =>
           createReadonlySessionHistoryReader(target).readSessionMessageCountAsync(transcript),
         );
@@ -499,11 +498,9 @@ it.each(["cold", "warm", "policy", "receipt"] as const)(
       const selectedConnections: DatabaseSync[] = [];
       try {
         if (admission === "cold") {
-          // The host fixture writer can already have published canonical admission.
           markCanonicalSessionValidationPending(database);
         } else {
           expectMessageIds((await read()).messages, ["requested-message"]);
-          // The race must reach SQLite while canonical admission stays warm.
           const missingEntryReader = createReadonlySessionHistoryReader({
             ...target,
             entryValidationKey: "agent:main:missing-row",
@@ -538,8 +535,6 @@ it.each(["cold", "warm", "policy", "receipt"] as const)(
           ) {
             selectedConnections.push(this);
             selectedInTransaction = this.isTransaction;
-            // Commit after admission but before the exact row read. The same snapshot
-            // must protect both row validation and the history payload returned to callers.
             runSqliteImmediateTransactionSync(external, () => {
               external
                 .prepare("UPDATE session_nodes SET entry_json = ? WHERE session_key = ?")
@@ -770,7 +765,6 @@ it("keeps display history separate from the current-turn context cutoff", async 
         await readRecent();
         const admission = { ...anchor, logicalTurnId: "read-fence", role: "user" as const };
         const page = await runWithSessionTranscriptReadFence(admission, () => {
-          // Context excludes the admitted turn; display history retains it and validates its identity.
           expect(
             readLatestSessionTranscriptMessageEvent({
               ...target.transcript,

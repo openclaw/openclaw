@@ -30,7 +30,6 @@ import {
 } from "./server.control-server.test-harness.js";
 import { createBrowserTestClient, getBrowserTestFetch } from "./test-support/fetch.js";
 
-// This route suite owns a synthetic browser, not the host Chromium installation.
 vi.mock("./chrome.executables.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./chrome.executables.js")>()),
   resolveBrowserExecutableForPlatform: vi.fn(() => ({ kind: "chrome", path: "/fake/chrome" })),
@@ -180,7 +179,6 @@ describe("browser control server", () => {
       body: { kind: "batch", actions: [{ kind: "click", ref: "5", targetId: "other-tab" }] },
       error: "batched action targetId must match request targetId",
     },
-    // Route selection ignores a numeric target; action normalization stringifies it.
     {
       body: { kind: "click", ref: "5", targetId: 12345 },
       error: "action targetId must match request targetId",
@@ -201,7 +199,6 @@ describe("browser control server", () => {
     const response = await post<{ ok: boolean }>("/act", {
       kind: "batch",
       targetId: "abcd",
-      // Sub-action references the same tab via a unique prefix alias.
       actions: [{ kind: "click", ref: "1", targetId: "abcd" }],
     });
 
@@ -282,7 +279,7 @@ describe("browser control server", () => {
         "/cookies",
         "cookiesGetViaPlaywright",
         { cookies: [{ name: "session" }] },
-        { partition: undefined, signal: expect.any(AbortSignal) },
+        { partition: undefined },
       ],
       [
         "/storage/local?key=token",
@@ -299,6 +296,8 @@ describe("browser control server", () => {
         cdpUrl: state.cdpBaseUrl,
         cdpPolicy: { allowPrivateNetwork: true, allowedHostnames: ["127.0.0.1"] },
         targetId,
+        signal: expect.any(AbortSignal),
+        assertCurrentUrlAllowed: expect.any(Function),
         ...options,
       });
     }
@@ -775,7 +774,6 @@ describe("browser control server", () => {
     } finally {
       controller.abort();
       await response?.catch(() => {});
-      // Aborting a request can leave a replacement connection in the pool.
       await client.close();
     }
   });

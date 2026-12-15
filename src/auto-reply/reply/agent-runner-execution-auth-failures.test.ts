@@ -8,6 +8,7 @@ import {
   setupAgentRunnerExecutionTestState,
   getExecuteAgentTurnForTest,
   createRunAgentTurnParams,
+  createCliFollowupRun,
   createFollowupRun,
   createMinimalRunAgentTurnParams,
   createTestFallbackSummaryError,
@@ -100,7 +101,6 @@ describe("executeAgentTurn: authentication failures", () => {
 
     expect(result.kind).toBe("final");
     if (result.kind === "final") {
-      // Chat offers `/login`; the CLI-only `--profile-id` command stays out of the reply.
       expect(result.payload.text).toBe(
         "⚠️ Your model provider needs a new login. Send /login openai from a private chat or the OpenClaw app.",
       );
@@ -214,6 +214,32 @@ describe("executeAgentTurn: authentication failures", () => {
     }
   });
 
+  it("settles an expired Claude login with a sign-in title and Models action in webchat", async () => {
+    const diagnostic = "Failed to authenticate: OAuth session expired and could not be refreshed";
+    const followupRun = createCliFollowupRun("claude-cli", "claude-sonnet-4-6");
+    followupRun.run.messageProvider = "webchat";
+    state.isInternalMessageChannelMock.mockImplementation((channel) => channel === "webchat");
+    state.runCliAgentMock.mockRejectedValueOnce(
+      new FailoverError(diagnostic, { provider: "claude-cli", reason: "auth", status: 401 }),
+    );
+    const executeAgentTurn = await getExecuteAgentTurnForTest();
+    const result = await executeAgentTurn(createMinimalRunAgentTurnParams({ followupRun }));
+    const title = "Claude needs you to sign in again before it can reply.";
+    expect(result).toMatchObject({ kind: "final", payload: { isError: true, text: title } });
+    const { emitAgentEvent } = await import("../../infra/agent-events.js");
+    expect(emitAgentEvent).toHaveBeenCalledWith(
+      expect.objectContaining({
+        stream: "lifecycle",
+        data: expect.objectContaining({
+          phase: "error",
+          errorNotice: title,
+          summaryAsTitle: true,
+          errorObservation: { provider: "anthropic", failoverReason: "auth" },
+        }),
+      }),
+    );
+  });
+
   it("surfaces typed missing API-key auth guidance without parsing the message", async () => {
     state.runEmbeddedAgentMock.mockRejectedValueOnce(
       new MissingProviderAuthError("openai", {
@@ -250,7 +276,6 @@ describe("executeAgentTurn: authentication failures", () => {
     expect(result.kind).toBe("final");
     if (result.kind === "final") {
       expect(result.payload.text).toContain("Couldn't sign in to OpenAI.");
-      // A chat reply names the app, never a terminal command.
       expect(result.payload.text).toContain("Open Models in the OpenClaw app to sign in again");
       expect(result.payload.text).not.toMatch(/openclaw (configure|models)/u);
       expect(result.payload.text).not.toContain("invalid_grant");

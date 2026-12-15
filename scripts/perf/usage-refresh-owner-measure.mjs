@@ -1,10 +1,3 @@
-// Node 26: --expose-gc --import ./scripts/tsx.mjs scripts/perf/usage-refresh-owner-measure.mjs
-// --root <new-synthetic-directory> --source <cache-owner.ts> --writer-source <admission-owner.ts>
-// --iterations 1000 (overrides load both compared owners; keep all other dependencies identical).
-// JSON-line commands select {"kind":"existing"|"missing", "count":true|false}.
-// Use independent A1/B/A2 processes, five rounds each; {"stop":true} releases the fixture.
-// Counts are separate from uninstrumented CPU/allocation samples. This is owner proof,
-// not a Gateway throughput claim; all processes seed the same 5,000 synthetic sessions.
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import fs from "node:fs";

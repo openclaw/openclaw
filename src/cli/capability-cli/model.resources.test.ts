@@ -44,7 +44,6 @@ const CONFIG_ENV = "OPENCLAW_TEST_PROVENANCE_CONFIG_KEY";
 const ACCOUNT_ENV = "OPENCLAW_TEST_PROVENANCE_ACCOUNT_KEY";
 const MISSING_ENV = "OPENCLAW_TEST_PROVENANCE_MISSING_KEY";
 const configRef = { source: "env" as const, provider: "default", id: CONFIG_ENV };
-// A config secret matching a profile ID must remain secret bytes, not a profile selector.
 const CONFIG_KEY = "customcfg:decoy"; // pragma: allowlist secret
 const ACCOUNT_KEY = "synthetic-account-key"; // pragma: allowlist secret
 const output = vi.fn();
@@ -339,7 +338,6 @@ it.each(["overlap", "provider-error", "callback-drain", "cancel-drain"] as const
         const body = response.body!;
         return new Response(
           new ReadableStream<Uint8Array>({
-            // The rejecting response hook cancels before consuming the body.
             async cancel(reason) {
               drainStarted.resolve();
               await finishCancel.promise;
@@ -371,7 +369,6 @@ it.each(["overlap", "provider-error", "callback-drain", "cancel-drain"] as const
         finish(requests[0]!, 0);
         await Promise.race([drainStarted.promise, first]);
       } else if (mode === "cancel-drain") {
-        // Keep the accepted body open so prefetch cannot settle it before cancellation.
         requests[0]!.writeHead(200, { "content-type": "text/event-stream" });
         requests[0]!.flushHeaders();
         await Promise.race([drainStarted.promise, first]);

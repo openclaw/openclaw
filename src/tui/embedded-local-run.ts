@@ -32,7 +32,6 @@ export type LocalRunState = {
     debounceMs: number;
     lastEnqueuedAt: number;
     dropPolicy: NonNullable<QueueSettings["dropPolicy"]>;
-    /** Messages moved here by `drop: "summarize"`; they still reach the model whole. */
     overflowMessages: string[];
   };
   queuedAfter?: QueuedSessionRun;
@@ -70,7 +69,6 @@ export function createLocalRunState(
   controller.signal.addEventListener(
     "abort",
     () => {
-      // Capture before downstream abort listeners clear the provider wait.
       if (getAgentRunContext(runId)?.localModelWait) {
         run.localModelMayStillBeFinishing = true;
       }
@@ -115,7 +113,6 @@ export async function waitForQueuedLocalRun(
 ): Promise<void> {
   await previousRun.run.queuedRunReady;
   if (previousRun.run.controller.signal.aborted && previousRun.run.queuedAfter) {
-    // Preserve canceled-slot ancestry and the live run's bounded maintenance wait.
     return await waitForQueuedLocalRun(previousRun.run.queuedAfter, runId);
   }
   if (!previousRun.run.finishing && !previousRun.run.lifecycleEnded) {

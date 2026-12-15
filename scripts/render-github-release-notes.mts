@@ -102,8 +102,6 @@ function normalizeVerification(verification: string, manifest: unknown) {
     .trimEnd();
 }
 
-// The published notice is the frozen context; it is not publication authority.
-// Callers still verify the complete body against the immutable release source.
 export function regularStableVersionFromReleaseBody(body: string) {
   const version = body
     .split("\n", 1)[0]
@@ -139,7 +137,6 @@ function extendedStableReleaseNotice({
   if (!regularStable || classifyReleaseTrain(regularStable) !== "stable") {
     fail("regular stable version must name a regular final release");
   }
-  // Main controls maintenance-line retirement; published Latest controls the notice.
   validateActiveExtendedStableLine(
     version,
     mainPackageVersion ?? regularStableVersion,
@@ -360,22 +357,17 @@ export function parseShippedBaselineExclusions(section: string) {
 }
 
 export function dedicatedSectionVersionForTag(tag: unknown) {
-  // Exact beta sections freeze the npm-channel delta. Base-section fallback
-  // remains readable for immutable historical tags that shipped that layout.
   assertString(tag, "tag");
   const taggedVersion = tag.replace(/^v/u, "");
   return /-(?:(?:alpha|beta)\.)?[1-9][0-9]*$/u.test(taggedVersion) ? taggedVersion : undefined;
 }
 
 function releaseNotesSectionForTag(changelog: string, version: string, tag: string) {
-  // Prefer frozen tag-specific notes; historical tags may use the base section.
   const dedicatedVersion = dedicatedSectionVersionForTag(tag);
   if (dedicatedVersion && dedicatedVersion !== version) {
     try {
       return extractChangelogSection(changelog, dedicatedVersion);
-    } catch {
-      // No dedicated section; use the base version below.
-    }
+    } catch {}
   }
   try {
     return extractChangelogSection(changelog, version);
@@ -417,8 +409,6 @@ export function loadReleaseNotesForTag({
   throw new Error(`changelog does not contain release notes for ${tag}`);
 }
 
-// Publication may repair the notes for immutable bytes from the pinned publisher
-// checkout. Require that the separate audited record names the exact candidate.
 export function loadPublicationReleaseNotes({
   rootDir,
   targetSha,
@@ -432,8 +422,11 @@ export function loadPublicationReleaseNotes({
   toolingRoot?: string;
   version?: string;
 }): ReturnType<typeof loadReleaseNotesForTag> & { contributionRecordCommit?: string } {
-  const release = parseReleaseVersion(tag.slice(1));
-  if (toolingRoot && release && classifyReleaseTrain(release) === "stable") {
+  if (
+    toolingRoot &&
+    tag === "v2026.12.2" &&
+    targetSha === "8c9b2cb02e839b61a73c9ed0c605fb02f49f51c7"
+  ) {
     const notes = findReleaseChangelog({
       rootDir: toolingRoot,
       ref: "HEAD",

@@ -140,6 +140,7 @@ describe("update global helpers", () => {
 
   it.each([
     ["latest", "openclaw@latest"],
+    ["./candidate.tar", "./candidate.tar"],
     ["github:openclaw/openclaw#feature/my-branch", "github:openclaw/openclaw#feature/my-branch"],
   ] as const)("maps package target %s to its install spec", (tag, expected) => {
     expect(resolveGlobalInstallSpec({ packageName: "openclaw", tag })).toBe(expected);
@@ -149,6 +150,8 @@ describe("update global helpers", () => {
     { spec: "other@1.2.3", expected: null },
     { spec: "openclaw@^1.2.3", expected: null },
     { spec: "openclaw@=v1.2.3", expected: "1.2.3" },
+    { spec: "openclaw@1.2.3-a.tar", expected: null },
+    { spec: "openclaw@1.2.3+a.TAR.GZ", expected: null },
   ])("derives an exact installed version from $spec", ({ spec, expected }) => {
     expect(resolveExpectedInstalledVersionFromSpec("openclaw", spec)).toBe(expected);
   });
@@ -231,8 +234,6 @@ describe("update global helpers", () => {
     const captureFile = path.join(base, "probe.json");
     await fs.mkdir(path.join(globalRoot, "openclaw"), { recursive: true });
     await fs.mkdir(binDir, { recursive: true });
-    // A launcher that needs Corepack's download confirmation exits when the
-    // probe does not suppress the prompt, matching the reported stall.
     const probeScript = path.join(base, "corepack-pnpm-probe.cjs");
     await fs.writeFile(
       probeScript,
@@ -276,7 +277,6 @@ console.log(process.argv.includes("--version") ? "12.1.0" : process.argv.include
     ]);
     for (const [, options] of probes) {
       expect(options.env).toMatchObject({ COREPACK_ENABLE_DOWNLOAD_PROMPT: "0" });
-      // Corepack prompts only on a TTY; a probe must never wait for terminal input.
       expect(options.input).toBe("");
     }
     const expectedProbe = {
@@ -288,8 +288,6 @@ console.log(process.argv.includes("--version") ? "12.1.0" : process.argv.include
     };
     expect(JSON.parse(await fs.readFile(captureFile, "utf8"))).toEqual(expectedProbe);
 
-    // npm may also be a Corepack shim. Its prefix and version checks must use
-    // the same global context, including when an explicit command is selected.
     const command = path.join(binDir, `pnpm${executable}`);
     await expect(probeNpmGlobalPrefix(runCommand, 10_000, command)).resolves.toEqual(
       resolveNpmGlobalPrefixLayoutFromPrefix(base),
@@ -366,7 +364,6 @@ console.log(process.argv.includes("--version") ? "12.1.0" : process.argv.include
     mockProcessPlatform("darwin");
     const base = dirs.make("openclaw-update-scoped-probe-");
 
-    // A foreign PATH Node can make the nvm npm report a Homebrew destination.
     const nvmPrefix = path.join(base, "home/.nvm/versions/node/v24.5.0");
     const { globalRoot: nvmRoot, pkgRoot } = await npmFixture(nvmPrefix, "@scope/cli");
     const cellarRoot = path.join(base, "opt/homebrew/Cellar/node/26.3.1/lib/node_modules");

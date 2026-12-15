@@ -1,6 +1,5 @@
 import { NEUTRAL_MARK as MARK } from "./neutral-mark-geometry.ts";
 
-// Serialization is only needed by the lazy favicon presentation runtime.
 export function neutralMarkSvg({ fill, glyph }: { fill: string; glyph: string }): string {
   const attribute = (value: string) =>
     value.replaceAll("&", "&amp;").replaceAll('"', "&quot;").replaceAll("<", "&lt;");

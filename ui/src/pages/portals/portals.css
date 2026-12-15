@@ -1,6 +1,3 @@
-/* The standalone page hands the shell's bounded content height down to the
-   rail + preview, so a tall window is used instead of stopping at the layout
-   minimum. Embedded presentation keeps its own full-height rules below. */
 main.content:where(.content--portals-page) {
   display: flex;
   flex-direction: column;
@@ -25,7 +22,6 @@ main.content:where(.content--portals-page) .portals-empty {
   flex: 1 1 auto;
 }
 
-/* Match the header column; the shell already supplies the gutter on phones. */
 openclaw-portals-page:not([embedded]) > .portals-empty,
 openclaw-portals-page:not([embedded]) > .portals-layout {
   width: 100%;
@@ -34,13 +30,51 @@ openclaw-portals-page:not([embedded]) > .portals-layout {
   padding-inline: var(--settings-header-inline-padding, var(--space-4));
 }
 
-/* The preview's own 480px frame floor keeps the layout tall enough to scroll in
-   short windows; there is no viewport-offset cap. */
 .portals-layout {
   display: grid;
   grid-template-columns: minmax(210px, 260px) minmax(0, 1fr);
   gap: var(--space-4);
   flex: 1 1 auto;
+}
+
+.portals-opened {
+  --portals-opened-inset: 8px;
+  display: flex;
+  flex: 1 0 auto;
+  flex-direction: column;
+}
+
+.portals-opened .portals-preview {
+  flex: 1 0 auto;
+  gap: var(--portals-opened-inset);
+  padding: var(--portals-opened-inset);
+  border-radius: var(--composer-radius);
+}
+
+.portals-opened .portals-preview__header {
+  padding: 0;
+  border-bottom: 0;
+}
+
+.portals-opened .portals-preview__url {
+  min-height: 30px;
+  padding-inline: 12px;
+  border-radius: var(--radius-full);
+  background: var(--surface-hover);
+}
+
+.portals-opened .portals-preview__error {
+  margin: 0;
+}
+
+.portals-opened .portals-preview__frame,
+.portals-opened .portals-preview__notice,
+.portals-opened .portals-preview__state {
+  border-radius: max(calc(var(--composer-radius) - var(--portals-opened-inset)), 0px);
+}
+
+.portals-opened .portals-preview__frame {
+  border: 1px solid var(--border);
 }
 
 .portals-rail {
@@ -203,9 +237,6 @@ openclaw-portals-page:not([embedded]) > .portals-layout {
   color: var(--accent);
 }
 
-/* Expanded: the shell's content area holds only the preview, edge to edge. The rail beside
-   the content area stays as the person left it; the page header and portal list step out
-   while the same preview element stays mounted. */
 main.content:where(.content--portal-expanded) {
   padding: 0;
 }
@@ -228,7 +259,6 @@ openclaw-portals-page:not([embedded]) > .portals-layout--expanded {
   min-height: 0;
 }
 
-/* The unpinned expanded bar holds only the title and its two controls. */
 .portals-layout--expanded .portals-preview__title {
   max-width: none;
   flex: 1 1 auto;
@@ -263,6 +293,10 @@ openclaw-portals-page:not([embedded]) > .portals-layout--expanded {
   color: var(--text);
   font-size: 0.95rem;
   font-weight: 650;
+}
+
+.portals-preview__notice-title {
+  overflow-wrap: anywhere;
 }
 
 .portals-preview__notice p {
@@ -420,6 +454,10 @@ openclaw-portals-page[embedded] .portals-empty {
   display: block;
   font-size: var(--control-ui-text-md);
   line-height: max(20px, 1.3em);
+}
+
+.portals-page--embedded[data-mobile] .portals-embedded__name:dir(ltr) {
+  text-align: left;
 }
 
 .portals-page--embedded[data-mobile] .portals-preview__frame {

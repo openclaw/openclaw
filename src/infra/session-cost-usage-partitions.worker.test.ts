@@ -150,7 +150,6 @@ it("retires selected months across batches atomically while retaining other part
     ).run("other", usageCostPartitionKey(rollupId, removedDates[0]!), "unchanged", 1);
     const before = rows();
     const update = [{ ...rollup(rollupId, { phase: "after" }, 2), removedDates }];
-    // The last month fails after the first deletion batch has already run.
     db.exec(`CREATE TRIGGER refuse_late_month_delete BEFORE DELETE ON cache_entries
       WHEN OLD.scope = '${USAGE_COST_PARTITION_SCOPE}'
         AND OLD.key = '"session.jsonl":${removedDates[100]}'
@@ -210,7 +209,6 @@ if (!isMainThread) {
       await withUsageWorkerPreload(state.stateDir, preload, async () => {
         const agentId = "usage-batched-publication";
         const { db } = openOpenClawAgentDatabase({ agentId });
-        // Statistics describe one sparse session; refreshes later grow this cache.
         const seed = db.prepare(
           "INSERT INTO cache_entries (scope, key, value_json, updated_at) VALUES (?, ?, '{}', 1)",
         );
@@ -345,18 +343,15 @@ it("pairs quarter rows with their partitions through refresh, rollback writes, a
         }),
       );
     await refreshUsage({ config: {}, agentId, sessionFiles: [first, second] });
-    // The partition producer commits each month's quarter row with it.
     expect(coverage()).toEqual({ partitions: 3, quarters: 3, paired: 3 });
     expect(await overview()).toMatchObject({
       rows: [{ totalTokens: 5 }, { totalTokens: 5 }],
       summarizing: 0,
     });
 
-    // A build without quarter rows rewrites a partition; the stale quarter row no longer pairs.
     db.prepare(
       "UPDATE cache_entries SET updated_at = updated_at + 1 WHERE scope = ? AND key = ?",
     ).run(USAGE_COST_PARTITION_SCOPE, usageCostPartitionKey(first, "2026-09-01"));
-    // Report committed coverage immediately, then let the refresh owner repair the missing row.
     expect(await overview()).toMatchObject({
       rows: [null, { totalTokens: 5 }],
       computing: [true, false],
@@ -375,13 +370,63 @@ it("pairs quarter rows with their partitions through refresh, rollback writes, a
     await refreshUsage({ config: {}, agentId, sessionFiles: [first] });
     expect(db.prepare("SELECT * FROM cache_entries ORDER BY scope, key").all()).toEqual(derived);
 
-    // Removed months and pruned sessions delete their quarter rows with the partitions.
     await fs.writeFile(first, `${entry("2026-09-01T00:05:00Z", 3)}\n`);
     await refreshUsage({ config: {}, agentId, sessionFiles: [first] });
     expect(coverage()).toEqual({ partitions: 2, quarters: 2, paired: 2 });
     await fs.unlink(second);
-    await refreshUsage({ config: {}, agentId });
+    const status = await refreshUsage({ config: {}, agentId, waitForRefresh: true });
+    expect(status).toBe("refreshed");
     expect(coverage()).toEqual({ partitions: 1, quarters: 1, paired: 1 });
+  });
+});
+
+it("does not materialize quarter partitions of unrequested sessions in the overview", async () => {
+  await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
+    const agentId = "main";
+    const storePath = path.join(state.sessionsDir(agentId), "sessions.json");
+    const now = Date.UTC(2026, 10, 20, 12);
+    for (const [sessionId, tokens] of [
+      ["selected", 10],
+      ["unrelated", 20],
+    ] as const) {
+      const scope = {
+        agentId,
+        sessionKey: "agent:main:dashboard:" + sessionId,
+        sessionId,
+        storePath,
+      };
+      await upsertSessionEntryCore(scope, { sessionId, updatedAt: now });
+      await persistSessionTranscriptTurn(scope, {
+        cwd: state.workspaceDir,
+        updateMode: "none",
+        messages: [{ message: usageMessage(tokens, now, tokens / 100, 2), now }],
+      });
+    }
+    const sessions = await discoverAllSessions({ agentId });
+    await refreshUsage({ config: {}, agentId, waitForRefresh: true });
+    const session = sessions.find(({ sessionId }) => sessionId === "selected");
+    assert(session);
+    const observer = await observeUsageWorkerReads(state.stateDir, []);
+    await observer.run(async () => {
+      const overview = overviewRows(
+        await loadSessionUsageOverviewFromCache({
+          config: {},
+          agentId,
+          families: [[session]],
+          startMs: Date.UTC(2026, 10, 7),
+          endMs: Date.UTC(2026, 11, 7) - 1,
+          dayBucket: { mode: "utc-offset", utcOffsetMinutes: 0 },
+        }),
+      );
+      expect(overview).toMatchObject({
+        rows: [{ totalTokens: 10, totalCost: 0.1 }],
+        computing: [false],
+        cacheStatus: { status: "fresh", cachedFiles: 1, pendingFiles: 0 },
+      });
+      expect((await observer.read()).filter(({ kind }) => kind === "quarter-row")).toEqual([
+        { kind: "quarter-row", key: session.sessionFile },
+      ]);
+    });
   });
 });
 
@@ -460,21 +505,17 @@ it("keeps each usage source's applied seq and session facts, and fills stores wr
       expect(row.applied_seq).toBe(row.max_seq);
     }
 
-    // The entry writer keeps the facts current when sharing changes.
     await upsertSessionEntryCore(
       { agentId, sessionKey: "agent:main:dashboard:by-agent", storePath },
       { sessionId: "by-agent", updatedAt: now + 1, visibility: "draft" },
     );
     expect(facts()[0]).toMatchObject({ session_id: "by-agent", private: 1 });
 
-    // A store written by a build without the columns gets them filled on the next usage write,
-    // except for a session whose entry was deleted while its transcript was kept.
     db.exec(
       ["applied_seq", "agent_id", "created_actor_type", "created_actor_id", "private", "family_key"]
         .map((column) => `ALTER TABLE session_usage_sources DROP COLUMN ${column};`)
         .join(" "),
     );
-    // `sessions.delete` with `deleteTranscript: false`.
     await deleteSessionEntryLifecycle({
       agentId,
       storePath,

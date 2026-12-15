@@ -197,7 +197,6 @@ describe("gateway server chat", () => {
 
       const pngB64 =
         "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/woAAn8B9FD5fHAAAAAASUVORK5CYII=";
-      // Capture the real capability resolver's inline-image decision before dispatch.
       const inlineDispatches: { runId?: string; images?: unknown[] }[] = [];
       const captureInlineDispatch = async (args: unknown) => {
         const replyOptions = (args as { replyOptions?: { runId?: string; images?: unknown[] } })

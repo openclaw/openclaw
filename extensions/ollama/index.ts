@@ -18,12 +18,14 @@ import {
 } from "openclaw/plugin-sdk/plugin-entry";
 import { isNonSecretApiKeyMarker } from "openclaw/plugin-sdk/provider-auth-markers";
 import { runLiveProviderCatalog } from "openclaw/plugin-sdk/provider-catalog-live-runtime";
+import { sanitizeConfiguredModelProviderRequest } from "openclaw/plugin-sdk/provider-http";
 import { findNormalizedProviderKey } from "openclaw/plugin-sdk/provider-model-metadata";
 import type {
   ModelDefinitionConfig,
   ModelProviderConfig,
 } from "openclaw/plugin-sdk/provider-model-shared";
 import { buildOpenAICompatibleReplayPolicy } from "openclaw/plugin-sdk/provider-model-shared";
+import { omitNullRequestHeaders } from "openclaw/plugin-sdk/provider-request-headers";
 import { buildProviderToolCompatFamilyHooks } from "openclaw/plugin-sdk/provider-tools";
 import { coerceSecretRef } from "openclaw/plugin-sdk/secret-input";
 import { ollamaProviderDiscovery } from "./provider-discovery.js";
@@ -76,6 +78,7 @@ import {
   resolveOllamaApiBase,
   toDynamicOllamaModel,
 } from "./src/provider-models.js";
+import { registerOllamaPullGatewayMethods } from "./src/pull-gateway.js";
 import {
   buildAppGuidedOllamaModel,
   findAvailableOllamaModelName,
@@ -85,6 +88,7 @@ import {
   createConfiguredOllamaCompatStreamWrapper,
   resolveConfiguredOllamaProviderConfig,
   resolveOllamaConfiguredNumCtx,
+  resolveOllamaProviderBaseUrlForRun,
 } from "./src/stream-compat.js";
 import { OLLAMA_INCOMPLETE_STREAM_ERROR } from "./src/stream-contract.js";
 import { createLazyConfiguredOllamaStreamFn } from "./src/stream-registration.js";
@@ -92,7 +96,6 @@ import { createOllamaUsageHooks } from "./src/usage-registration.js";
 import { createLazyOllamaWebSearchProvider } from "./src/web-search-provider-registration.js";
 
 const loadOllamaSetup = createLazyRuntimeModule(() => import("./src/setup.runtime.js"));
-// Registration needs SecretRef syntax, not the asynchronous credential resolution runtime.
 const resolveConfiguredSecretInputString = createLazyRuntimeMethod(
   createLazyRuntimeModule(() => import("openclaw/plugin-sdk/secret-input-runtime")),
   (runtime) => runtime.resolveConfiguredSecretInputString,
@@ -119,9 +122,7 @@ async function checkWsl2CrashLoopRiskLazily(api: OpenClawPluginApi): Promise<voi
     }
     const { checkWsl2CrashLoopRisk } = await import("./src/wsl2-crash-loop-check.js");
     await checkWsl2CrashLoopRisk(api.logger);
-  } catch {
-    // Advisory-only startup checks must not break provider registration.
-  }
+  } catch {}
 }
 
 function matchesOllamaContextOverflowError(errorMessage: string): boolean {
@@ -216,8 +217,6 @@ async function discoverAppGuidedOllamaModel(
     }
     availableModelNames = [requestedModelId];
   } else {
-    // Ambient discovery must not turn an installed-but-idle model into a
-    // surprise memory allocation. Only /api/ps owns the resident model set.
     const loaded = await fetchLoadedOllamaModelNames(connection.baseUrl, requestOptions);
     if (!loaded.reachable || loaded.models.length === 0) {
       return null;
@@ -225,13 +224,9 @@ async function discoverAppGuidedOllamaModel(
     availableModelNames = loaded.models;
   }
   const { models: installedModels } = await fetchOllamaModels(connection.baseUrl, requestOptions);
-  // Setup already knows its eligible names. Scanning the general catalog first
-  // makes idle models consume its deadline and can hide a resident model past its cap.
   const candidateIds = installedModels
     .filter((candidate) => findAvailableOllamaModelName(candidate.name, availableModelNames))
     .map((candidate) => candidate.name);
-  // Hosted routes may use the static definition from explicit cloud setup;
-  // local models must still exist in /api/tags before activation.
   const configuredCloudModel =
     requestedConfiguredModel && isOllamaCloudModel(requestedConfiguredModel.id)
       ? requestedConfiguredModel
@@ -399,9 +394,17 @@ async function resolveRequestedDynamicOllamaModel(params: {
   capContextTokens?: boolean;
 }): Promise<ProviderRuntimeModel | undefined> {
   const showBaseUrl = readProviderBaseUrl(params.providerConfig) ?? OLLAMA_DEFAULT_BASE_URL;
-  const showInfo = params.showApiKey
-    ? await queryOllamaModelShowInfo(showBaseUrl, params.modelId, { apiKey: params.showApiKey })
-    : await queryOllamaModelShowInfo(showBaseUrl, params.modelId);
+  const showInfo = await queryOllamaModelShowInfo(showBaseUrl, params.modelId, {
+    ...(params.showApiKey ? { apiKey: params.showApiKey } : {}),
+    ...(params.providerConfig.headers
+      ? {
+          headers: omitNullRequestHeaders(
+            sanitizeConfiguredModelProviderRequest({ headers: params.providerConfig.headers })
+              ?.headers,
+          ),
+        }
+      : {}),
+  });
   if (!hasOllamaModelShowInfo(showInfo)) {
     return undefined;
   }
@@ -573,7 +576,6 @@ async function augmentConfiguredOllamaCatalogModels(params: {
   return entries;
 }
 
-// Local and cloud own distinct auth/catalog policy but share native transport and replay rules.
 const createOllamaSharedProviderHooks = (api: OpenClawPluginApi) =>
   ({
     ...buildProviderToolCompatFamilyHooks("llamacpp-gbnf"),
@@ -585,13 +587,16 @@ const createOllamaSharedProviderHooks = (api: OpenClawPluginApi) =>
       const { acquireLocalService } = api.runtime.llm;
       const configuredProviderId =
         findNormalizedProviderKey(config?.models?.providers, provider) ?? provider;
+      const providerBaseUrl = resolveOllamaProviderBaseUrlForRun({
+        config,
+        providerId: configuredProviderId,
+        modelId: model.id,
+      });
       return createLazyConfiguredOllamaStreamFn({
         model,
         localService: { providerId: configuredProviderId, acquire: acquireLocalService },
-        providerBaseUrl:
-          readProviderBaseUrl(
-            resolveConfiguredOllamaProviderConfig({ config, providerId: configuredProviderId }),
-          ) ?? (provider === OLLAMA_CLOUD_PROVIDER_ID ? OLLAMA_CLOUD_BASE_URL : undefined),
+        providerBaseUrl,
+        allowCloudProviderHint: providerBaseUrl !== undefined,
       });
     },
     buildReplayPolicy: ({ modelApi }) =>
@@ -651,6 +656,7 @@ export default definePluginEntry({
       }
     }
     api.registerNodeInvokePolicy(createOllamaNodeInvokePolicy());
+    registerOllamaPullGatewayMethods(api);
     api.registerTool(createLazyOllamaNodeInferenceTool(api));
     const resolveCurrentPluginConfig = (config?: OpenClawConfig): OllamaPluginConfig => {
       const runtimePluginConfig = resolvePluginConfigObject(config, "ollama");
@@ -756,8 +762,6 @@ export default definePluginEntry({
               if (modelId !== discovered.model.id) {
                 return null;
               }
-              // Keep discovery ownership explicit so the live probe and persisted
-              // route use the same local marker, env marker, or configured input.
               return {
                 profiles: [],
                 defaultModel: ctx.modelRef,
@@ -875,8 +879,6 @@ export default definePluginEntry({
         });
         const model = provider?.models?.find((entry) => entry.id === ctx.modelId);
         const baseUrl = readProviderBaseUrl(provider);
-        // A configured row can resolve before discovery. Consult the live model
-        // only for the same native route when no explicit context cap is set.
         return Boolean(
           model &&
           !isHostedOllamaCloud(baseUrl) &&
@@ -924,11 +926,20 @@ export default definePluginEntry({
         }
         const provider = await buildLocalOllamaProvider(baseUrl, {
           quiet: true,
+          ...(providerConfig?.headers
+            ? {
+                headers: omitNullRequestHeaders(
+                  sanitizeConfiguredModelProviderRequest({ headers: providerConfig.headers })
+                    ?.headers,
+                ),
+              }
+            : {}),
           ...(discoveryApiKey ? { apiKey: discoveryApiKey } : {}),
         });
         const dynamicApi = providerConfig?.api ?? provider.api;
         const dynamicProvider = {
           ...provider,
+          headers: providerConfig?.headers,
           baseUrl: resolveOllamaRuntimeBaseUrl({
             api: dynamicApi,
             configuredBaseUrl: baseUrl,
@@ -952,7 +963,6 @@ export default definePluginEntry({
               showApiKey: discoveryApiKey,
               capContextTokens: true,
             });
-        // Apply the authored window to the discovered cap regardless of how discovery found the model.
         const preparedModel =
           resolvedModel?.contextTokens !== undefined && configuredWindow !== undefined
             ? {
@@ -960,7 +970,6 @@ export default definePluginEntry({
                 contextTokens: Math.min(resolvedModel.contextTokens, configuredWindow),
               }
             : resolvedModel;
-        // Dynamic metadata fills gaps; an explicit map on this native route still wins.
         return preparedModel?.api === "ollama" &&
           configuredModel?.thinkingLevelMap !== undefined &&
           (configuredModel.api ?? dynamicApi) === "ollama" &&

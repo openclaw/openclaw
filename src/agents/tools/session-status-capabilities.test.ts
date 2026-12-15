@@ -1,4 +1,3 @@
-// Verifies the session capability summary keeps session limits distinct from product limits.
 import { describe, expect, it, vi } from "vitest";
 import type { EffectiveToolInventoryResult } from "../tools-effective-inventory.types.js";
 import {
@@ -29,7 +28,6 @@ describe("session capability summary", () => {
         checked: "live-session",
         profiles: [],
         tools: [
-          // A host-owned tool can survive filtering; presence in the final set wins.
           {
             id: "exec",
             status: "excluded",

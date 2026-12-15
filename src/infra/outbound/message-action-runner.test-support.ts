@@ -158,7 +158,6 @@ function normalizeWorkspaceTarget(raw: string): string {
   return trimmed.match(/^<@([A-Z0-9]+)>$/i)?.[1] ?? trimmed;
 }
 
-// Test plugins model token-gated workspace sends without booting real channel runtimes.
 function hasChannelBotToken(channelConfig: unknown): boolean {
   if (channelConfig == null || typeof channelConfig !== "object" || Array.isArray(channelConfig)) {
     return false;

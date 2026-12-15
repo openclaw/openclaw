@@ -1,4 +1,3 @@
-// Transcript tree helpers keep append-only leaf controls consistent across readers.
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { readNonBlankString as readNonEmptyString } from "@openclaw/normalization-core/string-coerce";
 
@@ -15,13 +14,6 @@ type SessionTranscriptTreeEntry = {
 export type SessionTranscriptTreeNode<T> = SessionTranscriptTreeEntry & {
   entry: T;
   index: number;
-  /**
-   * For a leaf control: the canonical active leaf this control displaced.
-   *
-   * The scan resolves navigation in file order, so only it knows which branch was
-   * current when a control arrived. A control's raw `parentId` is the physical
-   * append cursor, which side appends and plugin rows move off the active branch.
-   */
   displacedLeafId?: string | null;
 };
 
@@ -74,12 +66,6 @@ export function isSessionTranscriptLeafControl(
   );
 }
 
-/**
- * Parse one parent-linked transcript row.
- *
- * Leaf rows are navigation controls: they select targetId as the active leaf,
- * and descendants that reference the marker continue through that same target.
- */
 export function parseSessionTranscriptTreeEntry(
   record: unknown,
 ): SessionTranscriptTreeEntry | undefined {
@@ -142,9 +128,15 @@ function parseParentlessCanonicalEntry(
     : undefined;
 }
 
-function resolveCanonicalParentId<T>(
+export function getTranscriptControlParent<T>(
+  node: SessionTranscriptTreeNode<T> | undefined,
+): string | null | undefined {
+  return node && isSessionTranscriptLeafControl(node.entry) ? node.parentId : undefined;
+}
+
+function resolveCanonicalParentId(
   parentId: string | null,
-  byId: Pick<ReadonlyMap<string, SessionTranscriptTreeNode<T>>, "get">,
+  controlParent: (id: string) => string | null | undefined,
 ): string | null {
   let seen: Set<string> | undefined;
   let currentId = parentId;
@@ -152,31 +144,21 @@ function resolveCanonicalParentId<T>(
     if (seen?.has(currentId)) {
       return currentId;
     }
-    const parent = byId.get(currentId);
-    if (!parent || !isSessionTranscriptLeafControl(parent.entry)) {
+    const parent = controlParent(currentId);
+    if (parent === undefined) {
       return currentId;
     }
     (seen ??= new Set()).add(currentId);
-    // Leaf controls are omitted from selected paths, so descendants must point
-    // through the marker to its normalized visible parent.
-    currentId = parent.parentId;
+    currentId = parent;
   }
   return null;
 }
 
-/**
- * Resolve transcript navigation state in file order.
- *
- * Current-version transcripts can contain parentless canonical rows written by
- * older appenders. Treat those rows as a linear continuation of the current
- * append cursor so a later leaf control can still address their full history.
- */
 type TranscriptNavigationSet = { has(id: string): boolean; add(id: string): void; clear(): void };
 
-/** Storage belongs to the caller: runtime uses memory, migration uses its disposable spool. */
 export type SessionTranscriptNavigationStorage<T> = {
   byId: {
-    get(id: string): SessionTranscriptTreeNode<T> | undefined;
+    controlParent(this: void, id: string): string | null | undefined;
     has(id: string): boolean;
     set(id: string, node: SessionTranscriptTreeNode<T>): void;
   };
@@ -189,7 +171,13 @@ export function scanSessionTranscriptTree<T>(entries: Iterable<T>): SessionTrans
   const nodes: SessionTranscriptTreeNode<T>[] = [];
   const byId = new Map<string, SessionTranscriptTreeNode<T>>();
   const storage: SessionTranscriptNavigationStorage<T> = {
-    byId,
+    byId: {
+      controlParent: (id) => getTranscriptControlParent(byId.get(id)),
+      has: (id) => byId.has(id),
+      set: (id, node) => {
+        byId.set(id, node);
+      },
+    },
     addNode: (node) => nodes.push(node),
     resetDescendantIds: new Set(),
     invalidLeafControlIds: new Set(),
@@ -197,7 +185,6 @@ export function scanSessionTranscriptTree<T>(entries: Iterable<T>): SessionTrans
   return { nodes, byId, ...scanSessionTranscriptNavigation(entries, storage) };
 }
 
-/** Resolves the active branch leaf from the same transcript tree used by branch listing. */
 export function resolveSessionTranscriptActiveLeafEntryId(
   events: readonly unknown[],
 ): string | undefined {
@@ -256,8 +243,6 @@ export function scanSessionTranscriptNavigation<T>(
         entry,
         index,
       };
-      // Invalid controls are transparent structural markers. Descendants can
-      // repair through their raw parent, but navigation state does not change.
       storage.addNode(node);
       byId.set(node.id, node);
       continue;
@@ -284,11 +269,8 @@ export function scanSessionTranscriptNavigation<T>(
               leafId !== appendParentId
             ? leafId
             : treeEntry.parentId;
-      const normalizedParentId = resolveCanonicalParentId(logicalParentId, byId);
+      const normalizedParentId = resolveCanonicalParentId(logicalParentId, byId.controlParent);
       if (normalizedParentId !== treeEntry.parentId) {
-        // The raw cursor can belong to plugin metadata, an inactive branch, or
-        // an omitted leaf marker. Keep physical append state separate from the
-        // visible ancestry consumed by context builders.
         treeEntry = { ...treeEntry, parentId: normalizedParentId };
       }
     }
@@ -366,7 +348,6 @@ export function selectSessionTranscriptActiveEntries<T, R>(params: {
   });
 }
 
-/** Selection policy is shared by memory readers and bounded, disk-backed archive readers. */
 export function* selectSessionTranscriptActiveEntryIndexes<T>(params: {
   tree: Pick<SessionTranscriptTree<T>, "hasExplicitLeafUpdate" | "leafId">;
   entryCount: number;
@@ -414,14 +395,6 @@ export function* selectSessionTranscriptActiveEntryIndexes<T>(params: {
   }
 }
 
-/**
- * Branch tips: every non-control node no other node continues, plus the current
- * leaf, which stays offerable even once a cut gave it descendants.
- *
- * `leafId` names which node counts as current. Callers that scanned a tree with
- * their own pending control appended pass the leaf from before it, so the tips
- * they see are the ones the owner would list now.
- */
 export function selectSessionTranscriptTreeTipNodes<T>(
   tree: SessionTranscriptTree<T>,
   leafId: string | null = tree.leafId,
@@ -438,7 +411,6 @@ export function selectSessionTranscriptTreeTipNodes<T>(
   );
 }
 
-/** Select one normalized path, retaining a reachable suffix after missing ancestors. */
 export function selectSessionTranscriptTreePathNodes<T>(
   tree: SessionTranscriptTree<T>,
   leafId: string | null,
@@ -450,9 +422,8 @@ export function selectSessionTranscriptTreePathNodes<T>(
   return valid ? path.toReversed() : [];
 }
 
-/** Visits leaf to root. Callers must discard every visited node when a cycle is found. */
 export function visitSessionTranscriptTreePathNodes<T>(
-  byId: Pick<SessionTranscriptNavigationStorage<T>["byId"], "get">,
+  byId: Pick<ReadonlyMap<string, SessionTranscriptTreeNode<T>>, "get">,
   leafId: string | null,
   seen: Pick<TranscriptNavigationSet, "has" | "add">,
   visit: (node: SessionTranscriptTreeNode<T>) => void,
@@ -475,7 +446,6 @@ export function visitSessionTranscriptTreePathNodes<T>(
   return true;
 }
 
-/** Merge normalized paths in original file order and expose their retained parent links. */
 export function mergeSessionTranscriptTreePaths<T>(
   paths: Array<SessionTranscriptTreeNode<T>[]>,
 ): Array<SessionTranscriptTreeNode<T> & { selectedParentId: string | null }> {
@@ -493,13 +463,6 @@ export function mergeSessionTranscriptTreePaths<T>(
   return [...selectedById.values()].toSorted((left, right) => left.index - right.index);
 }
 
-/**
- * Build a copy-safe branch from the visible path and the opaque append suffix.
- *
- * Hidden canonical append ancestors must not leak into forks or repairs. Keep
- * only opaque cursor records after the last canonical ancestor and reparent
- * that suffix onto the selected visible path.
- */
 export function mergeSessionTranscriptVisiblePathWithOpaqueAppendPath<T>(params: {
   visiblePath: SessionTranscriptTreeNode<T>[];
   appendPath: SessionTranscriptTreeNode<T>[];
@@ -537,13 +500,6 @@ export function mergeSessionTranscriptVisiblePathWithOpaqueAppendPath<T>(params:
   };
 }
 
-/**
- * Select the effective branch only when the transcript contains leaf controls.
- *
- * Legacy flat readers can keep their existing behavior when this returns
- * undefined. Once navigation controls exist, returning the selected path keeps
- * side branches out of prompts and hooks even after later active-branch appends.
- */
 export function selectSessionTranscriptLeafControlledPath<T>(
   entries: readonly T[],
 ): T[] | undefined {
@@ -557,8 +513,6 @@ export function selectSessionTranscriptLeafControlledPath<T>(
       if (!node || !isRecord(entry) || entry.parentId === node.parentId) {
         return entry;
       }
-      // Consumers rebuild context from the selected entries, so preserve the
-      // logical ancestry normalized while scanning disjoint append cursors.
       return Object.assign({}, entry, { parentId: node.parentId }) as T;
     },
   );

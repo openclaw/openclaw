@@ -4,9 +4,6 @@ import { sensitive } from "./zod-schema.sensitive.js";
 
 function isSafeRelativeModulePath(raw: string): boolean {
   const value = raw.trim();
-  // Hook modules are loaded via file-path resolution + dynamic import().
-  // Keep this strictly relative to a configured base dir to avoid path traversal and surprises.
-  // Colons also disallow URL-ish and drive-relative forms (e.g. "file:...", "C:foo").
   if (!value || path.isAbsolute(value) || value.startsWith("~") || value.includes(":")) {
     return false;
   }
@@ -40,9 +37,6 @@ export const HookMappingSchema = z
       .optional(),
     deliver: z.boolean().optional(),
     allowUnsafeExternalContent: z.boolean().optional(),
-    // Keep this open-ended so runtime channel plugins (for example feishu) can be
-    // referenced without hard-coding every channel id in the config schema.
-    // Runtime still validates the resolved value against currently registered channels.
     channel: z.string().trim().min(1).optional(),
     to: z.string().optional(),
     model: z.string().optional(),
@@ -64,9 +58,6 @@ const HookConfigSchema = z
     enabled: z.boolean().optional(),
     env: z.record(z.string(), z.string()).optional(),
   })
-  // Hook configs are intentionally open-ended (handlers can define their own keys).
-  // Keep enabled/env typed, but allow additional per-hook keys without marking the
-  // whole config invalid (which triggers doctor/best-effort loads).
   .passthrough();
 
 export const InternalHooksSchema = z

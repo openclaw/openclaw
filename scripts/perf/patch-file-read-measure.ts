@@ -1,12 +1,3 @@
-/**
- * Admitted patch descriptor reads over a prepared 256 KiB workspace file:
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/patch-file-read-measure.ts \
- *   --owner src/agents/apply-patch-file-ops.ts --iterations 2000
- * Add --allocations for a separate collected-object allocation sampling pass.
- * --delay-ms 2000 runs one measured read with injected descriptor-read latency;
- * its timer starts at the read seam, after admission, and reports loop lateness.
- * Run prepared base/candidate owners alternately; this is owner-only evidence.
- */
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import fs from "node:fs";

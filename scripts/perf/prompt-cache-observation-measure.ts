@@ -1,20 +1,3 @@
-// Run on a benchmark host with:
-// node --expose-gc --import ./scripts/tsx.mjs scripts/perf/prompt-cache-observation-measure.ts
-// Alternate base/head processes (five each). --envelopes projected uses the real
-// version-4 request boundary and tool-result replay around shared frozen content; append leaves the
-// normalized envelope mutable; sealed preserves the publication-only control.
-// --reuse-view measures repeated observations of a retained model context.
-// Retained/CPU runs are untraced; --measure allocation --output FILE samples
-// allocations separately, including collected objects. --measure promotion with
-// --trace-gc-nvp brackets the warm workload for a separate promotion pass.
-// --replacements also replays owner-recorded truncations. CPU includes request preparation.
-// --allow-eviction permits tracker-capacity stress; trackerReleasedBytes measures
-// diagnostic baselines after all transcript/request sources have been released.
-// All fixtures are synthetic; identity probes run separately from measured calls.
-// --hydration retained reprojects the same writable startup history each request.
-// --boundary-owner /absolute/base.ts selects the baseline request-boundary module.
-// --observer-owner /absolute/base.ts selects a baseline request-observer module.
-// Pair it with --observability-owner when that observer imports a different tracker module.
 import assert from "node:assert/strict";
 import { hash } from "node:crypto";
 import { writeFile } from "node:fs/promises";
@@ -27,7 +10,6 @@ import { parseArgs } from "node:util";
 import { writeHeapSnapshot } from "node:v8";
 import type { AgentMessage } from "../../packages/agent-core/src/types.js";
 import { fingerprintMessage } from "../../src/agents/embedded-agent-runner/prompt-cache-history.js";
-import { applyRuntimeContextCarrierRetention } from "../../src/agents/embedded-agent-runner/run/runtime-context-prompt.js";
 import {
   createToolResultPromptProjectionState,
   recordToolResultPromptProjection,
@@ -159,8 +141,6 @@ function fixture(index: number): AgentMessage {
       };
       break;
   }
-  // Session append normalizes the message's children, then seals its envelope.
-  // The envelope is deeply frozen but is not an ownedTranscriptPayload root.
   normalizeTranscriptJsonValue(message, "");
   return values.envelopes === "append" ? message : Object.freeze(message);
 }
@@ -226,14 +206,12 @@ function hydrate(session: ReturnType<typeof createSession>) {
               messages,
               createToolResultPromptProjectionState(session.projections),
             ),
-            // Replay the admitted bytes without advancing the session's pruning state.
             projectionState: createToolResultPromptProjectionState(session.projections),
           }).messages,
-          { sessionVersion: 4, appendOnlyRuntimeContext: true, includeTimestamp: false },
+          { sessionVersion: 4, includeTimestamp: false },
         )
       : messages,
   );
-  applyRuntimeContextCarrierRetention(session.messages, true);
 }
 async function observe(session: ReturnType<typeof createSession>, refresh = true) {
   const cpu = process.cpuUsage();
@@ -258,13 +236,11 @@ async function observe(session: ReturnType<typeof createSession>, refresh = true
   session.observer.onModelUsage({ input: 1000, cacheRead: 9000 });
 }
 async function warm() {
-  // Use the measured history size and all roles before collecting the heap baseline.
   const session = createSession(sessionCount, messageCount);
   for (let round = 0; round < 100; round++) {
     await observe(session);
   }
 }
-// Count reuse separately so fingerprint probes do not warm or distort timed calls.
 {
   const probe = createSession(sessionCount + 1, messageCount);
   hydrate(probe);
@@ -289,14 +265,12 @@ const sessions = Array.from({ length: sessionCount }, (_, index) =>
 );
 await collect();
 const beforeHydration = process.memoryUsage().heapUsed;
-// Include the hydration owner's existing frozen-data proof before measuring observation state.
 for (const session of sessions) {
   hydrate(session);
 }
 const firstViews = sessions.flatMap(({ messages }) =>
   messages.map((message) => new WeakRef(message)),
 );
-// Keep inspected messages out of the module frame during the source-release probe.
 function countShapes(messages: Message[]) {
   const shapes: Record<string, number> = {};
   for (const message of messages) {

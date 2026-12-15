@@ -1,5 +1,13 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { afterEach, describe, expect, it, vi } from "vitest";
+
+// mock-isolation: this suite exercises process lifecycle/output; requester admission is covered
+
+vi.mock("./cron-stream-source-authority.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./cron-stream-source-authority.js")>()),
+  prepareCronStreamSourceAuthority: async () => ({ isCurrent: () => true, release: () => {} }),
+}));
+
 import { createDeferred } from "../../test/helpers/promise.js";
 import { CRON_AGENT_SELECTION_REQUIRED_MESSAGE } from "../cron/agent-id.js";
 import type { CronJob } from "../cron/types.js";
@@ -328,8 +336,6 @@ describe("cron stream watchers", () => {
   it("reports cron-disabled remediation when only cron itself is off", async () => {
     const { fake, updateState, watchers } = createCronStreamWatcherFixture();
 
-    // cron globally disabled but triggers enabled: the remediation must name
-    // cron, not point the operator at an already-enabled trigger flag.
     await watchers.reconcile([job()], false, true);
 
     expect(fake.spawn).not.toHaveBeenCalled();
@@ -383,9 +389,6 @@ describe("cron stream watchers", () => {
     await settle();
     expect(spawn).toHaveBeenCalledTimes(2);
 
-    // Trust disable: the stubborn child never exits, so its bounded stop
-    // rejects. The sweep must contain that failure and still fence and stop
-    // the healthy sibling instead of aborting the loop.
     const sweep = watchers.reconcile(jobs, false, false);
     await vi.advanceTimersByTimeAsync(60_000);
     await sweep;
@@ -432,8 +435,6 @@ describe("cron stream watchers", () => {
     await settle();
     expect(spawn).toHaveBeenCalledTimes(1);
 
-    // The stubborn child refuses to exit, so its schedule replacement rejects
-    // after the bounded stop. The sweep must still start the sibling job.
     const replaced = job({
       id: "stubborn-job",
       schedule: { kind: "stream", command: ["replacement"], batchMs: 50 },
@@ -443,7 +444,6 @@ describe("cron stream watchers", () => {
     await sweep;
     expect(spawn.mock.calls.length).toBeGreaterThanOrEqual(2);
     expect(watchers.inspect("healthy-job")?.state).toBe("running");
-    // The stubborn child also fails shutdown; advance its bounded stop.
     const shutdown = watchers.stopAll("shutdown").catch(() => undefined);
     await vi.advanceTimersByTimeAsync(60_000);
     await shutdown;
@@ -455,8 +455,6 @@ describe("cron stream watchers", () => {
     });
     await watchers.start(job());
 
-    // The child exits and the operator stop lands before the exit callback is
-    // processed: the exit belongs to the stop, not the failure counters.
     fake.exits[0]?.(exitResult({ reason: "exit", exitCode: 1 }));
     const stopping = watchers.stop("stream-job", "disabled");
     await stopping;
@@ -524,6 +522,32 @@ describe("cron stream watchers", () => {
       expect(fake.spawn).toHaveBeenCalledTimes(2);
       expect(watchers.activeJobIds()).toEqual(expect.arrayContaining(["stream-a", "stream-b"]));
       await watchers.stopAll("shutdown");
+    });
+
+    it("retains one start when reconciliation repeats during admission", async () => {
+      const { promise: launching, resolve: releaseStarting } = createDeferred();
+      const { promise: starting, resolve: markStarting } = createDeferred();
+      const { fake, watchers } = createCronStreamWatcherFixture();
+      const spawn = fake.spawn.getMockImplementation()!;
+      fake.spawn.mockImplementationOnce(async (input) => {
+        markStarting();
+        await launching;
+        return spawn(input);
+      });
+      const start = watchers.start(job());
+      await starting;
+      const reconcile = watchers.start(job());
+      releaseStarting();
+      try {
+        await Promise.all([start, reconcile]);
+        expect(fake.spawn).toHaveBeenCalledOnce();
+        expect(watchers.inspect("stream-job")).toMatchObject({
+          state: "running",
+          processAlive: true,
+        });
+      } finally {
+        await watchers.stopAll("shutdown");
+      }
     });
 
     it("rechecks the stop fence after a slow starting-state write and persists stopped", async () => {
@@ -598,9 +622,6 @@ describe("cron stream watchers", () => {
       await watchers.start(job({ id: "slow-job" }));
       await watchers.start(job({ id: "fail-job" }));
 
-      // fail-job's stop rejects quickly (failed durable retirement) while
-      // slow-job's final persist is still gated. Shutdown must stay a barrier:
-      // no settlement, success or failure, until both owners tore down.
       const shutdown = watchers.stopAll("shutdown");
       let settled = false;
       shutdown.catch(() => {
@@ -785,8 +806,6 @@ describe("cron stream watchers", () => {
       expect(watchers.inspect("stream-job")).toMatchObject({
         state: "running",
         processAlive: true,
-        // Only the durable removal retires; disposing the obsolete owner for
-        // the replacement start must not rotate the incoming identity.
         sourceIdentity: "source:stream-job",
       });
       expect(retireSource).toHaveBeenCalledTimes(1);
@@ -837,8 +856,6 @@ describe("resolveStreamStopReason", () => {
   });
 
   it("selects the remediable cron-disabled when only global cron is off", () => {
-    // Direct-mutation regression: cron off + triggers on must not fall through to
-    // the generic stopped reason, matching reconcile's cron-disabled remediation.
     expect(resolveStreamStopReason(job(), false, true)).toBe("cron-disabled");
   });
 

@@ -10,8 +10,10 @@ import {
   latest,
   onCleanup,
   onSettled,
+  useContext,
 } from "solid-js";
-import { ShellLayoutBoundary } from "../../app/shell-layout-traits-solid.tsx";
+import { gatewayPresentationScope } from "../../app/gateway-presentation-scope.ts";
+import { ShellLayoutBoundary, ShellLayoutProvider } from "../../app/shell-layout-traits-solid.tsx";
 import type { PortalPanelToggleDetail } from "../../components/panel-toggle-contract.ts";
 import { HubPageHeader } from "../../components/solid/hub-page-header.tsx";
 import { IconButton } from "../../components/solid/icon-button.tsx";
@@ -22,7 +24,9 @@ import { PanelEmptyState } from "../../components/solid/panel-empty-state.tsx";
 import { registerPortalsEnglish } from "../../i18n/locales/en-portals.ts";
 import { copyToClipboard } from "../../lib/clipboard.ts";
 import { formatUiError } from "../../lib/format-error.ts";
+import { registerPortalsSidebarSource } from "../../lib/portals-sidebar-source.ts";
 import {
+  findClosedPermanentPortal,
   permanentPortalKey,
   portalPinKey,
   portalSidebarEntry,
@@ -32,6 +36,7 @@ import { registerEnglishCatalog, t } from "../../lib/reactive/i18n.ts";
 import { listen } from "../../lib/reactive/listener.ts";
 import { defineSolidBridge, type SolidBridgeElement } from "../../lib/solid-bridge.ts";
 import { showToast } from "../../lib/toast.ts";
+import { trackPortalInventoryScroll } from "./portals-inventory-scroll.ts";
 import { PendingEnvironment, PortalProbeLoading } from "./portals-read-states.tsx";
 import { portalsRouteSearch, readPortalsRoute } from "./portals-route-search.ts";
 import { createPortals, type PortalsModel, type PortalsPresentation } from "./portals-state.ts";
@@ -49,6 +54,7 @@ const owners = new WeakMap<HTMLElement, PortalsModel>();
 
 function PortalsPageContent(props: PortalsPageProps, host: PortalsPageElement) {
   const model = createPortals(useApplication(), () => host);
+  onSettled(() => (host.embedded ? undefined : registerPortalsSidebarSource(model)));
   owners.set(host, model);
   onCleanup(() => owners.delete(host));
   return (
@@ -145,10 +151,8 @@ function EmptyState(props: { model: PortalsModel; mobile?: boolean }) {
   );
 }
 
-/** Mounted only while expanded: Escape restores the list unless the focused app or a menu claims it. */
 function ExpandedKeys(props: { onRestore: () => void }) {
   onSettled(() =>
-    // A key typed inside the cross-origin frame stays with the app; the restore button stays reachable.
     listen(document, "keydown", (event: KeyboardEvent) => {
       if (event.key === "Escape" && !event.defaultPrevented) {
         event.preventDefault();
@@ -232,7 +236,7 @@ function PortalPreview(props: {
       aria-label={props.expanded ? props.portal.title : undefined}
       data-expanded={props.expanded ? "" : undefined}
     >
-      {/* A pinned portal is a page of its own: no bar, so no Escape shortcut back to the list. */}
+      {}
       <Show when={props.expanded && !props.pinned}>
         <ExpandedKeys onRestore={() => props.onExpand?.(false)} />
       </Show>
@@ -341,8 +345,7 @@ function PortalPreview(props: {
           </div>
         </header>
       </Show>
-      {/* Expanded and pinned: only the app, edge to edge; the rail and the Portals page unpin it.
-            Expanded and unpinned: title, Pin and the way back, nothing that closes the portal. */}
+      {}
       <Show when={!embedded() && (props.expanded ? !props.pinned : canLaunch())}>
         <header class="portals-preview__header">
           <Show
@@ -514,7 +517,6 @@ function PortalPreview(props: {
   );
 }
 
-/** A closed permanent portal: what happened and a one-click Reopen, also behind its rail pin. */
 function ClosedPortal(props: { model: PortalsModel; entry: ClosedPermanentPortal }) {
   const state = () => props.model.state();
   return (
@@ -583,7 +585,32 @@ function PortalReadiness(props: {
   );
 }
 
-// The session host supplies mobile presentation; pane width is not a platform signal.
+function PortalInventory(props: { model: PortalsModel; children: JSX.Element }) {
+  const { gateway } = useApplication();
+  let rail: HTMLElement | undefined;
+  onSettled(() => {
+    if (!rail) {
+      return undefined;
+    }
+    return trackPortalInventoryScroll(
+      rail,
+      props.model.state,
+      () => gatewayPresentationScope(gateway).key,
+    );
+  });
+  return (
+    <aside
+      ref={(element) => {
+        rail = element;
+      }}
+      class="portals-rail"
+      aria-label={t("portalsPage.listLabel")}
+    >
+      {props.children}
+    </aside>
+  );
+}
+
 export function PortalContent(props: { model: PortalsModel; mobile?: boolean }) {
   const state = () => props.model.state();
   const receipt = createMemo(() => state().listRead);
@@ -616,29 +643,23 @@ export function PortalContent(props: { model: PortalsModel; mobile?: boolean }) 
       throw new Error(current.environmentFailure.message);
     }
   });
+  const layout = useContext(ShellLayoutProvider);
+  const sidebarLists = () => layout?.sidebarAlongsidePage === true;
   const selectedPortal = createMemo(() =>
     state().portals.find(
       (portal) =>
         portal.id === (props.model.presentation().requestedPortalId ?? state().selectedPortalId),
     ),
   );
-  // The route's closed permanent portal, else the first one when no open portal is selected.
   const selectedClosed = createMemo(() => {
     if (selectedPortal()) {
       return undefined;
     }
     const closed = state().closedPermanent;
     const routePortalId = props.model.presentation().routePortalId;
-    return (
-      closed.find(
-        (entry) =>
-          permanentPortalKey(entry.name) === routePortalId || `p${entry.port}` === routePortalId,
-      ) ?? (routePortalId ? undefined : closed[0])
-    );
+    return routePortalId ? findClosedPermanentPortal(closed, routePortalId) : closed[0];
   });
   const application = useApplication();
-  // The Portals page URL owns its selection and expanded state, so rail pins, links and Back
-  // restore them. A permanent portal is addressed by its config name, as its rail pin is.
   const showPortal = (portal: PortalSummary, expanded: boolean, push = false) =>
     (push ? application.navigate : application.replace)("portals", {
       search: portalsRouteSearch({ portalId: portalPinKey(portal), expanded }),
@@ -646,6 +667,15 @@ export function PortalContent(props: { model: PortalsModel; mobile?: boolean }) 
   const expanded = () => props.model.presentation().expanded;
   const pinned = (portal: PortalSummary) =>
     state().sidebarEntries.includes(portalSidebarEntry(portalPinKey(portal)));
+  const headerPortal = () => (sidebarLists() ? (selectedPortal() ?? selectedClosed()) : undefined);
+  const headerSubtitle = () => {
+    const portal = headerPortal();
+    if (!portal) {
+      return undefined;
+    }
+    const port = t("portalsPage.portLabel", { port: String(portal.port) });
+    return portal.description ? `${port} · ${portal.description}` : port;
+  };
   return (
     <Show
       when={state().pendingEnvironmentId && (!state().connected || state().canReadPortalState)}
@@ -654,11 +684,14 @@ export function PortalContent(props: { model: PortalsModel; mobile?: boolean }) 
           when={props.model.presentation().embedded}
           fallback={
             <ShellLayoutBoundary traits={{ portalsPage: true, portalExpanded: expanded() }}>
-              {/* Expanded keeps the preview mounted and drops the page around it, so the app never reloads. */}
+              {}
               <Show when={!expanded()}>
                 <HubPageHeader
                   active="portals"
-                  docsUrl="https://docs.openclaw.ai/gateway/portals"
+                  wide={Boolean(headerPortal())}
+                  title={headerPortal()?.title}
+                  subtitle={headerSubtitle()}
+                  docsUrl={headerPortal() ? undefined : "https://docs.openclaw.ai/gateway/portals"}
                 />
               </Show>
               <PortalReadiness model={props.model} readReady={readReady}>
@@ -666,9 +699,14 @@ export function PortalContent(props: { model: PortalsModel; mobile?: boolean }) 
                   when={selectedPortal() || selectedClosed()}
                   fallback={<EmptyState model={props.model} />}
                 >
-                  <section class={["portals-layout", { "portals-layout--expanded": expanded() }]}>
-                    <Show when={!expanded()}>
-                      <aside class="portals-rail" aria-label={t("portalsPage.listLabel")}>
+                  <section
+                    class={[
+                      sidebarLists() && !expanded() ? "portals-opened" : "portals-layout",
+                      { "portals-layout--expanded": expanded() },
+                    ]}
+                  >
+                    <Show when={!expanded() && !sidebarLists()}>
+                      <PortalInventory model={props.model}>
                         <For each={state().portals} keyed={(portal) => portal.id}>
                           {(portal) => (
                             <button
@@ -749,7 +787,7 @@ export function PortalContent(props: { model: PortalsModel; mobile?: boolean }) 
                             </button>
                           )}
                         </For>
-                      </aside>
+                      </PortalInventory>
                     </Show>
                     <Show
                       when={selectedPortal()}
@@ -859,7 +897,6 @@ export const PortalsPage = defineSolidBridge<PortalsPageProps, PortalsPageMethod
   },
 );
 
-/** The Portals route passes its URL selection to the standalone page. */
 export function PortalsRoutePage(props: { routeData: string | undefined }) {
   const route = createMemo(() => readPortalsRoute({ search: props.routeData ?? "" }));
   return <PortalsPage routePortalId={route().portalId} expanded={route().expanded} />;

@@ -28,14 +28,12 @@ export type GatewayCrashRecord = GatewayRunMetadata &
   };
 
 export type GatewayCrashState = {
-  // Metadata augments the boot receipt; only gateway_boot_lifecycle decides whether it closed.
   active?: GatewayRunMetadata & { bootId: string };
   recent: GatewayCrashRecord[];
 };
 
 let recentCrashes: GatewayCrashRecord[] = [];
 
-/** Published only by the boot lifecycle writer's committed mutation replies. */
 export function publishGatewayRecentCrashes(crashes: GatewayCrashRecord[]): void {
   recentCrashes = crashes;
 }

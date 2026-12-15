@@ -116,7 +116,6 @@ function setup(mode: "off" | "escalate" | "always" = "escalate") {
   if (!registration) {
     throw new Error("Active Memory did not register its prompt hook");
   }
-  // The registration name fixes the generic handler's concrete event contract.
   const hook = registration[1] as Parameters<typeof api.on<"before_prompt_build">>[1];
   const run = (allowed: boolean) =>
     hook(

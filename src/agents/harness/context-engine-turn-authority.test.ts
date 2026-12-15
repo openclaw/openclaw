@@ -194,7 +194,6 @@ it.each([
           ...createTurnLease(engine),
           deferDisposalUntil: vi.fn<(promise: Promise<unknown>) => void>(),
         };
-        // Durable embedded attempts supply their host admission without public runtime metadata.
         const facts =
           sourceState === "current" && turnMaintenanceMode === "foreground"
             ? await recordTurn(target, engine, undefined, { admittedRunContext })
@@ -222,7 +221,6 @@ it.each([
           if (sourceState === "recovered") {
             await store.prepareRun({ engineId: "test", sessionId: target.sessionId });
           } else {
-            // A publication caller with no source cannot erase accepted custody.
             await store.publishClosedTurn({
               engineId: "test",
               boundary: facts.boundary,

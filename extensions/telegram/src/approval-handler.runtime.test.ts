@@ -22,7 +22,6 @@ import { buildTelegramCanonicalApprovalTerminalText } from "./approval-terminal.
 import { telegramPlugin } from "./channel.js";
 import { parseTelegramTarget } from "./targets.js";
 
-// The real sender resolves the routed target to its chat id.
 const sentChat = (to: string) => parseTelegramTarget(to).chatId;
 
 const { editMessage, sendMessage, sendTyping } = vi.hoisted(() => ({

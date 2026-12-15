@@ -3,7 +3,9 @@ import {
   matchesExactOrPrefix,
   resolveClaudeThinkingProfile,
 } from "openclaw/plugin-sdk/provider-model-shared";
+import { resolveEffortThinkingProfile } from "openclaw/plugin-sdk/provider-thinking-runtime";
 import { normalizeLowercaseStringOrEmpty } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { resolveVendorModelRow } from "openclaw/plugin-sdk/vendor-model-row-runtime";
 
 const UPSTREAM_OPENAI_PREFIX = "openai/";
 const UPSTREAM_ANTHROPIC_PREFIX = "anthropic/";
@@ -43,6 +45,16 @@ export function resolveVercelAiGatewayThinkingProfile(
 ): ProviderThinkingProfile | undefined {
   const openAiModelId = stripTrustedUpstreamPrefix(modelId, UPSTREAM_OPENAI_PREFIX);
   if (openAiModelId) {
+    const vendorProfile = resolveEffortThinkingProfile(
+      resolveVendorModelRow({ provider: "vercel-ai-gateway", modelId })?.compat
+        ?.supportedReasoningEfforts,
+    );
+    if (vendorProfile) {
+      return {
+        ...vendorProfile,
+        levels: vendorProfile.levels.filter((level) => level.id !== "max"),
+      };
+    }
     return matchesExactOrPrefix(openAiModelId, VERCEL_OPENAI_XHIGH_MODEL_IDS)
       ? { levels: [...BASE_OPENAI_THINKING_LEVELS, { id: "xhigh" }] }
       : undefined;
@@ -51,9 +63,6 @@ export function resolveVercelAiGatewayThinkingProfile(
   const anthropicModelId = stripTrustedUpstreamPrefix(modelId, UPSTREAM_ANTHROPIC_PREFIX);
   if (anthropicModelId) {
     const profile = resolveClaudeThinkingProfile(anthropicModelId);
-    // Returning a base-only provider profile would hide catalog compat metadata
-    // from generic thinking resolution. Only take over when Claude has an
-    // upstream-specific default or elevated level set.
     return profile.defaultLevel ||
       profile.levels.some(
         (level) => level.id === "adaptive" || level.id === "xhigh" || level.id === "max",

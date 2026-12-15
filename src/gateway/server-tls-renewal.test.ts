@@ -26,6 +26,7 @@ function material(ca?: TlsOptions["ca"]) {
     fingerprintSha256: fingerprint,
     validFrom: new Date(0),
     validTo: new Date(2_000),
+    permitsServerAuth: true,
     tlsOptions: { cert, key, minVersion: "TLSv1.3", ...(ca ? { ca } : {}) },
   } satisfies LoadedTls;
 }
@@ -69,16 +70,18 @@ beforeEach(async () => {
   };
 });
 
-it("keeps the accepted certificate and fingerprint when the replacement has expired", async () => {
-  tls.read.loaded.resolve({
-    ...material(cert),
-    validTo: new Date(300),
-    fingerprintSha256: "expired",
-  });
-  await tls.read.wake;
-  expect(tls.events.publish).not.toHaveBeenCalled();
-  expect(tls.runtime.fingerprintSha256).toBe(fingerprint);
-});
+it.each([
+  { reason: "expired", validTo: new Date(300) },
+  { reason: "client-only", permitsServerAuth: false },
+])(
+  "keeps the accepted certificate and fingerprint for a $reason renewal",
+  async ({ reason, ...usage }) => {
+    tls.read.loaded.resolve({ ...material(cert), ...usage, fingerprintSha256: reason });
+    await tls.read.wake;
+    expect(tls.events.publish).not.toHaveBeenCalled();
+    expect(tls.runtime.fingerprintSha256).toBe(fingerprint);
+  },
+);
 
 it("keeps serving the current certificate until the replacement becomes valid", async () => {
   const next = { ...material(cert), validFrom: new Date(1_000), fingerprintSha256: "renewed" };

@@ -1,4 +1,3 @@
-// Opt-in attribution for the existing workload, never a production input hook.
 import assert from "node:assert/strict";
 import { performance } from "node:perf_hooks";
 
@@ -9,8 +8,6 @@ export async function createTypingDiagnostics(page, composer, keyboardInput = fa
       const sentAt = performance.now();
       const browserAt = await page.evaluate(() => performance.now());
       const receivedAt = performance.now();
-      // Host-minus-browser offset lies within these bounds; never subtract the
-      // two clocks directly or claim one-way dispatch latency from a midpoint.
       clockProbes.push({ phase, sentAt, browserAt, receivedAt });
     }
   };

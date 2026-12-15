@@ -38,7 +38,6 @@ export function requireCronStoreSelection(selection: CronStoreSelection) {
   return selection;
 }
 
-/** Selection uses the admitted database; a historical key is never a path to open. */
 export function resolveCronStoreSelectionInDatabase(
   db: EngineConnection,
   storePath: string | undefined,
@@ -86,7 +85,6 @@ const preparedDefaultSelections = new WeakMap<
   Map<string, Promise<CronStoreSelection>>
 >();
 
-/** Prepare once with the physical owner; subsequent cron operations carry its opaque key. */
 export async function resolveCronStoreSelectionAsync(
   storePath?: string,
   env: NodeJS.ProcessEnv = process.env,
@@ -134,7 +132,6 @@ export async function resolveCronStoreSelectionAsync(
     cache.set(defaultStorePath, pending);
     void pending.then(
       (selection) => {
-        // Doctor can repair an unresolved binding in this same maintenance lifetime.
         if (selection.status !== "ready") {
           cache.delete(defaultStorePath);
         }
@@ -159,7 +156,6 @@ const preparedStoreKeys = new WeakMap<
   Map<string, Promise<string>>
 >();
 
-/** Runtime writes prepare migration and immutable selection once per admitted lifetime. */
 export async function prepareMutableCronStoreKey(
   storePath: string,
   context: OpenClawStateWorkerContext,
@@ -190,7 +186,6 @@ export async function prepareMutableCronStoreKey(
   return key;
 }
 
-/** Resolves the cron jobs store path, expanding home-relative user input. */
 export function resolveCronJobsStorePath(
   storePath?: string,
   env: NodeJS.ProcessEnv = process.env,
@@ -200,7 +195,6 @@ export function resolveCronJobsStorePath(
   return resolveSelectedCronJobsStorePath(selected, env);
 }
 
-/** Expand an already-selected partition without reading machine state. */
 function resolveSelectedCronJobsStorePath(selected: string | undefined, env: NodeJS.ProcessEnv) {
   if (selected) {
     const raw = selected.trim();
@@ -212,7 +206,6 @@ function resolveSelectedCronJobsStorePath(selected: string | undefined, env: Nod
   return resolveDefaultCronStorePath(env);
 }
 
-/** Resolves the active cron partition from runtime config and environment. */
 export function resolveCronJobsStorePathFromConfig(
   cfg: { cron?: unknown },
   env: NodeJS.ProcessEnv = process.env,
@@ -222,7 +215,6 @@ export function resolveCronJobsStorePathFromConfig(
   return resolveCronJobsStorePath(typeof store === "string" ? store : undefined, env, stateEnv);
 }
 
-/** Runtime path selection never opens SQLite on the caller's thread. */
 export async function resolveCronJobsStorePathAsync(
   storePath?: string,
   env: NodeJS.ProcessEnv = process.env,

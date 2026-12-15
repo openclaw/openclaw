@@ -26,7 +26,6 @@ const answers: Record<string, string> = {
   "Ship it.": "Shipped.",
 };
 
-/** Runtime context can follow the prompt, so pick the scripted prompt the user items mention last. */
 function lastPrompt(input: unknown): string {
   const items = Array.isArray(input) ? (input as Record<string, unknown>[]) : [];
   const text = items
@@ -40,7 +39,6 @@ function lastPrompt(input: unknown): string {
   return found?.key ?? text;
 }
 
-/** Only inference is scripted; the held prompt keeps its turn running until released. */
 async function startProvider() {
   const heldStarted = createDeferred();
   const release = createDeferred();
@@ -86,10 +84,6 @@ async function startProvider() {
 
 type Frame = { type?: string; id?: string; method?: string; params?: unknown; ok?: boolean };
 
-/**
- * Records chat.send results. It can withhold Gateway events so a pane keeps its stale view, and
- * drop the send's session id like a client that sends only its displayed leaf.
- */
 async function routeGatewaySocket(page: Page, port: number) {
   const sends = new Map<string, { params: Record<string, unknown>; ok?: boolean }>();
   const state = { withholdEvents: false, dropSessionId: false };
@@ -162,7 +156,6 @@ describe("chat.send leaf precondition through a real Gateway", () => {
           models: [{ id: "local", name: "Local synthetic inference" }],
           config: {
             update: { checkOnStart: false },
-            // Set before the page opens: a settings write during a send refuses it.
             messages: { queue: { mode: "followup" } },
             tools: { profile: "minimal", codeMode: false, toolSearch: false },
           },
@@ -261,7 +254,6 @@ describe("chat.send leaf precondition through a real Gateway", () => {
                 .toBe(0);
               await composer.fill("");
               await turn("Plan C");
-              // Another client switches back to the Plan B branch; this pane keeps showing Plan C.
               socket.state.withholdEvents = true;
               const { branches } = JSON.parse(
                 await callGateway(instance, "sessions.branches.list", { sessionKey }),
@@ -275,7 +267,6 @@ describe("chat.send leaf precondition through a real Gateway", () => {
               const prompts = provider.prompts.length;
               await composer.fill("Ship it.");
               await send.click();
-              // The Gateway refuses it and the pane parks the message as not sent.
               await expect
                 .poll(() => socket.sendFor("Ship it.")?.ok, { timeout: 30_000 })
                 .toBe(false);

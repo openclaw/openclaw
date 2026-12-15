@@ -1,4 +1,3 @@
-// Covers DeepSeek provider usage fetch parsing.
 import { describe, expect, it, vi } from "vitest";
 import { createProviderUsageFetch, makeResponse } from "../test-utils/provider-usage-fetch.js";
 import { fetchDeepSeekUsage } from "./provider-usage.fetch.deepseek.js";

@@ -92,6 +92,7 @@ export function createProps(overrides: SkillsTestOverrides = {}): SkillsProps {
     onLoadMore: () => undefined,
     readClawHubSearch: () => read(true, value<string | null>("clawhubSearchError", null)),
     libraryEntries: [],
+    workspaceInventoryVisible: true,
     canUpdate: true,
     canInstall: true,
     loading: state.skillsLoading,
@@ -118,7 +119,6 @@ export function createProps(overrides: SkillsTestOverrides = {}): SkillsProps {
   } as SkillsProps;
 }
 
-// Keep prototype restoration scoped to each split file's cleanup stack.
 export function createDialogMethodInstaller(restores: Array<() => void>) {
   return function installDialogMethod(
     name: "showModal" | "close",

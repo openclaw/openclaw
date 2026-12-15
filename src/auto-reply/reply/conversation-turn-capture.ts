@@ -43,8 +43,6 @@ async function capturePendingConversationTurnReplyUnsafe(params: {
   cfg: OpenClawConfig;
   ctx: FinalizedRuntimeMsgContext;
 }): Promise<boolean> {
-  // Only channel owners can attest ingress admission. Raw/plugin-constructed
-  // contexts without this proof must follow ordinary dispatch and its guards.
   if (params.ctx.InboundAccessAuthorized !== true) {
     return false;
   }
@@ -89,7 +87,6 @@ async function capturePendingConversationTurnReplyUnsafe(params: {
   );
   const storeSessionKey = resolveSqliteSessionKey(sessionKey, agentId);
   let identityChanged = false;
-  // A reset during the first worker read must not become this reply's new lifecycle.
   const unsubscribe = onSessionIdentityMutation((mutation) => {
     if (
       typeof mutation.databaseIdentity === "string" &&
@@ -129,8 +126,6 @@ async function capturePendingConversationTurnReplyUnsafe(params: {
       }))
     : undefined;
   const input: UserTurnInput = {
-    // This is the model-facing reply returned by the tool, so its durable copy
-    // must pass through the same write hook and normalization as transcripts.
     text: replyText,
     timestamp,
     idempotencyKey: `conversation-inbound:${conversation.conversationRef}:${messageId}`,
@@ -172,7 +167,6 @@ async function capturePendingConversationTurnReplyUnsafe(params: {
       return true;
     }
     if (operation && operation.status !== "replied") {
-      // Ordinary inbound dispatch owns this reply when no process-local waiter remains.
       await markConversationDeliverySent(scope, operation.operationId, replyToId);
     }
     return false;
@@ -198,7 +192,6 @@ async function capturePendingConversationTurnReplyUnsafe(params: {
     if (!persistedReplyText) {
       throw new Error("captured conversation turn reply has no persistable text");
     }
-    // Commit the replayable reply before its optional transcript audit artifact.
     await markConversationDeliveryReplied(
       scope,
       {
@@ -219,8 +212,6 @@ async function capturePendingConversationTurnReplyUnsafe(params: {
     replyCommitted = true;
     claim.assertCurrent();
     const artifactId = `conversation-turn-reply-${claim.turnId}`;
-    // The tool result owns model context. A side artifact keeps an audit trail
-    // without inserting a user row between an active tool call and its result.
     let persisted = false;
     try {
       persisted = await appendPreparedTranscriptEvent(
@@ -259,12 +250,10 @@ async function capturePendingConversationTurnReplyUnsafe(params: {
   } catch (error) {
     claim.release();
     logVerbose(`conversation turn reply capture failed: ${String(error)}`);
-    // A committed reply remains consumed if the waiter expires during audit admission.
     return replyCommitted;
   }
 }
 
-/** Consumes a correlated channel reply before it can start a second local agent turn. */
 export async function capturePendingConversationTurnReply(params: {
   cfg: OpenClawConfig;
   ctx: FinalizedRuntimeMsgContext;
@@ -272,8 +261,6 @@ export async function capturePendingConversationTurnReply(params: {
   try {
     return await capturePendingConversationTurnReplyUnsafe(params);
   } catch (error) {
-    // Correlation is an optional interception path. Storage/config failures must
-    // fall through to ordinary inbound dispatch and its existing lifecycle cleanup.
     logVerbose(`conversation turn reply capture unavailable: ${String(error)}`);
     return false;
   }

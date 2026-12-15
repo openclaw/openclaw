@@ -36,8 +36,6 @@ const savedCredential = {
   token: "synthetic-pasted-anthropic-token",
 } satisfies AuthProfileCredential;
 
-// Only the external executable is a fixture. The registered Gateway, Anthropic
-// plugin, profile selection, credential transport, and transcript writer are real.
 const cases: {
   name: string;
   order: NonNullable<OpenClawConfig["auth"]>["order"];
@@ -97,11 +95,9 @@ describe.for(cases)("Gateway $name", (testCase) => {
   let fixture: CliAuthFixture;
   let caseWork: Promise<void> | undefined;
 
-  // Cold Gateway bootstrap uses the fixture budget; the test deadline covers account transitions.
   beforeEach(async ({ signal, onTestFinished }) => {
     caseWork = undefined;
     const acquisition = prepareCliAuthFixture(testCase, signal);
-    // Hook cancellation still joins acquisition; cleanup cannot race a late Gateway start.
     onTestFinished(async () => {
       await caseWork?.catch(() => undefined);
       const acquired = await acquisition.catch(() => undefined);
@@ -150,7 +146,6 @@ async function prepareCliAuthFixture(
   signal: AbortSignal,
 ) {
   signal.throwIfAborted();
-  // Each case changes startup auth configuration and owns an empty native-login root.
   const state = await createOpenClawTestState({
     label: "chat-cli-auth",
     env: createClaudeCliGatewayEnv(),
@@ -158,8 +153,6 @@ async function prepareCliAuthFixture(
   let gateway: CliAuthGateway | undefined;
   try {
     signal.throwIfAborted();
-    // Persisted native continuity must exercise Claude's hashed long-path key,
-    // including on CI hosts whose temporary roots would otherwise be short.
     const workspaceDir =
       nativeContinuity && state.workspaceDir.length <= 200
         ? path.join(state.workspaceDir, "w".repeat(201 - state.workspaceDir.length))
@@ -207,7 +200,6 @@ async function prepareCliAuthFixture(
         }),
       );
     }
-    // An empty persisted store would hide the hook's no-source shortcut regression.
     if (!hookAccounts) {
       await writeProfiles(state, credential ? { "anthropic:pasted": credential } : {});
     }
@@ -271,7 +263,6 @@ async function executeHookAuthCase(fixture: CliAuthFixture, signal: AbortSignal)
         await owner.loadFullModelCatalog?.({ refresh: true, wait: true });
       }
     };
-    // Native catalog probes only initialize; saved-credential launches must never be excluded.
     const launches = async () =>
       (await fs.readFile(launchLog, "utf8")).split("\n").filter((line) => line === "saved").length;
     await settleCatalogs();
@@ -305,7 +296,6 @@ async function executeHookAuthCase(fixture: CliAuthFixture, signal: AbortSignal)
       });
       expect(requests.slice(before)).toEqual([`Bearer ${credential}`]);
     };
-    // Fresh persistent hooks create their own session before selecting its agent default.
     for (const agentId of ["main", "missing"]) {
       expect(await hasAnyAuthProfileStoreSourceAsync(state.agentDir(agentId))).toBe(false);
       const before = [await launches(), requests.length];
@@ -313,7 +303,6 @@ async function executeHookAuthCase(fixture: CliAuthFixture, signal: AbortSignal)
         agentId,
         agentId === "main" ? `${modelRef}@anthropic:missing` : undefined,
       );
-      // Soft checks expose both independent no-source regressions when run on the base.
       expect.soft(result).toMatchObject({ status: 502, body: { ok: false } });
       expect.soft([await launches(), requests.length]).toEqual(before);
     }
@@ -350,7 +339,6 @@ async function executeHookAuthCase(fixture: CliAuthFixture, signal: AbortSignal)
     let beforeRevocation: number[] = [];
     const originalMemory = cliSessions.ensureCliLiveSessionMemory;
     const revokeBeforeLaunch: typeof originalMemory = async (context, runSignal) => {
-      // Remove both owners after credential preparation, before the fresh child starts.
       for (const agentId of ["main", "native"]) {
         expect(
           await removeAuthProfilesAcrossOwnerStores({
@@ -394,7 +382,6 @@ async function executeHookAuthCase(fixture: CliAuthFixture, signal: AbortSignal)
     expect(await post("native")).toMatchObject({ status: 502, body: { ok: false } });
     expect([await launches(), requests.length]).toEqual(beforeRevocation);
 
-    // Chat uses the reply renderer; hooks above retain their separate cron error surface.
     for (const agentId of ["main", "native"]) {
       await state.writeAuthProfiles(
         { version: 1, profiles: { "anthropic:pasted": savedCredential } },
@@ -466,11 +453,7 @@ async function executeCliAuthCase(
     });
     signal.throwIfAborted();
     expect(accepted.status).toBe("started");
-    const completed = await client.request<{ status: string }>(
-      "agent.wait",
-      { runId: accepted.runId, timeoutMs: 30_000 },
-      { timeoutMs: 35_000 },
-    );
+    const completed = await gatewayFixture.waitForTestChatRun(client, accepted.runId, signal);
     signal.throwIfAborted();
     expect(completed.status).toBe("ok");
     const history = await client.request<{ messages: unknown[] }>("chat.history", {
@@ -508,8 +491,6 @@ async function executeCliAuthCase(
       key: personalKey,
       model: modelRef,
     });
-    // Removed personal accounts leave their exact session pin behind. Re-selecting
-    // the same model must report recovery without exposing that private locator.
     const personalProfileId = `personal:${randomUUID()}:${randomUUID()}`;
     const retainedPin = {
       authProfileOverride: personalProfileId,

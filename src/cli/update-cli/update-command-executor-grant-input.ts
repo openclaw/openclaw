@@ -58,7 +58,6 @@ function isSlot(value: unknown): value is NonNullable<UpdateCommandChildGrant["s
   );
 }
 
-/** Admit private transport data before the executor checks its live owners. */
 export function readUpdateCommandChildGrant(value: unknown): UpdateCommandChildGrant {
   if (!isRecord(value)) {
     throw new UpdateCommandRecoveryPendingError("Candidate executor grant is malformed.");

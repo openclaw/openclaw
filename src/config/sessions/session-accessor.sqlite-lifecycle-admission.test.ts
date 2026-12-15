@@ -165,7 +165,6 @@ function observeColdAdmission(
   mode: "integrity" | "historical-check" = "integrity",
 ) {
   if (mode === "integrity") {
-    // Revocation is bounded; missing uniqueness still requires physical verification.
     using database = sqlite.openNodeSqliteDatabase(databasePath);
     database.exec("DROP INDEX idx_agent_transcript_message_idempotency");
   }

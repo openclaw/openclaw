@@ -140,7 +140,6 @@ it.each([
     expect(await ref(clone, "refs/heads/main")).toBe(base);
     expect(await ref(clone, "refs/heads/retained")).toBe(tip);
     expect(await ref(linked, "HEAD")).toBe(tip);
-    // Isolated default refresh need not inspect or prune unrelated broken tips.
     expect(await trackingRefs(clone)).toBe(
       entry === "worktree" || entry === "missing cached default"
         ? "refs/remotes/origin/retired"
@@ -187,7 +186,6 @@ it.each(["worktree", "project refresh"])(
       await refresh();
     }
     expect(await git(clone, ["cat-file", "-t", tip])).toBe("commit");
-    // Only the missing tip is new; its parent and unchanged tree are already resident.
     expect((await packedObjects()) - before).toBe(1);
   },
 );

@@ -125,8 +125,6 @@ it.each(["completed", "interrupted"] as const)(
         }
         void readBody(request)
           .then((body) => {
-            // The held-run fixture seeds a real MCP resource for settlement proof;
-            // memory inference itself must not discover unrelated MCP tools.
             if (request.url === "/mcp") {
               const message = JSON.parse(body) as {
                 id?: number;
@@ -323,8 +321,6 @@ it.each(["completed", "interrupted"] as const)(
         expect(firstPrivateSessionIds.length).toBeGreaterThan(0);
         for (const sessionId of firstPrivateSessionIds) {
           expect(peekSessionMcpRuntime({ sessionId })).toBeUndefined();
-          // Seed a run-owned resource without widening the memory model tool surface.
-          // Release its lease before settlement so active-lease protection is not exercised.
           const lease = await acquireSessionMcpRuntime({
             sessionId,
             workspaceDir: state.workspaceDir,
@@ -347,7 +343,6 @@ it.each(["completed", "interrupted"] as const)(
           const watchdog = replyOperation!.watchdog;
           const { current, semanticDeadlineAtMs: originalDeadline } = watchdog.snapshot();
           expect(current).toBe(true);
-          // Prove renewal without expiring the detached inference's execution deadline.
           clockOffset = 1;
           firstPrivateResponse!.write(
             `data: ${JSON.stringify({
@@ -418,7 +413,6 @@ it.each(["completed", "interrupted"] as const)(
         const humanMessages = humanRequests[0]!.messages;
         const userIndex = humanMessages.findLastIndex(isHumanMessage);
         const nextUser = text(humanMessages[userIndex]?.content);
-        // The model request retains earlier runtime carriers; inspect only the current human turn.
         const currentRuntimeMessages = humanMessages
           .slice(userIndex + 1)
           .filter(isModelRuntimeContextCarrier);
@@ -458,7 +452,6 @@ it.each(["completed", "interrupted"] as const)(
         }
         admission?.release();
         await waitForSessionMaintenance(scope.sessionKey);
-        // Retire fixture-owned leftovers after work settles, including failed setup or assertions.
         const mcpManager = getSessionMcpRuntimeTestManager();
         for (const sessionId of mcpManager.listSessionIds()) {
           if (mcpManager.peekSession({ sessionId })?.workspaceDir === state.workspaceDir) {

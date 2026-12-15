@@ -12,7 +12,6 @@ export async function readObservationSnapshot(
 ): Promise<{ size: number; mtimeMs: number } | undefined> {
   let opened: Awaited<ReturnType<Root["open"]>>;
   try {
-    // Sample only admitted regular files; missing or rejected paths still dirty the owner.
     opened = await authority.open("./" + relative, { symlinks: "reject" });
   } catch {
     return undefined;

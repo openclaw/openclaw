@@ -1,4 +1,3 @@
-// Preserve nearest-rank percentiles and the empty-sample reporting shape.
 export function summarizeDurationDistribution(samples: number[]) {
   const sorted = samples.toSorted((a, b) => a - b);
   const count = sorted.length;

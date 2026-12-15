@@ -68,7 +68,6 @@ describe("provider secret egress", () => {
       headers: { "x-extra": overrideHeaderSecret },
       auth: auth(bearerSecret),
     });
-    // Original model stays sentineled: unwrap must not mutate shared state.
     expect(model.headers!["x-api-key"]).not.toBe(headerSecret);
     expect(getModelProviderRequestTransport(model)?.auth).not.toEqual(request?.auth);
   });

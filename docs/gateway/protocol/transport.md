@@ -302,9 +302,21 @@ separate from [scheduled agent heartbeats](/gateway/heartbeat); disabling agent
 heartbeats does not disable connection monitoring.
 
 A ping queued behind outgoing data is governed by transport inactivity, including
-partial write progress and incoming traffic. Once its write completes, the peer
-gets a full 25-second pong window; unrelated incoming messages do not extend that
-window. The periodic check closes expired connections and releases their owners.
+partial write progress and incoming traffic. Once the write completes, the
+Gateway allows authenticated Control UI browser operators 90 seconds for a
+pong. Other authenticated clients still get 25 seconds, with expiry checked
+periodically. Unrelated application messages do not extend the pong deadline.
+
+For a Control UI connection, a pong that echoes the outstanding ping satisfies
+the check. The Gateway also accepts an empty pong so that a proxy can answer on
+the browser's behalf. That confirms the connection to the proxy, not that the
+browser beyond it is reachable. A nonempty pong with different data counts as
+inbound traffic for diagnostics but neither satisfies the check nor extends its
+deadline.
+
+The Control UI also runs its own browser watchdog. It can replace an
+unresponsive connection before the Gateway's pong deadline expires.
+
 Transport inactivity is not an independent write-only deadline: a peer sending
 traffic can keep a queued write alive. Existing slow-consumer buffer limits still
 apply. Streaming transports retain their stream-owner lifecycle policy.

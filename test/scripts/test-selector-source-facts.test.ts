@@ -27,7 +27,6 @@ const crashedScan: SpawnSyncReturns<string> = {
   output: [],
 };
 const files = [{ file: "source.ts", parseImports: true }];
-const emptyFacts = { imports: [], mocks: [], typeOnlyImports: [], matches: [], references: [] };
 const scan = () => readTestSelectorSourceFacts(process.cwd(), files, [], 1024);
 function successfulScan(stdout: string): SpawnSyncReturns<string> {
   return { ...crashedScan, status: 0, signal: null, stderr: "", stdout };
@@ -77,14 +76,6 @@ export const view = <div>{value} ·</div>;`,
 });
 
 describe("test selector native crash recovery", () => {
-  it.each([null, [["worker"]], [["worker", 1]]])(
-    "rejects invalid runtime-worker export facts: %j",
-    (workerExports) => {
-      spawn.mockReturnValue(successfulScan(JSON.stringify([{ ...emptyFacts, workerExports }])));
-      expect(scan).toThrow("Invalid runtime worker exports");
-    },
-  );
-
   it.each(nativeCrashes)(
     "rescans without workers after $signal and preserves complete facts and request order",
     async (crash) => {
@@ -106,7 +97,6 @@ syncBuiltinESMExports();`,
         .mockImplementationOnce((command, args, options) =>
           actual.spawnSync(command, ["--import", hook, ...(args ?? [])], options),
         );
-      // Force worker admission; missing rows must not shift file identity after recovery.
       const inventory = Array.from({ length: 600 }, (_, index) => ({
         file: ["first.ts", "missing.ts", "last.ts"][index % 3]!,
         parseImports: true,

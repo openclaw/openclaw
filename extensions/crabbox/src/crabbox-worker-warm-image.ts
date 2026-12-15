@@ -10,7 +10,10 @@ import {
   createCrabboxWarmImageStartContext,
   type AllocationContext,
 } from "./crabbox-worker-warm-image-allocation.js";
-import { createCrabboxWarmImageCapture } from "./crabbox-worker-warm-image-capture.js";
+import {
+  createCrabboxWarmImageCapture,
+  skipsCrabboxForkCapture,
+} from "./crabbox-worker-warm-image-capture.js";
 import {
   checkpointCommand,
   parseCheckpointAvailability,
@@ -67,7 +70,6 @@ export function createCrabboxWarmImageManager(dependencies: {
 }) {
   const policy = dependencies.policy ?? resolveCrabboxWarmImagePolicy();
   let store: ReturnType<typeof openCrabboxWarmImageStore> | undefined;
-  // Legacy allocations have no online writer; recovery and migration require stopped owners.
   let migrationReady = false;
   const assertMigrationReady = async () => {
     if (!migrationReady) {
@@ -85,7 +87,6 @@ export function createCrabboxWarmImageManager(dependencies: {
   const warnOnce = (action: string, error: unknown, failed = true) => {
     const message = `Crabbox warm image ${action}${failed ? " failed" : ""}: ${coerceErrorMessage(error)}`;
     if (!warned.has(message)) {
-      // Periodic failures can carry changing request IDs; never retain an unbounded log cache.
       if (warned.size >= WARM_IMAGE_MAX_ENTRIES) {
         warned.clear();
       }
@@ -151,7 +152,6 @@ export function createCrabboxWarmImageManager(dependencies: {
       ...record,
       operation: { type: "retire", checkpointId },
     };
-    // Choice admission and retirement claim the same row; neither can pass an older observation.
     if (
       await openStore().update(key, (current) => {
         assertCurrent(context);
@@ -170,7 +170,6 @@ export function createCrabboxWarmImageManager(dependencies: {
     const deadline = performance.now() + WARM_IMAGE_COMMAND_TIMEOUT_MS;
     assertCurrent(context);
     const paused: { selector: string; reason: string }[] = [];
-    // A slow capture can consume the entire sweep budget. Retry known deletion debt first.
     const ordered = entries.toSorted(
       (a, b) =>
         Number(b.value.operation?.type === "retire") - Number(a.value.operation?.type === "retire"),
@@ -264,7 +263,6 @@ export function createCrabboxWarmImageManager(dependencies: {
     phase: "allocation" | "teardown",
   ) => {
     const value = await openStore().lookup(key);
-    // Requests own only their selected profile; the service owns catalog-wide expiry.
     await collectImages(context, phase, value ? [{ key, value }] : []);
   };
 
@@ -279,8 +277,6 @@ export function createCrabboxWarmImageManager(dependencies: {
       .toSorted(
         (a, b) => (a.value.image?.lastDemandAtMs ?? 0) - (b.value.image?.lastDemandAtMs ?? 0),
       );
-    // Previous generations are reclaimed first, but a slot is freed only when its
-    // whole profile has no images, allocations, or deletion obligations left.
     for (const generation of ["previous", "image"] as const) {
       for (const { key } of candidates) {
         if ((await openStore().count()) < WARM_IMAGE_MAX_ENTRIES) {
@@ -296,7 +292,6 @@ export function createCrabboxWarmImageManager(dependencies: {
           await deleteImage(context, key, current, remaining, image.checkpointId);
         }
         if (generation === "image") {
-          // Retained diagnostics are display-only and never hold a capacity slot.
           await openStore().deleteIf(key, hasNoProviderObligations);
         }
       }
@@ -324,8 +319,6 @@ export function createCrabboxWarmImageManager(dependencies: {
     );
   };
 
-  // A missing checkpoint starts retiring so new leases provision cold. After a failed fork,
-  // retireHeld lets that failed lease's own hold through; deletion waits for its release.
   const verifyCheckpoint = async (
     context: LeaseContext,
     key: string,
@@ -439,8 +432,6 @@ export function createCrabboxWarmImageManager(dependencies: {
       await makeRoom(context);
     }
     assertCurrent(context);
-    // Crabbox binds even a cold (empty checkpoint) intent to the fixed lease.
-    // Freeze the choice before the first CLI call so a lost response cannot select a newer image.
     return openStore().recordAllocation({
       key,
       id: context.id,
@@ -613,7 +604,64 @@ export function createCrabboxWarmImageManager(dependencies: {
       );
     },
     lookupLease,
-    /** Runtime attested when this checkpoint was captured; undefined once its record is gone. */
+    async canRefreshDuringEnrollment(leaseId: string, baseCommit: string, completed = false) {
+      const owner = await lookupLease(leaseId);
+      if (!owner || owner.demandAtMs === null || owner.choice.kind !== "checkpoint") {
+        return false;
+      }
+      const image = (await openStore().lookup(owner.key))?.image;
+      return Boolean(
+        image &&
+        skipsCrabboxForkCapture({
+          owner,
+          image,
+          baseCommit,
+          captureRequired: !completed,
+          forkedCheckpointId: owner.choice.checkpointId,
+          refreshAfterMs: policy.refreshAfterMs,
+        }),
+      );
+    },
+    async resolvePreparedRepositorySnapshot(leaseId: string, baseCommit: string) {
+      const owner = await lookupLease(leaseId);
+      if (!owner || owner.captureSkipped || owner.baseCommit !== baseCommit) {
+        return undefined;
+      }
+      const record = await openStore().lookup(owner.key);
+      const checkpointId =
+        owner.imageGeneration?.checkpointId ??
+        (owner.choice.kind === "checkpoint" ? owner.choice.checkpointId : undefined);
+      return [record?.image, record?.previous].find(
+        (image) =>
+          image &&
+          image.checkpointId === checkpointId &&
+          image.baseCommit === owner.baseCommit &&
+          image.cacheKey === owner.cacheKey &&
+          owner.cacheKey !== null,
+      )?.checkpointId;
+    },
+    async listPreparedRepositorySnapshots() {
+      const ids = new Set<string>();
+      for (const { value } of await openStore().entries()) {
+        for (const image of [value.image, value.previous]) {
+          if (image) {
+            ids.add(image.checkpointId);
+          }
+        }
+        for (const owner of Object.values(value.allocations)) {
+          if (owner.choice.kind === "checkpoint") {
+            ids.add(owner.choice.checkpointId);
+          }
+          if (owner.imageGeneration) {
+            ids.add(owner.imageGeneration.checkpointId);
+          }
+          if (owner.publicationBase) {
+            ids.add(owner.publicationBase.checkpointId);
+          }
+        }
+      }
+      return [...ids];
+    },
     checkpointRuntimes: async (checkpointId: string) => {
       const images = new Map<string, WarmImageRecord["runtimeIdentity"]>();
       const retained = new Set<string>();
@@ -626,7 +674,6 @@ export function createCrabboxWarmImageManager(dependencies: {
           complete = false;
         }
       };
-      // entries() reads the full live warm-images namespace and rejects undecodable rows.
       for (const { value } of await openStore().entries()) {
         if (value.operation) {
           complete = false;
@@ -681,8 +728,6 @@ export function createCrabboxWarmImageManager(dependencies: {
       openStore().notePreparedDemand(id, preparation),
 
     async release(context: LeaseContext) {
-      // Only confirmed stop or absence releases this hold: enrollment success may be a lost response,
-      // and replay still needs the original checkpoint catalog entry and native artifact.
       const owner = await lookupLease(context.id);
       if (!owner) {
         return;
@@ -703,7 +748,6 @@ export function createCrabboxWarmImageManager(dependencies: {
       }
       const released = await openStore().lookup(owner.key);
       if (released?.image?.lastDemandAtMs === null) {
-        // A failed session never earned retention. Keep any failed deletion as normal debt.
         await deleteImage(context, owner.key, released, remaining);
       }
       await deleteEmptyProfile(owner.key);

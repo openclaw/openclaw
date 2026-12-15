@@ -91,9 +91,20 @@ metadata does not keep the child running.
 When a hidden sub-agent's task ends (it finishes, fails, times out or is stopped),
 OpenClaw stops the processes it still runs: `yieldMs` commands, `background: true`
 services and processes its commands left running. A sub-agent waiting in
-`sessions_yield` keeps the commands it waits on. Use `durable: true`, or start the
-service from the parent session, to keep a service after the sub-agent ends.
+`sessions_yield` keeps the commands it waits on. Start the service from the parent
+session to keep it after the sub-agent ends.
 Visible spawned sessions keep their processes until reset, delete or archive.
+
+Archiving a session also archives its supervised sub-agents and their descendants,
+including children in another agent's session store. Independent sessions opened
+with `sessions_create` do not cascade, even if they show the archived session as
+their parent. Restoring a session restores only that session, not its descendants.
+
+Automatic archiving leaves running or otherwise protected sub-agents alone. The
+Gateway periodically revisits them and repairs previously missed cascades in
+small batches; this does not depend on the session retention mode. Doctor reports
+active sub-agents whose parent cannot be found and does not archive them. Completed
+sub-agents of an active parent are not affected by this rule.
 
 A graceful Gateway shutdown writes a resume marker for each running child, then
 cancels it through the ordinary abort path. The child's run stays open. At startup
@@ -102,8 +113,9 @@ authority, the resumed run takes over the open run record, and its parent is wok
 once when that run ends. If the resume is refused (for example, the requester's
 sign-in was not saved) or fails, the run settles once as interrupted and the parent
 is woken once. Background commands follow the usual restart rules: an ordinary
-background command reports that it was lost, and a `durable: true` command can
-still be polled by id.
+background command reports that it was lost, and a durable `background: true` service
+can still be polled by id. A sub-agent waiting in `sessions_yield` on a durable service
+is not resumed by the restart; the service's exit resumes it once.
 
 Shutdown alone is not a requester cancellation. Shutdown clears a live child's
 pending Stop and records the child as killed, unless its run deadline expired before
@@ -230,13 +242,25 @@ still need normal device approval for scope upgrades.
 
 ## Stopping
 
-An explicit Stop targeting a parent run cancels the children associated with that
-run and their descendants, including ordinary sub-agents and [Swarm](/tools/swarm)
-collectors. Successful cancellation keeps selected queued collectors from
+Stopping a parent cancels its hidden sub-agents and [Swarm](/tools/swarm) collectors
+within the selected scope. The cascade stops at an interactive child chat
+(`visible: true`). That chat keeps working, including its own hidden helpers,
+and you can still message it. Its result does not restart the stopped parent
+turn. To stop the child chat, use Stop in that chat.
+
+Successful cancellation keeps selected queued collectors from
 starting while running children stop. Exact-run cancellation does not cancel
 unrelated turns or clear unrelated session-wide queues. A stopped child keeps the
 text it had streamed in its own session history, like any stopped reply (see
 [Stop semantics](/concepts/session-controller#stop-semantics)).
+
+A tool call left without a result by the stop is answered with a result that says
+who stopped the run (the requester session for `subagents` cancel, or the user for
+Stop), that the commands it was still waiting on were ended, and that the agent
+should not resume the stopped work unless a newer message asks for it. The child
+reads this on its next turn, for example after a follow-up from its requester.
+Whether the call took effect is still reported as unknown. A Gateway restart or
+crash keeps the generic interrupted-call result.
 
 The caller's authority to stop is checked once, while the Stop selects its runs.
 A caller who loses control before then is refused and nothing stops. After that
@@ -304,6 +328,9 @@ A parent Stop also drains ordinary commands retained by its selected native
 children, even after their model execution has completed. Completed child results
 remain completed; command cleanup does not add canceled model runs to the result.
 Commands deliberately started with `background: true` remain independent.
+If a child used `sessions_yield` to wait for a command, Stop cancels that wait.
+Even if the service keeps running, its exit cannot restart the stopped task.
+You can still send a new instruction to the child.
 A live command continuation retains the original request's child ownership when
 it runs in another session. Stop selects only that request's bound native children,
 leaving newer human work and replacement child generations alone.
@@ -319,12 +346,13 @@ active parent accepts Stop; a declined or no-active-run result, including an
 already-finalizing parent, leaves those children alone.
 
 Sending `/stop` in the requester chat has broader scope: it aborts requester
-session work, clears its queues, and cancels its active child tree. Session-wide
-`sessions.abort` also requests descendant cancellation; clearing queued follow-ups
-requires `clearQueued: true`. A `chat.abort` without a `runId` cancels the children of
-the runs it stops, including an invited participant's own runs. Children that an
-earlier, finished turn started keep running; `sessions.abort` and `/stop` stop those
-too. These operations retain their normal authorization checks.
+session work, clears its queues, and cancels its hidden sub-agents. Session-wide
+`sessions.abort` has the same sub-agent scope. A `chat.abort` without a
+`runId` cancels the children of the runs it stops, including an invited
+participant's own runs. Hidden helpers that an earlier, finished turn started keep
+running; `sessions.abort` and `/stop` stop those too. Key-only `sessions.abort`
+keeps queued follow-ups, which run next, unless the caller passes
+`clearQueued: true`. These operations retain their normal authorization checks.
 
 A typed `/stop` sent through `chat.send` stops the work of the chat as it is
 when the Gateway receives it. It does not compare the sender's leaf or session id.
@@ -359,7 +387,7 @@ timeout. Those events do not automatically cancel them.
 - `sessions_spawn` returns `{ status: "accepted", runId, childSessionKey }` when startup is accepted, without waiting for the child task to finish. Cloud-worker spawns can wait for provisioning before returning this receipt.
 - OpenClaw sub-agent context only injects `AGENTS.md` (no `SOUL.md`, `IDENTITY.md`, `USER.md`, `MEMORY.md`, or `BOOTSTRAP.md`). Its `## Tools` section carries environment-specific notes. Codex-native subagents can inherit the parent thread's developer instructions, which include shared persona, skills, and memory guidance; a selected personal `users/<profile-id>/USER.md` overlay stays parent-only and is not inherited.
 - Recursive spawning is enabled through depth `5` by default. Set `maxSpawnDepth` from `1` through `5` to lower the boundary.
-- `maxChildrenPerAgent` caps active children per session (default `5`, range `1-20`).
+- `maxChildrenPerAgent` caps active children per session (default `5`, range `1-100`).
 
 Subagent lifecycle warnings retain the error name, message, code, and full stack
 in file logs; console output includes the first six stack lines. Direct announce

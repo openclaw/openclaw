@@ -20,7 +20,6 @@ export function createConformanceWorker(
 ) {
   installPostgresTestRootGuard();
   if (postgres) {
-    // Explicit fixture inputs can precede any process-wide engine selection.
     getPostgresPool();
   }
   const postgresPool = createPostgresPoolEndpoints();
@@ -53,7 +52,6 @@ export function spawnConformanceWorker(
   return { anchor, worker };
 }
 
-// Wait for exit as well as the reply: receipt alone does not prove worker cleanup finished.
 export function conformanceWorkerResult<T extends object>(
   worker: Worker,
   label: string,

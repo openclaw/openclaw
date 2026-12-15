@@ -132,10 +132,12 @@ it("localizes packaged settings timeouts without changing cleanup", async () => 
     vi.useRealTimers();
   });
   const f = fixture([memoryView()]);
-  const translate = vi.spyOn(i18n, "t").mockReturnValue("localized settings timeout");
+  const translate = vi.spyOn(i18n, "t");
   onTestFinished(() => translate.mockRestore());
   vi.mocked(loadControlUiPluginAssets).mockImplementation(() => new Promise(() => {}));
-  const pending = expect(f.load()).rejects.toThrow("localized settings timeout");
+  const pending = expect(f.load()).rejects.toThrow(
+    "This part of the plugin took too long to load. Reload the page to try again.",
+  );
   await vi.waitFor(() => expect(loadControlUiPluginAssets).toHaveBeenCalled());
   await vi.advanceTimersByTimeAsync(15_000);
   await pending;

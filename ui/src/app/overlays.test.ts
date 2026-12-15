@@ -91,7 +91,6 @@ describe("Control UI refresh nudge", () => {
   ])("never asks $surface to reload for a cross-origin Gateway build", ({ page, devProxy }) => {
     const gatewayUrl = "ws://127.0.0.1:18789";
     stubGatewayStoreTestGlobals();
-    // Reloading refetches this origin's build, never the dialed Gateway's.
     vi.stubGlobal("location", new URL(page));
     if (devProxy) {
       vi.stubGlobal("OPENCLAW_UI_DEV_GATEWAY", {
@@ -443,7 +442,6 @@ describe("application approval overlays", () => {
         await flushMicrotasks();
       }
       expectQueue(overlays);
-      // Check both arrival orders: identity changes can finish the stale read first.
       if (boundary === "account" || boundary === "recovery scope") {
         first.resolve([approval("stale", 1_000)]);
         await flushMicrotasks();
@@ -550,7 +548,6 @@ describe("application approval overlays", () => {
       await flushMicrotasks();
     }
     harness.emitApproval("stale", 1_000);
-    // The click can precede the subscriber consuming the new authority/connection.
     harness.replaceSnapshotWithoutPublishing(change);
     await overlays.decideApproval("allow-once", "stale");
     expectError(overlays, "stale", error);

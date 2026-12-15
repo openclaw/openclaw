@@ -40,7 +40,6 @@ const BUILD_ONLY_VALIDATION = Object.freeze({
   skipped: Object.freeze(["source", "sdk", "dependencies", "contents"]),
 });
 
-// This marker describes missing validation, never publication authorization.
 export function isBuildOnlyNpmPreflight(manifest) {
   return (
     manifest?.version === 4 &&
@@ -71,8 +70,6 @@ const CALLER_WORKFLOWS = new Set([
 const CORE_PACKAGES = CORE_PACKAGE_POLICY.map((entry) => entry.name);
 const MAX_TARBALL_BYTES = 192 * 1024 * 1024;
 const MAX_MANIFEST_BYTES = 1024 * 1024;
-// SDK evidence embeds complete declaration diffs, which have exceeded 16 MiB.
-// Qualified manifests carry that evidence; raw package descriptors do not.
 const MAX_SDK_EVIDENCE_BYTES = 32 * 1024 * 1024;
 
 function requireMatch(value, pattern, label) {
@@ -265,8 +262,6 @@ function githubResponse(raw) {
 }
 
 function readCurrentProducerJob(repository, jobId, runGh) {
-  // Fit one primary quota reset inside the producer's six-hour job / 350-minute
-  // artifact wait. Only this read retries; shared identity/mutation transport does not.
   const deadline = performance.now() + 65 * 60_000;
   for (let attempt = 0; ; attempt += 1) {
     try {
@@ -300,7 +295,6 @@ function readCurrentProducerJob(repository, jobId, runGh) {
       const delay = directives.length
         ? Math.max(1000, ...directives.map((at) => at - Date.now()))
         : 60_000 * 2 ** attempt;
-      // Never truncate a server delay to fit the budget or extend the 60s gh timeout.
       if (attempt >= 3 || delay + 60_000 > deadline - performance.now()) {
         throw new Error(
           `Current npm producer metadata rate-limit recovery exhausted (HTTP ${status}).`,
@@ -310,7 +304,6 @@ function readCurrentProducerJob(repository, jobId, runGh) {
       console.error(
         `Current npm producer metadata throttled (HTTP ${status}); retrying in ${Math.ceil(delay / 1000)}s.`,
       );
-      // This owner is a synchronous CLI; keep its producer validation synchronous too.
       Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, delay);
     }
   }
@@ -333,8 +326,6 @@ function jobExecution(job) {
   ]);
 }
 
-// Failed-job reruns list each retained green job again under the new attempt
-// with a fresh job ID; the copy keeps the original execution timestamps.
 export function sameJobExecution(left, right) {
   return (
     Boolean(left.started_at && left.completed_at) && jobExecution(left) === jobExecution(right)
@@ -348,7 +339,6 @@ function readAttemptJobs(repository, producer, runGh) {
       repository,
       `actions/runs/${producer.runId}/attempts/${producer.runAttempt}/jobs?per_page=100&page=${page}`,
       runGh,
-      // Keep the execution fields sameJobExecution compares.
       "{total_count,jobs:[.jobs[] | {id,name,run_id,run_attempt,head_sha,status,conclusion,started_at,completed_at,steps:[(.steps // [])[] | {number,name,status,conclusion,started_at,completed_at}]}]}",
     );
     if (
@@ -442,7 +432,6 @@ export function verifyNpmBundleProducer({
     throw new Error("npm bundle requires its unique exact completed producer job.");
   }
   if (!requireCompletedParent) {
-    // Qualification retries can consume a successful job from a failed attempt.
     return { run, job };
   }
 
@@ -456,9 +445,6 @@ export function verifyNpmBundleProducer({
   ) {
     throw new Error("npm publication requires a successful producer parent.");
   }
-  // Failed-job reruns retain green jobs. A later receipt-only retry may make
-  // the parent successful without recreating this descriptor or package, but
-  // a later execution of this same job supersedes its earlier proof.
   for (let attempt = Number(producer.runAttempt) + 1; attempt <= currentAttempt; attempt += 1) {
     const jobs = readAttemptJobs(repository, { ...producer, runAttempt: String(attempt) }, runGh);
     if (
@@ -598,11 +584,9 @@ export async function downloadPreparedNpmBundle({
   if (npmDistTag !== undefined && manifest.npmDistTag !== npmDistTag) {
     throw new Error("Prepared npm bundle dist-tag mismatch.");
   }
-  // Candidate acceptance binds source bytes; qualification also pins the publication tag.
   if (releaseTag && manifest.releaseTag !== releaseTag) {
     throw new Error("Prepared npm bundle release tag mismatch.");
   }
-  // Validate the complete archive before any bytes become consumer input.
   mkdirSync(outputDir, { recursive: true });
   if (readdirSync(outputDir).length !== 0) {
     throw new Error("Prepared npm bundle destination must be empty.");
@@ -765,7 +749,6 @@ function resolveCurrentProducer(env, jobName, runGh = runReleaseToolingGh) {
     runAttempt: env.GITHUB_RUN_ATTEMPT,
     jobId: decimal(String(context.check_run_id ?? ""), "current job ID"),
     jobName,
-    // Job context names the reusable owner; github.workflow_ref names its caller.
     producerWorkflowPath: NPM_PACKAGE_PRODUCER_WORKFLOW,
   };
   validateProducer(producer, {
@@ -821,8 +804,6 @@ function runPackagePack(directory, destination, releaseRef, prepareRoot) {
   }
   try {
     prepareRoot?.();
-    // Bundled dependencies require the hoisted linker. Root bytes are already
-    // sealed after prepack; other packages keep their pack hooks enabled.
     execFileSync(
       "pnpm",
       [
@@ -850,8 +831,6 @@ export function prepareNpmPackageBundle({
   producer,
   sanitizeRootDeclarations = (distRoot) => {
     const toolingScriptsDir = dirname(fileURLToPath(import.meta.url));
-    // Frozen candidates can own an older compiler API. The release tooling
-    // parses candidate text with its pinned parser, matching other frozen-target checks.
     execFileSync(
       process.execPath,
       [
@@ -889,9 +868,6 @@ export function prepareNpmPackageBundle({
   runPack = (directory, destination) => runPackagePack(directory, destination, releaseRef),
   runRootPack = (directory, destination) =>
     runPackagePack(directory, destination, releaseRef, () => {
-      // Frozen prepack hooks may rebuild dist even when preparation already ran.
-      // Sanitize the final declarations and refresh their hashes, then disable
-      // pack hooks so those exact bytes and inventory stay sealed.
       sanitizeRootDeclarations(join(directory, "dist"));
       refreshRootDistInventory(directory);
     }),
@@ -901,7 +877,6 @@ export function prepareNpmPackageBundle({
     releaseRef,
     releaseTag: requestedReleaseTag,
   });
-  // A correction may retain base-version bytes only at the exact published base source.
   if (
     baseTag &&
     execFileSync("git", ["-C", sourceDir, "rev-parse", "--verify", `${baseTag}^{commit}`], {
@@ -914,7 +889,6 @@ export function prepareNpmPackageBundle({
   if (readdirSync(outputDir).length !== 0) {
     throw new Error("npm package output directory must be empty.");
   }
-  // Preserve non-root installs before hashing; qualified consumers never rewrite the archive.
   normalizePackModes(sourceDir);
   const pack = (directory, packageName, packer = runPack) => {
     const before = new Set(readdirSync(outputDir));
@@ -1094,8 +1068,6 @@ export async function qualifyNpmPackageBundle({
       runGh,
     });
   }
-  // Independent checks may overlap; only this join can mint publishable qualification.
-  // Authenticate every completed job and its exact bytes before creating the output.
   const [sdkFiles, dependencyFiles] = buildOnly
     ? []
     : await Promise.all(

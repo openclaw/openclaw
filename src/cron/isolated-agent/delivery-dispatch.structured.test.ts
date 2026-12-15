@@ -49,7 +49,6 @@ function notificationParams(deps: Parameters<typeof dispatchCronDelivery>[0]["de
     payload: { kind: "agentTurn", message: "Report progress", includeReasoning: true },
     delivery: { mode: "announce", channel: "matrix", to: "!room:example" },
   };
-  // This synthetic transport has no conversation route; notification custody is still real.
   params.resolvedDelivery = { ok: true, mode: "explicit", channel: "matrix", to: "!room:example" };
   params.synthesizedText = undefined;
   params.summary = params.outputText = "Prepared final";
@@ -67,9 +66,21 @@ it("keeps admitted isolated reasoning in the physical notification", async () =>
     const result = await dispatchCronDelivery(params);
     expect(result.deliveryState.status).toBe("delivered");
     expect(send.mock.calls.map(([, text]) => text)).toEqual([
-      "Admitted reasoning",
+      "[Structured report]\nAdmitted reasoning",
       "Prepared final",
     ]);
+  });
+});
+
+it("does not deliver or count a directive-only report", async () => {
+  await withOpenClawTestState({ scenario: "minimal" }, async () => {
+    const { common, send } = fixture();
+    const params = notificationParams(common.deps);
+    params.deliveryPayloads = [{ text: "[[reply_to:42]]" }];
+    params.summary = params.outputText = "[[reply_to:42]]";
+    const result = await dispatchCronDelivery(params);
+    expect(result.delivered).toBe(false);
+    expect(send).not.toHaveBeenCalled();
   });
 });
 
@@ -147,7 +158,7 @@ it.each(["cli", "descendant"] as const)(
             text: sentText,
             mediaUrl: options?.mediaUrl,
           })),
-        ).toEqual([{ text: "Report", mediaUrl }]);
+        ).toEqual([{ text: "[Structured report]\nReport", mediaUrl }]);
       },
     );
   },
@@ -174,7 +185,9 @@ it.each(["original", "reset"])(
         sessionGeneration,
       });
       await expect(operation).resolves.toMatchObject({ status: "sent" });
-      expect(send.mock.calls.map(([, text]) => text)).toEqual(["Admitted reasoning"]);
+      expect(send.mock.calls.map(([, text]) => text)).toEqual([
+        "[structured-report]\nAdmitted reasoning",
+      ]);
     });
   },
 );

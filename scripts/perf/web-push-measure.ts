@@ -1,12 +1,3 @@
-/**
- * Web Push owner benchmark; synthetic identities and a loopback HTTPS push sink only.
- * Run on each revision with Node 26:
- * node --import ./scripts/tsx.mjs scripts/perf/web-push-measure.ts --mode prepare --fanout 16
- * Modes: prepare (request crypto, no network), allocation (separate sampled-allocation pass),
- * https (real local HTTPS sends; requires OpenSSL). Use five interleaved revision pairs, --iterations 2000
- * for preparation/allocation and --iterations 1600 for HTTPS (100 batches of 16).
- * Reports caller-blocked time separately from delivery latency; no Gateway-wide claims.
- */
 import { execFileSync } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs/promises";
@@ -104,7 +95,6 @@ try {
       throw new Error("Missing HTTPS listener address");
     }
     port = address.port;
-    // Trust only the fresh loopback certificate; retain normal hostname and expiry checks.
     https.globalAgent = new https.Agent({ ca: cert, keepAlive: true });
   } else {
     webPush.sendNotification = async (subscription, payload, options) => {

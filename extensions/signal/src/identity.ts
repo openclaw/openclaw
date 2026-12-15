@@ -108,10 +108,6 @@ export function isSignalSenderAllowed(sender: SignalSender, allowFrom: readonly 
     }
     return [parsed.kind === "phone" ? `phone:${parsed.e164}` : `uuid:${parsed.raw}`];
   });
-  // A sender carries an alias when signal-cli has both forms cached locally
-  // (e.g. after the daemon resolved a number → uuid for an outbound send).
-  // Treat both forms as the same identity so an allowlist entry approved as
-  // one form keeps matching after the other becomes available.
   const senderE164 = sender.kind === "phone" ? sender.e164 : sender.aliases?.e164;
   const senderUuid = sender.kind === "uuid" ? sender.raw : sender.aliases?.uuid;
   return resolveAllowlistMatchByCandidates({

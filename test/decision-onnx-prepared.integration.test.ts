@@ -16,7 +16,6 @@ import { useAutoCleanupTempDirTracker } from "./helpers/temp-dir.js";
 const traceKey = Symbol.for("openclaw.test.onnx-prepared-decisions");
 const roots = useAutoCleanupTempDirTracker((cleanup) =>
   afterEach(async () => {
-    // Dispose the actual worker before deleting its artifacts, including failed tests.
     await harness.resetDecisionTestRuntime(traceKey);
     syncBuiltinESMExports();
     cleanup();
@@ -27,9 +26,6 @@ const modelId = "gliclass-instruct-edge-v1.0";
 function writeNativeFixture(modelDir: string) {
   const directory = path.join(modelDir, modelId);
   fs.mkdirSync(directory, { recursive: true });
-  // Synthetic ONNX opset13/IR8: logits = Cast(Gather(input_ids, [1,3], axis=1), FLOAT).
-  // The graph reads the two rubric-token IDs; reversing descriptions reverses logits.
-  // Generated and checked with ONNX helper/checker; no weights or runtime mocks.
   const graph = Buffer.from(
     "CAgSDW9wZW5jbGF3LXRlc3Q6hgIKNQoJaW5wdXRfaWRzCglwb3NpdGlvbnMSCHNlbGVjdGVkIgZHYXRoZXIqCwoEYXhpcxgBoAECCiMKCHNlbGVjdGVkEgZsb2dpdHMiBENhc3QqCQoCdG8YAaABAhIcZGVjaXNpb24tbGFiZWwtdG9rZW4tZml4dHVyZSohCAIQB0IJcG9zaXRpb25zShABAAAAAAAAAAMAAAAAAAAAWiMKCWlucHV0X2lkcxIWChQIBxIQCgIIAQoKEghzZXF1ZW5jZVooCg5hdHRlbnRpb25fbWFzaxIWChQIBxIQCgIIAQoKEghzZXF1ZW5jZWIYCgZsb2dpdHMSDgoMCAESCAoCCAEKAggCQgQKABAN",
     "base64",
@@ -97,9 +93,7 @@ it("runs the registered native ONNX worker and joins cancellation before replace
       },
     },
   };
-  // Observe native processes without supplying a worker or replacing its IPC results.
   const spawned = vi.spyOn(childProcess, "spawn");
-  // Registry preparation also spawns a directory-watch helper; count only native inference.
   const spawnedWorkers = () =>
     spawned.mock.results.flatMap((result) =>
       result.type === "return" &&
@@ -175,7 +169,6 @@ it("runs the registered native ONNX worker and joins cancellation before replace
           message.kind === "classify"
         ) {
           dispatched = true;
-          // Abort after real IPC dispatch, without claiming an in-kernel barrier.
           controller.abort(new Error("synthetic native cancellation"));
         }
         return sent;

@@ -281,7 +281,6 @@ it("releases a claim without an attempt when suspension closes during the claim"
     const claimEvent = queue.claim.bind(queue);
     const claimSpy = vi.spyOn(queue, "claim").mockImplementationOnce(async (...args) => {
       const claim = await claimEvent(...args);
-      // Keep the monitor awaiting the result after the real SQLite claim commits.
       claimReady.resolve();
       await returnClaim.promise;
       return claim;

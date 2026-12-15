@@ -16,7 +16,6 @@ export async function sanitizeManifestForNpmInstall(
   const originalManifest = await fs.readFile(manifestPath);
   let changed = false;
 
-  // npm resolves omitted development dependencies even when it does not install them.
   if (Object.hasOwn(manifest, "devDependencies")) {
     delete manifest.devDependencies;
     changed = true;

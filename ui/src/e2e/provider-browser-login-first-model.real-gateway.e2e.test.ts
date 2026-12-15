@@ -13,8 +13,6 @@ import {
   startProviderBrowserLoginFixture,
 } from "./provider-browser-login.test-support.ts";
 
-// First run: the agent has no model, only an available local one (like a running llama.cpp).
-// One browser sign-in must end in a chat that answers, with every screen telling the truth.
 let fixture: Awaited<ReturnType<typeof startProviderBrowserLoginFixture>>;
 const listingRequested = createDeferred();
 const releaseListing = createDeferred();
@@ -56,7 +54,6 @@ suite.define(() => {
       const config: OpenClawConfig = JSON.parse(
         await fs.readFile(fixture.instance.configPath, "utf8"),
       );
-      // The agent's own model wins over defaults, as the Gateway routes it.
       const entries = config.agents?.entries as Record<string, { model?: unknown }> | undefined;
       const model = entries?.main?.model ?? config.agents?.defaults?.model;
       return typeof model === "string"
@@ -86,7 +83,6 @@ suite.define(() => {
         expect(approved.code, approved.stderr).toBe(0);
         await waitForControlUiGatewayReady(page);
 
-        // The available local model is listed, but it is not the agent's choice.
         const listed = await fixture.instance.cli([
           "gateway",
           "call",
@@ -109,7 +105,6 @@ suite.define(() => {
         const providerPage = await popup;
         await providerPage.getByRole("button", { name: "Approve sign-in" }).click();
 
-        // The picker may return pending; first-model setup must wait for the same listing.
         try {
           await withinTest(listingRequested.promise, signal);
           const pendingListing = await fixture.instance.cli([
@@ -126,7 +121,6 @@ suite.define(() => {
           releaseListing.resolve();
         }
 
-        // The ready dialog offers the signed-in provider's models; choosing picks its first one.
         await modal
           .getByRole("heading", { name: `${loginLabel} connected`, exact: true })
           .waitFor();

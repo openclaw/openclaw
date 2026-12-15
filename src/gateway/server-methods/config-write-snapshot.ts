@@ -26,7 +26,6 @@ function requireConfigBaseHash(
     return false;
   }
   if (baseHash !== revisionProjector.projectRawHash(snapshotHash)) {
-    // A fresh write snapshot can observe an edit before the watcher invalidates reads.
     invalidateConfigGetResponseCache();
     respondError(
       respond,

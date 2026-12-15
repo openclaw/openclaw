@@ -3,6 +3,7 @@ import { formatErrorMessage } from "../infra/errors.js";
 import {
   readSqliteDatabaseCleanClose,
   readSqliteDatabaseCleanCloseRefusal,
+  readSqliteDatabaseIntegrityVerification,
 } from "../infra/sqlite-database-admission.js";
 import { assertSqliteIntegrity } from "../infra/sqlite-integrity.js";
 import { admitSqliteSchema, getAdmittedSqliteSchemaFacts } from "../infra/sqlite-schema-facts.js";
@@ -53,7 +54,6 @@ export type StateSchemaInspection = {
   schemas: OpenClawDatabaseSchemaPreflight;
   registeredDatabases?: { agentId: string; path: string }[];
   deletionJournal?: AgentDeletionJournalDisposition;
-  /** One original cause per schemas.indeterminate row, in the same order. */
   inspectionErrors: unknown[];
   startupMetrics?: {
     stateIntegrityCheckCount: number;
@@ -63,10 +63,10 @@ export type StateSchemaInspection = {
   };
 };
 
-/** Boot/Doctor and restart readers inspect the same captured bytes under their existing owner. */
 export function inspectStateDatabaseSchema(
   database: DatabaseSync,
   input: StateSchemaInspectionInput,
+  onIntegrityCheck?: () => void,
 ): StateSchemaInspection {
   const { pathname, supportedVersion } = input;
   const runtime = input.purpose === "runtime" && supportedVersion === OPENCLAW_STATE_SCHEMA_VERSION;
@@ -75,10 +75,10 @@ export function inspectStateDatabaseSchema(
   try {
     let cleanClose = false;
     if (input.purpose === "runtime" && readSqliteDatabaseCleanClose(pathname)) {
-      // Cold readers open before the seal loads; adopt its catalog before consuming its proof.
       admitSqliteSchema(database);
       cleanClose = getStateRuntimeSchemaAdmission(database)?.startupReady === true;
     }
+    const verified = runtime && readSqliteDatabaseIntegrityVerification(database) !== undefined;
     const metrics: StateSchemaInspection["startupMetrics"] = input.requireStartupMigrationReadiness
       ? (inspection.startupMetrics = {
           stateIntegrityCheckCount: 0,
@@ -99,7 +99,6 @@ export function inspectStateDatabaseSchema(
           ? stateVersion
           : readStateSchemaContentVersion(database, stateVersion);
     } catch (error) {
-      // An unreadable newer catalog cannot expose its floor or be repaired by T.
       if (stateVersion > OPENCLAW_STATE_SCHEMA_VERSION) {
         assertSupportedStateSchemaVersion(database, pathname, {
           userVersion: stateVersion,
@@ -118,12 +117,10 @@ export function inspectStateDatabaseSchema(
         supportedVersion,
         ...(writerAppVersion ? { writerAppVersion } : {}),
       });
-      // An older target does not make this build's readable registry unavailable.
       if (contentVersion > OPENCLAW_STATE_SCHEMA_VERSION) {
         return inspection;
       }
     }
-    // An older target may have taken the header-only path; this build still needs the content marker.
     const migrationVersion =
       stateVersion > supportedVersion
         ? readStateSchemaContentVersion(database, stateVersion)
@@ -148,30 +145,32 @@ export function inspectStateDatabaseSchema(
       input.requireStartupMigrationReadiness &&
       (runtime || contentVersion <= OPENCLAW_STATE_SCHEMA_VERSION)
     ) {
-      const integrityStartedAt = performance.now();
-      if (metrics) {
-        metrics.stateIntegrityCheckCount++;
-        metrics.stateIntegrityReason =
-          input.purpose === "maintenance"
-            ? "maintenance"
-            : (readSqliteDatabaseCleanCloseRefusal(database) ?? "startup-not-ready");
-      }
-      assertSqliteIntegrity(
-        database,
-        pathname,
-        contentVersion < supportedVersion
-          ? resolveSchemaMigrationIntegrityCheck({
-              kind: "state",
-              foundVersion: contentVersion,
-              supportedVersion,
-            })
-          : undefined,
-      );
-      if (metrics) {
-        metrics.stateIntegrityMs = performance.now() - integrityStartedAt;
+      if (!verified || contentVersion !== supportedVersion) {
+        const integrityStartedAt = performance.now();
+        if (metrics) {
+          metrics.stateIntegrityCheckCount++;
+          metrics.stateIntegrityReason =
+            input.purpose === "maintenance"
+              ? "maintenance"
+              : (readSqliteDatabaseCleanCloseRefusal(database) ?? "startup-not-ready");
+        }
+        onIntegrityCheck?.();
+        assertSqliteIntegrity(
+          database,
+          pathname,
+          contentVersion < supportedVersion
+            ? resolveSchemaMigrationIntegrityCheck({
+                kind: "state",
+                foundVersion: contentVersion,
+                supportedVersion,
+              })
+            : undefined,
+        );
+        if (metrics) {
+          metrics.stateIntegrityMs = performance.now() - integrityStartedAt;
+        }
       }
       assertCanonicalStateSchemaShape(database, pathname);
-      // Readiness must reject malformed ownership even when startup has no pending writes.
       inspectOpenClawStateOwnershipFromDatabase(database, pathname);
       if (migrationVersion >= OPENCLAW_STATE_SCHEMA_VERSION) {
         const { blockingIssues } = inspectCurrentStateStartupSchema(

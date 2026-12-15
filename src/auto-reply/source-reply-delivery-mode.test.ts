@@ -13,15 +13,44 @@ describe("buildHarnessVisibleReplyGuidance", () => {
         messageToolFinalByDefault: false,
       });
 
-      expect(guidance).toContain(
-        "OpenClaw delivers your final response automatically to the caller",
-      );
+      expect(guidance).toContain("This turn has no current conversation.");
       expect(guidance).toContain("`target` + `message`; target required this turn");
       expect(guidance).toContain(
         "including questions received during ongoing work, in your final response",
       );
       for (const unavailable of ["current source", "final=false", "A send ends this turn"]) {
         expect(guidance).not.toContain(unavailable);
+      }
+    },
+  );
+
+  it("promises automatic delivery to the caller only for automatic routeless turns", () => {
+    expect(
+      buildHarnessVisibleReplyGuidance({
+        sourceReplyDeliveryMode: "automatic",
+        messageToolAvailable: true,
+        currentConversation: { agentSessionKey: "agent:main:operator" },
+      }),
+    ).toContain("OpenClaw delivers your final response automatically to the caller");
+  });
+
+  it.each(["agent:main:main", "agent:main:dashboard:operator"])(
+    "does not promise delivery for a private routeless sessions_send turn (%s)",
+    (agentSessionKey) => {
+      for (const messageToolAvailable of [true, false]) {
+        const guidance = buildHarnessVisibleReplyGuidance({
+          sourceReplyDeliveryMode: "message_tool_only",
+          messageToolAvailable,
+          currentConversation: { agentSessionKey, currentChannelProvider: "webchat" },
+        });
+
+        expect(guidance).toContain("This turn has no current conversation.");
+        expect(guidance).not.toContain("delivers your final response automatically");
+        expect(guidance).toContain("Your final response is private");
+        expect(guidance).toContain(
+          "the workflow that started this turn decides whether the sender receives it",
+        );
+        expect(guidance).not.toContain("still waiting");
       }
     },
   );

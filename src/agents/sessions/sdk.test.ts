@@ -1,7 +1,10 @@
 import type { AssistantMessage } from "openclaw/plugin-sdk/llm";
 import { Type } from "typebox";
 import { afterEach, assert, expect, it, vi } from "vitest";
-import { stripSummaryFloor } from "../../../packages/agent-core/src/harness/compaction/compaction-floor.js";
+import {
+  createTurnSequenceStream,
+  makeCall,
+} from "../../../packages/agent-core/src/agent-loop.test-support.js";
 import { attachInternalToolExecutionPreparer } from "../../../packages/agent-core/src/internal-hooks.js";
 import { makeUserMessage } from "../../../test/helpers/user-message.js";
 import { getStreamLlmRuntime } from "../../llm/model-runtime-binding.js";
@@ -14,6 +17,7 @@ import {
 } from "../../media/media-facts.js";
 import { finalizeRuntimePromptImages } from "../../media/runtime-prompt-image-provenance.js";
 import { toToolDefinitions } from "../agent-tool-definition-adapter.js";
+import { createLazyExecTool } from "../lazy-exec-tool.js";
 import type { AgentTool, AgentMessage } from "../runtime/index.js";
 import { createZeroUsageFixture } from "../test-helpers/usage-fixtures.js";
 import {
@@ -300,7 +304,6 @@ it.each([
     }
   },
 );
-// Registry policy is exercised through the SDK owner, without another cold test bootstrap.
 it.each([
   [undefined, undefined, 30_000, 60_000],
   [1234, 5678, 1234, 5678],
@@ -456,7 +459,7 @@ it("keeps the public manual compaction result inside its write settlement", asyn
   });
   try {
     const result = await session.compact();
-    expect(stripSummaryFloor(result.summary)).toBe("condensed history");
+    expect(result.summary).toBe("condensed history");
     expect(observed).toEqual([result]);
   } finally {
     session.dispose();
@@ -505,6 +508,46 @@ it.each(["after_provider_response", "tool_call", "no_hook"] as const)(
     ]);
   },
 );
+it.each([false, true])(
+  "counts shell display labels according to installed session listeners (listener: %s)",
+  async (withListener) => {
+    const shell = createLazyExecTool();
+    const captured = { type: "text" as const, text: "captured" };
+    shell.execute = async () => ({ content: [captured], details: {} });
+    const seen: unknown[] = [];
+    const inputs = ["First", "First", "Second"].map((title) => ({
+      command: "fixture-operation",
+      title,
+    }));
+    const { session } = await createSdkSession({
+      customTools: toToolDefinitions([shell]),
+      modelRegistry: createAuthenticatedRegistry(),
+      resourceLoader: await createResourceLoader((api) => {
+        if (withListener) {
+          api.on("tool_call", async (event) => {
+            seen.push(event.input);
+          });
+        }
+      }),
+    });
+    try {
+      session.agent.streamFn = createTurnSequenceStream([
+        ...inputs.map((args, i) => [{ ...makeCall("exec", `call-${i}`), arguments: args }]),
+        [{ type: "text", text: "done" }],
+      ]);
+      await session.prompt("start");
+      expect(seen).toEqual(withListener ? inputs : []);
+      expect(toolResults(session.agent.state.messages).at(-1)?.content).toEqual(
+        withListener
+          ? [captured]
+          : [captured, { type: "text", text: expect.stringContaining("same arguments 3 times") }],
+      );
+    } finally {
+      session.dispose();
+    }
+  },
+);
+
 it("records declared max thinking in a new embedded session", async () => {
   const sessionManager = SessionManager.inMemory();
   const { session } = await createSdkSession({
@@ -533,7 +576,6 @@ it("records declared max thinking in a new embedded session", async () => {
 });
 async function createRetrySession(retry?: { baseDelayMs: number; maxRetries: number }) {
   return await createSdkSession({
-    // Retry-only cases need room for the prompt and compaction reserve.
     model: { ...testModel, contextWindow: 32_768 },
     settingsManager: SettingsManager.inMemory({
       retry: retry ?? { baseDelayMs: 0, maxRetries: 1 },
@@ -602,7 +644,6 @@ it.each([false, true])(
         data: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jV1sAAAAASUVORK5CYII=",
       };
       registerSecretValueForRedaction(secret);
-      // Binary blocks must remain byte-exact even when their bytes match registered text.
       registerSecretValueForRedaction(image.data);
       const outcomes = [
         ["returned_error", true, { status: "error", error: "capture failed" }],

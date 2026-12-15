@@ -31,7 +31,6 @@ vi.mock("../../node-host/worker.js", () => ({ runNodeHostWorker: mocks.runNodeHo
 vi.mock("../../runtime.js", () => ({ defaultRuntime: mocks.defaultRuntime }));
 const { defaultRuntime: runtime } = mocks;
 
-// Split only fixed command text; literal trailing arguments preserve blank values and setup codes.
 function run(args: string, ...tail: string[]) {
   const quiet = () => undefined;
   const program = new Command().exitOverride();

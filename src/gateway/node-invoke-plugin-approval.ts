@@ -119,8 +119,6 @@ export function createPluginNodeInvokeApprovalRuntime(params: {
       const { allowedDecisions, binding: placementGrant } = placementGrantResolution;
       const request: PluginApprovalRequestPayload = {
         pluginId: params.pluginId,
-        // Internal node prompts truncate; RPC ingress rejects oversized prompts.
-        // Normalize before escaping so empty prompts still fail closed.
         title: truncateUtf16Safe(
           sanitizeExecApprovalDisplayText(normalizeOptionalString(input.title) ?? ""),
           80,
@@ -176,8 +174,6 @@ export function createPluginNodeInvokeApprovalRuntime(params: {
         record,
         respond,
         context: params.context,
-        // The carried connection is turn provenance, not the presenter. Keep
-        // a sole-reviewer operator eligible for this internally minted prompt.
         twoPhase: false,
         forwardRequest: params.context.forwardPluginApprovalRequest,
         getIosPushDelivery: () => params.context.pluginApprovalIosPushDelivery,

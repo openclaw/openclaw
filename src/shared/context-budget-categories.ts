@@ -16,7 +16,9 @@ export type ContextGroup = {
     | "openclaw"
     | "mcp"
     | "client"
-    | "unknown-tools";
+    | "unknown-tools"
+    | "latest-steps"
+    | "earlier-steps";
   name?: string;
   path?: string;
   tokens: number | null;
@@ -78,10 +80,6 @@ function toolGroups(
   return Array.from(groups.values(), (group) => ({ ...group, tokens: sumTokens(group.entries) }));
 }
 
-/**
- * Prompt-budget categories shared by the Control UI popover and the chat `/context` card.
- * Character estimates, not provider tokenization. Deferred schemas never enter consumed totals.
- */
 export function buildContextBudgetCategories(
   report: SessionSystemPromptReport,
   used: number,
@@ -120,8 +118,6 @@ export function buildContextBudgetCategories(
     ? null
     : report.injectedWorkspaceFiles.reduce((sum, file) => sum + (file.injectedChars ?? 0), 0);
   const fixed = estimate(report.systemPrompt.chars + report.tools.schemaChars);
-  // Do not call an inconsistent estimate "zero messages", or count embedded
-  // files/skills twice as both their own category and the whole system prompt.
   return [
     {
       id: "messages",

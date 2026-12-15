@@ -1,4 +1,3 @@
-/** Live launchd job diagnostics shared by shallow and deep Gateway status. */
 import { resolveStateDir } from "../../config/paths.js";
 import {
   findForeignLaunchdJobs,

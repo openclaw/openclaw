@@ -172,6 +172,7 @@ describe("requestCodexAppServerJson sandbox guard", () => {
 
   it.each([
     ["thread/list", { limit: 10 }, true],
+    ["plugin/search", { searchTerm: "calendar", limit: 16 }, true],
     ["thread/start", sandboxEnvironment, false],
   ] as const)("allows %s under its execution policies", async (method, requestParams, alsoNode) => {
     const response = { ok: true };
@@ -594,8 +595,6 @@ describe("requestCodexAppServerJson sandbox guard", () => {
   });
 });
 
-// Native ESM resolution is outside Vitest's module cache: exercise the request
-// owner in a subprocess so repeated import() work remains observable.
 it("reuses loaded request modules across warm requests", async ({ signal }) => {
   await promisify(execFile)(
     process.execPath,

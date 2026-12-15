@@ -1,13 +1,3 @@
-/**
- * node --import ./scripts/tsx.mjs scripts/perf/image-worker-buffers-measure.mjs BASELINE_DIR OUTPUT [iterations=1000] [pairs=2] [--copies]
- * BASELINE_DIR contains src/media/{image-processor.worker,photon.runtime}.ts from the base.
- * Fresh real image workers, counterbalanced AB/BA, deterministic 256px PNG/BMP inputs.
- * Uses the production task transport, transfer lists, codecs and idle policy. Never forces GC.
- * Accept byte-identical output and fewer copied bytes without a material controlled CPU/GC loss.
- * --copies separately instruments Buffer.from(view)/Uint8Array.from; those timings are diagnostic.
- * Timing arms report worker CPU, V8 JS allocation, natural GC, loop delay and memory over time.
- * This owner workload does not establish Gateway-wide or production-frequency improvements.
- */
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { mkdir, readFile, writeFile } from "node:fs/promises";

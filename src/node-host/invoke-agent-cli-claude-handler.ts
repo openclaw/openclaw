@@ -57,7 +57,6 @@ function prepareClaudeNodeSecretInput(params: {
     delete params.childEnv[key];
   }
   const value = params.requestEnv?.[selected.requestEnv]?.trim();
-  // An empty descriptor suppresses Claude's healthy native login.
   if (!value) {
     return { cleanup: () => {} };
   }
@@ -117,9 +116,6 @@ export async function handleClaudeCliNodeInvoke(params: {
   };
   let runResult: RunResult | undefined;
   await handleSystemRunInvoke({
-    // The command-specific validator is the execution boundary. Approval sees
-    // every caller-supplied executable argument. The node adds its own prompt,
-    // verified resources, and invocation-only MCP proxy after approval.
     params: {
       command: approvalCommand,
       ...(request.cwd ? { cwd: request.cwd } : {}),

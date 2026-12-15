@@ -12,7 +12,6 @@ export function getOrCreateWeakOwnerMap<K extends object, V>(
   return values;
 }
 
-/** LRU-touch read: move hit to newest so pruneMapToMaxSize keeps active keys. */
 export function readLruMapEntry<T>(cache: Map<string, T>, cacheKey: string): T | undefined {
   const cached = cache.get(cacheKey);
   if (cached) {
@@ -37,7 +36,6 @@ export function pruneExpiredMapEntries<T extends { expiresAt: number }>(
   cache: Map<string, T>,
   now: number,
 ): void {
-  // Cache clocks are process-owned Date.now() values, not external timestamps.
   for (const [key, entry] of cache) {
     if (entry.expiresAt <= now) {
       cache.delete(key);

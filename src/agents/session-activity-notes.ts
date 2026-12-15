@@ -53,10 +53,7 @@ export function createSessionActivityNoteState(): SessionActivityNoteState {
   };
 }
 
-// Preserve an unmatched BEGIN while truncating so a later END can still strip the private block.
 function assembleAssistantBuffer(value: string, maxChars: number): string {
-  // Detect on raw text: stripping an open block would make later body deltas
-  // indistinguishable from ordinary prose.
   const openIndex = value.lastIndexOf(INTERNAL_RUNTIME_CONTEXT_BEGIN);
   const isOpen = openIndex !== -1 && !value.includes(INTERNAL_RUNTIME_CONTEXT_END, openIndex);
   if (!isOpen) {
@@ -75,7 +72,6 @@ function syncAssistantBuffer(state: SessionActivityNoteState, at = Date.now()): 
     return;
   }
   const buffer = assembleAssistantBuffer(state.assistantRawBuffer, ASSISTANT_BUFFER_MAX_CHARS);
-  // A retained V8 slice otherwise keeps the complete assistant snapshot alive.
   state.assistantBuffer = Buffer.from(buffer, "utf16le").toString("utf16le");
   state.assistantRawBuffer = "";
   state.assistantBufferDirty = false;
@@ -174,7 +170,6 @@ export function flushSessionActivityAssistantNote(
   state: SessionActivityNoteState,
   noteMaxChars: number = DEFAULT_NOTE_MAX_CHARS,
 ): void {
-  // Consumers force the latest cumulative snapshot; periodic assembly only keeps live state warm.
   syncAssistantBuffer(state);
   if (!state.assistantBuffer || state.assistantBuffer.includes(INTERNAL_RUNTIME_CONTEXT_BEGIN)) {
     return;
@@ -223,8 +218,6 @@ export function noteSessionActivityEvent(
       return;
     }
     case "tool": {
-      // Tool results are intentionally ignored: their details field is private
-      // runtime context and must never enter an observer-model prompt.
       if (data.phase !== "start") {
         return;
       }
@@ -284,8 +277,6 @@ export function noteSessionActivityEvent(
       if (full) {
         state.assistantRawBuffer = full;
       } else if (delta) {
-        // Delta-only producers never expose an unbounded cumulative string. Keep their historical
-        // bounded assembly path; its scan cost is capped independently of turn length.
         syncAssistantBuffer(state, event.ts);
         state.assistantBuffer = assembleAssistantBuffer(
           state.assistantBuffer + delta,
@@ -296,8 +287,6 @@ export function noteSessionActivityEvent(
       } else {
         return;
       }
-      // Runtime-context markers can straddle the retained tail, so only the full raw snapshot can
-      // be normalized safely. Bound that scan while preserving exact output at every consumer.
       state.assistantBufferDirty = true;
       if (event.ts - state.lastAssistantBufferAt >= ASSISTANT_BUFFER_THROTTLE_MS) {
         syncAssistantBuffer(state, event.ts);

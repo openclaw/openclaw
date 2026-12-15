@@ -11,7 +11,6 @@ import "../../../styles.css";
 
 beforeEach(async () => {
   await i18n.setLocale("en");
-  // JSDOM has no geometry. Overflow/resize behavior belongs to the browser test.
   stubTargetRetainingObserver("ResizeObserver");
 });
 afterEach(() => {

@@ -6,8 +6,10 @@ import type { ReadFilePage } from "../../agents/sessions/tools/read-file-page.js
 import { throwSettledAggregate } from "../../infra/error-graph-internal.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import { getProcessInstanceStartTime } from "../../shared/pid-alive.js";
+import { isProcessGroupGone } from "../child-process-tree.js";
 import { spawnInAgentExecCgroup } from "../linux-exec-cgroup.js";
 import { spawnWithInheritedOomScore } from "../linux-oom-score-spawn.js";
+import { readLiveProcessGroups } from "../supervisor/service-child-group-ownership.js";
 import { disposeFailedChild, waitForBrokerChildCompletion } from "./child-completion.js";
 import {
   drainCurrentBrokerProcessGroup,
@@ -50,7 +52,6 @@ type Owned = {
   closed: Promise<void>;
   stopping?: Promise<void>;
   groupIdentity?: BrokerChildGroupIdentity;
-  groupObservation?: Promise<void>;
   groupGone?: boolean;
   openPipes: Set<number>;
 };
@@ -58,8 +59,10 @@ type Admission =
   | { type: "started"; entry: Owned; pid: number }
   | { type: "failed"; execa: BrokerExecaProcess };
 const owned = new Map<number, Owned>();
-// One reservation spans startup and retained custody, without counting either twice.
 const childAdmissions = new Map<number, BrokerAdmission>();
+const retained = new Map<number, { entry: Owned; identity: BrokerChildGroupIdentity }>();
+let sweeping = false;
+let sweepWait = 50;
 const receiver = createBrokerReceiver();
 let stopping = false;
 const starting = new Map<number, { canceled?: boolean; signal?: NodeJS.Signals | number }>();
@@ -91,30 +94,45 @@ function report(
 
 function forget(id: number, entry: Owned): void {
   if (entry.announced && entry.exited && entry.resultSettled && entry.openPipes.size === 0) {
-    if (entry.groupIdentity && !entry.groupGone) {
-      // The command result is complete, but an inherited detached group can
-      // still own descendants. Keep its original identity until group extinction.
-      const identity = entry.groupIdentity;
-      entry.groupObservation ??= (async () => {
-        for (;;) {
-          // Shutdown keeps the entry for stopChild to settle the retained group.
-          if (stopping) {
-            return;
-          }
-          if (!isBrokerChildGroupAlive(identity)) {
-            entry.groupGone = true;
-            owned.delete(id);
-            childAdmissions.delete(id);
-            return;
-          }
-          await delay(50, undefined, { ref: false });
+    if (entry.groupIdentity && !entry.groupGone && !isProcessGroupGone(entry.groupIdentity.pid)) {
+      if (!retained.has(id)) {
+        retained.set(id, { entry, identity: entry.groupIdentity });
+        sweepWait = 50;
+        if (!sweeping) {
+          sweeping = true;
+          void sweepRetainedGroups();
         }
-      })();
-      void entry.groupObservation.catch(() => {});
+      }
       return;
     }
     owned.delete(id);
     childAdmissions.delete(id);
+  }
+}
+
+async function sweepRetainedGroups(): Promise<void> {
+  try {
+    for (; retained.size > 0; sweepWait = Math.min(sweepWait * 2, 1_000)) {
+      await delay(sweepWait, undefined, { ref: false });
+      if (stopping) {
+        return;
+      }
+      let census: { live: ReadonlySet<number> | undefined } | undefined;
+      const liveGroups = () => (census ??= { live: readLiveProcessGroups() }).live;
+      for (const [id, { entry, identity }] of retained) {
+        try {
+          if (isBrokerChildGroupAlive(identity, liveGroups)) {
+            continue;
+          }
+          entry.groupGone = true;
+          owned.delete(id);
+          childAdmissions.delete(id);
+        } catch {}
+        retained.delete(id);
+      }
+    }
+  } finally {
+    sweeping = false;
   }
 }
 
@@ -124,8 +142,6 @@ function stopChild(entry: Owned): Promise<void> {
     if (child.connected) {
       child.disconnect();
     }
-    // Arm the group join before cancellation lets the leader exit. A retained
-    // identity also permits cleanup after the command has already closed.
     const directChildAlive = child.exitCode === null && child.signalCode === null;
     const groupAlive =
       !entry.groupGone &&
@@ -138,8 +154,6 @@ function stopChild(entry: Owned): Promise<void> {
     if (groupAlive && directChildAlive) {
       execa?.cancel();
     }
-    // The host can no longer acknowledge transferred output. Settle both halves
-    // of execa's forwarding pipes before joining its native result.
     for (const fd of entry.openPipes) {
       execa?.outputDrained(fd, new Error("Spawn broker is stopping"));
     }
@@ -181,8 +195,6 @@ function shutdown(): void {
         resources?.close(),
       ]);
       throwSettledAggregate(outcomes, "Spawn broker native cleanup failed");
-      // Native owners have settled. Only abandoned members of our private group
-      // remain; never signal the broker or tear down its isolate during cleanup.
       await drainCurrentBrokerProcessGroup();
     } catch (error) {
       process.exitCode = 1;
@@ -199,7 +211,6 @@ function shutdown(): void {
 async function readFile(message: Extract<BrokerRequest, { type: "read-file" }>): Promise<void> {
   const pending = { canceled: false, controller: new AbortController() };
   try {
-    // Resource brokers can hold SQLite locks; only the command broker is a safe reader.
     if (!commands?.readers || starting.size + fileReads.size >= MAX_PENDING_SPAWNS) {
       throw new SpawnBrokerError("Spawn broker cannot admit a raw file read");
     }
@@ -213,7 +224,6 @@ async function readFile(message: Extract<BrokerRequest, { type: "read-file" }>):
       );
     } else {
       const { buffer } = await commands.readers.readRegularFile({ filePath: message.filePath });
-      // Bound IPC messages while preserving the existing complete-byte read.
       for (let offset = 0; offset < buffer.length; offset += 512 * 1024) {
         if (stopping || pending.canceled) {
           return;
@@ -268,7 +278,6 @@ async function launch(
     message.options.detached === true ||
     (message.type === "spawn-execa" && message.options.killDescendants === true);
   const assertActive = () => {
-    // Ordinary queued commands still settle cancellation through their native process result.
     if (
       stopping ||
       !process.connected ||
@@ -281,8 +290,6 @@ async function launch(
     if (message.type !== "spawn-execa" && message.outputFile) {
       destination = await prepareProcessOutputFile(message.outputFile);
     }
-    // Reserve the outbound channel before forking: ownership cannot wait behind
-    // another descriptor acknowledgement or a large buffered command result.
     const admission = await sender.reserve<Admission>(async (publish) => {
       assertActive();
       if (message.type === "prepare-spawn") {
@@ -343,7 +350,6 @@ async function launch(
         };
       }
       if (!execa) {
-        // EMFILE/ENFILE can return before stdio exists; Node still owns error and close.
         if (child.stdio === undefined) {
           const closed = spawnedClose;
           const error = await new Promise<Error>((resolve) => {
@@ -408,7 +414,6 @@ async function launch(
       child.once("disconnect", () => event({ type: "disconnect", id: message.id }));
       child.once("exit", (code, signal) => event({ type: "exit", id: message.id, code, signal }));
       void spawnedClose.then(() => {
-        // File output already publishes a receipt after native completion and file close.
         if (!output) {
           event({ type: "closed", id: message.id });
         }
@@ -504,7 +509,6 @@ async function launch(
       connected: child.connected,
       stdioLength: streams.length,
     });
-    // Keep new arrivals behind earlier startup events while their IPC writes drain.
     for (;;) {
       const value = current.events.shift();
       if (value === undefined) {
@@ -549,8 +553,6 @@ async function launch(
 
 process.once("disconnect", shutdown);
 const onSupervisorSignal = () => {
-  // A cgroup stop can reach the broker before the Gateway finishes child cleanup.
-  // Keep its transport alive until the parent relinquishes ownership through IPC.
   if (!process.connected) {
     shutdown();
   }
@@ -581,7 +583,6 @@ process.on("message", (raw: unknown, handle: SendHandle) => {
     shutdown();
     return;
   }
-  // Only the version-matched parent can write this private IPC channel.
   let decoded: unknown;
   try {
     decoded = receiver.receive(raw);

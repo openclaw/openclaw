@@ -100,18 +100,22 @@ final class ShareComposeView: UIView, UITextViewDelegate {
 
     func setRecipient(_ look: ShareRecipientLook) {
         var look = look
-        if case let .avatar(_, data) = look, UIImage(data: data) == nil {
-            // An unreadable image is not the agent's avatar: the app stands in, never the app's icon with the agent's
-            // name.
-            look = .app
+        let avatarImage: UIImage?
+        if case let .avatar(_, data) = look {
+            avatarImage = UIImage(data: data)
+            if avatarImage == nil {
+                look = .app
+            }
+        } else {
+            avatarImage = nil
         }
         let name: String
         self.badgeLabel.isHidden = true
         switch look {
-        case let .avatar(agentName, data):
+        case let .avatar(agentName, _):
             name = agentName
             self.showsAppMark = false
-            self.avatarView.image = UIImage(data: data)
+            self.avatarView.image = avatarImage
             self.avatarView.backgroundColor = nil
             self.avatarView.layer.cornerRadius = Metric.avatarSize / 2
             self.avatarView.layer.borderWidth = 0

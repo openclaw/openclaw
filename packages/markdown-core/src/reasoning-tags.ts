@@ -1,4 +1,3 @@
-// Markdown Core owns block-aware incremental reasoning-tag partitioning.
 import {
   findNextLineEnding,
   isInsideCode,
@@ -29,7 +28,6 @@ function endsBlankBlock(text: string): boolean {
   } else {
     return false;
   }
-  // Walk only the final blank line; a forward suffix regex rescans growing paragraphs.
   while (text[cursor] === " " || text[cursor] === "\t") {
     cursor -= 1;
   }
@@ -67,12 +65,10 @@ export interface ReasoningTagTextPartitioner {
   pushVisible(chunk: string): ReasoningTagTextDelta[];
   flush(options?: { recoverUnclosed?: boolean }): ReasoningTagTextDelta[];
   hasPending(): boolean;
-  /** Whether more input can change buffered Markdown or reasoning-tag ownership. */
   hasPendingSyntax(): boolean;
   isInsideReasoning(): boolean;
 }
 
-/** Creates a block-incremental parser that emits only Markdown-stable text. */
 export function createReasoningTagTextPartitioner(): ReasoningTagTextPartitioner {
   const reduction: ReductionState = { depth: 0, visibleEver: false };
   let source = "";
@@ -174,7 +170,6 @@ export function createReasoningTagTextPartitioner(): ReasoningTagTextPartitioner
       }
       holdStart = undefined;
     }
-    // Prefer the incoming chunk so returned text does not retain each growing source prefix.
     const start = emitted;
     const appendedStart = source.length - (appended?.length ?? 0);
     const scanText =
@@ -190,7 +185,6 @@ export function createReasoningTagTextPartitioner(): ReasoningTagTextPartitioner
         const tick = text.indexOf("`");
         if (tick !== -1) {
           heldBacktickStart = emitted + tick;
-          // A later tag may need Markdown ownership; ordinary text cannot change lanes.
           if (nonFinalFullParses === 0) {
             holdStart = emitted;
             return;
@@ -361,8 +355,6 @@ export function createReasoningTagTextPartitioner(): ReasoningTagTextPartitioner
       !MARKDOWN_CONTAINER_LINE_RE.test(source.slice(blockRetainStart ?? 0)) &&
       !blockCodeSpans?.some(([, spanEnd]) => spanEnd === source.length)
     ) {
-      // A blank-terminated top-level block cannot gain code ownership from later input.
-      // Drop it so block-incremental parsing stays bounded; containers retain their prefix.
       compactCommittedSource(blockRetainStart ?? 0);
     }
   };
@@ -421,7 +413,6 @@ export function createReasoningTagTextPartitioner(): ReasoningTagTextPartitioner
           !mayCloseTopLevelBlock &&
           !mayResolveHeldReasoning
         ) {
-          // No ownership parse can run. Do not rescan the growing held line for each packet.
           return output;
         }
         const ownershipStart = heldBacktickStart ?? holdStart;
@@ -482,8 +473,6 @@ export function createReasoningTagTextPartitioner(): ReasoningTagTextPartitioner
               processEnd = source.length;
             } else if (stableCode && heldCodeSpan) {
               processEnd = heldCodeSpan[1];
-              // A block ends at its closing line. Only cross its line ending for an
-              // adjacent close; the next Markdown line may still become a table header.
               if (
                 mayResolveHeldReasoning &&
                 ownership?.regions.some((region) => region.block && region.end === processEnd)
