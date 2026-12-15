@@ -35,7 +35,6 @@ import {
   type CacheTtlProjectionInput,
 } from "./cache-ttl-checkpoint.js";
 import { log } from "./logger.js";
-import { extractAttemptPermissionNotice } from "./run/attempt-system-prompt.js";
 import { buildSystemUpdateMessage } from "./run/runtime-context-prompt.js";
 import { promptDelta } from "./session-prompt-delta.js";
 import { resolvePromptHistoryId } from "./session-prompt-history-id.js";
@@ -826,9 +825,9 @@ export function resolveSessionSystemPromptSeries(params: SessionPromptSeriesInpu
 }
 
 export function prepareSessionSystemPrompt(
-  params: SessionPromptSeriesInput & { systemPrompt: string },
+  params: SessionPromptSeriesInput & { systemPrompt: string; permissionNotice?: string },
 ) {
-  const { permissionNotice, systemPrompt } = extractAttemptPermissionNotice(params.systemPrompt);
+  const { permissionNotice, systemPrompt } = params;
   const { series, historyId, restart, seriesStatus } = resolveSessionSystemPromptSeries(params);
   const renderedPrefix =
     series?.renderedPrefix === systemPrompt

@@ -281,6 +281,12 @@ it.each([
     config: "test/vitest/vitest.tooling.config.ts",
     preset: "tooling",
   },
+  {
+    name: "DeepSeek catalog defaults",
+    targets: ["test/scripts/deepseek-profile-defaults.test.ts"],
+    config: "test/vitest/vitest.tooling.config.ts",
+    preset: "tooling",
+  },
   { name: "GitHub publication target", targets: [githubReadTarget], config: gatewayAggregate },
   { name: "Gateway scope matrix", targets: [scopeMatrix], config: gatewayServer },
   { name: "Gateway stop follow-up", targets: [stopFollowup], config: gatewayServer },
@@ -407,6 +413,26 @@ it("shares tooling workers across the lint-suppression CI shard", () => {
   expect(resolveCiVitestWorkerPreset(plans)).toBe("tooling");
   expect(resolveCiVitestWorkerPreset(plans, true)).toBe("full");
   plans[3]!.includePatterns.push("test/scripts/unknown-lint.test.ts");
+  expect(resolveCiVitestWorkerPreset(plans)).toBe("full");
+});
+
+it("shares tooling workers across the DeepSeek catalog CI shard", () => {
+  const plans = [
+    [
+      "test/scripts/deepseek-profile-defaults.test.ts",
+      "test/scripts/update-restart-module-outcome.test.ts",
+    ],
+    ["test/scripts/lint-suppressions.test.ts", "test/scripts/test-projects.test.ts"],
+    ["test/scripts/eager-import-closure.test.ts"],
+    ["test/scripts/plugin-sdk-surface-report.test.ts"],
+    ["test/scripts/runtime-process-build-graph.test.ts"],
+  ].map((includePatterns) => ({
+    configs: ["test/vitest/vitest.tooling.config.ts"],
+    includePatterns,
+  }));
+  expect(resolveCiVitestWorkerPreset(plans)).toBe("tooling");
+  expect(resolveCiVitestWorkerPreset(plans, true)).toBe("full");
+  plans[0]!.includePatterns.push("test/scripts/unknown-catalog.test.ts");
   expect(resolveCiVitestWorkerPreset(plans)).toBe("full");
 });
 

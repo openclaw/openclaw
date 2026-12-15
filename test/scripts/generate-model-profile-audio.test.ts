@@ -30,6 +30,21 @@ const sources = [
     },
   ],
 ] as const satisfies readonly ProfileSource[];
+const talk = [
+  "TALK",
+  "extensions/studio/model-profiles/talk.yml",
+  { provider: "speaker", task: "realtime", classId: "openclaw:talk", mode: "conversation" },
+] as const satisfies ProfileSource;
+const stt = [
+  "STT",
+  "extensions/studio/model-profiles/stt.yml",
+  {
+    provider: "listener",
+    task: "transcription",
+    classId: "openclaw:listen",
+    segmentation: "endpointing",
+  },
+] as const satisfies ProfileSource;
 const baseSpec = {
   "openclaw.ai": {
     schemaVersion: 1,
@@ -44,6 +59,15 @@ const transcription = {
   inputAudio: { encoding: "g711_ulaw", sampleRateHz: 8000, channels: 1 },
   segmentation: { mode: "server-vad", threshold: 0, prefixPaddingMs: 0, silenceDurationMs: 1250 },
 };
+
+const turnDetection = {
+  mode: "server-vad",
+  threshold: 0,
+  prefixPaddingMs: 0,
+  silenceDurationMs: 750,
+};
+const realtime = { mode: "conversation", voice: "sapphire", turnDetection };
+const endpointing = { mode: "streaming", segmentation: { mode: "endpointing", endpointingMs: 0 } };
 
 function resource(name: string, overrides: Record<string, unknown>) {
   return {
@@ -90,6 +114,51 @@ function generateAudio(
     files.set(new URL(path, root).href, JSON.stringify(value));
   }
   return generateModelProfileModules(inventory);
+}
+
+function generateStream(
+  source: typeof talk | typeof stt,
+  settings: Record<string, unknown>,
+  options: {
+    parent?: Record<string, unknown>;
+    profile?: Record<string, unknown>;
+    contracts?: Record<string, string[]>;
+    inventory?: readonly ProfileSource[];
+  } = {},
+) {
+  const [, path, route] = source;
+  const { provider, task, classId } = route;
+  const spec = (value: Record<string, unknown>) => ({ common: { behavior: { [task]: value } } });
+  files.set(
+    new URL(path, root).href,
+    JSON.stringify(
+      resource(`studio-${task}`, {
+        extends: "openclaw/base",
+        appliesTo: {
+          providers: [provider],
+          runtimes: ["embedded"],
+          tasks: [task],
+          classes: [classId],
+        },
+        spec: spec(settings),
+        ...options.profile,
+      }),
+    ),
+  );
+  files.set(
+    new URL("extensions/studio/openclaw.plugin.json", root).href,
+    JSON.stringify({
+      id: "studio",
+      contracts: options.contracts ?? {
+        realtimeVoiceProviders: ["speaker"],
+        realtimeTranscriptionProviders: ["listener"],
+      },
+    }),
+  );
+  return generateAudio(
+    options.parent ? { base: { spec: { ...baseSpec, ...spec(options.parent) } } } : {},
+    options.inventory ?? [source],
+  );
 }
 
 it("projects explicit audio leaves only into plugin constants without publishing profiles or defaults", async () => {
@@ -197,6 +266,8 @@ it.each([
 });
 
 it.each([
+  endpointing,
+  { ...transcription, inputAudio: undefined },
   { ...transcription, mode: "batch" },
   { ...transcription, language: "en" },
   { ...transcription, inputAudio: { encoding: "pcm16", sampleRateHz: 24000, channels: 1 } },
@@ -274,6 +345,124 @@ it.each([
   { manifest: { contracts: { speechProviders: ["openai"], realtimeVoiceProviders: ["openai"] } } },
 ])("rejects broken ancestry, owners or discarded behavior: %j", async (overrides) => {
   await expect(generateAudio(overrides)).rejects.toThrow();
+});
+
+it("emits only the selected conversation fields for the manifest voice alias", async () => {
+  const path = "extensions/studio/model-profiles/talk.generated.ts";
+  const voice = await generateStream(talk, { mode: "conversation", voice: "sapphire" });
+  expect(voice.get(path)).toContain('export const TALK_DEFAULTS = { voice: "sapphire" } as const;');
+  const alternate = await generateStream(talk, { mode: "conversation", voice: "jade" });
+  expect(alternate.get(path)).toContain('export const TALK_DEFAULTS = { voice: "jade" } as const;');
+  const detection = await generateStream(talk, { mode: "conversation", turnDetection });
+  expect(detection.get(path)).toContain(`export const TALK_DEFAULTS = {
+  turnDetection: { mode: "server-vad", threshold: 0, prefixPaddingMs: 0, silenceDurationMs: 750 },
+} as const;`);
+  const both = await generateStream(talk, realtime);
+  expect(both.get(path)).toContain(`export const TALK_DEFAULTS = {
+  voice: "sapphire",
+  turnDetection: { mode: "server-vad", threshold: 0, prefixPaddingMs: 0, silenceDurationMs: 750 },
+} as const;`);
+});
+
+it("emits endpointing alone for a streaming recognizer that owns its input format", async () => {
+  const outputs = await generateStream(stt, endpointing);
+  expect(outputs.get("extensions/studio/model-profiles/stt.generated.ts")).toContain(
+    'export const STT_DEFAULTS = { segmentation: { mode: "endpointing", endpointingMs: 0 } } as const;',
+  );
+  const delayed = await generateStream(stt, {
+    mode: "streaming",
+    segmentation: { mode: "endpointing", endpointingMs: 850 },
+  });
+  expect(delayed.get("extensions/studio/model-profiles/stt.generated.ts")).toContain(
+    'export const STT_DEFAULTS = { segmentation: { mode: "endpointing", endpointingMs: 850 } } as const;',
+  );
+});
+
+it.each([
+  { mode: "conversation" },
+  { ...realtime, mode: "delegation" },
+  { ...realtime, noiseReduction: null },
+  { ...realtime, turnDetection: { ...turnDetection, threshold: undefined } },
+  { ...realtime, turnDetection: { ...turnDetection, prefixPaddingMs: undefined } },
+  { ...realtime, turnDetection: { ...turnDetection, silenceDurationMs: undefined } },
+  { ...realtime, turnDetection: { ...turnDetection, createResponse: false } },
+  { ...realtime, turnDetection: { ...turnDetection, interruptResponse: true } },
+])("rejects partial or unconsumed conversation defaults: %j", async (value) => {
+  await expect(generateStream(talk, value)).rejects.toThrow("Unsupported audio defaults");
+});
+
+it.each([
+  transcription,
+  { mode: "streaming" },
+  { ...endpointing, mode: "batch" },
+  { ...endpointing, inputAudio: transcription.inputAudio },
+  { ...endpointing, language: "en" },
+  { ...endpointing, segmentation: { mode: "endpointing" } },
+])("rejects fields outside the endpointing consumer contract: %j", async (value) => {
+  await expect(generateStream(stt, value)).rejects.toThrow("Unsupported audio defaults");
+});
+
+it("requires canonical resolved modes and valid numeric bounds", async () => {
+  await expect(generateStream(talk, { voice: "sapphire" })).rejects.toThrow(
+    "Invalid resolved Agent Profile v2",
+  );
+  await expect(generateStream(stt, { segmentation: endpointing.segmentation })).rejects.toThrow(
+    "Invalid resolved Agent Profile v2",
+  );
+  await expect(
+    generateStream(stt, {
+      ...endpointing,
+      segmentation: { mode: "endpointing", endpointingMs: -1 },
+    }),
+  ).rejects.toThrow("Invalid Agent Profile v2");
+});
+
+it.each([
+  { source: talk, settings: realtime },
+  { source: stt, settings: endpointing },
+])("checks manifest ownership, route and ancestry for case %#", async ({ source, settings }) => {
+  const { provider, task } = source[2];
+  const appliesTo = { providers: [provider], runtimes: ["embedded"], tasks: [task] };
+  for (const classes of [undefined, ["other"], [source[2].classId, "other"]]) {
+    await expect(
+      generateStream(source, settings, { profile: { appliesTo: { ...appliesTo, classes } } }),
+    ).rejects.toThrow("audio profile applicability");
+  }
+  await expect(
+    generateStream(source, settings, {
+      contracts: {
+        speechProviders: [provider],
+        realtimeVoiceProviders: ["listener"],
+        realtimeTranscriptionProviders: ["speaker"],
+      },
+    }),
+  ).rejects.toThrow("audio profile owner");
+  await expect(
+    generateStream(source, settings, { profile: { extends: undefined } }),
+  ).rejects.toThrow("audio profile ancestry");
+  await expect(generateStream(source, settings, { inventory: [source, source] })).rejects.toThrow(
+    "Duplicate profile",
+  );
+});
+
+it("refuses inherited conversation and endpointing settings even when modes agree", async () => {
+  for (const leaf of [
+    { voice: "sapphire", turnDetection },
+    { mode: "conversation", turnDetection },
+    { ...realtime, turnDetection: { ...turnDetection, threshold: undefined } },
+  ]) {
+    await expect(generateStream(talk, leaf, { parent: realtime })).rejects.toThrow(
+      "non-leaf origin",
+    );
+  }
+  for (const leaf of [
+    { segmentation: endpointing.segmentation },
+    { mode: "streaming", segmentation: { mode: "endpointing" } },
+  ]) {
+    await expect(generateStream(stt, leaf, { parent: endpointing })).rejects.toThrow(
+      "non-leaf origin",
+    );
+  }
 });
 
 it("rejects duplicate profile entries", async () => {

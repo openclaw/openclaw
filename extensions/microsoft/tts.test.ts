@@ -2,9 +2,25 @@ import { existsSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import path from "node:path";
 import { EdgeTTS } from "node-edge-tts";
+import {
+  registerProviderPlugin,
+  requireRegisteredProvider,
+} from "openclaw/plugin-sdk/plugin-test-runtime";
 import { createOpenClawTestState } from "openclaw/plugin-sdk/test-state";
 import { afterEach, assert, beforeEach, describe, expect, it, vi } from "vitest";
+import plugin from "./index.js";
 import { buildMicrosoftSpeechProvider } from "./speech-provider.js";
+
+const profileFixture = vi.hoisted(() => vi.fn<() => { voice: string } | undefined>());
+vi.mock("./model-profiles/speech.generated.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./model-profiles/speech.generated.js")>();
+  return {
+    ...actual,
+    get MICROSOFT_SPEECH_DEFAULTS() {
+      return profileFixture() ?? actual.MICROSOFT_SPEECH_DEFAULTS;
+    },
+  };
+});
 
 const audioBuffer = Buffer.from([0xff, 0xfb, 0x90, 0x00]);
 const expectedAudio = {
@@ -15,6 +31,10 @@ const expectedAudio = {
 const writeAudio = async (_text: string, filePath: string) => {
   writeFileSync(filePath, audioBuffer);
 };
+async function* streamAudio() {
+  yield audioBuffer;
+}
+
 describe("Microsoft speech synthesis", () => {
   const provider = buildMicrosoftSpeechProvider();
   const request = (
@@ -31,11 +51,65 @@ describe("Microsoft speech synthesis", () => {
     const state = await createOpenClawTestState({ layout: "state-only" });
     return () => state.cleanup();
   });
-  afterEach(() => vi.restoreAllMocks());
+  afterEach(() => {
+    profileFixture.mockReset();
+    vi.restoreAllMocks();
+  });
   function synthesize(ttsPromise: typeof EdgeTTS.prototype.ttsPromise, text = "Hello") {
     vi.spyOn(EdgeTTS.prototype, "ttsPromise").mockImplementation(ttsPromise);
     return provider.synthesize(request(text));
   }
+
+  it("sends Michelle to Edge when the voice is omitted", async () => {
+    const stream = vi.spyOn(EdgeTTS.prototype, "streamAudio").mockImplementation(streamAudio);
+    await expect(provider.synthesize({ ...request(), providerConfig: {} })).resolves.toMatchObject(
+      expectedAudio,
+    );
+    expect(stream.mock.contexts[0]).toMatchObject({
+      voice: "en-US-MichelleNeural",
+      lang: "en-US",
+    });
+  });
+
+  it("uses the profile voice for Talk and CJK detection while honoring overrides", async () => {
+    profileFixture.mockReturnValue({ voice: "fixture-voice" });
+    const { speechProviders } = await registerProviderPlugin({
+      plugin,
+      id: "microsoft",
+      name: "Microsoft Speech",
+    });
+    const registered = requireRegisteredProvider(speechProviders, "microsoft");
+    expect(registered.aliases).toEqual(["edge"]);
+    const baseTtsConfig = { providers: { microsoft: { voice: " " } } };
+    const context = { cfg: {}, timeoutMs: 10000 };
+    expect(registered.resolveConfig?.({ ...context, rawConfig: baseTtsConfig })).toMatchObject({
+      voice: "fixture-voice",
+    });
+    const talk = registered.resolveTalkConfig?.({
+      ...context,
+      baseTtsConfig,
+      talkProviderConfig: { voiceId: " " },
+    });
+    assert(talk);
+    expect(talk.voice).toBe("fixture-voice");
+    const stream = vi.spyOn(EdgeTTS.prototype, "streamAudio").mockImplementation(streamAudio);
+    for (const [text, providerConfig, providerOverrides, voice, lang] of [
+      ["Hello", talk, {}, "fixture-voice", "en-US"],
+      ["你好", talk, { voice: " " }, "zh-CN-XiaoxiaoNeural", "zh-CN"],
+      ["你好", { voice: " configured " }, {}, "configured", "en-US"],
+      ["你好", { voice: "configured" }, { voice: " fixture-voice " }, "fixture-voice", "en-US"],
+    ] as const) {
+      stream.mockClear();
+      const result = await registered.synthesize({
+        ...request(text),
+        providerConfig,
+        providerOverrides,
+      });
+      expect(result).toMatchObject(expectedAudio);
+      expect(stream).toHaveBeenCalledExactlyOnceWith(text);
+      expect(stream.mock.contexts[0]).toMatchObject({ voice, lang });
+    }
+  });
 
   it("uses the supported Microsoft synthesis endpoint and authentication parameter", async () => {
     const webSocketModule: typeof import("ws") = createRequire(import.meta.url)("ws");
