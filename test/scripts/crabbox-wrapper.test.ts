@@ -4958,7 +4958,11 @@ process.on("exit", () => {
           'import { execFileSync } from "node:child_process";',
           "if (process.env.TRANSPORT_FIXTURE_ARGV) fs.writeFileSync(process.env.TRANSPORT_FIXTURE_ARGV, JSON.stringify(process.argv.slice(2)));",
           "if (process.env.TRANSPORT_FIXTURE_GIT) {",
-          '  const git = args => execFileSync("git", args, { encoding: "utf8" }).trim();',
+          // The payload retains the injected Git context; its observer must
+          // inspect the cwd repository instead of the unrelated injected owner.
+          "  const env = { ...process.env };",
+          '  for (const key of execFileSync("git", ["rev-parse", "--local-env-vars"], { encoding: "utf8" }).trim().split("\\n")) delete env[key];',
+          '  const git = args => execFileSync("git", args, { encoding: "utf8", env }).trim();',
           '  const parent = git(["rev-parse", "HEAD^"]);',
           '  const baseArg = process.argv.indexOf("--base");',
           '  const commands = [["rev-parse", "HEAD^"], ["rev-list", "--count", "HEAD"], ["rev-parse", "HEAD"], ["ls-tree", "HEAD", "alias"], ["ls-tree", "HEAD", "mode.sh"], ["ls-tree", "HEAD", "source-dir"], ["ls-files", "-z"], ["ls-files", "--others", "--exclude-standard"], ["diff", "--no-renames", "--name-only", parent, "HEAD"]];',
