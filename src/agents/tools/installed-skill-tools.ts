@@ -77,9 +77,12 @@ export function formatSkillInstructionsForModel(
 const MAX_SCRIBE_READS = 16;
 
 export function createScribeReads(
-  assertCurrent?: () => void,
-  bindings?: Readonly<Record<string, unknown>>,
+  assertCurrent: (() => void) | undefined,
+  bindings: Readonly<Record<string, unknown>> | undefined,
 ) {
+  if (!bindings?.scribeReaders && bindings?.knowledge_scribe !== "source") {
+    return undefined;
+  }
   const files = new LruCache<{
     filename: string;
     content: string;
@@ -90,7 +93,7 @@ export function createScribeReads(
     sizeOf: (read) => Buffer.byteLength(read.content),
   });
   return {
-    source: bindings?.knowledge_scribe === "source" && bindings.scribeReaders === undefined,
+    source: bindings.knowledge_scribe === "source" && bindings.scribeReaders === undefined,
     remember(relativePath: string, content: string, mcpTool?: string, mcpServer?: string) {
       assertCurrent?.();
       const ref = randomBytes(12).toString("hex");
@@ -111,7 +114,7 @@ export const harnessScribeReads = new WeakMap<object, ReturnType<typeof createSc
 
 export function bindScribeConnectionRead(
   tool: AnyAgentTool,
-  reads: ReturnType<typeof createScribeReads> | undefined,
+  reads: ReturnType<typeof createScribeReads>,
 ): AnyAgentTool {
   if (!reads) {
     return tool;
@@ -155,7 +158,7 @@ export function createInstalledSkillTools(
   }
   const budget = resolveToolResultBudget(options?.modelContextWindowTokens);
   let readCallable = false;
-  let reads: ReturnType<typeof createScribeReads> | undefined;
+  let reads: ReturnType<typeof createScribeReads>;
   const readerBinding: AgentToolAvailabilityBinding = {
     prepare(_tool, callableTools) {
       readCallable = callableTools.has("read");

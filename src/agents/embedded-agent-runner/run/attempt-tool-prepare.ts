@@ -383,7 +383,7 @@ export async function prepareEmbeddedAttemptToolBase(params: {
     onToolOutcome: attempt.onToolOutcome,
     allocateToolOutcomeOrdinal: attempt.allocateToolOutcomeOrdinal,
   };
-  let scribeReads: ReturnType<typeof createScribeReads> | undefined;
+  let scribeReads: ReturnType<typeof createScribeReads>;
   const constructTools = async (
     sessionPermissionPolicy: PreparedSessionPermissionPolicy | undefined,
     abortSignal: AbortSignal,
@@ -399,10 +399,7 @@ export async function prepareEmbeddedAttemptToolBase(params: {
         attempt.admittedRunContext,
         abortSignal,
       );
-      scribeReads =
-        attempt.toolBindings?.scribeReaders || attempt.toolBindings?.knowledge_scribe === "source"
-          ? createScribeReads(assertActive, attempt.toolBindings)
-          : undefined;
+      scribeReads = createScribeReads(assertActive, attempt.toolBindings);
       const codingToolOptions: OpenClawCodingToolsOptions = {
         scribeReads,
         getCurrentUserMessages: params.getCurrentUserMessages,

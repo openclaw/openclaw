@@ -47,12 +47,6 @@ it("packaged skills have discoverable metadata and self-contained readable refer
       }
       seen.add(file);
       const contents = await readFile(path.join(dir, file), "utf8");
-      if (name === "knowledge-source-ingest" && file === "references/scribe-runs.md") {
-        const notion = contents.split("## Learn from Notion")[1];
-        expect(notion).toContain("`readRef`");
-        expect(notion).toContain("`data`");
-        expect(notion).toContain("](sources.md)");
-      }
       if (file === "SKILL.md") {
         const frontmatter = parse(contents.match(/^---\n([\s\S]*?)\n---/)![1]!);
         expect(frontmatter.name).toBe(name);

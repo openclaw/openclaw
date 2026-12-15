@@ -326,11 +326,9 @@ export async function resolveGatewayScopedTools(
     admittedRunId: surface === "loopback" ? params.runId : undefined,
   };
   const swarmCollectorContext = resolveSwarmCollectorToolContext(swarmCollectorAdmission);
-  const scribeReads =
-    params.runId &&
-    (params.toolBindings?.scribeReaders || params.toolBindings?.knowledge_scribe === "source")
-      ? createScribeReads(assertInvocationCurrent, params.toolBindings)
-      : undefined;
+  const scribeReads = params.runId
+    ? createScribeReads(assertInvocationCurrent, params.toolBindings)
+    : undefined;
   const commonToolOptions = () => ({
     scribeReads,
     prepareHostFileMutation,

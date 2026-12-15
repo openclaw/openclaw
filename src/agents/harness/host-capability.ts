@@ -190,10 +190,7 @@ export function createAgentHarnessHostCapabilities(params: AgentHarnessHostCapab
     !(getRuntimeConfigCapture(attempt.config) && isDeeplyFrozenPlainData(attempt.config))
       ? cloneSnapshot(attempt.config)
       : attempt.config;
-  const scribeReads =
-    attempt.toolBindings?.scribeReaders || attempt.toolBindings?.knowledge_scribe === "source"
-      ? createScribeReads(assertActive, attempt.toolBindings)
-      : undefined;
+  const scribeReads = createScribeReads(assertActive, attempt.toolBindings);
   const conversationScribe =
     attempt.toolBindings?.knowledge_scribe === "conversations"
       ? (attempt.completionCheck?.conversationScribe ??

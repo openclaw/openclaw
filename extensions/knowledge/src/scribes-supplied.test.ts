@@ -387,15 +387,15 @@ it("keeps the approved skill on the detail and when rescheduling a pending repla
   expect(patch).toMatchObject({ description: job.description });
 });
 
-const FILE_OR_ANY = new Set([
-  "*",
-  "read",
-  "exec",
-  "write",
-  "knowledge_attach_file",
-  "knowledge_merge",
-  "knowledge_withdraw",
-]);
+const approvedKnowledgeTools = [
+  "knowledge_attach",
+  "knowledge_create_claim",
+  "knowledge_grep",
+  "knowledge_ontology",
+  "knowledge_scribe_checkpoint",
+  "knowledge_status",
+  "knowledge_verify",
+];
 const usable = { eligible: true, disabled: false, blockedByAllowlist: false };
 const clawhub = { status: "linked", valid: true, slug: "notes", registry: "https://clawhub.ai" };
 
@@ -553,13 +553,12 @@ it("suggests installed sources this agent can read; Set up asks whether each is 
     "knowledge:scribe:knowledge:p-crm",
   ]);
   for (const add of adds) {
-    const { toolsAllow } = add.payload as { toolsAllow: string[] };
-    expect(add.payload).toMatchObject({ toolsAllowExact: true });
-    expect(toolsAllow.includes("skills_read")).toBe(
-      add.declarationKey !== "knowledge:scribe:knowledge:p-crm",
-    );
-    expect(toolsAllow).toContain("knowledge_scribe_checkpoint");
     expect(add.payload).toMatchObject({
+      toolsAllowExact: true,
+      toolsAllow:
+        add.declarationKey === "knowledge:scribe:knowledge:p-crm"
+          ? [...approvedKnowledgeTools, "crm__search"]
+          : ["skills_read", ...approvedKnowledgeTools],
       message: expect.stringMatching(
         /knowledge_scribe_checkpoint.*knowledge_attach\b.*knowledge_create_claim\b/s,
       ),
@@ -567,13 +566,7 @@ it("suggests installed sources this agent can read; Set up asks whether each is 
     expect(add.payload).toMatchObject({
       message: expect.stringContaining(`${String(add.declarationKey)}/`),
     });
-    expect(toolsAllow.filter((tool) => FILE_OR_ANY.has(tool))).toEqual([]);
   }
-  expect(
-    adds.map(({ payload }) =>
-      (payload as { toolsAllow: string[] }).toolsAllow.filter((tool) => tool.includes("__")),
-    ),
-  ).toEqual([[], [], ["crm__search"]]);
 });
 
 it("fits a large source into the assessment contract and grants only the reviewed tools", async () => {
@@ -622,13 +615,7 @@ it("fits a large source into the assessment contract and grants only the reviewe
     scribeReaders: { pluginId: "notes", skills: names.slice(0, 8) },
     toolsAllow: [
       "skills_read",
-      "knowledge_attach",
-      "knowledge_create_claim",
-      "knowledge_grep",
-      "knowledge_ontology",
-      "knowledge_scribe_checkpoint",
-      "knowledge_status",
-      "knowledge_verify",
+      ...approvedKnowledgeTools,
       ...Array.from({ length: 64 }, (_, index) => `notes__read_${index}`),
     ],
   });

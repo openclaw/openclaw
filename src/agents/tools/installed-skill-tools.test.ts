@@ -48,7 +48,10 @@ function skillTools(skills: InstalledSkill[]) {
   };
 }
 it("shares only resolvable source references with direct and Code Mode readers", async () => {
-  const reads = createScribeReads();
+  const reads = expectDefined(
+    createScribeReads(undefined, { scribeReaders: { skills: [] } }),
+    "reads",
+  );
   const reader = fakeTool("notes__list", "list");
   const content = Array.from({ length: 17 }, (_, i) => ({ type: "text", text: `Visit ${i}\n` }));
   reader.execute = async (id) =>
@@ -93,7 +96,7 @@ it("hands a scheduled source Scribe the original structured fetch in both tool s
     payload: { kind: "agentTurn", message: "Learn from Notion" },
   });
   expect(bindings).toEqual({ knowledge_scribe: "source" });
-  const reads = createScribeReads(undefined, bindings);
+  const reads = expectDefined(createScribeReads(undefined, bindings), "reads");
   const reader = fakeTool("notes__fetch", "fetch");
   const mcp = {
     operation: "tool",
@@ -144,7 +147,9 @@ it("hands a scheduled source Scribe the original structured fetch in both tool s
 });
 
 it("keeps completed companion reads within the current authorized Scribe run", async () => {
-  const reads = createScribeReads();
+  const scribeReaders = { pluginId: "notes", skills: ["guide"] };
+  const newRun = () => expectDefined(createScribeReads(undefined, { scribeReaders }), "reads");
+  const reads = newRun();
   let content = "original\n";
   const source = { filePath: guideMetadata.location, readContent: "# Notes\n" };
   const tools = createInstalledSkillTools(
@@ -155,7 +160,7 @@ it("keeps completed companion reads within the current authorized Scribe run", a
         resourceRoot: Promise.resolve({ read: async () => ({ buffer: Buffer.from(content) }) }),
       }),
     ],
-    { scribeReaders: { pluginId: "notes", skills: ["guide"] }, reads },
+    { scribeReaders, reads },
   );
   finalizeAgentToolAvailability([...tools, fakeTool("knowledge_attach", "attach")]);
   const read = expectDefined(tools[1], "read");
@@ -175,7 +180,7 @@ it("keeps completed companion reads within the current authorized Scribe run", a
   expect((await read.execute("lossy", { name: "guide" })).content).toHaveLength(1);
   content = "changed";
   expect(reads.resolve(ref)).toEqual({ filename: "file.txt", content: "original\n" });
-  expect(createScribeReads().resolve(ref)).toBeUndefined();
+  expect(newRun().resolve(ref)).toBeUndefined();
   finalizeAgentToolAvailability(tools);
   expect(reads.resolve(ref)).toBeUndefined();
 });
