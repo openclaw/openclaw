@@ -3242,11 +3242,22 @@ process.stdout.write(runtime + "\0" + entry + "\0" + binding + "\0");
 }
 
 update_running_git_gateway() {
-    local node_bin="$1" launcher="$2" commit="$3"
+    local node_bin="$1" launcher="$2" commit="$3" repo_dir="$4"
     if [[ "$gateway_before_install" == running-release ]]; then
         run_quiet_step "Updating the running Gateway" "$node_bin" "$launcher" update --sha "$commit" --yes || return 1
     fi
-    run_quiet_step "Checking the running Gateway" verify_gateway_release "$launcher" "{\"commit\":\"$commit\"}" "" "$node_bin"
+    run_quiet_step "Checking the running Gateway" verify_gateway_release "$launcher" "{\"commit\":\"$commit\"}" "" "$node_bin" || return 1
+    if [[ "$gateway_before_install" == running-release && -f "$repo_dir/.git" &&
+          ! -e "$repo_dir/.openclaw-launcher" && ! -L "$repo_dir/.openclaw-launcher" ]]; then
+        (
+            cd "${launcher%/*}/openclaw" || exit 1
+            "$node_bin" --import tsx --input-type=module -e '
+import path from "node:path";
+import { markForwarding } from "./src/update/attach-launcher.ts";
+await markForwarding(process.argv[1], process.argv[2], path.dirname(process.argv[2]));
+' "$repo_dir" "$launcher"
+        )
+    fi
 }
 
 

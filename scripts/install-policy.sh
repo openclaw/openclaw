@@ -408,7 +408,7 @@ select_git_install_revision() {
     local repo_dir="$1" ref="$2" revision="$3"
     if [[ -n "${4:-}" ]]; then
         revision="$(git -C "$repo_dir" rev-parse --verify "${revision}^{commit}")" || return 1
-        update_running_git_gateway "$4" "$5" "$revision" || return 1
+        update_running_git_gateway "$4" "$5" "$revision" "$repo_dir" || return 1
     fi
     if [[ "$ref" != main ]]; then
         installer_step "Checking out ${ref}" git -C "$repo_dir" checkout --detach "$revision"

@@ -3416,6 +3416,18 @@ JS
       grep -F "$OPENCLAW_VERSION" "$release/dist/build-info.json" || { echo "Still serving the old revision"; exit 1; }
       "$serviceNode" "$serviceEntry" daemon status --no-probe --json | grep -F "$release"
       unset serviceEntry
+      trial "$HOME/sibling"
+      publish_executable_wrapper "$HOME/.local/bin/openclaw" "$serviceNode" "$launcher"
+      set +e
+      (set -e; run_pnpm() { return 41; }; gateway_before_install="" install_openclaw_from_git "$HOME/sibling")
+      rejected=$?
+      set -e
+      test "$rejected" = 41
+      test -s "$HOME/sibling/.openclaw-launcher" || { echo "Linked checkout lost retry marker"; exit 1; }
+      git -C "$repo" worktree add -q --detach "$prefix/releases/older/openclaw"
+      trial releases/older/openclaw
+      refuse=1 gateway_before_install="" install_openclaw_from_git "$HOME/sibling"
+      test ! -e "$HOME/sibling/.openclaw-launcher"
       printf '#!/bin/sh\\n[ "$2" = "gui/%s/ai.openclaw.gateway" ] && [ -f "$HOME/loaded" ] && { echo "state = running"; exit 0; }\\necho "No such process" >&2\\nexit 3\\n' "$UID" > "$HOME/.local/bin/launchctl"
       chmod +x "$HOME/.local/bin/launchctl"
       export PATH="$HOME/.local/bin:$PATH"
@@ -3451,8 +3463,6 @@ JS
       serving=old verify_gateway_release "$launcher" "{\\"commit\\":\\"$OPENCLAW_VERSION\\"}" && exit 1
       verify_gateway_release "$launcher" "{\\"commit\\":\\"$(git -C "$repo" rev-parse HEAD^)\\"}" && exit 1
       plan() { macos_gateway_runtime_from_status node "$(cd "$1" && pwd -P)" git < "$gateway_status_before"; }
-      git -C "$repo" worktree add -q --detach "$prefix/releases/older/openclaw"
-      trial releases/older/openclaw
       (
         ln -s "$OPENCLAW_STATE_DIR" "$HOME/state-alias"
         printf '%s\\n' "$HOME/state-alias/git-install/openclaw-launcher.mjs" > "$repo/.git/openclaw-launcher"
