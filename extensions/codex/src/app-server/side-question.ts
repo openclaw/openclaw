@@ -756,7 +756,11 @@ export async function runCodexAppServerSideQuestion(
               assertCurrentBinding();
               const executionCwd = sandboxEnvironment?.cwd ?? cwd;
               let pluginAppsConfigPatch: JsonObject | undefined;
-              if (!denyToolCalls && binding.pluginAppPolicyContext) {
+              if (
+                !denyToolCalls &&
+                binding.pluginAppPolicyContext &&
+                Object.keys(binding.pluginAppPolicyContext.apps).length > 0
+              ) {
                 const currentAppPolicy = await buildCodexPluginThreadConfig({
                   pluginConfig,
                   configCwd: executionCwd,
