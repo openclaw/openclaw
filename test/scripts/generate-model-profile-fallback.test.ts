@@ -1,3 +1,4 @@
+import { expectDefined } from "@openclaw/normalization-core/expect";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import {
   generateModelProfileModules,
@@ -249,7 +250,7 @@ it("publishes a defaults-named fallback beside a manifest binding", async () => 
 export const FAST_CACHE_RETENTION = "short" as const;
 `,
   );
-  expect(JSON.parse(outputs.get(manifestSource)!)).toEqual({
+  expect(JSON.parse(expectDefined(outputs.get(manifestSource), "synthetic manifest"))).toEqual({
     ...plugin,
     modelCatalog: {
       providers: {
