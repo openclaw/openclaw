@@ -211,6 +211,9 @@ export function projectProviderError(
     const projection = buildProjection(snapshot, signal);
     if (localErrorCode) {
       projection.errorCode = localErrorCode;
+      if (localErrorCode === UNSUPPORTED_SERVICE_TIER_ERROR_CODE) {
+        projection.errorType = "invalid_request_error";
+      }
     } else if (
       projection.errorCode === LOCAL_SERVICE_ERROR_CODE ||
       projection.errorCode === UNSUPPORTED_SERVICE_TIER_ERROR_CODE
