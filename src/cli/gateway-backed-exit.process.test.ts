@@ -88,16 +88,15 @@ it.each([
   });
 });
 
-it("retries an agent turn against a refused Gateway connection before failing", async () => {
+it("retries an agent turn against a refused dual-stack localhost Gateway before failing", async () => {
   const root = tempDirs.make("openclaw-agent-refused-");
-  // Take a free port and close it again, so that connecting to it is refused.
   const server = createServer();
   server.listen(0, "127.0.0.1");
   await once(server, "listening");
   const { port } = server.address() as AddressInfo;
   server.close();
   await once(server, "close");
-  const fixture = await remoteFixture(root, { url: `ws://127.0.0.1:${port}`, token: TEST_TOKEN });
+  const fixture = await remoteFixture(root, { url: `ws://localhost:${port}`, token: TEST_TOKEN });
 
   const result = await runIsolatedGatewayCli({
     args: ["agent", "--agent", "main", "--message", "ping", "--json"],

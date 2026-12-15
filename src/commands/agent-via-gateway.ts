@@ -66,7 +66,6 @@ import { markAgentRunExitCode, runLocalAgentCliTurn } from "./agent-local-turn.j
 import { readAgentMessageFile } from "./agent-message-input.js";
 
 const GATEWAY_TRANSIENT_CONNECT_RETRY_DELAYS_MS = [1_000, 2_000, 5_000, 10_000, 15_000] as const;
-// Covers a restart, during which nothing listens, without hanging long when the Gateway is stopped.
 const GATEWAY_REFUSED_CONNECT_RETRY_DELAYS_MS = [1_000, 2_000, 5_000] as const;
 
 type AgentCliOpts = {
@@ -228,13 +227,12 @@ function isTransientGatewayAgentConnectClose(err: unknown): boolean {
   return err.code === 1000 && (!reason || reason === "no close reason");
 }
 
-// A refused connection never reached the Gateway, so sending the turn again cannot run it twice.
 function isRefusedGatewayAgentConnect(err: unknown): boolean {
   return (
     isGatewayTransportError(err) &&
     err.kind === "closed" &&
     err.code === undefined &&
-    /\bECONNREFUSED\b/u.test(err.reason ?? "")
+    err.socketCode === "ECONNREFUSED"
   );
 }
 

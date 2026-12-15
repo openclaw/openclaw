@@ -812,11 +812,13 @@ it.each([
   },
 );
 
-function createGatewayRefusedError() {
+function createGatewayRefusedError(
+  cause: Error = Object.assign(new Error("connect ECONNREFUSED 127.0.0.1:18789"), {
+    code: "ECONNREFUSED",
+  }),
+) {
   return createGatewayUnreachableTransportError({
-    cause: Object.assign(new Error("connect ECONNREFUSED 127.0.0.1:18789"), {
-      code: "ECONNREFUSED",
-    }),
+    cause,
     connectionDetails: {
       url: "ws://127.0.0.1:18789",
       urlSource: "local loopback",
@@ -836,6 +838,19 @@ it("retries a refused gateway connection, e.g. while the gateway restarts", asyn
 
   expect(callGateway).toHaveBeenCalledTimes(3);
   expect(vi.mocked(sleep).mock.calls.map(([ms]) => ms)).toEqual([1_000, 2_000]);
+  expect(mockMessages(runtime.error).join("\n")).not.toContain("may still be running");
+});
+
+it("retries a refusal that dual-stack localhost reports as an aggregate error with no message", async () => {
+  vi.mocked(sleep).mockResolvedValueOnce();
+  const aggregate = Object.assign(new AggregateError([], ""), { code: "ECONNREFUSED" });
+  callGateway
+    .mockRejectedValueOnce(createGatewayRefusedError(aggregate))
+    .mockResolvedValueOnce({ status: "ok", result: { payloads: [{ text: "hello" }] } });
+
+  await runTo();
+
+  expect(callGateway).toHaveBeenCalledTimes(2);
   expect(mockMessages(runtime.error).join("\n")).not.toContain("may still be running");
 });
 
