@@ -277,7 +277,7 @@ export async function reloadGatewayPlugins(
           pluginIds: [...changedPluginIds],
         });
         if (!overlap) {
-          do {
+          for (;;) {
             await drainRetainedWork(
               resourceHandoffIds,
               drainSignal,
@@ -285,7 +285,10 @@ export async function reloadGatewayPlugins(
               { includeCalls: allowFreshRuns },
             );
             await checkpoint();
-          } while (allowFreshRuns && hasPendingHandoffWork(resourceHandoffIds));
+            if (!allowFreshRuns || !hasPendingHandoffWork(resourceHandoffIds)) {
+              break;
+            }
+          }
           decisionReplacement = prepareDecisionProviderReload(previousRegistry, changedPluginIds);
           channels.pause();
           quiesceInstances();
