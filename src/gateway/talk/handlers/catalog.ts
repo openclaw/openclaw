@@ -13,9 +13,9 @@ import {
   tryResolveAmbientOwnerAgentId,
 } from "../../../agents/agent-scope-config.js";
 import { AgentSelectionRequiredError } from "../../../agents/agent-scope.js";
-import { getPreparedSharedAuthStoreOwnership } from "../../../agents/auth-profiles/path-resolve.js";
+import { resolveAuthProfileEligibility } from "../../../agents/auth-profiles/order.js";
 import {
-  getRuntimeAuthProfileStoreCatalogRevision,
+  getRuntimeAuthProfileStoreSnapshotsRevision,
   getRuntimeAuthProfileStoreCredentialsRevision,
   prepareRuntimeAuthProfileStoreSnapshotReader,
 } from "../../../agents/auth-profiles/runtime-snapshots.js";
@@ -83,6 +83,8 @@ import { buildTalkTtsConfig } from "./speech-config.js";
 type TalkCatalogSnapshot = Awaited<ReturnType<typeof buildTalkCatalog>>;
 type TalkCatalogEntry = {
   route: readonly unknown[];
+  ownerConfig: OpenClawConfig;
+  owners: ReturnType<typeof dictationOwners>;
   snapshotConfig?: OpenClawConfig;
   profileChange?: () => boolean;
   snapshot?: TalkCatalogSnapshot;
@@ -95,13 +97,13 @@ const talkCatalogs = new WeakMap<object, Map<string, TalkCatalogEntry>>();
 const CATALOG_REFRESH_MS = 30_000;
 const CATALOG_REFRESH_DEADLINE_MS = 5_000;
 
-function dictationProviders(snapshot: TalkCatalogSnapshot) {
+function dictationProviders(snapshot: TalkCatalogSnapshot, kind?: "streaming" | "media") {
   const group = snapshot.transcription;
+  const file = group.source === "media-understanding";
   const ids = new Set<string>();
   for (const provider of [
-    ...group.providers,
-    ...(group.streamingProviders ?? []),
-    ...(group.mediaProviders ?? []),
+    ...(kind === "media" ? [] : file ? (group.streamingProviders ?? []) : group.providers),
+    ...(kind === "streaming" ? [] : file ? group.providers : (group.mediaProviders ?? [])),
   ]) {
     ids.add(String(provider.id).toLowerCase());
     if ("aliases" in provider && Array.isArray(provider.aliases)) {
@@ -113,52 +115,82 @@ function dictationProviders(snapshot: TalkCatalogSnapshot) {
   return (id: string) => ids.has(id.trim().toLowerCase());
 }
 
-function watchDictationProfiles(snapshot: TalkCatalogSnapshot, dirs: string[], inherited: string) {
+function dictationOwners(config: OpenClawConfig, agentId: string) {
+  const owner = tryResolveAmbientOwnerAgentId(config);
+  return {
+    owner,
+    streaming: owner && resolveEffectiveAgentDir(config, owner),
+    media: resolveEffectiveAgentDir(config, agentId),
+    inherited: resolveEffectiveAgentDir(config, resolveLegacyInheritedAuthAgentId(config)),
+  };
+}
+
+function watchDictationProfiles(
+  snapshot: TalkCatalogSnapshot,
+  owners: ReturnType<typeof dictationOwners>,
+  config: OpenClawConfig,
+) {
   const group = snapshot.transcription;
-  if (
-    !group.providers.length &&
-    !group.streamingProviders?.length &&
-    !group.mediaProviders?.length
-  ) {
+  const file = group.source === "media-understanding";
+  const readers = (["streaming", "media"] as const).flatMap((kind) => {
+    const dir = owners[kind];
+    const rows =
+      kind === "media"
+        ? file
+          ? group.providers
+          : group.mediaProviders
+        : file
+          ? group.streamingProviders
+          : group.providers;
+    if (!dir || !rows?.length) {
+      return [];
+    }
+    const relevant = dictationProviders(snapshot, kind);
+    const read = prepareRuntimeAuthProfileStoreSnapshotReader(
+      dir,
+      () => owners.inherited,
+      process.env,
+    );
+    return [
+      () => {
+        const store = read();
+        if (!store) {
+          return [[], []];
+        }
+        return [
+          Object.entries(store.order ?? {}).filter(([id]) => relevant(id)),
+          Object.entries(store.profiles)
+            .filter(([, profile]) => relevant(profile.provider))
+            .map(([profileId, profile]) => [
+              profileId,
+              profile.provider,
+              profile.type,
+              resolveAuthProfileEligibility({
+                cfg: config,
+                store,
+                provider: profile.provider,
+                profileId,
+              }).eligible,
+            ]),
+        ];
+      },
+    ];
+  });
+  if (!readers.length) {
     return undefined;
   }
-  const relevant = dictationProviders(snapshot);
-  const readers = dirs.map((dir) =>
-    prepareRuntimeAuthProfileStoreSnapshotReader(dir, () => inherited, process.env),
-  );
-  const revisions = () => {
-    const shared = getPreparedSharedAuthStoreOwnership(process.env);
-    return [
-      ...dirs.map((dir) => getRuntimeAuthProfileStoreCatalogRevision(dir)),
-      shared?.location,
-      shared &&
-        getRuntimeAuthProfileStoreCatalogRevision(
-          shared.location === "legacy-main" ? inherited : undefined,
-        ),
-    ];
-  };
-  const facts = () =>
-    readers.map((read) => {
-      const store = read();
-      if (!store) {
-        return undefined;
-      }
-      return [
-        Object.entries(store.order ?? {}).filter(([id]) => relevant(id)),
-        Object.entries(store.profiles)
-          .filter(([, profile]) => relevant(profile.provider))
-          .map(([id, profile]) => [id, profile.provider, profile.type]),
-      ];
-    });
-  let versions = revisions();
-  const original = facts();
+  let version = getRuntimeAuthProfileStoreSnapshotsRevision();
+  const original = readers.map((read) => read());
   return () => {
-    const next = revisions();
-    if (isDeepStrictEqual(versions, next)) {
+    const next = getRuntimeAuthProfileStoreSnapshotsRevision();
+    if (version === next) {
       return false;
     }
-    versions = next;
-    return !isDeepStrictEqual(original, facts());
+    version = next;
+    return !isDeepStrictEqual(
+      original,
+      readers.map((read) => read()),
+    );
   };
 }
 
@@ -201,22 +233,16 @@ function readTalkCatalog(
   }
   const key = JSON.stringify([agentId, params.provider?.trim(), params.model?.trim()]);
   // Keep warm results across unrelated saves, never across dictation routes.
-  const setupOwner = tryResolveAmbientOwnerAgentId(config);
-  const dirs = [...new Set([agentId, setupOwner ?? agentId])].map((id) =>
-    resolveEffectiveAgentDir(config, id),
-  );
-  const inherited = resolveEffectiveAgentDir(config, resolveLegacyInheritedAuthAgentId(config));
+  let entry = entries.get(key);
+  const owners = entry?.ownerConfig === config ? entry.owners : dictationOwners(config, agentId);
   const route = [
-    setupOwner,
-    dirs,
-    inherited,
+    owners,
     config.talk?.transcription?.provider,
     config.plugins?.entries?.["voice-call"]?.config?.streaming,
     config.agents?.defaults?.voiceModel,
     config.tools?.media?.audio,
     config.tools?.media?.models,
   ];
-  let entry = entries.get(key);
   if (
     !entry ||
     !isDeepStrictEqual(entry.route, route) ||
@@ -230,9 +256,10 @@ function readTalkCatalog(
       }
       entries.delete(oldest[0]);
     }
-    entry = { route, refreshAfter: 0 };
+    entry = { route, owners, ownerConfig: config, refreshAfter: 0 };
     entries.set(key, entry);
   }
+  entry.ownerConfig = config;
   const registry = getPluginRegistryForContext();
   const metadataSnapshot = getCurrentPluginMetadataSnapshot({
     config,
@@ -314,7 +341,7 @@ function readTalkCatalog(
           ),
         );
         if (!lifetime?.aborted) {
-          retained.profileChange = watchDictationProfiles(snapshot, dirs, inherited);
+          retained.profileChange = watchDictationProfiles(snapshot, owners, config);
           retained.snapshot = snapshot;
           retained.snapshotConfig = config;
         }

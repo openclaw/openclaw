@@ -140,23 +140,35 @@ describe("talk.catalog handler", () => {
   });
 
   it("refreshes dictation on the first read after adding or removing a provider key", async () => {
-    const revision = vi.spyOn(authSnapshots, "getRuntimeAuthProfileStoreCatalogRevision");
+    const revision = vi.spyOn(authSnapshots, "getRuntimeAuthProfileStoreSnapshotsRevision");
     const globalRevision = vi
       .spyOn(authSnapshots, "getRuntimeAuthProfileStoreCredentialsRevision")
       .mockReturnValue(0);
-    let config = voiceCallConfig({ streaming: { provider: "deepgram" } });
+    let config: OpenClawConfig = {
+      ...voiceCallConfig({ streaming: { provider: "deepgram" } }),
+      talk: { agentId: "writer" },
+      agents: { defaults: { systemAgent: { agentId: "ops" } } },
+    };
     const context = { getRuntimeConfig: () => config };
     let savedKey = false;
     let keySelected = true;
     let otherProfile = false;
+    let expired = true;
     const slow = createDeferred<boolean>();
     const reader = vi
       .spyOn(authSnapshots, "prepareRuntimeAuthProfileStoreSnapshotReader")
-      .mockImplementation(() => () => ({
+      .mockImplementation((dir) => () => ({
         version: 1,
         profiles: {
-          ...(savedKey
-            ? { "deepgram:key": { type: "api_key" as const, provider: "deepgram", key: "fixture" } }
+          ...(savedKey || (otherProfile && dir.includes("writer"))
+            ? {
+                "deepgram:key": {
+                  type: "token" as const,
+                  provider: "deepgram",
+                  token: "fixture",
+                  expires: expired ? 1 : Date.now() + 86400000,
+                },
+              }
             : {}),
           ...(otherProfile
             ? { "other:key": { type: "api_key" as const, provider: "other", key: "fixture" } }
@@ -173,7 +185,10 @@ describe("talk.catalog handler", () => {
           otherProfile
             ? slow.promise
             : Boolean(cfg?.models?.providers?.deepgram?.apiKey) ||
-              (savedKey && keySelected && cfg?.auth?.order?.deepgram?.[0] !== "deepgram:other"),
+              (savedKey &&
+                !expired &&
+                keySelected &&
+                cfg?.auth?.order?.deepgram?.[0] !== "deepgram:other"),
         createSession: () => {
           throw new Error("unexpected session");
         },
@@ -202,6 +217,9 @@ describe("talk.catalog handler", () => {
       await check(false);
       savedKey = true;
       revision.mockReturnValue(1);
+      await check(false);
+      expired = false;
+      revision.mockReturnValue(2);
       await check(true);
       config = { ...config, auth: { order: { deepgram: ["deepgram:other"] } } };
       await check(false);
@@ -209,16 +227,16 @@ describe("talk.catalog handler", () => {
       await check(true);
       // An order-only change excludes then restores the saved profile without rotating a key.
       keySelected = false;
-      revision.mockReturnValue(2);
+      revision.mockReturnValue(3);
       await check(false);
       keySelected = true;
-      revision.mockReturnValue(3);
+      revision.mockReturnValue(4);
       await check(true);
       savedKey = false;
-      revision.mockReturnValue(4);
+      revision.mockReturnValue(5);
       const warm = await check(false);
       otherProfile = true;
-      revision.mockReturnValue(5);
+      revision.mockReturnValue(6);
       globalRevision.mockReturnValue(1);
       config = {
         ...config,
