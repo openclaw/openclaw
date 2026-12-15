@@ -101,17 +101,19 @@ function findLookupChild<T>(
   segment: string,
   resolveChild: (child: unknown) => T | null,
   resolveVariants: (variants: JsonSchemaObject[]) => T | null,
+  resolveMatches: (matches: unknown[]) => T | null = ([first]) => resolveChild(first),
 ): T | null {
   const properties = schema.properties;
-  if (properties && Object.hasOwn(properties, segment)) {
-    return resolveChild(properties[segment]);
-  }
+  const matches = properties && Object.hasOwn(properties, segment) ? [properties[segment]] : [];
   for (const [pattern, child] of Object.entries(schema.patternProperties ?? {})) {
     try {
       if (new RegExp(pattern).test(segment)) {
-        return resolveChild(child);
+        matches.push(child);
       }
     } catch {}
+  }
+  if (matches.length > 0) {
+    return resolveMatches(matches);
   }
 
   const itemIndex = parseConfigPathArrayIndex(segment);
@@ -155,36 +157,53 @@ function resolveLookupChildNode(
     return null;
   }
   const visited = new Set(seen).add(node.identity);
-  const children = node.parts.map(({ schema, referenceRoot }) =>
-    findLookupChild(
+  let unresolved = false;
+  const children = node.parts.map(({ schema, referenceRoot }) => {
+    const resolveChild = (child: unknown) => {
+      const resolved = resolveLookupSchemaNode(child, referenceRoot, budget);
+      unresolved ||= !resolved;
+      return resolved;
+    };
+    return findLookupChild(
       schema,
       segment,
-      (child) => resolveLookupSchemaNode(child, referenceRoot, budget),
+      resolveChild,
       (variants) => {
         const others: LookupSchemaNode[] = [];
+        const forbidden: LookupSchemaNode[] = [];
+        const resolveVariant = (variantNode: LookupSchemaNode | null) => {
+          const resolved =
+            variantNode && resolveLookupChildNode(variantNode, segment, visited, budget);
+          if (resolved && lookupSchemaRejectsAll(resolved)) {
+            forbidden.push(resolved);
+            return null;
+          }
+          return resolved;
+        };
         for (const variant of variants) {
           const variantNode = resolveLookupSchemaNode(variant, referenceRoot, budget);
           if (variantNode && !declaresLookupProperty(variantNode, segment)) {
             others.push(variantNode);
             continue;
           }
-          const resolved =
-            variantNode && resolveLookupChildNode(variantNode, segment, visited, budget);
+          const resolved = resolveVariant(variantNode);
           if (resolved) {
             return resolved;
           }
         }
         for (const variantNode of others) {
-          const resolved = resolveLookupChildNode(variantNode, segment, visited, budget);
+          const resolved = resolveVariant(variantNode);
           if (resolved) {
             return resolved;
           }
         }
-        return null;
+        const branches = LOOKUP_SCHEMA_COMPOSITION_KEYS.flatMap((key) => schema[key] ?? []);
+        return forbidden.length === branches.length ? (forbidden[0] ?? null) : null;
       },
-    ),
-  );
-  const child = combineLookupSchemaNodes(children);
+      (matches) => combineLookupSchemaNodes(matches.map(resolveChild)),
+    );
+  });
+  const child = unresolved ? null : combineLookupSchemaNodes(children);
   const rejected = node.parts.some(
     ({ schema }) =>
       schema.additionalProperties === false &&

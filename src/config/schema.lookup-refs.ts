@@ -148,7 +148,10 @@ export function resolveLookupSchemaNode(
               budget,
               expandedMembers,
             );
-            parts.push(...(memberNode?.parts ?? []));
+            if (!memberNode) {
+              return null;
+            }
+            parts.push(...memberNode.parts);
           }
         }
       }

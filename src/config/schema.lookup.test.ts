@@ -2,7 +2,11 @@ import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import type { ConfigUiHints } from "./schema.hints.js";
 import { buildConfigSchemaCore } from "./schema.js";
-import { classifyConfigSchemaPathSegment, lookupConfigSchema } from "./schema.lookup.js";
+import {
+  classifyConfigSchemaPathSegment,
+  lookupConfigSchema,
+  resolveLookupChildSchema,
+} from "./schema.lookup.js";
 import type { ConfigJsonSchemaObject, ConfigSchemaResponse } from "./schema.shared.js";
 
 function schemaResponse(schema: ConfigJsonSchemaObject): ConfigSchemaResponse {
@@ -574,5 +578,82 @@ describe("plugin config schema lookup", () => {
     expect(lookupConfigSchema(response, "endpoints.primary.url")?.schema).toEqual({
       type: "string",
     });
+  });
+
+  it("keeps searching union branches after one forbids the field", () => {
+    const response = schemaResponse({
+      $defs: {
+        named: { properties: { name: { type: "string" } } },
+        Never: false,
+        entry: {
+          anyOf: [{ properties: { name: false } }, { properties: { name: { type: "string" } } }],
+        },
+        choice: { oneOf: [{ properties: { name: false } }, { $ref: "#/$defs/named" }] },
+        blocked: {
+          anyOf: [
+            { properties: { name: false } },
+            { properties: { name: { $ref: "#/$defs/Never" } } },
+          ],
+        },
+        open: {
+          anyOf: [{ properties: { name: false } }, { properties: { id: { type: "string" } } }],
+        },
+      },
+      properties: Object.fromEntries(
+        ["entry", "choice", "blocked", "open"].map((key) => [key, { $ref: `#/$defs/${key}` }]),
+      ),
+    });
+
+    expect(lookupConfigSchema(response, "entry.name")?.schema).toEqual({ type: "string" });
+    expect(lookupConfigSchema(response, "choice.name")?.schema).toEqual({ type: "string" });
+    expect(lookupConfigSchema(response, "blocked.name")?.schema).toEqual({ not: {} });
+    expect(lookupConfigSchema(response, "open.name")).toBeNull();
+  });
+
+  it("applies matching pattern constraints to a declared referenced field", () => {
+    const server: ConfigJsonSchemaObject = {
+      type: "object",
+      properties: { port: { type: "integer", minimum: 1 } },
+      patternProperties: { "^port$": { minimum: 1024 }, "^p": { maximum: 65535 } },
+    };
+    const response = schemaResponse({
+      $defs: { server },
+      properties: { server: { $ref: "#/$defs/server" } },
+    });
+
+    expect(lookupConfigSchema(response, "server.port")?.schema).toEqual({
+      type: "integer",
+      minimum: 1024,
+      maximum: 65535,
+    });
+    expect(resolveLookupChildSchema(server, "port")).toBe(server.properties?.port);
+  });
+
+  it("leaves a conjunction unresolved when its references exceed the lookup budget", () => {
+    const anyRefs = (count: number) =>
+      Array.from({ length: count }, () => ({ $ref: "#/$defs/Any" }));
+    const response = schemaResponse({
+      $defs: { Any: {}, Never: false, text: { type: "string" } },
+      properties: {
+        locked: {
+          type: "object",
+          properties: { name: { type: "string" } },
+          allOf: [...anyRefs(256), { $ref: "#/$defs/Never" }],
+        },
+        field: {
+          type: "object",
+          allOf: [
+            ...anyRefs(255),
+            { properties: { name: { $ref: "#/$defs/text" } } },
+            { properties: { name: { $ref: "#/$defs/Never" } } },
+          ],
+        },
+      },
+    });
+
+    expect(lookupConfigSchema(response, "locked")).toBeNull();
+    expect(lookupConfigSchema(response, "locked.name")).toBeNull();
+    expect(lookupConfigSchema(response, ".")?.children.map(({ key }) => key)).toEqual(["field"]);
+    expect(lookupConfigSchema(response, "field.name")).toBeNull();
   });
 });
