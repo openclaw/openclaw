@@ -3,8 +3,9 @@ import {
   classifyOAuthRefreshFailureError,
 } from "../agents/auth-profiles/oauth-refresh-failure.js";
 import { NoUsableProviderAuthSourceError } from "../agents/auth-profiles/selection-error.js";
-import { findErrorProperty, type FailoverError } from "../agents/failover/error.js";
+import { FailoverError, findErrorProperty } from "../agents/failover/error.js";
 import { classifySpecificProviderAccessFailure } from "../agents/failover/provider-access-failure.js";
+import { MODEL_FALLBACK_SKIPPED_CODE } from "../agents/model-fallback.types.js";
 import { extractErrorHttpStatus } from "../shared/assistant-error-format.js";
 import type { CronAuthRecovery } from "./types.js";
 
@@ -16,11 +17,17 @@ export function resolveCronAuthRecovery(
   if (failover?.attempts && !attempt) {
     return { kind: "none" };
   }
+  const cause = failover?.cause;
+  // A skipped candidate can leave an earlier error as the summary's cause.
   if (
-    failover &&
-    !attempt &&
-    findErrorProperty(failover.cause, (cause) =>
-      cause instanceof NoUsableProviderAuthSourceError ? true : undefined,
+    (!attempt ||
+      (attempt.code !== MODEL_FALLBACK_SKIPPED_CODE &&
+        cause instanceof FailoverError &&
+        !cause.attempts &&
+        cause.provider === attempt.provider &&
+        cause.model === attempt.model)) &&
+    findErrorProperty(cause, (candidate) =>
+      candidate instanceof NoUsableProviderAuthSourceError ? true : undefined,
     )
   ) {
     return { kind: "no-usable-account" };

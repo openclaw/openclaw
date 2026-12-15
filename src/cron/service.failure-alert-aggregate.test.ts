@@ -1,4 +1,5 @@
 import { expect, it, vi } from "vitest";
+import { NoUsableProviderAuthSourceError } from "../agents/auth-profiles/selection-error.js";
 import { FailoverError } from "../agents/failover-error.js";
 import {
   appendFailedCandidateAttempt,
@@ -14,6 +15,10 @@ import { alertCallArg, setupFailureAlertSuite } from "./service.failure-alert.te
 const runCronIsolatedAgentTurn = await harness.loadRunCronIsolatedAgentTurn();
 setupRunCronIsolatedAgentTurnSuite();
 const { withFailureAlertCron } = setupFailureAlertSuite();
+const accountHint = "Check or add a provider account under Models in the OpenClaw app.";
+const accountScenarios = ["last_account_missing", "earlier_account_missing"] as const;
+const isAccountScenario = (scenario: string): scenario is (typeof accountScenarios)[number] =>
+  accountScenarios.some((candidate) => candidate === scenario);
 const apiKeyError = "401: authentication failed (status=503): api key revoked";
 const keyHint = "Check or replace the provider’s API key under Models in the OpenClaw app.";
 const models: ModelFallbackCandidate[] = [
@@ -26,6 +31,8 @@ const models: ModelFallbackCandidate[] = [
   },
 ];
 const scenarios = {
+  last_account_missing: ["status", "account"],
+  earlier_account_missing: ["account", "status"],
   key: ["workspace", "key"],
   workspace: ["key", "workspace"],
   status: ["key", "status"],
@@ -47,7 +54,7 @@ type NoticeCase = {
   surface: "matrix" | "agent-session" | "webhook";
   terminal: boolean;
   scenario: Scenario;
-  expected: "key" | "oauth" | "none";
+  expected: "key" | "oauth" | "account" | "none";
 };
 const cases: NoticeCase[] = [
   {
@@ -137,6 +144,17 @@ for (const [scenario, expected] of [
     }
   }
 }
+for (const scenario of accountScenarios) {
+  for (const surface of ["matrix", "agent-session", "webhook"] as const) {
+    cases.push({
+      id: scenario + "_" + surface,
+      surface,
+      terminal: false,
+      scenario,
+      expected: scenario === "last_account_missing" && surface !== "webhook" ? "account" : "none",
+    });
+  }
+}
 cases.push({
   id: "webhook_mixed_oauth_control",
   surface: "webhook",
@@ -219,6 +237,40 @@ function failWithSummary(scenario: Scenario): never {
   }
 }
 
+async function failWithAccountFallback(scenario: (typeof accountScenarios)[number]) {
+  const { runWithModelFallback } = await vi.importActual<
+    typeof import("../agents/model-fallback-runner.js")
+  >("../agents/model-fallback-runner.js");
+  const routes: string[] = [];
+  try {
+    await runWithModelFallback({
+      cfg: undefined,
+      provider: models[0]!.provider,
+      model: models[0]!.model,
+      fallbacksOverride: [models[1]!.provider + "/" + models[1]!.model],
+      skipAuthProfileRuntime: true,
+      run: async (provider, model) => {
+        const kind = scenarios[scenario][routes.length];
+        routes.push(provider + "/" + model);
+        const missing = kind === "account";
+        const message = missing ? 'No API key found for provider "openai".' : "401 Unauthorized";
+        throw new FailoverError(message, {
+          provider,
+          model,
+          reason: "auth_permanent",
+          status: 401,
+          rawError: message,
+          ...(missing ? { cause: new NoUsableProviderAuthSourceError(message) } : {}),
+        });
+      },
+    });
+  } catch (error) {
+    expect(routes).toEqual(models.map(({ provider, model }) => provider + "/" + model));
+    throw error;
+  }
+  throw new Error("Expected the real fallback runner to exhaust both candidates");
+}
+
 async function collectAggregateNotices() {
   vi.useRealTimers();
   const outcomes = new Map<Scenario, RunCronAgentTurnResult>();
@@ -228,7 +280,9 @@ async function collectAggregateNotices() {
         sessionEntry: harness.makeCronSessionEntry({ sessionId: "aggregate-" + last }),
       }),
     );
-    harness.runWithModelFallbackMock.mockImplementationOnce(async () => failWithSummary(last));
+    harness.runWithModelFallbackMock.mockImplementationOnce(async () =>
+      isAccountScenario(last) ? await failWithAccountFallback(last) : failWithSummary(last),
+    );
     const outcome = await runCronIsolatedAgentTurn(
       makeIsolatedAgentParamsFixture({ sessionKey: "cron:aggregate-" + last }),
     );
@@ -333,9 +387,17 @@ it("uses only the selected terminal credential failure through the real Cron cat
     if (!item || !row.text) {
       throw new Error("Missing notice for " + row.id);
     }
-    const guidance = row.text.split("\n").find((line) => line === keyHint || line === loginHint);
+    const guidance = row.text
+      .split("\n")
+      .find((line) => line === keyHint || line === loginHint || line === accountHint);
     const expected =
-      item.expected === "key" ? keyHint : item.expected === "oauth" ? loginHint : undefined;
+      item.expected === "key"
+        ? keyHint
+        : item.expected === "oauth"
+          ? loginHint
+          : item.expected === "account"
+            ? accountHint
+            : undefined;
     return guidance === expected
       ? []
       : [{ id: row.id, guidance: guidance ?? null, expected: expected ?? null }];
@@ -344,6 +406,10 @@ it("uses only the selected terminal credential failure through the real Cron cat
   for (const row of humanNotices) {
     const item = cases.find((entry) => entry.id === row.id);
     expect(row.text).not.toContain(apiKeyError);
+    if (item?.expected === "account") {
+      expect(row.text).toContain("This automation is still scheduled.");
+      expect(row.text).not.toMatch(/sign in|\/login|rerun|run it again/i);
+    }
     if (item?.scenario === "classified_key") {
       expect(row.text?.split(keyHint)).toHaveLength(2);
       expect(row.text).not.toMatch(
