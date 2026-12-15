@@ -1,4 +1,3 @@
-// Shared argument parsing helpers for repository scripts.
 /**
  * @template {Record<string, unknown>} T
  * @typedef {{ bivarianceHack(target: T): void }["bivarianceHack"]} ApplyFlag

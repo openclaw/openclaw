@@ -1,5 +1,6 @@
 import { beforeEach, expect, it, vi } from "vitest";
-import { resolveNpmSpecMetadata } from "../infra/install-source-utils.js";
+import { fetchClawHubPackageDetail } from "../infra/clawhub-packages.js";
+import { loadNpmPackageVersions, resolveNpmSpecMetadata } from "../infra/install-source-utils.js";
 import { resolveNpmIntegrityDriftWithDefaultMessage } from "../infra/npm-integrity.js";
 import {
   installWithSourceFallback,
@@ -7,10 +8,25 @@ import {
   resolveNpmInstallSpecsForUpdateChannel,
 } from "./install-channel-specs.js";
 
-vi.mock("../infra/install-source-utils.js", () => ({ resolveNpmSpecMetadata: vi.fn() }));
+vi.mock("../infra/install-source-utils.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../infra/install-source-utils.js")>()),
+  loadNpmPackageVersions: vi.fn(),
+  resolveNpmSpecMetadata: vi.fn(),
+}));
+vi.mock("../infra/clawhub-packages.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../infra/clawhub-packages.js")>()),
+  fetchClawHubPackageDetail: vi.fn(),
+}));
 beforeEach(() => {
   vi.mocked(resolveNpmSpecMetadata).mockReset();
+  vi.mocked(loadNpmPackageVersions).mockReset();
+  vi.mocked(fetchClawHubPackageDetail).mockReset().mockRejectedValue(new Error("offline"));
 });
+function clawHubTags(tags: Record<string, string>) {
+  vi.mocked(fetchClawHubPackageDetail).mockResolvedValue({
+    package: { tags, latestVersion: tags.latest },
+  } as Awaited<ReturnType<typeof fetchClawHubPackageDetail>>);
+}
 
 const npmName = "@openclaw/codex";
 const clawHubName = "@openclaw/discord";
@@ -133,6 +149,64 @@ it.each([
   },
 );
 
+it.each([
+  [npmName, "2026.12.10", "2026.12.10", "latest"],
+  [npmName, "2026.12.12-beta.2", "2026.12.12-beta.2", "beta"],
+  [npmName, "2026.12.8", "2026.12.12-beta.3", "beta"],
+  [npmName + "@latest", "2026.12.10", "2026.12.10", "latest"],
+  [npmName + "@beta", "2026.12.10", "2026.12.12-beta.3", "beta"],
+] as const)(
+  "beta channel %s on plugin API %s installs the newest compatible %s",
+  async (requestSpec, coreVersion, version, tag) => {
+    const published = ["2026.12.9", "2026.12.10", "2026.12.11"].concat(
+      [1, 2, 3].map((n) => "2026.12.12-beta." + n),
+    );
+    const metadata = (v: string) => ({
+      ...npmMetadata(v),
+      packageOpenClaw: { compat: { pluginApi: ">=" + v } },
+    });
+    vi.mocked(loadNpmPackageVersions).mockResolvedValue(published);
+    vi.mocked(resolveNpmSpecMetadata).mockImplementation(async ({ spec }) => {
+      const selector = spec.slice(npmName.length + 1);
+      const v =
+        selector === "beta" ? "2026.12.12-beta.3" : selector === "latest" ? "2026.12.11" : selector;
+      return { ok: true, metadata: metadata(v) };
+    });
+    const result = await resolveNpmInstallSpecsForUpdateChannel(
+      officialNpm(requestSpec, { updateChannel: "beta", coreVersion }),
+    );
+    expect(result).toEqual({
+      installSpec: npmName + "@" + version,
+      recordSpec: requestSpec,
+      npmResolution: metadata(version),
+      channelTag: tag,
+    });
+  },
+);
+
+it.each([[["2026.12.10", "2026.12.11"]], [null]])(
+  "does not pick an older beta channel release when the registry fails mid-search (%j)",
+  async (published) => {
+    vi.mocked(loadNpmPackageVersions).mockResolvedValue(published);
+    vi.mocked(resolveNpmSpecMetadata).mockImplementation(async ({ spec }) =>
+      spec.endsWith("@2026.12.10")
+        ? { ok: false, category: "metadata-env", error: "Registry unavailable" }
+        : {
+            ok: true,
+            metadata: {
+              ...npmMetadata("2026.12.11"),
+              packageOpenClaw: { compat: { pluginApi: ">=2026.12.11" } },
+            },
+          },
+    );
+    await expect(
+      resolveNpmInstallSpecsForUpdateChannel(
+        officialNpm(npmName, { updateChannel: "beta", coreVersion: "2026.12.10" }),
+      ),
+    ).rejects.toThrow(/Registry unavailable|Could not list/);
+  },
+);
+
 it("leaves missing packages to the install owner's source fallback", async () => {
   vi.mocked(resolveNpmSpecMetadata).mockResolvedValue(missingPackage);
   await expectNpm({ spec: npmName + "@beta", updateChannel: "beta" }, npmName + "@latest");
@@ -165,7 +239,7 @@ it.each([
   ["extended-stable", false, false, false, undefined, undefined, false],
 ] as const)(
   "ClawHub %s (bound=%s, preferCore=%s, official=%s, selector=%s) -> %s",
-  (
+  async (
     updateChannel,
     versionBoundToCore,
     preferCoreVersion,
@@ -177,7 +251,7 @@ it.each([
     for (const suffix of selector ? [selector] : [undefined, "latest"]) {
       const spec = suffix ? clawSpec + "@" + suffix : clawSpec;
       const installSpec = expected ? clawSpec + "@" + expected : spec;
-      expect(
+      await expect(
         resolveClawHubInstallSpecsForUpdateChannel({
           spec,
           updateChannel,
@@ -186,11 +260,32 @@ it.each([
           officialPackageName: official ? clawHubName : undefined,
           coreVersion: "2026.7.33",
         }),
-      ).toEqual({
+      ).resolves.toEqual({
         installSpec,
         recordSpec: spec,
-        ...(fallback ? { fallbackSpec: spec, fallbackLabel: installSpec } : {}),
+        ...(fallback ? { fallbackSpec: spec } : {}),
       });
     }
   },
 );
+
+it.each([
+  ["a newer latest", { beta: "2026.7.33-beta.3", latest: "2026.7.33" }, false],
+  ["an older latest", { beta: "2026.8.1-beta.1", latest: "2026.7.33" }, true],
+  ["no beta release", { latest: "2026.7.33" }, false],
+])("ClawHub beta channel with %s installs the newer release", async (_case, tags, beta) => {
+  clawHubTags(tags);
+  for (const spec of [clawSpec, clawSpec + "@latest"]) {
+    expect(
+      await resolveClawHubInstallSpecsForUpdateChannel({ spec, updateChannel: "beta" }),
+    ).toEqual(
+      beta
+        ? {
+            installSpec: clawSpec + "@beta",
+            recordSpec: spec,
+            fallbackSpec: spec,
+          }
+        : { installSpec: spec, recordSpec: spec },
+    );
+  }
+});

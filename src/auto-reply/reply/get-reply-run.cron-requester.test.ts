@@ -8,6 +8,7 @@ import {
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { bindCommandOwnerAuthority, getCommandOwnerAuthority } from "../command-owner-authority.js";
 import {
+  bindQueuedPersonalCronEditor,
   createReplyCronAuthorityFactory,
   logReplyCronOwnerWithoutAuthority,
   resolveReplyCronChannelRequester,
@@ -90,6 +91,19 @@ it.each(
       }
     }),
 );
+
+it("restores only the original verified human’s personal edits on a queued run", () => {
+  const source = (id: string, scopes: string[]) =>
+    createTestOperatorAuthority({ profileId: id, canonicalIdentity: { profileId: id }, scopes });
+  const resume = bindQueuedPersonalCronEditor("alice");
+  expect(resume?.("queued", source("alice", ["operator.write"]))).toMatchObject({
+    personalProfileId: "alice",
+    personalEditsOnly: true,
+  });
+  expect(resume?.("queued", source("bob", ["operator.admin"]))).toBeUndefined();
+  expect(resume?.("queued", source("alice", ["operator.read"]))).toBeUndefined();
+  expect(resume?.("queued")).toBeUndefined();
+});
 
 it.each([undefined, "", "   ", "123"])("rejects an unbound Telegram sender %s", (senderId) => {
   expect(

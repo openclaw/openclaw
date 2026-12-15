@@ -1,4 +1,3 @@
-// Preserve native worker fixture mocks before production consumers load the registry.
 // oxfmt-ignore
 import {
   useSubagentControlFixture,

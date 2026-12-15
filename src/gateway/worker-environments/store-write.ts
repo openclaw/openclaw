@@ -14,7 +14,6 @@ export function captureWorkerEnvironmentChanges<Result>(db: EngineConnection, ru
 export function executeWorkerEnvironmentWrite<Row>(db: EngineConnection, query: Compilable<Row>) {
   const result = executeSqliteQuerySync(db, query);
   const mutation = mutations.getStore();
-  // RETURNING reports affected rows through the result set on both engines.
   if (mutation?.db === db && ((result.numAffectedRows ?? 0n) > 0n || result.rows.length > 0)) {
     mutation.changed = true;
   }

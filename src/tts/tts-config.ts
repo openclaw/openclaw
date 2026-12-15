@@ -40,7 +40,6 @@ export function isTtsConfigReservedKey(key: string): boolean {
   return TTS_CONFIG_RESERVED_KEYS.has(key);
 }
 
-/** Routing context used to layer global, agent, channel, and account TTS config. */
 export type TtsConfigResolutionContext = {
   agentId?: string;
   channelId?: string;
@@ -68,7 +67,6 @@ function asTtsConfig(value: unknown): TtsConfig | undefined {
   return isPlainObject(value) ? (value as TtsConfig) : undefined;
 }
 
-/** Resolve effective TTS config after applying global, agent, channel, and account layers. */
 export function resolveEffectiveTtsConfig(
   cfg: OpenClawConfig,
   contextOrAgentId?: string | TtsConfigResolutionContext,
@@ -93,7 +91,6 @@ export function resolveEffectiveTtsConfig(
   return merged as TtsConfig;
 }
 
-/** Resolve the configured TTS mode, defaulting to final-answer synthesis. */
 export function resolveConfiguredTtsMode(
   cfg: OpenClawConfig,
   contextOrAgentId?: string | TtsConfigResolutionContext,
@@ -152,7 +149,6 @@ function parseTtsPrefs(contents: string): TtsUserPrefs {
 
 function handlePrefsReadError(prefsPath: string, cause: unknown, forUpdate = false): TtsUserPrefs {
   if (hasErrnoCode(cause, "ENOENT")) {
-    // Missing preferences are a normal first-run state.
     return {};
   }
   const error = new Error(
@@ -177,7 +173,6 @@ export function resolveTtsAutoModeFromPrefs(prefs: TtsUserPrefs): TtsAutoMode | 
   return undefined;
 }
 
-/** Return whether this payload should attempt TTS based on session, prefs, and config. */
 export async function shouldAttemptTtsPayload(params: {
   cfg: OpenClawConfig;
   preparedTtsPreferences: PreparedTtsPreferences;
@@ -208,7 +203,6 @@ async function shouldAttemptConfiguredTtsPayload(
   return (prefsAuto ?? resolveTtsAutoModeFromPrefs({ tts: raw }) ?? "off") !== "off";
 }
 
-/** Return whether TTS directive markup should be stripped from user-visible text. */
 export async function shouldCleanTtsDirectiveText(
   params: Parameters<typeof shouldAttemptTtsPayload>[0],
 ): Promise<boolean> {

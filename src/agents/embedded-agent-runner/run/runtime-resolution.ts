@@ -2,20 +2,25 @@ import {
   normalizeLowercaseStringOrEmpty,
   normalizeOptionalString,
 } from "@openclaw/normalization-core/string-coerce";
-import type { ThinkLevel } from "../../../auto-reply/thinking.js";
+import { resolveThinkingSelectionForModel, type ThinkLevel } from "../../../auto-reply/thinking.js";
 import type { OpenClawConfig } from "../../../config/types.openclaw.js";
 import type { PluginMetadataSnapshot } from "../../../plugins/plugin-metadata-snapshot.types.js";
+import type { ProviderRuntimeModel } from "../../../plugins/provider-runtime-model.types.js";
 import { resolveRunModelFallbacksOverride } from "../../agent-scope.js";
 import { DEFAULT_PROVIDER } from "../../defaults.js";
 import type { AgentHarnessPluginSelection } from "../../harness/runtime-plugin-load-plan.js";
 import { resolveModelCandidateChain } from "../../model-fallback-candidates.js";
+import type { PreparedCandidateModelProfile } from "../../model-profile.types.js";
 import {
   buildModelAliasIndex,
   NO_MODEL_CONFIGURED_MESSAGE,
   resolveDefaultModelForAgent,
   resolveModelRefFromString,
 } from "../../model-selection.js";
-import { resolveThinkingDefault } from "../../model-thinking-default.js";
+import {
+  resolveConfiguredThinkingDefault,
+  resolveThinkingDefault,
+} from "../../model-thinking-default.js";
 import { OPENAI_PROVIDER_ID } from "../../openai-routing.js";
 import type { PreparedModelRuntimeInput } from "../../prepared-model-runtime.types.js";
 import type { AgentRuntimePlan } from "../../runtime-plan/types.js";
@@ -32,7 +37,6 @@ export function resolveEmbeddedRuntimePluginPreparation(
   if (run.preparedModelRuntimeMode !== "isolated-read-only") {
     return {};
   }
-  // Prompt-only probes need only their selected inference owners.
   return {
     loadRuntimePlugins: true,
     ...(run.sessionPersistence === "detached" &&
@@ -66,7 +70,6 @@ export function resolveEmbeddedRuntimePluginSelections(input: {
   }).map((candidate, index): AgentHarnessPluginSelection =>
     Object.assign(
       { provider: candidate.provider, modelId: candidate.model },
-      // Preparation hints apply only to the requested route; fallbacks resolve their own policy.
       requestedHarness && (index === 0 || explicitHarness) ? { runtime: requestedHarness } : {},
       { agentId },
     ),
@@ -111,28 +114,55 @@ export function resolveInitialThinkLevel(params: {
   agentId?: string;
   provider: string;
   modelId: string;
-  model: { reasoning?: boolean };
+  model: Partial<
+    Pick<
+      ProviderRuntimeModel,
+      "api" | "baseUrl" | "compat" | "id" | "params" | "reasoning" | "thinkingLevelMap"
+    >
+  >;
+  agentRuntime?: string;
+  preparedModelProfile?: PreparedCandidateModelProfile;
 }): ThinkLevel {
   if (params.requested) {
     return params.requested;
   }
-  return resolveThinkingDefault({
-    cfg: params.config ?? {},
-    agentId: params.agentId,
-    provider: params.provider,
-    model: params.modelId,
-    catalog: [
-      {
-        provider: params.provider,
-        id: params.modelId,
-        name: params.modelId,
-        reasoning: params.model.reasoning,
-      },
-    ],
+  const profile = params.preparedModelProfile?.modelProfile.resolved;
+  const hasProfileDefault =
+    profile?.common?.behavior?.chat?.defaults?.reasoning?.level !== undefined;
+  const identity = { provider: params.provider, model: params.modelId };
+  const defaults = { ...identity, cfg: params.config ?? {}, agentId: params.agentId };
+  const resolveLegacyDefault = () =>
+    resolveThinkingDefault({
+      ...defaults,
+      catalog: [
+        { provider: params.provider, id: params.modelId, reasoning: params.model.reasoning },
+      ],
+    });
+  if (!hasProfileDefault) {
+    return resolveLegacyDefault();
+  }
+  const configured = resolveConfiguredThinkingDefault(defaults);
+  if (configured !== undefined) {
+    return configured;
+  }
+  const thinking = resolveThinkingSelectionForModel({
+    ...identity,
+    agentRuntime: params.agentRuntime,
+    preparedModelProfile: params.preparedModelProfile,
+    catalogResolver: () => ({
+      provider: params.provider,
+      id: params.model.id ?? params.modelId,
+      api: params.model.api,
+      baseUrl: params.model.baseUrl,
+      compat: params.model.compat,
+      params: params.model.params,
+      reasoning: params.model.reasoning,
+      thinkingLevelMap: params.model.thinkingLevelMap,
+    }),
   });
+  return thinking.requestedProfileDefault ? thinking.level : resolveLegacyDefault();
 }
 
-/** Marks only request parameters that OpenClaw applies to provider egress. */
 export function resolveRequestStreamTransportOverrides(
   streamParams: RunEmbeddedAgentParams["streamParams"],
 ): "present" | undefined {
@@ -145,8 +175,6 @@ export function resolveInitialEmbeddedRunModel(params: {
   provider?: string;
   model?: string;
 }): { provider: string; modelId: string } {
-  // Preliminary route identification stays static; prepared metadata owns
-  // plugin and workspace normalization once the runtime context exists.
   const resolutionContext = {
     cfg: params.config ?? {},
     agentId: params.agentId,

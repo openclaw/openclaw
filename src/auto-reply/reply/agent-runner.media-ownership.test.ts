@@ -99,7 +99,6 @@ describe("runReplyAgent media delivery ownership", () => {
                 expect(await readFile(file)).toEqual(bytes);
               }
             }
-            // The shared spy includes initial preparation; execution must reuse that context.
             expect(createReplyMediaContextRuntimeMock).toHaveBeenCalledOnce();
           } finally {
             await drainGlobalSingletonLifecycleState();

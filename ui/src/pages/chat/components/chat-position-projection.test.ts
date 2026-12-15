@@ -128,7 +128,6 @@ it("refreshes navigation visibility when retained message content changes", () =
   withPositionIndex(props, (read) => {
     const anchors = () => read().markers.map((marker) => marker.anchorId);
     expect(anchors()).toEqual(["question", "response"]);
-    // History owners publish edited messages as replacements, keeping the retained question.
     props.messages = [question, response("<thinking>Private planning</thinking>")];
     expect(anchors()).toEqual(["question"]);
     props.messages = [question, response("The visible answer is ready")];

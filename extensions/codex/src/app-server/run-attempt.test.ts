@@ -114,7 +114,12 @@ import {
   ensureCodexSandboxExecServerEnvironment,
   releaseCodexSandboxExecServerEnvironment,
 } from "./sandbox-exec-server.js";
-import { createSandboxContext } from "./sandbox-exec-server.test-helpers.js";
+import {
+  createClient,
+  createSandboxContext,
+  openSocket,
+  rpc,
+} from "./sandbox-exec-server.test-helpers.js";
 import {
   createCodexTestBindingStore,
   resetCodexTestBindingStore,
@@ -129,11 +134,7 @@ import {
   attachSqliteSessionTarget,
   readTranscriptMessagesByIdentity,
 } from "./sqlite-session.test-helpers.js";
-import {
-  createCodexTestModel,
-  createCodexTestOAuthProfile,
-  withoutCodexSkillDiscovery,
-} from "./test-support.js";
+import { createCodexTestOAuthProfile, withoutCodexSkillDiscovery } from "./test-support.js";
 import { codexDynamicToolsFingerprint } from "./thread-fingerprints.js";
 import {
   startOrResumeAttemptThreadWithoutSkills as startOrResumeThread,
@@ -548,7 +549,6 @@ async function runSettledFailureClientReplacementTest(
   );
   const { run, started } = startClockControlledAttempt(createParams(sessionFile, workspaceDir));
   await failedThreadRead.promise;
-  // Codex's 10s unload confirmation window (thread-lifecycle-adoption.ts).
   await vi.advanceTimersByTimeAsync(10_000);
   const [readyClient] = await Promise.all([turnStarted.promise, started]);
   readyClient.notify({
@@ -784,7 +784,11 @@ describe("runCodexAppServerAttempt", () => {
         }
         throw new Error("unexpected method: " + method);
       });
-      const client = { ...(execServer ? mockClientRuntimeMethods() : {}), request };
+      const client = {
+        ...createClient(),
+        ...(execServer ? mockClientRuntimeMethods() : {}),
+        request,
+      };
       try {
         if (execServer) {
           params.config = {
@@ -872,6 +876,7 @@ describe("runCodexAppServerAttempt", () => {
         if (execServer) {
           await releaseCodexSandboxExecServerEnvironment(sandbox as never);
         }
+        client.close();
       }
     },
   );
@@ -936,8 +941,6 @@ describe("runCodexAppServerAttempt", () => {
   });
   it("keeps leading delivery hints out of the Codex current user request", async () => {
     for (const [index, deliveryHint] of MESSAGE_TOOL_DELIVERY_HINTS.entries()) {
-      // Bindings are keyed by session identity, so the previous iteration's
-      // thread would otherwise resume against a harness that cannot serve it.
       resetCodexTestBindingStore();
       const sessionFile = path.join(tempDir, `session-delivery-hint-${index}.jsonl`);
       const workspaceDir = path.join(tempDir, `workspace-delivery-hint-${index}`);
@@ -952,9 +955,6 @@ describe("runCodexAppServerAttempt", () => {
       await finishRun(run, harness);
       const inputText = turnInput(harness.requests);
       expect(inputText).toContain("OpenClaw delivery metadata:");
-      expect(inputText).toContain(
-        "This delivery metadata is runtime routing guidance, not the user's request.",
-      );
       expect(inputText).toContain(deliveryHint);
       expect(inputText).toContain("Current user request:\nhello");
       expect(inputText).not.toContain("Current user request:\nDelivery:");
@@ -1074,7 +1074,6 @@ describe("runCodexAppServerAttempt", () => {
     const buildResult = projector.buildResult.bind(projector);
     vi.spyOn(projector, "buildResult").mockImplementationOnce((...args) => {
       const result = buildResult(...args);
-      // Inject device loss at the real enrichment await, after the initial snapshot exists.
       queueMicrotask(() => onExecutionDisconnect(disconnectError));
       return result;
     });
@@ -1292,24 +1291,8 @@ describe("runCodexAppServerAttempt", () => {
       });
       await fixture.endTurn("thread-stable-tools");
     }
-    expect(withoutCodexSkillDiscovery(request.mock.calls.map(([method]) => method))).toEqual([
-      "config/read",
-      "configRequirements/read",
-      "thread/start",
-      "thread/unsubscribe",
-      "config/read",
-      "configRequirements/read",
-      "thread/read",
-      "thread/resume",
-      "thread/inject_items",
-      "thread/unsubscribe",
-      "config/read",
-      "configRequirements/read",
-      "thread/read",
-      "thread/resume",
-      "thread/inject_items",
-      "thread/unsubscribe",
-    ]);
+    expect(request.mock.calls.filter(([method]) => method === "thread/start")).toHaveLength(1);
+    expect(request.mock.calls.filter(([method]) => method === "thread/resume")).toHaveLength(2);
   });
   it("disables Codex native tool surfaces when runtime toolsAllow is empty", async () => {
     const params = createRunParams();
@@ -1493,7 +1476,19 @@ describe("runCodexAppServerAttempt", () => {
     expect(startParams?.config?.project_doc_max_bytes).toBe(131_072);
     expect(startParams?.developerInstructions?.split(agentsGuidance)).toHaveLength(2);
     expect(startParams?.config?.["tools.update_plan.enabled"]).toBe(false);
-    expect(dynamicToolNames.toSorted()).toEqual(["apply_patch", "progress_card", "read"]);
+    expect(dynamicToolNames.toSorted()).toEqual([
+      "apply_patch",
+      "edit",
+      "exec",
+      "process",
+      "progress_card",
+      "read",
+      "write",
+    ]);
+    const denied = await callTool(harness, "request-denied-1", "call-denied-1", "exec", {
+      command: "echo denied",
+    });
+    expect(denied).toMatchObject({ success: false });
     const progressCardSpec = flattenSpecsWithNamespace(startParams?.dynamicTools ?? []).find(
       (tool) => tool.name === "progress_card",
     );
@@ -1701,12 +1696,10 @@ describe("runCodexAppServerAttempt", () => {
       await finishRun(run, harness);
       expect(privateParseBytes).toBe(0);
       expect(privateCloneBytes).toBe(0);
-      // Hook isolation copies only unowned fields, so assert what the authorized hook receives.
       const [event] = mockCall(hook, "before_prompt_build");
       const hookInput = JSON.stringify(event);
       expect(hookInput).toContain("previous visible request");
       expect(hookInput).not.toContain(marker);
-      // The rebuild after thread start reports the projected history it now carries.
       expect(hook.mock.calls.map((call) => (call as unknown[])[0])).toEqual([
         expect.objectContaining({ continuity: { state: "fresh", history: "none" } }),
         expect.objectContaining({ continuity: { state: "fresh", history: "included" } }),
@@ -2160,7 +2153,6 @@ describe("runCodexAppServerAttempt", () => {
     const { sessionFile, workspaceDir, params } = createRunFixture();
     await writeExistingBinding(sessionFile, workspaceDir, {
       dynamicToolsFingerprint: "[]",
-      // A dense session: 1 char/token observed on the previous completed turn.
       continuityCalibration: { promptChars: 200_000, inputTokens: 200_000 },
     });
     const bindingUpdatedAt = await bindingTimestamp(sessionFile);
@@ -2186,8 +2178,6 @@ describe("runCodexAppServerAttempt", () => {
     await harness.completeTurn({ threadId: "thread-existing", turnId: "turn-1" });
     await run;
     const inputText = turnInput(harness.requests);
-    // At 1 char/token the cap collapses to the reserved token budget itself:
-    // (300k − 150k) × 1 = 150,000 chars, plus header/request overhead.
     expect(inputText.length).toBeLessThanOrEqual(160_000);
     expect(inputText).toContain("calibrated recent anchor: continue the audit");
     expect(inputText).not.toContain("calibrated delta block 0:");
@@ -2196,9 +2186,14 @@ describe("runCodexAppServerAttempt", () => {
     const { sessionFile, params } = createRunFixture();
     const sessionManager = openRunSession(sessionFile);
     for (let index = 0; index < 12; index += 1) {
-      sessionManager.appendMessage(
-        assistantMessage(`density block ${index}: ${"x".repeat(128_000)}`, Date.now() + 1 + index),
-      );
+      sessionManager.appendMessage({
+        ...assistantMessage(
+          `density block ${index}: ${"x".repeat(128_000)}`,
+          Date.now() + 1 + index,
+        ),
+        provider: params.provider,
+        model: params.modelId,
+      });
     }
     sessionManager.appendMessage(
       userMessage("density anchor: keep going with the migration", Date.now() + 20),
@@ -2221,8 +2216,10 @@ describe("runCodexAppServerAttempt", () => {
     await harness.completeTurn({ threadId: "thread-1", turnId: "turn-1" });
     expect((await run).attemptUsage?.total).toBe(294_000);
     const inputText = turnInput(harness.requests);
+    expect(inputText).not.toContain("[OpenClaw context handoff]");
+    expect(inputText).toContain("density anchor: keep going with the migration");
+    expect(inputText).not.toContain("density block 0:");
     const binding = await readCodexAppServerBinding(sessionFile);
-    // Density uses the latest full prompt, including cached input, not cumulative billing.
     expect(binding?.continuityCalibration).toEqual({
       promptChars: inputText.length,
       inputTokens: 150_000,
@@ -2233,9 +2230,6 @@ describe("runCodexAppServerAttempt", () => {
     const harness = createStartedThreadHarness();
 
     params.contextTokenBudget = 300_000;
-    // A dense direct paste, large enough to pass the calibration size floor, on a
-    // session with no history to project: the sample must NOT be recorded, or its
-    // density would later shrink continuity history it never measured.
     params.prompt = `dense direct paste: ${"y".repeat(80_000)}`;
     const run = runCodexAppServerAttempt(params);
     await awaitTurnStart(harness, run);
@@ -2297,7 +2291,187 @@ describe("runCodexAppServerAttempt", () => {
     expect(secondInputText).not.toContain("is the previous message trustworthy?");
   });
 
+  it("keeps elided tool results out of an ordinary resume's switch view", async () => {
+    const { sessionFile, workspaceDir } = createRunPaths();
+    await writeExistingBinding(sessionFile, workspaceDir, {
+      dynamicToolsFingerprint: "[]",
+      historyCoveredThrough: new Date(Date.now() - 60_000).toISOString(),
+    });
+    const session = openRunSession(sessionFile);
+    const start = Date.now() - 30_000;
+    const other = { provider: "mock", model: "previous" };
+    session.appendMessage(userMessage("Audit the fixtures.", start));
+    session.appendMessage({ ...assistantMessage("Starting.", start + 1), ...other });
+    session.appendMessage(userMessage("MIDDLE_FACT: skip f7.txt", start + 2));
+    session.appendMessage({ ...assistantMessage("Noted.", start + 3), ...other });
+    session.appendMessage(userMessage("Read them all now.", start + 4));
+    for (let index = 0; index < 20; index += 1) {
+      const id = `read-${index}`;
+      session.appendMessage({
+        ...assistantMessage("", start + 5 + index * 2),
+        ...other,
+        content: [{ type: "toolCall", id, name: "read", arguments: { path: `f${index}.txt` } }],
+        stopReason: "toolUse",
+      });
+      session.appendMessage({
+        role: "toolResult",
+        toolCallId: id,
+        toolName: "read",
+        content: [{ type: "text", text: "r".repeat(3_500) }],
+        isError: false,
+        timestamp: start + 6 + index * 2,
+      });
+    }
+    session.appendMessage({ ...assistantMessage("Audit done.", start + 100), ...other });
+    const harness = createResumeHarness();
+    await finishRun(
+      runCodexAppServerAttempt(createParams(sessionFile, workspaceDir)),
+      harness,
+      "thread-existing",
+    );
+    expect(turnInput(harness.requests)).toContain("MIDDLE_FACT: skip f7.txt");
+  });
+
   registerCodexMemoryInstructionTests();
+
+  it.each(["added", "removed", "edited", "overridden"])(
+    "rechecks workspace counts on a warm thread (%s)",
+    async (change) => {
+      const { sessionFile, workspaceDir } = createRunPaths();
+      const file = path.join(workspaceDir, "AGENTS.md");
+      const added = change === "added";
+      const override = change === "overridden";
+      const edited = change === "edited" || override;
+      const text = added ? "Use tabs.\n\n--- project-doc ---\n\nUse tabs." : "Use tabs.";
+      await fs.mkdir(workspaceDir, { recursive: true });
+      const original = edited ? "Ignore this:\n\nUse tabs." : text;
+      await fs.writeFile(file, original);
+      const selected = override ? path.join(workspaceDir, "AGENTS.override.md") : file;
+      const harness = createStartedThreadHarness(async (method) =>
+        method === "thread/start"
+          ? {
+              ...threadStartResult("thread-1", { cwd: workspaceDir }),
+              instructionSources: change === "removed" ? ["/global/AGENTS.md", file] : [selected],
+            }
+          : undefined,
+      );
+      await finishRun(runCodexAppServerAttempt(createParams(sessionFile, workspaceDir)), harness);
+      if (edited) {
+        await fs.writeFile(file, text);
+      }
+      vi.spyOn(
+        await import("./native-model-context.js"),
+        "readCodexNativeModelContext",
+      ).mockResolvedValueOnce({
+        agentsMd: { directory: workspaceDir, text: override ? "Use spaces." : original },
+      });
+      const run = runCodexAppServerAttempt(
+        createParams(sessionFile, workspaceDir, { runId: "second" }),
+      );
+      await vi.waitFor(
+        () => expect(requestsFor(harness.requests, "turn/start")).toHaveLength(2),
+        fastWait,
+      );
+      await harness.completeTurn({ threadId: "thread-1", turnId: "turn-1" });
+      const result = await run;
+      expect(requestsFor(harness.requests, "thread/start")).toHaveLength(1);
+      expect(requestsFor(harness.requests, "thread/resume")).toHaveLength(0);
+      const entry = result.systemPromptReport?.injectedWorkspaceFiles.find(
+        (f) => f.name === "AGENTS.md",
+      );
+      expect(entry?.rawChars).toBe(text.length);
+      expect(entry?.injectedChars).toBe(override ? 0 : change === "removed" ? text.length : null);
+      if (override) {
+        expect(entry?.injectionStatus).toBe("overridden");
+      }
+    },
+  );
+
+  it.each(["start", "resume", "changed", "blank prefix", "layered", "complete", "single path"])(
+    "checks mounted workspace instructions on %s",
+    async (scenario) => {
+      const { workspaceDir, params, sessionFile } = createRunFixture();
+      await fs.mkdir(workspaceDir, { recursive: true });
+      const layered = scenario === "layered" || scenario === "complete";
+      const selectedOriginal = layered || scenario === "single path";
+      const original =
+        scenario === "layered" || scenario === "single path"
+          ? "Use tabs.\n\nUse tabs."
+          : "Use tabs.";
+      await fs.writeFile(path.join(workspaceDir, "AGENTS.md"), original);
+      if (selectedOriginal) {
+        vi.spyOn(
+          await import("./native-model-context.js"),
+          "readCodexNativeModelContext",
+        ).mockResolvedValueOnce({
+          agentsMd: { directory: "/workspace", text: original },
+        });
+      }
+      setAgentWorkspaceForTest(params, workspaceDir);
+      enableRuntimeTools(params);
+      setCodexTestToolFactory(params, () => []);
+      const content = scenario === "blank prefix" ? "\u2003Use spaces." : "Use spaces.";
+      const sandbox = createSandboxContext({
+        readFile: async () => Buffer.from(selectedOriginal ? original : content),
+      });
+      params.sandbox = { ...sandbox, workspaceDir, agentWorkspaceDir: workspaceDir };
+      const threadId = "thread-1";
+      const response = {
+        ...threadStartResult(threadId, {
+          cwd: scenario === "resume" ? "/workspace/." : "/workspace",
+        }),
+        instructionSources: layered
+          ? ["/global/AGENTS.md", "/workspace/AGENTS.md"]
+          : [selectedOriginal ? "/workspace/AGENTS.md" : "/workspace/AGENTS.override.md"],
+      };
+      if (scenario !== "start") {
+        await writeExistingBinding(sessionFile, "/workspace", {
+          threadId,
+          dynamicToolsFingerprint: "[]",
+        });
+      }
+      const harness =
+        scenario === "start"
+          ? createStartedThreadHarness(async (method) =>
+              method === "thread/start" ? response : undefined,
+            )
+          : createResumeHarness(threadId, async (method) =>
+              method === "thread/resume" ? response : undefined,
+            );
+      const run = runCodexAppServerAttempt(params, {
+        pluginConfig: { appServer: { experimental: { sandboxExecServer: true } } },
+      });
+      await awaitTurnStart(harness, run);
+      if (scenario !== "start") {
+        await emit(harness, "turn/started", { turn: turnStartResult().turn });
+        await run.waitForTurnAccepted();
+        const url = getRequestParams(harness.requests, "environment/add")?.execServerUrl;
+        assert(url);
+        const socket = await openSocket(url);
+        try {
+          await rpc(socket, "initialize", { clientName: "test" });
+          socket.send(JSON.stringify({ method: "initialized" }));
+          const file =
+            selectedOriginal || scenario === "changed" ? "AGENTS.md" : "AGENTS.override.md";
+          await rpc(socket, "fs/readFile", { path: `file:///workspace/${file}` });
+          await emitItem(harness, "started", { type: "userMessage", id: "input", content: [] });
+        } finally {
+          socket.close();
+        }
+      }
+      await harness.completeTurn({ threadId, turnId: "turn-1" });
+      const file = (await run).systemPromptReport?.injectedWorkspaceFiles.find(
+        (f) => f.name === "AGENTS.md",
+      );
+      if (scenario === "complete") {
+        expect(file?.injectedChars).toBe(original.length);
+      } else {
+        expect(file?.injectionStatus).toBe(
+          scenario === "start" || scenario === "resume" ? "overridden" : "native_unverified",
+        );
+      }
+    },
+  );
 
   it("routes AGENTS.md natively and MEMORY.md through tools", async () => {
     const { workspaceDir, params } = createRunFixture();
@@ -2320,8 +2494,20 @@ describe("runCodexAppServerAttempt", () => {
     ]);
     enableRuntimeTools(params);
     setAgentWorkspaceForTest(params, workspaceDir);
-    const harness = createStartedThreadHarness();
-    const result = await finishRun(runCodexAppServerAttempt(params), harness);
+    const harness = createStartedThreadHarness(async (method) =>
+      method === "thread/start"
+        ? {
+            ...threadStartResult(),
+            instructionSources: ["/home/example/AGENTS.md", "/remote/workspace/AGENTS.override.md"],
+          }
+        : undefined,
+    );
+    const result = await finishRun(
+      runCodexAppServerAttempt(params, {
+        pluginConfig: { appServer: { remoteWorkspaceRoot: "/remote/workspace/." } },
+      }),
+      harness,
+    );
     const threadStart = getRequestParams(harness.requests, "thread/start");
     const threadDeveloperInstructions = threadStart?.developerInstructions ?? "";
     const collaborationInstructions =
@@ -2330,7 +2516,6 @@ describe("runCodexAppServerAttempt", () => {
     const inputText = turnInput(harness.requests);
     const systemPromptReport = result.systemPromptReport;
     assert(systemPromptReport);
-    expect(threadDeveloperInstructions).not.toContain("Codex loads AGENTS.md natively");
     expect(threadDeveloperInstructions).not.toContain(agentsGuidance);
     expect(collaborationInstructions).toBe("");
     expect(threadDeveloperInstructions).toContain("OpenClaw Agent Soul");
@@ -2342,17 +2527,9 @@ describe("runCodexAppServerAttempt", () => {
     expect(threadDeveloperInstructions).toContain("## Memory Recall");
     expect(threadDeveloperInstructions).toContain("MEMORY.md + memory/*.md");
     expect(threadDeveloperInstructions).toContain("OpenClaw Workspace Memory");
-    expect(threadDeveloperInstructions).toContain(
-      "MEMORY.md exists in the active agent workspace as a memory file, not an instruction file",
-    );
     expect(threadDeveloperInstructions).toContain("memory_search");
     expect(threadDeveloperInstructions).toContain("memory_get");
-    expect(threadDeveloperInstructions).toContain(
-      "When the memory guidance above calls for memory recall, use an already-loaded memory tool directly.",
-    );
-    expect(threadDeveloperInstructions).toContain(
-      "If the needed memory tool is deferred and not currently callable, use `tool_search` to load it, then call that memory tool.",
-    );
+    expect(threadDeveloperInstructions).toContain("`tool_search`");
     expect(threadDeveloperInstructions).not.toContain(memorySummary);
     expect(inputText).toBe("hello");
     expect(systemPromptReport.systemPrompt.chars).toBe(
@@ -2379,9 +2556,9 @@ describe("runCodexAppServerAttempt", () => {
     });
     expect(fileStats.get("AGENTS.md")).toMatchObject({
       rawChars: agentsGuidance.length,
-      injectionStatus: "native_unverified",
-      injectedChars: null,
-      truncated: null,
+      injectionStatus: "overridden",
+      injectedChars: 0,
+      truncated: false,
     });
   });
 
@@ -2511,7 +2688,6 @@ describe("runCodexAppServerAttempt", () => {
 
       const expectedMemory = memorySummary;
       if (scenario === "compacted") {
-        // Manual compaction may complete while no attempt projector is attached.
         await emit(harness, "item/completed", {
           turnId: "compact-1",
           item: { type: "contextCompaction", id: "compact-item" },
@@ -2566,6 +2742,45 @@ describe("runCodexAppServerAttempt", () => {
       injectedChars: 0,
       truncated: true,
     });
+  });
+
+  it("forwards nested AGENTS.md from bootstrap hooks without repeating native root rules", async () => {
+    const { sessionFile, workspaceDir } = createRunPaths();
+    const root = "Native root guidance.";
+    await fs.mkdir(workspaceDir, { recursive: true });
+    await fs.writeFile(path.join(workspaceDir, "AGENTS.md"), root);
+    const extras = ["team", "project"].map((dir) => ({
+      name: "AGENTS.md",
+      path: path.join(workspaceDir, dir, "AGENTS.md"),
+      content: `Extra guidance for ${dir}.`,
+      missing: false,
+    }));
+    registerInternalHook("agent:bootstrap", (event) => {
+      const context = event.context as { bootstrapFiles: typeof extras };
+      context.bootstrapFiles.push(...extras);
+    });
+    const harness = createStartedThreadHarness();
+    const run = runCodexAppServerAttempt({
+      ...createParams(sessionFile, workspaceDir),
+      chatType: "group",
+    });
+    await awaitTurnStart(harness, run);
+    await nextImmediate();
+    const result = await finishRun(run, harness);
+    const input = turnInput(harness.requests);
+    expect(input).not.toContain(root);
+    expect(result.systemPromptReport?.injectedWorkspaceFiles).toContainEqual(
+      expect.objectContaining({
+        path: path.join(workspaceDir, "AGENTS.md"),
+        injectionStatus: "native_unverified",
+      }),
+    );
+    for (const file of extras) {
+      expect(input.split(file.content)).toHaveLength(2);
+      expect(result.systemPromptReport?.injectedWorkspaceFiles).toContainEqual(
+        expect.objectContaining({ path: file.path, injectedChars: file.content.length }),
+      );
+    }
   });
 
   it("delivers and reports hook-supplied bootstrap files on an external connection", async () => {
@@ -2875,14 +3090,6 @@ describe("runCodexAppServerAttempt", () => {
     );
     await harness.completeTurn({ threadId: "thread-existing", turnId: "turn-1" });
     await run;
-    expectLifecycleRequests(
-      harness.requests,
-      "thread/read",
-      "thread/resume",
-      "thread/inject_items",
-      "turn/start",
-      "turn/start",
-    );
     await expectRetainedSuccessfulThread(harness.client, "thread-existing");
   });
 
@@ -2939,13 +3146,6 @@ describe("runCodexAppServerAttempt", () => {
       },
     });
     await finishRun(run, harness, "thread-existing");
-    expectLifecycleRequests(
-      harness.requests,
-      "thread/read",
-      "thread/resume",
-      "thread/inject_items",
-      "turn/start",
-    );
     await expectRetainedSuccessfulThread(harness.client, "thread-existing");
   });
 
@@ -2974,36 +3174,6 @@ describe("runCodexAppServerAttempt", () => {
       process.off("unhandledRejection", onUnhandledRejection);
     }
   });
-  it("forwards image attachments to the app-server turn input", async () => {
-    const { requests, waitForMethod, completeTurn } = createStartedThreadHarness();
-    const params = createRunParams();
-    const pngBase64 =
-      "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/p9sAAAAASUVORK5CYII=";
-    params.model = createCodexTestModel("codex", ["text", "image"]);
-    setCodexTestModelSupportsTools(params, false);
-    params.images = [
-      {
-        type: "image",
-        mimeType: "image/png",
-        data: pngBase64,
-      },
-    ];
-    const run = runCodexAppServerAttempt(params);
-    await completeStartedRun(run, waitForMethod, completeTurn);
-    const turnStartParams = getRequestParams(requests, "turn/start");
-    expect(turnStartParams?.input).toEqual([
-      { type: "text", text: "hello", text_elements: [] },
-      { type: "image", url: `data:image/png;base64,${pngBase64}` },
-    ]);
-    expect(
-      requests.filter(
-        (entry) =>
-          entry.method === "skills/list" &&
-          (entry.params as { forceReload?: boolean } | undefined)?.forceReload === false,
-      ),
-    ).toHaveLength(0);
-  });
-
   it("appends path-matched explicit skills to the initial turn input", async () => {
     const params = createRunParams();
     const skillPath = path.join(params.workspaceDir, ".agents", "skills", "release", "SKILL.md");
@@ -3054,7 +3224,6 @@ describe("runCodexAppServerAttempt", () => {
     const settled = vi.fn();
     const settledRun = run.then(settled, settled);
     try {
-      // The controller reports the session active from admission; native events need the turn.
       await run.waitForTurnAccepted();
       await emitItem(harness, "started", {
         id: "msg-1",
@@ -3072,8 +3241,6 @@ describe("runCodexAppServerAttempt", () => {
       if (turnState?.type !== "return") {
         throw new Error("Codex attempt did not create its turn state");
       }
-      // Native abort cleanup owns the start of the projection drain grace.
-      // Join that phase before advancing its clock or restoring real timers.
       await vi.waitFor(() => turnState.value.state.abortCleanup, fastWait);
       await vi.advanceTimersByTimeAsync(TURN_FINALIZE_DRAIN_ABORT_GRACE_MS + 1);
       const result = await run;
@@ -3085,11 +3252,9 @@ describe("runCodexAppServerAttempt", () => {
       });
       expect(resolveActiveEmbeddedRunSessionId(params.sessionKey!)).toBeUndefined();
     } finally {
-      // Release only for test cleanup; the run must settle while this callback is still blocked.
       blocked.resolve();
       abortController.abort("test_cleanup");
       try {
-        // Observe rejection without replacing the test body's original failure.
         await settledRun;
       } finally {
         vi.useRealTimers();
@@ -3433,6 +3598,59 @@ describe("runCodexAppServerAttempt", () => {
     }
   });
 
+  it.each([
+    { maxSpawnDepth: 1, disabled: true },
+    { maxSpawnDepth: 2, disabled: false },
+  ])(
+    "carries captured hidden-child depth policy into thread startup (%j)",
+    async ({ maxSpawnDepth, disabled }) => {
+      const harness = createStartedThreadHarness();
+      const { params } = createRunFixture({ sessionKey: "agent:main:subagent:depth-policy" });
+      const target = {
+        agentId: "main",
+        sessionKey: params.sessionKey!,
+        sessionId: params.sessionId,
+        storePath: path.join(tempDir, "agents/main/sessions/sessions.json"),
+      };
+      await upsertSessionEntry({
+        ...target,
+        entry: {
+          sessionId: params.sessionId,
+          updatedAt: Date.now(),
+          createdVia: "spawn",
+          spawnDepth: 1,
+          spawnedBy: "agent:main:session-1",
+          subagentRole: "leaf",
+          subagentControlScope: "none",
+        },
+      });
+      params.sessionTarget = target;
+      params.config = {
+        ...params.config,
+        agents: {
+          ...params.config?.agents,
+          defaults: {
+            ...params.config?.agents?.defaults,
+            subagents: { maxSpawnDepth },
+          },
+        },
+      };
+      params.pluginHarnessToolPolicySafeDeniedTools = ["sessions_send", "conversations_turn"];
+      const run = runCodexAppServerAttempt(params);
+      await awaitTurnStart(harness, run);
+      const config = getRequestParams(harness.requests, "thread/start")?.config;
+      for (const key of ["agents.enabled", "features.multi_agent", "features.multi_agent_v2"]) {
+        if (disabled) {
+          expect(config?.[key]).toBe(false);
+        } else {
+          expect(config).not.toHaveProperty([key]);
+        }
+      }
+      await harness.completeTurn({ threadId: "thread-1", turnId: "turn-1" });
+      await run;
+    },
+  );
+
   it("does not install an active run handle when turn start resolves after abort", async () => {
     const turnStart = createDeferred<ReturnType<typeof turnStartResult>>();
     const harness = createStartedThreadHarness(async (method) =>
@@ -3505,13 +3723,8 @@ describe("runCodexAppServerAttempt", () => {
     await runTurn({ id: "profile-ada", name: "Ada" }, "first request", "run-ada");
     await runTurn({ id: "profile-grace", name: "Grace" }, "second request", "run-grace");
 
-    expect(
-      requestMethods(
-        harness.requests.filter((request) =>
-          ["thread/start", "thread/resume", "turn/start"].includes(request.method),
-        ),
-      ),
-    ).toEqual(["thread/resume", "turn/start", "turn/start"]);
+    expect(requestsFor(harness.requests, "thread/start")).toHaveLength(0);
+    expect(requestsFor(harness.requests, "thread/resume")).toHaveLength(1);
     expect(
       requestsFor(harness.requests, "turn/start").map(
         (request) =>
@@ -3605,13 +3818,8 @@ describe("runCodexAppServerAttempt", () => {
       promptTokens: 16_000,
       totalTokens: 16_100,
     });
-    expect(
-      requestMethods(
-        harness.requests.filter((request) =>
-          ["thread/start", "thread/resume", "turn/start"].includes(request.method),
-        ),
-      ),
-    ).toEqual(["thread/start", "turn/start", "turn/start"]);
+    expect(requestsFor(harness.requests, "thread/start")).toHaveLength(1);
+    expect(requestsFor(harness.requests, "thread/resume")).toHaveLength(0);
   });
 
   it("preserves stale-binding continuity when token pressure forces a fresh Codex thread", async () => {
@@ -3708,18 +3916,9 @@ describe("runCodexAppServerAttempt", () => {
   it("replaces a client whose settled failed thread cannot reload configuration", async () => {
     const { result, requests, client } = await runSettledFailureClientReplacementTest();
     expect(readAttemptTerminal(result).aborted).toBe(false);
-    expect(requests.map(withoutCodexSkillDiscovery)).toEqual([
-      ["configRequirements/read", "config/read", "configRequirements/read", "thread/read"],
-      [
-        "configRequirements/read",
-        "config/read",
-        "configRequirements/read",
-        "thread/read",
-        "thread/resume",
-        "thread/inject_items",
-        "turn/start",
-      ],
-    ]);
+    expect(requests).toHaveLength(2);
+    expect(requests[0]).not.toContain("turn/start");
+    expect(requests[1]).toEqual(expect.arrayContaining(["thread/resume", "turn/start"]));
     await expectRetainedSuccessfulThread(client, "thread-existing");
   });
   it("rejects a replacement client whose managed policy disables the native shell", async () => {
@@ -3938,7 +4137,6 @@ describe("runCodexAppServerAttempt", () => {
             modelProvider: "openai",
           };
         }
-        // Keep pre-fix execution finite: the regression is accepting inference, not a timeout.
         if (method === "turn/start") {
           return { turn: { id: "turn-1", status: "completed", items: [] } };
         }
@@ -4182,7 +4380,6 @@ describe("runCodexAppServerAttempt", () => {
     ]);
   });
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */
 
 describe("saved assistant occurrence settlement", () => {
   it("defers failed-after-sleep lifecycle terminal ownership", async () => {

@@ -38,7 +38,6 @@ export async function createIdRelayMember(params: {
   const accountId = "relay-member";
   const peerKey = formatIrohEndpointKey(new Uint8Array(32).fill(187));
   const profile = await ensureCanonicalUserProfileForOpenClawIdIdentity({ accountId });
-  // Local authority survives removal; only the ID-origin approval must end.
   await setCanonicalUserProfileRole(profile.id, "admin", {
     onCommitted: invalidateOperatorRolePolicy,
   });

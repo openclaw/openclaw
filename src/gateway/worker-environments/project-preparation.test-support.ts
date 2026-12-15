@@ -14,7 +14,6 @@ import { prepareWorkerProjectSnapshot, workerProjectSeedKey } from "./workspace-
 
 const requireModule = createRequire(import.meta.url);
 
-/** Execute the provider's generated script against real fixtures with a controlled Git result. */
 export async function runProjectScriptWithGitProbe(
   script: string,
   home: string,
@@ -51,7 +50,6 @@ export async function runProjectScriptWithGitProbe(
       },
     ],
   ]);
-  // Both provider scripts wrap their Node program in a shell heredoc.
   const source = script.slice(script.indexOf("\n", script.indexOf("node <<'PROJECT_")) + 1);
   await runInNewContext(source.slice(0, source.lastIndexOf("\n")), {
     Buffer,

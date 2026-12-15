@@ -15,7 +15,6 @@ export type DoctorUpdateBudget = {
   readonly agentCount: number;
   readonly inspectionDeadlineMs: number;
   readonly disposalDeadlineMs?: number;
-  /** Set when this validation command owns a fresh driver budget; workers inherit it. */
   readonly commandStartedAtMs?: number;
   readonly phase: "validation" | "activation";
   readonly source:
@@ -26,43 +25,25 @@ export type DoctorUpdateBudget = {
   readonly deferred: Map<string, HealthFinding>;
 };
 
-// Child Doctor receives no numeric parent deadline. Keep optional work within
-// half the published 9.4 default validation window (300s, 2s cleanup).
-// Two anchors exist because the child reads the ledger copied into its private
-// state during the snapshot, never the live one, so it cannot see its own step:
-// - Drivers since 2026.10.1 record `candidate-state-snapshot` before that copy,
-//   and every such driver starts a fresh >=300s budget for each named command
-//   just before spawning it. Anchor at this command's process start, less a
-//   margin for spawn and CLI respawn latency before the driver's deadline.
-// - Older drivers (published 9.4) run every command on one clock that starts
-//   after `validating`; anchoring there is conservative for 9.6+ drivers that
-//   lack the snapshot receipt.
-// Activation uses a fresh optional-work window, not the expired canary clock.
 const PUBLISHED_VALIDATION_WORK_MS = 298_000;
 const COMMAND_SPAWN_MARGIN_MS = 10_000;
 const COMMAND_VALIDATION_WORK_MS = PUBLISHED_VALIDATION_WORK_MS - COMMAND_SPAWN_MARGIN_MS;
 const INSPECTION_WINDOW_MS = PUBLISHED_VALIDATION_WORK_MS / 2;
-// The measured 480-agent Doctor took 579s. Require two seconds per agent
-// before admitting a fleet inspection; this is admission, never a kill timer.
 const AGENT_INSPECTION_ALLOWANCE_MS = 2_000;
 const RUN_INSPECTION_ALLOWANCE_MS = 5_000;
 
-/** A worker inherits its CLI's anchor; the CLI itself started this command. */
 function resolveCommandStartedAt(
   inherited: number | undefined,
   validationStartedAt: number,
 ): number {
   const started = inherited ?? Math.floor(performance.timeOrigin);
-  // A command cannot start before validation or after now.
   return Math.min(Math.max(started, validationStartedAt), Date.now());
 }
 
-/** Read only the selected profile's existing ledger; these facts grant no write authority. */
 export async function resolveDoctorUpdateBudget(params: {
   cfg: OpenClawConfig;
   env: NodeJS.ProcessEnv;
   preparedAgentCount?: number;
-  /** Inherited by the lint worker from its CLI; other commands use their own process start. */
   commandStartedAtMs?: number;
 }): Promise<DoctorUpdateBudget | undefined> {
   const rehearsal = resolveUpdateRehearsalRoot(params.env);
@@ -86,10 +67,7 @@ export async function resolveDoctorUpdateBudget(params: {
         (step) => step.step === "candidate-state-snapshot" && step.status === "in_progress",
       ),
     );
-  } catch {
-    // Required schema/admission checks own unreadable state. Optional work
-    // cannot consume an unknown old parent's remaining validation window.
-  }
+  } catch {}
   if (!rehearsal && validationStartedAt === undefined) {
     return undefined;
   }

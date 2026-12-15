@@ -161,8 +161,6 @@ export function createWorkerSessionToolExecutor(
       return jsonResult({ status: "forbidden", error: restrictedError });
     }
     const targetAgentId = normalizeAgentId(operation.request.agentId ?? operation.source.agentId);
-    // Workers export their final catalog, not a separated requester-local deny floor.
-    // Apply the same explicit-grant refusal as other unsupported native producers.
     selectDelegatedToolPolicy({
       config: getRuntimeConfig(),
       requesterSessionKey: operation.source.sessionKey,
@@ -185,19 +183,16 @@ export function createWorkerSessionToolExecutor(
     if (!surface || !toolRuntime) {
       throw new Error("Worker tool surface is unavailable");
     }
-    const authorizedTools = surface.tools
-      .map((tool) => tool.definition.name)
-      .filter((name) =>
+    const authorizedTools = [
+      ...toolRuntime.getInheritedToolNames((name) =>
         params.placements.isWorkerTurnToolAuthorized(operation.source.turnClaim, name),
-      );
-    // Workspace-dependent capabilities inherit policy, not the parent's availability.
-    authorizedTools.push(...toolRuntime.getAdditionalInheritedToolNames());
+      ),
+    ];
     const gatewayCall: InProcessGatewayCaller = async <T = Record<string, unknown>>(
       method: string,
       requestParams: Record<string, unknown>,
     ): Promise<T> => {
       if (method !== "sessions.create") {
-        // Cleanup settles the already-created child even after its source closes.
         return await runWithGatewayToolCleanupContext(
           () => callAgentToolGatewayRequest<T>({ method, params: requestParams, timeoutMs: null }),
           params.resolveGatewayContext,
@@ -235,6 +230,7 @@ export function createWorkerSessionToolExecutor(
               via: "spawn",
               actor: { type: "agent", id: source.agentId },
               requesterSessionKey: source.sessionKey,
+              unclaimedLabel: true,
               inheritedToolPolicy: {
                 version: 1,
                 allow: authorizedTools,
@@ -320,7 +316,6 @@ export function createWorkerSessionToolExecutor(
                     childPlacement.state,
                   )
                 ) {
-                  // Session creation may already own setup. Wait for it, then verify inheritance.
                   await params.waitForInitialPlacement(childPlacement, operation.signal);
                 } else {
                   await params.dispatchChild(
@@ -426,7 +421,6 @@ export function createWorkerSessionToolExecutor(
     const { toolCallId, ...args } = operation.request;
     return await tool.execute(toolCallId, {
       ...args,
-      expectsCompletionMessage: false,
       visible: true,
       worktree: true,
     });
@@ -507,7 +501,6 @@ export function createWorkerSessionToolExecutor(
       let result: unknown;
       let failed = false;
       try {
-        // Only the elected durable owner runs policy; retries reuse its terminal result.
         result = await runTool(source, request, async (authority, prepared) => {
           if (prepared.toolName !== "sessions_spawn" && prepared.toolName !== "sessions_send") {
             throw new Error("Worker tool policy changed the tool identity");

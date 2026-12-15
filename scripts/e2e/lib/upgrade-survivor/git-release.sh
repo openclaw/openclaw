@@ -1,16 +1,16 @@
 #!/usr/bin/env bash
-# Sourced by run.sh; the parent owns traps, cleanup, and phase markers.
-#
-# Routes (OPENCLAW_UPGRADE_SURVIVOR_GIT_ROUTE):
-# - baseline (default): a checkout of OPENCLAW_UPGRADE_SURVIVOR_GIT_BASELINE_SHA with a
-#   service reaches the candidate by the baseline's own updater, then the candidate's
-#   updater runs every remaining update.
-# - no-service: a checkout of the candidate with no service updates through a release.
-# - package-to-git: a package with a service switches to the Git checkout. With the
-#   candidate's own package (OPENCLAW_UPGRADE_SURVIVOR_GIT_PACKAGE_SPEC=current), its
-#   updater runs the switch: the first switch targets a crash commit and must fall back to
-#   the npm package, then the retried switch succeeds. A published package's updater runs
-#   the switch with its own code; its result is recorded.
+
+
+
+
+
+
+
+
+
+
+
+
 
 git_release_lib="$PWD/scripts/e2e/lib/upgrade-survivor"
 git_release_helper="$git_release_lib/git-release.mjs"
@@ -28,8 +28,8 @@ git_release_init() {
   git_release_mark
 }
 
-# The CLI of `git_release_root`, else the release link, the earlier lib/node_modules link,
-# the checkout, or (package route, before any checkout) `openclaw` on PATH.
+
+
 git_release_cli() {
   local root="${git_release_root:-$git_checkout}"
   if [ -n "${git_release_root:-}" ]; then
@@ -47,7 +47,7 @@ git_release_cli() {
     node "$root/${git_release_entry:-openclaw.mjs}" "$@"
 }
 
-# `openclaw` as PATH resolves it, for the package route.
+
 git_release_path_cli() {
   openclaw_e2e_maybe_timeout "$COMMAND_TIMEOUT" "${git_release_env[@]}" \
     ${OPENCLAW_GIT_DIR:+OPENCLAW_GIT_DIR="$OPENCLAW_GIT_DIR"} openclaw "$@"
@@ -55,24 +55,40 @@ git_release_path_cli() {
 
 git_release_checkout() {
   local start="$1" base
-  # The upstream stands in for GitHub: the checkout's main tracks its main, and
-  # moving that branch is what makes the next Dev update see a new commit.
-  # Read-only object sharing avoids copying the host's unrelated history. All
-  # refs, index, worktrees, installs, and builds belong to this Linux container.
+
+
+
+
   git init --bare "$git_upstream"
+  git -C "$git_upstream" config uploadpack.allowFilter true
   printf '%s\n' /tmp/openclaw-source.git/objects >"$git_upstream/objects/info/alternates"
+  if [[ "$baseline_version" == *-beta.* ]]; then
+    local original_candidate="$CANDIDATE_SPEC"
+    node scripts/e2e/lib/upgrade-survivor/first-hop-candidate.mjs git \
+      "$git_upstream" "$CANDIDATE_SPEC" "$baseline_version" "$RUNTIME_ROOT/first-hop.index" \
+      >"$ARTIFACT_ROOT/first-hop-fixture.json"
+    CANDIDATE_SPEC="$(node -p 'require(process.argv[1]).candidate' "$ARTIFACT_ROOT/first-hop-fixture.json")"
+    git_release_good_tip="$CANDIDATE_SPEC"
+    [ "$start" != "$original_candidate" ] || start="$CANDIDATE_SPEC"
+  fi
+  git -C "$git_upstream" update-ref refs/heads/candidate "$CANDIDATE_SPEC"
   git -C "$git_upstream" update-ref refs/heads/main "$start"
+  local baseline_label="${OPENCLAW_UPGRADE_SURVIVOR_GIT_BASELINE_LABEL:-v$baseline_version}"
+  if [[ "$baseline_label" == v* ]]; then
+
+    git -C "$git_upstream" update-ref "refs/tags/$baseline_label" "$OPENCLAW_UPGRADE_SURVIVOR_GIT_BASELINE_SHA"
+  fi
   git init "$git_checkout"
   printf '%s\n' /tmp/openclaw-source.git/objects >"$git_checkout/.git/objects/info/alternates"
   git -C "$git_checkout" config user.name 'Upgrade survivor'
   git -C "$git_checkout" config user.email 'upgrade-survivor@example.invalid'
   git -C "$git_checkout" remote add origin "$git_upstream"
-  git -C "$git_checkout" fetch origin
+  git -C "$git_checkout" fetch --filter=blob:none origin
   git -C "$git_checkout" checkout -b main --track origin/main
   git -C "$git_checkout" cat-file -e "$CANDIDATE_SPEC^{commit}"
-  # A baseline off the candidate's history (a release tag, a newer main) is checked out
-  # detached with local main at the shared base, so no update replays baseline-only
-  # commits onto the candidate.
+
+
+
   base="$(git -C "$git_checkout" merge-base "$start" "$CANDIDATE_SPEC")"
   if [ "$base" != "$start" ]; then
     git -C "$git_checkout" checkout --detach "$start"
@@ -88,6 +104,8 @@ git_release_checkout() {
 
 git_release_build_checkout() (
   cd "$git_checkout"
+  local key
+  for key in $(compgen -v OPENCLAW_); do unset "$key"; done
   corepack pnpm install --frozen-lockfile
   corepack pnpm build
   corepack pnpm ui:build
@@ -141,8 +159,8 @@ git_release_ready() {
 
 git_release_strip_error='ERR_UNSUPPORTED_NODE_MODULES_TYPE_STRIPPING|Stripping types'
 
-# Gateway output after the last mark: the configured log file and the service's
-# stdout, which holds startup failures before file logging is ready.
+
+
 git_release_mark() {
   git_log_start="$(wc -c <"$GATEWAY_LOG")"
   git_daemon_start="$(wc -c <"$SYSTEMCTL_SHIM_DAEMON_LOG")"
@@ -153,8 +171,8 @@ git_release_slice() {
   tail -c +"$((git_daemon_start + 1))" "$SYSTEMCTL_SHIM_DAEMON_LOG" >>"$ARTIFACT_ROOT/$1-gateway.log"
 }
 
-# On the old layout the Gateway fails at startup loading the configured web
-# search provider's contract; record which outcome the service reached.
+
+
 git_release_settle() {
   local label="$1" attempt
   for attempt in $(seq 1 180); do
@@ -172,7 +190,7 @@ git_release_settle() {
   echo timeout | tee "$ARTIFACT_ROOT/$label-settled.txt"
 }
 
-# What the install looks like after a baseline's own update: recorded, not asserted.
+
 git_release_record_layout() {
   local label="$1" slot
   {
@@ -190,8 +208,8 @@ git_release_record_layout() {
   } | tee "$ARTIFACT_ROOT/$label-layout.txt"
 }
 
-# 7db69bedeab6 only: an update to the baseline itself converts the checkout to its
-# lib/node_modules release layout; later hops it drives are recorded.
+
+
 git_release_update_7db() {
   local label="$1" target="$2" result=0
   git_release_mark
@@ -202,18 +220,18 @@ git_release_update_7db() {
   printf '%s\n' "$result" >"$ARTIFACT_ROOT/$label-update.exit"
   cat "$(git_release_unit)" >"$ARTIFACT_ROOT/$label-service.txt"
   if [ "$label" = baseline ]; then
-    # 7db69bedeab6 converts the checkout but reports the checkout's service as
-    # foreign and leaves it untouched; git_release_adopt_launcher moves it.
+
+
     [ "$result" -eq 0 ]
   else
-    # 7db69bedeab6 drives this hop while its Gateway cannot start; record the outcome.
+
     git_release_settle "$label"
   fi
 }
 
-# Reaches the reporter's state: the service starts the release launcher. The
-# baseline CLI reinstalls the service through the release link's dist entry;
-# 7db69bedeab6 names the launcher only for that entrypoint, not openclaw.mjs.
+
+
+
 git_release_adopt_launcher() {
   local previous_pid
   git_release_mark
@@ -235,7 +253,7 @@ git_release_assert_old_layout() {
   printf '%s %s\n' "$target" "$(git -C "$target" rev-parse HEAD)" | tee "$ARTIFACT_ROOT/$CURRENT_PHASE-layout.txt"
 }
 
-# Other baselines: the baseline's own updater, run from the checkout, takes it to the candidate.
+
 git_release_baseline_hop() {
   local result=0
   git_release_mark
@@ -246,9 +264,13 @@ git_release_baseline_hop() {
   printf '%s\n' "$result" | tee "$ARTIFACT_ROOT/baseline-hop-update.exit"
   git_release_settle baseline-hop
   git_release_record_layout baseline-hop
+  if [ "$result" -ne 0 ]; then
+    cat "$ARTIFACT_ROOT/baseline-hop-update.json" "$ARTIFACT_ROOT/baseline-hop-update.err" >&2
+    return "$result"
+  fi
 }
 
-# Where the candidate runs after the baseline's own path: a release link or the checkout.
+
 git_release_find_candidate() {
   local root short="${CANDIDATE_SPEC:0:7}"
   for root in "$git_prefix/openclaw" "$git_prefix/lib/node_modules/openclaw" "$git_checkout"; do
@@ -263,10 +285,10 @@ git_release_find_candidate() {
   return 1
 }
 
-# A new upstream commit on the last good commit. A changed tree is required: the
-# updater treats a commit with the running tree as already current. A crash commit
-# makes a Gateway started by the release launcher exit before it listens; later good
-# commits do not descend from it.
+
+
+
+
 git_release_commit() {
   local label="$1" kind="${2:-good}" index="$RUNTIME_ROOT/git-commit.index" blob tree patched
   rm -f "$index"
@@ -310,7 +332,7 @@ git_release_checkout_snapshot() {
   } >"$1"
 }
 
-# I6: the candidate's update leaves the checkout's HEAD, branch, tracked files and dist.
+
 git_release_check_untouched() {
   local label="$1"
   git_release_checkout_snapshot "$ARTIFACT_ROOT/$label-checkout-after.txt"
@@ -319,8 +341,8 @@ git_release_check_untouched() {
   echo "$label: checkout unchanged ($(head -n 1 "$ARTIFACT_ROOT/$label-checkout-after.txt"))"
 }
 
-# I1: the link resolves to a release outside node_modules built from `sha`. An earlier
-# lib/node_modules link, if any, follows that link (its old callers keep working).
+
+
 git_release_assert_release() {
   local label="$1" sha="$2" target legacy="$git_prefix/lib/node_modules/openclaw"
   target="$(realpath "$git_prefix/openclaw")"
@@ -334,7 +356,7 @@ git_release_assert_release() {
   [ "$(git -C "$target" rev-parse HEAD)" = "$sha" ]
 }
 
-# Ready, and a live Gateway process holds the lease of release `want`.
+
 git_release_wait_serving() {
   local label="$1" want="$2" attempt
   for attempt in $(seq 1 300); do
@@ -360,7 +382,7 @@ git_release_request() {
     --params '{"name":"web_search","args":{"query":"upgrade survivor"}}' \
     --timeout 60000 --json >"$ARTIFACT_ROOT/$label-request.json" 2>"$ARTIFACT_ROOT/$label-request.err" || result=$?
   printf '%s\n' "$result" >"$ARTIFACT_ROOT/$label-request.exit"
-  # The slice starts at the hop's mark, so it covers the restart and the request.
+
   git_release_slice "$label"
   case "$expected" in
     fail)
@@ -389,9 +411,9 @@ git_release_before_update() {
   git -C "$git_upstream" update-ref refs/heads/main "$target"
 }
 
-# The end state of every successful candidate update with a service: the unit starts the
-# launcher, the link names a release of `target` outside node_modules, that release serves,
-# the checkout is unchanged, and a plugin tool call succeeds with no stripping error.
+
+
+
 git_release_after_update() {
   local label="$1" target="$2" previous="$3"
   tail -n +"$((git_shim_lines + 1))" "$SYSTEMCTL_SHIM_LOG" >"$ARTIFACT_ROOT/$label-systemctl.log"
@@ -399,8 +421,8 @@ git_release_after_update() {
   grep -F "$git_prefix/openclaw-launcher.mjs" "$(git_release_unit)" >/dev/null
   git_release_assert_release "$label" "$target"
   git_release_wait_serving "$label" "$(git_release_link_id)"
-  # Evidence of the switch window, then a fresh mark: an old-layout Gateway
-  # restarted before the link moved may still log the stripping error here.
+
+
   git_release_slice "$label-update"
   git_release_mark
   git_release_check_untouched "$label"
@@ -428,13 +450,13 @@ git_release_first_own_update() {
   git_release_root="$git_release_driver_root" git_release_candidate_update first-own "$git_release_target" --channel dev
 }
 
-# I5: the release runs its own updater: node <state>/git-install/openclaw/openclaw.mjs update --yes.
+
 git_release_self_update() {
   git_release_commit self-update
   git_release_root="$git_prefix/openclaw" git_release_candidate_update self-update "$git_release_target"
 }
 
-# I14: one update through the Gateway's update.run; update.runs.get reports its end.
+
 git_release_gateway_update() {
   local label=update-run previous run_id status="" attempt
   git_release_commit "$label"
@@ -463,7 +485,7 @@ git_release_pre_files() {
   find "$OPENCLAW_STATE_DIR" -path "$git_prefix" -prune -o -name '*.pre-*' -print | sort
 }
 
-# Waits for the launcher's switch-back after the crash release's failed starts.
+
 git_release_wait_switch_back() {
   local label="$1" previous="$2" previous_id="$3" attempt
   for attempt in $(seq 1 600); do
@@ -484,7 +506,7 @@ git_release_wait_switch_back() {
 git_release_assert_pre_restored() {
   local label="$1"
   git_release_pre_files >"$ARTIFACT_ROOT/$label-pre-after.txt"
-  # A trial's .pre-<generation> files are renamed back over their originals.
+
   if ! diff -u "$ARTIFACT_ROOT/$label-pre-before.txt" "$ARTIFACT_ROOT/$label-pre-after.txt"; then
     echo "$label: .pre- files changed across the trial" >&2
     return 1
@@ -492,7 +514,7 @@ git_release_assert_pre_restored() {
   echo "$label: .pre- files before the update: $(wc -l <"$ARTIFACT_ROOT/$label-pre-before.txt"), after the switch-back: $(wc -l <"$ARTIFACT_ROOT/$label-pre-after.txt")"
 }
 
-# I4: the release on trial exits before listening; two failed starts switch back.
+
 git_release_crash_release() {
   local label=crash-release previous previous_id result=0
   git_release_commit "$label" crash
@@ -512,8 +534,8 @@ git_release_crash_release() {
   git_release_request "$label" pass
 }
 
-# I3 stage, build, publish, link-switch: kill -9 the updater's process group at the point,
-# then the install still serves a release, the call succeeds, and a rerun update succeeds.
+
+
 git_release_kill_point() {
   local point="$1" label="kill-$1" previous previous_id serving_id
   git_release_commit "$label"
@@ -524,7 +546,7 @@ git_release_kill_point() {
     "$ARTIFACT_ROOT/$label-update.json" "$ARTIFACT_ROOT/$label-update.err" -- \
     "${git_release_env[@]}" node "$git_prefix/openclaw/openclaw.mjs" update --channel dev --yes --json
   if [ "$point" = link-switch ]; then
-    # The link names the new release; its Gateway follows the link.
+
     [ "$(readlink "$git_prefix/openclaw")" != "$previous" ]
     serving_id="$(git_release_link_id)"
   else
@@ -539,10 +561,10 @@ git_release_kill_point() {
   git_release_candidate_update "$label-rerun" "$git_release_target" --channel dev
 }
 
-# I3 launcher-restore: SIGKILL the launcher right after the trial record says `restoring`.
-# The crash release fails two starts; at the second, the service is stopped, and the third
-# start runs the unit's own ExecStart by hand with a preload that kills the launcher at that
-# write. The service's next start finishes the restore.
+
+
+
+
 git_release_kill_launcher_restore() {
   local label=kill-launcher-restore previous previous_id updater_pid attempt command hooked status=0
   local trial="$git_prefix/releases/.trial" launcher="$git_prefix/openclaw-launcher.mjs"
@@ -622,8 +644,8 @@ run_git_release_baseline() {
     phase git-baseline-layout git_release_assert_old_layout
     phase git-baseline-adopt-launcher git_release_adopt_launcher
     phase git-baseline-reproduce git_release_request baseline fail
-    # The release's own CLI is the reporter's `openclaw`; record whether 7db69bedeab6
-    # can update from inside node_modules, then drive the hop from the checkout.
+
+
     phase git-first-hop-release-cli git_release_update_7db first-hop-release-cli "$CANDIDATE_SPEC"
     git_release_root="$git_checkout" phase git-baseline-hop git_release_update_7db first-hop "$CANDIDATE_SPEC"
     phase git-baseline-hop-layout git_release_record_layout first-hop
@@ -631,10 +653,21 @@ run_git_release_baseline() {
   else
     phase git-baseline-request git_release_request baseline record
     phase git-baseline-hop git_release_baseline_hop
-    phase git-baseline-hop-observe git_release_request baseline-hop record
+    phase git-baseline-hop-observe git_release_request baseline-hop pass
   fi
   phase git-find-candidate git_release_find_candidate
-  git_release_candidate_steps
+  if [ "${OPENCLAW_UPGRADE_SURVIVOR_GIT_ROUTE:-baseline}" = first-hop ]; then
+    local git_release_root="$git_release_driver_root" refusal=0
+    git -C "$git_release_root" switch --no-track -c local-review
+    git_release_cli config set update.channel stable
+    git_release_cli update --channel dev --sha "$CANDIDATE_SPEC" --no-restart --yes \
+      >"$ARTIFACT_ROOT/pinned-refusal.log" 2>&1 || refusal=$?
+    [ "$refusal" -eq 1 ]
+    grep -F -- 'tracks an upstream branch' "$ARTIFACT_ROOT/pinned-refusal.log"
+    [ "$(git_release_cli config get update.channel)" = stable ]
+  else
+    git_release_candidate_steps
+  fi
 }
 
 git_release_no_service_update() {
@@ -654,7 +687,7 @@ git_release_no_service_update() {
   git_release_check_untouched "$label"
 }
 
-# I9: the next manual start, through the launcher, runs the new release.
+
 git_release_manual_start() {
   (cd "$HOME" && exec "${git_release_env[@]}" node "$git_prefix/openclaw-launcher.mjs" gateway --port 18789) \
     >>"$SYSTEMCTL_SHIM_DAEMON_LOG" 2>&1 &
@@ -673,8 +706,8 @@ run_git_release_no_service() {
 
 git_release_install_package() {
   local spec="${OPENCLAW_UPGRADE_SURVIVOR_GIT_PACKAGE_SPEC:-openclaw@latest}"
-  # A local-disk prefix, as users have: the artifact bind mount breaks the package swap's
-  # hardlink publication checks (path-mismatch).
+
+
   npm_config_prefix="$RUNTIME_ROOT/npm-prefix"
   export npm_config_prefix NPM_CONFIG_PREFIX="$npm_config_prefix"
   BASELINE_PACKAGE_ROOT="$npm_config_prefix/lib/node_modules/openclaw"
@@ -686,7 +719,7 @@ git_release_install_package() {
   { echo "$spec"; command -v openclaw; git_release_path_cli --version; } | tee "$ARTIFACT_ROOT/package-version.txt"
 }
 
-# The published updater runs the switch; its result is recorded, not asserted.
+
 git_release_package_switch() {
   local result=0
   git_release_mark
@@ -702,7 +735,7 @@ git_release_package_switch() {
   } | tee "$ARTIFACT_ROOT/package-switch-path.txt"
 }
 
-# I8: one more update from `openclaw` on PATH ends with a Git release serving that PATH runs.
+
 git_release_package_second() {
   local label=package-second result=0 previous
   git_release_commit "$label"
@@ -720,8 +753,8 @@ git_release_package_second() {
   grep -qF "${git_release_target:0:7}" "$ARTIFACT_ROOT/$label-path-version.txt"
 }
 
-# A switch whose first Git build never listens goes back to the npm package that served:
-# two failed starts, then the Gateway and `openclaw` on PATH run the package again.
+
+
 git_release_package_crash() {
   local label=package-crash result=0 attempt package_root
   package_root="$(realpath "$BASELINE_PACKAGE_ROOT")"
@@ -766,7 +799,7 @@ run_git_release_package_to_git() {
 run_git_release_survivor() {
   local route="${OPENCLAW_UPGRADE_SURVIVOR_GIT_ROUTE:-baseline}"
   normalize_baseline
-  [ "$baseline_spec" = openclaw@2026.11.5 ] && [ "$CANDIDATE_KIND" = git ]
+  [ "$CANDIDATE_KIND" = git ]
   phase git-initialize-state initialize_state
   unset OPENAI_API_KEY ANTHROPIC_API_KEY GEMINI_API_KEY DISCORD_BOT_TOKEN TELEGRAM_BOT_TOKEN
   git_checkout="$RUNTIME_ROOT/git-checkout"
@@ -776,7 +809,7 @@ run_git_release_survivor() {
   echo "git-release route $route baseline ${OPENCLAW_UPGRADE_SURVIVOR_GIT_BASELINE_LABEL:-} ${OPENCLAW_UPGRADE_SURVIVOR_GIT_BASELINE_SHA:-} candidate $CANDIDATE_SPEC" |
     tee "$ARTIFACT_ROOT/git-route.txt"
   case "$route" in
-    baseline) run_git_release_baseline ;;
+    baseline|first-hop) run_git_release_baseline ;;
     no-service) run_git_release_no_service ;;
     package-to-git) run_git_release_package_to_git ;;
     *)

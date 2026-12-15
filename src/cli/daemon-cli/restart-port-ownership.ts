@@ -1,9 +1,14 @@
 import type { PortUsage } from "../../infra/ports.js";
 
 export function hasListenerAttributionGap(portUsage: PortUsage): boolean {
-  // lsof/netstat may report a busy port without a PID; keep that distinct from a free port.
-  if (portUsage.status !== "busy" || portUsage.listeners.length > 0) {
+  if (portUsage.status !== "busy") {
     return false;
+  }
+  if (portUsage.listeners.length > 0) {
+    return (
+      process.platform !== "win32" &&
+      portUsage.listeners.every((listener) => listener.pid === undefined)
+    );
   }
   if (portUsage.errors?.length) {
     return true;

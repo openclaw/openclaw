@@ -50,7 +50,6 @@ describe("runDoctorSessionSqlite", () => {
         expect(result.totals.removedFiles).toBe(2);
         expect(fs.existsSync(archivePath)).toBe(false);
         expect(result.artifacts.filter((item) => item.outcome === "protected")).toHaveLength(2);
-        // The post-confirmation inventory supplies each manifest's only read.
         for (const file of [manifestPath, duplicate.manifestPath]) {
           expect(reads.mock.calls.filter(([input]) => input === file)).toHaveLength(1);
         }

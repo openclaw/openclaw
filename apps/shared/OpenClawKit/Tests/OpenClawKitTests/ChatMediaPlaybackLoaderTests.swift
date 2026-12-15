@@ -30,6 +30,19 @@ private final class PlaybackLoadSequence {
 @MainActor
 @Suite("Chat media playback rendition loading")
 struct ChatMediaPlaybackLoaderTests {
+    @Test func `cancelling playback discards a late rendition`() async {
+        let task = Task {
+            try await ChatMediaPlaybackLoader.load(
+                request: {
+                    withUnsafeCurrentTask { $0?.cancel() }
+                    return .data(.init(data: Data([1]), mimeType: "video/mp4"))
+                },
+                onPreparing: {})
+        }
+
+        await #expect(throws: CancellationError.self) { try await task.value }
+    }
+
     @Test func `retries preparing responses until rendition bytes are ready`() async throws {
         let expected = OpenClawChatMediaData(data: Data([1, 2, 3]), mimeType: "audio/mp4")
         let sequence = PlaybackLoadSequence([.preparing, .preparing, .data(expected)])

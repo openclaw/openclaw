@@ -1,4 +1,3 @@
-// Exercises ordered CLI process faults through recovery, model fallback, and bridge boundaries.
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -9,6 +8,7 @@ import {
 } from "../config/runtime-snapshot.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { onAgentEvent } from "../infra/agent-events.js";
+import { enableTurnObjectCensus, readTurnObjectCensus } from "../infra/turn-object-census.js";
 import type { RunExit } from "../process/supervisor/types.js";
 import {
   createTestAdmittedRunContext,
@@ -430,6 +430,15 @@ describe("CLI runner fault sequences", () => {
       expected: { mode: "no-output", timeoutSeconds: 4 },
     },
   ])("marks a partial-effect $label replay-unsafe without another attempt", async (testCase) => {
+    enableTurnObjectCensus();
+    const countAbortedAttempts = () =>
+      readTurnObjectCensus()
+        .filter(
+          (row) =>
+            row.kind === "attempt_context" && row.harness === "cli" && row.outcome === "aborted",
+        )
+        .reduce((total, row) => total + row.created, 0);
+    const abortedBefore = countAbortedAttempts();
     const phases: string[] = [];
     harness.contextFor = (params) => {
       const context = buildProcessContext(params);
@@ -455,6 +464,7 @@ describe("CLI runner fault sequences", () => {
         backgroundTaskCount: 0,
       },
     });
+    expect(countAbortedAttempts()).toBe(abortedBefore + 1);
     expect(phases.filter((phase) => phase === "tool_execution_started")).toHaveLength(1);
     expect(supervisorSpawnMock).toHaveBeenCalledTimes(1);
     expectCounts();

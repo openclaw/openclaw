@@ -1,4 +1,3 @@
-/** Tests command registry definitions, native specs, aliases, and argument menus. */
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { resetPluginRuntimeStateForTest, setActivePluginRegistry } from "../plugins/runtime.js";
@@ -193,6 +192,37 @@ describe("commands registry", () => {
           const commandTurn = createCommandTurnContext(source, {
             authorized,
             commandName: "login",
+            body,
+          });
+          expect(isActiveRunSafeCommandTurn({ commandTurn, cfg: {}, provider: "discord" })).toBe(
+            authorized && expected,
+          );
+        }
+      }
+    },
+  );
+
+  it.each(["native", "text"] as const)(
+    "lets only ACP cancel and read-only ACP actions run beside an active run (%s)",
+    (source) => {
+      setActivePluginRegistry(createNativeCommandsRegistry("discord"));
+      for (const [body, expected] of [
+        ["/acp cancel", true],
+        ["/acp CANCEL agent:main:acp:other", true],
+        ["/acp sessions", true],
+        ["/acp", true],
+        ["/acp help", true],
+        ["/acp steer go on", false],
+        ["/acp close", false],
+        ["/acp spawn codex", false],
+        ["/acp status", false],
+        ["/acp doctor", false],
+        ["/acp set-mode plan", false],
+      ] as const) {
+        for (const authorized of [true, false]) {
+          const commandTurn = createCommandTurnContext(source, {
+            authorized,
+            commandName: "acp",
             body,
           });
           expect(isActiveRunSafeCommandTurn({ commandTurn, cfg: {}, provider: "discord" })).toBe(
@@ -456,7 +486,6 @@ describe("commands registry args", () => {
       arg: { name: "level" },
       agentRuntime: "codex",
     });
-    // The default model's bundled row supplies its thinking facts.
     expect(seenChoice.catalog).toEqual([
       expect.objectContaining({ provider: seenChoice.provider, id: seenChoice.model }),
     ]);

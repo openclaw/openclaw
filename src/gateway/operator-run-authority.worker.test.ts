@@ -626,7 +626,6 @@ it("uses the profile grant independently of membership role labels", async () =>
         role: "operator",
       };
       let current = admitted;
-      // This is the exact server-attested metadata present on the original connection.
       client.internal = {
         ...client.internal,
         authenticatedOperator: true,

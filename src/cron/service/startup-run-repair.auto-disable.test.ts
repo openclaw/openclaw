@@ -72,7 +72,6 @@ it.each([
       schedule: { kind: "at", at: runAt },
       sessionTarget: "isolated",
       payload: { kind: "agentTurn", message: "do not replay" },
-      // Current policy is intentionally mutable and must not decide replay.
       delivery: { mode, bestEffort: true },
       failureAlert: { mode: "webhook", to: "https://alerts.example.test/cron" },
       state: { runningAtMs },
@@ -95,6 +94,19 @@ it.each([
   },
 );
 
+it("keeps the previous script checkpoint when recovered delivery is unconfirmed", () => {
+  const { job, restore } = repairFixture({
+    sessionTarget: "isolated",
+    payload: { kind: "script", script: "return { state: 2 }" },
+    state: { runningAtMs, triggerState: 1 },
+  });
+  restore(
+    { completionStatus: "unknown", deliveryStatus: "unknown" },
+    { scriptResult: { scriptStateChanged: true, scriptState: 2 } },
+  );
+  expect(job.state.triggerState).toBe(1);
+});
+
 it("buffers quiet-trigger repair notifications until the recovery commit", () => {
   const { state, job, deferredNotifications, restore } = repairFixture({
     schedule: { kind: "cron", expr: "invalid" },
@@ -107,7 +119,6 @@ it("buffers quiet-trigger repair notifications until the recovery commit", () =>
   });
   restore(
     { durationMs: undefined },
-    // A retired trigger writer keeps the error streak, so this replay disables the job.
     { triggerEval: { fired: false, stateChanged: false }, triggerStateRetired: true },
   );
 

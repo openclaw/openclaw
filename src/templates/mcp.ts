@@ -20,18 +20,14 @@ function mcpServerFromActionDetails(
   return "command" in server || "url" in server ? (server as TemplateMcpServer) : undefined;
 }
 
-// A manifest declares `timeout` and `connectTimeout` in seconds, under the names
-// config retired for `requestTimeoutMs` and `connectionTimeoutMs`.
 export function digestTemplateMcpServer(server: Record<string, unknown>): string {
   return digestTemplateValue(migrateLegacyConfiguredMcpServer(server));
 }
 
-/**
- * Add a shared MCP requirement without creating a Template ownership record.
- * Each ref is recorded in the caller's `refs` before its write, because a write
- * that throws may still have committed. Rollback re-reads the config and drops
- * refs with no matching entry.
- */
+export function templateMcpServerCollisionMessage(name: string): string {
+  return `MCP server ${JSON.stringify(name)} already exists. Use matching settings or a different server name in the Template.`;
+}
+
 export async function installTemplateMcpServersStateless(
   plan: Pick<TemplateAddPlan, "actions"> & { agent: Pick<TemplateAddPlan["agent"], "finalId"> },
   options: TemplateMutationStateOptions & {
@@ -57,7 +53,6 @@ export async function installTemplateMcpServersStateless(
       if (!listed.ok) {
         throw new Error(listed.error);
       }
-      // `listed.mcpServers` has `${VAR}` references substituted; a manifest keeps them.
       const configured = listed.authoredConfig?.mcp?.servers?.[action.id];
       const configDigest = digestTemplateMcpServer(server);
       if (configured && digestTemplateMcpServer(configured) !== configDigest) {
@@ -93,7 +88,6 @@ export async function installTemplateMcpServersStateless(
           },
         });
         if (!result.ok) {
-          // Refused before writing, so there is nothing to roll back.
           refs.pop();
           throw new Error(result.error);
         }
@@ -103,7 +97,6 @@ export async function installTemplateMcpServersStateless(
   }
 }
 
-/** Remove unchanged MCP entries introduced before a failed Add published its agent. */
 export async function rollbackStatelessTemplateMcpServers(
   refs: PersistedTemplateMcpServerRef[],
   options: TemplateMutationStateOptions = {},
@@ -134,7 +127,6 @@ export async function rollbackStatelessTemplateMcpServers(
         }
         const removed = await unsetConfiguredMcpServer({
           name: ref.name,
-          // The config writer checks this against the substituted entry.
           expectedServer: listed.mcpServers[ref.name],
           skipLifecycleLease: true,
           assertCurrent,
@@ -146,7 +138,6 @@ export async function rollbackStatelessTemplateMcpServers(
         });
         assertCurrent();
         if (!removed.ok) {
-          // A concurrent change is not ours to remove.
           if (removed.error.includes("changed and was not removed")) {
             return;
           }

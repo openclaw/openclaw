@@ -6,7 +6,6 @@ import type {
 import type { BoundAgentRunSessionTarget } from "../../agents/run-session-target.types.js";
 import type { WorkerSessionTurnClaim } from "./placement-record.js";
 
-/** Hash-only worker identity retained after admission. */
 export type WorkerConnectionIdentity = {
   environmentId: string;
   credentialHash: string;

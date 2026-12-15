@@ -43,10 +43,10 @@ Treat this endpoint as a **full operator-access** surface for the gateway instan
 
 Auth matrix:
 
-| Auth mode                                                                               | Behavior                                                                                                                                                                                                                                                                                                      |
-| --------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `token` or `password` + `Authorization: Bearer ...`                                     | Proves possession of the shared gateway operator secret. Ignores narrower `x-openclaw-scopes`. Restores the full default operator scope set: `operator.admin`, `operator.approvals`, `operator.pairing`, `operator.read`, `operator.talk.secrets`, `operator.write`. Admits the request as the Gateway owner. |
-| Trusted identity-bearing HTTP (trusted proxy auth, or `mode="none"` on private ingress) | Authenticates an outer trusted identity or deployment boundary. Honors `x-openclaw-scopes` when present. Falls back to the normal operator default scope set when the header is absent. Only loses owner semantics when the caller explicitly narrows scopes and omits `operator.admin`.                      |
+| Auth mode                                                                               | Behavior                                                                                                                                                                                                                                                                                                                            |
+| --------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `token` or `password` + `Authorization: Bearer ...`                                     | Proves possession of the shared gateway operator secret. Ignores narrower `x-openclaw-scopes`. Restores the full default operator scope set: `operator.admin`, `operator.approvals`, `operator.pairing`, `operator.questions`, `operator.read`, `operator.talk.secrets`, `operator.write`. Admits the request as the Gateway owner. |
+| Trusted identity-bearing HTTP (trusted proxy auth, or `mode="none"` on private ingress) | Authenticates an outer trusted identity or deployment boundary. Honors `x-openclaw-scopes` when present. Falls back to the normal operator default scope set when the header is absent. Only loses owner semantics when the caller explicitly narrows scopes and omits `operator.admin`.                                            |
 
 ## Request body
 
@@ -82,7 +82,7 @@ Tool availability is filtered through the same policy chain used by Gateway agen
 - group policies (if the session key maps to a group or channel)
 - subagent policy (when invoking with a subagent session key)
 
-If a tool is not allowed by policy, the endpoint returns **404**.
+If a tool is not allowed by policy, the endpoint returns **404**. Naming a tool in an HTTP or WebSocket `tools.invoke` request does not grant it, including for an admitted owner or administrator. Optional plugin tools and tools outside the active profile need a configured grant, such as `tools.alsoAllow` or an appropriate profile. Older direct-call automations that relied on naming a tool must add that grant. Manifest-granted profile tools remain available, and explicit denies still take precedence.
 
 ### Configured MCP tools
 
@@ -153,6 +153,7 @@ To help group policies resolve context, you can optionally set:
 | `413`  | Request body exceeded the max payload size                                                     |
 | `429`  | Auth rate-limited (`Retry-After` set)                                                          |
 | `500`  | `{ ok: false, error: { type, message } }` (unexpected tool execution error; sanitized message) |
+| `503`  | Tool policies are starting. The tool did not run; retry after the `Retry-After` delay.         |
 
 ## Example
 

@@ -172,8 +172,6 @@ export function registerNaturalExitTests(waitForLoopTurn: () => Promise<void>) {
         let outputFailures = 0;
         let feedbackLoop = false;
         f.gatewayLog.info.mockImplementation(() => {
-          // A closed pipe reports another failure for each attempted shutdown log.
-          // Bound the fixture so the original feedback loop can finish and fail.
           if (++outputFailures > 20) {
             feedbackLoop = true;
             return;
@@ -341,7 +339,6 @@ export function registerNaturalExitTests(waitForLoopTurn: () => Promise<void>) {
     const initial = createSignaledStart(close);
     const start = initial.start;
     if (phase === "restart-startup") {
-      // Vitest reuses existing mocks; queue the implementation, not the mock itself.
       const initialStart = start.getMockImplementation()!;
       start.mockImplementationOnce(initialStart).mockImplementationOnce(async () => {
         await phaseGate.wait();
