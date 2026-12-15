@@ -30,6 +30,7 @@ import { isOperatorAuthorityUnavailable } from "../infra/operator-authority-erro
 import { prepareGatewayContextBindingOwner } from "../plugins/runtime/gateway-context-binding-owner.js";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
 import { freezeJsonSnapshot } from "../shared/immutable-data.js";
+import { accessProgramLabels } from "../shared/model-access-program.js";
 import { intersectOperatorScopes } from "../shared/operator-scope-compat.js";
 import type { AdmittedRunOperatorAuthority } from "./admitted-run-operator-authority.types.js";
 import {
@@ -188,15 +189,19 @@ export function createOperatorModelSelectionAssertion(
 export function assertOperatorAccessProgramAllowed(
   authority: AdmittedRunOperatorAuthority | undefined,
   program: CyberAccessProgram | undefined,
+  context?: "model-change",
 ): void {
   if (!authority) {
     return;
   }
   assertAdmittedRunOperatorAuthority(authority);
-  if (!isOperatorAccessProgramAllowed(authority, program)) {
-    throw new Error(
-      "Your operator role cannot use this Access level. Choose Standard or ask a gateway administrator to grant this Access level to your role.",
-    );
+  if (program && !isOperatorAccessProgramAllowed(authority, program)) {
+    const level = accessProgramLabels[program];
+    const guidance =
+      context === "model-change"
+        ? `Changing the model keeps this session’s ${level} access, which your role doesn’t allow. Switch this session to Standard before or when you change the model`
+        : `Your role doesn’t allow ${level}. Choose Standard`;
+    throw new Error(`${guidance}, or ask an admin to grant you ${level}.`);
   }
 }
 
