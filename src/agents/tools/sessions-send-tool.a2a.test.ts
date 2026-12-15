@@ -392,19 +392,19 @@ describe("runSessionsSendA2AFlow reply delivery", () => {
     expect(calls).toEqual([]);
   });
   it.each([
-    ["Building finished", "Building finished"],
-    ["Status: Building finished", "Status: Building finished"],
-    ["Status: Build finished", "Status: finished"],
-  ])("respects a terminal word boundary in %s", async (text, expected) => {
-    expect(await retry(text, [block("Build", rejected, 5)])).toMatchObject([{ message: expected }]);
+    ["Build", "Building finished", "Building finished"],
+    ["Build", "Status: Building finished", "Status: Building finished"],
+    ["Build", "Status: Build finished", "Status: finished"],
+    ["line", "Status: back online", "Status: back online"],
+    ["line", "Status: back on line", "Status: back on"],
+  ])("matches a vetoed word %s in %s", async (word, text, expected) => {
+    expect(await retry(text, [block(word, rejected, 5)])).toMatchObject([{ message: expected }]);
   });
   it("keeps a longer word after a delivered prefix", async () => {
-    expect(
-      await retry("alpha Building finished", [
-        block("alpha", sent, 5),
-        block("Build", rejected, 5),
-      ]),
-    ).toMatchObject([{ message: "Building finished" }]);
+    const stream = [block("alpha", sent, 5), block("Build", rejected, 5)];
+    expect(await retry("alpha Building finished", stream)).toMatchObject([
+      { message: "Building finished" },
+    ]);
   });
   it("uses the source occurrence before a confirmed rewrite", async () => {
     const text = "Allowed Hidden";
@@ -413,22 +413,26 @@ describe("runSessionsSendA2AFlow reply delivery", () => {
       { message: "Allowed" },
     ]);
   });
-  it("keeps the shared pending tail of a stream and a final", async () => {
-    const text = "alpha beta";
-    const delivery = {
-      ...pending,
-      route: undefined,
-      mediaRoutes: [route],
-      captionRemainder: "beta",
-    };
-    const calls = await retry(
-      text,
-      [{ ...streamedFile, sourceText: text, delivery }],
-      [{ ...upload, text, delivery }],
-    );
-    expect(calls).toMatchObject([{ message: "beta" }]);
-    expect(calls[0]).not.toHaveProperty("mediaUrls");
-  });
+  const outsideMiddle: [number, number][] = [
+    [0, 5],
+    [9, 14],
+  ];
+  it.each<[string, string, [number, number][]?, string?, string?]>([
+    ["alpha beta", "beta"],
+    ["alpha beta gamma", "beta", [[5, 9]]],
+    ["alpha beta gamma", "alpha gamma", outsideMiddle, "beta gamma", "gamma"],
+  ])(
+    "intersects stream and final pages in %s (%s)",
+    async (text, captionRemainder, captionRanges, final, expected) => {
+      const sentFile = { ...pending, route: undefined, mediaRoutes: [route] };
+      const delivery = { ...sentFile, captionRemainder, captionRanges };
+      const stream = { ...streamedFile, sourceText: text, delivery };
+      const receipt = final ? { ...sentFile, captionRemainder: final } : delivery;
+      const calls = await retry(text, [stream], [{ ...upload, text, delivery: receipt }]);
+      expect(calls).toMatchObject([{ message: expected ?? captionRemainder }]);
+      expect(calls[0]).not.toHaveProperty("mediaUrls");
+    },
+  );
   it.each(["confirmed", "vetoed"])("keeps a %s block out of a disjoint caption", async (mode) => {
     const text = "First middle last";
     const calls = await retry(

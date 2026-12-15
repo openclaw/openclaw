@@ -916,12 +916,12 @@ describe("prepared reply routing", () => {
     expect(calls.map((call) => call.text)).toEqual(["ABC Reviewed", "Reviewed"]);
     expect(handler).toHaveBeenCalledTimes(1);
   });
-  it.each(["withheld", "unadopted", "controls", "failed controls"])(
+  it.each(["withheld", "unadopted", "preceding", "controls", "failed controls"])(
     "keeps partial recovery on the original route (%s)",
     async (mode) => {
       const controls = { matrix: { buttons: ["Continue"] } };
       const withheld = mode === "withheld";
-      const plain = withheld || mode === "unadopted";
+      const plain = withheld || mode === "unadopted" || mode === "preceding";
       const failing = mode === "failed controls";
       const calls = recordSends(async (n, onDeliveryResult) => {
         if (n > 1) {
@@ -942,7 +942,10 @@ describe("prepared reply routing", () => {
             attempted: plain ? 2 : 1,
             ...(plain
               ? {}
-              : { pendingCaptionData: controls, captionPages: [{ length: 3, accepted: false }] }),
+              : {
+                  pendingCaptionData: { matrix: { buttons: ["Not approved"] } },
+                  captionPages: [{ length: 3, accepted: false }],
+                }),
           },
         });
       });
@@ -959,6 +962,9 @@ describe("prepared reply routing", () => {
         mediaUrls: plain || failing ? [one, two] : [one],
         ...(plain ? {} : { channelData: controls }),
       };
+      if (mode === "preceding") {
+        setReplyPayloadMetadata(payload, { precedingInputAnswer: true });
+      }
       const failed = await delivery.deliver(payload, "final").then(
         () => false,
         () => true,

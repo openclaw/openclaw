@@ -95,6 +95,41 @@ function remainingStreamText(
   }
   const start = last.assistantMessageStartIndex ?? last.assistantMessageIndex;
   const chars: string[] = [];
+  const retainPending = (
+    from: number,
+    end: number,
+    text: string,
+    delivery: FollowupReplyPart["delivery"],
+  ) => {
+    if (delivery?.status !== "pending" || delivery.captionRemainder === undefined) {
+      return false;
+    }
+    const { captionRemainder: remainder, captionRanges } = delivery;
+    const source = text.match(/\S/gu) ?? [];
+    if (end - from !== source.length) {
+      return false;
+    }
+    let ranges = captionRanges;
+    if (
+      !ranges ||
+      ranges.flatMap(([lo, hi]) => source.slice(lo, hi)).join("") !== remainder.replace(/\s+/gu, "")
+    ) {
+      const at = text.lastIndexOf(remainder);
+      if (at < 0 || (!text.endsWith(remainder) && text.indexOf(remainder) !== at)) {
+        return false;
+      }
+      const count = (value: string) => value.match(/\S/gu)?.length ?? 0;
+      const begin = count(text.slice(0, at));
+      ranges = [[begin, begin + count(remainder)]];
+    }
+    let cursor = from;
+    for (const [lo, hi] of ranges) {
+      chars.fill("", cursor, from + lo);
+      cursor = from + hi;
+    }
+    chars.fill("", cursor, end);
+    return true;
+  };
   const spans = parts.map((part) => {
     const from = chars.length;
     for (const char of part.text.match(/\s*\S/gu) ?? []) {
@@ -106,7 +141,7 @@ function remainingStreamText(
       owner: part.assistantMessageIndex,
       text: part.text,
       remainder: remainderOf(part),
-      ranges: part.delivery?.status === "pending" ? part.delivery.captionRanges : undefined,
+      delivery: part.delivery,
     };
   });
   const starts = new Set(spans.map((span) => span.from));
@@ -123,8 +158,6 @@ function remainingStreamText(
     }
     const source = block.sourceText;
     const approved = approvedCaption(block);
-    const rewritten = approved?.replace(/\s+/gu, "");
-    let longerWord = false;
     const matches = (value: typeof source, from: number) => {
       const end =
         from +
@@ -147,9 +180,6 @@ function remainingStreamText(
         /[\p{L}\p{N}]$/u.test(candidate) &&
         /^[\p{L}\p{N}]/u.test(chars[end] ?? "")
       ) {
-        if (typeof value !== "string") {
-          longerWord = true;
-        }
         return undefined;
       }
       if (!fallback) {
@@ -201,7 +231,7 @@ function remainingStreamText(
     if (!match) {
       if (
         fallback &&
-        !longerWord &&
+        !interior &&
         (block.delivery?.status === "rejected" || block.approvedText === "")
       ) {
         limitToMatched = true;
@@ -215,53 +245,22 @@ function remainingStreamText(
     }
     if (replyPartOutcome(block.delivery, target)) {
       chars.fill("", offset, end);
-    } else if (end > offset && approved !== undefined) {
-      let begin = offset;
-      if (
-        block.delivery?.status === "pending" &&
-        block.delivery.captionRemainder === approved &&
-        rewritten &&
-        typeof source === "string" &&
-        source.replace(/\s+/gu, "").endsWith(rewritten) &&
-        end - offset === Array.from(source.replace(/\s+/gu, "")).length
-      ) {
-        begin = end - Array.from(rewritten).length;
-        chars.fill("", offset, begin);
-      }
-      if (begin === offset || chars.slice(begin, end).join("").trim() !== approved) {
-        chars[begin] = (chars[begin]?.match(/^\s*/u)?.[0] ?? "") + approved;
-        chars.fill("", begin + 1, end);
-      }
+    } else if (
+      end > offset &&
+      approved !== undefined &&
+      !(typeof source === "string" && retainPending(offset, end, source, block.delivery))
+    ) {
+      chars[offset] = (chars[offset]?.match(/^\s*/u)?.[0] ?? "") + approved;
+      chars.fill("", offset + 1, end);
     }
     offset = end;
   }
-  const missing = spans.map(({ from, end, text, remainder, ranges }) => {
-    if (ranges && remainder !== undefined) {
-      const source = text.match(/\S/gu) ?? [];
-      if (
-        ranges.flatMap(([lo, hi]) => source.slice(lo, hi)).join("") ===
-        remainder.replace(/\s+/gu, "")
-      ) {
-        return ranges
-          .flatMap(([lo, hi]) => chars.slice(from + lo, from + hi))
-          .join("")
-          .trim();
-      }
-    }
-    if (remainder !== undefined) {
-      const at = text.lastIndexOf(remainder);
-      if (at < 0 || (!text.endsWith(remainder) && text.indexOf(remainder) !== at)) {
-        return remainder;
-      }
-      const count = (value: string) => Array.from(value.replace(/\s+/gu, "")).length;
-      const begin = from + count(text.slice(0, at));
-      return chars
-        .slice(begin, begin + count(remainder))
-        .join("")
-        .trim();
+  const missing = spans.map(({ from, end, text, remainder, delivery }) => {
+    if (remainder !== undefined && !retainPending(from, end, text, delivery)) {
+      return remainder;
     }
     return chars
-      .slice(from, limitToMatched ? offset : end)
+      .slice(from, limitToMatched && remainder === undefined ? offset : end)
       .join("")
       .trim();
   });

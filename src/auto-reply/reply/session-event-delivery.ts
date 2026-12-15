@@ -142,10 +142,10 @@ async function prepareSessionEventDelivery(
       record = undefined;
       return undefined;
     };
-    const onFinalDelivery = retained ? report : params.onFinalDelivery;
+    const observer = () => (record ? report : params.onFinalDelivery);
     if (params.replyKind !== "final") {
       record = retained?.record(payload, params.replyKind);
-      result = await routeReply({ ...params, ...destination, onFinalDelivery });
+      result = await routeReply({ ...params, ...destination, onFinalDelivery: observer() });
     } else {
       const { createStructuredOutboundPayloadPlan, resolveOutboundPayloadMirrorText } =
         await import("../../infra/outbound/payloads.js");
@@ -158,7 +158,12 @@ async function prepareSessionEventDelivery(
         "final",
         resolveOutboundPayloadMirrorText(plan.payload),
       );
-      result = await routePreparedReply({ ...delivery, ...destination, plan, onFinalDelivery });
+      result = await routePreparedReply({
+        ...delivery,
+        ...destination,
+        plan,
+        onFinalDelivery: observer(),
+      });
     }
     if (result.suppressed) {
       record?.({ status: "rejected" });
