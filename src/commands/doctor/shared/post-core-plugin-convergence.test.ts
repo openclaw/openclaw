@@ -434,7 +434,9 @@ describe("runPostCorePluginConvergence", () => {
 
     const result = await converge(configured("fresh", "existing"), {
       configPersistence: "caller",
-      baselineInstallRecords: { existing: records.existing },
+      baselineInstallRecords: Object.fromEntries(
+        Object.entries(records).filter(([pluginId]) => pluginId === "existing"),
+      ),
       env: {
         OPENCLAW_STATE_DIR: stateDir,
         ...bundledEnv(tempDirs.make("openclaw-post-core-bundled-")),
