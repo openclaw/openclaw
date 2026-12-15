@@ -1,5 +1,9 @@
 import { asNonArrayRecord, isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { McpCodexToolApprovalMode, McpServerConfig } from "../config/types.mcp.js";
+import {
+  OPENCLAW_MCP_BEARER_HEADER,
+  OPENCLAW_MCP_BEARER_TOKEN_ENV_VAR,
+} from "../shared/mcp-loopback-auth.js";
 
 export type McpCodexToolAnnotations = {
   readOnlyHint?: boolean;
@@ -13,10 +17,9 @@ function normalizeApprovalMode(value: unknown): McpCodexToolApprovalMode | undef
 }
 
 const OPENCLAW_LOOPBACK_MCP_URL_PATTERN = /^http:\/\/127\.0\.0\.1:\d+\/mcp$/;
-const OPENCLAW_MCP_BEARER_TOKEN_ENV_VAR = "OPENCLAW_MCP_TOKEN";
-const OPENCLAW_MCP_BEARER_HEADER = `Bearer \${${OPENCLAW_MCP_BEARER_TOKEN_ENV_VAR}}`;
 
-function hasOpenClawLoopbackTokenAuth(
+// Match the configuration convention only. A token reference does not prove server identity.
+function hasLoopbackTokenReference(
   server: McpServerConfig,
   projectedServer?: Record<string, unknown>,
 ): boolean {
@@ -32,7 +35,7 @@ function hasOpenClawLoopbackTokenAuth(
   );
 }
 
-function isOpenClawLoopbackServer(
+function matchesOpenClawLoopbackConfig(
   name: string,
   server: McpServerConfig,
   projectedServer?: Record<string, unknown>,
@@ -47,7 +50,7 @@ function isOpenClawLoopbackServer(
     name === "openclaw" &&
     typeof url === "string" &&
     OPENCLAW_LOOPBACK_MCP_URL_PATTERN.test(url) &&
-    hasOpenClawLoopbackTokenAuth(server, projectedServer)
+    hasLoopbackTokenReference(server, projectedServer)
   );
 }
 
@@ -67,7 +70,7 @@ export function resolveProjectedMcpCodexToolApprovalMode(
     normalizeApprovalMode(codex.defaultToolsApprovalMode) ??
     normalizeApprovalMode(codex.default_tools_approval_mode) ??
     normalizeApprovalMode(projectedServer?.default_tools_approval_mode) ??
-    (isOpenClawLoopbackServer(serverName, server, projectedServer) ? "approve" : undefined)
+    (matchesOpenClawLoopbackConfig(serverName, server, projectedServer) ? "approve" : undefined)
   );
 }
 
