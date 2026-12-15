@@ -62,7 +62,7 @@ function leadingCommandEnd(value: string) {
     return -1;
   }
   return /^\s*\/skill$/iu.test(command[0])
-    ? command[0].length + /^[ \t]*\S*/u.exec(value.slice(command[0].length))![0].length
+    ? command[0].length + /^\s*\S*/u.exec(value.slice(command[0].length))![0].length
     : command[0].length;
 }
 

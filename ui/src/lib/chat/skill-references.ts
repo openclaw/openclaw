@@ -31,9 +31,9 @@ function slashLookup(name: string) {
 }
 
 /** A draft or message invokes a skill only from its first token, mirroring the
- * gateway: `/name` matches a skill command name or alias exactly (ignoring case),
- * and the reserved `/skill <name>` form uses dash-normalized lookup. Built-in and
- * plugin commands, unknown names and paths never resolve. */
+ * gateway: `/name` matches a skill command name exactly (ignoring case), and
+ * the reserved `/skill <name>` form uses dash-normalized lookup. Aliases,
+ * built-in and plugin commands, unknown names and paths never resolve. */
 export function readLeadingSkillCommand(
   value: string,
   commands: readonly SlashCommandDef[] = SLASH_COMMANDS,
@@ -53,11 +53,8 @@ export function readLeadingSkillCommand(
     }
     const name = argument[1]!;
     const lookup = slashLookup(name);
-    const command = skills.find(
-      (item) =>
-        slashLookup(item.name) === lookup ||
-        item.aliases?.some((alias) => slashLookup(alias) === lookup),
-    );
+    // The gateway's reserved form matches command names (dash-normalized) only.
+    const command = skills.find((item) => slashLookup(item.name) === lookup);
     const start = argumentStart + argument[0].length - name.length;
     return command
       ? {
@@ -70,11 +67,8 @@ export function readLeadingSkillCommand(
       : undefined;
   }
   const lookup = token.toLowerCase();
-  const command = skills.find(
-    (item) =>
-      item.name.toLowerCase() === lookup ||
-      item.aliases?.some((alias) => alias.toLowerCase() === lookup),
-  );
+  // The gateway's generic form matches command names only, never aliases.
+  const command = skills.find((item) => item.name.toLowerCase() === lookup);
   return command
     ? {
         start: invocation,
@@ -86,12 +80,39 @@ export function readLeadingSkillCommand(
     : undefined;
 }
 
+function readLeadingRegisteredCommand(
+  value: string,
+  commands: readonly SlashCommandDef[],
+): ComposerSkillReference | undefined {
+  const match = LEADING_SKILL_COMMAND_TOKEN.exec(value);
+  if (!match) {
+    return undefined;
+  }
+  const token = match[1]!;
+  const lookup = token.toLowerCase();
+  if (lookup === "skill") {
+    return undefined;
+  }
+  const command = commands.find(
+    (item) =>
+      item.source !== "skill" &&
+      (item.name.toLowerCase() === lookup ||
+        item.aliases?.some((alias) => alias.toLowerCase() === lookup)),
+  );
+  if (!command) {
+    return undefined;
+  }
+  const end = match[0].length;
+  const start = end - token.length - 1;
+  return { start, end, name: command.name, label: value.slice(start, end), invocation: start };
+}
+
 function isEditing(reference: ComposerSkillReference, editingAt?: number) {
   return editingAt !== undefined && reference.start < editingAt && editingAt <= reference.end;
 }
 
 /** Presentation only: the canonical $command or /command remains the draft and
- * wire format. A slash-command draft can show only its leading skill invocation
+ * wire format. A slash-command draft can show only its leading command invocation
  * (the gateway does not expand `$` references in command arguments). Unknown
  * names, paths, shell variables, escaped dollars and code stay ordinary text. */
 export function readComposerSkillReferences(
@@ -100,7 +121,8 @@ export function readComposerSkillReferences(
   commands: readonly SlashCommandDef[] = SLASH_COMMANDS,
 ): ComposerSkillReference[] {
   if (leadingSlash.test(value)) {
-    const reference = readLeadingSkillCommand(value, commands);
+    const reference =
+      readLeadingSkillCommand(value, commands) ?? readLeadingRegisteredCommand(value, commands);
     if (!reference || isEditing(reference, editingAt)) {
       return [];
     }

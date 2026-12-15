@@ -680,6 +680,8 @@ describe("transcript skill references", () => {
       skillDisplayName: "Review PR",
     },
     { key: "new", name: "new", description: "New session", source: "native" },
+    { key: "status", name: "status", description: "Show status", source: "native" },
+    { key: "loop", name: "loop", description: "Run a loop", source: "native" },
   ];
   const renderUser = (input: string) =>
     render(input, { skillReferences: transcriptSkillReferences(input, skillCommands) });
@@ -706,7 +708,6 @@ describe("transcript skill references", () => {
     "and/or",
     "https://x/y",
     "/unknown",
-    "/new",
     "$100",
     "$HOME",
     "\\$review-pr",
@@ -723,6 +724,14 @@ describe("transcript skill references", () => {
   ])("keeps %j literal apart from the leading invocation", (input) => {
     const expected = input.startsWith("/review-pr ") ? [["Review PR", "/review-pr"]] : [];
     expect(pills(input)).toEqual(expected);
+  });
+
+  it.each([
+    ["/status", "/status"],
+    ["/loop debug and fix all", "/loop"],
+  ])("renders the command token without changing the sent text in %j", (input, token) => {
+    expect(pills(input)).toEqual([[token, token]]);
+    expect(renderUser(input).textContent?.trimEnd()).toBe(input);
   });
 
   it("never renders skill pills without the user's skill catalog", () => {
