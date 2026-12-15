@@ -213,6 +213,63 @@ it("delivers a routeless named-session alert to its creating conversation", asyn
   });
 });
 
+it.each(["send off", "unavailable channel"] as const)(
+  "posts a bound sign-in notice locally without an external send: %s",
+  async (scenario) => {
+    await withOwnerConversation(async ({ cfg, transcript }) => {
+      await replaceSessionEntry(
+        { agentId: "main", sessionKey, storePath: cfg.session.store },
+        {
+          sessionId: "owner-session",
+          updatedAt: 2,
+          sendPolicy: scenario === "send off" ? "deny" : undefined,
+          delivery: normalizeSessionDeliveryState({
+            context: {
+              channel: scenario === "send off" ? "telegram" : "no-such-channel",
+              to: "12345",
+            },
+          }),
+        },
+      );
+      const registry = captureActivePluginRegistrySnapshot();
+      try {
+        const sendText = vi.fn(async () => ({ channel: "telegram", messageId: "unexpected" }));
+        installCompletionChannel("telegram", { deliveryMode: "direct", sendText });
+        const onDeliverySettled = vi.fn<FailureAlert["onDeliverySettled"]>(async () => {});
+        await sendGatewayCronFailureAlert({
+          job: {
+            ...cronNotificationJob(
+              makeCronJob({
+                id: "watcher",
+                agentId: "main",
+                sessionTarget: "isolated",
+                delivery: { mode: "none" },
+              }),
+            ),
+            noticeSessionKey: sessionKey,
+          },
+          routing: {},
+          payload: { text: "Sign in again. Check what changed." },
+          channel: "last",
+          mode: "announce",
+          onDeliverySettled,
+          deps: createCliDeps(),
+          logger: createNoopLogger(),
+          resolveCronAgent: () => ({ agentId: "main", cfg }),
+        });
+        expect(sendText).not.toHaveBeenCalled();
+        expect(await transcript()).toContain("Sign in again. Check what changed.");
+        expect(onDeliverySettled).toHaveBeenCalledExactlyOnceWith({
+          status: "delivered",
+          delivered: true,
+        });
+      } finally {
+        restoreActivePluginRegistrySnapshot(registry);
+      }
+    });
+  },
+);
+
 it.each(["sent", "refused"] as const)(
   "settles the isolated failure alert from its owner's native send (%s)",
   async (outcome) => {

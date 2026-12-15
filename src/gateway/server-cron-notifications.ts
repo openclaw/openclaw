@@ -502,6 +502,48 @@ async function sendGatewayCronFailureAlertUnderAdmission(
             boundConversationKey: session.conversationKey,
           },
         );
+        const idempotencyKey = `cron-failure-alert:${params.job.id}:${params.job.state.lastFailureNotificationId ?? params.runAtMs}`;
+        if (conversationKey && conversationKey === params.job.noticeSessionKey) {
+          if (
+            (parseAgentSessionKey(conversationKey)?.agentId ?? agentId) !== agentId ||
+            (!resolved.ok && resolved.sourceConversationUnavailable)
+          ) {
+            throw new Error("The automation notice conversation is unavailable.");
+          }
+          const { captureSessionGeneration, postSessionNotice } =
+            await import("../sessions/session-notice.js");
+          const generation = await captureSessionGeneration({
+            config: runtimeConfig,
+            agentId,
+            sessionKey: conversationKey,
+          });
+          if (!generation) {
+            throw new Error("The automation notice conversation is unavailable.");
+          }
+          abortController.signal.throwIfAborted();
+          onDeliveryState("unknown");
+          const notice = await postSessionNotice({
+            config: runtimeConfig,
+            pluginId: "cron",
+            generation,
+            notice: {
+              type: "system-notice",
+              text: payload.text,
+              data: {},
+              presentation: payload.presentation,
+            },
+            idempotencyKey,
+            deliver: resolved.ok ? {} : undefined,
+          });
+          if (notice.status === "skipped") {
+            onDeliveryState("not-delivered");
+            throw new Error("The automation notice conversation changed.");
+          }
+          if (notice.status === "failed") {
+            throw new Error(`${notice.stage}: ${notice.error}`);
+          }
+          return { status: "sent" as const };
+        }
         if (!resolved.ok) {
           if (
             !conversationKey ||
@@ -516,7 +558,7 @@ async function sendGatewayCronFailureAlertUnderAdmission(
             agentId,
             jobId: params.job.id,
             runStartedAt: params.runAtMs ?? params.job.state.lastRunAtMs ?? Date.now(),
-            idempotencyKey: `cron-failure-alert:${params.job.id}:${params.job.state.lastFailureNotificationId ?? params.runAtMs}`,
+            idempotencyKey,
             conversation: { sessionKey: conversationKey },
             payloads: [payload],
             signal: abortController.signal,
