@@ -64,13 +64,18 @@ it("keeps a persisted current user replayable after notice hydration", async () 
       content: "Fixture prompt",
       timestamp: 1,
     });
-    const notify = await createSpeedFallbackNotifier({
+    const notify = createSpeedFallbackNotifier({
       scope,
       provider: "openai",
       model: "fixture",
       assertCurrent() {},
       notify() {},
     });
+    expect(
+      (await loadTranscriptEvents(scope))
+        .map(asOptionalRecord)
+        .filter((event) => event?.customType === "openclaw.speed-fallback"),
+    ).toEqual([]);
     await manager.reloadPersistedTranscriptAsync();
     expect(manager.resolveCurrentTurnEntryId()).toBe(userId);
     const bounded = await SessionManager.openBoundedAsync(scope, { maxBytes: 4096, maxEvents: 10 });
@@ -111,7 +116,7 @@ it("shows the final downgrade once across turns and database reopen, then resets
     const assertCurrent = vi.fn();
     const prepare = (model = "speed-fixture") =>
       createSpeedFallbackNotifier({ scope, provider: "openai", model, assertCurrent, notify });
-    const initial = await prepare();
+    const initial = prepare();
     const fallback = {
       provider: "openai",
       model: "speed-fixture",
@@ -120,41 +125,31 @@ it("shows the final downgrade once across turns and database reopen, then resets
       reason: "The provider rejected priority.",
     } as const;
     await initial(fallback);
-    await (
-      await prepare()
-    )(fallback);
+    await prepare()(fallback);
     await closeOpenClawAgentDatabaseByPathAsync(scope.storePath);
-    await (
-      await prepare()
-    )(fallback);
+    await prepare()(fallback);
     expect(notify.mock.calls).toEqual([
       ["Ultrafast and Fast aren't available for speed-fixture; using Standard."],
     ]);
 
-    await prepare("another-model");
-    await (
-      await prepare()
-    )(fallback);
-    expect(notify).toHaveBeenCalledTimes(2);
+    await prepare("another-model")({ ...fallback, model: "another-model" });
+    await prepare()(fallback);
+    expect(notify).toHaveBeenCalledTimes(3);
     const events = (await loadTranscriptEvents(scope))
       .map(asOptionalRecord)
       .filter((event) => event?.customType === "openclaw.speed-fallback");
-    expect(events.filter((event) => event?.display === true)).toHaveLength(2);
+    expect(events.filter((event) => event?.display === true)).toHaveLength(3);
     expect(events.every((event) => event?.excludeFromContext === true)).toBe(true);
     expect(
       await SessionManager.readSessionContextAsync(scope, (messages) => Array.from(messages)),
     ).toEqual([]);
-    await (
-      await prepare()
-    )({ ...fallback, provider: "native-provider", model: "native-model" });
-    await (
-      await prepare()
-    )({ ...fallback, provider: "native-provider", model: "native-model" });
-    expect(notify).toHaveBeenCalledTimes(3);
+    await prepare()({ ...fallback, provider: "native-provider", model: "native-model" });
+    await prepare()({ ...fallback, provider: "native-provider", model: "native-model" });
+    expect(notify).toHaveBeenCalledTimes(4);
   });
 });
 
-it("refuses notice writes after the admitted session owner changes", async () => {
+it("does not fail the reply when a notice write is refused after the admitted session owner changes", async () => {
   await withOpenClawTestState({ scenario: "minimal" }, async () => {
     setRuntimeConfigSnapshot({});
     const scope = {
@@ -172,7 +167,7 @@ it("refuses notice writes after the admitted session owner changes", async () =>
       throw new Error("Missing fixture session");
     }
     const notify = vi.fn();
-    const fallback = await createSpeedFallbackNotifier({
+    const fallback = createSpeedFallbackNotifier({
       scope: {
         ...scope,
         expectedOwner: {
@@ -194,8 +189,13 @@ it("refuses notice writes after the admitted session owner changes", async () =>
         selected: "standard",
         reason: "Catalog",
       }),
-    ).rejects.toThrow("Speed fallback notice could not be recorded.");
-    expect(notify).not.toHaveBeenCalled();
+    ).resolves.toBeUndefined();
+    expect(notify).toHaveBeenCalledOnce();
+    expect(
+      (await loadTranscriptEvents(scope))
+        .map(asOptionalRecord)
+        .filter((event) => event?.customType === "openclaw.speed-fallback"),
+    ).toEqual([]);
   });
 });
 
@@ -228,15 +228,9 @@ it("can report a further downgrade but never repeats a higher tier notice on lat
       selected: "fast",
       reason: "Catalog",
     } as const;
-    await (
-      await prepare()
-    )(fallback);
-    await (
-      await prepare()
-    )({ ...fallback, selected: "standard" });
-    await (
-      await prepare()
-    )(fallback);
+    await prepare()(fallback);
+    await prepare()({ ...fallback, selected: "standard" });
+    await prepare()(fallback);
     expect(notify.mock.calls.map(([text]) => text)).toEqual([
       "Ultrafast isn't available for fixture; using Fast.",
       "Ultrafast and Fast aren't available for fixture; using Standard.",

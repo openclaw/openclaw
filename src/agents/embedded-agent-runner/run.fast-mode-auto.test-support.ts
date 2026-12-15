@@ -111,38 +111,46 @@ describe("runEmbeddedAgent fast auto progress", () => {
     expect(mockedRunEmbeddedAttempt.mock.calls[0]?.[0].fastMode).toBe("ultrafast");
   });
 
-  it("delivers a speed fallback once through the real run event and channel callbacks", async () => {
-    const onToolResult = vi.fn();
-    const agentEvents = vi.fn();
-    mockedRunEmbeddedAttempt.mockImplementationOnce(async (input) => {
-      const fallback = {
-        provider: "openai",
-        model: "speed-fixture",
-        requested: "ultrafast",
-        selected: "standard",
-        reason: "The provider rejected both faster tiers.",
-      } as const;
-      await input.onSpeedFallback?.(fallback);
-      await input.onSpeedFallback?.(fallback);
-      return makeAttemptResult();
-    });
-    await runEmbeddedAgent({
-      ...createOverflowRunParams(state),
-      fastMode: "ultrafast",
-      onToolResult,
-      onAgentEvent: agentEvents,
-    });
-    const text = "Ultrafast and Fast aren't available for speed-fixture; using Standard.";
-    expect(onToolResult).toHaveBeenCalledExactlyOnceWith({ text, isFallbackNotice: true });
-    expect(agentEvents.mock.calls.filter(([event]) => event.data.title === "Speed")).toEqual([
-      [
-        expect.objectContaining({
-          stream: "item",
-          data: expect.objectContaining({ title: "Speed", summary: text }),
-        }),
-      ],
-    ]);
-  });
+  it.each([undefined, "cron"] as const)(
+    "returns a speed fallback as a normal reply with verbose off (trigger=%s)",
+    async (trigger) => {
+      const onToolResult = vi.fn();
+      const agentEvents = vi.fn();
+      mockedRunEmbeddedAttempt.mockImplementationOnce(async (input) => {
+        const fallback = {
+          provider: "openai",
+          model: "speed-fixture",
+          requested: "ultrafast",
+          selected: "standard",
+          reason: "The provider rejected both faster tiers.",
+        } as const;
+        await input.onSpeedFallback?.(fallback);
+        await input.onSpeedFallback?.(fallback);
+        return makeAttemptResult();
+      });
+      const result = await runEmbeddedAgent({
+        ...createOverflowRunParams(state),
+        fastMode: "ultrafast",
+        onToolResult,
+        onAgentEvent: agentEvents,
+        trigger,
+        verboseLevel: "off",
+      });
+      const text = "Ultrafast and Fast aren't available for speed-fixture; using Standard.";
+      expect(onToolResult).not.toHaveBeenCalled();
+      expect(result.payloads?.filter((payload) => payload.isFallbackNotice)).toEqual([
+        { text, isFallbackNotice: true },
+      ]);
+      expect(agentEvents.mock.calls.filter(([event]) => event.data.title === "Speed")).toEqual([
+        [
+          expect.objectContaining({
+            stream: "item",
+            data: expect.objectContaining({ title: "Speed", summary: text }),
+          }),
+        ],
+      ]);
+    },
+  );
 
   it.each([
     [undefined, 23],

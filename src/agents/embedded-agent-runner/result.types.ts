@@ -226,6 +226,7 @@ export type EmbeddedAgentRunPayload = {
   isError?: boolean;
   failure?: ReplyPayload["failure"];
   isStatusNotice?: boolean;
+  isFallbackNotice?: boolean;
   isReasoning?: boolean;
   isCommentary?: boolean;
   audioAsVoice?: boolean;

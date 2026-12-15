@@ -482,6 +482,9 @@ credentials and request content. Bundled native runtimes share the resolver and
 bounded retry helper through their existing packaged-private
 `openclaw/plugin-sdk/agent-harness-attempt-runtime` capability, without adding
 public SDK exports.
+The host returns notices as normal fallback reply payloads, independent of tool
+verbosity, including cron delivery. It consults durable notice state only after
+an actual fallback; recording a notice is best effort and cannot fail inference.
 Responses transport tier observations feed this same notice owner; host recovery
 does not restart a tier ladder already handled by the transport.
 

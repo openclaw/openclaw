@@ -11,7 +11,7 @@ import {
 
 const log = createSubsystemLogger("speed-fallback");
 
-export async function createSpeedFallbackNotifier(params: {
+export function createSpeedFallbackNotifier(params: {
   scope?: SessionTranscriptWriteScope;
   provider: string;
   model: string;
@@ -19,9 +19,8 @@ export async function createSpeedFallbackNotifier(params: {
   notify: (text: string) => void | Promise<void>;
 }) {
   const { scope, assertCurrent } = params;
-  const selectionKey = JSON.stringify([params.provider, params.model]);
   let last: SpeedFallback | undefined;
-  const append = async (fallback?: SpeedFallback): Promise<boolean> => {
+  const append = async (fallback: SpeedFallback): Promise<boolean> => {
     if (!scope) {
       if (
         last?.requested === fallback?.requested &&
@@ -32,7 +31,7 @@ export async function createSpeedFallbackNotifier(params: {
         return false;
       }
       last = fallback;
-      return fallback !== undefined;
+      return true;
     }
     return withSessionTranscriptWriteAssertion(scope, assertCurrent, async () => {
       const { appendSessionTranscriptReport, publishTranscriptUpdate } =
@@ -43,16 +42,16 @@ export async function createSpeedFallbackNotifier(params: {
         customTypes: [SPEED_FALLBACK_CUSTOM_TYPE],
         selectReport: (latest) => {
           const details = asOptionalRecord(latest?.details);
+          const selectionKey = JSON.stringify([fallback.provider, fallback.model]);
           const sameModel = details?.selectionKey === selectionKey;
           if (
             sameModel &&
-            (!fallback ||
-              (details.provider === fallback.provider &&
-                details.model === fallback.model &&
-                details.requested === fallback.requested &&
-                typeof details.selected === "string" &&
-                REQUEST_SPEEDS.findIndex((speed) => speed === details.selected) >=
-                  REQUEST_SPEEDS.indexOf(fallback.selected)))
+            details.provider === fallback.provider &&
+            details.model === fallback.model &&
+            details.requested === fallback.requested &&
+            typeof details.selected === "string" &&
+            REQUEST_SPEEDS.findIndex((speed) => speed === details.selected) >=
+              REQUEST_SPEEDS.indexOf(fallback.selected)
           ) {
             changed = false;
             return undefined;
@@ -60,11 +59,11 @@ export async function createSpeedFallbackNotifier(params: {
           changed = true;
           return {
             customType: SPEED_FALLBACK_CUSTOM_TYPE,
-            display: fallback !== undefined,
+            display: true,
             excludeFromContext: true,
-            content: fallback ? formatSpeedFallbackNotice(fallback) : "",
+            content: formatSpeedFallbackNotice(fallback),
             details: {
-              ...(fallback ?? { provider: params.provider, model: params.model }),
+              ...fallback,
               selectionKey,
             },
           };
@@ -73,17 +72,22 @@ export async function createSpeedFallbackNotifier(params: {
       if (!result.ok) {
         throw new Error("Speed fallback notice could not be recorded.");
       }
-      if (changed && fallback) {
+      if (changed) {
         await publishTranscriptUpdate(scope);
       }
-      return changed && fallback !== undefined;
+      return changed;
     });
   };
-  await append();
   return async (fallback: SpeedFallback) => {
     assertCurrent();
     log.warn(formatSpeedFallbackNotice(fallback), { reason: fallback.reason });
-    if (await append(fallback)) {
+    let changed = true;
+    try {
+      changed = await append(fallback);
+    } catch {
+      log.warn("Speed fallback notice could not be recorded; continuing the reply.");
+    }
+    if (changed) {
       assertCurrent();
       await params.notify(formatSpeedFallbackNotice(fallback));
     }

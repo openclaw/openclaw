@@ -40,7 +40,6 @@ export {
   resolveRequestSpeed,
   resolveSupportedRequestSpeeds,
   isUnsupportedRequestSpeed,
-  type SpeedFallback,
 } from "../shared/speed-fallback.js";
 
 export function createAgentHarnessAttemptCancellation(params: {

@@ -48,6 +48,7 @@ export type CompactionAccountingFact = Readonly<
 >;
 
 export type RunEmbeddedAgentInternalParams = RunEmbeddedAgentParams & {
+  speedFallbackNotices?: string[];
   releaseUnstartedProbe?: () => void;
   beforeRecoveryCompaction?: (context: {
     sessionId: string;

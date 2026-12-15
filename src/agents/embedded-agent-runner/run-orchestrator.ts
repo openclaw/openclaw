@@ -1,4 +1,5 @@
 import { AsyncLocalStorage } from "node:async_hooks";
+import { markReplyPayloadForSourceSuppressionDelivery } from "../../auto-reply/reply-payload.js";
 import {
   createAgentLifecycleTerminalBackstop,
   resolveAgentLifecycleTerminalMetadata,
@@ -161,6 +162,7 @@ async function runEmbeddedAgentForSession(
     queuedLifecycleGeneration,
   } = prepared;
   const callerAbortSignal = paramsBase.abortSignal;
+  const speedFallbackNotices: string[] = [];
   let sessionAdmission = prepared.sessionAdmission;
   let lifecycleGeneration = paramsBase.lifecycleGeneration!;
   let params: RunEmbeddedAgentParamsWithSessionFile = withExecutionPhaseDiagnostics({
@@ -516,6 +518,7 @@ async function runEmbeddedAgentForSession(
                 },
                 runParams: {
                   ...params,
+                  speedFallbackNotices,
                   runCleanupSettlement: generationCleanupSettlement.promise,
                   assistantErrorTranscript,
                   deferTerminalLifecycle: true,
@@ -677,6 +680,14 @@ async function runEmbeddedAgentForSession(
           }
         }
         refresh.mergeTerminalReceipt(result);
+        if (speedFallbackNotices.length) {
+          result.payloads = [
+            ...speedFallbackNotices.map((text) =>
+              markReplyPayloadForSourceSuppressionDelivery({ text, isFallbackNotice: true }),
+            ),
+            ...(result.payloads ?? []),
+          ];
+        }
         if (
           result.meta.executionTrace?.runner !== "cli" &&
           params.isFinalFallbackAttempt === undefined

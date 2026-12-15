@@ -13,7 +13,6 @@ import type {
   OAuthLoginCallbacks,
 } from "../llm/utils/oauth/types.js";
 import type { ProviderFastModePolicyContext } from "../plugin-sdk/provider-model-types.js";
-import type { RequestSpeed } from "../shared/speed-fallback.js";
 import type { PluginTextTransforms } from "./cli-backend.types.js";
 import type {
   ProviderAuthMethod,
@@ -100,7 +99,7 @@ import type {
 export type ProviderPlugin = ProviderModelProfilePolicy & {
   resolveSupportedSpeeds?: (
     ctx: ProviderFastModePolicyContext,
-  ) => readonly RequestSpeed[] | undefined;
+  ) => readonly ("ultrafast" | "fast" | "standard")[] | undefined;
   id: string;
   pluginId?: string;
   pluginRoot?: string;

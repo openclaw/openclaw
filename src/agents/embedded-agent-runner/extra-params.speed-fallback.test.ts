@@ -328,6 +328,34 @@ describe("provider-agnostic speed fallback through registered stream policy", ()
     });
   });
 
+  it.each(["status", "statusCode"] as const)(
+    "preserves thrown %s and Retry-After without retrying unrelated errors",
+    async (statusField) => {
+      const error = Object.assign(new Error("Provider rate limit"), {
+        [statusField]: 429,
+        headers: new Headers({ "retry-after": "7" }),
+        code: "rate_limit_error",
+      });
+      const result = await run({ model: model("openai"), mode: true, thrownError: error });
+      expect(result.requests).toHaveLength(1);
+      expect(result.message).toMatchObject({
+        errorCode: "rate_limit_error",
+        errorMessage: "429: Provider rate limit; Retry-After: 7 seconds",
+        retryAfterMs: 7000,
+      });
+    },
+  );
+
+  it.each([false, true, "ultrafast"] as const)(
+    "leaves Bedrock wire behavior unchanged for speed %s",
+    async (mode) => {
+      const result = await run({ model: model("amazon-bedrock"), mode });
+      expect(result.requests).toHaveLength(1);
+      expect(result.requests[0]).not.toHaveProperty("serviceTier");
+      expect(result.notices).toEqual([]);
+    },
+  );
+
   it("does not send a request after cancellation", async () => {
     const controller = new AbortController();
     controller.abort();
@@ -347,13 +375,17 @@ describe("provider-agnostic speed fallback through registered stream policy", ()
   });
 
   it("does not retry existing wrapper-only plugins that never opted into speed control", async () => {
+    const wrapStreamFn = vi.fn(
+      (ctx: Parameters<NonNullable<ProviderPlugin["wrapStreamFn"]>>[0]) => ctx.streamFn,
+    );
     const result = await run({
       model: model("openai"),
       mode: true,
-      plugin: { id: "openai", label: "Fixture", auth: [], wrapStreamFn: (ctx) => ctx.streamFn },
+      plugin: { id: "openai", label: "Fixture", auth: [], wrapStreamFn },
       failures: ["400 service_tier priority is unsupported"],
     });
     expect(result.requests).toHaveLength(1);
+    expect(wrapStreamFn).toHaveBeenCalledOnce();
     expect(result.notices).toEqual([]);
     expect(result.message.errorMessage).toBe("400 service_tier priority is unsupported");
   });
@@ -436,30 +468,6 @@ describe("provider-agnostic speed fallback through registered stream policy", ()
     });
     expect(result.requests.map((request) => request.service_tier)).toEqual(["flex"]);
     expect(result.notices).toEqual([]);
-  });
-
-  it("uses Bedrock priority, then Standard when its route rejects priority", async () => {
-    const result = await run({
-      model: model("amazon-bedrock"),
-      mode: "ultrafast",
-      failures: ["400 serviceTier priority is not supported"],
-    });
-    expect(result.requests.map((request) => request.serviceTier)).toEqual([
-      { type: "priority" },
-      { type: "default" },
-    ]);
-    expect(result.notices).toEqual([
-      expect.objectContaining({ requested: "ultrafast", selected: "standard" }),
-    ]);
-  });
-
-  it("skips Bedrock priority on a known Standard-only model", async () => {
-    const result = await run({
-      model: { ...model("amazon-bedrock"), id: "global.anthropic.claude-opus-5" },
-      mode: "ultrafast",
-    });
-    expect(result.requests.map((request) => request.serviceTier)).toEqual([{ type: "default" }]);
-    expect(result.notices).toEqual([expect.objectContaining({ selected: "standard" })]);
   });
 
   it("reports a real Anthropic HTTP speed rejection without a third request", async () => {

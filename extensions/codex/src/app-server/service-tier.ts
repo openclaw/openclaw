@@ -3,7 +3,6 @@ import {
   resolveSupportedRequestSpeeds,
   isUnsupportedRequestSpeed,
   runWithSpeedFallback,
-  type SpeedFallback,
 } from "openclaw/plugin-sdk/agent-harness-attempt-runtime";
 import { embeddedAgentLog } from "openclaw/plugin-sdk/agent-harness-runtime";
 import type { CodexAppServerClient } from "./client.js";
@@ -87,7 +86,7 @@ export async function requestCodexWithSpeedFallback<T>(params: {
   provider: string;
   model: string;
   signal: AbortSignal;
-  onFallback?: (fallback: SpeedFallback) => void | Promise<void>;
+  onFallback?: Parameters<typeof runWithSpeedFallback>[0]["onFallback"];
   request: (tier: "ultrafast" | "priority" | null) => Promise<T>;
 }): Promise<T> {
   const initial =

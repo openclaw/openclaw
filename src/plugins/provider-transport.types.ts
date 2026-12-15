@@ -2,7 +2,6 @@ import type { StreamFn } from "../../packages/agent-core/src/types.js";
 import type { ProviderLocalServiceReconcileContext } from "../agents/provider-local-service-reconcile.js";
 import type { ModelCallUrgency } from "../agents/run-trigger.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import type { SpeedFallback } from "../shared/speed-fallback.js";
 import type { ProviderRuntimeModel } from "./provider-runtime-model.types.js";
 import type {
   ProviderNormalizeResolvedModelContext,
@@ -17,7 +16,13 @@ export type ProviderCreateStreamFnContext = ProviderNormalizeResolvedModelContex
 };
 
 export type ProviderWrapStreamFnContext = ProviderPrepareExtraParamsContext & {
-  onSpeedFallback?: (fallback: SpeedFallback) => void;
+  onSpeedFallback?: (fallback: {
+    provider: string;
+    model: string;
+    requested: "ultrafast" | "fast" | "standard";
+    selected: "ultrafast" | "fast" | "standard";
+    reason: string;
+  }) => void;
   modelParams?: Record<string, unknown>;
   fallbackActive?: boolean;
   modelCallUrgency?: ModelCallUrgency;

@@ -763,7 +763,7 @@ export async function prepareAndDispatchEmbeddedRunAttempt(
   sourceTurn.copyChannelSourceTurnContext(attemptParams, params);
   let rawAttempt: EmbeddedRunAttemptResult;
   try {
-    attemptParams.onSpeedFallback = await createSpeedFallbackNotifier({
+    attemptParams.onSpeedFallback = createSpeedFallbackNotifier({
       provider,
       model: modelId,
       scope:
@@ -780,17 +780,14 @@ export async function prepareAndDispatchEmbeddedRunAttempt(
           : undefined,
       assertCurrent: assertActiveRun,
       notify: async (text) => {
-        const results = await Promise.allSettled([
-          Promise.resolve().then(() =>
-            params.onAgentEvent?.({
-              stream: "item",
-              data: { kind: "status", title: "Speed", phase: "update", summary: text },
-              ...(resolvedSessionKey ? { sessionKey: resolvedSessionKey } : {}),
-            }),
-          ),
-          Promise.resolve().then(() => params.onToolResult?.({ text, isFallbackNotice: true })),
-        ]);
-        if (results.some((result) => result.status === "rejected")) {
+        params.speedFallbackNotices?.push(text);
+        try {
+          await params.onAgentEvent?.({
+            stream: "item",
+            data: { kind: "status", title: "Speed", phase: "update", summary: text },
+            ...(resolvedSessionKey ? { sessionKey: resolvedSessionKey } : {}),
+          });
+        } catch {
           log.warn("Speed fallback notice delivery failed.");
         }
       },

@@ -5,6 +5,44 @@ import { setReplyPayloadMetadata } from "../../auto-reply/reply-payload.js";
 import { resolveCronPayloadOutcome } from "./helpers.js";
 
 describe("cron delivery outcomes", () => {
+  it.each([false, true])(
+    "keeps speed notices with the actual terminal result (failed=%s)",
+    (failed) => {
+      const notice = {
+        text: "Ultrafast and Fast aren't available for fixture; using Standard.",
+        isFallbackNotice: true,
+      };
+      const terminal = failed
+        ? { text: "400: Standard tier rejected", isError: true }
+        : { text: "Scheduled result" };
+      const result = resolveCronPayloadOutcome({
+        payloads: [notice, terminal],
+        finalAssistantVisibleText: failed ? undefined : terminal.text,
+        preferFinalAssistantVisibleText: true,
+      });
+      expect(result.deliveryPayloads).toEqual([notice, terminal]);
+      expect(result.hasFatalErrorPayload).toBe(failed);
+      expect(result.outputText).toBe(terminal.text);
+    },
+  );
+
+  it("does not let a speed notice recover a tool failure", () => {
+    const warning = setReplyPayloadMetadata(
+      { text: "Tool failed", isError: true },
+      {
+        nonTerminalToolErrorWarning: true,
+        toolErrorWarning: { toolName: "exec" },
+      },
+    );
+    const notice = {
+      text: "Fast isn't available for fixture; using Standard.",
+      isFallbackNotice: true,
+    };
+    const result = resolveCronPayloadOutcome({ payloads: [warning, notice] });
+    expect(result.hasFatalErrorPayload).toBe(true);
+    expect(result.deliveryPayloads).toEqual([notice, { text: "Tool failed", isError: true }]);
+  });
+
   it.each(["exec", "node_exec", "gateway_exec", "sandbox_exec"])(
     "uses a recovered final answer instead of a stale %s warning",
     (toolName) => {

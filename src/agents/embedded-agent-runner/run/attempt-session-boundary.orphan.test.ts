@@ -224,7 +224,7 @@ describe("prepareEmbeddedAttemptSessionBoundary orphan recovery", () => {
               }),
             );
           }
-          const notify = await createSpeedFallbackNotifier({
+          const notify = createSpeedFallbackNotifier({
             scope: target,
             provider: "openai",
             model: "fixture",

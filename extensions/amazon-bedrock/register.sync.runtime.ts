@@ -7,7 +7,6 @@ import { resolvePluginConfigObject } from "openclaw/plugin-sdk/plugin-config-run
 import type { OpenClawPluginApi } from "openclaw/plugin-sdk/plugin-entry";
 import { resolveAwsSdkEnvVarName } from "openclaw/plugin-sdk/provider-auth-runtime";
 import { runLiveProviderCatalog } from "openclaw/plugin-sdk/provider-catalog-live-runtime";
-import { resolveSupportedRequestSpeeds } from "openclaw/plugin-sdk/provider-model-metadata";
 import {
   buildProviderReplayFamilyHooks,
   normalizeProviderId,
@@ -22,7 +21,7 @@ import {
 } from "openclaw/plugin-sdk/provider-model-shared";
 import { createPayloadPatchStreamWrapper } from "openclaw/plugin-sdk/provider-stream-shared";
 import { splitSystemPromptCacheBoundary } from "openclaw/plugin-sdk/provider-transport-runtime";
-import { asOptionalRecord, normalizeFastMode } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { asOptionalRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import {
   resolveBedrockPromptCachePolicy,
   resolveBedrockCachePoint,
@@ -279,18 +278,6 @@ export function registerAmazonBedrockPlugin(api: OpenClawPluginApi): void {
     label: "Amazon Bedrock",
     docsPath: "/providers/models",
     auth: [],
-    resolveSupportedSpeeds: (ctx) => {
-      if (ctx.runtimeId !== "openclaw" || ctx.api !== "bedrock-converse-stream") {
-        return undefined;
-      }
-      const model = { id: ctx.modelId, params: ctx.modelParams };
-      return resolveSupportedRequestSpeeds({
-        supportsFastMode:
-          !resolveClaudeFable5ModelIdentity(model) &&
-          !resolveClaudeOpus5ModelIdentity(model) &&
-          !resolveClaudeSonnet5ModelIdentity(model),
-      });
-    },
     catalog: {
       order: "simple",
       run: (ctx) =>
@@ -377,15 +364,6 @@ export function registerAmazonBedrockPlugin(api: OpenClawPluginApi): void {
         serviceTier = BEDROCK_SERVICE_TIER_VALUES.find((candidate) => candidate === normalized);
         if (!serviceTier) {
           api.logger.warn(`ignoring invalid Bedrock service_tier param: ${rawServiceTier}`);
-        }
-      }
-      if (rawServiceTier === undefined) {
-        const raw = extraParams?.fastMode ?? extraParams?.fast_mode;
-        const speed = normalizeFastMode(typeof raw === "function" ? raw() : raw);
-        if (speed === true || speed === "ultrafast") {
-          serviceTier = "priority";
-        } else if (speed === false) {
-          serviceTier = "default";
         }
       }
       if (serviceTier && wrapped) {

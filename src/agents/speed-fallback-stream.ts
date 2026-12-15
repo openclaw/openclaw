@@ -1,4 +1,5 @@
 import { responsesServiceTierObserver } from "@openclaw/ai/internal/openai";
+import { projectProviderError } from "@openclaw/ai/internal/shared";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeFastMode } from "@openclaw/normalization-core/string-coerce";
 import type { AssistantMessageEvent, AssistantMessage } from "../llm/types.js";
@@ -227,10 +228,9 @@ export function createSpeedFallbackStream(params: {
             provider: model.provider,
             model: model.id,
             timestamp: Date.now(),
-            stopReason: aborted ? "aborted" : "error",
-            errorMessage: error instanceof Error ? error.message : String(error),
-            ...(typeof record?.code === "string" ? { errorCode: record.code } : {}),
             ...(typeof record?.name === "string" ? { errorType: record.name } : {}),
+            ...projectProviderError(error, options?.signal),
+            ...(aborted ? { stopReason: "aborted" } : {}),
             usage: latestMessage?.usage ?? {
               input: 0,
               output: 0,

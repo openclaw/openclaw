@@ -17,7 +17,14 @@ import { truncateUtf16Safe } from "../../utils.js";
 
 type DeliveryPayload = Pick<
   ReplyPayload,
-  "text" | "mediaUrl" | "mediaUrls" | "presentation" | "interactive" | "channelData" | "isError"
+  | "text"
+  | "mediaUrl"
+  | "mediaUrls"
+  | "presentation"
+  | "interactive"
+  | "channelData"
+  | "isError"
+  | "isFallbackNotice"
 >;
 
 type CronPayloadOutcome = {
@@ -147,7 +154,7 @@ function isSuccessfulCronPayload(payload: DeliveryPayload | undefined): boolean 
   );
 }
 
-export function resolveCronPayloadOutcome(params: {
+export function resolveCronPayloadOutcome(input: {
   payloads: DeliveryPayload[];
   runLevelError?: unknown;
   failureSignal?: CronFailureSignal | undefined;
@@ -155,6 +162,10 @@ export function resolveCronPayloadOutcome(params: {
   preferFinalAssistantVisibleText?: boolean;
   terminalReplyDisposition?: "visible" | "silent" | "empty";
 }): CronPayloadOutcome {
+  const fallbackNotices = input.payloads.filter((payload) => payload.isFallbackNotice);
+  const params = fallbackNotices.length
+    ? { ...input, payloads: input.payloads.filter((payload) => !payload.isFallbackNotice) }
+    : input;
   const fallbackOutputText = pickLastNonEmptyTextFromPayloads(params.payloads);
   const fallbackSummary = pickSummaryFromOutput(fallbackOutputText);
   const deliveryPayload =
@@ -282,8 +293,10 @@ export function resolveCronPayloadOutcome(params: {
     outputText: fatalDeliveryText ?? outputText,
     synthesizedText: fatalDeliveryText ?? synthesizedText,
     deliveryPayload: fatalDeliveryPayload ?? deliveryPayload,
-    deliveryPayloads: delivery.deliveryPayloads,
-    deliveryDisposition: delivery.deliveryDisposition,
+    deliveryPayloads: [...fallbackNotices, ...delivery.deliveryPayloads],
+    deliveryDisposition: fallbackNotices.length
+      ? { kind: "visible" }
+      : delivery.deliveryDisposition,
     deliveryPayloadHasStructuredContent: fatalDeliveryPayload
       ? false
       : deliveryPayloadHasStructuredContent,
