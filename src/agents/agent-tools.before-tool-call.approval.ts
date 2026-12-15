@@ -539,7 +539,7 @@ export function cancelDeferredPluginToolApproval(
 
 // Transport-local preflight travels through host request spreads without widening the SDK.
 export const nativeApprovalPreflight = Symbol("nativeApprovalPreflight");
-type NativePreflight = (candidate: unknown) => boolean;
+type NativePreflight = (candidate: unknown) => string | undefined;
 
 export function readNativeApprovalPreflight(request: object): NativePreflight | undefined {
   return (request as { [nativeApprovalPreflight]?: NativePreflight })[nativeApprovalPreflight];
@@ -549,7 +549,7 @@ export async function resolveBeforeToolCallApprovalOutcome(params: {
   result: PluginHookBeforeToolCallResult | undefined;
   fixedInput?: { snapshot: unknown };
   ordinaryInput?: { snapshot: unknown };
-  canApply?: NativePreflight;
+  nativeRefusal?: NativePreflight;
   approvalMode?: "request" | "report" | "deny" | "defer";
   toolName: string;
   toolCallId?: string;
@@ -566,7 +566,7 @@ export async function resolveBeforeToolCallApprovalOutcome(params: {
     params.result?.params === undefined
       ? undefined
       : cloneHookIsolationValue("before_tool_call", params.result.params);
-  if (params.fixedInput || params.ordinaryInput || params.canApply) {
+  if (params.fixedInput || params.ordinaryInput || params.nativeRefusal) {
     const effective = mergeParamsWithApprovalOverrides(baseParamsSnapshot, overrideParamsSnapshot);
     if (params.ordinaryInput && !isDeepStrictEqual(params.ordinaryInput.snapshot, effective)) {
       cancelPendingToolApproval(approval);
@@ -576,15 +576,16 @@ export async function resolveBeforeToolCallApprovalOutcome(params: {
         "blocked",
       );
     }
-    if (
-      (params.fixedInput &&
-        !isDeepStrictEqual(params.fixedInput.snapshot, effective, { skipPrototype: true })) ||
-      (params.canApply && !params.canApply(effective))
-    ) {
+    const refusal =
+      params.fixedInput &&
+      !isDeepStrictEqual(params.fixedInput.snapshot, effective, { skipPrototype: true })
+        ? "Caller cannot apply rewritten tool parameters"
+        : params.nativeRefusal?.(effective);
+    if (refusal !== undefined) {
       cancelPendingToolApproval(approval);
       return pluginApprovalFailure(
         params.fixedInput?.snapshot ?? baseParamsSnapshot,
-        "Caller cannot apply rewritten tool parameters",
+        refusal,
         "blocked",
       );
     }

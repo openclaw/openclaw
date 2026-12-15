@@ -2012,8 +2012,8 @@ describe("native hook relay registry", () => {
       tool_input: { cmd: "pwd" },
     });
     expect(JSON.parse(response.stdout).hookSpecificOutput.permissionDecision).toBe("deny");
-    expect(JSON.parse(response.stdout).hookSpecificOutput.permissionDecisionReason).toContain(
-      "cannot apply",
+    expect(JSON.parse(response.stdout).hookSpecificOutput.permissionDecisionReason).toBe(
+      "OpenClaw tool policy rewrote Codex native tool input that Codex cannot apply; refusing original request. Only `command` can change for Bash and apply_patch. MCP arguments must be a JSON object within plugin hook limits, and the rewrite must not contain a number that JavaScript parsing altered.",
     );
     expect(onResolution).toHaveBeenCalledExactlyOnceWith("cancelled");
   });

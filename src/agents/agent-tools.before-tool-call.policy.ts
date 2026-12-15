@@ -98,7 +98,7 @@ export async function runBeforeToolCallHookForRun(
     const hasBeforeToolCallHooks = hookRunner?.hasHooks("before_tool_call") === true;
     const policyRegistry = getGlobalHookRunnerRegistry() ?? undefined;
     const shouldRunTrustedPolicies = hasTrustedToolPolicies(policyRegistry);
-    const canApply = readNativeApprovalPreflight(args);
+    const nativeRefusal = readNativeApprovalPreflight(args);
     const fixedInput = args.requiresUnchangedParams
       ? { snapshot: cloneHookIsolationValue("before_tool_call", params) }
       : undefined;
@@ -212,7 +212,7 @@ export async function runBeforeToolCallHookForRun(
         result: trustedPolicyResult,
         approvalMode: args.approvalMode,
         fixedInput,
-        canApply,
+        nativeRefusal,
         toolName,
         ...(args.toolCallId ? { toolCallId: args.toolCallId } : {}),
         ...(args.ctx ? { ctx: args.ctx } : {}),
@@ -381,7 +381,7 @@ export async function runBeforeToolCallHookForRun(
             ordinaryInput,
             approvalMode: args.approvalMode,
             fixedInput,
-            canApply,
+            nativeRefusal,
             toolName,
             ...(args.toolCallId ? { toolCallId: args.toolCallId } : {}),
             ...(args.ctx ? { ctx: args.ctx } : {}),
@@ -446,7 +446,7 @@ export async function runBeforeToolCallHookForRun(
           result: usePrecomputedCandidate ? { ...hookResult, params: undefined } : hookResult,
           approvalMode: args.approvalMode,
           fixedInput,
-          canApply,
+          nativeRefusal,
           toolName,
           ...(args.toolCallId ? { toolCallId: args.toolCallId } : {}),
           ...(args.ctx ? { ctx: args.ctx } : {}),
