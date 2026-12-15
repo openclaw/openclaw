@@ -1,2 +1,2 @@
-# Same-run preparation/completion recovery across typed lifecycle refusals and terminal settlement.
-66
+# Typed recovery and terminal settlement, including loopback delivery and committed SQLite readback.
+234

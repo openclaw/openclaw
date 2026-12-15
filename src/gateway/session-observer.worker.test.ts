@@ -1,13 +1,30 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import fs from "node:fs";
+import { createServer } from "node:http";
 import { DatabaseSync } from "node:sqlite";
 import { expect, it, vi } from "vitest";
+import { closeHttpServer } from "../../test/helpers/gateway-integration-fixtures.js";
 import { createDeferred, withinTest } from "../../test/helpers/promise.js";
+import { PreparedModelRuntimePublicationSupersededError } from "../agents/prepared-model-runtime-admission-errors.js";
+import { markPreparedModelRuntimeSnapshotsStale } from "../agents/prepared-model-runtime.js";
+import { closePreparedModelRuntimeSnapshots } from "../agents/prepared-model-runtime.lifecycle.js";
+import * as publication from "../agents/prepared-model-runtime.owner.js";
+import {
+  completionChunk,
+  completionConfig,
+  completionModelDefinition,
+} from "../agents/simple-completion.test-support.js";
+import { captureRuntimeConfigAsyncReader } from "../config/config.js";
 import { writeSessionEntry } from "../config/sessions/session-accessor.sqlite-entry-store.js";
-import { replaceSessionEntry } from "../config/sessions/session-accessor.sqlite-entry.js";
+import {
+  replaceSessionEntry,
+  upsertSessionEntryCore,
+} from "../config/sessions/session-accessor.sqlite-entry.js";
 import * as entryFacts from "../config/sessions/session-entry-read-facts.js";
 import * as historyReaders from "../config/sessions/session-transcript-worker-readers.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { onInternalDiagnosticEvent } from "../infra/diagnostic-events.js";
+import { setLoggerOverride } from "../logging/logger.js";
 import { sessionChanges } from "../sessions/session-row-changes.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import {
@@ -23,7 +40,9 @@ import {
   withOpenClawTestState,
   type OpenClawTestState,
 } from "../test-utils/openclaw-test-state.js";
+import { reserveTestPortListener } from "../test-utils/port-claims.js";
 import { createSessionMessageSubscriberRegistry } from "./server-chat-state.js";
+import * as model from "./session-observer-model.js";
 import type { SessionObserverDeps } from "./session-observer-model.js";
 import * as observerWork from "./session-observer-work.js";
 import { createSessionObserver } from "./session-observer.js";
@@ -528,3 +547,152 @@ it.for(["model", "failed model", "synthesized terminal"] as const)(
     });
   },
 );
+
+it("delivers and stores the same run's assessment after repeated runtime publication replacement", async ({
+  signal,
+}) => {
+  await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
+    const scope = { agentId: "main", sessionKey: "agent:main:watched" };
+    const runId = "watched-run";
+    const sessionId = "watched-session";
+    const modelId = "observer-model";
+    const digest = { headline: "Reviewing the parser", health: "on-track" };
+    const realNow = Date.now.bind(Date);
+    let elapsed = 0;
+    using _clock = vi.spyOn(Date, "now").mockImplementation(() => realNow() + elapsed);
+    const callModel = model.defaultCompleteModel;
+    using complete = vi.spyOn(model, "defaultCompleteModel").mockImplementation(async (input) => {
+      try {
+        return await callModel(input);
+      } catch (error) {
+        // Expire only the observer interval, after the real admission attempt settles.
+        if (error instanceof PreparedModelRuntimePublicationSupersededError) elapsed += 12_000;
+        throw error;
+      }
+    });
+    using _sequence = { [Symbol.dispose]: resetSessionObserverEventSequence };
+    const requests: { route: string; assessment: number }[] = [];
+    const { listener, claim } = await reserveTestPortListener({
+      offsets: [0],
+      signal,
+      createListener: () =>
+        createServer((request, response) => {
+          request.resume();
+          requests.push({
+            route: `${request.method} ${request.url}`,
+            assessment: complete.mock.calls.length,
+          });
+          response.writeHead(200, { "content-type": "text/event-stream" });
+          response.end(completionChunk(JSON.stringify(digest), modelId));
+        }),
+    });
+    await using _port = { [Symbol.asyncDispose]: claim.release };
+    await using _http = { [Symbol.asyncDispose]: () => closeHttpServer(listener) };
+    await using _runtime = { [Symbol.asyncDispose]: closePreparedModelRuntimeSnapshots };
+    const modelRef = `fixture/${modelId}`;
+    const config = completionConfig(
+      "fixture",
+      {
+        api: "openai-completions",
+        apiKey: "synthetic-observer-key",
+        baseUrl: `http://127.0.0.1:${claim.port}/v1`,
+        request: { allowPrivateNetwork: true },
+        models: [completionModelDefinition({ id: modelId })],
+      },
+      {
+        plugins: { enabled: false },
+        agents: {
+          defaults: { workspace: state.workspaceDir, model: modelRef, utilityModel: modelRef },
+        },
+      },
+    );
+    await state.writeConfig(config);
+    await captureRuntimeConfigAsyncReader()();
+    await upsertSessionEntryCore(scope, { sessionId, updatedAt: Date.now() });
+
+    const publish = publication.publishModelRuntimeSnapshot;
+    using _replacement = vi
+      .spyOn(publication, "publishModelRuntimeSnapshot")
+      .mockImplementation((...args) => {
+        const pending = publish(...args);
+        const assessment = complete.mock.calls.length;
+        if (
+          args[0].runtimePluginPurpose === "isolated-completion" &&
+          assessment > 0 &&
+          assessment < 3
+        ) {
+          markPreparedModelRuntimeSnapshotsStale("model runtime replacement", {
+            agentIds: new Set([scope.agentId]),
+          });
+        }
+        return pending;
+      });
+    const outcome = createDeferred<"committed" | "stopped">();
+    using _changes = {
+      [Symbol.dispose]: sessionChanges.subscribe((change) => {
+        if (
+          "sessionKey" in change &&
+          change.agentId === scope.agentId &&
+          change.sessionKey === scope.sessionKey &&
+          change.scope === "runtime"
+        ) {
+          outcome.resolve("committed");
+        }
+      }),
+    };
+    setLoggerOverride({ level: "warn", consoleLevel: "silent", file: state.path("observer.log") });
+    using _logging = { [Symbol.dispose]: () => setLoggerOverride(null) };
+    using _warnings = {
+      [Symbol.dispose]: onInternalDiagnosticEvent(
+        (record) => {
+          if (
+            record.type === "log.record" &&
+            record.attributes?.runId === runId &&
+            record.message === "session observer disabled after consecutive failures"
+          )
+            outcome.resolve("stopped");
+        },
+        { include: ["log.record"] },
+      ),
+    };
+    const subscribers = createSessionMessageSubscriberRegistry();
+    subscribers.subscribe("viewer", scope.sessionKey)?.commit();
+    const broadcast = vi.fn();
+    const observer = createSessionObserver({
+      getConfig: () => config,
+      subscribers,
+      broadcastToConnIds: broadcast,
+    });
+    await using _observer = { [Symbol.asyncDispose]: observer.disposeAsync };
+    observer.setConnectionVisibility("viewer", true);
+    const emit = (stream: string, data: Record<string, unknown>) =>
+      observer.handleEventAsync(event({ ...scope, runId, stream, data }));
+    await emit("lifecycle", { phase: "start", startedAt: Date.now() - 60_000 });
+    for (const path of ["one.ts", "two.ts", "three.ts", "four.ts"]) {
+      await emit("tool", { phase: "start", name: "read", args: { path } });
+    }
+    expect(await withinTest(outcome.promise, signal)).toBe("committed");
+    const rejected = {
+      type: "rejected",
+      value: expect.any(PreparedModelRuntimePublicationSupersededError),
+    };
+    expect(complete.mock.settledResults.slice(0, 2)).toEqual([rejected, rejected]);
+    expect(requests).toEqual([{ route: "POST /v1/chat/completions", assessment: 3 }]);
+    const expected = { ...scope, runId, sessionId, ...digest };
+    expect(broadcast).toHaveBeenCalledOnce();
+    expect(broadcast).toHaveBeenCalledWith(
+      "session.observer",
+      expect.objectContaining(expected),
+      new Set(["viewer"]),
+      expect.anything(),
+    );
+    const { path } = openOpenClawAgentDatabase({ agentId: scope.agentId, env: state.env });
+    using peer = new DatabaseSync(path, { readOnly: true });
+    const row = peer
+      .prepare(
+        "SELECT json_extract(entry_json, '$.observerDigest') AS digest FROM session_nodes WHERE session_key = ?",
+      )
+      .get(scope.sessionKey);
+    expect(JSON.parse(String(row?.digest))).toEqual(broadcast.mock.calls[0]?.[1]);
+  });
+});
