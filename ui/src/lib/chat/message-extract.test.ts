@@ -32,3 +32,20 @@ describe("nullish messages", () => {
     },
   );
 });
+
+it("keeps the recovered answer without the Gateway resize notice", () => {
+  const answer = "Report. ".repeat(1100) + "End of report.";
+  const notice = { type: "text", text: "[Image warning] report.png was resized." };
+  const content = [
+    { type: "text", text: answer },
+    { type: "image", downscaled: true },
+    notice,
+    { ...notice, openclawDownscaleNotice: true },
+  ];
+  const message = { role: "assistant", content };
+  expect(extractTextCached(message)).toBe(answer + "\n" + notice.text);
+  expect(extractText({ role: "user", content })).toBe(
+    [answer, notice.text, notice.text].join("\n"),
+  );
+  expect(message.content).toHaveLength(4);
+});

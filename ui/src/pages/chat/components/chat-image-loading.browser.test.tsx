@@ -239,6 +239,61 @@ describe("chat image loading geometry", () => {
     },
   );
 
+  it("labels downscaled images under their preview", async () => {
+    const container = mount(500);
+    const sizes = [
+      [765, 4094],
+      [4000, 2250],
+      [1200, 800],
+    ] as const;
+    const fetchMock = vi.fn();
+    for (const [width, height] of sizes) {
+      fetchMock.mockResolvedValueOnce(svgResponse(width, height));
+    }
+    vi.stubGlobal("fetch", fetchMock);
+    const images = projectMessageMedia(
+      {},
+      sizes.map(([width, height], index) => ({
+        type: "image" as const,
+        sources: [
+          {
+            ...outgoingImage(`image-${index}.png`, width, height),
+            ...(index < 2 ? { downscaled: true as const } : {}),
+          },
+        ],
+      })),
+    ).images;
+    drawImages(container, { images, role: "assistant" });
+    await waitForFast(() => expect(container.querySelectorAll("img")).toHaveLength(3));
+    await decodeImages(container);
+    const [narrow, wide, plain] = [...container.querySelectorAll<HTMLElement>(".chat-image-frame")];
+    for (const tile of [narrow!, wide!]) {
+      const badge = tile.querySelector<HTMLElement>(".chat-image-badge")!;
+      expect(badge.textContent).toBe("Downscaled");
+      expect(badge.getBoundingClientRect().top).toBeGreaterThanOrEqual(
+        tile.querySelector(".chat-image-surface")!.getBoundingClientRect().bottom,
+      );
+    }
+    expect(plain!.querySelector(".chat-image-badge")).toBeNull();
+  });
+
+  it("keeps the downscaled disclosure when a thumbnail fetch fails", async () => {
+    const container = mount(500);
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValueOnce(new Response(null, { status: 404 })));
+    drawImages(container, {
+      images: [{ ...outgoingImage("report.png", 765, 4094), downscaled: true as const }],
+      nextMessage: true,
+    });
+    await waitForFast(() => expect(frame(container).getAttribute("aria-busy")).toBe("false"));
+    const card = attachmentCard(container)!;
+    expect(card.querySelector(".chat-assistant-attachment-card__status-meta")!.textContent).toBe(
+      "Downscaled · Preview unavailable",
+    );
+    expect(
+      frame(container).querySelector('.chat-image-actions [aria-label="Image actions"]'),
+    ).not.toBeNull();
+  });
+
   it("replaces a legacy immutable thumbnail rendition before loading its preview", async () => {
     const container = mount(500);
     const source = `/api/chat/media/outgoing/agent%3Amain%3Amain/${crypto.randomUUID()}/thumbnail?v=2`;
@@ -322,12 +377,15 @@ describe("chat image loading geometry", () => {
   )(
     "anchors image actions around tiny and tall previews at $viewport px in $direction",
     async ({ viewport, direction }) => {
-      await page.viewport(viewport, 1800);
+      await page.viewport(viewport, 3200);
       const container = mount(Math.min(500, viewport - 32));
       container.dir = direction;
       const variants = [
         ["Tiny generated image", 16, 16, true],
         ["Tall generated image", 420, 1800, true],
+        ["Below overlay threshold", 898, 4094, true],
+        ["At overlay threshold", 914, 4094, true],
+        ["Above overlay threshold", 921, 4094, true],
         ["Narrow generated image", 80, 1600, true],
         ["Narrow image without dimensions", 80, 1600, false],
         ["Tiny image without dimensions", 1, 1, false],
@@ -337,7 +395,7 @@ describe("chat image loading geometry", () => {
         fetchMock.mockResolvedValueOnce(svgResponse(width, height));
         return Object.assign(
           outgoingImage(alt, sized ? width : undefined, sized ? height : undefined),
-          { alt },
+          { alt, ...(height === 4094 ? { downscaled: true as const } : {}) },
         );
       });
       vi.stubGlobal("fetch", fetchMock);
@@ -354,7 +412,16 @@ describe("chat image loading geometry", () => {
         400,
         container.querySelector(".chat-group-messages")!.clientWidth,
       );
-      for (const [index, expectedWidth] of [160, 84, 18, fallbackWidth, fallbackWidth].entries()) {
+      for (const [index, expectedWidth] of [
+        160,
+        84,
+        79,
+        80,
+        81,
+        18,
+        fallbackWidth,
+        fallbackWidth,
+      ].entries()) {
         const element = frames[index]!;
         await page.getByAltText(images[index]!.alt, { exact: true }).hover();
         for (const animation of element.getAnimations({ subtree: true })) {

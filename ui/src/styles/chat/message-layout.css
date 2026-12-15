@@ -337,6 +337,19 @@
   max-height: none;
 }
 
+.chat-image-frame--image:has(> .chat-image-badge) {
+  display: grid;
+  grid-template: auto auto / minmax(0, 1fr);
+}
+
+.chat-image-badge {
+  display: inline-block;
+  margin-top: 4px;
+  color: var(--muted);
+  font-size: var(--control-ui-text-xs);
+  white-space: nowrap;
+}
+
 .chat-image-actions {
   display: block;
   position: absolute;
@@ -378,6 +391,12 @@
 .chat-image-actions .chat-image-action[aria-expanded="true"] {
   color: var(--text);
   background: var(--bg-hover);
+}
+
+.chat-image-frame--image:has(> .chat-image-badge) > .chat-image-actions--overlay {
+  grid-row: 1 / 2;
+  border-radius: var(--radius-md);
+  background: color-mix(in srgb, var(--media-bg) 60%, transparent);
 }
 
 .chat-image-actions--overlay {

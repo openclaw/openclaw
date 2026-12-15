@@ -31,6 +31,6 @@ export function openResolvedImage(
   openExternalUrlSafe(safeSrc, { allowDataImage: true });
 }
 
-export function imageTitle(image: ImageBlock): string {
+export function imageTitle(image: Pick<ImageBlock, "alt" | "fileName">): string {
   return image.alt?.trim() || image.fileName?.trim() || t("chat.imageLightbox.untitled");
 }

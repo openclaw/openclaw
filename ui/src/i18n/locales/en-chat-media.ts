@@ -23,6 +23,7 @@ const enChatMedia = {
       resetZoom: "Reset zoom",
       close: "Close image preview",
       untitled: "Image",
+      downscaledBadge: "Downscaled",
     },
     mediaPlayer: {
       play: "Play",

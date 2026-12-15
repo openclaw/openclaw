@@ -6,7 +6,10 @@ import { projectImportedMessageForDisplay } from "../../../../src/chat/session-c
 import { projectChatWorkContextForDisplay } from "../../../../src/chat/work-context.js";
 import { readPersistedMediaFacts } from "../../../../src/media/media-facts.js";
 import { stripEnvelope } from "../../../../src/shared/chat-envelope.js";
-import { extractAssistantPhaseText } from "../../../../src/shared/chat-message-content.js";
+import {
+  extractAssistantPhaseText,
+  isAssistantTextContentBlockType,
+} from "../../../../src/shared/chat-message-content.js";
 import { stripAssistantMessageText } from "./assistant-message-text.ts";
 
 export const isInlineImageSource = (source: string | undefined): source is string =>
@@ -15,13 +18,29 @@ export const isInlineImageSource = (source: string | undefined): source is strin
 const textCache = new WeakMap<object, string | null>();
 const thinkingCache = new WeakMap<object, string | null>();
 
+function isDownscaleNotice(value: unknown) {
+  const block = asOptionalRecord(value);
+  return block?.openclawDownscaleNotice === true && isAssistantTextContentBlockType(block.type);
+}
+
+export function projectChatMessageForDisplay(message: unknown) {
+  const projected = asOptionalRecord(
+    projectChatWorkContextForDisplay(projectImportedMessageForDisplay(message)),
+  );
+  const content = projected?.content;
+  return projected?.role === "assistant" &&
+    Array.isArray(content) &&
+    content.some(isDownscaleNotice)
+    ? { ...projected, content: content.filter((block) => !isDownscaleNotice(block)) }
+    : projected;
+}
+
 export function extractText(message: unknown): string | null {
   if (message == null) {
     return null;
   }
-  const projected = projectChatWorkContextForDisplay(projectImportedMessageForDisplay(message));
-  const m = projected as Record<string, unknown>;
-  const role = typeof m.role === "string" ? m.role : "";
+  const projected = projectChatMessageForDisplay(message);
+  const role = typeof projected?.role === "string" ? projected.role : "";
   const raw =
     role === "assistant" ? extractAssistantPhaseText(projected) : extractRawText(projected);
   if (!raw) {

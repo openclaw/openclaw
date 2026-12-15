@@ -13,13 +13,11 @@ import {
   isCanvasBoardWidgetName,
 } from "../../../../src/chat/canvas-render.js";
 import { readMessageClientSources } from "../../../../src/chat/message-client-source.js";
-import { projectImportedMessageForDisplay } from "../../../../src/chat/session-catalog-display.js";
 import {
   isToolCallContentType,
   isToolResultContentType,
   resolveToolBlockArgs,
 } from "../../../../src/chat/tool-content.js";
-import { projectChatWorkContextForDisplay } from "../../../../src/chat/work-context.js";
 import { splitMediaOutput } from "../../../../src/media/parse-output.js";
 import { readClawHubRecommendation } from "../../../../src/shared/clawhub-recommendations.js";
 import { readPluginInlineViewBlock } from "../../../../src/shared/plugin-inline-view.js";
@@ -29,6 +27,7 @@ import { getMediaFileExtension, labelForMediaPath } from "../media-file-extensio
 import { AutomationCreationCardBlock } from "./automation-creation-card.ts";
 import type { NormalizedMessage, MessageContentItem, MessageImageSource } from "./chat-types.ts";
 import { getMessageDerivations, readMessageDerivations } from "./message-derivations.ts";
+import { projectChatMessageForDisplay } from "./message-extract.ts";
 import { normalizeAttachmentContentBlock } from "./message-normalizer-attachments.ts";
 import {
   normalizeSenderIdentity,
@@ -71,6 +70,9 @@ function normalizeImageContentBlock(
       if (value !== undefined) {
         image[key] = value;
       }
+    }
+    if (item.downscaled === true) {
+      image.downscaled = true;
     }
     return { type: "image", sources: [image], inlineSlot: true };
   }
@@ -433,9 +435,7 @@ export function normalizeMessage(message: unknown): NormalizedMessage {
   if (cached) {
     return cached;
   }
-  const m =
-    asOptionalRecord(projectChatWorkContextForDisplay(projectImportedMessageForDisplay(message))) ??
-    {};
+  const m = projectChatMessageForDisplay(message) ?? {};
   const role = resolveMessageRole(m);
   const contentRaw =
     typeof m.content === "string" || Array.isArray(m.content)
