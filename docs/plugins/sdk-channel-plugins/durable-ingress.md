@@ -102,11 +102,16 @@ reader until submission or cancellation. An edit alone does not start a turn
 or change command authorization.
 
 A channel holding a deferred lane can pass a synchronous predicate to
-`onDeferred(canJoinBatch)`. Accept only messages for the open batch. When
-the second argument is false, another message is waiting, so only a correction
-to an existing row can pass. The drain retains claim ownership and retry
-ordering. After asynchronous preparation, return `{ kind: "pending" }` if
+`onDeferred(canJoinBatch)`. Accept only corrections to messages already
+in the batch or its editable history. Ordinary messages wait for their own
+admission, even from the same sender. The drain retains claim ownership and
+retry ordering. After asynchronous preparation, return `{ kind: "pending" }` if
 `isBatchOpen()` is false. The default `onDeferred()` behavior stays unchanged.
+
+A channel can use `drain.dependentLaneKey` to hold replies behind an earlier
+event in another lane. Teams uses this when a bare channel post or its edit
+is still pending and a reply identifies the thread in its conversation ID.
+Other threads keep moving. Stored lane keys stay unchanged.
 
 For equal receipt times, a monitor can pass `tieMetadata` to `admit` and
 read it with `drain.receiptTieBreaker`. The first arrival in the millisecond

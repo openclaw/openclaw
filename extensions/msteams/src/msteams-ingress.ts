@@ -176,6 +176,19 @@ export function createMSTeamsIngress(options: MSTeamsIngressOptions) {
     waitForDeliveryIdleOnStop: false,
     drain: {
       receiptTieBreaker: (metadata) => (typeof metadata === "number" ? metadata : 0),
+      dependentLaneKey: ({ laneKey, payload }) => {
+        if (!laneKey || laneKey.includes(";")) {
+          return undefined;
+        }
+        try {
+          const activity = parseClaimedActivity(payload);
+          return activity.conversation?.conversationType === "channel" && activity.id
+            ? `${laneKey};messageid=${activity.id}`
+            : undefined;
+        } catch {
+          return undefined;
+        }
+      },
       orderBy: "received",
       scanLimit: MSTEAMS_INGRESS_SCAN_LIMIT,
       startLimit: MSTEAMS_INGRESS_MAX_CONCURRENT_DELIVERIES,

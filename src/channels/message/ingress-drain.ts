@@ -74,6 +74,7 @@ export type CreateChannelIngressDrainOptions<
       | ChannelIngressQueueClaim<TPayload, TMetadata>,
     pendingEvent: ChannelIngressQueueClaim<TPayload, TMetadata>,
   ) => IngressSupersedeDecision | Promise<IngressSupersedeDecision>;
+  dependentLaneKey?: (record: ChannelIngressQueueRecord<TPayload, TMetadata>) => string | undefined;
   deriveLaneKey?: (record: ChannelIngressQueueRecord<TPayload, TMetadata>) => string | undefined;
   reconcileStoredLaneKey?: (
     record: ChannelIngressQueueRecord<TPayload, TMetadata>,
@@ -647,13 +648,27 @@ export function createChannelIngressDrainOwner<
           .map((event, index) => [index, event, Number(prioritizePending(event))] as const)
           .toSorted((left, right) => right[2] - left[2])
       : pending.entries();
-    pendingLaneKeys.clear();
+    const dependentLaneKey = options.dependentLaneKey;
+    if (dependentLaneKey && pending.length) {
+      for (const claim of claims) {
+        const dependent = dependentLaneKey(claim);
+        if (dependent) {
+          blockedLaneKeys.add(dependent);
+        }
+      }
+    }
     let started = 0;
     for (const [index, event] of candidates) {
       if (shouldStop() || started >= startLimit) {
         break;
       }
       const selectedLaneKey = pendingLanes[index]!;
+      if (dependentLaneKey && pending.length > 1) {
+        const dependent = dependentLaneKey(event);
+        if (dependent && dependent !== selectedLaneKey) {
+          blockedLaneKeys.add(dependent);
+        }
+      }
       const owner = laneOwnerByKey.get(selectedLaneKey);
       if (retryDelayed[index] === 1) {
         if (owner?.canJoinBatch) {
@@ -661,17 +676,13 @@ export function createChannelIngressDrainOwner<
         }
         continue;
       }
-      const next = !pendingLaneKeys.has(selectedLaneKey);
       if (blockedLaneKeys.has(selectedLaneKey)) {
         if (
           !owner?.canJoinBatch ||
           claimedLaneKeys.has(selectedLaneKey) ||
-          retryDelayedLaneKeys.has(selectedLaneKey)
+          retryDelayedLaneKeys.has(selectedLaneKey) ||
+          !owner.canJoinBatch(event)
         ) {
-          continue;
-        }
-        if (!owner.canJoinBatch(event, next)) {
-          pendingLaneKeys.add(selectedLaneKey);
           continue;
         }
         claimedLaneKeys.add(selectedLaneKey);
@@ -701,7 +712,7 @@ export function createChannelIngressDrainOwner<
           laneOwnerByKey.get(laneKey) === owner &&
           !owner.settlement &&
           isPreAdoptionState(owner) &&
-          owner.canJoinBatch?.(claimed, next) === true;
+          owner.canJoinBatch?.(claimed) === true;
         if (!isBatchOpen()) {
           await queue.release(claimed, { recordAttempt: false });
           continue;

@@ -109,7 +109,7 @@ export function createChannelHistoryEdits(historyMap: Map<string, HistoryEntry[]
       limit: number,
       entries: HistoryEntry[] = [],
       selected = historyMap.get(key) ?? [],
-      includesSender?: (ids: readonly string[]) => boolean,
+      includesSender?: (id: string, name: string) => boolean,
     ) {
       if (!entries.length && !(includesSender && windows.has(key))) {
         return undefined;
@@ -121,7 +121,11 @@ export function createChannelHistoryEdits(historyMap: Map<string, HistoryEntry[]
         if (source) {
           sources.set(entry, source);
         }
-        senders.set(entry, source ? [source.senderId] : []);
+        const ids = source ? [source.senderId] : [];
+        if (includesSender && source) {
+          ids.push(source.entry.sender);
+        }
+        senders.set(entry, ids);
       });
       return {
         owner,
@@ -129,7 +133,8 @@ export function createChannelHistoryEdits(historyMap: Map<string, HistoryEntry[]
         limit,
         rowCount: entries.length,
         senders,
-        includesSender: includesSender ?? (() => false),
+        includesSender: ([id, name]: readonly string[]) =>
+          Boolean(id && includesSender?.(id, name ?? "")),
         retainQueuedRows(pending: Window, until: AbortSignal) {
           const active = windows.get(key) ?? new Set<Window>();
           windows.set(key, active);

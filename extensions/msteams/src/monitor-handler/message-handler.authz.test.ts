@@ -2,6 +2,7 @@ import path from "node:path";
 import { runPreparedInboundReply } from "openclaw/plugin-sdk/channel-inbound";
 import {
   createChannelIngressQueueForTests,
+  observeChannelIngressQueueWrite,
   closeOpenClawStateDatabaseForTest,
 } from "openclaw/plugin-sdk/channel-ingress-test-runtime";
 import * as channelOutbound from "openclaw/plugin-sdk/channel-outbound";
@@ -785,7 +786,7 @@ describe("msteams message authorization and supplemental context", () => {
 
   describe("durable edits", () => {
     const dirs = useAutoCleanupTempDirTracker(afterEach);
-    it.each(["groupChat", "channel", "retry", "batch", "disabled", "direct", "history"])(
+    it.each(["groupChat", "channel", "retry", "same sender", "disabled", "direct", "history"])(
       "keeps the original deadline and retry barrier for %s",
       async (scenario) => {
         vi.useFakeTimers();
@@ -803,7 +804,16 @@ describe("msteams message authorization and supplemental context", () => {
         const isolated = direct || scenario === "disabled";
         const historyLimit = scenario === "disabled" ? 0 : 10;
         const { deps, enqueueSystemEvent: events } = setup(
-          { groupPolicy: "open", requireMention: true, allowFrom: ["alice-aad"], historyLimit },
+          {
+            groupPolicy: "open",
+            allowFrom: ["alice-aad"],
+            historyLimit,
+            ...(history && {
+              ...threadConfig(["alice", "bob-aad"]),
+              dangerouslyAllowNameMatching: true,
+            }),
+            requireMention: true,
+          },
           {
             resolveStorePath: () => path.join(stateDir, "sessions.json"),
             resolveInboundDebounceMs: () => 1000,
@@ -848,7 +858,11 @@ describe("msteams message authorization and supplemental context", () => {
         try {
           await send({ text: "Tuesday", entities: retry || history ? [] : entities });
           if (history) {
+            const rootDone = observeChannelIngressQueueWrite(queue, "complete", parentId);
             await send({ id: "sibling", text: "Another post", entities: [] });
+            await vi.advanceTimersByTimeAsync(1000);
+            expect(await rootDone).toBe(true);
+            await monitor.waitForIdle();
             await clock.flush(1000);
             await monitor.waitForIdle();
             graph.fetchChannelMessage.mockResolvedValue(threadMessage(parentId, "Tuesday"));
@@ -856,26 +870,32 @@ describe("msteams message authorization and supplemental context", () => {
             await ask("question", "When?");
           }
           await vi.advanceTimersByTimeAsync(100);
-          const batch = scenario === "batch";
+          const sameSender = scenario === "same sender";
           const edit = { type: "messageUpdate", channelData: { eventType: "editMessage" } };
-          if (batch) {
-            await send({ ...edit, id: "consumed", text: "ignored" });
-            expect(await queue.listPending()).toEqual([]);
-          }
           await send({
             id: "next",
+            ...(retry && {
+              conversation: {
+                id: `${channelId};messageid=${parentId}`,
+                conversationType: "channel",
+              },
+              attachments: [{ contentType: "text/html", content: "<p>Which day?</p>" }],
+            }),
             replyToId:
               scenario === "disabled" || history ? "another-root" : retry ? parentId : undefined,
             text: "Which day?",
-            entities: retry || batch ? entities : [],
-            from: batch || isolated ? sender : { id: "bob", aadObjectId: "bob-aad", name: "Bob" },
+            entities: retry ? entities : [],
+            from:
+              sameSender || isolated ? sender : { id: "bob", aadObjectId: "bob-aad", name: "Bob" },
           });
-          if (isolated) {
+          if (isolated || sameSender) {
             expect((await queue.listPending()).map((row) => row.id)).toEqual(["next"]);
           }
           await vi.advanceTimersByTimeAsync(100);
-          await send({ ...edit, text: "Wednesday" });
-          await vi.advanceTimersByTimeAsync(batch ? 899 : 799);
+          if (!sameSender) {
+            await send({ ...edit, text: "Wednesday" });
+          }
+          await vi.advanceTimersByTimeAsync(799);
           expect(dispatch).not.toHaveBeenCalled();
           await clock.flush(1);
           await monitor.waitForIdle();
@@ -923,9 +943,9 @@ describe("msteams message authorization and supplemental context", () => {
             ).toBe(true);
             until.abort();
           } else {
-            const suffix = batch ? "\nWhich day?" : "";
-            expect(context().BodyForAgent).toBe(isolated ? "Tuesday" : "Wednesday" + suffix);
-            expect(context().CommandBody).toBe("Tuesday" + suffix);
+            expect(context().BodyForAgent).toBe(isolated || sameSender ? "Tuesday" : "Wednesday");
+            expect(context().CommandBody).toBe("Tuesday");
+            expect(context().MessageSid).toBe(parentId);
             await clock.flush(1000);
           }
           await monitor.waitForIdle();

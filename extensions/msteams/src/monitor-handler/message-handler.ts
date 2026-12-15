@@ -12,7 +12,10 @@ import { fanInChannelIngressLifecycles } from "openclaw/plugin-sdk/channel-ingre
 import { resolveBotThreadMentionPolicy } from "openclaw/plugin-sdk/channel-mention-gating";
 import { bindIngressLifecycleToReplyOptions } from "openclaw/plugin-sdk/channel-outbound";
 import { normalizeCommandBody } from "openclaw/plugin-sdk/command-surface";
-import { resolveChannelContextVisibilityMode } from "openclaw/plugin-sdk/context-visibility-runtime";
+import {
+  resolveChannelContextVisibilityMode,
+  shouldIncludeSupplementalContext,
+} from "openclaw/plugin-sdk/context-visibility-runtime";
 import { resolvePromptHistoryLimit } from "openclaw/plugin-sdk/number-runtime";
 import { createChannelHistoryWindow, type HistoryEntry } from "openclaw/plugin-sdk/reply-history";
 import {
@@ -23,7 +26,6 @@ import { createRuntimeConfigReader } from "openclaw/plugin-sdk/runtime-config-sn
 import { resolveMSTeamsAccountConfig } from "../accounts.js";
 import { formatUnknownError } from "../errors.js";
 import {
-  normalizeMSTeamsCommandSource,
   parseMSTeamsActivityTimestamp,
   resolveMSTeamsConversation,
   teamsHistoryKey,
@@ -214,14 +216,10 @@ export function createMSTeamsMessageHandler(deps: MSTeamsMessageHandlerDeps) {
       ) {
         return { kind: "pending" };
       }
-      for (const item of pending) {
-        if (
-          item.context.activity.id === messageId &&
-          buildDebounceKey(item) === buildDebounceKey(params)
-        ) {
-          (item.historyEdits ??= []).push({ edit, lifecycle: params.turnAdoptionLifecycle });
-          return { kind: "deferred" };
-        }
+      const item = findPending(activity);
+      if (item) {
+        (item.historyEdits ??= []).push({ edit, lifecycle: params.turnAdoptionLifecycle });
+        return { kind: "deferred" };
       }
       edits.edit(edit);
       if (isChannel && !facts.threadId) {
@@ -452,6 +450,19 @@ export function createMSTeamsMessageHandler(deps: MSTeamsMessageHandlerDeps) {
     }
     enqueuePrimaryMessageSystemEvent();
 
+    const isSenderAllowed = (id?: string, name?: string) =>
+      resolveInboundSupplementalSenderAllowed({
+        isGroup: !isDirectMessage,
+        groupPolicy,
+        allowFrom: effectiveGroupAllowFrom,
+        isSenderAllowed: (allowFrom) =>
+          resolveAllowlistMatchSimple({
+            allowFrom,
+            senderId: id ?? "",
+            senderName: name,
+            allowNameMatching,
+          }).allowed,
+      });
     const thread = await resolveMSTeamsThreadContext({
       route,
       threadRootId,
@@ -466,9 +477,7 @@ export function createMSTeamsMessageHandler(deps: MSTeamsMessageHandlerDeps) {
       isChannel,
       conversationId,
       contextVisibilityMode,
-      groupPolicy,
-      effectiveGroupAllowFrom,
-      allowNameMatching,
+      isSenderAllowed,
       log,
     });
 
@@ -526,13 +535,12 @@ export function createMSTeamsMessageHandler(deps: MSTeamsMessageHandlerDeps) {
             limit: historyLimit,
           })
         : undefined;
-    const includesSender = (ids: readonly string[]) =>
-      ids.some(
-        (id) =>
-          contextVisibilityMode === "all" ||
-          groupPolicy !== "allowlist" ||
-          resolveAllowlistMatchSimple({ allowFrom: effectiveGroupAllowFrom, senderId: id }).allowed,
-      );
+    const includesSender = (id: string, name: string) =>
+      shouldIncludeSupplementalContext({
+        mode: contextVisibilityMode,
+        kind: "thread",
+        senderAllowed: isSenderAllowed(id, name),
+      });
     const pendingGroupHistory = historyKey
       ? edits.pendingGroupHistory(
           historyKey,
@@ -546,20 +554,7 @@ export function createMSTeamsMessageHandler(deps: MSTeamsMessageHandlerDeps) {
       preserveArguments: true,
     });
     const quoteSenderAllowed =
-      quoteInfo && quoteInfo.sender
-        ? resolveInboundSupplementalSenderAllowed({
-            isGroup: !isDirectMessage,
-            groupPolicy,
-            allowFrom: effectiveGroupAllowFrom,
-            isSenderAllowed: (allowFrom) =>
-              resolveAllowlistMatchSimple({
-                allowFrom,
-                senderId: quoteSenderId ?? "",
-                senderName: quoteSenderName,
-                allowNameMatching,
-              }).allowed,
-          })
-        : true;
+      !quoteInfo?.sender || isSenderAllowed(quoteSenderId, quoteSenderName);
     const nativeChannelId =
       isChannel && teamAadGroupId ? `${teamAadGroupId}/${graphChannelId}` : undefined;
     const senderAccessCfg = route.accountId === accountId ? readConfig() : dispatchAccountPolicyCfg;
@@ -759,11 +754,16 @@ export function createMSTeamsMessageHandler(deps: MSTeamsMessageHandlerDeps) {
     ]);
   };
 
-  const buildDebounceKey = (entry: MSTeamsDebounceEntry) => activityKey(entry.context.activity);
+  const findPending = (activity: MSTeamsTurnContext["activity"]) =>
+    Array.from(pending).find(
+      (item) =>
+        item.context.activity.id === activity.id &&
+        activityKey(item.context.activity) === activityKey(activity),
+    );
   const inboundDebouncer = core.channel.debounce.createInboundDebouncer<DebounceEntry>({
     debounceMs: resolveDebounceMs(),
     resolveDebounceMs,
-    buildKey: buildDebounceKey,
+    buildKey: (entry) => activityKey(entry.context.activity),
     shouldDebounce: (entry) => {
       if (!entry.text.trim()) {
         return false;
@@ -851,12 +851,6 @@ export function createMSTeamsMessageHandler(deps: MSTeamsMessageHandlerDeps) {
     if (context.activity.type === "messageUpdate") {
       return await handleTeamsMessageNow(entry);
     }
-    if (
-      turnAdoptionLifecycle?.isBatchOpen &&
-      (!turnAdoptionLifecycle.isBatchOpen() || !inboundDebouncer.shouldBuffer(entry))
-    ) {
-      return { kind: "pending" };
-    }
     pending.add(entry);
     try {
       await inboundDebouncer.enqueue(entry);
@@ -867,48 +861,20 @@ export function createMSTeamsMessageHandler(deps: MSTeamsMessageHandlerDeps) {
     if (!turnAdoptionLifecycle) {
       return;
     }
-    if (
-      !turnAdoptionLifecycle.isBatchOpen &&
-      !context.activity.value &&
-      supportsEdits(context.activity)
-    ) {
-      turnAdoptionLifecycle.onDeferred((candidate, next) => {
+    if (!context.activity.value && supportsEdits(context.activity)) {
+      turnAdoptionLifecycle.onDeferred((candidate) => {
         try {
           const activity = parseClaimedActivity(candidate.payload);
-          if (activity.type === "messageUpdate" && activity.id) {
-            const scope = resolveMSTeamsConversation(activity);
-            return (
-              (next && pending.has(entry)) ||
-              edits.hasMessage(scope.historyKey, activity.id) ||
-              (scope.isChannel &&
-                !scope.threadId &&
-                edits.hasMessage(
-                  teamsHistoryKey(scope.conversationId, activity.id),
-                  activity.id,
-                )) ||
-              Array.from(pending).some(
-                (item) =>
-                  item.context.activity.id === activity.id &&
-                  buildDebounceKey(item) === activityKey(activity),
-              )
-            );
-          }
-          if (
-            !pending.has(entry) ||
-            !next ||
-            activity.type !== "message" ||
-            activity.value ||
-            activity.attachments?.length ||
-            !activity.text?.trim() ||
-            activityKey(activity) !== buildDebounceKey(entry) ||
-            resolveDebounceMs() <= 0
-          ) {
+          if (activity.type !== "messageUpdate" || !activity.id) {
             return false;
           }
-          const command = normalizeMSTeamsCommandSource(activity.text.trim(), activity);
+          const scope = resolveMSTeamsConversation(activity);
           return (
-            Boolean(command.text.trim()) &&
-            !core.channel.commands.isControlCommandMessage(projectChannelCommandText(command), cfg)
+            Boolean(findPending(activity)) ||
+            edits.hasMessage(scope.historyKey, activity.id) ||
+            (scope.isChannel &&
+              !scope.threadId &&
+              edits.hasMessage(teamsHistoryKey(scope.conversationId, activity.id), activity.id))
           );
         } catch {
           return false;

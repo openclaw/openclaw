@@ -19,7 +19,7 @@ export function isIngressAdoptionLostError(error: unknown): error is IngressAdop
   return error instanceof IngressAdoptionLostError;
 }
 
-export type BatchIntake = (candidate: ChannelIngressQueueRecord<unknown>, next: boolean) => boolean;
+export type BatchIntake = (candidate: ChannelIngressQueueRecord<unknown>) => boolean;
 
 export type ChannelIngressDrainDispatchResult =
   | { kind: "completed" }

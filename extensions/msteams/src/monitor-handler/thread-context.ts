@@ -1,14 +1,7 @@
-import { resolveAllowlistMatchSimple } from "openclaw/plugin-sdk/allow-from";
-import { resolveInboundSupplementalSenderAllowed } from "openclaw/plugin-sdk/channel-inbound";
 import { filterSupplementalContextItems } from "openclaw/plugin-sdk/context-visibility-runtime";
 import type { ResolvedAgentRoute } from "openclaw/plugin-sdk/routing";
 import { formatUnknownError } from "../errors.js";
-import {
-  buildThreadContext,
-  fetchChatMessageText,
-  fetchThreadReplies,
-  type GraphThreadMessage,
-} from "../graph-thread.js";
+import { buildThreadContext, fetchChatMessageText, fetchThreadReplies } from "../graph-thread.js";
 import type { extractMSTeamsQuoteInfo } from "../inbound.js";
 import type { MSTeamsMessageHandlerDeps } from "../monitor-handler.types.js";
 import {
@@ -37,9 +30,7 @@ export async function resolveMSTeamsThreadContext(params: {
   isChannel: boolean;
   conversationId: string;
   contextVisibilityMode: "all" | "allowlist" | "allowlist_quote";
-  groupPolicy: Parameters<typeof resolveInboundSupplementalSenderAllowed>[0]["groupPolicy"];
-  effectiveGroupAllowFrom: readonly (string | number)[];
-  allowNameMatching: boolean;
+  isSenderAllowed: (id?: string, name?: string) => boolean;
   log: MSTeamsMessageHandlerDeps["log"];
 }) {
   const core = getMSTeamsRuntime();
@@ -113,19 +104,6 @@ export async function resolveMSTeamsThreadContext(params: {
           error: formatUnknownError(repliesResult.reason),
         });
       }
-      const isThreadSenderAllowed = (message: GraphThreadMessage) =>
-        resolveInboundSupplementalSenderAllowed({
-          isGroup: params.isChannel,
-          groupPolicy: params.groupPolicy,
-          allowFrom: params.effectiveGroupAllowFrom,
-          isSenderAllowed: (allowFrom) =>
-            resolveAllowlistMatchSimple({
-              allowFrom,
-              senderId: message.from?.user?.id ?? "",
-              senderName: message.from?.user?.displayName,
-              allowNameMatching: params.allowNameMatching,
-            }).allowed,
-        });
       const parentContextEvent = formatParentContextEvent(parentMsg);
       const { items: threadMessages } = filterSupplementalContextItems({
         items: (parentMsg ? [parentMsg, ...replies] : replies).filter(
@@ -133,7 +111,8 @@ export async function resolveMSTeamsThreadContext(params: {
         ),
         mode: params.contextVisibilityMode,
         kind: "thread",
-        isSenderAllowed: isThreadSenderAllowed,
+        isSenderAllowed: (message) =>
+          params.isSenderAllowed(message.from?.user?.id, message.from?.user?.displayName),
       });
       if (
         parentContextEvent &&
