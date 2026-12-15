@@ -1,5 +1,6 @@
 import { readMcpConnectAction } from "../../../../../src/agents/mcp-connect-action.js";
 import { fnv1aUtf16 } from "../../../../../src/shared/fnv1a.js";
+import { readModelFallbackNotice } from "../../../../../src/shared/model-fallback-notice.js";
 import type { GatewaySessionRow } from "../../../api/types.ts";
 import type { MessageGroup } from "../../../lib/chat/chat-types.ts";
 import { nativeHistoryMessageIdentity } from "../../../lib/chat/history-message-identity.ts";
@@ -60,6 +61,7 @@ type TranscriptChain = Readonly<{
   workGroups: readonly Extract<ChatRenderItem, { kind: "work-group" }>[];
   collapsedItems: readonly ChatRenderItem[];
   fallback?: { key: string; source: unknown; text: string };
+  recordedBackups?: ReadonlySet<string>;
   transcriptItems: readonly ChatRenderItem[];
   continuations: ReadonlyMap<string, StreamGroupPart[]>;
   live?: LiveOwner;
@@ -209,19 +211,29 @@ export function projectTranscriptChain(
     : coalesceSystemEvents(coalesceInterSessionUpdates(frames));
   const continuations = new Map<string, StreamGroupPart[]>();
   let fallback: TranscriptChain["fallback"];
+  let recordedBackups: Set<string> | undefined;
+  const recordTransition = (event: ChatRenderItem) => {
+    if (event.kind !== "divider" || !event.fallback) {
+      return;
+    }
+    fallback = {
+      key: event.key,
+      source: event.fallback.source,
+      text: event.fallback.phase === "active" ? event.label : "",
+    };
+    const saved = readModelFallbackNotice(event.fallback.source);
+    if (saved && saved.runId === options.activeRunId) {
+      recordedBackups ??= new Set();
+      recordedBackups.add(saved.phase === "restored" ? saved.fromModel : saved.toModel);
+    }
+  };
   const transcriptItems = collapsedItems.filter((item, index) => {
-    const event =
-      item.kind === "system-event-group"
-        ? item.events.findLast((entry) => entry.kind === "divider" && entry.fallback)
-        : item;
     if (item.kind === "group" && item.role === "user") {
       fallback = undefined;
-    } else if (event?.kind === "divider" && event.fallback) {
-      fallback = {
-        key: event.key,
-        source: event.fallback.source,
-        text: event.fallback.phase === "active" ? event.label : "",
-      };
+    } else if (item.kind === "system-event-group") {
+      item.events.forEach(recordTransition);
+    } else if (item.kind === "divider") {
+      recordTransition(item);
     }
     if (isHandoffBoundaryItem(item)) {
       return false;
@@ -301,6 +313,7 @@ export function projectTranscriptChain(
     runDurations,
     collapsedItems,
     fallback,
+    recordedBackups,
     transcriptItems,
     workGroups: transcriptItems.flatMap((candidate) =>
       candidate.kind === "agent-run-frame"

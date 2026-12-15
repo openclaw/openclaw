@@ -125,6 +125,24 @@ describe("app-tool-stream fallback lifecycle handling", () => {
     expect(host.fallbackStatus).toBeNull();
   });
 
+  it("keeps the running backup model until the call advances, even without a fallback step", () => {
+    const host = createTimedHost({ chatRunId: "run-1" });
+    emitEvent(host, "run-1", 1, "lifecycle", fallback);
+    vi.advanceTimersByTime(9_000);
+    expect(host.fallbackStatus).toBeNull();
+    expect(host.chatRunStartup).toMatchObject({
+      phase: "fallback",
+      fallbackModel: "deepinfra/moonshotai/Kimi-K2.5",
+    });
+    emitEvent(host, "run-2", 2, "lifecycle", { ...fallback, activeModel: "unrelated" });
+    expect(host.chatRunStartup).toMatchObject({ seq: 1 });
+    emitEvent(host, "run-1", 3, "lifecycle", { ...fallback, activeModel: "next" });
+    expect(host.chatRunStartup).toMatchObject({ fallbackModel: "deepinfra/next" });
+    emitEvent(host, "run-1", 4, "lifecycle", { ...fallback, phase: "fallback_cleared" });
+    expect(host.chatRunStartup).toMatchObject({ state: "activity" });
+    expect(host.fallbackStatus).toMatchObject({ phase: "cleared" });
+  });
+
   it("auto-clears fallback status after toast duration", () => {
     const publication = vi.fn();
     const host = createTimedHost();

@@ -242,6 +242,18 @@ function handleLifecycleFallbackEvent(host: ToolStreamHost, payload: AgentEventP
     return;
   }
 
+  if (phase === "fallback") {
+    reconcileChatRunStartup(host, {
+      state: "status",
+      phase: "fallback",
+      fallbackModel: active,
+      runId: payload.runId,
+      seq: payload.seq,
+    });
+  } else if (host.chatRunStartup?.state === "status" && host.chatRunStartup.phase === "fallback") {
+    reconcileChatRunStartup(host, { state: "activity", runId: payload.runId, seq: payload.seq });
+  }
+
   const rawReason = toTrimmedString(data.reasonSummary) ?? toTrimmedString(data.reason);
   const reason = rawReason ? formatUiError(rawReason) : null;
   const attempts = parseFallbackAttemptSummaries(data.attemptSummaries, data.attempts);

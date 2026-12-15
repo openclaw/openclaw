@@ -251,20 +251,106 @@ suite.define(() => {
       });
       await page.clock.runFor(32);
       await expect.poll(() => status.textContent()).toContain("Trying fallback model");
+      const live = page.locator(".chat-pane-cache__pane--active .chat-transcript-announcement");
+      const input = page.locator(".agent-chat__input textarea");
+      const initial = await input.boundingBox();
+      const announcements = await live.evaluateHandle((region) => {
+        const updates: string[] = [];
+        const observer = new MutationObserver(() => {
+          if (region.textContent) {
+            updates.push(region.textContent);
+          }
+        });
+        observer.observe(region, { childList: true, characterData: true, subtree: true });
+        return () => updates;
+      });
+      const label = "Trying fallback model: example/fallback";
+      for (let seq = 12; seq < 18; seq++) {
+        await gateway.emitGatewayEvent("agent", {
+          runId,
+          sessionKey,
+          stream: "lifecycle",
+          seq,
+          ts: now + 8_000 + seq,
+          data: {
+            phase: "fallback",
+            selectedProvider: "example",
+            selectedModel: "primary",
+            activeProvider: "example",
+            activeModel: "fallback",
+          },
+        });
+        await page.clock.runFor(64);
+        expect(await status.textContent()).toContain(label);
+        expect(await announcements.evaluate((read) => read())).toEqual([label]);
+        expect(await input.boundingBox()).toEqual(initial);
+      }
+      await page.clock.runFor(15_000);
+      expect(await status.textContent()).toContain(label);
+      expect(await input.boundingBox()).toEqual(initial);
+      await input.press("ControlOrMeta+f");
+      const search = page.getByRole("textbox", { name: "Search loaded messages" });
+      await search.waitFor();
+      await search.press("Escape");
+      await page.clock.runFor(128);
+      expect(await search.count()).toBe(0);
+      expect(await status.textContent()).toContain(label);
+      expect(await announcements.evaluate((read) => read())).toEqual([label]);
+      const saved = message(
+        "assistant",
+        "Trying a fallback model.",
+        now + 24_000,
+        ["switch-1", 2, runId],
+        {
+          openclawDeliveryMirror: {
+            kind: "model-fallback",
+            fromModel: "example/primary",
+            toModel: "example/fallback",
+            runId,
+          },
+        },
+      );
+      const history = [message("user", prompt, now, ["input", 1, runId]), saved];
+      await gateway.setHistoryMessages(history);
+      await receipt(gateway, runId, saved, "switch-1", 2);
+      const divider = page.getByRole("separator", {
+        name: "Model fallback: example/primary → example/fallback",
+        exact: true,
+      });
+      await expect
+        .poll(async () => {
+          await page.clock.runFor(64);
+          return divider.count();
+        })
+        .toBe(1);
+      expect((await status.allTextContents()).join(" ")).not.toContain("example/fallback");
+      expect(await announcements.evaluate((read) => read())).toEqual([label]);
+      expect(await input.boundingBox()).toEqual(initial);
+      expect(await page.locator(".compaction-indicator--fallback").count()).toBe(0);
       await gateway.emitGatewayEvent("agent", {
         runId,
         sessionKey,
         stream: "assistant",
-        seq: 12,
-        ts: now + 8_001,
+        seq: 18,
+        ts: now + 24_001,
         data: { text: "Continuing the review." },
       });
       await page.clock.runFor(32);
       await expect.poll(() => status.count()).toBe(0);
       await page.getByRole("button", { name: "Stop", exact: true }).waitFor();
-      await gateway.emitChatFinal({ runId, text: "The review is complete." });
-      await page.clock.runFor(32);
-      await paragraph(page, "The review is complete.").waitFor();
+      const answer = message("assistant", "The review is complete.", now + 24_002, [
+        "answer",
+        3,
+        runId,
+      ]);
+      await gateway.setHistoryMessages([...history, answer]);
+      await chat(gateway, runId, "final", { seq: 19, message: answer });
+      await expect
+        .poll(async () => {
+          await page.clock.runFor(64);
+          return paragraph(page, "The review is complete.").isVisible();
+        })
+        .toBe(true);
       expect(await page.locator(".chat-run-failure, .chat-error").count()).toBe(0);
     });
   });

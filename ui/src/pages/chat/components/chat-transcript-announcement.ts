@@ -1,5 +1,6 @@
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
+import type { readModelFallbackNotice } from "../../../../../src/shared/model-fallback-notice.js";
 import { t } from "../../../i18n/index.ts";
 import { registerChatComposerEnglish } from "../../../i18n/locales/en-chat-composer.ts";
 import { registerChatMessageMetadataEnglish } from "../../../i18n/locales/en-chat-message-metadata.ts";
@@ -28,6 +29,8 @@ export type TranscriptAnnouncement = {
   reply: AnnouncementPart | null;
   fallback?: AnnouncementPart & { source: unknown };
   messages: readonly unknown[];
+  attempt?: { runId: string; model: string; text: string };
+  saved?: ReturnType<typeof readModelFallbackNotice>;
 };
 
 type ChatRenderItem = SystemEventRenderItem;
@@ -153,6 +156,7 @@ function sourceIndex(messages: readonly unknown[], source: unknown): number {
 export class TranscriptAnnouncementState {
   private replyKey: string | null | undefined;
   private fallbackKey?: string;
+  private pendingAttempts?: { runId: string; models: Set<string> };
   private firstMessage: unknown;
   current: { text: string } | null = null;
 
@@ -184,12 +188,38 @@ export class TranscriptAnnouncementState {
       }
     }
     const newReply = reply && reply.key !== this.replyKey;
+    const attempt = announcement?.attempt;
+    const saved = announcement?.saved;
     const newFallback = fallback && fallback.key !== this.fallbackKey;
-    if (newReply || newFallback) {
+    let alreadyAnnounced = false;
+    if (newFallback) {
+      this.fallbackKey = fallback.key;
+      if (saved && this.pendingAttempts?.runId === saved.runId) {
+        if (saved.phase === "restored") {
+          this.pendingAttempts.models.delete(saved.fromModel);
+          alreadyAnnounced = attempt !== undefined;
+        } else {
+          alreadyAnnounced = this.pendingAttempts.models.delete(saved.toModel);
+        }
+      }
+    }
+    const newAttempt =
+      attempt &&
+      (attempt.runId !== this.pendingAttempts?.runId ||
+        !this.pendingAttempts.models.has(attempt.model));
+    if (newAttempt) {
+      if (this.pendingAttempts?.runId !== attempt.runId) {
+        this.pendingAttempts = { runId: attempt.runId, models: new Set() };
+      }
+      this.pendingAttempts.models.add(attempt.model);
+    }
+    if (newReply || newAttempt || (newFallback && !alreadyAnnounced)) {
       this.replyKey = reply?.key ?? this.replyKey;
-      this.fallbackKey = fallback?.key;
+      const modelText = newAttempt
+        ? attempt.text
+        : newFallback && !alreadyAnnounced && fallback.text;
       const text = [
-        newFallback && truncateUtf16Safe(fallback.text, ANNOUNCEMENT_MAX_CHARS),
+        modelText && truncateUtf16Safe(modelText, ANNOUNCEMENT_MAX_CHARS),
         newReply && reply.text,
       ]
         .filter(Boolean)

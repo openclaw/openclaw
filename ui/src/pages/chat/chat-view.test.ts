@@ -524,6 +524,68 @@ describe("chat transcript rendering", () => {
     );
   });
 
+  it.each([true, false])(
+    "keeps a later backup stable across delayed recovery (earlier return first=%s)",
+    async (returnFirst) => {
+      const transcript = createTestTranscript();
+      const container = createComposerContainer();
+      const messages: unknown[] = [{ role: "user", content: "Continue" }];
+      const render = (model?: string) =>
+        renderChatInto(container, {
+          transcript,
+          messages: [...messages],
+          runId: "run",
+          runActive: true,
+          startupStatus: model
+            ? { state: "status", phase: "fallback", runId: "run", seq: 2, fallbackModel: model }
+            : null,
+        });
+      render();
+      await waitForElement(container, ".chat-virtual-row");
+      const region = expectDefined(
+        container.querySelector(".chat-transcript-announcement"),
+        "transcript live region",
+      );
+      render("example/backup");
+      expect(region.textContent).toContain("example/backup");
+      render("example/next");
+      expect(region.textContent).toContain("example/next");
+      const latest = region.firstChild;
+      messages.push(fallback("run"));
+      render("example/next");
+      expect(region.firstChild).toBe(latest);
+      const savedTransition = (id: string, model: string, restore: boolean) => {
+        const entry = fallback(id, restore);
+        return {
+          ...entry,
+          openclawDeliveryMirror: {
+            ...entry.openclawDeliveryMirror,
+            runId: "run",
+            ...(restore ? { fromModel: model } : { toModel: model }),
+          },
+        };
+      };
+      const previousReturn = savedTransition("previous-return", "example/backup", true);
+      const next = savedTransition("second", "example/next", false);
+      for (const entry of returnFirst ? [previousReturn, next] : [next, previousReturn]) {
+        messages.push(entry);
+        render("example/next");
+        expect(region.firstChild).toBe(!returnFirst && entry === previousReturn ? null : latest);
+      }
+      expect(
+        container.querySelector(".chat-working-indicator__status")?.textContent ?? "",
+      ).not.toContain("example/next");
+      messages.push(savedTransition("restored", "example/next", true));
+      render("example/next");
+      expect(region.textContent).toBe("");
+      expect(
+        container.querySelector(".chat-working-indicator__status")?.textContent ?? "",
+      ).not.toContain("example/next");
+      render("example/another");
+      expect(region.textContent).toContain("example/another");
+    },
+  );
+
   it("keeps a prepended fallback quiet when it absorbs the first system notice", async () => {
     const transcript = createTestTranscript();
     const container = createComposerContainer();

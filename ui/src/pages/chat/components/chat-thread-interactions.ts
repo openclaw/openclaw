@@ -181,6 +181,7 @@ export type ChatThreadProps = Omit<
     runWorking?: boolean;
     runFinalizing?: boolean;
     startupLabel?: string;
+    fallbackModel?: string;
     retryAt?: number;
     onRetryRun?: (runId: string) => void;
     retryTimer?: {
