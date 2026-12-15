@@ -282,7 +282,7 @@ export function createGatewayCronTargetResolver(
     job: CronStoredJob,
     incoming?: {
       id: string;
-      pacedNoticeIds?: Set<string>;
+      runNoticeIds?: Set<string>;
       notice: Omit<Notice, "conversation">;
       expectedTarget?: SessionEventTarget;
       assertCurrent: () => void;
@@ -456,7 +456,7 @@ export function createGatewayCronTargetResolver(
         const conversation = conversationFor(job, target, generation);
         const queue = (id: string, notice: Notice) => {
           const receiver = incoming?.coalescing;
-          const paced = incoming?.pacedNoticeIds;
+          const paced = job.pacing ? incoming?.runNoticeIds : undefined;
           const belongsToRun = paced && (id === incoming?.id || paced.has(id));
           return enqueueAutomationSystemEvent(
             notice.text,
@@ -483,6 +483,7 @@ export function createGatewayCronTargetResolver(
                         target.generation,
                         belongsToRun ? job.state.runningReceiptId : undefined,
                       ]),
+                      onCoalesced: (existingId) => incoming?.runNoticeIds?.add(existingId),
                       assertCurrent: () => {
                         receiver.assertCurrent();
                         assertSessionEventTargetCurrent(target);
@@ -724,7 +725,7 @@ export function createGatewayCronTargetResolver(
                 liveRequesters.set(key, live);
               }
               await store.register(id, notice, { assertCurrent: incoming.assertCurrent });
-              incoming.pacedNoticeIds?.add(id);
+              incoming.runNoticeIds?.add(id);
             } catch (error) {
               withdrawAutomationSystemEvents("durableKey", id);
               releaseRequesters(key, [id]);
@@ -762,7 +763,7 @@ export function createGatewayCronTargetResolver(
     const source = captureQueuedOperatorRecoverySource(authority);
     await restoreAndEnqueueNotices(job, {
       id: uuidv7(),
-      pacedNoticeIds:
+      runNoticeIds:
         job.state.runningAtMs !== undefined && (job.state.nextRunAtMs ?? 0) <= job.state.runningAtMs
           ? activeCronJobNoticeIds(job.id)
           : undefined,

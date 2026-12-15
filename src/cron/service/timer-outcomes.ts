@@ -355,6 +355,9 @@ export function applyJobResult(
       applyReplaySchedule();
       job.enabled = job.state.nextRunAtMs !== undefined;
     } else if (restartRetryAtMs !== undefined) {
+      if (opts.eventPlan && !job.pacing && isRecurringTimeSchedule(job.schedule)) {
+        opts.eventPlan.nextOccurrenceAtMs = computeNaturalNext(true);
+      }
       job.state.nextRunAtMs = restartRetryAtMs;
       job.state.startupCatchupAtMs = restartRetryAtMs;
       job.state.restartRetryConsumed = true;
