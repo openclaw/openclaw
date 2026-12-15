@@ -351,7 +351,8 @@ your own message the pill sits on the bubble's lower-left corner; under an
 assistant reply it sits before the time. VoiceOver reads who reacted with what. Tap the pill to see
 each reaction with its count and toggle yours, or choose **Add Reaction** in the
 message's long-press menu for the quick palette. **More…** accepts one typed or pasted emoji. Reactions update live while the session is open and do
-not create notifications. Reaction controls follow the Gateway's advertised
+not create notifications. If a change fails, a brief notice appears and the saved
+reactions stay unchanged. Reaction controls follow the Gateway's advertised
 methods, operator scopes, session cap, and current sharing role; sessions you
 can only view show the chips without reaction controls. Archived and catalog
 sessions do not offer reaction controls.

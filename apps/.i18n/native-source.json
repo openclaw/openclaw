@@ -6006,6 +6006,7 @@
     {"path":"apps/shared/OpenClawKit/Sources/OpenClawChatUI/ChatCompletedWorkSummary.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.9782d95d0e23a6c7","source":"Waiting for agents"},
     {"path":"apps/shared/OpenClawKit/Sources/OpenClawChatUI/ChatCompletedWorkSummary.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.a713fc3b5552ac6e","source":"Worked"},
     {"path":"apps/shared/OpenClawKit/Sources/OpenClawChatUI/ChatCompletedWorkSummary.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.d63defaf5c514ae1","source":"Worked for %@"},
+    {"path":"apps/shared/OpenClawKit/Sources/OpenClawChatUI/ChatViewModel+Reactions.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.976d8c8c11e92969","source":"Couldn’t save reaction"},
     {"path":"apps/macos/Sources/OpenClaw/DeviceSettingsPanels.swift","kind":"ui-call","surface":"apple","id":"native.apple.d800fa5d7ab06b98","source":"Done"},
     {"path":"apps/macos/Sources/OpenClaw/DeviceSettingsPanels.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.909a002a72d36896","source":"Microphone Test"},
     {"path":"apps/macos/Sources/OpenClaw/DeviceSettingsPanels.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.6558b7559ccd62ff","source":"Quick Chat shortcut"},
