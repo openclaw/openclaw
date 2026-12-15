@@ -4,7 +4,7 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { setTimeout as waitForLogTick } from "node:timers/promises";
-import type { proto } from "baileys";
+import { proto } from "baileys";
 import { extractErrorCode } from "openclaw/plugin-sdk/error-runtime";
 import { resolveRequestUrl } from "openclaw/plugin-sdk/request-url";
 import { withinTest } from "openclaw/plugin-sdk/test-fixtures";
@@ -13,12 +13,12 @@ import {
   mockExtractMessageContent,
   mockGetContentType,
   mockIsJidGroup,
-  mockNormalizeMessageContent,
 } from "../../../test/mocks/baileys.js";
 import { createInboundWorkDrain } from "./inbound-work.test-support.js";
+import { resolveWhatsAppIngressLifecycle } from "./inbound/ingress-lifecycle.js";
 import { lookupInboundMessageMeta } from "./quoted-message.js";
 
-type MockMessageInput = Parameters<typeof mockNormalizeMessageContent>[0];
+type MockMessageInput = Parameters<typeof mockExtractMessageContent>[0];
 type InMemoryKeyedStoreEntry<T> = {
   key: string;
   value: T;
@@ -195,9 +195,6 @@ vi.mock("baileys", async () => {
     extractMessageContent: vi.fn((message: MockMessageInput) => mockExtractMessageContent(message)),
     getContentType: vi.fn((message: MockMessageInput) => mockGetContentType(message)),
     isJidGroup: vi.fn((jid: string | undefined | null) => mockIsJidGroup(jid)),
-    normalizeMessageContent: vi.fn((message: MockMessageInput) =>
-      mockNormalizeMessageContent(message),
-    ),
   };
 });
 
@@ -388,6 +385,92 @@ describe("web inbound media saves with extension", () => {
     await fs.rm(LOG_PATH, { force: true });
     await fs.rm(HOME, { recursive: true, force: true });
     vi.unstubAllEnvs();
+  });
+
+  const photo = { imageMessage: { mimetype: "image/jpeg", caption: "receipt" } };
+  function linkedPhoto(parentId: string): proto.IMessage {
+    return {
+      ...photo,
+      messageContextInfo: {
+        messageAssociation: {
+          associationType: proto.MessageAssociation.AssociationType.HD_IMAGE_DUAL_UPLOAD,
+          parentMessageKey: { id: parentId, remoteJid: "111@s.whatsapp.net", fromMe: false },
+        },
+      },
+    };
+  }
+
+  it.each(["plain", "wrapped"])(
+    "delivers a photo once when its %s HD copy names the accepted parent",
+    async (form) => {
+      const { onMessage, send } = await startMediaCase();
+      send(`standard-${form}`, photo);
+      const parent = await waitForMessage(onMessage);
+      expect(parent.payload.media?.path).toBeTruthy();
+
+      const child = linkedPhoto(`standard-${form}`);
+      send(
+        `high-${form}`,
+        form === "plain"
+          ? child
+          : proto.Message.create({
+              messageContextInfo: child.messageContextInfo,
+              associatedChildMessage: { message: photo },
+            }),
+      );
+      await inboundWork.waitForDrained();
+      send(`another-${form}`, photo);
+      await inboundWork.waitForDrained();
+      expect(onMessage.mock.calls.map(([msg]) => msg.event.id)).toEqual([
+        `standard-${form}`,
+        `another-${form}`,
+      ]);
+      expect(downloadMediaMessageMock).toHaveBeenCalledTimes(2);
+    },
+  );
+
+  it("keeps the HD copy when its parent could not be downloaded", async () => {
+    const { onMessage, send } = await startMediaCase();
+    downloadMediaMessageMock.mockRejectedValueOnce(new Error("unavailable"));
+    send("failed", photo);
+    const parent = await waitForMessage(onMessage);
+    expect(parent.payload.media?.path).toBeUndefined();
+    onMessage.mockClear();
+    send("only", linkedPhoto("failed"));
+    const child = await waitForMessage(onMessage);
+    expect(child.payload.media?.path).toBeTruthy();
+  });
+
+  it("keeps the HD copy while a downloaded parent is still deferred", async () => {
+    const { onMessage, send } = await startMediaCase();
+    onMessage.mockImplementationOnce((message) =>
+      resolveWhatsAppIngressLifecycle(message)?.onDeferred(),
+    );
+    send("deferred", photo);
+    const parent = await waitForMessage(onMessage);
+    const lifecycle = resolveWhatsAppIngressLifecycle(parent);
+    assert(lifecycle);
+    try {
+      expect(parent.payload.media?.path).toBeTruthy();
+      onMessage.mockClear();
+      send("retry", linkedPhoto("deferred"));
+      const child = await waitForMessage(onMessage);
+      expect(child.event.id).toBe("retry");
+      expect(child.payload.media?.path).toBeTruthy();
+    } finally {
+      await lifecycle.onAdopted();
+    }
+  });
+
+  it("keeps standalone HD photos and links to a different chat", async () => {
+    const { onMessage, send } = await startMediaCase();
+    send("standalone", linkedPhoto("absent"));
+    const first = await waitForMessage(onMessage);
+    expect(first.payload.media?.path).toBeTruthy();
+    onMessage.mockClear();
+    send("other-chat", linkedPhoto("standalone"), "333@s.whatsapp.net");
+    const other = await waitForMessage(onMessage);
+    expect(other.payload.media?.path).toBeTruthy();
   });
 
   it("stores image extension and keeps document filename", async () => {

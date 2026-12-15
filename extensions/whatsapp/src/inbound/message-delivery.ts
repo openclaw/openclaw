@@ -1,5 +1,7 @@
 import {
   WAMessageStubType,
+  normalizeMessageContent,
+  proto,
   type AnyMessageContent,
   type MiscMessageGenerationOptions,
   type WAMessage,
@@ -9,6 +11,7 @@ import { recordChannelActivity } from "openclaw/plugin-sdk/channel-activity-runt
 import { resolveInboundDebounceMs } from "openclaw/plugin-sdk/channel-inbound-debounce";
 import { pruneMapToMaxSize } from "openclaw/plugin-sdk/collection-runtime";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
+import { createDedupeCache } from "openclaw/plugin-sdk/dedupe-runtime";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { getChildLogger } from "openclaw/plugin-sdk/logging-core";
 import { parseStrictFiniteNumber } from "openclaw/plugin-sdk/number-runtime";
@@ -49,6 +52,32 @@ import type { WebInboundCallbackMessage } from "./types.js";
 const INBOUND_CLOSE_DRAIN_TIMEOUT_MS = 5_000;
 const WHATSAPP_INGRESS_DRAIN_INTERVAL_MS = 1_000;
 export const WHATSAPP_APPEND_REPLY_MAX_AGE_MS = 20 * 60_000;
+
+function linkedHdPhotoParent(msg: WAMessage) {
+  const content = normalizeMessageContent(msg.message);
+  const association =
+    msg.message?.messageContextInfo?.messageAssociation ??
+    content?.messageContextInfo?.messageAssociation;
+  // Durable JSON encodes Baileys protobuf enums by name, plain upserts by number.
+  if (
+    !association ||
+    !content?.imageMessage ||
+    proto.MessageAssociation.fromObject({ associationType: association.associationType })
+      .associationType !== proto.MessageAssociation.AssociationType.HD_IMAGE_DUAL_UPLOAD
+  ) {
+    return undefined;
+  }
+  const parent = association.parentMessageKey;
+  if (
+    !parent?.id ||
+    (parent.remoteJid && parent.remoteJid !== msg.key.remoteJid) ||
+    (parent.participant && parent.participant !== msg.key.participant) ||
+    (parent.fromMe != null && parent.fromMe !== Boolean(msg.key.fromMe))
+  ) {
+    return undefined;
+  }
+  return parent.id;
+}
 
 function parseWhatsAppTimestampSeconds(value: unknown): number | undefined {
   if (value == null) {
@@ -108,6 +137,7 @@ export function createWhatsAppMessageDeliveryCoordinator(options: WhatsAppMessag
   } = socketSession;
   const durableInboundQueue =
     options.durableInboundQueue ?? createWhatsAppDurableInboundQueue(options.accountId);
+  const adoptedPhotos = createDedupeCache({ ttlMs: 60_000, maxSize: 1_000 });
   const pendingMessageHandlers = new Set<Promise<void>>();
   let durableIngressActive = false;
   let nextReceiveOrder = 0;
@@ -289,6 +319,20 @@ export function createWhatsAppMessageDeliveryCoordinator(options: WhatsAppMessag
       return "completed";
     }
 
+    const photoKey = (messageId: string) =>
+      JSON.stringify([
+        inbound.remoteJid,
+        inbound.participantJid,
+        Boolean(msg.key.fromMe),
+        messageId,
+      ]);
+    const canMatchPhoto = !inbound.revision && (!inbound.group || Boolean(inbound.participantJid));
+    const parentId = canMatchPhoto && linkedHdPhotoParent(msg);
+    if (parentId && adoptedPhotos.peek(photoKey(parentId))) {
+      await maybeMarkNonSelfChatReadReceipt(inbound, deliveryReadReceipt);
+      return "completed";
+    }
+
     const enriched = await enrichWhatsAppInboundMessage({
       msg: inbound.revision ? { ...msg, message: inbound.revision.message } : msg,
       sock,
@@ -458,6 +502,22 @@ export function createWhatsAppMessageDeliveryCoordinator(options: WhatsAppMessag
           fromMe: inboundMessage.platform.fromMe,
         },
       );
+    }
+    if (
+      canMatchPhoto &&
+      inbound.id &&
+      enriched.nativeMedia?.kind === "image" &&
+      enriched.mediaPath &&
+      inboundMessage.admission.ingress.admission === "dispatch"
+    ) {
+      const key = photoKey(inbound.id);
+      inboundMessage.turnAdoptionLifecycle = {
+        ...lifecycle,
+        onAdopted: async () => {
+          await lifecycle.onAdopted();
+          adoptedPhotos.check(key);
+        },
+      };
     }
     await messageDebouncer.enqueue(inboundMessage);
     return "deferred";
