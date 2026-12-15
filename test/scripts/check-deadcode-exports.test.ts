@@ -249,6 +249,22 @@ test/**/*.{test,spec}.{js,mjs,cjs,ts,mts,cts}! src/plugin-sdk/api-baseline.ts!`.
     });
   });
 
+  it("models the installer's computed Git reinstall import", () => {
+    const file = "scripts/install.sh";
+    const source = fs.readFileSync(file, "utf8");
+    const compile = knipConfig.compilers.sh;
+    expect(knipConfig.workspaces["."].entry).toContain("scripts/install.sh!");
+    expect(compile(source, file)).toBe(
+      'import { prepareGitReinstall } from "../src/update/git-reinstall.ts";',
+    );
+    for (const binding of [
+      'entry="src/update/git-reinstall.ts"',
+      'const { prepareGitReinstall } = await import("./" + helper);',
+    ]) {
+      expect(compile(replaceFixture(source, binding, ""), file)).toBe("");
+    }
+  });
+
   it.each([
     ["sh", "scripts/e2e/lib/upgrade-survivor/run.sh", "readPostCoreSnapshot", "./diagnostics.mjs"],
     [
