@@ -50,7 +50,7 @@ export type {
 
 type SqliteTrajectoryRuntimeDatabase = Pick<
   OpenClawAgentKyselyDatabase,
-  "trajectory_runtime_events" | "trajectory_archive_runs"
+  "trajectory_runtime_events" | "trajectory_archive_runs" | "session_windows"
 >;
 
 const TRAJECTORY_RUNTIME_INSERT_BATCH_SIZE = 32;
@@ -297,13 +297,20 @@ export function loadSqliteTrajectoryRuntimeEventRowsSync(
   }
   const read = withOpenClawAgentDatabaseReadOnly(
     (database) => {
+      const db = getTrajectoryKysely(database.db);
       if (!isPostgresSqlConnection(database.db)) {
         const logged = readTrajectoryLogRows(database.path, scope);
         if (logged) {
-          return logged;
+          const owner = executeSqliteQueryTakeFirstSync(
+            database.db,
+            db
+              .selectFrom("session_windows")
+              .select("session_id")
+              .where("session_id", "=", scope.sessionId),
+          );
+          return owner ? logged : [];
         }
       }
-      const db = getTrajectoryKysely(database.db);
       const tailEvents =
         scope.tailEvents !== undefined && Number.isFinite(scope.tailEvents)
           ? Math.max(0, Math.floor(scope.tailEvents))

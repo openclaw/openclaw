@@ -23,7 +23,6 @@ import type { SqliteTrajectoryRuntimeAppend } from "./runtime-store.contract.js"
 
 type Run = {
   sessionId: string;
-  sessionKey: string | null;
   runId: string | null;
   firstSeq: number;
   lastSeq: number;
@@ -43,7 +42,6 @@ export function trajectoryLogRuns(log: TrajectoryLog) {
     if (!run) {
       run = {
         sessionId: log.sessionId,
-        sessionKey: log.sessionKey,
         runId: record.runId,
         firstSeq: record.seq,
         lastSeq: record.seq,
@@ -202,7 +200,33 @@ export async function appendTrajectoryLog(
 
 type Execute = <T>(operation: (worker: AgentDatabaseExecutionScope) => Promise<T>) => Promise<T>;
 
-export async function maintainTrajectoryLogs(
+export function maintainTrajectoryLogs(...args: Parameters<typeof maintainLogs>) {
+  return trajectoryLogQueue.enqueue(resolveOpenClawAgentSqlitePath(args[0]), () =>
+    maintainLogs(...args),
+  );
+}
+
+export function oldestLoggedArchiveAge(
+  runs: Run[],
+  acknowledged: number,
+  through: number,
+  now: number,
+) {
+  let oldest: Run | undefined;
+  for (const run of runs) {
+    if (
+      run.cursor !== undefined &&
+      run.cursor > acknowledged &&
+      run.cursor <= through &&
+      run.cursor < (oldest?.cursor ?? Infinity)
+    ) {
+      oldest = run;
+    }
+  }
+  return oldest?.completedAtMs === undefined ? null : Math.max(0, now - oldest.completedAtMs);
+}
+
+async function maintainLogs(
   options: OpenClawAgentDatabaseOptions,
   execute: Execute,
   assertCurrent: () => void,
@@ -211,6 +235,7 @@ export async function maintainTrajectoryLogs(
   cleanup?: { sessionId: string; invalidate: () => void },
 ) {
   const database = resolveOpenClawAgentSqlitePath(options);
+  assertCurrent();
   const source = await readSource(options);
   if (source.kind !== "inventory") {
     throw new Error("Missing trajectory inventory");
@@ -225,7 +250,7 @@ export async function maintainTrajectoryLogs(
       }
       const through = legacy.log.records.at(-1)!.seq;
       const existing = await readTrajectoryLog(file);
-      if (existing && existing.importedThrough !== through) {
+      if (existing && existing.importedDigest !== legacy.log.importedDigest) {
         throw new Error("Existing trajectory log does not cover the database history");
       }
       if (!existing) {
@@ -273,48 +298,50 @@ export async function maintainTrajectoryLogs(
           a.sessionId.localeCompare(b.sessionId) ||
           a.runId!.localeCompare(b.runId!),
       );
-    if (ready.length || !source.backfillComplete) {
+    let cursor = runs.reduce((max, run) => Math.max(max, run.cursor ?? 0), registeredThrough);
+    const assignments = new Map<string, Map<string | null, Run>>();
+    for (const run of ready) {
+      const batch = assignments.get(run.sessionId) ?? new Map<string | null, Run>();
+      run.cursor = ++cursor;
+      batch.set(run.runId, run);
+      assignments.set(run.sessionId, batch);
+    }
+    for (const [id, batch] of assignments) {
+      const file = trajectoryLogPath(database, id);
+      await trajectoryLogQueue.enqueue(file, async () => {
+        const log = await readTrajectoryLog(file);
+        if (!log) {
+          return;
+        }
+        for (const row of log.records.toReversed()) {
+          const run = batch.get(row.runId);
+          if (!run) {
+            continue;
+          }
+          batch.delete(row.runId);
+          if (row.seq === run.lastSeq) {
+            row.cursor = run.cursor;
+          } else {
+            run.cursor = undefined;
+          }
+        }
+        await publishTrajectoryLog(file, log, assertCurrent);
+      });
+    }
+    if (cursor > registeredThrough) {
+      requireDirectorySync(
+        await syncDirectory(database + ".trajectories"),
+        "Trajectory archive registration",
+      );
+    }
+    if (cursor > registeredThrough || !source.backfillComplete) {
       const status = await execute((worker) =>
         worker.execute({
           type: "trajectory.archive.advance",
-          input: { now, logRuns: ready.length },
+          input: { now, logRuns: cursor - registeredThrough },
         }),
       );
       registeredThrough = status.registeredThrough;
-      let cursor = registeredThrough - ready.length;
-      const assignments = new Map<string, Map<string | null, { run: Run; cursor: number }>>();
-      for (const run of ready) {
-        const batch =
-          assignments.get(run.sessionId) ?? new Map<string | null, { run: Run; cursor: number }>();
-        batch.set(run.runId, { run, cursor: ++cursor });
-        assignments.set(run.sessionId, batch);
-      }
-      for (const [id, batch] of assignments) {
-        const file = trajectoryLogPath(database, id);
-        await trajectoryLogQueue.enqueue(file, async () => {
-          const log = await readTrajectoryLog(file);
-          if (!log) {
-            return;
-          }
-          let changed = false;
-          for (const row of log.records.toReversed()) {
-            const assignment = batch.get(row.runId);
-            if (!assignment) {
-              continue;
-            }
-            batch.delete(row.runId);
-            if (row.seq !== assignment.run.lastSeq || row.cursor !== undefined) {
-              continue;
-            }
-            row.cursor = assignment.cursor;
-            assignment.run.cursor = assignment.cursor;
-            changed = true;
-          }
-          if (changed) {
-            await publishTrajectoryLog(file, log, assertCurrent);
-          }
-        });
-      }
     }
   }
   let totalBytes = runs.reduce((sum, run) => sum + run.logicalBytes, 0);
@@ -374,9 +401,6 @@ export async function maintainTrajectoryLogs(
       });
     }
   }
-  const oldest = runs
-    .filter((run) => run.cursor !== undefined && run.cursor > acknowledged)
-    .toSorted((a, b) => a.cursor! - b.cursor!)[0]?.completedAtMs;
   return {
     deleted,
     deletedBytes,
@@ -386,7 +410,7 @@ export async function maintainTrajectoryLogs(
       acknowledgedThrough: acknowledged,
       backfillComplete: true,
       more: false,
-      oldestUnacknowledgedAgeMs: oldest === undefined ? null : Math.max(0, now - oldest),
+      oldestUnacknowledgedAgeMs: oldestLoggedArchiveAge(runs, acknowledged, registeredThrough, now),
     },
   };
 }

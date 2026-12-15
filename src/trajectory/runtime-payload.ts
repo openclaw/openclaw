@@ -5,7 +5,7 @@ import { getNodeSqliteKysely } from "../infra/kysely-sync.js";
 import { isPostgresSqlConnection, type EngineConnection } from "../infra/sql-connection.js";
 import { getAdmittedSqliteSchemaFacts } from "../infra/sqlite-schema-facts.js";
 
-const MAX_COMPRESSED_TRAJECTORY_EVENT_BYTES = 256 * 1024;
+export const MAX_COMPRESSED_TRAJECTORY_EVENT_BYTES = 256 * 1024;
 export const trajectoryCompressionOptions = {
   params: {
     [constants.BROTLI_PARAM_QUALITY]: 3,
@@ -13,7 +13,7 @@ export const trajectoryCompressionOptions = {
     [constants.BROTLI_PARAM_LGWIN]: 18,
   },
 };
-const MIN_COMPRESS_BYTES = 1024;
+export const MIN_COMPRESS_BYTES = 1024;
 const BROTLI_CODEC = "br";
 const DECODE_FUNCTION = "openclaw_trajectory_payload_decode";
 const registeredDecoders = new WeakSet<DatabaseSync>();

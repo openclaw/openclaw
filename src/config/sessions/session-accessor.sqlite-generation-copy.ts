@@ -415,7 +415,7 @@ export function copySqliteSessionGenerationRows(params: {
     if (
       log &&
       !stageSqliteTransactionState(params.destination.db, {
-        stage: () => copyTrajectoryLogForRepair(params.destination.path, owner.session_key, log),
+        stage: () => copyTrajectoryLogForRepair(params.destination.path, log),
         rollback: () => removeTrajectoryLog(params.destination.path, params.sessionId),
         commit() {},
       })

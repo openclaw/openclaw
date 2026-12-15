@@ -7,6 +7,7 @@ import { runOpenClawAgentWorkerWrite } from "../../state/openclaw-agent-write-ad
 import { resolveTrajectoryArchiveDatabase } from "../../trajectory/runtime-archive-scope.js";
 import {
   maintainTrajectoryLogs,
+  oldestLoggedArchiveAge,
   scanTrajectoryLogs,
   trajectoryLogRuns,
 } from "../../trajectory/runtime-log-store.js";
@@ -92,7 +93,8 @@ function archiveRequest(acknowledge: boolean): GatewayRequestHandler {
         let result;
         if (acknowledge && typeof cursor === "number") {
           const path = resolveOpenClawAgentSqlitePath(database);
-          const candidate = (await scanTrajectoryLogs(path)).find((run) => run.cursor === cursor);
+          const runs = await scanTrajectoryLogs(path);
+          const candidate = runs.find((run) => run.cursor === cursor);
           const ack = (logged: boolean) =>
             execute((worker) =>
               worker.execute({ type: "trajectory.archive.ack", input: { cursor, now, logged } }),
@@ -109,6 +111,12 @@ function archiveRequest(acknowledge: boolean): GatewayRequestHandler {
           } else {
             result = await ack(false);
           }
+          result.oldestUnacknowledgedAgeMs ??= oldestLoggedArchiveAge(
+            runs,
+            result.acknowledgedThrough,
+            result.registeredThrough,
+            now,
+          );
           const identity = execution.fileIdentity;
           if (identity) {
             recordTrajectoryArchiveAcknowledgement(identity, result.acknowledgedThrough);

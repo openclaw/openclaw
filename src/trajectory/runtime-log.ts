@@ -7,7 +7,12 @@ import { brotliCompress } from "node:zlib";
 import { hasErrnoCode } from "../infra/errno.js";
 import { SqliteJsonlReadBudgetExceededError } from "../infra/sqlite-jsonl-budget-error.js";
 import { KeyedAsyncQueue } from "../plugin-sdk/keyed-async-queue.js";
-import { readTrajectoryPayload, trajectoryCompressionOptions } from "./runtime-payload.js";
+import {
+  readTrajectoryPayload,
+  trajectoryCompressionOptions,
+  MIN_COMPRESS_BYTES,
+  MAX_COMPRESSED_TRAJECTORY_EVENT_BYTES,
+} from "./runtime-payload.js";
 import type {
   SerializedTrajectoryEvent,
   SqliteTrajectoryRuntimeReadScope,
@@ -32,8 +37,7 @@ export type LogRecord = {
 
 export type TrajectoryLog = {
   sessionId: string;
-  sessionKey: string | null;
-  importedThrough?: number;
+  importedDigest?: string;
   records: LogRecord[];
 };
 
@@ -103,7 +107,7 @@ export async function encodeLogRecord(
   const rawBytes = Buffer.byteLength(event.line);
   const at = Date.parse(event.ts);
   const encoded =
-    rawBytes >= 1024 && rawBytes <= 256 * 1024
+    rawBytes >= MIN_COMPRESS_BYTES && rawBytes <= MAX_COMPRESSED_TRAJECTORY_EVENT_BYTES
       ? await compress(event.line, trajectoryCompressionOptions)
       : undefined;
   const compressed =
@@ -197,14 +201,10 @@ export function readTrajectoryLogSync(database: string, sessionId: string) {
   }
 }
 
-export function copyTrajectoryLogForRepair(
-  database: string,
-  sessionKey: string,
-  source: TrajectoryLog,
-) {
+export function copyTrajectoryLogForRepair(database: string, source: TrajectoryLog) {
   const file = trajectoryLogPath(database, source.sessionId);
   const records = source.records.map(({ cursor: _cursor, ...row }) => row);
-  const text = encodeLog({ sessionId: source.sessionId, sessionKey, records });
+  const text = encodeLog({ sessionId: source.sessionId, records });
   mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
   const temp = file + "." + randomUUID() + ".tmp";
   try {

@@ -118,7 +118,6 @@ it.each(["self", "UTF-8", "UTF-16le"])(
           trajectoryLogPath(source.path, sessionId),
           {
             sessionId,
-            sessionKey: "agent:main:copy",
             records: [
               {
                 seq: 2,
@@ -141,7 +140,6 @@ it.each(["self", "UTF-8", "UTF-16le"])(
         );
         expect(fingerprint(destination)).toBe(fingerprint(source));
         const copiedLog = readTrajectoryLogSync(destination.path, sessionId);
-        expect(copiedLog?.sessionKey).toBe("agent:destination:copy");
         expect(copiedLog?.records[0]?.cursor).toBeUndefined();
         expect(readRows(destination)).toEqual([]);
       }

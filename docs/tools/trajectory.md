@@ -156,8 +156,12 @@ database, under `openclaw-agent.sqlite.trajectories/` for the default store.
 The directory follows the database name for custom and shared stores. File names
 use a hash of the session ID. Logs contain unredacted data and can include
 compressed records. Use the export command to inspect or share a session.
-Back up the directory together with the database. Incognito capture stays in
-memory. PostgreSQL keeps its existing storage.
+Stop the Gateway before copying and restoring the directory and database together.
+A database-only backup loses access to events already moved to logs. Restoring
+only the database over newer logs can mix histories. If the old events conflict
+with a previous import, cleanup stops and leaves both copies intact. Restore a
+matching pair before resuming the archive. Incognito capture stays in memory.
+PostgreSQL keeps its existing storage.
 
 On upgrade, exports and session tail can read existing SQLite events immediately.
 The first write to a session includes those events in its log. Background cleanup

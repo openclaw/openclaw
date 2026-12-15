@@ -2,6 +2,7 @@ import {
   getNodeSqliteKysely,
   executeSqliteQuerySync,
   executeSqliteQueryTakeFirstSync,
+  sqliteStringSet,
 } from "../infra/kysely-sync.js";
 import { isPostgresSqlConnection, type EngineConnection } from "../infra/sql-connection.js";
 import { assertSqliteJsonlReadBudget } from "../infra/sqlite-jsonl-budget.js";
@@ -161,17 +162,53 @@ export async function listTrajectoryArchiveRuns(
   if (!status.backfillComplete) {
     return status;
   }
-  const logged = await scanTrajectoryLogs(resolveOpenClawAgentSqlitePath(input));
+  const logged = (await scanTrajectoryLogs(resolveOpenClawAgentSqlitePath(input))).filter(
+    (row) =>
+      row.cursor !== undefined &&
+      row.cursor > Math.max(after, status.acknowledgedThrough) &&
+      row.cursor <= status.registeredThrough,
+  );
+  if (!logged.length) {
+    return status;
+  }
+  const owners = withOpenClawAgentDatabaseReadOnly(
+    ({ db }) =>
+      new Map(
+        executeSqliteQuerySync(
+          db,
+          archiveDb(db)
+            .selectFrom("session_windows")
+            .select(["session_id", "session_key"])
+            .where(
+              "session_id",
+              "in",
+              sqliteStringSet([...new Set(logged.map((row) => row.sessionId))]),
+            ),
+        ).rows.map((row) => [row.session_id, row.session_key]),
+      ),
+    input,
+  );
+  if (!owners.found) {
+    throw new Error("Trajectory archive database is unavailable");
+  }
   const runs = new Map(status.runs.map((run) => [run.cursor, run]));
   for (const row of logged) {
     const { runId, cursor, completedAtMs } = row;
+    const sessionKey = owners.value.get(row.sessionId);
     if (
       runId !== null &&
       cursor !== undefined &&
-      cursor > Math.max(after, status.acknowledgedThrough) &&
+      sessionKey !== undefined &&
       completedAtMs !== undefined
     ) {
-      runs.set(cursor, { ...row, runId, cursor, completedAtMs, agentId: input.agentId });
+      runs.set(cursor, {
+        ...row,
+        sessionKey,
+        runId,
+        cursor,
+        completedAtMs,
+        agentId: input.agentId,
+      });
     }
   }
   return {
@@ -202,7 +239,11 @@ export async function readTrajectoryArchiveRun(
             throw new Error("Trajectory archive reads require SQLite.");
           }
           const status = readTrajectoryArchiveStatusInDatabase(db, Date.now());
-          if (!status.backfillComplete || input.cursor <= status.acknowledgedThrough) {
+          if (
+            !status.backfillComplete ||
+            input.cursor <= status.acknowledgedThrough ||
+            input.cursor > status.registeredThrough
+          ) {
             return null;
           }
           if (log) {
@@ -213,7 +254,18 @@ export async function readTrajectoryArchiveRun(
             if (row.logicalBytes - 1 > TRAJECTORY_RUNTIME_FILE_MAX_BYTES) {
               throw new Error("Trajectory archive run is too large to export");
             }
+            const owner = executeSqliteQueryTakeFirstSync(
+              db,
+              archiveDb(db)
+                .selectFrom("session_windows")
+                .select("session_key")
+                .where("session_id", "=", row.sessionId),
+            );
+            if (!owner) {
+              return null;
+            }
             const run: TrajectoryArchiveRun = {
+              sessionKey: owner.session_key,
               ...row,
               agentId: input.agentId,
               runId: row.runId,

@@ -17,6 +17,7 @@ import {
   acknowledgeTrajectoryArchive,
   advanceTrajectoryArchive,
 } from "./runtime-archive.sqlite.js";
+import * as logs from "./runtime-log.js";
 import {
   beginTrajectoryRuntimeRetention,
   deleteTrajectoryRuntimeRetention,
@@ -196,10 +197,7 @@ it("resumes bounded SQLite keyset backfill, breaks ties by session, and re-regis
   }
 });
 
-it("registers and acknowledges through the Gateway's admitted worker at the configured store", async () => {
-  const { options, storePath } = await setup();
-  const completed = event("a", "worker-run", "session.ended", Date.now() - delay - 1000);
-  appendSqliteTrajectoryRuntimeEvents({ storePath, sessionId: "a" }, [completed]);
+function archiveGateway(storePath: string) {
   const config = {
     agents: { entries: { main: {} } },
     session: { store: storePath, maintenance: { trajectoryArchiveGuard: true } },
@@ -223,6 +221,80 @@ it("registers and acknowledges through the Gateway's admitted worker at the conf
     });
     return respond.mock.calls[0];
   };
+  return { config, call };
+}
+
+it("hides partially published archive cursors and resumes without reusing a cursor", async () => {
+  const { storePath, options, db, write } = await setup();
+  const { call } = archiveGateway(storePath);
+  const at = Date.now() - delay - 1000;
+  appendSqliteTrajectoryRuntimeEvents({ storePath, sessionId: "a" }, [
+    event("a", "first", "session.ended", at),
+    event("a", "third", "session.ended", at + 2),
+  ]);
+  appendSqliteTrajectoryRuntimeEvents({ storePath, sessionId: "b" }, [
+    event("b", "second", "session.ended", at + 1),
+  ]);
+  const publish = logs.publishTrajectoryLog;
+  const failure = vi
+    .spyOn(logs, "publishTrajectoryLog")
+    .mockImplementation(async (file, log, check) => {
+      if (log.sessionId === "b" && log.records.some((row) => row.cursor !== undefined)) {
+        throw new Error("interrupted archive registration");
+      }
+      return publish(file, log, check);
+    });
+  try {
+    expect(await call("status", { agentId: "main" })).toMatchObject([
+      false,
+      undefined,
+      { message: expect.stringContaining("interrupted archive registration") },
+    ]);
+  } finally {
+    failure.mockRestore();
+  }
+  expect((await listTrajectoryArchiveRuns(options)).runs).toEqual([]);
+  expect(await readTrajectoryArchiveRun({ ...options, sessionId: "a", cursor: 3 })).toBeNull();
+  expect((await call("status", { agentId: "main" }))?.[0]).toBe(true);
+  const page = await listTrajectoryArchiveRuns(options);
+  expect(page.runs.map((run) => run.runId).toSorted()).toEqual(["first", "second", "third"]);
+  expect(new Set(page.runs.map((run) => run.cursor)).size).toBe(3);
+  expect(await call("ack", { agentId: "main", cursor: 1 })).toMatchObject([
+    true,
+    { oldestUnacknowledgedAgeMs: expect.any(Number) },
+  ]);
+  write(() =>
+    db
+      .prepare("UPDATE session_windows SET session_key = ? WHERE session_id = ?")
+      .run("agent:main:b", "a"),
+  );
+  expect((await readTrajectoryArchiveRun({ ...options, cursor: 3 }))?.run.sessionKey).toBe(
+    "agent:main:b",
+  );
+  write(() => db.prepare("DELETE FROM session_windows WHERE session_id = ?").run("a"));
+  expect((await listTrajectoryArchiveRuns(options)).runs.map((run) => run.runId)).toEqual([
+    "second",
+  ]);
+  const replacement = JSON.stringify(event("b", "different", "session.ended", at));
+  write(() =>
+    db
+      .prepare(
+        "INSERT INTO trajectory_runtime_events(session_id,seq,run_id,created_at,event_json) VALUES ('b',0,'different',?,?)",
+      )
+      .run(at, replacement),
+  );
+  expect((await call("status", { agentId: "main" }))?.[0]).toBe(false);
+  expect(
+    db.prepare("SELECT event_json FROM trajectory_runtime_events WHERE session_id='b'").get()
+      ?.event_json,
+  ).toBe(replacement);
+});
+
+it("registers and acknowledges through the Gateway's admitted worker at the configured store", async () => {
+  const { options, storePath } = await setup();
+  const completed = event("a", "worker-run", "session.ended", Date.now() - delay - 1000);
+  appendSqliteTrajectoryRuntimeEvents({ storePath, sessionId: "a" }, [completed]);
+  const { config, call } = archiveGateway(storePath);
   expect(await call("status", { agentId: "main" })).toEqual([
     true,
     expect.objectContaining({

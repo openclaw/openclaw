@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import {
   executeSqliteQuerySync,
   executeSqliteQueryTakeFirstSync,
@@ -38,7 +39,7 @@ export function readTrajectoryLogSource(database: EngineConnection, sessionId?: 
   }
   const window = executeSqliteQueryTakeFirstSync(
     database,
-    db.selectFrom("session_windows").where("session_id", "=", sessionId).select("session_key"),
+    db.selectFrom("session_windows").where("session_id", "=", sessionId).select("session_id"),
   );
   if (!window) {
     return { kind: "missing" as const };
@@ -49,6 +50,7 @@ export function readTrajectoryLogSource(database: EngineConnection, sessionId?: 
       db.selectFrom("trajectory_archive_runs").where("session_id", "=", sessionId).selectAll(),
     ).rows.map((row) => [row.tail_seq, row]),
   );
+  const digest = createHash("sha256");
   const records = executeSqliteQuerySync(
     database,
     db
@@ -59,6 +61,10 @@ export function readTrajectoryLogSource(database: EngineConnection, sessionId?: 
   ).rows.map((row): LogRecord => {
     const archive = cursors.get(row.seq);
     const line = readTrajectoryPayload(row);
+    digest
+      .update(JSON.stringify([row.seq, row.run_id, row.created_at]))
+      .update(line)
+      .update("\n");
     const event: { type?: string } = JSON.parse(line);
     const compressed = row.event_codec === "br" && row.event_payload;
     const multiline = !compressed && line.includes("\n");
@@ -83,9 +89,8 @@ export function readTrajectoryLogSource(database: EngineConnection, sessionId?: 
   });
   const log: TrajectoryLog = {
     sessionId,
-    sessionKey: window.session_key,
     records,
-    importedThrough: records.at(-1)?.seq,
+    importedDigest: records.length ? digest.digest("hex") : undefined,
   };
   return { kind: "session" as const, log };
 }
