@@ -185,14 +185,9 @@ public final class OpenClawChatViewModel {
     var transcriptMessages: [OpenClawChatMessage] {
         let messages = self.messages
         let narration = self.narration
-        #if os(iOS)
-        if let narratedTranscript { return narratedTranscript }
-        let transcript = Self.projectingStoppedReplies(narration.isEmpty ? messages : narration.projecting(messages))
-        #else
         guard !narration.isEmpty else { return messages }
         if let narratedTranscript { return narratedTranscript }
         let transcript = narration.projecting(messages)
-        #endif
         self.narratedTranscript = transcript
         return transcript
     }

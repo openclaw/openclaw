@@ -780,11 +780,12 @@ extension OpenClawChatViewModel {
 
     private func appendInterruptedReply(run: String, event: OpenClawChatEventPayload? = nil) {
         let received = event?.message.flatMap { try? GatewayPayloadDecoding.decode($0, as: OpenClawChatMessage.self) }
-        let eventWords = event.flatMap(OpenClawChatEventText.assistantText(from:))
-        let words = eventWords ??
+        let words = event.flatMap(OpenClawChatEventText.assistantText(from:)) ??
             (self.streamingAssistantRunID == run ? self.liveText(self.streamingAssistantText) : nil)
-        let receivedContent = received.flatMap { Self.isAssistantMessage($0) && !$0.content.isEmpty ? $0.content : nil }
-        let content = receivedContent ?? words.map { [OpenClawChatMessageContent(type: "text", text: $0)] } ?? []
+        // The Gateway leaves out text the run already saved in its own rows.
+        let content = event?.message.flatMap(Self.gatewayDisplayContent(in:)) ??
+            received.flatMap { Self.isAssistantMessage($0) && !$0.content.isEmpty ? $0.content : nil } ??
+            words.map { [OpenClawChatMessageContent(type: "text", text: $0)] } ?? []
         // A queued input withdrawn before it ran is also aborted, but there is no reply to mark.
         guard !content.isEmpty || self.runStarted(run) else { return }
         var message = OpenClawChatMessage(
@@ -794,7 +795,6 @@ extension OpenClawChatViewModel {
             transcriptRunID: run,
             stopReason: "aborted")
         message.isOwnerAborted = true
-        message.isDisplayTail = receivedContent == nil && eventWords == nil
         if let index = self.messages.lastIndex(where: { $0.isInterruptedReply && $0.workRunID == run }) {
             let existing = self.messages[index]
             if self.provisionalFinalMessagesByID[existing.id] != nil, !content.isEmpty,
@@ -802,7 +802,6 @@ extension OpenClawChatViewModel {
             {
                 var updated = self.messages
                 updated[index].content = content
-                updated[index].isDisplayTail = message.isDisplayTail
                 self.replaceMessages(updated)
                 self.provisionalFinalMessagesByID[existing.id]?.reconciliationKey =
                     Self.finalMessageReconciliationKey(for: updated[index]) ?? "interrupted:\(run)"
@@ -828,50 +827,9 @@ extension OpenClawChatViewModel {
             self.messages.contains { $0.workRunID == run && Self.isAssistantMessage($0) }
     }
 
-    /// A stop carries its run's whole text, so a stopped reply shows only what no earlier row of the run
-    /// records. The stored content stays as received; this projection always starts from it.
-    static func projectingStoppedReplies(_ messages: [OpenClawChatMessage]) -> [OpenClawChatMessage] {
-        guard messages.contains(where: \.isOwnerAborted) else { return messages }
-        var result = messages
-        for index in messages.indices where messages[index].isInterruptedReply && !messages[index].isDisplayTail {
-            guard let run = messages[index].workRunID,
-                  let text = ChatPayloadDecoding.trimmedNonEmptyString(messages[index].rawText)
-            else { continue }
-            let tail = Self.unrecordedText(text, run: run, in: messages[..<index])
-            if tail != text {
-                result[index].content = Self.replacingText(in: messages[index].content, with: tail)
-            }
-        }
-        return result
-    }
-
-    private static func replacingText(
-        in content: [OpenClawChatMessageContent],
-        with text: String?) -> [OpenClawChatMessageContent]
-    {
-        var placed = false
-        return content.compactMap { block in
-            guard ChatMessageVisibleText.isVisibleContentType(block.type, role: "assistant") else { return block }
-            defer { placed = true }
-            return placed ? nil : text.map { OpenClawChatMessageContent(type: "text", text: $0) }
-        }
-    }
-
-    private static func unrecordedText(
-        _ text: String,
-        run: String,
-        in messages: ArraySlice<OpenClawChatMessage>) -> String?
-    {
-        var rest = Substring(text)
-        for message in messages where Self.isAssistantMessage(message) && message.workRunID == run &&
-            !message.isInterruptedReply
-        {
-            let recorded = message.rawText.trimmingCharacters(in: .whitespacesAndNewlines)
-            let remaining = rest.drop(while: \.isWhitespace)
-            guard !recorded.isEmpty, remaining.hasPrefix(recorded) else { continue }
-            rest = remaining.dropFirst(recorded.count)
-        }
-        return ChatPayloadDecoding.trimmedNonEmptyString(String(rest))
+    private static func gatewayDisplayContent(in message: AnyCodable) -> [OpenClawChatMessageContent]? {
+        guard let display = message.dictionaryValue?["openclawDisplayContent"] else { return nil }
+        return try? GatewayPayloadDecoding.decode(display, as: [OpenClawChatMessageContent].self)
     }
     #endif
 
