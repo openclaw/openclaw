@@ -6,7 +6,7 @@ import type {
   CommandCategory,
   CommandTier,
 } from "./commands-registry.types.js";
-import { parseActivationCommand } from "./group-activation.js";
+import { matchActivationCommand } from "./group-activation.js";
 import { SEND_POLICY_COMMAND_PATTERN, splitCommandAction } from "./reply/commands-slash-parse.js";
 import { BASE_THINKING_LEVELS, type ThinkLevel } from "./thinking.shared.js";
 
@@ -489,7 +489,7 @@ export function buildBuiltinChatCommands(
       modelIndependent: "no-args",
     }),
     defineBuiltinCommand("activation", "Set group activation mode.", "management", "power", {
-      modelIndependent: (args) => parseActivationCommand(`/activation ${args}`).hasCommand,
+      modelIndependent: (args) => Boolean(matchActivationCommand(`/activation ${args}`)),
       ...choiceMenu("mode", "mention or always", ["mention", "always"]),
     }),
     defineBuiltinCommand(
