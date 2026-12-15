@@ -28,6 +28,7 @@ import {
   mergeAttemptRunStatsIntoAccumulator,
   mergeUsageIntoAccumulator,
 } from "../usage-accumulator.js";
+import { resolveUncheckedFileChanges } from "./attempt-completion-check.js";
 import { copyAttemptDeliveryState } from "./attempt-delivery-state.js";
 import type { EmbeddedRunAttemptWithReceiptEvidence } from "./attempt-result.js";
 import { resolveRuntimeModelAttempt } from "./backend.js";
@@ -201,16 +202,18 @@ export async function prepareTerminalWithSettledTurnFinalization(input: {
     input.finalization,
   );
   let { prepared } = preparation;
-  const { prompt, observeSourceDelivery } = preparation;
+  const { observeSourceDelivery } = preparation;
   const preserveInitial = (finalizationOutcome: "not-attempted" | "failed") => ({
     ...initial,
     prepared,
     lastRunPromptUsage,
     finalizationOutcome,
   });
-  if (!prompt) {
+  if (!preparation.prompt) {
     return preserveInitial("not-attempted");
   }
+  const notice = resolveUncheckedFileChanges(preparedAttempt)?.takeNotice(false);
+  const prompt = notice ? `${preparation.prompt}\n\n${notice}` : preparation.prompt;
   const assertFinalizationActive = resolveAdmittedRunActiveAssertion(
     input.finalization.preparedAttempt.admittedRunContext,
     input.finalization.abortSignal,

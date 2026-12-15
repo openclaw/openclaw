@@ -787,6 +787,10 @@ handoff. Each parked session has one bounded startup log line with its agent,
 session key, and `yield-waiting` reason. The restart summary's `parked` count
 describes these retained waits, independently of conversation environment cleanup.
 
+When a child wakes the requester, that turn can finish while other children are
+still working. After a restart, those children can still wake the requester
+through their saved completion custody.
+
 A requester yielded for children that restart stopped keeps the ordinary root
 recovery path. Its single resume input reconciles the stopped children's work;
 it is not re-parked waiting for their old executions. A stopped child also needs

@@ -148,7 +148,7 @@ const catalog = {
       microphoneAppliesNextSession: "Changes apply when you start your next Talk session.",
       microphoneInsecureContext:
         "Microphone access needs HTTPS or localhost. Open this dashboard over HTTPS, or at localhost on the computer running OpenClaw.",
-      microphoneListUnsupported: "This browser cannot list microphone inputs.",
+      microphoneListUnsupported: "This browser can’t list microphones.",
       noCameras: "No additional cameras found",
       noMicrophones: "No additional microphones found",
       microphoneNoneFound: "No microphone found. Plug one in and it appears here.",
@@ -278,14 +278,13 @@ const catalog = {
     voice: {
       asking: "Asking the agent…",
       replyFailed: "The voice reply was interrupted. Start Talk again to retry.",
-      replyTimedOut:
-        "Talk stopped waiting. The agent’s reply will appear in Chat when it finishes.",
+      replyTimedOut: "Talk stopped waiting for the reply. Check Chat for a response.",
       preparing: "Preparing voice session…",
       connecting: "Connecting voice input…",
       listening: "Listening…",
       selectionFailed: "Couldn’t change the voice. Restart the call.",
       selectionTimedOut: "Voice change timed out. Restart the call.",
-      selectionConfirmationFailed: "Voice change unconfirmed.",
+      selectionConfirmationFailed: "OpenClaw couldn’t confirm the voice change. Restart the call.",
     },
     sendErrors: {
       disconnected: "Reconnect to continue.",
@@ -303,7 +302,7 @@ const catalog = {
         "Browser attachment storage is unavailable. Allow browser storage and close older OpenClaw tabs before reconnecting and retrying. No new message was sent.",
       outboxPayloadMissing:
         "Queued attachments are missing or unreadable. This may be a stale copy from another tab. Check the conversation, then discard this row and attach the files again if needed. No new message was sent.",
-      activeLeafChanged: "The session switched branches — review and resend.",
+      activeLeafChanged: "The conversation changed. Check the current branch and try again.",
     },
     outboxRecoveryReviewTitle: "Review in this session?",
     outboxRecoveryConfirm: "Add this saved copy to “{chat}” for review? Nothing will be sent.",
@@ -363,16 +362,16 @@ const catalog = {
       outsideAllowedFolders: "Outside allowed folders",
       unavailable: "Unavailable",
       retryFor: "{action} {name}",
-      failureDeliveryFailed: "Delivery failed. Try sending this file again.",
+      failureDeliveryFailed: "OpenClaw couldn’t deliver this file. Ask the agent to send it again.",
       failureFileTooLarge: "Too large to attach. Look for this file in Files.",
       findInFiles: "Find in Files",
       findInFilesFor: "Find {name} in Files",
       showInChatFor: "Show {name} in chat",
       failureInvalidReference:
-        "Use a public HTTPS URL without credentials or attach a local file by a safe path.",
+        "OpenClaw couldn’t attach the file from that location. Ask the agent to attach it from an allowed folder or use an existing public HTTPS link that doesn’t require sign-in.",
       failureFileNotFound: "File not found. Check the path and try again.",
       failureUnsupportedFormat:
-        "This file type cannot be attached here. If it is saved in this session, download it from Files, or ask for a ZIP containing the original file.",
+        "OpenClaw can’t attach this file type. If the file is saved in this session, download it from Files, or ask the agent for a ZIP containing the original file.",
       history: "History",
       image: "Image",
       notSent: "Not sent",

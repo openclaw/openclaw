@@ -254,6 +254,14 @@ export const validateSystemChangesListParams = createProtocolValidator(
   S.SystemChangesListParamsSchema,
   Checks.isSystemChangesListParams,
 );
+export const validateFirstRunWelcomeStartParams = createProtocolValidator(
+  S.FirstRunWelcomeStartParamsSchema,
+  Checks.isFirstRunWelcomeStartParams,
+);
+export const validateFirstRunWelcomeParams = createProtocolValidator(
+  S.FirstRunWelcomeParamsSchema,
+  Checks.isFirstRunWelcomeParams,
+);
 export const validateSystemAgentSetupAutoParams = createProtocolValidator(
   S.SystemAgentSetupAutoParamsSchema,
   Checks.isSystemAgentSetupAutoParams,

@@ -1,12 +1,49 @@
 import type {
   AgentLoopConfig,
   AgentMessage,
+  AgentToolCall,
   AgentToolResult,
   AgentToolUpdateCallback,
   ToolResultContentSource,
 } from "./types.js";
 
 export type ObservedToolResultContentSource = ToolResultContentSource | "untrusted-memory";
+
+/** Host-owned argument projection for repeat comparison only; never sent to a provider. */
+export const internalToolRepeatArguments = Symbol("toolRepeatArguments");
+
+type ToolRepeatArguments = (args: AgentToolCall["arguments"]) => AgentToolCall["arguments"];
+
+export function getInternalToolRepeatArguments(tool: object): ToolRepeatArguments | undefined {
+  // SAFETY: only host tool factories and their runtime adapters write this private symbol.
+  return (tool as { [internalToolRepeatArguments]?: ToolRepeatArguments })[
+    internalToolRepeatArguments
+  ];
+}
+
+/** Runtime adapters reconstruct tool objects; keep this slot off data-only projections. */
+export function copyInternalToolRepeatArguments(source: object, target: object): void {
+  const project = getInternalToolRepeatArguments(source);
+  if (project) {
+    Object.assign(target, { [internalToolRepeatArguments]: project });
+  }
+}
+
+type BeforeToolCall = NonNullable<AgentLoopConfig["beforeToolCall"]>;
+const beforeToolCallHandlers = new WeakMap<BeforeToolCall, () => boolean>();
+
+/** The session always installs a bridge, including when no extension handles tool calls. */
+export function registerInternalBeforeToolCallBridge(
+  hook: BeforeToolCall,
+  hasHandlers: () => boolean,
+): void {
+  beforeToolCallHandlers.set(hook, hasHandlers);
+}
+
+export function hasEffectiveBeforeToolCall(hook: BeforeToolCall | undefined): boolean {
+  // An arbitrary caller-supplied hook may use any argument to block an operation.
+  return hook !== undefined && (beforeToolCallHandlers.get(hook)?.() ?? true);
+}
 
 type InternalToolRepeatPolicy = {
   enabled: boolean;
