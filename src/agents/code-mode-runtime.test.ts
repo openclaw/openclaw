@@ -219,6 +219,12 @@ describe("Code Mode guest source validation", () => {
     );
   });
 
+  it("aligns the caret under the token after wide characters", () => {
+    expect(() => prepareSource("const 文 = ;")).toThrow(
+      `SyntaxError at openclaw-code-mode:user.js:1:11: Unexpected token.\nconst 文 = ;\n${" ".repeat(11)}^\n`,
+    );
+  });
+
   it("locates an extra closing brace instead of reporting an early end", () => {
     expect(() => prepareSource("return 1;\n}")).toThrow(
       "SyntaxError at openclaw-code-mode:user.js:2:1: Unexpected token.\n}\n^\n",

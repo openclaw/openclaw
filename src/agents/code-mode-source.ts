@@ -1,5 +1,6 @@
 import { sliceUtf16Safe, truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import { lineBreak } from "acorn";
+import { visibleWidth } from "../../packages/terminal-core/src/ansi.js";
 import { parseCodeModeScriptSyntax } from "./code-mode-script-syntax.js";
 import { ToolInputError } from "./tool-input-error.js";
 
@@ -202,7 +203,10 @@ export function prepareSource(code: string): string {
     const after = sliceUtf16Safe(text, parsed.column, parsed.column + 30);
     const lead = `${before.length < parsed.column ? "…" : ""}${before}`;
     const excerpt = `${lead}${after}${parsed.column + after.length < text.length ? "…" : ""}`;
-    const caret = `${lead.replace(/[^\t]/gu, " ")}^`;
+    const caret = `${lead
+      .split("\t")
+      .map((segment) => " ".repeat(visibleWidth(segment)))
+      .join("\t")}^`;
     const location = `SyntaxError at openclaw-code-mode:user.js:${parsed.line}:${parsed.column + 1}`;
     throw new ToolInputError(
       parsed.endsEarly
