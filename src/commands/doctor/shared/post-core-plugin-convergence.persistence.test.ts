@@ -379,3 +379,82 @@ it.for(["missing-modules", "stale-link", "package-copy"] as const)(
     expect(fs.realpathSync(linkPath)).not.toBe(fs.realpathSync(state.root));
   },
 );
+
+it("applies the settings migrations of updated plugins and survives one that fails", async () => {
+  await withOpenClawTestState(
+    {
+      label: "convergence-settings-migration",
+      env: { PROBE_TOKEN: "resolved-token", OPENCLAW_DISABLE_BUNDLED_PLUGINS: "1" },
+    },
+    async (state) => {
+      const installPlugin = (pluginId: string, normalizer: string): PluginInstallRecord => {
+        const packageName = `@acme/${pluginId}`;
+        const installPath = writeManagedNpmPlugin({
+          stateDir: state.stateDir,
+          packageName,
+          pluginId,
+          version: "2.0.0",
+        });
+        fs.writeFileSync(
+          path.join(installPath, "doctor-contract-api.mjs"),
+          `export function normalizeCompatibilityConfig({ cfg }) { ${normalizer} }`,
+        );
+        return { source: "npm", spec: packageName, installPath, version: "2.0.0" };
+      };
+      const moveToken = (pluginId: string) => `
+        const config = structuredClone(cfg);
+        const settings = config.plugins.entries["${pluginId}"].config;
+        if (settings.oldToken === undefined) return { config, changes: [] };
+        settings.token = settings.oldToken;
+        delete settings.oldToken;
+        return { config, changes: ["Moved the token."] };`;
+      const records = {
+        broken: installPlugin("broken", 'throw new Error("fixture migration refused");'),
+        current: installPlugin("current", moveToken("current")),
+        updated: installPlugin("updated", moveToken("updated")),
+      };
+      const config = (token: string) => ({
+        plugins: {
+          allow: Object.keys(records),
+          entries: Object.fromEntries(
+            Object.keys(records).map((id) => [id, { enabled: true, config: { oldToken: token } }]),
+          ),
+        },
+      });
+      const cfg = config("resolved-token");
+      await state.writeConfig(config("${PROBE_TOKEN}"));
+      await seedInstalledPluginIndex(
+        {
+          broken: { ...records.broken, version: "1.0.0" },
+          current: records.current,
+          updated: { ...records.updated, version: "1.0.0" },
+        },
+        { config: cfg, env: state.env },
+      );
+
+      const result = await runPostCorePluginConvergence({
+        cfg,
+        env: state.env,
+        baselineInstallRecords: records,
+        configPersistence: "caller",
+      });
+
+      expect(result.config.plugins?.entries).toMatchObject({
+        broken: { enabled: true, config: { oldToken: "${PROBE_TOKEN}" } },
+        current: { enabled: true, config: { oldToken: "${PROBE_TOKEN}" } },
+        updated: { enabled: true, config: { token: "${PROBE_TOKEN}" } },
+      });
+      expect(result.configChanges).toEqual([
+        'Updated the settings of plugin "updated" for its new version.',
+      ]);
+      expect(result.warnings).toEqual([
+        expect.objectContaining({
+          kind: "repair",
+          pluginId: "broken",
+          message: expect.stringContaining("fixture migration refused"),
+        }),
+      ]);
+      expect(result.errored).toBe(false);
+    },
+  );
+});

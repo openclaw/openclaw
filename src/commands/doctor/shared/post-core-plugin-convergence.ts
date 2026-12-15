@@ -1,9 +1,12 @@
 import path from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import { PLUGIN_CAPABILITY_CONSENT_REQUIRED } from "../../../../packages/gateway-protocol/src/capability-consent-error-details.js";
+import { readConfigFileSnapshotForWrite } from "../../../config/config.js";
 import { applyPluginAutoEnable } from "../../../config/plugin-auto-enable.js";
 import { ensurePluginAllowlisted } from "../../../config/plugins-allowlist.js";
 import type { OpenClawConfig } from "../../../config/types.openclaw.js";
 import type { PluginInstallRecord } from "../../../config/types.plugins.js";
+import { formatErrorMessage } from "../../../infra/errors.js";
 import { filterRecordsToActive } from "../../../plugins/active-payload-verification.js";
 import type { PluginCapabilityConsentHandler } from "../../../plugins/capability-consent.js";
 import { resolveEffectivePluginActivationState } from "../../../plugins/config-state.js";
@@ -13,6 +16,7 @@ import {
   resolveDefaultPluginNpmDir,
 } from "../../../plugins/install-paths.js";
 import { copyPluginInstallTransactionRequest } from "../../../plugins/install-transaction.js";
+import { readPersistedInstalledPluginIndexInstallRecordsAsync } from "../../../plugins/installed-plugin-index-records.js";
 import { listManagedPluginNpmRootsForInstallRecords } from "../../../plugins/installed-plugin-npm-roots.js";
 import { resolvePluginManifestInstallOwner } from "../../../plugins/manifest-install-owner.js";
 import { loadPluginManifestRegistryCore } from "../../../plugins/manifest-registry.js";
@@ -33,6 +37,7 @@ import {
   type InstalledPluginIdRecovery,
 } from "./installed-plugin-id-recovery.js";
 import { repairMissingConfiguredPluginInstalls } from "./missing-configured-plugin-install.js";
+import { preparePluginUpdateConfigMigration } from "./plugin-update-config-migration.js";
 import { isPostCoreConvergencePass, resolvePostCoreConvergenceEnv } from "./update-phase.js";
 
 type PostCoreConvergenceWarning = {
@@ -110,6 +115,10 @@ async function runPostCorePluginConvergenceWithLease(
   const env = resolvePostCoreConvergenceEnv(params.env, params.compatibilityHostVersion);
   const repairVersionDrift = isPostCoreConvergencePass(params.env);
   params.beforePersistentEffect?.();
+  const recordsBeforeRepair =
+    params.configPersistence === "caller"
+      ? ((await readPersistedInstalledPluginIndexInstallRecordsAsync({ env })) ?? {})
+      : undefined;
   const staleManagedNpmBundledPluginRepair = maybeRepairStaleManagedNpmBundledPlugins({
     config: params.cfg,
     env,
@@ -218,6 +227,40 @@ async function runPostCorePluginConvergenceWithLease(
   // `openclaw plugins install`; otherwise the next start refuses the saved config.
   let config = recovered.config;
   const configChanges = [...recovered.changes];
+  for (const pluginId of recordsBeforeRepair ? Object.keys(records) : []) {
+    if (isDeepStrictEqual(records[pluginId], recordsBeforeRepair?.[pluginId])) {
+      continue;
+    }
+    try {
+      const { snapshot } = await readConfigFileSnapshotForWrite({
+        skipPluginValidation: true,
+        observe: false,
+      });
+      await using migration = await preparePluginUpdateConfigMigration({
+        config,
+        snapshot,
+        installRecords: records,
+        installOwners: [pluginId],
+        assertCurrent: () => params.beforePersistentEffect?.(),
+      });
+      if (migration.config !== config) {
+        config = migration.config;
+        configChanges.push(`Updated the settings of plugin "${pluginId}" for its new version.`);
+      }
+    } catch (error) {
+      params.beforePersistentEffect?.();
+      const message = `Failed to update the settings of plugin "${pluginId}" for its new version: ${formatErrorMessage(error)}`;
+      warnings.push({
+        kind: "repair",
+        pluginId,
+        reason: message,
+        message,
+        guidance: [
+          "Run `openclaw config validate` and correct the settings it lists before the next Gateway restart.",
+        ],
+      });
+    }
+  }
   const newPluginIds = (repair.repairedPluginIds ?? []).filter(
     (pluginId) => convergenceBaseline && !Object.hasOwn(convergenceBaseline, pluginId),
   );
