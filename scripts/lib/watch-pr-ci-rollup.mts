@@ -82,7 +82,6 @@ export type RollupCheck = z.infer<typeof RollupCheckSchema>;
 export type RollupPayload = z.infer<typeof RollupPayloadSchema>;
 export type RollupPage = z.infer<typeof RollupPageSchema>;
 
-// Missing markers (including REST observations) never establish optionality.
 export const isOptionalCancelledCheck = (check: RollupCheck) =>
   check.kind === "CheckRun" && check.conclusion === "CANCELLED" && check.isRequired === false;
 
@@ -101,8 +100,6 @@ export function collectRollupContexts(
   const nodes = [...(firstContexts.nodes ?? [])];
   let pageInfo = firstContexts.pageInfo;
   let pageCount = 1;
-  // Polling work stays bounded at 1,000 contexts. Any truncation remains visible through
-  // totalCount and must classify conservatively rather than reading as success.
   while (pageInfo?.hasNextPage && pageCount < 10) {
     if (typeof pageInfo.endCursor !== "string") {
       throw new Error("rollup page advertised a next page without a cursor");
@@ -110,9 +107,6 @@ export function collectRollupContexts(
     const page = fetchPage(pageInfo.endCursor);
     const contexts = page?.statusCheckRollup?.contexts;
     pageCount += 1;
-    // Losing an advertised page (head moved, transient API gap) or reading a changed snapshot
-    // must not pass off the partial first page as complete; the watch loop catches this error
-    // and re-reads the rollup on its next bounded poll.
     if (!contexts) {
       throw new Error("rollup snapshot changed during pagination");
     }
@@ -289,7 +283,6 @@ function readRestRollup(
   const failed =
     statuses.some((status) => ["ERROR", "FAILURE"].includes(status.state.toUpperCase())) ||
     checks.some((check) => FAILURE_CONCLUSIONS.has(check.conclusion?.toUpperCase() ?? ""));
-  // REST already collected the check rows; finish failure analysis in this snapshot.
   const details = requestedDetails || failed;
   const runs = details
     ? pages(
@@ -319,7 +312,6 @@ function readRestRollup(
         conclusion: check.conclusion?.toUpperCase() ?? null,
         checkSuite: {
           databaseId: check.check_suite.id,
-          // An absent or ambiguous join retains the check without supersession authority.
           workflowRun: run
             ? {
                 databaseId: run.id,
@@ -343,8 +335,6 @@ function readRestRollup(
         ? check.state === "SUCCESS"
         : successful(check.status, check.conclusion),
     );
-  // GitHub silently restricts commit check-runs to the most recent 1,000 suites.
-  // Fresh suite outcomes also catch reruns while successful check pages were read.
   const { items: currentSuites } = pages(
     `commits/${sha}/check-suites`,
     "check_suites",
@@ -371,7 +361,6 @@ function readRestRollup(
     if (suite.latest_check_runs_count !== (group?.count ?? 0)) {
       throw new Error("REST check suite contains uncollected check evidence");
     }
-    // Installed apps can have empty queued suites; they are not rollup contexts.
     if (
       group?.allSuccessful &&
       !successful(suite.status.toUpperCase(), suite.conclusion?.toUpperCase())

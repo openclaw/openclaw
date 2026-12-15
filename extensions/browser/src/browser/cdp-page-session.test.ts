@@ -1,4 +1,3 @@
-// Browser tests cover CDP committed page-session URL observation.
 import { describe, expect, it } from "vitest";
 import { prepareCdpTargetSession, readCdpDocumentIdentities } from "./cdp-page-session.js";
 import type { CdpSendFn } from "./cdp.helpers.js";

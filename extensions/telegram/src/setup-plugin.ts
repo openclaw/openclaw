@@ -41,8 +41,6 @@ export function createTelegramSetupPluginBase(params: {
       noopPrefixes: [
         "messages.inbound",
         "messages.ackReactionScope",
-        // These settings are captured at ingress/turn admission. Transport and
-        // native command registration keep the channel-wide restart fallback.
         ...[
           "ackReactionScope",
           "dmPolicy",
@@ -62,7 +60,6 @@ export function createTelegramSetupPluginBase(params: {
         typeof env?.TELEGRAM_BOT_TOKEN === "string" && env.TELEGRAM_BOT_TOKEN.trim().length > 0,
       isConfigured: (account, cfg) => {
         const inspected = inspectTelegramAccount({ cfg, accountId: account.accountId });
-        // Configured-unavailable credentials remain visible but cannot start the runtime.
         return inspected.configured && Boolean(inspected.token.trim());
       },
       unconfiguredReason: (account, cfg) => {

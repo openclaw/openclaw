@@ -1,7 +1,3 @@
-/**
- *
- * Keeps optional tool gating separate from tool construction so config and execution contracts decide exposure.
- */
 import { uniqueStrings } from "@openclaw/normalization-core/string-normalization";
 import { GATEWAY_CLIENT_CAPS } from "../../packages/gateway-protocol/src/client-info.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
@@ -41,7 +37,6 @@ function expandProgressCardPolicyNames(
     : undefined;
 }
 
-/** Wraps the nodes tool with a workspace-only output-path guard when policy requires it. */
 export function applyNodesToolWorkspaceGuard(
   nodesToolBase: AnyAgentTool,
   options: {
@@ -88,7 +83,6 @@ export function prepareProgressCardToolForOpenClawTools(
 export function shouldIncludeProgressCardToolForOpenClawTools(
   params: ProgressCardToolRegistrationParams,
 ): boolean {
-  // `tools.updatePlan` is the shipped kill switch for the replacement progress_card tool.
   if (params.config?.tools?.updatePlan === false) {
     return false;
   }
@@ -96,7 +90,6 @@ export function shouldIncludeProgressCardToolForOpenClawTools(
     !isToolAllowedByPolicyName("progress_card", {
       deny: expandShippedCoreToolPolicyNames(params.pluginToolDenylist),
     }) ||
-    // A fixed listing builds it whatever the run allowlist names; the turn policy gates calls.
     (!params.fixedToolListing &&
       !isRuntimeToolAllowed("progress_card", params.runtimeToolAllowlist))
   ) {
@@ -171,7 +164,6 @@ type PrimarySessionToolRegistrationParams = {
   pluginToolDenylist?: string[];
 };
 
-/** ask_user is listed on every turn; a turn that cannot carry a question refuses the call. */
 export function resolveAskUserTurnRefusal(params: {
   questionInputMode?: ReturnType<typeof resolveConversationQuestionInputMode>;
   clientCaps?: string[];

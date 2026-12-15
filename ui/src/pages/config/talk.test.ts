@@ -766,7 +766,9 @@ describe("TalkSettingsPage realtime transport mutation", () => {
     });
     setTalkRealtimeConfig(page, { provider: "openai", speakerVoice: "custom-voice" });
     await waitForSolid(() => expectVoiceState(page, ACTIVE_VOICES, true));
-    expect(page.textContent).toContain("Provider default will be used.");
+    expect(page.textContent).toContain(
+      "The saved voice name doesn’t exactly match an available voice in this list.",
+    );
 
     setTalkRealtimeConfig(page, {
       provider: "openai",
@@ -1012,7 +1014,6 @@ describe("Talk settings page revamp", () => {
       expect(modeCard()?.textContent).toContain(t("talkPage.revamp.hearingVoice")),
     );
     expect(modeCard()?.textContent).toContain(t("talkPage.status.ready"));
-    // The Live card no longer repeats the status.
     expect(
       [...page.querySelectorAll(".settings-row__title")].map((row) => row.textContent),
     ).not.toContain("Status");
@@ -1072,7 +1073,6 @@ describe("Talk settings page revamp", () => {
   });
 
   it("keeps Model and Speaker voice editable when the catalog cannot list them", async () => {
-    // A saved provider the catalog does not know.
     const unlisted = createTalkMutationHarness({ provider: "acme-voice", model: "acme-1" });
     const input = (label: string) =>
       unlisted.page.querySelector<HTMLInputElement>(`input[aria-label="${label}"]`);

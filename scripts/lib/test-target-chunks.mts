@@ -1,4 +1,3 @@
-// Balance existing target order across a requested number of nonempty chunks.
 export function splitTestTargetChunks(targets: string[], chunkCount: number): string[][] {
   if (targets.length === 0) {
     return [];

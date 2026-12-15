@@ -12,8 +12,6 @@ import {
   resolveProviderOAuthRefreshCapabilityWithPlugin,
 } from "../../plugins/provider-runtime.runtime.js";
 
-// Values belong to one AuthStorage object. The weak attachment keeps ModelRegistry
-// on the same registry without adding lifecycle methods to the public SDK class.
 const registries = new WeakMap<object, OAuthProviderRegistry>();
 
 export function getAuthStorageOAuthProviderRegistry(authStorage: object): OAuthProviderRegistry {

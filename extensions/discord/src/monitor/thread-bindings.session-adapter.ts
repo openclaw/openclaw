@@ -130,7 +130,6 @@ export function createThreadBindingSessionAdapter(params: {
       return bound ? serializeBinding(bound) : null;
     },
     project: serializeBinding,
-    // The manager publishes its worker commits into these SQL-free owner projections.
     listBySessionKeyAsync: async (key) => params.manager.listBySessionKey(key),
     getByConversationAsync: async (ref) => params.manager.getByThreadId(ref.conversationId),
     inspectByConversationAsync: async (ref) => params.manager.getByThreadId(ref.conversationId),
@@ -162,7 +161,6 @@ export function createThreadBindingSessionAdapter(params: {
   });
 }
 
-/** Disabled bindings have a live empty owner; retirement still makes that owner unavailable. */
 export function createNoopThreadBindingManager(accountIdRaw?: string): ThreadBindingManager {
   const accountId = normalizeAccountId(accountIdRaw);
   let stopped = false;

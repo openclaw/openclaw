@@ -131,7 +131,6 @@ describe("gateway method registry", () => {
         expect(registry.requiresAuthenticatedProfile(method), method).toBe(required);
       }
     };
-    // Profile accent projection must wait for pending GitHub identity sync.
     expectProfile(
       "users.self talk.config talk.voice.get talk.voice.set agent chat.history sessions.list openclaw.chat projects.list aux.approvals".split(
         " ",

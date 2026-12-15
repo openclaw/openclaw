@@ -95,7 +95,6 @@ export type PendingRowTarget = Readonly<{
   sessionId: string;
 }>;
 
-// Presentation may precede a physical row; write admission still requires PendingRowTarget.
 type PendingRowPresentationTarget = Omit<PendingRowTarget, "sessionId"> & { sessionId?: string };
 
 export function resolvePendingConversation(
@@ -125,14 +124,12 @@ export function pendingRowIdentity(
 ): string | null {
   const ownerAgentId =
     row.agentId?.trim() || parseAgentSessionKey(row.key)?.agentId || sourceAgentId;
-  // A source without an owner cannot borrow the currently selected destination.
   if (!ownerAgentId?.trim()) {
     return null;
   }
   return resolvePendingConversation(snapshot, row.key, ownerAgentId)?.identity ?? null;
 }
 
-/** Resolve the physical row from the captured conversation before an operation can queue. */
 export function resolvePendingRowTarget(
   host: Pick<PendingRowHost, "findRow">,
   snapshot: UiSessionDefaultsHost,
@@ -172,7 +169,6 @@ export function capturePendingRowReplacement(
   };
 }
 
-/** Only an acknowledged predecessor may identify a previously unbound physical row. */
 export function resolvePredecessorRowTarget(
   snapshot: UiSessionDefaultsHost,
   conversation: Omit<PendingRowTarget, "sessionId"> | null,
@@ -202,7 +198,7 @@ export function createOptimisticRowPatches<T>(
   },
 ) {
   const pending = new Map<
-    string /** `canonical` is what the Gateway confirmed; `previous` is the value the intent replaced. */,
+    string,
     {
       token: symbol;
       order: number;
@@ -244,12 +240,9 @@ export function createOptimisticRowPatches<T>(
         if (current?.token !== token || current.sessionId !== undefined) {
           return null;
         }
-        // An ACK binds the existing intent before its row is observed; keep its
-        // token, order, and rollback facts until that row can be projected.
         current.sessionId = target.sessionId;
         return token;
       }
-      // Identity may arrive after a newer claim has already started projecting.
       if (
         current &&
         (current.sessionId === undefined || current.sessionId === target.sessionId) &&
@@ -287,7 +280,6 @@ export function createOptimisticRowPatches<T>(
       if (!current || current.sessionId !== row.sessionId) {
         return;
       }
-      // Values come from an admitted source, never the row decorated by this intent.
       current.canonical = fields.observe(current.canonical, row, names);
       current.previous = fields.observe(current.previous, row, names);
     },
@@ -302,21 +294,14 @@ export function createOptimisticRowPatches<T>(
         return;
       }
       if (!current.hasProjectedRow) {
-        // An unobserved intent is view-only, even after its target is acknowledged.
         pending.delete(target.identity);
       } else if (publishOutcome) {
-        // Decoration writes the intent into the published snapshot, so releasing
-        // it cannot restore a value it overwrote. Project the settled truth once
-        // more first, or a canonical row that disagrees with the optimistic
-        // value stays hidden until an unrelated update arrives.
         current.next = completed ? current.canonical : current.previous;
-        // A subscriber starting now inherits the settled rollback baseline.
         current.previous = current.next;
       }
       if (publishOutcome) {
         notify(current.hasProjectedRow);
       }
-      // A synchronous subscriber may have started a newer intent during decoration.
       if (pending.get(target.identity) === current) {
         pending.delete(target.identity);
       }
@@ -357,7 +342,6 @@ export function createOptimisticRowField<
 export function createOptimisticPinPatches(host: PendingRowCopyHost) {
   const patches = createOptimisticRowPatches(host, {
     read: (row): SessionPinFields => ({ pinned: row?.pinned === true, pinnedAt: row?.pinnedAt }),
-    // Once the Gateway agrees on `pinned`, its own timestamp wins again.
     write: (row, next) => ((row.pinned === true) === next.pinned ? row : host.copyRow(row, next)),
     observe: (previous, row, names) => ({
       pinned: names.includes("pinned") ? row.pinned === true : previous.pinned,
@@ -367,7 +351,6 @@ export function createOptimisticPinPatches(host: PendingRowCopyHost) {
   return {
     ...patches,
     start(target: PendingRowTarget, pinned: boolean) {
-      // Pin order and visibility derive from the same timestamp on the Gateway.
       return patches.prepare((row) =>
         pinned
           ? { pinned: true, pinnedAt: row?.pinnedAt ?? Date.now() }
@@ -377,7 +360,6 @@ export function createOptimisticPinPatches(host: PendingRowCopyHost) {
   };
 }
 
-/** Settings share the row-intent owner; their token group is captured before queued dispatch. */
 export function createOptimisticSettingsPatches(host: PendingRowCopyHost) {
   const thinking = createOptimisticRowField(host, "thinkingLevel");
   const accessProgram = createOptimisticRowField(host, "cyberAccessProgram");
@@ -386,7 +368,6 @@ export function createOptimisticSettingsPatches(host: PendingRowCopyHost) {
       fastMode: row?.fastMode,
       effectiveFastMode: row?.effectiveFastMode,
     }),
-    // An override ACK does not confirm the preview's effective mode.
     canonical: (previous, next) => ({ ...previous, fastMode: next.fastMode }),
     write: (row, next) =>
       row.fastMode === next.fastMode && row.effectiveFastMode === next.effectiveFastMode

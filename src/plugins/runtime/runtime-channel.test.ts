@@ -155,7 +155,6 @@ describe("inbound dispatch", () => {
   it("keeps immediate delivery live after source settlement until dispatch returns", async () => {
     const { owner, delivered, dispatch } = createOwnedInboundFixture();
     dispatchRoutedChannelTurn.mockImplementationOnce(async (turn) => {
-      // Immediate execution settles its source before the dispatcher sends its final.
       await turn.replyOptions?.turnAdoptionLifecycle?.onSettled?.();
       await turn.delivery.deliver?.({ text: "immediate answer" }, { kind: "final" });
       return { status: "handled" };
@@ -179,7 +178,6 @@ describe("inbound dispatch", () => {
         await dispatch(prewrapped ? owner.wrap(options) : options);
         const turn = dispatchRoutedChannelTurn.mock.calls.at(-1)?.[0];
         expect(turn?.replyOptions?.abortSignal).toBe(source.signal);
-        // Plain user turns detach this source signal when queued; a lifecycle would attach it.
         expect(
           turn?.turnAdoptionLifecycle ?? turn?.replyOptions?.turnAdoptionLifecycle,
         ).toBeUndefined();

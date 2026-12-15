@@ -1,4 +1,3 @@
-/** Expand an owned synthetic seed with hot sibling sessions; never opens operator state. */
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";

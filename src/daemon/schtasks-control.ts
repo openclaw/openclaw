@@ -90,7 +90,6 @@ async function shouldFallbackScheduledTaskLaunch(params: {
     if (runtime?.status === "running") {
       state = "running";
     } else if (runtime?.status === "stopped") {
-      // SCHED_S_TASK_HAS_NOT_RUN is history, and only a stopped task is a fallback candidate.
       if (runtime.lastRunResult === "267011") {
         state = "not-yet-run";
       } else if (runtime.lastRunResult === "0") {
@@ -153,7 +152,6 @@ async function shouldFallbackScheduledTaskLaunch(params: {
     ) {
       return false;
     }
-    // A queued task may finish before its process is observable; the reverse transition means a new run is starting.
     if (previous.state === "stopped-success" && current.state === "not-yet-run") {
       return false;
     }
@@ -183,7 +181,11 @@ export async function runScheduledTaskOrThrow(params: {
   params.assertCurrent?.();
   const run = await execSchtasks(["/Run", "/TN", params.taskName]);
   if (run.code !== 0) {
-    throw new Error(`schtasks run failed: ${run.stderr || run.stdout}`.trim());
+    const detail =
+      run.stderr.trim() ||
+      run.stdout.trim() ||
+      `exit code ${run.code} with no output. Check the TaskScheduler/Operational log in Event Viewer.`;
+    throw new Error(`schtasks run failed: ${detail}`);
   }
   params.onMutation?.();
   if (
@@ -285,7 +287,6 @@ async function changeScheduledTaskEnabledState(params: {
       throw Object.assign(changeError, { code: "EACCES" });
     }
     if (!params.enabled && params.restoreOnFailure !== false) {
-      // A timeout can follow a committed /DISABLE, so restore the proven prior state.
       try {
         await params.beforeMutation?.("restore");
         params.assertCurrent?.("restore");
@@ -505,7 +506,6 @@ export async function startScheduledTask({
           path.join(classified.packageIdentity.root, "package.json"),
         );
       } else {
-        // Installed wrappers carry explicit operator intent in the launcher, not the caller's shell.
         const wrapper = resolveEnvironmentValue(
           command.environment,
           OPENCLAW_WRAPPER_ENV_KEY,
@@ -531,7 +531,6 @@ export async function startScheduledTask({
         await resolveOpenClawWrapperPath(wrapper);
         paths.push(wrapper);
       }
-      // Stronger local start evidence must not change old drivers' serialized command fingerprints.
       return {
         ...command,
         definitionPaths: [...new Set([...(command.definitionPaths ?? []), ...paths])],
@@ -631,7 +630,6 @@ export async function restartRegisteredScheduledTask(params: {
       facts,
     );
   }
-  // A direct launch is the replacement fallback; keep it available at the next login.
   const shouldRemoveStartup =
     activation === "scheduled-task" &&
     !params.preserveDefinition &&
@@ -640,7 +638,6 @@ export async function restartRegisteredScheduledTask(params: {
     activation === "scheduled-task" &&
     (params.mode.kind === "fallback-takeover" || shouldRemoveStartup)
   ) {
-    // Captured takeover owns the settling wait even if Startup vanished or its profile changed.
     const hasRunningEvidence = await waitForScheduledTaskRunningEvidence(params.env);
     if (params.mode.kind === "fallback-takeover" && !hasRunningEvidence) {
       params.assertCurrent?.();

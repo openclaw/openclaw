@@ -31,7 +31,6 @@ export interface HealthFinding {
   readonly checkId: string;
   readonly severity: HealthFindingSeverity;
   readonly message: string;
-  /** Operator urgency is independent of diagnostic severity. */
   readonly category?: "fix-now" | "recommended" | "historical";
   readonly docsUrl?: string;
   readonly source?: string;
@@ -43,7 +42,6 @@ export interface HealthFinding {
   readonly target?: string;
   readonly requirement?: string;
   readonly fixHint?: string;
-  /** Structured, secret-free observations for operator JSON reports. */
   readonly details?: Record<string, unknown>;
 }
 
@@ -90,7 +88,6 @@ export interface HealthRepairResult {
   readonly effects?: readonly HealthRepairEffect[];
 }
 
-/** Narrow validation scope built from previous findings after a repair runs. */
 export interface HealthCheckScope {
   readonly findings?: readonly HealthFinding[];
   readonly paths?: readonly string[];
@@ -109,7 +106,6 @@ export interface HealthCheck {
   ): Promise<HealthRepairResult>;
 }
 
-/** Opt-in diagnostics stay out of routine lint and repair passes. */
 export function isHealthCheckEnabledByDefault(check: HealthCheck): boolean {
   return !("defaultEnabled" in check && check.defaultEnabled === false);
 }

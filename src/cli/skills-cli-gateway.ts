@@ -1,5 +1,3 @@
-// Gateway-first routing for `openclaw skills ...` commands: the running Gateway owns skill
-// state, and the CLI reads or writes locally only when no Gateway owns it.
 import {
   GATEWAY_CLIENT_MODES,
   GATEWAY_CLIENT_NAMES,
@@ -59,7 +57,6 @@ export function normalizeExplicitAgentId(agentId?: string): string | undefined {
 }
 
 export async function resolveSkillsWorkspace(options?: ResolveSkillsWorkspaceOptions) {
-  // Prefer explicit --agent, then infer from cwd, then fall back to configured default agent.
   const config = options?.config ?? (await captureRuntimeConfigAsyncReader()());
   const explicitAgentId = normalizeExplicitAgentId(options?.agentId);
   const inferredAgentId = explicitAgentId
@@ -79,10 +76,6 @@ export async function resolveSkillsWorkspace(options?: ResolveSkillsWorkspaceOpt
   };
 }
 
-/**
- * The selected Gateway owns remote agent selection. Only an implicit local target may
- * resolve a workspace and fall back there; mutations never replay after dispatch.
- */
 export async function routeSkillsCliRequest<T>(params: {
   agentId?: string;
   method: string;

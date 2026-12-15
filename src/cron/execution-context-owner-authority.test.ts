@@ -15,8 +15,6 @@ import type {
 } from "./execution-context.js";
 import type { CronStoredJob } from "./types.js";
 
-// A stand-in for the plugin-provided standing-intents tool, which needs an
-// explicit owner identity that no scheduled run carries.
 const intentTools = vi.hoisted(() => () => [
   {
     name: "intent",
@@ -32,7 +30,6 @@ vi.mock("../agents/openclaw-plugin-tools.js", async (importOriginal) => ({
   resolveOpenClawPluginToolsForOptionsAsync: async () => intentTools(),
 }));
 
-// Owner-only tools that pass their gate stop at the in-process Gateway, which refuses.
 vi.mock("../agents/tools/in-process-gateway.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../agents/tools/in-process-gateway.js")>()),
   callInProcessGatewayTool: async () => {
@@ -96,10 +93,6 @@ const accountPolicy = {
   },
 } as Partial<CronStoredJob>;
 
-/**
- * One stored job per principal kind, with the sender bit both runtimes must share.
- * An owner run is an internal turn and carries no sender bit.
- */
 const PRINCIPALS = [
   {
     name: "operator job (trusted policy)",
@@ -158,7 +151,6 @@ function seedParent() {
   );
 }
 
-// Admits an occurrence and its run the way the isolated executor does.
 async function admitRun(stored: CronStoredJob) {
   const occurrence = await admitScheduledOccurrence({
     cfg: CFG,
@@ -183,7 +175,6 @@ async function admitRun(stored: CronStoredJob) {
     scheduledExecution,
   });
   const admitted = await admission.preparedRunAdmission.admit("embedded");
-  // The executor's one sender bit for every runtime candidate.
   const result = scheduledExecution.result;
   if (result.status !== "ready") {
     throw new Error(`expected a ready context, got ${result.status}`);
@@ -198,12 +189,10 @@ async function admitRun(stored: CronStoredJob) {
   };
 }
 
-// The admitted run, with the sender bit widened so a control can pass an explicit owner.
 type Run = Omit<Awaited<ReturnType<typeof admitRun>>, "senderIsOwner"> & {
   senderIsOwner?: boolean;
 };
 
-// The embedded attempt builds its tools from the run's sender bit.
 async function embeddedTools(run: Run) {
   return await createOpenClawCodingToolsInternalAsync({
     config: CFG,
@@ -225,8 +214,6 @@ async function embeddedTools(run: Run) {
   });
 }
 
-// Codex builds its dynamic tools through the harness host from the same admitted run;
-// the host stays open while the tools are probed.
 async function codexOwnerOnly(run: Run) {
   const host = createAgentHarnessHostCapabilities({
     attempt: {
@@ -259,7 +246,6 @@ async function codexOwnerOnly(run: Run) {
   }
 }
 
-// The CLI grant coerces the run's bit to a boolean; the loopback resolves the tools.
 async function cliTools(run: Run) {
   const scoped = await resolveGatewayScopedTools({
     cfg: CFG,
@@ -274,7 +260,6 @@ async function cliTools(run: Run) {
   return scoped.tools;
 }
 
-// A gated owner-only tool keeps its definition and answers with a turn-authority refusal.
 async function isOwnerGated(tool: AnyAgentTool): Promise<boolean> {
   try {
     const result = await tool.execute("probe", {}, undefined, undefined);
@@ -305,12 +290,9 @@ describe("scheduled owner authority", () => {
       const codex = await codexOwnerOnly(run);
       const cli = await callableOwnerOnly(await cliTools(run));
       expect(codex).toEqual(embedded);
-      // The CLI loopback carries the same self-scoped automations grant.
       expect(cli).toEqual(embedded);
-      // No scheduled run carries the explicit owner identity standing intents need.
       expect(embedded).not.toContain("intent");
       if (principal.senderIsOwner === false) {
-        // A non-owner requester keeps only the scoped sessions and automations grants.
         expect(embedded).toEqual([AUTOMATIONS_TOOL_NAME, "sessions"]);
       } else {
         expect(embedded).toEqual(expect.arrayContaining(["gateway", "nodes", "sessions"]));
@@ -322,8 +304,6 @@ describe("scheduled owner authority", () => {
   it("offers the intent stand-in only to an explicit owner identity", async () => {
     seedParent();
     const run = await admitRun(job({ ...linked, createdActor: PROFILE }));
-    // Control: the same construction with an explicit owner bit offers intent, so its
-    // absence above is the sender bit, not the fixture.
     const explicitOwner = await callableOwnerOnly(
       await embeddedTools({ ...run, senderIsOwner: true }),
     );
@@ -332,7 +312,6 @@ describe("scheduled owner authority", () => {
   });
 
   it("leaves in-session and ingress runs to their existing sender check", () => {
-    // Only these fields decide the sender bit.
     const ready = (facts: Pick<ScheduledExecutionFacts, "authority" | "placement" | "principal">) =>
       ({ status: "ready", facts }) as ScheduledExecutionContextResult;
     const authority = { owner: true, basis: "profile-role" } as const;

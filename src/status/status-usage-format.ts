@@ -10,7 +10,7 @@ import type { ThinkingCatalogEntry } from "../auto-reply/thinking.js";
 import { resolveFreshSessionTotalTokens, type SessionEntry } from "../config/sessions.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { SessionTranscriptUsageSnapshot } from "../gateway/session-transcript-derived-readers.js";
-import { formatTokenCount } from "../utils/token-format.js";
+import { formatTokenCount, resolvePromptCacheStats } from "../utils/token-format.js";
 import { resolveActiveFallbackState } from "./fallback-notice-state.js";
 
 export type StatusMessageUsageArgs = {
@@ -36,17 +36,13 @@ export const formatCacheHitValue = (
   cacheRead?: number | null,
   cacheWrite?: number | null,
 ) => {
-  if ((cacheRead == null || cacheRead < 0) && (cacheWrite == null || cacheWrite < 0)) {
+  const stats = resolvePromptCacheStats({ inputTokens: input, cacheRead, cacheWrite });
+  if (!stats) {
     return null;
   }
-
-  const cachedLabel = formatTokenCount(cacheRead ?? 0);
-  const newLabel = formatTokenCount(cacheWrite ?? 0);
-
-  const totalInput = (cacheRead ?? 0) + (cacheWrite ?? 0) + (input ?? 0);
-  const hitRate = totalInput > 0 ? Math.round(((cacheRead ?? 0) / totalInput) * 100) : 0;
-
-  return `${hitRate}% hit · ${cachedLabel} cached, ${newLabel} new`;
+  const cachedLabel = formatTokenCount(stats.cacheRead);
+  const newLabel = formatTokenCount(stats.cacheWrite);
+  return `${stats.hitRate}% hit · ${cachedLabel} cached, ${newLabel} new`;
 };
 
 const formatTranscriptUsage = (snapshot: SessionTranscriptUsageSnapshot) => {
@@ -108,8 +104,6 @@ export function resolveStatusMessageUsage(args: StatusMessageUsageArgs) {
     const runtimeMatchesSelectedModel =
       normalizeLowercaseStringOrEmpty(runtimeModelRaw) ===
       normalizeLowercaseStringOrEmpty(modelRefs.selected.label || "unknown");
-    // A slash can be part of a provider-local model ID. Prefer its current
-    // catalog identity before interpreting a legacy provider-qualified ID.
     if (findModelInCatalog(args.thinkingCatalog ?? [], activeProvider, runtimeModelRaw)) {
       contextLookupModel = runtimeModelRaw;
     } else if (
@@ -131,8 +125,6 @@ export function resolveStatusMessageUsage(args: StatusMessageUsageArgs) {
     entry?.totalTokensFresh !== false && freshTotalTokens === undefined;
   let totalTokens = freshTotalTokens;
 
-  // Explicitly stale session/cache usage can still hydrate Tokens/Cache lines
-  // but must not become Context.
   if (args.transcriptUsage) {
     const logUsage = formatTranscriptUsage(args.transcriptUsage);
     if (logUsage) {
@@ -161,13 +153,11 @@ export function resolveStatusMessageUsage(args: StatusMessageUsageArgs) {
             const catalogEntry = findModelInCatalog(args.thinkingCatalog ?? [], provider, model);
             activeProvider = provider;
             activeModel = model;
-            // Bind exact catalog identities; keep cross-route namespaced ids raw.
             contextLookupProvider = catalogEntry ? provider : undefined;
             contextLookupModel = catalogEntry ? model : logUsage.model;
           }
         } else {
           activeModel = logUsage.model;
-          // Bare IDs and catalog-owned slash IDs retain the known provider.
           contextLookupProvider = activeProvider;
           contextLookupModel = logUsage.model;
         }

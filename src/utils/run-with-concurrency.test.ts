@@ -52,7 +52,6 @@ it("keeps pending promise allocation bounded when the task list grows", async ({
 
   const smallQueue = await countPendingPromises(32);
   const largeQueue = await countPendingPromises(4_096);
-  // Pending async resources follow concurrency, not the number of unstarted tasks.
   expect(largeQueue).toBeLessThanOrEqual(smallQueue * 2);
 });
 
@@ -143,7 +142,6 @@ it("preserves submitted factories and task order with bounded worker count", asy
   } finally {
     jobs.forEach((job) => job.release());
     await resultSettled;
-    // An aggregate rejection can precede settlement of already-started tasks.
     await Promise.allSettled(jobs.flatMap((job) => job.run.mock.results.map(({ value }) => value)));
   }
 });

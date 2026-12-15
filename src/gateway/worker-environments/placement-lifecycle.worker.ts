@@ -131,7 +131,6 @@ function startWorkerPlacementDispatch(
       }
     }
   }
-  // The local predecessor keeps its claim until the dispatch barrier drains it.
   const result = executeSqliteQuerySync(
     db,
     query(db)
@@ -226,7 +225,6 @@ export const placementLifecycleOperations = {
     (runtime, input: WorkerSessionPlacementRetirement) => {
       const db = runtime.read();
       const retired = retireWorkerSessionPlacement(db, input);
-      // Orphan reconciliation may retire the row while this command is queued.
       if (!retired && find(db, input.sessionId)) {
         throw new Error(`Worker session placement ${input.sessionId} changed before retirement`);
       }

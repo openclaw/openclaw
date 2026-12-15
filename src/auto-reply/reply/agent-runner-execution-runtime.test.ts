@@ -180,7 +180,6 @@ it.each([false, true])("routes a CLI runtime with observed ownership %s", async 
     ...(observed
       ? {
           modelSelectionLocked: true,
-          // Modality preparation uses the canonical model, not the CLI backend alias.
           thinkingCatalog: [{ provider: "anthropic", id: model, input: ["text", "image"] }],
         }
       : {

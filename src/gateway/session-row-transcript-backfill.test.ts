@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { createDeferred } from "../../test/helpers/promise.js";
 import { testing as cliBackendsTesting } from "../agents/cli-backends.test-support.js";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import * as sessionAccessor from "../config/sessions/session-accessor.js";
@@ -14,6 +15,10 @@ import {
   waitForSessionTranscriptIndexReconcile,
 } from "../config/sessions/session-transcript-reconcile.js";
 import type { InternalSessionEntry } from "../config/sessions/types.js";
+import {
+  markGatewayRestartDraining,
+  resetGatewayWorkAdmission,
+} from "../process/gateway-work-admission.js";
 import { recordGatewaySessionRunFailure } from "../sessions/session-run-error.js";
 import { withOpenClawAgentDatabaseReadOnly } from "../state/openclaw-agent-db-readonly.js";
 import {
@@ -22,6 +27,7 @@ import {
   openOpenClawAgentDatabase,
   runOpenClawAgentWriteTransaction,
 } from "../state/openclaw-agent-db.js";
+import { runOpenClawAgentWorkerWrite } from "../state/openclaw-agent-write-admission.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { terminalAssistantMessage } from "./session-row-terminal-message.test-support.js";
 import {
@@ -70,6 +76,14 @@ async function withColdStore(params: BackfillParams, read: () => Promise<void>) 
   }
 }
 
+function clearPreview(params: BackfillParams) {
+  runOpenClawAgentWriteTransaction(({ db }) => {
+    db.prepare(
+      "UPDATE session_windows SET row_transcript_json = NULL, row_transcript_updated_at = NULL WHERE session_id = ?",
+    ).run(params.sessionId);
+  }, sessionDatabaseOptions(params));
+}
+
 function backfillInDatabase(params: BackfillParams) {
   return runOpenClawAgentWriteTransaction(
     (database) => backfillSessionRowTranscriptFieldsInDatabase(database, params),
@@ -115,6 +129,53 @@ async function withSession(
 }
 
 describe("session row transcript backfill", () => {
+  it.each([false, true])(
+    "keeps turn-end activity ahead of later writes unless draining (drain=%s)",
+    async (drain) => {
+      await withSession(
+        async (params) => {
+          const options = sessionDatabaseOptions(params);
+          clearPreview(params);
+          const entered = createDeferred();
+          const release = createDeferred();
+          const held = runOpenClawAgentWorkerWrite(options, async () => {
+            entered.resolve();
+            await release.promise;
+          });
+          await entered.promise;
+          const activity = readVisibleSessionActivityAt(params);
+          const later = runOpenClawAgentWorkerWrite(options, async () =>
+            withOpenClawAgentDatabaseReadOnly(
+              ({ db }) =>
+                db
+                  .prepare(
+                    "SELECT row_transcript_json IS NOT NULL AS saved FROM session_windows WHERE session_id = ?",
+                  )
+                  .get(params.sessionId),
+              options,
+            ),
+          );
+          try {
+            if (drain) {
+              markGatewayRestartDraining();
+            }
+            release.resolve();
+            await held;
+            await expect(later).resolves.toEqual({ found: true, value: { saved: drain ? 0 : 1 } });
+            await expect(activity).resolves.toBe(drain ? undefined : 100);
+          } finally {
+            release.resolve();
+            await Promise.allSettled([held, activity, later]);
+            if (drain) {
+              resetGatewayWorkAdmission();
+            }
+          }
+        },
+        [{ ...terminalAssistantMessage("Finished", "fixture"), timestamp: 100 }],
+      );
+    },
+  );
+
   const activityCases = [100, 2_147_483_648, 1_795_914_508_633].flatMap((whole) =>
     [0, 0.25, 0.75].flatMap((fraction) =>
       ["single", "mixed"].map((layout) => ({ whole, fraction, layout })),
@@ -240,7 +301,6 @@ describe("session row transcript backfill", () => {
           lastAssistantMessage: { text: notice },
         });
       });
-      // The same text is legitimate when a later turn accepts it as its reply.
       await sessionAccessor.persistSessionTranscriptTurn(params, {
         messages: [{ message: terminalAssistantMessage(quoted, "fixture") }],
         touchSessionEntry: false,
@@ -671,7 +731,6 @@ describe("session row transcript backfill", () => {
         lastMessagePreview: "Imported next",
       });
       expect(readFacts()?.transcriptPreview).toBe("Imported next");
-      // Legacy events without a message or record timestamp cannot rank an agent's reply.
       expect(readFacts()?.transcriptAssistantMessage).toBeNull();
     });
   });
@@ -680,7 +739,8 @@ describe("session row transcript backfill", () => {
     await withSession(
       async (params) => {
         const options = sessionDatabaseOptions(params);
-        backfillInDatabase(params);
+        clearPreview(params);
+        await expect(readVisibleSessionActivityAt(params)).resolves.toBe(100);
         runOpenClawAgentWriteTransaction(({ db }) => {
           db.prepare(
             "UPDATE session_windows SET updated_at = 1, transcript_updated_at = 1, row_transcript_updated_at = 1, row_transcript_json = json_remove(row_transcript_json, '$.previewRevision') WHERE session_id = ?",

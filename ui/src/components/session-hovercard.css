@@ -23,7 +23,6 @@
   min-width: 0;
 }
 
-/* The scroll timeline only resolves on real overflow, so copy that fits stays unmasked. */
 @keyframes session-hovercard-fade {
   from,
   to {
@@ -50,7 +49,6 @@
   }
 }
 
-/* The Markdown owner supplies only the retained preview, including its ellipsis. */
 .session-hovercard__commentary {
   max-height: 4.5em;
   overflow: clip;
@@ -352,7 +350,6 @@ button.session-hovercard__attribution-others:is(:hover, :focus-visible) {
 }
 
 .session-hovercard__pr-row {
-  /* PR rows are anchors; retain the reset instead of inheriting default link styling. */
   margin-inline: calc(-1 * var(--space-2));
   padding-inline: var(--space-2);
   border-radius: var(--radius-sm);

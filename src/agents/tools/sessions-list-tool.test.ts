@@ -1,4 +1,3 @@
-// Register closed mocks before runtime imports; keep the shared row fixtures real.
 import "./sessions-list.mocks.test-support.js";
 import { Value } from "typebox/value";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -142,6 +141,29 @@ describe("sessions-list-tool", () => {
       ]);
     },
   );
+
+  it("lists an unsearched kind filter in one owner-backed page", async () => {
+    const rows = [
+      sessionRow("agent:main:main", "main"),
+      sessionRow("agent:main:dashboard:fixture", "dashboard"),
+    ];
+    mocks.gatewayCall.mockImplementation(async (request: unknown) => {
+      const { limit, offset } = (request as { params: { limit: number; offset: number } }).params;
+      const sessions = rows.slice(offset, offset + limit);
+      return { sessions, hasMore: offset + sessions.length < rows.length };
+    });
+
+    const result = await list({ limit: 1, kinds: ["group"] }, { requireSessionReadOwner: true });
+
+    expect(result.sessions).toEqual([]);
+    expect(mocks.gatewayCall).toHaveBeenCalledTimes(1);
+    expect(mocks.gatewayCall).toHaveBeenCalledWith(
+      expect.objectContaining({
+        method: "sessions.list",
+        params: expect.objectContaining({ limit: 200 }),
+      }),
+    );
+  });
 
   it("never exposes incognito rows or hidden hierarchy references to cross-session tools", async () => {
     mocks.gatewayCall.mockResolvedValue({

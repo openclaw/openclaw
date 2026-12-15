@@ -100,7 +100,6 @@ export type ChannelHandler = {
     payload: ReplyPayload,
     sourcePresentation?: MessagePresentation,
   ) => Promise<ReplyPayload | null>;
-  /** Resolved for the delivery's account when the adapter declares an account-aware resolver. */
   presentationCapabilities?: ChannelOutboundAdapter["presentationCapabilities"];
   pinDeliveredMessage?: (params: {
     target: ChannelOutboundTargetRef;
@@ -183,9 +182,7 @@ type OutboundChannelContext = {
 };
 
 export type ChannelHandlerParams = OutboundChannelContext & {
-  /** Admitted run owner for agent-scoped channel runtime discovery. */
   agentId?: string;
-  /** Originating runtime session; never replaced by the delivery policy session. */
   sessionKey?: string;
   replyToId?: string | null;
   replyToMode?: ReplyToMode;
@@ -194,7 +191,6 @@ export type ChannelHandlerParams = OutboundChannelContext & {
 
 export type DeliverOutboundPayloadsCoreParams = OutboundChannelContext & {
   payloads: ReplyPayload[];
-  /** Admitted run correlation copied into the prepared durable batch. */
   runId?: string;
   /** @internal Exact admitted execution provenance copied into durable custody. */
   executionIdentityToken?: ExecutionIdentityAdmissionToken;
@@ -232,21 +228,15 @@ export type DeliverOutboundPayloadsCoreParams = OutboundChannelContext & {
   onDeliveryAttempt?: () => Promise<void>;
   /** @internal Caller preflight explicitly required provider unknown-send reconciliation. */
   requireUnknownSendReconciliation?: boolean;
-  /** Session/agent context used for hooks and media local-root scoping. */
   session?: OutboundSessionContext;
-  /** Known destination conversation route; `null` when the caller proved there is none. */
   transcriptRoute?: OutboundSessionRoute | null;
   /** @internal Stable delivery identity, independent of provider reconciliation markers. */
   transcriptDeliveryId?: string;
   /** @internal State root captured for this delivery; history never follows a later ambient root. */
   transcriptStateDir?: string;
-  /** Pins destination history to the caller's conversation when several share an address. */
   transcriptExpectedGeneration?: { sessionKey?: string };
-  /** Background producer recorded on destination history rows. */
   transcriptProvenance?: BackgroundSessionResultProvenance;
-  /** Receives warnings when a confirmed send could not be added to history. */
   onTranscriptDiagnostic?: (message: string) => void;
-  /** Revalidates the producer before destination history is written. */
   assertTranscriptCurrent?: () => void;
 };
 
@@ -285,7 +275,6 @@ export type InternalDeliverOutboundPayloadsParams = Omit<
   deliveryQueueOwner?: QueuedDeliveryOwner;
   onDeliveryBatch?: (confirmed: boolean, bookkeepingError?: unknown) => void;
   cronRunReceipt?: CronRunDeliveryReceipt;
-  /** Host-captured session generation retained independently by this delivery intent. */
   sessionGeneration?: ChatRef;
   conversationDeliveryTarget?: ConversationDeliveryTarget;
   deliveryQueueStateContext?: DeliveryQueueStateContext;

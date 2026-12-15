@@ -36,7 +36,6 @@ const cutoffNotice =
 const prompt =
   "Create a.txt containing alpha, then b.txt containing beta. Tell me when both are written.";
 
-// An incompressible 160x120 PNG: large in bytes, a flat 2,000 tokens to the estimator.
 function screenshotPng(): Buffer {
   const chunk = (type: string, data: Buffer) => {
     const body = Buffer.concat([Buffer.from(type), data]);
@@ -61,8 +60,6 @@ function screenshotPng(): Buffer {
   ]);
 }
 
-// Adapted from @ablake4427's reproduction: real writes and finalization,
-// with only provider I/O scripted. A summary cannot finish interrupted work.
 it.each([
   {
     interrupted: true,
@@ -76,8 +73,6 @@ it.each([
     steered: false,
     label: "summarizes completed work when reasoning display is on",
   },
-  // The summary reopens the session within contextWindow * 8 bytes; screenshots
-  // fill those bytes long before the token budget, so the request must survive.
   {
     interrupted: true,
     screenshots: 10,
@@ -95,7 +90,6 @@ it.each([
     ? "I wrote b.txt containing beta."
     : "Both files are written: a.txt contains alpha and b.txt contains beta.";
   const sessionId = `finalization-${interrupted}-${screenshots}-${steered}`;
-  // A session lists its whole tool set, so the run starts the session MCP runtime.
   const scheduler = createTestGatewayScheduler();
   onTestFinished(() => scheduler.stop());
   await setSessionMcpRuntimeScheduler(scheduler);
@@ -325,7 +319,6 @@ it.each([
             );
             expect(summaryRequestHasPrompt).toBe(true);
             if (screenshots) {
-              // The request survives inside the replay byte bound, not by loading everything.
               expect(summaryRequestBytes).toBeLessThan(65_536 * 8);
             }
             if (!steered) {

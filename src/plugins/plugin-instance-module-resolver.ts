@@ -3,7 +3,6 @@ import { resolveGlobalSingleton } from "../shared/global-singleton.js";
 import { pluginInstanceInvocation } from "./plugin-instance-invocation.js";
 import type { PluginModuleLoaderOwner } from "./plugin-instance.types.js";
 
-// Failed acquisitions stay known without retaining their registration after collection.
 export const retainedNativeEsmOwners = resolveGlobalSingleton(
   Symbol.for("openclaw.retainedNativeEsmPluginOwners"),
   () => new WeakMap<PluginModuleLoaderOwner, { owners: Set<PluginModuleLoaderOwner> }>(),
@@ -29,14 +28,12 @@ function findModuleResolver(url: string | undefined): Module.ResolveHookSync | u
     const owners = moduleResolvers.boundaries.get(url.slice(0, end + 1));
     if (owners) {
       const requested = pluginInstanceInvocation.getStore()?.instance;
-      // Retained native ESM shares bytes, but each registration still owns its authority.
       return (owners.find((owner) => owner.instance === requested) ?? owners.at(-1))?.resolve;
     }
   }
   return undefined;
 }
 
-// The process-wide dispatcher must not capture its first workspace registration.
 const resolvePluginInstanceModule: Module.ResolveHookSync = (specifier, context, nextResolve) => {
   const requested = pluginInstanceInvocation.getStore()?.instance;
   const retained = requested && retainedNativeEsmOwners.get(requested);
@@ -48,8 +45,6 @@ const resolvePluginInstanceModule: Module.ResolveHookSync = (specifier, context,
     return parent(specifier, context, nextResolve);
   }
   const resolved = nextResolve(specifier, context);
-  // Entry loads start outside their capture. Resolve first, then let its owner
-  // admit/prepare that target without repeating native resolution.
   const target = findModuleResolver(resolved.url);
   return target ? target(specifier, context, () => resolved) : resolved;
 };

@@ -28,7 +28,6 @@ export type SessionEntryUsageUpdate = {
   preserveFreshTotalTokensOnStaleUsage?: boolean;
 };
 
-/** Both CLI and reply finalizers publish the same latest-run billing snapshot. */
 export function projectSessionUsageSnapshot(
   usage: NormalizedUsage | undefined,
   estimatedCostUsd: number | undefined,
@@ -63,7 +62,6 @@ export function projectSessionUsageSnapshot(
   };
 }
 
-/** Apply prepared billing facts to the transaction's current context and Goal state. */
 export function projectSessionEntryUsageUpdate(
   entry: SessionEntry,
   update: SessionEntryUsageUpdate,
@@ -72,7 +70,6 @@ export function projectSessionEntryUsageUpdate(
   const resolvedContextTokens = update.preserveSessionModelState
     ? entry.contextTokens
     : (update.contextTokensUsed ?? entry.contextTokens);
-  // Arrival order owns context freshness; billing stays independent of that observation.
   const totalTokens = update.hasCurrentContextSnapshot
     ? update.currentContextTokens
     : update.hasFreshContextSnapshot

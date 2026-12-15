@@ -91,7 +91,6 @@ it("releases a rejected video output download without draining its body", async 
   ).rejects.toThrow("Comfy video output download: malformed video response");
 
   expect(streamed.wasCanceled()).toBe(true);
-  // Draining this stream would surface the byte-cap error instead.
   expect(streamed.getReadCount()).toBeLessThanOrEqual(1);
   expect(release).toHaveBeenCalledOnce();
 });

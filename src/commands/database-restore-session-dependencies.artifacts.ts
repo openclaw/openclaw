@@ -74,7 +74,6 @@ export async function prepareSessionDependencyArtifacts(input: Input) {
   return { skill, source };
 }
 
-/** Immutable artifacts precede database pointers; failures never replace a conflicting store. */
 export async function publishSessionDependencyArtifacts(
   input: Input,
   prepared: Awaited<ReturnType<typeof prepareSessionDependencyArtifacts>>,

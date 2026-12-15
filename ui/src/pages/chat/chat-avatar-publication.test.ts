@@ -90,7 +90,6 @@ it.each(["append", "reorder", "identity invalidation"])(
       if (change === "identity invalidation") {
         identities.invalidate(["research", "planner"]);
       }
-      // Commit the transcript first, just as the pane does before its avatar refresh.
       rerender();
       await refreshSenderAgentAvatars(host);
       flush();

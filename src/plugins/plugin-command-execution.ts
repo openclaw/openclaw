@@ -1,4 +1,3 @@
-/** Exact-registry plugin command execution shared by focused and compatibility runtimes. */
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import { resolveBoundAgentIdForSession } from "../agents/session-agent-binding.js";
@@ -119,7 +118,6 @@ async function buildRuntimeContext(
     ...(devicePairingV1 ? { devicePairingV1 } : {}),
     ...(subagents
       ? {
-          // Project the public helpers only: scheduling stays outside the subagents object.
           subagents: {
             spawn: (request) => subagents.spawn(request),
             collect: (request) => subagents.collect(request),
@@ -180,7 +178,6 @@ async function buildRuntimeContext(
       : {}),
     ...(compactCurrent && params.sessionTarget
       ? {
-          // Command capabilities require this live invocation; retained references fail closed.
           compactCurrent: async () => {
             if (invocationSignal.aborted) {
               return blockedCompaction("command invocation closed");
@@ -192,10 +189,6 @@ async function buildRuntimeContext(
   };
 }
 
-/**
- * Requester authorization for one invocation: sender authorization and gateway scopes. A channel
- * continuation applied after the handler ran passes the reply turn's current facts here again.
- */
 export function resolvePluginCommandAuthorizationRefusal(
   params: Pick<
     PluginCommandExecutionParams,

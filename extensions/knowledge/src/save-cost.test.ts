@@ -69,12 +69,10 @@ async function fixture() {
   return { ...f, storage, access, remember };
 }
 
-// Saving one claim must not reread or rehash records it did not change.
 it("a one-claim save reuses settled records instead of rereading the vault", async () => {
   const { storage, access, remember } = await fixture();
   const existing = await remember(Array.from({ length: 12 }, (_, n) => `Existing fact ${n}.`));
   const paths = new Set(existing.receipt!.items!.map((i) => `private/${i.path}`));
-  // Every existing file is older than the racy window, so its stamp is trusted.
   vi.useFakeTimers({ toFake: ["Date"] });
   vi.setSystemTime(Date.now() + 10_000);
   await storage.run(access, (vault) => vault.scan());
@@ -84,6 +82,45 @@ it("a one-claim save reuses settled records instead of rereading the vault", asy
   expect(saved.receipt!.state).toBe("published");
   expect(reads.text.filter((p) => p.endsWith(".md"))).toStrictEqual([]);
   expect(read.mock.calls.map(([p]) => p).filter((p) => paths.has(p))).toStrictEqual([]);
+});
+
+it("reuses the catalog validated by a page save and sees an external duplicate on the next read", async () => {
+  const { root, config, storage, access } = await fixture();
+  const save = (title: string) =>
+    storage.save(
+      {
+        requestId: randomUUID(),
+        expectedVaultId: config.vaultId,
+        type: "note",
+        title,
+        body: "A synthetic note.",
+      },
+      access,
+      "agent",
+    );
+  expect((await save("Seed page")).state).toBe("published");
+  vi.useFakeTimers({ toFake: ["Date"] });
+  vi.setSystemTime(Date.now() + 10_000);
+  const catalog = () => storage.run(access, (vault) => vault.list({}));
+  await catalog();
+  vi.setSystemTime(Date.now() + 10_000);
+  const savedAt = new Date().toISOString();
+  const saved = await save("Synthetic page");
+  expect(saved.state).toBe("published");
+  vi.setSystemTime(Date.now() + 10_000);
+  const afterSave = await catalog();
+  expect(afterSave.freshness.scannedAt).toBe(savedAt);
+  const published = afterSave.records.find((item) => item.id === saved.id);
+  if (!published) {
+    throw new Error("Published page missing from the catalog.");
+  }
+  fs.copyFileSync(
+    path.join(root, "private", published.path),
+    path.join(root, "private", "duplicate.md"),
+  );
+  const afterEdit = await catalog();
+  expect(afterEdit.freshness.scannedAt).not.toBe(savedAt);
+  expect(afterEdit.records.map((record) => record.id)).not.toContain(saved.id);
 });
 
 it("overlapping project recalls share one cold parse and stat unchanged files once per warm lookup", async () => {
@@ -168,8 +205,6 @@ it("overlapping project recalls share one cold parse and stat unchanged files on
   expect(reads.approvals).toBe(1);
 });
 
-// Overlay validation shares the parse cache; a descriptor it supplies must not
-// stand in for an unsafe copy on disk in later scans.
 it("an overlay-supplied source descriptor never masks an unsafe one on disk", async () => {
   const { root, storage, access, remember } = await fixture();
   const saved = await remember(["A fact citing its excerpt."]);
@@ -183,7 +218,6 @@ it("an overlay-supplied source descriptor never masks an unsafe one on disk", as
     (await storage.run(access, (vault) => vault.scan(overlay))).records.find((r) => r.id === id)
       ?.valid ?? false;
   expect(await valid()).toBe(true);
-  // A second hard link makes guarded descriptor reads reject the file.
   fs.linkSync(path.join(sources, name), path.join(root, "descriptor-backup.json"));
   expect(await valid()).toBe(false);
   expect(await valid({ artifacts: { [`artifacts/sources/${name}`]: raw } })).toBe(true);

@@ -60,7 +60,6 @@ export type PendingInputMutation =
       inputId: string;
       messageJson: string;
       originSourceJson?: string;
-      /** Queued owed rows this row's bytes now carry; the same transaction consumes them. */
       absorbedIdempotencyKeys?: readonly string[];
     })
   | (PendingInputSettlementIdentity & {
@@ -72,7 +71,6 @@ export type PendingInputMutation =
       inputId: string;
       disposition: "cancelled" | "interrupted";
       endCause: SessionPendingInputEndCause;
-      /** Recovery-only: preserve an authority-less owed result as display-only output. */
       legacyOwedOutput?: { expectedLifecycleRevision: string | null };
     });
 
@@ -95,7 +93,6 @@ export type PendingInputCustodyGrant = {
   authority?: SessionPendingInputAuthorityFacts;
 };
 
-/** Decode the retained operation's paired native receipt. */
 export function readPendingInputMutationReceipt(
   facts: unknown,
 ): PendingInputMutationReceipt | undefined {

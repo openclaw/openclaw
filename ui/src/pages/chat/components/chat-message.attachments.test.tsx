@@ -475,7 +475,6 @@ describe("grouped chat images", () => {
 
     await vi.advanceTimersByTimeAsync(0);
     expectAbsent(".chat-message-image");
-    // The mounted timestamp owns a clock until its message is removed.
     harness.render([]);
     expect(vi.getTimerCount()).toBe(0);
   });

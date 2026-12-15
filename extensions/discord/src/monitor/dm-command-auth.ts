@@ -49,8 +49,6 @@ function createDiscordDmIngressSubject(
       discordUserTag: sender.tag,
       participantKind: sender.isPluralKit ? "pluralkit-member" : sender.authorKind,
     },
-    // PluralKit replaces Discord's Gateway author id with a member id returned by
-    // its API. The lookup is trusted input, but Discord did not bind that exact id.
     ...(sender.isPluralKit ? { authentication: { discordUserId: "asserted" as const } } : {}),
   };
 }
@@ -184,8 +182,6 @@ export async function resolveDiscordTextCommandAccess(
         },
       ]
     : [];
-  // A native message on an admitted route uses its member policy. Keep the command
-  // gate for control commands and for member IDs asserted by PluralKit.
   const useCommandGate = params.hasControlCommand || params.sender.isPluralKit;
   const resolver = createDiscordIngressResolver(params);
   return await resolver[useCommandGate ? "command" : "message"]({

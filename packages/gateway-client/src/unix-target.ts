@@ -17,19 +17,16 @@ export function formatUnixGatewayUrl(socketPath: string, requestPath = "/"): str
 }
 
 export function unixWebSocketOptions(socketPath: string) {
-  // Managed proxies replace custom dialers but preserve an agent's literal IPC destination.
   const options = { socketPath, keepAlive: false };
   return { agent: new Agent(options), followRedirects: false };
 }
 
-/** Local, filesystem-authorized WebSocket transport. Never a TCP fallback. */
 export function parseUnixGatewayUrl(url: string): { socketPath: string; path: string } | undefined {
   if (!url.startsWith("ws+unix:")) {
     return undefined;
   }
   const separator = url.indexOf(":", "ws+unix:".length);
   const socketPart = url.slice("ws+unix:".length, separator);
-  // Only the encoded Unix form escapes the leading slash. A literal %23 stays literal.
   const socketPath =
     process.platform !== "win32" && socketPart.startsWith("%2F")
       ? decodeURIComponent(socketPart)

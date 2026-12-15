@@ -33,7 +33,6 @@ async function withProviderReviewDatabase<T>(
   assertCallerCurrent();
   const env = cloneEnvWithPlatformSemantics(target.env ?? process.env);
   env.OPENCLAW_STATE_DIR = resolveStateDir(env);
-  // Normalize the logical key without consulting a custom store's native registry.
   const logical = resolveSqliteScope({ ...target, storePath: undefined, env });
   const storePath =
     logical.path ?? target.storePath ?? resolveOpenClawAgentSqlitePath(toDatabaseOptions(logical));
@@ -72,7 +71,6 @@ export async function readSessionProviderReview(
   });
 }
 
-/** A review clear can consume only the exact refusal the human acknowledged. */
 export async function compareSessionProviderReview(
   target: SessionProviderReviewTarget,
   params: {

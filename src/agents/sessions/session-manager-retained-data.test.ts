@@ -173,7 +173,6 @@ describe("bounded cleanup retaining opaque custom data", () => {
       const f = await fixture({ value: "x".repeat(3 * 1024 * 1024) });
       const liveBefore = f.snapshot();
       if (failure === "sqlite") {
-        // The staging insert succeeds; fail the final compacted metadata insertion after deletion.
         f.database.db.exec(
           "CREATE TRIGGER reject_final_suffix BEFORE INSERT ON transcript_events WHEN NEW.seq = 2 BEGIN SELECT RAISE(ABORT, 'reject final suffix'); END;",
         );

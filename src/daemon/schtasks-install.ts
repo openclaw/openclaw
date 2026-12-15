@@ -196,7 +196,6 @@ export async function installScheduledTask(
   const install = async () => {
     const installedCommand = await readScheduledTaskCommand(args.env).catch(() => null);
     const fallbackEnv = resolveScheduledTaskActivationEnv(args.env, installedCommand?.environment);
-    // Capture ownership before repair changes the port/profile that locates the old process.
     const startupEntryInstalled =
       !args.definitionTransaction && (await isStartupEntryInstalled(fallbackEnv));
     let startupRuntime = startupEntryInstalled
@@ -281,12 +280,10 @@ export async function installScheduledTask(
           )
         ).status === "stopped"
       ) {
-        // An update may already own stopped-state custody. Observation must not reacquire it.
         await assertOriginal();
         return;
       }
       try {
-        // Stop against the original command; IgnoreNew cannot activate a rewritten running task.
         const replaced = await stopRegisteredScheduledTask({
           env: fallbackEnv,
           stdout: args.stdout,
@@ -302,7 +299,6 @@ export async function installScheduledTask(
           throw new Error("Gateway ownership changed before Scheduled Task replacement.");
         }
       } catch (error) {
-        // A changed or unsettled task is not ours to end again during compensation.
         restoreTask?.retainRecovery();
         throw error;
       }
@@ -318,8 +314,6 @@ export async function installScheduledTask(
       const taskDescription = description ?? "OpenClaw Gateway";
       const taskName = resolveTaskName(activationEnv);
       const original = registration?.xml;
-      // Password credentials are absent from exported XML. Re-registering would discard
-      // an operator's working unattended account; refresh its launcher files in place.
       if (
         original &&
         new DOMParser()
@@ -358,15 +352,11 @@ export async function installScheduledTask(
           "Task",
         );
       }
-      // A denied XML must leave an existing task whole: its launcher already starts the new script.
       const updating = registration?.registered ?? (await isRegisteredScheduledTask(activationEnv));
-      // Re-apply the full XML so existing tasks inherit both false battery flags.
-      // The CLI flag form cannot set these and kills the Gateway when a laptop unplugs.
       const xmlPath = await writeTaskXmlTempFile(expectedXml);
       let create: Awaited<ReturnType<typeof execSchtasks>>;
       try {
         const xmlArgs = ["/Create", "/F", "/TN", taskName, "/XML", xmlPath];
-        // The XML owns the account and logon type; CLI credential flags must not override it.
         await definitionTransaction?.taskPrepared(expectedXml);
         definitionTransaction?.assertCurrent();
         assertGatewayServiceUpdateCurrent();
@@ -378,11 +368,9 @@ export async function installScheduledTask(
         if (create.code !== 0 && updating) {
           const detail =
             (create.stderr || create.stdout).trim().replace(/\.$/u, "") || "unknown error";
-          // Windows lets only an elevated token register a boot trigger or an S4U principal.
           const next = expectedXml.includes("<BootTrigger>")
             ? "Windows registers a task that starts at boot only from an elevated terminal; rerun this command from a terminal opened with Run as administrator."
             : "Inspect Task Scheduler and retry the service installation.";
-          // Transactional repair must compensate; ordinary installs keep best-effort activation.
           if (definitionTransaction) {
             throw new Error(`Scheduled Task definition upgrade failed: ${detail}. ${next}`);
           }
@@ -406,7 +394,6 @@ export async function installScheduledTask(
           if (startupEntryInstalled && shouldUseHiddenWindowsTaskLauncher(activationEnv)) {
             const existing = await findExistingGatewayStartupEntry(activationEnv, scriptPath);
             if (existing) {
-              // Direct Gateway activation cannot verify a VBS at the next sign-in.
               return activateLoginItem(existing);
             }
           }
@@ -445,7 +432,6 @@ export async function installScheduledTask(
             await launchFallbackTaskScript(activationEnv);
           } catch (error) {
             if (!previous) {
-              // A newly published login item still needs its staged launcher.
               registration?.retainRecovery();
             } else if (previous.pid && installedCommand) {
               await launchFallbackTaskScript(fallbackEnv, installedCommand);
@@ -483,7 +469,6 @@ export async function installScheduledTask(
         assertCurrent: definitionTransaction?.assertCurrent,
         allowFallback: definitionTransaction ? false : undefined,
       });
-      // Ensure we don't end up writing to a clack spinner line (wizards show progress without a newline).
       writeFormattedLines(stdout, [
         {
           label: updating ? "Updated Scheduled Task" : "Installed Scheduled Task",
@@ -507,7 +492,6 @@ export async function installScheduledTask(
       return { scriptPath: staged.scriptPath };
     }
     if (takeoverRuntime?.status === "running" && takeoverRuntime.pid) {
-      // The old launcher can still own the listener; terminate it and prove the replacement.
       await terminateGatewayProcessTree(takeoverRuntime.pid);
       await restartRegisteredScheduledTask({
         env: activationEnv,
@@ -525,11 +509,8 @@ export async function installScheduledTask(
     return { scriptPath: staged.scriptPath };
   };
   if (args.definitionTransaction) {
-    // The caller's definition transaction owns rollback and native lifecycle recovery.
     return install();
   }
-  // The caller's recovery hook waits for task recovery to stop the replacement and settle
-  // its processes; as with the shared wrapper, a failing hook never skips native recovery.
   return withGatewayServiceInstallationRecovery(install, async () => {
     if (!recovery || !restoreTask) {
       return false;
@@ -642,7 +623,6 @@ async function assertReplacementPortAvailable(params: {
     ),
   };
   const port = resolveScheduledTaskCommandPort(params.env, command);
-  // A registered task can keep its own port; only a move needs a free destination.
   if (params.registeredPort !== undefined && (!port || port === params.registeredPort)) {
     return;
   }
