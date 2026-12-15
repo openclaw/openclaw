@@ -112,6 +112,9 @@ it("samples quiet audit buffers on heartbeat without public events or early pers
   });
   cleanups.push(() => recorder.stop());
   startGatewayDiagnosticHeartbeat(scheduler, {}, heartbeatOptions());
+  await Promise.resolve();
+  await waitForDiagnosticEventsDrained();
+  const registrationSamples = events.filter((event) => event.type === "audit.health").length;
   runWithDiagnosticTraceContext(createDiagnosticTraceContext(), () =>
     recorder.record({
       runId: "private-buffered-run",
@@ -121,10 +124,11 @@ it("samples quiet audit buffers on heartbeat without public events or early pers
       data: { phase: "start" },
     }),
   );
-  expect(events.filter((event) => event.type === "audit.health")).toEqual([]);
+  expect(events.filter((event) => event.type === "audit.health")).toHaveLength(registrationSamples);
   await Promise.resolve();
   await waitForDiagnosticEventsDrained();
   const audit = () => events.filter((event) => event.type === "audit.health");
+  expect(audit()).toHaveLength(registrationSamples + 1);
   expect(audit().at(-1)?.bufferedRunStarts).toBe(1);
   expect(audit().at(-1)?.trace).toBeUndefined();
   const firstCount = audit().length;

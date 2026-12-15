@@ -9,6 +9,7 @@ import { parseArgs } from "node:util";
 import { isGatewayProtocolResponseError } from "../../packages/gateway-client/src/protocol-request.ts";
 import { GATEWAY_STARTUP_ADMISSION_WAIT_MS } from "../../packages/gateway-protocol/src/startup-unavailable.ts";
 import { isRecord } from "../../packages/normalization-core/src/record-coerce.ts";
+import { requestChatHistory } from "../../src/acp/translator.replay.ts";
 import { runtimeProcessEntrypoints } from "../../src/infra/runtime-process-entrypoints.ts";
 import { resolveRuntimeWorkerUrl } from "../../src/infra/runtime-worker-url.ts";
 import { bindInheritedNativeProcessOwner } from "../../src/process/supervisor/inherited-process-lineage.ts";
@@ -365,11 +366,15 @@ export async function runRestartStress(argv: string[]) {
     await client.request("sessions.subscribe", {});
   };
   const history = async (key: string) => {
-    const result = await client!.request<unknown>("chat.history", {
-      sessionKey: key,
-      limit: 200,
-      inputRunIds: inputs.filter((input) => input.sessionKey === key).map((input) => input.id),
-    });
+    const result = await requestChatHistory<unknown>(
+      client!,
+      {
+        sessionKey: key,
+        limit: 200,
+        inputRunIds: inputs.filter((input) => input.sessionKey === key).map((input) => input.id),
+      },
+      abort.signal,
+    );
     histories[key] = result;
     return isRecord(result) ? result : {};
   };
