@@ -11,14 +11,11 @@ async function main() {
     options: {
       "target-sha": { type: "string" },
       output: { type: "string" },
-      "gateway-selection": { type: "string" },
     },
   });
   const targetSha = values["target-sha"];
   if (!targetSha || !/^[a-f0-9]{40}$/u.test(targetSha) || !values.output) {
-    throw new Error(
-      "usage: --target-sha <full-sha> --output <proof.json> [--gateway-selection <dir>]",
-    );
+    throw new Error("usage: --target-sha <full-sha> --output <proof.json>");
   }
   const output = path.resolve(values.output);
   const abort = new AbortController();
@@ -59,7 +56,6 @@ async function main() {
       signal: abort.signal,
       proof,
       capabilitySuite: true,
-      gatewaySelectionDir: path.resolve(values["gateway-selection"] ?? `${output}.gateway`),
       onProgress: writeProof,
     });
     cleanup = native.cleanup;

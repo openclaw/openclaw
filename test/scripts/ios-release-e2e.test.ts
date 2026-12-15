@@ -757,6 +757,20 @@ describe("release qualification workflow authority", () => {
         "artifact-name": `${platform}-release-gateway-selection-\${{ github.run_id }}`,
         ...(platform === "ios" ? { "record-install-clock": "true" } : {}),
       });
+      if (platform === "ios") {
+        expect(call.if).toBe("inputs.client_sha == '' && inputs.capability_fidelity != true");
+        const capabilityNode = requiredWorkflowStep(
+          selected.jobs.qualify.steps,
+          "Prepare capability Node environment",
+        );
+        expect(capabilityNode.if).toBe("inputs.capability_fidelity");
+        expect(capabilityNode.uses).toBe("./.github/actions/setup-node-env");
+        expect(capabilityNode.with).toEqual({
+          "node-version": "24.22.1",
+          "install-bun": "false",
+          "cache-mode": "off",
+        });
+      }
     }
     const finish = requiredWorkflowStep(
       workflow.jobs.qualify.steps,
@@ -991,7 +1005,7 @@ process.exitCode = 23;
       );
       expect(observed.args).toEqual(
         capabilities
-          ? ["--target-sha", target, "--output", proof, "--gateway-selection", gateway]
+          ? ["--target-sha", target, "--output", proof]
           : flow === "qualification"
             ? [
                 "--mode",
@@ -1078,6 +1092,23 @@ it("redacts unclassified Xcode errors and bounds their retained output", () => {
   ]);
 });
 
+it.each(["buildOnly", "gatewayOnly"] as const)(
+  "rejects capability mode combined with %s before creating resources",
+  async (mode) => {
+    await expect(
+      createNativeDependencies({
+        mode: "compare",
+        targetSha: "1".repeat(40),
+        signal: new AbortController().signal,
+        proof: {},
+        capabilitySuite: true,
+        ...(mode === "buildOnly" ? { buildOnly: true } : { gatewayOnly: true }),
+      }),
+    ).rejects.toMatchObject({ diagnostic: { operation: "native-test", code: "unsupported" } });
+    expect(nativeMocks.command).not.toHaveBeenCalled();
+  },
+);
+
 it.each([
   "client-source",
   "client-source-separate-candidate",
@@ -1108,6 +1139,8 @@ it.each([
   "capability-headroom-timeout-simslim",
   "capability-test-failure",
   "capability-test-results-failure",
+  "capability-mock-exit",
+  "capability-cancel-during-boot",
   "gateway-start-failure",
   "setup-status-timeout",
   "setup-status-failure",
@@ -1446,6 +1479,11 @@ it.each([
       lifecycle.push("mock-start");
       requestLog = options.env.MOCK_REQUEST_LOG;
       stdout.write("mock-openai listening on 20001\n");
+      if (scenario === "capability-mock-exit") {
+        joinedMocks++;
+        lifecycle.push("mock-exit");
+        return 0;
+      }
       await new Promise<void>((resolve, reject) => {
         const onAbort = () => {
           joinedMocks++;
@@ -1538,7 +1576,7 @@ it.each([
         }),
       );
     } else if (args.includes("create")) {
-      expect(lifecycle).toContain("setup-status-ready");
+      expect(lifecycle).toContain(capabilitySuite ? "mock-start" : "setup-status-ready");
       lifecycle.push("simulator-create");
       expect(args.at(-1)).toBe(
         scenario === "newest-compatible-runtime"
@@ -1556,7 +1594,11 @@ it.each([
       if (scenario === "boot-timeout") {
         throw commandFailure("ETIMEDOUT");
       }
-      if (scenario === "gateway-exit-during-boot" || scenario === "cancel-during-boot") {
+      if (
+        scenario === "gateway-exit-during-boot" ||
+        scenario === "cancel-during-boot" ||
+        scenario === "capability-cancel-during-boot"
+      ) {
         if (scenario === "gateway-exit-during-boot") {
           exitGateway(17);
         } else {
@@ -1570,7 +1612,7 @@ it.each([
     } else if (args.includes("delete")) {
       lifecycle.push("simulator-delete");
     } else if (args.includes("build-for-testing")) {
-      if (scenario !== "native-build-only") {
+      if (scenario !== "native-build-only" && !capabilitySuite) {
         expect(preflightCleanup).toHaveBeenCalledOnce();
         expect(lifecycle).toContain("gateway-preflight-rpc");
       }
@@ -1903,35 +1945,59 @@ it.each([
       const arm = scenario.endsWith("-simslim") ? "simslim" : "stock";
       const resources = await native.dependencies.create(arm, 1);
       try {
-        await resources.prepare();
+        const interrupted =
+          scenario === "capability-mock-exit" || scenario === "capability-cancel-during-boot";
+        if (interrupted) {
+          await expect(resources.prepare()).rejects.toMatchObject({
+            diagnostic:
+              scenario === "capability-mock-exit"
+                ? { operation: "fixture-server", code: "failed" }
+                : { operation: "simulator-ready", code: "cancelled" },
+          });
+        } else {
+          await resources.prepare();
+        }
+        expect(nativeMocks.install).not.toHaveBeenCalled();
+        expect(nativeMocks.gateway).not.toHaveBeenCalled();
+        expect(nativeMocks.rpc).not.toHaveBeenCalled();
         expect(nativeMocks.headroom).not.toHaveBeenCalled();
         expect(nativeMocks.build).not.toHaveBeenCalled();
         expect(proof.nativeBuildKind).toBe("uncached-capabilities");
+        expect(proof.gateway).toEqual({
+          kind: "not-required",
+          reason: "functional-capability-suite",
+        });
         expect(
           commandsWith("build-for-testing")[0]?.args.filter((arg: string) =>
             arg.startsWith("-only-testing:"),
           ),
         ).toEqual(["-only-testing:OpenClawTests/SimulatorCapabilityFidelityTests"]);
-        expect(proof.fixtures).toEqual(
-          containing([
-            matching({
-              simulatorHeadroom: {
-                status: "not-required",
-                reason: "functional-capability-suite",
-              },
-            }),
-          ]),
-        );
+        if (!interrupted) {
+          expect(proof.fixtures).toEqual(
+            containing([
+              matching({
+                simulatorHeadroom: {
+                  status: "not-required",
+                  reason: "functional-capability-suite",
+                },
+              }),
+            ]),
+          );
+        }
         expect(proof.phases).not.toEqual(
           containing([matching({ operation: "simulator-headroom" })]),
         );
-        expectBefore(lifecycle, [["setup-status-ready", "simulator-create"]]);
-        if (arm === "stock") {
-          expectBefore(lifecycle, [["boot-ready", "setup-code"]]);
+        if (scenario !== "capability-mock-exit") {
+          expectBefore(lifecycle, [["mock-start", "simulator-create"]]);
         }
-        expect(
-          commandsWith(arm === "stock" ? "bootstatus" : "scripts/ios-simulator-prepare.sh"),
-        ).toHaveLength(1);
+        if (arm === "stock" && !interrupted) {
+          expect(lifecycle).toContain("boot-ready");
+        }
+        if (scenario !== "capability-mock-exit") {
+          expect(
+            commandsWith(arm === "stock" ? "bootstatus" : "scripts/ios-simulator-prepare.sh"),
+          ).toHaveLength(1);
+        }
         if (scenario.startsWith("capability-test-")) {
           const failure = await resources.testCapabilities!().catch((error: unknown) => error);
           expect(failure).toMatchObject({
@@ -1954,10 +2020,12 @@ it.each([
       } finally {
         await resources.cleanup();
       }
-      expect(lifecycle.at(-1)).toBe("simulator-delete");
-      expect(created).toBe(1);
+      if (scenario !== "capability-mock-exit") {
+        expect(lifecycle.at(-1)).toBe("simulator-delete");
+      }
+      expect(created).toBe(scenario === "capability-mock-exit" ? 0 : 1);
       expect(joinedMocks).toBe(1);
-      expect(instances[0]?.cleanup).toHaveBeenCalledOnce();
+      expect(instances).toEqual([]);
       expectFixtures(proof, { cleanupConfirmed: true });
       return;
     }
