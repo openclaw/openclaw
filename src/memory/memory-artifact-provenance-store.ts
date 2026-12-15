@@ -150,59 +150,94 @@ export async function initializeMemoryArtifactResource(params: {
       }
       await prepareLegacyMemoryArtifactSnapshot(sourceKey);
       const entries = await openLegacySnapshot(sourceKey).entries();
-      const store = openMemoryArtifactProvenanceStore(params.resourceId);
-      for (const entry of entries) {
-        const stored = normalizeStoredProvenance(entry.value, {
-          workspaceKey: sourceKey,
-          relativePath: entry.value.relativePath,
-        });
-        if (stored) {
-          const key = `${workspaceKey}:${sha256Hex(stored.relativePath)}`;
-          let observation = await store.observe(key);
-          for (;;) {
-            const current = normalizeStoredProvenance(observation.value, {
-              workspaceKey,
-              relativePath: stored.relativePath,
-            });
-            const inherited: NonNullable<StoredMemoryArtifactProvenance["inheritedQuarantines"]> = [
-              ...(current?.inheritedQuarantines ?? []),
-              ...(stored.inheritedQuarantines ?? []),
-              ...(stored.originClass === "untrusted"
-                ? [
-                    {
-                      ...toPublicProvenance(stored),
-                      ...(stored.pendingWrite
-                        ? { pendingBeforeHash: stored.pendingWrite.beforeHash }
-                        : {}),
-                    },
-                  ]
-                : []),
-              ...(stored.pendingWrite?.previous?.originClass === "untrusted"
-                ? [stored.pendingWrite.previous]
-                : []),
-            ];
-            const unique = [
-              ...new Map(
-                inherited.map((record) => [
-                  `${record.fileHash}:${record.pendingBeforeHash ?? ""}`,
-                  record,
-                ]),
-              ).values(),
-            ];
-            const value = current
-              ? { ...current, ...(unique.length ? { inheritedQuarantines: unique } : {}) }
-              : { ...stored, workspaceKey };
-            const result = await store.compareAndApply(key, observation.comparison, {
-              operation: "update",
-              action: "set",
-              value: { ...value, reservationId: randomUUID() },
-            });
-            if (result.status !== "conflict") break;
-            observation = result.current;
-          }
-        }
-      }
+      await mergeResourceProvenance({ ...params, entries });
       await initialized.register(markerKey, { version: 1 });
+    },
+  });
+}
+
+async function mergeResourceProvenance(params: {
+  sourceWorkspaceKey: string;
+  resourceId: string;
+  entries: Array<{ value: StoredMemoryArtifactProvenance }>;
+  quarantineOnly?: boolean;
+}): Promise<void> {
+  const workspaceKey = resourceWorkspaceKey("", params.resourceId);
+  const store = openMemoryArtifactProvenanceStore(params.resourceId);
+  for (const entry of params.entries) {
+    const stored = normalizeStoredProvenance(entry.value, {
+      workspaceKey: params.sourceWorkspaceKey,
+      relativePath: entry.value.relativePath,
+    });
+    if (
+      stored &&
+      (!params.quarantineOnly ||
+        stored.originClass === "untrusted" ||
+        stored.pendingWrite?.previous?.originClass === "untrusted" ||
+        stored.inheritedQuarantines?.length)
+    ) {
+      const key = `${workspaceKey}:${sha256Hex(stored.relativePath)}`;
+      let observation = await store.observe(key);
+      for (;;) {
+        const current = normalizeStoredProvenance(observation.value, {
+          workspaceKey,
+          relativePath: stored.relativePath,
+        });
+        const inherited: NonNullable<StoredMemoryArtifactProvenance["inheritedQuarantines"]> = [
+          ...(current?.inheritedQuarantines ?? []),
+          ...(stored.inheritedQuarantines ?? []),
+          ...(stored.originClass === "untrusted"
+            ? [
+                {
+                  ...toPublicProvenance(stored),
+                  ...(stored.pendingWrite
+                    ? { pendingBeforeHash: stored.pendingWrite.beforeHash }
+                    : {}),
+                },
+              ]
+            : []),
+          ...(stored.pendingWrite?.previous?.originClass === "untrusted"
+            ? [stored.pendingWrite.previous]
+            : []),
+        ];
+        const unique = [
+          ...new Map(
+            inherited.map((record) => [
+              `${record.fileHash}:${record.pendingBeforeHash ?? ""}`,
+              record,
+            ]),
+          ).values(),
+        ];
+        const value = current
+          ? { ...current, ...(unique.length ? { inheritedQuarantines: unique } : {}) }
+          : { ...stored, workspaceKey };
+        const result = await store.compareAndApply(key, observation.comparison, {
+          operation: "update",
+          action: "set",
+          value: { ...value, reservationId: randomUUID() },
+        });
+        if (result.status !== "conflict") break;
+        observation = result.current;
+      }
+    }
+  }
+}
+
+export async function reconcileMemoryArtifactHostQuarantine(params: {
+  sourceWorkspaceKey: string;
+  resourceId: string;
+}): Promise<void> {
+  await enqueueKeyedTask({
+    tails: resourceInitializations,
+    key: resourceWorkspaceKey("", params.resourceId),
+    task: async () => {
+      const entries = await openMemoryArtifactProvenanceStore().entriesInKeyRange({
+        keyStartInclusive: `${params.sourceWorkspaceKey}:`,
+        keyEndExclusive: `${params.sourceWorkspaceKey};`,
+        limit: Number.MAX_SAFE_INTEGER,
+        order: "asc",
+      });
+      await mergeResourceProvenance({ ...params, entries, quarantineOnly: true });
     },
   });
 }

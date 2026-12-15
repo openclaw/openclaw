@@ -180,11 +180,19 @@ function createMemoryBinding(
 function prepareMemoryResource(resource: WorkspaceMemoryResource): Promise<void> {
   if (resource.preparation?.revision === resource.revision) return resource.preparation.promise;
   const revision = resource.revision;
+  const sourceWorkspaceKeys = [...resource.legacyWorkspaceKeys];
+  const hostRoot = resource.hostRoot;
   const preparation = import("../memory/memory-artifact-provenance-store.js").then(
     async (owner) => {
-      for (const sourceWorkspaceKey of resource.legacyWorkspaceKeys) {
+      for (const sourceWorkspaceKey of sourceWorkspaceKeys) {
         await owner.initializeMemoryArtifactResource({
           sourceWorkspaceKey,
+          resourceId: resource.id,
+        });
+      }
+      if (hostRoot) {
+        await owner.reconcileMemoryArtifactHostQuarantine({
+          sourceWorkspaceKey: resourceWorkspaceKey(hostRoot, null),
           resourceId: resource.id,
         });
       }

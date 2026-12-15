@@ -58,7 +58,15 @@ it.each(["sandbox", "remote shared", "host", "disconnected host", "alternate hos
       const workspaceDir = path.join(tempRoot, "workspace");
       const siblingWorkspace = path.join(tempRoot, "sibling");
       await Promise.all([workspaceDir, siblingWorkspace].map((root) => fs.mkdir(root)));
-      await fs.writeFile(path.join(workspaceDir, "MEMORY.md"), "owner note");
+      await recordMemoryArtifactWriteProvenance({
+        workspaceDir,
+        relativePath: "MEMORY.md",
+        contentBefore: "",
+        contentAfter: "preexisting local quarantine",
+        originClass: "untrusted",
+        observedAt: 1,
+      });
+      await fs.writeFile(path.join(workspaceDir, "MEMORY.md"), "preexisting local quarantine");
       const hostBridge = createHostSandboxFsBridge(workspaceDir);
       const memoryResource = {
         version: 1 as const,
@@ -135,6 +143,9 @@ it.each(["sandbox", "remote shared", "host", "disconnected host", "alternate hos
       };
       const address = { workspaceDir, relativePath: "MEMORY.md" };
       try {
+        expect(await load()).toEqual([]);
+        expect(await load(siblingWorkspace)).toEqual([]);
+        await fs.writeFile(path.join(workspaceDir, "MEMORY.md"), "owner note");
         expect(await load()).toEqual(["owner note"]);
         expect(await load(siblingWorkspace)).toEqual(["owner note"]);
         if (mode === "disconnected host") release();
