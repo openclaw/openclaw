@@ -364,8 +364,12 @@ for await (const line of createInterface({ input: process.stdin })) {
       hook("stop-" + turn, "Stop", { stop_hook_active: false, last_assistant_message: "I'll pick up the tests next.", cwd: process.cwd() });
       continue;
     }
+    if (scenario === "stop-hook-background") {
+      tasks([{ task_id: "stop-agent", task_type: "local_agent" }]);
+      hook("stop-" + turn, "Stop", { stop_hook_active: false, last_assistant_message: "Waiting for the agent." });
+      continue;
+    }
     if (scenario === "stop-hook-loop") {
-      // Native asks again after every blocked Stop, like a model that keeps the same answer.
       hook("stop-loop-1", "Stop", { stop_hook_active: false, last_assistant_message: "Done." });
       continue;
     }
@@ -374,6 +378,7 @@ for await (const line of createInterface({ input: process.stdin })) {
     assert.equal(message.response.subtype, "success");
     const { request_id: id, response } = message.response;
     if (id === "stop-" + turn) {
+      if (scenario === "stop-hook-background") system("task_notification", { task_id: "stop-agent", status: "stopped" });
       result({ stopDecision: response });
       continue;
     }

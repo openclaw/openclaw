@@ -472,8 +472,8 @@ does not accept a late handler result.
 
 Support currently covers natural final answers in the embedded runner. It does
 not create an answer for an empty, silent, failed, canceled or incomplete turn,
-or decorate explicit tool/approval output. The native Codex relay, Copilot and
-settled-tool finalization do not advertise this capability. Missing support must
+or decorate explicit tool/approval output. The native Codex and Claude CLI relays,
+Copilot and settled-tool finalization do not advertise this capability. Missing support must
 not be treated as successful preparation. The flag describes the finalization
 path, not whether the destination renders cards or other structured content.
 
@@ -516,8 +516,8 @@ records for context-retry admission, and sends.
 
 On CLI-backed runtimes such as `claude-cli`, the CLI owns its provider
 requests, so the hook runs where OpenClaw hands text to the CLI: once per CLI
-turn dispatch (including each recovery retry), and once per input steered into
-a live CLI turn. It runs after history reseeding, resume context, and plugin
+turn dispatch (including each recovery retry), once per input steered into
+a live CLI turn, and once per `before_agent_finalize` revision reason. It runs after history reseeding, resume context, and plugin
 input text transforms, before image paths are attached.
 
 Embedded compaction runs the same gate. Summary requests and server-side compaction

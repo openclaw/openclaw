@@ -742,23 +742,22 @@ describe("Claude native stdio boundary", () => {
     expect(context.requestToolPermission).not.toHaveBeenCalled();
   });
 
+  const stop = {
+    stopHookActive: false,
+    lastAssistantMessage: "I'll pick up the tests next.",
+    cwd: expect.any(String),
+  };
+  const revise = { action: "revise", reason: "Finish the promised work." } as const;
   it.each([
-    [
-      "revise",
-      { action: "revise", reason: "Finish the promised work." },
-      { decision: "block", reason: "Finish the promised work." },
-    ],
-    ["continue", { action: "continue" }, {}],
-  ] as const)("relays native Stop to before_agent_finalize (%s)", async (_, decision, expected) => {
-    const runBeforeAgentFinalize = vi.fn(async () => decision);
-    const context = await createContext("stop-hook", { runBeforeAgentFinalize });
-    const detail = await runDetail(context);
+    ["revise", "stop-hook", revise, { decision: "block", reason: revise.reason }, [[stop]]],
+    ["continue", "stop-hook", { action: "continue" }, {}, [[stop]]],
+    ["an interim answer", "stop-hook-background", revise, {}, []],
+    ["no registered hook", "stop-hook", undefined, {}, []],
+  ] as const)("answers native Stop for %s", async (_, scenario, decision, expected, calls) => {
+    const runBeforeAgentFinalize = decision && vi.fn(async () => decision);
+    const detail = await runDetail(await createContext(scenario, { runBeforeAgentFinalize }));
     expect(detail.stopDecision).toEqual(expected);
-    expect(runBeforeAgentFinalize).toHaveBeenCalledWith({
-      stopHookActive: false,
-      lastAssistantMessage: "I'll pick up the tests next.",
-      cwd: expect.any(String),
-    });
+    expect(runBeforeAgentFinalize?.mock.calls ?? []).toEqual(calls);
   });
 
   it("stops relaying native Stop revisions after three", async () => {
@@ -771,11 +770,6 @@ describe("Claude native stdio boundary", () => {
     );
     expect(detail).toMatchObject({ stops: 4, lastStopDecision: {} });
     expect(runBeforeAgentFinalize).toHaveBeenCalledTimes(3);
-  });
-
-  it("lets native Stop settle when no finalize hook is registered", async () => {
-    const detail = await runDetail(await createContext("stop-hook"));
-    expect(detail.stopDecision).toEqual({});
   });
 
   it("ignores replayed records until the current input UUID starts", async () => {

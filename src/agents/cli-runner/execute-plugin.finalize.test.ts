@@ -21,12 +21,16 @@ afterEach(() => {
 });
 
 describe("plugin-owned CLI before_agent_finalize relay", () => {
-  it("hands the runtime a relay that runs the hook with the run's identity", async () => {
-    const hook = vi.fn(() => ({ action: "revise" as const, reason: "check the tests" }));
+  it("runs the hook with the run's identity and gates revision feedback like model input", async () => {
+    const hook = vi.fn(() => ({ action: "revise" as const, reason: "check the secret" }));
     initializeGlobalHookRunner(
       createMockPluginRegistry([{ hookName: "before_agent_finalize", handler: hook }]),
     );
     const { context } = await createExecution();
+    Object.assign(context.params, { messageChannel: "telegram", senderId: "sender-1" });
+    context.beforeModelRequest = vi.fn(async ({ prompt }) => ({
+      prompt: prompt.replace("secret", "[redacted]"),
+    }));
     let decision: unknown;
     await runPlugin(context, async function* (execution) {
       const relay = (execution as { runBeforeAgentFinalize?: FinalizeRelay })
@@ -35,14 +39,18 @@ describe("plugin-owned CLI before_agent_finalize relay", () => {
       yield SUCCESS_RESULT;
     });
 
-    expect(decision).toMatchObject({ action: "revise", reason: "check the tests" });
+    expect(decision).toMatchObject({ action: "revise", reason: "check the [redacted]" });
     expect(hook).toHaveBeenCalledWith(
       expect.objectContaining({
         runId: context.params.runId,
         sessionId: context.params.sessionId,
         lastAssistantMessage: "Done.",
       }),
-      expect.objectContaining({ runId: context.params.runId }),
+      expect.objectContaining({
+        runId: context.params.runId,
+        channel: "telegram",
+        senderId: "sender-1",
+      }),
     );
   });
 

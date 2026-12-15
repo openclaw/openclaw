@@ -13,6 +13,7 @@ import type {
   CliBackendUserInputRequest,
   CliBackendUserInputResult,
 } from "../../plugins/cli-backend.types.js";
+import { buildAgentHookContextChannelFields } from "../../plugins/hook-agent-context.js";
 import type { PluginHookBeforeAgentFinalizeEvent } from "../../plugins/hook-agent-finalize.types.js";
 import { hasGlobalHooks } from "../../plugins/hook-runner-global.js";
 import type { RunExit, TerminationReason } from "../../process/supervisor/types.js";
@@ -476,13 +477,13 @@ export async function executePluginOwnedProcess(params: {
       ...(hasGlobalHooks("before_agent_finalize")
         ? {
             runBeforeAgentFinalize: AsyncLocalStorage.bind(
-              (
+              async (
                 stop: Pick<
                   PluginHookBeforeAgentFinalizeEvent,
                   "stopHookActive" | "lastAssistantMessage" | "transcriptPath" | "cwd"
                 >,
-              ) =>
-                runAgentHarnessBeforeAgentFinalizeHook({
+              ) => {
+                const outcome = await runAgentHarnessBeforeAgentFinalizeHook({
                   event: {
                     ...stop,
                     sessionId: run.sessionId,
@@ -495,11 +496,18 @@ export async function executePluginOwnedProcess(params: {
                     sessionId: run.sessionId,
                     sessionKey: run.sessionKey,
                     runId: run.runId,
-                    channelId: run.currentChannelId,
+                    trigger: run.trigger,
                     workspaceDir: params.context.workspaceDir,
                     modelId: params.context.modelId,
+                    ...buildAgentHookContextChannelFields(run),
                   },
-                }),
+                });
+                const gate = params.context.beforeModelRequest;
+                if (outcome.action !== "revise" || !gate) {
+                  return outcome;
+                }
+                return { ...outcome, reason: (await gate({ prompt: outcome.reason })).prompt };
+              },
             ),
           }
         : {}),

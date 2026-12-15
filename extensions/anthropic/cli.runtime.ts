@@ -193,7 +193,8 @@ async function handleRequest(
       : {};
   }
   if (request.callback_id === "Stop" && input.hook_event_name === "Stop") {
-    const finalize = turn && !signal.aborted ? turn.context.runBeforeAgentFinalize : undefined;
+    const idle = turn && turn.pendingBackgroundTaskIds.size === 0 && turn.injectedInputs.size === 0;
+    const finalize = idle && !signal.aborted ? turn.context.runBeforeAgentFinalize : undefined;
     if (!turn || !finalize || turn.finalizeRevisions >= 3) {
       return {};
     }
