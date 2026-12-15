@@ -20,6 +20,19 @@ struct SparkleVersionDisplayTests {
         }
     }
 
+    @MainActor
+    @Test func `Sparkle startup failure offers recovery without exposing the diagnostic`() {
+        let diagnostic = "invalid-host-version-diagnostic"
+        let error = NSError(domain: "Sparkle", code: 1, userInfo: [NSLocalizedDescriptionKey: diagnostic])
+        let alert = SparkleUpdaterController.startupFailureAlert(for: error)
+
+        #expect(!alert.messageText.isEmpty)
+        #expect(!alert.messageText.contains(diagnostic))
+        #expect(!alert.informativeText.contains(diagnostic))
+        #expect(alert.informativeText.contains("OpenClaw"))
+        #expect(!alert.informativeText.contains("%@"))
+    }
+
     @Test func `compares release dates`() {
         let english = Locale(identifier: "en_US")
         let versions = SparkleVersionDisplay.comparison(installed: "2026.12.7", offered: "2026.12.11", locale: english)

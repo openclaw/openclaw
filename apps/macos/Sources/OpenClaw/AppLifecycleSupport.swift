@@ -2,6 +2,7 @@ import Darwin
 import Dispatch
 import Foundation
 import Observation
+import OSLog
 import Security
 
 enum AppInstanceLockAcquisition {
@@ -156,9 +157,29 @@ final class SparkleUpdaterController: NSObject, UpdaterProviding {
                 try self.updater.start()
             } catch {
                 self.started = false
-                NSApplication.shared.presentError(error)
+                let alert = Self.startupFailureAlert(for: error)
+                DispatchQueue.main.asyncAfter(deadline: .now() + 1) {
+                    AppActivation.shared.presentAlert(alert)
+                }
             }
         }
+    }
+
+    static func startupFailureAlert(for error: Error) -> NSAlert {
+        Logger(subsystem: "ai.openclaw", category: "app").error(
+            "Updater failed to start (\((error as NSError).code)): \(error.localizedDescription, privacy: .private)")
+        let sparkle = Bundle(for: SPUUpdater.self)
+        let alert = NSAlert()
+        alert.messageText = sparkle.localizedString(forKey: "Unable to Check For Updates", value: nil, table: "Sparkle")
+        let guidance = sparkle.localizedString(
+            forKey: """
+            The updater failed to start. Please verify you have the latest version of %@ and contact the app developer \
+            if the issue still persists. Check the Console logs for more information.
+            """,
+            value: nil,
+            table: "Sparkle")
+        alert.informativeText = String(format: guidance, "OpenClaw")
+        return alert
     }
 
     func startAfterResolvingGatewayUpdateChannel() {
