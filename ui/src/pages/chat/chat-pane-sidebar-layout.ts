@@ -100,22 +100,22 @@ type FullMessageCache = FullMessageScope & {
 };
 const fullMessageCaches = new WeakMap<object, FullMessageCache>();
 
+function matchesFullMessageScope<Scope extends FullMessageScope>(cache: Scope, scope: Scope) {
+  for (const field in scope) {
+    if (cache[field] !== scope[field]) {
+      return false;
+    }
+  }
+  return true;
+}
+
 function currentFullMessageCache(
   state: ChatPageHost,
   gateway: ApplicationGateway,
 ): FullMessageCache {
   const scope = readSidebarFullMessageScope(state, gateway);
   const cache = fullMessageCaches.get(state);
-  if (
-    cache &&
-    cache.owner === scope.owner &&
-    cache.sessionKey === scope.sessionKey &&
-    cache.agentId === scope.agentId &&
-    cache.sessionId === scope.sessionId &&
-    cache.displayedSessionId === scope.displayedSessionId &&
-    cache.lifecycleRevision === scope.lifecycleRevision &&
-    cache.authorizationKey === scope.authorizationKey
-  ) {
+  if (cache && matchesFullMessageScope(cache, scope)) {
     return cache;
   }
   const next: FullMessageCache = { ...scope, messages: new Map() };

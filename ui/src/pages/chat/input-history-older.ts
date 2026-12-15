@@ -15,7 +15,7 @@ import {
 } from "./chat-history-request.ts";
 import { formatChatHistoryLoadError } from "./chat-history-retry.ts";
 import { resolveChatHistoryPagination } from "./chat-history-snapshot.ts";
-import { requiresChatHistoryReload } from "./chat-history.ts";
+import { requiresChatHistoryReload } from "./chat-older-history-reload.ts";
 import { createSidebarFullMessageLoader } from "./chat-pane-sidebar-layout.ts";
 import type { ChatPageHost } from "./chat-state-host.ts";
 import type { RecallPage } from "./input-history-request.ts";

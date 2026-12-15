@@ -1,7 +1,6 @@
 import type { ChatEvent } from "../../../../packages/gateway-protocol/src/schema/logs-chat.ts";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import type { AgentsListResult } from "../../api/types.ts";
-import { nativeHistoryMessageSourceIdentity } from "../../lib/chat/history-message-identity.ts";
 import {
   areUiSessionKeysEquivalent,
   isUiSelectedGlobalSessionKey,
@@ -11,7 +10,7 @@ import {
 import { captureChatConnectionOwner } from "./chat-connection-owner.ts";
 import { loadChatBranches } from "./chat-history-branches.ts";
 import { hydrateChatHistory } from "./chat-history-hydration.ts";
-import type { ChatHistoryResult, ObservedChatHistoryResult } from "./chat-history-snapshot.ts";
+import type { ObservedChatHistoryResult } from "./chat-history-snapshot.ts";
 import { historySessionId } from "./chat-history-snapshot.ts";
 import {
   chatHistoryRequests,
@@ -31,18 +30,6 @@ type LoadChatHistoryOptions = {
 };
 
 type ChatErrorDetail = Extract<ChatEvent, { state: "error" }>["errorDetail"];
-
-export function requiresChatHistoryReload(
-  result: ChatHistoryResult,
-  sessionId: string,
-  boundary?: string | null,
-): boolean {
-  return Boolean(
-    result.windowReset ||
-    (sessionId && historySessionId(result) !== sessionId) ||
-    (boundary && nativeHistoryMessageSourceIdentity(result.messages?.[0]) !== boundary),
-  );
-}
 
 export async function loadChatHistory(
   state: ChatHistoryHost,

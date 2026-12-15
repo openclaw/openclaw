@@ -28,7 +28,8 @@ import {
   type ChatHistoryResult,
 } from "./chat-history-snapshot.ts";
 import { chatHistoryRequests } from "./chat-history-state.ts";
-import { loadChatHistory, requiresChatHistoryReload } from "./chat-history.ts";
+import { loadChatHistory } from "./chat-history.ts";
+import { requiresChatHistoryReload } from "./chat-older-history-reload.ts";
 import { projectChatReasoning } from "./chat-reasoning.ts";
 import { isHandoffBoundaryItem } from "./chat-sessions-yield.ts";
 import type { ChatHistoryHost, ChatState } from "./chat-state-contract.ts";
