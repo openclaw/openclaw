@@ -355,4 +355,68 @@ describe("Codex side-question app consent", () => {
       config: { "features.apps": false, apps: { _default: { enabled: false } } },
     });
   });
+
+  it("keeps ready saved apps when another configured plugin needs setup", async () => {
+    const client = createFakeClient();
+    const baseRequest = client.request.getMockImplementation()!;
+    client.request.mockImplementation(async (method, params) => {
+      if (method === "config/read") {
+        return { config: {}, layers: [] };
+      }
+      if (method === "plugin/installed") {
+        return pluginInstalled([
+          pluginSummary("files", { installed: true, enabled: true }),
+          pluginSummary("tasks", { installed: false, enabled: false }),
+        ]);
+      }
+      if (method === "plugin/read") {
+        const name = String((params as { pluginName?: unknown }).pluginName);
+        return pluginDetail(name, [appSummary(`${name}-app`)]);
+      }
+      if (method === "app/installed" || method === "app/read") {
+        return codexAppInventoryResponse(method, [appInfo("files-app", true)], params as never);
+      }
+      return baseRequest(method, params);
+    });
+    getSharedCodexAppServerClientMock.mockResolvedValue(client);
+    readCodexAppServerBindingMock.mockReturnValue({
+      ...readCodexAppServerBindingMock(),
+      pluginAppPolicyContext: {
+        fingerprint: "saved-files",
+        apps: {
+          "files-app": {
+            configKey: "files",
+            marketplaceName: CODEX_PLUGINS_MARKETPLACE_NAME,
+            pluginName: "files",
+            allowDestructiveActions: false,
+            allowOpenWorld: true,
+            destructiveApprovalMode: "deny",
+            mcpServerNames: [],
+          },
+        },
+        pluginAppIds: { files: ["files-app"] },
+      },
+    });
+
+    await expect(
+      runCodexAppServerSideQuestion(sideParams(), {
+        pluginConfig: {
+          codexPlugins: {
+            enabled: true,
+            plugins: {
+              files: { marketplaceName: CODEX_PLUGINS_MARKETPLACE_NAME, pluginName: "files" },
+              tasks: { marketplaceName: CODEX_PLUGINS_MARKETPLACE_NAME, pluginName: "tasks" },
+            },
+          },
+        },
+      }),
+    ).resolves.toEqual({ text: "Side answer." });
+
+    const methods = client.request.mock.calls.map(([method]) => method);
+    expect(methods).not.toContain("plugin/install");
+    const fork = client.request.mock.calls.find(([method]) => method === "thread/fork")?.[1] as
+      | { config?: { apps?: Record<string, { enabled?: boolean }> } }
+      | undefined;
+    expect(fork?.config?.apps?.["files-app"]).toMatchObject({ enabled: true });
+  });
 });

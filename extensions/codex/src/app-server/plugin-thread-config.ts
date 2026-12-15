@@ -82,6 +82,7 @@ type BuildCodexPluginThreadConfigParams = {
   metadataCache?: CodexPluginMetadataCache;
   searchDeadlineMs?: number;
   nowMs?: number;
+  skipPluginActivation?: boolean;
 };
 
 const CODEX_PLUGIN_THREAD_CONFIG_INPUT_FINGERPRINT_VERSION = 16;
@@ -175,7 +176,8 @@ export async function buildCodexPluginThreadConfig(
     });
     inventory = await readInventory();
   };
-  const activationRequired = inventory.records.some((record) => record.activationRequired);
+  const activationRequired =
+    !params.skipPluginActivation && inventory.records.some((record) => record.activationRequired);
   const appInventoryMissing = shouldRefreshMissingAppInventory(params, policy, inventory);
   const appInventoryRefreshDeferredForActivation = activationRequired && appInventoryMissing;
   if (!activationRequired && appInventoryMissing) {
@@ -189,6 +191,14 @@ export async function buildCodexPluginThreadConfig(
   let postInstallRefreshRequired = false;
   for (const record of inventory.records) {
     if (!record.activationRequired) {
+      continue;
+    }
+    if (params.skipPluginActivation) {
+      activationDiagnostics.push({
+        code: "plugin_activation_failed",
+        plugin: record.policy,
+        message: `${record.policy.pluginName} needs setup in an ordinary turn before its apps are available.`,
+      });
       continue;
     }
     const activation = await ensureCodexPluginActivation({

@@ -764,6 +764,7 @@ export async function runCodexAppServerSideQuestion(
                 const currentAppPolicy = await buildCodexPluginThreadConfig({
                   pluginConfig,
                   configCwd: executionCwd,
+                  skipPluginActivation: true,
                   appCacheKey: buildCodexPluginAppCacheKey({
                     appServer,
                     agentDir: params.agentDir,
