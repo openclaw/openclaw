@@ -334,7 +334,7 @@ it("converts manifest rows and reads the default model reference", () => {
   );
 });
 
-it("projects the admitted default only onto the exact model in the account listing", () => {
+function flashCatalogFixture() {
   const id = "deepseek-v4-flash";
   const catalog: ModelCatalogProvider = {
     baseUrl: "https://catalog.example/v1",
@@ -357,6 +357,11 @@ it("projects the admitted default only onto the exact model in the account listi
   });
   const admitted = defaults?.deepseek;
   assert(admitted);
+  return { admitted, id, catalog };
+}
+
+it("projects the admitted default only onto the exact model in the account listing", () => {
+  const { admitted, id, catalog } = flashCatalogFixture();
   const [source] = captureProfileDefaultSources(admitted.models.map((row) => row.compat));
   assert(source);
   const seed = buildManifest({ providerId: "deepseek", catalog });
@@ -387,6 +392,27 @@ it("projects the admitted default only onto the exact model in the account listi
   }
   expect(account).toStrictEqual(before);
   expect(seed.models[0]?.compat?.defaultThinkingLevel).toBe("off");
+});
+
+it("keeps an explicit account preference while applying defaults to other models", () => {
+  const { admitted, id } = flashCatalogFixture();
+  const fixed = buildCatalogModel(id, { compat: { defaultThinkingLevel: "low" } });
+  const other = buildCatalogModel("other", { compat: { defaultThinkingLevel: "off" } });
+  const { providerConfig } = catalogFixture("deepseek", "https://catalog.example/v1", [
+    fixed,
+    other,
+  ]);
+  expect(captureProfileDefaultSources(admitted.models.map((row) => row.compat))).toHaveLength(1);
+  const accountChoices = new Set([id]);
+  const models = [...admitted.models, { id: other.id, compat: { defaultThinkingLevel: "high" } }];
+  const projected = applyProviderManifestModelDefaults(providerConfig, {
+    models: models.filter((row) => !accountChoices.has(row.id)),
+  });
+  expect(projected.models[0]).toBe(fixed);
+  expect(fixed.compat?.defaultThinkingLevel).toBe("low");
+  expect(captureProfileDefaultSources([fixed.compat])).toEqual([]);
+  expect(projected.models[1]?.compat?.defaultThinkingLevel).toBe("high");
+  expect(other.compat?.defaultThinkingLevel).toBe("off");
 });
 
 it("leaves missing defaults and filtered-out models alone", () => {

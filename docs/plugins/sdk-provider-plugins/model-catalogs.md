@@ -598,12 +598,25 @@ profile association. This read-only value contains model IDs and
 
 Official plugins can pass `manifestModelDefaults` to
 `buildManifestModelProviderConfig` when building a static catalog. For a
-live catalog, filter the account's model list first. Then call
-`applyProviderManifestModelDefaults(provider, ctx.manifestModelDefaults)`
-on the result. It returns a provider with defaults applied only to exact
-matches. It never adds a model or changes the original rows. For example,
-a default for `acme-large` leaves `acme-large-preview` alone. If the
-account chooses its own thinking level, keep that choice authoritative.
+live catalog, first build `provider` from the models the account can use.
+The helper merges profile defaults last. To preserve an explicit account
+choice, start with the account's own compatibility data for that row and
+exclude its ID from the defaults. In this example the account chose a
+thinking level for `acme-large` only.
+
+```ts
+const accountChoices = new Set(["acme-large"]);
+const defaults = ctx.manifestModelDefaults;
+const eligible = defaults && {
+  models: defaults.models.filter((row) => !accountChoices.has(row.id)),
+};
+return applyProviderManifestModelDefaults(provider, eligible);
+```
+
+Track explicit choices from the account response. A catalog fallback
+alone does not count as a choice. The helper applies each remaining
+default only to an exact ID. It never adds a model or changes the
+original rows.
 
 Both helpers live in the private `openclaw/plugin-sdk/provider-catalog-shared`
 module. Set `compat.pluginApi` to require a host that provides the helper
