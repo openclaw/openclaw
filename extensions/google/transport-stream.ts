@@ -693,10 +693,6 @@ export function createGoogleInteractionsTransportStreamFn(): StreamFn {
                 planAuthError === "scope-missing"
                   ? "google_plan_scope_missing"
                   : "google_plan_client_disabled";
-              if (planAuthError === "scope-missing") {
-                const { requestGooglePlanReconsent } = await import("./plan-oauth.js");
-                await requestGooglePlanReconsent();
-              }
             }
           }
           if (!first.done && first.value.type === "error" && !perUserQuota) {
