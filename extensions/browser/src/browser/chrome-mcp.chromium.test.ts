@@ -314,6 +314,25 @@ describe.runIf(process.env.OPENCLAW_BROWSER_MCP_E2E === "1")(
         }
 
         await page.setContent(
+          '<input type=password value="SECRET-PIN"><button>Copy SECRET-PIN</button>',
+        );
+        const unresolved = page.locator("input");
+        await unresolved.evaluate((input) => {
+          Object.defineProperty(input, "nodeType", {
+            configurable: true,
+            get() {
+              throw new Error("unavailable");
+            },
+          });
+        });
+        await expect(capture()).rejects.toThrow(/retry.*before revealing/i);
+        await unresolved.evaluate((input) => Reflect.deleteProperty(input, "nodeType"));
+        expect(JSON.stringify(await capture())).not.toContain("SECRET-PIN");
+        expect(await unresolved.getAttribute("data-openclaw-password")).toBe("");
+        await unresolved.evaluate((input) => input.setAttribute("type", "text"));
+        expect(JSON.stringify(await capture())).not.toContain("SECRET-PIN");
+
+        await page.setContent(
           `<input id="bad" value="stale">
            <input id="pin" type=password value="SECRET-PIN">
            <input type=password value="SECRET-LATER">

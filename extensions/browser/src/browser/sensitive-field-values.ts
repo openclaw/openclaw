@@ -35,6 +35,10 @@ type SnapshotValueNode = {
   children?: SnapshotValueNode[];
 };
 
+export function isPasswordPlaceholder(value: SnapshotValueNode["value"]): boolean {
+  return /^[•●]+$/u.test(String(value));
+}
+
 export function describeSnapshotFields(
   input: Element | Element[],
   policy: typeof SNAPSHOT_FIELD_POLICY & { visibleOnly?: boolean; metadataOnly?: boolean },
@@ -138,7 +142,7 @@ export class SensitiveSnapshotValues {
         this.missingValue = true;
       }
     }
-    if (!live && /^[•●]+$/u.test(String(rendered))) {
+    if (!live && isPasswordPlaceholder(rendered)) {
       this.missingValue = true;
     }
     this.add(live);

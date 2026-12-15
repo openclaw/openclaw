@@ -35,6 +35,7 @@ import {
   SensitiveSnapshotValues,
   type FieldDescriptor,
   findSnapshotFields,
+  isPasswordPlaceholder,
   isSensitiveFieldDescriptor,
   redactSnapshotLabels,
   parseFieldDescriptor,
@@ -53,6 +54,11 @@ async function redactChromeMcpSensitiveFieldValues(
   let retries = 32;
   const fieldsToMask: ChromeMcpSnapshotNode[] = [];
   const collect = (node: ChromeMcpSnapshotNode, descriptor: FieldDescriptor | null = null) => {
+    if (!descriptor && isPasswordPlaceholder(node.value)) {
+      throw new Error(
+        "Could not inspect a masked input. Retry the snapshot before revealing the password.",
+      );
+    }
     if (sensitive.addField(node, descriptor)) {
       fieldsToMask.push(node);
     }
