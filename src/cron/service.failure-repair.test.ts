@@ -91,7 +91,7 @@ function applyError(
 describe("CronService failure repair", () => {
   it("posts an owner notice without asking for a second write after overload", () => {
     const { job, deferredNotifications } = applyError(
-      { schedule: oneShot(), state: {} },
+      { schedule: oneShot(), state: {}, delivery: { mode: "none" } },
       {
         error: "Request failed",
         errorClassification: { kind: "reason", reason: "overloaded" },

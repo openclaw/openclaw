@@ -27,6 +27,7 @@ import {
   resolveCronFailureAlertDefaults,
 } from "../delivery-defaults.js";
 import { resolveCronDeliveryPlan, resolveFailureDestination } from "../delivery-plan.js";
+import { hasExplicitCronDeliveryTarget } from "../delivery-target-validation.js";
 import { cronFailureDetailLines } from "../failure-notification-text.js";
 import { hasCanonicalCronDeliveryMode } from "../store/delivery-codec.js";
 import type {
@@ -589,8 +590,9 @@ function maybeEmitFailureAlert(
   const ownerNotice =
     params.hadPotentialSideEffects &&
     (sessionSignIn ||
-      (ownerConversation && !alertConfig.alternateRoute && alertConfig.mode === "announce"));
-  const route = ownerNotice ? AGENT_SESSION_NOTICE : alertConfig;
+      (ownerConversation &&
+        alertConfig.mode === "announce" &&
+        !hasExplicitCronDeliveryTarget(alertConfig)));
   const repairPending =
     params.job.state.failureAlertIncident?.signature?.split("~")[0] === REPAIR_SIGNATURE;
   const repair =
@@ -600,7 +602,7 @@ function maybeEmitFailureAlert(
     (terminal || params.job.state.lastFailureAlertAtMs === undefined);
   const incident = repair
     ? { signature: REPAIR_SIGNATURE, scope: failureRecoveryScope(params.failureNotificationDetail) }
-    : failureIncident({ ...params, route });
+    : failureIncident({ ...params, route: alertConfig });
   if (terminal || (repairPending && !repair)) {
     startFailureAlertCycle(params.job, incident, state.deps.nowMs());
   } else {
@@ -628,16 +630,16 @@ function maybeEmitFailureAlert(
       failureNotificationDetail: params.failureNotificationDetail,
       consecutiveErrors: consecutiveCount,
       delivery: params.delivery,
-      route,
+      route: alertConfig,
       status: params.status,
       localProviderUnavailable,
       userTimezone: state.deps.resolveUserTimezone?.(),
     }),
     runAtMs: params.runAtMs,
-    route,
+    route: alertConfig,
   };
   if (params.hadPotentialSideEffects) {
-    alert.payload.text = `${alert.payload.text}\nThis run may have already made changes, so it was not retried. Check what changed before running it again.`;
+    alert.payload.text = `${alert.payload.text}\nThis run may have made changes, so it was not retried. Check what changed. Run it again only if needed.`;
   }
   if (repair) {
     params.deferredNotifications.push({
