@@ -66,4 +66,56 @@ describe("live activity nesting", () => {
     complete(owner, "leaf");
     expect(drain(owner)).toEqual(["tool:root"]);
   });
+
+  it("retracts a running dispatcher once when a visible child starts and leaves non-dispatchers visible", () => {
+    const owner = new ToolActivityPresentation();
+    const startItem = (id: string, hidden = false): AgentItemEventData => ({
+      itemId: `tool:${id}`,
+      toolCallId: id,
+      title: id,
+      phase: "start",
+      kind: "tool",
+      status: "running",
+      ...(hidden ? { hideFromChannelProgress: true } : {}),
+    });
+
+    owner.start("exec-parent", undefined, { activity: startItem("exec-parent") });
+    owner.start("exec-child", "exec-parent", { activity: startItem("exec-child") });
+    expect([...owner.drain()]).toEqual([]);
+
+    owner.start("dispatch", undefined, {
+      activity: startItem("dispatch"),
+      hideWhileRunning: true,
+    });
+    owner.start("hidden-child", "dispatch", { activity: startItem("hidden-child", true) });
+    expect([...owner.drain()]).toEqual([]);
+    expect(owner.isHiddenWhileRunning("dispatch")).toBe(false);
+
+    owner.start("visible-child", "dispatch", { activity: startItem("visible-child") });
+    expect([...owner.drain()]).toEqual([
+      expect.objectContaining({
+        itemId: "tool:dispatch",
+        phase: "update",
+        status: "running",
+        hideFromChannelProgress: true,
+      }),
+    ]);
+    expect(owner.isHiddenWhileRunning("dispatch")).toBe(true);
+    expect([...owner.drain()]).toEqual([]);
+
+    complete(owner, "visible-child");
+    const failedCall = {
+      toolCallId: "dispatch",
+      activity: {
+        itemId: "tool:dispatch",
+        title: "dispatch",
+        phase: "end",
+        kind: "tool",
+        status: "failed",
+      } satisfies AgentItemEventData,
+    };
+    owner.complete(failedCall);
+    expect(owner.isHiddenWhileRunning("dispatch")).toBe(false);
+    expect([...owner.drain()]).toEqual([]);
+  });
 });

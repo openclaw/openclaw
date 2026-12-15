@@ -22,6 +22,7 @@ import type {
 } from "./embedded-agent-subscribe.handlers.types.js";
 import { type AssistantTextSource, extractAssistantVisibleText } from "./embedded-agent-utils.js";
 import type { AgentEvent } from "./runtime/index.js";
+import { isToolCallDispatcherName } from "./tool-display-call.js";
 import { inferToolMetaFromArgsCore, isCommandBearingToolCall } from "./tool-display.js";
 import { buildToolMutationState } from "./tool-mutation.js";
 import { normalizeToolPolicyName } from "./tool-policy.js";
@@ -386,7 +387,6 @@ export function handleToolExecutionStart(
       false,
     );
     ctx.state.toolMetaById.set(toolCallId, callSummary);
-    ctx.state.toolActivityPresentation.start(toolCallId, evt.parentToolCallId);
 
     const shouldEmitToolEvents = ctx.shouldEmitToolResult();
     const hideFromChannelProgress =
@@ -402,10 +402,15 @@ export function handleToolExecutionStart(
       }),
       startedAt,
     };
+    ctx.state.toolActivityPresentation.start(toolCallId, evt.parentToolCallId, {
+      activity: itemData,
+      hideWhileRunning: isToolCallDispatcherName(rawToolName) || isToolCallDispatcherName(toolName),
+    });
     if (!hideFromChannelProgress && evt.lifecycleProvenance !== "nested") {
       emitPreToolCommentary(ctx);
     }
     emitTrackedItemEvent(ctx, itemData);
+    finalizeToolActivity(ctx);
     const createStartEvent = () => ({
       stream: "tool" as const,
       data: {

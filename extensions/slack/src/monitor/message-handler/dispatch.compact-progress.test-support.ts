@@ -47,7 +47,7 @@ type EventPayload<K extends keyof GetReplyOptions> =
 type IdentityFields = "itemId" | "toolCallId" | "title" | "name" | "phase";
 type Item = Pick<
   EventPayload<"onItemEvent">,
-  IdentityFields | "status" | "summary" | "progressText" | "meta"
+  IdentityFields | "status" | "summary" | "progressText" | "meta" | "hideFromChannelProgress"
 >;
 type Tool = EventPayload<"onToolStart"> & { name: string };
 type Patch = EventPayload<"onPatchSummary">;

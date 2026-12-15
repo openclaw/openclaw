@@ -97,6 +97,35 @@ export function createSlackNativeProgressStream(params: {
   let summaryAliasTaskId: string | undefined;
   let planSteps = new SlackChainPlanSteps();
   let rolledMessages = 0;
+  let inFlightTaskBatches = new Set<ReadonlySet<string>>();
+
+  const markInFlightTasks = (chunks: readonly AnyChunk[] | undefined) => {
+    const ids = new Set<string>();
+    for (const chunk of chunks ?? []) {
+      if (chunk.type === "task_update") {
+        ids.add(chunk.id);
+      }
+    }
+    if (ids.size === 0) {
+      return () => {};
+    }
+    inFlightTaskBatches.add(ids);
+    return () => {
+      inFlightTaskBatches.delete(ids);
+    };
+  };
+
+  const hasSentTask = (taskId: string): boolean => {
+    if (snapshot.tasks.has(taskId)) {
+      return true;
+    }
+    for (const batch of inFlightTaskBatches) {
+      if (batch.has(taskId)) {
+        return true;
+      }
+    }
+    return false;
+  };
 
   const resolveNarrationUpdate = (incoming: string | undefined) => {
     const next = applyAppendOnlyStreamUpdate({ incoming: incoming ?? "", ...narration });
@@ -300,20 +329,25 @@ export function createSlackNativeProgressStream(params: {
       admittedTaskIds: new Set<string>(),
       deferred: false,
     };
+    const releaseInFlight = markInFlightTasks(planned.update.chunks);
     try {
-      if (!(await transport.start(planned.update, retainedThreadTs))) {
+      try {
+        if (!(await transport.start(planned.update, retainedThreadTs))) {
+          return refused;
+        }
+      } catch (err) {
+        reportFailure(err);
         return refused;
       }
-    } catch (err) {
-      reportFailure(err);
-      return refused;
+      if (!retainedThreadTs) {
+        replyPlan.markSent();
+      }
+      snapshot = planned.snapshot;
+      snapshotSession = delivery.streamSession;
+      planSteps.onMessage = planned.planStepIds;
+    } finally {
+      releaseInFlight();
     }
-    if (!retainedThreadTs) {
-      replyPlan.markSent();
-    }
-    snapshot = planned.snapshot;
-    snapshotSession = delivery.streamSession;
-    planSteps.onMessage = planned.planStepIds;
     return {
       accepted: true,
       textSent: planned.textSent,
@@ -456,6 +490,7 @@ export function createSlackNativeProgressStream(params: {
         sent = true;
         continue;
       }
+      const releaseInFlight = markInFlightTasks(update.chunks);
       try {
         const retainedThreadTs = delivery.interruptedThreadTs;
         const accepted = hadSession
@@ -480,6 +515,7 @@ export function createSlackNativeProgressStream(params: {
           return { sent: true, settled: true };
         }
       } catch (err) {
+        releaseInFlight();
         if (params.rollover && !tooLongRetried && err instanceof SlackStreamMessageTooLongError) {
           tooLongRetried = true;
           runtime.log?.(
@@ -510,6 +546,8 @@ export function createSlackNativeProgressStream(params: {
         }
         reportFailure(err);
         return { sent, settled: false };
+      } finally {
+        releaseInFlight();
       }
     }
     return { sent, settled: false };
@@ -671,6 +709,7 @@ export function createSlackNativeProgressStream(params: {
     resolveNarrationUpdate,
     commitNarration,
     buildCompletionChunks,
+    hasSentTask,
     send,
     reset() {
       snapshot = EMPTY_SLACK_NATIVE_STREAM_SNAPSHOT;
@@ -681,6 +720,7 @@ export function createSlackNativeProgressStream(params: {
       frozenRows = new Map();
       planSteps = new SlackChainPlanSteps();
       rolledMessages = 0;
+      inFlightTaskBatches = new Set();
     },
     async ensureRoomForNarration(delta: string): Promise<boolean> {
       if (

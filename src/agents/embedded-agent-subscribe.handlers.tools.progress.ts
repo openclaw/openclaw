@@ -105,7 +105,9 @@ export function handleToolExecutionUpdate(
   const liveResult = isExecTool ? execUpdate?.result : sanitizeToolResult(partial);
   const toolProgress = isExecTool ? undefined : readChannelToolProgress(liveResult);
   const hideFromChannelProgress =
-    explicitHideFromChannelProgress || (routineAutomation && !toolProgress);
+    explicitHideFromChannelProgress ||
+    ctx.state.toolActivityPresentation.isHiddenWhileRunning(toolCallId) ||
+    (routineAutomation && !toolProgress);
   const itemData = {
     ...projectAgentToolActivity({
       toolCallId,

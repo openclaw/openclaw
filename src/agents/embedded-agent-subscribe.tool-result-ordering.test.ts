@@ -7,6 +7,7 @@ import {
   type AgentActivityItem,
 } from "../../packages/gateway-protocol/src/schema/logs-chat.js";
 import { createDeferred } from "../../test/helpers/promise.js";
+import { createChannelProgressDraftCompositor } from "../channels/progress-draft-compositor.js";
 import { projectAgentHistoryActivity } from "../infra/agent-activity-events.js";
 import { onAgentEvent as subscribeToAgentEvents } from "../infra/agent-events.js";
 import { summarizeAgentActivity } from "./agent-activity-presentation.js";
@@ -135,6 +136,115 @@ describe("tool result ordering", () => {
         activeCount: 0,
       });
     } finally {
+      stop();
+      h.dispose();
+    }
+  });
+
+  it("shows one pending progress row per dispatched call without collapsing identical sibling calls", async () => {
+    const h = createSubscribedCodeModeHarness({ name: "pending-dispatch-progress" });
+    const deleteCurrent = vi.fn(async () => {});
+    const progress = createChannelProgressDraftCompositor({
+      preparedItems: true,
+      entry: {
+        streaming: {
+          mode: "progress",
+          progress: { toolProgress: true, maxLines: 12, maxLineChars: 160 },
+        },
+      },
+      mode: "progress",
+      active: true,
+      seed: "discord:channel",
+      toolIcons: true,
+      update: () => true,
+      deleteCurrent,
+    });
+    const invalid: unknown[] = [];
+    let chain = Promise.resolve();
+    const stop = subscribeToAgentEvents((event) => {
+      if (event.runId !== h.runId || event.stream !== "item") {
+        return;
+      }
+      if (!Value.Check(AgentActivityItemSchema, event.data)) {
+        invalid.push(event.data);
+        return;
+      }
+      const data = event.data;
+      chain = chain.then(async () => {
+        await progress.pushItemEvent(data);
+      });
+    });
+    const started = [createDeferred<void>(), createDeferred<void>()];
+    const release = [createDeferred<void>(), createDeferred<void>()];
+    let invocations = 0;
+    registerHeadlessToolSearchCatalog({
+      catalogRef: h.catalogRef,
+      tools: [
+        {
+          ...createStubTool("web_search"),
+          execute: async () => {
+            const index = invocations++;
+            started[index]?.resolve();
+            await release[index]?.promise;
+            return jsonResult({ hits: [] });
+          },
+        },
+      ],
+    });
+    const dispatcher = expectDefined(
+      createToolSearchTools(h).find((tool) => tool.name === TOOL_CALL_RAW_TOOL_NAME),
+      "dispatcher",
+    );
+    const args = { id: "web_search", args: { query: "openclaw progress" } };
+    const lineIds = () =>
+      progress.getSnapshot().lines.map((line) => (typeof line === "string" ? line : line.id));
+    try {
+      const first = h.subscription.runToolLifecycle({
+        toolName: dispatcher.name,
+        toolCallId: "outer-search-1",
+        args,
+        execute: async (onStart) => {
+          onStart();
+          return dispatcher.execute("outer-search-1", args);
+        },
+      });
+      await started[0]!.promise;
+      await chain;
+      expect(lineIds()).toHaveLength(1);
+      expect(lineIds()[0]).not.toBe("tool:outer-search-1");
+      expect(deleteCurrent).not.toHaveBeenCalled();
+
+      const second = h.subscription.runToolLifecycle({
+        toolName: dispatcher.name,
+        toolCallId: "outer-search-2",
+        args,
+        execute: async (onStart) => {
+          onStart();
+          return dispatcher.execute("outer-search-2", args);
+        },
+      });
+      await started[1]!.promise;
+      await chain;
+      expect(lineIds()).toHaveLength(2);
+      expect(new Set(lineIds()).size).toBe(2);
+      expect(lineIds()).not.toContain("tool:outer-search-1");
+      expect(lineIds()).not.toContain("tool:outer-search-2");
+
+      release[0]!.resolve();
+      release[1]!.resolve();
+      await Promise.all([first, second]);
+      await chain;
+      expect(invalid).toEqual([]);
+      expect(lineIds()).toHaveLength(2);
+      expect(h.subscription.getItemLifecycle()).toEqual({
+        startedCount: 4,
+        completedCount: 4,
+        activeCount: 0,
+      });
+    } finally {
+      release[0]!.resolve();
+      release[1]!.resolve();
+      progress.cancel();
       stop();
       h.dispose();
     }

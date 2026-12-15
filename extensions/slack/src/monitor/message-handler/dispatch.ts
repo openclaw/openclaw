@@ -486,6 +486,13 @@ async function dispatchSlackMessageWithSetup(
         },
         onItemEvent: async (payload) => {
           if (payload.hideFromChannelProgress || payload.suppressChannelProgress) {
+            if (
+              payload.hideFromChannelProgress &&
+              payload.phase === "update" &&
+              progress.hasSentNativeTask(payload.itemId)
+            ) {
+              return false;
+            }
             return progress.preambleOnlyProgress
               ? false
               : progress.progressDraft.pushItemEvent(payload);
