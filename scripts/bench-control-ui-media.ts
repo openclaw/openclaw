@@ -17,6 +17,7 @@ import {
 } from "../ui/src/test-helpers/control-ui-e2e.ts";
 import { createControlUiTeamScaleFixture } from "../ui/src/test-helpers/control-ui-team-scale-fixture.ts";
 import { startControlUiBenchGatewayServer } from "./lib/control-ui-bench-gateway-server.ts";
+import { frames } from "./lib/control-ui-interaction-navigation.ts";
 import {
   classifyMediaErrors,
   type MediaConsoleError,
@@ -28,6 +29,7 @@ import {
   type GeometryReport,
   type MediaSnapshot,
 } from "./lib/control-ui-media-observer.ts";
+import { summarizeBenchmarkDistribution as distribution } from "./lib/perf-duration-distribution.ts";
 
 const { values } = parseArgs({
   options: {
@@ -96,14 +98,6 @@ function mediaKind(url: URL) {
   }
   return url.pathname.includes("/__openclaw__/link-favicon") ? "favicon" : undefined;
 }
-async function frames(page: Page) {
-  await page.evaluate(
-    () =>
-      new Promise<void>((resolve) => {
-        requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
-      }),
-  );
-}
 async function metrics(cdp: CDPSession | undefined) {
   if (!cdp) {
     return undefined;
@@ -111,16 +105,6 @@ async function metrics(cdp: CDPSession | undefined) {
   const result: { metrics: Array<{ name: string; value: number }> } =
     await cdp.send("Performance.getMetrics");
   return Object.fromEntries(result.metrics.map(({ name, value }) => [name, value]));
-}
-function distribution(numbers: number[]) {
-  const sorted = numbers.toSorted((a, b) => a - b);
-  const middle = Math.floor(sorted.length / 2);
-  return {
-    median: sorted.length % 2 ? sorted[middle]! : (sorted[middle - 1]! + sorted[middle]!) / 2,
-    p95: sorted[Math.ceil(sorted.length * 0.95) - 1]!,
-    min: sorted[0]!,
-    max: sorted.at(-1)!,
-  };
 }
 const browser =
   engine === "webkit"

@@ -24,6 +24,7 @@ import {
   summarizeCpuProfile,
   summarizeScriptCoverage,
 } from "./lib/control-ui-cold-load-trace.ts";
+import { frames } from "./lib/control-ui-interaction-navigation.ts";
 import { summarizeInteractionTrace } from "./lib/control-ui-interaction-trace.ts";
 import {
   createClawRouterFixture,
@@ -41,6 +42,7 @@ import {
   remainingPluginReady,
 } from "./lib/plugin-view-benchmark-flows.ts";
 import { runPluginViewLeakCheck } from "./lib/plugin-view-leak-check.ts";
+import { summarizeBenchmarkDistribution as distribution } from "./lib/perf-duration-distribution.ts";
 
 const { values } = parseArgs({
   options: {
@@ -279,14 +281,6 @@ async function metrics(cdp: CDPSession): Promise<Metrics> {
   }
   return snapshot;
 }
-async function frames(page: Page) {
-  await page.evaluate(
-    () =>
-      new Promise<void>((resolve) => {
-        requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
-      }),
-  );
-}
 function domCounts() {
   const comments = document.createTreeWalker(document, NodeFilter.SHOW_COMMENT);
   let commentCount = 0;
@@ -299,16 +293,6 @@ function domCounts() {
     menuElements: document.querySelectorAll(".workboard-card__action-menu-panel *").length,
     workboardCards: document.querySelectorAll(".workboard-card").length,
     workboardSlots: document.querySelectorAll(".workboard-column__slot").length,
-  };
-}
-function distribution(numbers: number[]) {
-  const sorted = numbers.toSorted((a, b) => a - b);
-  const middle = Math.floor(sorted.length / 2);
-  return {
-    median: sorted.length % 2 ? sorted[middle]! : (sorted[middle - 1]! + sorted[middle]!) / 2,
-    p95: sorted[Math.ceil(sorted.length * 0.95) - 1]!,
-    min: sorted[0]!,
-    max: sorted.at(-1)!,
   };
 }
 async function loadPlugin(root: string, pluginId: string) {
