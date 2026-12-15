@@ -77,6 +77,7 @@ function transcriptionOptions(
   catalog: TalkTranscriptionCatalog | undefined,
   saved: string,
   modelKeyProviders: readonly string[] | undefined,
+  hasKeyOwner: boolean,
 ): TranscriptionOption[] {
   const media = catalog?.source === MEDIA_UNDERSTANDING;
   const providers = media ? catalog.streamingProviders : catalog?.providers;
@@ -130,13 +131,15 @@ function transcriptionOptions(
       if (provider.authRoute === "api-key" || provider.apiKeyRequired) {
         const inModels = modelKeyProviders?.includes(canonicalModelAuthProviderId(provider.id));
         option.description = t(
-          inModels === undefined
-            ? "talkPage.transcription.checkAuth"
-            : inModels
-              ? "talkPage.transcription.checkKey"
-              : "talkPage.transcription.checkEnvironment",
+          !hasKeyOwner
+            ? "talkPage.transcription.noKeyOwner"
+            : inModels === undefined
+              ? "talkPage.transcription.checkAuth"
+              : inModels
+                ? "talkPage.transcription.checkKey"
+                : "talkPage.transcription.checkEnvironment",
         );
-        option.setup = inModels ? "models" : undefined;
+        option.setup = hasKeyOwner && inModels ? "models" : undefined;
       } else {
         option.description = t(
           provider.local
@@ -172,8 +175,21 @@ function TalkProviderPicker(props: {
   const value = () =>
     readTrimmedString(readRecord(readRecord(props.configObject.talk)?.transcription)?.provider) ??
     "";
+  const keyOwner = () => {
+    const agents = readRecord(props.configObject.agents);
+    const system = readRecord(readRecord(agents?.defaults)?.systemAgent);
+    const owner = readTrimmedString(system?.agentId);
+    if (owner) {
+      return owner;
+    }
+    if (agents?.ownership === "explicit") {
+      const ids = Object.keys(readRecord(agents.entries) ?? {});
+      return ids.length === 1 ? ids[0] : undefined;
+    }
+    return context.gateway.snapshot.assistantAgentId;
+  };
   const options = createMemo(() =>
-    transcriptionOptions(loaded(), value(), props.modelKeyProviders),
+    transcriptionOptions(loaded(), value(), props.modelKeyProviders, Boolean(keyOwner())),
   );
   const selected = () => options()[0]!;
   const changeProvider = (next: string) => {
@@ -226,11 +242,9 @@ function TalkProviderPicker(props: {
                   disabled={props.disabled}
                   onClick={() => {
                     if (setup() === "models") {
-                      navigateToModelProvider(
-                        context,
-                        context.gateway.snapshot.assistantAgentId ?? null,
-                        selected().value,
-                      );
+                      navigateToModelProvider(context, keyOwner() ?? null, selected().value, {
+                        connect: true,
+                      });
                     } else {
                       context.navigate("plugin-settings");
                     }

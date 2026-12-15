@@ -1020,8 +1020,17 @@ describe("Talk settings page revamp", () => {
     select("KEY-ALIAS");
     expect(stt(page)?.params.value).toBe("keyed");
     setup()?.click();
-    expect(navigate).toHaveBeenCalledWith("model-providers", { search: "?provider=keyed" });
+    expect(navigate).toHaveBeenCalledWith("model-providers", {
+      search: "?provider=keyed&connect=1",
+    });
     expect(page.context.settingsAgentSelection.set).toHaveBeenCalledWith("main");
+    page.configObject = {
+      agents: { ownership: "explicit", entries: { ops: {}, research: {} } },
+      talk: { agentId: "research", transcription: { provider: "keyed" } },
+    };
+    flush();
+    expect(setup()).toBeNull();
+    expect(stt(page)?.params.options[0]?.description).toBe(t("talkPage.transcription.noKeyOwner"));
     select("missing");
     expect(stt(page)?.params.options[0]).toMatchObject({
       value: "missing",
