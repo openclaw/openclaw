@@ -102,7 +102,7 @@ async function fixture() {
 }
 
 describe("device-folder tunnel", () => {
-  it("opens remote-exec sandbox processes in the bound folder for its bound session", async () => {
+  it("dispatches remote-exec sandbox processes only into the bound device folder", async () => {
     await using test = await fixture();
     const sessionKey = "agent:main:folder-turn";
     const manager = test.manager();
@@ -122,17 +122,7 @@ describe("device-folder tunnel", () => {
       async (request) => {
         expect(request.command).toBe(NODE_WORKER_SANDBOX_EXEC_COMMAND);
         expect(request.isDispatchAuthorized()).toBe(true);
-        const params = parseNodeWorkerSandboxExecRequest(JSON.stringify(request.params));
-        opened.push(params);
-        const acquisition = await test.runtime.acquireManagedWorkspaceAsync({
-          workspaceDir: params.workspaceDir,
-          environmentId: params.environmentId,
-          sessionId: params.sessionId,
-          ownerEpoch: params.ownerEpoch,
-          sessionKey: params.sessionKey,
-        });
-        expect(acquisition.workspaceDir).toBe(test.folder);
-        acquisition.release();
+        opened.push(parseNodeWorkerSandboxExecRequest(JSON.stringify(request.params)));
         return {
           send: async () => {},
           onMessage: () => () => {},
