@@ -742,4 +742,95 @@ process.exit(0);
     // release alive forever, so this proves the release/reclaim pairing.
     expect(existsSync(leaseDir) ? readdirSync(leaseDir) : []).toEqual([]);
   });
+
+  it("keeps the supervisor's fallback release when collection runs during a candidate trial", async () => {
+    // End-to-end against the real collector: while the supervisor holds release A's lease,
+    // switching the slot to B and aging A leaves A protected. Without the supervisor lease
+    // (the pre-fix gap), collection deletes A, so the supervisor could not respawn it after
+    // a failed candidate. Releasing the lease lets the next collection reclaim A.
+    const { collectPackageReleases, PACKAGE_RELEASE_MIN_AGE_MS } =
+      await import("../src/infra/package-release-retention.js");
+    const root = temporary.make("node-launcher-fallback-");
+    const stateDir = path.join(root, "state");
+    const gitInstall = path.join(stateDir, "git-install");
+    const slot = path.join(gitInstall, "openclaw");
+    const exitMarker = path.join(root, "exit-marker");
+    const release = async (id: string, version: string) => {
+      const packageRoot = path.join(gitInstall, "releases", id, "openclaw");
+      await writePackage(
+        packageRoot,
+        version,
+        `
+await ready();
+while (!fs.existsSync(process.env.TEST_EXIT_MARKER)) {
+  await new Promise((resolve) => setTimeout(resolve, 50));
+}
+process.exit(0);
+`,
+      );
+      return packageRoot;
+    };
+    const releaseA = await release("git-a", "2026.9.1");
+    const releaseB = await release("git-b", "2026.9.2");
+    await fs.symlink(
+      path.relative(gitInstall, releaseA),
+      slot,
+      process.platform === "win32" ? "junction" : "dir",
+    );
+
+    const child = spawn(process.execPath, [path.join(releaseA, "openclaw.mjs"), "node", "run"], {
+      cwd: releaseA,
+      env: {
+        ...process.env,
+        HOME: path.join(stateDir, "home"),
+        OPENCLAW_STATE_DIR: stateDir,
+        TEST_EXIT_MARKER: exitMarker,
+        NODE_DISABLE_COMPILE_CACHE: "1",
+      },
+      stdio: "pipe",
+    });
+    processes.set(child, once(child, "close"));
+    let stderr = "";
+    assert(child.stderr);
+    child.stderr.on("data", (chunk: Buffer) => (stderr += chunk.toString()));
+    const closed = once(child, "close");
+    const ageA = async () => {
+      const old = new Date(Date.now() - PACKAGE_RELEASE_MIN_AGE_MS - 60_000);
+      await fs.lutimes(path.join(gitInstall, "releases", "git-a"), old, old);
+    };
+    const collect = () =>
+      collectPackageReleases({
+        slot,
+        prefix: gitInstall,
+        readOpenRuns: async () => [],
+      });
+    try {
+      const leaseDirA = path.join(gitInstall, "releases", ".leases", "git-a");
+      await vi.waitFor(() => expect(existsSync(leaseDirA)).toBe(true), { timeout: 30_000 });
+      // Switch selection to B and make A old enough to be collectible.
+      await fs.rm(slot, { force: true });
+      await fs.symlink(
+        path.relative(gitInstall, releaseB),
+        slot,
+        process.platform === "win32" ? "junction" : "dir",
+      );
+      await ageA();
+      const whileLeased = await collect();
+      expect(whileLeased.removed).toEqual([]);
+      expect(existsSync(path.join(gitInstall, "releases", "git-a"))).toBe(true);
+      // Clean supervisor shutdown drops its lease; A is now reclaimable.
+      await fs.writeFile(exitMarker, "exit");
+      const [code] = await closed;
+      expect(code, stderr).toBe(0);
+      await ageA();
+      const afterExit = await collect();
+      expect(afterExit.removed).toEqual([path.join(gitInstall, "releases", "git-a")]);
+      expect(existsSync(path.join(gitInstall, "releases", "git-a"))).toBe(false);
+    } finally {
+      if (child.exitCode === null && child.signalCode === null) {
+        child.kill("SIGTERM");
+      }
+      await closed;
+    }
+  });
 });
