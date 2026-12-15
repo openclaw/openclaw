@@ -3683,6 +3683,9 @@ exit 2
 `,
   );
   writeExecutable(sleepPath, "#!/bin/sh\nexit 0\n");
+  if (existsSync("/usr/bin/shasum")) {
+    writeExecutable(resolve(workdir, "sha256sum"), '#!/bin/sh\nexec /usr/bin/shasum -a 256 "$@"\n');
+  }
   const result = runBash(
     script
       .replaceAll(
@@ -9476,7 +9479,18 @@ test "$package_manager" = "pnpm@12.1.0"
     expect(result.status).toBe(1);
     expect(calls.filter(({ args }) => args[0] === "workflow")).toHaveLength(1);
     expect(summary).toContain(`full-release-validation-77-2${child.nonceSuffix}`);
-    expect(summary).toMatch(/request SHA256: `[a-f0-9]{64}`/u);
+    const dispatch = calls.find(({ args }) => args[0] === "workflow")!;
+    const request = [
+      "openclaw/openclaw",
+      child.workflow,
+      dispatch.childWorkflowRef,
+      "a".repeat(40),
+      ...dispatch.args.slice(5),
+    ];
+    const digest = createHash("sha256")
+      .update(request.join("\0") + "\0")
+      .digest("hex");
+    expect(summary).toContain(`request SHA256: \`${digest}\``);
     expect(summary).toContain(outcome);
   });
 
