@@ -1,6 +1,6 @@
 import { spawnSync } from "node:child_process";
 import { globSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { isAbsolute, join, relative, sep } from "node:path";
 import { createInterface } from "node:readline";
 import { isSecretEgressProxyEnv } from "../src/secrets/egress-proxy/environment.ts";
 import { createControlUiE2eArtifactDir } from "../ui/src/test-helpers/control-ui-e2e-artifacts.ts";
@@ -15,9 +15,16 @@ const file = "ui/src/e2e/chat-reconnect-continuity.real-gateway.e2e.test.ts";
 const handoff = "ui/src/pages/chat/chat-send-settings.test.ts";
 const usage = `Usage: pnpm proof ${scenario}\n  Automatic first-turn handoff: ${handoff}\n  Stream recovery and offline Stop → reconnect → Retry one → Resume the rest → reload: ${file}`;
 
-function checkout() {
+function checkout(artifactDir?: string) {
   const head = resolveGitHead();
-  const status = spawnSync("git", ["status", "--porcelain", "--untracked-files=normal"], {
+  const args = ["status", "--porcelain", "--untracked-files=normal"];
+  if (artifactDir) {
+    const output = relative(process.cwd(), artifactDir);
+    if (output && !isAbsolute(output) && output.split(sep)[0] !== "..") {
+      args.push("--", ".", ":(exclude,literal)" + output.split(sep).join("/"));
+    }
+  }
+  const status = spawnSync("git", args, {
     encoding: "utf8",
     stdio: ["ignore", "pipe", "ignore"],
   });
@@ -126,7 +133,7 @@ async function main() {
         `Missing proof for ${[...missing].join(", ")}. Check test selection and Chromium availability.`,
       );
     }
-    if (checkout() !== source) {
+    if (checkout(dir) !== source) {
       throw new Error("Checkout revision or working-tree status changed during chat proof.");
     }
   }
