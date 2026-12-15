@@ -178,8 +178,10 @@ jobs:
       - name: Check capability harness
         if: inputs.capability_fidelity
         run: |
-          node scripts/run-vitest.mjs test/scripts/ios-simulator-capabilities.test.ts test/scripts/ios-test-results.test.ts test/scripts/ios-release-e2e.test.ts --maxWorkers=1
+          node scripts/run-vitest.mjs test/scripts/ios-simulator-capabilities.test.ts test/scripts/ios-test-results.test.ts test/scripts/ios-release-e2e.test.ts test/scripts/ci-workflow*.test.ts test/scripts/ci-swift-cache-lifetime.test.ts test/scripts/macos-native-test-launch.test.ts --maxWorkers=1
           node scripts/run-tsgo.mjs -p test/tsconfig/tsconfig.test.root.tooling.json --incremental
+          pnpm check:workflows
+          pnpm deadcode:unused-files
 
       - name: Select Xcode and install pinned native tools
         shell: bash
