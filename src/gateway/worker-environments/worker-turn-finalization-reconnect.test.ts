@@ -368,7 +368,9 @@ it("settles a remote-exec result after heartbeat timeout retires final verificat
     expect(await worker.placements.listPendingWorkspaceResultsAsync()).toEqual([]);
     const recovered = await worker.placements.getAsync(worker.SESSION_ID);
     expect(recovered).toMatchObject({
-      state: "reclaimed",
+      state: "failed",
+      activeOwnerEpoch: expect.any(Number),
+      recoveryError: expect.any(String),
       turnClaim: null,
       workspaceBaseManifestRef: worker.MANIFEST_REF,
     });
@@ -378,7 +380,7 @@ it("settles a remote-exec result after heartbeat timeout retires final verificat
     await expect(execute(nextInput)).rejects.toBe(redispatchRefused);
     expect(redispatchPlacement).toHaveBeenCalledOnce();
     expect(redispatchPlacement).toHaveBeenCalledWith(
-      expect.objectContaining({ sessionId: worker.SESSION_ID, state: "reclaimed" }),
+      expect.objectContaining({ sessionId: worker.SESSION_ID, state: "failed" }),
       expect.objectContaining({ assertCurrent: expect.any(Function) }),
     );
     expect(runLocal).toHaveBeenCalledOnce();
