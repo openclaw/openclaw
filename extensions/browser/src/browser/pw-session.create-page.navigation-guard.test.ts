@@ -549,7 +549,7 @@ describe("pw-session guarded browser navigation interception cleanup", () => {
     vi.useRealTimers();
     await expect(task).resolves.toBeNull();
   });
-  it("starts the navigation download window at goto after slow setup and a hung browser-level start", async () => {
+  it("captures a navigation download within its timeout when browser-level interception never answers", async () => {
     vi.useFakeTimers();
     const hung = Object.assign(new EventEmitter(), {
       send: async (method: string) =>
@@ -583,19 +583,12 @@ describe("pw-session guarded browser navigation interception cleanup", () => {
         cdpUrl,
         url: publicUrl,
         timeoutMs: 1000,
-        resolveOperationTarget: async () => {
-          await new Promise((resolve) => {
-            setTimeout(resolve, 600);
-          });
-          return undefined;
-        },
       })
       .catch((error: unknown) => error);
-    await vi.advanceTimersByTimeAsync(1900);
+    await vi.advanceTimersByTimeAsync(800);
+    await vi.waitFor(() => expect(saveAs).toHaveBeenCalledOnce());
     vi.useRealTimers();
-    const outcome = String(await task);
-    expect(saveAs, outcome).toHaveBeenCalledOnce();
-    expect(outcome).not.toContain("Download is starting");
+    expect(String(await task)).toContain("download save stub");
   });
   it("surfaces navigation interception cleanup failure while the page remains open", async () => {
     const error = cleanupFailure(false);

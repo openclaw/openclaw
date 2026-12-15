@@ -254,7 +254,7 @@ export async function navigateViaPlaywright(
   let currentTargetId = opts.targetId;
   let page = await getPageForTargetId(opts);
   let pageState = ensurePageState(page);
-  const navigate = async (beforeGoto?: () => void) =>
+  const navigate = async () =>
     await gotoPageWithNavigationGuard({
       cdpUrl: opts.cdpUrl,
       page,
@@ -265,7 +265,6 @@ export async function navigateViaPlaywright(
       assertNavigationCurrent: opts.assertNavigationCurrent,
       standingSsrfPolicy: opts.standingSsrfPolicy,
       targetId: currentTargetId,
-      beforeGoto,
       ...(opts.signal ? { signal: opts.signal } : {}),
       ...(opts.resolveOperationTarget
         ? {
@@ -286,27 +285,24 @@ export async function navigateViaPlaywright(
     response: Awaited<ReturnType<typeof navigate>> | null;
     download?: BrowserDownloadResult;
   }> => {
-    const capture: { current?: ReturnType<typeof createDownloadCaptureForPage> } = {};
-    try {
-      const response = await navigate(() => {
-        capture.current = createDownloadCaptureForPage(page, pageState, timeout, {
-          mode: "passive",
-          timeoutMessage: "Timeout waiting for navigation download",
-          beforeSave: async (download) => {
-            await assertBrowserNavigationResultAllowed({
-              url: download.url || url,
-              ...navigationPolicy,
-            });
-          },
+    const downloadCapture = createDownloadCaptureForPage(page, pageState, timeout, {
+      mode: "passive",
+      timeoutMessage: "Timeout waiting for navigation download",
+      beforeSave: async (download) => {
+        await assertBrowserNavigationResultAllowed({
+          url: download.url || url,
+          ...navigationPolicy,
         });
-        void capture.current.promise.catch(() => {});
-      });
-      capture.current?.cancel();
+      },
+    });
+    void downloadCapture.promise.catch(() => {});
+    try {
+      const response = await navigate();
+      downloadCapture.cancel();
       return { response };
     } catch (err) {
-      const downloadCapture = capture.current;
-      if (!isDownloadStartingNavigationError(err, url) || !downloadCapture?.armed) {
-        downloadCapture?.cancel();
+      if (!isDownloadStartingNavigationError(err, url) || !downloadCapture.armed) {
+        downloadCapture.cancel();
         throw err;
       }
       try {
