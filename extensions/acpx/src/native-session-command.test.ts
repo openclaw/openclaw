@@ -8,7 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AcpRuntimeError, type OpenClawPluginApi } from "../runtime-api.js";
 import { createAcpNativeSessionControls } from "./harness.js";
 import { createAcpxNativeSessionCommand, type AcpxSessionAgent } from "./native-session-command.js";
-import type { CompleteAcpRuntime } from "./runtime-proxy.js";
+import { createLazyAcpRuntimeProxy } from "./runtime-proxy.js";
 
 vi.mock("acpx/runtime", async (importOriginal) => ({
   ...(await importOriginal<typeof import("acpx/runtime")>()),
@@ -105,6 +105,10 @@ describe("/acpx agent sessions", () => {
   it("lists the bound agent's sessions with resume hints", async () => {
     const { controls, run } = await setup();
     const lastPage = await controls.list(chat, AbortSignal.timeout(1000));
+    const runtime = createLazyAcpRuntimeProxy(async () => {
+      throw new Error("Unexpected runtime operation");
+    });
+    vi.spyOn(runtime, "findSession").mockResolvedValue(undefined);
     const nativeControls = createAcpNativeSessionControls({
       agent: "antigravity",
       label: "Google Antigravity",
@@ -113,8 +117,7 @@ describe("/acpx agent sessions", () => {
         pluginConfig: { agents: { antigravity: { command: process.execPath } } },
         runtime: createPluginRuntimeMock(),
       }),
-      getRuntime: async () =>
-        ({ findSession: async () => undefined }) as unknown as CompleteAcpRuntime,
+      getRuntime: async () => runtime,
     });
     controls.list.mockImplementation((...args) => nativeControls.list(...args));
     let deadline: AbortSignal | undefined;
@@ -141,6 +144,23 @@ describe("/acpx agent sessions", () => {
     expect(text).toContain("- s-1 - Fix the parser (/ws, 2026-12-14)\n  Resume: /acpx resume s-1");
     expect(text).not.toContain("s-2");
     expect(text).toContain("Restricted turns run Google Antigravity in a private session store");
+  });
+
+  it("keeps found matches and reports when a continuation fails", async () => {
+    const { controls, run } = await setup();
+    const page = await controls.list(chat, AbortSignal.timeout(1000));
+    controls.list
+      .mockResolvedValueOnce({ ...page, nextCursor: "older" })
+      .mockRejectedValueOnce(new Error("Agent unavailable"));
+    const partial = await run("threads parser");
+    expect(partial).toContain("Resume: /acpx resume s-1");
+    expect(partial).toContain("The search did not finish. More sessions may match; try again.");
+    controls.list
+      .mockResolvedValueOnce({ sessions: [], nextCursor: "older" })
+      .mockRejectedValueOnce(new Error("Agent unavailable"));
+    const failed = await run("threads parser");
+    expect(failed).toContain("/acpx threads failed: Agent unavailable");
+    expect(failed).not.toContain("No Google Antigravity sessions");
   });
 
   it("uses --agent when the chat has no ACP binding and refuses without one", async () => {
