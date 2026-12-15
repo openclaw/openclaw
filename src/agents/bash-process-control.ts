@@ -186,7 +186,7 @@ export async function drainAgentExecProcesses(
 export async function stopSessionExecProcesses(
   scopeKeys: Iterable<string>,
   assertCurrent: () => void,
-  startedBy = Number.POSITIVE_INFINITY,
+  matches: (session: ProcessSession) => boolean = () => true,
 ): Promise<void> {
   const keys = new Set(scopeKeys);
   await drainExecSessions(
@@ -194,7 +194,7 @@ export async function stopSessionExecProcesses(
       (session) =>
         session.scopeKey !== undefined &&
         keys.has(session.scopeKey) &&
-        session.startedAt <= startedBy &&
+        matches(session) &&
         (!session.exited || session.finalizing),
     ),
     assertCurrent,

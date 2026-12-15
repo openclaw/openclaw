@@ -648,27 +648,31 @@ function waitForRelease(release: string) {
 }
 
 test.for([
-  { sessionKey: "agent:main:main", result: "wakes the chat once", hidden: false },
+  {
+    sessionKey: "agent:main:main",
+    result: "stops only a later requester-bound task and wakes the chat once",
+    hidden: false,
+  },
   { sessionKey: "agent:main:subagent:worker", result: "stops the worker command", hidden: true },
 ])("$result after a requesterless plugin turn", async ({ sessionKey, hidden }, { signal }) => {
-  const runId = hidden ? "plugin-worker" : "plugin-chat";
-  const release = path.join(state.workspaceDir, runId);
+  const release = path.join(state.workspaceDir, "release-plugin-command");
   await seedOrigin(sessionKey);
   const entry = expectDefined(loadSessionEntry({ agentId: "main", sessionKey }), "plugin session");
-  vi.spyOn(gateway, "callGateway").mockReturnValueOnce(createDeferredCore<never>().promise);
-  await registerPluginSubagentRunFromGateway({
-    runId,
-    childAgentId: "main",
-    childSessionKey: sessionKey,
-    agentDir: state.agentDir(),
-    workspaceDir: state.workspaceDir,
-    task: "start a command",
-    pluginId: "workboard",
-    assertCurrent: () => entry,
-  });
-  try {
+  async function runTurn(runId: string, requesterSessionKey?: string) {
+    vi.spyOn(gateway, "callGateway").mockReturnValueOnce(createDeferredCore<never>().promise);
+    await registerPluginSubagentRunFromGateway({
+      runId,
+      childAgentId: "main",
+      childSessionKey: sessionKey,
+      agentDir: state.agentDir(),
+      workspaceDir: state.workspaceDir,
+      task: "start a command",
+      pluginId: "workboard",
+      requester: requesterSessionKey ? { sessionKey: requesterSessionKey, origin: {} } : undefined,
+      assertCurrent: () => entry,
+    });
     const exec = backgroundExec(sessionKey, { agentId: "main", runId });
-    const started = runningSession((await exec("plugin-exec", waitForRelease(release))).details);
+    const started = runningSession((await exec(runId, waitForRelease(release))).details);
     emitAgentEvent({
       runId,
       sessionKey,
@@ -676,15 +680,20 @@ test.for([
       stream: "lifecycle",
       data: { phase: "end" },
     });
+    return started;
+  }
+  try {
+    const started = await runTurn("plugin-wake");
     await vi.waitFor(async () => {
       expect((await getSubagentRunByChildSessionKey(sessionKey))?.cleanupCompletedAt).toBeDefined();
     }, WAKE_WAIT);
+    const task = hidden ? started : await runTurn("plugin-task", "agent:main:parent");
+    await vi.waitFor(
+      () => expect(getFinishedSession(task.sessionId)?.exitReason).toBe("manual-cancel"),
+      WAKE_WAIT,
+    );
+    expect(receipts).toHaveLength(0);
     if (hidden) {
-      await vi.waitFor(
-        () => expect(getFinishedSession(started.sessionId)?.exitReason).toBe("manual-cancel"),
-        WAKE_WAIT,
-      );
-      expect(receipts).toHaveLength(0);
       return;
     }
     expect(started.followUp).toContain("Its exit wakes this conversation");

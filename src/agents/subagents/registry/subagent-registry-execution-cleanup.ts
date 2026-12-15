@@ -20,6 +20,7 @@ import {
   stopSessionExecProcesses,
 } from "../../bash-process-control.js";
 import { describeEndedTaskCommands } from "../../bash-process-observation.js";
+import type { ProcessSession } from "../../bash-process-registry.js";
 import { resolveActiveEmbeddedRunOwnerByRunId } from "../../embedded-agent-runner/runs.js";
 import { retireRequesterFollowupAuthority } from "../requester-cron-authority.js";
 import { resolveSubagentChildAuthority } from "./subagent-child-owner-match.js";
@@ -157,28 +158,44 @@ function endedSubagentTask(childSessionKey: string, childAgentId?: string) {
   }
   const runs = [...getSubagentRunsForChildSession(childSessionKey, childAgentId)];
   if (
-    runs.length === 0 ||
     runs.some(
       (run) =>
         !hasSubagentRunEnded(run) ||
         isYieldedSubagentRun(run) ||
         run.suppressAnnounceReason === "steer-restart" ||
-        run.spawnMode === "session" ||
-        (run.requesterSessionKey === childSessionKey &&
-          run.expectsCompletionMessage === false &&
-          !isOneShotRunSessionKey(childSessionKey)),
+        run.spawnMode === "session",
     )
   ) {
     return undefined;
   }
+  const oneShot = isOneShotRunSessionKey(childSessionKey);
+  const tasks = oneShot
+    ? runs
+    : runs.filter(
+        (run) =>
+          run.requesterSessionKey !== childSessionKey || run.expectsCompletionMessage !== false,
+      );
+  if (tasks.length === 0) {
+    return undefined;
+  }
+  const scopes = new Set<string>();
+  const taskRunIds = oneShot ? undefined : new Set<string>();
+  let endedAt = 0;
+  for (const run of tasks) {
+    scopes.add(run.childSessionKey);
+    if (run.childSessionIdentity?.sessionId) {
+      scopes.add(run.childSessionIdentity.sessionId);
+    }
+    taskRunIds?.add(run.runId);
+    endedAt = Math.max(endedAt, run.execution.endedAt ?? 0);
+  }
   return {
-    scopes: new Set(
-      runs.flatMap((run) => [
-        run.childSessionKey,
-        ...(run.childSessionIdentity?.sessionId ? [run.childSessionIdentity.sessionId] : []),
-      ]),
-    ),
-    endedAt: Math.max(...runs.map((run) => run.execution.endedAt ?? 0)),
+    scopes,
+    endedAt,
+    matches: (session: ProcessSession) =>
+      session.startedAt <= endedAt &&
+      (!taskRunIds ||
+        (session.startedByRunId !== undefined && taskRunIds.has(session.startedByRunId))),
   };
 }
 
@@ -204,7 +221,7 @@ export function stopEndedSubagentProcesses(event: { runIds: readonly string[] | 
               throw new Error("Subagent task resumed before its processes were stopped");
             }
           },
-          ended.endedAt,
+          ended.matches,
         ),
       "subagents:task-end-processes",
     ).catch((error: unknown) => {
@@ -215,7 +232,7 @@ export function stopEndedSubagentProcesses(event: { runIds: readonly string[] | 
 
 export function describeEndedSubagentCommands(childSessionKey: string, childAgentId?: string) {
   const ended = endedSubagentTask(childSessionKey, childAgentId);
-  return ended ? describeEndedTaskCommands(ended.scopes, ended.endedAt) : undefined;
+  return ended ? describeEndedTaskCommands(ended.scopes, ended.endedAt, ended.matches) : undefined;
 }
 
 export function captureSubagentRetainedWork() {
