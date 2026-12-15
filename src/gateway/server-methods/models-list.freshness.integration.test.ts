@@ -100,7 +100,6 @@ it.for([
     );
     const token = "catalog-freshness-gateway-token";
     const cfg = {
-      // A UI-only write must not also perform the fixture's first config migrations.
       meta: {
         migrations: {
           modelPolicyAllowlist: true,
@@ -134,7 +133,6 @@ it.for([
       const siblingIds = (result: ModelsListResult) => catalogModelIds(result, sibling);
       const initial = await waitForCatalogPublication({
         signal,
-        // Startup discovers nonempty inventory; forcing refresh would bypass TTL renewal.
         start: initiallyEmpty ? () => list(true) : list,
         read: list,
         ready: (result) =>
@@ -177,7 +175,6 @@ it.for([
       const readPublished = async () => owner.readFullModelCatalog!();
       const facts = (id: string) =>
         resolvePreparedModelRuntimeOwnerBySnapshot(owner)?.catalogInventory?.providers.get(id);
-      // The listing ages out after the listing age floor, not the fixture's short HTTP cache TTL.
       expect(facts(provider)?.expiresAt).toBeGreaterThan(Date.now() + 10 * 60_000);
       expect(facts(provider)?.expiresAt).toBeLessThanOrEqual(Date.now() + 15 * 60_000);
       const acceptRenewal = async (start: () => unknown) => {
@@ -200,15 +197,10 @@ it.for([
         expect(ids(await list())).toEqual([]);
         expect(requests).toBe(initialRequests);
       }
-      // Let the retained response cache expire, as it has by the time a listing reaches its age.
-      // A real wait: the cache runs on the catalog worker's clock, which fake timers cannot drive.
       await delay(RESPONSE_CACHE_TTL_MS + 100);
-      // Arm the response hold before making any accepted inventory due.
       for (const id of withSibling && !initiallyEmpty ? providers : [provider]) {
         facts(id)!.expiresAt = 0;
       }
-      // An aged listing serves saved rows at once and relists once in the background, without
-      // showing pickers a pending check.
       const saved = await withinTest(list(), signal);
       expect(ids(saved)).toEqual(original);
       expect(siblingIds(saved)).toEqual(withSibling ? ["sibling"] : []);

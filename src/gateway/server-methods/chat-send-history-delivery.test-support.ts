@@ -39,7 +39,6 @@ export function registerChatHistoryDeliveryCases(
       dispatchInboundMessageMock.mockImplementation(async (dispatchParams: unknown) => {
         const options = dispatchParams as Parameters<typeof dispatchInboundMessage>[0];
         if (route === "queued-webchat") {
-          // The queue retains cancellation/admission after the initial dispatch unwinds.
           const input = readReplySourceInput(options.replyOptions);
           assert(input, "Expected original controller input");
           const run = createQueueTestRun({ prompt: params.message });

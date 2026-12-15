@@ -1,4 +1,3 @@
-// Coordinates paired-node reapproval requests before they enter pairing storage.
 import { normalizeSortedUniqueTrimmedStringList } from "@openclaw/normalization-core/string-normalization";
 import type { GatewayAuthRateLimitConfig } from "../config/types.gateway.js";
 import {
@@ -69,7 +68,6 @@ function buildRequestFingerprint(input: NodePairingRequestInput): string {
   });
 }
 
-/** Creates the gateway-lifetime owner for paired-node reapproval write limits. */
 export function createNodeReapprovalCoordinator(
   config: RateLimitConfig | undefined,
   { scheduler }: { scheduler: GatewayScheduler },

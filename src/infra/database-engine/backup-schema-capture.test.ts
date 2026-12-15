@@ -6,8 +6,15 @@ import { getEnvironmentData } from "node:worker_threads";
 import { Client } from "pg";
 import { expect, it, vi } from "vitest";
 import "./backup-worker.test-support.js";
+import { updateCleanupCommand } from "../../cli/update-cli/cleanup.js";
+import {
+  updateFinishCommand,
+  updateMigrateCommand,
+} from "../../cli/update-cli/update-command-migrate.js";
 import { backupDoctorPostgresMigration } from "../../commands/doctor-postgres-migration.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import * as doctor from "../../flows/doctor-health.js";
+import { defaultRuntime } from "../../runtime.js";
 import {
   capturePostgresSchema,
   pruneOrphanedPostgresCaptures,
@@ -27,6 +34,14 @@ import {
 } from "../../state/openclaw-state-db.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { openNodeSqliteDatabase } from "../node-sqlite.js";
+import * as updateDatabaseBackup from "../update-database-backup.js";
+import { formatUpdateDatabaseSnapshotReceipt } from "../update-database-snapshot-receipt.js";
+import {
+  createUpdateRun,
+  finishUpdateRun,
+  recordUpdateRunStep,
+  recordUpdateRunVerification,
+} from "../update-run-ledger.js";
 import { agentPortProvider } from "./agent-port.js";
 import { createUpdateDatabaseBackupWithFixtureTransport } from "./backup-capture.test-support.js";
 import { crashCaptureAtCommit } from "./backup-schema-capture-crash.test-support.js";
@@ -52,7 +67,6 @@ const schemaExists = async (client: Client, schema: string) =>
   (await client.query("SELECT to_regnamespace($1) IS NOT NULL AS present", [schema])).rows[0]
     .present as boolean;
 
-/** A PostgreSQL workboard store with a SQLite state family, as on a mixed install. */
 async function withSeededWorkboard(run: (seeded: Seeded) => Promise<void>) {
   assert(connection);
   await withOpenClawTestState({ scenario: "minimal", prefix: "pg-schema-" }, async (state) => {
@@ -117,7 +131,6 @@ it.skipIf(!connection)(
           stopped: true,
           postgresSchemaCaptures: true,
         });
-        // The SQLite state family keeps its ordinary image beside the PostgreSQL capture.
         const shared = backup.databases.find(
           (item) => item.path === state.statePath("state", "openclaw.sqlite"),
         );
@@ -126,7 +139,6 @@ it.skipIf(!connection)(
         expect(readBackupEngine(shared.snapshotPath)).toEqual({ engine: "sqlite" });
         const entry = backup.databases.find((item) => item.path === anchorPath);
         assert(entry?.exportDirectory);
-        // The rows stay on the server: no portable SQLite image is written.
         expect((await fs.readdir(entry.exportDirectory)).toSorted()).toEqual([
           "anchor.sqlite",
           "manifest.json",
@@ -146,7 +158,6 @@ it.skipIf(!connection)(
         expect(manifest.verification).toEqual(live);
 
         await client.query(`UPDATE "${namespace}".workboard_cards SET title = 'Migrated'`);
-        // A retry restores from the same frozen capture.
         for (const attempt of ["first", "retry"]) {
           const restored = await preparePostgresRestore({
             directory: entry.exportDirectory,
@@ -172,6 +183,52 @@ it.skipIf(!connection)(
         expect(await schemaExists(client, manifest.schema)).toBe(false);
       },
     ),
+);
+
+it.skipIf(!connection)("retires server captures through supervised migrate and finish", () =>
+  withSeededWorkboard(
+    async ({ state, client, namespace, namespaces, storeId, anchorPath, config }) => {
+      await state.writeConfig({
+        ...config,
+        database: {
+          ...config.database,
+          postgres: { ...config.database?.postgres, recoveryCaptures: "server" },
+        },
+      });
+      const doctorRun = vi.spyOn(doctor, "runDoctorHealthFlow").mockResolvedValue();
+      const output = vi.spyOn(defaultRuntime, "writeJson").mockImplementation(() => {});
+      const capture = vi
+        .spyOn(updateDatabaseBackup, "createUpdateDatabaseBackup")
+        .mockImplementationOnce(createUpdateDatabaseBackupWithFixtureTransport);
+      try {
+        const backupRoot = state.path("supervised-update");
+        await updateMigrateCommand(backupRoot);
+        const receipt = JSON.parse(await fs.readFile(`${backupRoot}.receipt.json`, "utf8"));
+        const backup = updateDatabaseBackup.UpdateDatabaseBackupSchema.parse(receipt.backup);
+        const entry = backup.databases.find((item) => item.path === anchorPath);
+        assert(entry?.exportDirectory);
+        const manifest = await verifyMatchedPostgresBackup(entry.exportDirectory, "exact", {
+          storeId,
+          namespace,
+        });
+        expect(manifest.carrier).toBe("postgres-schema");
+        assert(manifest.schema);
+        namespaces.add(manifest.schema);
+        expect(await schemaExists(client, manifest.schema)).toBe(true);
+        expect(await fs.readdir(entry.exportDirectory)).not.toContain("database.sqlite");
+        await updateFinishCommand(backupRoot);
+        expect(await schemaExists(client, manifest.schema)).toBe(false);
+        expect(await schemaExists(client, namespace)).toBe(true);
+        await expect(fs.stat(backup.directory)).rejects.toMatchObject({ code: "ENOENT" });
+        await updateFinishCommand(backupRoot);
+        expect(output.mock.lastCall?.[0]).not.toHaveProperty("warning");
+      } finally {
+        capture.mockRestore();
+        output.mockRestore();
+        doctorRun.mockRestore();
+      }
+    },
+  ),
 );
 
 it.skipIf(!connection).each(["before", "after"] as const)(
@@ -250,7 +307,6 @@ it.skipIf(!connection)("drops the capture schema when a capture fails after crea
       descriptor,
     );
     const failures = {
-      // Inside the copy transaction.
       copy: async () => {
         let calls = 0;
         return () => {
@@ -259,9 +315,7 @@ it.skipIf(!connection)("drops the capture schema when a capture fails after crea
           }
         };
       },
-      // After the copy committed: the anchor artifact is missing.
       anchor: async () => () => {},
-      // After the copy committed: the manifest already exists.
       manifest: async (directory: string) => {
         await fs.writeFile(path.join(directory, "manifest.json"), "{}");
         return () => {};
@@ -332,7 +386,6 @@ it.skipIf(!connection)(
         kept: await capture(kept, { directoryPrefix: prefix, captureId: keptId }),
         update: await capture(update),
       };
-      // Schema comments are readable across roles even without schema grants.
       assert(connection);
       const observerRole = `oc_capture_reader_${randomUUID().replaceAll("-", "")}`;
       await client.query(`CREATE ROLE "${observerRole}" LOGIN`);
@@ -359,7 +412,6 @@ it.skipIf(!connection)(
         await observer.end();
         await client.query(`DROP ROLE "${observerRole}"`);
       }
-      // A store restored from a capture lives in an unmarked restore_ namespace.
       const restored = await preparePostgresRestore({
         directory: kept,
         anchorPath: state.path("restored.sqlite"),
@@ -415,7 +467,6 @@ it.skipIf(!connection)(
     const id = () => randomUUID().replaceAll("-", "");
     const [runtime, foreign] = [`oc_runtime_${id()}`, `oc_foreign_${id()}`];
     const schemas = { [runtime]: `restore_${id()}`, [foreign]: `restore_${id()}` };
-    // Two installs on separate hosts may share the same absolute state path.
     const prefix = `/missing-${id()}/state/openclaw.sqlite.pre-startup-migration-`;
     const storeId = randomUUID();
     await admin.connect();
@@ -538,4 +589,82 @@ it.skipIf(!connection)(
       }
     });
   },
+);
+
+it.skipIf(!connection)(
+  "update cleanup drops a superseded snapshot's server captures before removing it and keeps it while the drop fails",
+  () =>
+    withSeededWorkboard(
+      async ({ state, client, namespace, namespaces, storeId, anchorPath, config }) => {
+        const env = state.env;
+        const backup = await createUpdateDatabaseBackupWithFixtureTransport({
+          backupRoot: path.join(state.home, ".openclaw.package-backup-4242-1795000000000"),
+          stateDir: state.stateDir,
+          config,
+          env,
+          stopped: true,
+          postgresSchemaCaptures: true,
+        });
+        const exported = backup.databases.find((item) => item.path === anchorPath)?.exportDirectory;
+        assert(exported);
+        const expected = { storeId, namespace };
+        const { schema } = await verifyMatchedPostgresBackup(exported, "exact", expected);
+        assert(schema);
+        namespaces.add(schema);
+        const clock = vi.spyOn(Date, "now");
+        let now = Date.UTC(2026, 10, 1);
+        for (const status of ["failed", "succeeded"] as const) {
+          clock.mockReturnValue((now += 60_000));
+          const { runId } = createUpdateRun({ trigger: "cli" }, { env });
+          const detail = formatUpdateDatabaseSnapshotReceipt(backup.directory);
+          const step = {
+            step: "diagnostic:database snapshot",
+            status: "completed",
+            detail,
+          } as const;
+          const healthy = {
+            serviceRunning: true,
+            versionMatch: true,
+            settled: true,
+            coreReady: true,
+          };
+          if (status === "failed") {
+            recordUpdateRunStep(runId, step, { env });
+          } else {
+            recordUpdateRunVerification(runId, { ...healthy, pluginErrors: [] }, { env });
+          }
+          clock.mockReturnValue((now += 60_000));
+          finishUpdateRun(runId, { status }, { env });
+        }
+        clock.mockRestore();
+        await closeOpenClawStateDatabaseAsync();
+        const output = vi.spyOn(defaultRuntime, "writeJson").mockImplementation(() => {});
+        const exit = vi.spyOn(defaultRuntime, "exit").mockImplementation(() => undefined as never);
+        const cleanup = async () => {
+          await updateCleanupCommand({ yes: true, json: true });
+          await closeOpenClawStateDatabaseAsync();
+          const report = output.mock.lastCall?.[0] as { artifacts: Array<{ path: string }> };
+          return report.artifacts.find((item) => item.path === backup.directory);
+        };
+        try {
+          const postgres = { connection: "postgresql://postgres@127.0.0.1:1/postgres" };
+          await state.writeConfig({ ...config, database: { ...config.database, postgres } });
+          expect(await cleanup()).toMatchObject({
+            outcome: "failed",
+            reason: "database-snapshot-retirement-failed",
+            detail: expect.stringContaining("PostgreSQL capture cleanup remains pending at"),
+          });
+          expect(await schemaExists(client, schema)).toBe(true);
+          expect(await fs.readdir(exported)).toContain("manifest.json");
+          await state.writeConfig(config);
+          expect(await cleanup()).toMatchObject({ outcome: "removed" });
+          expect(await schemaExists(client, schema)).toBe(false);
+          expect(await schemaExists(client, namespace)).toBe(true);
+          await expect(fs.stat(backup.directory)).rejects.toMatchObject({ code: "ENOENT" });
+        } finally {
+          exit.mockRestore();
+          output.mockRestore();
+        }
+      },
+    ),
 );

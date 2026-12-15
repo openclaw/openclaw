@@ -30,8 +30,6 @@ function createLifetime({ admission }: OpenClawStateWorkerContext) {
       const remainingMs = budget
         ? Math.max(0, budget.deadline - performance.now())
         : GATEWAY_SHUTDOWN_TIMEOUT_MS;
-      // Embedded close and store retirement use this grace plus abort settlement;
-      // process exit applies its shorter outer prelude deadline.
       return Math.min(30_000, Math.floor(remainingMs / 4));
     },
     reason: "[talk] voice session persistence shutdown grace expired; abort requested",
@@ -55,7 +53,6 @@ function createLifetime({ admission }: OpenClawStateWorkerContext) {
   const unregister = registerOpenClawStatePathAsyncResource(admission, async () => {
     await work.beginDrainAll();
     if (work.hasGateways) {
-      // A store reopen retires admitted work, not the Gateways that still own cleanup.
       work.reopen();
     } else {
       for (const [key, candidate] of lifetimes) {
@@ -72,7 +69,6 @@ function createLifetime({ admission }: OpenClawStateWorkerContext) {
 function lifetime(context: OpenClawStateWorkerContext) {
   let owner = lifetimes.get(context.admission.coordinationKey);
   if (!owner) {
-    // First creation preserves a path coordination key; reopening the same file gets a file key.
     owner = [...lifetimes.values()].find((candidate) => candidate.matchesDatabase(context));
     owner ??= createLifetime(context);
     lifetimes.set(context.admission.coordinationKey, owner);
@@ -80,7 +76,6 @@ function lifetime(context: OpenClawStateWorkerContext) {
   return owner;
 }
 
-/** Retain the original owner for later admissions without retaining an accepted permit. */
 export function captureClientVoiceSessionSettlementContext(
   env: NodeJS.ProcessEnv,
 ): OpenClawStateWorkerContext {
@@ -92,7 +87,6 @@ export function captureClientVoiceSessionSettlementContext(
   return { ...captureSqliteWorkerStateContext(selected), admission: selected.admission };
 }
 
-/** Retain accepted work before a bounded queue or provider can yield. */
 export function captureClientVoiceSessionSettlement(source?: OpenClawStateWorkerContext) {
   const inherited = current.getStore();
   const selected = source ?? inherited?.context ?? captureOpenClawStateWorkerContext();
@@ -122,7 +116,6 @@ export function captureClientVoiceSessionSettlement(source?: OpenClawStateWorker
         current.run(operation, () => runWithSqliteWorkerStateContext(context, run)),
       );
     },
-    // Refused entry does not settle accepted work; its lifetime owner releases it.
     release() {
       operation.active = false;
       settled.resolve();
@@ -144,7 +137,6 @@ export async function withClientVoiceSessionSettlement<T>(
       return run();
     });
   } catch (error) {
-    // Close still owns provider teardown after refusal, but may not replay entered work.
     if (!entered && onAdmissionFailure) {
       return await onAdmissionFailure(error);
     }
@@ -181,7 +173,6 @@ export function prepareClientVoiceSessionClose() {
   return lifetime(captureOpenClawStateWorkerContext()).retainGateway();
 }
 
-/** Await all cleanup without making an acknowledged operation appear replayable. */
 export async function withClientVoiceSessionResources<T>(
   resources:
     | readonly Pick<PreparedSessionSourceAuthority, "release">[]

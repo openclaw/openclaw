@@ -70,7 +70,6 @@ export function registerClickClackDiscussions(api: OpenClawPluginApi): void {
       store.assertReadAvailable();
       binding = store.get(targetSessionKey);
     } catch {
-      // The explicit tool target may not be a valid store key; unreadable authority denies access.
       return undefined;
     }
     return currentDiscussionTarget(
@@ -240,14 +239,11 @@ export function registerClickClackDiscussions(api: OpenClawPluginApi): void {
       },
     },
   );
-  // Registration is process-stable; provider methods read live config so a
-  // channel hot reload can enable discussions without restarting the gateway.
   registerSessionDiscussionProvider(service.provider);
   api.lifecycle.registerRuntimeLifecycle({
     id: "clickclack-discussions",
     description: "Stops the lifecycle reconciler for managed ClickClack discussions.",
     cleanup: ({ reason, sessionKey, runId }) => {
-      // Session cleanup shares this hook; only plugin retirement owns the service.
       if (
         sessionKey === undefined &&
         runId === undefined &&

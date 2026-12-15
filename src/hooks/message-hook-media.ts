@@ -1,6 +1,5 @@
 import type { MediaFact } from "../media/media-facts.js";
 
-/** Stable media fact exposed to message-hook consumers. */
 export type MessageHookMediaFact = {
   path?: string;
   url?: string;
@@ -11,7 +10,6 @@ export type MessageHookMediaFact = {
   workspaceDir?: string;
 };
 
-/** Copies runtime media into the public hook shape without internal staging/hydration flags. */
 export function projectMessageHookMediaFacts(
   media: readonly MediaFact[] | null | undefined,
 ): MessageHookMediaFact[] {

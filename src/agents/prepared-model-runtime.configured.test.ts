@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { ModelProviderConfig } from "../config/types.models.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { PluginMetadataSnapshot } from "../plugins/plugin-metadata-snapshot.types.js";
@@ -100,13 +100,71 @@ describe("configured catalog authority", () => {
       configuredRuntimeModels: [],
     });
   }
+  it.each([undefined, "merge", "replace"] as const)(
+    "preserves alias rows and reads captured inventory once when needed (mode %s)",
+    (mode) => {
+      const alias = "fixture-alias";
+      const baseUrl = "https://fixture.invalid/v1";
+      const metadata = createPluginMetadataSnapshotFixture({
+        plugins: [
+          {
+            id: "fixture",
+            providers: ["fixture"],
+            modelCatalog: { aliases: { [alias]: { provider: "fixture" } } },
+          },
+        ],
+      });
+      const config: OpenClawConfig = {
+        models: {
+          mode,
+          providers: {
+            [alias]: { api: "openai-responses", baseUrl, models: [modelDefinition("model")] },
+          },
+        },
+      };
+      const registry = ModelRegistry.inMemory(AuthStorage.inMemory({}));
+      const window = { id: "long", label: "Long", contextWindow: 128_000 };
+      const captured = {
+        id: "model",
+        reasoning: false,
+        maxTokens: 256,
+        cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+        provider: alias,
+        api: "openai-responses" as const,
+        name: "Captured",
+        baseUrl,
+        input: ["text" as const],
+        contextWindow: 128_000,
+        contextWindows: [window],
+      };
+      const getAll = vi.spyOn(registry, "getAll").mockReturnValue([captured]);
+      const { modelCatalog } = captureRegistry(registry, config, metadata);
+      expect(getAll).toHaveBeenCalledTimes(mode === "replace" ? 0 : 1);
+      expect(modelCatalog.routeVariants).toBe(modelCatalog.entries);
+      expect(modelCatalog.entries.map(({ provider, name }) => [provider, name])).toEqual(
+        mode === "replace"
+          ? [[alias, "model"]]
+          : [
+              [alias, "model"],
+              ["fixture", "Captured"],
+            ],
+      );
+      expect(captured.provider).toBe(alias);
+      if (mode !== "replace") {
+        const [configured, canonical] = modelCatalog.entries;
+        expect(configured!.contextWindows).toEqual([window]);
+        expect(canonical!.contextWindows).toEqual([window]);
+        expect(configured!.contextWindows![0]).not.toBe(canonical!.contextWindows![0]);
+        expect(canonical!.contextWindows![0]).not.toBe(window);
+      }
+    },
+  );
   const fallback = {
     provider: "fixture",
     id: "new-model",
     name: "New model",
     api: "openai-responses" as const,
     contextWindow: 128_000,
-    // Only the provider's unknown-model fallback opts into replacement.
     contextWindowSource: "synthetic" as const,
   };
   const discovered = {
@@ -176,24 +234,18 @@ describe("configured catalog authority", () => {
   });
   it("preserves explicit authored prompt and native-window caps", () => {
     for (const limits of [{ contextTokens: 64_000 }, { contextWindow: 64_000 }]) {
-      const config: OpenClawConfig = {
-        models: {
-          providers: {
-            fixture: {
-              baseUrl: discovered.baseUrl,
-              models: [
-                modelDefinition("new-model", {
-                  name: "New model",
-                  reasoning: false,
-                  contextWindow: discovered.contextWindow,
-                  maxTokens: 4096,
-                  ...limits,
-                }),
-              ],
-            },
-          },
-        },
-      };
+      const config: OpenClawConfig = providerConfig("fixture", {
+        baseUrl: discovered.baseUrl,
+        models: [
+          modelDefinition("new-model", {
+            name: "New model",
+            reasoning: false,
+            contextWindow: discovered.contextWindow,
+            maxTokens: 4096,
+            ...limits,
+          }),
+        ],
+      });
       expect(budget([discovered], fallback, config)).toBe(64_000);
     }
   });
@@ -239,7 +291,6 @@ describe("configured catalog authority", () => {
     }
   });
   it("keeps declared inference bound to the configured physical route (custom endpoint)", () => {
-    const custom = true;
     const chat = false;
     const inference = {
       chat,
@@ -262,24 +313,18 @@ describe("configured catalog authority", () => {
         },
       ],
     });
-    const config: OpenClawConfig = {
-      models: {
-        providers: {
-          fixture: {
-            api: "openai-responses",
-            baseUrl: "https://catalog.fixture.invalid/v1",
-            models: [
-              modelDefinition("typed", {
-                name: "Configured",
-                ...(custom ? { baseUrl: "https://custom.fixture.invalid/v1" } : {}),
-                reasoning: false,
-                maxTokens: 256,
-              }),
-            ],
-          },
-        },
-      },
-    };
+    const config: OpenClawConfig = providerConfig("fixture", {
+      api: "openai-responses",
+      baseUrl: "https://catalog.fixture.invalid/v1",
+      models: [
+        modelDefinition("typed", {
+          name: "Configured",
+          baseUrl: "https://custom.fixture.invalid/v1",
+          reasoning: false,
+          maxTokens: 256,
+        }),
+      ],
+    });
     const registry = ModelRegistry.create(AuthStorage.inMemory({}), "captured:typed-configured", {
       config,
       includePluginCatalogs: false,
@@ -292,11 +337,9 @@ describe("configured catalog authority", () => {
     expect(rows).toHaveLength(1);
     expect(rows[0]).toMatchObject({
       name: "Configured",
-      baseUrl: custom ? "https://custom.fixture.invalid/v1" : "https://catalog.fixture.invalid/v1",
-      inference: custom ? { chat: false } : inference,
+      baseUrl: "https://custom.fixture.invalid/v1",
+      inference: { chat: false },
     });
-    if (custom) {
-      expect(rows[0]!.inference).not.toHaveProperty("decision");
-    }
+    expect(rows[0]!.inference).not.toHaveProperty("decision");
   });
 });

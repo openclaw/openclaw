@@ -1,8 +1,36 @@
 import { describe, expect, it, vi } from "vitest";
+import { createEmptyPluginRegistry } from "../../plugins/registry-empty.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { listModels } from "./models-list.test-support.js";
 
 describe("models.list provider presentation", () => {
+  it("names a bundled provider from its manifest and leaves an unnamed operator provider to the client", async () => {
+    await withOpenClawTestState({ prefix: "models-presentation-", scenario: "empty" }, async () => {
+      const respond = await listModels({
+        view: "all",
+        loadGatewayModelCatalog: vi.fn(async () => [
+          { id: "routed-model", name: "Routed model", provider: "openrouter" },
+          { id: "local-model", name: "Local model", provider: "workstation" },
+        ]),
+        runtimeConfig: {
+          models: {
+            providers: {
+              workstation: { baseUrl: "https://models.example.com/v1", auth: "none", models: [] },
+            },
+          },
+        },
+      });
+      const payload = respond.mock.calls[0]?.[1];
+      expect(payload).toMatchObject({
+        models: [
+          { provider: "openrouter", providerName: "OpenRouter" },
+          { provider: "workstation" },
+        ],
+      });
+      expect(payload?.models[1]).not.toHaveProperty("providerName");
+    });
+  });
+
   it("publishes authored mixed-case provider presentation without changing identity or leaking sources", async () => {
     await withOpenClawTestState({ prefix: "models-presentation-", scenario: "empty" }, async () => {
       const loadGatewayModelCatalog = vi.fn(async () => [
@@ -12,6 +40,7 @@ describe("models.list provider presentation", () => {
         ["Workstation", { source: "file", path: "/private/icons/workstation.png" }],
         ["Studio", { source: "url", url: "https://images.example.com/studio.png" }],
         ["Studio server", { source: "builtin", name: "server" }],
+        ["workstation", { source: "builtin", name: "server" }],
       ] as const) {
         const respond = await listModels({
           view: "all",
@@ -90,6 +119,42 @@ describe("models.list provider presentation", () => {
         expect(filtered.mock.calls[0]?.[0]).toBe(true);
         expect(filtered.mock.calls[0]?.[1]).not.toHaveProperty("providerPresentations");
       }
+    });
+  });
+
+  it("names a plugin provider with its declared label unless the user named it", async () => {
+    await withOpenClawTestState({ prefix: "models-presentation-", scenario: "empty" }, async () => {
+      const pluginRegistry = createEmptyPluginRegistry();
+      pluginRegistry.providers.push({
+        pluginId: "acme",
+        source: "/tmp/acme/index.js",
+        provider: { id: "acme", label: "Acme Cloud Plan", auth: [] },
+      });
+      const loadGatewayModelCatalog = vi.fn(async () => [
+        { id: "acme-large", name: "Acme Large", provider: "acme" },
+      ]);
+
+      const declared = await listModels({ view: "all", loadGatewayModelCatalog, pluginRegistry });
+      expect(declared.mock.calls[0]?.[1]).toMatchObject({
+        models: [{ provider: "acme", providerName: "Acme Cloud Plan" }],
+        providerPresentations: { acme: { providerName: "Acme Cloud Plan" } },
+      });
+
+      const named = await listModels({
+        view: "all",
+        loadGatewayModelCatalog,
+        pluginRegistry,
+        runtimeConfig: {
+          models: {
+            providers: {
+              acme: { baseUrl: "https://acme.example.test/v1", models: [], name: "My Acme" },
+            },
+          },
+        },
+      });
+      expect(named.mock.calls[0]?.[1]).toMatchObject({
+        providerPresentations: { acme: { providerName: "My Acme" } },
+      });
     });
   });
 });

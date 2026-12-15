@@ -1,7 +1,6 @@
 import type { SandboxFsBridge } from "./fs-bridge.types.js";
 import type { SandboxContext } from "./types.js";
 
-/** Managed workspaces prepare in place; an unbound local Docker or Podman sandbox adopts one. */
 export function canPrepareGitHubPullRequest(
   sandbox: SandboxContext | null | undefined,
 ): sandbox is SandboxContext {

@@ -22,8 +22,6 @@ describe("nvidia onboard", () => {
     expect(provider.baseUrl).toBe("https://integrate.api.nvidia.com/v1");
     expect(provider.api).toBe("openai-completions");
     expect(provider.models.map((model) => model.id)).toEqual(SELECTABLE_MODEL_IDS);
-    // Config stores the canonical form; the picker label shows the literal
-    // form via preserveLiteralProviderPrefix.
     expectProviderOnboardPrimaryModel({
       applyConfig: applyNvidiaConfig,
       modelRef: "nvidia/nemotron-3-ultra-550b-a55b",

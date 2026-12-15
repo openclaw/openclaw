@@ -1,10 +1,11 @@
-import type { WAMessage } from "baileys";
+import { normalizeMessageContent, proto, type WAMessage } from "baileys";
 import { createChannelPairingChallengeIssuer } from "openclaw/plugin-sdk/channel-pairing";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { upsertChannelPairingRequest } from "openclaw/plugin-sdk/conversation-runtime";
 import { createDedupeCache } from "openclaw/plugin-sdk/dedupe-runtime";
 import { warnMissingProviderGroupPolicyFallbackOnce } from "openclaw/plugin-sdk/runtime-group-policy";
 import { logWhatsAppVerbose, whatsappInboundLog } from "../auto-reply/loggers.js";
+import { resolveComparableIdentity } from "../identity.js";
 import { resolveWhatsAppInboundPolicy, resolveWhatsAppIngressAccess } from "../inbound-policy.js";
 import { buildWhatsAppInboundAdmission } from "./admission.js";
 import { isRecentOutboundMessage } from "./dedupe.js";
@@ -31,8 +32,6 @@ export function createWhatsAppInboundMessageNormalizer(options: {
   const { socketSession, groupMetadata } = options;
   const denialLogs = createDedupeCache({ ttlMs: 60_000, maxSize: 32 });
   const logAccessDenial = (reasonCode: string) => {
-    // Key only by bounded policy reasons; repeated denials must not refresh the
-    // window indefinitely or retain sender identifiers and message content.
     if (denialLogs.peek(reasonCode)) {
       return;
     }
@@ -66,22 +65,33 @@ export function createWhatsAppInboundMessageNormalizer(options: {
     }
 
     const group = isJidGroup(remoteJid) === true;
-    // Gateway-originated echoes must never become new inbound work, including
-    // self-chat replies that return on the same upsert stream.
     if (shouldSkipRecentOutboundEcho(msg)) {
       return null;
     }
-    // Receipts, presence, and protocol messages share the upsert stream. Gate
-    // access control on actual user content to avoid unsolicited pairing replies.
+    let revision: { id: string; message: proto.IMessage | null } | undefined;
     if (!hasInboundUserContent(msg.message ?? undefined)) {
-      return null;
+      const protocol = normalizeMessageContent(msg.message ?? undefined)?.protocolMessage;
+      if (!protocol?.key?.id) {
+        return null;
+      }
+      const type = proto.Message.ProtocolMessage.fromObject({ type: protocol.type }).type;
+      if (type === proto.Message.ProtocolMessage.Type.REVOKE) {
+        revision = { id: protocol.key.id, message: null };
+      } else if (
+        type === proto.Message.ProtocolMessage.Type.MESSAGE_EDIT &&
+        protocol.editedMessage &&
+        hasInboundUserContent(protocol.editedMessage)
+      ) {
+        revision = { id: protocol.key.id, message: protocol.editedMessage };
+      } else {
+        return null;
+      }
     }
 
     const participantJid = msg.key?.participant ?? undefined;
     const from = group ? remoteJid : await socketSession.resolveInboundJid(remoteJid);
     if (!from) {
       if (remoteJid.endsWith("@lid") || remoteJid.endsWith("@hosted.lid")) {
-        // Missing LID mappings must retry instead of completing the durable claim.
         throw new Error("WhatsApp inbound LID identity unavailable");
       }
       return null;
@@ -122,19 +132,30 @@ export function createWhatsAppInboundMessageNormalizer(options: {
       log: (message) => logWhatsAppVerbose(options.verbose, message),
     });
     const conversationId = group ? remoteJid : from;
-    const accessSenderId = group ? senderE164 : from;
+    const accessSenderId = group
+      ? (senderE164 ?? resolveComparableIdentity({ jid: participantJid }, undefined, false).lid)
+      : from;
     const admissionSenderId = group ? (senderE164 ?? participantJid ?? from) : from;
     const resolveChannelIngress = async (
       contextBinding?: import("openclaw/plugin-sdk/channel-ingress-runtime").ChannelIngressContextBinding,
-    ) =>
-      await resolveWhatsAppIngressAccess({
-        cfg,
-        policy,
+    ) => {
+      const admissionCfg = contextBinding ? (options.loadConfig?.() ?? options.cfg) : cfg;
+      const admissionPolicy = contextBinding
+        ? resolveWhatsAppInboundPolicy({
+            cfg: admissionCfg,
+            accountId: options.accountId,
+            selfE164,
+          })
+        : policy;
+      return await resolveWhatsAppIngressAccess({
+        cfg: admissionCfg,
+        policy: admissionPolicy,
         isGroup: group,
         conversationId,
         senderId: accessSenderId,
         contextBinding,
       });
+    };
     const ingressAccess = await resolveChannelIngress();
     const { senderAccess } = ingressAccess;
     if (group && senderAccess.decision !== "allow") {
@@ -155,6 +176,9 @@ export function createWhatsAppInboundMessageNormalizer(options: {
         return null;
       }
       if (senderAccess.decision === "pairing" && !policy.isSamePhone(from)) {
+        if (revision) {
+          return null;
+        }
         const candidate = from;
         if (suppressPairingReply) {
           logWhatsAppVerbose(
@@ -215,6 +239,7 @@ export function createWhatsAppInboundMessageNormalizer(options: {
     };
 
     return {
+      revision,
       id,
       remoteJid,
       group,

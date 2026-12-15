@@ -1,4 +1,3 @@
-// Load the real Gateway/model owners outside the behavioral deadline.
 import "../agents/prepared-model-runtime.js";
 import "./server-start.js";
 import { randomUUID, X509Certificate } from "node:crypto";
@@ -223,7 +222,6 @@ it(
           ...extra,
         });
 
-      // The same initiating source is cancellable after operator admission, before dispatch.
       const prepared = createDeferred();
       const originalPrepare = sendPreparation.prepareChatSendAcpMetadata;
       prepareSend = vi
@@ -262,7 +260,6 @@ it(
           "Run settled before provider",
         ),
       );
-      // Bob can write this shared conversation, but its assigned owner is not the initiator.
       expect(await stop(bob, "missing-run")).toMatchObject({ aborted: false });
       await expect(stop(bob, active.runId)).rejects.toMatchObject({
         code: "INVALID_REQUEST",
@@ -342,8 +339,6 @@ it(
           "Foreign run settled before provider",
         ),
       );
-      // Capture real dispatch custody; the fixture models only the external child effect.
-      // Retired Bob custody also exercises a foreign native owner in this same writable chat.
       const nativeRunIds = [sessionRun.runId, foreignRun.runId, bobQueued.runId];
       const children = nativeRunIds.map((runId) => {
         const requestCustody = expectDefined(custody.get(runId), "native request custody");
@@ -381,7 +376,6 @@ it(
         await reconnected.request("sessions.abort", { key: sessionKey, clearQueued: true }),
       ).toMatchObject({ status: "aborted" });
       expect(await wait(terminal(sessionRun.runId))).toBe("aborted");
-      // Stop acknowledges cancellation before raw source cleanup removes its foreign-owner fence.
       await wait(sessionSource.input.settlement.promise);
       expect(children[0]?.cancel).toHaveBeenCalledOnce();
       expect(children[1]?.cancel).not.toHaveBeenCalled();
@@ -403,7 +397,6 @@ it(
         pendingInputs: { queuedCount: 0 },
       });
 
-      // Revoke the Stop request's current role while real metadata preparation awaits.
       const revokeHold = holdNext();
       const revokeRun = await send(second);
       await wait(
@@ -436,12 +429,32 @@ it(
       releaseAbort.resolve();
       await expect(denied).rejects.toThrow("gateway closed (4001): gateway policy changed");
       expect(await wait(terminal(revokeRun.runId))).toBe("aborted");
-      const revocationEffects = cancellation.mock.calls
-        .filter(([, params]) => params.runId === revokeRun.runId)
-        .map(([, params]) => params.diagnosticReason);
-      expect(revocationEffects.length).toBeGreaterThan(0);
-      // Automatic revocation cleanup owns this effect; the denied Stop never reaches it.
-      expect(revocationEffects.every((reason) => reason === "authority-revoked")).toBe(true);
+      expect(
+        cancellation.mock.calls.filter(([, params]) => params.runId === revokeRun.runId),
+      ).toHaveLength(1);
+      prepareAbort.mockRestore();
+      prepareAbort = undefined;
+
+      setUserProfileRole(aliceId, "writer");
+      const restored = await connect("alice", identity("restored"));
+      const keptHold = holdNext();
+      const keptRun = await send(restored);
+      await wait(
+        awaitGateBeforeSettlement(
+          keptHold.entered.promise,
+          terminal(keptRun.runId),
+          "Kept run settled before provider",
+        ),
+      );
+      setUserProfileRole(aliceId, "none");
+      await expect(stop(restored, keptRun.runId)).rejects.toThrow(
+        "gateway closed (4001): gateway policy changed",
+      );
+      keptHold.release.resolve();
+      expect(await wait(terminal(keptRun.runId))).toBe("final");
+      expect(
+        cancellation.mock.calls.filter(([, params]) => params.runId === keptRun.runId),
+      ).toHaveLength(0);
       expect(errors).toEqual([]);
     } finally {
       releasePreparation.resolve();

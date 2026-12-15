@@ -1,0 +1,147 @@
+import type { InternalSessionEntry } from "./types.js";
+
+type RestartResumeMarker = NonNullable<InternalSessionEntry["resumeAfterRestart"]>;
+
+export function restartResumeMarkerMatchesRun(
+  marker: RestartResumeMarker,
+  runId: string | undefined,
+): boolean {
+  return marker.sourceRunId === undefined || marker.sourceRunId === runId;
+}
+
+export function hasAdmittedRestartSource(
+  marker: RestartResumeMarker | undefined,
+  runId: string | undefined,
+) {
+  return Boolean(runId && marker?.admittedSource && marker.sourceRunId === runId);
+}
+
+export function isCompletedRequesterSettleTurn(
+  entry: Pick<
+    InternalSessionEntry,
+    "status" | "lifecycleRunId" | "lastRunId" | "activeWriterRunId"
+  >,
+): boolean {
+  return (
+    entry.status === "done" &&
+    !entry.lifecycleRunId &&
+    entry.lastRunId?.startsWith("announce:requester-settle:") === true &&
+    (!entry.activeWriterRunId || entry.activeWriterRunId === entry.lastRunId)
+  );
+}
+
+export function restartResumeSelectionOwnsRetainedRun(
+  selection: { liveChild?: boolean; sourceRunId?: string },
+  retainedRequesterRunId: string | undefined,
+): boolean {
+  return (
+    selection.liveChild === true &&
+    selection.sourceRunId !== undefined &&
+    selection.sourceRunId === retainedRequesterRunId
+  );
+}
+
+export type PendingSessionShellCalls = {
+  runId: string;
+  calls: ({ key: string } & (
+    | { callId: string; callIdDigest?: never }
+    | { callId?: never; callIdDigest: string }
+  ))[];
+  notice?: {
+    channel: string;
+    to: string;
+    accountId?: string;
+    threadId?: string | number;
+    replyToId?: string;
+    operatorSource?: RestartResumeMarker["operatorSource"];
+  };
+};
+
+const GATEWAY_RESTART_RESUME_SCOPE_ENV = "OPENCLAW_GATEWAY_RESTART_RESUME_SCOPE";
+
+export function resolveRestartResumeScope(
+  env: NodeJS.ProcessEnv = process.env,
+): string | undefined {
+  return env[GATEWAY_RESTART_RESUME_SCOPE_ENV]?.trim() || undefined;
+}
+
+export function createRestartResumeMarker(
+  marker: Omit<RestartResumeMarker, "scope">,
+  scope = resolveRestartResumeScope(),
+): RestartResumeMarker {
+  return scope ? { ...marker, scope } : { ...marker };
+}
+
+export function createLiveRestartResumeMarker(
+  entry: Pick<
+    InternalSessionEntry,
+    "lifecycleRunId" | "lifecycleRestartScope" | "resumeAfterRestart"
+  >,
+  { sourceRunId: liveRunId, ...marker }: Omit<RestartResumeMarker, "scope">,
+): RestartResumeMarker {
+  const scope = resolveRestartResumeScope();
+  const previous =
+    !isRestartResumeEntryOutOfScope(entry, scope) &&
+    (!entry.lifecycleRunId || entry.resumeAfterRestart?.sourceRunId === entry.lifecycleRunId)
+      ? entry.resumeAfterRestart
+      : undefined;
+  let sourceRunId = liveRunId;
+  if (!entry.lifecycleRunId && !isRestartResumeEntryOutOfScope(entry, scope)) {
+    sourceRunId = entry.resumeAfterRestart?.sourceRunId;
+  } else if (sourceRunId !== entry.lifecycleRunId) {
+    sourceRunId = undefined;
+  }
+  const exact = sourceRunId && previous?.sourceRunId === sourceRunId ? previous : undefined;
+  const captured = exact?.admittedSource ?? exact?.operatorSource;
+
+  return createRestartResumeMarker(
+    {
+      ...marker,
+      ...(exact?.memoryImport && { memoryImport: exact.memoryImport }),
+      ...(sourceRunId ? { sourceRunId } : {}),
+      directChat:
+        marker.directChat ??
+        (sourceRunId && previous?.sourceRunId === sourceRunId ? previous.directChat : undefined),
+      operatorSource:
+        (exact?.memoryImport || exact?.admittedSource ? captured : undefined) ??
+        (marker.operatorSource?.kind === "unavailable" && sourceRunId === liveRunId && exact
+          ? (captured ?? marker.operatorSource)
+          : (marker.operatorSource ?? previous?.operatorSource)),
+    },
+    scope,
+  );
+}
+
+export function isRestartResumeEntryOutOfScope(
+  entry: Pick<InternalSessionEntry, "resumeAfterRestart" | "lifecycleRestartScope">,
+  scope = resolveRestartResumeScope(),
+): boolean {
+  return (
+    (entry.resumeAfterRestart ? entry.resumeAfterRestart.scope : entry.lifecycleRestartScope) !==
+    scope
+  );
+}
+
+export function selectPendingRestartShellCalls(
+  entry: InternalSessionEntry,
+  marker: RestartResumeMarker,
+) {
+  return !marker.admittedSource &&
+    marker.sourceRunId &&
+    marker.sourceRunId === entry.pendingShellCalls?.runId
+    ? entry.pendingShellCalls
+    : undefined;
+}
+
+export function selectRestartResumeOperatorSource(
+  entry: InternalSessionEntry,
+  marker: RestartResumeMarker,
+): NonNullable<RestartResumeMarker["operatorSource"]> {
+  return (
+    marker.operatorSource ??
+    selectPendingRestartShellCalls(entry, marker)?.notice?.operatorSource ?? {
+      kind: "unavailable",
+      reason: "no-source",
+    }
+  );
+}

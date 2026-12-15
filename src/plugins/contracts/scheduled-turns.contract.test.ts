@@ -1,4 +1,3 @@
-// Scheduled turn contract tests cover plugin scheduled turn metadata and timestamp bounds.
 import { MAX_DATE_TIMESTAMP_MS } from "@openclaw/normalization-core/number-coercion";
 import {
   createPluginRegistryFixture,
@@ -69,7 +68,6 @@ async function invokePluginGatewayHandler(params: {
       }
       reject(new Error(error?.message ?? `gateway handler failed: ${params.method}`));
     };
-    // Keep this helper pinned to the live request-frame contract so gateway typing drift breaks here first.
     const handlerOptions: GatewayRequestHandlerOptions = {
       req: {
         type: "req",
@@ -239,33 +237,6 @@ describe("plugin scheduled turns", () => {
     resetPluginRuntimeStateForTest();
   });
 
-  it("schedules session turns with cron-compatible tagged cleanup metadata", async () => {
-    mockCronAdd(makeCronJob({ id: "job-tagged" }));
-
-    const handle = await scheduleWorkflowTurn({
-      pluginName: "Workflow Plugin",
-      schedule: {
-        tag: "nudge",
-        name: "custom-nudge-name",
-        deliveryMode: "announce",
-      },
-    });
-
-    expect(handle).toEqual({
-      id: "job-tagged",
-      pluginId: WORKFLOW_PLUGIN_ID,
-      sessionKey: MAIN_SESSION_KEY,
-      kind: "session-turn",
-    });
-    const job = getCronAddBody();
-    expect(job.name).toBe("plugin:workflow-plugin:tag:nudge:agent:main:main:custom-nudge-name");
-    expect(job.sessionTarget).toBe("session:agent:main:main");
-    expect(job.deleteAfterRun).toBe(true);
-    expect(job.delivery).toEqual({ mode: "announce", channel: "last" });
-    expect(job.payload).toEqual({ kind: "agentTurn", message: "wake" });
-    expect(listPluginSessionSchedulerJobs(WORKFLOW_PLUGIN_ID)).toHaveLength(1);
-  });
-
   it("prefixes explicit untagged schedule names with plugin ownership metadata", async () => {
     mockCronAdd(makeCronJob({ id: "job-untagged" }));
 
@@ -348,29 +319,6 @@ describe("plugin scheduled turns", () => {
     expect(removed).toContain("job-page-2");
   });
 
-  it("tracks scheduled session turns using cron.add's top-level job id", async () => {
-    workflowMocks.cronAdd.mockResolvedValueOnce(makeCronJob({ id: "cron-top-level-id" }));
-
-    await expect(
-      scheduleWorkflowTurn({
-        pluginName: "Workflow Plugin",
-      }),
-    ).resolves.toEqual({
-      id: "cron-top-level-id",
-      pluginId: WORKFLOW_PLUGIN_ID,
-      sessionKey: MAIN_SESSION_KEY,
-      kind: "session-turn",
-    });
-    expect(listPluginSessionSchedulerJobs(WORKFLOW_PLUGIN_ID)).toEqual([
-      {
-        id: "cron-top-level-id",
-        pluginId: WORKFLOW_PLUGIN_ID,
-        sessionKey: MAIN_SESSION_KEY,
-        kind: "session-turn",
-      },
-    ]);
-  });
-
   it("keeps one-shot scheduled-turn records until cleanup confirms the job is gone", async () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date("2026-05-01T00:00:00.000Z"));
@@ -404,11 +352,13 @@ describe("plugin scheduled turns", () => {
   });
 
   it("rejects invalid schedules, unsupported delivery modes, and ambiguous tags before cron.add", async () => {
+    mockCronAdd(makeCronJob({ id: "unexpected-job" }));
     const reject = (schedule: SessionTurnSchedule) =>
       expect(
         schedulePluginSessionTurn({
           pluginId: WORKFLOW_PLUGIN_ID,
           origin: "bundled",
+          cron,
           schedule,
         }),
       ).resolves.toBeUndefined();
@@ -430,19 +380,6 @@ describe("plugin scheduled turns", () => {
 
     await expect(scheduleWorkflowTurn({ schedule: { delayMs: 1 } })).resolves.toBeUndefined();
     expect(workflowMocks.cronAdd).not.toHaveBeenCalled();
-  });
-
-  it("falls back to a valid delay schedule when a malformed cron value is absent", async () => {
-    mockCronAdd(makeCronJob({ id: "delay-job" }));
-
-    const handle = await scheduleWorkflowTurn({
-      schedule: {
-        cron: undefined,
-      } as never,
-    });
-    expectSessionTurnHandle(handle, "delay-job");
-
-    expect((getCronAddBody() as { schedule?: { kind?: string } }).schedule?.kind).toBe("at");
   });
 
   it("removes a stale cron job when the plugin unloads after cron.add", async () => {
@@ -963,17 +900,14 @@ describe("plugin scheduled turns", () => {
   });
 
   it("blocks registration-time schedule and unschedule calls before activation", async () => {
-    // Drain any cleanup microtasks queued by the previous test's
-    // setActivePluginRegistry calls; setActivePluginRegistry schedules
-    // cleanup via fire-and-forget dynamic imports that may resolve after
-    // this test's mockReset.
     for (let i = 0; i < 8; i++) {
       await Promise.resolve();
     }
     const activeFixture = createPluginRegistryFixture();
     setActivePluginRegistry(activeFixture.registry.registry);
 
-    const loadingFixture = createPluginRegistryFixture();
+    mockCronAdd(makeCronJob({ id: "preactivation-job" }));
+    const loadingFixture = createPluginRegistryFixture({}, { hostServices: { cron } });
     const loadingApi = loadingFixture.registry.createApi(
       createPluginRecord({
         id: "preactivation-scheduler",

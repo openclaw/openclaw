@@ -1,4 +1,3 @@
-// Isolated agent session identity tests cover stable session ids for cron runs.
 import "./isolated-agent.mocks.js";
 import fs from "node:fs/promises";
 import path from "node:path";
@@ -116,7 +115,10 @@ describe("runCronIsolatedAgentTurn session identity", () => {
       path.join(home, ".openclaw", "agents", "{agentId}", "sessions", "sessions.json"),
       {
         agents: {
-          defaults: { workspace: path.join(home, "default-workspace") },
+          defaults: {
+            model: "anthropic/claude-opus-4-6",
+            workspace: path.join(home, "default-workspace"),
+          },
           entries: { main: {}, [agentId]: { workspace: workspaceDir } },
         },
       },
@@ -271,8 +273,6 @@ describe("runCronIsolatedAgentTurn session identity", () => {
     }
 
     expect(res.status, res.error).toBe("ok");
-    // The child runs under its own run key, so it never joins a live parent turn,
-    // and takes the parent's board, memory and workspace.
     expect(seen).toEqual({
       sessionKey: expect.stringMatching(new RegExp(`^agent:main:cron:${job.id}:run:`)),
       workspaceDir: parentWorkspace,

@@ -112,7 +112,6 @@ describe.skipIf(process.platform === "win32")("native multi-invocation report ow
   beforeAll(async () => {
     receipts = await openFixtureReceiptChannel();
     cacheRoot = cacheLifetime.createTempDir("oc-report-cache-");
-    // Compilation is setup, outside each report invocation's settlement deadline.
     workers = createVitestWorkerRun(
       testRunnerFixtureEnv(),
       undefined,
@@ -599,7 +598,6 @@ describe.skipIf(process.platform === "win32")("native multi-invocation report ow
         expect(events.map((event) => event.name)).toEqual(["alpha/one"]);
         const capture = json(`${first.json}.capture.json`);
         expect(text(capture.root, "ready")).toBe(String(events[0].pid));
-        // The joined group may leave an unreaped Linux zombie, but no live worker.
         expect(isPidDefinitelyDead(events[0].pid)).toBe(true);
       } else if (mode === "batch-fail-fast") {
         const report = json(first.json);
@@ -717,8 +715,6 @@ describe.skipIf(process.platform === "win32")("native multi-invocation report ow
     "classifies native report admission: %s",
     ([, nativeArgs, kind], { expect }) => {
       const execution = parseVitestExecutionArgs(["run", ...nativeArgs], parseCLI);
-      // Native -- preserves the following literal; the project wrapper's
-      // consumption of its leading separator is covered by the executable case.
       expect(execution !== null).toBe(kind === "tests" || nativeArgs[0] === "--");
       if (execution) {
         expect(execution.filter).toEqual([]);
@@ -726,8 +722,6 @@ describe.skipIf(process.platform === "win32")("native multi-invocation report ow
     },
   );
 
-  // Keep real child/report proof for each distinct outcome and entry-point rule;
-  // aliases and boolean precedence share the admission contract above.
   reportTest.for([
     ...nativeControlCases
       .filter((entry) => entry[3])

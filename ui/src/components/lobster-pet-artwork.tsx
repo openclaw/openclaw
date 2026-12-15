@@ -40,7 +40,6 @@ const GLITCH_GHOSTS = staticSprite(`
 </g>
 `);
 
-// Direct claw paths inherit the existing size transform as well as wave/snip.
 const MICROPHONE = staticSprite(`
 <path class="lob-microphone" d="M106 32 L112 34 L106 56 Q105 58 103 57 Q101 56 102 54 Z" fill="#343747"></path>
 <path class="lob-microphone" d="M103 27 A7 7 0 1 1 117 27 A7 7 0 1 1 103 27 Z" fill="#666a80"></path>
@@ -81,10 +80,7 @@ const PALETTE_RIGHT_CLAW_PROPS: Partial<Record<LobsterPetPaletteId, () => JSX.El
 `),
 };
 
-// Every registered pattern suppresses freckles. Null entries use geometry or CSS instead of an overlay.
 const PALETTE_PATTERNS: Partial<Record<LobsterPetPaletteId, (() => JSX.Element) | null>> = {
-  // Lumen photophores: dotted running lights along the shell. The glow (and
-  // its dark-theme-only intensity) lives in lobster-pet.css.
   lumen: staticSprite(`
 <g class="lob-lumen" fill="#7ef5dd">
   <circle cx="36" cy="54" r="2.4"></circle>
@@ -152,8 +148,6 @@ const PALETTE_PATTERNS: Partial<Record<LobsterPetPaletteId, (() => JSX.Element) 
   <path d="M16 100 H104" stroke-width="1" stroke-dasharray="2 3" opacity="0.7"></path>
 </g>
 `),
-  // Laurel and imperial sash belong to the shell, not the random wardrobe.
-  // The sash's lower edge follows the shell contour; its highlight stays inset.
   clawnstantine: staticSprite(`
 <g class="lob-clawnstantine">
   <path d="M18 48 Q60 62 102 48 L104 52 C104 72 90 90 76 95 Q60 98 44 95 C30 90 16 72 16 52 Z" fill="#4e296e"></path>
@@ -169,7 +163,6 @@ const PALETTE_PATTERNS: Partial<Record<LobsterPetPaletteId, (() => JSX.Element) 
   </g>
 </g>
 `),
-  // Face paint rides the shell; the shared renderer draws the eyes above it.
   clawiestardust: staticSprite(`
 <g class="lob-clawiestardust">
   <path d="M72 14 L57 49 L70 43 L51 89 L85 38 L72 44 L83 18 Z" fill="#4dc8eb" transform="translate(2.5 0)"></path>
@@ -243,8 +236,6 @@ const PALETTE_PATTERNS: Partial<Record<LobsterPetPaletteId, (() => JSX.Element) 
   <circle cx="60" cy="91" r="1.8" fill="#bc955c"></circle>
 </g>
 `),
-  // Suit trim, belt and beard sit on the red shell; the hat covers the
-  // antennae and flops away from the candy-cane claw. Belt ends meet the outline.
   santaclaws: staticSprite(`
 <g class="lob-santaclaws">
   <path d="M56 82 L64 82 L64 96.6 Q60 97.3 56 96.6 Z" fill="#f6f1e8"></path>
@@ -265,8 +256,6 @@ const PALETTE_PATTERNS: Partial<Record<LobsterPetPaletteId, (() => JSX.Element) 
   <circle cx="16" cy="25.5" r="5" fill="#f6f1e8"></circle>
 </g>
 `),
-  // Toque and buffalo-check flannel belong to the shell; the antennae poke
-  // out under the toque. Plaid bands are pre-clipped to the shirt outline.
   clawnadian: staticSprite(`
 <g class="lob-clawnadian">
   <path d="M18 48 L44 47 L60 60 L76 47 L102 48 L104 52 C104 72 90 90 76 95 Q60 98 44 95 C30 90 16 72 16 52 Z" fill="#c41f2b"></path>
@@ -291,8 +280,6 @@ const PALETTE_PATTERNS: Partial<Record<LobsterPetPaletteId, (() => JSX.Element) 
   <circle cx="60" cy="-1.5" r="5.5" fill="#f6f1e8"></circle>
 </g>
 `),
-  // Sombrero vueltiao and ruana belong to the shell; the antennae poke out
-  // under the brim. Ruana bands are pre-clipped to the open front panels.
   clawlombian: staticSprite(`
 <g class="lob-clawlombian">
   <path d="M18 48 L20.5 47.5 L23 47 L25.5 46.5 L27.9 46.1 L30.4 45.8 L32.9 45.5 L35.3 45.2 L37.8 45 L40.2 44.8 L42.6 44.7 L45 44.6 L47.4 44.6 L49.8 44.6 L52.2 44.7 L54.6 44.8 L57 45 L55.6 73 L21.1 73 L20.1 70.9 L19.2 68.7 L18.4 66.5 L17.7 64.1 L17.1 61.8 L16.6 59.4 L16.3 57 L16.1 54.5 L16 52 Z M104 52 L103.9 54.5 L103.7 57 L103.4 59.4 L102.9 61.8 L102.3 64.1 L101.6 66.5 L100.8 68.7 L99.9 70.9 L98.9 73 L64.4 73 L63 45 L65.4 44.8 L67.8 44.7 L70.2 44.6 L72.6 44.6 L75 44.6 L77.4 44.7 L79.8 44.8 L82.2 45 L84.7 45.2 L87.1 45.5 L89.6 45.8 L92.1 46.1 L94.5 46.5 L97 47 L99.5 47.5 L102 48 Z" fill="#fcd116"></path>
@@ -570,21 +557,14 @@ export function LobsterSvg(props: LobsterSvgProps) {
         {props.look.accessory === "none" || props.shell || isFlatpack()
           ? null
           : ACCESSORY_SPRITES[props.look.accessory]()}
-        {
-          // Oversized claws and signature props already occupy the carrying shoulder.
-          props.bindle && !hasRetroGeometry() && !isFlatpack() && !clawProp() ? BINDLE() : null
-        }
-        {
-          // The foil hat is palette identity; Mulder declines the navy-issued
-          // sailor cap rather than stacking two hats on lobster days.
-          props.sailorCap &&
-          !props.shell &&
-          !isFlatpack() &&
-          !HEADWEAR.has(props.look.accessory) &&
-          props.look.palette.id !== "tinfoil"
-            ? SAILOR_CAP()
-            : null
-        }
+        {props.bindle && !hasRetroGeometry() && !isFlatpack() && !clawProp() ? BINDLE() : null}
+        {props.sailorCap &&
+        !props.shell &&
+        !isFlatpack() &&
+        !HEADWEAR.has(props.look.accessory) &&
+        props.look.palette.id !== "tinfoil"
+          ? SAILOR_CAP()
+          : null}
         {props.reading ? ReadingBook() : null}
       </g>
     </svg>

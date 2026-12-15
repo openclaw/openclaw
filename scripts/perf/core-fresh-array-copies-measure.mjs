@@ -1,7 +1,3 @@
-// Owner microbenchmark, not a whole-Gateway stress test. Exact source from both roots.
-// Usage: node --expose-gc scripts/perf/core-fresh-array-copies-measure.mjs BASE_ROOT CAND_ROOT
-// Five alternating AB/BA passes; CPU is untraced, allocation is a separate sampled pass.
-// 5,000 calls per arm/pass (500 for 10k identities); immutable synthetic inputs, 40 providers.
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -30,7 +26,6 @@ async function load(root) {
   );
   const marker = "export function resolveProviderChannelLoginChoice(";
   assert.equal(source.choices.split(marker).length, 2, "login owner boundary changed");
-  // The measured login-list owner only needs the exact comparator, not manifest discovery.
   const choices = source.choices
     .slice(0, source.choices.indexOf(marker))
     .replace(/^import[\s\S]*?;\n/gm, "");

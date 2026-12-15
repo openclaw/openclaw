@@ -1,4 +1,3 @@
-/** Shared mocked ACP connection and Gateway client helpers for translator tests. */
 import type {
   AgentContext,
   RequestPermissionRequest,
@@ -22,7 +21,6 @@ type TestAcpGatewayAgentOptions = AcpServerOptions & {
   sessionStore?: AcpSessionStore;
 };
 
-/** Creates a mocked ACP connection with exposed permission and update spies. */
 export function createAcpConnection(
   params: {
     requestPermission?: Mock;
@@ -32,7 +30,6 @@ export function createAcpConnection(
     params.requestPermission ?? vi.fn(async () => ({ outcome: { outcome: "cancelled" } }));
   const sessionUpdate = vi.fn<(params: SessionNotification) => Promise<void>>(async () => {});
   return {
-    // Route the SDK's method-keyed peer calls to per-method spies.
     notify: async (method: string, notification: SessionNotification) => {
       if (method !== "session/update") {
         throw new Error(`unexpected ACP notification: ${method}`);
@@ -50,7 +47,6 @@ export function createAcpConnection(
   } as unknown as TestAcpConnection;
 }
 
-/** Creates a mocked Gateway client for translator tests. */
 export function createAcpGateway(
   request: GatewayClient["request"] = vi.fn(async () => ({ ok: true })) as GatewayClient["request"],
 ): GatewayClient {
@@ -59,7 +55,6 @@ export function createAcpGateway(
   } as unknown as GatewayClient;
 }
 
-/** Creates an ACP translator with an explicit test-owned SQLite event ledger. */
 export function createAcpGatewayAgent(
   connection: AgentContext,
   gateway: GatewayClient,

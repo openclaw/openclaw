@@ -20,20 +20,16 @@ export type SessionStoreEntrySummary = {
   entry: SessionEntry;
 };
 
-/** Loads the complete public entry through the selected asynchronous read owner. */
 export async function getSessionEntryAsync(
   params: SessionStoreReadParams,
 ): Promise<SessionEntry | undefined> {
   const entry = await readSessionEntryReadOnlyInWorker(toSessionAccessScope(params));
-  // The public read owns its mutable result; internal actor readers borrow committed facts.
   return entry ? structuredClone(projectPluginSessionEntry(entry)) : undefined;
 }
 
-/** Looks up a visible current session ID in one selected store. */
 export async function getSessionEntryByIdAsync(
   params: Omit<SessionStoreReadParams, "sessionKey"> & {
     sessionId: string;
-    /** Newest normalized-ID match; omitted preserves exact-ID-first listing order. */
     orderBy?: "updatedAt";
   },
 ): Promise<SessionStoreEntrySummary | undefined> {
@@ -48,7 +44,6 @@ export async function getSessionEntryByIdAsync(
 }
 
 export function toSessionAccessScope(params: SessionStoreReadParams): SessionAccessScope {
-  // Keep plugin-facing options separate from internal accessor-only controls.
   return {
     sessionKey: params.sessionKey,
     ...(params.agentId !== undefined ? { agentId: params.agentId } : {}),
@@ -65,7 +60,6 @@ export function projectPluginSessionEntry(entry: InternalSessionEntry): SessionE
   return projectPublicSessionEntry(entry);
 }
 
-// Public results own their containers; immutable prompt strings can remain shared.
 export function copyMutableSessionEntry<T extends InternalSessionEntry | null>(entry: T): T {
   if (!entry) {
     return entry;

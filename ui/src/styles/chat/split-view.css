@@ -20,8 +20,6 @@
   display: none;
 }
 
-/* Only the displayed pane owns the shade: cached Incognito chats must not tint
-   the regular chat that replaces them. Pending creation uses the same host. */
 .chat-pane-cache__pane--visible:has(.agent-chat__input[data-incognito="true"]) {
   --chat-header-tint: var(--text-strong);
   --chat-header-tint-strength: 7%;
@@ -36,7 +34,6 @@ openclaw-pending-session-create .chat-pane__header:not(.chat-pane__header--mobil
   background: transparent;
 }
 
-/* Dark mode deepens the canvas rather than adding a glow. */
 :root[data-theme-mode="dark"]
   .chat-pane-cache__pane--visible:has(.agent-chat__input[data-incognito="true"]) {
   --chat-header-tint: black;
@@ -65,7 +62,6 @@ openclaw-pending-session-create .chat-pane__header:not(.chat-pane__header--mobil
   color: var(--text);
 }
 
-/* Cached panes keep their mounted state without participating in rendering. */
 .chat-pane-cache__pane {
   opacity: 0;
   content-visibility: hidden;
@@ -84,6 +80,8 @@ openclaw-pending-session-create .chat-pane__header:not(.chat-pane__header--mobil
 
 .chat-split-view__drop-indicator {
   position: absolute;
+  top: 0;
+  left: 0;
   z-index: 20;
   pointer-events: none;
   border: 1px solid color-mix(in srgb, var(--accent) 65%, transparent);
@@ -117,8 +115,7 @@ openclaw-pending-session-create .chat-pane__header:not(.chat-pane__header--mobil
   .chat-split-view__drop-indicator {
     animation: chat-drop-indicator-in 0.12s ease;
     transition:
-      left 0.14s ease,
-      top 0.14s ease,
+      transform 0.14s ease,
       width 0.14s ease,
       height 0.14s ease,
       opacity 0.12s ease;
@@ -135,24 +132,17 @@ openclaw-pending-session-create .chat-pane__header:not(.chat-pane__header--mobil
   }
 }
 
-/* These groups become the two mobile identity rows. They stay transparent to
-   the desktop flex trail so its existing one-line geometry is unchanged. */
 .chat-pane__project-row,
 .chat-pane__session-trail {
   display: contents;
 }
 
-/* Renaming needs the row's spare width, which the trail must pass through:
-   without this the input is trapped inside a shrink-only container. */
 .chat-pane__crumbs:has(.chat-pane__session-title-input) {
   flex: 1 1 auto;
 }
 
 .chat-pane__session-title-button,
 .chat-pane__parent-session {
-  /* Hover padding is drawn outside the text box: the plain-span title (catalog
-     and rename-disabled panes) has none, and without the pull-back the same
-     title would start 5px further right the moment renaming is allowed. */
   padding: 3px 5px;
   margin-inline: -5px;
   border: 0;
@@ -187,8 +177,6 @@ openclaw-pending-session-create .chat-pane__header:not(.chat-pane__header--mobil
   color: var(--text);
 }
 
-/* Keep nested identity contextual rather than letting it become the header.
-   The two titles share at most half the container after separator spacing. */
 .chat-pane__crumbs:has(.chat-pane__parent-session) .chat-pane__parent-session,
 .chat-pane__crumbs:has(.chat-pane__parent-session) .chat-pane__session-title {
   max-width: min(18ch, calc((50cqw - 20px) / 2));
@@ -219,8 +207,6 @@ openclaw-pending-session-create .chat-pane__header:not(.chat-pane__header--mobil
   -webkit-user-select: text;
 }
 
-/* Where supported, the rename input hugs its text too, so the workspace chip
-   tracks the title while typing; elsewhere editing falls back to full width. */
 @supports (field-sizing: content) {
   .chat-pane__session-title-input {
     flex: 0 1 auto;
@@ -232,24 +218,11 @@ openclaw-pending-session-create .chat-pane__header:not(.chat-pane__header--mobil
 .chat-pane__workspace-chip svg {
   width: 14px;
   height: 14px;
-  /* Lucide outline icons: without this the paths render browser-default
-     black fill, which reads as a solid dark blob on the chip. */
   fill: none;
   stroke: currentColor;
   stroke-width: 1.5px;
   stroke-linecap: round;
   stroke-linejoin: round;
-}
-
-/* Project icons are arbitrary artwork, so they keep their own pixels: matched to
-   the glyph box, contained rather than stretched, and deliberately unstyled —
-   no shadow, plate, or filter. Accepted tradeoff: a favicon that is one flat
-   dark color on transparency loses contrast against a dark chip. Rescuing it
-   unconditionally would cost every normal full-color icon, so if it ever
-   matters in practice the escape hatch is a plate applied conditionally, not a
-   blanket effect here. */
-.chat-pane__workspace-chip .workspace-icon-fallback {
-  display: contents;
 }
 
 .chat-pane__workspace-menu,
@@ -375,7 +348,6 @@ openclaw-pending-session-create .chat-pane__header:not(.chat-pane__header--mobil
   line-height: 1.3;
 }
 
-/* Menu-item glyphs; header triggers keep the shared 18px .btn--icon svg. */
 .chat-pane__branch-active svg,
 .chat-pane__branch-more svg,
 .chat-pane__sharing-menu--desktop .chat-pane__sharing-trigger svg,
@@ -386,7 +358,6 @@ openclaw-pending-session-create .chat-pane__header:not(.chat-pane__header--mobil
   height: 16px;
 }
 
-/* Long histories scroll inside a short submenu instead of covering the pane. */
 .oc-menu-item--submenu[data-value="submenu:versions"] + .oc-menu {
   --oc-overlay-max-height: 360px;
 }
@@ -402,7 +373,6 @@ openclaw-pending-session-create .chat-pane__header:not(.chat-pane__header--mobil
   line-height: 18px;
 }
 
-/* Current is a readable selection, not an unavailable action. */
 .chat-pane__branch-item[data-active="true"] {
   margin-bottom: 4px;
   opacity: 1;
@@ -440,7 +410,6 @@ openclaw-pending-session-create .chat-pane__header:not(.chat-pane__header--mobil
   color: var(--accent);
 }
 
-/* Management remains deferred; this glyph does not introduce another action. */
 .chat-pane__branch-more {
   color: var(--muted);
 }
@@ -466,25 +435,14 @@ openclaw-pending-session-create .chat-pane__header:not(.chat-pane__header--mobil
   flex: 0 0 auto;
   min-width: 0;
   padding: 0;
-  /* With the title text-hugging, this claims the leftover width so the
-     action cluster stays pinned to the right edge (and doubles as the
-     native window-drag surface between chip and actions). */
   margin: 0 0 0 auto;
 }
 
-/* One box model for every action, whatever wraps it. A custom element defaults
-   to display:inline, so as a flex child it blockifies but keeps a text line
-   box, and the descender space under its button drags the glyph off the row
-   centerline: the session menu measured 29.8px tall and 0.9px low against the
-   28px buttons beside it. Keep this selector at single-class specificity so the
-   container queries below can still hide individual actions. */
 .chat-pane__actions > * {
   display: inline-flex;
   align-items: center;
 }
 
-/* The tooltip wrapper stays out of the box tree so the button it wraps remains
-   the flex item that the rule above measures. */
 .chat-pane__actions > openclaw-tooltip {
   display: contents;
 }
@@ -623,8 +581,6 @@ openclaw-pending-session-create .chat-pane__header:not(.chat-pane__header--mobil
   height: 15px;
 }
 
-/* The labelled actions stay available as split panes narrow; only secondary
-   identity and navigation details yield space to the session title. */
 @container (max-width: 800px) {
   .chat-pane__header.chat-pane__header--closable .chat-pane__nav-toggle,
   .chat-pane__header.chat-pane__header--closable .chat-pane__participants,
@@ -686,14 +642,12 @@ openclaw-pending-session-create .chat-pane__header:not(.chat-pane__header--mobil
   display: contents;
 }
 
-/* Desktop Sharing H/G; mobile bodies retain their own layout owner. */
 .chat-pane__sharing-menu--desktop > .btn.chat-pane__sharing-trigger {
   height: 28px;
   min-height: 28px;
   gap: 0;
   padding: 0 5px 0 7px;
   border-color: transparent;
-  /* Same shape and fills as the Details and Panels toggles beside it. */
   border-radius: calc(8px * var(--openclaw-corner-radius-scale));
   corner-shape: superellipse(1.5);
   background: transparent;
@@ -732,7 +686,6 @@ openclaw-pending-session-create .chat-pane__header:not(.chat-pane__header--mobil
   gap: 4px;
 }
 
-/* Size the disclosure glyph without attenuating its shared foreground again. */
 .chat-pane__sharing-menu--desktop .chat-pane__sharing-trigger svg.chat-pane__sharing-chevron {
   width: 14px;
   height: 14px;
@@ -873,7 +826,6 @@ openclaw-pending-session-create .chat-pane__header:not(.chat-pane__header--mobil
     color: var(--muted);
   }
 
-  /* The row owns switch semantics; the shared indicator draws it. */
   & .chat-pane__sharing-switch {
     display: inline-flex;
     justify-self: center;
@@ -885,7 +837,6 @@ openclaw-pending-session-create .chat-pane__header:not(.chat-pane__header--mobil
     transition: grid-template-rows 300ms ease-in-out;
   }
 
-  /* Keep the trailing inset outside the clip and preserve the controls' position. */
   & .chat-pane__sharing-public-toggle + .chat-pane__sharing-disclosure {
     margin-bottom: 5px;
   }
@@ -1019,12 +970,7 @@ openclaw-pending-session-create .chat-pane__header:not(.chat-pane__header--mobil
 }
 
 .chat-pane__sharing-permission .oc-menu-item__submenu-icon {
-  color: var(--muted);
-  transform: rotate(90deg);
-}
-
-.chat-pane__sharing-permission[aria-expanded="true"] .oc-menu-item__submenu-icon {
-  transform: rotate(-90deg);
+  display: none;
 }
 
 .chat-pane__sharing-menu--desktop .chat-pane__sharing-permission {

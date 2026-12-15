@@ -53,14 +53,14 @@ for await (const line of createInterface({ input: process.stdin })) {
   } else if (message.response.request_id === "prompt-2") {
     send({ type: "system", subtype: "current_ready" });
   } else {
-    result("current");
+    result("current", { usage: { output_tokens: 3 } });
     send({ type: "system", subtype: "task_started", task_id: "prior-agent",
       run_id: "prior-run-2", task_type: "local_agent", is_backgrounded: true });
     send({ type: "system", subtype: "background_tasks_changed",
       tasks: [{ task_id: "prior-agent", task_type: "local_agent", run_id: "prior-run-2" }] });
     send({ type: "system", subtype: "task_notification", task_id: "prior-agent",
       run_id: "prior-run-2", status: "completed" });
-    result("prior task", { origin: { kind: "task-notification", runId: "prior-run-2" } });
+    result("prior task", { origin: { kind: "task-notification", runId: "prior-run-2" }, usage: { output_tokens: 20 } });
     lifecycle("completed", injectedUuid);
     lifecycle("completed", rootUuid);
   }
@@ -94,6 +94,7 @@ for await (const line of createInterface({ input: process.stdin })) {
   expect(results).toHaveLength(2);
   expect(results[0]).toMatchObject({ openclaw_interim_result: true });
   expect(results[1]).not.toHaveProperty("openclaw_interim_result");
+  expect(results.map((record) => record.usage)).toEqual([undefined, { output_tokens: 3 }]);
   expect(resultDetail(records)).toMatchObject({ answer: "current" });
   expect(liveSession.current()?.isIdle()).toBe(true);
 });
@@ -101,8 +102,6 @@ for await (const line of createInterface({ input: process.stdin })) {
 it.each(["local_agent", "local_workflow"])(
   "holds a nested %s answer until its parent-lane result",
   async (childType) => {
-    // Claude Code non-interactive routing: a subagent's task notifies that subagent
-    // while it runs, and the parent stream only once it has ended.
     const fixture = String.raw`
 import { createInterface } from "node:readline";
 const send = (record) => process.stdout.write(JSON.stringify(record) + "\n");
@@ -174,7 +173,6 @@ for await (const line of createInterface({ input: process.stdin })) {
           continue;
         }
         const detail = JSON.parse(String(record.result)) as Record<string, unknown>;
-        // A wrongly held final answer leaves the iterator open; check each result as it arrives.
         expect(record.openclaw_interim_result).toBe(detail.answer === "final" ? undefined : true);
         answers.push(detail);
       }
@@ -190,8 +188,6 @@ for await (const line of createInterface({ input: process.stdin })) {
 );
 
 it("never lends a later warm turn to a descendant that outlived its foreground parent", async () => {
-  // Claude Code 2.1.310 reparents a nested background Agent when its foreground parent
-  // finishes; the main answer can arrive while that descendant still runs.
   const fixture = String.raw`
 import { createInterface } from "node:readline";
 const send = (record) => process.stdout.write(JSON.stringify(record) + "\n");
@@ -232,7 +228,6 @@ for await (const line of createInterface({ input: process.stdin })) {
   expect(first.answer).toBe("parent final");
   expect(liveSession.current()).toBeUndefined();
   firstDeadline.abort(new DOMException("First request deadline elapsed", "TimeoutError"));
-  // The next turn starts a fresh process; that process's descendant still runs, too.
   const next = resultDetail(await collect({ ...context, useResume: true }));
   expect(next).toMatchObject({ answer: "parent final" });
   expect(next.pid).not.toBe(first.pid);

@@ -133,7 +133,6 @@ export function assertSessionTranscriptHot(db: EngineConnection, sessionId: stri
   }
 }
 
-/** The cold marker and transcript rows must belong to the same native snapshot. */
 export function readHotSessionTranscriptSnapshot<T>(
   database: { db: EngineConnection },
   sessionId: string,

@@ -12,14 +12,24 @@ import {
 import { settlePluginNativeAdmissions } from "../plugins/plugin-native-admission-state.js";
 import { groupPluginRecords as groupRecords } from "../plugins/record-groups.js";
 import { createDeferredCore } from "../shared/deferred.js";
+import { readAgentDatabaseAdmissionRefusal } from "../state/agent-database-admission.js";
+import { prepareOpenClawAgentDatabaseExecution } from "../state/openclaw-agent-execution.js";
 import { runTasksWithConcurrency } from "../utils/run-with-concurrency.js";
-import { collectConfiguredAgentHarnessRuntimes } from "./harness-runtimes.js";
 import {
-  createFullModelCatalogAccess,
+  resolveAuthProfileDatabaseOwnerId,
+  resolveAuthProfileDatabasePath,
+} from "./auth-profiles/sqlite.js";
+import { collectConfiguredAgentHarnessRuntimes } from "./harness-runtimes.js";
+import { createPreparedModelCatalogProviderNormalizer } from "./model-catalog-provider-normalizer.js";
+import {
+  createPersistentModelCatalogAccess,
   MAX_CONCURRENT_FULL_MODEL_CATALOG_BUILDS,
 } from "./prepared-model-runtime.catalog-access.js";
+import { prepareInitialModelCatalogAuth } from "./prepared-model-runtime.catalog-auth.js";
 import type {
   PreparedModelRuntimeAgentFacts,
+  PreparedModelRuntimeCatalogAccess,
+  PreparedModelRuntimeCatalogAccessParams,
   PreparedModelRuntimeCatalogFacts,
   PreparedModelRuntimeCatalogSource,
 } from "./prepared-model-runtime.catalog-contract.js";
@@ -61,12 +71,45 @@ import type {
 
 const MAX_CONCURRENT_MODEL_RUNTIME_AGENT_SOURCE_BUILDS = 2;
 
+async function createFullModelCatalogAccess(
+  params: PreparedModelRuntimeCatalogAccessParams,
+  assertBuildCurrent: () => void,
+): Promise<PreparedModelRuntimeCatalogAccess> {
+  assertBuildCurrent();
+  const normalizeProvider = createPreparedModelCatalogProviderNormalizer(
+    params.pluginGeneration.pluginMetadataSnapshot,
+    params.agentFacts.input.config,
+    params.agentFacts.env,
+  );
+  const eligibleProviders = [
+    ...new Set(
+      [...params.agentFacts.providerIds, ...Object.keys(params.agentFacts.credentials)].map(
+        normalizeProvider,
+      ),
+    ),
+  ].toSorted();
+  const currentAuth = await prepareInitialModelCatalogAuth(
+    params,
+    eligibleProviders,
+    assertBuildCurrent,
+  );
+  assertBuildCurrent();
+  return createPersistentModelCatalogAccess(
+    params,
+    normalizeProvider,
+    eligibleProviders,
+    currentAuth,
+  );
+}
+
 export type PreparedModelRuntimeBuildCandidate = Readonly<{
   input: PreparedModelRuntimeInput;
   catalogOwner: PreparedModelRuntimeSnapshot["catalogOwner"];
   inventoryOwner?: Parameters<typeof createFullModelCatalogAccess>[0]["inventoryOwner"];
+  seedInventory?: Parameters<typeof createFullModelCatalogAccess>[0]["seedInventory"];
   pluginGeneration?: PreparedModelRuntimePluginGeneration;
   prepareInboundPluginRegistry?: boolean;
+  retainNativeInventory?: boolean;
   isGenerationCurrent?: () => boolean;
   retirementSignal: AbortSignal;
   isBuildCurrent?: () => boolean;
@@ -134,6 +177,11 @@ async function buildSnapshotBatch(
         isCurrent: candidate.isGenerationCurrent ?? (() => false),
         retirementSignal: candidate.retirementSignal,
         inventoryOwner: candidate.inventoryOwner ?? {},
+        retainNativeInventory:
+          candidate.retainNativeInventory &&
+          pluginGeneration.pluginRegistry !== undefined &&
+          candidate.pluginGeneration?.pluginRegistry === pluginGeneration.pluginRegistry,
+        seedInventory: candidate.seedInventory,
       },
       () => assertBuildCurrent(candidate.input),
     );
@@ -156,7 +204,6 @@ async function buildSnapshotBatch(
   try {
     const generations = groupRecords(candidates, (candidate) => candidate.pluginGeneration);
     const fresh = generations.get(undefined) ?? [];
-    // Reusable generations precede fresh ones; preserve first-seen order within each group.
     generations.delete(undefined);
     generations.set(undefined, fresh);
     const groups = [...generations].flatMap(([pluginGeneration, generationCandidates]) =>
@@ -187,8 +234,6 @@ async function buildSnapshotBatch(
     };
     const loadInboundPluginRegistry = createPreparedInboundRegistryLoader();
     const configuredModelRegistries: PreparedConfiguredModelRegistries = new Map();
-    // Config objects can change between publications. Share this projection only
-    // inside the current build batch so every later publication reads fresh config.
     const configuredHarnessRuntimesByConfig = new Map<OpenClawConfig, readonly string[]>();
     const configuredModelFactsByConfig = new Map<
       OpenClawConfig,
@@ -221,13 +266,29 @@ async function buildSnapshotBatch(
     let registryMs = 0;
     const preparedCatalogs = new Map<PreparedModelRuntimeInput, PreparedModelRuntimeCatalogFacts>();
     const workspaceFactsStartedAt = performance.now();
-    // Workspace plugin loading and static hooks are intentionally sequential. Large parallel
-    // workspace fanout recreates the CPU/RSS spike this generation boundary is meant to contain.
     for (const { groupCandidates, pluginGeneration } of groups) {
-      // Already-resolved promises do not let timers or Gateway I/O run.
       await nextTurn();
       for (const candidate of groupCandidates) {
         assertBuildCurrent(candidate.input);
+        const { input, inventoryOwner } = candidate;
+        if (
+          inventoryOwner?.provenance === "configured" &&
+          !input.readOnly &&
+          (inventoryOwner.catalogInventory ||
+            inventoryOwner.catalogAttempt ||
+            input.config.gateway?.controlUi?.enabled !== false)
+        ) {
+          const agentId = input.agentId ?? resolveAuthProfileDatabaseOwnerId(input.agentDir);
+          const env = input.env ?? process.env;
+          if (!readAgentDatabaseAdmissionRefusal(agentId, { env })) {
+            await prepareOpenClawAgentDatabaseExecution(
+              { agentId, path: resolveAuthProfileDatabasePath(input.agentDir), env },
+              () => assertBuildCurrent(input),
+              signal,
+            );
+            assertBuildCurrent(input);
+          }
+        }
       }
       const prepareInboundPluginRegistry = groupCandidates.some(
         (candidate) => candidate.prepareInboundPluginRegistry,
@@ -333,14 +394,10 @@ async function buildSnapshotBatch(
           sourceErrors.push(error);
         },
         tasks: [...sourceCandidatesByAgentDir.values()].map((sourceCandidates) => async () => {
-          // Generated catalogs are agent-directory owned. Preserve write serialization within one
-          // directory while allowing bounded progress across distinct agents.
           for (const candidate of sourceCandidates) {
             await nextTurn();
             const { input } = candidate;
             const { agentFacts, pluginGeneration } = requirePreparedInput(input);
-            // A replacement waits for this batch's completion. Stop the stale batch before another
-            // same-directory write so a superseded generation cannot overwrite catalog state.
             assertPreparedModelRuntimeInputCurrent(input, candidate.isBuildCurrent);
             const catalogSource = await prepareAgentCatalogSource(
               agentFacts,
@@ -355,8 +412,6 @@ async function buildSnapshotBatch(
         }),
       });
       if (sourceBuild.hasError) {
-        // A superseded owner is lifecycle control flow. Preserve any genuine in-flight sibling
-        // failure so auth refresh diagnostics do not disappear behind that expected cancellation.
         throw toStringifiedError(
           sourceErrors.find(
             (error) => !(error instanceof PreparedModelRuntimePublicationSupersededError),
@@ -368,8 +423,6 @@ async function buildSnapshotBatch(
     const registryStartedAt = performance.now();
     onStage?.("model registries");
     if (catalogMode === "live") {
-      // Explicit live owners still request the complete inventory. Keep those builds sequential
-      // instead of multiplying heap and GC pressure when a command names several agents.
       for (const candidate of candidates) {
         await nextTurn();
         const { input } = candidate;
@@ -506,18 +559,13 @@ export function startSerializedSnapshotBuildBatch(
       candidates.filter(({ input }) => input.agentDir === agentDir).length,
     ]),
   );
-  // Lifecycle events may overlap. The timeout covers queueing plus this build, while completion
-  // follows the real work so a timed-out generation can never overlap a replacement.
   const startBuild = (async () => {
-    // Register before waiting: shutdown also owns resources from unfinished builds.
     registerPreparedPluginLifetime();
     await using registryResources = new PreparedModelRuntimeBuildResources(
       retainPreparedPluginRegistry,
     );
     if (previousBuildCompletions.length > 0) {
       await Promise.all(previousBuildCompletions);
-      // Queued publications register while the prior build settles. Recheck them here so a
-      // retired owner cannot start expensive workspace preparation ahead of its replacement.
       assertPreparedModelRuntimeCandidatesCurrent(candidates);
     }
     signal.throwIfAborted();
@@ -538,7 +586,6 @@ export function startSerializedSnapshotBuildBatch(
             const remaining = remainingByAgent.get(input.agentDir)! - 1;
             remainingByAgent.set(input.agentDir, remaining);
             if (remaining === 0) {
-              // This directory has no remaining writes; another workspace must not hold its auth refresh.
               agentCompletions!.get(input.agentDir)!.resolve();
             }
           }
@@ -554,10 +601,9 @@ export function startSerializedSnapshotBuildBatch(
     () => `prepared model runtime publication (${stage})`,
   ).catch((error: unknown) => {
     abandoned = true;
+    cancellation.abort(error);
     throw error;
   });
-  // A timeout only settles its observer. Serialize later builds behind the raw work
-  // and disposal of any result that can no longer be published.
   const completion = startBuild
     .then(
       async (results) => {

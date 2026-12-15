@@ -8,12 +8,30 @@ import type { WorkspaceFilesystemEvidence } from "./workspace-state-guard.js";
 export type WorkspaceFilesystemMutation =
   | { kind: "mkdir"; dir: string }
   | {
+      kind: "tool-file";
+      dir: string;
+      workspace: string;
+      filePath: string;
+      relativePath: string;
+      strictWorkspaceRoot?: boolean;
+      boundary: "workspace" | "sandbox";
+      effect: { type: "write" | "create"; content: string } | { type: "remove" | "mkdir" };
+    }
+  | {
       kind: "publish" | "seed" | "purpose";
       dir: string;
       name: string;
       content: string | Uint8Array;
     }
   | { kind: "remove"; dir: string; name: string }
+  | {
+      kind: "stage-input";
+      dir: string;
+      sourcePath: string;
+      destination: string;
+      prepareDirectory?: string;
+      maxBytes: number;
+    }
   | { kind: "copy"; dir: string; seed?: string }
   | { kind: "git-init"; dir: string };
 
@@ -79,17 +97,14 @@ export type WorkspaceGuardedReadResult =
 export type WorkspaceFilesystemReadCommand = {
   type: "workspace-read";
   nativeMode: FsSafeNativeMode;
-  input: {
-    filePath: string;
-    workspaceDir: string;
-    /** Identity-scoped files must not alias another profile through parent symlinks. */
-    rejectAliases?: boolean;
-  };
+  workspaceDir: string;
+  filePaths: string[];
+  rejectAliases?: boolean;
 };
 
 export type WorkspaceFilesystemReadReply = {
   type: "workspace-read";
-  result:
+  results: Array<
     | Extract<WorkspaceGuardedReadResult, { ok: true }>
     | {
         ok: false;
@@ -97,5 +112,6 @@ export type WorkspaceFilesystemReadReply = {
         error?: NativeWorkerFailure;
         fsCode?: FsSafeErrorCode;
         details?: Readonly<Record<string, unknown>>;
-      };
+      }
+  >;
 };

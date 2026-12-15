@@ -8,7 +8,6 @@ import {
 } from "../../state/openclaw-agent-db-identity.js";
 import { deferOpenClawAgentPostCommitPublication } from "../../state/openclaw-agent-db.js";
 import { resolveOpenClawAgentSqlitePath } from "../../state/openclaw-agent-db.paths.js";
-import type { OpenClawAgentDatabaseExecution } from "../../state/openclaw-agent-execution-contract.js";
 import { supportsOpenClawAgentDatabaseExecution } from "../../state/openclaw-agent-execution.js";
 import { cloneEnvWithPlatformSemantics } from "../config-env-vars.js";
 import { resolveStateDir } from "../state-dir.js";
@@ -26,6 +25,10 @@ import {
 import { prepareSessionIdentityPublication } from "./session-accessor.sqlite-identity.js";
 import { finalizeSessionEntryMaintenancePlansAfterWriterReleaseBestEffort } from "./session-accessor.sqlite-maintenance.js";
 import { runPreparedSqliteSessionWrite } from "./session-accessor.sqlite-prepared-write.js";
+import type {
+  ReplacementProjectionOptions,
+  ReplacementProjectionParams,
+} from "./session-accessor.sqlite-replacement-projection.types.js";
 import {
   readSessionEntryReplacementState,
   type SessionEntryReplacementState,
@@ -34,7 +37,6 @@ import { commitSessionEntryReplacementsInDatabase } from "./session-accessor.sql
 import type {
   SqliteSessionEntryReplacement,
   SessionEntryReplacementCommit,
-  SessionEntryWorkerLifecycle,
 } from "./session-accessor.sqlite-replacement-types.js";
 import {
   commitSessionEntryReplacementsInWorker,
@@ -51,7 +53,6 @@ import {
 } from "./session-accessor.sqlite-scope.js";
 import type {
   SessionEntryCommitContext,
-  SessionEntryCreateWithTranscriptOptions,
   SessionEntryReplacement,
 } from "./session-accessor.types.js";
 import {
@@ -69,41 +70,8 @@ import { withSessionHistoryWorkerDatabase } from "./session-transcript-worker-ru
 import { prepareSessionMaintenancePreservation } from "./store-maintenance-preserve.js";
 import { resolveMaintenanceConfig } from "./store-maintenance-runtime.js";
 
-export type SessionEntryCanonicalReplacement = SessionEntryReplacement & {
+export type SessionEntryCanonicalReplacement = SqliteSessionEntryReplacement & {
   previousSessionKeys: readonly string[];
-};
-
-type ReplacementProjectionOptions = {
-  creationOperation?: SessionEntryReplacementCommit["creationOperation"];
-  fieldPatch?: SessionEntryReplacementCommit["fieldPatch"];
-  onCommittedEntries?: SessionEntryWorkerLifecycle["onCommittedEntries"];
-  retainedExecution?: OpenClawAgentDatabaseExecution;
-  assertCommitAllowed?: () => void;
-  withCommit?: SessionEntryCreateWithTranscriptOptions["withCommit"];
-  ownerAssignment?: SessionEntryReplacementCommit["ownerAssignment"];
-  labelClaim?: SessionEntryReplacementCommit["labelClaim"];
-  preparedTranscript?: SessionEntryReplacementCommit["preparedTranscript"];
-  checkPendingArchiveRecovery?: boolean;
-  onLifecycleCommitted?: (pendingArchiveRecovery: boolean) => void;
-  env?: NodeJS.ProcessEnv;
-  activeSessionKey?: string;
-  agentId?: string;
-  consumePendingReset?: boolean;
-  requireWriteSuccess?: boolean;
-  sessionKeys?: readonly string[];
-  includeSessionWindowOwner?: string;
-  includeLabelOwners?: string;
-  skipMaintenance?: boolean;
-  storePath: string;
-};
-
-type ReplacementProjectionParams<T, TReplacement> = ReplacementProjectionOptions & {
-  afterCommitted?: (result: T, context: SessionEntryCommitContext) => Promise<void>;
-  update: (
-    entries: SessionEntryReplacementSnapshot[],
-  ) =>
-    | Promise<{ result: T; replacements?: Iterable<TReplacement> }>
-    | { result: T; replacements?: Iterable<TReplacement> };
 };
 
 type CreationProjection = {
@@ -134,6 +102,9 @@ async function applyMemorySessionEntryReplacementProjection<T, TReplacement>(
         memory.authority,
       )
     : [];
+  if (params.includeArchiveUndoMarkers) {
+    throw new Error("Archive Undo is unavailable for memory-only sessions.");
+  }
   const prepared = new Map(snapshots.map(({ sessionKey, entry }) => [sessionKey, entry]));
   const windowOwner =
     params.includeSessionWindowOwner &&
@@ -329,8 +300,6 @@ async function applySqliteSessionEntryReplacementProjection<T, TReplacement>(
     async (preparedScope) => {
       creation?.onWriterAdmitted?.();
       if (creation) {
-        // This owner has not dispatched a writer yet. A failed final guard is
-        // affirmative nonexecution evidence, even after diagnostic admission.
         try {
           params.assertCommitAllowed?.();
         } catch (error) {
@@ -346,6 +315,7 @@ async function applySqliteSessionEntryReplacementProjection<T, TReplacement>(
       };
       const useWorker =
         creation !== undefined ||
+        params.memberSourceRoleImport !== undefined ||
         (isMainThread && supportsOpenClawAgentDatabaseExecution(databaseOptions));
       const readNative = () =>
         withSqliteSessionDatabase(databaseOptions, (database) => ({
@@ -357,7 +327,6 @@ async function applySqliteSessionEntryReplacementProjection<T, TReplacement>(
         creation.creationSnapshot.existingEntry === undefined &&
         creation.creationSnapshot.targetEntry === undefined &&
         creation.creationSnapshot.legacyKeys.length === 0;
-      // Carry the prepared absence into the commit's existing conflict check.
       const snapshot: SessionEntryReplacementState & {
         databaseIdentity?: OpenClawAgentDatabaseIdentity;
       } = absentCreation
@@ -378,6 +347,7 @@ async function applySqliteSessionEntryReplacementProjection<T, TReplacement>(
                     projection: "replacement",
                     replacementSelection: {
                       fieldPatch: params.fieldPatch,
+                      includeArchiveUndoMarkers: params.includeArchiveUndoMarkers,
                       sessionKeys: params.sessionKeys,
                       includeSessionWindowOwner: params.includeSessionWindowOwner,
                       includeLabelOwners: params.includeLabelOwners,
@@ -393,6 +363,7 @@ async function applySqliteSessionEntryReplacementProjection<T, TReplacement>(
                       params.assertCommitAllowed?.();
                     },
                     params.retainedExecution,
+                    params.followRegistration,
                   );
                   result = await read();
                 }
@@ -470,8 +441,6 @@ async function applySqliteSessionEntryReplacementProjection<T, TReplacement>(
           ...(replacement.previousSessionKeys ?? []),
         ]),
       );
-      // Read-only label owners need the same row CAS as targets: their label can
-      // change between key selection and hydration, then change back during planning.
       const validationKeys = new Set([
         ...mutationKeys,
         ...labelOwnerKeys,
@@ -518,6 +487,7 @@ async function applySqliteSessionEntryReplacementProjection<T, TReplacement>(
               },
             );
             const input: SessionEntryReplacementCommit = {
+              memberSourceRoleImport: params.memberSourceRoleImport,
               creationOperation: params.creationOperation,
               fieldPatch: params.fieldPatch,
               expectedRows,
@@ -629,7 +599,6 @@ async function applySqliteSessionEntryReplacementProjection<T, TReplacement>(
   return committed.result;
 }
 
-/** Worker creation admits an absent exact target; public replacement selection stays unchanged. */
 export async function applySessionEntryCreationReplacement(
   params: ReplacementProjectionOptions &
     CreationProjection & {
@@ -664,6 +633,7 @@ export async function applySessionEntryCreationReplacement(
 }
 
 export async function applySessionEntryExactReplacements<T>(params: {
+  memberSourceRoleImport?: SessionEntryReplacementCommit["memberSourceRoleImport"];
   consumePendingReset?: boolean;
   assertCommitAllowed?: () => void;
   activeSessionKey?: string;
@@ -679,13 +649,13 @@ export async function applySessionEntryExactReplacements<T>(params: {
 }): Promise<T> {
   return await applySqliteSessionEntryReplacementProjection(params, (replacements) =>
     [...(replacements ?? [])].map(({ entry, sessionKey }) => ({
+      archiveUndo: { kind: "invalidate" },
       entry,
       sessionKey,
     })),
   );
 }
 
-/** Internal alias-aware owner; public SDK replacements remain exact-key only. */
 export async function applySessionEntryCanonicalReplacements<T>(
   params: ReplacementProjectionParams<T, SessionEntryCanonicalReplacement>,
 ): Promise<T> {
@@ -699,12 +669,18 @@ export async function applySessionEntryCanonicalReplacements<T>(
         : {}),
     },
     (replacements) =>
-      [...(replacements ?? [])].map((replacement) => ({
-        entry: replacement.entry,
-        previousSessionKeys: uniqueStrings(
-          replacement.previousSessionKeys.map((key) => key.trim()).filter(Boolean),
-        ),
-        sessionKey: replacement.sessionKey.trim(),
-      })),
+      [...(replacements ?? [])].map((replacement) => {
+        const normalized: SessionEntryCanonicalReplacement = {
+          entry: replacement.entry,
+          previousSessionKeys: uniqueStrings(
+            replacement.previousSessionKeys.map((key) => key.trim()).filter(Boolean),
+          ),
+          sessionKey: replacement.sessionKey.trim(),
+        };
+        if (replacement.archiveUndo) {
+          normalized.archiveUndo = replacement.archiveUndo;
+        }
+        return normalized;
+      }),
   );
 }

@@ -1,6 +1,5 @@
 import { normalizeChatType } from "../channels/chat-type.js";
 import { conversationIdentityFromSessionEntry } from "../config/sessions/conversation-identity.js";
-/** Session-only tool gates; loaded lazily so agent (config-only) queries stay light. */
 import type { SessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { getSessionEntryAsync } from "../plugin-sdk/session-store-runtime-internal.js";
@@ -25,10 +24,6 @@ import { resolveSessionModelRef } from "./session-model-ref.js";
 import type { ToolAvailabilityBlock } from "./tool-availability-explanation.js";
 import { resolveConfiguredModelCompat } from "./tools-effective-inventory.js";
 
-/**
- * Explains a run-level gate that hides every OpenClaw tool: a harness or CLI backend
- * that does not expose OpenClaw tools, or a model without tool support.
- */
 export function resolveRunToolSurfaceBlock(params: {
   config: OpenClawConfig;
   agentId: string;
@@ -110,7 +105,6 @@ export function resolveRunToolSurfaceBlock(params: {
   return undefined;
 }
 
-/** Reads one session's model, harness and sandbox gates for `explainToolAvailability`. */
 export async function prepareSessionToolGates(params: {
   config: OpenClawConfig;
   agentId: string;
@@ -124,16 +118,17 @@ export async function prepareSessionToolGates(params: {
     sessionKey,
   });
   const model = resolveSessionModelRef(config, sessionEntry, agentId);
-  const runBlock = resolveRunToolSurfaceBlock({
-    config,
-    agentId,
-    sessionKey,
-    provider: model.provider,
-    model: model.model,
-    sessionEntry,
-  });
+  const runBlock =
+    model &&
+    resolveRunToolSurfaceBlock({
+      config,
+      agentId,
+      sessionKey,
+      provider: model.provider,
+      model: model.model,
+      sessionEntry,
+    });
   const delivery = deliveryContextFromSession(sessionEntry);
-  // Same precedence as the reply route a real turn resolves from this session.
   const chatType = normalizeChatType(
     sessionDeliveryRoute(sessionEntry)?.target?.chatType ??
       sessionEntry?.chatType ??
@@ -143,7 +138,6 @@ export async function prepareSessionToolGates(params: {
     sessionEntry && chatType ? conversationIdentityFromSessionEntry(sessionEntry) : null;
   return {
     model,
-    // Group, direct and account tool policy match the session's canonical delivery route.
     conversation: {
       messageProvider: sessionDeliveryChannel(sessionEntry),
       agentAccountId: delivery?.accountId,

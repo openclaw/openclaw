@@ -30,7 +30,6 @@ import {
 } from "./worker-environments/placement-record.js";
 import { createWorkerSessionPlacementStore } from "./worker-environments/placement-store.js";
 
-// Hold GatewayScheduler timeouts so WAL maintenance stays outside the request SQL budget.
 beforeEach(() => vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] }));
 afterEach(() => {
   vi.useRealTimers();
@@ -138,7 +137,6 @@ async function heldPlacementReads(
   let pendingBytes = 0;
   const readProjection = vi.fn(
     async (ids: readonly string[]): Promise<WorkerSessionPlacementProjection> => {
-      // A small admission budget reproduces the shared worker's bounded queue.
       const inputBytes = Buffer.byteLength(JSON.stringify(ids));
       if (
         pending >= 2 ||
@@ -236,7 +234,6 @@ it.for([
       }
     } else {
       describe(fixture.rows[0]!);
-      // Bind waits to the test signal so a stall still releases the held placement reads.
       await waitForRead(
         fixture.entered.promise,
         requests[0]!.completion,
@@ -346,6 +343,47 @@ it.each(["stores", "config"] as const)(
       expect(
         fixture.readProjection.mock.calls.filter(([ids]) => ids.includes(row.sessionId)),
       ).toHaveLength(1);
+    });
+  },
+);
+
+it.each(["first-local-turn", " first-local-turn "])(
+  "keeps a local turn placement across a store refresh during describe for %j",
+  async (sessionId) => {
+    await withOpenClawTestState({ scenario: "minimal" }, async () => {
+      const key = "agent:main:first-local-turn";
+      const placements = createWorkerSessionPlacementStore();
+      await using cleanup = new AsyncDisposableStack();
+      cleanup.use(holdForeground());
+      const projection = cleanup.use(
+        await createTestProjection({ cfg, placementFactsReader: placements }),
+      );
+      seedRow(key, { sessionId, updatedAt: 1 });
+      const read = placements.readProjection.bind(placements);
+      vi.spyOn(placements, "readProjection").mockImplementationOnce(async (ids) => {
+        const snapshot = await read(ids);
+        expect(snapshot.placements.has(sessionId)).toBe(false);
+        const claim = await placements.claimTurn({
+          agentId: "main",
+          sessionKey: key,
+          sessionId,
+          claimId: "claim",
+          runId: "run",
+          owner: { kind: "local" },
+        });
+        cleanup.defer(() => placements.releaseTurnIfOwned(claim));
+        expect((await placements.getAsync(sessionId))?.state).toBe("local");
+        sessionChanges.emit({ all: true, scope: "stores" });
+        return snapshot;
+      });
+      const context = bindSessionRowProjection(requestContext(cfg), () => projection);
+      const request = describeSession(context, key);
+      await request.completion;
+      expect(request.respond.mock.calls[0]?.[1]?.session).toMatchObject({
+        key,
+        sessionId,
+        placement: { state: "local" },
+      });
     });
   },
 );
@@ -462,6 +500,7 @@ it("consumes an incognito repository description without SQLite or resident priv
         const sql = observeHostDataSql();
         try {
           const result = consume(read);
+          expect(read.hasMembership("", query.key, "uninvited", query.agentId)).toBe(false);
           expect(sql.queries).toEqual([]);
           return result;
         } finally {
@@ -486,6 +525,9 @@ it("consumes an incognito repository description without SQLite or resident priv
     );
     expect(projection.selectEntries()).toEqual([]);
     expect(() => retained?.describe(query)).toThrow("no longer active");
+    expect(() => retained?.hasMembership("", query.key, "uninvited", query.agentId)).toThrow(
+      "no longer active",
+    );
     expect(() => retained?.selectEntries({ key: query.key })).toThrow("no longer active");
   });
 });

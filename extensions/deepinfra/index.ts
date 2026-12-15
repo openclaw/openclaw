@@ -67,10 +67,6 @@ export default defineSingleProviderPluginEntry({
       const thinkingLevel = isProxyReasoningUnsupported(ctx.modelId)
         ? undefined
         : ctx.thinkingLevel;
-      // OpenRouter wrapper handles reasoning normalization for proxy-style
-      // providers; layer DeepInfra's anthropic cache-marker wrapper on top so
-      // anthropic/* requests carry the ephemeral cache_control markers that
-      // the upstream OpenRouter-only wrapper skips.
       const baseStreamFn = createOpenRouterWrapper(ctx.streamFn, thinkingLevel);
       const extraParams = ctx.extraParams;
       return (model, context, options) => {
@@ -79,8 +75,6 @@ export default defineSingleProviderPluginEntry({
           model.api === "openai-completions" &&
           model.id.toLowerCase() === "nvidia/nvidia-nemotron-3.5-super-vl"
         ) {
-          // This default-on model supports an explicit off selector. Do not
-          // generalize to all DeepInfra reasoning models: some are always-on.
           return createPayloadPatchStreamWrapper(baseStreamFn, ({ payload }) => {
             payload.reasoning = { enabled: false };
           })(model, context, options);
@@ -108,7 +102,6 @@ export default defineSingleProviderPluginEntry({
     isCacheTtlEligible: (ctx) => ctx.modelId.toLowerCase().startsWith("anthropic/"),
   },
   register(api) {
-    // Registration stays offline; image/video catalog hooks refresh after auth.
     api.registerImageGenerationProvider(buildDeepInfraImageGenerationProvider());
     api.registerModelCatalogProvider({
       provider: PROVIDER_ID,

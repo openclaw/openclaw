@@ -64,6 +64,8 @@ describe("exact artifact streaming digest verification", () => {
     { archiveTimeoutMs: undefined, delayMs: 70_000, succeeds: false, elapsedMs: 60_000 },
     { archiveTimeoutMs: 240_000, delayMs: 70_000, succeeds: true, elapsedMs: 70_000 },
     { archiveTimeoutMs: 240_000, delayMs: 250_000, succeeds: false, elapsedMs: 240_000 },
+    { archiveTimeoutMs: 600_000, delayMs: 250_000, succeeds: true, elapsedMs: 250_000 },
+    { archiveTimeoutMs: 600_000, delayMs: 610_000, succeeds: false, elapsedMs: 600_000 },
   ])("bounds delayed archive bodies: $archiveTimeoutMs / $delayMs", async (scenario) => {
     vi.useFakeTimers();
     const timeouts: number[] = [];
@@ -114,14 +116,16 @@ describe("exact artifact streaming digest verification", () => {
     expect(timeouts).toEqual([60_000, scenario.archiveTimeoutMs ?? 60_000]);
   });
 
-  it("rejects archive request budgets beyond the existing four-minute ceiling", async () => {
+  it("caps digest-only budgets without raising the buffered archive ceiling", async () => {
     await expect(
-      verifyExactActionsArtifactDigest({ ...fixture(), archiveTimeoutMs: 240_001 }),
+      verifyExactActionsArtifactDigest({ ...fixture(), archiveTimeoutMs: 600_001 }),
+    ).rejects.toThrow("no larger than 600000");
+    await expect(
+      downloadExactActionsArtifactArchive({ ...fixture(), archiveTimeoutMs: 240_001 }),
     ).rejects.toThrow("no larger than 240000");
   });
 
   it("hashes the observed 402006833-byte image size without raising buffered ZIP limits", async () => {
-    // Reuse one 64 KiB synthetic block: no test or production whole-image allocation.
     const params = fixture(402006833);
     const result = await verifyExactActionsArtifactDigest(params);
     expect(result).toEqual({
@@ -175,7 +179,6 @@ describe("exact artifact streaming digest verification", () => {
     ).rejects.toThrow("immutable publication tuple");
     params.metadata.expired = false;
 
-    // A self-consistent carrier digest is not the selected publication digest.
     const changed = Buffer.alloc(4, 8);
     payload.entries[0][1].data = changed.toString("base64");
     payload.entries[0][1].sha256 = createHash("sha256").update(changed).digest("hex");

@@ -16,7 +16,6 @@ import { buildNodeEventContext, runtimeMocks } from "../server-node-events.test-
 import { nodeEventHandlers } from "./nodes.event.js";
 import { NodeEventHarness } from "./nodes.event.test-support.js";
 
-// The handler fixture installs broad module mocks; keep it out of the MCP authority suite.
 afterEach(() => vi.restoreAllMocks());
 
 it.each(
@@ -83,7 +82,7 @@ it.each([
   {
     message: "read this",
     attachments: [
-      { type: "file", mimeType: "application/pdf", fileName: "a.pdf", content: "JVBERi0=" },
+      { type: "file", mimeType: "application/pdf", fileName: "a.pdf", content: "%%%%" },
     ],
     reason: "invalid_attachments",
     handled: false,
@@ -168,7 +167,6 @@ it("admits an incognito share before the agent finishes and retains its actor cu
   runtimeMocks.agentCommandFromGatewayIngress.mockReset().mockImplementation(async () => {
     dispatched.resolve();
     await work.promise;
-    // Resume after the admission response, through the binding inherited by accepted work.
     const retained = getSessionActorStorageBinding({ sessionKey });
     assert(retained);
     const result = await retained.actor.storage.mutate(

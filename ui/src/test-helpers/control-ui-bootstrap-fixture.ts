@@ -59,7 +59,6 @@ export function buildControlUiMockBootstrapConfig(
   };
 }
 
-/** Serve the same authenticated document seed as the Gateway, before app code starts. */
 export async function installControlUiMockBootstrapDocument(
   page: Page,
   bootstrap: ControlUiBootstrapConfig,

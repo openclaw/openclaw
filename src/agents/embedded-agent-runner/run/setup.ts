@@ -77,29 +77,26 @@ function captureModelRoutingAssertion(params: ModelRoutingAuthority) {
       source?.preparedRunAdmission?.assertCurrent();
       if (source?.admittedRunContext) {
         if (!assertAdmitted) {
-          throw new Error("admitted run authority is no longer active");
+          throw new Error("This agent run is no longer active. Start a new turn to retry.");
         }
         assertAdmitted();
       }
       if (instance) {
         const owner = getAgentRunContext(instance.runId)?.delegatedAuthority;
-        // An unrelated previous owner may finish while this source is still preparing admission.
         if (
           owner &&
           owner !== previousOwner &&
           owner.operationalRunInstance.instanceId !== instance.instanceId
         ) {
-          throw new Error("model routing run authority changed");
+          throw new Error("A newer run took over this session. Start a new turn to retry.");
         }
       }
     } catch (cause) {
-      // Changing providers cannot restore a canceled or superseded source.
       throw new AgentHarnessPreflightError("Model routing source is no longer active.", { cause });
     }
   };
 }
 
-/** Durable harness sessions run only with their exact persisted identity and runtime lock. */
 export function resolveAgentHarnessRunAdmissionError(params: {
   agentHarnessId?: string;
   entry?: SessionEntry;
@@ -116,8 +113,6 @@ export function resolveAgentHarnessRunAdmissionError(params: {
   if (!entry) {
     return reservedKey ? AGENT_HARNESS_SESSION_KEY_RESERVED_MESSAGE : undefined;
   }
-  // Rows created before harness supervision could already use this prefix. Only the
-  // durable lock makes an existing row harness-owned; missing reserved keys stay closed.
   if (entry.modelSelectionLocked !== true) {
     return undefined;
   }
@@ -137,9 +132,6 @@ export function resolveAgentHarnessRunAdmissionError(params: {
       : AGENT_HARNESS_SESSION_ID_LOCKED_MESSAGE;
 }
 
-/**
- * Runs model-selection hooks before resolving the runtime model.
- */
 export async function resolveHookModelSelection(
   params: ModelRoutingAuthority & {
     prompt: string;
@@ -165,8 +157,6 @@ export async function resolveHookModelSelection(
   let modelResolveOverride: Awaited<ReturnType<HookRunnerLike["runBeforeModelResolve"]>>;
   const hookRunner = params.hookRunner;
 
-  // Run before_model_resolve hooks early so plugins can override the
-  // provider/model before resolveModel().
   if (hookRunner?.hasHooks("before_model_resolve")) {
     const assertCurrent = captureModelRoutingAssertion(params);
     assertCurrent();
@@ -177,7 +167,6 @@ export async function resolveHookModelSelection(
         ? { prompt: params.prompt, attachments: params.attachments }
         : { prompt: params.prompt };
       const run = () => {
-        // A registered hook can commit work before native target preparation starts.
         if (hookRunner.hasHooks("before_model_resolve")) {
           params.onDispatch?.();
         }
@@ -205,11 +194,6 @@ export async function resolveHookModelSelection(
   return selection;
 }
 
-/**
- * Converts prompt image refs into the minimal attachment shape exposed to
- * before-model-resolve hooks. Empty image lists stay undefined so hook payloads
- * do not grow a meaningless attachments field.
- */
 export function buildBeforeModelResolveAttachments(
   images: readonly { mimeType?: string }[] | undefined,
 ): PluginHookBeforeModelResolveAttachment[] | undefined {
@@ -222,7 +206,6 @@ export function buildBeforeModelResolveAttachments(
   }));
 }
 
-/** Resolve host policy without inferring a native owner's private context capacity. */
 export function resolveEmbeddedRuntimeModelPolicy(params: {
   cfg: OpenClawConfig | undefined;
   provider: string;
@@ -230,7 +213,6 @@ export function resolveEmbeddedRuntimeModelPolicy(params: {
   modelId: string;
   runtimeModel: ProviderRuntimeModel;
   nativeModelOwned: boolean;
-  /** Explicit model policy on an ordinary host-owned run, never a supervised session. */
   authoredContextTokenCap?: number;
   contextWindow?: string;
   contextTokenBudget?: number;
@@ -245,9 +227,6 @@ export function resolveEmbeddedRuntimeModelPolicy(params: {
   if (params.nativeModelOwned && params.authoredContextTokenCap === undefined) {
     return { effectiveModel: params.runtimeModel };
   }
-  // The session-selected context-window option caps native runs too; the CLI
-  // backend maps the option id to argv/env separately, but budget and payload
-  // sizing must honor the selection on every runtime path.
   const contextWindowProfile = resolveModelContextWindowProfile({
     catalogEntry: params.runtimeModel,
     selected: params.contextWindow,
@@ -265,10 +244,6 @@ export function resolveEmbeddedRuntimeModelPolicy(params: {
       : params.runtimeModel.contextWindowSource,
     defaultTokens: DEFAULT_CONTEXT_TOKENS,
   });
-  // resolveContextWindowInfo ranks the passed selection below both the
-  // discovered model cap and models.providers.*.models[].contextTokens, so a
-  // 200k session would keep budgeting against the wider window. Only an
-  // effective option caps here; the bare catalog scalar stays subordinate.
   const ctxInfo =
     contextWindowProfile.contextWindow &&
     contextWindowProfile.contextTokens !== undefined &&
@@ -329,8 +304,6 @@ export function resolveEmbeddedRuntimeModelPolicy(params: {
   return {
     contextWindowInfo,
     contextTokenBudget,
-    // Cold readers match only provider/model/harness, so removable caps and
-    // session-selectable windows cannot become persisted model facts.
     contextTokensSource:
       !params.nativeModelOwned &&
       servingContextWindow === undefined &&

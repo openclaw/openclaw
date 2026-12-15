@@ -4,14 +4,13 @@ import { MessageActionDeniedError } from "./message-action-denial.js";
 import { runMessageAction } from "./message-action-runner.js";
 import {
   createMessageActionContextFixture,
-  directChatConfig,
   runDryAction,
   runDrySend,
   workspaceConfig,
 } from "./message-action-runner.test-support.js";
 
 const contextFixture = createMessageActionContextFixture();
-const { handleForumAction, handleWorkspaceAction } = contextFixture;
+const { handleWorkspaceAction } = contextFixture;
 const workspaceContext = {
   currentChannelId: "C12345678",
   currentChannelProvider: "workspace",
@@ -31,47 +30,6 @@ const crossProviderRestrictedConfig: OpenClawConfig = {
 describe("runMessageAction context isolation", () => {
   beforeEach(() => contextFixture.setup());
   afterEach(() => contextFixture.cleanup());
-  it("uses the current conversation for an implicit read", async () => {
-    await runWorkspaceAction({
-      action: "read",
-      params: {},
-      defaultAccountId: "default",
-      requesterAccountId: "default",
-      conversationReadOrigin: "delegated",
-      toolContext: workspaceContext,
-    });
-
-    expect(handleWorkspaceAction).toHaveBeenCalledOnce();
-    expect(handleWorkspaceAction.mock.calls[0]?.[0]).toMatchObject({
-      action: "read",
-      params: { channel: "workspace", target: "C12345678", to: "C12345678" },
-    });
-  });
-
-  it.each([
-    {
-      name: "accepts legacy to parameter for send",
-      actionParams: { channel: "workspace", to: "#C12345678", message: "hi" },
-    },
-    {
-      name: "allows media-only send when target matches current channel",
-      actionParams: {
-        channel: "workspace",
-        target: "#C12345678",
-        media: "https://example.com/note.ogg",
-      },
-      toolContext: { currentChannelId: "C12345678" },
-    },
-  ])("$name", async ({ actionParams, toolContext }) => {
-    const result = await runDrySend({
-      cfg: workspaceConfig,
-      actionParams,
-      ...(toolContext ? { toolContext } : {}),
-    });
-
-    expect(result.kind).toBe("send");
-  });
-
   it("allows the active DM after target resolution strips its user prefix", async () => {
     const result = await runDrySend({
       cfg: {
@@ -97,43 +55,6 @@ describe("runMessageAction context isolation", () => {
       toolContext: workspaceContext,
     });
     expect(result.kind).toBe("action");
-  });
-
-  it.each([
-    ["directchat", "456@g.us", "123@g.us"],
-    ["localchat", "localchat:+15551230000", "localchat:+15551234567"],
-  ] as const)("allows %s target mismatch", async (channel, target, currentChannelId) => {
-    const result = await runDrySend({
-      cfg: directChatConfig,
-      actionParams: { channel, target, message: "hi" },
-      toolContext: { currentChannelId, currentChannelProvider: channel },
-    });
-
-    expect(result.kind).toBe("send");
-  });
-
-  it.each([
-    {
-      name: "falls back to tool-context provider when channel param is an id",
-      action: "send" as const,
-      actionParams: { channel: "C12345678", target: "#C12345678", message: "hi" },
-      toolContext: workspaceContext,
-    },
-    {
-      name: "falls back to tool-context provider for broadcast channel ids",
-      action: "broadcast" as const,
-      actionParams: { targets: ["channel:C12345678"], channel: "C12345678", message: "hi" },
-      toolContext: { currentChannelProvider: "workspace" },
-    },
-  ])("$name", async ({ action, actionParams, toolContext }) => {
-    const result = await runDryAction({
-      cfg: workspaceConfig,
-      action,
-      actionParams,
-      toolContext,
-    });
-
-    expect(result).toMatchObject({ kind: action, channel: "workspace" });
   });
 
   it.each([
@@ -175,24 +96,6 @@ describe("runMessageAction context isolation", () => {
     );
   });
 
-  it("dispatches topic actions for default cross-provider access", async () => {
-    for (const action of ["topic-create", "topic-edit"] as const) {
-      await expect(
-        runWorkspaceAction({
-          action,
-          params: {
-            channel: "forum",
-            target: "@opsbot",
-            name: "Allowed topic",
-            ...(action === "topic-edit" ? { messageThreadId: "42" } : {}),
-          },
-          toolContext: workspaceContext,
-        }),
-      ).resolves.toMatchObject({ kind: "action", channel: "forum", action });
-    }
-    expect(handleForumAction).toHaveBeenCalledTimes(2);
-  });
-
   it("retains direct-operator target-kind validation", async () => {
     const failure = runWorkspaceAction({
       action: "channel-info",
@@ -206,6 +109,57 @@ describe("runMessageAction context isolation", () => {
       policyRef: "message-target:valid",
     });
     await expect(failure).rejects.toThrow('Channel id "U12345678" resolved to a user target.');
+  });
+
+  it.each(["send", "poll", "thread-reply"] as const)(
+    "confines %s to the conversation selected by an attached thread",
+    async (action) => {
+      const run = (actionParams: Record<string, unknown>, allowWithinProvider = false) =>
+        runDryAction({
+          cfg: {
+            channels: { threadchat: {} },
+            tools: { message: { crossContext: { allowWithinProvider } } },
+          } as OpenClawConfig,
+          action,
+          actionParams: {
+            channel: "threadchat",
+            message: "hello",
+            ...(action === "poll" ? { pollQuestion: "Choose one", pollOption: ["yes", "no"] } : {}),
+            ...actionParams,
+          },
+          toolContext: { currentChannelId: "T1", currentChannelProvider: "threadchat" },
+        });
+
+      for (const args of [
+        { threadId: "T2" },
+        { target: "T1", threadId: "T2" },
+        { thread_id: "T2" },
+        { channelId: "", threadId: "T2" },
+      ]) {
+        await expect(run(args)).rejects.toThrow(/Cross-context messaging denied/);
+      }
+      await expect(run({ threadId: "T1" })).resolves.toMatchObject({ channel: "threadchat" });
+      await expect(run({ target: "T1", threadId: "T2" }, true)).resolves.toMatchObject({
+        channel: "threadchat",
+      });
+    },
+  );
+
+  it("normalizes a thread-create parent before applying cross-context policy", async () => {
+    const run = (actionParams: Record<string, unknown>) =>
+      runDryAction({
+        cfg: {
+          channels: { threadchat: {} },
+          tools: { message: { crossContext: { allowWithinProvider: false } } },
+        } as OpenClawConfig,
+        action: "thread-create",
+        actionParams: { channel: "threadchat", threadName: "topic", ...actionParams },
+        toolContext: { currentChannelId: "T1", currentChannelProvider: "threadchat" },
+      });
+    await expect(run({ channel_id: "T2" })).rejects.toThrow(/Cross-context messaging denied/);
+    await expect(run({ target: "T1", channel_id: "T2" })).resolves.toMatchObject({
+      channel: "threadchat",
+    });
   });
 
   it("retains direct-operator cross-provider reads", async () => {

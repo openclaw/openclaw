@@ -1,14 +1,3 @@
-/**
- * Selected-route source projection, including the cost of preparing each request.
- * Synthetic Team-shaped config: 40 plugins, 100 agents, 40 providers with 8 models each.
- * Run on base and candidate with the same file, separately for timing and allocation:
- * node --import ./scripts/tsx.mjs scripts/perf/runtime-source-projection-measure.ts timing
- * node --import ./scripts/tsx.mjs scripts/perf/runtime-source-projection-measure.ts allocation
- * Optional arguments: requests (default 500), reads/request (default 6), and base/compare.
- * The base arm uses the exact pre-cache projectModelProviderConfig composition.
- * The compare arm runs five AB/BA pairs; each arm warms with 100 preparations.
- * Allocation includes collected objects; do not interpret profiled CPU as timing evidence.
- */
 import assert from "node:assert/strict";
 import type { HeapProfiler } from "node:inspector";
 import { Session } from "node:inspector/promises";
@@ -19,6 +8,7 @@ import { projectModelProviderConfig } from "../../src/config/model-provider-conf
 import { setRuntimeConfigSnapshot } from "../../src/config/runtime-snapshot.js";
 import { projectConfigOntoRuntimeSourceSnapshot } from "../../src/config/runtime-source-projection.js";
 import type { OpenClawConfig } from "../../src/config/types.openclaw.js";
+import { startCollectedHeapSampling } from "../lib/heap-sampling.ts";
 
 const mode = process.argv[2] ?? "timing";
 const requests = Number(process.argv[3] ?? 500);
@@ -105,12 +95,7 @@ for (const selectedArm of arms) {
   }
   const inspector = new Session();
   if (mode === "allocation") {
-    inspector.connect();
-    await inspector.post("HeapProfiler.startSampling", {
-      samplingInterval: 32768,
-      includeObjectsCollectedByMajorGC: true,
-      includeObjectsCollectedByMinorGC: true,
-    });
+    await startCollectedHeapSampling(inspector, 32768);
   }
   const loadBefore = os.loadavg();
   const cpu = process.cpuUsage();

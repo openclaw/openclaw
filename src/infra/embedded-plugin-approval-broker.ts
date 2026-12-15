@@ -1,4 +1,3 @@
-// Provides the process-local plugin approval path used by embedded TUI runs.
 import { randomUUID } from "node:crypto";
 import { createDeferredCore } from "../shared/deferred.js";
 import type { ExecApprovalDecision } from "./exec-approvals.js";
@@ -30,9 +29,7 @@ export class EmbeddedPluginApprovalBroker {
   private notify(event: ApprovalEvent): void {
     try {
       this.onEvent?.(event);
-    } catch {
-      // Presentation cannot interrupt approval settlement.
-    }
+    } catch {}
   }
 
   listPending(): PluginApprovalRequest[] {

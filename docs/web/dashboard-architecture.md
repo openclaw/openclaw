@@ -64,12 +64,13 @@ Other session lists retain their existing compact or full projections.
 
 Each dashboard's **Session** label and the **Session attribution** filter and
 grouping use the same rule: the session creator (`createdActor`), then the session
-owner (`owner.actor`) when no creator is recorded. If neither is available, the gallery uses the
-session's agent ID, falling back to the selected or default agent. It displays
-the actor's label when available, otherwise its ID, and shows **You** for the
-connected user. This describes the session's attribution, not who authored
-individual dashboard widgets. Agent-created widgets can appear in a session
-attributed to a human.
+owner (`owner.actor`) when no creator is recorded. If neither is available, the
+gallery uses the session's agent ID, falling back to the selected or default
+agent. It displays the actor's label when available. For an agent without a
+label, it looks up the agent's configured name or identity name (for example,
+`Molty` for `main`). If no name is available, it displays the ID. It shows
+**You** for the connected user. This describes the session's attribution:
+agent-created widgets can appear in a session attributed to a human.
 
 - **Graduation:** agent calls `show_widget` from an inline-capable chat → widget
   renders in the transcript → hover shows **Pin to dashboard** → widget appears
@@ -514,6 +515,10 @@ order. Agent vocabulary:
   (single-widget tab)
 - `after: <widgetName>` optional ordering anchor. Omitted = append
 - User drags/resizes freely. The same order+size model round-trips.
+- With a widget focused, use **Alt + Arrow** to move it one place, or an arrow
+  alone to focus its neighbor. Keyboard moves and menu size changes appear while
+  they save. Auto height uses the widget’s reported content height when available.
+  If the save fails, the board shows the last confirmed layout.
 
 ## Data model (per-agent DB)
 

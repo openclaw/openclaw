@@ -87,4 +87,11 @@ describe("computeInlineScriptHashes", () => {
   it("skips empty inline scripts", () => {
     expect(computeInlineScriptHashes("<script></script>")).toStrictEqual([]);
   });
+
+  it("allows only well-formed declared sandbox script hashes", () => {
+    const sandbox = `sha256-${createHash("sha256").update("sandbox").digest("base64")}`;
+    const inline = `sha256-${createHash("sha256").update("init").digest("base64")}`;
+    const html = `<head><meta name="openclaw-sandbox-script-hashes" content="${sandbox} 'unsafe-inline' sha256-short"><script>init</script></head>`;
+    expect(computeInlineScriptHashes(html)).toEqual([sandbox, inline]);
+  });
 });

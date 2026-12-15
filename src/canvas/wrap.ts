@@ -1,76 +1,166 @@
 import { WIDGET_CDN_ORIGINS } from "../plugin-sdk/widget-html.js";
 import { escapeHtml } from "../shared/html-escape.js";
+import { WIDGET_BASE_STYLES } from "../shared/widget-base-styles.js";
 import { WIDGET_MEDIA_SOURCES } from "../shared/widget-media.js";
 import { WIDGET_THEME_MESSAGE_TYPE, WIDGET_THEME_TOKENS } from "../shared/widget-theme.js";
 
+const WIDGET_INSPECTOR_SCRIPT = String.raw`(function installWidgetInspector(port             ) {
+  if (typeof document.elementFromPoint !== "function") {
+    return;
+  }
+  const listen = window.addEventListener.bind(window);
+  const post = port.postMessage.bind(port);
+  const call = Function.prototype.call.bind(Function.prototype.call);
+  const dataOf = Object.getOwnPropertyDescriptor(MessageEvent.prototype, "data") .get ;
+  const targetAt = document.elementFromPoint.bind(document);
+  const boundsOf = Element.prototype.getBoundingClientRect;
+  const attr = Element.prototype.getAttribute;
+  const tagOf = Object.getOwnPropertyDescriptor(Element.prototype, "localName") .get ;
+  const textOf = Object.getOwnPropertyDescriptor(Node.prototype, "textContent") .get ;
+  const slice = String.prototype.slice;
+  const stop = Event.prototype.stopImmediatePropagation;
+  const prevent = Event.prototype.preventDefault;
+  const raf = window.requestAnimationFrame.bind(window);
+  let inspection = 0;
+  let pointer                                      ;
+  let pending = false;
+  let lastHover = "";
+  const stringify = JSON.stringify;
+  const rectValues = ["left", "top", "right", "bottom"].map(
+    (key) => Object.getOwnPropertyDescriptor(DOMRectReadOnly.prototype, key) .get ,
+  );
+  const target = () => {
+    const element = pointer && targetAt(pointer.x, pointer.y);
+    if (!element) return;
+    const tag         = call(tagOf, element);
+    if (tag === "html" || tag === "body" || tag === "iframe") return;
+    const rect = call(boundsOf, element);
+    return {
+      element,
+      tag,
+      left: call(rectValues[0], rect),
+      top: call(rectValues[1], rect),
+      right: call(rectValues[2], rect),
+      bottom: call(rectValues[3], rect),
+    };
+  };
+  const hover = () => {
+    if (!inspection || pending) return;
+    pending = true;
+    raf(() => {
+      pending = false;
+      if (!inspection) return;
+      const hit = target();
+      const rect = hit && { left: hit.left, top: hit.top, right: hit.right, bottom: hit.bottom };
+      const next = stringify(rect ?? null);
+      if (next !== lastHover) {
+        lastHover = next;
+        post({ type: "openclaw:widget-inspect-hover", inspection, rect });
+      }
+    });
+  };
+  const end = () => {
+    post({ type: "openclaw:widget-inspect-cancel", inspection });
+    inspection = 0;
+    pointer = undefined;
+  };
+  port.addEventListener("message", (event) => {
+    const data = call(dataOf, event);
+    if (data?.type === "openclaw:widget-prompt-host-ready") {
+      post({ type: "openclaw:widget-inspect-ready" });
+    } else if (
+      data?.type === "openclaw:widget-inspect-mode" &&
+      typeof data.inspection === "number"
+    ) {
+      inspection = data.inspection;
+      pointer = undefined;
+      lastHover = "";
+    }
+  });
+  listen(
+    "pointermove",
+    (event) => {
+      if (inspection && event.isTrusted) {
+        pointer = { x: event.clientX, y: event.clientY };
+        hover();
+      }
+    },
+    true,
+  );
+  listen(
+    "pointerout",
+    (event) => {
+      if (event.isTrusted && !event.relatedTarget) {
+        pointer = undefined;
+        hover();
+      }
+    },
+    true,
+  );
+  listen("scroll", hover, true);
+  listen("resize", hover);
+  const intercept = (event       ) => {
+    if (!inspection || !event.isTrusted) return;
+    call(prevent, event);
+    call(stop, event);
+  };
+  listen("pointerdown", intercept, true);
+  listen("pointerup", intercept, true);
+  listen("auxclick", intercept, true);
+  listen("contextmenu", intercept, true);
+  listen(
+    "click",
+    (event) => {
+      if (!inspection || !event.isTrusted) return;
+      intercept(event);
+      if (event.button !== 0 || event.detail === 0) return;
+      pointer = { x: event.clientX, y: event.clientY };
+      const hit = target();
+      if (!hit) return;
+      const { element, tag, ...rect } = hit;
+      const id = call(slice, call(attr, element, "id") ?? "", 0, 80);
+      const text = call(
+        slice,
+        call(attr, element, "aria-label") ||
+          call(attr, element, "alt") ||
+          call(attr, element, "title") ||
+          call(textOf, element) ||
+          "",
+        0,
+        240,
+      );
+      post({ type: "openclaw:widget-inspect-pick", inspection, rect, tag, id, text });
+      // Remain armed until the host retires this mode; a double-click must not activate the widget.
+    },
+    true,
+  );
+  listen(
+    "keydown",
+    (event) => {
+      if (!inspection || !event.isTrusted) return;
+      if (event.key === "Escape") {
+        intercept(event);
+        end();
+      } else if (event.key === "Enter" || event.key === " ") {
+        intercept(event);
+      }
+    },
+    true,
+  );
+})(c.port1);`;
+
 const WIDGET_BODY_HEIGHT =
-  "Math.ceil(Math.max(b.scrollHeight,b.offsetHeight,b.getBoundingClientRect().height))";
-// The existing post-render chat-host message confirms geometry in saved documents, too.
+  "window.innerWidth>0&&Math.ceil(Math.max(b.scrollHeight,b.offsetHeight,b.getBoundingClientRect().height))";
 export const WIDGET_SIZE_CONFIRMATION_HTML =
   "<script>(()=>{const parent=window.parent;const post=parent.postMessage.bind(parent);" +
   'addEventListener("message",event=>{if(event.source!==parent||event.data?.type!=="openclaw:widget-chat-host"||event.data.measure!==true)return;' +
   `const b=document.body;if(b){const height=${WIDGET_BODY_HEIGHT};if(height)post({type:"openclaw:widget-size",height},"*");}});})();</script>`;
-
-// Baked palettes mirror the host claw theme (ui/src/styles/base.css) so
-// fallback renders match Control UI renders, where the theme bridge pushes the
-// same host values. Contrast tradeoffs in these pairings are owned by the host
-// theme; do not diverge here.
-const WIDGET_BASE_STYLES = `:root{color-scheme:light dark;
---surface:#faf9f7;--card:#ffffff;--elevated:#ffffff;
---text:#403c35;--text-strong:#211e1a;--muted:#6e6960;
---border:#e8e4dc;--border-strong:#d6d0c5;
---accent:#bd4531;--accent-fill:#bd4531;--accent-fg:#ffffff;
---ok:#15803d;--warn:#b45309;--danger:#dc2626;--info:#2563eb;
---radius:10px;
---radius-full:9999px;--scrollbar-size:12px;--scrollbar-thumb:color-mix(in srgb,var(--muted) 10%,transparent);
---scrollbar-thumb-near:color-mix(in srgb,var(--muted) 16%,transparent);
---scrollbar-thumb-hover:color-mix(in srgb,var(--muted) 64%,transparent);
---font-body:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;
---font-mono:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
---accent-subtle:color-mix(in srgb,var(--accent) 10%,transparent);
---ok-subtle:color-mix(in srgb,var(--ok) 10%,transparent);
---warn-subtle:color-mix(in srgb,var(--warn) 12%,transparent);
---danger-subtle:color-mix(in srgb,var(--danger) 10%,transparent);
---info-subtle:color-mix(in srgb,var(--info) 10%,transparent)}
-@media (prefers-color-scheme:dark){:root{
---surface:#0e1015;--card:#161920;--elevated:#191c24;
---text:#d4d4d8;--text-strong:#f4f4f5;--muted:#8b8b94;
---border:#1e2028;--border-strong:#2e3040;
---accent:#ff5c5c;--accent-fill:#d13c3c;--accent-fg:#ffffff;
---ok:#22c55e;--warn:#f59e0b;--danger:#ef4444;--info:#3b82f6}}
-*{box-sizing:border-box}@supports not selector(::-webkit-scrollbar-thumb){*{scrollbar-color:var(--scrollbar-thumb) transparent;scrollbar-width:thin}*:hover{scrollbar-color:var(--scrollbar-thumb-near) transparent}}html,body{margin:0}::-webkit-scrollbar{width:var(--scrollbar-size);height:var(--scrollbar-size);background:var(--surface)}::-webkit-scrollbar-track,::-webkit-scrollbar-corner{background:transparent}::-webkit-scrollbar-button{display:none}::-webkit-scrollbar-thumb{background:var(--scrollbar-thumb);background-clip:content-box;border:var(--scrollbar-thumb-inset,calc(var(--scrollbar-size)/4)) solid transparent;border-radius:var(--radius-full)}@property --scrollbar-hover{syntax:"<integer>";inherits:false;initial-value:0}:hover{--scrollbar-hover:1}:hover::-webkit-scrollbar-thumb{background-color:var(--scrollbar-thumb-near)}::-webkit-scrollbar-thumb:hover,::-webkit-scrollbar-thumb:active{background-color:var(--scrollbar-thumb-hover)}.openclaw-chat-host,.openclaw-chat-host body{scrollbar-width:none}.openclaw-chat-host::-webkit-scrollbar,.openclaw-chat-host body::-webkit-scrollbar{display:none}
-body{display:flow-root;font:14px/1.5 var(--font-body);color:var(--text)}
-h1,h2,h3{margin:0 0 8px;color:var(--text-strong);font-weight:600}
-h1{font-size:18px}h2{font-size:16px}h3{font-size:14px}
-p{margin:0 0 8px}
-a{color:var(--accent)}
-button{font:13px var(--font-body);color:var(--text);background:var(--card);border:1px solid var(--border-strong);border-radius:var(--radius);padding:6px 14px;cursor:pointer}
-button:hover{border-color:var(--muted)}
-button.primary{background:var(--accent-fill);color:var(--accent-fg);border-color:transparent}
-input,select,textarea{font:13px var(--font-body);color:var(--text);background:var(--elevated);border:1px solid var(--border-strong);border-radius:var(--radius);padding:6px 10px}
-input:focus,select:focus,textarea:focus,button:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
-table{border-collapse:collapse;width:100%;font-size:13px}
-th{text-align:left;font-weight:500;color:var(--muted);font-size:12px;padding:4px 8px}
-td{padding:6px 8px;border-top:1px solid var(--border)}
-code,pre{font-family:var(--font-mono);font-size:12px;background:var(--card);border-radius:4px}
-code{padding:1px 5px}pre{padding:10px;overflow-x:auto}
-.card{background:var(--card);border:1px solid var(--border);border-radius:var(--radius);padding:14px}
-.badge{display:inline-block;font-size:12px;padding:2px 10px;border-radius:999px;background:var(--accent-subtle);color:var(--accent)}
-.badge.ok{background:var(--ok-subtle);color:var(--ok)}
-.badge.warn{background:var(--warn-subtle);color:var(--warn)}
-.badge.danger{background:var(--danger-subtle);color:var(--danger)}
-.badge.info{background:var(--info-subtle);color:var(--info)}
-.metric{font-size:24px;font-weight:600;color:var(--text-strong)}
-.muted{color:var(--muted)}
-.row{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
-.svg-widget{display:grid;place-items:center}.svg-widget>svg{max-width:100%}`;
 
 type WidgetDocumentOptions = {
   connectOrigins?: readonly string[];
   scriptOrigins?: readonly string[];
 };
 
-/** Wraps agent-authored widget markup in the stable isolated Canvas document shell. */
 export function buildWidgetDocument(
   title: string,
   widgetCode: string,
@@ -78,33 +168,15 @@ export function buildWidgetDocument(
 ): string {
   const isSvg = /^<svg/i.test(widgetCode);
   const bodyClass = isSvg ? ' class="svg-widget"' : "";
-  // CSP admits public CDN assets but keeps data connections separate; preview metadata
-  // prevents the iframe from inheriting same-origin access to the parent application.
-  // The embedding bridge lets a host fit the iframe to its content. Private
-  // scroll authority belongs to the sandbox runtime, which also covers saved
-  // widget documents without rewriting their approved bytes.
   const sizeReporter =
     "<script>(()=>{if(!window.parent||window.parent===window)return;" +
     "const parent=window.parent;const post=parent.postMessage.bind(parent);" +
     "const listen=window.addEventListener.bind(window);" +
-    // documentElement.scrollHeight reports the viewport for short content, so
-    // measure the body box, which tracks the actual widget height.
     "let last=0;const report=()=>{const b=document.body;if(!b)return;" +
     `const h=${WIDGET_BODY_HEIGHT};` +
     'if(h&&h!==last){last=h;post({type:"openclaw:widget-size",height:h},"*");}};' +
     "listen('load',report);new ResizeObserver(report).observe(document.body);" +
     "setTimeout(report,50);setTimeout(report,500);})();</script>";
-  // This bridge precedes widget code and snapshots every authority-bearing
-  // primitive. Inline chat keeps its private prompt port; board hosting adopts
-  // the view ticket and routes every host API over one request channel.
-  // The activation listeners are that channel's navigation half: the frame
-  // sandbox grants no popups, so only a trusted new-tab activation on a
-  // ticketed board widget's http(s) anchor reaches the host. Widening the
-  // trusted/ticketed/http(s) gates hands ungranted widgets an outbound channel
-  // that the `connect-src` CSP in board-sandbox.ts otherwise denies. The
-  // activation predicate mirrors ui/src/app/native-link-routing.ts so widget
-  // links honor the same primary-click and middle-button contract; listening on
-  // bubble rather than capture keeps a widget's own preventDefault effective.
   const widgetBridge =
     '<script>(()=>{if(!window.parent||window.parent===window||Object.prototype.hasOwnProperty.call(window,"openclaw"))return;' +
     "const parent=window.parent;const post=parent.postMessage.bind(parent);" +
@@ -114,11 +186,10 @@ export function buildWidgetDocument(
     "const listen=window.addEventListener.bind(window);const path=Event.prototype.composedPath;" +
     "const prevent=Event.prototype.preventDefault;const test=RegExp.prototype.test;" +
     "const later=setTimeout.bind(window);const cancel=clearTimeout.bind(window);" +
-    // Widget code can replace MessageEvent.prototype.data to receive these
-    // private ports as `this`; reading through the captured getter denies it.
     'const apply=Reflect.apply;const dataOf=Object.getOwnPropertyDescriptor(MessageEvent.prototype,"data").get;' +
     "const c=new MessageChannel();" +
     "const promptPost=c.port1.postMessage.bind(c.port1);" +
+    WIDGET_INSPECTOR_SCRIPT +
     "const b=new MessageChannel();const bridgePost=b.port1.postMessage.bind(b.port1);" +
     "const promptWaiting=[];let inlinePromptReady=false;" +
     'c.port1.addEventListener("message",event=>{if(apply(dataOf,event,[])?.type!=="openclaw:widget-prompt-host-ready"||inlinePromptReady)return;' +
@@ -190,13 +261,6 @@ export function buildWidgetDocument(
     "if(integer(event.lineno))data.line=event.lineno;if(integer(event.colno))data.column=event.colno;" +
     'add(message);count++;post(data,"*");}catch{}};' +
     'listen("error",event=>report(event,false),true);listen("unhandledrejection",event=>report(event,true),true);})();</script>';
-  /*
-   * The host may push a new theme after every theme change. Each message is a
-   * full snapshot: omitted or invalid tokens are removed so a theme switch
-   * falls back to the baked palette instead of keeping stale inline values.
-   * Only the fixed widget token allowlist crosses the frame boundary, and the
-   * native style setters are captured before widget code can patch them.
-   */
   const themeBridge =
     "<script>(()=>{if(!window.parent||window.parent===window)return;" +
     "const root=document.documentElement;const set=root.style.setProperty.bind(root.style);" +
@@ -213,11 +277,6 @@ export function buildWidgetDocument(
     "<script>(()=>{if(!window.parent||window.parent===window)return;" +
     'addEventListener("message",event=>{if(event.source===window.parent&&event.data?.type==="openclaw:widget-chat-host")' +
     'document.documentElement.classList.add("openclaw-chat-host");});})();</script>';
-  /*
-   * Snapshot requests come from the embedding parent and replies return only
-   * there. Capture the response channel and rendering primitives before widget
-   * code can patch them; the widget still owns the document being rendered.
-   */
   const snapshotBridge =
     "<script>(()=>{if(!window.parent||window.parent===window)return;" +
     "const parent=window.parent;const post=(message,origin)=>parent.postMessage(message,origin);" +

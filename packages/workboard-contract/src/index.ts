@@ -24,7 +24,6 @@ export const WORKBOARD_STATUSES = [
 ] as const;
 
 export const WORKBOARD_PRIORITIES = ["low", "normal", "high", "urgent"] as const;
-/** Built-in launch choices. Persisted execution engines remain an open runtime identifier. */
 export const WORKBOARD_EXECUTION_ENGINES = ["codex", "claude"] as const;
 export const WORKBOARD_EXECUTION_MODES = ["autonomous", "manual"] as const;
 export const WORKBOARD_EXECUTION_STATUSES = [
@@ -75,7 +74,6 @@ export const WORKBOARD_LINK_TYPES = [
   "relates_to",
 ] as const;
 export const WORKBOARD_PROOF_STATUSES = ["passed", "failed", "skipped", "unknown"] as const;
-export const WORKBOARD_OBSERVATION_OUTCOMES = ["succeeded", "failed"] as const;
 export const WORKBOARD_VERIFICATION_OUTCOMES = ["confirmed", "disputed", "inconclusive"] as const;
 export const WORKBOARD_TEMPLATE_IDS = ["bugfix", "docs", "release", "pr_review", "plugin"] as const;
 export const WORKBOARD_DIAGNOSTIC_KINDS = [
@@ -109,7 +107,6 @@ export type WorkboardEventKind = (typeof WORKBOARD_EVENT_KINDS)[number];
 export type WorkboardAttemptStatus = (typeof WORKBOARD_ATTEMPT_STATUSES)[number];
 export type WorkboardLinkType = (typeof WORKBOARD_LINK_TYPES)[number];
 export type WorkboardProofStatus = (typeof WORKBOARD_PROOF_STATUSES)[number];
-export type WorkboardObservationOutcome = (typeof WORKBOARD_OBSERVATION_OUTCOMES)[number];
 export type WorkboardVerificationOutcome = (typeof WORKBOARD_VERIFICATION_OUTCOMES)[number];
 export type WorkboardTemplateId = (typeof WORKBOARD_TEMPLATE_IDS)[number];
 export type WorkboardDiagnosticKind = (typeof WORKBOARD_DIAGNOSTIC_KINDS)[number];
@@ -178,60 +175,19 @@ export type WorkboardProof = {
   note?: string;
 };
 
-/**
- * Optional result evidence, kept apart by who produced it. None of these records gate
- * completion, change proof statuses, or affect dependency scheduling.
- */
-export type WorkboardResultClaim = {
-  kind: "claim";
+export type WorkboardVerification = {
   id: string;
   recordedAt: number;
-  /** Caller identity Workboard stamped when the worker completed the card. */
-  claimedBy: string;
-  statement: string;
-  proofId?: string;
-  runId?: string;
-};
-
-/** What the execution owner observed. Only Workboard's session lifecycle sync writes these. */
-export type WorkboardResultObservation = {
-  kind: "observation";
-  id: string;
-  recordedAt: number;
-  observedAt: number;
-  source: "session-lifecycle";
-  outcome: WorkboardObservationOutcome;
-  sessionKey: string;
-  runId?: string;
-};
-
-export type WorkboardResultVerification = {
-  kind: "verification";
-  id: string;
-  recordedAt: number;
-  /** Caller identity Workboard stamped; never taken from the request. */
   checkerId: string;
-  /**
-   * True when the checker matches the card's assignee, claim owner, or a claim author.
-   * False only means no match was found; it does not establish independence.
-   */
   checkedOwnWork: boolean;
-  /** What was checked, in the checker's words. */
   scope: string;
   outcome: WorkboardVerificationOutcome;
-  /** The claim, proof, artifact, or run this check covered, when it named one. */
-  claimId?: string;
   proofId?: string;
   artifactId?: string;
   runId?: string;
   note?: string;
   url?: string;
 };
-
-export type WorkboardResultEvidence =
-  | WorkboardResultClaim
-  | WorkboardResultObservation
-  | WorkboardResultVerification;
 
 export type WorkboardArtifact = {
   id: string;
@@ -330,6 +286,7 @@ export type WorkboardChange = {
   revision: number;
   cardsRevision?: number;
   sessionsRevision?: number;
+  references?: string;
 };
 
 export type WorkboardWorkspace = {
@@ -376,8 +333,7 @@ export type WorkboardAutomation = {
   maxRetries?: number;
   scheduledAt?: number;
   summary?: string;
-  /** Owned by Workboard's evidence writers; raw metadata patches cannot add entries. */
-  evidence?: WorkboardResultEvidence[];
+  verifications?: WorkboardVerification[];
   createdCardIds?: string[];
   dispatchCount?: number;
   lastDispatchAt?: number;
@@ -411,7 +367,6 @@ export type WorkboardBoardSummary = Omit<WorkboardBoardMetadata, "createdAt" | "
 export type WorkboardOrchestrationSettings = {
   autoDecompose?: boolean;
   autoDecomposePerDispatch?: number;
-  /** Running or claimed cards one owner may hold while starting a card on this board. Default 1. */
   maxActivePerOwner?: number;
   defaultAssignee?: string;
   orchestratorProfile?: string;
@@ -494,6 +449,7 @@ export type {
   WorkboardSessionFacts,
   WorkboardSessionPlacement,
   WorkboardSessionsBoard,
+  WorkboardSessionsBoardMoveResult,
   WorkboardSessionsBoardRead,
   WorkboardSessionsBoardRevision,
   WorkboardSessionsBoardSpec,

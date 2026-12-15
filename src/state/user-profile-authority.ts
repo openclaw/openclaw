@@ -6,14 +6,12 @@ export type ProfileAuthorityDescriptor = {
 
 export type ProfileAuthorityStatus = "current" | "pending" | "uncertain" | "revoked";
 
-/** Cells belong to the canonical profile writer; delivery never grants or revives authority. */
 export function readProfileAuthority(
   descriptor: ProfileAuthorityDescriptor,
 ): ProfileAuthorityStatus {
   return prepareProfileAuthorityRead(descriptor)();
 }
 
-/** Retained readers reuse views, never status: every use checks the exact live cells. */
 export function prepareProfileAuthorityRead(descriptor: ProfileAuthorityDescriptor) {
   const generation = new Int32Array(descriptor.generation);
   const lifetime = new BigInt64Array(descriptor.lifetime.revision);

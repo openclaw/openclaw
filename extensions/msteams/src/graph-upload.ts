@@ -24,7 +24,6 @@ const GRAPH_ROOT = "https://graph.microsoft.com/v1.0";
 const GRAPH_BETA = "https://graph.microsoft.com/beta";
 const GRAPH_SCOPE = "https://graph.microsoft.com";
 
-// Sites are stable team metadata. Bound retained entries and refresh on process restart.
 const teamSiteIds = new Map<string, string>();
 const TEAM_SITE_CACHE_MAX_ENTRIES = 500;
 
@@ -77,7 +76,6 @@ export async function resolveMSTeamsSharePointSiteId(
     error: "Get Teams channel failed; verify the existing ChannelSettings.Read.Group RSC grant",
     label: "msteams.graph-upload.channel",
   });
-  // Private/shared channels have a separate audience and must never use the parent team's site.
   if (channel.membershipType !== "standard") {
     throw new Error(
       "Automatic SharePoint site discovery supports standard channels only; set channels.msteams.sharePointSiteId",
@@ -151,8 +149,6 @@ async function requestSharePointJson<T>(
         },
         mode: "trusted_env_proxy",
         beforeRequest: () => assertMSTeamsSendHandoff(params),
-        // Preserve fetch's redirect limit, method/body replay, and cross-origin
-        // credential stripping while checking authority again before each hop.
         maxRedirects: 20,
         allowCrossOriginUnsafeRedirectReplay: true,
         auditContext: "msteams.graph-upload",
@@ -171,10 +167,6 @@ async function requestSharePointJson<T>(
   });
 }
 
-/**
- * Properties needed for native Teams file card attachments.
- * The eTag is used as the attachment ID and webDavUrl as the contentUrl.
- */
 export interface DriveItemProperties {
   eTag: string;
   webDavUrl: string;
@@ -205,12 +197,6 @@ export async function getDriveItemProperties(
   };
 }
 
-/**
- * Upload a file to SharePoint and create a sharing link.
- *
- * For group chats, this creates a per-user sharing link scoped to chat members.
- * For channels, this creates an organization-wide sharing link.
- */
 export async function uploadAndShareSharePoint(
   params: {
     buffer: Buffer;
@@ -223,9 +209,6 @@ export async function uploadAndShareSharePoint(
   } & MSTeamsSendHandoff,
 ) {
   const uploadPath = `/OpenClawShared/${encodeURIComponent(params.filename)}`;
-  // Graph's default conflictBehavior=replace overwrites a same-named file in place. Bot assets
-  // reuse names (image-1.png each generation) and Teams caches file cards by driveItem URL, so
-  // replace clobbers history and shows stale images; "rename" mints a unique driveItem instead.
   const uploadUrl = `${GRAPH_ROOT}/sites/${params.siteId}/drive/root:${uploadPath}:/content?@microsoft.graph.conflictBehavior=rename`;
   const timeoutMs = resolveMSTeamsSharePointUploadTimeoutMs(params.buffer.length);
   const data = await requestSharePointJson<{ id?: string }>(params, {
@@ -249,8 +232,6 @@ export async function uploadAndShareSharePoint(
   if (params.usePerUserSharing && params.chatId) {
     const members = await requestSharePointJson<{ value?: Array<{ userId?: string }> }>(params, {
       url: `${GRAPH_ROOT}/chats/${params.chatId}/members`,
-      // Graph 403 covers permissions, licensing, and conditional access. RSC
-      // grants are not token roles, so no local signal can safely widen access.
       error: (res) =>
         res.status === 403
           ? "Get chat members failed; verify Graph chat-member permissions and tenant access policies"
@@ -265,7 +246,6 @@ export async function uploadAndShareSharePoint(
     }
   }
 
-  // Per-user links use the beta API with AAD recipients; organization links use v1.0.
   const apiRoot = recipientObjectIds ? GRAPH_BETA : GRAPH_ROOT;
   const body: Record<string, unknown> = {
     type: "view",

@@ -17,7 +17,6 @@ export type {
   ReplyAttributionFacts,
 } from "./chat-thread-grouping-data.ts";
 
-// The data algorithm receives presentation policy; importing it never loads the UI.
 const preparation = {
   resolveMessageDisplayMarkdown,
   hasVisiblePreparedActivity,

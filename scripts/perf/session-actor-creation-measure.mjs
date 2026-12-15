@@ -1,14 +1,3 @@
-/**
- * Actor creation/release over 10,000 synthetic session identities. No SQL or
- * workspace reads occur in this owner. Measure timing and allocation separately:
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/session-actor-creation-measure.mjs \
- *   --kind file --mode timing [--owner src/config/sessions/session-actor-executor.baseline.ts]
- * Repeat five alternating baseline/candidate pairs plus identical-source controls.
- * Baseline modules may be preserved alongside originals to retain relative imports.
- * Acceptance: mutation isolation, lower CPU/allocation, no material latency loss
- * beyond identical-source spread. This measures the shared admission owner, not SQL,
- * transport, or whole-Gateway turn latency; use the census preload for flow counts.
- */
 import assert from "node:assert/strict";
 import { Session } from "node:inspector/promises";
 import { loadavg } from "node:os";

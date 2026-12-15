@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it } from "vitest";
+import { createSolidPngBuffer } from "../../test/helpers/image-fixtures.js";
 import type { ImageGenerationProvider, ImageGenerationRequest } from "./provider-types.js";
 import { generateImage, type GenerateImageParams } from "./runtime.js";
 
@@ -17,7 +18,7 @@ function imageConfig(primary: string, fallbacks: string[] = [], timeoutMs?: numb
   return { agents: { defaults: { mediaModels: { image: { primary, fallbacks, timeoutMs } } } } };
 }
 
-function runGenerateImage(params: Partial<GenerateImageParams> = {}) {
+function runGenerateImage(params: Partial<GenerateImageParams>) {
   return generateImage({ cfg: {}, prompt: "draw a cat", ...params }, runtimeDeps);
 }
 
@@ -260,6 +261,20 @@ describe("image-generation runtime", () => {
       applied: "1152x2048",
       derivedFrom: "aspectRatio",
     });
+  });
+
+  it("compares returned dimensions against the preset sent by the provider", async () => {
+    const buffer = createSolidPngBuffer(3, 2, { r: 255, g: 0, b: 0 });
+    useProvider("canvas", {
+      capabilities: geometryCapabilities(undefined, { supportsSize: true }),
+      generateImage: async () => ({
+        images: [{ buffer, mimeType: "image/png" }],
+        metadata: { requestedSize: "6x4", normalizedSize: "3x2" },
+      }),
+    });
+    const result = await runGenerateImage({ modelOverride: "canvas/image", size: "6x4" });
+    expect(result.ignoredOverrides).toEqual([]);
+    expect(result.normalization?.size).toEqual({ requested: "6x4", applied: "3x2" });
   });
 
   it("uses model-specific geometry lists before provider normalization", async () => {

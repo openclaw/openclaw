@@ -32,7 +32,6 @@ suite.define(() => {
       await suite.withPage(
         { locale: "en-US", colorScheme: "dark", viewport: { width: 1440, height: 1100 } },
         async ({ page }) => {
-          // Synthetic PNG artwork is drawn by the browser; no new imaging dependency.
           const imageData = await page.evaluate(() => {
             const canvas = document.createElement("canvas");
             canvas.width = canvas.height = 128;
@@ -97,7 +96,7 @@ suite.define(() => {
             routeId: "model-providers",
           });
           const row = page.locator('[data-provider-id="' + customProvider + '"]');
-          const label = stage === "after" ? "Workstation" : "Rtx Pro Workstation";
+          const label = stage === "after" ? "Workstation" : customProvider;
           await row.getByText(label, { exact: true }).waitFor({ state: "visible" });
           await expect.poll(() => page.locator(".provider-row[data-provider-id]").count()).toBe(4);
           if (stage === "after") {

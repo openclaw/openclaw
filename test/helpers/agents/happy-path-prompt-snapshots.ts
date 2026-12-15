@@ -1,4 +1,3 @@
-// Happy path prompt snapshot helper reads expected prompt snapshot files.
 import path from "node:path";
 import type { Model } from "openclaw/plugin-sdk/llm";
 import {
@@ -7,7 +6,7 @@ import {
 } from "../../../src/auto-reply/reply/groups.js";
 import {
   buildInboundMetaSystemPrompt,
-  buildInboundUserContextPrefix,
+  buildInboundUserContext,
 } from "../../../src/auto-reply/reply/inbound-meta.js";
 import type { TemplateContext } from "../../../src/auto-reply/templating.js";
 import { normalizeChatType } from "../../../src/channels/chat-type.js";
@@ -33,8 +32,6 @@ import {
   CODEX_PROMPT_SNAPSHOT_FILES,
   CODEX_RUNTIME_HAPPY_PATH_PROMPT_SNAPSHOT_DIR,
 } from "./prompt-snapshot-paths.js";
-
-// Builds Codex happy-path prompt snapshot fixtures for agent prompt regression tests.
 
 const WORKSPACE_DIR = "/tmp/openclaw-happy-path/workspace";
 const AGENT_DIR = "/tmp/openclaw-happy-path/agent";
@@ -96,7 +93,7 @@ type CodexPromptSnapshotApi = {
     config?: Record<string, unknown>;
     promptText?: string;
     developerInstructionAdditions?: string;
-    personaInstructions?: string;
+    refreshableInstructions?: string;
   }) => Promise<{
     developerInstructions: string;
     parentLocalInstructions: string | null;
@@ -141,7 +138,6 @@ const CODEX_TEST_API_MODULE_ID = resolveRelativeBundledPluginPublicModuleId({
   artifactBasename: "test-api.js",
 });
 
-/** Load the Codex public test API without hardcoding plugin-private paths. */
 async function loadCodexPromptSnapshotApi(): Promise<CodexPromptSnapshotApi> {
   return (await import(CODEX_TEST_API_MODULE_ID)) as CodexPromptSnapshotApi;
 }
@@ -153,14 +149,6 @@ type ScenarioChannelPluginFixture = {
 
 const scenarioChannelPluginFixtures = new Map<string, Promise<ScenarioChannelPluginFixture>>();
 
-/**
- * Tool construction resolves the scenario's channel plugin for message-tool
- * schema data. Without a loaded channel registry that lookup falls back to the
- * bundled-channel jiti loader, which re-transpiles the core source graph and
- * stalls snapshot generation by minutes. Import the entry-declared channel
- * plugin surface through the ambient (tsx/vitest) module graph instead so the
- * already-evaluated core modules are reused.
- */
 function scenarioChannelPluginFixture(pluginId: string): Promise<ScenarioChannelPluginFixture> {
   const cached = scenarioChannelPluginFixtures.get(pluginId);
   if (cached) {
@@ -180,9 +168,6 @@ async function loadScenarioChannelPluginFixture(
     artifactBasename: "channel-plugin-api.js",
   });
   const moduleNamespace = (await import(moduleId)) as Record<string, unknown>;
-  // Bundled channel entries (extensions/<id>/index.ts) declare their channel
-  // plugin export from channel-plugin-api.js as `<id>Plugin`; the setup-only
-  // sibling export shares the channel id, so name selection stays exact.
   const exportName = `${pluginId}Plugin`;
   const plugin = moduleNamespace[exportName];
   if (!plugin || typeof plugin !== "object") {
@@ -193,11 +178,6 @@ async function loadScenarioChannelPluginFixture(
   return { pluginId, plugin };
 }
 
-/**
- * Pins exactly the scenario channel while its tools and prompt are built. Cross-channel
- * action discovery walks every loaded channel plugin, so registering more than
- * the scenario channel would change the generated message-tool schema bytes.
- */
 async function withScenarioChannelRegistry<T>(
   ctx: TemplateContext,
   build: () => T | Promise<T>,
@@ -298,17 +278,13 @@ const baseConfig: OpenClawConfig = {
 
 const dynamicToolsConfig: OpenClawConfig = {
   ...baseConfig,
-  // Happy-path channel tools need configured source adapters, not key-shaped routes.
   channels: {
     telegram: { botToken: "synthetic-telegram-token" },
     discord: { token: "synthetic-discord-token" },
   },
   tools: {
-    // Exclude optional media factories before they inspect ambient provider credentials.
     deny: ["image_generate", "video_generate", "music_generate", "pdf"],
-    // Snapshot the reply/reaction path rather than every configured channel action.
     message: { actions: { allow: ["react", "send"] } },
-    // This happy-path catalog includes search regardless of ambient credentials.
     web: { search: { provider: "duckduckgo" } },
   },
   plugins: {
@@ -368,7 +344,7 @@ function textStats(value: string): { chars: number; roughTokens: number } {
 }
 
 async function createPrompt(ctx: TemplateContext, body: string): Promise<string> {
-  const inboundUserContext = buildInboundUserContextPrefix(ctx);
+  const inboundUserContext = buildInboundUserContext(ctx).text;
   const promptBody = [inboundUserContext, body].filter(Boolean).join("\n\n");
   const prepared = await preparePromptSnapshotReply({
     ctx,
@@ -480,7 +456,6 @@ function createDynamicTools(params: {
     modelProvider: "openai",
     modelId: MODEL_ID,
     modelApi: "responses",
-    // Codex owns hosted-search selection, matching its dynamic-tool builder.
     suppressManagedWebSearch: false,
     modelContextWindowTokens: 272_000,
     forceMessageTool: true,
@@ -504,8 +479,6 @@ function createDynamicTools(params: {
     modelId: MODEL_ID,
     modelApi: "responses",
     model: happyPathModel,
-    // Codex has no provider tool-schema hooks; keep that no-op registry-only
-    // rather than rediscovering it through the cold source loader.
     allowProviderRuntimePluginLoad: false,
   });
   return params.codexApi.createCodexDynamicToolSpecsForPromptSnapshot({
@@ -697,8 +670,6 @@ function renderModelBoundPromptLayers(params: {
       ? params.codexSnapshot.turnStartParams.collaborationMode.settings.developer_instructions
       : "";
   const turnInputText = readCodexTurnInputText(params.codexSnapshot.turnStartParams);
-  // Codex emits context in key order before user input. This reconstructs the
-  // supplied values; native truncation, deduplication and prior history stay native.
   const additionalContextLayers = Object.entries(
     params.codexSnapshot.turnStartParams.additionalContext ?? {},
   )
@@ -729,7 +700,7 @@ function renderModelBoundPromptLayers(params: {
   return [
     "## Reconstructed Model-Bound Prompt Layers",
     "",
-    "This is the deterministic model-bound layer stack OpenClaw can snapshot for the Codex happy path. It uses OpenClaw's thread/start base instructions in place of Codex's model prompt, appends the current parent-local context to the model request instructions, then adds the Codex permission developer text, Codex thread config instructions when present, OpenClaw developer instructions including managed collaboration policy, any supplied per-turn collaboration text, supplied additional context with its native role, turn input with OpenClaw runtime context, and the OpenClaw dynamic tool catalog. Codex can still add runtime-owned context such as native workspace `AGENTS.md`, environment context, memories, app/plugin instructions, and built-in collaboration-mode instructions inside the Codex runtime.",
+    "This is the deterministic model-bound layer stack OpenClaw can snapshot for the Codex happy path. It uses OpenClaw's thread/start base instructions in place of Codex's model prompt, appends any parent-local context (a selected personal profile overlay or cron policy) to the model request instructions, then adds the Codex permission developer text, Codex thread config instructions when present, OpenClaw developer instructions including managed collaboration policy and workspace persona, any supplied per-turn collaboration text, supplied additional context with its native role, turn input with OpenClaw runtime context, and the OpenClaw dynamic tool catalog. Codex can still add runtime-owned context such as native workspace `AGENTS.md`, environment context, memories, app/plugin instructions, and built-in collaboration-mode instructions inside the Codex runtime.",
     "",
     "### Layer Metadata",
     "",
@@ -882,12 +853,11 @@ async function renderScenarioSnapshot(
         appServer,
         config: CODEX_PROMPT_SNAPSHOT_THREAD_CONFIG,
         promptText: codexTurnPromptText,
-        personaInstructions: CODEX_WORKSPACE_PERSONA_INSTRUCTIONS,
+        refreshableInstructions: CODEX_WORKSPACE_PERSONA_INSTRUCTIONS,
       }),
     ),
   );
   const dynamicToolFunctions = flattenCodexDynamicToolSpecs(scenario.dynamicTools);
-  const criticalToolSpecs = dynamicToolFunctions.filter((tool) => tool.name === "message");
   const dynamicToolsJson = stableJson(scenario.dynamicTools);
   return [
     `# ${scenario.title}`,
@@ -898,7 +868,7 @@ async function renderScenarioSnapshot(
     "",
     ...scenario.notes.map((note) => `- ${note}`),
     "- This captures the OpenClaw-owned Codex app-server inputs and reconstructs the stable Codex model/permission layers from committed Codex prompt fixtures.",
-    "- This also simulates Codex workspace bootstrap routing: `AGENTS.md` through native project-doc discovery, `SOUL.md`, `IDENTITY.md`, and `USER.md` as parent-local request instructions, and `MEMORY.md` in turn input.",
+    "- This also simulates Codex workspace bootstrap routing: `AGENTS.md` through native project-doc discovery, `SOUL.md`, `IDENTITY.md`, and `USER.md` as thread developer instructions, and `MEMORY.md` in turn input.",
     "",
     "## Scenario Metadata",
     "",
@@ -944,15 +914,10 @@ async function renderScenarioSnapshot(
     "",
     markdownFence("json", stableJson(dynamicToolFunctions.map((tool) => tool.name))),
     "",
-    "## Critical Visible-Reply Tool Specs",
-    "",
-    markdownFence("json", stableJson(criticalToolSpecs)),
-    "",
   ].join("\n");
 }
 
 async function withFixedDateNow<T>(nowMs: number, build: () => Promise<T>): Promise<T> {
-  // Scenarios run serially so their pinned clock stays active through asynchronous preparation.
   const readNow = Date.now;
   Date.now = () => nowMs;
   try {
@@ -1013,10 +978,7 @@ function renderReadme(scenarios: PromptScenario[]): string {
   ].join("\n");
 }
 
-/** Build all Codex happy-path prompt snapshot files without writing them. */
 export async function createHappyPathPromptSnapshotFiles(): Promise<PromptSnapshotFile[]> {
-  // Plugin-policy hashing reads machine state from the process state dir.
-  // Pin a fresh one so snapshot generation never reads the host's live database.
   return withStateDirEnv("openclaw-prompt-snapshot-", async () => {
     const codexApi = await loadCodexPromptSnapshotApi();
     const scenarios = await createScenarios(codexApi);

@@ -1,4 +1,3 @@
-/** CLI trajectory proof uses a real child process and the canonical SQLite store. */
 import { spawn } from "node:child_process";
 import { once } from "node:events";
 import path from "node:path";
@@ -239,7 +238,6 @@ it("flushes a terminal CLI process failure without reporting completion", async 
 
 it.each([
   { abortKind: "manual" as const, timedOut: false, rejection: "AbortError" },
-  // The run rethrows the caller's own abort reason.
   { abortKind: "timeout" as const, timedOut: true, rejection: "TimeoutError" },
 ])("distinguishes $abortKind cancellation in the final trajectory event", async (testCase) => {
   const { context, events } = await fixture({ abortKind: testCase.abortKind });

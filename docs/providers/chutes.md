@@ -43,8 +43,9 @@ the Chutes catalog.
         ```bash
         openclaw onboard --auth-choice chutes
         ```
-        OpenClaw launches the browser flow locally, or shows a URL + redirect-paste
-        flow on remote/headless hosts. OAuth tokens auto-refresh through OpenClaw auth
+        OpenClaw opens the browser where it can and prints the sign-in URL. It
+        waits for the browser to return and also accepts the pasted redirect URL,
+        whichever comes first. OAuth tokens auto-refresh through OpenClaw auth
         profiles.
       </Step>
     </Steps>

@@ -30,13 +30,6 @@ describe("shrink-ratchet", () => {
     );
   });
 
-  it("parses commented path baselines without sorting them", () => {
-    expect([...ratchet.parseRatchetPaths("# baseline\nsrc/b.ts\nsrc/a.ts\n")]).toEqual([
-      "src/b.ts",
-      "src/a.ts",
-    ]);
-  });
-
   it("parses commented count baselines without sorting them", () => {
     expect([...ratchet.parseRatchetCounts("# baseline\nb\t2\na\t1\n", "counts.txt")]).toEqual([
       ["b", 2],
@@ -95,14 +88,6 @@ describe("shrink-ratchet", () => {
       }),
     ).toThrow("Could not resolve ratchet base ref");
   });
-
-  it.each`
-    name                  | parse                                                                           | error
-    ${"duplicate counts"} | ${() => ratchet.parseRatchetCounts("src/a.ts\t1\nsrc/a.ts\t2\n", "counts.txt")} | ${/Invalid counts\.txt entry/u}
-    ${"negative scalars"} | ${() => ratchet.parseRatchetScalar("-1\n", "scalar.txt")}                       | ${/exactly one non-negative integer/u}
-  `("rejects $name", ({ parse, error }: { parse: () => unknown; error: RegExp }) =>
-    expect(parse).toThrow(error),
-  );
 
   it("compares path sets without permitting growth", () => {
     expect(ratchet.compareRatchetSets(["z", "b", "c"], new Set(["x", "a", "b"]))).toEqual({

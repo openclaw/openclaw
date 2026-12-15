@@ -1,5 +1,5 @@
 #!/bin/bash
-# Bash 5.3 on Darwin can block while constructing a heredoc pipe.
+
 if [[ ${OSTYPE:-} == darwin* && $BASH != /bin/bash ]] && ((BASH_VERSINFO[0] > 5 || (BASH_VERSINFO[0] == 5 && BASH_VERSINFO[1] >= 3))); then
   exec /bin/bash "$0" "$@"
 fi
@@ -23,7 +23,7 @@ CACHE_DIR="${OPENCLAW_BUN_CACHE_ROOT:-$ROOT_DIR/.cache/openclaw-bun}/$TAG"
 mkdir -p "$CACHE_DIR"
 download() {
   local TIMEFORMAT="bun-stage phase=download seconds=%3R"
-  # After one browser-download failure, reuse the API route for this release.
+
   if [[ ! -f "$WORK/release.json" ]] &&
      { time curl --fail --location --proto '=https' --proto-redir '=https' --no-progress-meter --show-error \
        --connect-timeout 15 --max-time 300 \
@@ -52,7 +52,7 @@ JS
     --header 'Accept: application/octet-stream' \
     --output "$WORK/$1" "https://api.github.com/repos/openclaw/bun/releases/assets/$asset_id"
 }
-# The release metadata and independent source pin must agree before any payload runs.
+
 validate_release_metadata() {
   local metadata_dir="$1"
   shift
@@ -87,8 +87,8 @@ for (const arch of arches) {
 }
 JS
 }
-# Immutable, pin-validated metadata needs no network refresh. Invalid cache bytes
-# fall back to release downloads; downloaded metadata still fails closed.
+
+
 TIMEFORMAT="bun-stage phase=metadata seconds=%3R"
 time {
   if [[ -f "$CACHE_DIR/SHA256SUMS" && ! -L "$CACHE_DIR/SHA256SUMS" &&
@@ -129,7 +129,7 @@ JS
       mv -f "$WORK/$ASSET" "$CACHE_DIR/$ASSET"
     fi
   }
-  # Extract the pinned executable's bytes only, never paths supplied by the zip.
+
   TIMEFORMAT="bun-stage phase=extract seconds=%3R"
   time {
     unzip -p "$CACHE_DIR/$ASSET" "$EXECUTABLE" > "$WORK/$arch/bun"

@@ -124,8 +124,6 @@ it.each(["allowed", "auth-reflection", "header-reflection", "abort-release"] as 
         let pending: Promise<unknown> | undefined;
         let settled = false;
         let phase = "evaluation";
-        // Baseten uses the pooled provider transport. Forward its internal guard,
-        // preserving the real pool, DNS admission and response lifecycle.
         const forwarding = vi
           .spyOn(fetchGuard, "fetchWithSsrFGuard")
           .mockImplementation(async (params) => {
@@ -144,7 +142,6 @@ it.each(["allowed", "auth-reflection", "header-reflection", "abort-release"] as 
               },
               fetchImpl: (url, init) => {
                 expect(url).toBe(nativeUrl);
-                // A native-host pinned dispatcher must never connect to loopback.
                 return fetchWithRuntimeDispatcher(baseUrl + "/v1/systemone", {
                   ...init,
                   dispatcher: loopbackDispatcher,
@@ -220,7 +217,6 @@ it.each(["allowed", "auth-reflection", "header-reflection", "abort-release"] as 
                   throw new Error("Baseten settled before transport release", { cause: value });
                 }),
               ]);
-              // A full turn exposes an unawaited release through the complete host chain.
               await setImmediate();
               expect(settled).toBe(false);
               expect(usage).toHaveLength(0);
@@ -283,7 +279,6 @@ it.each(["allowed", "auth-reflection", "header-reflection", "abort-release"] as 
             expect(usage).toHaveLength(change === "allowed" ? 1 : 0);
             expect(builder.registry.decisionProviders[0]?.host.inspect(cfg).activeRequests).toBe(0);
           } finally {
-            // Unblock physical work before the prepared handle begins disposal.
             allowDns.resolve();
             allowRelease.resolve();
             controller.abort();
@@ -295,7 +290,7 @@ it.each(["allowed", "auth-reflection", "header-reflection", "abort-release"] as 
           await getPluginInstance(record)?.dispose();
           await closeProviderTransportDispatcherPool();
           await loopbackDispatcher.close();
-          await resetAdmissionState(true);
+          await resetAdmissionState();
         }
       },
     ),

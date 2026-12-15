@@ -1,23 +1,86 @@
 import { createHash } from "node:crypto";
 import { channel } from "node:diagnostics_channel";
-import { threadId } from "node:worker_threads";
+import { isMainThread, threadId } from "node:worker_threads";
+import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { observeGcSamples } from "../gc-observer.js";
-import type { SqlConnection } from "../sql-connection.js";
+import type { SqlConnection, SqlStatement } from "../sql-connection.js";
 import type { DatabaseEngineId } from "./types.js";
+
+export const DEFAULT_SLOW_DATABASE_STATEMENT_MS = 100;
+const SLOW_STATEMENT_SQL_PREVIEW_CHARS = 512;
+
+export type SlowDatabaseStatementEvent = {
+  engine: DatabaseEngineId;
+  id: string;
+  operation: string;
+  sql: string;
+  durationMs: number;
+  rows?: number;
+  changes?: number;
+  outcome: "ok" | "error";
+  threadId: number;
+  isMainThread: boolean;
+};
 
 type Kind = "statement" | "request";
 const channels = {
   statement: channel("openclaw.database.statement"),
+  slowStatement: channel("openclaw.database.slow_statement"),
   request: channel("openclaw.database.request"),
 };
-const observedConnections = new WeakSet<SqlConnection>();
-let statementTiming: ((sql: string, durationMs: number, rows?: number) => void) | undefined;
+let databaseLog: ReturnType<typeof createSubsystemLogger> | undefined;
+function getDatabaseLogger() {
+  databaseLog ??= createSubsystemLogger("database");
+  return databaseLog;
+}
 
-/**
- * Slow holds of these operations name their statements: session, trajectory, audit and
- * knowledge writes hold the writer in front of streaming turns, and long transcript reads
- * hold back WAL checkpoints.
- */
+function summarizeNormalizedSql(normalized: string): { id: string; operation: string } {
+  return {
+    id: normalized ? createHash("sha256").update(normalized).digest("hex").slice(0, 16) : "other",
+    operation:
+      /^(SELECT|INSERT|UPDATE|DELETE|WITH|SAVEPOINT|RELEASE|ROLLBACK|PRAGMA|BEGIN|COMMIT)\b/i
+        .exec(normalized)?.[1]
+        ?.toUpperCase() ?? "OTHER",
+  };
+}
+
+function reportSlowDatabaseStatement(params: {
+  engine: DatabaseEngineId;
+  normalizedSql: string;
+  durationMs: number;
+  outcome: "ok" | "error";
+  rows?: number;
+  changes?: number;
+}): void {
+  const { id, operation } = summarizeNormalizedSql(params.normalizedSql);
+  const warningFields = {
+    engine: params.engine,
+    id,
+    operation,
+    durationMs: Math.round(params.durationMs * 100) / 100,
+    ...(params.rows !== undefined ? { rows: params.rows } : {}),
+    ...(params.changes !== undefined ? { changes: params.changes } : {}),
+    outcome: params.outcome,
+    threadId,
+    isMainThread,
+  };
+  getDatabaseLogger().warn("slow database statement", warningFields);
+  if (channels.slowStatement.hasSubscribers) {
+    const event: SlowDatabaseStatementEvent = {
+      ...warningFields,
+      sql:
+        params.normalizedSql.length > SLOW_STATEMENT_SQL_PREVIEW_CHARS
+          ? `${params.normalizedSql.slice(0, SLOW_STATEMENT_SQL_PREVIEW_CHARS)}…`
+          : params.normalizedSql,
+    };
+    channels.slowStatement.publish(event);
+  }
+}
+const observedConnections = new WeakSet<SqlConnection>();
+let statementTiming:
+  | ((sql: string, durationMs: number, rows?: number, changes?: number) => void)
+  | undefined;
+
 export function attributesSqliteStatements(operationLabel: string): boolean {
   return (
     operationLabel.startsWith("session.transcript.") ||
@@ -28,15 +91,16 @@ export function attributesSqliteStatements(operationLabel: string): boolean {
     operationLabel.startsWith("audit.writer.") ||
     operationLabel.startsWith("knowledge.") ||
     operationLabel === "session.lifecycle.delete" ||
+    operationLabel === "cold transcript selection" ||
+    operationLabel === "cold transcript snapshot" ||
+    operationLabel === "session transcript search" ||
     operationLabel === "session context snapshot read"
   );
 }
 
-/** Synchronous diagnostic scope; hashes identify normalized statements without logging SQL. */
 export function startSqliteStatementTiming(collectGc = false) {
   const previous = statementTiming;
   let callbackGcMs: number | undefined;
-  // Reuse the isolate's GC owner; PerformanceObserver delivers too late for this sync line.
   let stopGc: (() => void) | undefined;
   if (collectGc) {
     try {
@@ -46,9 +110,7 @@ export function startSqliteStatementTiming(collectGc = false) {
         }
       });
       callbackGcMs = stopGc ? 0 : undefined;
-    } catch {
-      // Unavailable diagnostics must not prevent a coherent read.
-    }
+    } catch {}
   }
 
   const statements = new Map<
@@ -58,13 +120,14 @@ export function startSqliteStatementTiming(collectGc = false) {
       totalMs: number;
       maxMs: number;
       rows?: number;
+      changes?: number;
     }
   >();
   let count = 0;
   let totalMs = 0;
   let maxMs = 0;
   let slowestSql: string | undefined;
-  statementTiming = (sql, durationMs, rows) => {
+  statementTiming = (sql, durationMs, rows, changes) => {
     count++;
     totalMs += durationMs;
     if (slowestSql === undefined || durationMs > maxMs) {
@@ -76,6 +139,9 @@ export function startSqliteStatementTiming(collectGc = false) {
     maxMs = Math.max(maxMs, durationMs);
     if (rows !== undefined) {
       entry.rows = (entry.rows ?? 0) + rows;
+    }
+    if (changes !== undefined) {
+      entry.changes = (entry.changes ?? 0) + changes;
     }
     entry.count++;
     entry.totalMs += durationMs;
@@ -92,22 +158,14 @@ export function startSqliteStatementTiming(collectGc = false) {
       totalMs,
       callbackGcMs,
       summarize() {
-        // Only slow holds pay for normalization, hashing and log-shaped allocations.
-        const identity = (sql: string) => {
-          const normalized = normalizeSql("sqlite", sql);
-          return {
-            id: sql ? createHash("sha256").update(normalized).digest("hex").slice(0, 16) : "other",
-            operation:
-              /^(SELECT|INSERT|UPDATE|DELETE|WITH|SAVEPOINT|RELEASE|ROLLBACK)\b/i
-                .exec(normalized)?.[1]
-                ?.toUpperCase() ?? "OTHER",
-          };
-        };
+        const identity = (sql: string) =>
+          sql
+            ? summarizeNormalizedSql(normalizeSql("sqlite", sql))
+            : { id: "other", operation: "OTHER" };
         return {
           count,
           maxMs,
           slowest: slowestSql === undefined ? undefined : { ...identity(slowestSql), maxMs },
-          // Keep the existing console metadata tail below its 2,048-character budget.
           statements: [...statements]
             .toSorted((left, right) => right[1].totalMs - left[1].totalMs)
             .slice(0, 5)
@@ -169,24 +227,67 @@ function normalizeSql(engine: DatabaseEngineId, sql: string): string {
   return normalized.replace(/\s+/g, " ").trim();
 }
 
+function completeStatementObservation(params: {
+  engine: DatabaseEngineId;
+  sql: string;
+  durationMs: number;
+  outcome: "ok" | "error";
+  rows?: number;
+  changes?: number;
+  timing?: typeof statementTiming;
+}): void {
+  params.timing?.(params.sql, params.durationMs, params.rows, params.changes);
+  const isSlow = params.durationMs >= DEFAULT_SLOW_DATABASE_STATEMENT_MS;
+  const hasSubscribers = channels.statement.hasSubscribers;
+  if (!isSlow && !hasSubscribers) {
+    return;
+  }
+  const normalizedSql = normalizeSql(params.engine, params.sql);
+  if (isSlow) {
+    reportSlowDatabaseStatement({
+      engine: params.engine,
+      normalizedSql,
+      durationMs: params.durationMs,
+      outcome: params.outcome,
+      rows: params.rows,
+      changes: params.changes,
+    });
+  }
+  if (hasSubscribers) {
+    channels.statement.publish({
+      engine: params.engine,
+      sql: normalizedSql,
+      threadId,
+      outcome: params.outcome,
+      durationMs: params.durationMs,
+    });
+  }
+}
+
 export function observeDatabaseOperation<T>(
   engine: DatabaseEngineId,
   kind: Kind,
   sql: string | undefined,
   operation: () => T,
-  resultKind?: "get" | "all",
+  resultKind?: "get" | "all" | "run",
 ): T {
   const target = channels[kind];
   const timing = engine === "sqlite" && kind === "statement" ? statementTiming : undefined;
-  if (!target.hasSubscribers && !timing) {
+  const trackSlowStatement = kind === "statement" && sql !== undefined;
+  if (!target.hasSubscribers && !timing && !trackSlowStatement) {
     return operation();
   }
   const started = performance.now();
-  let outcome = "error";
+  let outcome: "ok" | "error" = "error";
   let rows: number | undefined;
+  let changes: number | undefined;
   try {
     const result = operation();
     outcome = "ok";
+    if (resultKind === "run") {
+      // SAFETY: the connection wrapper supplies run only for SqlStatement.run results.
+      changes = Number((result as ReturnType<SqlStatement["run"]>).changes);
+    }
     rows =
       resultKind === "all" && Array.isArray(result)
         ? result.length
@@ -196,13 +297,20 @@ export function observeDatabaseOperation<T>(
     return result;
   } finally {
     const durationMs = performance.now() - started;
-    if (sql !== undefined) {
-      timing?.(sql, durationMs, rows);
-    }
-    if (target.hasSubscribers) {
+    if (trackSlowStatement) {
+      completeStatementObservation({
+        engine,
+        sql,
+        durationMs,
+        outcome,
+        rows,
+        changes,
+        timing,
+      });
+    } else if (target.hasSubscribers) {
       target.publish({
         engine,
-        sql: sql === undefined ? undefined : normalizeSql(engine, sql),
+        sql: undefined,
         threadId,
         outcome,
         durationMs,
@@ -248,22 +356,13 @@ export function observeConnection<T extends SqlConnection>(db: T): T {
         configurable: true,
         writable: true,
         value: (...parameters: Parameters<typeof execute>) =>
-          observeDatabaseOperation(
-            "sqlite",
-            "statement",
-            sql,
-            () => execute(...parameters),
-            key === "run" ? undefined : key,
-          ),
+          observeDatabaseOperation("sqlite", "statement", sql, () => execute(...parameters), key),
       });
     }
     const iterate = statement.iterate.bind(statement);
     statement.iterate = (...parameters) => {
       const iterator = iterate(...parameters);
       const timing = statementTiming;
-      if (!channels.statement.hasSubscribers && !timing) {
-        return iterator;
-      }
       let durationMs = 0;
       let rows = 0;
       let executed = false;
@@ -274,16 +373,14 @@ export function observeConnection<T extends SqlConnection>(db: T): T {
         }
         finished = true;
         if (executed) {
-          timing?.(sql, durationMs, rows);
-          if (channels.statement.hasSubscribers) {
-            channels.statement.publish({
-              engine: "sqlite",
-              sql: normalizeSql("sqlite", sql),
-              threadId,
-              outcome,
-              durationMs,
-            });
-          }
+          completeStatementObservation({
+            engine: "sqlite",
+            sql,
+            durationMs,
+            outcome,
+            rows,
+            timing,
+          });
         }
       };
       const step = (operation: () => ReturnType<typeof iterator.next>) => {
@@ -316,7 +413,6 @@ export function observeConnection<T extends SqlConnection>(db: T): T {
           return this;
         },
       };
-      // Native iterator helpers and disposal must use the measured next/return methods.
       Object.setPrototypeOf(observed, Object.getPrototypeOf(iterator));
       return observed;
     };

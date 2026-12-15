@@ -93,7 +93,6 @@ it.each(["child and swarm links", "sharing role", "incognito"] as const)(
         cfg,
       });
       const projection = await createSessionRowProjection({ cfg, modelCatalog: [] });
-      // Repeat each identity on a second socket so both visible projections exercise cache hits.
       const peers = [allowed!, restricted!, allowed!, restricted!].map((profile, index) => {
         const send = vi.fn();
         const client = {
@@ -158,8 +157,6 @@ it.each(["child and swarm links", "sharing role", "incognito"] as const)(
               }
             }
             const capture = (phase: string) => {
-              // Covers recipient-local roles, preview, child and swarm visibility for every dialect.
-              // Only generated profile IDs are normalized; all other wire bytes are the contract.
               expect(
                 peers.map(({ send }) =>
                   send.mock.lastCall

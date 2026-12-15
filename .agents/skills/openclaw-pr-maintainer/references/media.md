@@ -2,17 +2,9 @@
 
 ## PR visual proof
 
-Make the problem and the change understandable without reading the diff. This
-standard covers visual changes to the web UI, macOS, iOS, and Android apps. It is
-for PR evidence, not App Store or Google Play screenshots, release assets, or
-routine diagnostic captures. Leave those capture/upload pipelines and their
-output directories unchanged.
+Use this workflow for visual changes to web UI, macOS, iOS and Android. Leave store, release and diagnostic pipelines and directories unchanged.
 
-1. **Choose the comparison.** The implementing agent chooses the affected user
-   flow, representative state, annotation targets, short labels, and a readable
-   annotation palette suited to the captured image and theme. Do not ask
-   the user to mark screenshots or supply coordinates. Cover affected platforms
-   and materially different states, not an automatic four-platform matrix.
+1. **Choose the comparison.** Cover affected platforms and materially different states only. Choose the flow, labels, annotation targets and readable theme-specific colors yourself. Never ask the user to annotate or supply coordinates.
 2. **Capture the product.** Use the existing platform workflow: [Control UI
    E2E](../../control-ui-e2e/SKILL.md), [iOS E2E](../../ios-e2e/SKILL.md), or the
    actual macOS/Android app on a device or emulator. Use current main for before
@@ -32,36 +24,26 @@ output directories unchanged.
 
 ### Comparison layout
 
-Keep both pairs visible in the PR: **clean before/after first, annotated
-before/after second**. Never hide either pair in a disclosure or behind a gallery
-link. Use two columns when text remains readable. For wide captures, stack
-Before then After within each pair instead of shrinking them to fit. Keep enough
-surrounding UI to understand the state.
-
-Example for a narrow/mobile comparison; replace the four URL placeholders with
-uploaded images and write alt text describing the actual observation:
+Show annotated before/after first, clean before/after second. Use visible labeled tables for every PR, one row per scenario. Link wide previews to full size. Replace placeholders and describe the observation in alt text:
 
 ```markdown
-### Clean comparison
-
-| Before                                           | After                                         |
-| ------------------------------------------------ | --------------------------------------------- |
-| ![Before: account shown twice](BEFORE_CLEAN_URL) | ![After: account shown once](AFTER_CLEAN_URL) |
-
 ### Annotated comparison
 
 | Before                                                | After                                                         |
 | ----------------------------------------------------- | ------------------------------------------------------------- |
 | ![Repeated account highlighted](BEFORE_ANNOTATED_URL) | ![Single account and source highlighted](AFTER_ANNOTATED_URL) |
+
+### Clean comparison
+
+| Before                                           | After                                         |
+| ------------------------------------------------ | --------------------------------------------- |
+| ![Before: account shown twice](BEFORE_CLEAN_URL) | ![After: account shown once](AFTER_CLEAN_URL) |
 ```
 
 Add one short caption naming the scenario, before/after revisions, and any
 fixture or emulator limitation. Add another comparison only for a materially
 different effect. Videos and larger galleries are optional supplements, not
 extra work required by this standard.
-
-The annotated-only presentation in [#199217](https://github.com/openclaw/openclaw/pull/199217)
-illustrates why explanation and clean inspection should both remain available.
 
 ## Upload and delivery
 
@@ -70,10 +52,36 @@ illustrates why explanation and clean inspection should both remain available.
 - PR/issue uploads: feature-detect repeatable `--attach` on `gh issue create`, `gh issue edit`, `gh issue comment`, matching `gh pr` commands. Example: `gh pr comment <pr> --repo openclaw/openclaw --body-file <comment.md> --attach <proof.mp4>`.
 - `gh --attach` videos: `.mp4`, `.mov`, `.webm`; local max 100 MB, GitHub account limit may be lower. No `#alt` on video path. Bare URL renders player; uploads permanent.
 - Missing `--attach` → `curl -s "https://uploads.github.com/user-attachments/assets?name=<file>&content_type=<mime>&repository_id=$(gh api repos/<owner>/<repo> --jq .id)" -X POST -H "Authorization: Bearer $(gh auth token)" -H "Accept: application/json" --data-binary @<file>`. Embed returned `.url`: image `![alt](url)`, video bare line. 422 = unsupported type; 404 = bad repo id/no push. `content_type`: `video/mp4`, `video/quicktime`, `video/webm`. `![]()` ≠ player. Playwright webm → `ffmpeg -i in.webm -c:v libx264 -pix_fmt yuv420p out.mp4`. Both routes: drag-drop CDN, repo visibility, no browser/computer use. Non-media: Crabbox artifact publishing + manifest URL.
-- Failed upload never waives [screenshot completion gate](#screenshot-completion-gate). Approved artifact-store fallback counts only as chat image attachments + inline PR images, not manifest URL. Successful chat delivery needs no browser-render check/user confirmation. Verify PR rendering; otherwise explicit delivery blocker, no merge/completion unless user waives destination.
-
+- [Screenshot delivery](#screenshot-completion-gate) still applies to approved artifact-store fallbacks. Deliver chat attachments and inline PR images, not a manifest.
 - Never browser upload, product-branch media commits, unrelated `gh attach` extension. Uploads inherit repo visibility. No private desktop content, identifiers, model routes, secrets.
 - Unsupported artifacts/endpoint failure → approved artifact store only; never invent destination. Feature-detect format/size support, never assume CLI release.
+
+## Error, empty, and loading states
+
+Capture **each changed state**, including copy-only edits, tool and server errors, slash replies and channel notices. Happy-path screenshots and string assertions cannot establish failure behavior.
+
+- Trigger the state through the actual product. Capture the sentence with its
+  surrounding controls. For an existing state, retain comparable before/after
+  frames. For a new state, show its entry condition and rendered outcome.
+- For nested details, capture both the plain sentence and expanded **Show
+  details**. Verify that disclosure is available only when there is useful detail.
+- For setting recovery, follow the action to the exact setting and show its
+  scroll/highlight result. For a docs recovery link, verify the existing section
+  explains the outside-Control-UI fix.
+- Channel notices need captures from real channels, covering the formatted
+  linked phrase, the plain-text phrase plus address, and the words-only form when
+  no reachable address exists. Label synthetic causes or fixture inputs. A mock
+  adapter result does not replace the real channel rendering or prove delivery.
+- Removing an ellipsis is copy-only cleanup. Preserve existing loading behavior.
+  Do not add a spinner or animation to satisfy this requirement. New loading
+  animation is separately scoped UI work.
+- Keep every changed state inspectable in the PR evidence. Lead with the most
+  representative comparison, and put broader state coverage in a linked gallery
+  or evidence comment. Apply the existing sanitization and delivery gate below.
+
+### Why this gate exists
+
+A loading message once appeared as an empty state. Show the actual wait, not an ellipsis or a claim that work might continue.
 
 ## Screenshot completion gate
 

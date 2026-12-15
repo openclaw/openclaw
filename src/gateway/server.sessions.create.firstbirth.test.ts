@@ -55,10 +55,10 @@ test.for(["new database", "interrupted empty database"])(
       path.join(root, "agents", agentId, "agent", "openclaw-agent.sqlite");
     const configuredDatabasePath = databaseAt(stateDir);
     const databasePath = databaseAt(await fs.realpath(stateDir));
+    const { ws } = await openClient();
     testState.sessionStorePath = storeAt("{agentId}");
     testState.agentsConfig = { ownership: "explicit", entries: { main: {}, [agentId]: {} } };
     setRuntimeConfigSnapshot(loadGatewayTestConfig());
-    const { ws } = await openClient();
     if (scenario === "interrupted empty database") {
       await fs.mkdir(path.dirname(databasePath), { recursive: true });
       await fs.writeFile(databasePath, "");
@@ -116,7 +116,6 @@ test.for(["new database", "interrupted empty database"])(
         opening,
         "Agent schema creation did not reach its integrity gate",
       );
-      // Catalog admission precedes canonical schema creation at this worker gate.
       expect(hasSqliteDatabaseSchemaAdmissionForPath(databasePath)).toBe(true);
       const key = `agent:${agentId}:dashboard:first-birth`;
       observeDiscovery = true;
@@ -139,7 +138,6 @@ test.for(["new database", "interrupted empty database"])(
       gate.release();
       await withinTest(opening, signal);
       const result = await withinTest(creating, signal);
-      // A second unadmitted path would defer dispatch even without joining schema birth.
       expect(observed.candidates).toEqual([
         {
           path: configuredDatabasePath,

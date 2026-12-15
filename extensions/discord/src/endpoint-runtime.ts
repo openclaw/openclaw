@@ -1,4 +1,3 @@
-// Discord plugin module owns environment-selected endpoint routing.
 import { readResponseWithLimit } from "openclaw/plugin-sdk/response-limit-runtime";
 import {
   fetchWithSsrFGuard,
@@ -11,11 +10,8 @@ const DISCORD_ENDPOINT_RESPONSE_MAX_BYTES = 8 * 1024 * 1024;
 const DISCORD_API_URL_ENV = "DISCORD_API_URL";
 
 type DiscordEndpointDescriptor = Readonly<{
-  /** Complete, versioned REST base, for example https://discord.com/api/v10. */
   restApiBaseUrl: string;
-  /** Exact authenticated Gateway metadata endpoint. */
   gatewayBotUrl: string;
-  /** Exact WebSocket origin accepted for initial and resumed Gateway sockets. */
   gatewayOrigin: string;
 }>;
 
@@ -61,7 +57,6 @@ function resolveDescriptor(apiUrl: string): DiscordEndpointDescriptor {
   );
   const gatewayOriginUrl = new URL(restApiBaseUrl.origin);
   gatewayOriginUrl.protocol = gatewayOriginUrl.protocol === "https:" ? "wss:" : "ws:";
-  // Scheme and origin shape come from the validated REST anchor; TLS still forbids private hosts.
   if (gatewayOriginUrl.protocol === "wss:" && isBlockedHostnameOrIp(gatewayOriginUrl.hostname)) {
     throw new Error(
       "Discord endpoint Gateway origin must not target a private/internal/special-use hostname or IP address",
@@ -154,7 +149,6 @@ function createEndpointFetch(
   };
 }
 
-/** Resolve the process-wide Discord API override using the same env convention as sibling channels. */
 export function getDiscordEndpointRuntime(): DiscordEndpointRuntime | undefined {
   const apiUrl = process.env[DISCORD_API_URL_ENV]?.trim();
   if (!apiUrl) {

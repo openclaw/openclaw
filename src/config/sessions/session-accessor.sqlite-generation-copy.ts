@@ -135,7 +135,6 @@ function readSqliteSessionGenerationFacts(
     .update("\n")
     .update(JSON.stringify(coldArchive ?? null))
     .update("\n");
-  // Cleanup compares every stored fact; destination equality ignores ingestion and rewrite clocks.
   const contentFingerprint = createHash("sha256");
   if (coldArchive) {
     contentFingerprint.update(JSON.stringify(["cold", coldArchive])).update("\n");
@@ -158,7 +157,6 @@ function readSqliteSessionGenerationFacts(
     .where("session_id", "=", window.session_id)
     .orderBy("seq");
   if (coldArchive) {
-    // The archive owns content identity; retained navigation is only a derived custody fact.
     hashRows("events", iterateSqliteQuerySync(database.db, events.selectAll()));
   } else {
     hashRows(
@@ -316,8 +314,6 @@ export function copySqliteSessionGenerationRows(params: {
       navigation_valid: parameter((row) => row.navigation_valid),
     }),
   );
-  // PostgreSQL receives plain JSON; UTF-16 SQLite retains native TEXT byte accounting.
-  // UTF-8 SQLite can preserve encoded payloads without another codec round trip.
   const destinationEncoding = isPostgresSqlConnection(params.destination.db)
     ? undefined
     : readTranscriptStorageEncoding(params.destination.db);
@@ -341,7 +337,6 @@ export function copySqliteSessionGenerationRows(params: {
       insertEvent(row);
     }
   }
-  // Preserve recorded idempotency ownership, which cannot be inferred from the JSON.
   const insertIdentity = createTranscriptIdentityInserter(
     params.destination,
     params.sessionId,
@@ -386,7 +381,6 @@ export function copySqliteSessionGenerationRows(params: {
       destinationDb.insertInto("acp_parent_stream_events").values(row),
     );
   }
-  // Cross-store repair must atomically finish copied projections before publishing the new owner.
   markSessionTranscriptIndexDirtyInTransaction(params.destination.db, params.sessionId);
   reconcileSessionTranscriptIndexInTransaction(params.destination.db, params.sessionId);
   const owner = executeSqliteQueryTakeFirstSync(

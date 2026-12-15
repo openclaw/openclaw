@@ -81,9 +81,9 @@ gh workflow run openclaw-release-publish.yml \
 **Native publication:**
 
 - Windows is optional: provide both exact `windows_node_tag` and candidate-approved `windows_node_installer_digests` for signed installers after GitHub release finalization; omit both to skip.
-- npm-stable Android: matching tagged `apps/android/version.json` and stable base version starts separate exact-release-SHA full CI with Android. Revalidate success after core publication before creating the existing approval receipt and dispatching tag-owned APK.
+- Legacy npm-stable Android: matching tagged `apps/android/version.json` and stable base version starts separate exact-release-SHA full CI with Android. Revalidate success after core publication before creating the existing approval receipt and dispatching tag-owned APK.
 - Native failure blocks Android approval, not core npm/GitHub finalization; the parent may remain active afterward. Existing full evidence and independent macOS qualification are unchanged.
-- Mismatched Android pin skips qualification/APK; summary/proof record pin, train, and `pnpm android:version:pin -- --from-gateway` remedy.
+- Current source has no Android version manifest, so Gateway publication skips Android; current Android releases use the independent Play workflow. Legacy tagged-source recovery retains its eligibility, qualification, protected approval, signing, and verification requirements. A mismatched legacy pin skips qualification/APK.
 
 ### Dispatch and recover
 
@@ -105,7 +105,7 @@ pnpm ci:full-release \
 
 - On main, `--admission-workflow-sha` is a reviewed ancestry anchor and may advance to a verified descendant. Add `--pin-admission-workflow` to freeze it; protected `release-publish/*` admission refs are always pinned.
 - Beta: `npmDistTag=beta`. Use `route=prepared` only for prepared-button consumers. Source admission verifies committed metadata; fresh publishes also require selected npm/ClawHub registry admission before fanout. Neither grants publication authority. See [Dispatch](/reference/full-release-validation/dispatch).
-- Nonpublish: explicitly select `diagnostic`, `main-qualification`, or `postpublish-confidence`; omit publication selection. Profiles/filters still determine coverage.
+- Nonpublish: explicitly select `main-qualification` or `postpublish-confidence`; omit publication selection. Profiles/filters still determine coverage. To validate a release candidate, even early or provisionally, dispatch a normal `publish` request instead: a green run on the final Code SHA is publication evidence, and later candidates follow the [evidence reuse rules](/reference/full-release-validation/evidence).
 - GitHub dispatch refs must be branches/tags, not raw SHAs. Even dry runs prove bare-SHA fetchability in a fresh repository. Admission then creates immutable `release-ci/*` at Q and passes C in `ref`/`expected_sha`. New child `headSha` must equal Q; reused evidence retains original Q/coverage. Record C/Q/P; never refresh Q from moving main. Regular release branches accept their final package version or matching beta.
 - `fail_fast=false` gathers independent child failures. `true` cancels a child after its first failed job and enables Release Checks Matrix QA first-scenario cancellation. `Verify full validation` checks recorded child IDs within that parent attempt. Parent cancellation/timeout leaves adopted children running; cancel unneeded children explicitly.
 - Classify every failure as blocker/flake and product, harness/tooling/provenance, infrastructure/credential, or wrapper before editing. Only confirmed product failures require changing C. [Q-only recovery](/reference/full-release-validation/dispatch#recover-qualification-tooling-without-changing-the-candidate) needs new admission and successful parent.

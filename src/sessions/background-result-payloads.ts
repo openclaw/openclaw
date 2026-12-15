@@ -1,4 +1,3 @@
-// Turns delivered reply payloads into one background result row in a conversation.
 import { mediaKindFromMime } from "@openclaw/media-core/constants";
 import { isAudioFileName, mimeTypeFromFilePath } from "@openclaw/media-core/mime";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
@@ -33,28 +32,22 @@ import {
   type BackgroundSessionResultProvenance,
 } from "./background-session-result.js";
 
-/** Outcome of a payload commit; `skipped` results were intentionally not written. */
 export type BackgroundPayloadsCommit =
   | { ok: true; skipped?: boolean; diagnostics?: string }
   | { ok: false; reason: string };
 
-/** Inputs for committing delivered payloads into one conversation. */
 export type BackgroundPayloadsCommitParams = {
   agentId: string;
   sessionKey: string;
-  /** The payloads that were shown; the stored row is their transcript projection. */
   payloads: readonly ReplyPayload[];
   idempotencyKey: string;
   provenance?: BackgroundSessionResultProvenance;
+  displayOnly?: true;
   config: OpenClawConfig;
   signal?: AbortSignal;
   assertCurrent?: () => void;
 };
 
-/**
- * Commits shown payloads as one model-visible row with display media.
- * Native-only payloads have no honest text and are skipped with a diagnostic.
- */
 export async function commitBackgroundPayloadsToSession(
   params: BackgroundPayloadsCommitParams,
 ): Promise<BackgroundPayloadsCommit> {
@@ -66,7 +59,6 @@ export async function commitBackgroundPayloadsToSession(
       ? { ok: true, skipped: true, diagnostics: "native-only payload not added to conversation" }
       : { ok: false, reason: "background result has no visible payload" };
   }
-  // Prepared managed media is released unless the committed row takes ownership of it.
   let preparedContent: Record<string, unknown>[] | undefined;
   let appended = false;
   try {
@@ -87,11 +79,11 @@ export async function commitBackgroundPayloadsToSession(
       },
       idempotencyKey: params.idempotencyKey,
       provenance: params.provenance,
+      displayOnly: params.displayOnly,
       config: params.config,
       signal: params.signal,
       assertCurrent: params.assertCurrent,
       onMessageCommitted: (result, acceptCompletion) => {
-        // Promote before publication; retries own the original committed blocks.
         appended = result.appended;
         const blocks = readAssistantDisplayContent(result.message);
         if (hasManagedOutgoingAssistantContent(blocks)) {
@@ -112,7 +104,6 @@ export async function commitBackgroundPayloadsToSession(
   }
 }
 
-// Spoken payloads are stored as their text; the audio file itself is not history.
 function toTranscriptPayload(payload: ReplyPayload): ReplyPayload {
   const spokenText = normalizeOptionalString(payload.spokenText);
   if (!spokenText) {
@@ -130,9 +121,6 @@ function toTranscriptPayload(payload: ReplyPayload): ReplyPayload {
   });
 }
 
-// Builds display blocks for delivered media. Images become managed media;
-// documents and untrusted local audio/video are recorded as named references
-// because delivery confirms the reference, not permission to ingest the local file.
 async function buildResultDisplayContent(params: {
   agentId: string;
   sessionKey: string;
@@ -144,7 +132,6 @@ async function buildResultDisplayContent(params: {
   const documentReferences = new Map<string, Record<string, unknown>>();
   const displayPayloads = params.payloads.map((payload) => {
     const documentNames: string[] = [];
-    // Split each payload's media into embeddable entries and document references.
     const media = collectReplyMediaEntries(payload).filter(({ url, attachment }) => {
       const mimeType = attachment?.mimeType ?? mimeTypeFromFilePath(url);
       const kind = mediaKindFromMime(mimeType);
@@ -189,7 +176,6 @@ async function buildResultDisplayContent(params: {
     });
     return [...(assistantContent ?? []), ...documentReferences.values()];
   }
-  // Background results use the same workspace and live read authority as normal replies.
   const scope = await captureWebchatReplyMediaScope({
     cfg: params.config,
     agentId: params.agentId,

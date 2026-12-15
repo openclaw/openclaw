@@ -128,29 +128,30 @@ def valid_base64(value):
         return False
 
 
-# TDLib 1.8.67. Older TDLib (e.g. 1.8.0) reports messageUnsupported for some
+# TDLib 1.8.71: rich-message quotes need inputTextQuote.rich_texts. Older TDLib
+# (e.g. 1.8.0) reports messageUnsupported for some
 # current OpenClaw message types; keep the pin and hashes in one move.
-TDLIB_PACKAGE_VERSION = "0.1008067.0"
+TDLIB_PACKAGE_VERSION = "0.1008071.0"
 TDLIB_PREBUILT = {
     ("darwin", "arm64"): (
         "darwin-arm64",
         "libtdjson.dylib",
-        "74579fba6475357d924987fda7a7d7c9e2f1c35f842f4d107bce840aa6ed96559d3f8efa82c79272a537e214b3691e1162c22e4192438da606b75bf662223b1c",
+        "bc11120e254e7827b9e1cd65fed41e1d826d9d7a5e1435798dcf0399f904737abd7123a9cd9aecb2dee94fe575ff17cfd3940e8b66269d28cb0cee556bf213e8",
     ),
     ("darwin", "x86_64"): (
         "darwin-x64",
         "libtdjson.dylib",
-        "b6a49eef1060d7fe51cf34dcecf97360fe392930b473057764abd4a99bc71ce0eb0f3cd69f0aa5b6d790ffedc5be4dfce8d730151238cb98c7a2de97bc21ffdc",
+        "30a0f021826fb9713e0676a1eee84dc792dfe69f1dd419a2b0c865d3106ec26f3b0537ed47d0268659450aec1c68c3dc7548e3f3a5abc2f707fc57d217efb9d8",
     ),
     ("linux", "x86_64"): (
         "linux-x64-glibc",
         "libtdjson.so",
-        "20b48d15b8cffe045635cd1b4edc93397d515bce78bda51c4a973a1ad5c9429ec7830afffa6d466f3854e21af2e32791934d847ec9aa0da05055d5d28c15e066",
+        "4aaa15aecab3c1c76e2b5f9d9833fa079d707e9e60cc774e5f2f04870d9e024b299bf2a28a6557c428b851cf6e1ea5e9d8171218f018baca05d3bbee21838e25",
     ),
     ("linux", "aarch64"): (
         "linux-arm64-glibc",
         "libtdjson.so",
-        "3106daa8847b270e6479c9855682e9f3665aff970745d8ee8a781086b33593ce584393c2eb63e8bf98bda92901fbd25054df7b7fcf4c31c6d8781b4096204dd5",
+        "b7d231c49b3098d787c857c34cac021175c0902be8b0869e7034f55a9c7468f00ea8890f549e7a3c850418700b804686b915141b256446aa43118a470dedc195",
     ),
 }
 
@@ -351,6 +352,8 @@ class TdClient:
         self.lib.td_execute(json.dumps({"@type": "setLogVerbosityLevel", "new_verbosity_level": 0}).encode())
         self.client = self.lib.td_json_client_create()
         self.extra = 0
+        self.startup_phase = None
+        self.connection_state = "unknown"
         self.users = {}
         self.updates = []
         atexit.register(self.destroy)
@@ -395,6 +398,12 @@ class TdClient:
         if not raw:
             return None
         item = json.loads(raw.decode())
+        if item.get("@type") == "updateConnectionState":
+            state = (item.get("state") or {}).get("@type")
+            self.connection_state = state if state in (
+                "connectionStateWaitingForNetwork", "connectionStateConnectingToProxy",
+                "connectionStateConnecting", "connectionStateUpdating", "connectionStateReady",
+            ) else "unknown"
         if item.get("@type") == "updateUser":
             user = item.get("user") or {}
             self.users[int(user["id"])] = user
@@ -407,7 +416,26 @@ class TdClient:
         self.client = None
         self.lib.td_json_client_destroy(client)
 
+    def startup_diagnostic(self, **fields):
+        if getattr(self, "startup_phase", None):
+            # Only fixed phases/methods/classifications, never request or response payloads.
+            # The adapter retains the last 4096 stderr bytes, not an unbounded update log.
+            print(json.dumps({"type": "startup", "phase": self.startup_phase, **fields},
+                             separators=(",", ":")), file=sys.stderr, flush=True)
+
+    def set_startup_phase(self, phase):
+        self.startup_phase = phase
+        self.startup_diagnostic()
+
     def request(self, payload, timeout=20):
+        started = time.monotonic()
+        def diagnose(outcome):
+            if payload["@type"] in ("getChat", "loadChats"):
+                self.startup_diagnostic(
+                    method=payload["@type"], outcome=outcome,
+                    elapsedMs=round((time.monotonic() - started) * 1000),
+                    connectionState=getattr(self, "connection_state", "unknown"),
+                )
         extra = self.send(payload)
         deadline = time.time() + timeout
         while time.time() < deadline:
@@ -417,14 +445,21 @@ class TdClient:
             if item.get("@extra") == extra:
                 if item.get("@type") == "error":
                     message = item.get("message") or "TDLib error"
+                    diagnose(
+                        "chat-not-found" if payload["@type"] == "getChat"
+                        and item.get("code") == 400 and message == "Chat not found"
+                        else "error"
+                    )
                     raise TdRequestError(
                         f"{payload['@type']} failed ({item.get('code')}): {message}",
                         tdlib_code=item.get("code"),
                         tdlib_message=message,
                         tdlib_method=payload["@type"],
                     )
+                diagnose("ok")
                 return item
             self.updates.append(item)
+        diagnose("timeout")
         raise DriverError(
             f"Timed out waiting for {payload['@type']}",
             tdlib_method=payload["@type"],
@@ -718,7 +753,7 @@ class UserDriver:
                 fail("tester text permission is restricted")
             if (chat.get("permissions") or {}).get("can_send_basic_messages") is True:
                 return True
-            # TDLib 1.8.67 exempts qualifying boosters from default group restrictions.
+            # TDLib 1.8.67+ exempts qualifying boosters from default group restrictions.
             if kind == "chatTypeSupergroup":
                 info = self.client.request({"@type": "getSupergroupFullInfo", "supergroup_id": chat_type["supergroup_id"]})
                 required = info.get("unrestrict_boost_count")
@@ -789,20 +824,40 @@ class UserDriver:
             "has_spoiler": False,
         }
 
-    def message_target(self, chat_id, reply_to, thread_id, forum_topic_id):
+    def message_target(self, chat_id, reply_to, thread_id, forum_topic_id, quote=None):
         if thread_id and forum_topic_id is not None:
             raise DriverError("Choose a message thread or a forum topic, not both.")
         if forum_topic_id is not None and int(forum_topic_id) < 1:
             raise DriverError("Forum topic id must be positive.")
         topic = {"@type": "messageTopicForum", "forum_topic_id": int(forum_topic_id)} if forum_topic_id is not None else ({"@type": "messageTopicThread", "message_thread_id": int(thread_id)} if thread_id else None)
-        return {"chat_id": chat_id, "topic_id": topic, "reply_to": {"@type": "inputMessageReplyToMessage", "message_id": int(reply_to), "quote": None, "checklist_task_id": 0, "poll_option_id": ""} if reply_to else None}
+        input_quote = self.input_text_quote(*quote) if quote else None
+        return {"chat_id": chat_id, "topic_id": topic, "reply_to": {"@type": "inputMessageReplyToMessage", "message_id": int(reply_to), "quote": input_quote, "checklist_task_id": 0, "poll_option_id": ""} if reply_to else None}
 
-    def send_text(self, chat_id, text, reply_to=None, thread_id=0, forum_topic_id=None):
+    @staticmethod
+    def input_text_quote(text, position, bold, rich):
+        """A manual partial quote. Telegram rejects one whose bold spans differ from the
+        source; a rich-message source takes the selection as rich_texts (TDLib 1.8.71+)."""
+        bold = sorted(bold)
+        if not rich:
+            # Python indices in, TDLib UTF-16 units out.
+            entities = [UserDriver.text_entity(None, text, offset, offset + length, "textEntityTypeBold") for offset, length in bold]
+            return {"@type": "inputTextQuote", "text": {"@type": "formattedText", "text": text, "entities": entities}, "position": int(position)}
+        parts, cursor = [], 0
+        for offset, length in bold:
+            if offset > cursor:
+                parts.append({"@type": "richTextPlain", "text": text[cursor:offset]})
+            parts.append({"@type": "richTextBold", "text": {"@type": "richTextPlain", "text": text[offset:offset + length]}})
+            cursor = offset + length
+        if cursor < len(text):
+            parts.append({"@type": "richTextPlain", "text": text[cursor:]})
+        return {"@type": "inputTextQuote", "text": {"@type": "formattedText", "text": "", "entities": []}, "rich_texts": [{"@type": "richTexts", "texts": parts}], "position": int(position)}
+
+    def send_text(self, chat_id, text, reply_to=None, thread_id=0, forum_topic_id=None, quote=None):
         return self.settle_sent_message(
             self.client.request(
                 {
                     "@type": "sendMessage",
-                    **self.message_target(chat_id, reply_to, thread_id, forum_topic_id),
+                    **self.message_target(chat_id, reply_to, thread_id, forum_topic_id, quote),
                     "options": {
                         "@type": "messageSendOptions",
                         "disable_notification": True,
@@ -896,7 +951,8 @@ class UserDriver:
                 return item["message"]
             if item.get("@type") == "updateMessageSendFailed" and item.get("old_message_id") == pending_id:
                 self.client.updates = deferred + self.client.updates
-                raise DriverError(item.get("error_message") or "Telegram message send failed")
+                error = item.get("error") or {}
+                raise DriverError(item.get("error_message") or error.get("message") or "Telegram message send failed")
             deferred.append(item)
         self.client.updates = deferred + self.client.updates
         raise DriverError("Timed out waiting for Telegram message send confirmation")
@@ -1134,7 +1190,7 @@ def prepare_owned_group(driver, manifest_path, chat_id=None):
     record = {**identity, "status": "creating", "title": f"OpenClaw QA {secrets.token_hex(8)}"}
     write_json_private(manifest_path, record)
     try:
-        # The pinned TDLib 1.8.67 returns CreatedBasicGroupChat, not Chat.
+        # The pinned TDLib (1.8.67+) returns CreatedBasicGroupChat, not Chat.
         created = driver.client.request({
             "@type": "createNewBasicGroupChat", "user_ids": [int(identity["sutBotId"])],
             "title": record["title"], "message_auto_delete_time": 0,
@@ -1901,15 +1957,22 @@ def write_ndjson(payload):
 def command_serve(args):
     config, bot_config = load_config()
     driver = UserDriver(config, bot_config)
+    driver.client.set_startup_phase("authorize")
     driver.authorize(argparse.Namespace(timeout_ms=args.timeout_ms))
+    driver.client.set_startup_phase("selected-chat")
     chat_id = driver.resolve_chat(args.chat)
+    driver.client.set_startup_phase("identity")
     tester = driver.client.request({"@type": "getMe"})
+    driver.client.set_startup_phase("selected-chat-access")
     driver.check_group_write_access(chat_id, tester["id"])
     selected_chats = {chat_id}
     for target in getattr(args, "observe_chat", []):
+        driver.client.set_startup_phase("observer-chat")
         selected = driver.resolve_chat(target)
+        driver.client.set_startup_phase("observer-chat-access")
         driver.check_group_write_access(selected, tester["id"])
         selected_chats.add(selected)
+    driver.client.set_startup_phase(None)
     write_ndjson(
         {
             "type": "ready",

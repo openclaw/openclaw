@@ -1,4 +1,3 @@
-/** Durable manifest owner shared by session migration, restoration, and startup verification. */
 import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
@@ -15,6 +14,7 @@ import {
   isSessionSqliteMigrationWarning,
   type DoctorSessionSqliteIssue,
 } from "./session-sqlite-migration-issues.js";
+import { UPDATE_RUN_ID_PATTERN } from "./update-displaced-database-receipt.js";
 
 export type SessionSqliteMigrationMove = z.infer<typeof MigrationMoveSchema>;
 export type SessionSqliteMigrationMoveKind = SessionSqliteMigrationMove["kind"];
@@ -175,6 +175,7 @@ const MigrationManifestSchema = z
     runId: z.string().min(1),
     startedAt: z.string().min(1),
     targets: z.array(MigrationTargetSchema),
+    updateRunId: z.string().regex(UPDATE_RUN_ID_PATTERN).optional(),
   })
   .superRefine((manifest, context) => {
     if (manifest.failureReports?.githubIssue && manifest.manifestVersion !== 4) {
@@ -223,8 +224,6 @@ export function createSessionSqliteMigrationRun(
 }
 
 export function resolveSessionSqliteMigrationRunsDir(env: NodeJS.ProcessEnv): string {
-  // Normalize the selected root, not the directory leaf: substituted recovery directories
-  // must still fail alias checks, while platform root aliases must not hide recorded runs.
   return canonicalMigrationFilePath(
     path.join(resolveStateDir(env), SESSION_SQLITE_MIGRATION_RUNS_DIR),
   );
@@ -235,6 +234,7 @@ export function writeSessionSqliteMigrationManifest(
 ): void {
   fs.mkdirSync(path.dirname(activeRun.manifestPath), { recursive: true, mode: 0o700 });
   replaceFile.replaceFileAtomicSync({
+    allowDrvfsRenameRecovery: true,
     filePath: activeRun.manifestPath,
     content: `${JSON.stringify(activeRun.manifest, null, 2)}\n`,
     dirMode: 0o700,
@@ -243,8 +243,6 @@ export function writeSessionSqliteMigrationManifest(
     copyFallbackOnPermissionError: false,
     syncTempFile: true,
   });
-  // Atomic replacement only offers best-effort parent sync. Recovery receipts must be
-  // durable before their recorded original can be published, consumed, or retired.
   requireDirectorySync(
     syncDirectorySync(path.dirname(activeRun.manifestPath)),
     "Session SQLite migration manifest",
@@ -399,7 +397,6 @@ export function hasSymbolicLinkInDirectoryPath(
 ): boolean {
   const resolvedPath = path.resolve(directoryPath);
   const root = path.parse(resolvedPath).root;
-  // Node can drop the trailing separator from an exact Windows extended drive root.
   const rootDir = root.endsWith(path.sep) ? root : `${root}${path.sep}`;
   try {
     assertNoSymlinkParentsSync({
@@ -472,8 +469,6 @@ export function readSessionSqliteMigrationManifest(
       const normalizedResult = MigrationManifestSchema.safeParse(normalized);
       return normalizedResult.success ? normalizedResult.data : undefined;
     }
-    // New manifests are canonicalized when written. Do not realpath retained entries here:
-    // a symlink inserted after the write must remain visible to the restore safety checks.
     return result.data;
   } catch {
     return undefined;
@@ -491,8 +486,6 @@ function isRestoreMoveWithinTarget(
   }
   const storePath = path.resolve(target.storePath);
   if (move.kind === "database-backup") {
-    // Manifests record only SQLite file originals; PostgreSQL directories and
-    // restart-recovery snapshots are never restore moves.
     const format = classifyDoctorMigrationBackupPath(sourcePath, archivePath);
     return sourcePath === storePath && (format === "full" || format === "scoped");
   }
@@ -546,7 +539,6 @@ function hasUnsupportedV1DirectorySymlink(manifest: SessionSqliteMigrationManife
       path.dirname(move.sourcePath),
     ]),
   ]);
-  // Version 1 predates canonical paths; only filesystem-root aliases may normalize.
   return directoryPaths.some((directoryPath) =>
     hasSymbolicLinkInDirectoryPath(directoryPath, true),
   );
@@ -645,9 +637,7 @@ function pruneCompletedSessionSqliteMigrationRuns(env: NodeJS.ProcessEnv): void 
   for (const item of completed.slice(COMPLETED_MIGRATION_RUN_RETENTION)) {
     try {
       fs.rmSync(item.manifestPath, { force: true });
-    } catch {
-      // Retention is best-effort and must not block startup import.
-    }
+    } catch {}
   }
 }
 
@@ -677,8 +667,6 @@ export function collectRecordedConsumedArchives(
       movesBySource.set(move.sourcePath, moves);
     }
   }
-  // Older shipped manifests only recorded restored source paths. Preserve that evidence when the
-  // source identifies exactly one archive, then persist the explicit archive path on this run.
   for (const sourcePath of restoredSources) {
     const moves = movesBySource.get(sourcePath);
     const move = moves?.length === 1 ? moves[0] : undefined;

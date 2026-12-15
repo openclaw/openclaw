@@ -15,6 +15,7 @@ import { effectiveRecord, mergeRedirects, referenceIds } from "./merge.js";
 import type { LoadedRecord } from "./model.js";
 import { expandTypes } from "./ontology.js";
 import { queryFreshness } from "./query-freshness.js";
+import { KEYWORD_STOPWORDS } from "./recall-keyword.js";
 import {
   SearchInput,
   LookupInput,
@@ -32,7 +33,6 @@ type Hit = SearchOutput["hits"][number];
 const normalize = (value: string) =>
   value.normalize("NFKC").trim().replace(/\s+/gu, " ").toLowerCase();
 
-/** Operational safeguards, NOT a rebuildable projection. Observing withdrawal is irreversible here. */
 export function observeWithdrawals(db: DatabaseSync, records: LoadedRecord[], binding: string) {
   observeLifecycleGuards(db, records, binding);
   const insert = prepareSqliteQuerySync<{ id: string }>(db, (param) =>
@@ -41,7 +41,6 @@ export function observeWithdrawals(db: DatabaseSync, records: LoadedRecord[], bi
       .values({ binding, id: param((r) => r.id) })
       .onConflict((oc) => oc.doNothing()),
   );
-  // A duplicate/invalid record cannot safely clear an existing withdrawal either.
   for (const r of records) {
     if (r.lifecycle === "withdrawn") {
       insert(r);
@@ -57,9 +56,6 @@ export function withdrawnIds(db: DatabaseSync, binding: string): Set<string> {
   );
 }
 
-/** Remove unavailable dependencies transitively; do not leak a hidden endpoint through its edge/prose.
- * A reference to a merged page counts as a reference to its survivor, and returned records carry
- * those references already resolved (see effectiveRecord). */
 export function eligible(data: Snapshot, withdrawn = new Set<string>(), historical = true) {
   const counts = new Map<string, number>();
   for (const r of data.records) {
@@ -78,7 +74,6 @@ export function eligible(data: Snapshot, withdrawn = new Set<string>(), historic
       )
       .map((r) => [r.id, r]),
   );
-  // A withdrawal tombstone on a merged page stops its redirect too.
   const redirects = mergeRedirects(data.records),
     target = (id: string) => (withdrawn.has(id) ? id : (redirects.get(id) ?? id));
   let changed = true;
@@ -124,7 +119,6 @@ function hit(
     field === "body" ? r.body : field === "title" ? r.title : (r.metadata.aliases ?? []).join("\n");
   let start = Math.max(0, at - 100),
     end = Math.min(value.length, start + 480);
-  // Do not split UTF-16 surrogate pairs at the snippet boundaries.
   if (start && /[\uDC00-\uDFFF]/.test(value[start] ?? "")) {
     start--;
   }
@@ -175,7 +169,6 @@ export function exactLookup(
   }
   const query = normalize(input.query),
     historical = input.lifecycle !== undefined && input.lifecycle !== "active";
-  // A current lookup of a merged page's ID resolves to the page it was merged into.
   const redirects = mergeRedirects(data.records),
     asked = input.query.trim();
   const redirectedFrom =
@@ -218,7 +211,6 @@ export function exactLookup(
     coverage: coverage(data),
     ...(redirectedFrom ? { redirectedFrom } : {}),
   };
-  // Several current pages of one type answering to one name are a merge candidate, not a choice to make.
   const pages = matches.filter((h) => h.record.kind === "page");
   if (
     result.outcome === "ambiguous" &&
@@ -237,37 +229,29 @@ export function exactLookup(
   return result;
 }
 
-/** Deliberately literal modes, never raw FTS syntax/SQL/regex. Punctuation is token separation. */
-export function keywordExpression(input: SearchInput): string {
+export function keywordExpression(input: SearchInput, mode = input.mode): string {
   if (!Check(SearchInput, input)) {
     throw new Error("Invalid keyword search input.");
   }
-  const tokens = input.query.match(/[\p{L}\p{N}\p{M}]+/gu) ?? [];
+  let tokens: string[] = input.query.match(/[\p{L}\p{N}\p{M}]+/gu) ?? [];
   if (!tokens.length || tokens.length > 64) {
     throw new Error("Keyword search requires 1–64 word tokens. Use exact lookup for a name or ID.");
   }
-  const build = (words: readonly string[]) =>
-    input.mode === "phrase"
-      ? `"${words.join(" ")}"`
-      : words.map((t) => `"${t}"`).join(input.mode === "any" ? " OR " : " AND ");
-  // FTS5's unicode61 tokenizer does no canonical normalization, so composed (NFC)
-  // and decomposed (NFD) spellings of a word index as distinct terms. The index and
-  // snippet offsets keep stored text verbatim, so in all/any modes each word matches
-  // its original spelling plus both canonical spellings — a partially normalized
-  // token (e.g. Hangul 가나,
-  // U+AC00 U+1102 U+1161) is neither fully NFC nor fully NFD, and only its literal
-  // form is indexed. Spellings that coincide (ASCII, CJK, unaccented) collapse to
-  // one literal: an unaccented query still cannot reach a composed accented note,
-  // so no accent folding is added. Phrase mode keeps whole-phrase alternatives (each
-  // spells the whole phrase one way), since matching a mixed-spelling phrase would
-  // need the cross product of per-word spellings; a uniformly spelled phrase query
-  // can miss a record that mixes NFC and NFD across its words — a rare accepted gap.
+  if (input.mode === undefined) {
+    const content = tokens.filter((word) => !KEYWORD_STOPWORDS.has(word.toLowerCase()));
+    if (!content.length) {
+      return '""';
+    }
+    if (mode === "any") {
+      tokens = content;
+    }
+  }
   const spellingsOf = (t: string) => [...new Set([t, t.normalize("NFC"), t.normalize("NFD")])];
-  if (input.mode === "phrase") {
+  if (mode === "phrase") {
     const alternatives = [
       ...new Set(
         [tokens, tokens.map((t) => t.normalize("NFC")), tokens.map((t) => t.normalize("NFD"))].map(
-          build,
+          (words) => `"${words.join(" ")}"`,
         ),
       ),
     ];
@@ -278,16 +262,18 @@ export function keywordExpression(input: SearchInput): string {
       const forms = spellingsOf(t);
       return forms.length === 1 ? `"${forms[0]!}"` : `(${forms.map((f) => `"${f}"`).join(" OR ")})`;
     })
-    .join(input.mode === "any" ? " OR " : " AND ");
+    .join(mode === "any" ? " OR " : " AND ");
 }
 
-const FTS_COLUMNS = "id UNINDEXED, title, aliases, body, tokenize='unicode61 remove_diacritics 2'";
+const FTS_COLUMNS =
+  "id UNINDEXED, title, aliases, body, tokenize='porter unicode61 remove_diacritics 2'";
+const LEGACY_TABLES = [
+  "keyword_fts_v1_",
+  "keyword_rows_v1_",
+  "keyword_history_fts_v1_",
+  "keyword_history_rows_v1_",
+];
 
-/** The scope's keyword corpora: eligible current records, and the eligible
- * superseded records whose `superseded_by` chain reaches one of them, each mapped to
- * that current record. Chains step only through eligible superseded records; one
- * that ends in a missing, withdrawn, ineligible or expired record has no target, so
- * its wording can never surface a result or shape ranking. */
 function keywordCorpora(data: Snapshot, withdrawn: Set<string>) {
   const active = eligible(data, withdrawn, false),
     historical = eligible(data, withdrawn, true);
@@ -295,7 +281,6 @@ function keywordCorpora(data: Snapshot, withdrawn: Set<string>) {
     now = new Map(active.map((r) => [r.id, r])),
     targets = new Map<string, LoadedRecord>();
   for (const r of historical) {
-    // Chains are short; the visited set only stops a cycle.
     const visited = new Set<string>();
     let next = r.lifecycle === "superseded" ? r.metadata.superseded_by : undefined;
     while (next !== undefined && !visited.has(next)) {
@@ -312,8 +297,6 @@ function keywordCorpora(data: Snapshot, withdrawn: Set<string>) {
   return { active, historical, targets, history: historical.filter((r) => targets.has(r.id)) };
 }
 
-/** Bring one tracked FTS table to exactly `records`. Rows are tracked by record ID
- * and content hash, so a change re-indexes only the records that changed. */
 function syncFts(db: DatabaseSync, table: string, rows: string, records: LoadedRecord[]) {
   const wanted = new Map(records.map((r) => [r.id, r]));
   const remove = db.prepare(`DELETE FROM ${table} WHERE rowid=?`),
@@ -338,10 +321,6 @@ function syncFts(db: DatabaseSync, table: string, rows: string, records: LoadedR
   }
 }
 
-/** Bring the scope's FTS tables to exactly the eligible `records` and the
- * `history` corpus (see keywordCorpora). One snapshot covers both tables, so an
- * edit to a superseded record changes the token that pagination compares even when
- * the current-record corpus is unchanged. */
 function reconcileKeywordIndex(
   db: DatabaseSync,
   data: Snapshot,
@@ -352,15 +331,16 @@ function reconcileKeywordIndex(
 ) {
   const suffix = digest(binding);
   const tables = [
-    { table: `keyword_fts_v1_${suffix}`, rows: `keyword_rows_v1_${suffix}`, records },
+    { table: `keyword_fts_v2_${suffix}`, rows: `keyword_rows_v2_${suffix}`, records },
     {
-      table: `keyword_history_fts_v1_${suffix}`,
-      rows: `keyword_history_rows_v1_${suffix}`,
+      table: `keyword_history_fts_v2_${suffix}`,
+      rows: `keyword_history_rows_v2_${suffix}`,
       records: history,
     },
   ] as const;
   const snapshot = digest(
     JSON.stringify([
+      FTS_COLUMNS,
       generation,
       data.ontology?.fingerprint,
       records.map((r) => [r.id, r.path, r.hash, r.revision]),
@@ -373,18 +353,18 @@ function reconcileKeywordIndex(
   const state = db.prepare("SELECT * FROM keyword_state_v1 WHERE binding=?").get(binding);
   let indexedAt = String(state?.indexed_at ?? "");
   if (untracked.length || state?.snapshot !== snapshot) {
-    // The storage worker owns this index. Acquire the writer before reading rows
-    // to update, rather than upgrading a read snapshot after an unrelated commit.
     indexedAt = runSqliteImmediateTransactionSync(
       db,
       () => {
+        for (const prefix of LEGACY_TABLES) {
+          db.exec(`DROP TABLE IF EXISTS ${prefix}${suffix}`);
+        }
         for (const entry of tables) {
           const { table, rows, records: wanted } = entry;
           db.exec(`CREATE VIRTUAL TABLE IF NOT EXISTS ${table} USING fts5(${FTS_COLUMNS})`);
           db.exec(
             `CREATE TABLE IF NOT EXISTS ${rows} (id TEXT PRIMARY KEY, hash TEXT NOT NULL, fts_rowid INTEGER NOT NULL) STRICT`,
           );
-          // Missing tracking or FTS means unknown contents; rebuild the pair.
           if (untracked.includes(entry)) {
             db.exec(`DELETE FROM ${table}`);
             db.exec(`DELETE FROM ${rows}`);
@@ -408,9 +388,6 @@ function reconcileKeywordIndex(
   return { table: tables[0].table, historyTable: tables[1].table, snapshot, indexedAt };
 }
 
-/** Current records reached through superseded wording that matches `expression`,
- * in `corpus`'s BM25 order (then ID). Each target appears once, after every ID in
- * `direct`, credited to its best-ranked earlier record. */
 function followReplacements(
   db: DatabaseSync,
   corpus: string,
@@ -438,7 +415,6 @@ function followReplacements(
   return out;
 }
 
-/** Verification reconciles the same index without running a synthetic ranked search. */
 export function verifyKeywordIndex(
   db: DatabaseSync,
   data: Snapshot,
@@ -460,17 +436,61 @@ export function verifyKeywordIndex(
   }
 }
 
-/** A query-local FTS corpus holding just `records`, so BM25 statistics come only from them. */
-function temporaryCorpus(db: DatabaseSync, name: string, records: LoadedRecord[]) {
+const TEMP_CORPUS_CACHE_MAX = 4;
+const tempCorpusCaches = new WeakMap<DatabaseSync, Map<string, string>>();
+
+function tempTableExists(db: DatabaseSync, name: string): boolean {
+  try {
+    db.prepare(`SELECT 1 FROM temp.${name} LIMIT 0`).get();
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function cachedTemporaryCorpus(
+  db: DatabaseSync,
+  cache: Map<string, string>,
+  kind: "records" | "history",
+  binding: string,
+  snapshot: string,
+  records: LoadedRecord[],
+): string {
+  const key = digest(
+    JSON.stringify([kind, binding, snapshot, records.map((r) => [r.id, r.revision, r.hash])]),
+  );
+  const cached = cache.get(key);
+  if (cached) {
+    if (tempTableExists(db, cached)) {
+      cache.delete(key);
+      cache.set(key, cached);
+      return cached;
+    }
+    cache.delete(key);
+  }
+  const prefix = kind === "records" ? "keyword_query_v2_" : "keyword_history_query_v2_";
+  const name = `${prefix}${key.slice(0, 24)}`;
   db.exec(`DROP TABLE IF EXISTS temp.${name}`);
   db.exec(`CREATE VIRTUAL TABLE temp.${name} USING fts5(${FTS_COLUMNS})`);
   const insert = db.prepare(`INSERT INTO temp.${name}(id,title,aliases,body) VALUES (?,?,?,?)`);
   for (const r of records) {
     insert.run(r.id, r.title, (r.metadata.aliases ?? []).join("\n"), r.body);
   }
+  cache.set(key, name);
+  while (cache.size > TEMP_CORPUS_CACHE_MAX) {
+    const oldest = cache.entries().next().value;
+    if (!oldest) {
+      break;
+    }
+    const [oldestKey, oldestName] = oldest;
+    cache.delete(oldestKey);
+    if (oldestName !== name) {
+      db.exec(`DROP TABLE IF EXISTS temp.${oldestName}`);
+    }
+  }
+  return name;
 }
 
-/** Called only inside the storage authority/identity fence, using the latest validated snapshot. */
 export function keywordSearch(
   db: DatabaseSync,
   data: Snapshot,
@@ -479,7 +499,7 @@ export function keywordSearch(
   generation: string,
   withdrawn = new Set<string>(),
 ): SearchOutput {
-  const expression = keywordExpression(input),
+  const strictExpression = keywordExpression(input),
     offset = input.offset ?? 0,
     limit = input.limit ?? 20;
   const base = {
@@ -493,12 +513,9 @@ export function keywordSearch(
     { active, historical, targets, history } = keywordCorpora(data, withdrawn),
     records = current ? active : historical,
     selected = filtered(data, records, input);
-  // Like the direct corpus, superseded wording ranks only among histories whose
-  // current record passes this query's filters.
   const selectedIds = new Set(selected.map((r) => r.id)),
     ranked = current ? history.filter((r) => selectedIds.has(targets.get(r.id)!.id)) : [];
   try {
-    // Finish persistent-index writes before building query-local corpora.
     const { table, historyTable, snapshot, indexedAt } = reconcileKeywordIndex(
       db,
       data,
@@ -507,24 +524,20 @@ export function keywordSearch(
       binding,
       generation,
     );
-    return runSqliteDeferredTransactionSync(
+    const existingCache = tempCorpusCaches.get(db);
+    let stagedCache: Map<string, string> | undefined;
+    const tempCache = () => (stagedCache ??= new Map(existingCache));
+    const output = runSqliteDeferredTransactionSync(
       db,
       (): SearchOutput => {
-        // BM25 statistics must come only from the searched corpus. The scope table
-        // holds exactly the eligible records, so an unfiltered search queries it
-        // directly; a filtered search ranks within just its validated subset.
-        const corpus = selected.length === records.length ? table : "keyword_query_v1",
+        const corpus =
+            selected.length === records.length
+              ? table
+              : cachedTemporaryCorpus(db, tempCache(), "records", binding, snapshot, selected),
           historyCorpus =
-            !current || ranked.length === history.length
+            !current || ranked.length === 0 || ranked.length === history.length
               ? historyTable
-              : "keyword_history_query_v1";
-        if (corpus !== table) {
-          temporaryCorpus(db, corpus, selected);
-        }
-        if (historyCorpus !== historyTable) {
-          temporaryCorpus(db, historyCorpus, ranked);
-        }
-        // Unpredictable delimiters checked against the corpus prevent authored marker injection.
+              : cachedTemporaryCorpus(db, tempCache(), "history", binding, snapshot, ranked);
         let marker: string;
         do {
           marker = randomUUID();
@@ -533,10 +546,28 @@ export function keywordSearch(
             [r.title, r.body, ...(r.metadata.aliases ?? [])].some((v) => v.includes(marker)),
           )
         );
-        const total = Number(
-          db.prepare(`SELECT count(*) AS n FROM ${corpus} WHERE ${corpus} MATCH ?`).get(expression)!
-            .n,
+        const fieldExpression = keywordExpression(
+          input,
+          input.mode === "phrase" ? "phrase" : "any",
         );
+        const count = db.prepare(`SELECT count(*) AS n FROM ${corpus} WHERE ${corpus} MATCH ?`);
+        let expression = strictExpression;
+        let total = Number(count.get(expression)!.n);
+        if (
+          input.mode === undefined &&
+          total === 0 &&
+          fieldExpression !== expression &&
+          !(
+            ranked.length &&
+            db
+              .prepare(`SELECT 1 FROM ${historyCorpus} WHERE ${historyCorpus} MATCH ? LIMIT 1`)
+              .get(expression)
+          )
+        ) {
+          expression = fieldExpression;
+          base.queryMode = "any";
+          total = Number(count.get(expression)!.n);
+        }
         const rows = db
           .prepare(`SELECT id,bm25(${corpus},0,8,6,1) AS score,
       CASE WHEN length(CAST(body AS BLOB))<=${SEARCH_HIGHLIGHT_MAX_BYTES} THEN highlight(${corpus},1,?,'') END AS title,
@@ -545,13 +576,6 @@ export function keywordSearch(
       FROM ${corpus} WHERE ${corpus} MATCH ? ORDER BY score,id LIMIT ? OFFSET ?`)
           .all(marker, marker, marker, expression, limit, offset);
         const byId = new Map(selected.map((r) => [r.id, r]));
-        // FTS5 highlight/snippet enumeration becomes quadratic with many repeated
-        // instances. Full-record matching and BM25 stay authoritative; large bodies
-        // use an explicitly labelled opening excerpt, not an approximate token match.
-        const fieldExpression = keywordExpression({
-          ...input,
-          mode: input.mode === "phrase" ? "phrase" : "any",
-        });
         const columnMatch = db.prepare(
           `SELECT 1 FROM ${corpus} WHERE id=? AND ${corpus} MATCH ? LIMIT 1`,
         );
@@ -577,9 +601,6 @@ export function keywordSearch(
             -Number(row.score),
           );
         });
-        // A current-record search also reaches current records through the wording
-        // of superseded versions it hides, listed after every direct match. The hit
-        // cites the current record; `via` pins the earlier revision that matched.
         const followed = ranked.length
           ? followReplacements(
               db,
@@ -606,11 +627,6 @@ export function keywordSearch(
           };
           hits.push(result);
         }
-        for (const temporary of [corpus, historyCorpus]) {
-          if (temporary !== table && temporary !== historyTable) {
-            db.exec(`DROP TABLE temp.${temporary}`);
-          }
-        }
         const combined = total + followed.length;
         return {
           ...base,
@@ -630,6 +646,10 @@ export function keywordSearch(
       },
       { operationLabel: "knowledge.keyword.search" },
     );
+    if (stagedCache) {
+      tempCorpusCaches.set(db, stagedCache);
+    }
+    return output;
   } catch {
     return {
       ...base,

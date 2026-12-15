@@ -5,7 +5,6 @@ import { acknowledgeSessionEffectTransition } from "./session-controller.owner-c
 import { lifecycleAdmissionByOperation } from "./session-controller.storage.js";
 import type { SessionTarget } from "./session-controller.target.js";
 
-/** Borrow only the exact admitted operation, never a replacement selected by key. */
 export function getReplyOperationSessionReader(operation: ReplyOperation | undefined) {
   return operation ? lifecycleAdmissionByOperation.get(operation)?.reader : undefined;
 }

@@ -2,7 +2,7 @@ import { lstat, mkdir } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { assertNoSymlinkParents } from "@openclaw/fs-safe/advanced";
 import { tempWorkspace } from "@openclaw/fs-safe/temp";
-import * as tar from "tar";
+import * as tar from "tar/raw";
 import { hasErrnoCode } from "../infra/errno.js";
 import { root as fsSafeRoot, walkDirectory } from "../infra/fs-safe.js";
 import { resolvePreferredOpenClawTmpDir } from "../infra/tmp-openclaw-dir.js";
@@ -21,7 +21,6 @@ export type TemplateDirectorySnapshot = {
   digest: string;
 };
 
-/** One selection contract serves packaging, review, installation and installed-content comparison. */
 export async function snapshotTemplateDependencyDirectory(params: {
   rootDir: string;
   path?: string;
@@ -53,7 +52,6 @@ export async function snapshotTemplateDependencyDirectory(params: {
     throw new Error("Bundled dependency must be a regular directory.");
   }
   const walked = await walkDirectory(directory, {
-    // Read one boundary level so depth exhaustion cannot silently omit eligible files.
     maxDepth: MAX_TEMPLATE_DIRECTORY_DEPTH + 1,
     maxEntries: MAX_TEMPLATE_DIRECTORY_ENTRIES,
     symlinks: "include",
@@ -106,7 +104,6 @@ export async function snapshotTemplateDependencyDirectory(params: {
   return { files, byteLength, digest: digestTemplateValue(files) };
 }
 
-/** Installers consume an immutable copy of exactly the reviewed eligible bytes. */
 export async function materializeTemplateDependencyDirectory(params: {
   rootDir: string;
   path: string;
@@ -157,7 +154,7 @@ export async function materializeTemplateDependencyDirectory(params: {
               prefix: "package",
               portable: true,
               mtime: new Date(0),
-              gzip: { level: 9, portable: true, strategy: 1 },
+              gzip: { level: 9, strategy: 1 },
             },
             params.snapshot.files.map((file) =>
               file.path.startsWith("@") ? `./${file.path}` : file.path,

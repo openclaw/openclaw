@@ -1,31 +1,3 @@
-// Run: node --import ./scripts/tsx.mjs scripts/perf/worktree-size-measure.ts
-// Add --allocation for a separate sampled-heap allocation pass; --iterations
-// defaults to 2,000. --base-file <saved-capacity.runtime.ts> loads the saved owner
-// through the current import graph. Run base/candidate in alternating order.
-// Exercises the real checkout-size owner across advancing commits, alternating
-// one file's size among 10,000 complete files. Twenty warmups fill its existing
-// cache. A synthetic Git adapter copies each output
-// buffer as a real subprocess boundary would; fixture construction is excluded.
-// Reports owner + adapter JS CPU/sampled heap, copied output-buffer bytes, and
-// command counts separately. Excludes native Git CPU, filesystem/network I/O,
-// worker queues, and Gateway latency. Use the dev Gateway phase run for those.
-// --repo <task-owned-synthetic-clone> instead runs native Git against HEAD,
-// defaults to one iteration, and skips warmup to include first hydration. Its
-// wall time includes Git/I/O; process CPU excludes native Git child CPU. Use a
-// fresh clone per arm for partial-clone comparisons. No operator repositories.
-// --previous-ref <commit> seeds the native cache before timing; its initial
-// hydration/size scan is excluded. Without it, native mode measures a cold HEAD.
-// --hydration-base-file <saved-object-hydration.ts> compares the hydration owner
-// independently against the same native fixture and checkout-size implementation.
-// --cold disables size-fact reuse to measure a cold Git worker on every operation.
-// Acceptance: identical byte totals, fewer full scans, lower CPU/allocation.
-// --hydrate-objects <OID file> --ref <commit> isolates the explicit hydration owner,
-// including stale-batch replays with --iterations. --concurrent submits two callers.
-// --transport-base-file compares saved base-fetch.ts; --allow-failure reports
-// failed launches as failures with timing/allocation, never as successful hydration.
-// --ref-writer-hold-ms models one already-admitted shared ref writer. Native mode,
-// one iteration only; compare fresh partial clones and matched zero-hold controls.
-// Acceptance: hydration overlaps the writer, identical bytes, no CPU/allocation regression.
 import assert from "node:assert/strict";
 import fs from "node:fs/promises";
 import { Session, type HeapProfiler } from "node:inspector/promises";
@@ -35,6 +7,7 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 import { getHeapStatistics } from "node:v8";
+import { startCollectedHeapSampling } from "../lib/heap-sampling.ts";
 
 const { values } = parseArgs({
   options: {
@@ -214,12 +187,7 @@ try {
   state.counts = counts();
   state.copiedOutputBufferBytes = 0;
   if (values.allocation) {
-    inspector.connect();
-    await inspector.post("HeapProfiler.startSampling", {
-      samplingInterval: 16384,
-      includeObjectsCollectedByMajorGC: true,
-      includeObjectsCollectedByMinorGC: true,
-    });
+    await startCollectedHeapSampling(inspector, 16384);
   }
   const samples: number[] = [];
   const failures: string[] = [];

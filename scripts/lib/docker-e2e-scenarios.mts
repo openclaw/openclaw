@@ -1,8 +1,4 @@
-// Docker E2E scenario catalog.
-// Keep lane names, commands, image kind, timeout, resources, and release chunks
-// here. Planning and execution live in separate modules.
 import { fileURLToPath } from "node:url";
-import { retirementCuts } from "../e2e/lib/upgrade-survivor/installed-recovery-cases.mjs";
 import {
   UPDATE_FIRST_HOP_MISSING_LOAD_PATH_LANE,
   listRecordedFirstHopSourceVersions,
@@ -48,13 +44,6 @@ const RELEASE_OPENWEBUI_COMMAND =
   "OPENCLAW_OPENWEBUI_MODEL=openai/gpt-5.4-mini OPENCLAW_OPENWEBUI_PROVIDER_TIMEOUT_SECONDS=300 OPENCLAW_SKIP_DOCKER_BUILD=1 pnpm test:docker:openwebui";
 export const BUNDLED_PLUGIN_INSTALL_UNINSTALL_SHARDS = 24;
 const upgradeSurvivorCommand = upgradeSurvivorScriptCommand();
-// CI Docker seed runs this lane in auto-auth mode, so it carries the running-Gateway
-// recovery update and needs the restart-auth budgets below. Hosted 4-vCPU seed runs
-// measured 846s and 1054s passes, then 1515s and 1516s timeouts (CI 36496123315,
-// 36519374717, in upgrade-survivor:recovery-update-restart). Testbox 8-vCPU: 627s
-// lane, 325s recovery update; x ~2.4 hosted ratio => ~1505s, x ~1.5 => 2280s inner;
-// add 300s host margin => 2580s lane. Recovery update: 325s x 2.4 ~= 780s (hosted
-// 856s in 36506210440) against the 900s default, so use restart-auth's 1500s.
 const publishedUpgradeSurvivorCommand = upgradeSurvivorScriptCommand(
   "OPENCLAW_UPGRADE_SURVIVOR_PUBLISHED_BASELINE=1 OPENCLAW_UPGRADE_SURVIVOR_COMMAND_TIMEOUT=1500s",
   'export OPENCLAW_UPGRADE_SURVIVOR_BASELINE_SPEC="${OPENCLAW_UPGRADE_SURVIVOR_BASELINE_SPEC:-openclaw@latest}"; export OPENCLAW_UPGRADE_SURVIVOR_DOCKER_RUN_TIMEOUT="${OPENCLAW_UPGRADE_SURVIVOR_DOCKER_RUN_TIMEOUT:-2280s}"',
@@ -63,19 +52,10 @@ const rootManagedVpsUpgradeCommand = upgradeSurvivorScriptCommand(
   "OPENCLAW_UPGRADE_SURVIVOR_PUBLISHED_BASELINE=1 OPENCLAW_UPGRADE_SURVIVOR_ROOT_MANAGED_VPS=1",
   'export OPENCLAW_UPGRADE_SURVIVOR_BASELINE_SPEC="${OPENCLAW_UPGRADE_SURVIVOR_BASELINE_SPEC:-openclaw@latest}"; export OPENCLAW_UPGRADE_SURVIVOR_DOCKER_RUN_TIMEOUT="${OPENCLAW_UPGRADE_SURVIVOR_DOCKER_RUN_TIMEOUT:-1500s}"',
 );
-// Hosted release checks on 2026-10-06/07 passed in 1678-2290s (runs 37541402736,
-// 37559852628, 37589651386) and were killed at the old 2280s inner cap in
-// recovery-update-restart (37596230364, 37610648201): 2290s x ~1.5 => 3420s inner.
-// Run 36506210440: restart update took 856s; Crabbox 4-CPU took 993s x ~1.5 => 1500s.
 const updateRestartAuthCommand = upgradeSurvivorScriptCommand(
   "OPENCLAW_UPGRADE_SURVIVOR_PUBLISHED_BASELINE=1 OPENCLAW_UPGRADE_SURVIVOR_UPDATE_RESTART_MODE=auto-auth OPENCLAW_UPGRADE_SURVIVOR_COMMAND_TIMEOUT=1500s",
   'export OPENCLAW_UPGRADE_SURVIVOR_BASELINE_SPEC="${OPENCLAW_UPGRADE_SURVIVOR_BASELINE_SPEC:-openclaw@latest}"; export OPENCLAW_UPGRADE_SURVIVOR_DOCKER_RUN_TIMEOUT="${OPENCLAW_UPGRADE_SURVIVOR_DOCKER_RUN_TIMEOUT:-3420s}"',
 );
-// Hosted 4-vCPU legacy-operator-state passed in 1195-1841s (run 41105259079; 10.8 runs a
-// second published update for the native plugin UI opt-out specimen), and the
-// 2026-10-30 matrix died at the old 1200s default in 4/4 cells => 2700s inner + 300s
-// margin. The shipped 9.36 updater finished its recorded steps in 718s but its command
-// outlived the 900s default (canary-copy cleanup runs outside them), so use 1500s.
 const updateMigrationCommand = upgradeSurvivorScriptCommand(
   "OPENCLAW_UPGRADE_SURVIVOR_PUBLISHED_BASELINE=1 OPENCLAW_UPGRADE_SURVIVOR_COMMAND_TIMEOUT=1500s",
   'export OPENCLAW_UPGRADE_SURVIVOR_BASELINE_SPEC="${OPENCLAW_UPGRADE_SURVIVOR_BASELINE_SPEC:-openclaw@latest}"; export OPENCLAW_UPGRADE_SURVIVOR_SCENARIO="${OPENCLAW_UPGRADE_SURVIVOR_SCENARIO:-plugin-deps-cleanup}"; export OPENCLAW_UPGRADE_SURVIVOR_DOCKER_RUN_TIMEOUT="${OPENCLAW_UPGRADE_SURVIVOR_DOCKER_RUN_TIMEOUT:-2700s}"',
@@ -86,13 +66,9 @@ const dreamingCronDoctorCommand = upgradeSurvivorScriptCommand(
 const updateFirstHopCompatLaneOptions = {
   resources: ["service"],
   stateScenario: "upgrade-survivor",
-  // Run 36506342273 (hosted 4-vCPU): projected 2125s x ~1.5 => 3200s inner;
-  // add 300s for host-side fixtures, package preparation, and cleanup.
   timeoutMs: 3500 * 1000,
-  // Limit npm/disk contention to two hops at npm limit 5; a weight-3 survivor can overlap one.
   weight: 2,
 } satisfies LaneOptions;
-// Keep source-derived hops separate while running the post-convergence edge case once.
 const updateFirstHopCompatLanes = [
   ...listRecordedFirstHopSourceVersions().map((version) =>
     npmLane(updateFirstHopCompatLaneName(version), {
@@ -161,8 +137,6 @@ function liveLane(name: string, options: LaneOptions = {}) {
   return lane(name, {
     ...options,
     live: true,
-    // Package-backed live lanes use their E2E image; live credentials alone do
-    // not require building the separate source live-test image.
     needsLiveImage: options.needsLiveImage ?? !options.e2eImageKind,
     resources: [
       "live",
@@ -329,8 +303,6 @@ export const mainLanes: DockerE2eLane[] = [
       command: `OPENCLAW_NPM_ONBOARD_CHANNEL=${channel} OPENCLAW_SKIP_DOCKER_BUILD=1 pnpm test:docker:npm-onboard-channel-agent`,
     }),
   ),
-  // Prerelease validation must pair frozen core bytes with matching target plugin bytes.
-  // The lanes above leave channel source selection to the published catalog.
   ...["discord", "slack"].map((channel) =>
     npmLane(`npm-onboard-${channel}-candidate-channel-agent`, {
       command: liveDockerScriptCommand(
@@ -420,18 +392,11 @@ export const mainLanes: DockerE2eLane[] = [
     timeoutMs: 10 * 60 * 1000,
   }),
   upgradeSurvivorLane("upgrade-survivor", upgradeSurvivorCommand, 20 * 60 * 1000),
-  ...retirementCuts.map((cut) =>
-    npmLane(`package-installed-recovery-${cut}`, {
-      // Shared release jobs also export historical survivor settings. This cell
-      // owns an isolated current writer, so its mode must not inherit those values.
-      command: upgradeSurvivorScriptCommand(
-        `OPENCLAW_UPGRADE_SURVIVOR_SCENARIO=package-installed-recovery OPENCLAW_UPGRADE_SURVIVOR_INSTALLED_RECOVERY_CUT=${cut} OPENCLAW_UPGRADE_SURVIVOR_PUBLISHED_BASELINE=0 OPENCLAW_UPGRADE_SURVIVOR_BASELINE_SPEC= OPENCLAW_UPGRADE_SURVIVOR_UPDATE_RESTART_MODE=manual OPENCLAW_UPGRADE_SURVIVOR_ROOT_MANAGED_VPS=0 OPENCLAW_UPGRADE_SURVIVOR_LIVE_MODELS= OPENCLAW_UPGRADE_SURVIVOR_LIVE_OPENAI=0`,
-      ),
-      needsPackage: true,
-      stateScenario: "empty",
-      timeoutMs: 20 * 60 * 1000,
-      weight: 3,
-    }),
+  upgradeSurvivorLane(
+    "release-update-survivor",
+    upgradeSurvivorScriptCommand("OPENCLAW_UPGRADE_SURVIVOR_SCENARIO=release-update"),
+    55 * 60 * 1000,
+    "release-update",
   ),
   upgradeSurvivorLane("published-upgrade-survivor", publishedUpgradeSurvivorCommand, 2580 * 1000),
   npmLane("package-installed-recovery-older-runtime", {
@@ -443,7 +408,6 @@ export const mainLanes: DockerE2eLane[] = [
     timeoutMs: 25 * 60 * 1000,
     weight: 3,
   }),
-  // Explicit Docker/release regression; the per-PR cell still runs only one real update.
   lane("published-driver-lifecycle", {
     command: "pnpm test:docker:published-driver-lifecycle",
     e2eImageKind: "bare",
@@ -451,20 +415,16 @@ export const mainLanes: DockerE2eLane[] = [
     estimateSeconds: 15,
     timeoutMs: 10 * 60 * 1000,
   }),
-  npmLane(
-    "published-driver-update", // Outlives the script's 1125 s envelope; hosted after #162858: p50 521 s, max 659 s.
-    { resources: ["service"], stateScenario: "empty", timeoutMs: 20 * 60 * 1000 },
-  ),
-  // A published updater behind a linked package path: the layout a downgrade would leave under
-  // the proposed release-directory design. No CI workflow selects this lane yet.
+  npmLane("published-driver-update", {
+    resources: ["service"],
+    stateScenario: "empty",
+    timeoutMs: 20 * 60 * 1000,
+  }),
   npmLane("published-driver-linked-root", {
     resources: ["service"],
     stateScenario: "empty",
     timeoutMs: 20 * 60 * 1000,
   }),
-  // Release directories behind a linked package path on an install-cli-shaped prefix: adoption
-  // and switch, and rollback after a failed post-switch Doctor. Each adds candidate updates to the cell. No CI workflow
-  // selects these lanes yet.
   npmLane("published-driver-release-adoption", {
     resources: ["service"],
     stateScenario: "empty",
@@ -475,23 +435,10 @@ export const mainLanes: DockerE2eLane[] = [
     stateScenario: "empty",
     timeoutMs: 35 * 60 * 1000,
   }),
-  // An added launcher takes the swap and the next update adopts again (owned prefix). A linked
-  // root whose service a published updater bound to a release has that release replaced in place;
-  // the restart rebinds the service (rebind), or with --no-restart it stays bound (in-place).
-  npmLane("published-driver-release-launcher", {
+  npmLane("published-driver-plugin-publication", {
     resources: ["service"],
     stateScenario: "empty",
-    timeoutMs: 50 * 60 * 1000,
-  }),
-  npmLane("published-driver-release-rebind", {
-    resources: ["service"],
-    stateScenario: "empty",
-    timeoutMs: 50 * 60 * 1000,
-  }),
-  npmLane("published-driver-release-in-place", {
-    resources: ["service"],
-    stateScenario: "empty",
-    timeoutMs: 35 * 60 * 1000,
+    timeoutMs: 20 * 60 * 1000,
   }),
   npmLane("published-driver-scoped-restore", {
     resources: ["service"],
@@ -505,7 +452,6 @@ export const mainLanes: DockerE2eLane[] = [
     "dreaming-cron-doctor",
   ),
   upgradeSurvivorLane("root-managed-vps-upgrade", rootManagedVpsUpgradeCommand, 25 * 60 * 1000),
-  // 3420s inner + 300s host-side margin.
   upgradeSurvivorLane("update-restart-auth", updateRestartAuthCommand, 3720 * 1000),
   ...updateFirstHopCompatLanes,
   upgradeSurvivorLane(
@@ -615,13 +561,6 @@ export const tailLanes: DockerE2eLane[] = [
     stateScenario: "empty",
     timeoutMs: 20 * 60 * 1000,
   }),
-  liveLane("gbrain", {
-    command: "OPENCLAW_SKIP_DOCKER_BUILD=1 pnpm test:docker:gbrain",
-    e2eImageKind: false,
-    provider: "openai",
-    resources: ["npm", "service"],
-    timeoutMs: 30 * 60 * 1000,
-  }),
   liveLane("live-plugin-tool", {
     command:
       "OPENCLAW_LIVE_PLUGIN_TOOL_TIMEOUT_SECONDS=300 OPENCLAW_SKIP_DOCKER_BUILD=1 pnpm test:docker:live-plugin-tool",
@@ -693,8 +632,6 @@ const releasePathPluginRuntimeLanes = [
 
 const releasePathBundledChannelLanes = scheduledLaneList("plugin-update");
 
-// Public installer smoke needs a published, immutable package version. Keep it
-// selectable for post-publish verification, but out of frozen-candidate CI.
 export const publicInstallerLanes: DockerE2eLane[] = [
   liveLane("install-e2e-openai", {
     command: liveDockerScriptCommand(
@@ -735,7 +672,6 @@ const releasePathPackageUpdateOpenAiLanes = [
 ];
 const releasePathPackageUpdateRestartAuthLanes = scheduledLaneList("update-restart-auth");
 
-// Balance the npm-limited rows without raising per-runner resource caps.
 const releasePathPackageOnboardingLanes = scheduledLaneList(
   "npm-onboard-channel-agent",
   "npm-onboard-discord-channel-agent",
@@ -749,6 +685,7 @@ const releasePathPackageMigrationLanes = scheduledLaneList(
 );
 const releasePathPackageSelfUpgradeLanes = scheduledLaneList(
   "upgrade-survivor",
+  "release-update-survivor",
   ...updateFirstHopCompatLanes.map((entry) => entry.name),
 );
 const releasePathPackageUpdateCoreLanes = [

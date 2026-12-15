@@ -13,7 +13,6 @@ function sortPaths(paths: string[]): string[] {
   return paths.toSorted((left, right) => left.localeCompare(right));
 }
 
-/** Lists directory candidates; each consumer establishes its own package ownership. */
 export function listPluginNpmProjectCandidatesSync(npmRoot: string): string[] {
   const projectsDir = resolvePluginNpmProjectsDir(npmRoot);
   try {
@@ -31,15 +30,12 @@ export function listPluginNpmProjectCandidatesSync(npmRoot: string): string[] {
   }
 }
 
-/** Lists admitted projects with the manifest that established their managed ownership. */
 export function listManagedPluginNpmProjectsSync(npmRoot: string) {
   return listPluginNpmProjectCandidatesSync(npmRoot).flatMap((projectRoot) => {
     const manifest = tryReadJsonSync(path.join(projectRoot, "package.json"));
     if (!isRecord(manifest) || !isRecord(manifest.dependencies)) {
       return [];
     }
-    // Staging, backup, and quarantine directories are not published projects.
-    // Carry the admitted manifest into recovery instead of opening it again.
     const managed = Object.keys(manifest.dependencies).some(
       (packageName) =>
         validatePluginId(packageName) === null &&
@@ -49,7 +45,6 @@ export function listManagedPluginNpmProjectsSync(npmRoot: string) {
   });
 }
 
-/** Returns the root npm install plus all managed project npm roots. */
 export function listManagedPluginNpmRootsSync(npmRoot: string): string[] {
   return [
     npmRoot,

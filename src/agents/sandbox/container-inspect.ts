@@ -1,4 +1,5 @@
-/** Read-only inspection of engine-owned container identities, state, labels and ports. */
+import { get, type IncomingMessage } from "node:http";
+import { text } from "node:stream/consumers";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import {
   DOCKER_SANDBOX_ENGINE,
@@ -7,7 +8,44 @@ import {
 } from "./container-engine.js";
 import { parseInspectedSandboxMounts } from "./docker-mount-source.js";
 
-/** Termination proof is stricter than provisioning's best-effort existence probe. */
+function isStoppedContainerState(state: unknown): boolean {
+  return isRecord(state) && state.Running === false && state.Paused === false && state.Pid === 0;
+}
+
+export async function dockerSandboxIsStopped(
+  engine: SandboxContainerEngine,
+  id: string,
+  signal: AbortSignal,
+  endpoint?: string,
+): Promise<boolean> {
+  if (!endpoint) {
+    const result = await execContainer(engine, ["inspect", "-f", "{{json .State}}", id], {
+      signal,
+    });
+    return isStoppedContainerState(JSON.parse(result.stdout));
+  }
+  const response = await new Promise<IncomingMessage>((resolve, reject) => {
+    get(
+      {
+        socketPath: endpoint.slice("unix://".length),
+        path: `/containers/${id}/json`,
+        signal,
+        agent: false,
+      },
+      resolve,
+    ).once("error", reject);
+  });
+  if (response.statusCode !== 200) {
+    response.resume();
+    throw new Error(`Docker could not inspect sandbox ${id} (HTTP ${response.statusCode}).`);
+  }
+  const inspected: unknown = JSON.parse(await text(response));
+  if (!isRecord(inspected) || !isRecord(inspected.State)) {
+    throw new Error("Docker inspect did not return sandbox state.");
+  }
+  return isStoppedContainerState(inspected.State);
+}
+
 export async function containerHasTerminated(
   engine: SandboxContainerEngine,
   id: string,
@@ -29,7 +67,7 @@ export async function containerHasTerminated(
     throw new Error(`Could not verify sandbox ${id} termination: ${inspected.stderr.trim()}`);
   }
   const state: unknown = JSON.parse(inspected.stdout);
-  return isRecord(state) && state.Running === false && state.Paused === false && state.Pid === 0;
+  return isStoppedContainerState(state);
 }
 
 export async function readDockerContainerLabel(
@@ -108,7 +146,6 @@ export async function containerState(
   name: string,
   options: { strict?: boolean; includePaused?: boolean } = {},
 ) {
-  // .ID keeps Docker's typed template path; raw JSON can omit an empty Tmpfs field.
   const result = await execContainer(
     engine,
     [
@@ -156,8 +193,6 @@ export async function containerState(
 }
 
 function isPodmanContainerNotFound(stderr: string): boolean {
-  // Target changes are destructive only after Podman confirms absence. Treat
-  // connection and authorization failures as unknown so the old runtime stays registered.
   return (
     /no such container/iu.test(stderr) ||
     /no container with name or id .* found/iu.test(stderr) ||

@@ -26,7 +26,6 @@ const dashboardRootKey = (suffix: number, agentId = "main") =>
   `agent:${agentId}:dashboard:7d3c1f00-0000-4000-8000-${String(suffix).padStart(12, "0")}`;
 const ROOT_KEY = dashboardRootKey(1);
 
-// The durable shape v2026.10.6 wrote for a dashboard chat created without a message.
 const legacyRoot = (overrides: Partial<SessionEntry> = {}): SessionEntry => ({
   sessionId: "legacy-root",
   updatedAt: 1,
@@ -132,7 +131,6 @@ describe("doctor dashboard chat type backfill", () => {
         ...before,
         [eligibleKey]: { ...eligible, chatType: "direct" as const },
       };
-      // The stamp is the only change: every other durable field stays current.
       expect(read()).toEqual(after);
       expectNote("Recorded");
       const repeated = await repairLegacyDashboardChatTypes({ apply: true, cfg, env });

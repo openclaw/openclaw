@@ -6,12 +6,10 @@ import { isIncognitoSessionKey } from "../../../routing/session-key.js";
 import { evaluateGatewayToolCallerReceiptAdmission } from "../../tools/gateway-caller-context.js";
 import type { GatewayToolCallerReceiptAdmission } from "../../tools/gateway-caller-receipt.types.js";
 
-/** Admission follows the requester in its current store. */
 export function createRequesterSettleReceiptAdmission(params: {
   requester: { canonicalKey: string; agentId?: string; storePath?: string };
   readCurrent(): SessionEntryCurrentFacts | undefined;
 }) {
-  // The session key is the address: a reset or a compaction successor stays current.
   const isEntryCurrent = (entry: SessionEntryCurrentFacts | undefined) => entry !== undefined;
   const admission: GatewayToolCallerReceiptAdmission = {
     async prepare() {
@@ -49,7 +47,7 @@ export function createRequesterSettleReceiptAdmission(params: {
                 currentEntry = entries[0];
               }
               if (!isCurrent()) {
-                throw new Error("Requester settle authority changed during watch admission");
+                throw new Error("Requester session ended during watch admission");
               }
             },
           },

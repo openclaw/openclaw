@@ -48,7 +48,6 @@ it("stops a ready Tailscale claim while the Gateway is still preparing its close
     operations.close();
     const draining = operations.drain();
     await wait(stopped.promise, draining, "Native stop left its Tailscale claim active");
-    // The claimant is gone while startup is still blocked, before any close handle exists.
     expect(cleanup).toHaveBeenCalledOnce();
     finishing.release();
     expect(operations.cancelledWith(await result)).toBe(true);

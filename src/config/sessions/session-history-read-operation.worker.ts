@@ -6,7 +6,6 @@ import type { SessionHistoryReadOperationRequest } from "./session-history-read-
 import { runWithSessionTranscriptReadFence } from "./session-transcript-read-fence.js";
 import type { SessionTranscriptWorkerValues } from "./session-transcript-worker.types.js";
 
-/** Load dependencies before the owner enters its synchronous, admitted read scope. */
 export function prepareSessionHistoryReadOperation<
   Request extends SessionHistoryReadOperationRequest,
 >(
@@ -300,6 +299,30 @@ async function prepareHistoryRead(
             skillCommands: request.skillCommands,
           }),
         }));
+    }
+    case "session-search-titles": {
+      const [{ readSessionTitleFieldsFromTranscript }, { deriveGoalSessionTitle }] =
+        await Promise.all([
+          import("../../gateway/session-transcript-title-reader.worker.js"),
+          import("../../gateway/derive-goal-session-title.js"),
+        ]);
+      const { agentId, path: storePath } = request.database;
+      const env = cloneEnvWithPlatformSemantics(request.env);
+      return () => ({
+        kind: request.kind,
+        titles: request.sessions.map(({ sessionKey, sessionId }) =>
+          deriveGoalSessionTitle(
+            readSessionTitleFieldsFromTranscript({
+              agentId,
+              storePath,
+              env,
+              sessionKey,
+              sessionId,
+              sessionEntry: { sessionId },
+            }).firstUserMessage,
+          ),
+        ),
+      });
     }
     case "session-preview": {
       const { readSessionPreviewItemsReadOnly } =

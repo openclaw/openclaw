@@ -21,24 +21,9 @@ type HeadlineCandidate = { seq: number; previous: HeadlineCandidate | undefined 
 type BranchPathSummary = { messageCount: number; candidate: HeadlineCandidate | undefined };
 type SessionBranchSummaries = { branches: SessionBranchSummary[]; appendSafe: boolean };
 
-/**
- * Scan one session's canonical navigation tree from navigation-only rows.
- *
- * This is the single owner of canonical ancestry and tip relationships for
- * indexed callers: branch listing below, and the in-place message cut, which
- * must publish the same paths and accept the same tips. Raw `parentId` links are
- * not canonical on their own, because the scanner normalizes parentless
- * continuations, disjoint append cursors (side appends), leaf references and
- * reset boundaries in file order.
- */
 export function scanSessionTranscriptNavigationTree(
   database: Pick<OpenClawAgentDatabase, "db">,
   sessionId: string,
-  /**
-   * Navigation entries the caller is about to append, scanned in file order after
-   * the stored rows. An in-place cut resolves its planned `leaf` control this way,
-   * so it publishes the branch this scan selects rather than the one it requested.
-   */
   pending: readonly TranscriptEvent[] = [],
 ): { tree: BranchTree; appendSafe: boolean } {
   const db = getSessionKysely(database.db);
@@ -74,8 +59,6 @@ export function scanSessionTranscriptNavigationTree(
   );
   navigationCount += pending.length;
   identityCount = (identityCount ?? 0) + pending.length;
-  // Missing/forward parents can change old paths when a later append supplies their ID.
-  // Writers preserve identity membership; counting once also excludes legacy unindexed rows.
   appendSafe &&=
     identityCount === navigationCount &&
     !tree.hasInvalidLeafControl &&
@@ -87,7 +70,6 @@ export function scanSessionTranscriptNavigationTree(
   return { tree, appendSafe };
 }
 
-/** Read navigation and selected headlines inside the branch snapshot owner's transaction. */
 export function readSessionBranchSummaries(
   database: Pick<OpenClawAgentDatabase, "db">,
   sessionId: string,
@@ -140,7 +122,6 @@ export function readSessionBranchSummaries(
         ),
     )) {
       const entry = projectSessionBranchEntry(JSON.parse(row.event_json), row.seq);
-      // Identity ownership rules out duplicate IDs in the certified prefix or suffix.
       if (
         !isCanonicalSessionTranscriptEntry(entry) ||
         entry.appendMode === "side" ||
@@ -171,7 +152,6 @@ export function readSessionBranchSummaries(
       };
     }
   }
-  // Finish parsing every row before accepting any headline, including malformed unused tails.
   const { tree, appendSafe } = scanSessionTranscriptNavigationTree(database, sessionId);
   const paths = new Map<string, BranchPathSummary>();
   const headlines = new Map<HeadlineCandidate, string | undefined>();
@@ -204,7 +184,6 @@ function summarizeBranchPath(
   const uncachedPath: typeof tree.nodes = [];
   const seen = new Set<string>();
   let current = leaf;
-  // Count and validate the complete path before a nearby headline can end text lookup.
   while (!summaries.has(current.id)) {
     if (seen.has(current.id)) {
       uncachedPath.length = 0;

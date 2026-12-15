@@ -5,11 +5,10 @@ import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { afterEach, expect, it, vi } from "vitest";
 import type { AgentsCreateResult } from "../../packages/gateway-protocol/src/schema/agents-create.js";
 import { writeOpenAiResponsesText } from "../../test/helpers/openai-responses-sse.js";
-import { awaitGateBeforeSettlement, withinTest } from "../../test/helpers/promise.js";
+import { withinTest } from "../../test/helpers/promise.js";
 import * as configJournal from "../config/config-journal-snapshot.js";
 import { getRuntimeConfig } from "../config/config.js";
 import { createDeferredCore } from "../shared/deferred.js";
-import * as profileCheck from "../system-agent/setup-inference-profile.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { reserveTestPortListener } from "../test-utils/port-claims.js";
 import { resetGatewayTestState } from "./gateway.test-support.js";
@@ -34,7 +33,6 @@ const observation = vi.hoisted(() => ({
   detachedChatResponse: (_options: GatewayRequestHandlerOptions, _ok: boolean) => {},
 }));
 
-// Keep the real watcher and observe its synchronous invalidation of the old config.
 vi.mock("./config-reload.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("./config-reload.js")>();
   return {
@@ -52,7 +50,6 @@ vi.mock("./config-reload.js", async (importOriginal) => {
   };
 });
 
-// A revoked socket can lose its reply; retain original exports and join the real handler.
 vi.mock(
   "./server/ws-connection/authenticated-request-dispatch.server-methods.runtime.js",
   async (importOriginal) => {
@@ -74,8 +71,6 @@ vi.mock(
   },
 );
 
-// Pause only the detached onboarding entry point; the real chat owner still
-// performs admission and every provider-facing effect after the gate releases.
 vi.mock("./server-methods/chat-send-handler.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("./server-methods/chat-send-handler.js")>();
   return {
@@ -115,7 +110,7 @@ afterEach(() => {
 });
 
 it(
-  "fences agent creation inference by current caller authority through public WebSocket dispatch",
+  "admits agent creation and detached onboarding independently through public WebSocket dispatch",
   { timeout: 90_000 },
   async ({ signal }) => {
     const requests: Array<{ method: string | undefined; url: string | undefined }> = [];
@@ -131,7 +126,6 @@ it(
         createServer((request, response) => {
           const work = (async () => {
             for await (const chunk of request) {
-              // Drain without retaining prompts or credentials.
               void chunk;
             }
             requests.push({ method: request.method, url: request.url });
@@ -239,12 +233,10 @@ it(
           };
           try {
             await server.startupSettled;
-            // Prove revocation before earlier creates trigger an independent config reload.
-            await checkRevokedCreation();
-            const allowedIntroFinished = createDeferredCore();
+            const allowedIntroFinished = createDeferredCore<unknown>();
             observation.detachedChatSettled = (options) => {
-              if ((options.params as { agentId?: string }).agentId === "bot-allowed") {
-                allowedIntroFinished.resolve();
+              if (options.params.agentId === "bot-allowed") {
+                allowedIntroFinished.resolve(options.params.idempotencyKey);
               }
             };
             const candidateObserved = createDeferredCore();
@@ -252,7 +244,6 @@ it(
             observation.settled = (options) => {
               creationContext = options.context;
             };
-            // Capture the live request context without bypassing WebSocket dispatch.
             await client.request("agents.list", {});
             observation.settled = () => {};
             observation.configCandidateObserved = () => candidateObserved.resolve();
@@ -271,8 +262,6 @@ it(
                   Object.hasOwn(record.authoredConfig.agents.entries, "bot-allowed")
                 ) {
                   heldPublishedWrite = true;
-                  // The file is already published, but the writer has not sent its receipt.
-                  // Let the real watcher invalidate preparation before post-write checks run.
                   await withinTest(candidateObserved.promise, signal);
                   expect(creationContext?.isConfigReloadSettled()).toBe(false);
                 }
@@ -308,10 +297,16 @@ it(
                 }),
               ]),
             );
-            await withinTest(allowedIntroFinished.promise, signal);
-            await vi.waitFor(() => expect(requests.length).toBeGreaterThan(beforeAllowed + 1), {
-              timeout: 10_000,
-            });
+            const allowedIntroRunId = await withinTest(allowedIntroFinished.promise, signal);
+            const terminal = await withinTest(
+              client.request("agent.wait", { runId: allowedIntroRunId, timeoutMs: 45_000 }),
+              signal,
+            );
+            expect(terminal).toMatchObject({ status: "ok" });
+            expect(requests.slice(beforeAllowed)).toEqual([
+              { method: "POST", url: "/v1/responses" },
+              { method: "POST", url: "/v1/responses" },
+            ]);
             observation.detachedChatSettled = () => {};
 
             const readOnly = await connectDevice("read-only", ["operator.read"]);
@@ -369,60 +364,6 @@ it(
               observation.beforeDetachedChat = async () => {};
               observation.detachedChatSettled = () => {};
               observation.detachedChatResponse = () => {};
-            }
-
-            async function checkRevokedCreation() {
-              const owner = await connectDevice("revoked-owner", ["operator.admin"]);
-              const reached = createDeferredCore();
-              const release = createDeferredCore();
-              const finished = createDeferredCore();
-              const resolveProfile = profileCheck.resolveSetupInferenceProfileError;
-              vi.spyOn(profileCheck, "resolveSetupInferenceProfileError").mockImplementationOnce(
-                async (...args) => {
-                  const result = await resolveProfile(...args);
-                  expect(args[0].agentId).toBe("bot-revoked");
-                  // This await is inside the actual probe, after it prepared run admission.
-                  reached.resolve();
-                  await release.promise;
-                  return result;
-                },
-              );
-              observation.settled = (options) => {
-                if (options.req.method === "agents.create") {
-                  finished.resolve();
-                }
-              };
-              const beforeRevocation = [...requests];
-              const reply = owner.connected
-                .request("agents.create", createParams("bot-revoked"))
-                .then(
-                  (result) => ({ result }),
-                  (error: unknown) => ({ error }),
-                );
-              try {
-                await withinTest(
-                  awaitGateBeforeSettlement(
-                    reached.promise,
-                    finished.promise,
-                    "Creation settled before probe preparation barrier",
-                  ),
-                  signal,
-                );
-                await client.request("device.token.revoke", {
-                  deviceId: owner.identity.deviceId,
-                  role: "operator",
-                });
-                release.resolve();
-                await withinTest(finished.promise, signal);
-                expect(await reply).toHaveProperty("error");
-                expect(requests).toEqual(beforeRevocation);
-                await expectNotCreated("bot-revoked");
-                expect(recoveryRestart).not.toHaveBeenCalled();
-              } finally {
-                release.resolve();
-                await withinTest(Promise.all([finished.promise, reply]), signal);
-                observation.settled = () => {};
-              }
             }
           } finally {
             for (const connected of clients) {

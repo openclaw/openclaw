@@ -1,4 +1,3 @@
-// Imported by agent.test.ts to keep its mocked suite in one Vitest module graph.
 import fs from "node:fs/promises";
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
@@ -478,6 +477,7 @@ describe("gateway agent handler", () => {
   ])("requires image understanding for a $name with acpTurnSource", async ({ sessionKey }) => {
     mocks.loadConfigReturn = {
       agents: { defaults: { model: { primary: "test/text-only" } } },
+      plugins: { enabled: false },
     };
     primeMainAgentRun({ cfg: mocks.loadConfigReturn });
     mocks.readAcpSessionMetaAsync.mockResolvedValue(undefined);
@@ -507,7 +507,6 @@ describe("gateway agent handler", () => {
       { context, respond, reqId: runId },
     );
 
-    // A claimed ACP source cannot hand raw images to a text-only model.
     expect(mocks.agentCommand).not.toHaveBeenCalled();
     expect(respond).toHaveBeenLastCalledWith(
       false,
@@ -592,56 +591,6 @@ describe("gateway agent handler", () => {
     expect(capturedEntry.claudeCliSessionId).toBe(existingClaudeCliSessionId);
   });
 
-  // #5369: sessions.patch can write modelOverride to the session store between
-  // when the agent handler reads its cached entry and when updateSessionStore
-  // runs. The handler's loadSessionEntry may return the stale pre-patch entry
-  // (no modelOverride), while the store-load inside updateSessionStore has the
-  // fresh value. If the patch built from the stale entry carries modelOverride:
-  // undefined, the merge {...fresh, ...patch} clobbers the fresh value.
-  it("preserves fresh modelOverride when cached entry is stale (#5369)", async () => {
-    mocks.loadSessionEntry.mockReturnValue({
-      cfg: {},
-      storePath: getAgentTestStorePath(),
-      entry: {
-        sessionId: "subagent-session-id",
-        updatedAt: Date.now() - 1000,
-        // modelOverride absent — stale pre-patch view
-      },
-      canonicalKey: "agent:main:subagent:test-uuid",
-    });
-    let capturedEntry: Record<string, unknown> | undefined;
-    mocks.updateSessionStore.mockImplementation(async (_path, updater) => {
-      const freshStore: Record<string, Record<string, unknown>> = {
-        "agent:main:subagent:test-uuid": {
-          sessionId: "subagent-session-id",
-          updatedAt: Date.now(),
-          modelOverride: "qwen3-coder:30b",
-          providerOverride: "ollama",
-        },
-      };
-      const result = await updater(freshStore);
-      capturedEntry = freshStore["agent:main:subagent:test-uuid"];
-      return result;
-    });
-    mockSuccessfulAgentCommand();
-    await invokeAgent(
-      {
-        message: "hi",
-        agentId: "main",
-        sessionKey: "agent:main:subagent:test-uuid",
-        idempotencyKey: "test-5369-race",
-      },
-      { reqId: "race-1" },
-    );
-    expect(capturedEntry?.modelOverride).toBe("qwen3-coder:30b");
-    expect(capturedEntry?.providerOverride).toBe("ollama");
-  });
-
-  // Broader regression guard for the #5369 stale-writeback class: any field
-  // that the patch blindly carries from the cached entry will clobber a fresh
-  // concurrent write. The fix dropped all such fields from the patch; this
-  // test ensures none get silently re-added. If a future change puts e.g.
-  // `sendPolicy: entry?.sendPolicy` back into the patch, this test fails.
   it("preserves all fresh session fields when cached entry is stale (#5369 broader)", async () => {
     mocks.loadSessionEntry.mockReturnValue({
       cfg: {},
@@ -649,11 +598,12 @@ describe("gateway agent handler", () => {
       entry: {
         sessionId: "subagent-session-id",
         updatedAt: Date.now() - 1000,
-        // All fields below absent — stale pre-patch view
       },
       canonicalKey: "agent:main:subagent:test-broader",
     });
     const freshFields = {
+      modelOverride: "qwen3-coder:30b",
+      providerOverride: "ollama",
       sendPolicy: "allow",
       skillsSnapshot: { tools: ["bash"] },
       thinkingLevel: "high",
@@ -716,7 +666,6 @@ describe("gateway agent handler", () => {
       entry: {
         sessionId: "subagent-session-id",
         updatedAt: Date.now() - 1000,
-        // sendPolicy absent — stale pre-patch view
       },
       canonicalKey: "agent:main:subagent:test-policy",
     });
@@ -855,15 +804,7 @@ describe("gateway agent handler", () => {
     expectSqliteSessionFileMarkerForEntry(capturedEntry);
   });
 
-  // Upgrade-path self-heal: a legacy session entry may lack sessionStartedAt
-  // because the field was added after the entry was first persisted. The
-  // handler recovers it from the transcript JSONL header and writes it back,
-  // but only when the fresh store still lacks the field — so a concurrent
-  // writer that sets it cannot be clobbered (the #5369 stale-writeback class).
   it("self-heals missing sessionStartedAt from JSONL when fresh store also lacks it", async () => {
-    // Use a value distinct from `now` but recent enough that
-    // evaluateSessionFreshness — which also calls the mocked
-    // resolveSessionLifecycleTimestamps — keeps this session fresh.
     const recoveredStartedAt = Date.now() - 5_000;
     mocks.loadSessionEntry.mockReturnValue({
       cfg: {},
@@ -871,7 +812,6 @@ describe("gateway agent handler", () => {
       entry: {
         sessionId: "legacy-session-id",
         updatedAt: Date.now() - 1000,
-        // sessionStartedAt absent — legacy schema
       },
       canonicalKey: "agent:main:subagent:legacy",
     });
@@ -885,7 +825,6 @@ describe("gateway agent handler", () => {
         "agent:main:subagent:legacy": {
           sessionId: "legacy-session-id",
           updatedAt: Date.now(),
-          // sessionStartedAt absent on disk too — self-heal should fire
         },
       };
       const result = await updater(freshStore);
@@ -906,9 +845,6 @@ describe("gateway agent handler", () => {
   });
 
   it("does not clobber fresh sessionStartedAt with the recovered candidate", async () => {
-    // See note in the prior test: keep both values recent so freshness
-    // evaluation (which also reads the lifecycle mock) doesn't trip the
-    // idle-reset path and turn this into an isNewSession path.
     const recoveredStartedAt = Date.now() - 5_000;
     const freshStartedAt = Date.now() - 2_500;
     mocks.loadSessionEntry.mockReturnValue({
@@ -917,7 +853,6 @@ describe("gateway agent handler", () => {
       entry: {
         sessionId: "legacy-session-id",
         updatedAt: Date.now() - 1000,
-        // sessionStartedAt absent in cached entry — would trigger recovery
       },
       canonicalKey: "agent:main:subagent:concurrent",
     });
@@ -931,7 +866,6 @@ describe("gateway agent handler", () => {
         "agent:main:subagent:concurrent": {
           sessionId: "legacy-session-id",
           updatedAt: Date.now(),
-          // Concurrent writer set sessionStartedAt between cache load and lock
           sessionStartedAt: freshStartedAt,
         },
       };
@@ -991,7 +925,7 @@ describe("gateway agent handler", () => {
         },
         idempotencyKey: "test-inter-session-marker",
       },
-      { reqId: "inter-session-marker" },
+      { reqId: "inter-session-marker", client: createSyntheticPluginRuntimeClient() },
     );
 
     const callArgs = await waitForAgentCommandCall<
@@ -1019,4 +953,3 @@ describe("gateway agent handler", () => {
     resetTimeConfig();
   });
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */
