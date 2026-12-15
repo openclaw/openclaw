@@ -96,7 +96,31 @@ it.each([false, true])(
   },
 );
 
-it.each(["lineage changes", "descriptor fails"] as const)(
+it("keeps subagent parent navigation even with top-level placement", async () => {
+  const { parent, child } = family(false);
+  const subagent = { ...child, key: "agent:main:subagent:child", sidebarRoot: true };
+  const harness = createMountedPanes([parent, subagent]);
+  const { pane, draw } = await mountChild(harness, subagent.key);
+  await vi.dynamicImportSettled();
+  pane.paneId = "pane-subagent";
+  pane.onPaneSessionChange = vi.fn();
+  draw()?.click();
+  expect(pane.onPaneSessionChange).toHaveBeenCalledExactlyOnceWith("pane-subagent", parent.key);
+});
+
+it("drops the breadcrumb after confirmed promotion while retaining the origin", async () => {
+  const { parent, child } = family(false);
+  const harness = createMountedPanes([parent, child]);
+  const { pane, changed, draw } = await mountChild(harness, child.key);
+  await vi.dynamicImportSettled();
+  expect(draw()?.textContent).toContain(parent.displayName);
+  changed({ ...child, updatedAt: 2, sidebarRoot: true });
+  await vi.dynamicImportSettled();
+  expect(selectedChatSessionRow(pane.state)?.parentSessionKey).toBe(parent.key);
+  expect(draw()).toBeNull();
+});
+
+it.each(["lineage changes", "descriptor fails", "promotion is confirmed"] as const)(
   "reconciles a pending parent when %s",
   async (change) => {
     const recovering = change === "descriptor fails";
@@ -140,6 +164,12 @@ it.each(["lineage changes", "descriptor fails"] as const)(
       await vi.dynamicImportSettled();
       expect([draw(), parentReads]).toEqual([null, 1]);
       await refresh();
+    } else if (change === "promotion is confirmed") {
+      changed({ ...child, updatedAt: 2, sidebarRoot: true });
+      oldParent.resolve({ session: parent });
+      await vi.dynamicImportSettled();
+      expect(draw()).toBeNull();
+      return;
     } else {
       changed({ ...child, updatedAt: 2, parentSessionKey: replacement.key });
       oldParent.resolve({ session: parent });

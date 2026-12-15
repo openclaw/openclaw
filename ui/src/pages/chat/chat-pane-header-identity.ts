@@ -3,6 +3,7 @@ import { isCloudWorkerPlacementState } from "../../components/session-row-badge-
 import { resolveSessionDisplayName } from "../../lib/session-display.ts";
 import {
   areUiSessionKeysEquivalent,
+  isSubagentSessionKey,
   resolveUiSessionNavigationParentKey,
 } from "../../lib/sessions/session-key.ts";
 import { resolveSessionWorkspace } from "../../lib/sessions/workspace.ts";
@@ -46,11 +47,22 @@ export function resolveChatPaneWorkspace(params: {
   };
 }
 
+export function resolveChatBreadcrumbParentKey(session: GatewaySessionRow | null | undefined) {
+  if (
+    session?.sidebarRoot &&
+    session.classification !== "subagent" &&
+    !isSubagentSessionKey(session.key)
+  ) {
+    return undefined;
+  }
+  return resolveUiSessionNavigationParentKey(session);
+}
+
 export function resolveChatPaneParentSession(
   session: GatewaySessionRow | undefined,
   sessions: readonly GatewaySessionRow[],
 ) {
-  const parentKey = resolveUiSessionNavigationParentKey(session);
+  const parentKey = resolveChatBreadcrumbParentKey(session);
   if (!parentKey || (session && areUiSessionKeysEquivalent(parentKey, session.key))) {
     return null;
   }
