@@ -204,13 +204,17 @@ it("keeps a partial merge across restart and requires review of later guest edit
   await conflict(projection, "source.txt", "other.txt");
   const pending = (await readProjection())?.pending_ref;
   const first = await review("source.txt");
+  await writeText(canonical, "other.txt", "original other\n");
   await expect(first("merged source\n")).resolves.toMatchObject({ status: "updated" });
   await expectText(projection, "source.txt", "merged source\n");
+  await expectText(canonical, "other.txt", "original other\n");
+  await expectText(projection, "other.txt", "guest draft\n");
   await expect(review("source.txt")).rejects.toThrow("Missing Files version");
   await expect(review("sub/handover.md")).rejects.toThrow("Missing Files version");
   await closeOpenClawStateDatabaseAsync();
   await expect(settleProjection()).rejects.toThrow("conflict");
   expect((await readProjection())?.pending_ref).toBe(pending);
+  await expectText(canonical, "other.txt", "original other\n");
   await writeText(projection, "source.txt", "newer guest\n");
   const second = await review("other.txt");
   await expect(second("merged other\n")).resolves.toMatchObject({ status: "updated" });

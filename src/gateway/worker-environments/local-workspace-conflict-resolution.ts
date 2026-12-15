@@ -17,7 +17,6 @@ export async function verifyWorkspaceResolutions(
   checkpoint: LocalWorkspaceManifestCheckpoint,
   canonical: string,
   projection: string,
-  conflicts: string[],
 ) {
   const verified = new Map<string, FileEntry>();
   for (const resolution of checkpoint.fileResolutions ?? []) {
@@ -29,8 +28,6 @@ export async function verifyWorkspaceResolutions(
       sameEntry(file, await localWorkspaceNode(projection, resolution.path))
     ) {
       verified.set(file.path, file);
-    } else {
-      conflicts.push(resolution.path);
     }
   }
   return verified;

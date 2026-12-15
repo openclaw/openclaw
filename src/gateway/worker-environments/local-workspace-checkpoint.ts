@@ -612,17 +612,19 @@ export function applyLocalWorkspaceCheckpoint(params: {
   const checkpoint =
     params.target === "canonical" && !params.refreshBaseCommit ? params.checkpoint : undefined;
   const resolutions = checkpoint?.fileResolutions;
+  // A partial Files save must not replay any conflicted guest draft over a
+  // restored administrator edit. Only a verified save releases a held path.
+  const heldFiles = resolutions?.length
+    ? new Set([...(checkpoint?.fileConflicts ?? []), ...resolutions.map((item) => item.path)])
+    : undefined;
   let reconciliation = params.application.reconciliation;
-  if (resolutions?.length) {
-    // Even an interrupted save owns its path. Replaying the staged guest patch
-    // here could undo a resolution that intentionally restored the original text.
-    const resolved = new Set(resolutions.map((item) => item.path));
+  if (heldFiles) {
     const { preflight } = reconciliation;
     reconciliation = {
       ...reconciliation,
       preflight: {
         ...preflight,
-        changedPaths: preflight.changedPaths.filter((file) => !resolved.has(file)),
+        changedPaths: preflight.changedPaths.filter((file) => !heldFiles.has(file)),
       },
     };
   }
@@ -651,14 +653,18 @@ export function applyLocalWorkspaceCheckpoint(params: {
         }
         try {
           const verified =
-            checkpoint && resolutions?.length
+            checkpoint && heldFiles
               ? await verifyWorkspaceResolutions(
                   checkpoint,
                   params.application.root,
                   params.current().projection_path,
-                  conflictPaths,
                 )
               : undefined;
+          for (const file of heldFiles ?? []) {
+            if (!verified?.has(file)) {
+              conflictPaths.push(file);
+            }
+          }
           if (conflictPaths.length) {
             // Only staged regular files have an entry that can be replaced in the
             // accepted manifest. Recreated deletions and type changes stay pending.
