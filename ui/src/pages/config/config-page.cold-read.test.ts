@@ -33,7 +33,7 @@ import {
   mountConfigPage,
   publishConfigSource,
 } from "./config-page.test-support.ts";
-import type { ConfigPageRouteData } from "./config-page.tsx";
+import { preloadConfigPage, type ConfigPageRouteData } from "./config-page.tsx";
 import type { ConfigPageId } from "./config-sections.ts";
 import { configRouteData } from "./route-data.ts";
 import { pages } from "./route.ts";
@@ -121,6 +121,7 @@ describe("ConfigPage cold reads", () => {
   });
 
   it("keeps personal native Notifications available without config reads across guest reconnects", async () => {
+    await preloadConfigPage("notifications");
     const request = vi.fn(async () => ({}));
     const client = createTestGatewayClient(request);
     const hello = gatewayHelloForMethods(
