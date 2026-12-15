@@ -243,6 +243,52 @@ describe("configuration approval evidence", () => {
     );
   });
 
+  it.each(["codex", "CoDeX"])("reviews complete SecretRefs for %s", (id) => {
+    const ref = { source: "env", provider: "default", id: "SYNTHETIC_PLUGIN_TOKEN" } as const;
+    const config: OpenClawConfig = {
+      plugins: {
+        entries: {
+          [id]: {
+            enabled: false,
+            config: { appServer: { authToken: ref, headers: { "0": ref } } },
+          },
+        },
+      },
+    };
+    pluginMetadata!.run(() => {
+      setRuntimeConfigSnapshot(config, config);
+      for (const path of [
+        `plugins.entries.${id}.config.appServer.authToken`,
+        `plugins.entries.${id}.config.appServer.headers["0"]`,
+      ]) {
+        expect(configSet(path, ref)).toEqual({
+          description: `set config ${path} to ${JSON.stringify(ref)}`,
+        });
+        expect(describeSystemAgentConfigApproval({ kind: "config-set-ref", path, ...ref })).toEqual(
+          {
+            description: `set config ${path} to ${JSON.stringify(ref)}`,
+          },
+        );
+        expect(configSet(path, "$SYNTHETIC_PLUGIN_TOKEN")).toEqual({
+          description: `set config ${path} to "$SYNTHETIC_PLUGIN_TOKEN"`,
+        });
+        for (const field of ["source", "provider", "id"]) {
+          expect(configSet(`${path}.${field}`, "synthetic-replacement")).toEqual({
+            unavailable: true,
+            retry: "reference",
+          });
+          expect(
+            describeSystemAgentConfigApproval({ kind: "config-unset", path: `${path}.${field}` }),
+          ).toEqual({ unavailable: true, retry: "reference" });
+        }
+      }
+      const path = `plugins.entries.${id}.config.appServer`;
+      expect(configSet(path, { authToken: ref })).toEqual({
+        description: `set config ${path} to ${JSON.stringify({ authToken: ref })}`,
+      });
+    }, config);
+  });
+
   it("requires a complete string array for the Codex argument-string form", () =>
     pluginMetadata!.run(() => {
       const path = "plugins.entries.codex.config.appServer";

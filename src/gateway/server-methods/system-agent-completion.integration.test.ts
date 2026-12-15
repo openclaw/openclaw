@@ -308,6 +308,43 @@ const cases: ConfigApprovalCase[] = [
       },
     ),
   ),
+  ...(["codex", "CoDeX"] as const).flatMap((id) =>
+    (["apply", "deny", "set-ref", "partial-set", "partial-unset"] as const).map((kind) => {
+      const path = `plugins.entries.${id}.config.appServer.authToken`;
+      const original = { source: "env", provider: "default", id: "OCF_SYNTHETIC_REVIEW_B" };
+      const next = { ...original, id: "OCF_SYNTHETIC_FLAG" };
+      const initial: OpenClawConfig = {
+        plugins: {
+          entries: { [id]: { enabled: false, config: { appServer: { authToken: original } } } },
+        },
+      };
+      if (kind === "partial-unset") {
+        return fixedCase(`Codex SecretRef (${id}): ${kind}`, {
+          initial,
+          path,
+          command: `config unset ${path}.id`,
+          outcome: "refuse",
+          guidance: "complete SecretRef",
+          hidden: ["synthetic-env-value"],
+        });
+      }
+      const change = configSet(
+        kind === "partial-set" ? `${path}.id` : path,
+        kind === "partial-set" ? next.id : next,
+        initial,
+        {
+          outcome: kind === "partial-set" ? "refuse" : kind === "deny" ? "deny" : "apply",
+          guidance: kind === "partial-set" ? "complete SecretRef" : undefined,
+          visible: kind === "partial-set" ? undefined : [JSON.stringify(next)],
+          hidden: ["synthetic-env-value"],
+        },
+      );
+      return fixedCase(`Codex SecretRef (${id}): ${kind}`, {
+        ...change,
+        ...(kind === "set-ref" ? { command: `config set-ref ${path} env ${next.id}` } : {}),
+      });
+    }),
+  ),
   fixedCase("malformed structured input reaches the writer", {
     ...configSet(
       "mcp.servers.docs",

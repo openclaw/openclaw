@@ -215,9 +215,23 @@ function splitConfigHintPath(path: string): string[] {
 function resolveConfigMetadataPath(
   path: readonly string[],
   metadata: SystemAgentConfigRedactionMetadata,
-): readonly string[] {
+): readonly string[];
+function resolveConfigMetadataPath(
+  path: readonly ConcreteConfigPathSegment[],
+  metadata: SystemAgentConfigRedactionMetadata,
+): readonly ConcreteConfigPathSegment[];
+function resolveConfigMetadataPath(
+  path: readonly ConcreteConfigPathSegment[],
+  metadata: SystemAgentConfigRedactionMetadata,
+): readonly ConcreteConfigPathSegment[] {
   const pluginId = path[2];
-  if (path[0] !== "plugins" || path[1] !== "entries" || !pluginId || path[3] !== "config") {
+  if (
+    path[0] !== "plugins" ||
+    path[1] !== "entries" ||
+    typeof pluginId !== "string" ||
+    !pluginId ||
+    path[3] !== "config"
+  ) {
     return path;
   }
   const ownerId = metadata.resolvePluginId(pluginId);
@@ -573,8 +587,9 @@ export function describeSystemAgentConfigApproval(
     try {
       const metadata = resolveSystemAgentConfigRedactionMetadata();
       const tokens = parseConfigReviewPath(operation.path, metadata);
-      const parts = resolveConfigMetadataPath(tokens.map(String), metadata);
-      if (isPartialConfigSecretRefPath(tokens)) {
+      const metadataTokens = resolveConfigMetadataPath(tokens, metadata);
+      const parts = metadataTokens.map(String);
+      if (isPartialConfigSecretRefPath(metadataTokens)) {
         return { unavailable: true, retry: "reference" };
       }
       if (hasSensitiveConfigPathData(parts, metadata)) {
@@ -598,7 +613,8 @@ export function describeSystemAgentConfigApproval(
     value: unknown,
     inheritedSensitive = false,
   ): unknown => {
-    const parts = resolveConfigMetadataPath(tokens.map(String), metadata);
+    const metadataTokens = resolveConfigMetadataPath(tokens, metadata);
+    const parts = metadataTokens.map(String);
     if (hasSensitiveConfigPathData(parts, metadata)) {
       unavailable = true;
       return "<redacted>";
@@ -640,7 +656,8 @@ export function describeSystemAgentConfigApproval(
     }
     const recordDestination = isConfigRecordDestination(parts, metadata);
     const candidateRef = recordDestination ? null : configObjectSecretRef(value);
-    const secretRef = candidateRef && isConfigSecretTargetPath(tokens) ? candidateRef : null;
+    const secretRef =
+      candidateRef && isConfigSecretTargetPath(metadataTokens) ? candidateRef : null;
     if (secretRef) {
       if (!isReviewableConfigSecretRef(secretRef) || hasLegacySecretRefExtraFields(value)) {
         unavailable = true;
@@ -658,7 +675,7 @@ export function describeSystemAgentConfigApproval(
       !recordDestination &&
       typeof value === "string" &&
       (value.startsWith("${") ||
-        (value.trimStart().startsWith("$") && isConfigSecretTargetPath(tokens))) &&
+        (value.trimStart().startsWith("$") && isConfigSecretTargetPath(metadataTokens))) &&
       parseEnvTemplateSecretRef(value)
     ) {
       return value;
@@ -681,7 +698,7 @@ export function describeSystemAgentConfigApproval(
       return typeof value === "string"
         ? (describeConfigStringReferences(
             value,
-            value.trimStart().startsWith("$") && isConfigSecretTargetPath(tokens),
+            value.trimStart().startsWith("$") && isConfigSecretTargetPath(metadataTokens),
           ) ?? "<redacted>")
         : "<redacted>";
     }
@@ -702,11 +719,12 @@ export function describeSystemAgentConfigApproval(
   } catch {
     return { unavailable: true };
   }
-  const parts = resolveConfigMetadataPath(tokens.map(String), metadata);
+  const metadataTokens = resolveConfigMetadataPath(tokens, metadata);
+  const parts = metadataTokens.map(String);
   if (contextualArgsConfigPathKind(parts, metadata) === "entry") {
     return { unavailable: true, retry: "arguments" };
   }
-  if (isPartialConfigSecretRefPath(tokens)) {
+  if (isPartialConfigSecretRefPath(metadataTokens)) {
     return { unavailable: true, retry: "reference" };
   }
   if (hasSensitiveConfigPathData(parts, metadata)) {
