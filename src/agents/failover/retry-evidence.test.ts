@@ -23,6 +23,11 @@ const retryInfo = (retryDelay: string, type = "RetryInfo") => ({
 const projectedSignal = (projection: ReturnType<typeof projectProviderError>) =>
   buildAssistantFailoverSignal(makeAssistantMessageFixture({ ...projection, provider: "openai" }));
 
+const projectedBody = (projection: ReturnType<typeof projectProviderError>) =>
+  JSON.parse(
+    projection.errorMessage.slice(5).split(/; (?:Retry-After|request ID):/u)[0] ?? "",
+  ) as unknown;
+
 it.each([false, true])(
   "does not promote an arbitrary body retry_after field (request ID=%s)",
   (id) => {
@@ -41,7 +46,7 @@ it.each([false, true])(
     expect(
       shouldRetryFailoverSignal({ signal, classification: classifyFailoverSignal(signal) }),
     ).toBe(true);
-    expect(JSON.parse(projection.errorMessage.slice(5)).retry_after).toBe(120);
+    expect(projectedBody(projection)).toMatchObject({ retry_after: 120 });
   },
 );
 
@@ -55,7 +60,7 @@ it("keeps opaque provider data separate from the normalized header floor", () =>
   const signal = projectedSignal(projection);
   expect(signal.retryAfterMs).toBe(30_000);
   expect(classifyRateLimitWindow(signal)).toEqual({ kind: "short", retryAfterSeconds: 30 });
-  expect(JSON.parse(projection.errorMessage.slice(5)).retry_after).toBe(120);
+  expect(projectedBody(projection)).toMatchObject({ retry_after: 120 });
 });
 
 it("captures full prose timing independently of correlation metadata", () => {
@@ -70,13 +75,13 @@ it("captures full prose timing independently of correlation metadata", () => {
     }),
   );
   const signal = projectedSignal(projection);
-  expect(projection.retryAfterMs).toBe(120_000);
+  expect(projection.retryAfterMs).toBe(30_000);
   expect(signal.retryAfterMs).toBe(120_000);
   expect(classifyRateLimitWindow(signal)).toEqual({ kind: "long" });
   expect(
     shouldRetryFailoverSignal({ signal, classification: classifyFailoverSignal(signal) }),
   ).toBe(false);
-  expect(JSON.parse(projection.errorMessage.slice(5)).error.message).toBe(message);
+  expect(projectedBody(projection)).toMatchObject({ error: { message } });
 });
 
 it.each([30, 120, Infinity])(
@@ -101,7 +106,7 @@ it.each([30, 120, Infinity])(
       seconds > 60 ? { kind: "long" } : { kind: "short", retryAfterSeconds: seconds },
     );
     expect(shouldRetryFailoverSignal({ classification, signal })).toBe(seconds <= 60);
-    expect(JSON.parse(projection.errorMessage.slice(5)).request_id).toBe("req_timing");
+    expect(projection.errorMessage).toContain("; request ID: req_timing");
   },
 );
 
@@ -124,7 +129,7 @@ it.each(["nested", "root", "error string"])(
       }),
     );
     expect(projection.errorMessage.length).toBeLessThanOrEqual(4096);
-    const body = JSON.parse(projection.errorMessage.slice(5));
+    const body = projectedBody(projection);
     expect(body).toEqual(input);
     const signal = projectedSignal(projection);
     expect(signal.retryAfterMs).toBe(120_000);

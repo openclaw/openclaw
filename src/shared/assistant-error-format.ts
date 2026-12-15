@@ -155,12 +155,21 @@ function isErrorPayloadObject(payload: unknown): payload is ErrorPayload {
   );
 }
 
+function stripTransportDiagnosticSuffix(raw: string): string {
+  return raw.replace(
+    /(?:; Retry-After: (?:\d+(?:\.\d+)?(?:e[+-]?\d+)?|Infinity) seconds)?(?:; request ID: [\w.:-]{1,128})?$/iu,
+    "",
+  );
+}
+
 export function parseApiErrorPayload(raw?: string): ErrorPayload | null {
   const trimmed = normalizeOptionalString(raw);
   if (!trimmed) {
     return null;
   }
-  const candidate = trimmed.replace(ERROR_PAYLOAD_PREFIX_RE, "").trim();
+  const candidate = stripTransportDiagnosticSuffix(trimmed)
+    .replace(ERROR_PAYLOAD_PREFIX_RE, "")
+    .trim();
   if (!candidate.startsWith("{") || !candidate.endsWith("}")) {
     return null;
   }
@@ -245,10 +254,7 @@ export function readPrimaryApiErrorCode(raw?: string): string | undefined {
     return undefined;
   }
   const candidate = response?.rest ?? raw.trim();
-  const body = candidate.replace(
-    /; Retry-After: (?:\d+(?:\.\d+)?(?:e[+-]?\d+)?|Infinity) seconds$/i,
-    "",
-  );
+  const body = stripTransportDiagnosticSuffix(candidate);
   if (!body.startsWith("{") || !body.endsWith("}")) {
     return undefined;
   }

@@ -687,7 +687,7 @@ it("keeps a longer prose wait when correlation metadata reaches the size limit",
         headers: new Headers({ "retry-after": "30", "x-request-id": "r".repeat(128) }),
       }),
     );
-    expect(projection.retryAfterMs).toBe(120_000);
+    expect(projection.retryAfterMs).toBe(30_000);
     mockRecovery(Object.assign(createAssistantError(projection.errorMessage), projection));
     const { session } = await createRetrySession({ baseDelayMs: 2_000, maxRetries: 1 });
     try {

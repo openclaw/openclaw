@@ -78,5 +78,8 @@ export function normalizeCronRunErrorText(err: unknown): string {
     return resolveCronAbortReasonText(err) ?? timeoutErrorMessage();
   }
   const message = formatErrorMessageWithCode(err);
-  return appendProviderFailureDetail(message, resolveReplyFailoverFacts(err, message));
+  return (
+    appendProviderFailureDetail("", resolveReplyFailoverFacts(err, message), { format: "plain" }) ||
+    message
+  );
 }

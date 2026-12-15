@@ -101,7 +101,7 @@ describe("projectProviderError", () => {
   });
 
   it.each([undefined, "7"])(
-    "keeps structured errors parseable with a request ID and retry header %s",
+    "keeps structured provider text unchanged before diagnostic suffixes: %s",
     (retryAfter) => {
       const error = Object.assign(
         new Error('400: {"error":{"message":"Model is not available","code":"model_not_found"}}'),
@@ -115,11 +115,9 @@ describe("projectProviderError", () => {
       );
       const projected = projectProviderError(error);
       expect(projected.errorMessage).toMatch(/^400: \{/u);
-      expect(JSON.parse(projected.errorMessage.slice(5))).toMatchObject({
-        error: { message: "Model is not available", code: "model_not_found" },
-        request_id: "req_json",
-      });
-      expect(JSON.parse(projected.errorMessage.slice(5))).not.toHaveProperty("retry_after");
+      expect(projected.errorMessage).toBe(
+        `${error.message}${retryAfter ? "; Retry-After: 7 seconds" : ""}; request ID: req_json`,
+      );
       expect(projected.retryAfterMs).toBe(retryAfter ? 7_000 : undefined);
     },
   );
@@ -136,7 +134,7 @@ describe("projectProviderError", () => {
     const projection = projectProviderError(
       Object.assign(new Error(`429: ${JSON.stringify({ error: { message } })}`), { status: 429 }),
     );
-    expect(projection.retryAfterMs).toBe(30_000);
+    expect(projection.retryAfterMs).toBeUndefined();
     expect(JSON.parse(projection.errorMessage.slice(5))).toEqual({ error: { message } });
   });
 

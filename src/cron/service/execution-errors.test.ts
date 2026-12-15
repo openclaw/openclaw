@@ -16,9 +16,11 @@ it.each(["openai", "fixture-proxy"])(
         code: "openclaw_unsupported_service_tier",
         rawError: message,
       }),
-    ).replaceAll("\\", "");
+    );
     expect(text).toContain(`${provider}/fixture`);
     expect(text).toContain(message);
+    expect(text.split(message)).toHaveLength(2);
+    expect(text).not.toContain("\\");
     expect(text).not.toContain("HTTP 400");
   },
 );
@@ -32,7 +34,7 @@ it("keeps a cron provider's reason while redacting account data", () => {
       status: 429,
       rawError: "429 tokens per minute exceeded for org-fixture and person@example.test",
     }),
-  ).replaceAll("\\", "");
+  );
   expect(text).toContain("fixture-proxy/fixture");
   expect(text).toContain("HTTP 429");
   expect(text).toContain("tokens per minute exceeded");

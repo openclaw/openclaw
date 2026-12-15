@@ -479,16 +479,19 @@ describe("handleEmbeddedAssistantFailure", () => {
     },
   );
 
-  it("keeps normalized long waits out of transient profile failures", async () => {
+  it("keeps projected long waits out of transient profile failures", async () => {
     const fixture = makeExhaustedCredentialFailureInput();
     setAttempt(
       fixture.input,
       buildEmbeddedRunnerAssistant({
         provider: "openai",
         model: "fixture",
-        stopReason: "error",
-        errorMessage: '429: {"error":{"message":"Rate limit exceeded"},"request_id":"req_profile"}',
-        retryAfterMs: 120_000,
+        ...projectProviderError(
+          Object.assign(new Error('429: {"error":{"message":"Rate limit exceeded"}}'), {
+            status: 429,
+            headers: new Headers({ "retry-after": "120", "x-request-id": "req_profile" }),
+          }),
+        ),
       }),
     );
     setRuntimeModel(fixture.input, "openai", "fixture");

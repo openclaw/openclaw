@@ -232,8 +232,7 @@ export function projectProviderError(
     if (
       requestId &&
       (!/^(\d{3}:?\s*)?\{/u.test(projection.errorMessage) ||
-        projection.errorMessage.length + suffixes.join("").length + requestId.length + 14 <=
-          4096)
+        projection.errorMessage.length + suffixes.join("").length + requestId.length + 14 <= 4096)
     ) {
       suffixes.push(`; request ID: ${requestId}`);
     }

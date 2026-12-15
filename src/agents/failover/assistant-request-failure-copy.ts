@@ -73,12 +73,26 @@ function redactProviderFailureText(value: string): string {
     .replace(
       /\b((?:account|organization|org|project)[ _-]?id\s*[:=]\s*)[\w.-]+/giu,
       "$1[account redacted]",
-    );
+    )
+    .replace(
+      /\b(?:localhost|[\w-]+(?:\.[\w-]+)*\.(?:home\.arpa|internal|local|lan))\b/giu,
+      "[host redacted]",
+    )
+    .replace(
+      /\b(?:10\.(?:\d{1,3}\.){2}\d{1,3}|127\.(?:\d{1,3}\.){2}\d{1,3}|192\.168\.\d{1,3}\.\d{1,3}|172\.(?:1[6-9]|2\d|3[01])\.\d{1,3}\.\d{1,3}|169\.254\.\d{1,3}\.\d{1,3}|0\.0\.0\.0)\b/gu,
+      "[host redacted]",
+    )
+    .replace(
+      /\[?(?:f[cd][\da-f]{2}|fe[89ab][\da-f])(?::[\da-f]*){2,}(?:%[\w.-]+)?\]?|\[?::1\]?(?![\da-f:])/giu,
+      "[host redacted]",
+    )
+    .replace(/(\bgetaddrinfo\s+E(?:NOTFOUND|AI_AGAIN)\s+)(?!\[)[\w.-]+/giu, "$1[host redacted]");
 }
 
 export function appendProviderFailureDetail(
   text: string,
   facts: AssistantRequestFailureCopyFacts & { providerDiagnostic?: string },
+  options?: { format: "plain" },
 ): string {
   if (!facts.provider || !facts.model || facts.providerDiagnostic === undefined) {
     return text;
@@ -112,15 +126,15 @@ export function appendProviderFailureDetail(
     isCloudflareOrHtmlErrorPage(rest)
       ? ""
       : rest);
-  const safe = (value: string, limit: number) =>
-    escapeMarkdownText(
-      truncateUtf16Safe(
-        redactProviderFailureText(value)
-          .replace(/[\p{Cc}\p{Cf}\s]+/gu, " ")
-          .trim(),
-        limit,
-      ),
+  const safe = (value: string, limit: number) => {
+    const bounded = truncateUtf16Safe(
+      redactProviderFailureText(value)
+        .replace(/[\p{Cc}\p{Cf}\s]+/gu, " ")
+        .trim(),
+      limit,
     );
+    return options?.format === "plain" ? bounded : escapeMarkdownText(bounded);
+  };
   const removeTimedInstruction = (instruction: string, delay: string) => {
     return parseRetryAfterTextSeconds(delay.trim()) !== undefined ? "" : instruction;
   };
@@ -153,9 +167,13 @@ export function appendProviderFailureDetail(
   ]
     .filter(Boolean)
     .join(" · ");
-  return detail
-    ? `${redactProviderFailureText(text)}${PROVIDER_FAILURE_DETAIL_SEPARATOR}${safe(facts.provider, 48)}/${safe(facts.model, 96)}: ${detail}`
-    : text;
+  if (!detail) {
+    return text;
+  }
+  const diagnosticText = `${safe(facts.provider, 48)}/${safe(facts.model, 96)}: ${detail}`;
+  return text
+    ? `${redactProviderFailureText(text)}${PROVIDER_FAILURE_DETAIL_SEPARATOR}${diagnosticText}`
+    : diagnosticText;
 }
 
 const STORAGE_FAILURE_COPY: Record<GatewayStorageFailure, string> = {
