@@ -4,7 +4,7 @@ import { createHash } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 import { Parser } from "acorn";
 import { visitJavaScriptStatements } from "../lib/javascript-statements.mjs";
@@ -140,7 +140,8 @@ try {
   assert.deepEqual(inventory(), before, "Built worker artifacts changed during measurement");
   const counts = { objects: 0, leaves: 0, leafMetadata: 0 };
   const tokenCallbacks = { baseline: 0, candidate: 0 };
-  const baselineVisitor = (await import(baselineHelperPath)).visitJavaScriptStatements;
+  const baselineVisitor = (await import(pathToFileURL(baselineHelperPath).href))
+    .visitJavaScriptStatements;
   const next = Parser.prototype.next;
   for (const [arm, visit] of [
     ["baseline", baselineVisitor],
