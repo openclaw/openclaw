@@ -10,7 +10,6 @@ import {
 } from "../../test/gateway-restart.test-support.ts";
 import { writeOpenAiResponsesText } from "../../test/helpers/openai-responses-sse.ts";
 
-/** Captures request metadata only. Authorization is forwarded in memory, never recorded. */
 export async function startRestartStressProvider(options: {
   dry: boolean;
   model: string;

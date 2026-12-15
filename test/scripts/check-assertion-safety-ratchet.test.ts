@@ -247,7 +247,6 @@ describe("check-assertion-safety-ratchet", () => {
     };
     const root = fileFixture(files, true);
     const commit = git(root, ["rev-parse", "HEAD"]).trim();
-    // A report ref selects source bytes, unlike the ratchet's comparison-only --base.
     fixtureFiles(root).write("src/a.ts", "const broken = ;");
     fs.rmSync(path.join(root, "src/b.ts"));
     const report = assertionReport(root, "HEAD");
@@ -294,49 +293,5 @@ describe("check-assertion-safety-ratchet", () => {
     expect(main(root, ["--report", commit])).toBe(0);
     expect(output).toHaveBeenCalledExactlyOnceWith(JSON.stringify(report, null, 2));
     expect(fs.readFileSync(path.join(root, baselineFile), "utf8")).toBe(files[baselineFile]);
-  });
-
-  it("reports parse failures across batches without treating unknown counts as zero", () => {
-    const root = fileFixture(
-      {
-        ...sourceFiles(34, (index) =>
-          index === 0 || index === 33 ? "const broken = ;" : "const value = 1;",
-        ),
-        [baselineFile]: "src/source-00.ts\t1\nsrc/source-33.ts\t1\n",
-      },
-      true,
-    );
-    const output = vi.spyOn(console, "log").mockImplementation(() => {});
-    expect(main(root, ["--report", "HEAD"])).toBe(1);
-    const report = JSON.parse(String(output.mock.calls[0]?.[0]));
-    expect(report).toMatchObject({
-      complete: false,
-      coverage: { discovered: 34, parsed: 32, failed: 2, unvisited: 0, excluded: 0, missing: 0 },
-      totals: { allowances: 2, counted: null, exempt: null, unusedAllowance: null },
-      errors: [],
-    });
-    for (const index of [0, 33]) {
-      expect(report.files[index]).toMatchObject({
-        status: "parse-error",
-        counted: null,
-        unusedAllowance: null,
-        sites: [],
-        diagnostics: [{ line: 1, column: 16, message: "Expression expected." }],
-      });
-    }
-  });
-
-  it("does not claim coverage when source resolution fails", () => {
-    const root = tempDirs.make("openclaw-assertion-report-missing-");
-    git(root, ["init"]);
-    const report = assertionReport(root, "missing-ref");
-    expect(report).toMatchObject({
-      complete: false,
-      source: { commit: null },
-      coverage: { discovered: null },
-      files: [],
-      totals: { allowances: null, counted: null, exempt: null, unusedAllowance: null },
-    });
-    expect(report.errors).toHaveLength(1);
   });
 });

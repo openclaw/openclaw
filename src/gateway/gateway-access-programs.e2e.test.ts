@@ -142,7 +142,6 @@ it(
                 clients.push(client);
               }
               const key = "agent:main:dashboard:access-" + role;
-              // Match the New Session UI contract: an unselected draft submits Standard.
               const created = await client.request<{ key: string }>("sessions.create", {
                 key,
                 agentId: "main",

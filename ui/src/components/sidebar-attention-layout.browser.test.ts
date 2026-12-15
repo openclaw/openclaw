@@ -13,17 +13,15 @@ import {
   type SidebarAttentionItem,
   type SidebarInboxEntry,
 } from "./sidebar-attention-entries.ts";
-import { readOpenClawIdAttention } from "./sidebar-attention-openclaw-id.ts";
-import "../test-helpers/load-styles.ts";
-import "../styles/hub-tabs.css";
-import "../styles/sidebar-attention-floating.css";
-import "../styles/sidebar-issues.css";
 import {
   SidebarAttentionPanel,
   type SidebarAttentionPanelParams,
 } from "./sidebar-attention-panel.runtime.tsx";
-// Upgrade the real element: the floating layout once regressed because a base
-// class stamped inline `display: contents`, which only a live upgrade reveals.
+import "../test-helpers/load-styles.ts";
+import "../styles/hub-tabs.css";
+import "../styles/sidebar-attention-floating.css";
+import "../styles/sidebar-issues.css";
+import { readSidebarOpenClawIdAttention } from "./sidebar-attention-store.test-support.ts";
 import "./sidebar-attention.tsx";
 import { inboxMention } from "./sidebar-inbox.test-support.ts";
 import layoutCss from "../styles/layout.css?inline";
@@ -71,7 +69,6 @@ function inboxEntries(attention: SidebarAttentionItem[], mentions: MentionInboxI
     approvals: [],
     attention,
     mentions,
-    scopeUpgrade: null,
     update: null,
   });
 }
@@ -289,7 +286,6 @@ describe.runIf("__vitest_browser__" in globalThis)("Inbox panel layout", () => {
       const attention = query(shell, "openclaw-sidebar-attention");
       const chrome = query(shell, ".shell-chrome-controls");
       const nativeChrome = query(shell, ".macos-titlebar-controls");
-      // The real shell mounts this row only in native web-chrome mode.
       nativeChrome.remove();
       await waitForSolid(() => expect(query(attention, ".sidebar-issues-button")).not.toBeNull());
       const inbox = query(attention, ".sidebar-issues-button");
@@ -302,7 +298,6 @@ describe.runIf("__vitest_browser__" in globalThis)("Inbox panel layout", () => {
       });
       expect(Number.parseFloat(paint().border)).toBeGreaterThan(0);
       const { page } = await import("vitest/browser");
-      // The shared browser may leave its pointer over this fixture's position.
       await page.elementLocator(query(chrome, "button")).hover();
       const resting = paint();
       expect(resting.background).not.toBe("rgba(0, 0, 0, 0)");
@@ -326,8 +321,6 @@ describe.runIf("__vitest_browser__" in globalThis)("Inbox panel layout", () => {
 
       shell.append(nativeChrome);
       document.documentElement.classList.add("openclaw-native-web-chrome");
-      // Current Mac navigation keeps Inbox in the rail; this floating fixture
-      // only covers the retained native borderless appearance.
       const expectTransparent = () =>
         expect(style(inbox)).toMatchObject({
           borderTopWidth: "0px",
@@ -401,7 +394,6 @@ describe.runIf("__vitest_browser__" in globalThis)("Inbox panel layout", () => {
           expect(badgeBounds.right).toBeLessThanOrEqual(tabBounds.right + 1);
         }
       }
-      // Finish the shared tabs' initial frame-based reveal before testing keyboard scrolling.
       await new Promise<void>((resolve) => {
         requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
       });
@@ -497,7 +489,7 @@ it.each([
           : { link: { browserRequests: [request] } },
       ),
     );
-    const attention = await readOpenClawIdAttention(gateway, () => true);
+    const attention = await readSidebarOpenClawIdAttention(gateway);
     const params = panelParams(attention!.items(Date.now()));
     const opened = vi.fn();
     params.onOpen = opened;

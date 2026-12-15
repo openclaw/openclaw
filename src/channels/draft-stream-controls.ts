@@ -39,9 +39,6 @@ type FinalizableDraftLifecycleParams<TMessageId, TUpdate = string> = Omit<
     state: FinalizableDraftStreamState;
   };
 
-/**
- * Creates controls for streaming preview messages that can be finalized, sealed, or cleared.
- */
 export function createFinalizableDraftStreamControls<T = string>(
   params: DraftStreamOptions<T> & {
     isStopped: () => boolean;
@@ -60,8 +57,6 @@ export function createFinalizableDraftStreamControls<T = string>(
   });
 
   const update = (value: T) => {
-    // Finalized or stopped streams must ignore late model deltas so a deleted/posted draft is
-    // not recreated by an in-flight throttle tick.
     if (params.isStopped() || params.isFinal()) {
       return;
     }
@@ -69,7 +64,6 @@ export function createFinalizableDraftStreamControls<T = string>(
   };
 
   const stop = async (): Promise<void> => {
-    // stop finalizes by flushing the latest pending text into the preview message.
     params.markFinal();
     await loop.flush();
   };
@@ -79,9 +73,7 @@ export function createFinalizableDraftStreamControls<T = string>(
     loop.stop();
     await loop.waitForInFlight();
   };
-  // Clearing deletes the preview, so stop the loop without flushing another edit first.
   const stopForClear = () => stopPending(() => params.markStopped());
-  // Sealing keeps the preview id for callers that already own final delivery/deletion.
   const seal = () => stopPending(() => params.markFinal());
 
   return {
@@ -134,7 +126,6 @@ async function deleteFinalizableDraftMessage<T>(
     return false;
   }
   try {
-    // A replacement preview may become current while deletion is in flight; never clear its ID.
     if (Object.is(params.readMessageId(), messageId)) {
       params.clearMessageId();
     }
@@ -145,11 +136,6 @@ async function deleteFinalizableDraftMessage<T>(
   return true;
 }
 
-/**
- * Stops a draft stream and deletes its preview message when the stored id is valid.
- * Claims the current id before deletion; stateful callers can retain failures through
- * onDeleteFailure without making overlapping clears delete the same message twice.
- */
 export async function clearFinalizableDraftMessage<T>(
   params: ClearFinalizableDraftMessageParams<T>,
 ): Promise<void> {
@@ -203,8 +189,6 @@ export function createFinalizableDraftLifecycle<TMessageId, TUpdate = string>(
   };
   const drainDeletes = async (retainedId?: TMessageId): Promise<boolean> => {
     const visited = new Set<TMessageId>();
-    // Map iteration includes IDs retired while awaiting a DELETE. A failed ID
-    // is visited only once; a later drain owns its retry.
     for (const [messageId, retirement] of pending) {
       if (visited.has(messageId) || Object.is(messageId, retainedId)) {
         continue;
@@ -217,8 +201,6 @@ export function createFinalizableDraftLifecycle<TMessageId, TUpdate = string>(
   const retire = async (messageId: TMessageId, options?: { defer?: boolean }): Promise<void> => {
     const retirement = claim(messageId, params);
     if (!options?.defer) {
-      // A stale create can retire itself inside the send loop. Waiting for
-      // clearTail here would deadlock a clear that is joining that send.
       await attemptDelete(messageId, retirement);
     }
   };
@@ -268,7 +250,6 @@ export function createFinalizableDraftLifecycle<TMessageId, TUpdate = string>(
     mode: "preserve" | "discard" = "preserve",
     throttle: "reset" | "keep" = "reset",
   ) => {
-    // A later rotation cannot revoke an earlier request to discard an in-flight create.
     if (mode === "discard") {
       discardThroughGeneration = generation;
     }
@@ -285,7 +266,6 @@ export function createFinalizableDraftLifecycle<TMessageId, TUpdate = string>(
     const startedGeneration = generation;
     const messageId = await send();
     if (startedGeneration === generation) {
-      // Publish in the same turn as the generation check so rotation cannot lose the receipt.
       return publish(messageId);
     }
     if (startedGeneration <= discardThroughGeneration && params.isValidMessageId(messageId)) {
@@ -320,7 +300,6 @@ export function createFinalizableDraftLifecycle<TMessageId, TUpdate = string>(
     retire,
     cleanupPending: (prepareCleanup?: () => void) =>
       serializeCleanup(async () => {
-        // Transport disposition must change inside the same order as deletion.
         prepareCleanup?.();
         await drainDeletes(params.readMessageId());
       }),

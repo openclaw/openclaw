@@ -23,7 +23,6 @@ export function createWorkerTranscriptCommitStore(
     readReceipt: (facts: unknown) => WorkerTranscriptCommitOperations[Key]["output"] | undefined,
     assertCurrent?: () => void,
   ): Promise<WorkerTranscriptCommitOperations[Key]["output"]> => {
-    // Capture caller-owned payloads before admission can yield to another operation.
     const captured = structuredClone(command);
     return createPlacementWorkerMutation({
       context,
@@ -53,8 +52,6 @@ export function createWorkerTranscriptCommitStore(
       );
     },
     async discardUncommitted(input: WorkerTranscriptCommitInput): Promise<void> {
-      // Known rollback cleanup retains the fresh claim, even after caller revocation.
-      // Physical store admission and the exact pending-row predicate still apply.
       await execute(
         { type: "placementTranscript.discard", input: { ...input, nowMs: Date.now() } },
         (facts) => (facts === true ? facts : undefined),

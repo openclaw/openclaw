@@ -1,9 +1,3 @@
-// Built Gateway with streaming chats, foreground exec, pending WS RPCs, cron, and restart readback.
-// TMPDIR=<btrfs-temp> node --import ./scripts/tsx.mjs scripts/perf/shutdown-loaded-measure.ts \
-//   --output <new-dir> --fixture <shutdown-fixture-root> --pressure-directory <btrfs-writer-dir>
-// Use shutdown-loaded-fixture.mjs to prepare the synthetic shape; run each built revision serially.
-// A process-only 90s stop watchdog is enforced; this does not emulate systemd or a production block device.
-// CPU/allocation samples cover the Gateway main thread/heap, not its child processes.
 import assert from "node:assert/strict";
 import { execFileSync, spawn, type ChildProcess } from "node:child_process";
 import { randomUUID } from "node:crypto";
@@ -96,7 +90,6 @@ const turnCount = count + toolCount;
 const shellQuote = (value: string) => `'${value.replaceAll("'", "'\"'\"'")}'`;
 const output = path.resolve(values.output);
 await mkdir(output);
-// Linux child custody requires a built owner without compiler-loader children.
 registerSealedRuntimeProcessEntrypoints(
   "serviceChildRelay",
   await prepareGatewayMatrixProcessOwner(path.resolve(values.checkout), output),
@@ -349,7 +342,6 @@ try {
         mode: constants.COPYFILE_FICLONE,
       });
     }
-    // A copied database needs its own verification seal before modeling a warm Gateway.
     const { openOpenClawAgentDatabase, closeOpenClawAgentDatabasesAsync } =
       await import("../../src/state/openclaw-agent-db.js");
     const { closeOpenClawStateDatabaseAsync } =
@@ -538,7 +530,6 @@ try {
   await Promise.all(clients.map((connection) => connection.stopAndWait()));
   await Promise.all(waits);
   if (pressure) {
-    // fio writes a signal notice before its JSON when we stop the bounded workload.
     const raw = await readFile(path.join(output, "pressure.json"), "utf8");
     const { jobs: writers }: { jobs: Array<{ error: number; sync: { total_ios: number } }> } =
       JSON.parse(raw.slice(raw.indexOf("{")));

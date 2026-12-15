@@ -1,4 +1,3 @@
-// Terminal Core tests cover decorative emoji behavior.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   decorativeEmoji,

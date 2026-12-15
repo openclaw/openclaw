@@ -29,7 +29,13 @@ const { registryRuntimeMock, deliverSpy } = vi.hoisted(() => ({
   registryRuntimeMock: {
     listSubagentRunsForRequester: vi.fn<() => SubagentRunRecord[]>(() => []),
     getLatestSubagentRunByChildSessionKey: vi.fn(() => undefined),
-    getLatestLiveSubagentRunByChildSessionKey: vi.fn(() => undefined),
+    getLatestLiveSubagentRunByChildSessionKey: vi.fn<
+      (
+        sessionKey: string,
+        predicate?: (entry: SubagentRunRecord) => boolean,
+        childAgentId?: string,
+      ) => SubagentRunRecord | undefined
+    >(() => undefined),
   },
   deliverSpy: vi.fn<(params: Record<string, unknown>) => Promise<SubagentAnnounceDeliveryResult>>(),
 }));
@@ -153,6 +159,9 @@ beforeEach(() => {
     ),
   );
   registryRuntimeMock.listSubagentRunsForRequester.mockReset().mockReturnValue([]);
+  registryRuntimeMock.getLatestLiveSubagentRunByChildSessionKey
+    .mockReset()
+    .mockReturnValue(undefined);
   deliverSpy.mockReset().mockResolvedValue({ delivered: true, path: "direct" });
 });
 afterEach(() => {
@@ -189,7 +198,6 @@ it("holds an adopted child's old wake until its current requester turn yields", 
   expect(await markRequesterTurnYieldedWithAuthority(requester)).toBe(1);
   expect(await settleChildren(requester, [child], true)).toBe(true);
   requesterTurn.end(requesterTurnRunId);
-  // Settlement rearms the adopted wake for the new turn's complete child batch.
   const published = runs.get(child.runId)!;
   expect(published).toMatchObject({
     requesterSettleWake: { rearmGeneration: 2 },
@@ -218,7 +226,6 @@ it.each([
       makeChild({
         runId,
         requesterTurnRunId,
-        // These are the completion owner's confirmed in-turn delivery facts.
         delivery: { status: index === 0 || allDelivered ? "delivered" : "pending" },
         completion: { required: true, resultText: `retry result ${index}` },
       }),
@@ -235,7 +242,6 @@ it.each([
       requesterTurn.end(requesterTurnRunId);
       requesterTurn.restore();
     }
-    // The delivery fixture mutates its snapshots; published registry rows are immutable.
     for (const [runId, child] of runs) {
       runs.set(runId, copySubagentRunRuntimeOwner(child, { ...child }));
     }
@@ -289,4 +295,75 @@ it("fences a queued requester wake when its runtime owner rearms it", async () =
     execute.resolve();
     await pending;
   }
+});
+
+it("keeps source admission current when an admitted settle continuation replaces the latest paused requester run above an older paused run", async () => {
+  const child = makeSettledChild({ requesterAgentId: "main" }, { requesterYieldBatch: true });
+  const olderPaused: SubagentRunRecord = {
+    ...child,
+    runId: "requester-paused-older",
+    taskRunId: "requester-paused-older",
+    childSessionKey: REQUESTER,
+    childAgentId: "main",
+    requesterSessionKey: "agent:main:root",
+    requesterAgentId: "main",
+    generation: 4,
+    pauseReason: "sessions_yield",
+    requesterSettleWake: undefined,
+  };
+  const newerPaused: SubagentRunRecord = {
+    ...olderPaused,
+    runId: "requester-paused-newer",
+    taskRunId: "requester-task",
+    generation: 5,
+    pauseReason: "sessions_yield",
+  };
+  let requesterRuns: SubagentRunRecord[] = [olderPaused, newerPaused];
+  registryRuntimeMock.listSubagentRunsForRequester.mockReturnValue([child]);
+  registryRuntimeMock.getLatestLiveSubagentRunByChildSessionKey.mockImplementation(
+    (sessionKey, predicate) => {
+      const candidates = sessionKey === REQUESTER ? requesterRuns : [child];
+      const matching = candidates.filter(
+        (entry) => entry.childSessionKey === sessionKey && (!predicate || predicate(entry)),
+      );
+      return matching.toSorted((a, b) => (b.generation ?? 0) - (a.generation ?? 0))[0];
+    },
+  );
+  let allowedAfterAdoption: boolean | undefined;
+  let allowedAfterSupersedingPause: boolean | undefined;
+  deliverSpy.mockImplementationOnce(async (params) => {
+    const directIdempotencyKey = params.directIdempotencyKey as string;
+    const admittedContinuation: SubagentRunRecord = {
+      ...newerPaused,
+      runId: directIdempotencyKey,
+      taskRunId: "requester-task",
+      generation: 6,
+      pauseReason: undefined,
+      execution: { status: "running", startedAt: Date.now() },
+    };
+    requesterRuns = [olderPaused, admittedContinuation];
+    const allowed = params.isSourceSessionEffectsAllowed as () => boolean;
+    allowedAfterAdoption = allowed();
+    requesterRuns = [
+      olderPaused,
+      admittedContinuation,
+      {
+        ...olderPaused,
+        runId: "requester-paused-superseding",
+        taskRunId: "requester-paused-superseding",
+        generation: 7,
+        pauseReason: "sessions_yield",
+      },
+    ];
+    allowedAfterSupersedingPause = allowed();
+    requesterRuns = [olderPaused, admittedContinuation];
+    return allowedAfterAdoption
+      ? { delivered: true, path: "direct" }
+      : { delivered: false, path: "none", reason: "source_owner_changed" };
+  });
+
+  const woken = await maybeWakeRequesterAfterAllChildrenSettled(wakeParams());
+  expect(allowedAfterAdoption).toBe(true);
+  expect(allowedAfterSupersedingPause).toBe(false);
+  expect(woken).toBe(true);
 });

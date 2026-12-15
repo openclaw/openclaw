@@ -63,7 +63,6 @@ export async function convertOpenClawToolToSdkToolForTest(
     abortSignal: options.abortSignal,
     allowModelTools: true,
     attemptParams: {
-      // Conversion targets the direct SDK handler; default Tool Search would catalog the tool.
       config: { tools: { toolSearch: false } },
       ...(options.onAgentToolResult ? { onAgentToolResult: options.onAgentToolResult } : {}),
       ...(options.observeToolTerminal ? { observeToolTerminal: options.observeToolTerminal } : {}),

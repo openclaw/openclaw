@@ -270,6 +270,13 @@ describe("canonical anonymous HTTP entry", () => {
     expect(draft.res.statusCode).toBe(200);
     expect(draft.getBody()).toContain("%3Fdraft%3DFollow%2Bup");
     expect(draft.getBody()).not.toContain("offset%3D");
+    const messagePath = `${route}?message=earlier&transcript=saved`;
+    const message = await request(instance, messagePath);
+    expect(message.res.statusCode).toBe(200);
+    expect(message.getBody()).toContain(encodeURIComponent(messagePath));
+    const entry = `/control/__openclaw__/session-entry?${new URLSearchParams({ path: messagePath })}`;
+    const app = await request(instance, entry);
+    expect(app.getBody()).toContain(JSON.stringify(messagePath));
   });
 
   it("serves a bounded reader, ignores forged identity, and probes only the protected entry", async () => {

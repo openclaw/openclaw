@@ -39,8 +39,6 @@ async function prepareSessionEventDelivery(
     if (params.replyKind !== "final") {
       return routeReply({ ...params, ...destination });
     }
-    // Dispatch already applied final lane policy and normalized this payload.
-    // Preserve admitted reasoning without enabling raw tool or block reasoning.
     const { createStructuredOutboundPayloadPlan } =
       await import("../../infra/outbound/payloads.js");
     const [plan] = createStructuredOutboundPayloadPlan([payload]);
@@ -51,7 +49,6 @@ async function prepareSessionEventDelivery(
   };
 }
 
-/** One delivery projection survives every callback of an admitted event attempt. */
 export function createSessionEventReplyDelivery(params: {
   options: SessionEventOptions;
   agentId: string;
@@ -64,44 +61,64 @@ export function createSessionEventReplyDelivery(params: {
   assertEffectCurrent: () => void;
   sourceReplyDelivered: () => boolean;
 }) {
+  const job = params.options.scheduledAutomation?.job;
+  const runStartedAt = job?.state.runningAtMs ?? Date.now();
   const state: {
     delivered: boolean;
     deliveryAttempted: boolean;
     deliveryAmbiguous: boolean;
     deliveryError?: string;
     summary?: string;
+    readonly channelRoute: DeliveryContext | undefined;
     deliver: (payload: ReplyPayload, kind: "tool" | "block" | "final") => Promise<void>;
   } = {
     delivered: false,
     deliveryAttempted: false,
     deliveryAmbiguous: false,
+    get channelRoute() {
+      const target = params.target();
+      const route = params.route() ?? target?.deliveryContext;
+      return params.options.deliver === false ||
+        target?.deliver === false ||
+        !route?.channel ||
+        route.channel === INTERNAL_MESSAGE_CHANNEL
+        ? undefined
+        : route;
+    },
     async deliver(payload, kind) {
       await params.prepareCurrent();
       if (kind === "final" && payload.text) {
         state.summary ??= truncateUtf16Safe(payload.text, 2000);
       }
+      const route = state.channelRoute;
       if (
-        params.options.deliver === false ||
-        params.target()?.deliver === false ||
+        !route ||
         (params.options.suppressErrorDelivery && payload.isError === true) ||
         (kind === "final" && params.sourceReplyDelivered())
       ) {
         return;
       }
-      const route = params.route();
-      if (!route?.channel || route.channel === INTERNAL_MESSAGE_CHANNEL) {
-        // Internal/WebChat transcript results are not evidence of a transport send.
-        return;
-      }
       const deliverReply = await prepareSessionEventDelivery(route, params.assertCurrent);
       state.deliveryAttempted = true;
+      if (job?.payload.kind === "agentTurn") {
+        const { resolveStaleCronDeliveryError } =
+          await import("../../cron/isolated-agent/delivery-dispatch-policy.js");
+        const stale = resolveStaleCronDeliveryError({
+          job,
+          runStartedAt,
+          cfgWithAgentDefaults: getSessionEventRuntimeConfig(),
+        });
+        if (stale) {
+          state.deliveryError = stale;
+          return;
+        }
+      }
       const assertDeliveryCurrent = () => {
         params.assertEffectCurrent();
         params.options.scheduledAutomation?.assertDeliveryCurrent?.();
       };
       const replyToId =
         params.options.source === "restart" ? params.options.restartReplyToId : undefined;
-      // This anchor belongs to the original request, not the synthetic event or a model directive.
       const deliveryPayload = replyToId
         ? setReplyPayloadMetadata(
             copyReplyPayloadMetadata(payload, { ...payload, replyToId, replyToCurrent: undefined }),
@@ -127,7 +144,6 @@ export function createSessionEventReplyDelivery(params: {
         if (!params.options.scheduledAutomation) {
           throw new Error(result.error ?? "Session event delivery failed");
         }
-        // Cron records transport failure separately from completed agent work.
         state.deliveryError = result.error ?? "Session event delivery failed";
       }
     },

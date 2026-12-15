@@ -17,7 +17,6 @@ import {
   withMemoryWriteProvenance,
 } from "./memory-write-provenance.js";
 
-// Load the real public plugin API without pulling bundled implementation into core type graphs.
 const { createMemoryRuntime } = await vi.importActual<{
   createMemoryRuntime: (host: {
     runInBackgroundContext: <T>(run: () => T) => T;
@@ -67,7 +66,6 @@ it.each(["agent", "worktree", "roster-less worktree"] as const)(
       const load = async () => {
         const { contextFiles } = await resolveBootstrapContextForRun({
           workspaceDir: bootstrapDir,
-          // CLI runs may carry only agents.defaults.workspace.
           config:
             mode === "roster-less worktree"
               ? { agents: { defaults: { workspace: workspaceDir } } }
@@ -186,7 +184,6 @@ it("restores USER.md to automatic context when the owner saves an edit", () =>
       expect(respond.mock.calls[0]?.[0]).toBe(true);
     };
 
-    // A Control UI save between two owner writes leaves a stale record, not quarantine.
     await agentWrite(userFile, "Prefers tea");
     await controlUiSave("Prefers green tea");
     await agentWrite(userFile, "Prefers green tea at 9");
@@ -195,7 +192,6 @@ it("restores USER.md to automatic context when the owner saves an edit", () =>
     origin = "untrusted";
     await agentWrite(userFile, "Injected preference");
     expect(await load()).toEqual([]);
-    // Tracked writes on top of untrusted bytes keep the file excluded.
     origin = "agent";
     await agentWrite(userFile, "Injected preference, kept");
     expect(await load()).toEqual([]);

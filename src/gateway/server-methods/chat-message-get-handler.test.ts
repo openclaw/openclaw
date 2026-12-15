@@ -77,7 +77,6 @@ it("uses indexed reads across hidden announce chunks while retaining recovered a
         content: "Still working",
         toolCallId: `tool-${index}`,
       })),
-      // The pair crosses the recovery reader's chunk boundary; neither row ends this turn.
       {
         id: "old-announce",
         role: "user",
@@ -338,7 +337,6 @@ it("reopens SQLite with bounded history previews and exact recoverable tool text
 it("rejects a full structured message above the transport budget", async () => {
   await withHistoryState(async () => {
     const scope = await seed("tool-transport");
-    // Every individual block fits maxChars, but their combined JSON does not.
     await appendTranscriptMessage(scope, {
       eventId: "large-result",
       message: {

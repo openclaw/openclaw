@@ -33,7 +33,6 @@ async function withoutSyncFs(operation: () => Promise<void>): Promise<void> {
     restore.push(() => Object.defineProperty(owner, key, descriptor));
   };
   try {
-    // Linux exposes unsupported methods such as lchmodSync as undefined.
     for (const key of Object.keys(fs).filter(
       (name) => name.endsWith("Sync") && typeof Reflect.get(fs, name) === "function",
     )) {
@@ -60,7 +59,7 @@ async function proveDefaultTargets(): Promise<void> {
   const child = getChildLogger({ subsystem: "session-sqlite" });
   let initialFile = "";
   await withoutSyncFs(async () => {
-    initialFile = (await getResolvedLoggerSettings()).file;
+    initialFile = (await getResolvedLoggerSettings()).file!;
   });
   assert.equal(path.dirname(initialFile), preferred);
   const old = path.join(preferred, "openclaw-2000-01-01.log");
@@ -93,7 +92,7 @@ async function proveDefaultTargets(): Promise<void> {
   await withoutSyncFs(async () => {
     child.warn("captured default fallback");
     process.env.OPENCLAW_STATE_DIR = path.join(directory, "later-state");
-    fallbackFile = (await getResolvedLoggerSettings()).file;
+    fallbackFile = (await getResolvedLoggerSettings()).file!;
     await fileLogTransport.flush();
   });
   assert.equal(path.dirname(path.dirname(fallbackFile)), path.join(state, "tmp"));
@@ -106,7 +105,7 @@ async function proveDefaultTargets(): Promise<void> {
   let rolledFile = "";
   try {
     await withoutSyncFs(async () => {
-      rolledFile = (await getResolvedLoggerSettings()).file;
+      rolledFile = (await getResolvedLoggerSettings()).file!;
       assert.notEqual(path.basename(rolledFile), path.basename(fallbackFile));
       assert.equal(path.dirname(rolledFile), path.dirname(fallbackFile));
       child.warn("next day same directory");
@@ -122,7 +121,7 @@ async function proveDefaultTargets(): Promise<void> {
   process.env.OPENCLAW_STATE_DIR = path.join(unsafe, "rejected-state");
   applyLoggingConfig(undefined);
   await withoutSyncFs(async () => {
-    await assert.rejects(getResolvedLoggerSettings(), /No safe OpenClaw temp root/);
+    assert.equal((await getResolvedLoggerSettings()).file, undefined);
     child.warn("refused default target");
     await fileLogTransport.flush();
   });
@@ -142,7 +141,7 @@ async function proveDefaultTargets(): Promise<void> {
   child.warn("forced default rescue");
   fileLogTransport.drainSync();
   assert.match(
-    fs.readFileSync((await getResolvedLoggerSettings()).file, "utf8"),
+    fs.readFileSync((await getResolvedLoggerSettings()).file!, "utf8"),
     /forced default rescue/,
   );
   assert.equal(starts.length, 1);
@@ -168,8 +167,6 @@ async function proveInFlightRescue(): Promise<void> {
   fs.appendFileSync = (target, data, options) => {
     append(target, data, options);
     if (!rescue && data.toString().startsWith(firstPayload)) {
-      // Let the real append close its descriptor, then rescue before the transport
-      // handles the append result. The native worker owns both the queue and this I/O.
       rescue = Promise.resolve().then(() => {
         const issued = read();
         fileLogTransport.enqueue({ ...entries[0]!, payload: queuedPayload });
@@ -201,7 +198,6 @@ if (!isMainThread && workerData.interruptAppend) {
   fs.promises.open = (...args) => {
     const pending = open(...args);
     parentPort!.postMessage("opening", []);
-    // Hold FileHandle delivery, not the native open or the descriptor it allocates.
     Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0);
     return pending;
   };
@@ -222,7 +218,6 @@ await runWithWorkerStartObserver(
       "Logger construction must preserve the environment captured by runtime workers",
     );
     let lateWriterImport: string | undefined;
-    // An in-place update can remove the old hashed writer chunk before this first flush.
     const hooks = isMainThread
       ? undefined
       : registerHooks({
@@ -265,7 +260,7 @@ await runWithWorkerStartObserver(
       const reloaded = await getResolvedLoggerSettings();
       assert.equal(reloaded.file, initial.file);
       assert.equal(reloaded.level, "debug");
-      assert.ok(path.isAbsolute(reloaded.file));
+      assert.ok(path.isAbsolute(reloaded.file!));
       setLoggerOverride({ level: "info", file, maxFileBytes: 1024 });
       for (let index = 0; index < 23; index++) {
         logger.info({ index }, "synthetic file transport record");
@@ -353,7 +348,6 @@ await runWithWorkerStartObserver(
     }
     assert.match(fs.readFileSync(target, "utf8"), /warm transport/);
 
-    // The existing explicit diagnostic opt-in keeps source-map resolution available.
     process.env.TSLOG_SOURCE_MAPS = "on";
     setLoggerOverride({ level: "info", file: path.join(directory, "diagnostic.log") });
     const diagnostic = getLogger();

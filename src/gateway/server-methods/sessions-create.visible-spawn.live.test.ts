@@ -124,7 +124,6 @@ describeLive("Gateway visible worktree spawn (live)", () => {
               subagents: { model: modelRef, maxSpawnDepth: 1 },
             },
           },
-          // Keep sessions_spawn direct so its receipt is the sessions_spawn tool result.
           tools: { codeMode: false, toolSearch: false, allow: ["read", "sessions_spawn"] },
         };
         await instance.state.writeConfig(config);

@@ -1,4 +1,3 @@
-/** Owns the temporary visual copy; gallery selection and image leases stay with the gallery. */
 export function createImageLightboxTransition() {
   let generation = 0;
   let outgoing: { image: HTMLImageElement; animation: Animation } | undefined;
@@ -44,7 +43,6 @@ export function createImageLightboxTransition() {
       return;
     }
     slide.append(image);
-    // Keep the destination fully painted while the previous image fades over it.
     const animation = image.animate([{ opacity: 1 }, { opacity: 0 }], {
       duration: 100,
       easing: getComputedStyle(slide).getPropertyValue("--ease-out").trim() || "ease-out",

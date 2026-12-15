@@ -1,6 +1,7 @@
 import { performance } from "node:perf_hooks";
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, assert, beforeEach, describe, expect, it, vi } from "vitest";
+import { describeFailoverError } from "../failover-error.js";
 import {
   isolatedReply as reply,
   isolatedCompletionMocks as mocks,
@@ -22,8 +23,6 @@ const { AsyncWorkScope } = await import("../../shared/async-work-scope.js");
 
 beforeEach(() => {
   resetIsolatedCompletionTestState();
-  // Authorization routing must not consume its budget while CI schedules other workers.
-  // isolated-completion.deadline.test.ts owns elapsed-time and expiry behavior.
   vi.spyOn(performance, "now").mockReturnValue(0);
 });
 
@@ -263,5 +262,37 @@ describe("runIsolatedCompletion native authorization", () => {
         streamParams: { maxTokens: route.owner === "harness" ? 1_024 : 4_096, temperature: 0.2 },
       }),
     );
+  });
+
+  it("gives Test access the stored billing reason when the only profile is cooling", async () => {
+    const { modelRoute: _nativeRoute, ...identity } = nativeAuthPlan;
+    const plan = {
+      ...identity,
+      forwardedAuthProfileId: "openai:first",
+      forwardedAuthProfileSource: "auto" as const,
+      forwardedAuthProfileCandidateIds: ["openai:first"],
+    };
+    mocks.ensureAuthProfileStore.mockReturnValueOnce(
+      authStore(tokenProfiles("first"), {
+        usageStats: {
+          "openai:first": { cooldownUntil: Date.now() + 60_000, cooldownReason: "billing" },
+        },
+      }),
+    );
+    prepareAttempts(
+      { kind: "profile", plan, profileId: "openai:first" },
+      {
+        kind: "direct",
+        plan: { ...identity, modelRoute: apiRoute },
+        allowAuthProfileFallback: false,
+        requiresPriorProfileAttempt: true,
+      },
+    );
+    const dispatch = registerReply("unused");
+
+    const err = await runIsolatedCompletion(isolatedRequest()).catch((error: unknown) => error);
+
+    expect(describeFailoverError(err).reason).toBe("billing");
+    expect(dispatch).not.toHaveBeenCalled();
   });
 });

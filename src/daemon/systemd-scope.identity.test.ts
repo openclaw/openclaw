@@ -1,3 +1,4 @@
+import fsSync from "node:fs";
 import fs from "node:fs/promises";
 import os from "node:os";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -6,6 +7,9 @@ import {
   SystemdServiceAccountRefusalError,
   type SystemdServiceAccountMismatch,
 } from "./service-inspection-error.js";
+import * as manager from "./systemd-command-query.js";
+import { findSystemdGatewayScope } from "./systemd-scope.js";
+import { readSystemdServiceExecStart } from "./systemd-service-files.js";
 import { findInstalledSystemdGatewayScope, isNonFatalSystemdInstallProbeError } from "./systemd.js";
 
 const findServices = vi.hoisted(() =>
@@ -60,6 +64,49 @@ beforeEach(() => {
   });
 });
 afterEach(() => vi.restoreAllMocks());
+
+it.runIf(process.platform === "linux")(
+  "skips the manager when neither systemd nor the unit exists",
+  async () => {
+    vi.spyOn(fs, "lstat").mockRejectedValue(Object.assign(new Error("absent"), { code: "ENOENT" }));
+    const query = vi
+      .spyOn(manager, "createSystemdCommandQuery")
+      .mockRejectedValue(new Error("unavailable"));
+    const env = { HOME, OPENCLAW_SYSTEMD_UNIT: "fixture" };
+    await expect(
+      readSystemdServiceExecStart(env, { checkDeadline: () => 5000 }),
+    ).resolves.toBeNull();
+    expect(query).not.toHaveBeenCalled();
+    expect(findServices).toHaveBeenCalledOnce();
+  },
+);
+
+it("stops comparing installation paths after the account lookup expires", async () => {
+  const account = vi.spyOn(os, "userInfo");
+  const resolve = vi.spyOn(fsSync.realpathSync, "native");
+  const checkDeadline = () => {
+    if (resolve.mock.calls.length) {
+      throw new Error("expired");
+    }
+    return 100;
+  };
+  await expect(findSystemdGatewayScope({}, "system", { checkDeadline })).rejects.toThrow("expired");
+  expect(resolve).toHaveBeenCalledTimes(1);
+  expect(account).toHaveBeenCalledTimes(1);
+});
+
+it("stops unit discovery after an expired user probe", async () => {
+  const checkDeadline = () => {
+    if (vi.mocked(fs.access).mock.calls.length) {
+      throw new Error("expired");
+    }
+    return 100;
+  };
+  await expect(
+    findInstalledSystemdGatewayScope({ HOME, OPENCLAW_SYSTEMD_UNIT: "fixture" }, { checkDeadline }),
+  ).rejects.toThrow("expired");
+  expect(fs.access).toHaveBeenCalledExactlyOnceWith(userPath("fixture"));
+});
 
 it.each([
   ["user", "EACCES"],
@@ -137,8 +184,6 @@ const skippedUnit: SystemdServiceAccountMismatch = {
   serviceUser: "openclaw",
   programArguments: ["/usr/bin/node", "/usr/lib/node_modules/openclaw/dist/index.js", "gateway"],
   workingDirectory: "",
-  selectors: { HOME: "/var/lib/openclaw" },
-  selectorsIncomplete: false,
 };
 it.each([
   [new SystemdServiceAccountRefusalError(skippedUnit), [skippedUnit]],
@@ -149,7 +194,6 @@ it.each([
     readCommand.refusal = refusal;
     marker("company-gateway");
     const reported: SystemdServiceAccountMismatch[] = [];
-    // Custom names are considered only for the default installation of this account.
     const env = { HOME: os.userInfo().homedir };
 
     await expect(

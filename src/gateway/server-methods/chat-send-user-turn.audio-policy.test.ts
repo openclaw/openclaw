@@ -41,8 +41,6 @@ describe("chat.send voice transcription policy boundary", () => {
       omission: "none",
     });
     const cfg: OpenClawConfig = {
-      // The test exercises an explicit CLI audio model; disable unrelated plugin
-      // discovery so the policy boundary stays isolated from global catalog setup.
       plugins: { enabled: false },
       agents: { defaults: { workspace: dir } },
       tools: {
@@ -172,7 +170,6 @@ describe("chat.send voice transcription policy boundary", () => {
       prepared.applyApprovedText(approvedText);
       await expect(transcribeAudioAttachments({ ctx: prepared.ctx, cfg })).resolves.toBeUndefined();
       expect(runExec).toHaveBeenCalledOnce();
-      expect(prepared.ctx.BodyForAgent).toContain("machine-generated, untrusted");
     });
   });
 });

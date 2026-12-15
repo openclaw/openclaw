@@ -28,7 +28,6 @@ afterEach(() => {
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
 });
-// A 58x20 host fits fifteen 2px bars on a 4px pitch.
 const BARS = 15;
 function mount(status: "listening" | "thinking" = "listening", level = 0, noContext = false) {
   let now = 0;
@@ -37,7 +36,6 @@ function mount(status: "listening" | "thinking" = "listening", level = 0, noCont
   const clock = createFrameClock();
   vi.stubGlobal("requestAnimationFrame", clock.request);
   vi.stubGlobal("cancelAnimationFrame", clock.cancel);
-  // Bars painted by the latest frame, keyed by their left edge.
   let painted = new Map<number, number>();
   const roundRect = vi.fn((x: number, _y: number, _width: number, height: number) => {
     painted.set(x, height);
@@ -115,7 +113,6 @@ function mount(status: "listening" | "thinking" = "listening", level = 0, noCont
     },
   };
 }
-// Dots are as tall as the bars are wide; speech fills the 20px host minus 2px.
 const barHeight = (level: number) => 2 + 16 * level ** 1.8;
 
 it("leaves the CSS dots untouched when the canvas context is unavailable", () => {
@@ -137,7 +134,6 @@ it("slides speech in from the right and settles back to still dots", () => {
   try {
     view.advance(0);
     expect(view.canvas.hasAttribute("data-ready")).toBe(true);
-    // A new recording starts as dots; the voice enters from the right edge.
     expect([...view.painted().values()]).toEqual(Array.from({ length: BARS }, () => 2));
     view.advance(60);
     view.advance(120);
@@ -162,7 +158,6 @@ it("fills the width it is given and keeps the newest speech when that width chan
     view.advance(60);
     view.advance(120);
     expect(view.painted().get(56)).toBeCloseTo(barHeight(0.6));
-    // Twice the width: thirty bars, still flush with the edges, newest speech still rightmost.
     view.resize(118);
     view.advance(180);
     expect([...view.painted().keys()]).toEqual(Array.from({ length: 30 }, (_, index) => index * 4));
@@ -178,7 +173,6 @@ it("slides speech in from the right after a pause instead of filling the strip",
   try {
     view.advance(0);
     expect(view.clock.frames.size).toBe(0);
-    // Seconds of silence pass with no frames; then the voice comes back.
     view.meter.setLevel(0.6);
     view.advance(5_000);
     expect([...view.painted().values()]).toEqual(Array.from({ length: BARS }, () => 2));
@@ -197,7 +191,6 @@ it("keeps a short syllable that falls between timeline steps", () => {
     view.advance(0);
     view.meter.setLevel(0.9);
     view.meter.setLevel(0);
-    // The first frame restarts the step clock; the syllable then slides in from the right.
     view.advance(60);
     view.advance(120);
     view.advance(180);

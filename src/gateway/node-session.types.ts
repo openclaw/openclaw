@@ -1,4 +1,3 @@
-// Keep protocol imports narrow: NodeSession is reachable through the public SDK.
 import type { DesktopAvailability } from "../../packages/gateway-protocol/src/schema/environments.js";
 import type {
   NodePluginToolDescriptor,
@@ -9,13 +8,10 @@ import type { NodeHostStats } from "../shared/node-host-stats.js";
 import type { SerializedEventPayload } from "./node-event-payload.js";
 import type { GatewayWsClient } from "./server/ws-types.js";
 
-/** Connected node session advertised over Gateway websocket. */
 export type NodeSession = {
   nodeId: string;
   connId: string;
-  /** Persistent device key and node-token identity authenticated for this connection. */
   pairingIdentity?: string;
-  /** Persistent pairing generation authenticated before this session was registered. */
   pairingGeneration?: string;
   client: GatewayWsClient;
   clientId?: string;
@@ -45,7 +41,6 @@ export type NodeSession = {
   connectedAtMs: number;
   lastActiveAtMs?: number;
   presenceUpdatedAtMs?: number;
-  /** Source of the current connection's activity sample; reset with that sample. */
   presenceActivitySource?: "app" | "system";
   hostStats?: NodeHostStats;
   desktopAvailability?: DesktopAvailability;
@@ -79,7 +74,6 @@ export type NodeConnectivityResult =
   | { ok: true }
   | { ok: false; error: { code: string; message: string } };
 
-/** Event transport for nodes that cannot keep a WebSocket open, such as watchOS. */
 export type NodeEventTransport = {
   send: (event: string, payload: unknown) => boolean;
   sendRaw: (event: string, payloadJSON?: SerializedEventPayload | null) => boolean;

@@ -1,4 +1,3 @@
-// Input file fetch guard tests cover network fetch limits for media inputs.
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { makeStallingStream } from "../infra/http-body.test-support.js";
 
@@ -422,7 +421,6 @@ describe("guarded input file URL fetches", () => {
         if (pulls === 1) {
           controller.enqueue(new Uint8Array([5, 6, 7, 8]));
         }
-        // keep stream open; cancel() should stop it once maxBytes exceeded
       },
       cancel() {
         canceled = true;
@@ -449,7 +447,6 @@ describe("guarded input file URL fetches", () => {
       }),
     ).rejects.toThrow("Content too large");
 
-    // Allow cancel() microtask to run.
     await waitForMicrotaskTurn();
 
     expect(canceled).toBe(true);
@@ -636,7 +633,6 @@ describe("base64 size guards", () => {
     const fromSpy = vi.spyOn(Buffer, "from");
     await expect(testCase.run(data)).rejects.toThrow(testCase.expectedError);
 
-    // Regression check: oversize reject happens before Buffer.from(..., "base64") allocates.
     const base64Calls = fromSpy.mock.calls.filter((args) => (args as unknown[])[1] === "base64");
     expect(base64Calls).toHaveLength(0);
     fromSpy.mockRestore();

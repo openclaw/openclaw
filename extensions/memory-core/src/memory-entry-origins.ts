@@ -24,7 +24,6 @@ import { extractPromotionKeys } from "./short-term-promotion-memory-write.js";
 
 export type { MemoryEntryOrigin };
 
-// Lazy: the runtime-api graph must not statically reach the manager sidecar modules.
 const loadMemoryCpuProcessEntrypoints = createLazyRuntimeModule(
   () => import("./memory/manager-cpu-entrypoints.js"),
 );
@@ -244,7 +243,6 @@ export async function pruneMemoryEntryOrigins(params: {
     return;
   }
   const owners = [...new Set(params.agentIds)].map(captureMemoryAgentDatabaseOptions);
-  // Keep diary origins through backup rotation; callers hold the workspace lock.
   const diaries = await Promise.all(
     DREAMS_FILENAMES.map((name) =>
       readDreamsFile(path.join(params.workspaceDir, name), params.workspaceDir),

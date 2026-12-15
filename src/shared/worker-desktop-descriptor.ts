@@ -21,7 +21,6 @@ export function isWorkerDesktopUsername(value: unknown): value is string {
   );
 }
 
-// ARD encodes each account field in a 64-byte NUL-terminated slot.
 export function isWorkerDesktopArdPassword(value: unknown): value is string {
   return (
     typeof value === "string" &&

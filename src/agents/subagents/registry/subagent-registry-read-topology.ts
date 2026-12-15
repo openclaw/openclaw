@@ -13,7 +13,6 @@ type RunMembership = {
   controllerPosition: number | undefined;
   swarmPosition: number | undefined;
   memoryPosition: number | undefined;
-  // Live entries can move in place before their patch reaches this index.
   memoryChildKey: string | undefined;
 };
 type PositionKey = Exclude<keyof RunMembership, "keys" | "memoryChildKey">;
@@ -32,7 +31,6 @@ export function resolveControllerSessionKey(
   return entry.controllerSessionKey?.trim() || entry.requesterSessionKey;
 }
 
-/** Mutable membership belongs to the resident index; query windows own time and liveness. */
 export function buildSubagentRunReadTopology<T extends SubagentRunReadRecord>(params: {
   runs: Map<string, T>;
   inMemoryRuns?: Iterable<T>;
@@ -82,7 +80,6 @@ export function buildSubagentRunReadTopology<T extends SubagentRunReadRecord>(pa
     }
     let rows = index.get(key) ?? [];
     if (index === snapshotRunsByChildSessionKey && runsByChildSessionKey.get(key) === rows) {
-      // Published child groups remain stable while the owner patches its next generation.
       rows = rows.slice();
     }
     const membership = membershipFor(runId);
@@ -93,12 +90,8 @@ export function buildSubagentRunReadTopology<T extends SubagentRunReadRecord>(pa
       } else {
         rows.splice(position, 1);
         membership[positionKey] = undefined;
-        // Preserve published group order and repair only positions shifted by removal.
         for (let next = position; next < rows.length; next++) {
-          const row = rows[next];
-          if (row) {
-            memberships.get(row.runId)![positionKey] = next;
-          }
+          memberships.get(rows[next]!.runId)![positionKey] = next;
         }
       }
     } else if (entry) {
@@ -108,25 +101,9 @@ export function buildSubagentRunReadTopology<T extends SubagentRunReadRecord>(pa
     updateIndex(index, key, rows.length ? rows : undefined);
   };
 
-  for (const entry of params.inMemoryRuns ?? []) {
-    const childSessionKey = entry.childSessionKey.trim();
-    membershipFor(entry.runId).memoryChildKey = childSessionKey;
-    updateBucket(
-      memoryRunsByChildSessionKey,
-      "memoryPosition",
-      childSessionKey,
-      entry.runId,
-      entry,
-    );
-    if (!childSessionKey) {
-      continue;
-    }
-    recordLatestSubagentRun(inMemoryDisplayByChildSessionKey, childSessionKey, entry);
-  }
-
   const inputs = {
     runs,
-    inMemoryRuns: new Set(inMemoryDisplayByChildSessionKey.values()),
+    inMemoryRuns: new Set<T>(),
   };
   const groups = [
     [snapshotRunsByChildSessionKey, "snapshotPosition"],
@@ -165,7 +142,6 @@ export function buildSubagentRunReadTopology<T extends SubagentRunReadRecord>(pa
         !observed ||
         !entry ||
         compareSubagentRunGeneration(observed, entry) !== 0 ||
-        previous.length !== next.length ||
         previous.some((key, position) => key !== next[position])
       ) {
         descendantsBySessionKey.clear();
@@ -181,7 +157,6 @@ export function buildSubagentRunReadTopology<T extends SubagentRunReadRecord>(pa
       });
       membership.keys = next;
       if (entry) {
-        // Initialization reads the caller's Map; only patches write new facts.
         if (changes !== runs) {
           runs.set(runId, entry);
         }
@@ -228,7 +203,6 @@ export function buildSubagentRunReadTopology<T extends SubagentRunReadRecord>(pa
       }
       const candidates = memory && !rows.includes(memory) ? [...rows, memory] : rows;
       if (candidates !== rows && runsByChildSessionKey.get(child) === rows) {
-        // A memory-only overlay can retire a shared array before the next durable patch.
         snapshotRunsByChildSessionKey.set(child, rows.slice());
       }
       updateIndex(runsByChildSessionKey, child, candidates.length ? candidates : undefined);
@@ -252,41 +226,33 @@ export function buildSubagentRunReadTopology<T extends SubagentRunReadRecord>(pa
     }
     return { affected: affected.keys(), membershipChanged };
   }
-  patch(runs, new Map());
-  for (const [key, entry] of inMemoryDisplayByChildSessionKey) {
-    if (!runsByChildSessionKey.has(key)) {
-      runsByChildSessionKey.set(key, [entry]);
-    }
-  }
+  patch(runs, new Map(Array.from(params.inMemoryRuns ?? [], (entry) => [entry.runId, entry])));
   function getDescendantKeys(rootSessionKey: string): readonly string[] {
     const root = rootSessionKey.trim();
-    if (!root || !latestRunByRequesterAndChildSessionKey.has(root)) {
+    if (!latestRunByRequesterAndChildSessionKey.has(root)) {
       return NO_DESCENDANTS;
     }
     const cached = descendantsBySessionKey.get(root);
     if (cached) {
       return cached;
     }
-    const descendants: string[] = [];
     const pending = [root];
     const visited = new Set(pending);
     for (const requester of pending) {
       for (const [childSessionKey, entry] of latestRunByRequesterAndChildSessionKey.get(
         requester,
       ) ?? []) {
-        // Superseded generations cannot keep their former parent's descendants alive.
         if (latestRunsByChildSessionKey.get(childSessionKey) !== entry) {
           continue;
         }
-        // Status updates retain membership; child keys resolve rows from the retained index.
-        descendants.push(childSessionKey);
         if (!visited.has(childSessionKey)) {
           visited.add(childSessionKey);
           pending.push(childSessionKey);
         }
       }
     }
-    descendantsBySessionKey.set(root, Object.freeze(descendants));
+    const descendants = Object.freeze(pending.slice(1));
+    descendantsBySessionKey.set(root, descendants);
     return descendants;
   }
   return {

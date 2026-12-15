@@ -5,10 +5,6 @@ type ExecSecurity = "deny" | "allowlist" | "full";
 type ExecAsk = "off" | "on-miss" | "always";
 export type ExecApprovalDefaults = { security: string; ask: string };
 
-/**
- * Plain kinds repeat what config asks for, which startup flags can override.
- * Only `reported*` kinds come from the running Gateway, so only they can reassure.
- */
 export type GatewayNetworkAccess =
   | {
       kind:
@@ -27,13 +23,10 @@ export type GatewayNetworkAccess =
     }
   | { kind: "custom" | "via" | "reportedTailnet" | "reportedHost"; host: string };
 
-/** What the running Gateway reports, which outranks what its config file says. */
 export type SecurityLiveFacts = {
   configLoaded?: boolean;
   authMode?: string | null;
-  /** Host of the URL this browser reached the Gateway through. */
   connectedHost?: string | null;
-  /** Older Gateways report neither of these. */
   bindHost?: string | null;
   tailscaleMode?: string | null;
   execApprovalDefaults?: ExecApprovalDefaults | null;
@@ -41,7 +34,6 @@ export type SecurityLiveFacts = {
 
 const EXEC_SECURITY_ORDER: readonly ExecSecurity[] = ["deny", "allowlist", "full"];
 const EXEC_ASK_ORDER: readonly ExecAsk[] = ["off", "on-miss", "always"];
-// Matches the Gateway's requested policy when tools.exec is unset.
 const REQUESTED_EXEC_DEFAULTS = { security: "full", ask: "off" } as const;
 
 const EXEC_MODE_POLICIES: Record<string, { security: ExecSecurity; ask: ExecAsk }> = {
@@ -56,7 +48,6 @@ function resolveGatewayAuth(root: Record<string, unknown>, live: SecurityLiveFac
   if (live.authMode) {
     return live.authMode;
   }
-  // Without a live answer only an explicit mode is known: env can still supply a credential.
   const auth = asConfigRecord(asConfigRecord(root.gateway)?.auth);
   const mode = normalizeOptionalString(auth?.mode);
   if (mode) {
@@ -100,7 +91,6 @@ function resolveReportedNetworkAccess(
     return { kind: "reportedServe" };
   }
   if (isLoopbackHost(bindHost)) {
-    // Listening on loopback says nothing about a proxy or tunnel this browser came through.
     const host = connectedHost?.trim();
     return host && !isLoopbackHost(host) ? { kind: "via", host } : { kind: "reportedLoopback" };
   }
@@ -114,7 +104,6 @@ function resolveNetworkAccess(
   root: Record<string, unknown>,
   live: SecurityLiveFacts,
 ): GatewayNetworkAccess {
-  // Both or neither: a bind alone can't rule out Tailscale exposure on top of loopback.
   if (live.bindHost && live.tailscaleMode) {
     return resolveReportedNetworkAccess(live.bindHost, live.tailscaleMode, live.connectedHost);
   }
@@ -134,7 +123,6 @@ function resolveNetworkAccess(
   if (bind === "lan" || bind === "tailnet" || bind === "auto") {
     return { kind: bind };
   }
-  // A loopback Gateway reached from another host sits behind a proxy or a command-line bind.
   const connectedHost = live.connectedHost?.trim();
   if (connectedHost && !isLoopbackHost(connectedHost)) {
     return { kind: "via", host: connectedHost };
@@ -152,9 +140,11 @@ function widerAskOf(left: ExecAsk, right: string): ExecAsk {
   return rightIndex > EXEC_ASK_ORDER.indexOf(left) ? (right as ExecAsk) : left;
 }
 
-/** The requested tools.exec policy intersected with host approvals, as the Gateway enforces it. */
-function resolveExecPolicy(root: Record<string, unknown>, live: SecurityLiveFacts): string {
-  if (live.configLoaded === false || !live.execApprovalDefaults) {
+export function resolveGatewayExecPolicy(
+  root: Record<string, unknown> | null,
+  host: ExecApprovalDefaults | null | undefined,
+): string {
+  if (!root || !host) {
     return "unknown";
   }
   const exec = asConfigRecord(asConfigRecord(root.tools)?.exec) ?? {};
@@ -167,12 +157,8 @@ function resolveExecPolicy(root: Record<string, unknown>, live: SecurityLiveFact
     (normalizeOptionalString(exec.security) || REQUESTED_EXEC_DEFAULTS.security)) as ExecSecurity;
   const ask = (modePolicy?.ask ??
     (normalizeOptionalString(exec.ask) || REQUESTED_EXEC_DEFAULTS.ask)) as ExecAsk;
-  const effectiveSecurity = stricterOf(
-    EXEC_SECURITY_ORDER,
-    security,
-    live.execApprovalDefaults.security,
-  );
-  const effectiveAsk = widerAskOf(ask, live.execApprovalDefaults.ask);
+  const effectiveSecurity = stricterOf(EXEC_SECURITY_ORDER, security, host.security);
+  const effectiveAsk = widerAskOf(ask, host.ask);
   if (mode && effectiveSecurity === security && effectiveAsk === ask) {
     return mode;
   }
@@ -197,10 +183,12 @@ export function extractQuickSettingsSecurity(
   const profile = tools?.profile;
   return {
     gatewayAuth: resolveGatewayAuth(root, live),
-    // Gateways that report their exposure also report the auth connections are checked against.
     gatewayAuthReported: Boolean(live.authMode && live.bindHost && live.tailscaleMode),
     networkAccess: resolveNetworkAccess(root, live),
-    execPolicy: resolveExecPolicy(root, live),
+    execPolicy: resolveGatewayExecPolicy(
+      live.configLoaded === false ? null : root,
+      live.execApprovalDefaults,
+    ),
     browserEnabled: browser?.enabled !== false,
     toolProfile: typeof profile === "string" ? profile.trim() : "",
   };

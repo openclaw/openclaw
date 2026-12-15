@@ -1,9 +1,9 @@
 import Foundation
 import Network
-import OpenClawKit
 import os
 import Testing
 @testable import OpenClaw
+@testable import OpenClawKit
 
 @Suite(.serialized) struct GatewayConnectionSecurityTests {
     @MainActor
@@ -344,6 +344,51 @@ import Testing
         #expect(await controller.selectReachableSetupLink(link) == link)
     }
 
+    @Test @MainActor func `manual TLS preflight reads a saved pin once`() async throws {
+        let registryIsolation = await GatewayRegistryTestIsolation()
+        defer { registryIsolation.restore() }
+        let host = "127.0.0.1"
+        let port = 29482
+        let stableID = "manual|\(host)|\(port)"
+        let fingerprint = String(repeating: "ab", count: 32)
+        defer { clearTLSFingerprint(stableID: stableID) }
+        try #require(GatewayTLSStore.replaceFingerprint(fingerprint, stableID: stableID))
+
+        let appModel = NodeAppModel()
+        defer { appModel.disconnectGateway() }
+        let (ingress, _) = self.ordinaryIngress()
+        let controller = GatewayConnectionController(
+            appModel: appModel,
+            startDiscovery: false,
+            ingress: ingress)
+        let keychainCalls = OSAllocatedUnfairLock(initialState: (reads: 0, deletes: 0))
+        let operations = GatewayTLSKeychainOperations(
+            copyMatching: { query, result in
+                keychainCalls.withLock { $0.reads += 1 }
+                return GatewayTLSKeychainOperations.live.copyMatching(query, result)
+            },
+            add: GatewayTLSKeychainOperations.live.add,
+            update: GatewayTLSKeychainOperations.live.update,
+            delete: { query in
+                keychainCalls.withLock { $0.deletes += 1 }
+                return GatewayTLSKeychainOperations.live.delete(query)
+            })
+
+        let result = await GatewayTLSStore.$keychainOperations.withValue(operations) {
+            await controller.connectManual(host: host, port: port, useTLS: true)
+        }
+        let calls = keychainCalls.withLock { $0 }
+        print("manual TLS preflight: reads=\(calls.reads) deletes=\(calls.deletes)")
+        #expect(calls.reads == 1)
+        await controller.pendingAutoConnectTask?.value
+
+        #expect(result == .accepted)
+        #expect(controller.pendingTrustPrompt == nil)
+        let config = try #require(appModel.activeGatewayConnectConfig)
+        #expect(config.tls?.expectedFingerprint == fingerprint)
+        #expect(config.stableID == stableID)
+    }
+
     @Test @MainActor func `manual first use TLS probe shows trust prompt after fingerprint capture`() async {
         let host = "gateway-\(UUID().uuidString).example.com"
         let port = 18789
@@ -410,7 +455,10 @@ import Testing
         }
     }
 
-    @Test @MainActor func `system-trusted setup TLS connects without trust prompt`() async {
+    @Test(arguments: [false, true])
+    @MainActor func `system-trusted setup TLS connects without trust prompt`(pinSavedDuringProbe: Bool) async {
+        let registryIsolation = await GatewayRegistryTestIsolation()
+        defer { registryIsolation.restore() }
         let link = GatewayConnectDeepLink(
             host: "gateway-\(UUID().uuidString).example.com",
             port: 443,
@@ -425,11 +473,18 @@ import Testing
         let appModel = NodeAppModel()
         defer { appModel.disconnectGateway() }
         let (ingress, probeCalls) = self.ordinaryIngress()
+        let stableID = setupAuth.targetStableID
+        let fingerprint = "setup-system-trusted"
         let controller = GatewayConnectionController(
             appModel: appModel,
             startDiscovery: false,
             tcpReachabilityProbe: { _, _, _, _ in .reachable },
-            tlsFingerprintProbe: { _ in .systemTrusted(fingerprint: "setup-system-trusted") },
+            tlsFingerprintProbe: { _ in
+                if pinSavedDuringProbe {
+                    GatewayTLSStore.saveFingerprint(fingerprint, stableID: stableID)
+                }
+                return .systemTrusted(fingerprint: fingerprint)
+            },
             ingress: ingress)
 
         let result = await controller.connectManual(
@@ -437,14 +492,15 @@ import Testing
             port: link.port,
             useTLS: true,
             authOverride: setupAuth.manualAuthOverride)
-        await self.waitUntil { appModel.activeGatewayConnectConfig != nil }
+        await controller.pendingAutoConnectTask?.value
 
         #expect(result == .accepted)
         #expect(probeCalls.withLock { $0 } > 0)
         #expect(controller.pendingTrustPrompt == nil)
         #expect(appModel.activeGatewayConnectConfig?.tls?.required == true)
-        #expect(appModel.activeGatewayConnectConfig?.tls?.expectedFingerprint == nil)
-        #expect(GatewayTLSStore.loadFingerprint(stableID: setupAuth.targetStableID) == nil)
+        let expectedFingerprint = pinSavedDuringProbe ? fingerprint : nil
+        #expect(appModel.activeGatewayConnectConfig?.tls?.expectedFingerprint == expectedFingerprint)
+        #expect(GatewayTLSStore.loadFingerprint(stableID: stableID) == expectedFingerprint)
     }
 
     @Test @MainActor func `setup TLS fingerprint connects after matching probe without prompt`() async throws {

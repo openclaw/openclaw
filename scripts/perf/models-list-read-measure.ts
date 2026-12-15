@@ -1,14 +1,3 @@
-/**
- * Warm models.list projection over the checkout's bundled/provider manifest catalog.
- * Run unchanged on base and candidate, alternating launch order:
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/models-list-read-measure.ts \
- *   --iterations 100 --warmup 20
- * Repeat with --iterations 2000, then --allocations for a separate sampled-allocation pass.
- * --profile writes the allocation profile to that path; timings with tracing are diagnostic.
- * Preparation, manifest loading, and response serialization are outside the measured loop.
- * Synthetic API-key profiles exercise the real prepared reader, without provider requests.
- * This is the catalog owner's warm read, not RPC/serialization or whole-Gateway throughput.
- */
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { mkdir, mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
@@ -64,7 +53,6 @@ const observer = new PerformanceObserver((list) => {
   }
 });
 try {
-  // Import after selecting isolated state; no operator configuration or account files are read.
   const { loadPluginManifest } = await import("../../src/plugins/manifest.js");
   const { createPluginMetadataSnapshotFixture } =
     await import("../../src/plugins/plugin-metadata.test-support.js");
