@@ -68,6 +68,7 @@ let chatEditToolResult: string | undefined;
 const suite = createControlUiE2eSuite({
   name: "Human automation ownership through the real Gateway",
   startServerBeforeBrowser: true,
+  trackBrowserContexts: true,
   async startServer() {
     const provider = await reserveTestPortListener({
       offsets: [0],
@@ -754,6 +755,9 @@ suite.define(() => {
         "legacy-agent-edit",
         "Agent-edited legacy job executed after " + operation + ".",
       );
+    }
+    for (const page of pages) {
+      await suite.closeBrowserContext(page.context());
     }
     // Read the private execution envelope only after this disposable Gateway
     // stops; public cron.get intentionally omits these authority fields.
