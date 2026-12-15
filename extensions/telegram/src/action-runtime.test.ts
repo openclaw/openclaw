@@ -3,6 +3,7 @@ import type { Message } from "grammy/types";
 import type { ChannelMessageActionContext } from "openclaw/plugin-sdk/channel-contract";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
+import { createTestPluginApi } from "openclaw/plugin-sdk/plugin-test-api";
 import {
   createTestRegistry,
   getActivePluginRegistry,
@@ -14,12 +15,14 @@ import { captureEnv } from "openclaw/plugin-sdk/test-env";
 import { awaitGateBeforeSettlement, withinTest } from "openclaw/plugin-sdk/test-fixtures";
 import { createOpenClawTestState, type OpenClawTestState } from "openclaw/plugin-sdk/test-state";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { registerTelegramMiniApp } from "../miniapp-api.js";
 import { telegramPlugin } from "./channel.js";
 import {
   isTelegramMessageCacheSourceMessage,
   resolveTelegramMessageCacheScope,
 } from "./message-cache-persistence.js";
 import { createTelegramMessageCache } from "./message-cache.js";
+import { telegramMiniAppIssuer } from "./miniapp/launch-ticket.js";
 import { recordOutboundMessageForPromptContext } from "./outbound-message-context.js";
 import { setTelegramPluginStateRuntimeForTests } from "./runtime-state.test-support.js";
 import {
@@ -77,6 +80,7 @@ describe("Telegram registered action authority and input contracts", () => {
     setTelegramPluginStateRuntimeForTests();
   });
   afterEach(async () => {
+    telegramMiniAppIssuer.clearRuntime();
     clearTelegramRuntimeForTest();
     resetTelegramMessageCacheForTest();
     env.restore();
@@ -123,34 +127,59 @@ describe("Telegram registered action authority and input contracts", () => {
     });
   });
 
-  it("delivers a single preview photo with dimensions and view buttons to the original topic", async () => {
-    const attachments = [fixture.photoPath, path.join(fixture.mediaDir, "second.png")].map(
-      (media) => ({ type: "image", media }),
-    );
-    await withTelegramRegistry(async () => {
-      await invoke(
-        "send",
-        {
-          to: "123:topic:77",
-          message: "Case",
-          preview3d: { portalId: "p4321", dimensions: "80 × 45 × 20 mm", views: ["front"] },
-          attachments,
-        },
-        { mediaAccess: { localRoots: [fixture.mediaDir] } },
+  it.each([false, true])(
+    "keeps the topic and view controls on a preview (owner Mini App: %s)",
+    async (owner) => {
+      if (owner) {
+        cfg.gateway = { publicOrigin: "https://gateway.example" };
+        cfg.channels!.telegram!.allowFrom = ["123"];
+        registerTelegramMiniApp(createTestPluginApi({ config: cfg }));
+      }
+      const attachments = [fixture.photoPath, path.join(fixture.mediaDir, "second.png")].map(
+        (media) => ({ type: "image", media }),
       );
-    });
-    expect(requests.map(({ method }) => method)).toEqual(["sendPhoto"]);
-    const { fields } = requests[0]!;
-    expect(fields).toMatchObject({
-      chat_id: "123",
-      message_thread_id: "77",
-      caption: expect.stringContaining("80 × 45 × 20 mm"),
-    });
-    expect(fields.caption).toContain("Control UI");
-    expect(JSON.parse(String(fields.reply_markup))).toEqual({
-      inline_keyboard: [[{ text: "Front", callback_data: "oc3d~front" }]],
-    });
-  });
+      await withTelegramRegistry(async () => {
+        await invoke(
+          "send",
+          {
+            to: "123:topic:77",
+            message: "Case",
+            preview3d: { portalId: "p4321", dimensions: "80 × 45 × 20 mm", views: ["front"] },
+            attachments,
+          },
+          { mediaAccess: { localRoots: [fixture.mediaDir] } },
+        );
+      });
+      expect(requests.map(({ method }) => method)).toEqual(["sendPhoto"]);
+      const { fields } = requests[0]!;
+      expect(fields).toMatchObject({
+        chat_id: "123",
+        message_thread_id: "77",
+        caption: expect.stringContaining("80 × 45 × 20 mm"),
+      });
+      const views = [{ text: "Front", callback_data: "oc3d~front" }];
+      const { inline_keyboard } = JSON.parse(String(fields.reply_markup));
+      if (!owner) {
+        expect(fields.caption).toContain("Control UI");
+        expect(inline_keyboard).toEqual([views]);
+        return;
+      }
+      expect(fields.caption).not.toMatch(/https:|launchTicket|openclaw_portal/);
+      expect(inline_keyboard).toEqual([
+        views,
+        [
+          {
+            text: "Open 3D",
+            web_app: {
+              url: expect.stringMatching(
+                /^https:\/\/gateway\.example\/__openclaw_tg_miniapp\/portal\?accountId=default#launchTicket=[\w-]+$/,
+              ),
+            },
+          },
+        ],
+      ]);
+    },
+  );
 
   it("sends a caption without inline controls when preview buttons are disabled", async () => {
     cfg.channels!.telegram!.capabilities = { inlineButtons: "off" };

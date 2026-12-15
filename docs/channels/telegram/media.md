@@ -37,7 +37,9 @@ Open the viewer with the `portal` tool, then pass its returned `id` as `preview3
 
 For a single render, omit `views` and use `media` instead of `attachments`. Use PNG or JPEG files accessible to the sending agent. Only the render is sent initially. When inline buttons and message edits are allowed, tap **Front**, **Side**, or **Top** to replace it in place. Each alternate view must fit within 1 MB and the configured media limit. The Gateway keeps at most eight sets of alternate views in memory. View buttons expire after 15 minutes. If they expire or the Gateway restarts, ask for a fresh preview.
 
-**Open 3D** opens the viewer in the [Control UI Mini App](/channels/telegram/mini-app) in eligible owner DMs. When a Mini App is unavailable, the preview uses an authorized Control UI link or tells you where to find the Portal. With buttons off, check the photo caption. The preview does not publish the model, request a link preview, or change account settings.
+In eligible owner DMs, **Open 3D** opens just the viewer in the [Telegram Mini App](/channels/telegram/mini-app#open-a-3d-preview). The Portal needs a separate HTTPS origin reachable from your device. If the button expires, request a new preview or send `/controlui portal <id>`.
+
+If the Mini App runtime is unavailable, owner DMs can receive a regular Control UI link instead. This link requires sign-in and can also appear in other DMs. With buttons off, check the photo caption. Groups receive no link. The preview does not publish the model, request a link preview, or change account settings.
 
 A photo caption cannot contain rich blocks or a widget. If [rich messages or widgets](/channels/telegram/rich-messages) are enabled, send a separate `<details>` block for longer specifications or use `show_widget` for a small diagram. Telegram widgets cannot fetch the model. Keep the interactive viewer in the Portal.
 

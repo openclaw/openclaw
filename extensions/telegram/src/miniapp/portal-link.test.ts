@@ -30,7 +30,7 @@ describe("Telegram Portal links", () => {
     expect(issue).not.toHaveBeenCalled();
     await expect(resolveTelegramPortalLink(params)).resolves.toEqual({
       webApp: true,
-      url: "https://gateway.example/__openclaw_tg_miniapp/?accountId=ops#launchTicket=fixture",
+      url: "https://gateway.example/__openclaw_tg_miniapp/portal?accountId=ops#launchTicket=fixture",
     });
     expect(issue).toHaveBeenCalledWith({
       accountId: params.accountId,

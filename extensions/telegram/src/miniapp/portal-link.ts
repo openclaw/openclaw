@@ -1,13 +1,10 @@
 import { normalizeAccountId } from "openclaw/plugin-sdk/account-id";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { resolveTelegramInlineButtonsScope } from "../inline-buttons.js";
+import { issueTelegramMiniAppUrl } from "./command.js";
 import { telegramMiniAppIssuer } from "./launch-ticket.js";
 import { isTelegramMiniAppOwner } from "./owner.js";
-import {
-  resolveTelegramMiniAppUrls,
-  telegramMiniAppLaunchUrl,
-  telegramPortalControlUiUrl,
-} from "./url.js";
+import { resolveTelegramMiniAppUrls, telegramPortalControlUiUrl } from "./url.js";
 
 export async function resolveTelegramPortalLink(params: {
   cfg: OpenClawConfig;
@@ -23,10 +20,6 @@ export async function resolveTelegramPortalLink(params: {
   ) {
     return undefined;
   }
-  const urls = await resolveTelegramMiniAppUrls({ cfg }).catch(() => undefined);
-  if (!urls) {
-    return undefined;
-  }
   const accountId = normalizeAccountId(params.accountId);
   const issue = telegramMiniAppIssuer.tryGetRuntime();
   const scope = resolveTelegramInlineButtonsScope({ cfg, accountId });
@@ -36,14 +29,11 @@ export async function resolveTelegramPortalLink(params: {
     scope !== "group" &&
     (await isTelegramMiniAppOwner({ cfg, accountId, userId }))
   ) {
-    return {
-      url: telegramMiniAppLaunchUrl(
-        urls.pageUrl,
-        accountId,
-        issue({ accountId, userId, portalId }),
-      ),
-      webApp: true,
-    };
+    const url = await issueTelegramMiniAppUrl({ cfg, issue, accountId, userId, portalId });
+    return url ? { url, webApp: true } : undefined;
   }
-  return { url: telegramPortalControlUiUrl(urls.controlUiUrl, portalId), webApp: false };
+  const urls = await resolveTelegramMiniAppUrls({ cfg }).catch(() => undefined);
+  return urls
+    ? { url: telegramPortalControlUiUrl(urls.controlUiUrl, portalId), webApp: false }
+    : undefined;
 }
