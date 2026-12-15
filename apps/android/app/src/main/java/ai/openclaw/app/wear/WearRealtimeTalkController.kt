@@ -486,13 +486,14 @@ internal class WearRealtimeTalkController(
       if (!isCurrent(owner, activeSessionId)) return
       val callId = obj["callId"].asStringOrNull() ?: return
       val name = obj["name"].asStringOrNull() ?: return
+      val forced = obj["forced"].asBooleanOrNull() == true
       realtimeAgentCoordinator.handleToolCall(
         callId = callId,
         name = name,
         args = obj["args"],
-        forced = obj["forced"].asBooleanOrNull() == true,
+        forced = forced,
       )
-      if (name == REALTIME_AGENT_CONSULT_TOOL) updateProgress(WearRealtimeTalkProgress::consultCalled)
+      if (name == REALTIME_AGENT_CONSULT_TOOL) updateProgress { it.consultCalled(callId, forced) }
     }
   }
 

@@ -20,22 +20,25 @@ internal data class WearRealtimeTalkProgress(
   val answeringConsults: Set<RealtimeAgentConsult> = emptySet(),
   val replyPending: Boolean = false,
   val questionPending: Boolean = false,
-  val consultsAwaitingQuestion: Int = 0,
+  val callIdsAwaitingQuestion: Set<String> = emptySet(),
 ) {
-  fun relayReady(): WearRealtimeTalkProgress = copy(questionPending = false, consultsAwaitingQuestion = 0)
+  fun relayReady(): WearRealtimeTalkProgress = copy(questionPending = false, callIdsAwaitingQuestion = emptySet())
 
   fun userTurnFinished(): WearRealtimeTalkProgress =
     when {
-      consultsAwaitingQuestion > 0 -> copy(consultsAwaitingQuestion = consultsAwaitingQuestion - 1)
+      callIdsAwaitingQuestion.isNotEmpty() -> copy(callIdsAwaitingQuestion = callIdsAwaitingQuestion - callIdsAwaitingQuestion.first())
       outputActive -> this
       else -> copy(questionPending = true)
     }
 
-  fun consultCalled(): WearRealtimeTalkProgress =
-    if (questionPending) {
-      copy(questionPending = false)
-    } else {
-      copy(consultsAwaitingQuestion = consultsAwaitingQuestion + 1)
+  fun consultCalled(
+    callId: String,
+    forced: Boolean,
+  ): WearRealtimeTalkProgress =
+    when {
+      questionPending -> copy(questionPending = false)
+      forced -> this
+      else -> copy(callIdsAwaitingQuestion = callIdsAwaitingQuestion + callId)
     }
 
   fun consultOpened(consult: RealtimeAgentConsult): WearRealtimeTalkProgress = copy(openConsults = openConsults + consult)
@@ -44,12 +47,14 @@ internal data class WearRealtimeTalkProgress(
 
   fun consultClosed(consult: RealtimeAgentConsult): WearRealtimeTalkProgress = withoutConsults(setOf(consult))
 
-  fun consultCancelled(callId: String): WearRealtimeTalkProgress = withoutConsults(openConsults.filterTo(mutableSetOf()) { it.callId == callId })
+  fun consultCancelled(callId: String): WearRealtimeTalkProgress =
+    withoutConsults(openConsults.filterTo(mutableSetOf()) { it.callId == callId })
+      .copy(callIdsAwaitingQuestion = callIdsAwaitingQuestion - callId)
 
   fun consultResultDelivered(callId: String): WearRealtimeTalkProgress {
     val delivered = answeringConsults.filterTo(mutableSetOf()) { it.callId == callId }
     if (delivered.isEmpty()) return this
-    return withoutConsults(delivered).copy(replyPending = true, consultsAwaitingQuestion = 0)
+    return withoutConsults(delivered).copy(replyPending = true, callIdsAwaitingQuestion = callIdsAwaitingQuestion - callId)
   }
 
   fun outputQueued(): WearRealtimeTalkProgress = copy(outputActive = true, replyPending = false, questionPending = false)
@@ -59,8 +64,8 @@ internal data class WearRealtimeTalkProgress(
   fun replyEnded(): WearRealtimeTalkProgress = copy(replyPending = false)
 
   fun outputCleared(turnCancelled: Boolean): WearRealtimeTalkProgress =
-    (if (turnCancelled) withoutConsults(openConsults) else this)
-      .copy(replyPending = false, questionPending = false, consultsAwaitingQuestion = 0)
+    (if (turnCancelled) withoutConsults(openConsults).copy(callIdsAwaitingQuestion = emptySet()) else this)
+      .copy(replyPending = false, questionPending = false)
 
   private fun withoutConsults(consults: Set<RealtimeAgentConsult>): WearRealtimeTalkProgress = copy(openConsults = openConsults - consults, answeringConsults = answeringConsults - consults)
 }

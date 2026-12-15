@@ -1663,6 +1663,47 @@ class WearRealtimeTalkControllerTest {
         agentRunEnds("run-2", "final", "Done", thinking)
         submitFails("call-2", listening)
       }
+      row("result delivered while another consult waits for its transcript") {
+        relay(USER_TURN, thinking)
+        relay(consultToolCall("call-1"), thinking)
+        relay(consultToolCall("call-2"), thinking)
+        agentRunEnds("run-1", "final", "Done", thinking)
+        relay(consultResult("call-1"), thinking)
+        submitReturns("call-1", thinking)
+        relay(relayAudio(), speaking)
+        playbackEnds(thinking)
+        relay(USER_TURN, thinking)
+        agentRunEnds("run-2", "error", null, thinking)
+        submitReturns("call-2", listening)
+      }
+      row("barge-in while a consult waits for its transcript") {
+        relay(consultToolCall("call-1"), thinking)
+        relay(relayAudio(), speaking)
+        relay(bargeIn, thinking)
+        relay(USER_TURN, thinking)
+        agentRunEnds("run-1", "error", null, thinking)
+        submitReturns("call-1", listening)
+      }
+      row("provider cancels a consult that waits for its transcript") {
+        relay(consultToolCall("call-1"), thinking)
+        relay(consultToolCall("call-2"), thinking)
+        relay(cancelled("call-1"), thinking)
+        relay(USER_TURN, thinking)
+        relay(cancelled("call-2"), listening)
+        relay(consultToolCall("call-3"), thinking)
+        relay(cancelled("call-3"), listening)
+        relay(USER_TURN, thinking)
+      }
+      row("consult the Gateway forced from a transcript heard during playback") {
+        relay(relayAudio(), speaking)
+        relay(USER_TURN, speaking)
+        relay(consultToolCall("call-1", forced = true), speaking)
+        submitReturns("call-1", speaking)
+        playbackEnds(thinking)
+        agentRunEnds("run-1", "error", null, thinking)
+        submitReturns("call-1", listening)
+        relay(USER_TURN, thinking)
+      }
       row("result submit ends while another consult or a question is waiting") {
         relay(USER_TURN, thinking)
         relay(consultToolCall("call-1"), thinking)
@@ -2156,7 +2197,8 @@ private const val TURN_CANCELLED_CLEAR =
 private fun consultToolCall(
   callId: String,
   relaySessionId: String = "relay-1",
-): String = """{"relaySessionId":"$relaySessionId","type":"toolCall","callId":"$callId","name":"openclaw_agent_consult"}"""
+  forced: Boolean = false,
+): String = """{"relaySessionId":"$relaySessionId","type":"toolCall","callId":"$callId","name":"openclaw_agent_consult","forced":$forced}"""
 
 private fun consultResult(
   callId: String,

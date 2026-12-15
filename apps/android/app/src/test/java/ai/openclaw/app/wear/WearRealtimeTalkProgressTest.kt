@@ -62,7 +62,7 @@ class WearRealtimeTalkProgressTest {
       assertEquals(
         "$row: bookkeeping that is not shown",
         expected,
-        deriveWatchStatus(progress.copy(answeringConsults = progress.openConsults, consultsAwaitingQuestion = 2)),
+        deriveWatchStatus(progress.copy(answeringConsults = progress.openConsults, callIdsAwaitingQuestion = setOf("call-1", "call-2"))),
       )
     }
   }
@@ -71,16 +71,16 @@ class WearRealtimeTalkProgressTest {
   fun `a question and its consult pair up in either order`() {
     val questionFirst = WearRealtimeTalkProgress().userTurnFinished()
     assertEquals(ActiveTalkState.Thinking, deriveWatchStatus(questionFirst))
-    assertEquals(WearRealtimeTalkProgress(), questionFirst.consultCalled())
+    assertEquals(WearRealtimeTalkProgress(), questionFirst.consultCalled("call-1", forced = false))
 
-    val consultFirst = WearRealtimeTalkProgress().consultCalled()
+    val consultFirst = WearRealtimeTalkProgress().consultCalled("call-1", forced = false)
     assertEquals(ActiveTalkState.Listening, deriveWatchStatus(consultFirst))
     assertEquals(WearRealtimeTalkProgress(), consultFirst.userTurnFinished())
   }
 
   @Test
   fun `a question after an already paired consult is a new question`() {
-    val paired = WearRealtimeTalkProgress().consultCalled().userTurnFinished()
+    val paired = WearRealtimeTalkProgress().consultCalled("call-1", forced = false).userTurnFinished()
 
     assertEquals(WearRealtimeTalkProgress(questionPending = true), paired.userTurnFinished())
   }
@@ -91,10 +91,25 @@ class WearRealtimeTalkProgressTest {
     val closed =
       WearRealtimeTalkProgress()
         .consultOpened(consult)
-        .consultCalled()
+        .consultCalled("call-1", forced = false)
         .consultClosed(consult)
 
-    assertEquals(ActiveTalkState.Listening, deriveWatchStatus(closed.userTurnFinished()))
+    assertEquals(WearRealtimeTalkProgress(), closed.userTurnFinished())
+  }
+
+  @Test
+  fun `a consult the Gateway forced from a transcript waits for no other transcript`() {
+    val questionFirst = WearRealtimeTalkProgress().userTurnFinished().consultCalled("call-1", forced = true)
+    assertEquals(WearRealtimeTalkProgress(), questionFirst)
+
+    val heardDuringOutput =
+      WearRealtimeTalkProgress()
+        .outputQueued()
+        .userTurnFinished()
+        .consultCalled("call-1", forced = true)
+        .outputDrained()
+    assertEquals(WearRealtimeTalkProgress(), heardDuringOutput)
+    assertEquals(WearRealtimeTalkProgress(questionPending = true), heardDuringOutput.userTurnFinished())
   }
 
   @Test
@@ -106,20 +121,66 @@ class WearRealtimeTalkProgressTest {
   }
 
   @Test
-  fun `the wait for a question ends with the relay turn it belongs to`() {
-    val waiting = WearRealtimeTalkProgress().consultCalled().consultCalled()
-    val consult = consult("call-1")
-    val delivered =
-      waiting
-        .consultOpened(consult)
-        .consultAnswerSubmitting(consult)
-        .consultResultDelivered("call-1")
+  fun `the wait for a transcript ends only for the call an event names`() {
+    val first = consult("call-1")
+    val second = consult("call-2")
+    val both = setOf("call-1", "call-2")
+    val waiting =
+      WearRealtimeTalkProgress()
+        .consultOpened(first)
+        .consultCalled("call-1", forced = false)
+        .consultOpened(second)
+        .consultCalled("call-2", forced = false)
 
-    assertEquals(0, waiting.relayReady().consultsAwaitingQuestion)
-    assertEquals(0, waiting.outputCleared(turnCancelled = false).consultsAwaitingQuestion)
-    assertEquals(0, waiting.outputCleared(turnCancelled = true).consultsAwaitingQuestion)
-    assertEquals(0, delivered.consultsAwaitingQuestion)
-    assertEquals(2, waiting.outputQueued().outputDrained().consultsAwaitingQuestion)
+    assertEquals(both, waiting.callIdsAwaitingQuestion)
+    assertEquals(setOf("call-2"), waiting.consultAnswerSubmitting(first).consultResultDelivered("call-1").callIdsAwaitingQuestion)
+    assertEquals(setOf("call-2"), waiting.consultCancelled("call-1").callIdsAwaitingQuestion)
+    assertEquals(setOf("call-1"), waiting.consultCancelled("call-2").callIdsAwaitingQuestion)
+    assertEquals(both, waiting.consultClosed(first).callIdsAwaitingQuestion)
+    assertEquals(both, waiting.outputCleared(turnCancelled = false).callIdsAwaitingQuestion)
+    assertEquals(both, waiting.outputQueued().outputDrained().callIdsAwaitingQuestion)
+    assertEquals(both, waiting.replyEnded().callIdsAwaitingQuestion)
+    assertEquals(emptySet<String>(), waiting.outputCleared(turnCancelled = true).callIdsAwaitingQuestion)
+    assertEquals(emptySet<String>(), waiting.relayReady().callIdsAwaitingQuestion)
+  }
+
+  @Test
+  fun `a final transcript goes to the call that has waited longest`() {
+    val first = consult("call-1")
+    val second = consult("call-2")
+    val oneHeard =
+      WearRealtimeTalkProgress()
+        .consultOpened(first)
+        .consultCalled("call-1", forced = false)
+        .consultOpened(second)
+        .consultCalled("call-2", forced = false)
+        .userTurnFinished()
+
+    assertEquals(setOf("call-2"), oneHeard.callIdsAwaitingQuestion)
+    assertEquals(setOf("call-2"), oneHeard.consultAnswerSubmitting(first).consultResultDelivered("call-1").callIdsAwaitingQuestion)
+    assertEquals(emptySet<String>(), oneHeard.userTurnFinished().callIdsAwaitingQuestion)
+    assertEquals(false, oneHeard.userTurnFinished().questionPending)
+  }
+
+  @Test
+  fun `a delivered result leaves the late transcript of another open consult expected`() {
+    val first = consult("call-1")
+    val second = consult("call-2")
+    val secondFailed =
+      WearRealtimeTalkProgress()
+        .userTurnFinished()
+        .consultOpened(first)
+        .consultCalled("call-1", forced = false)
+        .consultOpened(second)
+        .consultCalled("call-2", forced = false)
+        .consultAnswerSubmitting(first)
+        .consultResultDelivered("call-1")
+        .outputQueued()
+        .outputDrained()
+        .userTurnFinished()
+        .consultClosed(second)
+
+    assertEquals(WearRealtimeTalkProgress(), secondFailed)
   }
 
   @Test
