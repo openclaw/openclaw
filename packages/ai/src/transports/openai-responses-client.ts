@@ -21,7 +21,6 @@ import {
   claimOpenAIResponsesHttpContinuation,
   readOpenAIResponsesHttpContinuation,
   recoverResponsesHistory,
-  sanitizeWebSocketRequest,
   type ResponsesContinuationRequest,
 } from "./openai-responses-continuation.js";
 import {
@@ -571,7 +570,7 @@ function createResponsesTransportExecutor(config: {
             }
             closeWebSocketForFallback("setup_failure");
             if (!fullHistory) {
-              const restored = restoreRequest(sanitizeWebSocketRequest(params));
+              const restored = restoreRequest();
               fullHistory = restored?.request;
               baselineLength = restored?.baselineLength;
             }
@@ -629,7 +628,7 @@ function createResponsesTransportExecutor(config: {
               output,
               model,
               responsesOptions,
-              websocketMode && transport === "sse" ? sanitizeWebSocketRequest(admitted) : admitted,
+              admitted,
               terminal.output,
             );
           }

@@ -82,13 +82,6 @@ export type ResponsesContinuationStatus =
   | "no_previous_response"
   | "request_changed";
 
-export function sanitizeWebSocketRequest(
-  request: Record<string, unknown>,
-): ResponsesContinuationRequest {
-  const { stream: _stream, background: _background, ...websocketRequest } = request;
-  return websocketRequest as ResponsesContinuationRequest;
-}
-
 function requestWithoutInput(request: ResponsesContinuationRequest): ResponsesContinuationRequest {
   const {
     input: _input,

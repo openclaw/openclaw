@@ -523,9 +523,15 @@ describe("native OpenAI Responses WebSocket client integration", () => {
     });
   });
 
-  it.each(["setup", "handshake"])(
+  it.each(["setup", "handshake", "direct SSE"])(
     "keeps restored effort controls through %s failure, cooldown and reconnect",
     async (failure) => {
+      if (failure === "direct SSE") {
+        configureAiTransportHost({
+          ...initialHost,
+          plugin: { ...initialHost.plugin, resolveTransportTurnState: () => undefined },
+        });
+      }
       const selected = { ...model, id: "gpt-6-astra" };
       transport.responseBatches.push(
         reply("resp_first", "first answer"),
@@ -569,6 +575,7 @@ describe("native OpenAI Responses WebSocket client integration", () => {
       expect(transport.sdkRequests[0]).not.toHaveProperty("previous_response_id");
       messages.push(answer, user("fourth", 4));
       const cooldown = await run(history(...messages), {
+        transport: failure === "direct SSE" ? "sse" : "websocket-cached",
         model: selected,
         reasoningEffort: "medium",
       });

@@ -128,7 +128,13 @@ export function restoreResponsesReasoningState(
     input: previousInput,
   };
   if (responsesContinuationRequestFingerprint(previous) !== requestHash) {
-    return undefined;
+    if (request.stream !== undefined && request.stream !== true) {
+      return undefined;
+    }
+    const alternate = { ...previous, stream: request.stream === true ? undefined : true };
+    if (responsesContinuationRequestFingerprint(alternate) !== requestHash) {
+      return undefined;
+    }
   }
   const prepared = replayResponsesReasoningUpdates(previous, request, outputLength);
   if (
