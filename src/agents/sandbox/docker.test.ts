@@ -21,6 +21,7 @@ const { spawnState, freshSpawnState } = vi.hoisted(() => {
     podmanMachineExitCode: 0,
     podmanDnsAddress: "192.0.2.10",
     podmanDnsAdditionalAddress: undefined as string | undefined,
+    podmanSshHost: undefined as string | null | undefined,
     gatewayContainerized: false,
     podmanClientVersion: "podman version 5.0.0\n",
     podmanVersionExitCode: 0,
@@ -156,6 +157,14 @@ vi.mock("node:dns/promises", async (importOriginal) => ({
 vi.mock("../../infra/container-environment.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../infra/container-environment.js")>()),
   isContainerEnvironment: () => spawnState.gatewayContainerized,
+}));
+vi.mock("../../infra/ssh-config.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../infra/ssh-config.js")>()),
+  resolveSshConfig: vi.fn(async (target: { host: string }) =>
+    spawnState.podmanSshHost === null
+      ? null
+      : { host: spawnState.podmanSshHost ?? target.host, identityFiles: [] },
+  ),
 }));
 
 let docker: typeof import("./docker.js");
@@ -350,6 +359,24 @@ describe("resolvePodmanSandboxRuntimeInfo", () => {
       .catch((cause: unknown) => cause);
     expect(error).toMatchObject({ code: "INVALID_CONFIG" });
     expect(error).not.toBeInstanceOf(podmanRuntime.UnsupportedPodmanRemoteConnectionError);
+  });
+
+  it.each(["127.0.0.1", null])("keeps an SSH hostname override fail-closed (%s)", async (host) => {
+    spawnState.podmanSshHost = host;
+    spawnState.infoAvailable.podman = false;
+    await withEnvAsync(
+      {
+        CONTAINER_CONNECTION: "",
+        CONTAINER_HOST: "ssh://192.0.2.10/run/user/1000/podman/podman.sock",
+      },
+      async () => {
+        const error: unknown = await podmanRuntime
+          .resolvePodmanSandboxRuntimeInfo()
+          .catch((cause: unknown) => cause);
+        expect(error).toMatchObject({ code: "INVALID_CONFIG" });
+        expect(error).not.toBeInstanceOf(podmanRuntime.UnsupportedPodmanRemoteConnectionError);
+      },
+    );
   });
 
   it("does not identify mixed-address SSH aliases as a local Machine", async () => {

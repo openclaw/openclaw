@@ -13,6 +13,7 @@ import { racePromiseWithAbortSignal } from "../../infra/abort-signal.js";
 import { isContainerEnvironment } from "../../infra/container-environment.js";
 import { safeNetworkInterfaces } from "../../infra/network-interfaces.js";
 import { isPathInside } from "../../infra/path-guards.js";
+import { resolveSshConfig } from "../../infra/ssh-config.js";
 import { splitSandboxBindSpec } from "./bind-spec.js";
 import {
   execContainer,
@@ -176,7 +177,25 @@ async function isPodmanMachineConnection(params: {
   }
   const sameHost = await isSameHostPodmanEndpoint(hostname);
   if (sameHost !== true) {
-    return sameHost === false ? false : undefined;
+    if (sameHost !== false) {
+      return undefined;
+    }
+    if (uri.protocol === "ssh:") {
+      const ssh = await resolveSshConfig(
+        {
+          host: hostname,
+          user: uri.username ? decodeURIComponent(uri.username) : undefined,
+          port: Number(uri.port || 22),
+        },
+        {
+          identity: params.identity,
+          explicitPort: Boolean(uri.port),
+          timeoutMs: SANDBOX_ENGINE_PROBE_TIMEOUT_MS,
+        },
+      );
+      return ssh?.host && (await isSameHostPodmanEndpoint(ssh.host)) === false ? false : undefined;
+    }
+    return false;
   }
   const machineHost =
     parseHostForAddressChecks(hostname)?.isLocalhost || isLoopbackIpAddress(hostname);
