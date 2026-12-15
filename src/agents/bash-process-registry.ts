@@ -81,6 +81,7 @@ export interface ProcessSession {
   exitWakeAfterYield?: true;
   resumesYieldedRun?: boolean;
   yieldWaiterRunId?: string;
+  yieldWakeListeners?: Set<(adopted: boolean) => void>;
   runWaitsForExit?: true;
   notifyOnExit?: boolean;
   notifyOnExitEmptySuccess?: boolean;
@@ -151,7 +152,7 @@ export function createProcessSession(
 
 const pollWaiters = new WeakMap<ProcessSession, Set<() => void>>();
 const runningSessions = new Map<string, ProcessSession>();
-const yieldWaiters = new Map<string, Set<ProcessSession>>();
+const yieldWaiters = new Map<string, Map<ProcessSession, string | undefined>>();
 const pendingYieldWakes = new WeakSet<ProcessSession>();
 const finishedSessions = new Map<string, ProcessSession & { endedAt: number; expiresAt: number }>();
 let processSessionStartOrders = new WeakMap<object, number>();
@@ -267,7 +268,34 @@ function queueProcessChange(session: ProcessSession) {
   );
 }
 
+export function waitForExecYieldWake(runId: string, sessionKey: string) {
+  const sessions = yieldWaiters.get(runId);
+  if (!sessions || !Array.from(sessions.values()).every((target) => target === sessionKey)) {
+    return undefined;
+  }
+  const wake = createDeferredCore<boolean>();
+  let pending = sessions.size;
+  const settled = (adopted: boolean) => {
+    if (adopted || --pending === 0) {
+      wake.resolve(adopted);
+    }
+  };
+  for (const session of sessions.keys()) {
+    session.yieldWakeListeners ??= new Set();
+    session.yieldWakeListeners.add(settled);
+  }
+  return wake.promise;
+}
+
 function releaseYieldWaiter(session: ProcessSession) {
+  detachYieldWaiter(session);
+  if (session.yieldWakeListeners) {
+    notifyListeners(session.yieldWakeListeners, adoptedExitNotices.has(session));
+    delete session.yieldWakeListeners;
+  }
+}
+
+function detachYieldWaiter(session: ProcessSession) {
   const runId = session.yieldWaiterRunId;
   if (!runId) {
     return;
@@ -281,10 +309,10 @@ function releaseYieldWaiter(session: ProcessSession) {
 }
 
 export function markProcessAwaitedByYield(session: ProcessSession, runId?: string) {
-  releaseYieldWaiter(session);
+  detachYieldWaiter(session);
   if (runId) {
-    const waiters = yieldWaiters.get(runId) ?? new Set<ProcessSession>();
-    waiters.add(session);
+    const waiters = yieldWaiters.get(runId) ?? new Map<ProcessSession, string | undefined>();
+    waiters.set(session, session.notifySessionTarget?.sessionKey);
     yieldWaiters.set(runId, waiters);
     session.yieldWaiterRunId = runId;
   }
@@ -298,7 +326,7 @@ export function markProcessAwaitedByYield(session: ProcessSession, runId?: strin
 
 export function retireExecYieldWake(runId: string, sessionKey: string, agentId?: string) {
   const writes: Promise<void>[] = [];
-  for (const session of yieldWaiters.get(runId) ?? []) {
+  for (const session of yieldWaiters.get(runId)?.keys() ?? []) {
     if (!matchesProcessOwner(session, { agentId, sessionKey })) {
       continue;
     }

@@ -663,10 +663,9 @@ extension OpenClawChatView {
         .frame(maxHeight: .infinity, alignment: .top)
         .layoutPriority(1)
         .modifier(ChatTranscriptRoom.Reader())
-        .simultaneousGesture(
-            TapGesture().onEnded {
-                self.dismissKeyboardIfNeeded()
-            })
+        #if os(iOS)
+        .gesture(ChatTranscriptDismissTap())
+        #endif
         .onChange(of: self.viewModel.isLoading, initial: !self.loadsOnAppear) { _, isLoading in
             guard !isLoading, !self.hasPerformedInitialScroll else { return }
             self.restoreInitialScrollPosition()

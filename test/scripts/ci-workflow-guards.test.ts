@@ -7182,6 +7182,104 @@ printf '%s\n' "\${CURL_SUCCESS_IP:-203.0.113.7}"
     expect(run).not.toContain("--skip-check");
   });
 
+  it.each([
+    { selected: true, matching: true, cached: false, failure: "", full: true },
+    { selected: false, matching: true, cached: false, failure: "", full: false },
+    { selected: true, matching: false, cached: false, failure: "", full: false },
+    { selected: true, matching: true, cached: true, failure: "", full: false },
+    { selected: true, matching: true, cached: false, failure: "build", full: true },
+    { selected: true, matching: true, cached: false, failure: "exports", full: true },
+  ])("compiles public package declarations once for %j", (fixture) => {
+    const steps = readCiWorkflow().jobs["build-artifacts"].steps;
+    const build = requiredWorkflowStep(steps, "Build dist");
+    const pack = requiredWorkflowStep(steps, "Package published-driver candidate");
+    const root = tempDirs.make("openclaw-public-package-build-");
+    const bin = path.join(root, "bin");
+    const commands = path.join(root, "commands");
+    const output = path.join(root, "output");
+    mkdirSync(bin);
+    writeFileSync(commands, "");
+    writeFileSync(output, "");
+    writeExecutable(path.join(bin, "pnpm"), [
+      "#!/bin/bash",
+      'printf "pnpm:%s:%s\\n" "$*" "${OPENCLAW_RUN_NODE_SKIP_DTS_BUILD:-}" >> "$COMMANDS"',
+      '[[ "$FAILURE" != build ]] || exit 42',
+    ]);
+    writeExecutable(path.join(bin, "node"), [
+      "#!/bin/bash",
+      'printf "node:%s\\n" "$*" >> "$COMMANDS"',
+      '[[ "$FAILURE" != exports || "$*" != *check-plugin-sdk-exports* ]] || exit 42',
+    ]);
+    writeExecutable(path.join(bin, "sha256sum"), ["#!/bin/bash", 'shasum -a 256 "$@"']);
+    const context = {
+      sha: "candidate",
+      preflightOutputs: {
+        run_published_driver_update: String(fixture.selected),
+        checkout_revision: fixture.matching ? "candidate" : "other",
+      },
+    };
+    const env = {
+      ...process.env,
+      PATH: `${bin}${path.delimiter}${process.env.PATH}`,
+      COMMANDS: commands,
+      GITHUB_OUTPUT: output,
+      FAILURE: fixture.failure,
+      OPENCLAW_RUN_NODE_SKIP_DTS_BUILD: "1",
+      ...Object.fromEntries(
+        Object.entries(build.env ?? {}).map(([key, value]) => [
+          key,
+          String(
+            typeof value === "string" && value.startsWith("${{")
+              ? evaluateWorkflowExpression(value, context)
+              : value,
+          ),
+        ]),
+      ),
+    };
+    if (!fixture.cached) {
+      const result = runWorkflowShellScript(expectDefined(build.run, "build command"), {
+        cwd: root,
+        env,
+      });
+      expect(result.status, result.stderr).toBe(fixture.failure ? 42 : 0);
+    }
+    const built = readWorkflowOutputs(output);
+    expect(built["public-declarations"]).toBe(
+      fixture.full && !fixture.failure ? "true" : undefined,
+    );
+    if (fixture.selected && fixture.matching && !fixture.failure) {
+      const packageDir = path.join(root, ".artifacts", "published-driver-package");
+      mkdirSync(packageDir, { recursive: true });
+      writeFileSync(path.join(packageDir, "openclaw-candidate.tgz"), "fixture");
+      const result = runWorkflowShellScript(expectDefined(pack.run, "package command"), {
+        cwd: root,
+        env: {
+          ...env,
+          ...Object.fromEntries(
+            Object.entries(pack.env ?? {}).map(([key, value]) => [
+              key,
+              String(
+                evaluateWorkflowExpression(value, {
+                  ...context,
+                  steps: { dist_build: { outputs: built } },
+                }) ?? "",
+              ),
+            ]),
+          ),
+        },
+      });
+      expect(result.status, result.stderr).toBe(0);
+    }
+    const calls = readFileSync(commands, "utf8");
+    if (!fixture.cached) {
+      expect(calls).toContain(fixture.full ? "pnpm:build:0\n" : "pnpm:build:ci-artifacts:1\n");
+    }
+    expect(calls.includes("check-plugin-sdk-exports")).toBe(
+      fixture.full && fixture.failure !== "build",
+    );
+    expect(calls.includes("write-unified-entry-dts")).toBe(fixture.cached);
+  });
+
   it("uses candidate-owned script interfaces for frozen target CI", () => {
     const workflow = readCiWorkflow();
     const buildChecks = workflow.jobs["build-artifacts"].steps.find(
