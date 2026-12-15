@@ -116,7 +116,7 @@ d.update(xcode=version[0].removeprefix('Xcode '), xcodeBuild=version[1].removepr
          runtimeIdentifier=os.environ['CONTROL_RUNTIME'],deviceType=os.environ['CONTROL_DEVICE'],
          architecture=platform.machine(),appSourceSha256=hashlib.sha256((w/'App.swift').read_bytes()).hexdigest())
 p.write_text(json.dumps(d))
-assert d['xcode']=='27.2' and d['xcodeBuild']=='27B52','control Xcode mismatch'
+assert d['xcode']=='27.1' and d['xcodeBuild']=='27A9275','control Xcode mismatch'
 runtime=next((r for r in json.loads((w/'runtimes.json').read_text())['runtimes'] if r['identifier']==d['runtimeIdentifier'] and r.get('isAvailable') is True),None)
 assert runtime is not None, 'control runtime unavailable'
 version=tuple(int(part) for part in runtime.get('version','').split('.'))
