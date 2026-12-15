@@ -449,11 +449,13 @@ export function createAcpAgentHarness(params: {
         const authRequired = isAuthRequiredError(error);
         return {
           entries: [],
-          outcomes: providers.map((provider) => ({
-            provider,
-            status: authRequired ? ("auth-rejected" as const) : ("unavailable" as const),
-            rejectionScope: "catalog" as const,
-          })),
+          outcomes: [
+            {
+              provider: id,
+              status: authRequired ? ("auth-rejected" as const) : ("unavailable" as const),
+              rejectionScope: "catalog" as const,
+            },
+          ],
         };
       }
     },
