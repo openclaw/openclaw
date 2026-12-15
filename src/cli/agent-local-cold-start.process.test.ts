@@ -3,6 +3,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { afterEach, expect, it } from "vitest";
+import { summarizeGatewayModuleLoads } from "../../scripts/lib/gateway-startup-module-counts.mjs";
 import {
   createOpenAiResponsesModelConfig,
   startOpenAiResponsesModelServer,
@@ -49,7 +50,7 @@ if (ledger && !globalThis[marker]) {
           seen.add(url);
           const source = result.source;
           const bytes = typeof source === "string" ? Buffer.byteLength(source) : (source?.byteLength ?? 0);
-          record("main-module " + bytes);
+          record("main-module " + bytes + " " + JSON.stringify({ url }));
         }
         return result;
       },
@@ -146,8 +147,9 @@ it.skipIf(process.platform === "win32")(
         mainModules: 0,
         mainKiB: 0,
       };
+      const moduleLoads: string[] = [];
       for (const line of (await fs.readFile(ledger, "utf8")).trim().split("\n")) {
-        const [at, kind, bytes] = line.split(" ");
+        const [at, kind, bytes, ...moduleRecord] = line.split(" ");
         if (Number(at) > firstRequestAt!) {
           continue;
         }
@@ -160,10 +162,14 @@ it.skipIf(process.platform === "win32")(
         } else if (kind === "main-module") {
           counts.mainModules++;
           counts.mainKiB += Number(bytes) / 1024;
+          moduleLoads.push(moduleRecord.join(" "));
         }
       }
       counts.mainKiB = Math.round(counts.mainKiB);
-      const report = JSON.stringify(counts);
+      const report = JSON.stringify({
+        ...counts,
+        moduleGroups: summarizeGatewayModuleLoads(moduleLoads.join("\n")).groups,
+      });
       expect(counts.nodeProcesses, report).toBeLessThanOrEqual(COLD_START_BUDGET.nodeProcesses);
       expect(counts.nodeSpawns, report).toBeLessThanOrEqual(COLD_START_BUDGET.nodeSpawns);
       expect(counts.workerThreads, report).toBeLessThanOrEqual(COLD_START_BUDGET.workerThreads);
