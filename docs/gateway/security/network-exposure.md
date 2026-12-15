@@ -224,6 +224,9 @@ The Control UI generates device identity with pure-JS Ed25519, so pairing works 
     - `hooks.gmail.allowUnsafeExternalContent=true`
     - `hooks.mappings[<index>].allowUnsafeExternalContent=true`
     - `tools.exec.applyPatch.workspaceOnly=false`
+    - `browser.ssrfPolicy.dangerouslyAllowPrivateNetwork=true`
+    - `tools.web.fetch.ssrfPolicy.dangerouslyAllowPrivateNetwork=true`
+    - `cron.webhookSsrfPolicy.dangerouslyAllowPrivateNetwork=true`
     - `plugins.entries.acpx.config.permissionMode=approve-all`
 
   </Accordion>
@@ -246,6 +249,8 @@ The Control UI generates device identity with pure-JS Ed25519, so pairing works 
     - `channels.zalouser.dangerouslyAllowNameMatching` (plugin channel)
 
     Network exposure:
+    - `tools.web.fetch.ssrfPolicy.dangerouslyAllowPrivateNetwork`
+    - `cron.webhookSsrfPolicy.dangerouslyAllowPrivateNetwork`
     - `channels.telegram.network.dangerouslyAllowPrivateNetwork` (also per account)
 
     Sandbox Docker (defaults + per-agent):

@@ -71,6 +71,39 @@ describe("security audit gateway exposure findings", () => {
     );
   });
 
+  it.each([undefined, false, true])(
+    "reports only enabled private-network overrides (%s)",
+    async (enabled) => {
+      const report = await runSecurityAuditCore({
+        config: {
+          browser: { ssrfPolicy: { dangerouslyAllowPrivateNetwork: enabled } },
+          tools: { web: { fetch: { ssrfPolicy: { dangerouslyAllowPrivateNetwork: enabled } } } },
+          cron: { webhookSsrfPolicy: { dangerouslyAllowPrivateNetwork: enabled } },
+        },
+        env: {},
+        includeFilesystem: false,
+        plugins: [],
+      });
+      const flags = report.findings.filter(
+        ({ checkId }) => checkId === "config.insecure_or_dangerous_flags",
+      );
+      expect(flags).toEqual(
+        enabled === true
+          ? [
+              "browser.ssrfPolicy.dangerouslyAllowPrivateNetwork=true",
+              "tools.web.fetch.ssrfPolicy.dangerouslyAllowPrivateNetwork=true",
+              "cron.webhookSsrfPolicy.dangerouslyAllowPrivateNetwork=true",
+            ].map((flag) =>
+              expect.objectContaining({
+                severity: "warn",
+                detail: expect.stringContaining(flag),
+              }),
+            )
+          : [],
+      );
+    },
+  );
+
   it("warns when the MCP Apps bridge is enabled", () => {
     const cfg: OpenClawConfig = { mcp: { apps: { enabled: true } } };
     expect(audit(cfg)).toContainEqual(
