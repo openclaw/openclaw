@@ -8,6 +8,8 @@ export type ChannelHistoryEdit = HistoryPart & {
   messageId: string;
 };
 
+type EditTarget = Pick<ChannelHistoryEdit, "scope" | "senderId" | "messageId">;
+
 export function createChannelHistoryEdits(historyMap: Map<string, HistoryEntry[]>) {
   const owner = Symbol("channel-history");
   const sources = new WeakMap<
@@ -29,13 +31,22 @@ export function createChannelHistoryEdits(historyMap: Map<string, HistoryEntry[]
     }
   }
 
-  function apply(entry: HistoryEntry, edit: ChannelHistoryEdit) {
+  function match(entry: HistoryEntry, target: EditTarget) {
     const source = sources.get(entry);
-    if (!source || source.scope !== edit.scope || source.senderId !== edit.senderId) {
+    if (!source || source.scope !== target.scope || source.senderId !== target.senderId) {
       return;
     }
-    const part = source.parts.find((item) => item.messageId === edit.messageId);
-    if (!part || (part.editedAt && (edit.editedAt ?? 0) <= part.editedAt)) {
+    const part = source.parts.find((item) => item.messageId === target.messageId);
+    return part && { source, part };
+  }
+
+  function apply(entry: HistoryEntry, edit: ChannelHistoryEdit) {
+    const found = match(entry, edit);
+    if (!found) {
+      return;
+    }
+    const { source, part } = found;
+    if (part.editedAt && (edit.editedAt ?? 0) <= part.editedAt) {
       return;
     }
     part.body = edit.body;
@@ -70,13 +81,23 @@ export function createChannelHistoryEdits(historyMap: Map<string, HistoryEntry[]
       }
       return entry;
     },
+    hasTarget(target: EditTarget) {
+      for (const key of new Set([...historyMap.keys(), ...windows.keys()])) {
+        for (const row of editableRows(key)) {
+          if (match(row, target)) {
+            return true;
+          }
+        }
+      }
+      return false;
+    },
     edit(edit: ChannelHistoryEdit) {
       for (const row of editableRows(edit.historyKey)) {
         apply(row, edit);
       }
     },
-    hasMessage(window: string | readonly HistoryEntry[], messageId: string) {
-      for (const row of typeof window === "string" ? editableRows(window) : window) {
+    hasMessage(key: string, messageId: string) {
+      for (const row of editableRows(key)) {
         if (sources.get(row)?.parts.some((part) => part.messageId === messageId)) {
           return true;
         }

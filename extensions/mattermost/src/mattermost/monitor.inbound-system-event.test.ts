@@ -727,20 +727,15 @@ describe("mattermost inbound user posts", () => {
     expect(ctx).toMatchObject({ GroupSubject: "town-square", ConversationRoutePeerId: "chan-1" });
   });
 
-  it("retries an edit when the original fails during sender lookup", async () => {
+  it("retries an edit when the original fails during channel lookup", async () => {
     const lookup = Promise.withResolvers<typeof publicChannel>();
-    const failure = new Error("sender temporarily unavailable");
-    mockState.resolveUserInfo.mockRejectedValueOnce(failure);
-    mockState.resolveChannelInfo.mockReturnValueOnce(lookup.promise);
+    const failure = new Error("Mattermost API 503");
+    mockState.resolveChannelInfo.mockReturnValueOnce(lookup.promise).mockRejectedValueOnce(failure);
     installRuntime(testConfig, undefined, { inboundDebounceMs: 1000, createInboundDebouncer });
     const provider = await openMonitor();
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     try {
-      await emitMattermostChannelPost(provider.socket, {
-        id: "note",
-        message: "Sunday",
-        senderName: "",
-      });
+      await emitMattermostChannelPost(provider.socket, { id: "note", message: "Sunday" });
       const edit = mattermostPostEvent({ id: "note", message: "Monday" });
       await provider.socket.emitMessage({ ...edit, event: "post_edited" });
       const received = mockState.receiveMattermostEvent.mock.results.at(-1)?.value;

@@ -1,7 +1,6 @@
 import { fanInChannelIngressLifecycles } from "openclaw/plugin-sdk/channel-ingress-runtime";
 import { toErrorObject } from "openclaw/plugin-sdk/error-runtime";
 import { isLoopbackHost } from "openclaw/plugin-sdk/gateway-runtime";
-import type { ChannelHistoryEdit } from "openclaw/plugin-sdk/reply-reference";
 import { createRuntimeConfigReader } from "openclaw/plugin-sdk/runtime-config-snapshot";
 import {
   normalizeOptionalString,
@@ -29,7 +28,11 @@ import {
 } from "./monitor-ingress.js";
 import { registerMattermostInteractions } from "./monitor-interactions.js";
 import { createMattermostModelPickerInteractionHandler } from "./monitor-model-picker.js";
-import { createMattermostPostHandler, mattermostHistoryLimit } from "./monitor-posts.js";
+import {
+  createMattermostPostHandler,
+  mattermostHistoryLimit,
+  type MattermostHistoryEdit,
+} from "./monitor-posts.js";
 import { createMattermostReactionHandler } from "./monitor-reactions.js";
 import { createMattermostMonitorResources } from "./monitor-resources.js";
 import { registerMattermostMonitorSlashCommands } from "./monitor-slash.js";
@@ -221,7 +224,7 @@ export async function monitorMattermostProvider(opts: MonitorMattermostOpts = {}
     separateRoot?: boolean;
     admission?: Promise<void>;
     failure?: Error;
-    historyEdits?: Array<{ edit: ChannelHistoryEdit; lifecycle?: MattermostIngressLifecycle }>;
+    historyEdits?: Array<{ edit: MattermostHistoryEdit; lifecycle?: MattermostIngressLifecycle }>;
   };
   const separateRoots =
     mattermostHistoryLimit(monitor) > 0 &&

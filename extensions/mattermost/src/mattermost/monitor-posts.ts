@@ -59,12 +59,14 @@ export function mattermostHistoryLimit({ account, cfg }: MattermostMonitorContex
   );
 }
 
+export type MattermostHistoryEdit = ChannelHistoryEdit & { historyOnly: boolean };
+
 export function createMattermostPostHandler(
   monitor: MattermostMonitorContext,
   prepareEdit?: (
     post: MattermostIngressPost,
     lifecycle?: MattermostIngressLifecycle,
-  ) => ((edit: ChannelHistoryEdit) => Promise<boolean>) | undefined,
+  ) => ((edit: MattermostHistoryEdit) => Promise<boolean>) | undefined,
 ) {
   const { account, botUserId, botUsername, cfg, core, groupPolicy, pairing, resources } = monitor;
   const groups = resolveChannelGroups(cfg, "mattermost", account.accountId);
@@ -93,7 +95,7 @@ export function createMattermostPostHandler(
     turnAdoptionLifecycle?: MattermostIngressLifecycle,
     batch?: {
       posts?: MattermostIngressPost[];
-      edits: ChannelHistoryEdit[];
+      edits: MattermostHistoryEdit[];
     },
   ): Promise<{ kind: "deferred" } | void> => {
     const channelId = post.channel_id ?? payload.data?.channel_id ?? payload.broadcast?.channel_id;
@@ -121,6 +123,13 @@ export function createMattermostPostHandler(
       return;
     }
     const attachEdit = isEdit ? prepareEdit?.(post, turnAdoptionLifecycle) : undefined;
+    if (
+      isEdit &&
+      !attachEdit &&
+      !edits.hasTarget({ scope: channelId, senderId, messageId: post.id })
+    ) {
+      return;
+    }
     const eventPlan = await buildMattermostEventPlan(monitor, {
       channelId,
       senderId,
@@ -188,6 +197,7 @@ export function createMattermostPostHandler(
         return;
       }
       const edit = {
+        historyOnly: access.ingress.decision !== "allow",
         historyKey: thread.sessionKey,
         senderId,
         scope: channelId,
@@ -218,7 +228,7 @@ export function createMattermostPostHandler(
       sessionKey,
     });
     const historyKey = kind === "direct" && !effectiveReplyToId ? null : sessionKey;
-    const prepareHistory = () => {
+    const prepareHistory = (corrections = batch?.edits) => {
       const trimmed = pendingBody.trim();
       const entry = {
         sender: senderName,
@@ -237,7 +247,7 @@ export function createMattermostPostHandler(
           editedAt: typeof item.edit_at === "number" ? item.edit_at : undefined,
         })),
         entry,
-        edits: batch?.edits,
+        edits: corrections,
       });
     };
     const recordPendingHistory = () => {
@@ -480,7 +490,8 @@ export function createMattermostPostHandler(
     }
 
     const mediaList = await resolveMattermostMedia(fileIds);
-    const modelText = batch?.edits.length ? prepareHistory().body : rawText;
+    const requestEdits = batch?.edits.filter((edit) => !edit.historyOnly);
+    const modelText = requestEdits?.length ? prepareHistory(requestEdits).body : rawText;
     const bodySource = oncharTriggered
       ? stripOncharPrefix(modelText, oncharPrefixes).stripped
       : modelText;

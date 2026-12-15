@@ -434,7 +434,7 @@ export function createMSTeamsMessageHandler(deps: MSTeamsMessageHandlerDeps) {
       threadRootId,
       hasLocalMessage: (id) =>
         params.batch?.some((item) => item.context.activity.id === id) ||
-        edits.hasMessage(conversationHistories.get(facts.historyKey) ?? [], id),
+        edits.hasMessage(facts.historyKey, id),
       resolveTeamAadGroupId,
       context,
       tokenProvider,

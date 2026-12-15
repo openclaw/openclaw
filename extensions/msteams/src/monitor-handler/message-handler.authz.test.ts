@@ -807,6 +807,7 @@ describe("msteams message authorization and supplemental context", () => {
           {
             resolveStorePath: () => path.join(stateDir, "sessions.json"),
             resolveInboundDebounceMs: () => 1000,
+            runPrepared: history ? runPreparedInboundReply : undefined,
             createInboundDebouncer: clock.createDebouncer,
           },
         );

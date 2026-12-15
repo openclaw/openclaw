@@ -58,7 +58,6 @@ export function registerMattermostIngressDebounceTests(harness: {
     dispatchInboundMessage: Mock;
     sendMessageMattermost: Mock;
     resolveChannelInfo: Mock;
-    resolveUserInfo: Mock;
     receiveMattermostEvent: (raw: string) => Promise<void>;
     waitForIngressIdle: () => Promise<void>;
   };
@@ -275,7 +274,7 @@ export function registerMattermostIngressDebounceTests(harness: {
       await using f = fixture(signal, 1000, false, true);
       Object.assign(f.config.channels!.mattermost!, { chatmode: "oncall", requireMention: true });
       let provider = await f.start();
-      await f.post(provider, { id: "z-note", message: "Sunday", senderName: "" });
+      await f.post(provider, { id: "z-note", message: "Sunday" });
       if (scenario === "failure") {
         await vi.advanceTimersByTimeAsync(200);
       }
@@ -285,7 +284,7 @@ export function registerMattermostIngressDebounceTests(harness: {
         await f.expectQueue([editId, "z-note"]);
         provider = await f.start();
       } else {
-        mockState.resolveUserInfo.mockRejectedValueOnce(new Error("temporary sender lookup"));
+        mockState.resolveChannelInfo.mockRejectedValueOnce(new Error("Mattermost API 503"));
         const released = observeChannelIngressQueueWrite(f.queue, "release", editId);
         await vi.advanceTimersByTimeAsync(800);
         expect(await f.join(released)).toBe(true);
@@ -307,7 +306,6 @@ export function registerMattermostIngressDebounceTests(harness: {
       await f.post(provider, { id: "question", message: "@openclaw Which day?" });
       await f.flush("question");
       expect(f.bodies()).toEqual(["Which day?"]);
-      expect(contexts()[0].InboundHistory).toEqual([expect.objectContaining({ body: "Monday" })]);
       const { ctx, replyOptions } = mockState.dispatchInboundMessage.mock
         .calls[0]![0] as InboundDispatchParams;
       const until = new AbortController();
@@ -325,9 +323,15 @@ export function registerMattermostIngressDebounceTests(harness: {
 
   it("durable deferred edit preserves one addressed Mattermost batch", async ({ signal }) => {
     await using f = fixture(signal, 1000, false, true);
+    Object.assign(f.config.channels!.mattermost!, {
+      groupPolicy: "allowlist",
+      groupAllowFrom: ["alice"],
+      dangerouslyAllowNameMatching: true,
+    });
     const provider = await f.start();
     await f.post(provider, { id: "first", message: "first" });
     await f.edit({ id: "first", message: "/reset" });
+    await f.edit({ id: "first", message: "history only", senderName: "mallory" });
     await f.post(provider, { id: "second", message: "second" });
     expect(f.bodies()).toEqual([]);
     await f.flush("second");
@@ -348,11 +352,12 @@ export function registerMattermostIngressDebounceTests(harness: {
         historyLimit: test.limit,
         replyToModeByChatType: { [test.kind]: test.mode },
       });
-      mockState.resolveChannelInfo.mockResolvedValue({
-        id: "chan-1",
-        type: test.kind === "direct" ? "D" : "O",
-      });
       const provider = await f.start();
+      mockState.resolveChannelInfo.mockRejectedValue(new Error("Mattermost API 503"));
+      await f.edit({ id: "consumed", message: "ignored" });
+      await f.expectQueue();
+      const type = test.kind === "direct" ? "D" : "O";
+      mockState.resolveChannelInfo.mockResolvedValue({ id: "chan-1", type });
       await f.post(provider, { id: "first-root", message: "first" });
       expect(mockState.resolveChannelInfo).not.toHaveBeenCalled();
       await f.post(provider, { id: "second-root", message: "second" });
