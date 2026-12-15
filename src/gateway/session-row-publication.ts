@@ -2,15 +2,27 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { emitTrustedDiagnosticEvent } from "../infra/diagnostic-events.js";
 import { SessionListViewCache, sessionRowFactEncodingBytes } from "./session-list-view-cache.js";
 import type * as records from "./session-row-projection-record.js";
-import type { SessionRowProjection } from "./session-row-projection.js";
+import type { createSessionRowProjectionRevisions } from "./session-row-projection-revisions.js";
 import { sessionRowEncodingBytes } from "./session-row-serialization.js";
 import type { SessionSharingTarget } from "./session-sharing-policy.js";
+import type { SessionListRowContext } from "./session-utils-contracts.js";
 import type { GatewaySessionRow } from "./session-utils.types.js";
 
 export type SessionRowView = {
   facts: readonly unknown[];
   row: Readonly<GatewaySessionRow>;
   modelRows?: Readonly<GatewaySessionRow>[];
+};
+
+type PublicationProjection = Pick<
+  ReturnType<typeof createSessionRowProjectionRevisions>,
+  "onSelectionChange" | "onFactsChange"
+> & {
+  readonly state: {
+    revision: object;
+    cfg: OpenClawConfig;
+    rowContext: SessionListRowContext;
+  };
 };
 
 type Publication = {
@@ -33,7 +45,7 @@ type Publication = {
 export type PublicationView = () => Publication;
 
 const publications = new WeakMap<
-  SessionRowProjection,
+  PublicationProjection,
   {
     revision: object | undefined;
     cfg: OpenClawConfig;
@@ -42,7 +54,7 @@ const publications = new WeakMap<
 >();
 
 export function unlistedSessionRowEncodingBytes(
-  projection: SessionRowProjection,
+  projection: PublicationProjection,
   rows: Iterable<records.Row>,
 ): number {
   const publication = publications.get(projection);
@@ -73,7 +85,7 @@ export function unlistedSessionRowEncodingBytes(
 
 /** Retained comparison witnesses follow the projection lifecycle, independently of readers. */
 export function prepareSessionRowPublicationView(
-  projection: SessionRowProjection,
+  projection: PublicationProjection,
 ): PublicationView {
   return () => {
     const { revision, cfg, rowContext } = projection.state;

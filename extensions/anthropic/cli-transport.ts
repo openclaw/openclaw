@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { runInDetachedAsyncContext } from "openclaw/plugin-sdk/concurrency-runtime";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
+import type { ClaudeCliExecuteContext } from "./cli-execute-context.js";
 import {
   createClaudeCliProcessOwner,
   type ClaudeCliProcessContext,
@@ -9,7 +10,6 @@ import {
 } from "./cli-process.js";
 import { prepareClaudeCliTransportArgs } from "./cli-runtime-args.js";
 import { PROMPT_CONTEXT_HOOK_IDS } from "./cli-runtime-prompt-context.js";
-import type { ClaudeCliExecuteContext } from "./cli.runtime.js";
 
 // Match the host's per-record JSONL budget, including large image/tool records.
 const MAX_LINE_CHARS = 8 * 1024 * 1024;

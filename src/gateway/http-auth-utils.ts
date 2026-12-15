@@ -31,6 +31,7 @@ import {
   prepareControlUiPluginCookieRequest,
   resolveControlUiPluginAuthCookieGeneration,
 } from "./http-auth-plugin-cookie.js";
+import type { AuthorizedGatewayHttpRequest } from "./http-auth-request.types.js";
 import {
   applyHttpOperatorRoleScopeCeiling,
   checkAuthenticatedHttpUserProfile,
@@ -90,17 +91,7 @@ export {
 } from "./http-auth-operator-scopes.js";
 export { getBearerToken, getHeader } from "./http-header-value.js";
 
-export type AuthorizedGatewayHttpRequest = AuthenticatedHttpUserProfile & {
-  authMethod?: GatewayAuthResult["method"];
-  user?: string;
-  trustDeclaredOperatorScopes: boolean;
-  deviceOperatorScopes?: string[];
-  operatorDeviceTokenIdentity?: VerifiedHttpOperatorDeviceToken["identity"];
-  revalidate?: () => Promise<void>;
-  hasCurrentClientAuthority?: () => boolean;
-  controlUiPluginGrants?: ControlUiPluginTabAuthGrant[];
-  controlUiPluginGrant?: ControlUiPluginTabAuthGrant;
-};
+export type { AuthorizedGatewayHttpRequest } from "./http-auth-request.types.js";
 export type GatewayHttpRequestAuthCheckResult =
   | {
       ok: true;
