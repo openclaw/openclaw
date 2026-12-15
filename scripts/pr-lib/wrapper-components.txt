@@ -3032,6 +3032,7 @@ src/shared/provider-rejection-text.ts
 src/shared/provider-run-failure-presentation.ts
 src/shared/provider-run-failure-shape.ts
 src/shared/session-list-visibility.ts
+src/shared/speed-fallback.ts
 src/shared/text/assistant-internal-scaffolding.ts
 src/shared/text/assistant-text-transforms.ts
 src/shared/text/assistant-visible-text.ts
