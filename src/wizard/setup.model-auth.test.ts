@@ -66,7 +66,8 @@ vi.mock("../commands/auth-choice.apply.js", () => ({
   applyAuthChoice,
   prepareAuthChoice: applyAuthChoice,
 }));
-vi.mock("../commands/auth-choice.model-check.js", () => ({
+vi.mock("../commands/auth-choice.model-check.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../commands/auth-choice.model-check.js")>()),
   resolveDefaultModelAuthStatus,
   warnIfModelConfigLooksOff,
 }));
