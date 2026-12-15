@@ -219,8 +219,7 @@ run_plugins_openclaw_capture "$OPENCLAW_PLUGINS_TMP_DIR/plugins-npm-retained.jso
 node scripts/e2e/lib/plugins/assertions.mjs plugin-npm-retained
 
 run_plugins_fixture_logged reinstall-npm plugins install "npm:@openclaw/demo-plugin-npm@0.0.1" --force
-# Historical frozen targets used a separate enable step; require direct activation otherwise.
-if [[ "${OPENCLAW_FROZEN_TARGET_PLUGIN_UNINSTALL_MODE:-current}" == "legacy" ]]; then
+if [[ "${OPENCLAW_FROZEN_TARGET_PLUGIN_REINSTALL_MODE:-direct}" == "explicit" ]]; then
   run_plugins_fixture_logged enable-reinstalled-npm plugins enable demo-plugin-npm
 fi
 run_plugins_openclaw_capture "$OPENCLAW_PLUGINS_TMP_DIR/plugins-npm.json" plugins list --json
