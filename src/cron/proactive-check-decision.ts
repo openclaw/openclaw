@@ -6,6 +6,7 @@ import { getPluginRegistryForContext } from "../plugins/runtime/gateway-request-
 import type { CronStoredJob } from "./types.js";
 
 const MAX_CHECKLIST_CHARS = 8_000;
+const MIN_SKIP_PROBABILITY = 0.9;
 
 export type ProactiveCheckDecisionParams = {
   job: CronStoredJob;
@@ -73,5 +74,9 @@ export async function decideProactiveCheck(
     isEligible,
   );
   const answer = outcome.status === "ok" ? outcome.result.answers.activity : undefined;
-  return answer?.type === "choice" && answer.choice === "skip" ? "skip" : "run";
+  return answer?.type === "choice" &&
+    answer.choice === "skip" &&
+    (answer.probabilities.skip ?? 0) >= MIN_SKIP_PROBABILITY
+    ? "skip"
+    : "run";
 }

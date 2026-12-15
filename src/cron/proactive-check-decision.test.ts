@@ -22,7 +22,7 @@ const eligible = (): OpenClawConfig => ({
   agents: {
     defaults: AgentDefaultsBaseSchema.parse({
       experimental: { decisionAssistance: true },
-      decisionModel: "nace/drex-max-v1.2",
+      decisionModel: "fixture/fixture-v1",
     }),
   },
 });
@@ -40,13 +40,13 @@ const params = (checklist = "Idle: nothing pending.") => ({
   timeZone: "UTC",
   assertCurrent: () => {},
 });
-const chose = (choice: string): DecisionOutcome => ({
+const chose = (choice: "run" | "skip", skip: number): DecisionOutcome => ({
   status: "ok",
   result: {
-    model: "drex-max-v1.2",
-    answers: { activity: { type: "choice", choice, probabilities: { [choice]: 0.9 } } },
+    model: "fixture-v1",
+    answers: { activity: { type: "choice", choice, probabilities: { run: 1 - skip, skip } } },
   },
-  provenance: { providerId: "nace", rubricVersion: "1", runtimeGeneration: "g" },
+  provenance: { providerId: "fixture", rubricVersion: "1", runtimeGeneration: "g" },
 });
 
 it("asks only when Decision assistance is on and the checklist is short", async () => {
@@ -58,8 +58,9 @@ it("asks only when Decision assistance is on and the checklist is short", async 
 });
 
 it.each([
-  { name: "a skip choice", outcome: chose("skip"), expected: "skip" },
-  { name: "a run choice", outcome: chose("run"), expected: "run" },
+  { name: "a skip at 0.9", outcome: chose("skip", 0.9), expected: "skip" },
+  { name: "a skip at 0.6", outcome: chose("skip", 0.6), expected: "run" },
+  { name: "a run choice", outcome: chose("run", 0.02), expected: "run" },
   {
     name: "unavailability",
     outcome: { status: "unavailable", reason: "overloaded" },

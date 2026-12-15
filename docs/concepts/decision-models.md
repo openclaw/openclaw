@@ -72,7 +72,8 @@ automation with [`skipIfScratchEmpty`](/automation/cron-jobs/payloads) asks the
 Decision Model whether its non-empty scratch checklist has anything to do before
 the primary model runs. When it finds nothing, the run completes as `ok` with the
 summary `Decision model found nothing to do` and no primary-model run or delivery, like
-an empty checklist.
+an empty checklist. It skips only when the Decision Model gives `skip` a
+probability of at least 0.9; a less confident answer runs the primary model.
 
 The check runs after the automation's owner and occurrence are admitted. Manual
 runs, pending session notices, stream input, condition triggers, automations
