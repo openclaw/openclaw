@@ -153,6 +153,21 @@ it("keeps non-reasoning Off-only metadata distinct from an empty profile", () =>
   expect(isThinkingLevelOptionForSession(session, undefined, "high", [entry])).toBe(false);
 });
 
+it("keeps a saved Off on a non-reasoning model that also offers Ultra", () => {
+  const entry = model({
+    agentRuntime: undefined,
+    reasoning: false,
+    thinkingLevels: ["off", "ultra"].map((id) => ({ id, label: id })),
+    thinkingDefault: "ultra",
+  });
+  const session = { modelProvider: entry.provider, model: entry.id, thinkingLevel: "off" };
+  expect(select({ catalog: [entry], session })).toMatchObject({
+    options: [{ value: "off" }],
+    modes: [{ value: "ultra" }],
+    selection: { source: "override", value: "off" },
+  });
+});
+
 it("normalizes canonical Ultra command input", () => {
   const session = { thinkingLevels: [{ id: "ultra", label: "Ultra" }] };
   expect(resolveThinkingLevelInput("ultra", session, undefined)).toBe("ultra");

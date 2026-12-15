@@ -46,7 +46,8 @@ export function ChatEffortPicker(props: ChatEffortPickerParams) {
       sliderStops.length > 0 || props.thinking.modes.length > 0 || props.thinking.defaultOnly;
     const selection = props.thinking.selection;
     const effortIsOff = selection.value === "off";
-    const effortIsUltra = selection.value === "ultra";
+    const effortIsUltra =
+      selection.value === "ultra" && props.thinking.modes.some((mode) => mode.value === "ultra");
     const effortFraction = effortIsUltra
       ? 1
       : effortIsOff || selection.kind === "unanchored"

@@ -431,6 +431,13 @@ it("shows only confirmed effort, Default for an unknown route, and Ultra apart",
   expect(option("ultra")?.getAttribute("aria-pressed")).toBe("true");
   option("ultra")!.click();
   expect(inheritedUltra.onThinkingSelect).not.toHaveBeenCalled();
+  const gauge = () =>
+    host!.querySelector(".chat-controls__effort-gauge-progress")?.getAttribute("stroke");
+  expect(gauge()).toMatch(/^url\(/);
+
+  await fixture(["low", "high"], "ultra");
+  expect(option("ultra")).toBeNull();
+  expect(gauge()).toBe("var(--muted)");
 });
 
 it.each(["ltr", "rtl"])("aligns effort fill and keyboard steps in %s", async (direction) => {

@@ -214,8 +214,8 @@ export function resolveChatThinkingSelectState(params: {
   const effortLevels = levels.filter((level) => level.value !== "ultra");
   const nonReasoningOffOnly =
     profile?.reasoning === false &&
-    effortLevels.length > 0 &&
-    effortLevels.every((level) => level.value === "off");
+    levels.length > 0 &&
+    levels.every((level) => level.value === "off");
   const options = nonReasoningOffOnly
     ? []
     : effortLevels.flatMap(({ value, label, fallback }) => (fallback ? [] : [{ value, label }]));
