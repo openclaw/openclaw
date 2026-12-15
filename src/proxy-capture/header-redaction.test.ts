@@ -3,7 +3,11 @@ import { Headers as UndiciHeaders } from "undici";
 import { afterEach, describe, expect, it } from "vitest";
 import { registerSecretValueForRedaction } from "../logging/secret-redaction-registry.js";
 import { resetSecretRedactionRegistryForTest } from "../logging/secret-redaction-registry.test-support.js";
-import { prepareCaptureRequestHeaders, redactedCaptureHeaders } from "./header-redaction.js";
+import {
+  prepareCaptureRequestHeaders,
+  redactCaptureText,
+  redactedCaptureHeaders,
+} from "./header-redaction.js";
 
 afterEach(() => {
   resetSecretRedactionRegistryForTest();
@@ -40,7 +44,7 @@ describe("redactedCaptureHeaders", () => {
   });
 
   it("redacts reflected provider gateway credentials without caller-declared names", () => {
-    const { headers, contentType, redactHeaderValues } = prepareCaptureRequestHeaders({
+    const { headers, contentType, redactShort } = prepareCaptureRequestHeaders({
       "cf-aig-authorization": "Bearer synthetic-cloudflare-token",
       "Ocp-Apim-Subscription-Key": "synthetic-subscription-key",
       "content-type": "application/json",
@@ -56,7 +60,7 @@ describe("redactedCaptureHeaders", () => {
     expect(
       redactCaptureText(
         "echo Bearer synthetic-cloudflare-token synthetic-subscription-key",
-        redactHeaderValues,
+        redactShort,
       ),
     ).toBe("echo *** ***");
   });
