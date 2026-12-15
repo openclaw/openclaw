@@ -19,6 +19,7 @@ import type { PluginApprovalRequestPayload } from "../../infra/plugin-approvals.
 import type { SystemAgentApprovalRequestPayload } from "../../infra/system-agent-approvals.js";
 import type { OpenClawStateDatabaseOptions } from "../../state/openclaw-state-db.js";
 import { prepareApprovalChannelCustody } from "../approval-channel-custody.js";
+import { resolveApprovalRecordSourceStreamKey } from "../approval-session-audience.js";
 import { normalizeControlUiBasePath } from "../control-ui-shared.js";
 import type { ExecApprovalManager, ExecApprovalRecord } from "../exec-approval-manager.js";
 import { projectOperatorApprovalSnapshot } from "../operator-approval-snapshot.js";
@@ -59,8 +60,12 @@ function buildApprovalSnapshot(
   controlUiBasePath: string,
 ): ApprovalSnapshot | null {
   const snapshot = projectOperatorApprovalSnapshot(record, controlUiBasePath);
-  if (!snapshot || snapshot.status === "pending") {
-    return snapshot;
+  if (!snapshot) {
+    return null;
+  }
+  if (snapshot.status === "pending") {
+    const sourceSessionKey = resolveApprovalRecordSourceStreamKey(record);
+    return sourceSessionKey ? { ...snapshot, sourceSessionKey } : snapshot;
   }
   return {
     ...snapshot,

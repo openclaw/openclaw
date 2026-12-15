@@ -183,6 +183,17 @@ describe("unified approval handlers", () => {
     await cleanupApprovalHandlerFixtures();
   });
 
+  it("returns the originating session with a pending approval lookup", async () => {
+    const { managers, request } = createFixture();
+    const pending = await registerExec(managers.exec, { id: "lookup:source" });
+    const response = await request("approval.get", { id: pending.record.id });
+    expect(response.ok).toBe(true);
+    expect(validateApprovalGetResult(response.result)).toBe(true);
+    expect(response.result).toMatchObject({
+      approval: { id: pending.record.id, status: "pending", sourceSessionKey: "agent:main:child" },
+    });
+  });
+
   it("returns mapped terminal history with attribution and a next cursor", async () => {
     const { managers, request } = createFixture();
     const first = await registerExec(managers.exec, { id: "history:first" });
