@@ -2,12 +2,22 @@ import {
   readSessionMessageIdentity,
   reduceSessionProjection,
 } from "@openclaw/gateway-client/browser";
-import { prependUniqueNativeMessages } from "../../lib/chat/history-message-identity.ts";
+import {
+  nativeHistoryMessageSourceIdentity,
+  oldestNativeHistoryMessage,
+  prependUniqueNativeMessages,
+} from "../../lib/chat/history-message-identity.ts";
 import {
   type AutomationProjection,
   hasAutomationActivity,
   loadAutomationProjection,
 } from "./chat-automation-projection-loader.ts";
+import {
+  captureOlderHistoryWindow,
+  loadOlderChatHistoryPage,
+  readOlderHistoryWindow,
+  type OlderHistoryPage,
+} from "./chat-history-request.ts";
 import {
   commitCurrentChatHistorySnapshot,
   reopenChatHistoryBoundary,
@@ -26,6 +36,111 @@ import {
   retireChatSubmissionDisplay,
 } from "./history-merge.ts";
 import { scheduleChatScroll } from "./scroll.ts";
+
+export type StagedOlderHistory = {
+  controller: AbortController;
+  page: OlderHistoryPage | null;
+  load: Promise<void> | null;
+};
+
+function stageNextOlderPage(state: ChatPageHost, staged: StagedOlderHistory) {
+  const pagination = state.chatHistoryPagination;
+  if (staged.page || staged.load || !pagination.hasMore || !pagination.olderCursor) {
+    return;
+  }
+  const cursor = pagination.olderCursor;
+  staged.load = (async () => {
+    try {
+      const page = await loadOlderChatHistoryPage(state, { cursor }, staged.controller.signal);
+      if (page && !staged.controller.signal.aborted) {
+        staged.page = page;
+      }
+    } catch {
+    } finally {
+      staged.load = null;
+    }
+  })();
+}
+
+export async function prependNativeHistoryPage({
+  state,
+  paneId,
+  staged,
+  first,
+  signal,
+  compactFill,
+  readerIntent,
+  isCurrent,
+  interrupted,
+  clearStaged,
+}: {
+  state: ChatPageHost;
+  paneId: string;
+  staged: StagedOlderHistory;
+  first: OlderHistoryPage | null | undefined;
+  signal: AbortSignal;
+  compactFill: boolean;
+  readerIntent: boolean;
+  isCurrent: () => boolean;
+  interrupted: () => void;
+  clearStaged: () => void;
+}) {
+  if (staged.load && !staged.page) {
+    await staged.load;
+    if (!isCurrent() || signal.aborted) {
+      return undefined;
+    }
+  }
+  const stagedPage = staged.page;
+  staged.page = null;
+  const pagination = state.chatHistoryPagination;
+  const window = captureOlderHistoryWindow(state);
+  const { selector } = window;
+  if (!pagination.hasMore || !selector) {
+    return undefined;
+  }
+  const expectedSessionId = state.currentSessionId?.trim() ?? "";
+  const boundary =
+    "messageId" in selector
+      ? nativeHistoryMessageSourceIdentity(oldestNativeHistoryMessage(state.chatMessages))
+      : undefined;
+  const page =
+    first !== null
+      ? first
+      : stagedPage?.isCurrent()
+        ? stagedPage
+        : await readOlderHistoryWindow(window, signal, compactFill);
+  if (!isCurrent() || signal.aborted) {
+    return undefined;
+  }
+  if (!page) {
+    interrupted();
+    return undefined;
+  }
+  const pageIsCurrent = () => isCurrent() && page.isCurrent();
+  if (!pageIsCurrent()) {
+    return undefined;
+  }
+  const applied = await applyOlderHistoryPage({
+    state,
+    paneId,
+    result: page.result,
+    expectedSessionId,
+    boundary,
+    requestedCursor: pagination.olderCursor,
+    totalMessages: pagination.totalMessages,
+    readerIntent,
+    isCurrent: pageIsCurrent,
+    clearStaged,
+  });
+  if (!applied || !isCurrent()) {
+    return undefined;
+  }
+  if (applied.stage && !staged.controller.signal.aborted) {
+    stageNextOlderPage(state, staged);
+  }
+  return applied;
+}
 
 export async function applyOlderHistoryPage({
   state,

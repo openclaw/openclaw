@@ -355,19 +355,27 @@ export function captureOlderHistoryWindow(
   };
 }
 
-export async function loadOlderChatHistoryPage(
+export function loadOlderChatHistoryPage(
   state: ChatState,
   selector: OlderHistorySelector,
   signal?: AbortSignal,
   compactFill = false,
 ) {
-  const window = captureOlderHistoryWindow(state, selector);
-  if (!window.client) {
+  return readOlderHistoryWindow(captureOlderHistoryWindow(state, selector), signal, compactFill);
+}
+
+export async function readOlderHistoryWindow(
+  window: ReturnType<typeof captureOlderHistoryWindow>,
+  signal?: AbortSignal,
+  compactFill = false,
+) {
+  const { client, selector } = window;
+  if (!client || !selector) {
     return undefined;
   }
   const isCurrent = () => !signal?.aborted && window.isCurrent();
   const result = await requestOlderChatHistoryPage(
-    window.client,
+    client,
     window.sessionKey,
     window.agentId,
     selector,
