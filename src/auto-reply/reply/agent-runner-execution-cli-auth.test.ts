@@ -379,4 +379,78 @@ describe("executeAgentTurn: CLI credential selection", () => {
       expect(state.runEmbeddedAgentMock).toHaveBeenCalledOnce();
     },
   );
+
+  it.each([
+    { model: "claude-sonnet-test", expected: "anthropic:a" },
+    { model: "claude-opus-test", expected: "anthropic:b" },
+  ])(
+    "picks the account for a fresh $model chat while the first cools down only for Opus",
+    async ({ model, expected }) => {
+      const followupRun = createFollowupRun();
+      onTestFinished(() => {
+        closeOpenClawAgentDatabaseByPath(
+          path.join(followupRun.run.agentDir, "openclaw-agent.sqlite"),
+        );
+      });
+      followupRun.run.provider = "anthropic";
+      followupRun.run.model = model;
+      followupRun.run.authProfileId = undefined;
+      followupRun.run.authProfileIdSource = undefined;
+      followupRun.run.thinkingCatalog = [{ provider: "anthropic", id: model, input: ["text"] }];
+      followupRun.run.config = {
+        auth: { order: { anthropic: ["anthropic:a", "anthropic:b"] } },
+        agents: {
+          defaults: {
+            models: { [`anthropic/${model}`]: { agentRuntime: { id: "claude-cli" } } },
+          },
+        },
+      };
+      saveAuthProfileStore(
+        {
+          version: 1,
+          profiles: {
+            "anthropic:a": { type: "token", provider: "anthropic", token: "synthetic-a" },
+            "anthropic:b": { type: "token", provider: "anthropic", token: "synthetic-b" },
+          },
+          usageStats: {
+            "anthropic:a": {
+              cooldownUntil: Date.now() + 60 * 60_000,
+              cooldownReason: "rate_limit",
+              cooldownModel: "claude-opus-test",
+            },
+          },
+        },
+        followupRun.run.agentDir,
+        { filterExternalAuthProfiles: false, syncExternalCli: false },
+      );
+      cliBackendsTesting.setDepsForTest({
+        resolveRuntimeCliBackends: () => [
+          {
+            id: "claude-cli",
+            modelProvider: "anthropic",
+            pluginId: "anthropic",
+            config: { command: "claude" },
+          },
+        ],
+        resolvePluginSetupCliBackend: () => undefined,
+      });
+      state.isCliProviderMock.mockImplementation((provider) => provider === "claude-cli");
+      state.runWithModelFallbackMock.mockImplementationOnce((params: FallbackRunnerParams) =>
+        runFallbackCandidate(params, "anthropic", model),
+      );
+      state.runCliAgentMock.mockResolvedValueOnce({ payloads: [{ text: "done" }], meta: {} });
+      const executeAgentTurn = await getExecuteAgentTurnForTest();
+      const entry: SessionEntry = { sessionId: followupRun.run.sessionId, updatedAt: 1 };
+      const result = await executeAgentTurn({
+        ...createMinimalRunAgentTurnParams({ followupRun }),
+        getActiveSessionEntry: () => entry,
+      });
+      expect(result.kind).toBe("success");
+      expectMockCallArgFields(state.runCliAgentMock, 0, "CLI credential handoff", {
+        provider: "claude-cli",
+        model,
+        authProfileId: expected,
+      });
+    },
+  );
 });

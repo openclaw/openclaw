@@ -36,6 +36,8 @@ export function selectCliExecutionAuthProfile(params: {
     authProfileIdSource?: "auto" | "user";
   };
   sessionBinding?: CliSessionBinding;
+  /** Model of the run; ranks automatic picks past accounts cooling down for it. */
+  forModel?: string;
   readinessMode?: "execution" | "read-only";
   metadataSnapshot?: PluginMetadataSnapshot;
 }):
@@ -107,6 +109,7 @@ export function selectCliExecutionAuthProfile(params: {
       store,
       provider,
       preferredProfile: selectedAuthProfileId,
+      forModel: params.forModel?.trim() || undefined,
       readinessMode: params.readinessMode,
       authAliasLookupParams: { metadataSnapshot: params.metadataSnapshot },
     });

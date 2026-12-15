@@ -44,6 +44,8 @@ export type CliPreToolText = Pick<CliNativeReply, "messageId" | "text" | "timest
   offset: number;
 };
 
+export type CliPlanLimit = { resetAt: number; cooldownScope?: "all-models" };
+
 export type CliOutput = {
   text: string;
   preToolText?: CliPreToolText[];
@@ -65,6 +67,7 @@ export type CliOutput = {
     compactionTokensAfter?: number;
   };
   errorText?: string;
+  planLimit?: CliPlanLimit;
   terminalFailure?: CliTerminalFailure;
   terminalInterruption?: CliTerminalInterruption;
   diagnostics?: {

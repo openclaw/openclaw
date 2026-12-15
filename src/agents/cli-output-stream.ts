@@ -38,6 +38,7 @@ import {
   pickCliSessionId,
   preferGeminiCliStreamJsonError,
   readClaudeAttributedSubagentProgressId,
+  readClaudePlanLimit,
   preferStreamedClaudeTextOverResult,
   readGeminiCliStreamJsonError,
   supportsCliJsonlToolEvents,
@@ -85,6 +86,7 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
   let diagnosticUsage: CliUsage | undefined;
   const observeUsage = createCliUsageObserver(params);
   let output: CliOutput | null = null;
+  let planLimitEvent: Record<string, unknown> | undefined;
   let parseErrorText = "";
   let rawChars = 0;
   let rawLines = 0;
@@ -338,6 +340,13 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
     let nativeSource: string | false = false;
     let nativeId: string | undefined;
     observeSessionId(parsed);
+    if (claudeStreamJson && parsed.type === "rate_limit_event") {
+      planLimitEvent = parsed;
+    }
+    const resultPlanLimitEvent = interim ? undefined : planLimitEvent;
+    if (parsed.type === "result") {
+      planLimitEvent = undefined;
+    }
     ({ usage, diagnosticUsage } = observeUsage(parsed, usage));
     const assistant =
       parsed.type === "assistant" && isRecord(parsed.message) && !isClaudeSubagentRecord(parsed)
@@ -414,7 +423,9 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
       pendingNativeText &&= "";
       const stoppedTurn = result.terminalFailure?.reason === "turn_stopped";
       if (result.errorText && !stoppedTurn) {
-        output = result;
+        const planLimit =
+          resultPlanLimitEvent && readClaudePlanLimit(resultPlanLimitEvent, result.errorText);
+        output = { ...result, ...(planLimit ? { planLimit } : {}) };
         return;
       }
       if (claudeStreamJson && result.text) {

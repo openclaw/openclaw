@@ -6,6 +6,7 @@ import type { CliBackendConfig } from "../plugins/cli-backend.types.js";
 import { readTrimmedStringAlias } from "../utils/string-readers.js";
 import type {
   CliOutput,
+  CliPlanLimit,
   CliTerminalFailure,
   CliToolUseStartDelta,
   CliUsage,
@@ -349,6 +350,58 @@ export function pickCliSessionId(
 
 export function isClaudeSubagentRecord(parsed: Record<string, unknown>): boolean {
   return parsed.parent_tool_use_id != null;
+}
+
+const HOUR_MS = 60 * 60 * 1000;
+const CLAUDE_PLAN_WINDOW_MS = new Map<unknown, number>([
+  ["five_hour", 5 * HOUR_MS],
+  ["seven_day", 7 * 24 * HOUR_MS],
+  ["seven_day_opus", 7 * 24 * HOUR_MS],
+  ["seven_day_sonnet", 7 * 24 * HOUR_MS],
+  ["seven_day_overage_included", 7 * 24 * HOUR_MS],
+]);
+const CLAUDE_PLAN_CLOCK_SKEW_MS = HOUR_MS;
+const CLAUDE_SHARED_PLAN_WINDOWS = new Set<unknown>(["five_hour", "seven_day"]);
+const CLAUDE_NOTICE_WINDOWS = new Map<string, readonly unknown[]>([
+  ["5-hour", ["five_hour"]],
+  ["session", ["five_hour"]],
+  ["weekly", ["seven_day", "seven_day_sonnet"]],
+  ["opus", ["seven_day_opus"]],
+  ["sonnet", ["seven_day_sonnet"]],
+  ["fable", ["seven_day_overage_included"]],
+]);
+
+export function readClaudePlanLimit(
+  event: Record<string, unknown>,
+  notice: string,
+  nowMs = Date.now(),
+): CliPlanLimit | undefined {
+  const info = event.rate_limit_info;
+  if (!isRecord(info) || info.status !== "rejected" || typeof info.resetsAt !== "number") {
+    return undefined;
+  }
+  const windowMs = CLAUDE_PLAN_WINDOW_MS.get(info.rateLimitType);
+  const noticeLabel = /\bhit your ([\w-]+) limit\b/i.exec(notice)?.[1]?.toLowerCase() ?? "";
+  const noticeWindows = CLAUDE_NOTICE_WINDOWS.get(noticeLabel);
+  if (
+    windowMs === undefined ||
+    noticeWindows?.includes(info.rateLimitType) === false ||
+    info.errorCode != null ||
+    info.limitScope != null ||
+    info.isUsingOverage === true ||
+    info.overageInUse === true ||
+    info.overageStatus === "allowed" ||
+    info.overageStatus === "allowed_warning"
+  ) {
+    return undefined;
+  }
+  const resetAtMs = info.resetsAt * 1000;
+  if (resetAtMs <= nowMs || resetAtMs > nowMs + windowMs + CLAUDE_PLAN_CLOCK_SKEW_MS) {
+    return undefined;
+  }
+  return CLAUDE_SHARED_PLAN_WINDOWS.has(info.rateLimitType)
+    ? { resetAt: resetAtMs, cooldownScope: "all-models" }
+    : { resetAt: resetAtMs };
 }
 
 export function isClaudeStopHookEligibleReason(reason: unknown): boolean {
