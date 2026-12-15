@@ -21,7 +21,7 @@ import { BUILD, transport, workspaceTransfer } from "./node-worker-tunnel.test-s
 import { REQUEST } from "./placement-dispatch-test-fixtures.js";
 import { createHarness } from "./placement-dispatch-test-harness.js";
 import { expectPlacement } from "./placement-lifecycle.test-support.js";
-import { FORCED_WORKER_ABANDONMENT_ERROR } from "./placement-record.js";
+import { FORCED_WORKER_ABANDONMENT_ERROR, placementTurnOwner } from "./placement-record.js";
 import {
   createWorkerSessionPlacementStore,
   type WorkerSessionPlacementStore,
@@ -38,6 +38,7 @@ import {
 } from "./workspace-operation-coordinator.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
+const DEVICE_REQUEST = { ...REQUEST, executionMode: "remote-exec" as const };
 type ActivePlacement = Extract<ReturnType<WorkerSessionPlacementStore["get"]>, { state: "active" }>;
 
 describe("offline device placement abandonment", () => {
@@ -90,7 +91,7 @@ describe("offline device placement abandonment", () => {
 
   async function dispatchDevice(
     harness: Awaited<ReturnType<typeof createHarness>>,
-    request: Parameters<typeof harness.service.dispatch>[0] = REQUEST,
+    request: Parameters<typeof harness.service.dispatch>[0] = DEVICE_REQUEST,
   ) {
     const active = await harness.service.dispatch(request);
     harness.markEnvironmentNodeDeviceId("device-1");
@@ -98,25 +99,20 @@ describe("offline device placement abandonment", () => {
     return active;
   }
 
-  function turnInput(
-    active: ActivePlacement,
-    claimId: string,
-    runId: string,
-    kind: "worker" | "local" = "worker",
-  ) {
+  function turnInput(active: ActivePlacement, claimId: string, runId: string) {
     return {
       sessionId: active.sessionId,
       sessionKey: active.sessionKey,
       agentId: active.agentId,
       claimId,
       runId,
-      owner: { kind, environmentId: active.environmentId, ownerEpoch: active.activeOwnerEpoch },
+      owner: placementTurnOwner(active),
     };
   }
 
   async function deviceTeardown(liveTunnel: boolean, providerId = "device", sharedHost = true) {
     const harness = await createHarness(database, placements);
-    const active = await harness.service.dispatch(REQUEST);
+    const active = await harness.service.dispatch(DEVICE_REQUEST);
     harness.markEnvironmentNodeDeviceId("device-1");
     seedEnvironment(active, providerId);
     database.db
@@ -126,7 +122,7 @@ describe("offline device placement abandonment", () => {
          ssh_host_key = NULL, ssh_key_ref_json = NULL WHERE environment_id = ?`,
       )
       .run(
-        JSON.stringify({ settings: {}, executionMode: "worker-turn" }),
+        JSON.stringify({ settings: {}, executionMode: "remote-exec" }),
         Number(sharedHost),
         active.environmentId,
       );
@@ -145,13 +141,11 @@ describe("offline device placement abandonment", () => {
       getEnvironment: (id) => store.get(id),
       listEnvironments: () => store.list(),
       getTransport: () => nodeTransport,
-      launchNodeWorker: vi.fn(),
-      validateWorkerTurn: (claim) => placements.validateTurnClaim(claim),
       workspaceTransfer: transfer,
     });
     if (liveTunnel) {
       await manager.start({
-        executionMode: "worker-turn",
+        executionMode: "remote-exec",
         environmentId: active.environmentId,
         ownerEpoch: active.activeOwnerEpoch,
         deviceId: "device-1",
@@ -214,20 +208,29 @@ describe("offline device placement abandonment", () => {
       attachedSessionIds: [],
       lastError: FORCED_WORKER_ABANDONMENT_ERROR,
     });
-    const { environmentId, sessionId, activeOwnerEpoch } = fixture.active;
-    const expectCommand = (command: string, params: Record<string, unknown>) =>
-      expect(fixture.invoke).toHaveBeenCalledWith(
-        expect.objectContaining({
-          command,
-          params: expect.objectContaining({ environmentId, sessionId, ...params }),
-        }),
-      );
-    expectCommand(NODE_WORKER_ENVIRONMENT_STOP_COMMAND, { ownerEpoch: activeOwnerEpoch });
-    expectCommand(NODE_WORKER_WORKSPACE_EXEC_COMMAND, {
-      generation: activeOwnerEpoch,
-      argv: [NODE_WORKSPACE_DRAIN_COMMAND],
-    });
+    expectRemoteExecDrainOnly(fixture);
     expect(fixture.provider.destroy).toHaveBeenCalledOnce();
+  }
+
+  function expectRemoteExecDrainOnly(fixture: Awaited<ReturnType<typeof deviceTeardown>>) {
+    const { environmentId, sessionId, activeOwnerEpoch } = fixture.active;
+    const requests = fixture.invoke.mock.calls.map(([request]) => request);
+    expect(requests.map((request) => request.command)).not.toContain(
+      NODE_WORKER_ENVIRONMENT_STOP_COMMAND,
+    );
+    expect(requests).toEqual(
+      requests.map(() =>
+        expect.objectContaining({
+          command: NODE_WORKER_WORKSPACE_EXEC_COMMAND,
+          params: expect.objectContaining({
+            environmentId,
+            sessionId,
+            generation: activeOwnerEpoch,
+            argv: [NODE_WORKSPACE_DRAIN_COMMAND],
+          }),
+        }),
+      ),
+    );
   }
 
   it.each([false, true])(
@@ -248,7 +251,7 @@ describe("offline device placement abandonment", () => {
       expect(invoke).not.toHaveBeenCalled();
       expect(await placements.getPlacementMoveAsync(active.sessionId)).toBeUndefined();
       await finishDeviceCleanup(fixture);
-      expect(invoke).toHaveBeenCalledTimes(2);
+      expect(invoke).toHaveBeenCalledOnce();
     },
   );
 
@@ -264,10 +267,10 @@ describe("offline device placement abandonment", () => {
     await expect(harness.service.move(requestFor(active))).resolves.toMatchObject({
       state: "local",
     });
-    expect(invoke).toHaveBeenCalledTimes(2);
+    expect(invoke).toHaveBeenCalledOnce();
     expectRetainedDeviceCleanup(fixture);
     await finishDeviceCleanup(fixture);
-    expect(invoke).toHaveBeenCalledTimes(4);
+    expect(invoke).toHaveBeenCalledTimes(2);
   });
 
   it("force destroys an unreachable device and accepts its already fenced placement for abandonment", async () => {
@@ -311,7 +314,7 @@ describe("offline device placement abandonment", () => {
       }),
     ).resolves.toMatchObject({ state: "local" });
     await finishDeviceCleanup(fixture);
-    expect(fixture.invoke).toHaveBeenCalledTimes(2);
+    expect(fixture.invoke).toHaveBeenCalledOnce();
     expect(
       isFailedWorkerPlacementEnvironmentGone({
         environmentService: environments,
@@ -333,19 +336,21 @@ describe("offline device placement abandonment", () => {
   });
 
   it.each([false, true])(
-    "still remotely stops a connected device during forced destruction (live tunnel: %s)",
+    "still remotely drains a connected device during forced destruction (live tunnel: %s)",
     async (liveTunnel) => {
-      const { harness, active, reconnect, invoke, provider } = await deviceTeardown(liveTunnel);
+      const fixture = await deviceTeardown(liveTunnel);
+      const { harness, active, reconnect, invoke, provider } = fixture;
       reconnect();
       await expect(
         harness.service.forceDestroyEnvironment(active.environmentId),
       ).resolves.toMatchObject({ state: "failed", leaseId: null });
-      expect(invoke).toHaveBeenCalledTimes(2);
+      expect(invoke).toHaveBeenCalledOnce();
+      expectRemoteExecDrainOnly(fixture);
       expect(provider.destroy).toHaveBeenCalledOnce();
     },
   );
 
-  it("keeps ordinary device destruction waiting for its remote stop", async () => {
+  it("keeps ordinary device destruction waiting for its remote drain", async () => {
     const { active, environments, provider } = await deviceTeardown(false);
     await expect(environments.destroy(active.environmentId)).rejects.toThrow(
       "The device supervisor is unavailable",
@@ -368,7 +373,7 @@ describe("offline device placement abandonment", () => {
   });
 
   it.each(["before", "after"])(
-    "retires stale worker authority with a result pending %s move admission",
+    "retires stale placement authority with a result pending %s move admission",
     async (pendingAt) => {
       let afterMoveBegin: () => Promise<void> = async () => {};
       const beforeMoveBegin = vi.fn(async (abandoned: { runId: string } | undefined) => {
@@ -384,7 +389,7 @@ describe("offline device placement abandonment", () => {
       const claim = await placements.claimTurn(
         turnInput(active, "offline-device-claim", "offline-device-run"),
       );
-      await placements.authorizeWorkerTurnTools(claim, ["sessions_send"]);
+      expect(claim.owner.kind).toBe("local");
       if (pendingAt === "before") {
         await placements.markWorkspaceResultPending(claim);
       } else {
@@ -413,20 +418,10 @@ describe("offline device placement abandonment", () => {
       }
       expect(await placements.listPendingWorkspaceResultsAsync()).toEqual([]);
       expect(placements.validateTurnClaim(claim)).toBe(false);
-      expect(placements.isWorkerTurnToolAuthorized(claim, "sessions_send")).toBe(false);
       expect(placements.validateWorkspaceResultClaim(claim)).toBe(false);
       await expect(placements.acceptWorkspaceResult(claim)).rejects.toThrow(
         "Cannot update stale worker workspace result",
       );
-      expect(
-        await placements.completeWorkerSessionToolOperation({
-          sourceSessionId: claim.sessionId,
-          sourceClaimId: claim.claimId,
-          toolCallId: "late-tool-result",
-          requestDigest: "late-tool-result-digest",
-          resultJson: '{"status":"late"}',
-        }),
-      ).toBe(false);
       expect(await placements.getPlacementMoveAsync(active.sessionId)).toBeUndefined();
       expect(beforeMoveBegin).toHaveBeenCalledOnce();
     },
@@ -455,10 +450,11 @@ describe("offline device placement abandonment", () => {
 
   it("forces an offline remote-exec device onto the Gateway without waiting for its local claim", async () => {
     const harness = await createHarness(database, placements);
-    const active = await dispatchDevice(harness, { ...REQUEST, executionMode: "remote-exec" });
+    const active = await dispatchDevice(harness);
     const claim = await placements.claimTurn(
-      turnInput(active, "offline-remote-exec-claim", "offline-remote-exec-run", "local"),
+      turnInput(active, "offline-remote-exec-claim", "offline-remote-exec-run"),
     );
+    expect(claim.owner.kind).toBe("local");
     const closeToolState = vi.spyOn(placements, "closeWorkerTurnToolState");
     const closed = vi.fn();
     const unregister = placements.registerTurnClaimClosedHandler(closed);
@@ -620,7 +616,7 @@ describe("offline device placement abandonment", () => {
     const harness = await createHarness(database, placements, {
       deviceRunnerAvailable: scenario.available,
     });
-    const active = await harness.service.dispatch(REQUEST);
+    const active = await harness.service.dispatch(DEVICE_REQUEST);
     if (scenario.providerId === "device") {
       harness.markEnvironmentNodeDeviceId("device-1");
     }
