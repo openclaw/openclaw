@@ -31,6 +31,7 @@ if [ ! -x "$git" ]; then
   fi
 fi
 is_probe() {
+  command=
   prepare_history=
   no_lazy_fetch=
   filter_fetch=
@@ -125,7 +126,7 @@ is_probe() {
         for arg do case $arg in --is-ancestor) return 0 ;; esac; done
         return 1 ;;
       show|diff|log|grep|rev-list|restore|checkout|switch|reset|merge|rebase|cherry-pick|revert|blame|show-branch|archive|ls-tree|format-patch|diff-tree|diff-index|read-tree)
-        prepare_history=1; return 1 ;;
+        command=$1; prepare_history=1; return 1 ;;
       *) return 1 ;;
     esac
   done
@@ -169,7 +170,7 @@ query_repository() {
       done
       return 1 ;;
     blobless)
-      remote_settings=$("$git" "$@" config --get-regexp '^(remote\\..*\\.(url|promisor|partialclonefilter)|core[.]sparsecheckout|extensions[.]partialclone|log[.]follow)$' 2>/dev/null) || return 1
+      remote_settings=$("$git" "$@" config --get-regexp '^(remote\\..*\\.(url|promisor|partialclonefilter)|core[.](sparsecheckout|packedgitwindowsize|packedgitlimit)|extensions[.]partialclone|log[.]follow)$' 2>/dev/null) || return 1
       remote_settings="
 $remote_settings
 "
@@ -398,12 +399,14 @@ EOF
           fi
         fi
         GIT_NO_LAZY_FETCH=1 GIT_ALLOW_PROTOCOL= "$@" 2>/dev/null && echo complete
-      ) | LC_ALL=C awk -v query="$query" '
+      ) | LC_ALL=C awk -v query="$query" -v stream="$stream_history" '
         function add(oid, mode) {
-          if (mode == "160000" || oid ~ /^0+$/ || seen[oid]++) return
+          if (mode == "160000" || oid ~ /^0+$/) return
+          if (stream) { print oid; return }
+          if (seen[oid]++) return
           if (++count > 2048 || (bytes += length(oid) + 1) > 131072) exit
         }
-        { if ((scanned += length($0) + 1) > 8388608) exit }
+        !stream { if ((scanned += length($0) + 1) > 8388608) exit }
         /^\\?/ { add(substr($1, 2), "100644") }
         /^:+[0-7]+ / {
           if (query == "history_paths") {
@@ -418,7 +421,7 @@ EOF
           }
         }
         /^complete$/ { complete=1 }
-        END { if (!complete) print "skip"; else for (oid in seen) print oid }
+        END { if (!complete) print "skip"; else if (!stream) for (oid in seen) print oid }
       '
       ;;
   esac
@@ -522,7 +525,17 @@ $1
   [ "$blob_verb" != grep ] || [ -n "$blob_args" ] || return 1
   return 0
 }
+shared_blobless_repository() {
+  case $log_repository in shared) return 0 ;; other) return 1 ;; esac
+  query_repository blobless "$@" && query_repository shared "$@"
+}
+fetch_missing_blobs() {
+  missing=$(query_repository missing_blobs "$@") || return 1
+  [ -n "$missing" ] || return 0
+  query_repository fetch_blobs "$@" 2>/dev/null
+}
 prepare_blobs() {
+  stream_history=
   [ "$no_lazy_fetch" != 1 ] || return 0
   case \${GIT_NO_LAZY_FETCH:-} in 1|true|yes|on) return 0 ;; esac
   # Log arguments that are implicit paths retain their native handling.
@@ -538,8 +551,7 @@ EOF
     )
     case $object in *' missing'|'') ;; *) return 0 ;; esac
   fi
-  query_repository blobless "$@" || return 0
-  query_repository shared "$@" || return 0
+  shared_blobless_repository "$@" || return 0
   if [ "$blob_verb" = log ] && [ -n "$blob_paths" ]; then
     case $remote_settings in *'
 log.follow'*)
@@ -571,22 +583,42 @@ log.follow'*)
         blob_paths=$paths
       done
     fi
-    candidates=$(query_repository history_blobs "$@")
-    if [ -z "$candidates" ] && [ "$blob_verb" = blame ]; then
-      # An unchanged range still needs its endpoint content. Let Git expand the
-      # range, then read the last path change reachable from its positive tip.
-      revisions=$(printf %s "$blob_args")
-      query_repository revisions "$@" || return 0
-      blob_args=$(printf '%s\\n' "$resolved" | awk 'substr($0, 1, 1) != "^" { print; exit }')
-      blob_args="$blob_args
+    scratch=
+    if [ "$blob_verb" = log ] && [ "$blob_pickaxe" = 1 ] && [ -n "$blob_paths" ]; then
+      scratch=$(mktemp -d "\${TMPDIR:-/tmp}/openclaw-history.XXXXXXXX") || return 0
+      trap 'rm -rf "$scratch"' 0
+      trap 'exit 1' HUP INT TERM
+      stream_history=1
+      query_repository history_blobs "$@" > "$scratch/candidates" || return 0
+      [ "$(tail -n 1 "$scratch/candidates")" != skip ] || return 0
+      split -a 6 -l 16384 "$scratch/candidates" "$scratch/batch-" || return 0
+      pending=
+      for batch in "$scratch"/batch-*; do
+        [ -f "$batch" ] || return 0
+        missing=$(LC_ALL=C sort -u "$batch") || return 0
+        needed=$scratch/needed-\${batch##*-}
+        query_repository missing_blobs "$@" > "$needed" || return 0
+        [ ! -s "$needed" ] || pending=1
+      done
+      [ "$pending" = 1 ] || return 0
+    else
+      candidates=$(query_repository history_blobs "$@")
+      if [ -z "$candidates" ] && [ "$blob_verb" = blame ]; then
+        # An unchanged range still needs its endpoint content. Let Git expand the
+        # range, then read the last path change reachable from its positive tip.
+        revisions=$(printf %s "$blob_args")
+        query_repository revisions "$@" || return 0
+        blob_args=$(printf '%s\\n' "$resolved" | awk 'substr($0, 1, 1) != "^" { print; exit }')
+        blob_args="$blob_args
 -n
 1"
-      candidates=$(query_repository history_blobs "$@")
+        candidates=$(query_repository history_blobs "$@")
+      fi
+      case $candidates in ''|skip) return 0 ;; esac
+      missing=$candidates
+      missing=$(query_repository missing_blobs "$@")
+      [ -n "$missing" ] || return 0
     fi
-    case $candidates in ''|skip) return 0 ;; esac
-    missing=$candidates
-    missing=$(query_repository missing_blobs "$@")
-    [ -n "$missing" ] || return 0
     # Serialize across linked worktrees, then inspect the objects under the lock:
     # overlapping callers fetch only the part not already supplied by the leader.
     lock=$common/openclaw-history-blobs.lock
@@ -606,12 +638,18 @@ log.follow'*)
       fi
       sleep 0.1
     done
-    trap 'rm -f "$lock/pid"; rmdir "$lock" 2>/dev/null' 0
+    trap 'rm -f "$lock/pid"; rmdir "$lock" 2>/dev/null; [ -z "$scratch" ] || rm -rf "$scratch"' 0
     trap 'exit 1' HUP INT TERM
     echo $$ > "$lock/pid"
-    missing=$(query_repository missing_blobs "$@")
-    [ -n "$missing" ] || return 0
-    query_repository fetch_blobs "$@" 2>/dev/null || :
+    if [ -n "$scratch" ]; then
+      for needed in "$scratch"/needed-*; do
+        [ -s "$needed" ] || continue
+        missing=$(cat "$needed") || return 0
+        fetch_missing_blobs "$@" || return 0
+      done
+    else
+      fetch_missing_blobs "$@" || :
+    fi
   )
 }
 
@@ -692,8 +730,7 @@ EOF
     [ "$kind" = missing ] || continue
     oid=$(query_repository resolve "$@") || { unresolved_revision=1; continue; }
     if [ -z "$missing" ]; then
-      query_repository blobless "$@" || return 0
-      query_repository shared "$@" || return 0
+      shared_blobless_repository "$@" || return 0
       missing=$oid
     else
       missing="$missing
@@ -779,6 +816,22 @@ fetch_defaults() {
 }
 if ! is_probe "$@"; then
   if [ "$prepare_history" = 1 ]; then
+    log_repository=
+    if [ "$command" = log ]; then
+      if shared_blobless_repository "$@"; then
+        log_repository=shared
+        case $remote_settings in *'
+core.packedgitwindowsize '*) ;;
+          *) set -- -c core.packedGitWindowSize=32m "$@"; global_count=$((global_count + 2)) ;;
+        esac
+        case $remote_settings in *'
+core.packedgitlimit '*) ;;
+          *) set -- -c core.packedGitLimit=256m "$@"; global_count=$((global_count + 2)) ;;
+        esac
+      else
+        log_repository=other
+      fi
+    fi
     prepare_commits "$@" || exit 2
     case $verb in log|blame|show|diff|grep) prepare_blobs "$@" ;; esac
     if [ "$prepared_blobs" = 1 ]; then

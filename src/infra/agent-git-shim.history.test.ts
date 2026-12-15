@@ -333,7 +333,7 @@ it.skipIf(process.platform === "win32")(
 );
 
 it.skipIf(process.platform === "win32")(
-  "bounds content discovery without falling back to lazy-fetch packs",
+  "batches long path-scoped pickaxe searches and bounds unscoped discovery",
   () =>
     withTempDir("agent-git-blob-bound-", async (root) => {
       const { origin, file, git, reader } = await historyFixture(root, 2050, false);
@@ -359,6 +359,16 @@ it.skipIf(process.platform === "win32")(
         expect.soft(searched.stderr).toContain("git grep");
         expect.soft(searched.stderr).toContain("--since");
       }
+      const scoped = await reader();
+      const pickaxe = ["log", "--all", "-6", "--format=%h %s", "-S", "history line 0", "--", file];
+      const picked = await scoped.invoke(pickaxe);
+      expect(picked.code, picked.stderr).toBe(0);
+      const expected = git(origin, pickaxe);
+      expect(expected).not.toBe("");
+      expect(picked.stdout).toBe(expected);
+      expect(await scoped.newPacks()).toHaveLength(1);
+      expect(new Set(await scoped.requests()).size).toBeGreaterThan(2048);
+
       const narrowed = await reader();
       for (const args of [
         ["log", "-S", "history", "--since=2023-11-14T22:45:00Z", "--", file],
