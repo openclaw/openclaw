@@ -509,6 +509,26 @@ export const streamGoogleInteractions: StreamFunction<
       };
 
       let sawCompletion = false;
+      let completedModel: string | undefined;
+      let observedInteractionId: string | undefined;
+      let observedModel: string | undefined;
+      let conflictingInteraction = false;
+      const observeInteraction = (interaction: Record<string, unknown> | undefined): boolean => {
+        const id = readStringField(interaction, "id");
+        if (!id?.trim()) {
+          return false;
+        }
+        const reportedModel = readStringField(interaction, "model")?.trim() || undefined;
+        if (
+          (observedInteractionId && observedInteractionId !== id) ||
+          (observedModel && reportedModel && observedModel !== reportedModel)
+        ) {
+          conflictingInteraction = true;
+        }
+        observedInteractionId ??= id;
+        observedModel ??= reportedModel;
+        return true;
+      };
       for await (const { frame, terminated } of iterateSseFrames(reader.read.bind(reader))) {
         if (!terminated && !/[\r\n]$/.test(frame)) {
           continue;
@@ -547,6 +567,8 @@ export const streamGoogleInteractions: StreamFunction<
             type: "google_interactions_stream_error",
           });
           throw error;
+        } else if (eventType === "interaction.created") {
+          observeInteraction(asOptionalRecord(event.interaction));
         } else if (eventType === "step.delta") {
           const delta = asOptionalRecord(event.delta);
           const deltaType = delta?.type;
@@ -636,7 +658,9 @@ export const streamGoogleInteractions: StreamFunction<
           endCurrentBlock();
         } else if (eventType === "interaction.completed" || eventType === "interaction.complete") {
           sawCompletion = true;
-          const interaction = asOptionalRecord(event.interaction) ?? event;
+          const terminalInteraction = asOptionalRecord(event.interaction);
+          completedModel = observeInteraction(terminalInteraction) ? observedModel : undefined;
+          const interaction = terminalInteraction ?? event;
           const interactionUsage = asOptionalRecord(interaction.usage);
           const usage = interactionUsage ?? latestUsage ?? {};
           const promptTokens = Number(usage.total_input_tokens ?? 0);
@@ -702,6 +726,10 @@ export const streamGoogleInteractions: StreamFunction<
           code: "STREAM_INCOMPLETE",
           type: "google_incomplete_stream",
         });
+      }
+
+      if (completedModel && !conflictingInteraction) {
+        output.responseModel = completedModel;
       }
 
       if (latestThoughtSignature) {

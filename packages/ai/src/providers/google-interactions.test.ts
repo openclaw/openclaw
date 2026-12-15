@@ -78,6 +78,85 @@ describe("google-interactions provider", () => {
     messages: [{ role: "user", content: "Hello", timestamp: 0 }],
   };
 
+  it.each([
+    {
+      name: "matching creation model with a model-less completion",
+      created: { id: "int_1", model: "gemini-3-flash-preview" },
+      completed: { id: "int_1" },
+      expected: "gemini-3-flash-preview",
+    },
+    {
+      name: "matching completion model",
+      created: { id: "int_1" },
+      completed: { id: "int_1", model: " gemini-3-flash-preview " },
+      expected: "gemini-3-flash-preview",
+    },
+    {
+      name: "different completion model without a creation event",
+      completed: { id: "int_1", model: "gemini-other" },
+      expected: "gemini-other",
+    },
+    {
+      name: "missing and blank model reports",
+      created: { id: "int_1" },
+      completed: { id: "int_1", model: " " },
+    },
+    {
+      name: "conflicting model reports for the same interaction",
+      created: { id: "int_1", model: "gemini-3-flash-preview" },
+      completed: { id: "int_1", model: "gemini-other" },
+    },
+    {
+      name: "creation model from an unrelated interaction",
+      created: { id: "int_2", model: "gemini-3-flash-preview" },
+      completed: { id: "int_1" },
+    },
+    {
+      name: "completion model for an unrelated interaction",
+      created: { id: "int_2", model: "gemini-other" },
+      completed: { id: "int_1", model: "gemini-3-flash-preview" },
+    },
+    {
+      name: "creation after completion does not confirm the terminal result",
+      completed: { id: "int_1" },
+      trailingCreated: { id: "int_1", model: "gemini-3-flash-preview" },
+    },
+    {
+      name: "completion lacks an interaction ID",
+      created: { id: "int_1", model: "gemini-3-flash-preview" },
+      completed: { model: "gemini-3-flash-preview" },
+    },
+  ])(
+    "preserves only provider-confirmed models: $name",
+    async ({ created, completed, expected, trailingCreated }) => {
+      const events = [
+        ...(created ? [{ event_type: "interaction.created", interaction: created }] : []),
+        { event_type: "step.delta", delta: { type: "text", text: "reply" } },
+        { event_type: "interaction.completed", interaction: { ...completed, status: "completed" } },
+        ...(trailingCreated
+          ? [{ event_type: "interaction.created", interaction: trailingCreated }]
+          : []),
+      ];
+      mockSse(events.map((event) => "data: " + JSON.stringify(event) + "\n\n").join(""));
+      const model = makeInteractionsModel();
+      const result = await streamGoogleInteractions(model, basicContext, {
+        apiKey: "fixture-plan-token",
+        perUserQuota: true,
+      }).result();
+
+      expect(result).toMatchObject({
+        model: model.id,
+        stopReason: "stop",
+        content: [{ type: "text", text: "reply" }],
+      });
+      if (expected === undefined) {
+        expect(result).not.toHaveProperty("responseModel");
+      } else {
+        expect(result.responseModel).toBe(expected);
+      }
+    },
+  );
+
   it("sends plan requests without API billing or device headers and reports zero billed cost", async () => {
     const fetchMock = vi.fn<typeof fetch>(async () => sseResponse(completedSse()));
     vi.stubGlobal("fetch", fetchMock);
