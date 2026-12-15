@@ -41,7 +41,8 @@ struct SimulatorCapabilityFidelityTests {
                     completionHandler: { @Sendable granted, _ in completion(granted) })
             }
         }
-        try #require(authorization.get())
+        let granted = try authorization.get()
+        try #require(granted)
         let status = await adapter.authorizationStatus()
         guard case .provisional = status else {
             Issue.record("Expected provisional authorization on the fresh simulator; received \(status)")
