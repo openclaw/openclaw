@@ -330,7 +330,7 @@ test("saved and requested Access require explicit grants despite wildcard model 
     error: {
       code: "FORBIDDEN",
       message:
-        "Changing the model keeps this session’s Daybreak Blue access, which your role doesn’t allow. Switch this session to Standard before or when you change the model, or ask an admin to grant you Daybreak Blue.",
+        "Changing the model would keep this session’s Daybreak Blue access, which your role doesn’t allow. The model picker can switch the session to Standard when you choose a compatible model. If none is available, ask an admin to grant you Daybreak Blue.",
     },
   });
   expect(await request("sessions.patch", { cyberAccessProgram: "daybreak_red" })).toMatchObject({

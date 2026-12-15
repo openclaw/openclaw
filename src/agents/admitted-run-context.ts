@@ -197,11 +197,11 @@ export function assertOperatorAccessProgramAllowed(
   assertAdmittedRunOperatorAuthority(authority);
   if (program && !isOperatorAccessProgramAllowed(authority, program)) {
     const level = accessProgramLabels[program];
-    const guidance =
+    throw new Error(
       context === "model-change"
-        ? `Changing the model keeps this session’s ${level} access, which your role doesn’t allow. Switch this session to Standard before or when you change the model`
-        : `Your role doesn’t allow ${level}. Choose Standard`;
-    throw new Error(`${guidance}, or ask an admin to grant you ${level}.`);
+        ? `Changing the model would keep this session’s ${level} access, which your role doesn’t allow. The model picker can switch the session to Standard when you choose a compatible model. If none is available, ask an admin to grant you ${level}.`
+        : `Your role doesn’t allow ${level}. Choose Standard, or ask an admin to grant you ${level}.`,
+    );
   }
 }
 
