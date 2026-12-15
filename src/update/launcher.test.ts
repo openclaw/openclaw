@@ -491,6 +491,26 @@ describe("resident update launcher", () => {
   });
 
   it.skipIf(process.platform === "win32")(
+    "runs a rewritten launcher in the same process at the next child start",
+    async () => {
+      const { launcher } = await fixture("", `
+        import fs from 'node:fs';
+        const count = new URL('../count', import.meta.url);
+        if (!fs.existsSync(count)) {
+          fs.writeFileSync(count, 'once');
+          const file = new URL('../../../../openclaw-launcher.mjs', import.meta.url);
+          fs.writeFileSync(file, fs.readFileSync(file, 'utf8').replace('\\n', "\\nconsole.log('RELOADED ' + process.pid);\\n"));
+          process.exit(0);
+        }
+        console.log('SECOND');
+      `);
+      const run = start(launcher);
+      await output(run.child, "SECOND", run.stdout);
+      expect(run.stdout()).toContain(`RELOADED ${run.child.pid}`);
+    },
+  );
+
+  it.skipIf(process.platform === "win32")(
     "lets a stopping Gateway finish cleanup within the service stop deadline",
     async () => {
       const { launcher, clock } = await fixture(

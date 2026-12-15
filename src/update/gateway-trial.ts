@@ -150,6 +150,7 @@ export function schedulePluginMaintenance(): void {
 
 async function attachInstallerGitWrapper(previous: string, prefix: string): Promise<void> {
   try {
+    await (await import("./launcher.js")).writeLauncher(prefix);
     const { error } = await retireStandaloneGitWrapper({
       previousRoot: path.resolve(prefix, previous),
       replacementRoot: path.join(prefix, "openclaw"),
@@ -159,18 +160,14 @@ async function attachInstallerGitWrapper(previous: string, prefix: string): Prom
     }
   } catch (error) {
     log.warn(
-      `Could not attach the installer Git wrapper to the release launcher: ${String(error)}`,
+      `Could not refresh the release launcher or its Git wrapper: ${String(error)}`,
     );
   }
 }
 
 async function settleRunFromTrial(trial: Trial | null, prefix = resolvePrefix()): Promise<void> {
   void collectReleases(prefix)
-    .then(({ warnings }) => {
-      for (const warning of warnings) {
-        log.warn(warning);
-      }
-    })
+    .then(({ warnings }) => warnings.forEach((warning) => log.warn(warning)))
     .catch((error: unknown) => log.warn(`Release collection failed: ${String(error)}`));
   const run = trial?.outcome && trial.runId ? await getUpdateRunAsync(trial.runId) : undefined;
   if (
