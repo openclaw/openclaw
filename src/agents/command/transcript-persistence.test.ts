@@ -89,3 +89,72 @@ it.each(["CLI", "ACP"] as const)("recovers full %s answer after a later turn", a
     message: { ...assistantMessage(finalText), __openclaw: { runId } },
   });
 });
+
+it.each([
+  {
+    name: "partial zero",
+    cost: { total: 0 },
+    costStatus: "unavailable" as const,
+    status: "partial",
+  },
+  {
+    name: "partial amount",
+    cost: { total: 0.4 },
+    costStatus: "unavailable" as const,
+    status: "partial",
+  },
+  {
+    name: "explicit unavailable amount",
+    cost: { total: 0.4, status: "unavailable" as const },
+    costStatus: "unavailable" as const,
+    status: "unavailable",
+  },
+  {
+    name: "missing amount",
+    cost: undefined,
+    costStatus: "unavailable" as const,
+    status: "unavailable",
+  },
+  {
+    name: "complete amount",
+    cost: { total: 0.4 },
+    costStatus: "complete" as const,
+    status: undefined,
+  },
+])(
+  "persists $name without upgrading its monetary completeness",
+  async ({ cost, costStatus, status }) => {
+    const common = await createSession();
+    await persistCliTurnTranscript({
+      ...common,
+      result: {
+        payloads: [{ text: "Finished the report." }],
+        meta: {
+          durationMs: 1,
+          agentMeta: {
+            sessionId: common.sessionId,
+            provider: "synthetic-cli",
+            model: "fixture",
+            diagnosticUsage: { input: 150, output: 0, total: 150, cost, costStatus },
+            lastCallUsage: { input: 20, output: 2, total: 22 },
+          },
+        },
+      },
+    });
+    const message = SessionManager.open(common).buildSessionContext().messages.at(-1);
+    if (!message || message.role !== "assistant") {
+      throw new Error("Missing persisted assistant row");
+    }
+    const persistedCost = message.usage.cost;
+    if (!persistedCost) {
+      throw new Error("Missing persisted cost metadata");
+    }
+    expect(persistedCost.total).toBe(cost?.total ?? 0);
+    expect(persistedCost.status).toBe(status);
+    expect(message.usage.contextUsage).toEqual({
+      state: "available",
+      promptTokens: 20,
+      totalTokens: 22,
+    });
+  },
+);

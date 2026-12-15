@@ -28,11 +28,8 @@ function mergePricedUsage(target: UsageAccumulator, usage: NormalizedUsage) {
 
 function normalizeCompletedUsage(target: UsageAccumulator): NormalizedUsage | undefined {
   const usage = toNormalizedUsage(target);
-  return usage?.usageReport?.state === "unavailable" &&
-    target.costStatus === "complete" &&
-    target.cost &&
-    target.cost !== "unavailable"
-    ? { ...usage, cost: { ...target.cost }, costStatus: "complete" }
+  return usage?.usageReport?.state === "unavailable" && target.cost && target.cost !== "unavailable"
+    ? { ...usage, cost: { ...target.cost }, costStatus: target.costStatus ?? "unavailable" }
     : usage;
 }
 
@@ -56,7 +53,7 @@ export async function mergeCompletedAgentUsage(params: {
       });
       return {
         ...usage,
-        cost: costUsd === undefined ? undefined : { ...usage?.cost, total: costUsd },
+        cost: costUsd === undefined ? usage?.cost : { ...usage?.cost, total: costUsd },
         costStatus: costUsd === undefined ? "unavailable" : "complete",
       };
     };

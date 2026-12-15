@@ -772,32 +772,53 @@ describe("fallback usage accounting", () => {
     expect(meta.costUsd).toBeUndefined();
   });
 
-  it.each([0, 0.4])(
-    "retains raw subtotal %s across attempt-to-run boundaries without publishing a full cost",
-    (recorded) => {
+  it.each([
+    { recorded: 0, missingTokens: false },
+    { recorded: 0.4, missingTokens: false },
+    { recorded: 0, missingTokens: true },
+    { recorded: 0.4, missingTokens: true },
+  ])(
+    "retains the raw subtotal through actual completed pricing: %j",
+    async ({ recorded, missingTokens }) => {
       const attempt = createUsageAccumulator();
       mergeUsageIntoAccumulator(attempt, {
         input: 100,
         cost: { total: recorded, totalOrigin: "provider-billed" },
       });
       mergeUsageIntoAccumulator(attempt, { input: 50, cost: { total: 0 } });
-      let meta = buildCompletedAgentUsageMeta(attempt, attempt);
+      let meta = { ...primaryRoute, ...buildCompletedAgentUsageMeta(attempt, attempt) };
+      if (missingTokens) {
+        const partial = { ...meta.usage, usageReport: { state: "unavailable" as const } };
+        meta = { ...meta, usage: partial, diagnosticUsage: partial };
+      }
       for (let round = 0; round < 3; round++) {
         expect(meta.usage?.cost?.total).toEqual(expect.closeTo(recorded, 10));
         expect(meta.usage?.costStatus).toBe("unavailable");
         expect(meta.costUsd).toBeUndefined();
-        expect(resolveSettledSessionGoalTokens(meta.usage)).toBe(150);
-        const run = createUsageAccumulator();
-        mergeUsageIntoAccumulator(run, meta.usage);
-        meta = buildCompletedAgentUsageMeta(run, run);
+        expect(resolveSettledSessionGoalTokens(meta.usage)).toBe(missingTokens ? undefined : 150);
+        const usage = createUsageAccumulator();
+        const diagnosticUsage = createUsageAccumulator();
+        await mergeCompletedAgentUsage({ usage, diagnosticUsage, agentMetas: [meta], config: {} });
+        meta = { ...primaryRoute, ...buildCompletedAgentUsageMeta(usage, diagnosticUsage) };
       }
-      const run = createUsageAccumulator();
-      mergeUsageIntoAccumulator(run, meta.usage);
-      mergeUsageIntoAccumulator(run, { input: 7, cost: { total: 0.25 }, costStatus: "complete" });
-      meta = buildCompletedAgentUsageMeta(run, run);
+      const usage = createUsageAccumulator();
+      const diagnosticUsage = createUsageAccumulator();
+      await mergeCompletedAgentUsage({
+        usage,
+        diagnosticUsage,
+        agentMetas: [
+          meta,
+          {
+            ...fallbackRoute,
+            usage: { input: 7, cost: { total: 0.25 }, costStatus: "complete" },
+          },
+        ],
+        config: {},
+      });
+      meta = { ...primaryRoute, ...buildCompletedAgentUsageMeta(usage, diagnosticUsage) };
       expect(meta.usage?.cost?.total).toEqual(expect.closeTo(recorded + 0.25, 10));
       expect(meta.costUsd).toBeUndefined();
-      expect(resolveSettledSessionGoalTokens(meta.usage)).toBe(157);
+      expect(resolveSettledSessionGoalTokens(meta.usage)).toBe(missingTokens ? undefined : 157);
     },
   );
 
