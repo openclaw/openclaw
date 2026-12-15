@@ -78,6 +78,7 @@ export function createSessionActivity(notify: () => void) {
   let currentQueryKey: string | undefined;
   let pendingRequest:
     | {
+        initial: boolean;
         controller: AbortController;
         completion: ReturnType<typeof createDeferredCore<void>>;
         presentation: ReturnType<typeof createDeferredCore<void>>;
@@ -545,6 +546,7 @@ export function createSessionActivity(notify: () => void) {
     pendingRequest?.controller.abort();
     eventRefresh.absorb();
     const pending = {
+      initial: !sameFilters || !currentResult,
       controller: new AbortController(),
       completion: createDeferredCore(),
       presentation: createDeferredCore(),
@@ -749,6 +751,9 @@ export function createSessionActivity(notify: () => void) {
     /** Running arrived first; Recent for this scope is still being read. */
     get recentPending() {
       return runningOnly && requestState !== "idle" && !currentError;
+    },
+    get initialReadPending() {
+      return pendingRequest?.initial === true;
     },
     get runningRetrying() {
       return runningRequest !== undefined;
