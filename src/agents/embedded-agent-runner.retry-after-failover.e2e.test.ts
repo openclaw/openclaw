@@ -29,6 +29,10 @@ import { afterEach, describe, expect, it } from "vitest";
 import { prepareSystemAgentRunAdmission } from "../../dist/agents/admitted-run-context.js";
 import { runEmbeddedAgent } from "../../dist/agents/embedded-agent-runner.js";
 import { runWithModelFallback } from "../../dist/agents/model-fallback-runner.js";
+import {
+  clearRuntimeConfigSnapshot,
+  setRuntimeConfigSnapshot,
+} from "../../dist/config/runtime-snapshot.js";
 // Deliberately loaded from the built runtime. The plugin artifact preference is
 // derived from the extension of OpenClaw's own executing module, so a
 // source-loaded graph transpiles every bundled plugin through Jiti at runtime.
@@ -41,6 +45,7 @@ const servers = new Set<Server>();
 const roots = new Set<string>();
 
 afterEach(async () => {
+  clearRuntimeConfigSnapshot();
   await Promise.all(
     Array.from(servers, async (server) => {
       server.closeAllConnections();
@@ -202,6 +207,10 @@ async function runFailoverScenario(params: {
       entries: { main: {} },
     },
   };
+
+  // Gateway startup publishes the runtime config before any run reads it; the run's
+  // placement admission reads that publication rather than loading config itself.
+  setRuntimeConfigSnapshot(config);
 
   const runId = `retry-after-failover-${params.label}`;
   const sessionId = runId;
