@@ -154,6 +154,8 @@ function startRecoveryRuntime() {
   };
   initializeWith((host) => {
     host.ui.registerNavigation(navigation());
+    host.ui.registerReplacement({ ...view("custom"), surface: "workspace" });
+    host.ui.selectReplacement("workspace", "custom");
   });
   const runtime = runtimeFor(context);
   runtime.start();
@@ -177,6 +179,8 @@ it("reactivates plugin views when the first recovery account becomes ready", asy
   await vi.waitFor(() => expect(runtime.registrations("navigation")).toHaveLength(1));
   const first = runtime.registrations("navigation")[0]!;
   expect(first.host.recoveryStorage).toBeNull();
+  expect(runtime.selectedReplacement("workspace")?.key).toBe("review/custom");
+  runtime.selectReplacement("workspace", null);
 
   client.recoveryScopeReady = true;
   sync();
@@ -185,8 +189,15 @@ it("reactivates plugin views when the first recovery account becomes ready", asy
   const second = runtime.registrations("navigation")[0]!;
   expect(second.signal.aborted).toBe(false);
   expect(second.host.recoveryStorage?.version).toBe(1);
+  expect(runtime.selectedReplacement("workspace")).toBeUndefined();
   sync();
   expect(runtime.registrations("navigation")[0]?.signal).toBe(second.signal);
+
+  client.recoveryScope = "account-b";
+  sync();
+  await vi.waitFor(() =>
+    expect(runtime.selectedReplacement("workspace")?.key).toBe("review/custom"),
+  );
 });
 
 it("dispatches only explicitly advertised inline versions and restores saved version eligibility", async () => {

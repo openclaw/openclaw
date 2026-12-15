@@ -249,7 +249,7 @@ export class ControlUiPluginRuntime implements ControlUiPluginCapability {
     if (sameConnection && (previousScope === recoveryScope || firstScopeDuringLoad)) {
       return;
     }
-    this.retireOwners();
+    this.retireOwners(sameConnection && previousScope === undefined);
     this.inlineLabels.clear();
     this.client = client;
     this.connectionId = connectionId;
@@ -705,7 +705,7 @@ export class ControlUiPluginRuntime implements ControlUiPluginCapability {
     }
   }
 
-  private retireOwners(): void {
+  private retireOwners(keepBuiltIn = false): void {
     this.refreshGeneration += 1;
     this.catalogStatus = "pending";
     this.loadingCatalog = null;
@@ -714,7 +714,9 @@ export class ControlUiPluginRuntime implements ControlUiPluginCapability {
       this.grantTimer = null;
     }
     const owners = [...this.owners.values(), ...this.loadingOwners];
-    this.selected.clear();
+    if (!keepBuiltIn) {
+      this.selected.clear();
+    }
     this.owners.clear();
     this.loadingOwners.clear();
     for (const owner of owners) {

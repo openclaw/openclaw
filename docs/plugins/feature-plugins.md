@@ -981,7 +981,8 @@ the view you chose returns you to **Built-in**, that becomes your choice
 for the rest of the connection unless you select another view. Removing the plugin,
 unregistering its view, or switching between bundled and Gateway-served plugin
 assets clears that plugin view selection. Choose the view again even if it
-has the same ID. Reconnecting clears all choices, including **Built-in**.
+has the same ID. Reconnecting or changing accounts clears all choices,
+including **Built-in**.
 
 Custom element definitions belong to the browser document. If a plugin changes
 an existing custom element class, reload the browser tab as well, or use a new
