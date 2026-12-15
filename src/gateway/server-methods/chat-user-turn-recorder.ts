@@ -21,6 +21,7 @@ import type {
   UserTurnInput,
   PersistedUserTurnMessage,
 } from "../../sessions/user-turn-input.types.js";
+import { getUserTurnTranscriptAdmissionOwner } from "../../sessions/user-turn-transcript-admission.js";
 import { settleUserTurnPendingInput } from "../../sessions/user-turn-transcript-processing.js";
 import {
   bindDeferredUserTurnAdmission,
@@ -432,11 +433,35 @@ export function createGatewayChatUserTurnController(params: {
       : {}),
   });
   admission.sourceRef.adapter.cancelQueuedInput = async (signal) => {
-    if (!recorder.getPendingInputMessage?.()) {
+    const owner = getUserTurnTranscriptAdmissionOwner(recorder);
+    const publication = owner?.pendingInputPublication;
+    let publicationFailure: { error: unknown } | undefined;
+    if (publication) {
+      try {
+        await publication;
+      } catch (error) {
+        publicationFailure = { error };
+      }
+    }
+    const pending = owner?.pendingInput();
+    if (!pending) {
+      if (publicationFailure) {
+        throw publicationFailure.error;
+      }
       return recoveredInput?.cancelBeforeReattach?.(signal);
     }
-    if (!recorder.isPendingInputConsumed?.()) {
-      await settleUserTurnPendingInput(recorder, signal);
+    if (pending.state === "queued") {
+      try {
+        await settleUserTurnPendingInput(recorder, signal);
+      } catch (error) {
+        if (
+          !publicationFailure ||
+          publicationFailure.error !== error ||
+          owner?.withdrawnInputId() !== pending.inputId
+        ) {
+          throw error;
+        }
+      }
     }
   };
   bindUserTurnInputActor(recorder, { phase: "acceptInput", acquire: admission.acquireInputActor });

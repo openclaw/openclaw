@@ -23,6 +23,7 @@ import {
 } from "../infra/agent-events.js";
 import { GatewayOperatorAccessUnavailableError } from "../infra/operator-authority-error.js";
 import { GatewayDispatchUnavailableError } from "../infra/restart-recovery-errors.js";
+import { getRpcSource } from "../sessions/session-controller.rpc-sources.js";
 import * as turnMedia from "../sessions/user-turn-transcript-media.js";
 import { createAgentDatabaseStartupObservation } from "../state/agent-database-startup-observation.js";
 import { openOpenClawAgentDatabase } from "../state/openclaw-agent-db.js";
@@ -130,53 +131,85 @@ async function retireOriginalInputs(fixture: Fixture) {
   };
 }
 
-it("stops a recovered input before its recorder reattaches", async () => {
-  const created = await createFixture();
-  await using fixture = created.fixture;
-  expectStarted(await fixture.send());
-  const retained = await retireOriginalInputs(fixture);
-  const entered = createDeferred();
-  const release = createDeferred();
-  const stage = turnMedia.stageUserTurnPendingInput;
-  using staging = vi
-    .spyOn(turnMedia, "stageUserTurnPendingInput")
-    .mockImplementation(async (...args) => {
-      entered.resolve();
-      await release.promise;
-      return stage(...args);
-    });
-  const replay = continueSessionQueuedInputs(fixture.context, retained.target, retained);
-  try {
-    await awaitGateBeforeSettlement(entered.promise, replay, "Replay did not reach staging");
-    const params = {
-      sessionKey: fixture.scope.sessionKey,
-      runId: fixture.params.idempotencyKey,
-      userInitiated: true,
-    };
-    const respond = vi.fn();
-    await handleChatAbortRequest({
-      params,
-      req: { type: "req", id: "stop-recovery", method: "chat.abort", params },
-      client: fixture.client,
-      context: fixture.context,
-      respond,
-      isWebchatConnect: () => true,
-    });
-    expect(respond.mock.calls[0]?.slice(0, 2)).toEqual([
-      true,
-      expect.objectContaining({ aborted: true }),
-    ]);
-    expect((await listSessionPendingInputs(fixture.scope)).items).toMatchObject([
-      { state: "cancelled", endCause: "user-stop" },
-    ]);
-  } finally {
-    release.resolve();
-    await replay;
-  }
-  expect(staging).toHaveBeenCalledOnce();
-  expect((await readSessionQueuedInputPage(retained.target)).rows).toEqual([]);
-  expect(dispatchInboundMessageMock).not.toHaveBeenCalled();
-});
+it.each(["current", "revoked at signal"] as const)(
+  "stops a recovered input before its recorder reattaches (%s)",
+  async (access) => {
+    const created = await createFixture();
+    await using fixture = created.fixture;
+    expectStarted(await fixture.send());
+    const retained = await retireOriginalInputs(fixture);
+    const entered = createDeferred();
+    const release = createDeferred();
+    const stage = turnMedia.stageUserTurnPendingInput;
+    using staging = vi
+      .spyOn(turnMedia, "stageUserTurnPendingInput")
+      .mockImplementation(async (...args) => {
+        entered.resolve();
+        await release.promise;
+        return stage(...args);
+      });
+    const replay = continueSessionQueuedInputs(fixture.context, retained.target, retained);
+    try {
+      await awaitGateBeforeSettlement(entered.promise, replay, "Replay did not reach staging");
+      const params = {
+        sessionKey: fixture.scope.sessionKey,
+        runId: fixture.params.idempotencyKey,
+        userInitiated: true,
+      };
+      const source = expectDefined(getRpcSource(params.runId), "recovering input");
+      const respond = vi.fn();
+      const stop = (authority: AbortSignal) =>
+        handleChatAbortRequest({
+          sessionMutationCommitGuard: () => authority.throwIfAborted(),
+          params,
+          req: { type: "req", id: "stop-recovery", method: "chat.abort", params },
+          client: fixture.client,
+          context: fixture.context,
+          respond,
+          isWebchatConnect: () => true,
+        });
+      const revoked = new Error("Stop requester lost access");
+      await expect(stop(AbortSignal.abort(revoked))).rejects.toThrow(revoked);
+      expect(source.input.abortSignal.aborted).toBe(false);
+      expect(respond).not.toHaveBeenCalled();
+      expect((await readSessionQueuedInputPage(retained.target)).rows).toMatchObject([
+        { input_id: retained.queuedInputIds[0], run_id: params.runId, state: "queued" },
+      ]);
+      const authority = new AbortController();
+      if (access === "revoked at signal") {
+        source.input.abortSignal.addEventListener("abort", () => authority.abort(revoked), {
+          once: true,
+        });
+      }
+      await stop(authority.signal);
+      if (access === "revoked at signal") {
+        expect(respond.mock.calls[0]?.slice(0, 3)).toEqual([
+          false,
+          undefined,
+          expect.objectContaining({
+            code: "UNAVAILABLE",
+            message: expect.stringContaining(revoked.message),
+          }),
+        ]);
+      } else {
+        expect(respond.mock.calls[0]?.slice(0, 2)).toEqual([
+          true,
+          expect.objectContaining({ aborted: true }),
+        ]);
+      }
+      expect(source.input.abortSignal.aborted).toBe(true);
+      expect((await listSessionPendingInputs(fixture.scope)).items).toMatchObject([
+        { state: "cancelled", endCause: "user-stop" },
+      ]);
+    } finally {
+      release.resolve();
+      await replay;
+    }
+    expect(staging).toHaveBeenCalledOnce();
+    expect((await readSessionQueuedInputPage(retained.target)).rows).toEqual([]);
+    expect(dispatchInboundMessageMock).not.toHaveBeenCalled();
+  },
+);
 
 it("restores participation and literal commands from durable restart custody", async () => {
   const created = await createFixture("agent:main:dashboard:participation-queue");

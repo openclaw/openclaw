@@ -1,3 +1,5 @@
+import { DatabaseSync } from "node:sqlite";
+import { expectDefined, isRecord } from "@openclaw/normalization-core";
 import { describe, expect, it, vi } from "vitest";
 import { awaitGateBeforeSettlement, createDeferred } from "../../../test/helpers/promise.js";
 import { registerAgentSessionLoopTestLifecycle } from "../../agents/sessions/agent-session-loop-correctness.test-support.js";
@@ -16,6 +18,9 @@ import { patchSessionEntryCore } from "../../config/sessions/session-accessor.js
 import { listSessionPendingInputs } from "../../config/sessions/session-accessor.pending-inputs.js";
 import { loadTranscriptEventsSync } from "../../config/sessions/session-accessor.sqlite-read.js";
 import { readSessionPendingInputReceiptsInWorker as listSessionPendingInputReceipts } from "../../config/sessions/session-pending-input-receipts.js";
+import { interceptPendingInputWorker } from "../../config/sessions/session-pending-input.test-support.js";
+import { resolveSqliteTargetFromSessionStorePath } from "../../config/sessions/session-sqlite-target.js";
+import { collectNestedErrorCandidates } from "../../infra/error-graph-internal.js";
 import * as workerAdmission from "../../infra/sqlite-worker-operation-admission.js";
 import { captureSessionTarget } from "../../sessions/session-controller.lifecycle.js";
 import {
@@ -33,6 +38,7 @@ import { sessionChanges } from "../../sessions/session-row-changes.js";
 import { ensureProfileForEmail } from "../../state/user-profiles.js";
 import { createChatAbortOps } from "../chat-abort-ops.js";
 import { abortChatRunById, registerChatAbortController } from "../chat-abort.js";
+import { refusePendingInputCommit } from "../pending-input-commit.test-support.js";
 import { dispatchInboundMessageMock, installGatewayTestHooks } from "../test-helpers.js";
 import { handleChatAbortRequest } from "./chat-abort-handler.js";
 import { prepareChatSessionAbort } from "./chat-abort-session-plan.js";
@@ -164,6 +170,116 @@ describe("queued chat input withdrawal", () => {
         },
       ]);
       expect(fixture.readTranscript()).toEqual(fixture.activeTranscript);
+    },
+  );
+
+  it.each(["before commit", "after commit", "cancellation refused"] as const)(
+    "settles Stop during fresh input publication (%s)",
+    async (phase) => {
+      await using fixture = await createBrowserFollowupFixture();
+      const { scope, context, client } = fixture;
+      const { agentId, storePath, sessionKey } = scope;
+      const runId = fixture.params.idempotencyKey;
+      using observer = new DatabaseSync(
+        resolveSqliteTargetFromSessionStorePath(storePath, { agentId }).path,
+        { readOnly: true },
+      );
+      const row = observer.prepare(
+        "SELECT state, end_cause FROM session_pending_inputs WHERE session_key = ? AND run_id = ?",
+      );
+      const afterCommit = phase !== "before commit";
+      const paused = createDeferred();
+      const release = createDeferred();
+      const pause = () => {
+        paused.resolve();
+        return release.promise;
+      };
+      using _ = interceptPendingInputWorker((worker) => ({
+        async execute(command, options) {
+          const staging =
+            command.type === "session.actor.acceptInput" &&
+            isRecord(command.input) &&
+            isRecord(command.input.pending) &&
+            command.input.pending.runId === runId;
+          if (staging && !afterCommit) {
+            await pause();
+          }
+          const result = await worker.execute(command, options);
+          if (staging && afterCommit) {
+            await pause();
+          }
+          return result;
+        },
+      }));
+      const sending = fixture.send();
+      try {
+        await awaitGateBeforeSettlement(paused.promise, sending, "Input did not reach the writer");
+        expect(row.get(sessionKey, runId)).toEqual(
+          afterCommit ? { state: "queued", end_cause: null } : undefined,
+        );
+        using refusal =
+          phase === "cancellation refused"
+            ? refusePendingInputCommit({
+                operation: "finish",
+                message: "Refused queued Stop write",
+                sessionId: scope.sessionId,
+                runId,
+              })
+            : undefined;
+        const source = expectDefined(rpcSourceTesting.get(runId), "preparing input");
+        const signalled = createDeferred();
+        source.input.abortSignal.addEventListener("abort", () => signalled.resolve(), {
+          once: true,
+        });
+        const params = { sessionKey, runId, userInitiated: true };
+        let atResponse: unknown;
+        const respond = vi.fn<RespondFn>(() => {
+          atResponse = row.get(sessionKey, runId);
+        });
+        const stopping = handleChatAbortRequest({
+          params,
+          req: { type: "req", id: "stop-before-publication", method: "chat.abort", params },
+          client,
+          context,
+          respond,
+          isWebchatConnect: () => true,
+        });
+        await awaitGateBeforeSettlement(
+          signalled.promise,
+          stopping,
+          "Stop did not signal the queued input",
+        );
+        if (afterCommit) {
+          release.resolve();
+        }
+        if (refusal) {
+          const failure: unknown = await stopping.catch((error: unknown) => error);
+          expect(collectNestedErrorCandidates(failure)).toContainEqual(
+            new Error("Refused queued Stop write"),
+          );
+          expect(respond).not.toHaveBeenCalled();
+        } else {
+          await stopping;
+          expect(respond.mock.calls[0]?.slice(0, 2)).toEqual([
+            true,
+            expect.objectContaining({ aborted: true }),
+          ]);
+          expect(atResponse).toEqual(
+            afterCommit ? { state: "cancelled", end_cause: "user-stop" } : undefined,
+          );
+        }
+      } finally {
+        release.resolve();
+        await sending;
+      }
+      expect(dispatchInboundMessageMock).not.toHaveBeenCalled();
+      expect(row.get(sessionKey, runId)).toEqual(
+        phase === "cancellation refused"
+          ? { state: "queued", end_cause: null }
+          : phase === "after commit"
+            ? { state: "cancelled", end_cause: "user-stop" }
+            : undefined,
+      );
     },
   );
 
