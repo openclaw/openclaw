@@ -1,6 +1,9 @@
 import { buildOpenAIClientHeaders } from "@openclaw/ai/transports";
 import type { StreamFn } from "openclaw/plugin-sdk/agent-core";
-import { createAssistantMessageEventStream } from "openclaw/plugin-sdk/llm";
+import {
+  createAssistantMessageEventStream,
+  UNSUPPORTED_SERVICE_TIER_ERROR_CODE,
+} from "openclaw/plugin-sdk/llm";
 import type { ProviderWrapStreamFnContext } from "openclaw/plugin-sdk/plugin-entry";
 import { expect, it } from "vitest";
 import { wrapOpenAIResponsesStream } from "./responses-stream.runtime.js";
@@ -140,10 +143,16 @@ it.each([undefined, false])(
   },
 );
 
-it("rejects an unsupported SIWC service tier", async () => {
-  await expect(request({}, { extraParams: { serviceTier: "auto" } })).rejects.toMatchObject({
-    message: expect.stringContaining("Sign in with ChatGPT does not support this service tier"),
-    type: "invalid_request_error",
-  });
-});
+it.each([false, true])(
+  "rejects an unsupported SIWC service tier (completion=%s)",
+  async (completion) => {
+    await expect(
+      request({}, { completion, extraParams: { serviceTier: "auto" } }),
+    ).rejects.toMatchObject({
+      message: expect.stringContaining("Sign in with ChatGPT does not support this service tier"),
+      type: "invalid_request_error",
+      code: Symbol.for(UNSUPPORTED_SERVICE_TIER_ERROR_CODE),
+    });
+  },
+);
 import { omitNullRequestHeaders } from "openclaw/plugin-sdk/provider-request-headers";

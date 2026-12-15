@@ -110,6 +110,7 @@ describe("provider failures in configured shared rooms", () => {
     "connect ECONNREFUSED 100.100.20.30:443",
     "getaddrinfo ENOTFOUND model.home.arpa",
     "connect ECONNREFUSED [fd00::1234]:443",
+    "connect ECONNREFUSED fd00::1234:18800",
     "Connection refused at http://model.internal:8080/v1",
   ])("keeps connection reasons without exposing the endpoint: %s", async (rawError) => {
     const payload = await replyTo(

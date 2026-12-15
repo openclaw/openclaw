@@ -65,8 +65,10 @@ type AssistantRequestFailureCopyFacts = {
 };
 
 function redactProviderFailureText(value: string): string {
+  const isPrivateAddress = (address: string) =>
+    isPrivateOrLoopbackIpAddress(address) || isUnspecifiedIpAddress(address);
   const redactAddress = (address: string) =>
-    isPrivateOrLoopbackIpAddress(address) || isUnspecifiedIpAddress(address)
+    isPrivateAddress(address) || isPrivateAddress(address.replace(/:\d{1,5}$/u, ""))
       ? "[host redacted]"
       : address;
   return redactSensitiveText(

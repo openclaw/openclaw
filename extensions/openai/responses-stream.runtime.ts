@@ -179,7 +179,10 @@ export function wrapOpenAIResponsesStream(ctx: ProviderWrapStreamFnContext) {
                     "Sign in with ChatGPT does not support this service tier. " +
                       `Remove serviceTier/service_tier from the model params or select one of: ${SIWC_SERVICE_TIERS.join(", ")}.`,
                   ),
-                  { type: "invalid_request_error" },
+                  {
+                    type: "invalid_request_error",
+                    code: Symbol.for(UNSUPPORTED_SERVICE_TIER_ERROR_CODE),
+                  },
                 );
               }
               request.store = false;
