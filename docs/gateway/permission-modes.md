@@ -49,17 +49,19 @@ A permission mode can be set on any session. When a session has a recorded `sess
 
 Managed worktree sessions use the worktree checkout as `sessionRoot`. A nested working directory remains the runtime `cwd`, so relative paths start there while filesystem containment covers the whole checkout.
 
-File tools recognize aliases of the session's trusted root and working directory, including absolute paths using those aliases. This does not expand the boundary: unrelated external symlinks pointing inward remain denied, as do symlinks and raw `symlink/..` traversal that escape the root. In `read-only` mode, OpenClaw-managed mutation tools remain omitted.
+File tools recognize aliases of the session's trusted root and working directory, including absolute paths using those aliases. This does not expand the boundary: unrelated external symlinks pointing inward remain denied, as do symlinks and raw `symlink/..` traversal that escape the root. In `read-only` mode, managed file mutations are denied. Skill Workshop and the personal skill library remain available for discovery, reading, and skill use. The agent can activate an existing accessible personal-library revision for the next turn; this does not change its tool or execution permissions. Model-initiated skill changes and saved drafts are denied. The agent can describe an unsaved proposal in its reply. A delayed Workshop review retains the originating turn's read-only restriction. Direct operator administration through My skills or the CLI keeps its existing permissions.
 
 New sessions, including managed worktree sessions, inherit the configured global or per-agent tool/exec policy when no mode is specified. Exec and file-tool settings are independent: host `apply_patch` permits paths outside the workspace by default, consistently with unrestricted file tools. Set `tools.exec.applyPatch.workspaceOnly: true` or use a restricted session mode for containment. See [apply_patch containment](/tools/apply-patch#notes) for the file settings, session-mode precedence, and whole-agent worker defaults.
 
-For attended sessions created directly by a profiled operator, you can opt in to
-an explicit per-agent default with `agents.entries.<agentId>.newSessionPermissionMode`.
+Set `agents.entries.<agentId>.newSessionPermissionMode` to choose a default
+for new chats a signed-in operator creates directly. The same default applies
+when a [trusted agent starts a top-level chat as you](/concepts/session-tool#let-one-agent-start-sessions-as-you)
+on your direct request.
 Choose `read-only`, `guarded`, `workspace`, or `full`. A configured `full` default
 resolves to `workspace` for creators with `operator.write` but no `operator.admin`.
 Explicit request modes win; an explicit `full` request still requires current
 `operator.admin` authority. Existing sessions, forks,
-catalog sessions, delegated callers, and autonomous runs do not receive this
+catalog sessions, other delegated calls, and autonomous runs do not receive this
 creation-only default. Changing it does not alter already-created sessions.
 The New Session picker displays this caller-specific mode in its **Default** label;
 leaving Default selected lets the Gateway apply it with current authorization.

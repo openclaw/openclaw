@@ -3,8 +3,11 @@ import type { GatewayStatusProps } from "../components/gateway-status.ts";
 import type { ShellRouteState } from "./app-host-route-state.ts";
 import type { ShellView } from "./app-shell-view-state.ts";
 import { readNativeHistoryState } from "./native-web-chrome.ts";
+import {
+  NAVIGATION_AUTO_COLLAPSE_IDLE,
+  type NavigationAutoCollapse,
+} from "./navigation-auto-collapse.ts";
 
-/** Synchronous shell state publishes revisions; Solid commits settle its DOM waiters. */
 export abstract class ShellPresentation {
   mobileGatewayStatus: GatewayStatusProps | null = null;
   connectionRecovery = false;
@@ -58,6 +61,20 @@ export abstract class ShellPresentation {
     this.currentDesktopNavigationExpanded = value;
     this.invalidate();
   }
+  private currentNavigationAutoCollapse = NAVIGATION_AUTO_COLLAPSE_IDLE;
+  get navigationAutoCollapse(): NavigationAutoCollapse {
+    return this.currentNavigationAutoCollapse;
+  }
+  set navigationAutoCollapse(value: NavigationAutoCollapse) {
+    const current = this.currentNavigationAutoCollapse;
+    if (current.collapsed === value.collapsed && current.userOpened === value.userOpened) {
+      return;
+    }
+    this.currentNavigationAutoCollapse = value;
+    if (current.collapsed !== value.collapsed) {
+      this.invalidate();
+    }
+  }
   private currentActiveSessionKey = "";
   get activeSessionKey(): string {
     return this.currentActiveSessionKey;
@@ -100,7 +117,6 @@ export abstract class ShellPresentation {
   readonly setNativeHistoryState = this.nativeHistory[1];
 
   protected syncConnectionFeedback(kind: GatewayStatusProps["kind"]): void {
-    // Only a kind transition replaces the brief recovery row and avatar flag timers.
     if (kind !== this.connectionKind) {
       const previous = this.connectionKind;
       const wasRecovery = this.connectionRecovery;

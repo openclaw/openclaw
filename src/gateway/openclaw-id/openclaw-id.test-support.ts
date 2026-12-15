@@ -1,5 +1,3 @@
-// Shared fixtures for Gateway OpenClaw ID tests: an in-memory claw record and a
-// linked claw with root R pinned and owner device D1 (tunnel key W1) admitted.
 import fs from "node:fs";
 import path from "node:path";
 import { afterAll, expect, onTestFinished, vi } from "vitest";
@@ -36,14 +34,11 @@ import { createOpenClawIdService, type OpenClawIdEffects } from "./service.js";
 
 export const TEST_K_SRV = formatIrohEndpointKey(randomBytes(32)) as IrohEndpointKey;
 
-// The state directory holding each linked claw's Gateway key, for serviceFor.
 const clawStateDirs = new WeakMap<object, string>();
-// Each linkedClaw's key directory; removed once the importing test file finishes.
 const stateDirs = createTempDirTracker();
 afterAll(stateDirs.cleanup);
 export const nowSeconds = () => Math.floor(Date.now() / 1000);
 
-/** A claw record store kept in memory. */
 export function memoryStore() {
   let record: StoredClaw | undefined;
   const profiles = new Map<string, Awaited<ReturnType<OpenClawIdMemberProfiles["read"]>>[string]>();
@@ -115,7 +110,6 @@ export function memoryStore() {
       onCommitted?: () => void,
     ) => {
       assertCurrent?.();
-      // Match the durable store's strict JSON contract, including absent optional fields.
       serializePluginStoreJson({
         value: next,
         label: "plugin state value",
@@ -139,7 +133,6 @@ export function memoryStore() {
   };
 }
 
-/** A linked claw and helpers that sign as owner device D1. */
 export async function linkedClaw(
   store: {
     read: () => Promise<StoredClaw | undefined>;
@@ -151,7 +144,6 @@ export async function linkedClaw(
     ) => Promise<void>;
     profiles?: OpenClawIdMemberProfiles;
   } = memoryStore(),
-  // Commits the link another way (through a service) instead of the authority directly.
   commit?: (
     authority: ReturnType<typeof createOpenClawIdAuthority>,
     stateDir: string,
@@ -159,7 +151,6 @@ export async function linkedClaw(
   ) => Promise<{ ok: boolean }>,
 ) {
   const authority = createOpenClawIdAuthority(store);
-  // The binding names K_gw, so a service over this claw needs the key file in its state dir.
   const stateDir = stateDirs.make("openclaw-id-claw-");
   const gatewayKeySeed = Buffer.from(randomBytes(32));
   fs.mkdirSync(path.join(stateDir, "openclaw-id"), { mode: 0o700 });
@@ -211,7 +202,6 @@ export async function linkedClaw(
     : await authority.commitLink(input, "local_operator", { kSrv: TEST_K_SRV, kGw });
   expect(linked.ok).toBe(true);
   const seq = async () => (await authority.load())?.authority?.seq ?? 0;
-  // Signs a MembershipChange at the next seq, as D1 unless told otherwise.
   const sign = async (target: MembershipTarget, signer: StatementSigner = device) =>
     signStatement(
       "MembershipChange",
@@ -229,14 +219,12 @@ export async function linkedClaw(
     sign,
     clawId: prep.claw_id,
     stateDir,
-    /** The recovery kit text (`OCK1-…`) R was derived from. */
     kit: await encodeKit(kitSecret),
   };
 }
 
 export type LinkedClaw = Awaited<ReturnType<typeof linkedClaw>>;
 
-/** An OpenClaw ID service over a linked claw with recorded side effects. */
 export function serviceFor(
   authority: LinkedClaw["authority"],
   config: GatewayOpenClawIdConfig = { enabled: true },
@@ -275,13 +263,10 @@ export function serviceFor(
     ...options,
   });
   service.bindEffects(async () => effects);
-  // Link-status reads arm local expiry timers. Retire those writers before the
-  // next test installs a different canonical state directory.
   onTestFinished(() => service.stop());
   return { service, effects, log };
 }
 
-/** An InviteCap signed by D1 for `email`, with its proof key and link secret. */
 export async function ownerInvite(
   claw: LinkedClaw,
   params: { email: string; role?: string; expiresIn?: number },
@@ -306,7 +291,6 @@ export async function ownerInvite(
   return { inviteId: invite_id, secret, proofKey, cap };
 }
 
-/** The invitee's mailbox message redeeming an invite (as Discovery delivers it). */
 export async function redemptionMail(params: {
   clawId: string;
   inviteId: string;

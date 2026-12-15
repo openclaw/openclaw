@@ -11,7 +11,6 @@ import { refreshPersistedInstalledPluginIndex } from "../installed-plugin-index-
 import type { InstalledPluginIndex } from "../installed-plugin-index.js";
 import { createIndexFixture } from "./installed-plugin-index-fixture.js";
 
-/** Observe the durable index without consuming the production metadata cache. */
 export function readPersistedInstalledPluginIndexRowSync(
   options: InstalledPluginIndexStoreOptions,
 ): { value_json: string } | undefined {
@@ -25,7 +24,6 @@ export function readPersistedInstalledPluginIndexRowSync(
   );
 }
 
-/** Seed fixture state without adding an unleased production record writer. */
 export async function seedInstalledPluginIndex(
   records: Record<string, PluginInstallRecord>,
   options: Omit<

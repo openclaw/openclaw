@@ -13,7 +13,6 @@ export function CopyButton(props: {
   idleLabel?: string;
   bare?: boolean;
   class?: string;
-  /** Icon-only surfaces show failure as an icon and report outcomes in the tooltip. */
   iconFeedback?: boolean;
   buttonAttributes?: SolidJSX.ButtonHTMLAttributes<HTMLButtonElement> & {
     [name: `data-${string}`]: string | number | boolean | undefined;

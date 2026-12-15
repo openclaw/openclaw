@@ -11,7 +11,6 @@ function requireValue(condition, message) {
   }
 }
 
-// Successful bootstrap jobs, not today's registry state, own this outstanding work.
 export function planPluginNpmTrustCloseout(input) {
   const {
     repository,

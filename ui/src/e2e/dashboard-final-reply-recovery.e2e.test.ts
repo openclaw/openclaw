@@ -86,7 +86,6 @@ suite.define(() => {
             timestamp: 1,
             __openclaw: { id: "dashboard-prompt", idempotencyKey: `${runId}:user`, seq: 1 },
           },
-          // Stale phased messages retain reordered keys and cache metadata, not a terminal reply.
           assistantMessage("interim", updatedInterimText, 2, "commentary"),
           assistantMessage("partial-final", stalePartialFinalText, 3, "final_answer"),
           assistantMessage("final", finalText, 4),

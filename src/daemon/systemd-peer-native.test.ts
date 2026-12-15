@@ -201,7 +201,6 @@ it.each(["healthy", "slow-io", "revoked", "mutation"] as const)(
     if (mutation) {
       await withServiceInspectionBudget(run);
     } else {
-      // Reads use their own clock, not the admission clock retained by a long-lived connection.
       await run();
     }
     expect(kernel.closes).toBe(1);

@@ -12,6 +12,8 @@ import { clearToolSearchCatalog, type ToolSearchCatalogRef } from "../../tool-se
 import { log } from "../logger.js";
 import type { retainEmbeddedSessionPromptState } from "../session-prompt-state.js";
 import { flushPendingToolResultsAfterIdle } from "../wait-for-idle-before-flush.js";
+import { findActiveUserMessageIndex, resolveUserTranscriptMessages } from "./attempt-history.js";
+import type { UserTranscriptContext } from "./attempt-llm-boundary.types.js";
 import type { EmitDiagnosticRunCompleted } from "./attempt-setup.js";
 import {
   cleanupEmbeddedAttemptResources,
@@ -43,8 +45,6 @@ export function createEmbeddedAttemptSessionSettleTracker(
         }),
       ),
     buildAbortSettlePromise: () => {
-      // Abort callbacks can run outside the caller's async context. Record their
-      // retained failure from the cleanup owner that joins settlement.
       recordAbortCleanupFailure();
       return inFlight.size === 0
         ? null
@@ -61,15 +61,15 @@ type DisposableRuntime = { dispose(): Promise<void> | void };
 export type EmbeddedAttemptSessionResources = {
   promptStateLease?: ReturnType<typeof retainEmbeddedSessionPromptState>;
   session?: AgentSession;
+  getUserTranscriptContexts?: () => readonly UserTranscriptContext[] | undefined;
   sessionManager?: ReturnType<typeof guardSessionManager>;
-  /** False for a caller-supplied manager, whose owner keeps reading it after the attempt. */
   ownsSessionManager?: boolean;
   removeToolResultContextGuard?: () => void;
   trajectoryRecorder: TrajectoryRecorder | null;
   buildAbortSettlePromise: () => Promise<void> | null;
 };
 
-export function createEmbeddedAttemptSessionResources() {
+export function createEmbeddedAttemptSessionResources(signal: AbortSignal) {
   let resources: EmbeddedAttemptSessionResources = {
     trajectoryRecorder: null,
     buildAbortSettlePromise: () => null,
@@ -77,6 +77,27 @@ export function createEmbeddedAttemptSessionResources() {
   return {
     get resources() {
       return resources;
+    },
+    getCurrentUserMessages: () => {
+      const messages = resources.session?.messages;
+      if (!messages || signal.aborted) {
+        return [];
+      }
+      const last = findActiveUserMessageIndex(messages);
+      if (last < 0) {
+        return [];
+      }
+      let first = last;
+      while (first > 0 && messages[first - 1]?.role === "user") {
+        first--;
+      }
+      const inputs = messages.slice(first, last + 1);
+      const committed = resources
+        .getUserTranscriptContexts?.()
+        ?.filter(({ recorder }) => recorder?.getPersistedMessage?.());
+      return Array.from(
+        resolveUserTranscriptMessages(inputs, committed, undefined)?.values() ?? [],
+      );
     },
     takeForCleanup: () => {
       const released = resources;
@@ -124,8 +145,6 @@ export async function cleanupEmbeddedAttemptSessionPhase(
         input.sessionManager?.[sessionManagerReleaseTranscript]();
       }
     };
-    // A bounded abort wait can end before the agent's terminal event. Its listeners may
-    // still read the transcript; release only after they settle, even on prompt failure.
     if (input.session?.isStreaming) {
       void input.session.agent.waitForIdle().then(release, release);
     } else {
@@ -134,8 +153,6 @@ export async function cleanupEmbeddedAttemptSessionPhase(
   };
   try {
     try {
-      // The prompt's abort race can finish before the provider's terminal write.
-      // Give its terminal reply the existing abort-settle budget before closing the writer.
       if (restartAbort) {
         markReplyRunStep(attempt.replyOperation, "abort-settle");
         await waitForEmbeddedAbortSettle({
@@ -184,7 +201,6 @@ export async function cleanupEmbeddedAttemptSessionPhase(
         });
       }
     } finally {
-      // Drain accepted writes even when recording the terminal trajectory fails.
       clearToolSearchCatalog({ catalogRef: input.toolSearchCatalogRef });
       markReplyRunStep(attempt.replyOperation, "transcript-drain");
       await input.transcriptLifecycle.beginCleanup(() => {
@@ -201,10 +217,7 @@ export async function cleanupEmbeddedAttemptSessionPhase(
     cleanupError = err;
   }
 
-  // Resource disposal must run even when releasing the transcript owner failed.
   try {
-    // Cancellation can arrive during trajectory flushing or the transcript drain.
-    // Read it only after both waits before deciding whether to wait for idle.
     const cleanupState = projectAgentRunAttemptTerminal(input.state.terminal);
     const cleanupAborted =
       Boolean(attempt.abortSignal?.aborted) ||
@@ -218,10 +231,8 @@ export async function cleanupEmbeddedAttemptSessionPhase(
       ...input,
       sessionManager: input.sessionManager,
       flushPendingToolResultsAfterIdle,
-      // Aborted runs skip the idle wait so teardown cannot strand the lock.
       aborted: cleanupAbortLike,
       abortSignal: attempt.abortSignal,
-      // Restart consumed this budget before the writer drain; do not wait twice.
       abortSettlePromise: cleanupAborted && !restartAbort ? input.buildAbortSettlePromise() : null,
       runId: attempt.runId,
       sessionId: attempt.sessionId,
@@ -237,7 +248,6 @@ export async function cleanupEmbeddedAttemptSessionPhase(
       recordAgentCleanupFailure();
       cleanupError ??= err;
     }
-    // Accepted writes may outlive the teardown budget. Whichever settles last owns release.
     resourcesDisposed = true;
     releaseSettledTranscript();
   }

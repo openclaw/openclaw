@@ -1,5 +1,4 @@
 import "../test-utils/prepare-compiled-subprocesses.js";
-// Register fixture mocks before modules that consume them.
 // oxfmt-ignore
 import {
   installRunMainTestHooks,

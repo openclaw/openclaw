@@ -114,7 +114,7 @@ it("releases prompt payloads while completed attempts' resource owners remain re
   const payloads: WeakRef<PromptPayload>[] = [];
   let sequence = 0;
   const createRetainedReview = (release: boolean) => {
-    const owner = createEmbeddedAttemptSessionResources();
+    const owner = createEmbeddedAttemptSessionResources(new AbortController().signal);
     const lease = retainEmbeddedSessionPromptState(`retained-review-${sequence++}`);
     lease.state.toolResults.frozen = new PromptPayload(["tool-result"]);
     payloads.push(new WeakRef(lease.state.toolResults.frozen));
@@ -338,7 +338,6 @@ it.each([
       : { beginCleanup: async () => {}, dispose: async () => {} },
   });
 
-  // The session and manager stay referenced here, as they do from callbacks that outlive a turn.
   expect(session.messages).toHaveLength(drained ? 0 : 1);
   expect(sessionManager.getSessionId()).toBeTypeOf("string");
   if (!owned || !drained) {
@@ -387,7 +386,6 @@ it("releases after an accepted write outlives the cleanup budget without invalid
     expect(() => sessionManager.getBranch()).not.toThrow();
     finish.resolve();
     await expect(write).resolves.toBeTypeOf("string");
-    // The lifecycle callback runs after the accepted writer's own continuation.
     await lifecycle.beginCleanup();
     await vi.advanceTimersByTimeAsync(0);
     expect(() => sessionManager.getBranch()).toThrow("Session transcript view was released");

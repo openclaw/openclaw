@@ -1,3 +1,7 @@
+import {
+  type PersistentResponsesTurn,
+  readResponsesInputReplayState,
+} from "@openclaw/ai/internal/openai";
 import { PROVIDER_STATE_SCOPE } from "@openclaw/ai/provider-types";
 import { normalizeCodexResponsesBaseUrlForOpenAISdk } from "@openclaw/ai/transports";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
@@ -124,6 +128,9 @@ function toWorkerStreamEvent(
 
 export const executePreparedWorkerInference = async (
   approved: PreparedWorkerInference,
+  persistent:
+    | { reasoning: PersistentResponsesTurn; replay: Map<string, Record<string, unknown>> }
+    | undefined,
   params: Parameters<WorkerInferenceExecutor>[0],
 ): ReturnType<WorkerInferenceExecutor> => {
   const { identity, request, signal } = params;
@@ -147,6 +154,15 @@ export const executePreparedWorkerInference = async (
   if (!context) {
     return inferenceError("invalid-context");
   }
+  if (persistent?.replay.size) {
+    context.messages = context.messages.map((message) => {
+      const replay =
+        message.role === "assistant" &&
+        message.responseId &&
+        persistent.replay.get(message.responseId);
+      return replay ? { ...message, openclawResponsesInputReplay: replay } : message;
+    });
+  }
   if (
     splitTrailingAuthProfile(`${request.modelRef.provider}/${request.modelRef.model}`).profile ||
     request.modelRef.provider !== approved.modelRef.provider ||
@@ -156,7 +172,6 @@ export const executePreparedWorkerInference = async (
   }
   return await withPluginRuntimeGenerationScope(approved.runtimeSnapshot, async () => {
     const prepared = approved.prepared;
-    // Keep logical identity separate from transport endpoint encoding.
     const modelIdentity: WorkerInferenceModelIdentity = {
       api: prepared.model.api,
       provider: approved.provider,
@@ -196,7 +211,9 @@ export const executePreparedWorkerInference = async (
         ? { temperature: request.options.temperature }
         : {}),
       ...(request.options.maxTokens !== undefined ? { maxTokens: request.options.maxTokens } : {}),
-      ...(request.options.reasoning !== undefined ? { reasoning: request.options.reasoning } : {}),
+      ...(!persistent && request.options.reasoning !== undefined
+        ? { reasoning: request.options.reasoning }
+        : {}),
       ...(request.options.thinkingBudgets
         ? { thinkingBudgets: { ...request.options.thinkingBudgets } }
         : {}),
@@ -215,12 +232,36 @@ export const executePreparedWorkerInference = async (
       runContext?.lifecycleStartedAt ??
       runContext?.registeredAt ??
       Date.now();
-    // Hosted search follows the turn's allowance, not whether web_search is listed.
     const toolSurface = getWorkerTurnToolSurface(identity);
     await toolSurface?.getSurface(identity);
     const admittedWebSearch = toolSurface?.isToolCallable("web_search") === true;
-    // Capability preparation only catches the synchronous policy read.
-    // An async callback lets SessionCapabilityReadRequired escape before the store is loaded.
+    const recordServiceTierObservation = prepared.recordServiceTierObservation;
+    if (recordServiceTierObservation) {
+      streamAgent.streamFn = createOpenAIServiceTierObservationWrapper(
+        streamAgent.streamFn,
+        (model, observation) =>
+          !signal.aborted &&
+          params.isCurrent() &&
+          recordServiceTierObservation({
+            modelId: model.id,
+            runtimeId: "openclaw",
+            api: model.api,
+            baseUrl: model.baseUrl,
+            ...observation,
+          }),
+        {
+          runId: request.runId,
+          sessionId: request.sessionId,
+          authScope: agentDir,
+          accountRoute: prepared.auth.profileId
+            ? `profile:${prepared.auth.profileId}`
+            : "direct:openai",
+        },
+        providerModel.compat && "supportedServiceTiers" in providerModel.compat
+          ? providerModel.compat.supportedServiceTiers
+          : undefined,
+      );
+    }
     await withPreparedSessionCapabilityRead(() =>
       applyExtraParamsToAgent(
         streamAgent,
@@ -254,30 +295,6 @@ export const executePreparedWorkerInference = async (
         },
       ),
     );
-    const recordServiceTierObservation = prepared.recordServiceTierObservation;
-    const scopedStream = recordServiceTierObservation
-      ? createOpenAIServiceTierObservationWrapper(
-          streamAgent.streamFn,
-          (model, observation) =>
-            !signal.aborted &&
-            params.isCurrent() &&
-            recordServiceTierObservation({
-              modelId: model.id,
-              runtimeId: "openclaw",
-              api: model.api,
-              baseUrl: model.baseUrl,
-              ...observation,
-            }),
-          {
-            runId: request.runId,
-            sessionId: request.sessionId,
-            authScope: agentDir,
-            accountRoute: prepared.auth.profileId
-              ? `profile:${prepared.auth.profileId}`
-              : "direct:openai",
-          },
-        )
-      : streamAgent.streamFn;
     const model = providerModel;
     if (
       [request.options.maxTokens, ...Object.values(request.options.thinkingBudgets ?? {})].some(
@@ -300,7 +317,7 @@ export const executePreparedWorkerInference = async (
     const startedAt = Date.now();
     const trace = createDiagnosticTraceContextFromActiveScope();
     let modelCallSeq = 0;
-    const stream = wrapStreamFnWithDiagnosticModelCallEvents(scopedStream, {
+    const stream = wrapStreamFnWithDiagnosticModelCallEvents(streamAgent.streamFn, {
       config,
       runId: request.runId,
       sessionKey: target.sessionKey,
@@ -322,7 +339,6 @@ export const executePreparedWorkerInference = async (
       if (!hasObservedModelUsage(usage)) {
         return;
       }
-      // One call prices exactly in any tier; an all-zero transport cost is only a placeholder.
       const costUsd = hasRecordedUsageCost(usage.cost)
         ? usage.cost?.total
         : estimateUsageCost({ usage, cost: costConfig });
@@ -360,6 +376,7 @@ export const executePreparedWorkerInference = async (
     try {
       const events = await stream(model, context, {
         ...streamOptions,
+        ...(persistent ? { persistentReasoning: persistent.reasoning } : {}),
         ...(reasoning !== undefined ? { reasoning: mapThinkingLevel(reasoning) } : {}),
         signal: providerSignal,
         sessionId: request.sessionId,
@@ -368,14 +385,17 @@ export const executePreparedWorkerInference = async (
           : {}),
         ...(authValue ? { apiKey: authValue } : {}),
         promptCacheKey: resolveSessionBoundaryPromptCacheKey({
-          ...promptCacheContext,
           api: model.api,
-          sessionId: request.sessionId,
+          agentId: target.agentId,
+          provider: approved.provider,
+          modelId: approved.model,
+          baseUrl: model.baseUrl,
+          authProfileId: prepared.auth.profileId,
+          promptCacheKey: promptCacheContext.promptCacheKey,
         }),
       });
       for await (const event of events) {
         if (event.type !== "error") {
-          // Lean text deltas retain the provider's latest mutable checkpoint.
           currentMessage =
             event.type === "done" ? event.message : (event.partial ?? currentMessage);
           const executingModel = currentMessage?.responseModel ?? modelIdentity.model;
@@ -440,6 +460,12 @@ export const executePreparedWorkerInference = async (
               event.message.usage,
               WORKER_PROVIDER_REPLAY_LOCAL_RETRY_MESSAGE,
             );
+          }
+          if (persistent && event.message.responseId) {
+            const replay = readResponsesInputReplayState(event.message);
+            if (replay) {
+              persistent.replay.set(event.message.responseId, replay);
+            }
           }
           return { type: "done", message: terminal.message };
         }

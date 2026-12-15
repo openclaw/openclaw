@@ -33,7 +33,6 @@ export function buildTelegramThreadReplyParams(opts?: {
   replyQuotePosition?: number;
   replyQuoteEntities?: unknown[];
   useReplyIdAsQuoteSource?: boolean;
-  /** Keep native reply_parameters even without quote text. */
   nativeReply?: boolean;
 }): TelegramThreadReplyParams {
   const params: TelegramThreadReplyParams = buildTelegramThreadParams(opts?.thread) ?? {};
@@ -59,7 +58,6 @@ export function buildTelegramThreadReplyParams(opts?: {
 
   const replyParameters: TelegramReplyParameters = {
     message_id: replyToMessageId,
-    // Previews placed this field before the quote; durable replies placed it after.
     ...(opts?.nativeReply ? { allow_sending_without_reply: true } : {}),
     ...(replyQuoteText ? { quote: replyQuoteText } : {}),
     allow_sending_without_reply: true,
@@ -129,8 +127,6 @@ export async function withTelegramNativeQuoteFallback<T>(params: {
     ) {
       throw err;
     }
-    // Model quotes can drift from the source text; rejecting the quote must not
-    // discard its message reply target or topic routing.
     sendLogger.warn(
       `telegram ${params.label} native quote rejected, retrying with legacy reply_to_message_id: ${formatErrorMessage(
         err,

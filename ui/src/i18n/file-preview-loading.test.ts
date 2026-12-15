@@ -14,8 +14,6 @@ it.each([
   expect(manager.t("chat.detailPanel.reloadBlocked")).toBe("chat.detailPanel.reloadBlocked");
 
   await manager.setLocale("de");
-  // Cold module imports rerun registrations, but jsdom keeps its element registry.
-  // This suite checks catalog loading without mounting those elements.
   const define = customElements.define.bind(customElements);
   const registration = vi
     .spyOn(customElements, "define")

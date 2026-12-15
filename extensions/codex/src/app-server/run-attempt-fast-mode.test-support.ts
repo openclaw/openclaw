@@ -49,7 +49,6 @@ type ModeCase = {
   limit: number | undefined;
 };
 
-/** Exercise speed changes under the attempt suite's shared lifecycle and cleanup. */
 export function registerCodexFastModeTests({
   createRunPaths,
   writeExistingBinding,
@@ -215,7 +214,7 @@ export function registerCodexFastModeTests({
         });
       }
       expect(harness.requests.filter((request) => request.method === "model/list")).toHaveLength(
-        fastMode === "ultrafast" && enableUltrafast ? 1 : 0,
+        (fastMode === "ultrafast" && enableUltrafast ? 1 : 0) + (fresh ? 0 : 1),
       );
     },
   );
@@ -223,7 +222,6 @@ export function registerCodexFastModeTests({
   it.each([
     ["revoked Ultrafast", "ultrafast", undefined, "priority", false],
     ["unsupported priority baseline", undefined, "priority", "priority", false],
-    // Removing the cap cold-resumes native defaults, clearing the previous tier override.
     ["unsupported default baseline", undefined, undefined, undefined, false],
     ["ChatGPT sign-in", "ultrafast", undefined, "ultrafast", true],
   ] as const)(
@@ -278,7 +276,7 @@ export function registerCodexFastModeTests({
         undefined,
       ]);
       expect(harness.requests.filter((request) => request.method === "model/list")).toHaveLength(
-        fastMode === "ultrafast" ? 2 : 1,
+        fastMode === "ultrafast" ? 3 : 2,
       );
     },
   );

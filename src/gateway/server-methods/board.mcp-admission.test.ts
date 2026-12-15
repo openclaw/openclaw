@@ -289,7 +289,6 @@ it.for([
       const put = vi.spyOn(boardStore, "putWidget").mockImplementation(async (...args) => {
         putEntered.resolve();
         await resumePut.promise;
-        // The real store method reserves synchronously before its first await.
         const pending = putWidget(...args);
         putQueued.resolve();
         return pending;
@@ -302,13 +301,11 @@ it.for([
         await waitForPinGate(putEntered.promise, "pin skipped source preflight");
         expect(put).toHaveBeenCalledOnce();
         if (revoke) {
-          // Revoke after source preflight, before the pin reaches its write.
           const revocation = await invoke("board.update", {
             ops: [{ kind: "widget_remove", name: "source" }],
           });
           expect(revocation.mock.calls[0]?.[0]).toBe(true);
         }
-        // Source preflight reads share the writer queue; finish them before holding it.
         reservation = runOpenClawAgentWorkerWrite(database, async () => {
           entered.resolve();
           await release.promise;

@@ -1,4 +1,5 @@
 import { isDeepStrictEqual } from "node:util";
+import { trySafeFileURLToPath } from "@openclaw/fs-safe/advanced";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { getReplyPayloadMetadata } from "../../auto-reply/reply-payload.js";
 import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
@@ -15,6 +16,7 @@ import {
 } from "../../config/sessions/transcript-write-context.js";
 import { createSqliteLifecycleAggregateError } from "../../infra/sqlite-lifecycle-errors.js";
 import { hasSqliteWorkerOutcomeUnknown } from "../../infra/sqlite-worker-contract.js";
+import { normalizeMediaReferenceForComparison } from "../../media/media-reference-comparison.js";
 import { splitMediaFromOutput } from "../../media/parse.js";
 import {
   onInternalSessionTranscriptUpdate,
@@ -39,7 +41,10 @@ import {
   type WebchatReplyMediaRequesterContext,
 } from "./chat-reply-media.js";
 import type { PreparedChatSendSession } from "./chat-send-session.js";
-import { publishAssistantTranscriptRewrite } from "./chat-transcript-persistence.js";
+import {
+  publishAssistantTranscriptRewrite,
+  splitAssistantMediaText,
+} from "./chat-transcript-persistence.js";
 import type { GatewayRequestContext } from "./types.js";
 
 type AssistantCommentaryMediaCustodyParams = {
@@ -56,7 +61,6 @@ type AssistantCommentaryMediaCustodyParams = {
 };
 type CommentaryMediaRewrite = { sessionId: string; generation: string };
 
-/** Own authored progress attachments while the caller retains its admitted run. */
 export function createAssistantCommentaryMediaCustody(
   params: AssistantCommentaryMediaCustodyParams & {
     prepareAssistantTranscriptMessage?: PrepareAssistantTranscriptMessage;
@@ -71,7 +75,6 @@ export function createAssistantCommentaryMediaCustody(
     if (!preparingTranscript || !params.isCurrent() || params.abortSignal?.aborted || !sourceText) {
       return message;
     }
-    // Delivery provenance comes from pre-hook text, never from local-file trust.
     const prepared = recordAssistantManagedMediaUrls(
       message,
       splitMediaFromOutput(sourceText).mediaUrls,
@@ -97,7 +100,6 @@ export function createAssistantCommentaryMediaCustody(
   };
 }
 
-/** Materialize committed progress attachments within the same admitted Gateway run. */
 function observeChatSendCommentaryMedia(params: AssistantCommentaryMediaCustodyParams) {
   const { session } = params;
   const seen = new Set<string>();
@@ -133,7 +135,6 @@ function observeChatSendCommentaryMedia(params: AssistantCommentaryMediaCustodyP
         ? delivery.mediaUrls.filter((url): url is string => typeof url === "string")
         : [],
     );
-    // Only pre-hook authored references carry delivery intent; hook-added text stays prose.
     const commentaryBlocks = new Set<unknown>(
       readAssistantTextBlocksForPhase(message, "commentary"),
     );
@@ -179,8 +180,6 @@ function observeChatSendCommentaryMedia(params: AssistantCommentaryMediaCustodyP
     };
     const originalContent = structuredClone(message.content);
     const previous = pending;
-    // Register before the committed-event callback returns so attempt cleanup joins
-    // the media work before closing its captured writer authority.
     pending = runWithOwnedSessionTranscriptWrite({ sessionTarget: scope }, () =>
       previous
         .then(async () => {
@@ -222,12 +221,13 @@ function observeChatSendCommentaryMedia(params: AssistantCommentaryMediaCustodyP
               await withChannelReadAuthority(mediaScope.assertCurrent, async () => {
                 const payloads = await normalizeWebchatReplyMediaPathsForDisplay({
                   ...mediaScope,
-                  payloads: mediaUrls.map((url) => ({ mediaUrls: [url] })),
+                  payloads: mediaUrls.map((url) => ({
+                    mediaUrls: [trySafeFileURLToPath(url) ?? url],
+                  })),
                 });
                 const localRoots = getWebchatReplyMediaLocalRoots(mediaScope);
                 assertCurrent();
                 for (const [index, payload] of payloads.entries()) {
-                  // History ownership starts after the rewrite; GC can run during preparation.
                   const blocks = await createManagedOutgoingMediaBlocks({
                     sessionKey: scope.sessionKey,
                     agentId: scope.agentId,
@@ -262,6 +262,12 @@ function observeChatSendCommentaryMedia(params: AssistantCommentaryMediaCustodyP
                   ) {
                     return undefined;
                   }
+                  const mediaByKey = new Map(
+                    [...managedMedia].map(([url, blocks]) => [
+                      normalizeMediaReferenceForComparison(url),
+                      blocks,
+                    ]),
+                  );
                   const displayContent: unknown[] = [];
                   for (const [index, raw] of originalContent.entries()) {
                     const block = asOptionalRecord(raw);
@@ -269,10 +275,9 @@ function observeChatSendCommentaryMedia(params: AssistantCommentaryMediaCustodyP
                       displayContent.push(raw);
                       continue;
                     }
-                    const parsed = splitMediaFromOutput(block.text);
-                    const segments = parsed.segments ?? [
-                      { type: "text" as const, text: block.text },
-                    ];
+                    const segments = splitAssistantMediaText(block.text, (source) =>
+                      mediaByKey.get(normalizeMediaReferenceForComparison(source)),
+                    ).segments ?? [{ type: "text" as const, text: block.text }];
                     displayContent.push({ ...block, text: "" });
                     for (const segment of segments) {
                       if (segment.type === "text") {
@@ -296,10 +301,8 @@ function observeChatSendCommentaryMedia(params: AssistantCommentaryMediaCustodyP
                 },
               );
               if (rewritten) {
-                // Publication failures must not discard originals already referenced by history.
                 committed = true;
                 lastRewrite = { sessionId: scope.sessionId, generation: rewritten.generation };
-                // Settle the authorized commit even if the run becomes stale after the rewrite.
                 const mediaBlocks = [...managedMedia.values()]
                   .flat()
                   .filter(
@@ -320,8 +323,6 @@ function observeChatSendCommentaryMedia(params: AssistantCommentaryMediaCustodyP
             } catch (error) {
               if (hasSqliteWorkerOutcomeUnknown(error)) {
                 uncertainRewrite = true;
-                // The rewrite may own these bytes. Let the media owner inspect the
-                // exact transcript references during reclamation instead of deleting them here.
                 committed = true;
                 try {
                   if (

@@ -30,10 +30,6 @@ export type OpenClawPluginGatewayEvents = {
     payload: PluginJsonValue,
     opts: { scope: OpenClawPluginGatewayEventScope },
   ) => void;
-  /**
-   * Native plugins can already read full session entries through the injected runtime;
-   * this notice only avoids polling and does not widen session access.
-   */
   onSessionsChanged: (handler: (event: OpenClawPluginSessionsChangedEvent) => void) => () => void;
 };
 
@@ -46,8 +42,6 @@ export function createPluginServiceGatewayEvents({
   broadcast?: GatewayPluginEventBroadcastFn;
   lease: PluginRuntimeCapabilityLease;
 }): OpenClawPluginGatewayEvents | undefined {
-  // The broadcaster owns delivery and sessions.changed scheduling. Without it,
-  // omit this capability so plugins can detect absence and choose their fallback.
   if (!broadcast) {
     return undefined;
   }

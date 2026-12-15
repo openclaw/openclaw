@@ -6,7 +6,6 @@ import type { OpenClawTestState } from "../test-utils/openclaw-test-state.js";
 
 export const CRON_HOOK_PROBE_ID = "cron-hook-effect-proof";
 
-/** A registered plugin waits at a real HTTP boundary before its guarded outbound effect. */
 export async function createCronHookEffectProbe(state: OpenClawTestState) {
   const gates = new Map<
     string,

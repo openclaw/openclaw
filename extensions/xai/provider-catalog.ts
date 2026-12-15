@@ -26,8 +26,6 @@ const XAI_GROK_OAUTH_BASE_URL = "https://cli-chat-proxy.grok.com/v1";
 const XAI_GROK_OAUTH_MODELS_ENDPOINT = `${XAI_GROK_OAUTH_BASE_URL}/models`;
 const XAI_MODELS_CACHE_TTL_MS = 60_000;
 const XAI_GROK_OAUTH_MODELS_CACHE_TTL_MS = 60_000;
-// Composer emits replayable Responses reasoning, but the OAuth catalog omits that capability.
-// Keep it classified here or the stream wrapper will omit encrypted reasoning from replay.
 const XAI_GROK_OAUTH_REASONING_MODEL_IDS = new Set(["grok-composer-2.5-fast"]);
 
 export function isXaiGrokProxyBaseUrl(baseUrl: string | undefined): boolean {
@@ -68,7 +66,6 @@ export async function buildLiveXaiProvider(params: {
     ttlMs: XAI_MODELS_CACHE_TTL_MS,
     auditContext: "xai-model-discovery",
   });
-  // Multi-agent models reject the client-side tools every OpenClaw agent turn sends.
   return {
     ...provider,
     models: provider.models.filter((model) => !model.id.toLowerCase().includes("multi-agent")),
@@ -117,8 +114,6 @@ function buildXaiOauthModelFromLiveRow(row: unknown): ModelDefinitionConfig | un
     supportsReasoningEffort === true ||
     fallback?.reasoning === true ||
     XAI_GROK_OAUTH_REASONING_MODEL_IDS.has(modelId);
-  // The listing names each model's selectable efforts; carry them so the thinking
-  // profile and request compat follow the account instead of model-ID rules.
   const listedEfforts =
     row && typeof row === "object" && "reasoning_efforts" in row
       ? row.reasoning_efforts
@@ -131,8 +126,6 @@ function buildXaiOauthModelFromLiveRow(row: unknown): ModelDefinitionConfig | un
           ),
         )
       : [];
-  // The account's listed efforts replace the bundled row's profile; the xAI hook builds the
-  // ladder from them.
   const {
     thinkingLevels: _levels,
     defaultThinkingLevel: _default,

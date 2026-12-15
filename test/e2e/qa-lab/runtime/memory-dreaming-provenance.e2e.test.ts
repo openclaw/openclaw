@@ -1,10 +1,13 @@
 import { randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
+import os from "node:os";
 import path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
+import { pathToFileURL } from "node:url";
 import { afterEach, describe, expect, test } from "vitest";
 import {
   createQaGatewayChild,
+  seedQaSessionTranscript,
   startQaMockOpenAiServer,
   type MockOpenAiRequestSnapshot,
   type QaGatewayChild,
@@ -16,12 +19,14 @@ import {
 import type { OpenClawConfig } from "../../../../src/plugin-sdk/config-contracts.js";
 import { MEMORY_DREAMING_SYSTEM_EVENT_TEXT } from "../../../../src/plugin-sdk/memory-core-host-status.js";
 import { readMemoryHostEventRecords } from "../../../../src/plugin-sdk/memory-host-events.js";
+import { appendSessionTranscriptMessagesByIdentity } from "../../../../src/plugin-sdk/session-transcript-runtime.js";
 import { withinTest } from "../../../helpers/promise.js";
 import { stopQaGatewayFixture } from "../../../helpers/qa-gateway-cleanup.js";
 
 const RESTRICTED_MARKER = "SESSION_MEMORY_RESTRICTED_MARKER";
 const LEGACY_MARKER = "LEGACY_MEMORY_GRANDFATHERED_MARKER";
 const EXPLICIT_OWNER_MARKER = "EXPLICIT_OWNER_CONSOLIDATION_MARKER";
+const DREAMING_PROGRESS_MARKER = "DREAMING_SQLITE_PROGRESS=";
 const WAIT_TIMEOUT_MS = 30_000;
 
 type GatewayHandle = QaGatewayChild;
@@ -32,6 +37,7 @@ let gatewayOwner: ReturnType<typeof createQaGatewayChild> | undefined;
 let gateway: GatewayHandle | undefined;
 let mock: MockHandle | undefined;
 let restrictedClient: RpcClient | undefined;
+let progressObserverDir: string | undefined;
 
 afterEach(async () => {
   const cleanups = [
@@ -43,11 +49,16 @@ afterEach(async () => {
   gatewayOwner = undefined;
   mock = undefined;
   restrictedClient = undefined;
-  await Promise.all(cleanups);
+  try {
+    await Promise.all(cleanups);
+  } finally {
+    if (progressObserverDir) {
+      await fs.rm(progressObserverDir, { recursive: true, force: true });
+      progressObserverDir = undefined;
+    }
+  }
 });
 
-// Detached session-memory writes and remote cron state expose no completion
-// promise to this client. Observe their facts until Vitest cancels the test.
 async function waitFor<T>(
   signal: AbortSignal,
   label: string,
@@ -103,7 +114,6 @@ function configureMemoryProof(
     minUniqueQueries?: number;
   } = { enabled: true, limit: 20, minScore: 1 },
 ): OpenClawConfig {
-  // The Gateway supplies a fresh config to this fixture-owned mutation callback.
   const defaults = ((cfg.agents ??= {}).defaults ??= {});
   ((defaults.compaction ??= {}).memoryFlush ??= {}).enabled = false;
   const hooks = ((cfg.hooks ??= {}).internal ??= {});
@@ -161,6 +171,7 @@ async function startMemoryGateway(
   mutateConfig: (cfg: OpenClawConfig) => OpenClawConfig,
   provider = "openai",
   mockAuthAgentIds?: string[],
+  options: { runtimePreloads?: string[]; forcedRuntime?: "openclaw" } = {},
 ) {
   mock = await startQaMockOpenAiServer();
   gatewayOwner = createQaGatewayChild();
@@ -168,13 +179,13 @@ async function startMemoryGateway(
     repoRoot: path.resolve(import.meta.dirname, "../../../.."),
     providerBaseUrl: `${mock.baseUrl}/v1`,
     providerMode: "mock-openai",
-    // Cron captures a stored account; the QA harness stages one for openai.
     primaryModel: `${provider}/gpt-5.6-luna`,
     alternateModel: `${provider}/gpt-5.6-luna-alt`,
     transportBaseUrl: "http://127.0.0.1:9",
     controlUiEnabled: false,
     enabledPluginIds: ["memory-core"],
     mockAuthAgentIds,
+    ...options,
     mutateConfig,
   });
   return gateway;
@@ -199,10 +210,13 @@ async function runDreaming(signal: AbortSignal, activeGateway: GatewayHandle, id
       id,
       runId: started.runId,
       limit: 1,
-    })) as { entries?: Array<{ runId?: unknown; status?: unknown; error?: unknown }> };
+    })) as {
+      entries?: Array<{ runId?: unknown; status?: unknown; error?: unknown; sessionKey?: string }>;
+    };
     return history.entries?.find((entry) => entry.runId === started.runId);
   });
   expect(completed).toMatchObject({ status: "ok" });
+  return completed;
 }
 
 function waitForRequest(
@@ -221,6 +235,195 @@ function waitForRequest(
 }
 
 describe("memory provenance through a real Gateway", () => {
+  test(
+    "reports completed SQLite transcript scans through the managed dreaming cron",
+    { timeout: 900_000 },
+    async ({ signal }) => {
+      const repoRoot = path.resolve(import.meta.dirname, "../../../..");
+      const sourceCount = Number(process.env.OPENCLAW_QA_DREAMING_SQLITE_SOURCES ?? 3);
+      const messageCount = Number(process.env.OPENCLAW_QA_DREAMING_SQLITE_MESSAGES ?? 8);
+      const messageBytes = Number(process.env.OPENCLAW_QA_DREAMING_SQLITE_BYTES ?? 1024);
+      for (const [value, maximum] of [
+        [sourceCount, 20_000],
+        [messageCount, 1000],
+        [messageBytes, 65_536],
+      ] as const) {
+        expect(Number.isSafeInteger(value) && value > 0 && value <= maximum).toBe(true);
+      }
+      expect(sourceCount * messageCount * messageBytes).toBeLessThanOrEqual(4 * 1024 ** 3);
+      progressObserverDir = await fs.mkdtemp(path.join(os.tmpdir(), "dreaming-progress-"));
+      const observerPath = path.join(progressObserverDir, "observer.mjs");
+      await fs.writeFile(
+        observerPath,
+        `import { createRequire } from "node:module";
+const root = ${JSON.stringify(pathToFileURL(path.join(repoRoot, "package.json")).href)};
+const { tsImport } = createRequire(root)("tsx/esm/api");
+const { onInternalDiagnosticEvent } = await tsImport(
+  ${JSON.stringify(pathToFileURL(path.join(repoRoot, "src/infra/diagnostic-events.ts")).href)}, root);
+const runs = new Map();
+onInternalDiagnosticEvent((event) => {
+  if (!event.reason?.startsWith("before_agent_reply:dreaming:") || !event.sessionKey?.includes(":cron:")) return;
+  const now = Date.now();
+  let run = runs.get(event.runId);
+  if (!run) {
+    if (runs.size >= 8) throw new Error("unexpected dreaming run count in fixture");
+    run = { runId: event.runId, sessionKey: event.sessionKey, startedAt: now, lastAt: now, maxGapMs: 0, counts: {} };
+    runs.set(event.runId, run);
+  }
+  run.maxGapMs = Math.max(run.maxGapMs, now - run.lastAt);
+  run.lastAt = now;
+  const reason = event.reason.slice("before_agent_reply:".length);
+  run.counts[reason] = (run.counts[reason] ?? 0) + 1;
+  if (reason === "dreaming:workspace_done" || (reason === "dreaming:session_scan" && run.counts[reason] % 100 === 0)) {
+    process.stdout.write(${JSON.stringify(DREAMING_PROGRESS_MARKER)} + JSON.stringify({ ...run, elapsedMs: now - run.startedAt }) + "\\n");
+  }
+}, { include: ["run.progress"], includeTrusted: ["run.progress"] });
+`,
+      );
+      const activeGateway = await startMemoryGateway(
+        (cfg) => {
+          configureMemoryProof(cfg);
+          cfg.diagnostics = { ...cfg.diagnostics, enabled: true };
+          (cfg.agents!.defaults ??= {}).systemAgent = { agentId: "qa" };
+          cfg.plugins!.slots!.memory = "memory-core";
+          return cfg;
+        },
+        "openai",
+        undefined,
+        { runtimePreloads: [pathToFileURL(observerPath).href], forcedRuntime: "openclaw" },
+      );
+      const canary = "SQLITE_DREAMING_PROGRESS_CANARY";
+      const now = Date.now();
+      await activeGateway.restartAfterStateMutation(async () => {
+        for (let source = 0; source < sourceCount; source++) {
+          signal.throwIfAborted();
+          const messages = Array.from({ length: messageCount }, (_, message) => {
+            const fresh = source === sourceCount - 1 && message === messageCount - 1;
+            return {
+              role: "user" as const,
+              timestamp: fresh ? now : now - 7 * 24 * 60 * 60 * 1000,
+              text: fresh
+                ? canary
+                : `Historical source=${source} message=${message} ${"x".repeat(messageBytes)}`,
+            };
+          });
+          const sessionId = `sqlite-progress-${source}`;
+          const sessionKey = `agent:qa:${sessionId}`;
+          await seedQaSessionTranscript(
+            { gateway: activeGateway },
+            {
+              sessionId,
+              sessionKey,
+              updatedAt: now,
+              messages: messages.slice(0, 1),
+            },
+          );
+          const appended = await appendSessionTranscriptMessagesByIdentity({
+            agentId: "qa",
+            env: { ...process.env, OPENCLAW_STATE_DIR: path.join(activeGateway.tempRoot, "state") },
+            sessionId,
+            sessionKey,
+            messages: messages.slice(1).map(({ role, timestamp, text }) => ({
+              now: timestamp,
+              message: { role, timestamp, content: [{ type: "text", text }] },
+            })),
+          });
+          signal.throwIfAborted();
+          expect(appended).toHaveLength(messageCount - 1);
+          expect(appended.every((entry) => entry.appended)).toBe(true);
+          if ((source + 1) % 25 === 0 || source + 1 === sourceCount) {
+            console.log(
+              `DREAMING_SQLITE_SEEDED=${JSON.stringify({
+                sources: source + 1,
+                messages: (source + 1) * messageCount,
+              })}`,
+            );
+          }
+        }
+        await expect(
+          fs.stat(path.join(activeGateway.tempRoot, "state/agents/qa/agent/openclaw-agent.sqlite")),
+        ).resolves.toBeDefined();
+        await expect(
+          fs.stat(
+            path.join(activeGateway.tempRoot, "state/agents/qa/sessions/sqlite-progress-0.jsonl"),
+          ),
+        ).rejects.toMatchObject({ code: "ENOENT" });
+      });
+      const managed = await waitFor(signal, "managed SQLite dreaming cron", async () => {
+        const payload = (await activeGateway.call("cron.list", { includeDisabled: true })) as {
+          jobs?: Array<{ id: string; declarationKey?: string }>;
+        };
+        return payload.jobs?.find(
+          (job) => job.declarationKey === "memory-core:memory-dreaming-promotion",
+        );
+      });
+      const startedAt = Date.now();
+      const completed = await runDreaming(signal, activeGateway, managed.id);
+      expect(typeof completed.sessionKey).toBe("string");
+      const progress = await waitFor(
+        AbortSignal.any([signal, AbortSignal.timeout(WAIT_TIMEOUT_MS)]),
+        "forced dreaming occurrence progress",
+        async () =>
+          activeGateway
+            .logs()
+            .split("\n")
+            .filter((line) => line.includes(DREAMING_PROGRESS_MARKER))
+            .map(
+              (line) =>
+                JSON.parse(
+                  line.slice(
+                    line.indexOf(DREAMING_PROGRESS_MARKER) + DREAMING_PROGRESS_MARKER.length,
+                  ),
+                ) as {
+                  counts: Record<string, number>;
+                  sessionKey: string;
+                  elapsedMs: number;
+                  maxGapMs: number;
+                },
+            )
+            .findLast(
+              (entry) =>
+                entry.sessionKey === completed.sessionKey &&
+                entry.counts["dreaming:workspace_done"] === 1,
+            ),
+      );
+      expect(progress.sessionKey).toContain(`:cron:${managed.id}:`);
+      expect(progress.counts["dreaming:session_scan"]).toBeGreaterThanOrEqual(sourceCount);
+      expect(progress.counts["dreaming:workspace_done"]).toBe(1);
+      expect(activeGateway.logs()).toMatch(
+        /dreaming promotion complete \(workspaces=1,.*failed=0,/,
+      );
+      expect(activeGateway.logs()).not.toContain("semantic_stall");
+      const day = new Date(now).toISOString().slice(0, 10);
+      const events = await readMemoryHostEventRecords({
+        workspaceDir: activeGateway.workspaceDir,
+        env: activeGateway.runtimeEnv,
+      });
+      const ingested = events.find(
+        (event) =>
+          event.type === "memory.recall.recorded" && event.query === `__dreaming_sessions__:${day}`,
+      );
+      expect(ingested, JSON.stringify(events)).toMatchObject({
+        type: "memory.recall.recorded",
+        resultCount: 1,
+        results: [{ path: `memory/.dreams/session-corpus/${day}.txt` }],
+      });
+      expect(progress.counts["dreaming:record_sessions_batch"]).toBe(1);
+      console.log(
+        `DREAMING_SQLITE_CRON_PROOF=${JSON.stringify({
+          sourceCount,
+          messageCount,
+          messageBytes,
+          wallMs: Date.now() - startedAt,
+          crossedWatchdogHorizon: progress.elapsedMs > 360_000,
+          elapsedMs: progress.elapsedMs,
+          maxGapMs: progress.maxGapMs,
+          counts: progress.counts,
+        })}`,
+      );
+    },
+  );
+
   test(
     "carries restricted session memory across enabling a memory provider",
     { timeout: 180_000 },
@@ -350,7 +553,6 @@ describe("memory provenance through a real Gateway", () => {
         return cron.jobs?.find((job) => job.name === "Memory Dreaming Promotion");
       });
       await runDreaming(signal, activeGateway, dreamingJob.id);
-      // Consolidation sends source candidates as JSON; diary requests use prose.
       const consolidationRequest = await waitForRequest(
         signal,
         cursor,

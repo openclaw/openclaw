@@ -32,8 +32,6 @@ const upstream = vi.hoisted(() => ({
 }));
 
 vi.unmock("node:child_process");
-// The Responses endpoint is the only synthetic hop. A turn's first request
-// answers with `upstream.calls`; a request that carries their outputs ends the turn.
 vi.mock("openclaw/plugin-sdk/ssrf-runtime", async (importOriginal) => {
   const actual = await importOriginal<typeof SsrfRuntime>();
   return {
@@ -92,7 +90,6 @@ setupRunAttemptTestHooks();
 
 const MODEL = "gpt-5.6-luna";
 
-// Minimal MCP stdio server with one tool; each start appends a line to argv[2].
 const MCP_SERVER = `
 import fs from "node:fs";
 import readline from "node:readline";
@@ -124,7 +121,6 @@ function callOutput(body: JsonObject | undefined, callId: string): string {
     : JSON.stringify(output);
 }
 
-// Real OpenClaw run, real Codex app-server binary, real plugin bundle and MCP loading.
 describe("native Codex plugin bundle MCP policy", () => {
   it("offers a bundle MCP server only to profiles that allow bundle MCP tools", async () => {
     const native = await createCodexNativeTestState(path.join(tempDir, "native"));
@@ -255,8 +251,6 @@ describe("native Codex plugin bundle MCP policy", () => {
       (await fs.readFile(starts, "utf8").catch(() => "")).split("\n").filter(Boolean).length;
 
     try {
-      // Exec and file tools without bundle MCP: the server never starts and its tool is
-      // neither offered nor callable.
       upstream.calls = [{ name: "mcp__plugin_tracker__list_issues" }];
       upstream.bodies = [];
       expect(
@@ -271,7 +265,6 @@ describe("native Codex plugin bundle MCP policy", () => {
       expect(callOutput(upstream.bodies[1], "call-0")).toMatch(/^unsupported call/);
       expect(await startCount()).toBe(0);
 
-      // The same profile that also allows bundle MCP gets the server and its tool.
       upstream.calls = [{ namespace: "mcp__plugin_tracker", name: "list_issues" }];
       upstream.bodies = [];
       expect(

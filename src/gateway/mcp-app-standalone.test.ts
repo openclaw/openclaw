@@ -334,7 +334,6 @@ describe("MCP App standalone host", () => {
       await vi.waitFor(() => expect(operation.response?.bodyUsed).toBe(true));
       host.emit(cancel);
       expect(operation.signal).toMatchObject({ aborted: true, reason: { name: "AbortError" } });
-      // Native Response consumption rejects from the stream's actual AbortError; drain promise jobs.
       await settle();
       expect(host.frame.remove).not.toHaveBeenCalled();
       expect(host.replaceChildren).toHaveBeenCalledTimes(1);
@@ -433,7 +432,6 @@ describe("MCP App standalone host", () => {
     const host = await createSerializedHost();
     call(host, 0);
     host.emit({ jsonrpc: "2.0", method: "notifications/cancelled", params: { requestId: 0 } });
-    // MCP forbids session ID reuse; old completion cleanup must still be harmless.
     call(host, 0);
     host.operations[0]!.result.resolve("retired result");
     await settle();
@@ -483,7 +481,6 @@ describe("MCP App standalone host", () => {
             ? "This App tool requires an authenticated request for approval"
             : "MCP App current session policy is unavailable",
       );
-      // A bearer ticket has no requester, so it must not raise operator approval prompts either.
       expect(mocks.requestMcpAppToolApproval).not.toHaveBeenCalled();
       expect(runtime.callTool).not.toHaveBeenCalled();
     },

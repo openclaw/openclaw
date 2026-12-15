@@ -1,4 +1,3 @@
-// Fixture npm registry server for plugin update E2E scenarios.
 import fs from "node:fs";
 import http from "node:http";
 import { readTcpPortEnv } from "../env-limits.mjs";

@@ -30,7 +30,6 @@ describe("sdk-loader", () => {
   });
 
   it("resolves and imports the installed SDK entry from OPENCLAW_STATE_DIR", async () => {
-    // Exercise a concrete entry file: Node ESM rejects package directory imports.
     mkdirSync(fallbackPath, { recursive: true });
     writeFileSync(
       path.join(fallbackPath, "package.json"),
@@ -43,7 +42,6 @@ describe("sdk-loader", () => {
 
   it("throws an actionable error with install and resolution details", async () => {
     const { loadCopilotSdk } = await import("./sdk-loader.js");
-    // Vitest wraps rejected mock factories, hiding the original import diagnostic.
     const failed = loadCopilotSdk({
       primaryImport: () => Promise.reject(new Error("primary boom")),
     });

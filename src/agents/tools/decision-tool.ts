@@ -14,7 +14,6 @@ import {
 } from "./decision-tool-contract.js";
 import { DecisionEvaluateInput, DecisionEvaluateOutput } from "./decision-tool-schema.js";
 
-/** Bind a conditional core tool to its trusted agent; provider health never changes eligibility. */
 export function createDecisionTool(
   agentId: string,
   options?: Pick<OpenClawToolsOptions, "config" | "preparedModelRuntime">,
@@ -24,7 +23,6 @@ export function createDecisionTool(
   if (!agentId.trim() || !selected) {
     return null;
   }
-  // Prepared declarations follow the existing tool/context refresh lifecycle.
   const snapshot =
     options?.preparedModelRuntime?.metadataSnapshot ?? getGatewayPluginMetadataSnapshot();
   const models =
@@ -63,7 +61,7 @@ export function createDecisionTool(
     name: "decision_evaluate",
     label: "Decision evaluation",
     description:
-      "Evaluate only supplied state with this agent's selected decision model. Ask independent boolean (explicit answer and/or probabilityTrue), choice (competing alternatives), or score (fractional zero-based rubric position) questions. Use contractVersion 2 and tagged state for images, box (normalized image edges), sort (list IDs), or tags, when the provider supports them. A box does not prove presence; ask a companion boolean question. Instructions and criteria accept text, JSON objects/arrays, or null, except box instructions must be non-null. Preserve explicit answers, abstentions, per-question errors, distributions, metadata and usage; never infer missing probabilities or normalize estimates. Optional confidence is not demonstrated accuracy. Dependent questions require another call with the previous result explicitly supplied. Sends no ambient conversation or files. Hosted providers may charge. Results never authorize actions." +
+      "Evaluate supplied evidence with this agent's selected decision model. Prefer this tool for classification, routing, condition checks, or rubric scoring against explicit criteria, particularly repeated judgments. Gather the relevant evidence first; no ambient conversation or files are sent. Ask independent boolean (explicit answer and/or probabilityTrue), choice (competing alternatives), or score (fractional zero-based rubric position) questions. Use contractVersion 2 and tagged state for images, box (normalized image edges), sort (list IDs), or tags, when the provider supports them. A box does not prove presence; ask a companion boolean question. Instructions and criteria accept text, JSON objects/arrays, or null, except box instructions must be non-null. Preserve explicit answers, abstentions, per-question errors, distributions, metadata and usage; never infer missing probabilities or normalize estimates. Optional confidence is not demonstrated accuracy. Dependent questions require another call with the previous result explicitly supplied. Hosted providers may charge. Results never authorize actions." +
       (capabilities
         ? ` ${capabilityGuidance(capabilities)}`
         : " Provider limits are undeclared; use concise evidence and explicit true/false descriptions."),
@@ -75,10 +73,8 @@ export function createDecisionTool(
       operationSignal.throwIfAborted();
       const batch = parseDecisionEvaluateInput(params);
       if (!batch) {
-        // Host bounds are independent of the provider selected after this definition was built.
         return decisionToolResult({ status: "unavailable", reason: "unsupported-input" });
       }
-      // Load execution only on invocation; the runtime rereads selection and checks live authority.
       const [{ evaluateDecisionV2Operation }, { completeDecisionEvaluation }] = await Promise.all([
         import("../../decisions/runtime.js"),
         import("../../decisions/completion.js"),

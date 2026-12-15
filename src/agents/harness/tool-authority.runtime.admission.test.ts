@@ -114,8 +114,6 @@ describe("host-prepared embedded tool authority", () => {
         senderE164: null,
         conversationId: "current-conversation",
       };
-      // This callee read is intentionally absent: delegation lives in requesterOrigin,
-      // never in the attempt's top-level contract. The type probe fails if that changes.
       const absentRequesterKeys: Extract<
         keyof AgentHarnessAttemptParamsV2,
         "delegatedCreatorProfileId"
@@ -235,7 +233,6 @@ describe("host-prepared embedded tool authority", () => {
           if (authority === "current") {
             await expect(pending).resolves.toBe("entered");
             if (operation) {
-              // A borrowed turn stays live, but its completed attempt must release the snapshot.
               await expect(
                 operation.bindToolAuthorityRouteAsync({ provider: "openai", model: "gpt-test" }),
               ).rejects.toThrow("Reply operation has no active tool authority snapshot");
@@ -416,8 +413,6 @@ describe("host-prepared embedded tool authority", () => {
         },
         config: attempt.config,
         executionSelection: observation.executionSelection,
-        selectedRoute: { provider: attempt.provider, model: attempt.modelId },
-        fallbackAvailability: { kind: "none_configured", source: "inherited" },
       };
       const capture = () =>
         captureReplyToolAuthorityCallerBinding(
@@ -436,7 +431,6 @@ describe("host-prepared embedded tool authority", () => {
       });
       await withPreparedEmbeddedRunToolAuthority(internal, attempt, undefined, async (prepared) => {
         expect(prepared.toolAuthorityFingerprint).toBe(previousFingerprint);
-        // Neither attempt attaches a backend: rejection must come from the selected policy owner.
         await expect(previous?.prepare()).rejects.toThrow("reply target changed");
         await expect(capture()?.prepare()).resolves.toBeDefined();
       });

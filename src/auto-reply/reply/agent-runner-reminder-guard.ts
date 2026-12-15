@@ -16,8 +16,6 @@ const REMINDER_COMMITMENT_PATTERNS: RegExp[] = [
   /\b(?:i\s*['’]?ll|i will)\s+(?:set|create|schedule)\s+(?:a\s+)?reminder\b/i,
 ];
 
-// Match only a standalone confirmation, optionally followed by a simple day/time.
-// Do not strip arbitrary trailing prose: a condition or quotation changes the claim.
 const SIMPLE_REMINDER_TIME =
   / (?:for|on|at)(?:(?: at)? (?:\d{1,2}(?::\d{2})?(?: ?[ap]m)?|today|tomorrow|tonight|noon|midnight|morning|afternoon|evening|(?:mon|tues|wednes|thurs|fri|satur|sun)days?)){1,3}$/;
 const DIRECT_REMINDER_CONFIRMATIONS = [
@@ -50,12 +48,6 @@ export function hasUnbackedReminderCommitment(text: string, checkCompletion = fa
   return resolveReminderNote(text, checkCompletion) !== undefined;
 }
 
-/**
- * Returns true when the cron store has at least one enabled job that shares the
- * current session key. Used to suppress the "no reminder scheduled" guard note
- * when an existing cron (created in a prior turn) already covers the commitment.
- * An unknown result leaves the original future-promise policy to the caller.
- */
 export async function hasSessionRelatedCronJobs(
   sessionKey: string | undefined,
 ): Promise<boolean | undefined> {
@@ -66,12 +58,10 @@ export async function hasSessionRelatedCronJobs(
     const store = await loadCronJobsStore();
     return store.jobs.some((job) => job.enabled && job.sessionKey === sessionKey);
   } catch {
-    // An unreadable store is not proof that this session has no saved reminder.
     return undefined;
   }
 }
 
-/** Appends the unscheduled-reminder note to the first payload that needs it. */
 export function appendUnscheduledReminderNote(
   payloads: ReplyPayload[],
   checkCompletion = false,

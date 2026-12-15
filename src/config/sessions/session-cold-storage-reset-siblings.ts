@@ -19,6 +19,7 @@ import { createOpenClawAgentDatabasePathMatcher } from "../../state/openclaw-age
 import { tableExists } from "../../state/openclaw-state-db-schema-helpers.js";
 import { resolveSessionArtifactDirectory } from "./paths.js";
 import {
+  SESSION_PURGE_COLD_FILES_SCOPE,
   SESSION_RESET_COLD_FILES_SCOPE,
   sessionColdResetStoreBinding,
 } from "./session-cold-storage-reset-files.js";
@@ -28,7 +29,6 @@ export type SessionResetStorePaths = {
   previouslyReset?: readonly string[];
 };
 
-/** Offline reset can share digest-named files with a separately restored or configured store. */
 export function findSiblingColdFiles(
   databasePath: string,
   names: readonly string[],
@@ -39,7 +39,6 @@ export function findSiblingColdFiles(
     return { protectedNames };
   }
   const directory = resolveSessionArtifactDirectory(databasePath);
-  // Both a DB beside cold/ and the conventional sibling agent/*.sqlite resolve here.
   const directories =
     path.basename(directory) === "sessions"
       ? [directory, path.join(path.dirname(directory), "agent")]
@@ -90,7 +89,7 @@ export function findSiblingColdFiles(
         k
           .selectFrom("cache_entries")
           .select("key as name")
-          .where("scope", "=", SESSION_RESET_COLD_FILES_SCOPE)
+          .where("scope", "in", [SESSION_RESET_COLD_FILES_SCOPE, SESSION_PURGE_COLD_FILES_SCOPE])
           .where("value_json", "=", sessionColdResetStoreBinding({ db }, postgres))
           .where("key", "in", wanted),
       ).rows,

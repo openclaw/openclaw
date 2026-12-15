@@ -97,7 +97,6 @@ export function getAcpBlockTranscriptText(
   const recoveredSources = new Set(
     blocks.filter((block) => block.delivered === "final").map((block) => block.source),
   );
-  // Final recovery confirms a source only after its buffered and visible parts are covered.
   recoveredSources.delete(pendingBlockSource);
   for (const block of blocks) {
     if (block.payload.text && !block.delivered) {

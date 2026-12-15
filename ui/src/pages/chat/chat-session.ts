@@ -198,7 +198,6 @@ function captureChatSettingsTarget(host: ChatModelSettingsHost, sessionKey: stri
       ) {
         return undefined;
       }
-      // A matching ACK can identify an initially unbound row; dispatch keeps its original target.
       return host.sessionsResult?.sessions.find(
         (row) => matchesOwner(row) && row.sessionId === (sessionId ?? receipt?.entry.sessionId),
       );
@@ -322,16 +321,16 @@ export function reconcileChatAccessProgram(
     ),
     row.agentRuntime?.id,
   );
-  // A discovery failure also omits the list. Keep saved intent until discovery confirms it is stale.
   if (!entry?.availableAccessPrograms || entry.available === false) {
     return undefined;
   }
+  const current = row.cyberAccessProgram ?? entry.cyberAccessProgramDefault;
   const program = resolveDaybreakModelSwitch(
     entry.availableAccessPrograms.cyber,
-    row.cyberAccessProgram,
+    current,
     row.cyberAccessProgram,
   );
-  return program === undefined
+  return program === undefined || program === current
     ? undefined
     : switchChatSetting(host, { kind: "cyberAccessProgram", value: program }, sessionKey);
 }
@@ -391,7 +390,6 @@ export async function switchChatModel(
   if (activeRow?.modelSelectionLocked === true) {
     return false;
   }
-  // A newer intent retires even a confirmation for a previous selection.
   const selection = claimChatModelSelection(host, targetSessionKey);
   const { ownsSelection, agentScope } = selection;
   const { currentOverride, defaultModel } = resolveChatModelSelectValues({

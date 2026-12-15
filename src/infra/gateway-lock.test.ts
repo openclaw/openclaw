@@ -12,10 +12,8 @@ import {
 } from "../../test/helpers/promise.js";
 import { createEnteredGate } from "../agents/entered-gate.test-support.js";
 import { resolveStateDir } from "../config/paths.js";
-import {
-  resolveDaemonRuntimePinStorePath,
-  withDaemonRuntimePinStore,
-} from "../daemon/runtime-pin-store.js";
+import { resolveDaemonRuntimePinStorePath } from "../daemon/runtime-pin-paths.js";
+import { withDaemonRuntimePinStore } from "../daemon/runtime-pin-store.js";
 import { runWithProcessCleanupBudget } from "../process/supervisor/cleanup-budget.js";
 import {
   closeOpenClawAgentDatabaseByPathAsync,
@@ -247,7 +245,6 @@ it.each([false, true])(
       await closeOpenClawAgentDatabaseByPathAsync(agent.path);
       await executeExistingOpenClawStateRead({ env }, { type: "backup.runs" });
       expect(database.db.isOpen).toBe(true);
-      // Closed native scopes still retain physical identity custody until handoff.
       expect(control.db.isOpen).toBe(false);
       expect(agent.db.isOpen).toBe(false);
       for (const [location, descriptor] of descriptors) {
@@ -255,7 +252,6 @@ it.each([false, true])(
         expect(fsSync.fstatSync(descriptor).isFile()).toBe(true);
       }
       if (borrowed) {
-        // Startup's independent read can outlive its maintenance scope and stop budget.
         const read = borrowOpenClawStateDatabaseForAsyncRead(database.path);
         if (!read) {
           throw new Error("Expected a borrowed canonical native read.");
@@ -341,7 +337,6 @@ it.each(["root", "projection"])(
     const pathname = kind === "root" ? seed.lockPath : seed.stateLockPath;
     const record = JSON.parse(await fs.readFile(pathname, "utf8"));
     await seed.release();
-    // A dead PID alone must not authorize reclamation of a malformed record.
     const corrupt = JSON.stringify({ ...record, pid: 2_147_483_647, createdAt: 42 });
     await fs.writeFile(pathname, corrupt);
     await expect(acquireForTest(env, { timeoutMs: 0 })).rejects.toThrow();
@@ -354,7 +349,6 @@ it.each(["root", "projection"])(
         const access = await captureStateDatabaseAccess(databasePath);
         expect(captured).toBeDefined();
         captured!.assertCurrent();
-        // Preserve the acquisition token: exact payload bytes still bind custody.
         const held = fsSync.readFileSync(pathname, "utf8");
         fsSync.writeFileSync(pathname, held.replace(/"createdAt":\s*"[^"]*"/u, '"createdAt":42'));
         await expect(access.prepareAccess()).rejects.toThrow();

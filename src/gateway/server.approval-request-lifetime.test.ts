@@ -203,7 +203,6 @@ describe("public Gateway close approval lifetime", () => {
         }),
       ]);
       expect(fixture.outcomes.get("wait")).toBeUndefined();
-      // The broken join is released with a real denial, never an abandoned handler.
       fixture.watchdog();
       await fixture.close("approval lifetime proof");
       expect(fixture.emergency).toBe(false);
@@ -211,7 +210,6 @@ describe("public Gateway close approval lifetime", () => {
         request: "rejected",
         wait: "rejected",
       });
-      // Closing request observers must leave the persisted pending approval unchanged.
       expect(await getOperatorApprovalDetailed({ id })).toEqual(beforeClose);
     },
   );
@@ -273,7 +271,6 @@ describe("public Gateway close approval lifetime", () => {
         expect(accepted).toMatchObject({ ok: true, payload: { status: "accepted" } });
       }
       fixture.watchdog();
-      // Commit durably, then close while the retained decision handoff is still running.
       expect(await expectDefined(observations.commit, "recorded approval transition")()).toBe(true);
       const closing = fixture.close("committed approval handoff proof").then(() => {
         observations.closed = true;

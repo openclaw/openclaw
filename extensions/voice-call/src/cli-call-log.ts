@@ -45,7 +45,6 @@ async function* readLogLines(
     signal?.throwIfAborted();
     let fd: number;
     try {
-      // These diagnostics seek through retained records; opening a FIFO must not wait for a writer.
       const flags =
         process.platform === "win32" ? "r" : fs.constants.O_RDONLY | fs.constants.O_NONBLOCK;
       fd = fs.openSync(file, flags);
@@ -53,7 +52,6 @@ async function* readLogLines(
       if (initial || pollMs === undefined || !isRecord(error) || error.code !== "ENOENT") {
         throw error;
       }
-      // Rotation may temporarily remove the path; retain the old cursor until its replacement opens.
       await sleep(pollMs, undefined, { signal });
       continue;
     }
@@ -69,7 +67,6 @@ async function* readLogLines(
         offset = lineStart = 0;
       }
       previous = stat;
-      // Retain positions, not record contents. A partial record can span any number of polls.
       const selected: LogLine[] = [];
       let count = 0;
       while (offset < stat.size) {
@@ -95,7 +92,6 @@ async function* readLogLines(
             }
           }
         }
-        // Check copytruncate against the observed size before retrying a short follow read.
         if (!initial && bytesRead < length) {
           break;
         }
@@ -103,11 +99,9 @@ async function* readLogLines(
       if (pollMs === undefined && lineStart < offset) {
         selected[count++ % last] = { fd, start: lineStart, end: offset };
       }
-      // The next overwrite slot is the oldest retained line.
       yield* selected.splice(last === 0 ? 0 : count % last);
       yield* selected;
     } finally {
-      // The descriptor also closes if the consumer fails while waiting for stdout.
       fs.closeSync(fd);
     }
     initial = false;
@@ -189,7 +183,6 @@ export function registerVoiceCallLogs(params: {
       const onSigterm = () => interrupt(143);
       process.on("SIGINT", onSigint);
       process.on("SIGTERM", onSigterm);
-      // A closed output pipe ends the command scope; the follow loop must stop with it.
       getAsyncWorkSignal()?.addEventListener("abort", () => cancellation.abort(), { once: true });
       try {
         if (fs.existsSync(file) && path.basename(file) !== "calls.jsonl") {
@@ -213,8 +206,6 @@ export function registerVoiceCallLogs(params: {
                 seen.add(line);
               }
             }
-            // Prime from all retained history, but print only --since initially.
-            // Later snapshots retire dedup entries with their store records.
             seen = new Set(lines);
             initial = false;
             await sleep(pollMs, undefined, { signal });
