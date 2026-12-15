@@ -7,6 +7,7 @@ import {
   readMemoryArtifactProvenance,
   recordMemoryArtifactWriteProvenance,
 } from "../memory/memory-artifact-provenance.js";
+import { seedLegacyMemoryArtifactWrite } from "../memory/memory-artifact-provenance.legacy.test-support.js";
 import { resetPluginStateStoreForTests } from "../plugin-state/plugin-state-store.js";
 import { classifyActiveMemoryWorkspacePaths } from "../plugins/memory-runtime.js";
 import type { MemoryPluginRuntime } from "../plugins/memory-state.js";
@@ -47,7 +48,7 @@ const noSearchRuntime = (): MemoryPluginRuntime => ({
 
 type MemoryPath = [path: string, origin: "agent" | "untrusted", source?: string | null];
 
-it.each(["sandbox", "host", "disconnected host", "alternate host"] as const)(
+it.each(["sandbox", "remote shared", "host", "disconnected host", "alternate host"] as const)(
   "quarantines canonical shared memory through %s writes",
   (mode) =>
     withStateDirEnv("bootstrap-shared-memory-provenance-", async ({ tempRoot }) => {
@@ -65,6 +66,10 @@ it.each(["sandbox", "host", "disconnected host", "alternate host"] as const)(
       };
       const bridge = {
         ...hostBridge,
+        resolvePath: (params: Parameters<typeof hostBridge.resolvePath>[0]) => {
+          const resolved = hostBridge.resolvePath(params);
+          return mode === "remote shared" ? { ...resolved, hostPath: undefined } : resolved;
+        },
         resolveMemoryResource: ({ filePath, cwd }: { filePath: string; cwd?: string }) => ({
           ...memoryResource,
           relativePath: hostBridge.resolvePath({ filePath, cwd }).relativePath,
@@ -94,7 +99,7 @@ it.each(["sandbox", "host", "disconnected host", "alternate host"] as const)(
           modelProvider: "openai",
           modelId: "gpt-4.1",
           sandbox:
-            mode === "sandbox"
+            mode === "sandbox" || mode === "remote shared"
               ? createSandboxTestContext({
                   overrides: { workspaceDir, agentWorkspaceDir: workspaceDir, fsBridge: bridge },
                 })
@@ -153,7 +158,7 @@ it.runIf(process.platform !== "win32")(
         [host, remote, other, taskWorkspace, cross, crossHost].map((root) => fs.mkdir(root)),
       );
       const address = { workspaceDir: host, relativePath: "MEMORY.md" };
-      await recordMemoryArtifactWriteProvenance({
+      await seedLegacyMemoryArtifactWrite({
         ...address,
         contentBefore: "",
         contentAfter: "host quarantine",

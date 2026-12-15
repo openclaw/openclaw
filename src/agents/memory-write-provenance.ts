@@ -191,6 +191,29 @@ export function createMemoryWriteProvenanceObserver(params: {
     const resource = await prepareAgentWorkspaceMemoryResourceById(identified.id);
     if (!resource) return targets;
     const { resourceId, workspaceDir } = resource;
+    if (resource.hostRoot) {
+      const [, hostPath] = await resolveFilesystemPathPair([
+        resource.hostRoot,
+        path.join(resource.hostRoot, relativePath),
+      ]);
+      const hostRelativePath = resolveMemoryRelativePath(resource.hostRoot, hostPath);
+      if (
+        hostRelativePath &&
+        !targets.some(
+          (target) =>
+            target.resourceId === null &&
+            target.workspaceDir === resource.hostRoot &&
+            target.relativePath === hostRelativePath,
+        )
+      ) {
+        targets.push({
+          workspaceDir: resource.hostRoot,
+          resourceId: null,
+          relativePath: hostRelativePath,
+          readContent: () => readHostContent(hostPath),
+        });
+      }
+    }
     if (
       targets.some(
         (target) => target.resourceId === resourceId && target.relativePath === relativePath,

@@ -55,7 +55,7 @@ function openLegacySnapshot(sourceKey: string) {
   });
 }
 
-async function prepareLegacySnapshot(sourceKey: string) {
+export async function prepareLegacyMemoryArtifactSnapshot(sourceKey: string) {
   await enqueueKeyedTask({
     tails: legacySnapshots,
     key: sourceKey,
@@ -103,7 +103,7 @@ export async function initializeMemoryArtifactResource(params: {
       if (await initialized.lookup(markerKey)) {
         return;
       }
-      await prepareLegacySnapshot(sourceKey);
+      await prepareLegacyMemoryArtifactSnapshot(sourceKey);
       const entries = await openLegacySnapshot(sourceKey).entries();
       const store = openMemoryArtifactProvenanceStore(params.resourceId);
       for (const entry of entries) {

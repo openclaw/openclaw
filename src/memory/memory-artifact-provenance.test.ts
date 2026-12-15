@@ -23,8 +23,23 @@ import {
   recordMemoryArtifactWriteProvenance as recordWrite,
   reserveMemoryArtifactWriteProvenance as reserveWrite,
 } from "./memory-artifact-provenance.js";
+import { seedLegacyMemoryArtifactWrite } from "./memory-artifact-provenance.legacy.test-support.js";
 
 type Address = Parameters<typeof read>[0];
+const writeLegacy = (
+  address: Address,
+  contentBefore: string,
+  contentAfter: string,
+  observedAt: number,
+  originClass: "agent" | "untrusted" = "agent",
+) =>
+  seedLegacyMemoryArtifactWrite({
+    ...address,
+    contentBefore,
+    contentAfter,
+    observedAt,
+    originClass,
+  });
 const test = it.extend<{ tempRoot: string; address: Address }>({
   tempRoot: async ({ task }, use) =>
     withStateDirEnv(`openclaw-memory-artifact-${task.id}-`, ({ tempRoot }) => use(tempRoot)),
@@ -41,7 +56,7 @@ test("does not import later host-only quarantine into a different remote resourc
 }) => {
   const address = { workspaceDir: tempRoot, relativePath: "memory/daily.md" };
   await mkdir(path.join(tempRoot, "memory"));
-  await write(address, "", "legacy daily", 1, "agent");
+  await writeLegacy(address, "", "legacy daily", 1, "agent");
   await writeFile(path.join(tempRoot, address.relativePath), "legacy daily");
   const bind = (id: string, content: string) =>
     registerAgentWorkspaceAccess(tempRoot, {
@@ -72,11 +87,44 @@ test("does not import later host-only quarantine into a different remote resourc
   }
 });
 
+test("freezes an unbound local workspace before it becomes a remote migration source", async ({
+  tempRoot,
+}) => {
+  const first = path.join(tempRoot, "first");
+  const second = path.join(tempRoot, "second");
+  await Promise.all(
+    [first, second].map((root) => mkdir(path.join(root, "memory"), { recursive: true })),
+  );
+  const address = (workspaceDir: string) => ({ workspaceDir, relativePath: "memory/daily.md" });
+  const memoryResource = { version: 1 as const, id: "test-node:late-migration-source" };
+  const bind = (workspaceDir: string) =>
+    registerAgentWorkspaceAccess(workspaceDir, {
+      memoryResource,
+      bridge: {
+        readFile: async () => Buffer.from("remote owner daily"),
+        writeFile: async () => {},
+        stat: async () => null,
+      },
+    });
+  const releaseFirst = bind(first);
+  await write(address(first), "", "remote owner daily", 1, "agent");
+  releaseFirst();
+  await write(address(second), "", "host-only quarantine", 2, "untrusted");
+  await writeFile(path.join(second, "memory/daily.md"), "host-only quarantine");
+  const releaseSecond = bind(second);
+  try {
+    await expectOrigin(address(second), "agent", 1);
+    expect((await read({ ...address(second), resourceId: null }))?.originClass).toBe("untrusted");
+  } finally {
+    releaseSecond();
+  }
+});
+
 test("preserves the legacy snapshot when the initial resource is rebound before preparation", async ({
   address,
   tempRoot,
 }) => {
-  await write(address, "", "legacy quarantine", 1, "untrusted");
+  await writeLegacy(address, "", "legacy quarantine", 1, "untrusted");
   await writeFile(path.join(tempRoot, "MEMORY.md"), "legacy quarantine");
   const first = { version: 1 as const, id: "test-node:unprepared-first" };
   const second = { version: 1 as const, id: "test-node:unprepared-second" };
@@ -110,7 +158,7 @@ test("retains a physical root's legacy source when its declaring workspace rebin
   const first = path.join(tempRoot, "first");
   const second = path.join(tempRoot, "second");
   await Promise.all([physical, first, second].map((root) => mkdir(root)));
-  await write(
+  await writeLegacy(
     { workspaceDir: physical, relativePath: "MEMORY.md" },
     "",
     "physical quarantine",
@@ -141,7 +189,7 @@ test("inherits quarantine before a declared remote workspace loses its local cop
   address,
   tempRoot,
 }) => {
-  await write(address, "", "legacy quarantine", 1, "untrusted");
+  await writeLegacy(address, "", "legacy quarantine", 1, "untrusted");
   await writeFile(path.join(tempRoot, "MEMORY.md"), "legacy quarantine");
   const memoryResource = { version: 1 as const, id: "test-node:declared-before-delete" };
   declareAgentWorkspaceAccess(tempRoot, memoryResource);
@@ -170,8 +218,8 @@ test("preserves distinct legacy quarantine hashes for a shared remote root", asy
   const second = path.join(tempRoot, "second");
   await Promise.all([first, second].map((root) => mkdir(root)));
   const address = (workspaceDir: string) => ({ workspaceDir, relativePath: "MEMORY.md" });
-  await write(address(first), "", "first quarantine", 1, "untrusted");
-  await write(address(second), "", "second quarantine", 2, "untrusted");
+  await writeLegacy(address(first), "", "first quarantine", 1, "untrusted");
+  await writeLegacy(address(second), "", "second quarantine", 2, "untrusted");
   const memoryResource = { version: 1 as const, id: "test-node:shared-root" };
   declareAgentWorkspaceAccess(first, memoryResource);
   declareAgentWorkspaceAccess(second, memoryResource);
@@ -207,7 +255,7 @@ test.runIf(process.platform !== "win32")(
     await mkdir(real);
     await symlink(real, alias);
     const address = { workspaceDir: alias, relativePath: "MEMORY.md" };
-    await write(address, "", "aliased quarantine", 1, "untrusted");
+    await writeLegacy(address, "", "aliased quarantine", 1, "untrusted");
     await writeFile(path.join(real, "MEMORY.md"), "aliased quarantine");
     const memoryResource = { version: 1 as const, id: "test-node:workspace-alias" };
     declareAgentWorkspaceAccess(alias, memoryResource);
@@ -257,7 +305,7 @@ test("quarantines unexpected bytes from a restarted untrusted reservation", asyn
 });
 
 test("inherits remote quarantine when the legacy ledger is full", async ({ address, tempRoot }) => {
-  await write(address, "", "legacy quarantine", 1, "untrusted");
+  await writeLegacy(address, "", "legacy quarantine", 1, "untrusted");
   await writeFile(path.join(tempRoot, "MEMORY.md"), "legacy quarantine");
   const replacement = await pluginState.prepareCorePluginStateReplacement({
     ownerId: "core:memory-artifact-provenance",

@@ -149,7 +149,8 @@ selects a different resource. File Transfer uses the paired node ID and normaliz
 remote root. Older adapters may omit it; their compatibility identity follows
 the configured Gateway workspace path and cannot distinguish later remote-root
 rebindings. Memory provenance remains Gateway-owned. A legacy workspace's
-provenance is frozen before local mutation can replace it. Each canonical resource
+provenance is frozen on first use, before local mutation can replace it, including
+when no remote resource is bound yet. Each canonical resource
 inherits that snapshot; later rebindings cannot import newer host-only records.
 Writes and deletions are then tracked independently of Gateway-local files.
 
@@ -179,8 +180,9 @@ different transports do not establish that they are the same resource.
 The observer resolves an identified resource against all registered workspaces,
 including a destination owned by another agent. It reads and settles mutations through that sandbox's own
 authorized transport, so a disconnected workspace-reading transport does not
-block a reachable sandbox. OpenShell canonicalizes the configured root in the
-selected sandbox while retaining the configured root in its durable resource ID.
+block a reachable sandbox. OpenShell resolves the configured root in the selected
+sandbox and rejects aliases; configure the resolved root required by File Transfer.
+This keeps both providers' durable resource IDs consistent.
 
 Async Skill preparation can use the binding's optional `loadSkills` callback.
 It reads workspace-owned Skill roots on the Harness, while bundled and

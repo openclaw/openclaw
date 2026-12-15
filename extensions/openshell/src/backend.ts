@@ -336,6 +336,9 @@ class OpenShellSandboxBackendImpl {
       throw new Error("Could not identify the OpenShell canonical workspace node");
     }
     if (identity.deviceId !== configured.nodeId) return undefined;
+    if (canonicalRoot !== workspace.remoteRoot) {
+      throw new Error("OpenShell canonical workspace must use its resolved root: " + canonicalRoot);
+    }
     return {
       version: 1 as const,
       id: JSON.stringify(["node", identity.deviceId, workspace.remoteRoot]),

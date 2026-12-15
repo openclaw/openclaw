@@ -53,6 +53,7 @@ async function resolveResourceId(params: { workspaceDir: string } & MemoryArtifa
     return resourceId;
   }
   const resource = await prepareAgentWorkspaceMemoryResource(params.workspaceDir);
+  if (!resource) await prepareDeclaredAgentWorkspaceMemoryResource(params.workspaceDir);
   return resource?.resourceId ?? null;
 }
 

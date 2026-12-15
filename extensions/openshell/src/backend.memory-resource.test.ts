@@ -83,11 +83,9 @@ it("identifies only the configured canonical workspace on the selected node", as
       relativePath: "MEMORY.md",
     });
     canonicalRoot = "/physical/canonical";
-    expect(await resolve("/physical/canonical/MEMORY.md")).toEqual({
-      version: 1,
-      id: JSON.stringify(["node", nodeId, "/agent/canonical"]),
-      relativePath: "MEMORY.md",
-    });
+    await expect(resolve("/physical/canonical/MEMORY.md")).rejects.toThrow(
+      "must use its resolved root",
+    );
     expect(await resolve("/agent/canonical/MEMORY.md")).toBeUndefined();
     canonicalRoot = "/agent/canonical";
     returnedId = "b".repeat(64);

@@ -220,8 +220,9 @@ async function prepareMemoryResources(resourceIds: ReadonlySet<string>): Promise
 export async function prepareDeclaredAgentWorkspaceMemoryResource(
   workspaceDir: string,
 ): Promise<void> {
-  if (memoryResources.size === 0) return;
   const workspaceKey = resourceWorkspaceKey(workspaceDir, null);
+  const owner = await import("../memory/memory-artifact-provenance-store.js");
+  await owner.prepareLegacyMemoryArtifactSnapshot(workspaceKey);
   const resourceIds = new Set(
     [...memoryResources.values()]
       .filter((resource) => resource.legacyWorkspaceKeys.has(workspaceKey))
@@ -246,7 +247,7 @@ export async function prepareAgentWorkspaceMemoryResourceById(resourceId: string
   const selected = matches.find(([, binding]) => binding.active) ?? matches[0];
   const workspaceDir = selected?.[0] ?? resource.workspaceDir;
   await prepareMemoryResource(resource);
-  return { workspaceDir, resourceId };
+  return { workspaceDir, resourceId, hostRoot: resource.hostRoot };
 }
 
 export async function prepareAgentWorkspaceMemoryHostTargets(hostPath: string) {
