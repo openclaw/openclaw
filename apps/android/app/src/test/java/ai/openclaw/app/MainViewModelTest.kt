@@ -358,6 +358,15 @@ class MainViewModelTest {
     }
 
   @Test
+  fun everyVisibleAssistantRefusalNamesTheWayBack() {
+    val messages = MainViewModel.AssistantTalkStartRefusal.entries.mapNotNull { it.message }
+    assertEquals(4, messages.size)
+    messages.forEach { message ->
+      assertTrue((message as NativeText.Resource).source.contains("nvoke the assistant again"))
+    }
+  }
+
+  @Test
   fun laterAssistantTalkStartClosesTheEarlierGatewayRefusal() =
     runBlocking {
       val (viewModel, prefs) = createViewModel()
@@ -465,7 +474,7 @@ class MainViewModelTest {
     val refusal = viewModel.assistantTalkStartRefusal(requireNotNull(viewModel.pendingAssistantTalkStart.value))
     assertEquals(MainViewModel.AssistantTalkStartRefusal.SetupIncomplete, refusal)
     viewModel.showAssistantTalkStartRefusal(requireNotNull(refusal))
-    assertEquals("Finish setup to start Talk.", (viewModel.pendingTalkSetupMessage.value as NativeText.Resource).source)
+    assertEquals("Finish setup, then invoke the assistant again to start Talk.", (viewModel.pendingTalkSetupMessage.value as NativeText.Resource).source)
   }
 
   @Test

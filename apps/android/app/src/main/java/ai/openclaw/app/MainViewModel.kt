@@ -331,9 +331,9 @@ class MainViewModel internal constructor(
   ) {
     Superseded(null),
     Expired(nativeText("Invoke the assistant again to start Talk.")),
-    SetupIncomplete(nativeText("Finish setup to start Talk.")),
-    Locked(nativeText("Unlock your device to start Talk.")),
-    GatewayUnavailable(nativeText("Gateway not connected")),
+    SetupIncomplete(nativeText("Finish setup, then invoke the assistant again to start Talk.")),
+    Locked(nativeText("Talk can't start from the lock screen. Unlock your device, then invoke the assistant again.")),
+    GatewayUnavailable(nativeText("Gateway not connected. Reconnect, then invoke the assistant again to start Talk.")),
   }
 
   private var assistantTalkStartEpoch = 0L

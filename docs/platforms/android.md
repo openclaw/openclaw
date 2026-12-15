@@ -720,8 +720,9 @@ Talk provider, and microphone permission. Android's foreground requirement
 applies, and the device must be unlocked. An invocation from the lock screen
 does not start Talk after unlocking; the app explains why when it next appears,
 and invoking the assistant again starts Talk.
-Setup or connection failures consume the launch request and say why; finish
-setup and invoke the assistant again.
+Setup or connection failures consume the launch request. The message names the
+blocker and the way back: finish setup or reconnect the Gateway, then invoke the
+assistant again.
 Leaving the foreground cancels an unfinished launch, and a cold launch waits
 briefly for the Gateway rather than keeping a microphone request queued
 indefinitely. Time spent in the microphone permission prompt does not count
