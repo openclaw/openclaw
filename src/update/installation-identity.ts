@@ -127,6 +127,25 @@ export async function updateInstallationMismatch(
   return `This state directory uses the OpenClaw installation at ${installedRoot}, not the invoking installation. Nothing changed. To update that installation, run: ${command}`;
 }
 
+export async function resolvePackageUpdateRoute(params: {
+  root: string;
+  env: NodeJS.ProcessEnv;
+  owned: boolean;
+  switchToGit: boolean;
+}): Promise<{ kind: "release" } | { kind: "installer"; trial?: Trial }> {
+  if (!params.owned) {
+    if (await isNodeOnlyUpdateInstallation(params.env)) {
+      return { kind: "installer" };
+    }
+  } else if (!params.switchToGit) {
+    const trial = await readNodeOnlyPendingTrial(params.root, params.env);
+    if (trial) {
+      return { kind: "installer", trial };
+    }
+  }
+  return { kind: "release" };
+}
+
 export async function isNodeOnlyUpdateInstallation(
   env: NodeJS.ProcessEnv = process.env,
 ): Promise<boolean> {

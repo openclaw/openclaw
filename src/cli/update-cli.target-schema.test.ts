@@ -126,7 +126,7 @@ describe("update-cli", () => {
       targetVersion: "1.0.0",
       tag: packageSpec,
       actions: expect.arrayContaining([
-        `Run global package manager update with spec ${packageSpec}`,
+        expect.stringContaining(`Prepare package release ${packageSpec}`),
       ]),
     });
     expect(check.lastWriteJsonCall()).not.toHaveProperty("targetVersionReason");

@@ -3,6 +3,7 @@ import path from "node:path";
 import { Command } from "commander";
 import { describe, expect, it, vi } from "vitest";
 import { mockSiblingSystemdGateway } from "../../daemon/managed-gateway-sibling.test-support.js";
+import * as gatewayService from "../../daemon/service.js";
 import { checkUpdateStatus } from "../../infra/update-check.js";
 import * as devUpdateTarget from "../../infra/update-dev-target.js";
 import { createManagedHandoffLeaseStore } from "../../infra/update-managed-service-handoff-lease.js";
@@ -87,6 +88,46 @@ describe("update command admission with fresh state", () => {
     expectFreshStatePreserved(fixture);
   });
 
+  it("previews the first package update without attaching the launcher", async () => {
+    writeFreshJson(path.join(fixture.root, "package.json"), {
+      name: "openclaw",
+      version: "2026.9.1",
+    });
+    const program = new Command();
+    registerUpdateCli(program);
+    await program.parseAsync(["update", "--dry-run", "--yes", "--json"], { from: "user" });
+
+    expectJson({
+      currentVersion: "2026.9.1",
+      targetVersion: "2026.9.2",
+      actions: [
+        expect.stringMatching(/prepare package release .*private/i),
+        expect.stringMatching(/check the candidate/i),
+        expect.stringMatching(/global .*forward.*launcher/i),
+        expect.stringMatching(/restart.*gateway.*release/i),
+      ],
+    });
+    expectFreshStatePreserved(fixture);
+    expect(fs.existsSync(resolvePrefix())).toBe(false);
+  });
+
+  it("keeps the package installer in the preview for a node-only host", async () => {
+    const service = gatewayService.resolveGatewayService();
+    vi.spyOn(gatewayService, "resolveGatewayService").mockImplementation((kind) => ({
+      ...service,
+      hasInstalledDefinition: async () => kind === "node",
+    }));
+
+    await updateCommand({ dryRun: true, json: true, yes: true });
+
+    expectJson({
+      actions: expect.arrayContaining([
+        expect.stringContaining("Run global package manager update"),
+      ]),
+    });
+    expectFreshStatePreserved(fixture);
+  });
+
   it("previews an older stable without runtime state despite an inherited run", async () => {
     vi.stubEnv("OPENCLAW_UPDATE_RUN_ID", inheritedRunIds[0]);
     await updateCommand({ tag: "2026.9.2", dryRun: true, json: true, restart: false });
@@ -139,6 +180,11 @@ describe("update command admission with fresh state", () => {
       mode: "npm",
       currentVersion: "2026.9.3",
       targetVersion: "2026.9.2",
+      actions: [
+        expect.stringMatching(/prepare package release .*beside the serving release/i),
+        expect.stringMatching(/check the candidate/i),
+        expect.stringContaining("--no-restart"),
+      ],
     });
     expectFreshStatePreserved(fixture);
     expect(fs.readlinkSync(slot)).toBe(selected);

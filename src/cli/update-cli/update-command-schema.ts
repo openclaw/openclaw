@@ -36,7 +36,11 @@ import {
   type OpenClawSchemaVersions,
 } from "../../state/openclaw-schema-versions.js";
 import { resolveOpenClawStateSqlitePath } from "../../state/openclaw-state-db.paths.js";
-import { gitPinDowngradeRisk, readGitPinInstallation } from "../../update/installation-identity.js";
+import {
+  gitPinDowngradeRisk,
+  readGitPinInstallation,
+  resolvePackageUpdateRoute,
+} from "../../update/installation-identity.js";
 import { assertNoLiveSlotSibling } from "../../update/serving-release.js";
 import { hasReleaseUpdateOwner, resolvePrefix } from "../../update/store.js";
 import { VERSION } from "../../version.js";
@@ -79,6 +83,7 @@ export async function previewUpdateCommand(params: {
     Awaited<ReturnType<typeof prepareUpdateCommand>>,
     | "shouldRestart"
     | "installKind"
+    | "discoveredRoot"
     | "requestedChannel"
     | "controlPlaneUpdateSentinelMeta"
     | "packageActivationNotes"
@@ -137,7 +142,8 @@ export async function previewUpdateCommand(params: {
       }
     }
     const env = opts.run?.env ?? process.env;
-    if (!target.packageAlreadyCurrent && (await hasReleaseUpdateOwner(env))) {
+    const owned = await hasReleaseUpdateOwner(env);
+    if (!target.packageAlreadyCurrent && owned) {
       await assertNoLiveSlotSibling(path.join(resolvePrefix(env), "openclaw"), env).catch(
         (error: unknown) => {
           if (!(error instanceof UpdatePreMutationError)) {
@@ -151,7 +157,17 @@ export async function previewUpdateCommand(params: {
     }
     const mode = target.mode;
 
-    const currentRelease = target.previewFrontend && target.packageAlreadyCurrent;
+    const packageRoute =
+      prepared.installKind === "package" && target.updateInstallKind === "package"
+        ? await resolvePackageUpdateRoute({
+            root: prepared.discoveredRoot,
+            env,
+            owned,
+            switchToGit: target.switchToGit,
+          })
+        : undefined;
+    const packageRelease = packageRoute?.kind === "release";
+    const currentRelease = packageRelease && target.packageAlreadyCurrent;
     const actions: string[] = [];
     if (prepared.requestedChannel && prepared.requestedChannel !== target.storedChannel) {
       actions.push(`Persist update.channel=${prepared.requestedChannel} in config`);
@@ -172,10 +188,15 @@ export async function previewUpdateCommand(params: {
       actions.push(
         `Core ${target.currentVersion} is already current; check for plugin updates on the serving release`,
       );
-    } else if (target.previewFrontend) {
+    } else if (packageRelease) {
+      const location = owned ? "beside the serving release" : "in a private staging directory";
       actions.push(
-        `Prepare package release ${target.packageInstallSpec ?? target.tag} beside the serving release`,
+        `Prepare package release ${target.packageInstallSpec ?? target.tag} ${location}`,
+        "Check the candidate release before activation",
       );
+      if (!owned) {
+        actions.push("Make the global openclaw command forward to the managed release launcher");
+      }
     } else if (target.packageAlreadyCurrent) {
       actions.push(
         `Refresh package install with spec ${target.packageInstallSpec ?? target.tag}; current version already matches ${target.targetVersion}`,
@@ -185,7 +206,7 @@ export async function previewUpdateCommand(params: {
         `Run global package manager update with spec ${target.packageInstallSpec ?? target.tag}`,
       );
     }
-    if (!currentRelease) {
+    if (!packageRelease) {
       actions.push(
         "Run plugin update sync after core update",
         "Refresh shell completion cache (if needed)",
@@ -193,7 +214,9 @@ export async function previewUpdateCommand(params: {
     }
     const restartAction = currentRelease
       ? "Restart the running Gateway only if plugins change"
-      : "Restart gateway service and run doctor checks";
+      : packageRelease
+        ? "Restart the Gateway to activate the prepared release"
+        : "Restart gateway service and run doctor checks";
     actions.push(
       prepared.shouldRestart ? restartAction : "Skip restart (because --no-restart is set)",
     );
