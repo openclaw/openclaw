@@ -480,7 +480,7 @@ describe("WhatsApp durable receive", () => {
     const bodies: string[] = [];
     const recoveredIds: string[] = [];
     const recoveredTurns: unknown[] = [];
-    const savedTurns: unknown[] = [];
+    const savedTurns: [string | undefined, unknown][] = [];
     let beforeOwner: string[] | undefined;
     let beforeLaterReceipt: string[] | undefined;
     const laterReceipt = Promise.withResolvers<void>();
@@ -748,6 +748,7 @@ describe("WhatsApp durable receive", () => {
         await vi.advanceTimersByTimeAsync(replayDeadline);
         await active.waitForIdle();
         expect(recoveredTurns[0]).toEqual(savedTurns[0]);
+        expect(recoveredTurns[1]).toEqual(["B1", savedTurns[1]![1]]);
       }
     } finally {
       admitLaterReceipt.resolve();

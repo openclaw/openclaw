@@ -5,10 +5,8 @@ import {
   type ChannelIngressMonitorLifecycle,
   type ChannelIngressQueue,
 } from "openclaw/plugin-sdk/channel-outbound";
-import { isStringArray } from "openclaw/plugin-sdk/collection-input-runtime";
 import { sha256Hex } from "openclaw/plugin-sdk/node-crypto-runtime";
 import type { GetReplyOptions } from "openclaw/plugin-sdk/reply-runtime";
-import { asRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { getWhatsAppRuntime } from "../runtime.js";
 import {
   deserializeWhatsAppDurableInboundMessage,
@@ -159,18 +157,18 @@ export function createWhatsAppIngressMonitor(params: {
         ),
     },
     deliver: async (admission, lifecycle, claim) => {
-      let restoredIngressIds = claim.metadata?.groupHistoryIngressIds;
+      let restored = claim.metadata;
       if (claim.id === lastNewId) {
         lastNewId = undefined;
-      } else if (!restoredIngressIds) {
-        const backlog = await lifecycle.readLaneBacklog?.({ includeRetryBackoff: true });
-        for (const row of backlog ?? []) {
-          const ids = asRecord(row.metadata).groupHistoryIngressIds;
-          if (isStringArray(ids) && ids.at(-1) === row.id && ids.includes(claim.id)) {
-            restoredIngressIds = ids;
-            break;
-          }
-        }
+      } else if (restored?.groupHistoryIngressIds?.at(-1) !== claim.id) {
+        const waiting = params.queue.listUnsettled
+          ? (await params.queue.listUnsettled({ laneKey: claim.laneKey })).pending
+          : await params.queue.listPending({ limit: "all" });
+        const owner = waiting.find((row) => {
+          const ids = row.metadata?.groupHistoryIngressIds;
+          return row.laneKey === claim.laneKey && ids?.at(-1) === row.id && ids.includes(claim.id);
+        });
+        restored = owner?.metadata ?? restored;
       }
       let metadata: WhatsAppIngressMetadata = claim.metadata ?? {};
       let pending = Promise.resolve();
@@ -186,9 +184,9 @@ export function createWhatsAppIngressMonitor(params: {
         ...lifecycle,
         groupHistory: {
           ingressId: claim.id,
-          restoredIngressIds,
+          restoredIngressIds: restored?.groupHistoryIngressIds,
           replayPollMs: Math.max(1, params.pollIntervalMs),
-          read: (sessionKey) => claim.metadata?.groupHistory?.[sessionKey],
+          read: (sessionKey) => restored?.groupHistory?.[sessionKey],
           capture: (sessionKey, snapshot, batchIds, membership) => {
             if (adopted || !refreshClaim) {
               return pending;
