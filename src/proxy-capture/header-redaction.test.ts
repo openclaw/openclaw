@@ -43,10 +43,10 @@ describe("redactedCaptureHeaders", () => {
     expect(redacted?.["x-trace-note"]).not.toContain("super-secret-value");
   });
 
-  it("redacts reflected provider gateway credentials without caller-declared names", () => {
+  it("redacts reflected short provider credentials without caller-declared names", () => {
     const { headers, contentType, redactShort } = prepareCaptureRequestHeaders({
-      "cf-aig-authorization": "Bearer synthetic-cloudflare-token",
-      "Ocp-Apim-Subscription-Key": "synthetic-subscription-key",
+      "cf-aig-authorization": "cf123",
+      "Ocp-Apim-Subscription-Key": "az456",
       "content-type": "application/json",
       "x-request-id": "synthetic-request-id",
     });
@@ -57,12 +57,9 @@ describe("redactedCaptureHeaders", () => {
       "x-request-id": "synthetic-request-id",
     });
     expect(contentType).toBe("application/json");
-    expect(
-      redactCaptureText(
-        "echo Bearer synthetic-cloudflare-token synthetic-subscription-key",
-        redactShort,
-      ),
-    ).toBe("echo *** ***");
+    const reflected = "echo cf123 az456";
+    expect(redactCaptureText(reflected, redactShort)).toBe("echo *** ***");
+    expect(redactCaptureText(reflected)).toBe(reflected);
   });
 
   it("redacts caller-declared sensitive header names regardless of case", () => {
