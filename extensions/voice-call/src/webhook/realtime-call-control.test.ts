@@ -398,12 +398,14 @@ it("ends the call when the check-in cannot be sent", async () => {
   });
   expect(endCall).toHaveBeenCalledExactlyOnceWith("call-1", { reason: "timeout" });
 });
-it.each(["failed", "incomplete"] as const)(
+it.each(["failed", "incomplete", "cancelled"] as const)(
   "keeps the full reply window after queued check-in audio (%s)",
   async (status) => {
     const { request, endCall, acknowledgePlayback, receivedAudio } = await startCheckIn();
     request.onAudio(modelAudio(3_000));
-    request.onResponseDone?.({ status, message: "Provider response did not finish" });
+    request.onResponseDone?.(
+      status === "cancelled" ? { status } : { status, message: "Provider response did not finish" },
+    );
     await vi.advanceTimersByTimeAsync(3_000);
     expect(endCall).not.toHaveBeenCalled();
     await acknowledgePlayback();
@@ -483,6 +485,7 @@ it.each(["outbound", "inbound"] as const)(
 it.each([
   "outbound",
   "inbound",
+  "estimated inbound",
   "undelivered inbound",
   "playing inbound",
   "delivery gap inbound",
@@ -491,6 +494,7 @@ it.each([
   "retains caller presence and unanswered check-ins when an %s call changes streams",
   async (scenario) => {
     const continuous = scenario === "continuous inbound";
+    const delivered = scenario === "inbound" || scenario === "estimated inbound";
     const direction = scenario === "outbound" ? "outbound" : "inbound";
     const first = await connectCall("CA-replacement", {
       call: makeCall("CA-replacement", { direction }),
@@ -502,13 +506,17 @@ it.each([
     if (direction === "inbound") {
       await vi.advanceTimersByTimeAsync(1_000);
       expect(triggerGreeting).toHaveBeenCalledOnce();
-      if (scenario === "inbound" || continuous) {
+      if (delivered || continuous) {
         firstRequest.onAudio(modelAudio(100));
         if (!continuous) {
           firstRequest.onResponseDone?.({ status: "completed" });
         }
-        await vi.advanceTimersByTimeAsync(1_700);
-        await first.acknowledgePlayback();
+        if (scenario === "estimated inbound") {
+          await vi.advanceTimersByTimeAsync(3_200);
+        } else {
+          await vi.advanceTimersByTimeAsync(1_700);
+          await first.acknowledgePlayback();
+        }
       } else if (scenario === "playing inbound") {
         firstRequest.onResponseDone?.({ status: "completed" });
         firstRequest.onEvent?.({ direction: "client", type: "response.create" });
@@ -534,10 +542,8 @@ it.each([
     }
     secondRequest.onTranscript?.("assistant", "Connected", true);
     await vi.advanceTimersByTimeAsync(1_000);
-    expect(triggerGreeting).toHaveBeenCalledTimes(
-      scenario === "outbound" || scenario === "inbound" ? 1 : 2,
-    );
-    if (scenario !== "inbound") {
+    expect(triggerGreeting).toHaveBeenCalledTimes(direction === "outbound" || delivered ? 1 : 2);
+    if (!delivered) {
       expect(endCall).not.toHaveBeenCalled();
       secondRequest.onAudio(modelAudio(3_000));
       if (!continuous) {

@@ -130,13 +130,19 @@ export function createRealtimeCallPlayback(params: {
         activity.noteSpeech();
       }
     };
+    const finishPlayback = () => {
+      if (pending?.playbackMark && waitsForResponse()) {
+        params.idleState.checkIn = "awaiting-answer";
+      }
+      finish();
+    };
     const onDeadline = () => {
       if (!pending?.checkIn?.audible) {
         finish(new Error("Realtime speech did not finish within 45 seconds"));
       } else if (audioPacer.hasPlaybackAudio(HOST_SPEECH_QUIET_MS)) {
         deadline = setTimeout(onDeadline, HOST_SPEECH_QUIET_MS).unref();
       } else {
-        finish();
+        finishPlayback();
       }
     };
     const armPlaybackFallback = () => {
@@ -145,7 +151,7 @@ export function createRealtimeCallPlayback(params: {
         deadline = setTimeout(onDeadline, HOST_SPEECH_QUIET_MS).unref();
       }
     };
-    const completePlayback = (definitive: boolean) => {
+    const markPlayback = () => {
       const current = pending;
       if (
         !current?.checkIn ||
@@ -160,14 +166,11 @@ export function createRealtimeCallPlayback(params: {
         if (pending !== current || current.playbackMark !== markName) {
           return;
         }
-        current.playbackMark = undefined;
         if (!current.checkIn?.audible) {
+          current.playbackMark = undefined;
           return;
         }
-        if (definitive) {
-          params.idleState.checkIn = "awaiting-answer";
-        }
-        finish();
+        finishPlayback();
       });
       audioPacer.sendMark(markName);
       armPlaybackFallback();
@@ -240,7 +243,7 @@ export function createRealtimeCallPlayback(params: {
               return;
             }
             if (current.checkIn) {
-              completePlayback(false);
+              markPlayback();
             } else {
               finish();
             }
@@ -254,7 +257,7 @@ export function createRealtimeCallPlayback(params: {
       },
       onResponseDone() {
         if (waitsForResponse()) {
-          completePlayback(true);
+          markPlayback();
         }
       },
       close() {
