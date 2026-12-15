@@ -45,6 +45,7 @@ const uiDist = path.join(temporary, "ui-output");
 const installEnv = {
   ...process.env,
   OPENCLAW_DEV_SOURCE_ROOT: sourceRoot,
+  BUILD_ALL_CACHE_ROOT: path.join(temporary, "build-cache"),
   PNPM_CONFIG_MODULES_DIR: "node_modules",
   PNPM_CONFIG_VIRTUAL_STORE_DIR: path.join(sourceRoot, "node_modules/.pnpm"),
 };
@@ -111,7 +112,6 @@ try {
     root,
     sourceRoot,
     path.join(sourceRoot, "node_modules/@openclaw/fs-safe/package.json"),
-    { optional: true },
   );
   const require = createRequire(path.join(uiRoot, "package.json"));
   const vite = path.join(path.dirname(require.resolve("vite/package.json")), "bin/vite.js");
