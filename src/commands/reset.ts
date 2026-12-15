@@ -1,4 +1,3 @@
-// Stop managed Gateway services before deleting broader state.
 import { cancel, confirm, isCancel } from "@clack/prompts";
 import { selectStyled } from "../../packages/terminal-core/src/prompt-select-styled.js";
 import {
@@ -82,12 +81,12 @@ export async function resetCommand(runtime: RuntimeEnv, opts: ResetOptions) {
 
   const dryRun = Boolean(opts.dryRun);
   const previewPlan =
-    dryRun && scope !== "config" ? await resolveCleanupPlanForDryRun() : undefined;
+    dryRun && scope !== "config" ? await resolveCleanupPlanForDryRun(runtime) : undefined;
   let skipped: IncompatibleOpenClawDatabase[] = [];
   if (scope === "config+creds+sessions") {
     const { preflightOpenClawDatabaseSchemas } =
       await import("../state/openclaw-database-preflight.js");
-    const env = process.env;
+    const env = previewPlan?.env ?? process.env;
     const schemas = await preflightOpenClawDatabaseSchemas(
       {
         env,
@@ -174,6 +173,7 @@ export async function resetCommand(runtime: RuntimeEnv, opts: ResetOptions) {
     const workspaceFailures = await removeWorkspaceDirs(cleanupPlan.workspaceDirs, runtime, {
       dryRun,
       removeStateRows: !stateRemoved,
+      env: cleanupPlan.env,
     });
     failed = !stateRemoved || workspaceFailures.length > 0;
   }

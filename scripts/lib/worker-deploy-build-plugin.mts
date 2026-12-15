@@ -19,6 +19,7 @@ import {
   transformWorkerDarwinNativeLoader,
   type WorkerNativeAsset,
 } from "./fs-safe-worker-native-assets.mts";
+import { escapeRegExp } from "./regexp.mjs";
 import { exactIdFilter } from "./rolldown-id-filter.mts";
 
 const WORKER_DEPLOY_BUILD_PLUGIN_NAME = "openclaw:worker-deploy";
@@ -29,7 +30,6 @@ const PLAYWRIGHT_PACKAGE_INIT = `    packageRoot = import_path8.default.join(__d
     binPath = import_path8.default.join(packageRoot, "bin");`;
 const PLAYWRIGHT_BROWSER_REGISTRY_INIT =
   '    registry = new Registry(require(import_path19.default.join(packageRoot, "browsers.json")));';
-// Keep Browser and Playwright initialization behind the admitted Browser factory.
 const WORKER_BROWSER_RUNTIME_COMPOSITION = `export default {
   async createAttachedBrowserToolRuntime(params) {
     const { createAttachedBrowserToolRuntime } = await import("../../extensions/browser/runtime-api.js");
@@ -41,19 +41,25 @@ const QUICKJS_UNUSED_IMPORTS = [
   'import { createRequire } from "node:module";\n',
   "  createPluginRuntimeProcessEntrypoint,\n  resolveRuntimeWorkerUrl,\n",
 ] as const;
-const QUICKJS_WASM_LOADER = `  const resolve = createRequire(import.meta.url).resolve;
-  const sourceExecution = /\\.[cm]?ts$/u.test(new URL(import.meta.url).pathname);
-  const compile = async (asset: string, sourceSpecifier: string) => {
-    // Packaged JavaScript includes the engine; its WASM assets belong to the plugin.
-    const binary = sourceExecution
-      ? resolve(sourceSpecifier)
-      : new URL(\`../assets/\${asset}\`, codeModeWorkerUrl());
-    return WebAssembly.compile(await readFile(binary));
-  };
-  const [wasmModule, encoding] = await Promise.all([
-    compile("quickjs.wasm", "quickjs-wasi/quickjs.wasm"),
-    compile("encoding.so", "quickjs-wasi/encoding.so"),
-  ])`;
+const QUICKJS_WASM_LOADER = new RegExp(
+  [
+    "  const resolve = createRequire(import.meta.url).resolve;",
+    "  const sourceExecution = /\\.[cm]?ts$/u.test(new URL(import.meta.url).pathname);",
+    "  const compile = async (asset: string, sourceSpecifier: string) => {",
+    "    const binary = sourceExecution",
+    "      ? resolve(sourceSpecifier)",
+    "      : new URL(`../assets/${asset}`, codeModeWorkerUrl());",
+    "    return WebAssembly.compile(await readFile(binary));",
+    "  };",
+    "  const [wasmModule, encoding] = await Promise.all([",
+    '    compile("quickjs.wasm", "quickjs-wasi/quickjs.wasm"),',
+    '    compile("encoding.so", "quickjs-wasi/encoding.so"),',
+    "  ])",
+  ]
+    .map(escapeRegExp)
+    .join(String.raw`\r?\n(?:[ \t]*(?://[^\r\n]*)?\r?\n)*`),
+  "u",
+);
 const QUICKJS_WORKER_URL = `  return resolveRuntimeWorkerUrl(
     createPluginRuntimeProcessEntrypoint("quickJsCodeMode", import.meta.url),
   );`;
@@ -114,13 +120,6 @@ export function resolveWorkerDeployGeneratorInputs(rootDir = process.cwd()) {
   ] as const;
 }
 
-/** Only named entries and build-owned chunks travel in the sealed worker archive. */
-/**
- * Local runtime-only builds may skip the sealed worker deploy bundle, about half of the
- * tsdown CPU. dist/worker/ then holds only the local process helpers, and preparing a
- * worker bundle fails with "OpenClaw worker deploy artifact is missing". Declaration,
- * package and release builds always produce it.
- */
 export function shouldBuildWorkerDeployBundle(env: NodeJS.ProcessEnv = process.env) {
   return (
     env.OPENCLAW_RUN_NODE_SKIP_DTS_BUILD !== "1" || env.OPENCLAW_BUILD_WORKER_DEPLOY_BUNDLE !== "0"
@@ -141,7 +140,6 @@ export function isUnstagedWorkerDeployRuntimeArtifact(
   );
 }
 
-/** Composes bundled-plugin runtime and removes dependency package reads from the worker build. */
 export function createWorkerDeployBuildPlugin(rootDir = process.cwd()) {
   const require = createRequire(import.meta.url);
   const resolveWsPackageRoot = () =>
@@ -237,7 +235,6 @@ export function createWorkerDeployBuildPlugin(rootDir = process.cwd()) {
       const entrypoints = new Set(
         files.filter((file) => file.type === "chunk" && file.isEntry).map((file) => file.fileName),
       );
-      // Check the complete emitted graph: a root facade is outside the later worker-directory scan.
       for (const file of files) {
         if (
           !file.fileName.startsWith("worker/") ||
@@ -256,7 +253,6 @@ export function createWorkerDeployBuildPlugin(rootDir = process.cwd()) {
       },
     },
     transform: {
-      // Every module the handler rewrites; Rolldown skips this JS hook for all other modules.
       filter: exactIdFilter(
         resolveFsSafeNativePath(rootDir),
         fsSafeWatchWorkerPath,
@@ -298,7 +294,6 @@ export function createWorkerDeployBuildPlugin(rootDir = process.cwd()) {
           return null;
         }
         if (resolvedId === fsSafeWatchWorkerPath) {
-          // This entry registers its message listener despite the dependency's sideEffects:false.
           return { code, moduleSideEffects: "no-treeshake" };
         }
         if (resolvedId === sealedBootstrapPath) {
@@ -306,7 +301,6 @@ export function createWorkerDeployBuildPlugin(rootDir = process.cwd()) {
           if (code.split(mode).length !== 2) {
             this.error("sealed filesystem bootstrap changed; update the worker deploy transform");
           }
-          // Only bundle-owned Darwin assets are enabled; recovery bundles keep native code off.
           return code.replace(
             mode,
             'configureFsSafeNative({ mode: process.platform === "darwin" ? "require" : "off" });',
@@ -331,7 +325,6 @@ export function createWorkerDeployBuildPlugin(rootDir = process.cwd()) {
           return WORKER_BROWSER_RUNTIME_COMPOSITION;
         }
         if (resolvedId === codeModeExecutorPath) {
-          // The Gateway admits the bundled owner before projecting the worker's tool surface.
           return `import type { CodeModeExecutor } from "../agents/code-mode-executor-types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { isManifestPluginOwnerAllowedByControlPlanePolicy } from "./manifest-control-plane-policy.js";
@@ -384,7 +377,6 @@ export function resolvePluginCodeModeExecutor(
               "fs-safe watch worker bootstrap changed; update the worker deploy transform",
             );
           }
-          // The archive carries the dependency worker as a bundled entry, not its source sibling.
           return code.replace(
             FS_SAFE_WATCH_WORKER,
             'new URL("./worker-chunk-fs-safe-watch-io.mjs", import.meta.url)',
@@ -407,9 +399,6 @@ export function resolvePluginCodeModeExecutor(
           if (code.match(FACADE_ACTIVATION_LOADER)?.length !== 1) {
             this.error("facade activation loader changed; update the worker deploy transform");
           }
-          // Workers ship no activation sidecar. A literal require keeps activation
-          // lazy inside the sealed graph instead of resolving a host module.
-          // Replace the full host body; unreachable guards lose TypeScript narrowing.
           return code.replace(
             FACADE_ACTIVATION_LOADER,
             `$1
@@ -425,7 +414,6 @@ export function resolvePluginCodeModeExecutor(
           if (this.meta?.openclawStandaloneSource !== true) {
             return WORKER_PLAYWRIGHT_RUNTIME;
           }
-          // The source compiler needs the loader's opaque CommonJS types, not inferred named exports.
           const replacements: readonly (readonly [string, string])[] = [
             [
               'import { createRequire } from "node:module";',
@@ -467,7 +455,6 @@ export function resolvePluginCodeModeExecutor(
           if (!code.includes(TREE_SITTER_INIT) || !code.includes(TREE_SITTER_BASH_WASM)) {
             this.error("tree-sitter bootstrap changed; update the worker deploy transform");
           }
-          // Sealed workers cannot read dependency assets. Keep byte decoding in the lazy parser.
           return code
             .replace(
               TREE_SITTER_INIT,
@@ -478,21 +465,18 @@ export function resolvePluginCodeModeExecutor(
               `Buffer.from(${JSON.stringify(fs.readFileSync(bashWasmPath).toString("base64"))}, "base64")`,
             );
         }
-        // Installed ws paths avoid Bun's adapter; portable Node workers must bundle
-        // that same transport instead of resolving a missing package at runtime.
         if (resolvedId === websocketRuntimePath) {
           if (WS_DIRECT_RUNTIME_FRAGMENTS.some((fragment) => !code.includes(fragment))) {
             this.error("ws bootstrap changed; update the worker deploy transform");
           }
           const wsPackageRoot = resolveWsPackageRoot();
           if (this.meta?.openclawStandaloneSource !== true) {
-            const wsWrapperUrl = pathToFileURL(
+            const installedWsWrapperUrl = pathToFileURL(
               fs.realpathSync(path.join(wsPackageRoot, "wrapper.mjs")),
             ).href;
-            return `import * as bundledWebSocket from ${JSON.stringify(wsWrapperUrl)};
+            return `import * as bundledWebSocket from ${JSON.stringify(installedWsWrapperUrl)};
 export const { WebSocket, WebSocketServer, createWebSocketStream } = bundledWebSocket;`;
           }
-          // The standalone compiler also consumes source types; replace only loader expressions.
           const replacements: readonly (readonly [string, string])[] = [
             ['import { createRequire } from "node:module";', ""],
             ['import path from "node:path";', ""],

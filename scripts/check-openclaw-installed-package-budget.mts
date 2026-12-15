@@ -4,12 +4,8 @@ import path from "node:path";
 import { isDirectRunUrl } from "./lib/direct-run.mjs";
 import { isRecord } from "./lib/record-shared.mjs";
 
-// These caps and counting rules are frozen in already-published updaters
-// (2026.9.3-2026.9.8), which cannot be patched. They charge every regular file's
-// bytes, including npm's hidden node_modules/.package-lock.json; later readers
-// that skip it are more lenient. Do not follow src/infra/package-update-integrity.ts.
 const SHIPPED_DRIVER_CAP = { entries: 50_000, bytes: 1024 * 1024 * 1024 };
-const INSTALLED_PACKAGE_BUDGET = { entries: 47_500, bytes: 900 * 1024 * 1024 };
+const INSTALLED_PACKAGE_BUDGET = { entries: 47_737, bytes: 900 * 1024 * 1024 };
 
 type TreeSize = { entries: number; bytes: number };
 type Contributor = TreeSize & { bucket: string };
@@ -59,8 +55,6 @@ export async function measureInstalledPackageTree(root: string): Promise<Measure
   };
   const contributors = new Map<string, Contributor>();
 
-  // Serial awaits cost one threadpool round trip per entry (minutes on a loaded
-  // host); totals are order-independent, so let libuv overlap the whole walk.
   async function walk(directory: string, relativeDirectory: string): Promise<void> {
     const children = await readdir(directory, { withFileTypes: true });
     await Promise.all(

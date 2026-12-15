@@ -17,7 +17,6 @@ import { readActiveSqliteTranscriptFiles } from "./doctor-session-sqlite-diagnos
 import type { LegacySessionRecord } from "./doctor-session-sqlite-discovery.js";
 import type { DoctorSessionSqliteTargetReport } from "./doctor-session-sqlite-types.js";
 
-/** Old imports can leave active originals outside a later plugin receipt. Never replay their index. */
 export async function prepareActiveSqliteTranscriptSettlement(params: {
   target: SessionStoreTarget;
   env: NodeJS.ProcessEnv;
@@ -66,8 +65,6 @@ export async function prepareActiveSqliteTranscriptSettlement(params: {
           env: params.env,
           mode,
         });
-      // Settled history may have been cold-archived; restore before verification reads it
-      // and before the import writer is reserved.
       await restoreColdSessionTranscriptsForImport({
         agentId: target.agentId,
         env: params.env,

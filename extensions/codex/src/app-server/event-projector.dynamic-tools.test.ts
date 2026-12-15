@@ -336,7 +336,6 @@ describe("CodexAppServerEventProjector dynamic tool projection", () => {
         if (closed) {
           await projector.closeProjection();
         } else {
-          // Admitted native results still settle after abort until finalization closes projection.
           projector.markAborted();
         }
         const transcriptBeforeRelease = await readSessionTranscriptEvents(sessionTarget);

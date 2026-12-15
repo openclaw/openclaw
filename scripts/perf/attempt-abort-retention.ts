@@ -1,10 +1,3 @@
-// Synthetic attempt-owner retention probe. Run on Node with --expose-gc --import ./scripts/tsx.mjs.
-// Example: node --expose-gc --import ./scripts/tsx.mjs scripts/perf/attempt-abort-retention.ts
-//   --operations 100 --mode retention --expect-released
-// --owner and --deferred-owner accept exact baseline modules with imports resolved to this checkout.
-// Alternate baseline/current processes. Use allocation and --trace-gc-nvp --mode promotion separately;
-// --pairs N alternates baseline/current in one warmed process; omit baseline paths for A/A.
-// Timing/GC output excludes the forced collections used only to count survivors.
 import assert from "node:assert/strict";
 import { Session } from "node:inspector/promises";
 import { PerformanceObserver } from "node:perf_hooks";
@@ -204,7 +197,6 @@ async function measure(factories: typeof baseline, arm: "base" | "candidate", pa
       }),
     }),
   );
-  // Keep every disposed owner observable until after collection.
   for (const { owner, deferred } of held) {
     owner.dispose();
     await deferred.complete();

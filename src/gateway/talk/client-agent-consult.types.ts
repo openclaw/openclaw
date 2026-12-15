@@ -44,7 +44,6 @@ export type ReusableTalkAgentConsult = (
   signal: AbortSignal,
   assertCurrent?: () => void,
   source?: TalkAgentConsultSource,
-  /** Mailbox input reserved when the tool call arrived; the run adopts it. */
   sourceInput?: SessionControllerInput,
 ) => Promise<{ text: string }>;
 

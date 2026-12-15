@@ -6,7 +6,6 @@ type CodeModeScriptParseResult =
   | { ok: true; program: Program }
   | { ok: false; message: string; line: number; column: number };
 
-/** Mirrors the worker's async-arrow body grammar so valid top-level await/return stay legal. */
 export function buildCodeModeScriptParseSource(code: string): {
   source: string;
   codeOffset: number;

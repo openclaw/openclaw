@@ -1,4 +1,3 @@
-// Verifies schema-only config keys stay outside the canonical config contract.
 import { describe, expect, it } from "vitest";
 import { validateConfigObjectRaw } from "./validation.js";
 

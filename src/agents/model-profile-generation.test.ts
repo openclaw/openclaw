@@ -29,6 +29,20 @@ const handle = {
 };
 
 describe("profile generation defaults", () => {
+  it("gives later GPT generations the OpenAI defaults without the GPT-5 prompt", () => {
+    const profile = resolveBuiltInModelProfile(
+      { ...context, canonicalModelId: "gpt-6.2-sol" },
+      undefined,
+      policy,
+    );
+    expect(profile.resolved.profileId).toBe("openclaw/openai");
+    expect(profile.resolved.common?.behavior?.chat?.prompt?.instructions).toBeUndefined();
+    expect(profile.resolved.common?.behavior?.chat?.defaults).toEqual({
+      tools: { parallelCalls: true },
+      generation: { verbosity: "low" },
+    });
+  });
+
   it("selects one leaf while inheriting the shared GPT prompt and unrelated classes", () => {
     const profile = resolveBuiltInModelProfile(
       { ...context, classes: ["caller-class"] },

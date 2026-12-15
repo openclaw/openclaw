@@ -1,5 +1,6 @@
 import { afterAll, afterEach, beforeAll, vi } from "vitest";
 import type { FallbackStatus, ToolStreamEntry } from "./tool-stream-contract.ts";
+import { refreshToolStreamMessage } from "./tool-stream-state.ts";
 import { handleAgentEvent } from "./tool-stream.ts";
 
 type ToolStreamHost = Parameters<typeof handleAgentEvent>[0];
@@ -84,4 +85,18 @@ export function registerToolStreamNodeHooks(): void {
   });
 
   afterEach(() => vi.useRealTimers());
+}
+
+export function publishedToolMessage(fields: Partial<ToolStreamEntry>) {
+  const entry: ToolStreamEntry = {
+    toolCallId: "call",
+    runId: "run",
+    name: "exec",
+    startedAt: 1,
+    receivedAt: 1,
+    message: {},
+    ...fields,
+  };
+  refreshToolStreamMessage(entry);
+  return entry.message;
 }

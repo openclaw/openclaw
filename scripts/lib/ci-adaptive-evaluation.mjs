@@ -20,7 +20,6 @@ const identities = (files) => {
 const sameInventory = (actual, expected) =>
   assert.deepEqual(identities(actual), identities(expected), "Mismatched file inventory");
 
-/** Read frozen decisions only. Outcomes never become model inputs or causal labels. */
 export function evaluateAdaptiveCapture(capture) {
   assert(capture?.version === 1 && capture.source, "Missing observation export");
   const observations = decodeTestObservations(capture.observations);

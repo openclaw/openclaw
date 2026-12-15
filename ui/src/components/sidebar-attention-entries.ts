@@ -53,7 +53,6 @@ export type SidebarInboxEntry =
     })
   | (SidebarInboxEntryBase<"system"> & {
       type: "update";
-      /** A stored dismissal kept while the row is shown without offering it. */
       retainedDismissal?: SidebarAttentionDismissal | null;
     });
 
@@ -97,7 +96,6 @@ export function buildSidebarInboxEntries(params: {
       requiresAction: true,
       severity: "neutral",
     }));
-  // Newest first. Live states have no arrival time, so they stay on top; ties keep action order.
   const entries: SidebarInboxEntry[] = [
     ...approvals,
     ...(params.outbox ?? []),

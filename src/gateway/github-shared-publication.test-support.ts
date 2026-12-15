@@ -69,7 +69,6 @@ export function insertSharedWorktreeReceipt(
       },
       snapshot: {
         sourceHeadCommit: OLD_HEAD,
-        sourceIndexTree: WORKSPACE_TREE,
         workspaceTree: WORKSPACE_TREE,
       },
     }),

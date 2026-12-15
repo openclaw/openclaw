@@ -1,4 +1,3 @@
-// Benchmark preload inherited by Gateway workers. Never record bindings or rows.
 const fs = require("node:fs");
 const path = require("node:path");
 const { channel } = require("node:diagnostics_channel");
@@ -18,7 +17,6 @@ if (directory) {
   channel("openclaw.worker.task").subscribe(({ worker, outcome }) =>
     record({ kind: "worker", worker, outcome }),
   );
-  // Direct SQLite status reads do not publish the statement diagnostic channel.
   const { DatabaseSync, StatementSync } = require("node:sqlite");
   for (const [prototype, methods] of [
     [DatabaseSync.prototype, ["exec"]],

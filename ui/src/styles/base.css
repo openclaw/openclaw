@@ -1,5 +1,3 @@
-/* Details and the desktop menus share the same block-divider color. Keep the
-   token available before lazy menu/Details styles load, without changing other borders. */
 .chat-details-desktop-body,
 .context-usage__popover,
 .chat-dashboard-menu__panel,
@@ -17,12 +15,10 @@
   --bg-hover: #1f2330;
   --bg-muted: #1f2330;
 
-  /* Interaction layers follow the host surface and the theme's own ink. */
   --list-row-min-height: 48px;
   --list-row-padding: var(--space-3) var(--space-4);
   --list-row-icon-size: 15px;
   --chrome-icon-size: 14px;
-  /* Lucide draws on a 24 grid, so these strokes render at 1px at their icon size. */
   --list-row-icon-stroke: 1.6px;
   --chrome-icon-stroke: calc(12px / 7);
   --list-row-title-weight: 500;
@@ -49,12 +45,6 @@
   --chat-send-active-bg: var(--primary-active);
   --chat-composer-surface: var(--popover);
   --chat-composer-placeholder: var(--muted);
-  /* Composer controls take their ink from the composer's own surface rather
-     than the canvas. Built-in dark themes lift that surface well above the
-     canvas, which pulled canvas-calibrated inks down to (or below) the
-     composer's disabled step. Rest labels, rest glyphs and disabled ink are
-     ordered steps of one mix, in Oklab so the same steps read evenly in light
-     and dark modes, and none of them reaches body text. */
   --chat-composer-control-text: color-mix(in oklab, var(--text) 75%, var(--chat-composer-surface));
   --chat-composer-control-icon: color-mix(in oklab, var(--text) 62%, var(--chat-composer-surface));
   --chat-composer-control-disabled: color-mix(
@@ -69,16 +59,12 @@
   --chrome: rgba(14, 16, 21, 0.96);
   --chrome-strong: rgba(14, 16, 21, 0.98);
 
-  /* Keep secondary copy AA on its host surface; emphasis gets brighter ink
-     without pushing ordinary body text into a high-glare contrast range. */
-
   --text: #bcbcc0;
   --text-strong: #f4f4f5;
   --chat-text: #bcbcc0;
   --muted: #8b8b94;
   --muted-strong: #898990;
   --muted-foreground: #8b8b94;
-  /* Low-emphasis chrome follows the actual surface; secondary copy keeps --muted. */
   --text-tertiary: color-mix(in srgb, var(--text) 48.4%, transparent);
   --icon-interactive: var(--text-tertiary);
   --icon-decorative: var(--text-tertiary);
@@ -88,7 +74,6 @@
   --navigation-selected-icon: var(--icon-active);
   --file-icon-glyph: var(--muted);
 
-  /* Navigation controls use their own resting ink and the selected accent pair. */
   --sidebar-rail-control-color: var(--icon-interactive);
   --sidebar-toolbar-action-opacity: 1;
   --sidebar-rail-action-bg: var(--accent);
@@ -96,7 +81,6 @@
   --sidebar-rail-action-hover-bg: var(--accent-hover);
   --sidebar-rail-action-active-bg: var(--accent-active);
 
-  /* GitHub references share an opaque neutral surface; only their ink carries status. */
   --github-item-bg: color-mix(in srgb, var(--text) 6%, var(--bg));
   --github-item-hover-bg: color-mix(in srgb, var(--text) 10%, var(--bg));
 
@@ -106,8 +90,6 @@
   --input: #1e2028;
   --ring: #ff5c5c;
 
-  /* Shared rail chrome. Light and dark themes inherit their actual colors
-     through --border/--accent while keeping one geometry contract. */
   --rail-header-height: 48px;
   --rail-header-padding-start: 12px;
   --rail-header-padding-end: 8px;
@@ -125,9 +107,6 @@
   --session-header-control-active-color: var(--icon-active);
   --rail-header-title-size: var(--control-ui-text-sm);
   --rail-header-title-weight: 600;
-  /* One hairline separates every shell region: sidebar, panel headers and
-     resizable panel edges. It is ink over whatever surface it crosses, so it
-     reads the same on the rail, the canvas and an elevated panel. */
   --shell-divider-color: color-mix(in srgb, var(--text) 4.5%, transparent);
   --rail-divider-color: var(--shell-divider-color);
   --rail-divider-size: 1px;
@@ -138,9 +117,6 @@
   --resize-handle-rest-color: var(--shell-divider-color);
   --resize-handle-active-color: color-mix(in srgb, var(--text) 42%, transparent);
 
-  /*
-   * Accent - Punchy signature red
-   */
   --accent: #ff5c5c;
   --accent-hover: #ff7070;
   --accent-muted: #ff5c5c;
@@ -151,21 +127,10 @@
   --inbox-attention: #e5243b;
   --inbox-attention-foreground: #ffffff;
 
-  /* Lobster mascot icon (icon-data-tools.ts). Dark surfaces swallowed the shipped
-     #ff4d4d→#991b1b gradient, so dark mode lifts both stops; light mode
-     restores the original artwork below. */
   --lobster-icon-body: #ff6d5a;
   --lobster-icon-shade: #c2372b;
   --lobster-icon-eye: #050810;
 
-  /* Link text keeps the accent hue but cannot be --accent: chat paints user
-     bubbles from that same token, so a link there fights its own background.
-     Derived, not per-theme — --accent-hover is every palette's audited lifted
-     accent and custom themes derive it too, and the extra 15% of --text buys
-     the margin the sender-tinted peer bubbles need (the lightest tint hue on
-     openknot sits at 4.3:1 against bare --accent-hover). Both steps move toward
-     the text color, which raises contrast in light and dark alike, so hover is
-     feedback that never costs readability. */
   --link: color-mix(in srgb, var(--accent-hover) 85%, var(--text));
   --link-hover: color-mix(in srgb, var(--link) 82%, var(--text));
   --link-on-tint: var(--link);
@@ -174,8 +139,6 @@
   --selection-bg: #5a7593;
   --selection-fg: #ffffff;
   --primary: #d13c3c;
-  /* Imported palettes supply a fill/ink pair, not a hover pair. Keep their
-     contrast intact; built-in palettes override with audited hover colors. */
   --primary-hover: var(--primary);
   --primary-active: var(--primary);
   --primary-foreground: #ffffff;
@@ -186,7 +149,6 @@
   --accent-2-muted: rgba(20, 184, 166, 0.7);
   --accent-2-subtle: rgba(20, 184, 166, 0.1);
 
-  /* Theme-invariant presentation colors. */
   --brand-logo-chip-bg: #ffffff;
   --qr-bg: #ffffff;
   --qr-text: #444444;
@@ -198,7 +160,6 @@
   --moon-highlight: #fef3c7;
   --moon-base: #fbbf24;
 
-  /* Provider and product brand colors never follow the active UI theme. */
   --brand-codex: #10a37f;
   --brand-claude: #d97757;
   --brand-google: #4285f4;
@@ -233,21 +194,6 @@
   --control-ui-environment-gray: #94a3b8;
   --control-ui-environment-gray-ink: #cbd5e1;
 
-  /*
-   * Semantic status
-   *
-   * Each `--x` doubles as label text on its own `--x-subtle` tint, so the pair
-   * is one contrast decision: the 8% tint composites onto the surface and the
-   * label must still clear WCAG AA 4.5:1 on the actual host surface. Keep every
-   * `-subtle`/`-muted` rgba in sync with its base hex — they are the same
-   * color at 8%/75%, and re-tinting one without the other silently drops the
-   * pair below AA. Bases stay literal hex: `widget-theme.ts` publishes them to
-   * MCP app guest documents, where a `color-mix(... var(--x) ...)` string
-   * would not resolve.
-   *
-   * Bounded to --card and --bg. A status label can also land on --bg-hover,
-   * --bg-muted, --panel-hover or --input: include the actual host in validation.
-   */
   --ok: #22c55e;
   --ok-subtle: rgba(34, 197, 94, 0.08);
   --destructive: #ef4444;
@@ -255,17 +201,14 @@
   --destructive-foreground: #fafafa;
   --warn: #f59e0b;
   --warn-subtle: rgba(245, 158, 11, 0.08);
-  /* Presence dots are indicators, not text: idle keeps this amber in every theme. */
   --presence-idle: #f59e0b;
   --danger: #f87171;
   --danger-muted: rgba(248, 113, 113, 0.75);
   --danger-subtle: rgba(248, 113, 113, 0.08);
   --info: #60a5fa;
-  /* A run in progress: the accent, unless a theme's accent reads as waiting or as plain text. */
   --status-running: var(--accent);
   --info-subtle: rgba(96, 165, 250, 0.08);
   --pr-merged: #a78bfa;
-  /* Categorical chart series: distinct hues validated for color-vision separation on this surface. */
   --chart-series-1: #3987e5;
   --chart-series-2: #d95926;
   --chart-series-3: #199e70;
@@ -275,7 +218,6 @@
   --focus: rgba(255, 92, 92, 0.2);
   --focus-ring: 0 0 0 2px var(--bg), 0 0 0 3px color-mix(in srgb, var(--ring) 80%, transparent);
   --focus-glow: 0 0 0 2px var(--bg), 0 0 0 3px var(--ring), 0 0 16px var(--accent-glow);
-  /* Native primitives keep the typography, timing, and outline previously supplied by the theme. */
   --control-ui-font-weight-normal: 400;
   --control-ui-font-weight-semibold: 500;
   --control-ui-transition-fast: 75ms;
@@ -284,7 +226,6 @@
 
   --grid-line: rgba(255, 255, 255, 0.03);
 
-  /* GitHub syntax palette shared by highlighted code and file previews. */
   --hljs-comment: var(--muted);
   --hljs-link: color-mix(in srgb, var(--accent-2) 70%, var(--text));
   --user-code-bg: color-mix(in srgb, var(--bg) 80%, transparent);
@@ -301,12 +242,8 @@
   --mono:
     "JetBrains Mono", ui-monospace, SFMono-Regular, "SF Mono", Menlo, Monaco, Consolas, monospace;
   --font-shortcut: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI Symbol", sans-serif;
-  /* Claw's own face (fonts/instrument-sans.css, loaded by app/typography.ts); the
-     stack keeps system fallbacks so a failed font load degrades gracefully. */
   --font-body: "Instrument Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
   --font-display: var(--font-body);
-  /* Chat prose only. Defaults to the UI face; a theme may point it at a
-     reading face without changing chrome, chips, tables, or code. */
   --font-chat: var(--font-body);
   --control-ui-text-scale: 1;
   --control-ui-text-xs: calc(11px * var(--control-ui-text-scale));
@@ -329,8 +266,6 @@
   --shadow-lg: 0 12px 32px rgba(0, 0, 0, 0.4);
   --shadow-xl: 0 24px 48px rgba(0, 0, 0, 0.5);
 
-  /* Transient surfaces use one edge and elevation treatment. Persistent
-     panels and dialogs keep their independent elevation hierarchy. */
   --overlay-border: color-mix(in srgb, var(--border-strong) 64%, transparent);
   --overlay-shadow: 0 1px 2px rgb(0 0 0 / 0.18), 0 8px 24px rgb(0 0 0 / 0.24);
   --overlay-modal-backdrop: color-mix(in oklab, black 60%, transparent);
@@ -342,9 +277,6 @@
   --overlay-modal-close-size: var(--menu-item-height);
   --overlay-modal-shadow: var(--menu-shadow);
 
-  /* Spacing scale. Settings surfaces use these (see
-     ui/docs/design-system/settings-design.md); elsewhere raw px padding/gap is
-     grandfathered — adopt the scale when rewriting a rule, don't mass-migrate. */
   --space-1: 4px;
   --space-2: 8px;
   --space-3: 12px;
@@ -354,13 +286,9 @@
   --space-7: 32px;
   --space-8: 40px;
 
-  /* Shared by mobile headers, transcripts, and independently loaded composers. */
   --chat-mobile-edge-inset: var(--space-4);
   --shell-popup-inline-gutter: 12px;
 
-  /* One inset shared by every widget frame (chat preview panel, board card)
-     so agent-authored widget documents meet identical breathing room on all
-     surfaces. Board layout math mirrors this value numerically. */
   --widget-frame-inset: var(--space-3);
 
   --sidebar-nav-row-height: 32px;
@@ -372,41 +300,22 @@
   --radius-full: 9999px;
   --radius: 10px;
 
-  /* Every spinner: a closed ring at 20% with a round-capped arc on top.
-     A mask paints currentColor, and each stroke stays the same px at any size. */
-  --spinner-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='100%25' height='100%25' fill='none' stroke='%23000' stroke-width='2'%3E%3Cstyle%3Ecircle{cx:50%25;cy:50%25;r:calc(50%25 - 1.0px)}%3C/style%3E%3Ccircle opacity='.2'/%3E%3Ccircle pathLength='100' stroke-dasharray='26 74' stroke-linecap='round'/%3E%3C/svg%3E");
-  --spinner-mask-small: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='100%25' height='100%25' fill='none' stroke='%23000' stroke-width='1.5'%3E%3Cstyle%3Ecircle{cx:50%25;cy:50%25;r:calc(50%25 - 0.75px)}%3C/style%3E%3Ccircle opacity='.2'/%3E%3Ccircle pathLength='100' stroke-dasharray='26 74' stroke-linecap='round'/%3E%3C/svg%3E");
-  --spinner-mask-avatar: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='100%25' height='100%25' fill='none' stroke='%23000' stroke-width='1.75'%3E%3Cstyle%3Ecircle{cx:50%25;cy:50%25;r:calc(50%25 - 0.875px)}%3C/style%3E%3Ccircle opacity='.2'/%3E%3Ccircle pathLength='100' stroke-dasharray='42 58' stroke-linecap='round'/%3E%3C/svg%3E");
-  --spinner-mask-large: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='100%25' height='100%25' fill='none' stroke='%23000' stroke-width='2.5'%3E%3Cstyle%3Ecircle{cx:50%25;cy:50%25;r:calc(50%25 - 1.25px)}%3C/style%3E%3Ccircle opacity='.2'/%3E%3Ccircle pathLength='100' stroke-dasharray='26 74' stroke-linecap='round'/%3E%3C/svg%3E");
+  --spinner-mask: url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' width='100%25' height='100%25' fill='none' stroke='%23000' stroke-width='2'><style>circle{cx:50%25;cy:50%25;r:calc(50%25 - 1.0px)}%3C/style><circle opacity='.2'/><circle pathLength='100' stroke-dasharray='26 74' stroke-linecap='round'/></svg>");
+  --spinner-mask-small: url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' width='100%25' height='100%25' fill='none' stroke='%23000' stroke-width='1.5'><style>circle{cx:50%25;cy:50%25;r:calc(50%25 - 0.75px)}%3C/style><circle opacity='.2'/><circle pathLength='100' stroke-dasharray='26 74' stroke-linecap='round'/></svg>");
+  --spinner-mask-avatar: url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' width='100%25' height='100%25' fill='none' stroke='%23000' stroke-width='1.75'><style>circle{cx:50%25;cy:50%25;r:calc(50%25 - 0.875px)}%3C/style><circle opacity='.2'/><circle pathLength='100' stroke-dasharray='42 58' stroke-linecap='round'/></svg>");
+  --spinner-mask-large: url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' width='100%25' height='100%25' fill='none' stroke='%23000' stroke-width='2.5'><style>circle{cx:50%25;cy:50%25;r:calc(50%25 - 1.25px)}%3C/style><circle opacity='.2'/><circle pathLength='100' stroke-dasharray='26 74' stroke-linecap='round'/></svg>");
   --spinner-trace-stroke: 1.75px;
   --spinner-trace-dash: 42 58;
 
-  /* One profile for every scroll surface, thumb only: faint at rest, a step
-     stronger while the pointer is over the scroller, clearly visible on the
-     thumb itself or while dragging. 12px hit target, 6px visible thumb
-     (transparent border + content-box clip); compact surfaces (menus,
-     popovers, phone widths) swap in the 8px/4px pair. Derived from --muted so
-     every theme family and both modes follow with no override. */
   --scrollbar-size: 12px;
   --scrollbar-size-compact: 8px;
   --scrollbar-thumb: color-mix(in srgb, var(--muted) 10%, transparent);
   --scrollbar-thumb-near: color-mix(in srgb, var(--muted) 16%, transparent);
   --scrollbar-thumb-hover: color-mix(in srgb, var(--muted) 64%, transparent);
 
-  /* Corner-scale signal: whatever the @supports block below sets this to,
-     tests and other introspection can read it to learn the active multiplier
-     without duplicating the @supports check. It is intentionally not part of
-     the calc() above — the tokens stay usable by consumers that must not
-     inherit the widened surface treatment (excluded selectors, the tokens
-     exported to embedded MCP apps in mcp-app-theme.ts). */
   --openclaw-corner-radius-scale: 1;
-  /* The composer draws the same superellipse as the app's other surfaces; engines
-     without corner-shape keep the circular radius. Themes can still override this
-     shared corner family for the input and its notices. */
   --chat-composer-corner-shape: superellipse(1.5);
 
-  /* Menu steps sit on the --radius-* chain so themes keep their corner character;
-     near-square themes pin them. Shared knobs keep transient menus from drifting. */
   --radius-menu: calc(var(--radius-md) * 1.6 * var(--openclaw-corner-radius-scale));
   --radius-menu-item: calc(var(--radius-md) * var(--openclaw-corner-radius-scale));
   --radius-tooltip: calc(var(--radius-sm) * 1.25 * var(--openclaw-corner-radius-scale));
@@ -417,7 +326,6 @@
   --menu-padding: 4px;
   --menu-item-gap: 2px;
   --menu-selected: var(--surface-selected);
-  /* Half the selected fill: an unchosen choice row must not read as the chosen one. */
   --menu-hover: color-mix(
     in srgb,
     var(--text) calc(var(--surface-selected-amount) / 2),
@@ -425,7 +333,6 @@
   );
   --menu-surface: color-mix(in srgb, var(--popover) 95%, transparent);
   --menu-backdrop: blur(8px);
-  /* Hairlines are spread shadows so they never consume the panel's box. */
   --menu-shadow:
     0 0 0 0.5px var(--overlay-border), 0 0 0 0.5px var(--border),
     0 8px 16px -4px rgb(0 0 0 / 12.16%);
@@ -441,20 +348,15 @@
   --duration-fast: 100ms;
   --duration-normal: 180ms;
   --duration-slow: 300ms;
-  /* Loading placeholder sweep: `.skeleton::after`. */
   --skeleton-duration: 2s;
   --skeleton-easing: ease-in-out;
   --skeleton-highlight-strength: 12%;
   --skeleton-sweep-width: 50%;
-  /* Sits past the surface in both modes, so the sweep never passes through the surface color. */
   --skeleton-base-raised: color-mix(in srgb, var(--muted) 15%, transparent);
-  /* Running label sweep: `.text-shimmer`. */
   --text-shimmer-duration: 2.4s;
   --text-shimmer-easing: ease-in-out;
   --text-shimmer-highlight-strength: 100%;
   --text-shimmer-sweep-width: 30%;
-  /* Sheet spring from ui/src/lib/motion/spring.ts (SwiftUI duration/bounce model:
-     0.3 s, no bounce, fitted to the iOS sheet curve). spring.test.ts keeps it in sync. */
   --motion-sheet-duration: 441ms;
   --motion-sheet: 441ms
     linear(
@@ -493,7 +395,6 @@
 
   --select-chevron-mask: url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'><path d='m6 9 6 6 6-6'/></svg>")
     center / contain no-repeat;
-  /* Two gradient strokes keep native select chevrons on the live muted ink. */
   --select-chevron:
     linear-gradient(45deg, transparent 40%, var(--muted) 40% 60%, transparent 60%),
     linear-gradient(-45deg, transparent 40%, var(--muted) 40% 60%, transparent 60%);
@@ -501,7 +402,6 @@
   color-scheme: dark;
 }
 
-/* Touch menu rows sit one step above the 38px touch controls; phones keep their taller rows. */
 @media (pointer: coarse) {
   :root {
     --menu-item-height: 40px;
@@ -514,18 +414,15 @@
   }
 }
 
-/* A still spinner shows the full ring, so it reads as a status and not a frozen arc. */
 @media (prefers-reduced-motion: reduce) {
   :root {
-    --spinner-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='100%25' height='100%25' fill='none' stroke='%23000' stroke-width='2'%3E%3Cstyle%3Ecircle{cx:50%25;cy:50%25;r:calc(50%25 - 1.0px)}%3C/style%3E%3Ccircle/%3E%3C/svg%3E");
-    --spinner-mask-small: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='100%25' height='100%25' fill='none' stroke='%23000' stroke-width='1.5'%3E%3Cstyle%3Ecircle{cx:50%25;cy:50%25;r:calc(50%25 - 0.75px)}%3C/style%3E%3Ccircle/%3E%3C/svg%3E");
-    --spinner-mask-avatar: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='100%25' height='100%25' fill='none' stroke='%23000' stroke-width='1.75'%3E%3Cstyle%3Ecircle{cx:50%25;cy:50%25;r:calc(50%25 - 0.875px)}%3C/style%3E%3Ccircle/%3E%3C/svg%3E");
-    --spinner-mask-large: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='100%25' height='100%25' fill='none' stroke='%23000' stroke-width='2.5'%3E%3Cstyle%3Ecircle{cx:50%25;cy:50%25;r:calc(50%25 - 1.25px)}%3C/style%3E%3Ccircle/%3E%3C/svg%3E");
+    --spinner-mask: url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' width='100%25' height='100%25' fill='none' stroke='%23000' stroke-width='2'><style>circle{cx:50%25;cy:50%25;r:calc(50%25 - 1.0px)}%3C/style><circle/></svg>");
+    --spinner-mask-small: url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' width='100%25' height='100%25' fill='none' stroke='%23000' stroke-width='1.5'><style>circle{cx:50%25;cy:50%25;r:calc(50%25 - 0.75px)}%3C/style><circle/></svg>");
+    --spinner-mask-avatar: url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' width='100%25' height='100%25' fill='none' stroke='%23000' stroke-width='1.75'><style>circle{cx:50%25;cy:50%25;r:calc(50%25 - 0.875px)}%3C/style><circle/></svg>");
+    --spinner-mask-large: url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' width='100%25' height='100%25' fill='none' stroke='%23000' stroke-width='2.5'><style>circle{cx:50%25;cy:50%25;r:calc(50%25 - 1.25px)}%3C/style><circle/></svg>");
   }
 }
 
-/* Content blocks share the image and composer radius. Unlike the editable
-   composer, static blocks do not need WebKit's paint workaround below. */
 .card,
 .code-block-wrapper,
 .exec-approval-card,
@@ -546,36 +443,6 @@
   corner-shape: superellipse(1.5);
 }
 
-/* Continuous corner curvature. Where the engine can draw a superellipse the
-   corner keeps curving into the edge instead of stopping on a tangent, which
-   reads as a shorter arc than a circular corner of the same radius — the 1.25
-   scale gives that back. Border, shadow, outline and overflow clipping all
-   follow the drawn shape, so this stays a paint-level refinement.
-   The whole thing is gated: engines without corner-shape keep today's radii
-   and today's arcs, unchanged.
-   The shape is opt-in per surface rather than universal because a superellipse
-   flattens the ends of anything fully rounded, and pills, circles, avatars and
-   status dots are a third of this app's corners. Add new shared surfaces to
-   the list below; leaving one out only keeps its current corner.
-   --openclaw-corner-radius-scale flips to 1.25 at :root — that part is a
-   harmless capability signal, not a radius: nothing in the canonical
-   --radius-* chain reads it, so it cannot widen an unrelated consumer.
-   Every rule below sets border-radius directly instead of redeclaring a
-   --radius-* custom property on the matched selector. Custom properties
-   inherit: a redeclared --radius-md on .settings-group would also reach
-   .settings-segmented nested inside it, even though that selector never
-   opted in and draws no corner-shape — an inflated `round` corner, not a
-   refinement. border-radius itself is not inherited, so a direct value
-   stops at the matched element; every nested non-opted descendant keeps
-   reading the untouched canonical token from :root.
-   base.css loads before every other stylesheet (see ui/src/styles.css), so
-   a same-specificity override here would lose to the selector's own
-   border-radius declaration in its home file, which always loads later.
-   Each selector below is doubled (`.card.card`) to outrank that one bare
-   declaration by specificity regardless of load order — deliberately not
-   !important, so a genuinely more specific state override elsewhere keeps
-   winning as it did before this block existed, instead of every such rule
-   needing a matching !important of its own. */
 @supports (corner-shape: superellipse(1.5)) {
   :root {
     --openclaw-corner-radius-scale: 1.25;
@@ -603,7 +470,6 @@
     corner-shape: superellipse(1.5);
   }
 
-  /* CRT owns its near-square geometry. */
   :where(:root:not([data-theme="crt"], [data-theme="crt-light"]))
     :is(.chat-thread, .chat-session-rail__thread)
     .chat-group.user
@@ -628,15 +494,11 @@
     corner-shape: superellipse(1.5);
   }
 
-  /* The reader adds a fixed cosmetic offset on top of the --radius-xl step in
-     its home rule (agents.css); only the --radius-xl portion scales. */
   .md-preview-dialog__reader.md-preview-dialog__reader {
     border-radius: calc(20px * var(--openclaw-corner-radius-scale) + 2px);
     corner-shape: superellipse(1.5);
   }
 
-  /* Menu panels take their radius from --menu-radius in their home rules; only
-     the shape is added here. Menu rows get theirs in overlay.css. */
   .slash-menu.slash-menu,
   .chat-reply-context-menu.chat-reply-context-menu,
   .chat-selection-popup.chat-selection-popup {
@@ -644,16 +506,12 @@
   }
 }
 
-/* WebKit 27.3 beta stops painting a superellipse composer in narrow layouts
-   while leaving it clickable (#193621), so only that engine gives the shape
-   up. -webkit-nbsp-mode is a WebKit-only property. Remove once WebKit paints it. */
 @supports (-webkit-nbsp-mode: space) {
   :root {
     --chat-composer-corner-shape: round;
   }
 }
 
-/* The claw family deepens text-bearing primary and destructive fills. */
 :root[data-theme="dark"] {
   --bg-content: #0e1015;
   --muted: #8e8e97;
@@ -682,10 +540,7 @@
   --link-on-tint: #a32b18;
 }
 
-/* Light theme tokens apply to every light-mode family. */
-/* Defaults must lose to named palettes even when their link precedes the app CSS. */
 :root:where([data-theme-mode="light"]) {
-  /* Empty hints are quieter than reading text, but still AA on the composer surface. */
   --chat-composer-placeholder: color-mix(
     in srgb,
     var(--text-strong) 64%,
@@ -693,7 +548,6 @@
   );
   --media-control-bg: rgba(12, 16, 24, 0.64);
   --media-control-bg-hover: rgba(12, 16, 24, 0.78);
-  /* Imported light palettes retain the warm defaults; built-ins own their canvas below. */
   --bg: #faf9f7;
   --bg-accent: #f4f1ec;
   --bg-elevated: #ffffff;
@@ -726,7 +580,6 @@
   --muted: #6e6960;
   --muted-strong: #56524a;
   --muted-foreground: #6e6960;
-  /* Enabled glyphs stay distinct from the lighter decorative tier. */
   --icon-interactive: color-mix(in srgb, var(--text) 60%, transparent);
   --rail-header-action-color: color-mix(in srgb, var(--text) 70%, transparent);
   --github-item-bg: color-mix(in srgb, var(--text) 5%, var(--bg));
@@ -746,7 +599,6 @@
   --accent-glow: rgba(189, 69, 49, 0.12);
   --primary: #bd4531;
 
-  /* Original lobster artwork reads well on light surfaces. */
   --lobster-icon-body: #ff4d4d;
   --lobster-icon-shade: #991b1b;
 
@@ -777,8 +629,6 @@
   --control-ui-environment-red-ink: #991b1b;
   --control-ui-environment-gray-ink: #334155;
 
-  /* Semantic status follows the base pairing rule. Validate label contrast on
-     the actual host surface, including neutral interaction layers. */
   --ok: #166534;
   --ok-subtle: rgba(22, 101, 52, 0.08);
   --destructive: #dc2626;
@@ -824,9 +674,6 @@
   color-scheme: light;
 }
 
-/* Built-in surface hierarchy. Absolutely owns its surface palette;
-   imported and plugin palettes retain the default contract above. Each family
-   owns a literal canvas anchor, independent of a user-selected accent. */
 :root[data-theme="dark"],
 :root[data-theme="light"],
 :root[data-theme="openknot"],
@@ -857,7 +704,6 @@
   --secondary: var(--bg-accent);
   --chrome: color-mix(in srgb, var(--bg) 96%, transparent);
   --chrome-strong: color-mix(in srgb, var(--bg) 98%, transparent);
-  /* Components draw their own contour; elevation adds only two soft shadows. */
   --shadow-md: 0 3px 7.5px rgba(0, 0, 0, 0.04), 0 0 20px rgba(0, 0, 0, 0.05);
   --overlay-shadow: var(--shadow-md);
 }
@@ -877,7 +723,6 @@
   --chat-composer-surface: color-mix(in srgb, var(--text) 14%, var(--bg-content));
   --panel: var(--bg-content);
   --panel-hover: color-mix(in srgb, var(--text) 14%, var(--bg-content));
-  /* A translucent chip stays distinct on both the canvas and elevated cards. */
   --inline-code-bg: rgba(255, 255, 255, 0.06);
 }
 
@@ -912,12 +757,10 @@
   --bg-elevated: color-mix(in srgb, var(--text) 8%, var(--bg-content));
 }
 
-/* The reading-room ink needs a smaller lift to keep native selection distinct. */
 :root[data-theme="manuscript"] {
   --bg-elevated: color-mix(in srgb, var(--text) 6.5%, var(--bg-content));
 }
 
-/* Beacon keeps stronger structural borders for its accessibility contract. */
 :root[data-theme="dark"],
 :root[data-theme="openknot"],
 :root[data-theme="dash"],
@@ -968,7 +811,6 @@
   border: 0;
 }
 
-/* Preserve the additional clipping only for the existing generic utility. */
 .sr-only {
   clip-path: inset(50%);
 }
@@ -976,19 +818,9 @@
 html,
 body {
   height: 100%;
-  /* App shell: inner panes scroll, the root never does — in every host
-     (browser tab, PWA, Mac app WKWebView). WKWebView drag/rubber-band scrolls
-     the document even when nothing overflows, dragging the whole shell with
-     it; `clip` also blocks programmatic root scrolls (focus/scrollIntoView)
-     that `hidden` would let strand the shell off-screen. */
   overflow: clip;
   overscroll-behavior: none;
-  /* The app supplies its own pressed and selected states; WebKit's tap flash
-     reads as foreign chrome on top of them. */
   -webkit-tap-highlight-color: transparent;
-  /* iOS WKWebView font boosting inflates rendered text without re-running
-     layout, so labels spill out of fixed-size chrome (welcome chips, badges).
-     Locking text-size-adjust keeps rendered metrics equal to layout metrics. */
   -webkit-text-size-adjust: 100%;
   text-size-adjust: 100%;
 }
@@ -1014,8 +846,6 @@ body {
   -moz-osx-font-smoothing: grayscale;
 }
 
-/* Keep page text and document links selectable, including anchors with button
-   roles; suppress accidental drag selections on controls and navigation. */
 button,
 select,
 summary,
@@ -1034,10 +864,6 @@ summary,
   }
 }
 
-/* iOS Safari zooms the viewport when a focused text control is under 16px;
-   important keeps feature-local typography from silently dropping this floor.
-   Controls that manage their own touch size declare it via
-   --control-ui-touch-input-size; the floor never caps above 16px. */
 @media (pointer: coarse) {
   input,
   select,
@@ -1056,14 +882,11 @@ openclaw-app {
   display: block;
   position: relative;
   z-index: 1;
-  /* One safe-area owner for every in-flow route, including native embeds.
-     Fixed/portaled surfaces consume the same geometry at the viewport edge. */
   height: var(--shell-canvas-height);
   padding: var(--safe-area-top) var(--safe-area-right) var(--shell-safe-area-bottom)
     var(--safe-area-left);
 }
 
-/* Empty contribution hosts must not add layout boxes before the plugin runtime loads. */
 openclaw-plugin-contributions {
   display: contents;
 }
@@ -1071,8 +894,6 @@ openclaw-plugin-contributions {
 @media (display-mode: standalone) {
   html,
   body {
-    /* Keep the root clipping box on the CSS canvas. The app can shrink within
-       it to the visible bound without changing the keyboard layout reference. */
     height: var(--shell-viewport-base);
   }
 
@@ -1082,9 +903,6 @@ openclaw-plugin-contributions {
   }
 }
 
-/* State-changing controls use the desktop arrow. This stays at
-   element/attribute specificity so component rules that own semantic cursors
-   (not-allowed, disabled, grab, resize, deliberate `default`) still win. */
 button,
 summary,
 select,
@@ -1116,7 +934,6 @@ a {
   text-underline-offset: 2px;
 }
 
-/* Content links opt in; navigation and button anchors stay undecorated. */
 a:where(
     :not([class]),
     [class=""],
@@ -1134,13 +951,10 @@ a:where(
   text-decoration: underline;
 }
 
-/* Real links keep the hand even when styled as controls. */
 a[href] {
   cursor: pointer;
 }
 
-/* Non-anchor controls opt in only when their primary action opens a browser
-   tab/window. Disabled controls keep their component-owned cursor. */
 [data-new-tab-action]:not(:disabled):not([disabled]):not([aria-disabled="true"]) {
   cursor: pointer;
 }
@@ -1157,17 +971,11 @@ select {
   color: inherit;
 }
 
-/* One accent for every native check control; without this, surfaces that
-   forget a local override render the browser's stock blue. */
 input[type="checkbox"],
 input[type="radio"] {
   accent-color: var(--accent);
 }
 
-/* Typing into a native control whose face carries `calt` corrupts already-typed
-   glyphs, and the damage survives caret moves and blur; important because
-   feature-local `font:` shorthands reset font-variant. Editors that own their
-   text layer keep theirs, so a file reads the same viewed or edited. */
 input,
 textarea {
   font-variant-ligatures: no-contextual !important;
@@ -1179,27 +987,17 @@ textarea,
   user-select: text;
 }
 
-/* Highlight styles inherit from the document root; matching every element
-   separately repeats this work whenever a large subtree changes. */
 :root::selection {
   background: var(--selection-bg);
   color: var(--selection-fg);
 }
 
-/* Canonical scrollbar for every light-DOM scroll surface, including owned overlays.
-   Phone widths and touch pointers use the compact pair everywhere. */
 @media (max-width: 640px), (pointer: coarse) {
   :root {
     --scrollbar-size: var(--scrollbar-size-compact);
   }
 }
 
-/* Engines with ::-webkit-scrollbar get all three levels from the pseudo
-   elements below. Chromium ignores those pseudo elements on any element whose
-   scrollbar-width or scrollbar-color is not auto, so the standard properties
-   are only set where the pseudo elements don't exist (Firefox). There the
-   container-hover level is the closest stand-in: Firefox can't target the
-   thumb, but it darkens a hovered or dragged thumb on its own. */
 @supports not selector(::-webkit-scrollbar) {
   * {
     scrollbar-color: var(--scrollbar-thumb) transparent;
@@ -1224,7 +1022,6 @@ textarea,
 ::-webkit-scrollbar-thumb {
   background: var(--scrollbar-thumb);
   background-clip: content-box;
-  /* One size controls the 2:1 hit-area/thumb ratio; explicit inset overrides still win. */
   border: var(--scrollbar-thumb-inset, calc(var(--scrollbar-size) / 4)) solid transparent;
   border-radius: var(--radius-full);
 }
@@ -1235,17 +1032,10 @@ textarea,
   initial-value: 0;
 }
 
-/* Chromium re-resolves scrollbar parts only when the scroller's own style
-   changes, and a pseudo-element-only :hover rule doesn't count. This
-   non-inherited flag changes the hovered element alone, so the container
-   level below repaints without restyling descendants. */
 :hover {
   --scrollbar-hover: 1;
 }
 
-/* :hover::-webkit-scrollbar-thumb (container hover) is safe here because html,
-   body set overflow: clip above, so the document itself never scrolls and the
-   always-true html:hover/body:hover can't hover a document scrollbar. */
 :hover::-webkit-scrollbar-thumb {
   background-color: var(--scrollbar-thumb-near);
 }
@@ -1306,9 +1096,6 @@ textarea,
   }
 }
 
-/* Sweep a 200%-wide text-clipped gradient with matching end stops one full
-   period per cycle so the loop wraps seamlessly. `.text-shimmer` owns the
-   gradient, duration, and easing. */
 @keyframes text-shimmer {
   from {
     background-position: 100% 0;
@@ -1318,11 +1105,8 @@ textarea,
   }
 }
 
-/* Running labels. Add the class only while the work is active. Accessibility modes
-   and browsers without text clipping keep the element's own static text. */
 @supports (background-clip: text) or (-webkit-background-clip: text) {
   @media (prefers-reduced-motion: no-preference) and (forced-colors: none) {
-    /* Doubled so a surface's own `background` reset cannot leave transparent text unpainted. */
     .text-shimmer.text-shimmer {
       background-image: linear-gradient(
         90deg,
@@ -1336,7 +1120,6 @@ textarea,
       background-repeat: repeat-x;
       -webkit-background-clip: text;
       background-clip: text;
-      /* Inherited, so nested syntax tokens and names paint through the gradient too. */
       -webkit-text-fill-color: transparent;
       animation: text-shimmer var(--text-shimmer-duration) var(--text-shimmer-easing) infinite;
     }
@@ -1360,7 +1143,6 @@ textarea,
     transparent calc(50% + var(--skeleton-sweep-width) / 2)
   );
   content: "";
-  /* Keep the highlight offscreen when accessibility modes disable the sweep. */
   transform: translateX(-100%);
   animation: var(--skeleton-animation, shimmer) var(--skeleton-duration) var(--skeleton-easing)
     infinite;
@@ -1402,8 +1184,6 @@ textarea,
   *::after {
     animation-duration: 0.01ms !important;
     animation-iteration-count: 1 !important;
-    /* Avoid WebKit transition work on static elements. Authored property lists
-       still win; the duration reset keeps their reduced-motion updates immediate. */
     transition-property: none;
     transition-duration: 0ms !important;
     scroll-behavior: auto !important;

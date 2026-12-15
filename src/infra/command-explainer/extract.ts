@@ -73,12 +73,10 @@ type WalkFrame = {
 };
 
 const MAX_WRAPPER_PAYLOAD_DEPTH = 2;
-// Wrapper payload reparses share this budget, so one explanation has one fixed work bound.
 const MAX_COMMAND_EXPLANATION_NODES = 50_000;
 
 export class CommandExplanationWorkLimitError extends Error {}
 
-// Span bases map nested wrapper payload offsets back to source command offsets.
 type SpanBase = {
   mapOffset?: (offset: number) => { index: number; position: SourceSpan["startPosition"] };
 };
@@ -247,10 +245,6 @@ function isCommandLikeNode(node: TreeSitterNode): boolean {
   );
 }
 
-// A standalone assignment adds no command step, but bash evaluates `$((name))`, `${name:expr}`,
-// `${arr[expr]}`, `${!name}`, `${name@P}` and `name[expr]=` recursively, and an array subscript
-// reached that way runs command substitutions. Command preludes and declaration arguments are
-// already covered by the prelude and dynamic-argument checks.
 function isDynamicStandaloneAssignment(node: TreeSitterNode): boolean {
   if (node.type !== "variable_assignment") {
     return false;
@@ -259,7 +253,6 @@ function isDynamicStandaloneAssignment(node: TreeSitterNode): boolean {
   if (parentType === "command" || parentType === "declaration_command") {
     return false;
   }
-  // The parser flattens keyed compound entries, whose semantics depend on prior array state.
   const value = node.childForFieldName("value");
   return (
     node.childForFieldName("name")?.type === "subscript" ||
@@ -348,7 +341,6 @@ function payloadBaseFromArgument(argument: CommandArgument, payload: string): Sp
   if (payloadOffset < 0) {
     return null;
   }
-  // Trees remain alive for the synchronous walk; only wrapper payloads need offset maps.
   const sourceOffsets = decodedSourceOffsetsForNode(argument.node, argument.value);
   const rawPayloadOffset = sourceOffsets[payloadOffset];
   if (rawPayloadOffset === undefined) {
@@ -636,7 +628,6 @@ function walk(
   }
   output.remainingNodes -= root.descendantCount;
 
-  // Shell syntax is model-controlled, so keep depth-first traversal off the call stack.
   const initialRiskCount = output.risks.length;
   const pending: WalkFrame[] = [{ node: root, context: rootContext, state: rootState }];
   for (let frame = pending.pop(); frame; frame = pending.pop()) {
@@ -664,7 +655,6 @@ export async function explainShellCommand(
   { allowLiteralControlArguments = true } = {},
 ): Promise<CommandExplanation> {
   assertExplainableShellSource(source);
-  // Finish and delete each tree without yielding: overlapping walks grow the WASM high-water mark.
   const parse = await getBashParserForCommandExplanation();
   const tree = parse(source);
   try {

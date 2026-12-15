@@ -12,7 +12,6 @@ import { createModelSelectionStateFixture } from "./model-selection.test-support
 
 type DirectiveParams = Parameters<typeof resolveReplyDirectives>[0];
 
-/** Exercise real authorization and sender projection without selecting or persisting a model. */
 export async function routeReplyDirectivesForTest(
   ctx: FinalizedRuntimeMsgContext,
   overrides: Partial<Omit<DirectiveParams, "ctx">> = {},
@@ -30,7 +29,6 @@ export async function routeReplyDirectivesForTest(
     cfg,
     agentCfg: overrides.agentCfg ?? cfg.agents?.defaults,
   });
-  // Only downstream model facts and persistence are controlled; routing and its imports stay real.
   const selectModel = vi
     .spyOn(modelSelection, "createModelSelectionState")
     .mockImplementation(async (input) => ({

@@ -165,7 +165,6 @@ function requestCronRunsInDatabase(
   for (const request of input.requests) {
     const job = jobs.get(request.jobId);
     const timed = parseCronScheduledRunId(request.receiptId);
-    // A retry can outlive its original receipt; the latest retained attempt owns the slot.
     let existing =
       request.mode === "scheduled" && timed
         ? executeSqliteQuerySync(
@@ -197,7 +196,6 @@ function requestCronRunsInDatabase(
       (request.mode === "scheduled" &&
         input.nowMs < (job.state.admissionDeferred?.retryAtMs ?? 0)) ||
       resolveCronJobConfigRevision(job) !== request.configRevision ||
-      // Disabling a command schedule withdraws its unattended authority, including force runs.
       (!isJobEnabled(job) && (request.mode !== "force" || isPluginCommandCronJob(job))) ||
       (request.mode === "on-exit" && !matchingExit(job, request)) ||
       (request.mode === "scheduled" &&
@@ -225,7 +223,6 @@ function requestCronRunsInDatabase(
         runReceipt = claimCronRunReceiptInDatabase({
           database: db,
           handle: {
-            // An unstarted attempt retains its slot, but the retry needs its own fence.
             receiptId:
               deferred && timed
                 ? createCronScheduledRunId(
@@ -255,7 +252,6 @@ function requestCronRunsInDatabase(
       }
     }
     if (!runReceipt || !job) {
-      // Other requests need receipt inspection only after the claim rejects.
       existing ??= executeSqliteQueryTakeFirstSync(
         db,
         query(db)
@@ -263,7 +259,6 @@ function requestCronRunsInDatabase(
           .select(["receipt_id", "status", "error_text"])
           .where("receipt_id", "=", request.receiptId),
       );
-      // An existing receipt must not mask a retired or consumed event claim.
       if (existing && reason !== "event-invalidated") {
         if (
           !deferred &&
@@ -296,7 +291,6 @@ function requestCronRunsInDatabase(
       job.enabled = false;
       job.updatedAtMs = input.nowMs;
       job.state.scheduleActivatedAtMs = input.nowMs;
-      // Record the watched command’s exit in the same write that disarms it.
       job.state.oneShotEnded = true;
       delete job.state.nextRunAtMs;
       delete job.state.startupCatchupAtMs;
@@ -377,7 +371,6 @@ function drainCronQueueInDatabase(
       error: row.error_text ?? "cron: queued request was cancelled",
     }));
   const receipts = rows.filter((row) => row.status === "running").map(receiptFromRow);
-  // Fired conditions waiting for a run slot take their turn among queued runs by due time.
   const queued = receipts
     .filter(
       (receipt) =>
@@ -395,8 +388,6 @@ function drainCronQueueInDatabase(
     preparing: [],
     skipped: cancelled,
   };
-  // At most three runs check a condition at once; the rest stay queued in due order with no
-  // running marker, so they spend no run budget and keep their occurrence across a restart.
   let checkingCount = [...jobs.values()].filter(isCheckingCondition).length;
   const { hasRunSlot, takeRunSlot, promotedReceiptIds } = createCronRunSlots(
     { ...input, db },
@@ -410,7 +401,6 @@ function drainCronQueueInDatabase(
     const handle = receiptHandle(receipt);
     const job = jobs.get(receipt.jobId)!;
     if (waitsForCronRunSlot(job, receipt.receiptId)) {
-      // The same occurrence resumes when its receipt gets a slot.
       if (!input.schedulingPaused && hasRunSlot(job.state.runSlotWaitProvider)) {
         delete job.state.runSlotWaitReceiptId;
         delete job.state.runSlotWaitProvider;
@@ -426,7 +416,6 @@ function drainCronQueueInDatabase(
         ? { receiptId: receipt.receiptId, mode: "scheduled" as const }
         : undefined);
     if (!context) {
-      // A sibling facade may hold this transient payload; startup owns lost-context recovery.
       continue;
     }
     if (context.event && !readCronEventClaimInDatabase(db, job, context.event)) {
@@ -437,7 +426,6 @@ function drainCronQueueInDatabase(
       continue;
     }
     const fresh = freshReceipts?.has(receipt.receiptId) === true;
-    // A newly claimed request still has the eligibility and owner admitted above.
     const agentId = fresh
       ? receipt.agentId
       : tryResolveCronJobEffectiveAgentId(job, input.defaultAgentId);
@@ -471,9 +459,6 @@ function drainCronQueueInDatabase(
       input.preparingAgentIds?.includes(agentId) ||
       (timed && input.busyConversationJobIds?.includes(job.id))
     ) {
-      // Keep durable custody without spending capacity while the host awaits admission or an idle
-      // conversation. Only timed occurrences wait here for their conversation: startup recovers
-      // them from the queue, and an event's source needs its transfer acknowledged at once.
       result.preparing.push({ job, runReceipt: { ...handle, agentId } });
       continue;
     }
@@ -485,11 +470,9 @@ function drainCronQueueInDatabase(
     ) {
       continue;
     }
-    // Restart continuity shares the claim transaction with the budget check and the charge.
     rebindPluginCommandSchedule(job, input.nowMs, input.hostProcessId, input.pluginCommandHosts);
     const budgetError = getPluginCommandRunBudgetError(job, input.nowMs, input.hostProcessId);
     if (budgetError) {
-      // Retire with the terminal receipt, before any attempt is spent, so it never wakes again.
       const previousEnabled = job.enabled ?? true;
       retirePluginCommandJob(job, input.nowMs);
       result.skipped.push(
@@ -508,16 +491,11 @@ function drainCronQueueInDatabase(
     }
     const previousEnabled = job.enabled ?? true;
     if (job.pluginCommand) {
-      // The guard, receipt activation, and monotonic charge share this transaction.
-      // Recovery never refunds a launch whose execution outcome may be unknown.
       job.state.pluginCommandRuns = (job.state.pluginCommandRuns ?? 0) + 1;
       if (job.state.pluginCommandRuns >= job.pluginCommand.maxRuns) {
-        // The final attempt still runs under the retired definition its receipt records;
-        // the job cannot be scheduled or forced again.
         retirePluginCommandJob(job, input.nowMs);
       }
     }
-    // Payload edits take effect while queued; active runs keep this committed snapshot.
     const migrationPending = isProactiveJobMigrationPending(
       readDefaultProactiveJobReceiptInDatabase(db, input.storeKey, agentId),
       job.id,
@@ -561,7 +539,6 @@ function drainCronQueueInDatabase(
   return result;
 }
 
-/** The scheduler owns these postimages until its synchronous command returns. */
 export function requestAndDrainCronRunsInWorker(
   database: OpenClawStateDatabase,
   input: CronRunQueueOperations["cron.requestRuns"]["input"],
@@ -679,11 +656,9 @@ export function reconcileCronRunSlotInWorker(
         return { job, runSlot: false };
       }
       if (!isCheckingCondition(job)) {
-        // The queue handed it a run slot.
         return { job, runSlot: true };
       }
       delete job.state.conditionCheckReceiptId;
-      // A timed check holds no run slot, so its payload waits for the queue to hand it one.
       const waits = startsWithoutRunSlot(job, input.receiptId);
       if (waits) {
         job.state.runSlotWaitReceiptId = input.receiptId;

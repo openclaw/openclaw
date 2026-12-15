@@ -1,7 +1,6 @@
 import type { EngineConnection } from "./sql-connection.js";
 import type { DatabasePathIdentity } from "./sqlite-worker-identity.js";
 
-/** Captured by the physical owner; an incarnation is never reused after closure. */
 export type SqliteSourceFenceIdentity = {
   physical: DatabasePathIdentity;
   incarnation: string;
@@ -13,7 +12,6 @@ export type SqliteSourceFenceDatabase = {
   readonly database: EngineConnection;
 };
 
-/** Worker-local kernels only. Host closures never execute inside the reservation interval. */
 export type SqliteSourceFence = {
   destination: SqliteSourceFenceDatabase;
   sources: readonly SqliteSourceFenceDatabase[];

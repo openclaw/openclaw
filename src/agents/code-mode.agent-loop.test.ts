@@ -341,7 +341,6 @@ describe("Code Mode agent-loop error recovery", () => {
     });
     try {
       await read.started.promise;
-      // Only the host deadline moves; the real worker has already dispatched the audited read.
       await vi.advanceTimersByTimeAsync(10_000);
       expect(await parked.promise).toMatchObject({
         status: "waiting",
@@ -501,7 +500,6 @@ describe("Code Mode agent-loop error recovery", () => {
         timeout: 15000,
       });
       if (waitKind === "process poll") {
-        // Deliver only once the background command is being observed, not during exec startup.
         await vi.waitFor(() => expect(pollCalls).toHaveBeenCalled(), { timeout: 15000 });
       }
       const receipt = steerActiveSessionWithOptionalDeliveryWait(session, correction, {
@@ -537,6 +535,31 @@ describe("Code Mode agent-loop error recovery", () => {
       status: "completed",
       value: { exitCode: 127, length: 40_000, message: "Command not found" },
     });
+  });
+
+  it("renders a returned exec value and its retained reference as shell text", async ({
+    onTestFinished,
+  }) => {
+    const { shell } = await nativeExecFixture("exec-value-text", onTestFinished);
+    const small = nodeCommand(`process.stdout.write("alpha\\nbeta\\n")`);
+    const large = nodeCommand(`for (let i = 1; i <= 40000; i++) process.stdout.write(i + "\\n")`);
+    const { agent } = await runCodeModeAgent({
+      hiddenTools: [shell],
+      programs: [
+        `return await exec({command:${JSON.stringify(small)}});`,
+        `return await exec({command:${JSON.stringify(large)}});`,
+      ],
+    });
+    const [first, second] = agent.state.messages
+      .filter((message) => message.role === "toolResult")
+      .map((message) =>
+        message.content.map((part) => (part.type === "text" ? part.text : "")).join(""),
+      );
+    expect(first).toBe("alpha\nbeta");
+    expect(second).toMatch(
+      /^\[earlier output omitted here; Full output: [^\n]+\]\n[\s\S]*\n… \d+ bytes cut; full result: results\.load\("result_[^"]+"\) in a later exec …\n[\s\S]*\n39999\n40000$/,
+    );
+    expect(second).not.toContain('\\"');
   });
 
   it("shows a background command's nonzero exit after a process poll", async ({
@@ -607,7 +630,6 @@ describe("Code Mode agent-loop error recovery", () => {
         onTestFinished,
         withWarning ? storeEnv : {},
       );
-      // Noninteractive exec closes stdin; a parent-owned file releases this same child.
       const releasePath = join(state.workspaceDir, "release-held-process");
       const command = nodeCommand(
         `const fs = require("node:fs"); const release = ${JSON.stringify(releasePath)};

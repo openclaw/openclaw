@@ -25,6 +25,7 @@
   },
   "activation": {
     "onStartup": true,
+    "agentHarnessesUseProviderId": true,
     "onAgentHarnesses": [
       "acp-opencode",
       "acp-qwen",

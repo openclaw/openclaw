@@ -24,7 +24,6 @@ describe("registered ClawRouter web search over HTTP", () => {
       path: "/search",
       method: "POST",
       body: { query: "synthetic query", max_results: 2 },
-      // Emoji straddle the 500-unit title and 4,000-unit snippet caps.
       row: {
         title: "Synthetic result".padEnd(499, ".") + "🥐",
         content: "Fixture snippet".padEnd(3_999, ".") + "🥐",

@@ -12,6 +12,8 @@ import { toErrorObject } from "openclaw/plugin-sdk/error-runtime";
 import {
   buildTtsSupplementMediaPayload,
   getReplyPayloadTtsSupplement,
+  isHostNoticePayload,
+  isReplyPayloadTerminalContent,
   resolveSendableOutboundReplyParts,
 } from "openclaw/plugin-sdk/reply-payload";
 import { stripImplicitReplyToId } from "openclaw/plugin-sdk/reply-reference";
@@ -51,7 +53,6 @@ export async function dispatchPreparedSlackMessage(prepared: PreparedSlackMessag
       prepared.ctx,
       {
         channelId: prepared.message.channel,
-        // First-mode roots publish in a thread even without a status target.
         threadTs: setup.streamThreadHint,
         requestRootTs:
           (prepared.ctxPayload.ChatType === "group" ||
@@ -137,9 +138,6 @@ async function dispatchSlackMessageWithSetup(
   let shouldYieldDraftProgress = async () => false;
   let turnCommentaryVisible = false;
   const { draftStream, previewLifecycle } = progress;
-  // A posted draft/progress message counts as visible output even before it is
-  // committed as the reply, so the status keepalive stops at the same moment
-  // Slack drops the status row.
   setup.threadStatusGate.hasVisibleOutput = () =>
     delivery.observedReplyDelivery ||
     previewLifecycle.previewFinalized ||
@@ -171,7 +169,13 @@ async function dispatchSlackMessageWithSetup(
         text: formatSlackGroupThreadReply(payload.text ?? "", info.participant),
       };
     }
-    if (info.kind === "final" && slackStreaming.mode === "progress") {
+    if (
+      info.kind === "final" &&
+      slackStreaming.mode === "progress" &&
+      (!progress.useNativeProgressStreaming ||
+        incomingPayload.isError === true ||
+        (isReplyPayloadTerminalContent(incomingPayload) && !isHostNoticePayload(incomingPayload)))
+    ) {
       const supplement = getReplyPayloadTtsSupplement(payload);
       const finalPayload =
         !progress.useDraftProgressCard &&
@@ -191,7 +195,8 @@ async function dispatchSlackMessageWithSetup(
             : delivery.deliverNormally({
                 payload: reply,
                 kind: info.kind,
-                forcedThreadTs: delivery.usedReplyThreadTs,
+                forcedThreadTs:
+                  setup.replyDeliveryMode === "first" ? undefined : delivery.usedReplyThreadTs,
               }),
         onNormalDelivered: progress.useDraftProgressCard
           ? async () => {
@@ -271,7 +276,7 @@ async function dispatchSlackMessageWithSetup(
           const finalThreadTs = resolveSlackReplyThreadTs({
             replyToMode: setup.replyDeliveryMode,
             replyToId: payload.replyToId,
-            threadId: threadTs,
+            threadId: replyPlan.peekThreadTs(),
             replyToCurrent: payload.replyToCurrent,
           });
           if (
@@ -324,8 +329,6 @@ async function dispatchSlackMessageWithSetup(
           const finalThreadTs = delivery.usedReplyThreadTs ?? statusThreadTs;
           delivery.observedReplyDelivery = true;
           replyPlan.markSent();
-          // Supplemental TTS media is the terminal delivery for the logical
-          // payload. Marking the preview first would suppress that media send.
           if (!ttsSupplement) {
             delivery.markPreviewPayloadDelivered({
               kind: info.kind,
@@ -395,7 +398,6 @@ async function dispatchSlackMessageWithSetup(
       dispatchReplyFromConfig: ctx.dispatchReplyFromConfig,
       dispatcherOptions: {
         ...replyPipeline,
-        // A channel transform marks intentional silence before core can synthesize an empty-reply error.
         transformReplyPayload: (payload) => {
           const transformed = replyPipeline.transformReplyPayload
             ? replyPipeline.transformReplyPayload(payload)
@@ -407,7 +409,6 @@ async function dispatchSlackMessageWithSetup(
       delivery: {
         deliver: deliverSlackPayload,
         onError: (err, info) => {
-          // Core settles delivery errors without throwing; Slack closeout still owns the failure.
           dispatchError ??= err;
           runtime.error?.(danger(`slack ${info.kind} reply failed: ${formatSlackError(err)}`));
           replyPipeline.typingCallbacks?.onIdle?.();
@@ -418,15 +419,12 @@ async function dispatchSlackMessageWithSetup(
       replyOptions: {
         onVisibleWorkSessions: progress.onVisibleWorkSessions,
         groupThreadReplyFormatter: formatSlackGroupThreadReply,
-        // Followups can outlive this dispatch and retain their own source address.
         queuedDeliveryCorrelations: [
           createSlackQueuedFailureNoticePolicy(failurePolicyParams, beginSessionRun),
         ],
         ...(turnAdoptionLifecycle ? { turnAdoptionLifecycle } : {}),
         skillFilter: prepared.channelConfig?.skills,
         sourceReplyDeliveryMode,
-        // Room events are observe-style turns; Slack status indicators imply an
-        // automatic visible reply and can auto-open assistant threads.
         suppressTyping: suppressRoomEventTyping ? true : undefined,
         hasRepliedRef,
         disableBlockStreaming,
@@ -467,6 +465,7 @@ async function dispatchSlackMessageWithSetup(
           await progress.onDraftBoundary?.();
           return false;
         },
+        onReplyPending: progress.onReplyPending,
         onQueuedFollowupAdmitted: progress.onQueuedFollowupAdmitted,
         onQueuedFollowupSettled: progress.onQueuedFollowupSettled,
         onReasoningStream: async (payload) => {
@@ -481,8 +480,6 @@ async function dispatchSlackMessageWithSetup(
             await statusReactions.setTool(payload.name);
           }
           if (payload.phase === "start") {
-            // Seal before the tool row is admitted so thinking after the
-            // result starts a new card below it.
             await progress.reasoningCards.noteToolCall();
           }
           return await progress.progressDraft.pushToolEvent(payload);
@@ -540,15 +537,16 @@ async function dispatchSlackMessageWithSetup(
   await progress.drainNativeProgressBeforeClose();
   const agentRunFailed = agentRunOutcome === "failed";
   const completionChunks = progress.useNativeProgressStreaming
-    ? progress.terminalChunks(dispatchError ? "failed" : agentRunOutcome)
+    ? progress.terminalChunks(
+        dispatchError ? "failed" : agentRunOutcome,
+        settledDispatchResult?.observedReplyDelivery === true,
+      )
     : undefined;
   const closedSession = delivery.streamSession;
   const closeout = await delivery.finishStream(completionChunks);
   if (completionChunks?.length && closeout.landed) {
     progress.markNativeProgressCompletionSent();
   }
-  // Slack ended the stream before its closeout (or refused it): the card still
-  // shows its last running state. Slack's own Stop already shows the stop.
   const nativeCardLeftRunning =
     Boolean(completionChunks?.length) &&
     Boolean(closedSession) &&
@@ -560,8 +558,6 @@ async function dispatchSlackMessageWithSetup(
   });
 
   if (anyReplyDelivered && !previewLifecycle.finalStarted && !dispatchError && !agentRunFailed) {
-    // Source/message-tool delivery is authoritative even without an automatic
-    // final payload. Native progress alone is not such evidence.
     if (hasVisibleInboundReplyDispatch(settledDispatchResult)) {
       await previewLifecycle.observeDelivery({ visibleReplySent: true });
     }
@@ -580,8 +576,6 @@ async function dispatchSlackMessageWithSetup(
     agentRunFailed ||
     (nativeCardLeftRunning && progress.nativeProgressTerminalStatus === "error")
   ) {
-    // A failed turn without a reply, or whose native card never left its
-    // running state, has no other visible outcome.
     await progress.finalizeDraftProgressCard("error", {
       postIfMissing: progress.useNativeProgressStreaming
         ? nativeCardLeftRunning
@@ -598,14 +592,10 @@ async function dispatchSlackMessageWithSetup(
       await statusReactions.setDone();
       void statusReactions.restoreInitial();
     } else {
-      // Silent success should preserve queued state and clear any stall timers
-      // instead of transitioning to terminal/stall reactions after return.
       await statusReactions.restoreInitial();
     }
   }
 
-  // Passive turns join the thread once a reply lands. Plain sends already record
-  // in send.ts; native streams and draft previews record here.
   const participationThreadTs = delivery.usedReplyThreadTs ?? statusThreadTs;
   if (anyReplyDelivered && participationThreadTs) {
     recordSlackThreadParticipation(account.accountId, message.channel, participationThreadTs, {

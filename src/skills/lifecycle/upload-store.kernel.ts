@@ -266,7 +266,6 @@ export function releaseSkillUploadInDatabase(
   options: Options,
 ): void {
   runOpenClawStateWriteTransaction((current) => {
-    // One native actor can serve multiple locators for the same physical file.
     if (requireOpenClawStateDatabaseIdentity(current).key !== params.sharedStateIdentity) {
       throw new Error("Skill upload cleanup cannot adopt a replacement shared database");
     }

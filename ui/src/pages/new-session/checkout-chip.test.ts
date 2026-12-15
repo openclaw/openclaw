@@ -298,7 +298,6 @@ describe("Checkout chip state", () => {
 
   it.each([12, 200])("stops at eight priority matches among %i branches", async (size) => {
     let visits = 0;
-    // The input is already in the Gateway's default/current/recent order.
     const names = [
       "prehit-rare",
       "current",

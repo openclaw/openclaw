@@ -39,7 +39,6 @@ vi.mock("openclaw/plugin-sdk/ssrf-runtime", async (importOriginal) => {
   };
 });
 
-// Keep real entry registration without asking Jiti to rebuild the unrelated monitor graph.
 const entryLoadOptions: BundledEntryModuleLoadOptions = {
   createLoaderForTest: (() => (specifier: string) => {
     if (/[\\/]channel-plugin-api\.[jt]s$/u.test(specifier)) {

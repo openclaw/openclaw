@@ -3,9 +3,42 @@ import SwiftUI
 import Testing
 @testable import OpenClaw
 
-/// Opt-in bitmap evidence. Run only under the native render sandbox, never the app entry point.
 @MainActor
 struct OnboardingRenderTests {
+    @Test func `welcome mascot stays still and mouthless`() async throws {
+        let onboarding = OnboardingView(state: AppState(preview: true))
+        let host = NSHostingView(rootView: onboarding.heroIcon)
+        let window = NSWindow(
+            contentRect: NSRect(x: -4000, y: -4000, width: 130, height: 130),
+            styleMask: .borderless,
+            backing: .buffered,
+            defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        defer { window.close() }
+        window.orderBack(nil)
+        host.layoutSubtreeIfNeeded()
+
+        func frame() throws -> Data {
+            let bitmap = try #require(host.bitmapImageRepForCachingDisplay(in: host.bounds))
+            host.cacheDisplay(in: host.bounds, to: bitmap)
+            func hasFaceInk(at x: Int) -> Bool {
+                (bitmap.pixelsHigh / 5..<bitmap.pixelsHigh * 4 / 5).contains { y in
+                    guard let color = bitmap.colorAt(x: x, y: y)?.usingColorSpace(.sRGB) else { return false }
+                    return color.alphaComponent > 0.9 && color.brightnessComponent < 0.15
+                }
+            }
+            #expect(hasFaceInk(at: bitmap.pixelsWide * 3 / 8))
+            #expect(hasFaceInk(at: bitmap.pixelsWide * 5 / 8))
+            #expect(!hasFaceInk(at: bitmap.pixelsWide / 2))
+            return try #require(bitmap.representation(using: .png, properties: [:]))
+        }
+
+        let first = try frame()
+        try await Task.sleep(for: .milliseconds(350))
+        #expect(try frame() == first)
+    }
+
     @Test(.enabled(if: ProcessInfo.processInfo.environment["OPENCLAW_ONBOARDING_RENDER_DIR"] != nil))
     func `native onboarding pages render`() throws {
         let output = try Self.outputDirectory()
@@ -29,7 +62,7 @@ struct OnboardingRenderTests {
         let pageHeight = OnboardingView.contentHeight(for: OnboardingView.windowHeight)
         try Self.capture(
             VStack(spacing: 0) {
-                GlowingOpenClawIcon(size: 130).offset(y: 10).frame(height: 145)
+                first.heroIcon.offset(y: 10).frame(height: 145)
                 first.pageView(for: 0, contentHeight: pageHeight)
                     .frame(width: OnboardingView.windowWidth, height: pageHeight)
                 Spacer(minLength: 0)
@@ -60,7 +93,7 @@ struct OnboardingRenderTests {
     static func capturePage(_ content: some View, name: String, label: String, output: URL) throws {
         // Match OnboardingView's default content rectangle and mascot metrics.
         // Leave navigation's space empty rather than fabricate an active route or verified AI state.
-        try Self.capture(
+        try self.capture(
             VStack(spacing: 0) {
                 GlowingOpenClawIcon(size: 130).offset(y: 10).frame(height: 145)
                 content.frame(
@@ -69,7 +102,9 @@ struct OnboardingRenderTests {
                 Spacer(minLength: 0)
             }
             .frame(width: OnboardingView.windowWidth, height: OnboardingView.windowHeight),
-            name: name, label: label, output: output)
+            name: name,
+            label: label,
+            output: output)
     }
 
     static func capture(

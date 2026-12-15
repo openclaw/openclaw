@@ -1,16 +1,3 @@
-/**
- * Session response serializer + WebSocket submission owner benchmark (no Gateway latency claim).
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/session-list-transmit-measure.mjs \
- *   [--module /absolute/baseline-serialized-json.ts] [--mode timing|allocation] \
- *   [--iterations 3000] [--rows 500]
- * Run baseline/candidate in AB/BA order, separately for timing and sampled allocation.
- * Acceptance: byte-identical responses for every shape, fewer queued writes, lower CPU/allocation
- * without an adverse real-Gateway result. The sink uses Node's real Writable vector queue and
- * the production WebSocket transport, but discards bytes: excludes kernel I/O and client parsing.
- * 10k synthetic resident rows supply a 500-row response, plus conditional/delta/subscribe/history.
- * Warm immutable arrays are encoded before measurement. Sampling includes collected objects;
- * sampled bytes are estimates, GC in allocation mode is diagnostic, and tails are not gates.
- */
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { EventEmitter } from "node:events";
@@ -42,7 +29,6 @@ assert(["timing", "allocation"].includes(values.mode));
 assert(global.gc, "Run with --expose-gc");
 const ownerUrl = new URL("../../src/gateway/serialized-json.ts", import.meta.url);
 const source = readFileSync(values.module ?? ownerUrl, "utf8");
-// Preserve the canonical module identity and relative imports for transport instanceof checks.
 const transformed = transformSync(source, { loader: "ts", format: "esm", target: "esnext" }).code;
 const hook = registerHooks({
   load(url, context, nextLoad) {

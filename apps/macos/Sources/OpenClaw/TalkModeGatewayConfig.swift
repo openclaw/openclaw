@@ -39,7 +39,6 @@ enum TalkModeGatewayConfigParser {
         let voice = activeConfig?["voiceId"]?.stringValue
         let resolvedModel = activeConfig?["modelId"]?.stringValue?.nonEmpty
             ?? (activeProvider == defaultProvider ? defaultModelIdFallback : nil)
-        let apiKey = activeConfig?["apiKey"]?.stringValue
         let resolvedVoice: String? = if activeProvider == defaultProvider {
             (voice?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false ? voice : nil) ??
                 (envVoice?.isEmpty == false ? envVoice : nil) ??
@@ -48,8 +47,7 @@ enum TalkModeGatewayConfigParser {
             (voice?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false ? voice : nil)
         }
         let resolvedApiKey: String? = if activeProvider == defaultProvider {
-            (envApiKey?.isEmpty == false ? envApiKey : nil) ??
-                (apiKey?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false ? apiKey : nil)
+            activeConfig?["apiKey"]?.stringValue?.nonEmpty ?? envApiKey?.nonEmpty
         } else {
             nil
         }

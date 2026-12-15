@@ -7,7 +7,6 @@ import {
 import { isTerminalSafeAutocompleteValue, sanitizeRenderableLine } from "./tui-formatters.js";
 
 const originalSafeItem = Symbol("originalSafeItem");
-/** Sanitize autocomplete presentation and omit values unsafe for editor rendering. */
 export function createTuiAutocompleteProvider(
   commands: SlashCommand[],
   basePath: string,

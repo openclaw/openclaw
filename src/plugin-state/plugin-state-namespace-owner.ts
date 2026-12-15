@@ -30,10 +30,6 @@ type View = {
 };
 export const PLUGIN_STATE_RESIDENT_NAMESPACES = 64;
 
-/**
- * The DB-wide owner lease admits one live writer. Offline writers run with the Gateway
- * stopped, and close/reopen retires views. Cross-host sharing of one store is unsupported.
- */
 const views = resolveGlobalSingleton(Symbol.for("openclaw.pluginStateNamespaceOwner"), () => {
   const entries = new LruCache<View>(PLUGIN_STATE_RESIDENT_NAMESPACES, {
     maxBytes: 16 * 1024 * 1024,
@@ -62,7 +58,6 @@ const views = resolveGlobalSingleton(Symbol.for("openclaw.pluginStateNamespaceOw
       return;
     }
     const identity = change.kind === "unknown" ? change.identity : change.receipt.source.identity;
-    // Snapshot keys so reinserted views are visited only once.
     const namespaceIds = [...entries.keys()];
     for (const id of namespaceIds) {
       const view = entries.peek(id);
@@ -78,7 +73,6 @@ const views = resolveGlobalSingleton(Symbol.for("openclaw.pluginStateNamespaceOw
         continue;
       }
       entries.delete(id);
-      // A partial postimage cannot establish completeness or salvage a load overtaken by a write.
       if (!view.rows || facts.some(([, fact]) => fact.kind === "unknown")) {
         continue;
       }
@@ -108,7 +102,6 @@ function namespaceId(identity: string, scope: Scope): string {
   return JSON.stringify([identity, scope.pluginId, scope.namespace]);
 }
 
-/** A live native lease may consume committed facts while its own write is pending. */
 export function readCommittedPluginStateNamespace(
   identity: string,
   scope: Scope,
@@ -122,7 +115,6 @@ export function readPluginStateNamespace(identity: string, scope: Scope) {
     : readCommittedPluginStateNamespace(identity, scope);
 }
 
-/** Cold reads join one bounded load. An intervening fact retires its placeholder, never retries. */
 export function ensurePluginStateNamespace(
   identity: string,
   scope: Scope,
@@ -166,7 +158,6 @@ export function livePluginStateRow(row: PluginStateReadRow | undefined, now = Da
   return row?.expires_at != null && row.expires_at <= now ? undefined : row;
 }
 
-/** An occupied claim is read-only only when its namespace has no expiry cleanup due. */
 export function canRejectResidentPluginStateClaim(
   rows: ReadonlyMap<string, PluginStateReadRow>,
   params: { key: string; namespace: string; ttlMs?: number },

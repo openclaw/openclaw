@@ -17,7 +17,6 @@ const beforeStore = Object.fromEntries(
 );
 let serviceCalls = 0;
 
-// Exercise the real grid and label summary without allocating a 150k-row database.
 mock("../config/config", {
   getRuntimeConfig: () => ({}),
   loadConfig: () => ({}),

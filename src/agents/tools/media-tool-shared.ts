@@ -164,7 +164,6 @@ export async function isCapabilityProviderConfiguredAsync<T extends CapabilityPr
     : isCapabilityProviderConfigured({ ...params, provider });
 }
 
-/** Runtime deps for generation: the prepared providers and the requester's admitted authority. */
 export function createCapabilityProviderRuntimeDeps<T extends CapabilityProvider>(
   providers: readonly T[] | undefined,
   operatorAuthority: AdmittedRunOperatorAuthority | undefined,
@@ -203,10 +202,6 @@ export function resolveSelectedCapabilityProvider<T extends CapabilityProvider>(
   return undefined;
 }
 
-/**
- * Builds the model config for a generation tool from explicit config first, then configured
- * provider defaults ordered around the agent's primary provider.
- */
 export async function resolveCapabilityModelConfigForTool(params: {
   cfg?: OpenClawConfig;
   workspaceDir?: string;
@@ -223,7 +218,6 @@ export async function resolveCapabilityModelConfigForTool(params: {
     return explicit;
   }
   const providers = typeof params.providers === "function" ? params.providers() : params.providers;
-  // The generation runtime owns automatic provider order and readiness; the tool takes its list.
   const candidates = params.cfg
     ? await resolveCapabilityModelCandidatesAsync({
         cfg: params.cfg,
@@ -239,7 +233,6 @@ export async function resolveCapabilityModelConfigForTool(params: {
     authStore: params.authStore,
     explicit,
     candidates: candidates.map((candidate) => `${candidate.provider}/${candidate.model}`),
-    // The runtime selector already checked each provider's readiness.
     isProviderConfigured: () => true,
   });
 }
@@ -331,9 +324,6 @@ export function resolveGenerateAction(
   throw new ToolInputError('action must be "generate", "status", or "list"');
 }
 
-/**
- * Normalizes singular/plural media references, preserving positions when requested.
- */
 export function normalizeMediaReferenceInputs(params: {
   args: Record<string, unknown>;
   singularKey: string;
@@ -356,7 +346,6 @@ export function normalizeMediaReferenceInputs(params: {
   return deduped;
 }
 
-// Keep the first spelling, but treat optional @ prefixes as the same reference.
 export function normalizeMediaReferenceList(candidates: string[], dedupe = true): string[] {
   const deduped: string[] = [];
   const seen = new Set<string>();
@@ -377,7 +366,6 @@ export function buildMediaReferenceDetails(
   kind: "image" | "video" | "pdf",
   options?: { includeEmpty?: boolean; singleRewriteKey?: string },
 ): Record<string, unknown> {
-  // Inline payloads are provider inputs, not printable receipt metadata.
   const describeInput = (input: string) => (/^data:/i.test(input) ? "[inline image]" : input);
   const single = entries.length === 1 ? entries[0] : undefined;
   if (single) {
@@ -433,9 +421,6 @@ export async function resolveMediaToolReferenceAccess(params: {
           inboundFallbackDir: "media/inbound",
         })
       : { resolved: resolveHostPath() };
-  // A policy that lets read open host files lets media tools load the same file.
-  // Ordinary turns supply their admitted read decision. Older explicit-policy
-  // factory callers retain the shipped ToolFsPolicy contract.
   const hostReadRoot =
     params.fsPolicy?.workspaceOnly === false &&
     params.mediaHostReadAllowed !== false &&
@@ -479,7 +464,6 @@ export function resolveMediaToolSandboxConfig(
   return root ? { ...sandbox, root, workspaceOnly: workspaceOnly === true } : null;
 }
 
-/** Loads generation references while retaining each tool's distinct transport and sandbox policy. */
 export async function loadMediaToolReferences<T>(params: {
   inputs: string[];
   toolName: "image_generate" | "video_generate" | "music_generate";
@@ -584,7 +568,6 @@ export async function loadMediaToolReferences<T>(params: {
       }
     } catch (error) {
       params.signal?.throwIfAborted();
-      // Generated outputs share this cap, so name the input that failed.
       const message = `${params.expectedKind} reference ${loaded.length + 1} could not be loaded: ${error instanceof Error ? error.message : String(error)}`;
       throw error instanceof ToolInputError
         ? new ToolInputError(message)
@@ -601,9 +584,6 @@ export async function loadMediaToolReferences<T>(params: {
   return loaded;
 }
 
-/**
- * Resolves channel-scoped inbound attachment roots separately from host-local roots.
- */
 export function resolveMediaToolInboundRoots(options?: {
   workspaceOnly?: boolean;
   cfg?: OpenClawConfig;
@@ -652,7 +632,6 @@ export function buildTextToolResult(
     details: {
       model: `${result.provider}/${result.model}`,
       ...extraDetails,
-      // Code Mode and Tool Search read details instead of rendered content.
       text: result.text,
       attempts: result.attempts,
     },

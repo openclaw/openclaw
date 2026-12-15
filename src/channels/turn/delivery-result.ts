@@ -16,7 +16,6 @@ import {
 
 type ReceiptParams = Parameters<typeof createMessageReceiptFromOutboundResults>[0];
 
-/** Accumulates accepted sends without recording text or identity from failed attempts. */
 export function createChannelDeliveryAccumulator(
   params: Pick<ReceiptParams, "kind" | "replyToId"> = {},
 ) {
@@ -56,7 +55,6 @@ export function createChannelDeliveryAccumulator(
   };
 }
 
-/** Aggregates caller-confirmed sends, preserving nested receipts before legacy message IDs. */
 export function createAcceptedChannelDeliveryResult(
   params: Pick<ReceiptParams, "kind" | "replyToId"> & {
     results?: ReceiptParams["results"];
@@ -89,7 +87,6 @@ export function createAcceptedChannelDeliveryResult(
   };
 }
 
-/** Builds a typed non-visible channel outcome without transport identity. */
 export function createSuppressedChannelDeliveryResult(params: {
   reason: NonNullable<ChannelDeliveryResult["suppression"]>["reason"];
   cancelReason?: string;
@@ -105,7 +102,6 @@ export function createSuppressedChannelDeliveryResult(params: {
   };
 }
 
-/** Converts a normalized message receipt into the delivery result shape used by channel turns. */
 export function createChannelDeliveryResultFromReceipt(params: {
   receipt: MessageReceipt;
   threadId?: string;

@@ -15,7 +15,7 @@ import {
 } from "./update-run-record.js";
 import { ABANDONED_UPDATE_RUN_MS } from "./update-run-timeouts.js";
 
-function updateRunLastActivity(record: UpdateRunRecord): number {
+export function updateRunLastActivity(record: UpdateRunRecord): number {
   return Math.max(
     record.updatedAtMs,
     ...record.steps.flatMap((step) => [step.startedAtMs ?? 0, step.endedAtMs ?? 0]),
@@ -42,7 +42,6 @@ export function isStaleIdentitylessUpdateRun(record: UpdateRunRecord): boolean {
   );
 }
 
-/** Process identities only: callers copy them into strict lease and recovery records. */
 export function recordedUpdateRunDrivers(record: UpdateRunRecord): UpdateRunDriver[] {
   return [
     ...(record.origin.driver ? [record.origin.driver] : []),
@@ -69,7 +68,6 @@ export function formatUpdateRunOwnership(record: UpdateRunRecord): string {
   return `Update ${record.runId} remains recorded as running (${record.phase}); ${owners}${unrecorded}; started ${new Date(record.createdAtMs).toISOString()} (age ${age(record.createdAtMs)}), last activity ${new Date(activity).toISOString()} (age ${age(activity)}). Repair could not verify that the recorded update work stopped; it did not assume the update resumed. Check each named host or supervisor: this host cannot safely determine liveness when a driver is shown as "not observed". If a driver is active, wait for it or stop it through its owning host or supervisor. If this is the same machine after a rename, restore its recorded hostname before retrying \`openclaw update repair\`; otherwise contact support.`;
 }
 
-/** Only a fresh, unacknowledged recovery may substitute for a full repair invocation. */
 export function isFreshUnacknowledgedAbandonedUpdateRun(record: UpdateRunRecord): boolean {
   return (
     isAbandonedUpdateRun(record) &&
@@ -80,7 +78,6 @@ export function isFreshUnacknowledgedAbandonedUpdateRun(record: UpdateRunRecord)
   );
 }
 
-/** Recorded drivers need death proof or exclusive repair custody; legacy admissions have a fixed expiry. */
 export function inspectUpdateRunAbandonment(
   record: UpdateRunRecord,
   input: { explicit?: boolean; exclusiveRepair?: boolean } = {},
@@ -102,8 +99,6 @@ export function inspectUpdateRunDriverAbandonment(
   let drivers = recordedUpdateRunDrivers(record);
   const handoff = record.origin.managedHandoff;
   if (handoff) {
-    // The serving Gateway remains alive during validation, but no longer drives the update.
-    // Adoption can prune the dead helper; its separate lifetime must still be checked.
     drivers = [
       handoff.helper,
       ...drivers.filter(
@@ -113,7 +108,6 @@ export function inspectUpdateRunDriverAbandonment(
       ),
     ];
   }
-  // Confirmed driver death needs no grace; an unrecorded adopter may still be working.
   const requiresInactivity = !drivers.length || identityUnavailable;
   if (requiresInactivity && Date.now() - updateRunLastActivity(record) <= ABANDONED_UPDATE_RUN_MS) {
     return undefined;
@@ -122,8 +116,6 @@ export function inspectUpdateRunDriverAbandonment(
     if (drivers.every((driver) => inspectUpdateRunDriver(driver) === "dead")) {
       return handoff ? "handoff-terminated" : "inactive-driver-dead";
     }
-    // Repair's live executor and state custody exclude these drivers even after
-    // a machine rename. Elapsed time or a foreign hostname alone cannot do so.
     if (
       input.exclusiveRepair &&
       !identityUnavailable &&
@@ -136,7 +128,6 @@ export function inspectUpdateRunDriverAbandonment(
   return input.explicit ? "operator-reconciled-inactive-run" : undefined;
 }
 
-/** Legacy activity cannot prove death; reporting must leave recovery to the operator. */
 export function staleUpdateRunGuidance(record: UpdateRunRecord): string | undefined {
   return isStaleIdentitylessUpdateRun(record)
     ? `no activity since ${new Date(updateRunLastActivity(record)).toISOString()}; if no update is running, run \`openclaw update repair\` or start a new \`openclaw update\``
@@ -146,7 +137,6 @@ export function staleUpdateRunGuidance(record: UpdateRunRecord): string | undefi
 const POST_CORE_PHASES = new Set(["activating", "restarting", "verifying"]);
 
 export function needsPostCoreRepair(run: UpdateRunRecord): boolean {
-  // Reconciliation finishes phase steps but does not prove post-core convergence.
   return (
     POST_CORE_PHASES.has(run.phase) ||
     run.steps.some(
@@ -172,7 +162,6 @@ export function inspectNewerRecoveryHistory(
       !isAcknowledgedAbandonedUpdateRun(run) &&
       needsPostCoreRepair(run),
   );
-  // A bounded prefix cannot prove absence of interrupted work beyond its tail.
   const incomplete = history.length === 100 && (history.at(-1)?.createdAtMs ?? 0) >= oldestRecovery;
   return { postCoreRuns, incomplete };
 }

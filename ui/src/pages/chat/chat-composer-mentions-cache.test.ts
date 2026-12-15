@@ -52,9 +52,9 @@ describe("mention query cache", () => {
     [new GatewayRequestError({ code: "UNAVAILABLE", message: "Directory unavailable" }), null],
     [
       new GatewayRequestError({ code: "FORBIDDEN", message: "Access revoked" }),
-      "Mention access denied.",
+      "You don’t have access to search for people here. Sign in or ask an admin for help.",
     ],
-    [profileError(), "Profile unverified."],
+    [profileError(), "OpenClaw couldn’t verify your profile. Reconnect or ask an admin for help."],
     [
       new GatewayRequestError({ code: "INVALID_REQUEST", message: "Session was not found." }),
       "Mention search rejected.",

@@ -9,8 +9,6 @@ const suite = createControlUiE2eSuite({ name: "Unsent highlight comment recovery
 const passage = "Review the deployment checklist before the release.";
 
 async function reloadAfterCommentSave(page: Page) {
-  // A visible edit is not a durable receipt. The UI owns the pending-save
-  // indicator and reload guard; require an actual new document after it settles.
   await page.locator(".chat-session-rail__save-status").waitFor({ state: "hidden" });
   const navigated = page.waitForEvent("framenavigated", (frame) => frame === page.mainFrame());
   await page.reload();
@@ -52,7 +50,6 @@ suite.define(() => {
         await list.getByRole("button", { name: "Edit comment 1", exact: true }).click();
         await input.fill("Confirm the revised checklist owner.");
         await input.press("Enter");
-        // Saving restores focus without reopening the preview.
         await expect
           .poll(() =>
             chip

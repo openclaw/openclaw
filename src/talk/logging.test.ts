@@ -43,7 +43,6 @@ afterEach(async () => {
   fs.rmSync(tmpDir, { recursive: true, force: true });
 });
 
-// diagnostics.test.ts owns the complete diagnostic envelope; this suite owns log egress.
 it.each([
   ["output.text.done", "INFO"],
   ["session.error", "WARN"],

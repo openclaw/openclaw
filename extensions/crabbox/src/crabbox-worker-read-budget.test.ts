@@ -63,7 +63,6 @@ it("lets lifecycle inspection finish Crabbox's coordinator retry budget", async 
   });
 
   const inspect = calls.find(({ argv }) => argv[1] === "inspect");
-  // Crabbox internal/cli/coordinator_read_retry.go: coordinatorReadBudget = time.Minute.
   expect(inspect?.options.timeoutMs).toBeGreaterThan(60_000);
 });
 

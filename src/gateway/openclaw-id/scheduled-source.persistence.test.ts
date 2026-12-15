@@ -15,6 +15,7 @@ import { CronService } from "../../cron/service.js";
 import { resolveCronOperatorExecutionRevision } from "../../cron/service/jobs-tool-policy.js";
 import { createCronScriptRuntime } from "../../cron/trigger-script.js";
 import type { CronSchedule } from "../../cron/types.js";
+import { ensureDeviceToken, revokeDeviceToken } from "../../infra/device-pairing-tokens.js";
 import { prepareUserProfileCatalog } from "../../state/user-profile-list.js";
 import {
   ensureCanonicalGatewayOwnerProfile,
@@ -26,13 +27,18 @@ import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { captureGatewayAuthPolicy } from "../auth-policy.js";
 import { retainCronControlSource, restoreCronOperatorSource } from "../cron-operator-source.js";
 import { restoreGatewayOperatorSource } from "../operator-run-recovery.js";
-import { expectCurrent, recoveryFixture } from "../operator-run-recovery.test-support.js";
+import {
+  expectCurrent,
+  pairedOperator,
+  recoveryFixture,
+} from "../operator-run-recovery.test-support.js";
 import { dispatchGatewayRequestInProcess } from "../server-in-process-dispatch.js";
 import { cronHandlers } from "../server-methods/cron.js";
 import {
   createContext,
   createOperatorClient,
 } from "../server-plugin-in-process-dispatch.test-support.js";
+import { setDeviceTokenBindingOwner } from "./device-token-binding.js";
 import { MEMBER_ROLE_PRESETS } from "./member-role-presets.test-support.js";
 import {
   setOpenClawIdMemberAccountLookup,
@@ -41,6 +47,7 @@ import {
 } from "./tunnel-principal.js";
 
 afterEach(() => {
+  setDeviceTokenBindingOwner(undefined);
   setOpenClawIdTunnelPrincipalLookup(undefined);
   setOpenClawIdMemberAccountLookup(undefined);
 });
@@ -194,7 +201,6 @@ it.each([
     directAdmin: true,
     originalRevoked: true,
   },
-  // The same account's other device, or the original device reapproved, edits only timing.
   { kind: "member", target: "isolated", reset: false, direct: true, editor: "sibling" },
   { kind: "owner", target: "isolated", reset: false, direct: true, editor: "sibling" },
   {
@@ -298,7 +304,6 @@ it.each([
           context: { config, agentId: "main", sessionKey: "agent:main:cron:condition" },
           scheduledToolPolicy: request.scheduledToolPolicy,
           createTools: async (admitted) => {
-            // Conditions keep the source policy too, even when no model payload ever starts.
             observed = readAdmittedRunOperatorAuthority(admitted);
             sender = readScheduledSenderBit(admitted);
             return [
@@ -388,7 +393,6 @@ it.each([
             profileId: administrativeProfile?.id ?? profile.id,
             scopes: directAdmin || kind === "owner" ? ["operator.admin"] : ["operator.write"],
           });
-          // Socket admission has classified this fixture as independent of plugin access grants.
           client.internal = {
             authenticatedOperator: true,
             openclawIdPrincipal: editingPeer ?? principal,
@@ -419,7 +423,6 @@ it.each([
         }
         if (originalRevoked) {
           await cron.run(job.id, "force", { onTriggerDisposition: disposition });
-          // The admin's timing edit did not lend its authority to the removed member's task.
           expect(disposition).toHaveBeenLastCalledWith("error");
           expect(effect).not.toHaveBeenCalled();
           return;
@@ -508,7 +511,6 @@ it.each(["member", "owner"] as const)(
         });
         const savedSnapshot = JSON.stringify(fixture.snapshot);
         const snapshot = JSON.parse(savedSnapshot);
-        // Replace the resident lookup to represent a new runtime loading the same durable source.
         current = structuredClone(current);
         setOpenClawIdTunnelPrincipalLookup(() => current);
         const restored = await restoreGatewayOperatorSource({
@@ -532,7 +534,6 @@ it.each(["member", "owner"] as const)(
             expect(restored.authority.scopes).toContain("operator.write");
           }
           const original = structuredClone(current);
-          // Both certificate and membership loss refuse fresh starts, not admitted requests.
           setOpenClawIdTunnelPrincipalLookup(undefined);
           expectCurrent(restored.authority);
           await expect(fixture.restore()).rejects.toThrow();
@@ -548,7 +549,6 @@ it.each(["member", "owner"] as const)(
           }
           if (original.kind === "member") {
             current = { ...original, role: "viewer" };
-            // Membership labels do not replace the canonical profile's operator role.
             const relabeled = await fixture.restore();
             try {
               expectCurrent(relabeled.authority);
@@ -618,7 +618,6 @@ it("keeps owner-only standing within the retained scope and fences control edits
     context.cron = cron;
     context.resolveGatewayContext = () => context;
     try {
-      // Failure repair and notices treat a restored Control UI source as owner only under admin scope.
       for (const [scopes, owner] of [
         [["operator.admin"], true],
         [["operator.write"], false],
@@ -657,7 +656,6 @@ it("keeps owner-only standing within the retained scope and fences control edits
       expect(control.operatorSource?.snapshot.scopes).not.toContain("operator.admin");
       expect(control.operatorSource?.snapshot.controlUiAdmin).toBe(false);
       expect(() => control.assertOperatorSourceCurrent?.()).not.toThrow();
-      // A concurrent same-requester edit narrows the standing source before this control commits.
       await cron.update(
         job.id,
         { description: "narrowed elsewhere" },
@@ -673,3 +671,64 @@ it("keeps owner-only standing within the retained scope and fences control edits
     }
   });
 });
+
+it.each([
+  { name: "OpenClaw ID browser", clientId: "openclaw-control-ui", bound: true, keeps: true },
+  { name: "native client", clientId: "openclaw-macos", bound: true, keeps: false },
+  {
+    name: "browser bound to another peer",
+    clientId: "openclaw-control-ui",
+    bound: false,
+    keeps: false,
+  },
+])(
+  "keeps saved work running after token revocation: $keeps for $name",
+  async ({ clientId, bound, keeps }) => {
+    await withOpenClawTestState({ scenario: "minimal" }, async ({ stateDir }) => {
+      const config = { gateway: { openclawId: { enabled: true } } };
+      setRuntimeConfigSnapshot(config);
+      const profile = await ensureCanonicalGatewayOwnerProfile("Synthetic owner");
+      const browser: OpenClawIdTunnelPrincipal = {
+        kind: "owner",
+        peerKey: `iroh:${"bf".repeat(32)}`,
+        authority: { clawId: "signout-claw", rootPub: "signout-root", listedSeq: 2 },
+      };
+      const peers = new Map([[browser.peerKey, browser]]);
+      setOpenClawIdTunnelPrincipalLookup((key) => peers.get(key));
+      setDeviceTokenBindingOwner({
+        lookup: () => (bound ? browser.peerKey : `iroh:${"cc".repeat(32)}`),
+        record: async () => {},
+        forget: async () => {},
+        reportMismatch: () => {},
+      });
+      const context = createContext([], () => config);
+      context.resolveGatewayContext = () => context;
+      const fixture = await recoveryFixture(stateDir, profile.id, {
+        context,
+        config,
+        device: { ...pairedOperator(), clientId },
+        openclawIdPrincipal: browser,
+      });
+      const restore = async () => {
+        const restored = await fixture.restore();
+        expectCurrent(restored.authority);
+        expect(restored.authority.scopes).toEqual(["operator.admin"]);
+        restored.release();
+      };
+
+      await restore();
+      const device = { deviceId: "recovery-device", role: "operator" };
+      expect(await revokeDeviceToken({ ...device, baseDir: stateDir })).toMatchObject({ ok: true });
+      if (!keeps) {
+        await expect(fixture.restore()).rejects.toMatchObject({ refusal: "sign-in-ended" });
+        return;
+      }
+      await restore();
+      expect(await ensureDeviceToken({ ...device, scopes: ["operator.admin"] })).not.toBeNull();
+      await restore();
+
+      peers.delete(browser.peerKey);
+      await expect(fixture.restore()).rejects.toMatchObject({ refusal: "sign-in-ended" });
+    });
+  },
+);

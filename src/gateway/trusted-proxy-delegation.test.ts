@@ -107,7 +107,6 @@ it("refuses invalid delegation and alternate credentials", async () => {
     request({ "x-occ-browser-key": undefined }),
     request({ "x-occ-browser-key": randomBytes(32).toString("hex") }),
     request({ "x-occ-identity": "oce:v1:malformed" }),
-    // Node joins repeated custom HTTP headers; neither identity nor credential may be ambiguous.
     request({ "x-occ-identity": `${subject}, ${subject}` }),
     request({ "x-occ-browser-key": `${key}, ${key}` }),
     request({ "x-openclaw-scopes": "operator.admin,operator.sessions.write" }),
@@ -171,7 +170,6 @@ it("invalidates old grants through credential replacement and restoration", asyn
   });
   expect(isGatewayAuthPolicyCurrent(policy, cfg)).toBe(true);
   writeFileSync(credentialFile, randomBytes(32).toString("hex"));
-  // This waits for the real projected-file watcher, not a mocked authorization decision.
   await vi.waitFor(() => expect(isGatewayAuthPolicyCurrent(policy, cfg)).toBe(false), {
     timeout: 3000,
   });
@@ -203,10 +201,8 @@ it("invalidates old grants through credential replacement and restoration", asyn
     verifiedIdentity: restored.user,
     delegation: restored.delegation,
   });
-  // An unchanged polling cycle must retain current grants, not revoke on every tick.
   await delay(1100);
   expect(isGatewayAuthPolicyCurrent(restoredPolicy, cfg)).toBe(true);
-  // Replacing the file is a new credential revision even when its bytes are unchanged.
   const replacement = `${credentialFile}.next`;
   writeFileSync(replacement, key, { mode: 0o600 });
   renameSync(replacement, credentialFile);

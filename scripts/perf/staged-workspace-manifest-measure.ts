@@ -1,17 +1,3 @@
-/**
- * Synthetic staged-result read through the production worker/main-thread boundary.
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/staged-workspace-manifest-measure.ts prepare <scratch> <files> [control]
- * [OPENCLAW_BENCH_BASELINE_DIR=<sparse source>] node --expose-gc --import ./scripts/tsx.mjs scripts/perf/staged-workspace-manifest-measure.ts run <scratch> <label> [allocation|cpu|bytes|timing] [summary|materialize]
- * Prepare immutable Git receipts separately, then alternate fresh-process arms,
- * including same-source A/A controls. The control has 62k unchanged 18,000-byte
- * logical files and one edit; the pathological receipt changes every file.
- * Repeated content deliberately shares a Git blob: no production data or external
- * service. This measures the staged owner, NOT sessions.github.action transport.
- * Acceptance: bounded main-thread payload, identical accepted content count/hash,
- * actionable oversized rejection. Summary compares the manifest refs/count; materialize
- * also verifies first/last payload digests. Includes one forced GC after loading
- * for retention evidence; timings include that GC. Report process/main CPU separately.
- */
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -45,8 +31,6 @@ if (mode === "prepare") {
     size: content.byteLength,
     sha256: digest,
   }));
-  // Deliberately bypass the producer only to construct an over-limit receipt;
-  // the production consumer still authenticates and validates every byte.
   const directories = [
     "source",
     ...Array.from(

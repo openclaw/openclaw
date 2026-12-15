@@ -433,6 +433,12 @@ settings) are preserved. If a directory contains both a native manifest and
 bundle markers, OpenClaw uses the native path. This prevents dual-format
 packages from being partially installed as bundles.
 
+A package that ships a client-specific bundle marker and an
+`openclaw.plugin.json` without `openclaw.extensions` has no native runtime
+entry, so it loads as a bundle. The plugin id still comes from the bundle
+manifest. When the `id` in `openclaw.plugin.json` matches that plugin id,
+OpenClaw shows its `name` as the plugin's display name.
+
 ## Runtime dependencies and cleanup
 
 - Third-party compatible bundles do not get startup `npm install` repair. They

@@ -121,7 +121,6 @@ suite.define(() => {
         const after = await gateway.deferNext("logbook.timeline");
         await view.getByRole("button", { name: "Refresh", exact: true }).click();
         await gateway.waitForRequest("logbook.timeline", { after });
-        // Equal error text must not confuse ownership: this failure is from the timeline read.
         await gateway.rejectDeferred("logbook.timeline", {
           message: "Synthetic answer service unavailable",
         });

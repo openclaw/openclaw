@@ -1,20 +1,3 @@
-/**
- * Offline environment-selection scaling probe; never use operator state.
- * node --import ./scripts/tsx.mjs scripts/perf/select-environment-scale.ts seed
- *   --state-dir "$PWD/.local/select-small" --agent-mib 8 --shared-mib 8
- * Repeat with --agent-mib 512 --shared-mib 1024 for several GiB, or vary either
- * dimension independently. Each fixture has 10k sessions, three agents, six
- * registered agent databases, 40 disabled plugin declarations, config health,
- * and a matching backup. A killed seed child leaves committed, nonempty WALs.
- * node --import ./scripts/tsx.mjs scripts/perf/select-environment-scale.ts measure
- *   --state-dir "$PWD/.local/select-small" --entry dist/entry.js --output result.json
- * Run >=3 interleaved boots per revision using the same fixture. The preload
- * exits synchronously at the selection completion log, before bootstrap effects.
- * CPU is main-thread selection CPU; add --allocation for a separate main-isolate
- * allocation pass (4 KiB sampling, including collected objects). This is a boot
- * phase probe, not readiness or throughput proof. Local filesystem/cache and
- * host-load effects remain visible; it does not reproduce btrfs or predecessor locks.
- */
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { createCipheriv, createHash } from "node:crypto";
@@ -296,7 +279,6 @@ async function seedChild() {
       2,
     ),
   );
-  // No close hooks: model committed WAL left by an unclean predecessor shutdown.
   process.kill(process.pid, "SIGKILL");
 }
 

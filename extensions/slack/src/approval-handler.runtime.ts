@@ -15,7 +15,11 @@ import {
   type ResolvedApprovalView,
 } from "openclaw/plugin-sdk/approval-handler-runtime";
 import { buildChannelApprovalNativeTargetKey } from "openclaw/plugin-sdk/approval-native-runtime";
-import { buildApprovalPresentationFromActionDescriptors } from "openclaw/plugin-sdk/approval-reply-runtime";
+import {
+  buildApprovalPresentationFromActionDescriptors,
+  resolveExecApprovalReviewUrl,
+  truncateExecApprovalCommand,
+} from "openclaw/plugin-sdk/approval-reply-runtime";
 import { formatChannelApprovalResolvedLabel } from "openclaw/plugin-sdk/approval-runtime";
 import {
   collectErrorGraphCandidates,
@@ -145,7 +149,12 @@ function buildSlackApprovalSection(text: string, blockId?: string): SlackBlock {
   };
 }
 
-function buildSlackApprovalPayload(input: SlackApprovalRenderInput): SlackPendingDelivery {
+const APPROVAL_TEXT_LIMIT = 2600;
+
+function buildSlackApprovalPayload(
+  input: SlackApprovalRenderInput,
+  reviewUrl?: string,
+): SlackPendingDelivery {
   const { phase, view } = input;
   const isPlugin = view.approvalKind === "plugin";
   const isSystemAgent = view.approvalKind === "system-agent";
@@ -186,22 +195,27 @@ function buildSlackApprovalPayload(input: SlackApprovalRenderInput): SlackPendin
 
   const headerDescription =
     isPlugin && phase === "pending"
-      ? truncateSlackText(description, 2600, "preserve")
+      ? truncateSlackText(description, APPROVAL_TEXT_LIMIT, "preserve")
       : description;
+  const bodyPreview =
+    phase === "pending" && view.approvalKind === "exec"
+      ? truncateExecApprovalCommand(bodyText, APPROVAL_TEXT_LIMIT)
+      : truncateSlackText(bodyText, APPROVAL_TEXT_LIMIT, "preserve");
   const blocks: SlackBlock[] = [
     buildSlackApprovalSection(
       `${heading}\n${headerDescription}`,
       phase === "pending" ? SLACK_APPROVAL_HEADER_BLOCK_ID : undefined,
     ),
-    buildSlackApprovalSection(
-      `${bodyLabel}\n${renderBody(truncateSlackText(bodyText, 2600, "preserve"))}`,
-    ),
+    buildSlackApprovalSection(`${bodyLabel}\n${renderBody(bodyPreview)}`),
   ];
   const metadataBlock = buildSlackMetadataContextBlock(metadataLines);
   if (metadataBlock) {
     blocks.push(metadataBlock);
   }
   if (phase === "pending") {
+    if (reviewUrl) {
+      blocks.push(buildSlackApprovalSection(`<${reviewUrl}|Review in OpenClaw>`));
+    }
     blocks.push(
       ...(resolveSlackReplyBlocks({
         text: "",
@@ -244,7 +258,13 @@ export const slackApprovalNativeRuntime = createChannelApprovalNativeRuntimeAdap
     },
   },
   presentation: {
-    buildPendingPayload: ({ view }) => buildSlackApprovalPayload({ phase: "pending", view }),
+    buildPendingPayload: ({ cfg, view }) =>
+      buildSlackApprovalPayload(
+        { phase: "pending", view },
+        view.approvalKind === "exec" && view.commandText.length > APPROVAL_TEXT_LIMIT
+          ? resolveExecApprovalReviewUrl(cfg, view.approvalId)
+          : undefined,
+      ),
     buildResolvedResult: ({ view }) => ({
       kind: "update",
       payload: buildSlackApprovalPayload({ phase: "resolved", view }),

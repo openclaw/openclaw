@@ -94,7 +94,6 @@ function isCancellationStopReason(value: string | undefined): boolean {
   return value === "rpc" || value === "stop";
 }
 
-/** Interprets terminal metadata without runtime abort, error formatting, or storage ownership. */
 export function resolveAgentRunTerminalFacts(
   input: AgentRunTerminalFactInput,
 ): AgentRunTerminalFacts {
@@ -103,12 +102,9 @@ export function resolveAgentRunTerminalFacts(
   const timeoutPhase = normalizeAgentRunTimeoutPhase(input.timeoutPhase);
   const providerStarted = normalizeProviderStarted(input.providerStarted);
   const restartCancelled = stopReason === AGENT_RUN_RESTART_ABORT_STOP_REASON;
-  // Provider reach alone does not establish a timeout; an attributed phase or
-  // timeout status is required. Restart cancellation retains its own precedence.
   const hardTimeout =
     (timeoutPhase !== undefined && HARD_TIMEOUT_PHASES.has(timeoutPhase)) ||
     (!restartCancelled && input.status === "timeout" && providerStarted === true);
-  // Model/ACP "stop" is successful; only a non-success status makes it cancellation.
   const cancelled =
     restartCancelled || (input.status !== "ok" && isCancellationStopReason(stopReason));
   const normalizedLiveness = livenessState?.trim().toLowerCase();
@@ -144,7 +140,6 @@ export function resolveAgentRunTerminalFacts(
   };
 }
 
-/** Applies lifecycle flags before interpreting the same canonical terminal metadata. */
 export function resolveAgentRunLifecycleTerminalFacts(input: {
   phase: "end" | "error";
   data?: AgentRunWaitTerminalFactInput & {
@@ -156,7 +151,6 @@ export function resolveAgentRunLifecycleTerminalFacts(input: {
   const stopReason = readNonBlankString(data?.stopReason) ?? abortFields?.stopReason;
   const timeoutPhase = normalizeAgentRunTimeoutPhase(data?.timeoutPhase);
   const lifecycleStatus = readNonBlankString(data?.status)?.toLowerCase();
-  // A mechanical abort is cancellation unless the producer records a timeout.
   const timedOut =
     stopReason === "timeout" ||
     timeoutPhase !== undefined ||
@@ -196,7 +190,6 @@ export function resolveAgentRunLifecycleTerminalFacts(input: {
   return stopReason && facts.stopReason !== stopReason ? { ...facts, stopReason } : facts;
 }
 
-/** Reads reduced terminal wait snapshots; pending/deadline admission belongs to the caller. */
 export function resolveAgentRunWaitTerminalFacts(
   input: AgentRunWaitTerminalFactInput,
 ): AgentRunTerminalFacts | undefined {
@@ -205,8 +198,6 @@ export function resolveAgentRunWaitTerminalFacts(
     return undefined;
   }
   const facts = resolveAgentRunTerminalFacts({ ...input, status });
-  // Auth logout emits an aborted cancellation, but agent.wait preserves only
-  // its original reason. Retain "aborted" so this does not become a sticky cancellation.
   return status !== "ok" &&
     facts.stopReason === "auth-revoked" &&
     (facts.reason === "failed" || facts.reason === "timed_out" || facts.reason === "abandoned")
@@ -214,12 +205,10 @@ export function resolveAgentRunWaitTerminalFacts(
     : facts;
 }
 
-/** Reads the execution owner's publication fact; it grants no runtime authority. */
 export function hasExecutionSettlement(data?: Record<string, unknown>): boolean {
   return data?.executionSettled === true;
 }
 
-/** Distinguishes terminal outcomes from errors that can still be followed by a retry. */
 export function isDefinitiveRunLifecycle(input: {
   phase?: unknown;
   data?: Record<string, unknown>;

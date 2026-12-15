@@ -169,9 +169,13 @@ extension OpenClawChatViewModel {
 
     /// The models of the chats in the chat list, most recently active first, merged with this device's picks.
     public var modelPickerRecentIDs: [String] {
-        ChatModelPickerStore.recentModelIDs(
-            chats: self.sessions.filter { $0.archived != true }.map {
-                (self.sessionModelChoice(for: $0)?.selectionID, $0.lastActivityAt ?? $0.updatedAt ?? 0)
+        let sessions = self.modelChoices.isEmpty ? [] : self.sessions
+        let choicesByID = sessions.count > 1 ? ChatModelPickerStore.choicesByID(self.modelChoices) : nil
+        return ChatModelPickerStore.recentModelIDs(
+            chats: sessions.compactMap { session in
+                guard session.archived != true else { return nil }
+                let choice = self.sessionModelChoice(for: session, choicesByID: choicesByID)
+                return (choice?.selectionID, session.lastActivityAt ?? session.updatedAt ?? 0)
             },
             picks: self.modelPickerRecents)
     }
@@ -268,6 +272,14 @@ extension OpenClawChatViewModel {
         return reasons.contains(.authFailed) ? .authFailed : .missingAuth
     }
 
+    /// No model in the catalog can send until someone signs in to a provider: nothing is connected yet, rather
+    /// than one model missing its sign-in. A failed sign-in means an account exists, so it doesn't count.
+    public var hasNoConnectedModel: Bool {
+        !self.modelChoices.isEmpty && self.modelChoices.allSatisfy {
+            $0.available == false && $0.availabilityReason == .missingAuth
+        }
+    }
+
     public var composerModelAvailabilityMessage: String? {
         guard self.healthOK,
               !self.currentDraftUsesDurableQueue,
@@ -276,11 +288,13 @@ extension OpenClawChatViewModel {
         else { return nil }
         switch reason {
         #if os(iOS)
-        // The phone's sign-in row sits next to this line and is the action.
+        // The phone says this in the status strip, as one phrase with Sign in beside it.
         case .missingAuth:
-            return String(localized: "This model needs a sign-in.")
+            return self.hasNoConnectedModel
+                ? String(localized: "No model connected")
+                : String(localized: "This model needs a sign-in")
         case .authFailed:
-            return String(localized: "Sign-in failed for this model.")
+            return String(localized: "Sign-in failed for this model")
         #else
         case .missingAuth:
             return String(localized: "No provider credential is configured for this model. Set it up in Model Setup.")
@@ -473,14 +487,18 @@ extension OpenClawChatViewModel {
     }
 
     #if os(iOS)
+    var composerInlineModelMarkAsset: String? {
+        self.composerInlineModelRef.flatMap { ChatProviderMarks.assetName(for: $0.provider) }
+    }
+
     /// The chip's visible name. Beside the maker's mark it drops the family word ("6.2 Astra"); VoiceOver
     /// keeps `composerInlineModelLabel`.
     public var composerInlineModelChipName: String {
         let label = self.composerInlineModelLabel
-        guard let ref = self.composerInlineModelRef,
-              let mark = ChatProviderMarks.markProviderID(provider: ref.provider, modelID: ref.modelID)
-        else { return label }
-        return ChatModelCompactName.name(label, modelID: ref.modelID, maker: mark)
+        guard let ref = self.composerInlineModelRef, ChatProviderMarks.iconName(for: ref.provider) != nil else {
+            return label
+        }
+        return ChatModelCompactName.name(label, modelID: ref.modelID, maker: ref.provider)
     }
     #endif
 

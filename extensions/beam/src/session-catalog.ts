@@ -52,9 +52,7 @@ function decodeTranscriptCursor(value: string): TranscriptCursor {
     ) {
       return { revision: parsed.revision, end: parsed.end };
     }
-  } catch {
-    // Reject malformed cursors below.
-  }
+  } catch {}
   throw new BeamTranscriptCursorError("invalid");
 }
 
@@ -79,8 +77,6 @@ function readBeamSession(
     hostId: BEAM_HOST_ID,
     label: session.title,
     threadId: session.beamId,
-    // Project only the selected page; keep chronological source indices in IDs
-    // while exposing newest-first items on the catalog wire.
     items: session.items
       .slice(start, end)
       .map((item, index) => ({
@@ -123,7 +119,6 @@ export function createBeamSessionCatalog(store: BeamStore): SessionCatalogProvid
   return {
     id: "beam",
     label: "Beam",
-    sessionEntryScope: { pluginFields: { pluginId: "beam", fields: ["catalogContinuation"] } },
     audience: "gateway-operators",
     shareRoute: BEAM_SESSION_SHARE_ROUTE,
     ownedRoute: {
@@ -137,7 +132,6 @@ export function createBeamSessionCatalog(store: BeamStore): SessionCatalogProvid
     },
     supportsProcessHomeIsolation: true,
     async list(params) {
-      // Normalize comparison text only; uploaded titles and stored identities stay original.
       const search = params.search?.trim().toLowerCase().normalize("NFC");
       const shareId =
         search && isControlUiCatalogShareId(BEAM_SESSION_SHARE_ROUTE, search) ? search : undefined;
@@ -200,7 +194,6 @@ export function createBeamSessionCatalog(store: BeamStore): SessionCatalogProvid
     async read(params) {
       const session = await requireSession(params.hostId, params.threadId);
       const page = readBeamSession(session, params);
-      // Export, import and pagination only read transcript text. A viewer opts in to the preview.
       if (!params.includePreviewImage || params.cursor || !session.presentationDigest) {
         return page;
       }
@@ -226,7 +219,6 @@ export function createBeamSessionCatalog(store: BeamStore): SessionCatalogProvid
       if (!params.assertCurrent) {
         throw new Error("Beam resolution requires current request authority");
       }
-      // An existing binding acquires a keyed read guard without reserving or writing state.
       const guarded = await store.reserveContinuation(
         session,
         session.continuation.agentId,

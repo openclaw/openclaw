@@ -53,7 +53,6 @@ export async function prepareEmbeddedRunTransport(input: {
   ) => void;
   fallbackConfigured: boolean;
   preparedModelRuntime?: PreparedModelRuntimeSnapshot;
-  /** Refreshing transport cannot admit another model, harness, or credential source. */
   refreshTransport?: {
     provider: string;
     modelId: string;
@@ -235,20 +234,30 @@ export async function prepareEmbeddedRunTransport(input: {
     };
   };
   let profileRuntimeHandle = prepareProviderRuntimeHandle();
-  const prepareModelProfile = (previous?: PreparedCandidateModelProfile) =>
-    input.refreshTransport?.preparedModelProfile ??
-    prepareCandidateModelProfile({
-      provider,
-      modelId,
-      wireModelId: models.effective.id,
-      modelParams: models.effective.params,
-      runtime: agentHarness.id,
-      policy: resolveProviderModelProfilePolicy({
+  const prepareModelProfile = (previous?: PreparedCandidateModelProfile) => {
+    // A supervised native connection selects its own model. Its prompt owner
+    // validates the profile once that identity is known, not against this outer route.
+    if (nativeSessionRuntime?.auth === "native") {
+      return undefined;
+    }
+    return (
+      input.refreshTransport?.preparedModelProfile ??
+      prepareCandidateModelProfile({
+        config: params.config,
+        agentId: params.agentId,
         provider,
-        runtimeHandle: profileRuntimeHandle,
-      }),
-      previous,
-    });
+        modelId,
+        wireModelId: models.effective.id,
+        modelParams: models.effective.params,
+        runtime: agentHarness.id,
+        policy: resolveProviderModelProfilePolicy({
+          provider,
+          runtimeHandle: profileRuntimeHandle,
+        }),
+        previous,
+      })
+    );
+  };
   let preparedModelProfile = prepareModelProfile(params.preparedModelProfile);
   const genericCompactionRecoveryAllowed =
     !pluginHarnessOwnsTransport && !params.disableCompactionRecovery;
@@ -263,8 +272,6 @@ export async function prepareEmbeddedRunTransport(input: {
   const forwardedPluginHarnessProfileId = pluginHarnessOwnsTransport
     ? activePreparedAuthPlan.forwardedAuthProfileId
     : undefined;
-  // Only the captured native owner can opt into omission. Caller-supplied ownership
-  // metadata alone never changes the legacy host-prepared contract.
   const nativeThinking =
     nativeSessionRuntime?.auth === "native" &&
     nativeSessionRuntime.harness === agentHarness &&
@@ -284,8 +291,7 @@ export async function prepareEmbeddedRunTransport(input: {
       preparedModelProfile,
     });
     initialThinkLevel =
-      modelSelectionChangedByHook ||
-      (params.modelRoutingProvenance?.stage === "fallback" && agentHarness.id === "openclaw")
+      modelSelectionChangedByHook || agentHarness.id === "openclaw"
         ? resolveSupportedThinkingLevel({
             provider,
             model: modelId,
@@ -429,7 +435,6 @@ export async function prepareEmbeddedRunTransport(input: {
       while (nextIndex < preparedAuthAttempts.length) {
         const candidateIndex = nextIndex++;
         const candidateAttempt = preparedAuthAttempts[candidateIndex];
-        // Harness-owned auth shares the controller's run-local exhaustion invariant.
         authState.profileIndex = candidateIndex;
         if (!candidateAttempt) {
           continue;
@@ -492,12 +497,12 @@ export async function prepareEmbeddedRunTransport(input: {
     }
     input.markStartupStage("auth");
     input.notifyExecutionPhase("auth", { provider, model: modelId });
-    // Keep the existing hook-owner lifetime; later retries refresh only profile facts.
     const providerRuntimeHandle = profileRuntimeHandle;
     return {
       provider,
       modelId,
       requestedModelId,
+      ...(resolvedRuntimeModel.continueAfterRepetition ? { continueAfterRepetition: true } : {}),
       expectedHarnessArtifact,
       nativeModelOwned,
       nativeSessionRuntime,

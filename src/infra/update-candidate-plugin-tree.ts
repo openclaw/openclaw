@@ -46,8 +46,6 @@ async function dependencyOwner(
   retainedHost?: { root: string; moduleOnlyRoots: Set<string> },
   fileOwnerBoundaries?: readonly string[],
 ): Promise<string> {
-  // A pnpm package resolves dependencies beside its package directory. Preserve
-  // that Node lookup ancestry, including scoped packages and nested installs.
   const parts = target.split(path.sep);
   const store = parts.indexOf(".pnpm");
   if (store >= 0 && !withinRetainedHost) {
@@ -61,8 +59,6 @@ async function dependencyOwner(
   let directory = stat.isDirectory() ? target : path.dirname(target);
   const fallback = target;
   for (;;) {
-    // A shared ancestor containing the referring link or snapshot is not an
-    // external package owner. Keep the file edge exact instead of copying it all.
     if (
       !withinRetainedHost &&
       stat.isFile() &&
@@ -71,8 +67,6 @@ async function dependencyOwner(
       return fallback;
     }
     if (directory === retainedHost?.root) {
-      // A retired workspace can leave only ignored modules behind. Other host
-      // contents still belong to the host and must reach the inferred-root refusal.
       const entries = stat.isDirectory() ? await fs.readdir(target) : [];
       if (
         entries.length === 1 &&
@@ -103,15 +97,12 @@ function assertUpdateCandidatePluginCopySource(source: string, privateRoot: stri
   }
 }
 
-/** Measure the same dependency owners and private link graph that copying will materialize. */
 export async function prepareUpdateCandidatePluginTrees(params: {
   roots: Map<string, string>;
   project: (source: string) => string;
   targetStateDir: string;
   candidateRoot: string;
-  /** Retain selected host entries and the dependency owners reached from them. */
   retainedHostRoot?: string;
-  /** Installed runtime lookups stop at the package manager's owning project. */
   retainedDependencyRoot?: string;
   onProgress?: () => void | Promise<void>;
 }): Promise<UpdateCandidatePluginTreePlan> {
@@ -259,11 +250,9 @@ async function prepareUpdateCandidatePluginTreesWithHashing(
     }
     for (const name of names) {
       for (let ancestor = directory; ; ancestor = path.dirname(ancestor)) {
-        // Node skips a redundant node_modules/node_modules lookup.
         if (path.basename(ancestor) !== "node_modules") {
           const modulesDir = path.join(ancestor, "node_modules");
           if (boundary && !isPathInside(boundary, modulesDir)) {
-            // Installed lookups stay inside the package manager's owning project.
             break;
           }
           const dependency = path.join(modulesDir, ...name.split("/"));
@@ -282,8 +271,6 @@ async function prepareUpdateCandidatePluginTreesWithHashing(
               moduleAliases.set(modulesDir, realModules);
             }
             if (boundary && isPathInside(modulesDir, boundary)) {
-              // A global module directory is shared with unrelated packages.
-              // Retain only the reached package; its manifest finds its own siblings.
               const realDependency = await fs.realpath(dependency);
               assertUpdateCandidatePluginCopySource(realDependency, privateRoot);
               addRoot(realDependency);
@@ -291,15 +278,12 @@ async function prepareUpdateCandidatePluginTreesWithHashing(
                 moduleAliases.set(dependency, realDependency);
               }
             } else {
-              // Copy the reached module owner, not its repository. Its projected
-              // ancestry preserves both nearest-package shadowing and sibling imports.
               addRoot(realModules);
             }
             break;
           }
         }
         if (path.dirname(ancestor) === ancestor) {
-          // Missing optional dependencies remain absent; validation owns required ones.
           break;
         }
       }
@@ -330,7 +314,6 @@ async function prepareUpdateCandidatePluginTreesWithHashing(
       moduleOwners.add(directory);
     }
     const entries = await fs.readdir(directory, { withFileTypes: true });
-    // Listing names are only absence hints: retain canonical reads for filesystem aliases.
     const mayContain = (name: string) =>
       entries.some(
         (entry) => entry.name.toLowerCase() === name || /[^\x20-\x7e]|[. ]$/u.test(entry.name),
@@ -338,7 +321,6 @@ async function prepareUpdateCandidatePluginTreesWithHashing(
     if (mayContain("package.json")) {
       await discoverHoistedDependencies(directory);
     }
-    // Read before link discovery, so custom external stores retain their owner.
     const modules = mayContain(".modules.yaml")
       ? await readRuntimeModulesManifest(path.join(directory, ".modules.yaml"))
       : null;
@@ -347,8 +329,6 @@ async function prepareUpdateCandidatePluginTreesWithHashing(
       stores.add(store);
       addRoot(store);
     }
-    // Register identities before visiting siblings: a physical module directory
-    // may sort before the node_modules alias that establishes its ownership.
     for (const entry of entries) {
       if (entry.name === "node_modules" && (entry.isDirectory() || entry.isSymbolicLink())) {
         const owner = await fs
@@ -385,19 +365,14 @@ async function prepareUpdateCandidatePluginTreesWithHashing(
         }),
     );
     const observations = new Map(leaves.map((leaf) => [leaf.measured.path, leaf]));
-    // Reads can overlap; graph discovery and progress callbacks retain listing order.
     for (const entry of entries) {
       const file = path.join(directory, entry.name);
       if (isRecoveryArtifact(file)) {
-        // Recovery controls and retained backups are not runtime dependencies.
         continue;
       } else if (isOwnedHostEdge(file)) {
-        // The complete-wave owner pass records the authoritative host identity.
         continue;
       } else if (entry.isDirectory()) {
         if (isGitRuntimeStagingName(entry.name) && !roots.has(file)) {
-          // Transaction links describe their final location. Incidental inventory
-          // must not read candidate or rollback contents as live dependencies.
           staging.add(file);
         } else {
           await scan(file);
@@ -444,9 +419,6 @@ async function prepareUpdateCandidatePluginTreesWithHashing(
     }
     hostLookup = lookupRoots(hosts);
     hostRootLookup = lookupRoots(hostRoots);
-    // A later module alias can identify a host subtree that an earlier root
-    // already scanned. Its discoveries must not become private dependency copies
-    // or nested aliases beneath the immutable staged host edge.
     for (const root of roots.keys()) {
       if (excludesInferredRoot(root)) {
         roots.delete(root);
@@ -467,10 +439,6 @@ async function prepareUpdateCandidatePluginTreesWithHashing(
   if (retainedHostRoot) {
     await discoverHoistedDependencies(retainedHostRoot);
   }
-  // A locator can itself name a package inside a pnpm store or hoisted tree.
-  // Within a known installation, selected host entries are not locators: their
-  // owner is the host, whose manifest discovery above reaches the dependency
-  // owners it actually uses instead of the whole shared module directory.
   const installationBoundsHost =
     retainedHostRoot !== undefined &&
     params.retainedDependencyRoot !== undefined &&
@@ -487,7 +455,6 @@ async function prepareUpdateCandidatePluginTreesWithHashing(
     for (const root of roots.keys()) {
       await scan(root);
     }
-    // Module ownership is a complete-wave fact, independent of root order.
     await refreshHostEdges();
     const storeLookup = lookupRoots(stores);
     const stagingLookup = lookupRoots(staging);
@@ -502,7 +469,6 @@ async function prepareUpdateCandidatePluginTreesWithHashing(
       }
       const directory = stagingLookup(real);
       if (directory && staging.delete(directory)) {
-        // Explicit links still demand their source bytes and normal validation.
         await scan(directory);
         added = true;
       }
@@ -513,11 +479,7 @@ async function prepareUpdateCandidatePluginTreesWithHashing(
       ) {
         continue;
       }
-      // Internal dangling links remain dangling. External missing targets cannot
-      // be materialized without leaving an escape into the serving filesystem.
       const store = storeLookup(real);
-      // The enclosing store excludes host contents; select the reached host package,
-      // or another discovery wave would keep selecting that same incomplete store.
       const retainedDependency = insideHost(real) && isRetainedDependency(real);
       const owner =
         (!retainedDependency ? store : undefined) ??
@@ -592,7 +554,6 @@ async function prepareUpdateCandidatePluginTreesWithHashing(
     ) {
       return false;
     }
-    // Owner selection precedes scanning; bind its exception to the actual inventory.
     const moduleOnlyRoots = retainedHost?.moduleOnlyRoots;
     if (
       (moduleOnlyRoots?.has(entry.path) &&
@@ -605,7 +566,6 @@ async function prepareUpdateCandidatePluginTreesWithHashing(
     }
     return true;
   });
-  // Full lengths and entry metadata bound copies even when sources have sparse extents.
   const normalizedAssets = selectUpdateCandidatePluginFileAssets({
     entries,
     edges: [...edges].map(([source, edge]) => ({ source, target: edge.target, real: edge.real })),
@@ -635,14 +595,12 @@ async function prepareUpdateCandidatePluginTreesWithHashing(
   };
 }
 
-/** Execute the admitted graph without rediscovering owners from newer source state. */
 export async function copyUpdateCandidatePluginTrees(
   plan: UpdateCandidatePluginTreePlan,
   params: {
     targetStateDir: string;
     candidateRoot: string;
     onCodeLink?: (fact: UpdateCandidatePluginCodeLink) => void;
-    /** Repair a subset without losing the complete inventory used for data selection. */
     onlyPaths?: ReadonlySet<string>;
   },
 ): Promise<void> {
@@ -666,8 +624,6 @@ export async function copyUpdateCandidatePluginTrees(
       preparedDirectories.add(destination);
     }
   }
-  // File roots and missing-entry repairs can omit their parent directory entries.
-  // Prepare each parent once before admitting concurrent copies.
   for (const entry of entries) {
     if (entry.kind !== "directory") {
       const parent = path.dirname(destinationFor(entry.path));
@@ -689,7 +645,6 @@ export async function copyUpdateCandidatePluginTrees(
       const destination = destinationFor(entry.path);
       const asset = normalizedAssets.get(entry.path);
       if (asset) {
-        // Use the inventoried canonical path, never re-follow a late-retargeted alias.
         await copyUpdateCandidatePluginFile(
           { entry: asset, destination, privateRoot, rootIdentity },
           destinationRoot,

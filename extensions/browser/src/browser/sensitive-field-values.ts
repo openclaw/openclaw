@@ -1,11 +1,7 @@
 import { axValue, type CdpProtocolSend, type RawAXNode } from "./cdp-ax.js";
 
-// Snapshots are model-facing. Credential and payment field values stay out of them,
-// however the page filled the field (typed, scripted, or browser autofill).
-
 export const REDACTED_FIELD_VALUE = "[redacted]";
 
-/** Roles whose snapshot entries can carry a form field value. */
 export const VALUE_FIELD_ROLES: ReadonlySet<string> = new Set([
   "combobox",
   "searchbox",
@@ -13,7 +9,6 @@ export const VALUE_FIELD_ROLES: ReadonlySet<string> = new Set([
   "textbox",
 ]);
 
-// WHATWG autofill field names whose values are credentials or payment secrets.
 const SENSITIVE_AUTOCOMPLETE_TOKENS: ReadonlySet<string> = new Set([
   "cc-csc",
   "cc-number",
@@ -22,7 +17,6 @@ const SENSITIVE_AUTOCOMPLETE_TOKENS: ReadonlySet<string> = new Set([
   "one-time-code",
 ]);
 
-/** Field attributes read from the page; `type` and `autocomplete` are raw attribute values. */
 export type FieldDescriptor = {
   tagName: string;
   type?: string | null;
@@ -57,14 +51,12 @@ export function isSensitiveFieldDescriptor(field: FieldDescriptor): boolean {
   if (field.tagName.toLowerCase() === "input" && field.type?.toLowerCase() === "password") {
     return true;
   }
-  // Section, billing/shipping, and contact tokens may precede the field name.
   return (field.autocomplete ?? "")
     .toLowerCase()
     .split(/\s+/)
     .some((token) => SENSITIVE_AUTOCOMPLETE_TOKENS.has(token));
 }
 
-/** Return valued form fields from a structured snapshot in snapshot order. */
 export function findValuedSnapshotFields<
   T extends Omit<SnapshotValueNode, "children"> & { children?: T[] },
 >(root: T): T[] {
@@ -85,7 +77,6 @@ export function findValuedSnapshotFields<
   return fields;
 }
 
-/** Mask a structured snapshot field value and accessibility text descendants. */
 export function redactSnapshotFieldValue(field: SnapshotValueNode): void {
   const pending = [field];
   const seen = new Set<SnapshotValueNode>();
@@ -134,12 +125,6 @@ async function describeFieldViaCdp(
   };
 }
 
-/**
- * Mask sensitive field values in captured AX nodes before any snapshot format renders them.
- * Chromium masks type=password values but not one-time-code or card fields, and full trees
- * repeat the value as StaticText/InlineTextBox descendants. A valued field whose DOM node
- * cannot be described is masked.
- */
 export async function redactSensitiveAXNodeValues(
   send: CdpProtocolSend,
   nodes: RawAXNode[],

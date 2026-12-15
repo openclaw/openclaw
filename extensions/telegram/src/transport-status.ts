@@ -13,8 +13,6 @@ export function createTelegramStatusPublisher(
   const disconnected = { mode, connected: false };
   let lastDisconnect: { at: number; error?: string } | undefined;
   const disconnectPatch = (error?: string) => {
-    // Retries share one outage window; only readiness or a new account run
-    // resets it. Renewing the timestamp would indefinitely defer host recovery.
     lastDisconnect = {
       ...lastDisconnect,
       at: lastDisconnect?.at ?? Date.now(),
@@ -38,8 +36,6 @@ export function createTelegramStatusPublisher(
         channelReadyPatch({
           lastConnectedAt: at,
           lastEventAt: at,
-          // A successful getUpdates call proves the Telegram HTTP long-poll is alive
-          // even when the response has no user-visible updates.
           ...(mode === "polling" ? createTransportActivityStatusPatch(at) : {}),
           mode,
         }),

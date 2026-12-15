@@ -351,7 +351,6 @@ describe("setup inference plugin ownership", () => {
         disableTools: true,
         thinkLevel: "off",
       });
-      // Reasoning models spend a small cap on thinking; the check sends chat's limits.
       expect(params.streamParams?.maxTokens).toBeUndefined();
       return probeReply(route);
     });
@@ -658,7 +657,6 @@ describe("setup probe projection", () => {
         expect(runId).toBeDefined();
         expect(getAgentRunContext(runId!)).toBeUndefined();
 
-        // Gateway delivery can consume retained events after the producer has cleaned up.
         for (const event of events) {
           await gateway.handler(event);
         }

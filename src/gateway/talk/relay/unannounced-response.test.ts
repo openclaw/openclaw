@@ -41,7 +41,6 @@ describe("talk realtime relay responses without response.created", () => {
       payloads,
       turn: () => relaySessions.get(relaySessionId)?.harness.talk.activeTurnId,
       alive: () => relaySessions.has(relaySessionId),
-      // One completed exchange: participant audio opens the turn, the provider answers and ends it.
       async completeFirstResponse() {
         await sendTalkRealtimeRelayAudio({ ...target, audioBase64: "AQI=" });
         const turnId = relaySessions.get(relaySessionId)?.harness.talk.activeTurnId;
@@ -77,7 +76,6 @@ describe("talk realtime relay responses without response.created", () => {
       expect(turnId).not.toBe(firstTurnId);
       expect(f.payloads(output).at(-1)).toMatchObject({ talkEvent: { turnId } });
 
-      // The provider's terminal ends that turn like any other response.
       f.request.onResponseDone?.({ status: "completed" });
       expect(f.turn()).toBeUndefined();
       expect(f.payloads("error")).toEqual([]);
@@ -94,7 +92,6 @@ describe("talk realtime relay responses without response.created", () => {
     f.request.onResponseDone?.({ status: "completed" });
     expect(f.turn()).toBeUndefined();
 
-    // No microphone frame arrived since the turn ended; the provider speaks on its own.
     f.request.onTranscript?.("assistant", "Still checking.", true);
     outputs.audio(f.request);
     const fillerTurnId = f.turn();

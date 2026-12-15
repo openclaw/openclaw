@@ -241,7 +241,6 @@ it.for([
       ],
       { ...process.env, NODE_OPTIONS: "" },
       undefined,
-      // Gateway startup admits the runtime before serving; descriptor and seal remain cold.
       { signal, executable: process.execPath },
     );
     expect(result.error, result.stderr).toBeUndefined();

@@ -281,7 +281,6 @@ describe("automatic config repair", () => {
           : { session: { idleMinutes: 45 }, plugins };
         const { configPath, raw } = await writeFixture(home, source, true);
         if (availability === "commit") {
-          // The write must publish against the recorded deferral generation.
           await recordDeferredPluginMigrations({ env: process.env, pending: [pending] });
         }
         const snapshot = await readFixture(
@@ -365,7 +364,6 @@ describe("automatic config repair", () => {
   );
 
   it("plans a config whose only migration is plugin-owned after state admission", async () => {
-    // Doctor's full planner owns plugin contracts; backup projection uses core-only selection.
     const snapshot = invalidSnapshot(
       { plugins: { entries: { "active-memory": { config: { qmd: { enabled: true } } } } } },
       ["plugins.entries.active-memory.config.qmd"],
@@ -378,8 +376,6 @@ describe("automatic config repair", () => {
   });
 
   it("projects legacy backup roots without touching the shared state database", async () => {
-    // Backup discovery resolves before state-database admission;
-    // a broken store (here: a directory at the canonical path) must not break the preview.
     const root = await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-startup-repair-preview-"));
     try {
       await fs.mkdir(path.join(root, "state", "openclaw.sqlite"), { recursive: true });

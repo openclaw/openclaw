@@ -1,13 +1,3 @@
-/**
- * Real durable-actor SessionManager appends with synthetic assistant/tool turns.
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/transcript-writer-assert-measure.mjs \
- *   --mode counts --operations 1000 --output .local/writer-counts.json
- * Modes: counts (source probes), allocation (1 KiB sampling), timing (untraced).
- * --owners-dir overlays frozen repo-relative sources for same-checkout A/B runs.
- * Acceptance: fewer assertion calls/allocation, identical persisted message digest,
- * and no established CPU regression. This measures the append owner, not Gateway load.
- * The small synthetic test database uses the safe default temp root and is removed.
- */
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";

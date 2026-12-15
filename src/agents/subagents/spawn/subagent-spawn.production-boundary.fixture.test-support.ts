@@ -1,5 +1,3 @@
-/** Shared Gateway admission fixture for spawn and cancellation proofs. */
-// Preserve module setup before modules that consume it.
 // oxfmt-ignore
 import { cleanupPreparedModelRuntimeHarness, getPreparedModelRuntimeMocks, resetPreparedModelRuntimeHarness } from "../../prepared-model-runtime.test-harness.js";
 import { afterEach, beforeEach, expect, vi } from "vitest";
@@ -120,8 +118,6 @@ export function installSpawnBoundaryFixture() {
       parentSessionKey,
       parentRunId,
       operatorAuthority,
-      // These guest scenarios start with an authenticated human request, not just
-      // an execution grant. Keep its causal facts separate from selected authority.
       requesterOrigin: guestProfileId
         ? { sessionKey: parentSessionKey, operatorProfileId: guestProfileId }
         : undefined,
@@ -160,7 +156,6 @@ export function installSpawnBoundaryFixture() {
       getMethodRegistry: () => methodRegistry,
       isDispatchAvailable: () => true,
     });
-    // This fixture stands in for the listening Gateway, which owns the process lifecycle runtime.
     const releaseLifecycleRuntime = registerGatewayLifecycleRuntime(instanceRuntime.lifecycle);
     const runtime = {
       ...instanceRuntime,
@@ -199,7 +194,6 @@ export function installSpawnBoundaryFixture() {
           if (childRunId) {
             expect(getRpcSource(childRunId)).toBeUndefined();
           }
-          // Fence new work in the same turn that observes idle; never start an unbounded drain.
           return bound.execution.drain();
         },
         { timeout: 15_000 },
@@ -326,9 +320,7 @@ export function installSpawnBoundaryFixture() {
   });
 
   afterEach(async ({ task }) => {
-    // Join finite completion tails before asserting that their registry roots retired.
     await settleSubagentRegistryPersistenceWork(() => settleRootWork());
-    // Retire workspace observers before fixture cleanup removes their roots.
     const { closeSkillsWatchers } = await import("../../../skills/runtime/refresh.js");
     await closeSkillsWatchers(true);
     await resetSubagentRegistryForTests({ persist: false });

@@ -1,5 +1,3 @@
-// Synthetic, isolated Gateway proof. Run after pnpm build:ci-artifacts.
-// node scripts/perf/gateway-process-exit-tail.mjs --output .local/exit-tail/run --plugins 24 --samples 5 --leak-ms 4800
 import { spawn, execFileSync } from "node:child_process";
 import { once } from "node:events";
 import fs from "node:fs/promises";
@@ -286,7 +284,6 @@ for (let sample = 0; sample < Number(values.samples); sample++) {
     await fs.writeFile(path.join(directory, "result.json"), JSON.stringify(result, null, 2));
     console.log(JSON.stringify(result));
   } finally {
-    // The fixture owns this process group, including children left by a failed startup.
     if (process.platform !== "win32" && child.pid) {
       try {
         process.kill(-child.pid, "SIGKILL");

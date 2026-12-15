@@ -30,7 +30,6 @@ export function clearPluginStateStoreForTests(): void {
   optionPolicy.clear();
 }
 
-/** Seeds plugin state entries for tests without opening public store handles. */
 export function seedPluginStateEntriesForTests(entries: PluginStateSeedEntry[]): void {
   if (entries.length === 0) {
     return;

@@ -75,7 +75,6 @@ async function seedTerminalSession(home: string, mainKey: string, status?: Sessi
 
 beforeEach(() => {
   clearSessionStoreCacheForTest();
-  // Keep freshness fixtures away from the local 04:00 daily-reset boundary.
   vi.useFakeTimers({ toFake: ["Date"] });
   const localNoon = new Date();
   localNoon.setHours(12, 0, 0, 0);

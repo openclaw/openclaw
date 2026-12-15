@@ -18,7 +18,6 @@ openclaw-chat-details[hidden],
 
 .chat-pane__header-trailing > openclaw-chat-details {
   flex: none;
-  /* Pane activation reveals actions without moving this click target. */
   order: 1;
 }
 
@@ -79,7 +78,6 @@ openclaw-chat-details[hidden],
   overflow-wrap: anywhere;
 }
 
-/* Overlay and docked Details share the popover surface and entrance motion. */
 .chat-details[data-desktop] {
   --details-surface: var(--popover);
   inset: auto;
@@ -101,8 +99,6 @@ openclaw-chat-details[hidden],
   z-index: 2;
 }
 
-/* Automatic docking can reserve space before Details mounts. Don't paint an
-   empty card in that space before the loading or populated view is available. */
 .chat-details[data-desktop][data-awaiting-content] {
   visibility: hidden;
   opacity: 0;
@@ -345,7 +341,6 @@ openclaw-chat-details[hidden],
   margin: 0;
   padding: 0;
 }
-/* Avatar beside two lines: name and elapsed, then live activity and plan steps. */
 .chat-details .chat-subagent-activity__row,
 .chat-details__process {
   display: grid;
@@ -427,7 +422,6 @@ openclaw-chat-details[hidden],
   background: var(--danger);
 }
 
-/* Background work headings keep observed counts and their bar visible while collapsed. */
 .chat-details__caption--tally {
   flex-wrap: wrap;
   row-gap: 6px;
@@ -763,7 +757,6 @@ button.chat-details__process:is(:hover, :focus-visible) {
   color: var(--muted);
 }
 
-/* Loading hints stay subordinate to the conversation, in both Details hosts. */
 .chat-details .skeleton::after,
 .chat-mobile-host__details .skeleton::after {
   opacity: 0.25;

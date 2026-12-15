@@ -203,7 +203,6 @@ export function collectAllowlistProviderRestrictSendersWarnings(
   });
 }
 
-/** Build an account-aware allowlist-provider warning collector for sender-restricted groups. */
 export function createAllowlistProviderRestrictSendersWarningCollector<ResolvedAccount>(
   params: {
     providerConfigPresent: (cfg: OpenClawConfig) => boolean;
@@ -225,7 +224,6 @@ export function createAllowlistProviderRestrictSendersWarningCollector<ResolvedA
   });
 }
 
-/** Build a direct account-aware warning collector when the policy already lives on the account. */
 export function createOpenGroupPolicyRestrictSendersWarningCollector<ResolvedAccount>(
   params: {
     resolveGroupPolicy: (account: ResolvedAccount) => GroupPolicy | null | undefined;
@@ -283,7 +281,6 @@ export const {
   createCollector: createOpenProviderGroupPolicyWarningCollector,
 } = createProviderGroupPolicyWarningCollectors(resolveOpenProviderRuntimeGroupPolicy);
 
-/** Build an account-aware allowlist-provider warning collector for simple open-policy warnings. */
 export function createAllowlistProviderOpenWarningCollector<ResolvedAccount>(params: {
   providerConfigPresent: (cfg: OpenClawConfig) => boolean;
   resolveGroupPolicy: (account: ResolvedAccount) => GroupPolicy | null | undefined;
@@ -313,7 +310,6 @@ export function collectOpenGroupPolicyRouteAllowlistWarnings(params: {
   return [buildOpenGroupPolicyNoRouteAllowlistWarning(params.noRouteAllowlist)];
 }
 
-/** Build an account-aware allowlist-provider warning collector for route-allowlisted groups. */
 export function createAllowlistProviderRouteAllowlistWarningCollector<ResolvedAccount>(params: {
   providerConfigPresent: (cfg: OpenClawConfig) => boolean;
   resolveGroupPolicy: (account: ResolvedAccount) => GroupPolicy | null | undefined;
@@ -350,7 +346,6 @@ export function collectOpenGroupPolicyConfiguredRouteWarnings(params: {
   return [buildOpenGroupPolicyWarning(params.missingRouteAllowlist)];
 }
 
-/** Build an account-aware open-provider warning collector for configured-route channels. */
 export function createOpenProviderConfiguredRouteWarningCollector<ResolvedAccount>(params: {
   providerConfigPresent: (cfg: OpenClawConfig) => boolean;
   resolveGroupPolicy: (account: ResolvedAccount) => GroupPolicy | null | undefined;

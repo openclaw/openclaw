@@ -27,7 +27,6 @@ export function resetDiagnosticActivityForTest(): void {
   lastActivityAt = 0;
 }
 
-/** Records queue activity while letting internal run owners distinguish steering from backlog. */
 export function logMessageQueuedWithBacklogPolicy(
   params: SessionRef & {
     channel?: string;
@@ -83,14 +82,12 @@ export function logSessionStateChange(
   params: SessionRef & {
     state: SessionStateValue;
     reason?: string;
-    /** Message lifecycle owns its queue count; controller retirement only projects idle. */
     consumeQueuedTurn?: boolean;
   },
 ) {
   if (!areDiagnosticsEnabledForProcess()) {
     return;
   }
-  // Controller retirement observes existing state; message lifecycle owns its identity.
   const projectsIdle = params.state === "idle" && params.consumeQueuedTurn === false;
   const state = projectsIdle
     ? peekDiagnosticSessionState(params)

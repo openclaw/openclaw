@@ -222,7 +222,6 @@ describe("openclaw.changes.list", () => {
       expect(singleQueries).not.toHaveBeenCalled();
       expect(respond).toHaveBeenCalledExactlyOnceWith(true, {
         entries: [
-          // Store insertion order wins over display timestamps.
           expect.objectContaining({
             kind: "operation",
             source: "system-agent",
@@ -469,7 +468,6 @@ describe("openclaw.changes.list", () => {
       const { page: first, calls: firstCalls, rawRows: firstRawRows } = await readPage();
       expect(first.entries).toEqual([]);
       expect(first.nextCursor).toEqual(expect.any(String));
-      // The frozen-head lookup loads one extra row before the bounded scan.
       expect(firstRawRows).toBeLessThanOrEqual(SYSTEM_CHANGE_MAX_RAW_SCAN_PER_SCOPE + 1);
 
       const firstCursor = JSON.parse(

@@ -74,7 +74,6 @@ export function resolveStoredCronJobOwner(job: Record<string, unknown> | undefin
   });
 }
 
-/** Pins only ownerless definitions, retaining every other authored and runtime field. */
 export async function repairLegacyCronJobOwnersForDoctor(
   scope: DoctorCronScope,
   authority: PluginDoctorRepairAuthority,
@@ -143,7 +142,6 @@ export async function repairLegacyCronJobOwnersForDoctor(
   return { changed: changes.length, ...backup };
 }
 
-/** Explicit selection changes only the binding, retaining every partition and receipt byte. */
 export async function repairCronDefaultStoreSelectionForDoctor(
   scope: DoctorCronScope,
   authority: PluginDoctorRepairAuthority,
@@ -169,8 +167,6 @@ export async function repairCronDefaultStoreSelectionForDoctor(
 export async function inspectCronJobsForDoctor(
   scope: DoctorCronScope,
 ): Promise<PluginDoctorCronInventory> {
-  // Doctor admits live authority reads only after its offline backup boundary.
-  // Borrow that owner instead of allocating another disposable snapshot and worker.
   const databasePath = resolveOpenClawStateSqlitePath(scope.env);
   if (!existsSync(databasePath)) {
     return { jobs: [] };
@@ -193,7 +189,6 @@ function definitionEvidence(jobs: readonly PluginDoctorCronJob[]) {
   }));
 }
 
-/** One host-owned repair transaction; plugins choose rows, never database paths or SQL. */
 export async function repairCronJobsForDoctor(
   scope: DoctorCronScope,
   authority: PluginDoctorRepairAuthority,
@@ -201,7 +196,6 @@ export async function repairCronJobsForDoctor(
   requested: readonly PluginDoctorCronChange[],
 ): Promise<{ changed: number; backupPath?: string; warnings?: string[] }> {
   authority.assertCurrent();
-  // Capture the plugin's plan before yielding to backup work.
   const inventory = structuredClone(inspected);
   const changes = structuredClone(requested).filter(
     (change) =>
@@ -254,7 +248,6 @@ export async function repairCronJobsForDoctor(
   return { changed: changes.length, ...backup };
 }
 
-/** Shared pre-mutation backup for core and plugin cron repairs. */
 export async function backupCronStoreForDoctor(
   scope: DoctorCronScope,
   repair: {
@@ -305,7 +298,6 @@ export async function backupCronStoreForDoctor(
     pendingDatabasePaths: [sourcePath],
     authority: { assertCurrent: repair.assertCurrent },
     repair: {
-      // Bind retries to both the inspected rows and planned effect, not a wall clock.
       key: createHash("sha256")
         .update(JSON.stringify(["cron", repair.plan]))
         .digest("hex"),

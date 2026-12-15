@@ -238,8 +238,6 @@ export async function sealInstallSmokeCandidatePayload(
   const packageMetadata = readPackageTarballMetadata(sourceTarballPath);
   const packageSize = (await fs.stat(sourceTarballPath)).size;
 
-  // Re-read installers from the immutable source archive after candidate execution. Candidate
-  // build hooks never get a writable handle to the sealed scripts consumed by privileged jobs.
   const readInstaller = (name: string) =>
     assembleStandaloneInstaller(
       runPythonTarReader(["repo-file", options.archivePath, `scripts/${name}`]).toString("utf8"),

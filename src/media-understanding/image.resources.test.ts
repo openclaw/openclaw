@@ -714,7 +714,6 @@ it.each(["success", "failure", "timeout"] as const)(
           } else if (mode === "failure") {
             expect(result).toEqual(expect.objectContaining({ message: "synthetic setup failure" }));
           }
-          // Let the auth callback return after its deadline while its descendant is still held.
           await vi.advanceTimersByTimeAsync(0);
           expect(fixture.state.setupReads).toBe(1);
           expect(fixture.state.calls).toBe(mode === "success" ? 1 : 0);

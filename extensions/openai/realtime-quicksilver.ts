@@ -1,7 +1,5 @@
 import type { RealtimeVoiceProviderCapabilities } from "openclaw/plugin-sdk/realtime-voice";
 import { normalizeOptionalLowercaseString } from "openclaw/plugin-sdk/string-coerce-runtime";
-// Realtime voice uses browser or Gateway-owned WebRTC when the host owns delegation,
-// and the Platform-key direct WebSocket transport elsewhere.
 
 export const OPENAI_GPT_LIVE_MODEL_PREFIX = "gpt-live";
 

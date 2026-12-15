@@ -34,7 +34,6 @@ import {
 import { runOpenClawAgentWorkerWrite } from "../state/openclaw-agent-write-admission.js";
 import { closeOpenClawStateDatabaseForTest } from "../state/openclaw-state-db.js";
 import { withStateDirEnv } from "../test-helpers/state-dir-env.js";
-// Trajectory runtime tests cover event recording and runtime file handling.
 import { requireNativeSqliteDatabase } from "../test-utils/native-sqlite.js";
 import { createLargeTrajectoryUsage } from "./export.test-helpers.js";
 import { TRAJECTORY_RUNTIME_EVENT_MAX_BYTES } from "./paths.js";
@@ -279,9 +278,6 @@ describe("trajectory runtime", () => {
   it.each(["committed", "uncommitted"])(
     "prepares a %s canonical target without caller-thread SQL",
     async (state) => {
-      // Attempt dispatch stopped passing legacy `sqlite:` markers and now hands
-      // the canonical session key plus a complete target. Recording must not
-      // depend on the marker, or every harness capture silently disappears.
       const tempDir = tempDirs.make("openclaw-trajectory-runtime-");
       const storePath = path.join(tempDir, "agents", "main", "sessions", "sessions.json");
       const sessionKey = "agent:main:main";

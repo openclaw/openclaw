@@ -47,7 +47,6 @@ export function createChatToolIcons(readSource: () => ToolIconSource): PluginToo
     const [toolKeys, setToolKeys] = createSignal(new Map<string, string[]>());
     const [urls, setUrls] = createSignal<Record<string, string>>({});
     const artwork = new Map<string, { pluginId: string; tool?: string; branding: boolean }>();
-    // Request admission must see same-turn misses before Solid publishes icon data.
     const known = new Set<string>();
     const requested = new Set<string>();
     const pending = new Set<string>();
@@ -55,7 +54,6 @@ export function createChatToolIcons(readSource: () => ToolIconSource): PluginToo
     let loader:
       | ReturnType<typeof import("./chat-tool-icon-artwork.ts").createToolArtworkLoader>
       | undefined;
-    // Computation cleanup retires requests without publishing presentation state.
     onCleanup(() => {
       disposed = true;
       owner.controller.abort();
@@ -67,7 +65,6 @@ export function createChatToolIcons(readSource: () => ToolIconSource): PluginToo
       if (!isCurrent() || active.loading || pending.size === 0) {
         return;
       }
-      // Remember misses and core/iconless tools. Newly displayed names refresh inventory.
       for (const name of pending) {
         known.add(name);
       }
@@ -80,7 +77,6 @@ export function createChatToolIcons(readSource: () => ToolIconSource): PluginToo
         (active.plugins ??= active.client
           .request<PluginListResult>("plugins.list", {}, options)
           .catch((error: unknown) => {
-            // A later newly displayed tool can recover metadata after a failed read.
             active.plugins = undefined;
             throw error;
           })),
@@ -114,9 +110,7 @@ export function createChatToolIcons(readSource: () => ToolIconSource): PluginToo
             }
           }
         })
-        .catch(() => {
-          // Optional presentation keeps the existing symbol after a failed lookup.
-        })
+        .catch(() => {})
         .finally(() => {
           if (disposed) {
             return;

@@ -25,8 +25,6 @@ export async function readTemplatePackageRefsForAdd(
     );
   }
   options.assertCurrent?.();
-  // Rollback must see newly committed owners, not an inherited inspection snapshot.
-  // The shared-state worker owns SQL; caller admission still guards the awaited result.
   const { packages: refs } = await readTemplateInventory(options, {
     current: true,
     context: options.leaseSet?.context,

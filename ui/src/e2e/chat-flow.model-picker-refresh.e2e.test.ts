@@ -477,7 +477,6 @@ suite.define(() => {
       expect(await effort.getAttribute("aria-disabled")).toBe("true");
       await gateway.resolveDeferred("sessions.patch");
       await expect.poll(() => effort.getAttribute("aria-disabled")).toBe("false");
-      // Execution metadata belongs to the existing run, not the preference selector.
       const saved = await gateway.getSessionRow(key);
       await gateway.emitGatewayEvent("sessions.changed", {
         sessionKey: key,
@@ -495,7 +494,6 @@ suite.define(() => {
       });
       await effort.click();
       const slider = main.locator("[data-chat-thinking-slider]");
-      // The mounted slider is enabled before the popup can receive keyboard focus.
       await expect.poll(() => slider.isVisible()).toBe(true);
       await expect.poll(() => slider.isEnabled()).toBe(true);
       const speed = main.locator("[data-chat-speed-option=on]");

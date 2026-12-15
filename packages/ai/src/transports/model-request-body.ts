@@ -1,13 +1,11 @@
 const REQUEST_BODY = Symbol("modelRequestBody");
 const payloadObservers = new WeakMap<object, { wrapped?: object; isObserver?: () => boolean }>();
 
-/** Input observers may patch request settings; caller hooks still require editable input. */
 export function markModelPayloadObserver<T extends object>(
   observer: T,
   wrapped?: object,
   isObserver?: () => boolean,
 ): T {
-  // Session handlers can change after policy wrappers have been composed.
   payloadObservers.set(observer, { wrapped, isObserver });
   return observer;
 }
@@ -24,7 +22,6 @@ export function hasMutableModelPayloadHook(hook: object | undefined): boolean {
 
 export type EncodedModelRequestBody = { body: Uint8Array<ArrayBuffer>; stream: boolean };
 
-/** A slice of JSON.stringify output; only keys need decoding to inspect its shape. */
 class ModelRequestJson {
   readonly json: string;
 
@@ -102,7 +99,6 @@ type ModelRequestBodyState = {
   onBytes?: (bytes: number) => void;
 };
 
-/** Call-local state survives option spreads; no payload is cached across requests. */
 export function modelRequestBodyState(
   options: object,
   inheritFrom?: object,
@@ -115,7 +111,6 @@ export function modelRequestBodyState(
   return state;
 }
 
-/** Observe JSON fetch bodies without opting into host-owned request encoding. */
 export function withModelRequestBodyBytes(
   options: object | undefined,
   fetch: typeof globalThis.fetch,
@@ -149,7 +144,6 @@ export function serializeModelRequestBody(
       }
     }
   }
-  // Only detached observers need a second graph. The immutable JSON owns wire facts.
   if (onSerializedPayload) {
     onSerializedPayload(json === undefined ? undefined : JSON.parse(json));
   }
@@ -170,9 +164,6 @@ export function encodedModelRequestBodyStream(body: unknown): boolean | undefine
   return typeof body === "object" && body !== null ? encodedBodyStreams.get(body) : undefined;
 }
 
-/** Defer an opted-in host policy until after a JSON transport's private media projection.
- * Without a final policy, keep the transport's existing serialization path unchanged.
- */
 export function prepareFinalModelRequestJson(
   options: object | undefined,
   finalizePayload?: FinalizeModelRequestPayload,
@@ -185,7 +176,6 @@ export function prepareFinalModelRequestJson(
     (await encode(JSON.parse(wireJson))).body;
 }
 
-/** SDK RequestOptions.body overrides encoding while the original params retain stream metadata. */
 export function prepareModelRequestBody(
   options: object | undefined,
   finalizePayload?: FinalizeModelRequestPayload,
@@ -225,7 +215,6 @@ export function prepareModelRequestBody(
     } finally {
       active = false;
     }
-    // The encoder owns these bytes; Fetch snapshots them for each retry/redirect.
     const body = encoded.body;
     state.onBytes?.(body.byteLength);
     markEncodedModelRequestBody(body, encoded.stream);

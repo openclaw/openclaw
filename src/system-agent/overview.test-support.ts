@@ -11,7 +11,6 @@ export async function withSystemAgentOverviewSources<T>(
     probeGatewayUrl?: typeof probeGatewayUrl;
   } = {},
 ): Promise<T> {
-  // Shared workers can load this helper before a later suite installs module mocks.
   const [config, probes, docsPaths] = await Promise.all([
     import("../config/config.js"),
     import("./probes.js"),

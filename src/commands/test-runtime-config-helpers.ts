@@ -1,6 +1,3 @@
-// Test helpers for command runtime/config fixtures.
-// Kept under commands because many command tests need the same mock runtime shapes.
-
 import { vi } from "vitest";
 import type { ConfigMutationResult } from "../config/mutate.js";
 import type { ModelDefinitionConfig } from "../config/types.models.js";
@@ -63,7 +60,6 @@ export function createTestModelDefinition(
   };
 }
 
-/** Builds a complete config snapshot while preserving distinct authored and runtime fixtures. */
 export function createTestConfigSnapshot(
   sourceConfig: OpenClawConfig,
   runtimeConfig: OpenClawConfig = sourceConfig,
@@ -89,7 +85,6 @@ export function createTestConfigSnapshot(
   };
 }
 
-/** Virtual file ownership for command tests that keep the real post-write hook dispatcher. */
 export function createTestConfigFileStore() {
   const snapshots = new Map<string, ConfigFileSnapshot>();
   return {
@@ -134,7 +129,6 @@ type CapturingTestRuntime = {
   errors: string[];
 };
 
-/** Creates a mocked runtime whose calls can be asserted by Vitest tests. */
 export function createTestRuntime(): TestRuntime {
   const log = vi.fn<RuntimeEnv["log"]>();
   const error = vi.fn<RuntimeEnv["error"]>();
@@ -146,7 +140,6 @@ export function createTestRuntime(): TestRuntime {
   };
 }
 
-/** Creates a runtime that captures log/error strings in arrays. */
 export function createCapturingTestRuntime(): CapturingTestRuntime {
   const logs: string[] = [];
   const errors: string[] = [];
@@ -158,7 +151,6 @@ export function createCapturingTestRuntime(): CapturingTestRuntime {
   return { runtime, logs, errors };
 }
 
-/** Creates a runtime that throws on exit so tests can assert early termination. */
 export function createThrowingTestRuntime(): RuntimeEnv {
   return {
     log: vi.fn(),

@@ -7,7 +7,6 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { closeAllMemorySearchManagers, getMemorySearchManager } from "./index.js";
 import { createPostgresIndexFixture } from "./postgres-index.test-support.js";
 
-// Keep file preparation, publication and retrieval real; only replace the embedding service.
 vi.mock("./embeddings.js", async (original) => ({
   ...(await original<typeof import("./embeddings.js")>()),
   resolveEmbeddingProviderIndexIdentity: () => ({
@@ -77,7 +76,6 @@ describe.each(["sqlite", "postgres"] as const)("%s repeated memory chunks", (eng
             files: 1,
             chunks: 1,
           });
-          // Reopen the same index; serving managers schedule an incremental memory scan.
           await closeAllMemorySearchManagers();
         }
         await fs.writeFile(filename, "x".repeat(3200));

@@ -1,7 +1,5 @@
-// Preserve module setup before modules that consume it.
 // oxfmt-ignore
 import { useSubagentControlFixture } from "./subagent-control.test-support.js";
-/** Final cancellation diagnostics belong to stable nodes, including the selected root. */
 import { expect, it, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import { getRuntimeConfig } from "../../../config/config.js";
@@ -146,7 +144,6 @@ it.each(
           params.abortedLastRun &&
           result
         ) {
-          // The real marker commit has finished; the next root ownership read is fallible.
           armed = true;
         }
         return result;
@@ -185,8 +182,6 @@ it.each(
       expect(isSameSubagentRunOwner(stoppedRoot, root)).toBe(true);
       expect(stoppedRoot?.endedReason).toBe("subagent-killed");
       const childDrained = phase === "descendant drain";
-      // Already admitted siblings finish independently of a later root read failure.
-      // The held child's accepted cancellation remains pending until its drain releases.
       const childKills = childDrained ? 2 : 1;
       expect(resolveSubagentSessionStatus(subagentRuns.get("child"))).toBe(
         childDrained ? "killed" : "running",
@@ -292,7 +287,6 @@ it.each([false, true])(
         throw new Error("Missing operation diagnostics");
       }
       expect(result.error).toContain(failure);
-      // Identical labels and runtime errors on distinct nodes remain distinct diagnostics.
       expect(result.error.match(/Subagent is still active/g)).toHaveLength(sameTextSibling ? 2 : 1);
       expect(resolveSubagentSessionStatus(subagentRuns.get("root"))).toBe("running");
       expect(resolveSubagentSessionStatus(subagentRuns.get("child"))).toBe("killed");

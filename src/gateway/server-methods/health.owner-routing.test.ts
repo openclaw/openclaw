@@ -1,4 +1,3 @@
-import fsp from "node:fs/promises";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { awaitGateBeforeSettlement, createDeferred } from "../../../test/helpers/promise.js";
@@ -102,57 +101,38 @@ function createHealthReader(
 }
 
 describe("Gateway status owner routing", () => {
-  it("shares one asynchronous runtime observation with cached health readiness", async () => {
+  it("reports the recorded child runtime refusal through cached health", async () => {
     await withStateDirEnv("health-runtime-observation-", async ({ stateDir }) => {
       const snapshot = healthSnapshot(stateDir);
       const getReadiness = createReadinessChecker({
         startedAt: Date.now(),
         channelManager: {
-          getRuntimeSnapshot: () => ({ channels: {}, channelAccounts: {} }),
+          getRuntimeSnapshot: () => {
+            throw new Error("core readiness must not inspect channel accounts");
+          },
           getAutostartSuppression: () => null,
           isAmbientAutostartSuppressed: () => false,
         },
       });
       const readHealth = createHealthReader(snapshot, undefined, getReadiness);
-      await readHealth();
-      using stat = vi.spyOn(fsp, "stat");
-      let synchronousRuntimeCalls;
-      let response;
-      {
-        using filesystem = observeMainThreadFs();
-        response = await readHealth();
-        synchronousRuntimeCalls = filesystem
-          .stacks()
-          .filter(({ stack }) => stack.includes("child-runtime-viability."));
-      }
-      expect(response).toHaveBeenCalledOnce();
-      expect(response.mock.calls[0]).toMatchObject([
-        true,
-        { ok: true, coreReady: true, childRuntime: { execPath: "[redacted]", available: true } },
-        undefined,
-        { cached: true },
-      ]);
-      expect(snapshot).not.toHaveProperty("childRuntime");
-      expect(synchronousRuntimeCalls).toEqual([]);
-      expect(stat.mock.calls.filter(([file]) => file === process.execPath)).toHaveLength(1);
-
-      const execPath = path.join(stateDir, "removed-runtime");
-      await fsp.writeFile(execPath, "synthetic runtime", { mode: 0o700 });
-      await fsp.unlink(execPath);
-      const prepare = childRuntime.prepareChildRuntimeViability;
-      using _ = vi
-        .spyOn(childRuntime, "prepareChildRuntimeViability")
-        .mockImplementation(() => prepare({ execPath }));
-      const unavailable = await readHealth();
-      expect(unavailable).toHaveBeenCalledOnce();
-      expect(unavailable.mock.calls[0]).toMatchObject([
-        true,
-        { ok: true, coreReady: false, childRuntime: { execPath: "[redacted]", available: false } },
-        undefined,
-        { cached: true },
-      ]);
-      expect(JSON.stringify(unavailable.mock.calls[0]?.[1])).not.toContain(execPath);
-      expect(stat.mock.calls.filter(([file]) => file === execPath)).toHaveLength(1);
+      using filesystem = observeMainThreadFs();
+      using runtime = vi
+        .spyOn(childRuntime, "getRecordedChildRuntimeViability")
+        .mockReturnValue({ execPath: "/fixture/removed-node", available: false });
+      expect((await readHealth()).mock.calls[0]?.[1]).toMatchObject({
+        ok: true,
+        coreReady: false,
+        childRuntime: { execPath: "[redacted]", available: false },
+      });
+      runtime.mockReturnValue({ execPath: process.execPath, available: true });
+      expect((await readHealth()).mock.calls[0]?.[1]).toMatchObject({
+        ok: true,
+        coreReady: true,
+        childRuntime: { execPath: "[redacted]", available: true },
+      });
+      expect(
+        filesystem.stacks().filter(({ stack }) => stack.includes("child-runtime-viability.")),
+      ).toEqual([]);
     });
   });
 
@@ -299,6 +279,7 @@ describe("Gateway status owner routing", () => {
         vi.spyOn(childRuntime, "prepareChildRuntimeViability").mockResolvedValue({
           publish: () => removed,
         });
+        vi.spyOn(childRuntime, "getRecordedChildRuntimeViability").mockReturnValue(removed);
         const config = statusConfig(stateDir, { entries: { main: {} } });
         const snapshot = healthSnapshot(stateDir);
         const read = async (scopes: string[] | null) => {
@@ -330,7 +311,7 @@ describe("Gateway status owner routing", () => {
   );
 
   it.each([false, true])(
-    "keeps live diagnostics out of cached health (reset=%s)",
+    "uses live event-loop diagnostics without changing the published sample (reset=%s)",
     async (reset) => {
       await withStateDirEnv("openclaw-gateway-health-diagnostics-", async ({ stateDir }) => {
         const initial = {
@@ -348,14 +329,9 @@ describe("Gateway status owner routing", () => {
           execPath: "/opt/homebrew/Cellar/node@24/24.20.0/bin/node",
           available: false,
         };
-        vi.spyOn(childRuntime, "prepareChildRuntimeViability").mockResolvedValue({
-          publish: () => removed,
-        });
-        let current: HealthSummary["eventLoop"] = initial;
+        vi.spyOn(childRuntime, "getRecordedChildRuntimeViability").mockReturnValue(removed);
         const next = reset ? undefined : { ...initial, cpuCoreRatio: 1.2 };
-        const request = createHealthReader(cached, () => current)();
-        current = next;
-        const respond = await request;
+        const respond = await createHealthReader(cached, () => next)();
         expect(respond).toHaveBeenCalledOnce();
         expect(respond.mock.calls[0]?.[1].eventLoop).toBe(next);
         expect(respond.mock.calls[0]?.[3]).toEqual({ cached: true });

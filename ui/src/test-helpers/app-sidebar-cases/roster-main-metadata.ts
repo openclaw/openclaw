@@ -24,8 +24,6 @@ describe("AppSidebar main-chat metadata", () => {
     });
     const element = preview();
     const settled = store.snapshot;
-    // A fast background receipt can arrive between two frames with no change
-    // to loading flags or to any visible session row. Only the card text differs.
     sidebar.shouldPublishSessionData();
     expect(sidebar.shouldPublishSessionData()).toBe(false);
     const working = settled.cards.find((card) => card.id === "working")!;

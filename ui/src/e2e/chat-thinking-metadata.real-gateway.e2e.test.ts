@@ -140,7 +140,6 @@ suite.define(() => {
       page.on("websocket", (socket) => {
         const recordFrame = (direction: "sent" | "received", payload: string | Buffer) => {
           const frame: Record<string, unknown> = JSON.parse(payload.toString());
-          // Authentication is outside this observation; retain all subsequent product frames.
           if (
             !(frame.type === "req" && frame.method === "connect") &&
             frame.event !== "connect.challenge" &&

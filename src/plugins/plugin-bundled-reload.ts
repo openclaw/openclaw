@@ -4,13 +4,11 @@ import { fileURLToPath } from "node:url";
 import { isPathInside } from "../infra/path-guards.js";
 import { readRuntimeDependencyOwnership } from "../infra/runtime-dependency-ownership.js";
 
-/** Serializable ownership facts shared by capture workers and recovered generations. */
 export type BundledPluginReloadSource = {
   hostRoot: string;
   ownedPaths: readonly string[];
 };
 
-/** Capture the plugin tree and plugin-only build chunks, never the host's shared graph. */
 export function resolveBundledPluginReloadSource(rootDir: string): BundledPluginReloadSource {
   const parent = path.dirname(rootDir);
   if (path.basename(parent) !== "extensions") {
@@ -23,8 +21,6 @@ export function resolveBundledPluginReloadSource(rootDir: string): BundledPlugin
   const ownedPaths = built
     ? [path.join("dist", "extensions", id), path.join("dist-runtime", "extensions", id)]
     : [path.relative(hostRoot, rootDir)];
-  // Build metadata excludes chunks reachable from core/SDK entries. Shared plugin-only
-  // chunks may be captured independently; host-owned chunks must keep process identity.
   if (built) {
     const ownership = readRuntimeDependencyOwnership(hostRoot);
     if (!ownership) {
@@ -48,7 +44,6 @@ export function resolveBundledPluginReloadSource(rootDir: string): BundledPlugin
   };
 }
 
-/** Attach ownership facts when an opted-in development reload selected this bundled plugin. */
 export function withBundledPluginReloadSource<
   T extends {
     origin: string;
@@ -62,10 +57,6 @@ export function withBundledPluginReloadSource<
     : input;
 }
 
-/**
- * Canonical cache root for a captured plugin. Bundled reload captures from the host
- * root, so its plugin keeps its own root instead of aliasing the host's cache record.
- */
 export function pluginCacheRootFor(
   params: { rootDir: string; bundledReloadSource?: BundledPluginReloadSource },
   capturedSourceRoot: string,
@@ -73,7 +64,6 @@ export function pluginCacheRootFor(
   return params.bundledReloadSource ? params.rootDir : capturedSourceRoot;
 }
 
-/** Select source roots for a fresh capture or a recovered bundled generation. */
 export function bundledPluginCaptureInputs({
   rootDir,
   source,
@@ -96,7 +86,6 @@ export function bundledPluginCaptureInputs({
   return [root, entries];
 }
 
-/** Resolve host-relative imports to canonical modules, including during source recovery. */
 export function resolveBundledSharedModule(
   policy: BundledPluginReloadSource | undefined,
   sourceRoot: string,
@@ -125,7 +114,6 @@ export function resolveBundledSharedModule(
   return path.resolve(policy.hostRoot, relative);
 }
 
-/** Artifact resolver for imports that must keep the host's canonical module identity. */
 export function bundledSharedModuleResolver(
   policy: BundledPluginReloadSource | undefined,
   sourceRoot: string,

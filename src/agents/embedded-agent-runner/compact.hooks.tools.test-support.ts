@@ -134,7 +134,6 @@ export function registerCompactionPermissionTests({
           },
         },
         [],
-        // Deferred maintenance can compact after the participant's turn released its hold.
         source === "ended-turn recorder"
           ? () => {
               throw createOperatorAuthorityInactiveError("closure-released", "before-sources", 0);

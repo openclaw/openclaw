@@ -72,7 +72,6 @@ export const streamAzureOpenAIResponses: StreamFunction<
         Object.assign(headers, options.headers);
       }
       const { baseUrl, apiVersion } = resolveAzureConfig(requestModel, options);
-      // Both OpenAI clients support custom fetch, so sentinels stay opaque until guarded egress.
       const clientOptions = {
         apiKey,
         dangerouslyAllowBrowser: true,
@@ -149,8 +148,6 @@ function normalizeAzureBaseUrl(baseUrl: string): string {
 
   const normalizedPath = url.pathname.replace(/\/+$/, "");
 
-  // Ensure Azure hosts have /openai/v1 as base path so the AzureOpenAI SDK
-  // can append /deployments/<model>/... and ?api-version=v1 correctly.
   if (
     isTraditionalAzureOpenAIHost(url.hostname) &&
     (normalizedPath === "" || normalizedPath === "/" || normalizedPath === "/openai")

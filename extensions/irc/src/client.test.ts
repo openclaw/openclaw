@@ -105,7 +105,6 @@ async function connectAndCollectRegistration(
     ...params,
     onError: (error) => errors.push(error),
   });
-  // QUIT follows all registration writes on the same stream; wait for peer receipt.
   client.quit("test complete");
   await withTimeout(server.quitReceived, 1000, "IRC registration output");
   return { lines: server.lines, errors };
@@ -259,8 +258,6 @@ async function collectPrivmsgBodies(
 
 const LONE_SURROGATE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
 
-// The line recipients get: the server puts our `:nick!user@host ` in front, and 512 bytes bounds
-// that relayed line, so measure it with the longest user@host a server can give us.
 const RELAY_PREFIX = `:bot!${"u".repeat(11)}@${"h".repeat(63)} `;
 
 function maxRelayedLineBytes(bodies: string[], target = "#general"): number {
@@ -311,7 +308,6 @@ describe("irc client PRIVMSG chunking on the wire", () => {
     const connect = vi
       .spyOn(net, "connect")
       .mockImplementationOnce((...args) => socket.connect(...args));
-    // Node's named exports otherwise retain the original connection factory.
     syncBuiltinESMExports();
     onTestFinished(() => {
       connect.mockRestore();
@@ -322,7 +318,6 @@ describe("irc client PRIVMSG chunking on the wire", () => {
     const failure = new Error("socket write failed");
     const originalWrite = socket.write.bind(socket);
     let sends = 0;
-    // Socket.connect restores write, so install this fault after connection.
     const write = vi.spyOn(socket, "write").mockImplementation((...args) => {
       if (typeof args[0] === "string" && args[0].startsWith("PRIVMSG #general :")) {
         if (++sends === 2) {
@@ -579,7 +574,6 @@ describe("irc client TLS record error", () => {
     tls.setDefaultCACertificates(originalCertificates);
   });
 
-  // A TCP relay in front of a TLS IRC server; it forwards ciphertext and holds no TLS key.
   async function startTlsIrcServerBehindRelay() {
     const sockets = new Set<net.Socket>();
     const track = (socket: net.Socket) => {
@@ -626,7 +620,6 @@ describe("irc client TLS record error", () => {
     const client = await connectTestClient(relay, { tls: true, onError, onDisconnect });
     expect(client.isReady()).toBe(true);
 
-    // Well-formed application-data header whose body is not ciphertext under the session key.
     const clientSide = await relay.clientSide;
     clientSide.write(
       Buffer.concat([Buffer.from([0x17, 0x03, 0x03, 0x00, 0x20]), Buffer.alloc(32, "A")]),
