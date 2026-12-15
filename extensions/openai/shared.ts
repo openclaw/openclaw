@@ -60,10 +60,16 @@ const wrapOpenAIResponsesProviderStreamFn: NonNullable<
     ...args
   ) => (await loadStream())(...args);
   if (!(ctx.auth?.mode === "oauth" && ctx.auth.authFlow === TOKEN_SHARING_AUTH_FLOW)) {
-    wrapped.resolveRequestOutputTokens = (model, _options, limit) =>
-      model.api === "openai-chatgpt-responses" || isOpenAICodexBaseUrl(model.baseUrl)
-        ? undefined
-        : limit;
+    wrapped.resolveRequestOutputTokens = async (model, _options, limit) => {
+      if (model.api === "openai-chatgpt-responses" || isOpenAICodexBaseUrl(model.baseUrl)) {
+        return undefined;
+      }
+      if (!(await loadResponsesStream()).addsHostedSearch(ctx, model)) {
+        return limit;
+      }
+      const budget = limit && typeof limit === "object" ? limit : { maxTokens: limit };
+      return { ...budget, additionalInput: { tools: [{ type: "web_search" }] } };
+    };
   }
   return wrapped;
 };

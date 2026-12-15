@@ -122,7 +122,9 @@ it.each([
       expect(payload).toMatchObject({ tools: [], store: true });
     }
     if (!completion) {
-      expect(limit).toBe(controls.max_output_tokens);
+      const hosted = { tools: [{ type: "web_search" }] };
+      expect(payload).toMatchObject(hosted);
+      expect(limit).toEqual({ maxTokens: controls.max_output_tokens, additionalInput: hosted });
     }
     expect(payload).toMatchObject(controls);
   },

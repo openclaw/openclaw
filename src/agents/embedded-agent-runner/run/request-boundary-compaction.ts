@@ -35,6 +35,7 @@ import type { AgentSession } from "../../sessions/agent-session.js";
 import {
   SAFETY_MARGIN,
   createFreshLlmBoundaryTokenEstimator,
+  estimateJsonPayloadTokenPressure,
   type FixedRequestTokenPressure,
 } from "../../sessions/context-token-pressure.js";
 import {
@@ -177,10 +178,8 @@ export function createRequestBoundaryCompaction(params: {
       hasTools: Boolean(context.tools?.length),
     });
     assertActive();
-    const { maxTokens, contextWindow, omitsResponseFormat } =
-      limit !== null && typeof limit === "object"
-        ? limit
-        : { maxTokens: limit, contextWindow: undefined, omitsResponseFormat: false };
+    const { maxTokens, contextWindow, omitsResponseFormat, additionalInput } =
+      limit !== null && typeof limit === "object" ? limit : { maxTokens: limit };
     const window = Math.min(
       model.contextWindow ?? params.contextTokenBudget,
       contextWindow ?? Number.POSITIVE_INFINITY,
@@ -197,6 +196,11 @@ export function createRequestBoundaryCompaction(params: {
       context,
       previousRequest: requestAnchor,
     });
+    const additionalInputTokens =
+      outgoing.pressureSource === "transcript_estimate" && additionalInput !== undefined
+        ? Math.ceil(estimateJsonPayloadTokenPressure(additionalInput) * SAFETY_MARGIN)
+        : 0;
+    const inputTokens = outgoing.estimatedPromptTokens + additionalInputTokens;
     const priceTextReplay =
       !requestAnchor &&
       params.session.messages[0]?.role === "compactionSummary" &&
@@ -223,10 +227,10 @@ export function createRequestBoundaryCompaction(params: {
       ),
     );
     const conservativeInputTokens = Math.max(
-      outgoing.estimatedPromptTokens,
+      inputTokens,
       priceTextReplay
-        ? Math.ceil(outgoing.estimatedPromptTokens * SAFETY_MARGIN)
-        : maintenance.estimatedPromptTokens,
+        ? Math.ceil(inputTokens * SAFETY_MARGIN)
+        : maintenance.estimatedPromptTokens + additionalInputTokens,
     );
     const { agentId, sessionKey } = params.postCompaction ?? {};
     const idleKey =
@@ -288,8 +292,8 @@ export function createRequestBoundaryCompaction(params: {
           metrics: {
             messageCountOriginal: context.messages.length,
             messageCountBefore: context.messages.length,
-            tokenCountOriginal: outgoing.estimatedPromptTokens,
-            tokenCountBefore: outgoing.estimatedPromptTokens,
+            tokenCountOriginal: inputTokens,
+            tokenCountBefore: inputTokens,
           },
         });
       }
@@ -431,11 +435,13 @@ export function createRequestBoundaryCompaction(params: {
       !afterToolResult &&
       !requestAnchor &&
       bounded &&
-      outgoing.estimatedPromptTokens + reservation <= contextTokens &&
+      inputTokens + reservation <= contextTokens &&
       createFreshLlmBoundaryTokenEstimator({ ...context, fixedTokenPressure })({
         messages: [],
         prompt: "",
-      }) >= softTriggerTokens
+      }) +
+        additionalInputTokens >=
+        softTriggerTokens
     ) {
       return undefined;
     }
@@ -460,7 +466,7 @@ export function createRequestBoundaryCompaction(params: {
     ) {
       return undefined;
     }
-    const overWindow = outgoing.estimatedPromptTokens > window;
+    const overWindow = inputTokens > window;
     if (params.session.agent.state.pendingToolCalls.size > 0) {
       return undefined;
     }
@@ -498,7 +504,7 @@ export function createRequestBoundaryCompaction(params: {
         ? undefined
         : async (instructions, signal, onProgress) => {
             if (
-              outgoing.estimatedPromptTokens +
+              inputTokens +
                 Math.ceil(estimateStringTokenPressure(instructions) * SAFETY_MARGIN) +
                 maxOutputTokens >
               window

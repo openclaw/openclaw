@@ -69,7 +69,12 @@ type OutputOptions = Pick<SimpleStreamOptions, "maxTokens" | "reasoning" | "thin
 };
 type OutputLimit =
   | number
-  | { maxTokens: number | null | undefined; contextWindow: number; omitsResponseFormat?: boolean }
+  | {
+      maxTokens: number | null | undefined;
+      contextWindow?: number;
+      omitsResponseFormat?: boolean;
+      additionalInput?: unknown;
+    }
   | null
   | undefined;
 type OutputReservation = (
@@ -89,11 +94,14 @@ export function resolveWrappedOutputReservation(
   return async (model, options) => {
     const limit = await base(model, options);
     const resolved = await wrapper?.(model, options, limit);
-    if (limit && typeof limit === "object") {
+    if (limit && typeof limit === "object" && limit.contextWindow !== undefined) {
       if (resolved && typeof resolved === "object") {
         return {
           ...resolved,
-          contextWindow: Math.min(limit.contextWindow, resolved.contextWindow),
+          contextWindow: Math.min(
+            limit.contextWindow,
+            resolved.contextWindow ?? limit.contextWindow,
+          ),
         };
       }
       return { maxTokens: resolved, contextWindow: limit.contextWindow };

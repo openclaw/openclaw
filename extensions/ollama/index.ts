@@ -600,7 +600,7 @@ const createOllamaSharedProviderHooks = (api: OpenClawPluginApi) =>
       if (omitsResponseFormat) {
         return {
           maxTokens,
-          contextWindow: contextWindow ?? model.contextWindow,
+          contextWindow,
           omitsResponseFormat,
         };
       }
