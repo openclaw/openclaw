@@ -1,4 +1,4 @@
-import { createSignal, createStore, latest } from "solid-js";
+import { createSignal, createStore } from "solid-js";
 import type { ChatGoalDraftMode, HumanMention } from "../../../lib/chat/chat-types.ts";
 import type { ComposerTasks } from "../../../lib/chat/composer-tasks.runtime.ts";
 import { loadComposerTasksRuntime } from "../../../lib/chat/composer-tasks.ts";
@@ -20,7 +20,8 @@ function createChatComposerState(): ChatComposerState {
     goalExpandedId: null,
     queuedSubmit: null,
   });
-  const [pendingRecall, setPendingRecall] = createSignal<number | null>(null);
+  let pendingRecall: number | null = null;
+  const [recallChange, notifyRecallChange] = createSignal(0);
   const [tasks, setTasks] = createSignal<ComposerTasks | null>(null);
   let owner: ComposerTasks | undefined;
   const state: ChatComposerState = {
@@ -33,10 +34,14 @@ function createChatComposerState(): ChatComposerState {
     composerComposing: false,
     editRevision: 0,
     get pendingRecallRevision() {
-      return latest(pendingRecall);
+      recallChange();
+      return pendingRecall;
     },
     set pendingRecallRevision(value) {
-      setPendingRecall(value);
+      if (value !== pendingRecall) {
+        pendingRecall = value;
+        notifyRecallChange((revision) => revision + 1);
+      }
     },
     mentionMenu: createHumanMentionMenu(),
     emojiMenu: createComposerEmojiMenu(),
