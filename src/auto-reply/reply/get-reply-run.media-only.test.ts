@@ -1274,7 +1274,7 @@ describe("runPreparedReply media-only handling", () => {
     });
 
     expect(result).toEqual({
-      text: "I didn't receive any text in your message. Please resend or add a caption.",
+      text: "No message text was received. Please resend the message or add a caption.",
     });
     expect(vi.mocked(runReplyAgent)).not.toHaveBeenCalled();
   });

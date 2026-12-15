@@ -689,7 +689,7 @@ const AUTH_PROFILE_COOLDOWN_COPY = {
   auth_permanent: (provider: string) => `${provider} isn't accepting your saved login anymore.`,
   format: authProfileUnavailableCopy,
   rate_limit: (provider: string) =>
-    `${provider} is asking us to slow down. Please wait a moment before trying again.`,
+    `${provider} is limiting requests right now. Please wait a moment before trying again.`,
   overloaded: (provider: string) =>
     `${provider} is overloaded right now. Please wait a moment before trying again.`,
   billing: (provider: string) =>

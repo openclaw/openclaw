@@ -53,8 +53,9 @@ it.each([
   });
 
   assert(result.kind === "final");
-  expect(result.payload.text).toContain("kept this conversation mapped to the current session");
-  expect(result.payload.text).toContain("Switch to a model with a larger context window");
+  expect(result.payload.text).toBe(
+    "⚠️ Auto-compaction could not recover this turn. This conversation is still using the same session.\n\nSwitch to a model with a larger context window before sending another message.",
+  );
   expectRecordFields(requireRecord(getReplyPayloadMetadata(result.payload), "reply metadata"), {
     deliverDespiteSourceReplySuppression: true,
   });

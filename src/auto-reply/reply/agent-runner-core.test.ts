@@ -124,6 +124,29 @@ it("surfaces both model identities when a required fallback reply is missing", (
   expect(getReplyPayloadMetadata(payload ?? {})?.deliverDespiteSourceReplySuppression).toBe(true);
 });
 
+it("reports no usable reply without assuming the selected backend was unreachable", () => {
+  const payload = buildSilentFallbackFailurePayload({
+    fallbackTransition: transition,
+    fallbackFailureKnown: true,
+    fallbackAttempts: [
+      {
+        provider: "openai",
+        model: "primary-model",
+        error: "Provider reported overload",
+        reason: "overloaded",
+      },
+    ],
+    cfg: {},
+    completion: resolveReplyCompletion("required", "empty"),
+  });
+
+  expect(payload?.isError).toBe(true);
+  expect(payload?.text).toBe(
+    "⚠️ OpenClaw did not get a usable reply from the configured model backend openai/primary-model. Fallback used anthropic/fallback-model, but it produced no visible reply.",
+  );
+  expect(getReplyPayloadMetadata(payload ?? {})?.deliverDespiteSourceReplySuppression).toBe(true);
+});
+
 it("requires an active failed fallback", () => {
   expect(fallbackPayload(false)).toBeUndefined();
 });

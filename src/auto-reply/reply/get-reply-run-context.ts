@@ -415,7 +415,7 @@ export async function prepareReplyRunContext(params: RunPreparedReplyParams) {
       await typing.onReplyStart();
     }
     return finishReplyPreparation(typing, () => ({
-      text: "I didn't receive any text in your message. Please resend or add a caption.",
+      text: "No message text was received. Please resend the message or add a caption.",
     }));
   }
 

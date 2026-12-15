@@ -124,7 +124,7 @@ export function buildSilentFallbackFailurePayload(params: {
         ["timeout", "server_error", "overloaded", "tls_certificate"].includes(reason),
       )
     ) {
-      primary = `⚠️ I couldn't reach the configured model backend ${selected}. `;
+      primary = `⚠️ OpenClaw did not get a usable reply from the configured model backend ${selected}. `;
     } else if (
       selectedAttempts.every(({ reason }) => reason === "format" || reason === "empty_response")
     ) {

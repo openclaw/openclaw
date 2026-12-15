@@ -18,8 +18,12 @@ describe("failover user copy", () => {
   it("names the provider instead of showing its id", () => {
     const login = (provider: string) =>
       renderAuthProfileFailoverCopy({ reason: "rate_limit", provider, allInCooldown: true });
-    expect(login("claude-cli")).toMatch(/^Claude CLI is asking us to slow down/);
-    expect(login("workstation")).toMatch(/^workstation is asking us to slow down/);
+    expect(login("claude-cli")).toBe(
+      "Claude CLI is limiting requests right now. Please wait a moment before trying again.",
+    );
+    expect(login("workstation")).toBe(
+      "workstation is limiting requests right now. Please wait a moment before trying again.",
+    );
     expect(billingCopy({ provider: "openrouter", model: "kimi-k3", authMode: "oauth" })).toMatch(
       /^⚠️ OpenRouter \(kimi-k3\) returned a billing error/,
     );
