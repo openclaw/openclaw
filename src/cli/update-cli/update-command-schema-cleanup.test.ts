@@ -178,8 +178,8 @@ it("refuses a live node before package preparation and retains recovery", async 
   nodeRuntime.mockResolvedValue({ status: "running", pid: 5151 });
   const refuse = vi.fn();
   await expect(runUpdate(false, false, refuse)).resolves.toBeUndefined();
-  expect(refuse.mock.calls[0][0]).toBe("database-migration-owner-live");
-  expect(refuse.mock.calls[0][3]).toMatchObject([
+  expect(refuse.mock.calls[0]?.[0]).toBe("database-migration-owner-live");
+  expect(refuse.mock.calls[0]?.[3]).toMatchObject([
     { instruction: expect.stringMatching(/node stop.*update.*node start/u) },
   ]);
 });
@@ -203,7 +203,7 @@ it("preserves the original update options in retry guidance", async () => {
       json: true,
     }),
   ).resolves.toBeUndefined();
-  const instruction = refuse.mock.calls[0][3][0].instruction;
+  const instruction = refuse.mock.calls[0]?.[3][0].instruction;
   const expectedValueOptions =
     process.platform === "win32"
       ? "--channel 'beta' --tag '2026.12.15-beta.1' --sha 'abc123' --timeout '120' --drain-timeout '30'"
@@ -223,7 +223,7 @@ it("quotes retry values that need shell escaping", async () => {
       sha: "abc;rm",
     }),
   ).resolves.toBeUndefined();
-  const instruction = refuse.mock.calls[0][3][0].instruction;
+  const instruction = refuse.mock.calls[0]?.[3][0].instruction;
   expect(instruction).toContain("--tag 'openclaw@1.0.0 beta'");
   expect(instruction).toContain("--sha 'abc;rm'");
 });
