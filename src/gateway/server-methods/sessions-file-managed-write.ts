@@ -16,7 +16,7 @@ async function localVersion(root: string, path: string, assertCurrent?: () => vo
     file.stat.mode === undefined ||
     file.canonicalPath !== path
   ) {
-    return;
+    return undefined;
   }
   return { hash: sha256Hex(file.buffer), mode: gitFileMode(file.stat.mode) };
 }
@@ -33,7 +33,7 @@ export async function managedFileVersion(
 ) {
   const canonical = await localVersion(root, path, assertCurrent);
   if (!canonical || canonical.mode !== gitFileMode(guestMode)) {
-    return;
+    return undefined;
   }
   const hash = sha256Hex(JSON.stringify([ref, path, canonical.mode, canonical.hash, guestHash]));
   return { hash, canonical };

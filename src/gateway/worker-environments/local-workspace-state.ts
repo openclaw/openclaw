@@ -741,13 +741,13 @@ export function projectionOperations(
         selected.rejectedResult ||
         isLocalWorkspaceBaseRefreshRef(selected.pending_ref)
       ) {
-        return;
+        return undefined;
       }
       // SAFETY: Only the projection owner writes checkpoint metadata.
       const checkpoint = JSON.parse(selected.checkpoint_json) as LocalWorkspaceManifestCheckpoint;
-      if (checkpoint.fileConflicts) {
-        return { ref: selected.pending_ref, paths: checkpoint.fileConflicts };
-      }
+      return checkpoint.fileConflicts
+        ? { ref: selected.pending_ref, paths: checkpoint.fileConflicts }
+        : undefined;
     },
     reserveFileResolution: async (file: string, sha256: string, mode: number) => {
       const selected = current();

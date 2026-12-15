@@ -8,6 +8,7 @@ import { promisify } from "node:util";
 import { afterEach, describe, expect, it } from "vitest";
 import { createQaLiveLaneGateway } from "../../../../extensions/qa-lab/runtime-api.js";
 import { localWorkspaceProjectionPath } from "../../../../src/gateway/worker-environments/local-workspace-checkout.js";
+import { readLocalWorkspaceProjection } from "../../../../src/gateway/worker-environments/local-workspace-store.test-support.js";
 import { stopQaGatewayFixture } from "../../../helpers/qa-gateway-cleanup.js";
 import { useAutoCleanupTempDirTracker } from "../../../helpers/temp-dir.js";
 
@@ -142,10 +143,9 @@ describe("managed workspace conflict recovery product proof", () => {
         worktree: { id: string; path: string };
       };
       const stateDir = path.join(await fs.realpath(harness.gateway.tempRoot), "state");
-      const projectionDir = await localWorkspaceProjectionPath({
-        worktree: created.worktree,
-        env: { ...process.env, OPENCLAW_STATE_DIR: stateDir },
-      });
+      const env = { ...process.env, OPENCLAW_STATE_DIR: stateDir };
+      const projectionDir = await localWorkspaceProjectionPath({ worktree: created.worktree, env });
+      const projection = () => readLocalWorkspaceProjection(created.worktree.id, env);
       const canonicalFile = path.join(created.worktree.path, "preview.html");
       const guestFile = path.join(projectionDir, "preview.html");
 
@@ -175,10 +175,19 @@ describe("managed workspace conflict recovery product proof", () => {
       await fs.writeFile(guestFile, "guest draft\n");
       await fs.writeFile(canonicalFile, "administrator draft\n");
 
-      // The next turn checkpoints the divergence and preserves the conflict.
+      // agent.wait returns a public failure summary. The retained checkpoint
+      // identifies exactly which file blocked this turn.
       await expect(turn("Reply exactly CONFLICT.")).resolves.toMatchObject({
         status: "error",
-        error: expect.stringMatching(/conflict/i),
+        error: expect.stringMatching(/\S/u),
+      });
+      const pending = await projection();
+      expect(pending).toMatchObject({
+        pending_target: "canonical",
+        pending_ref: expect.any(String),
+      });
+      expect(JSON.parse(pending?.checkpoint_json ?? "null")).toMatchObject({
+        fileConflicts: ["preview.html"],
       });
       const sessionKey = created.key;
       const listing = await harness.gateway.call("sessions.files.list", { sessionKey, path: "" });
@@ -219,6 +228,12 @@ describe("managed workspace conflict recovery product proof", () => {
         { timeoutMs: 120_000 },
       );
       expect(saved).toMatchObject({ file: { path: "preview.html" } });
+
+      await expect(projection()).resolves.toMatchObject({
+        pending_ref: null,
+        pending_target: null,
+        checkpoint_json: null,
+      });
 
       // The original task continues through the running Gateway.
       await expect(turn("Reply exactly CONTINUED.")).resolves.toMatchObject({ status: "ok" });
