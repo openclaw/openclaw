@@ -747,7 +747,7 @@ final class NodeAppModel {
 
     private struct ForegroundGatewayRecovery {
         enum Step {
-            case probe(authority: UInt64, route: GatewayNodeSessionRoute?)
+            case probe(GatewayNodeSessionRoute?)
             case reconnect
         }
 
@@ -1714,7 +1714,6 @@ final class NodeAppModel {
               recovery.routeGeneration == self.gatewayRouteGeneration,
               recovery.connectGeneration == self.gatewayConnectGeneration
         else { return nil }
-        if case let .probe(authority, _) = recovery.step, authority != self.operatorAuthorityGeneration { return nil }
         return recovery.step
     }
 
@@ -1726,7 +1725,7 @@ final class NodeAppModel {
                 self.pendingForegroundRecovery = ForegroundGatewayRecovery(
                     routeGeneration: self.gatewayRouteGeneration,
                     connectGeneration: self.gatewayConnectGeneration,
-                    step: .probe(authority: self.operatorAuthorityGeneration, route: nil))
+                    step: .probe(nil))
             }
         }
         guard let step = self.currentForegroundRecovery else {
@@ -1742,40 +1741,38 @@ final class NodeAppModel {
                 self.foregroundGatewayResumeGeneration == generation && !self.isBackgrounded &&
                     !Task.isCancelled && self.currentForegroundRecovery != nil
             }
+            var healthyRoute: GatewayNodeSessionRoute?
             defer {
                 if self.foregroundGatewayResumeGeneration == generation {
+                    if let recovery = self.pendingForegroundRecovery, case .probe = recovery.step,
+                       recovery.routeGeneration == self.gatewayRouteGeneration, self.operatorConnected
+                    {
+                        self.startGatewayHealthMonitor(reusingHealthyProbeFor: healthyRoute)
+                    }
                     self.pendingForegroundRecovery = nil
                     self.foregroundGatewayResumeCheckTask = nil
                 }
             }
             guard isCurrent() else { return }
-            if case let .probe(authority, previousRoute) = step, self.operatorConnected {
-                let probeRoute = await self.operatorGateway.currentRoute()
+            if case let .probe(previousRoute) = step, self.operatorConnected {
+                let probeRoute = await self.operatorGateway.currentRoute() ?? previousRoute
                 guard isCurrent() else { return }
-                if let previousRoute, previousRoute != probeRoute {
-                    self.startGatewayHealthMonitor()
-                    return
-                }
-                self.pendingForegroundRecovery?.step = .probe(authority: authority, route: probeRoute)
+                if let previousRoute, previousRoute != probeRoute { return }
+                self.pendingForegroundRecovery?.step = .probe(probeRoute)
                 let response = try? await self.operatorGateway.request(
                     method: "health",
                     paramsJSON: nil,
                     timeoutSeconds: Self.foregroundResumeHealthTimeoutSeconds,
                     ifCurrentRoute: probeRoute)
-                guard isCurrent() else { return }
                 if let response {
-                    self.startGatewayHealthMonitor(
-                        reusingHealthyProbeFor: Self.gatewayHealthPayloadIsOK(response) ? probeRoute : nil)
+                    if Self.gatewayHealthPayloadIsOK(response) { healthyRoute = probeRoute }
                     return
                 }
-                if let probeRoute {
-                    let replacementRoute = await self.operatorGateway.currentRoute()
-                    guard isCurrent() else { return }
-                    if let replacementRoute, replacementRoute != probeRoute, self.operatorConnected {
-                        self.startGatewayHealthMonitor()
-                        return
-                    }
-                }
+            }
+            guard isCurrent() else { return }
+            if case let .probe(route) = self.currentForegroundRecovery {
+                let replacement = await self.operatorGateway.currentRoute()
+                guard isCurrent(), replacement == nil || replacement == route else { return }
             }
             await self.restartGatewaySessionsAfterForegroundStaleConnection()
         }
@@ -5526,6 +5523,7 @@ extension NodeAppModel {
         guard previous != current else { return }
         self.operatorAuthorityGeneration &+= 1
         if let current {
+            if case .probe = self.pendingForegroundRecovery?.step { self.pendingForegroundRecovery = nil }
             if let previousProfile = self.sidebarProfileID, previousProfile != current.profileID {
                 self.chatPresentation.viewModel?.resetSessionPullRequests(resubscribe: true)
             }
