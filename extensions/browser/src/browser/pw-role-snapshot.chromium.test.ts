@@ -395,6 +395,7 @@ describe.runIf(process.env.OPENCLAW_BROWSER_SNAPSHOT_E2E === "1")(
           <section aria-label="Account 123456"><p>Region content</p></section>
           <h2>Unrelated heading</h2>
           <input type="password" value="RiverSpruce">
+          <h2 aria-label="Store"><span role="group" aria-label="River"><strong>River details</strong></span><span role="group" aria-label="Spruce"><em>Spruce details</em></span></h2>
           <h2 aria-label="Store"><span role="group" aria-label="River"><strong>Details</strong></span><img alt="Spruce"></h2>
           <h2><span role="group" aria-label="River"><strong>Details</strong></span><img alt="Spruce"></h2>
           <h2 aria-label="Account"><strong>River</strong><span role="group" aria-label="Details"><em>Spruce</em></span></h2>

@@ -569,7 +569,7 @@ export class SnapshotLabelFragments {
           start += compactSnapshotPart(child.text, boundaries, start).length;
         }
       }
-      // Keep only the matched substring of each part for caption comparisons.
+      // Check the matched substring against both captions and rendered text in this label.
       const pieces = new SensitiveSnapshotValues(this.sensitive);
       const matched = new Set<number>();
       const compare = (parts: LabelFragment[], breaks?: Set<number>) => {
@@ -601,10 +601,7 @@ export class SnapshotLabelFragments {
         continue;
       }
       for (const fragment of fragments) {
-        if (
-          matched.has(fragment.first) ||
-          (fragment.children && pieces.redact(fragment.text) !== fragment.text)
-        ) {
+        if (matched.has(fragment.first) || pieces.redact(fragment.text) !== fragment.text) {
           fragment.mask();
         }
       }
