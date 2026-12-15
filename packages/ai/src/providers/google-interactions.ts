@@ -405,6 +405,7 @@ export const streamGoogleInteractions: StreamFunction<
         if (!currentBlock) {
           return;
         }
+        notifyLlmRequestActivity(options?.signal);
         if (currentBlock.type === "toolCall") {
           if (currentBlock.partialJson?.trim()) {
             currentBlock.arguments = parseTerminalToolCallArguments(currentBlock.partialJson);
@@ -451,6 +452,7 @@ export const streamGoogleInteractions: StreamFunction<
                 ...(latestThoughtSignature ? { thinkingSignature: latestThoughtSignature } : {}),
               };
         output.content.push(block);
+        notifyLlmRequestActivity(options?.signal);
         stream.push({
           type: type === "text" ? "text_start" : "thinking_start",
           contentIndex: currentBlockIndex,
@@ -503,6 +505,7 @@ export const streamGoogleInteractions: StreamFunction<
           partialJson: Object.keys(args).length > 0 ? JSON.stringify(args) : "",
         };
         output.content.push(toolCall);
+        notifyLlmRequestActivity(options?.signal);
         stream.push({
           type: "toolcall_start",
           contentIndex: currentBlockIndex,

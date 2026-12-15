@@ -10,6 +10,7 @@ import type {
   Model,
   ToolCall,
 } from "../types.js";
+import { onLlmRequestActivity, onLlmRequestProgress } from "../utils/llm-request-activity.js";
 import type { GoogleInteractionsRequestBody } from "./google-interactions-request.js";
 import { streamGoogleInteractions, streamSimpleGoogleInteractions } from "./google-interactions.js";
 import { makeProviderModel } from "./provider-model.test-support.js";
@@ -866,9 +867,18 @@ describe("google-interactions provider", () => {
           completedSse({ status: toolUse ? "requires_action" : "completed" }) +
           "data: [DONE]\n\n",
       );
+      const { signal } = new AbortController();
+      const activity = vi.fn();
+      const progress = vi.fn();
+      const stopActivity = onLlmRequestActivity(signal, activity);
+      const stopProgress = onLlmRequestProgress(signal, progress);
       const result = await streamGoogleInteractions(makeInteractionsModel(), basicContext, {
         apiKey: "test-key",
+        signal,
       }).result();
+      stopActivity();
+      stopProgress();
+      expect(activity).toHaveBeenCalledTimes(content.length * 2 + progress.mock.calls.length);
       expect(result.content).toEqual(content);
       expect(result.stopReason).toBe(toolUse ? "toolUse" : "stop");
       const toolCall = result.content.find((block): block is ToolCall => block.type === "toolCall");
