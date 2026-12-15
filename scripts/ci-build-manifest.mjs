@@ -510,8 +510,11 @@ const includeReleaseOnlyUiTests =
     compatibilityTarget ||
     changedPaths === null);
 const compactUiE2e = supportsUiE2eProjects && !includeReleaseOnlyUiTests;
+// Full main coverage needs ten Control UI shards to stay below the step deadline.
 let uiE2eJobCount = compactUiE2e
-  ? 10
+  ? mainValidation
+    ? 11
+    : 10
   : supportsUiE2eProjects
     ? 13
     : usesHostedRunnerProfile

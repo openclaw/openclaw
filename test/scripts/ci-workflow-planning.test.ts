@@ -2688,6 +2688,14 @@ describe("ci workflow guards", () => {
       scopeEnv: projectEnv("schedule", null),
     });
     expect(scheduled.status, scheduled.output).toBe(0);
+    const scheduledControlShards = readJsonOutput(
+      scheduled.outputs,
+      "ui_e2e_matrix",
+    ).include.filter((row: { task: string }) => row.task === "control-ui");
+    expect(scheduledControlShards).toHaveLength(10);
+    expect(
+      scheduledControlShards.map((row: { vitest_shard_count: number }) => row.vitest_shard_count),
+    ).toEqual(Array(10).fill(10));
     for (const changedPaths of [null, [], ["docs/help/fixture.md"]]) {
       const qualified = runCiManifestFixture({
         ...fixture,
