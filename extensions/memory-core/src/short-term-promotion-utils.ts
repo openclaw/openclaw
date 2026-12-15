@@ -436,31 +436,12 @@ export function isPromotionOriginBlocked(candidate: {
   return originClass === "untrusted" || originClass === "system";
 }
 
-// Retention must keep the entries that carry real recall evidence. Under
-// store overflow the old rule evicted the oldest rows, and the nightly
-// ingestion stamps its staged rows with the sweep time, so the rows that had
-// collected interactive recalls were evicted first and the promotion phase
-// had nothing left to rank (openclaw/openclaw#150635).
-//
-// The protected rule deliberately does not mirror the promotion ranker's count
-// thresholds (minRecallCount / minUniqueQueries) or its score threshold
-// (minScore). Those are promotion-time selection criteria, and applying them
-// to retention would evict exactly the rows that have not accumulated enough
-// evidence to be promoted yet - the decay this policy exists to stop.
-// Upstream reports a maximum recall count of 2 per entry
-// (openclaw/openclaw#150635), so mirroring the count thresholds would protect
-// no row at all in the field.
-//
-// Age stays the ranker's rule alone (phases.deep.maxAgeDays): retention has no
-// age window of its own. A new recall refreshes lastRecalledAt, so a protected
-// row past the window can become promotable again with its evidence intact.
-// The cap below bounds what protection can hold.
-
-// A protected row is only worth a slot while the promotion phase can still act
-// on it, and the deep phase promotes a small number of candidates per night.
-// Reserving a quarter of the window for recall-evidenced rows keeps that queue
-// safe while guaranteeing the rest of the store keeps turning over for fresh
-// staging admission (openclaw/openclaw#150635).
+// Nightly staging stamps its rows with the sweep time, so recency-only
+// overflow evicted the rows that carried interactive recall evidence before the
+// deep phase could rank them (openclaw/openclaw#150635). A bounded set of
+// evidence rows is therefore kept, and it may only displace rows that carry no
+// interactive evidence: every evidence row the recency order keeps is still
+// kept. Promotion gates (counts, score, age) stay with the deep ranker.
 const MAX_PROTECTED_RECALL_ENTRIES = Math.floor(SHORT_TERM_RECALL_MAX_ENTRIES / 4);
 
 // Only an interactive recall records userQueryHashes, and a nightly staging row
@@ -470,10 +451,7 @@ function hasInteractiveRecallEvidence(entry: ShortTermRecallEntry): boolean {
   return entry.recallCount > 0 && (entry.userQueryHashes?.length ?? 0) > 0;
 }
 
-// The ranker never promotes already promoted rows, blocked origins,
-// contaminated snippets or rows outside the short-term corpus, so protecting
-// them would let dead rows hold slots that fresh staging needs
-// (openclaw/openclaw#150635).
+// The ranker never promotes these rows, so they get no protected slot.
 function isProtectionEligible(entry: ShortTermRecallEntry): boolean {
   if (entry.promotedAt) {
     return false;
@@ -492,11 +470,8 @@ function isProtectionEligible(entry: ShortTermRecallEntry): boolean {
   });
 }
 
-// Stronger recall evidence wins a protected slot: more recalls first, then
-// more distinct interactive queries, then higher average relevance, then the
-// more recently recalled row. The nightly sweep refreshes lastRecalledAt on
-// rows that were never searched, so recency alone would hand the protected
-// slots to the rows the sweep just staged.
+// Stronger recall evidence wins a protected slot: more recalls, then more
+// distinct interactive queries, then higher average relevance, then recency.
 function compareRecallEvidenceStrength(a: ShortTermRecallEntry, b: ShortTermRecallEntry): number {
   const recallDiff = b.recallCount - a.recallCount;
   if (recallDiff !== 0) {
@@ -525,27 +500,16 @@ function averageRecallRelevance(entry: ShortTermRecallEntry): number {
   return clampScore(entry.totalScore / signals);
 }
 
-// Protection is resolved once per retention pass: the eligibility rules are
-// not free, and the comparator must not redo them for every comparison. The
-// cap keeps the protected set bounded so staging rows always have room in the
-// window.
-function selectProtectedRecallKeys(entries: Array<[string, ShortTermRecallEntry]>): Set<string> {
-  const eligible = entries.filter(([, entry]) => isProtectionEligible(entry));
-  const protectedRows = eligible
+function selectProtectedRecallEntries(
+  entries: Array<[string, ShortTermRecallEntry]>,
+): Array<[string, ShortTermRecallEntry]> {
+  return entries
+    .filter(([, entry]) => isProtectionEligible(entry))
     .toSorted(([, a], [, b]) => compareRecallEvidenceStrength(a, b))
     .slice(0, MAX_PROTECTED_RECALL_ENTRIES);
-  return new Set(protectedRows.map(([, entry]) => entry.key));
 }
 
-function compareShortTermRecallRetention(
-  a: ShortTermRecallEntry,
-  b: ShortTermRecallEntry,
-  protectedKeys: ReadonlySet<string>,
-): number {
-  const protectionDiff = Number(protectedKeys.has(b.key)) - Number(protectedKeys.has(a.key));
-  if (protectionDiff !== 0) {
-    return protectionDiff;
-  }
+function compareShortTermRecallRetention(a: ShortTermRecallEntry, b: ShortTermRecallEntry): number {
   const lastDiff = compareStoreTimestampDesc(a.lastRecalledAt, b.lastRecalledAt);
   if (lastDiff !== 0) {
     return lastDiff;
@@ -574,10 +538,25 @@ export function enforceShortTermRecallStoreRetention(store: ShortTermRecallStore
   if (entries.length <= SHORT_TERM_RECALL_MAX_ENTRIES) {
     return 0;
   }
-  const protectedKeys = selectProtectedRecallKeys(entries);
   const retained = entries
-    .toSorted(([, a], [, b]) => compareShortTermRecallRetention(a, b, protectedKeys))
+    .toSorted(([, a], [, b]) => compareShortTermRecallRetention(a, b))
     .slice(0, SHORT_TERM_RECALL_MAX_ENTRIES);
+  const retainedKeys = new Set(retained.map(([key]) => key));
+  const missing = selectProtectedRecallEntries(entries).filter(([key]) => !retainedKeys.has(key));
+  // A protected row that the recency order dropped takes the slot of the oldest
+  // retained row without interactive evidence. Rows with evidence are never
+  // displaced, so a fresh qualifying row is not traded for an older or
+  // unpromotable one.
+  const slots = retained
+    .flatMap(([, entry], index) => (hasInteractiveRecallEvidence(entry) ? [] : [index]))
+    .toReversed();
+  for (const slot of slots) {
+    const row = missing.shift();
+    if (!row) {
+      break;
+    }
+    retained[slot] = row;
+  }
   store.entries = Object.fromEntries(retained.toSorted(([a], [b]) => a.localeCompare(b)));
   return entries.length - retained.length;
 }
