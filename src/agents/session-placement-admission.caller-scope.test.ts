@@ -5,7 +5,10 @@ import {
   runWithOwnedSessionTranscriptWrite,
   withOwnedSessionTranscriptWrites,
 } from "../config/sessions/transcript-write-context.js";
-import { createRemoteExecTunnel } from "../gateway/worker-environments/worker-turn-launcher-flow.test-support.js";
+import {
+  createRemoteExecTunnel,
+  currentTurnClaim,
+} from "../gateway/worker-environments/worker-turn-launcher-flow.test-support.js";
 import {
   cleanupWorkerTurnLauncherTest,
   createWorkerSessionTurnPlacementProvider,
@@ -144,7 +147,7 @@ describe("independent placement caller scope", () => {
       const reachedWorkerExecution = new Error("test worker execution reached");
       const input = turn(scenario === "reused run id" ? "parent-run" : "child-worker-run");
       const runLocal = vi.fn(async () => {
-        expect(placements.get(SESSION_ID)?.turnClaim).toMatchObject({
+        expect(currentTurnClaim()).toMatchObject({
           runId: input.runId,
           sessionId: SESSION_ID,
         });
