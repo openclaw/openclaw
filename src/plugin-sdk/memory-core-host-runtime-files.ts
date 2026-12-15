@@ -1,6 +1,3 @@
-/**
- * Public SDK subpath for memory host runtime file path helpers.
- */
 export {
   readAgentMemoryFile,
   resolveMemoryBackendConfig,

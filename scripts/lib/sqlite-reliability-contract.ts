@@ -86,8 +86,6 @@ export type ReliabilityReport = Awaited<ReturnType<typeof runReliabilityStress>>
 
 export const PROFILES: Record<ProfileId, ProfileConfig> = {
   smoke: {
-    // One snapshot before the forced writer crash and one after restart prove
-    // both distinct smoke paths; larger profiles retain repeated stress loops.
     iterations: 2,
     maxWalBytes: 64 * 1024 * 1024,
     payloadBytes: 512,

@@ -1,16 +1,3 @@
-/**
- * Active transcript read owners over synthetic SQLite state, without Gateway transport.
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/transcript-active-read-measure.ts
- *   --iterations 2000 --mode timing [--request recent|tail|accounting]
- * Repeat separately with --mode allocation; counterbalance base/candidate launch order.
- * --baseline-dir <absolute-overlay> substitutes saved source files under src/config/sessions/
- * through worker-retained-heap-preload.ts, without a second checkout or dependency install.
- * The fixture has 512 linked events (tool calls/results, usage and compaction markers),
- * mixed identity/compressed bodies, 64-event pages and the bounded 512-event accounting tail. Setup, checks and warmup
- * are unmeasured. Acceptance: identical reply digests, lower bytes/op, no material CPU rise.
- * Allocation sampling includes collected objects. Its CPU/GC timing is context only;
- * use the separate untraced timing pass for CPU and GC comparisons.
- */
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";

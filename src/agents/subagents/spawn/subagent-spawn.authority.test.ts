@@ -1,5 +1,5 @@
 import "./subagent-spawn-model.mocks.shared.js";
-// Preserve module setup before modules that consume it.
+
 // oxfmt-ignore
 import { installSpawnAuthorityFixture, waitForSubagentCleanupCompleted, observeSubagentRun } from "./subagent-spawn.authority.test-support.js";
 import { describe, expect, it, vi } from "vitest";
@@ -209,7 +209,6 @@ describe("pending spawn invocation authority", () => {
         cleanup = waitForSubagentCleanupCompleted(registeredB).then(() => {
           ready = true;
         });
-        // Imports can be idle while completion still has not scheduled its cleanup tails.
         await vi.dynamicImportSettled();
         expect(ready, "task success is not cleanup readiness").toBe(false);
       } finally {
@@ -231,7 +230,6 @@ describe("pending spawn invocation authority", () => {
         Array.from(subagentRuns.values()).some((entry) => entry.controllerSessionKey === key("b")),
       ).toBe(false);
       const entered = createDeferred();
-      // Hold the real admission drain until the late descendant is registered.
       const slow = await beginSessionEffect({
         scope: storePath,
         identities: [key(slowId), `${slowId}-session`],
@@ -257,7 +255,6 @@ describe("pending spawn invocation authority", () => {
         });
       };
       try {
-        // The sibling drain and B's delivery bookkeeping publish independently.
         await awaitGateBeforeSettlement(
           entered.promise,
           cancellation,
@@ -357,7 +354,6 @@ describe("pending spawn invocation authority", () => {
     );
     try {
       await pending;
-      // The source can finish its handoff even when the outer native wrapper is aborted.
       const accepted = await forwarded;
       expect(accepted).toMatchObject({ details: { status: "accepted" } });
       expect(registrationAbortRequested).toBe(true);
@@ -371,7 +367,6 @@ describe("pending spawn invocation authority", () => {
         runIds: [parentRunId],
       });
       expect(getAdmittedRunDelegatedAuthority(admitted)).toBeUndefined();
-      // Capacity is released by Gateway-owned work, outside the completed parent's caller.
       inGateway(context, () => releaseSwarmRun("handoff-blocker"));
       expect(dispatch).not.toHaveBeenCalled();
       expect(resolveSubagentSessionStatus(subagentRuns.get(runId))).toBe("killed");

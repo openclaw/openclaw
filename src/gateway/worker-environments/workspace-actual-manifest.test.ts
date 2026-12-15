@@ -19,8 +19,6 @@ import { MAX_WORKSPACE_INVENTORY_TOTAL_BYTES } from "./workspace-inventory-limit
 import { sha256, workspaceFile } from "./workspace-manifest-fixtures.test-support.js";
 import { writeWorkspaceFiles } from "./workspace-sync-scripts.test-support.js";
 
-// These fault injections exercise asynchronous Gateway I/O. Real worker metadata
-// batching and cancellation are covered by workspace-manifest-worker.test.ts.
 vi.mock("node:worker_threads", async (importOriginal) => ({
   ...(await importOriginal<typeof import("node:worker_threads")>()),
   isMainThread: true,
@@ -297,7 +295,6 @@ it.each(metadataFailures)("settles metadata after %s", async (failure) => {
     expect(settled()).toBe(false);
     expect(started).toBe(4);
     if (metadataError) {
-      // Let the rejected operation reach the scan owner before the later cancellation.
       await setImmediate();
       controller.abort(abortError);
     }
@@ -439,7 +436,6 @@ it("opens only changed file content while retaining fresh edits and deletions", 
   const changed = path.join(root, files[1]!);
   const before = await fs.stat(changed);
   await fs.writeFile(changed, "edited");
-  // Size and mtime alone cannot identify a file's contents.
   await fs.utimes(changed, before.atime, before.mtime);
   await fs.unlink(path.join(root, files[2]!));
   const next = await read();

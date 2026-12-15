@@ -1,4 +1,3 @@
-// Preserve the single-plugin CLI used by older registry harnesses.
 import { buildAndPackPlugin } from "./plugin-npm-build-and-pack-core.mts";
 
 try {

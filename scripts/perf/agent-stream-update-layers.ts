@@ -1,4 +1,3 @@
-/** Real iterator installers for agent-stream-update-measure.ts --layer. */
 import assert from "node:assert/strict";
 import { createHook } from "node:async_hooks";
 import { createHash } from "node:crypto";
@@ -241,8 +240,6 @@ async function installers(verify: boolean): Promise<Record<string, Layer>> {
         output: [{ from: "never-matches", to: "replacement" }],
       })(model, context),
     idle: (count) => streamWithIdleTimeout(() => assistant(count), 60_000)(model, context),
-    // These three private owners are exercised together through their public
-    // transport entry point; its slope includes SDK SSE parsing and body reads.
     "responses-sse": async (count) => {
       const data = `data: ${JSON.stringify(rawEvent)}\n\n`.repeat(count);
       const client = new OpenAI({
@@ -275,8 +272,6 @@ async function consume(layer: Layer, events: number, record?: ReturnType<typeof 
     count++;
     record?.update(JSON.stringify(event));
   }
-  // Join diagnostic result observation before the next measured request. Its
-  // setup/settlement is constant and disappears from the promise-count slope.
   if (stream.result) {
     const result = await stream.result();
     record?.update(JSON.stringify(result));

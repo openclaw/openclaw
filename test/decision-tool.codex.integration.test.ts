@@ -20,8 +20,6 @@ it("preserves the numeric Decision version in the Codex schema and argument pars
   });
 
   expect(bridge.telemetry.quarantinedTools).toEqual([]);
-  // Codex's JSON Schema sanitizer defaults an untyped const/enum to string.
-  // Keep the numeric type explicit in the actual model-facing declaration.
   expect(bridge.specs).toEqual([
     expect.objectContaining({
       type: "function",

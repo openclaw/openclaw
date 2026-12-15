@@ -392,18 +392,11 @@ suite.define(() => {
       .poll(async () => (await gateway.getRequests("sessions.list")).length)
       .toBeGreaterThan(sessionsListCount);
     await effortSelect.click();
-    await expect
-      .poll(() => thinkingSlider.getAttribute("data-chat-thinking-values"))
-      .toContain("ultra");
+    const ultra = main.locator('[data-chat-thinking-option="ultra"]');
+    await expect.poll(() => ultra.isEnabled()).toBe(true);
     await expect.poll(() => thinkingSlider.isEnabled()).toBe(true);
 
-    await thinkingSlider.evaluate((input) => {
-      const slider = input as HTMLInputElement;
-      const values = (slider.dataset.chatThinkingValues ?? "").split(",");
-      slider.value = String(values.indexOf("ultra"));
-      slider.dispatchEvent(new Event("input", { bubbles: true }));
-      slider.dispatchEvent(new Event("change", { bubbles: true }));
-    });
+    await ultra.click();
     await expectPatch(gateway, { key: sessionKey, thinkingLevel: "ultra" }, 1);
     await expect.poll(() => page.getByText(/not supported for/u).count()).toBe(0);
   });
@@ -477,7 +470,6 @@ suite.define(() => {
       expect(await effort.getAttribute("aria-disabled")).toBe("true");
       await gateway.resolveDeferred("sessions.patch");
       await expect.poll(() => effort.getAttribute("aria-disabled")).toBe("false");
-      // Execution metadata belongs to the existing run, not the preference selector.
       const saved = await gateway.getSessionRow(key);
       await gateway.emitGatewayEvent("sessions.changed", {
         sessionKey: key,
@@ -495,7 +487,6 @@ suite.define(() => {
       });
       await effort.click();
       const slider = main.locator("[data-chat-thinking-slider]");
-      // The mounted slider is enabled before the popup can receive keyboard focus.
       await expect.poll(() => slider.isVisible()).toBe(true);
       await expect.poll(() => slider.isEnabled()).toBe(true);
       const speed = main.locator("[data-chat-speed-option=on]");

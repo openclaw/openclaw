@@ -8,7 +8,6 @@ import { readLatestSessionUsageFromTranscriptFileAsync } from "./session-utils.f
 
 export { readRecentSessionUsageFromTranscriptAsync } from "./session-transcript-readers.js";
 
-/** Reads aggregate usage from a full transcript asynchronously through the reader seam. */
 export async function readLatestSessionUsageFromTranscriptAsync(
   scope: SessionTranscriptReadScope,
 ): Promise<SessionTranscriptUsageSnapshot | null> {

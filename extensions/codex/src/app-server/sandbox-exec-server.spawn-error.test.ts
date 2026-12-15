@@ -13,7 +13,6 @@ vi.mock("node:child_process", async (importOriginal) => {
       if (args[0] !== "codex-spawn-resource-fault") {
         return actual.spawn(...args);
       }
-      // Node 24/26 returns before assigning any stdio fields on EMFILE/ENFILE.
       const child = new EventEmitter();
       const error = Object.assign(new Error(`spawn ${args[0]} EMFILE`), { code: "EMFILE" });
       child.once("error", (emitted: Error) => spawnFault.errors.push(emitted));

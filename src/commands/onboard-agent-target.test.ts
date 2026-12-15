@@ -1,4 +1,3 @@
-// Onboarding target tests keep workspace, auth directory, and sessions on one agent owner.
 import fs from "node:fs/promises";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";

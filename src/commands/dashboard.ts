@@ -57,8 +57,6 @@ function activeProbePortStatus(status: DaemonStatus): DaemonStatus["port"] {
 }
 
 function gatewayIsReady(status: DaemonStatus): boolean {
-  // A busy port alone is not enough: pair it with probe evidence so another
-  // local service on the same port cannot satisfy gateway readiness.
   return (
     status.rpc?.ok === true ||
     (activeProbePortStatus(status)?.status === "busy" &&
@@ -251,7 +249,6 @@ export async function dashboardCommand(
         runtime,
         {
           ok: true,
-          // Plain --json retains the shared-auth contract used by desktop Quick Chat.
           url: options.browserOnly ? target.links.httpUrl : target.dashboardUrl,
           httpUrl: target.links.httpUrl,
           wsUrl: target.links.wsUrl,
@@ -299,8 +296,6 @@ export async function dashboardCommand(
   const target = readiness.recovered ? await resolveDashboardTarget() : initialTarget;
   const recoveryChangedProbe = target.probeUrl !== initialTarget.probeUrl;
   if (readiness.recovered && recoveryChangedProbe) {
-    // Recovery may install or start against a changed config. Prove the final
-    // endpoint without triggering a second lifecycle action before URL delivery.
     const finalReadiness = await ensureDashboardTargetReady({
       target,
       runtime,
@@ -364,10 +359,6 @@ export async function dashboardCommand(
       runtime.log(browser.notice);
     }
     if (browserSupport.ok && browser.canOpen) {
-      // The handoff URL carries the one-time pairing credential in its
-      // fragment. Open it through a private file handoff so the credential
-      // never appears in a browser-opener process argument, where another
-      // OS user could read it from /proc on default procfs hosts.
       opened = browser.openOptions
         ? await openUrlPrivately(browserUrl, browser.openOptions)
         : await openUrlPrivately(browserUrl);

@@ -12,7 +12,6 @@ export type SessionMutationOperations = Pick<
 
 let runtime: SessionMutationOperations | undefined;
 
-/** Replay and settlement share this optional runtime; admission never waits for it. */
 export function registerSessionMutationOperations(value: SessionMutationOperations): void {
   runtime = value;
 }

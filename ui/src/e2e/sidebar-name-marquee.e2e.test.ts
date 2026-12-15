@@ -35,7 +35,6 @@ async function openAccount(page: Page, name: string) {
   });
   await page.goto(`${suite.server.baseUrl}chat`);
   const sidebar = page.locator("openclaw-app-sidebar");
-  // The rail account control keeps its full name accessible without widening the rail.
   const account = sidebar.locator(".sidebar-identity-card");
   await expect.poll(() => account.getAttribute("aria-label")).toContain(name);
   await expect.poll(() => sidebar.locator(".sidebar-identity-card__name").textContent()).toBe(name);

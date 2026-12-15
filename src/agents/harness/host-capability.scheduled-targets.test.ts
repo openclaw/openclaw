@@ -14,7 +14,6 @@ vi.mock("../tools/in-process-gateway.js", async (importOriginal) => ({
   callInProcessGatewayTool: (method: string, params: Record<string, unknown>) =>
     mocks.gatewayCalls(method, params),
 }));
-// Stands in for the cron admission owner, which binds a child run's targets to its admitted run.
 vi.mock("../../cron/execution-context-registry.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../cron/execution-context-registry.js")>()),
   readScheduledToolTargets: (owner?: { operationalRunInstance?: object }) =>
@@ -53,7 +52,6 @@ async function readBoardThroughHost(targets?: {
   if (targets) {
     mocks.targets.set(host.admittedRunContext.operationalRunInstance, targets);
   }
-  // Codex builds every dynamic tool through this host capability (createCodexHostToolSurface).
   const tools =
     (await host.hostCapabilities.createToolSurfaceAsync?.({
       sessionKey: RUN_KEY,

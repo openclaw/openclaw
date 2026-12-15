@@ -70,7 +70,7 @@ it("retained authority assertions release settled V8 attempt continuations", asy
   );
 });
 
-it.each(["matching attempt", "different tools", "different model", "revoked source"] as const)(
+it.each(["matching attempt", "different tools", "revoked source"] as const)(
   "prepares a continuation against the published maintenance authority: %s",
   async (change) => {
     await admitted(async ({ admittedRunContext, close }) => {
@@ -103,21 +103,10 @@ it.each(["matching attempt", "different tools", "different model", "revoked sour
                 caller: { ...caller, toolsAllow: change === "different tools" ? undefined : [] },
                 config: attempt.config,
                 executionSelection: joinObservation.executionSelection,
-                selectedRoute: {
-                  provider: attempt.provider,
-                  model: change === "different model" ? "other-model" : attempt.modelId,
-                },
-                fallbackAvailability: { kind: "none_configured", source: "inherited" },
               },
             });
-            if (change === "different tools" || change === "different model") {
-              expect(join).toMatchObject({
-                kind: "deferred",
-                reason:
-                  change === "different model"
-                    ? "model-fallback-changed"
-                    : "tool_authority_mismatch",
-              });
+            if (change === "different tools") {
+              expect(join).toMatchObject({ kind: "deferred", reason: "tool_authority_mismatch" });
               expect(queue).not.toHaveBeenCalled();
               return;
             }

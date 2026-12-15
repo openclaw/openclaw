@@ -1,13 +1,3 @@
-/**
- * Actual quiescence owner with synthetic indexed registry/custody/engine boundaries.
- *
- * bun scripts/perf/local-workspace-quiescence-measure.ts --freeze <new-dir> --revision <base>
- * bun scripts/perf/local-workspace-quiescence-measure.ts --freeze <new-dir>
- * bun scripts/perf/local-workspace-quiescence-measure.ts --source <snapshot> --output <new-dir>
- * Add --allocation for a separate main-isolate sampling pass; never pool its timings.
- * Logical engine waits prove freeze placement without sleeping; hrtime/CPU measure
- * actual owner and log formatting work. This does not benchmark engine or DB throughput.
- */
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";

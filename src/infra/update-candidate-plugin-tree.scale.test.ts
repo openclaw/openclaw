@@ -40,8 +40,6 @@ it.each(["copy", "retain"] as const)(
         );
       }
     }
-    // The discovered package is omitted from the initial roots. A later discovery
-    // wave must invalidate coverage, while prefix siblings stay independently owned.
     const plan = await prepareUpdateCandidatePluginTrees({
       roots: new Map(owners.map((owner) => [owner, project(owner)])),
       project,

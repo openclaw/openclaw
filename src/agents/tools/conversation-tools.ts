@@ -1,6 +1,5 @@
 import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
 import { Type } from "typebox";
-// Keep Gateway wire schemas as the single owner so Code Mode never advertises a divergent shape.
 import {
   ConversationListResultSchema,
   ConversationSendResultSchema,
@@ -175,13 +174,10 @@ export function createHostedConversationTools(
       outputSchema: ConversationTurnResultSchema,
       execute: conversationMessageExecutor("turn", conversationOptions),
     },
-    // Keep the in-process caller so materialized agent roots retain their creation stamp.
     createSessionsSendTool({
       ...options,
       requesterTurnRunId: options?.runId,
       agentId: sessionAgentId,
-      // Match sessions_spawn: spawned children record the durable run
-      // session as spawnedBy, so the parent check must use the same key.
       agentSessionKey: options?.runSessionKey ?? options?.agentSessionKey,
       agentSessionId: options?.sessionId,
       requesterOrigin: {

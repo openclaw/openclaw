@@ -61,7 +61,6 @@ import { resolveControlUiReconnectResumeParams } from "./chat-server-timing.js";
 import { isSyntheticGatewayCaller } from "./gateway-personal-caller.js";
 import type { GatewayRequestHandlerOptions } from "./types.js";
 
-// TypeBox validates these string enums narrowly but infers them as string.
 type ChatSendRequestParams = Omit<
   Static<typeof ChatSendParamsSchema>,
   "queueMode" | "systemInputProvenance"
@@ -102,24 +101,20 @@ export type NormalizedChatSendRequest = {
   systemInputProvenance?: InputProvenance;
   systemProvenanceReceipt?: string;
   suppressCommandInterpretation: boolean;
-  /** True when p.widgetPrompt claimed agent-authored widget provenance. */
   widgetPrompt?: true;
   toolBindings?: Readonly<Record<string, unknown>>;
   stopCommand: boolean;
   turnKind: "btw" | "main";
   normalizedAttachments: ChatAttachment[];
   rawMessage: string;
-  /** Submitted annotation identity is immutable even when profile aliases later merge. */
   requestIdentity?: string;
   mentions?: HumanMention[];
-  /** Selected people are the recipients; the agent records the message without a turn. */
   humanAddressed?: true;
   appContext?: ChatAppContextAttachment[];
   workContext?: AttachedChatWorkContext;
   reconnectResumeRequested: boolean;
 };
 
-/** Talk settings are machine preferences, not user commands for a particular model. */
 function shouldNormalizeTalkThinking(
   request: Pick<NormalizedChatSendRequest, "p" | "systemInputProvenance">,
 ): boolean {
@@ -134,7 +129,6 @@ type NormalizeChatSendRequestResult =
   | { ok: true; value: NormalizedChatSendRequest }
   | { ok: false; error: string; reason?: string };
 
-/** Attach host-admitted participation after wire normalization, before session preparation. */
 export function applyChatSendParticipation(
   request: NormalizedChatSendRequest,
 ): NormalizeChatSendRequestResult {
@@ -168,7 +162,6 @@ export function applyChatSendParticipation(
   return { ok: true, value: request };
 }
 
-/** Validate and normalize the wire request before session or lifecycle work begins. */
 export function normalizeChatSendRequest(params: {
   params: Record<string, unknown>;
   client: GatewayRequestHandlerOptions["client"];
@@ -226,11 +219,6 @@ export function normalizeChatSendRequest(params: {
     return reject("Provider continuation no longer matches the reviewed input.");
   }
   const suppressCommandInterpretation = p.suppressCommandInterpretation === true;
-  // Agent-authored widget prompts are conversational text with the operator's
-  // click as their only human gesture; they can never become commands or
-  // directives, whatever the client-side filter allowed through. The claim is
-  // one-way: it only removes command privilege, so any authenticated client
-  // may set it and no scope gate is needed.
   const widgetPromptSuppression = p.widgetPrompt === true;
   const explicitOriginResult = normalizeExplicitChatSendOrigin({
     originatingChannel: p.originatingChannel,
@@ -298,7 +286,6 @@ export function normalizeChatSendRequest(params: {
       p.useTalkSettings ||
       p.timeoutMs !== undefined)
   ) {
-    // Recovery reads the persisted input and session settings, not transient run overrides.
     return reject(
       "Goal start uses the session settings and local delivery; per-request runtime or routing overrides are not supported.",
     );
@@ -315,7 +302,6 @@ export function normalizeChatSendRequest(params: {
     hasGoalOperation ||
     providerReview !== undefined ||
     params.activeSteer !== undefined;
-  // This text comes from the current provider review, not a browser-supplied command.
   const inboundMessage = p.intent || providerReview ? p.message : sanitizedMessageResult.message;
   const systemInputProvenance = params.goalContinuation
     ? { kind: "internal_system" as const, sourceTool: "session_goal_resume" }
@@ -326,8 +312,6 @@ export function normalizeChatSendRequest(params: {
   const systemProvenanceReceipt = systemReceiptResult.receipt;
   const stopCommand = !commandInterpretationSuppressed && isAbortRequestText(inboundMessage);
   if (p.toolBindings && Object.hasOwn(p.toolBindings, "knowledge_scribe")) {
-    // The Scribes page starts a one-time run as its operator. No other bindings or
-    // delegated caller may use this path, including a paired browser copilot.
     const scribe = p.toolBindings.knowledge_scribe;
     if (
       !client ||
@@ -358,8 +342,6 @@ export function normalizeChatSendRequest(params: {
   ) {
     return reject("browser copilot runs require an explicit browser tool binding");
   }
-  // The browser plugin owns the binding schema and validates it while tools are
-  // constructed, before model execution. Gateway owns only paired-client admission.
   const turnKind =
     !commandInterpretationSuppressed && isBtwRequestText(inboundMessage) ? "btw" : "main";
   const normalizedAttachments = normalizeRpcAttachmentsToChatAttachments(p.attachments);
@@ -486,7 +468,6 @@ export function normalizeChatSendRequest(params: {
     return { ok: true, value };
   }
   if (recoveredInput) {
-    // Approved text may differ from the submitted bytes; retries keep their original identity.
     const requestIdentity = recoveredInput.target.message["__openclaw"]?.chatRequestIdentity;
     return {
       ok: true,
@@ -494,7 +475,6 @@ export function normalizeChatSendRequest(params: {
     };
   }
   return loadChatRequestIdentityKeyAsync().then((key) => {
-    // A keyed verifier survives redaction without storing an offline prompt digest.
     const request: NormalizedChatSendRequest = key
       ? { ...value, requestIdentity: createHmac("sha256", key).update(requestInput).digest("hex") }
       : value;

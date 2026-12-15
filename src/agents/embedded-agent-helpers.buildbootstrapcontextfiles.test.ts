@@ -69,7 +69,6 @@ describe("buildBootstrapContextFiles", () => {
     const build = (overrides: Partial<WorkspaceBootstrapFile> = {}, maxChars = 200) =>
       buildBootstrapContextFiles([{ ...file, ...overrides }], { maxChars, warn });
 
-    // A diagnostics build without a logger must not consume the warning.
     buildBootstrapContextFiles([file], { maxChars: 200 });
     const first = build();
     expect(build()).toEqual(first);

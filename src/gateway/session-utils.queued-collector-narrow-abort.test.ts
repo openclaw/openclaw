@@ -1,5 +1,5 @@
 import "../agents/subagents/spawn/subagent-spawn-model.mocks.shared.js";
-// Preserve module setup before modules that consume it.
+
 // oxfmt-ignore
 import { useQueuedCollectorFixture } from "./session-utils.queued-collector.test-support.js";
 import { expectDefined } from "@openclaw/normalization-core";
@@ -187,7 +187,6 @@ it("narrow collector Stop joins owned raw effects without interrupting or waitin
       validationEntered.resolve();
       await validationFinish.promise;
     },
-    // Hold preparation outside the writer needed by the current incarnation's effect.
     revalidateAllowed: () => {},
   });
   await validationEntered.promise;
@@ -247,7 +246,6 @@ it("narrow collector Stop joins owned raw effects without interrupting or waitin
   } finally {
     rawFinish.resolve();
     validationFinish.resolve();
-    // Cleanup also settles the validator when a regression interrupted it.
     const priorEffect = await prior.catch(() => undefined);
     priorEffect?.release();
     detachActiveEmbeddedRun(sessionId, foreignNative, target.sessionKey);

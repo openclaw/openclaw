@@ -45,8 +45,6 @@ export async function fetchChildSessionRows(params: {
     (pagination?.hasMore !== false ||
       (pagination.totalCount !== undefined && pagination.count < pagination.totalCount))
   ) {
-    // Observation callbacks run before their first read settles. Join that
-    // owner before appending; a concurrent append does not queue another page.
     await params.sessions.refreshList(query);
     if (!params.isCurrent()) {
       return null;

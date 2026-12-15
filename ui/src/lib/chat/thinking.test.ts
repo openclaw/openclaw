@@ -153,6 +153,21 @@ it("keeps non-reasoning Off-only metadata distinct from an empty profile", () =>
   expect(isThinkingLevelOptionForSession(session, undefined, "high", [entry])).toBe(false);
 });
 
+it("keeps a saved Off on a non-reasoning model that also offers Ultra", () => {
+  const entry = model({
+    agentRuntime: undefined,
+    reasoning: false,
+    thinkingLevels: ["off", "ultra"].map((id) => ({ id, label: id })),
+    thinkingDefault: "ultra",
+  });
+  const session = { modelProvider: entry.provider, model: entry.id, thinkingLevel: "off" };
+  expect(select({ catalog: [entry], session })).toMatchObject({
+    options: [{ value: "off" }],
+    modes: [{ value: "ultra" }],
+    selection: { source: "override", value: "off" },
+  });
+});
+
 it("normalizes canonical Ultra command input", () => {
   const session = { thinkingLevels: [{ id: "ultra", label: "Ultra" }] };
   expect(resolveThinkingLevelInput("ultra", session, undefined)).toBe("ultra");
@@ -192,7 +207,44 @@ it.each([true, false])(
       catalog: [entry],
       sessionsResult: roster(session, { ...sessionFor(defaults), ...profile }),
     });
-    expect(state.options.map((option) => option.value)).toEqual(conflict ? [] : ["max", "ultra"]);
+    expect(state.options.map((option) => option.value)).toEqual(conflict ? [] : ["max"]);
+    expect(state.modes.map((mode) => mode.value)).toEqual(conflict ? [] : ["ultra"]);
     expect(state.inherited.value).toBe(conflict ? "" : "ultra");
   },
 );
+
+it("offers only confirmed effort levels and keeps Ultra apart from them", () => {
+  const confirmed = [
+    { id: "medium", label: "medium" },
+    { id: "high", label: "high" },
+    { id: "ultra", label: "ultra" },
+  ];
+  const fallback = [
+    ...["off", "minimal", "low", "medium", "high"].map((id) => ({ id, label: id, fallback: true })),
+    { id: "ultra", label: "ultra" },
+  ];
+  const route = (thinkingLevels: typeof confirmed) =>
+    select({ session: { thinkingLevel: "high", thinkingDefault: "medium", thinkingLevels } });
+
+  const first = route(confirmed);
+  expect(first.options.map(({ value }) => value)).toEqual(["medium", "high"]);
+  expect(first.modes).toEqual([{ value: "ultra", label: "Ultra" }]);
+  expect(first.defaultOnly).toBe(false);
+  expect(first.selection).toMatchObject({ kind: "anchored", value: "high", index: 1 });
+
+  const unknown = route(fallback);
+  expect(unknown.options).toEqual([]);
+  expect(unknown.modes).toEqual([{ value: "ultra", label: "Ultra" }]);
+  expect(unknown.defaultOnly).toBe(true);
+  expect(unknown.inherited).toMatchObject({ named: false, displayLabel: "Default" });
+  expect(unknown.selection).toMatchObject({
+    kind: "unanchored",
+    source: "override",
+    value: "high",
+  });
+
+  expect(route(confirmed).selection).toMatchObject({ kind: "anchored", value: "high", index: 1 });
+  expect(
+    select({ session: { thinkingDefault: "medium", thinkingLevels: fallback } }).selection,
+  ).toMatchObject({ source: "default", displayLabel: "Default" });
+});

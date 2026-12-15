@@ -97,7 +97,6 @@ function readRowDefaultReasoning(compat: unknown): SimpleReasoningLevel | undefi
 }
 
 function wrapZaiSimpleCompletionStreamFn(ctx: ProviderWrapStreamFnContext): StreamFn {
-  // Direct completion wrappers are prepared once and reused across requests.
   return (model, context, options) => {
     const selectedReasoning =
       options?.reasoning ?? ctx.thinkingLevel ?? readRowDefaultReasoning(model.compat);
@@ -269,7 +268,6 @@ export default defineSingleProviderPluginEntry({
               const def = buildZaiModelDefinition({ id: modelId });
               return {
                 name: def.name,
-                // Native models must never fall through to the OpenAI SDK's default host.
                 baseUrl: ctx.providerConfig?.baseUrl ?? template?.baseUrl ?? resolveZaiBaseUrl(),
                 api: "openai-completions",
                 provider: PROVIDER_ID,

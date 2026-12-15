@@ -290,7 +290,6 @@ describe("undecodable scheduled authority", () => {
           });
         }
         if (unavailable) {
-          // A transient admission outage schedules a quick retry before alerting.
           expect(sendCronFailureAlert).not.toHaveBeenCalled();
         } else {
           expect(sendCronFailureAlert).toHaveBeenCalledTimes(1);

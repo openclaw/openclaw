@@ -108,7 +108,6 @@ describe("applyPluginNodeInvokePolicy", () => {
   });
 
   afterEach(async () => {
-    // Vitest aborts its wrapper before the fixture finishes; join before resetting policy state.
     await Promise.allSettled(authorityScenario ? [authorityScenario] : []);
     authorityScenario = undefined;
     resetPluginRuntimeStateForTest();
@@ -378,7 +377,7 @@ describe("applyPluginNodeInvokePolicy", () => {
     expect(await invokeDemoPolicy(context, null, options)).toMatchObject({
       ok: false,
       code,
-      details: { nodeCommandDispatched: false },
+      details: { nodeCommandDispatched: false, policyDenied: false },
     });
     expect(invoke).not.toHaveBeenCalled();
   });
@@ -455,13 +454,35 @@ describe("applyPluginNodeInvokePolicy", () => {
         ok: false,
         details: { nodeCommandDispatched: dispatched, ...(!dispatched && { source: "policy" }) },
       });
+      expect(result).toHaveProperty("details.policyDenied", !dispatched);
       expect(invoke).toHaveBeenCalledTimes(dispatched ? 1 : 0);
     },
   );
 
+  it.each([
+    { name: "dispatched the command", dispatched: true, unavailable: false },
+    { name: "was unavailable", dispatched: false, unavailable: true },
+  ])("does not let a policy that $name mark itself as a denial", async (scenario) => {
+    setDangerousDemoCommandRegistry([
+      createDemoPolicy(async (ctx) => {
+        if (scenario.dispatched) {
+          await ctx.invokeNode();
+        }
+        return {
+          ok: false,
+          message: "policy failed",
+          details: { policyDenied: true },
+          ...(scenario.unavailable && { unavailable: true }),
+        };
+      }),
+    ]);
+
+    const result = await invokeDemoPolicy(createContext().context);
+
+    expect(result).toHaveProperty("details.policyDenied", false);
+  });
+
   it("routes approvals for a synthetic requester", async (testContext) => {
-    // The carried connection is turn provenance, never this approval's
-    // presenter, so it stays eligible as a reviewer for both provenance shapes.
     const visibleConnIds = new Set(["conn-owner-approval", "conn-requester"]);
     const getApprovalClientConnIds = createApprovalClientLookup([
       createOperatorClient(),

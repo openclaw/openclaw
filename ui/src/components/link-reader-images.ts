@@ -6,7 +6,6 @@ const MAX_CONCURRENT = 4;
 const MAX_DATA_URL_LENGTH = Math.ceil((2 * 1024 * 1024) / 3) * 4 + 64;
 const MAX_DOCUMENT_DATA = 8 * 1024 * 1024;
 
-/** Image requests and their bounded cache belong to one loaded document. */
 export class LinkReaderImages {
   private readonly abort = new AbortController();
   private readonly cache = new Map<string, Promise<string>>();
@@ -35,7 +34,6 @@ export class LinkReaderImages {
       this.queue.push(() => {
         void this.request(url)
           .then(resolve, () => {
-            // Preserve anonymous-CORS images that the plugin resolver cannot serve.
             if (!this.abort.signal.aborted && this.isCurrent()) {
               resolve(url);
             } else {

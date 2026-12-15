@@ -20,7 +20,6 @@ type PreparedTtsRequest = {
   directives: TtsDirectiveParseResult;
 };
 
-/** Merge a surface TTS override and resolve its inline synthesis directives. */
 export async function prepareTtsRequest(params: {
   cfg: OpenClawConfig;
   override?: TtsConfig;
@@ -31,7 +30,6 @@ export async function prepareTtsRequest(params: {
     using projection = createLegacyPluginSdkProviderProjection();
     const retain = (registry: Parameters<typeof projection.select>[0]) => {
       const project = projection.select(registry);
-      // Failed directive projections can leave tails; the host owns them before metadata runs.
       projection.adopt();
       return project;
     };

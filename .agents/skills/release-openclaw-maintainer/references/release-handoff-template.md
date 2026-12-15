@@ -136,8 +136,9 @@ reference for commands rather than redispatching the release parent.
 - regular changelog-only failure before tagging: change the selected release entry and only
   its permitted record/index paths, freeze a new Release SHA, and reuse green
   Code SHA evidence after `split-changelog-release-v1` delta proof
-- source fix after a pushed beta tag: use the next beta number; never move the
-  old tag or rerun fresh candidate acceptance against it
+- source fix after tagging: use a new version unless the release owner authorizes
+  a tag change under the [release policy](../../../../docs/reference/RELEASING.md#version-naming);
+  never rerun fresh candidate acceptance against the superseded tag target
 - extended-stable branch change: apply approved backports and release metadata
   directly to the canonical branch, not through a release-branch PR. New fixes
   follow [backports and new fixes](../SKILL.md#backports-and-new-fixes), with

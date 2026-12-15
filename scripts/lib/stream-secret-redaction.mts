@@ -30,7 +30,6 @@ export function createStreamSecretRedactor(mask: (value: string, index: number) 
         }
       }
       const output = redactRegisteredSecretValues(buffer.slice(0, cut), mask);
-      // Held-back characters are only a possible secret prefix; they appear with the next output or at exit.
       buffer = buffer.slice(cut);
       return output;
     },

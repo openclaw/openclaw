@@ -39,7 +39,6 @@ function candidateRank(candidate: SetupInferenceCandidate): number | undefined {
   return undefined;
 }
 
-/** Shared first-run policy; manual discovery retains candidates outside this ladder. */
 export function rankSetupInferenceCandidates(
   candidates: readonly SetupInferenceCandidate[],
 ): SetupInferenceCandidate[] {

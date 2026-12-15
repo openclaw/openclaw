@@ -63,6 +63,59 @@ describe("security audit sandbox docker config", () => {
     });
   });
 
+  it("warns about refused binds using each agent's effective workspace and flags", () => {
+    const workspace = path.join(os.tmpdir(), "openclaw-audit-bind-workspace");
+    const binds = ["/srv/shared/reference:/reference:ro", `${workspace}/data:/workspace/data:ro`];
+    const cfg: OpenClawConfig = {
+      agents: {
+        defaults: { workspace, sandbox: { mode: "all", workspaceAccess: "rw", docker: { binds } } },
+        entries: {
+          main: { workspace },
+          allowed: {
+            sandbox: {
+              docker: {
+                dangerouslyAllowExternalBindSources: true,
+                dangerouslyAllowReservedContainerTargets: true,
+              },
+            },
+          },
+        },
+      },
+    };
+    const findings = collect(cfg).filter(({ checkId }) => checkId === "sandbox.refused_bind_mount");
+    expect(findings).toEqual([
+      finding("refused_bind_mount", {
+        severity: "warn",
+        detail: expect.stringContaining(
+          "agents.defaults.sandbox.docker.dangerouslyAllowExternalBindSources",
+        ),
+      }),
+      finding("refused_bind_mount", {
+        severity: "warn",
+        detail: expect.stringContaining(
+          "agents.defaults.sandbox.docker.dangerouslyAllowReservedContainerTargets",
+        ),
+      }),
+    ]);
+  });
+
+  it("warns about the Podman init bind conflict only for the affected backend", () => {
+    const workspace = path.join(os.tmpdir(), "openclaw-audit-bind-workspace");
+    const bind = `${workspace}/runtime:/run:ro`;
+    const findings = collect({
+      agents: {
+        defaults: { sandbox: { mode: "all", workspaceAccess: "rw", docker: { binds: [bind] } } },
+        entries: { pod: { workspace, sandbox: { backend: "podman" } }, docker: { workspace } },
+      },
+    }).filter(({ checkId }) => checkId === "sandbox.refused_bind_mount");
+
+    expect(findings).toEqual([
+      finding("refused_bind_mount", {
+        detail: expect.stringMatching(/Agent "pod".*\/run\/podman-init/u),
+      }),
+    ]);
+  });
+
   it("reports canonical agent paths for docker sandbox findings", () => {
     const config: OpenClawConfig = {
       agents: {

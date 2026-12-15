@@ -120,7 +120,6 @@ export function AgentFiles(
     params.listLoading ||
     (params.readData().agentFileRead !== null &&
       (isPending(contentRead) || latest(contentRead) === undefined));
-  // The owner admits writes synchronously, including overwrite's preceding hash read.
   const [optimisticSaving, setSaving] = createOptimistic(false);
   const saving = () => optimisticSaving() || params.readData().agentFileSaving;
   const savingAction = action(function* (completion: Promise<boolean>, retired: Promise<void>) {
@@ -147,7 +146,6 @@ export function AgentFiles(
       ? params.onFileOverwrite(name, onOverwrite)
       : params.onFileSave(name);
     if (completion) {
-      // Publish the admitted owner state before opening the optimistic transaction.
       onSettled(() => {
         void savingAction(completion, retired);
       });
@@ -159,8 +157,6 @@ export function AgentFiles(
       : null;
   const files = () => list()?.files ?? [];
   const active = createMemo(() => params.readData().agentFileActive ?? null);
-  // Files whose absence is a normal workspace state stay out of the tab strip until
-  // the operator picks them; only a genuinely faulty absence is badged as missing.
   const isCreatable = (file: AgentFileEntry) =>
     file.missing && file.expectedAbsent === true && file.name !== active();
   const tabFiles = createMemo(() => files().filter((file) => !isCreatable(file)));
@@ -292,8 +288,6 @@ export function AgentFiles(
                       file.missing && file.expectedAbsent !== true && file.name !== conflictName()
                         ? t("agents.files.missing")
                         : undefined,
-                    // File reads are serialized; changing the active tab mid-read would
-                    // expose an editor whose content request was never accepted.
                     disabled: loading(),
                   })),
                   ariaLabel: t("agents.files.coreFilesTitle"),

@@ -143,7 +143,6 @@ const enProfile = {
 
 export const registerProfileEnglish = Object.assign(
   () => {
-    // Shared menu/search labels stay eager; editor copy loads with its consumers.
     Object.assign(en.profilePage, {
       discord: enProfile.profilePage.discord,
       channelAccounts: enProfile.profilePage.channelAccounts,

@@ -104,13 +104,11 @@ export async function prepareWorktreeDestination(params: {
   gitInventory: Awaited<ReturnType<typeof readWorktreeGitInventory>>;
   suppliedName?: string;
   suggestedName: string;
-  /** The new worktree's ID; generated names carry its prefix. */
   worktreeId: string;
 }) {
   const { env, repository } = params;
   const configuredRoot = resolveManagedWorktreeRoot(env, params.configuredRoot);
   await fs.mkdir(configuredRoot, { recursive: true });
-  // Git canonicalizes checkout paths; creation and lock/adoption comparisons must agree.
   const root = path.join(await fs.realpath(configuredRoot), repository.fingerprint);
   const name = await resolveWorktreeName(
     env,
@@ -161,7 +159,6 @@ export async function createWithWorktreeAllocation(
               publication.pending
             ) {
               try {
-                // Caller cancellation cannot retire checkout custody before its slot rollback.
                 await releasePendingWorktree(
                   params.env,
                   publication.id,
@@ -183,7 +180,6 @@ export async function createWithWorktreeAllocation(
       }
     } catch (error) {
       if (hasWorktreeUnknownOutcome(error)) {
-        // Uncertain native work retains its checkout, source custody, and byte reservations.
         throw error;
       }
       const failures = [error];
@@ -205,7 +201,6 @@ export async function createWithWorktreeAllocation(
           failures.push(cleanupError);
         }
       }
-      // Source unwind can fail after publication or restoration, before the caller receives the record.
       if (params.withSource && publication.record) {
         try {
           await rollbackPublished(publication.record);
@@ -222,8 +217,6 @@ export async function createWithWorktreeAllocation(
         !publication.record &&
         params.withSource
       ) {
-        // Release allocation and source custody before waiting. Re-entry must
-        // repeat reservation checks; never hold source access while acquiring allocation.
         params.signal?.throwIfAborted();
         params.commitGuard?.();
         await withWorktreeSourceWait(params.withSource, params.waitBudget, (source) => {
@@ -235,7 +228,6 @@ export async function createWithWorktreeAllocation(
       }
       if (error instanceof WorktreePendingContentionError && !publication.record) {
         await withWorktreeMutationLease({ ...params, id: error.worktreeId }, async () => {});
-        // The creator can die during the wait. Release checkout custody before allocation recovery.
         await withWorktreeAllocationLease(params, async () => {
           if (
             !(await readPendingWorktrees(params.env)).some(
@@ -280,7 +272,6 @@ type WorktreeSourceRepository = Pick<
   restoringId?: string;
 };
 
-/** Source custody can begin inside allocation and outlive its short reservation interval. */
 export async function withWorktreeSources<T>(
   env: NodeJS.ProcessEnv,
   run: (
@@ -293,8 +284,6 @@ export async function withWorktreeSources<T>(
   const held = new Map<string, Awaited<ReturnType<typeof acquireWorktreeRunLease>>>();
   const retainRepository = async (params: WorktreeSourceRepository) =>
     timeWorktreePreparationPhase("sources", async () => {
-      // Restore already holds this checkout's mutation custody; incomplete recovery
-      // must be able to take its removal claim without conflicting with itself.
       const records = (await readRegistryWorktrees(env, { liveOnly: true })).filter(
         (record) => record.id !== params.restoringId,
       );
@@ -327,8 +316,6 @@ export async function withWorktreeSources<T>(
           (params.name === record.name && record.repoFingerprint === repository.fingerprint),
       );
       const retainSources = async (paths: readonly string[]) => {
-        // Additional destinations share this custody scope's prepared ownership inventory.
-        // Native removal still rechecks dependencies before deleting a checkout.
         const needed = new Set([
           ...source.worktreeIds,
           ...reuseTargets.map(({ id }) => id),
@@ -466,13 +453,10 @@ async function resolveWorktreeName(
     return suppliedName;
   }
   validateName(suggestedName);
-  // Only this repository's local state is checked below; the ID keeps the branch unique remotely.
   for (let ordinal = 1; ordinal <= 1_000; ordinal += 1) {
     const candidate = appendWorktreeIdSuffix(suggestedName, worktreeId, ordinal);
     const worktreePath = path.join(root, candidate);
-    // A new ID never names the caller's existing checkout; owner reuse happens before naming.
     const registered = await findWorktreeByName(env, fingerprint, candidate);
-    // External Git can change after discovery; native creation owns the final check.
     if (
       !registered &&
       !(await readPendingWorktrees(env)).some(
@@ -488,7 +472,6 @@ async function resolveWorktreeName(
   throw new Error(`no available worktree name for ${suggestedName}`);
 }
 
-/** Rebind a live checkout only after its canonical repository and recorded origin agree. */
 export async function rebindLiveWorktreeRepository(
   env: NodeJS.ProcessEnv,
   record: ManagedWorktreeRecord,
@@ -583,7 +566,6 @@ export async function reserveOwnedWorktree<T>(
   return await withWorktreeSource(
     params,
     async (current) => {
-      // Publication can move pending to live while allocation is held; observe in that order.
       const slots = await readPendingWorktrees(env);
       return await createOwnedWorktree(
         { ...current, retainSources: params.retainSources },

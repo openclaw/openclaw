@@ -40,6 +40,9 @@ Use `--mode now` to submit a system event to ordinary session execution. It
 targets the **main** session by default and waits behind existing work. The
 legacy default mode, `next-heartbeat`, waits for a suitable scheduled
 automation for that session. It reports an error if no eligible automation exists.
+A run-once watcher that is already running cannot receive a new deferred event.
+Another eligible reminder receives it instead, or the command reports the same
+no-eligible-automation error.
 Omit `--session-key` to queue a deferred event before the first main chat.
 Accepting it creates the conversation. If an earlier webhook is waiting for its
 reminder to open main after an upgrade, let that reminder run before retrying.
@@ -52,9 +55,12 @@ notice instead. When both one-shots must wait, the one whose window opens first
 can receive the notice even if it was due later. A reminder with an empty window
 (equal start and end) cannot. An exact cron reminder using the same time zone as its active hours
 is skipped as a receiver if none of its scheduled hours and minutes fall inside
-that window.
-For example, a reminder that repeats every 24 hours at 20:00 UTC skips a
-09:00–17:00 UTC window. It does not take the notice away from a later reminder.
+that window. For staggered UTC cron reminders, the check includes the actual
+per-reminder delay and scheduled seconds.
+For interval reminders with UTC active hours, the CLI checks both the original
+schedule and the next run. It can still assign the event to a reminder if only
+the original schedule fits. If a delay shifts every later run outside the
+window, the event can wait indefinitely.
 If a cron reminder’s next run is outside its active hours, another reminder can
 receive the notice while the first one is still outside its active hours, even
 if the first reminder skips several scheduled runs. This also works

@@ -1,4 +1,3 @@
-/** Build the authenticated application-command dispatcher for the relay socket. */
 export function createRelayCommandHandler({
   send,
   isCurrent,
@@ -52,8 +51,6 @@ export function createRelayCommandHandler({
           const assertAttachment = captureDebugger(message.tabId);
           const epoch = captureAccess(message.tabId, message.method);
           if (typeof message.method === "string" && message.method.startsWith("Input.")) {
-            // Clients pipeline press/release. Keep each tab's native dispatch order
-            // across policy awaits without serializing unrelated commands or replies.
             const previous = inputDispatches.get(message.tabId);
             const dispatched = new Promise((resolve) => {
               releaseInput = () => {
@@ -71,8 +68,6 @@ export function createRelayCommandHandler({
           const target = message.sessionId
             ? { tabId: message.tabId, sessionId: message.sessionId }
             : { tabId: message.tabId };
-          // Provenance preflight and navigation share the command's original
-          // native generation, including policy awaits before either dispatch.
           const sendCommand = async (method, params) => {
             assertAttachment();
             const pending = chrome.debugger.sendCommand(target, method, params);
@@ -111,8 +106,6 @@ export function createRelayCommandHandler({
         case "closeTab": {
           const epoch = captureAccess(message.tabId);
           await requireTab(message.tabId, epoch);
-          // Chrome closes the debugger with the tab. Detaching first would retire
-          // the controlled document's authority before its explicit close can run.
           await chrome.tabs.remove(message.tabId);
           reply({ type: "result", seq, result: {} });
           return;

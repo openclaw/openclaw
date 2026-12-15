@@ -39,7 +39,6 @@ it("includes Pages work without moving the legacy activation CPU boundary", asyn
         queued: 0,
         idleMs: 800,
         get rpcs() {
-          // Full census work must stay outside both CPU intervals.
           taskMs += 5;
           now += 5;
           return rpcs;

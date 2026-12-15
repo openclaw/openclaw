@@ -1,11 +1,8 @@
-/** Bounded TypeScript-style hints for model-visible tool input and output schemas. */
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 
 export const MAX_TOOL_SCHEMA_DECLARATION_CHARS = 32_768;
 
 const MAX_COMPACT_INPUT_HINT_CHARS = 300;
-// Sized so real multi-branch contracts like web_search's four-way union stay
-// promotable with headroom; the quick index independently truncates total bytes.
 const MAX_COMPACT_OUTPUT_HINT_CHARS = 800;
 const MAX_COMPACT_INPUT_SCHEMA_PROPERTIES = 16;
 const MAX_COMPACT_OUTPUT_SCHEMA_PROPERTIES = 22;
@@ -13,8 +10,6 @@ const MAX_COMPACT_SCHEMA_PROPERTY_NAME_CHARS = 128;
 const MAX_COMPACT_INPUT_DEPTH = 4;
 const MAX_COMPACT_OUTPUT_DEPTH = 6;
 const MAX_COMPACT_UNION_TYPES = 5;
-// Keeps real literal unions such as agents_list's eight runtime sources renderable,
-// while the combined literal text remains independently capped below.
 const MAX_COMPACT_ENUM_VALUES = 8;
 const MAX_COMPACT_ENUM_CHARS = 96;
 const IDENTIFIER_RE = /^[A-Za-z_$][A-Za-z0-9_$]*$/u;
@@ -26,7 +21,6 @@ const NUMERIC_INPUT_BOUNDS = [
 ] as const;
 const STRING_INPUT_LENGTH_BOUNDS = ["minLength", "maxLength"] as const;
 const ARRAY_INPUT_COUNT_BOUNDS = ["minItems", "maxItems"] as const;
-// These annotations do not restrict the values accepted by a schema.
 const SCHEMA_ANNOTATIONS = new Set([
   "$comment",
   "title",
@@ -57,7 +51,6 @@ const UNSUPPORTED_SHAPE_KEYWORDS = [
 type SchemaHint = {
   text: string;
   complete: boolean;
-  /** Some object in this hint exceeded its budget and was reduced to required keys. */
   overflowed?: boolean;
 };
 
@@ -68,7 +61,6 @@ type CompactSchemaLimits = {
   inputConstraints: boolean;
   declaration?: boolean;
   remainingNodes?: { value: number };
-  /** Render only required object keys; set once a hint overflows its budget. */
   requiredOnly?: boolean;
 };
 
@@ -97,8 +89,6 @@ function withSupportedShape(schema: Record<string, unknown>, hint: SchemaHint): 
     : hint;
 }
 
-// A TS union does not express oneOf exclusivity. Prove disjointness only for
-// finite literal arms within the existing literal budget; otherwise defer.
 function hasDisjointLiteralArms(variants: unknown, limit: number): boolean {
   if (!Array.isArray(variants)) {
     return false;
@@ -125,9 +115,6 @@ function hasDisjointLiteralArms(variants: unknown, limit: number): boolean {
   return true;
 }
 
-// A value list is not a summary of its sibling assertions. Only claim it is
-// complete when the projection accounts for every non-annotation key. Do not
-// evaluate arbitrary assertions to find out whether they happen to be redundant.
 function isCompleteInputProjection(
   schema: Record<string, unknown>,
   projected: Projection,
@@ -138,7 +125,6 @@ function isCompleteInputProjection(
       continue;
     }
     if (key === "type") {
-      // Successful literal rendering already bounded and checked the primitive values.
       const matchesType = (value: unknown) =>
         schema.type === (value === null ? "null" : typeof value) ||
         (schema.type === "integer" && Number.isInteger(value));
@@ -184,8 +170,6 @@ function normalizeNullableSchemaForHint(
   if (!schema.nullable) {
     return schema;
   }
-  // Mirror the validator's AJV-style nullable normalization so promoted
-  // hints include every value that output validation can accept.
   return {
     ...schema,
     nullable: false,
@@ -194,7 +178,6 @@ function normalizeNullableSchemaForHint(
 }
 
 function renderPrimitive(value: unknown, maxChars: number): string | undefined {
-  // Remote schemas can carry huge literals; reject them before serializing.
   if (typeof value === "string" && value.length > maxChars) {
     return undefined;
   }
@@ -243,9 +226,6 @@ function compactSchemaUnion(
     return UNKNOWN_HINT;
   }
   const variants = hasAnyOf ? schema.anyOf : schema.oneOf;
-  // Bound before any per-variant scan: neither the eight-value literal cap nor
-  // the five-variant structural cap can render a larger union, so oversized
-  // unions must be rejected in O(1) instead of O(variants).
   if (
     !Array.isArray(variants) ||
     variants.length === 0 ||
@@ -253,8 +233,6 @@ function compactSchemaUnion(
   ) {
     return UNKNOWN_HINT;
   }
-  // A union plus a base structural shape is an intersection. This compact
-  // renderer cannot preserve that composition, so never promote it as complete.
   if (
     ["const", "enum", "type", "properties", "required", "additionalProperties", "items"].some(
       (key) => Object.hasOwn(schema, key),
@@ -295,11 +273,9 @@ function compactSchemaUnion(
 
 function joinVariantHints(rendered: SchemaHint[], limits: CompactSchemaLimits): SchemaHint {
   const overflowed = rendered.some((hint) => hint.overflowed);
-  // Required-only variants are incomplete by design; still name their required keys.
   if (
     rendered.some((hint) => !hint.complete && (!limits.requiredOnly || hint.text === "unknown"))
   ) {
-    // An overflowing variant lets the caller retry with required keys only.
     return overflowed ? { ...UNKNOWN_HINT, overflowed } : UNKNOWN_HINT;
   }
   return {
@@ -373,7 +349,6 @@ function compactObjectHint(
         (hint.complete ? hint.text : "unknown")
       );
     });
-    // TS index signatures cover named fields too, unlike additionalProperties.
     if (schema.additionalProperties !== false) {
       const extra = compactSchemaType(schema.additionalProperties, depth, limits);
       fields.push(
@@ -420,8 +395,6 @@ function compactObjectHint(
   const optionalKeys: string[] = [];
   let optionalCount = 0;
   let oversizedOptionalKey = false;
-  // Client tool schemas can be large and are not trusted metadata. Keep only a
-  // fixed-size sorted selection instead of materializing and sorting every key.
   for (const key in properties) {
     if (!Object.hasOwn(properties, key) || required.has(key)) {
       continue;
@@ -456,14 +429,11 @@ function compactObjectHint(
   );
   const hints = keys.map((key) => compactSchemaType(properties[key], depth, limits));
   let body = keys.map((_key, index) => prefixes[index] + hints[index]!.text).join("; ");
-  // The budget includes both braces, their inner spaces and any trailing "; ...".
   const overflowed =
     hints.some((hint) => hint.overflowed) || body.length + 4 + (omitted ? 5 : 0) > limits.maxChars;
   if (!overflowed) {
     complete &&= hints.every((hint) => hint.complete);
   } else {
-    // Preserve every required key and as much type detail as the budget allows.
-    // Nested optional fields stay elided; root optional fields may use spare room.
     omitted ||= optionalCount > 0;
     complete = false;
     const requiredLimits = { ...limits, requiredOnly: true };
@@ -482,7 +452,6 @@ function compactObjectHint(
       for (let index = 0; index < requiredKeys.length; index += 1) {
         reserve += shallow(index).length + 2;
       }
-      // A partial required list would read as the whole contract.
       if (reserve - 2 > budget) {
         return { text: "{ ... }", complete: false, overflowed: true };
       }
@@ -492,7 +461,6 @@ function compactObjectHint(
         const room = budget - (body ? body.length + 2 : 0) - reserve;
         let part = parts[index]!;
         if (part.length > room) {
-          // Leave room for an Array<...> wrapper around a shortened object.
           const typeRoom = room - prefixes[index]!.length - "Array<>".length;
           const shortened =
             typeRoom > 0
@@ -550,9 +518,6 @@ function compactSchemaType(
   if (limits.declaration && UNSUPPORTED_SHAPE_KEYWORDS.some((key) => Object.hasOwn(schema, key))) {
     return UNKNOWN_HINT;
   }
-  // An empty schema is JSON Schema's top type: it accepts any value, so
-  // `unknown` is its exact rendering, not a truncation. Without this, one
-  // opaque leaf (Type.Unknown/Type.Any) demotes an otherwise-exact contract.
   if (Object.keys(schema).length === 0) {
     return completeHint("unknown");
   }
@@ -586,7 +551,6 @@ function compactSchemaType(
   if (enumUnion) {
     return finish(enumUnion, "enum");
   }
-  // A base type is at most a best-effort hint if its literal list did not fit.
   if (
     limits.inputConstraints &&
     (Object.hasOwn(schema, "const") || Object.hasOwn(schema, "enum"))
@@ -614,7 +578,6 @@ function compactSchemaType(
     if (!limits.inputConstraints && !limits.declaration) {
       return finish(completeHint("number"));
     }
-    // Full declarations retain numeric annotations in both directions; compact outputs omit them.
     const constraints = type === "integer" ? ["integer"] : [];
     for (const [key, operator] of NUMERIC_INPUT_BOUNDS) {
       const bound = schema[key];
@@ -681,8 +644,6 @@ function compactSchemaType(
       if (typeof schema.pattern !== "string") {
         return UNKNOWN_HINT;
       }
-      // JSON leaves "/" unescaped, so a raw */ would close the annotation comment early;
-      // \/ is an equivalent JSON escape that keeps the pattern readable and intact.
       const rendered = JSON.stringify(schema.pattern).replaceAll("*/", "*\\/");
       if (rendered.length > (limits.declaration ? limits.maxChars : MAX_COMPACT_ENUM_CHARS)) {
         return UNKNOWN_HINT;
@@ -692,8 +653,6 @@ function compactSchemaType(
     const hint = completeHint(
       `string${constraints.length > 0 ? ` /* ${constraints.join(", ")} */` : ""}`,
     );
-    // Formats are enforced on draft-07 inputs but have no faithful compact rendering,
-    // so keep the describe fallback instead of claiming completeness.
     return finish(Object.hasOwn(schema, "format") ? { ...hint, complete: false } : hint);
   }
   if (type === "boolean" || type === "null") {
@@ -702,9 +661,6 @@ function compactSchemaType(
   return UNKNOWN_HINT;
 }
 
-/** Full bounded declaration from the same schema as the compact hints.
- * Unsupported shapes remain unknown; runtime validation still owns constraints.
- */
 export function toolSchemaDeclaration(
   schema: unknown,
   direction: "input" | "output" = "output",
@@ -721,7 +677,6 @@ export function toolSchemaDeclaration(
   return hint.complete && hint.text.length <= limits.maxChars ? hint.text : "unknown";
 }
 
-/** Compact one tool input schema. Unknown inputs remain explicit for safe describe fallback. */
 export function compactToolInputHint(schema: unknown): string {
   if (!isRecord(schema)) {
     return "unknown";
@@ -731,18 +686,12 @@ export function compactToolInputHint(schema: unknown): string {
     return hint.text.length <= INPUT_LIMITS.maxChars ? hint.text : "unknown";
   }
   let hint = compactSchemaType(schema, 0, INPUT_LIMITS);
-  // A root union has no enclosing object to retry with required keys only.
   if (hint.overflowed || hint.text.length > INPUT_LIMITS.maxChars) {
     hint = compactSchemaType(schema, 0, { ...INPUT_LIMITS, requiredOnly: true });
   }
   return hint.text.length <= INPUT_LIMITS.maxChars ? hint.text : "unknown";
 }
 
-/**
- * Compact one object input schema only when the text shows its whole required structure, so a
- * caller can build valid arguments from it alone. Root compositions (`allOf`, unions, `not`,
- * references) and open or truncated objects are not representable here.
- */
 export function compactCompleteToolInputHint(schema: unknown): string | undefined {
   if (
     !isRecord(schema) ||
@@ -758,7 +707,6 @@ export function compactCompleteToolInputHint(schema: unknown): string | undefine
   return hint.complete && hint.text.length <= INPUT_LIMITS.maxChars ? hint.text : undefined;
 }
 
-/** Compact one trusted output schema. Omit incomplete hints instead of inviting field guesses. */
 export function compactToolOutputHint(schema: unknown): string | undefined {
   const hint = compactSchemaType(schema, 0, OUTPUT_LIMITS);
   return hint.complete && hint.text.length <= OUTPUT_LIMITS.maxChars ? hint.text : undefined;

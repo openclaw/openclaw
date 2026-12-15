@@ -1,17 +1,3 @@
-/**
- * board.get handler benchmark, including real validation, tickets and sandbox URLs.
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/board-get-measure.mjs \
- *   [owner=src/gateway/server-methods/board.ts] [iterations=3000]
- * Run pristine/candidate owners in counterbalanced order. A pristine source copy
- * must live beside board.ts so its relative imports resolve to the same dependencies.
- * For a dependency change, copy that pristine module beside its source too and
- * point the pristine handler's import at that copy.
- * 10,000 prepared session boards (8,000 subagent keys), 4 tabs, 24 HTML widgets, and
- * 65 synthetic caller identities. The store returns fresh snapshots; no database,
- * sockets, model turns, or live Gateway are measured. CPU/wall and allocation use
- * separate passes; allocation includes collected objects. Stable response bytes
- * are hashed after verifying tickets and omitting their nonce/expiry/generation.
- */
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";

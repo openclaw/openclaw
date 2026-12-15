@@ -18,8 +18,6 @@ import { isRecord } from "./record-shared.mjs";
 
 const PNPM_STORE = "node_modules/.pnpm";
 
-// Pack the selected files so npm doesn't expand exclusions against the entire checkout again.
-// Independent copies also keep the tar writer from stalling on hardlinks in a warm pnpm store.
 export async function withNpmPackSource<T>(
   sourceDir: string,
   pack: (directory: string) => Promise<T> | T,
@@ -75,7 +73,6 @@ export async function hasMissingBundledDependencies(tarballPath: string): Promis
       }
     },
   });
-  // A linked bundle's dependencies packed at their pnpm store path cannot resolve after install.
   return (
     [...entries].some((entry) => entry.startsWith(`package/${PNPM_STORE}/`)) ||
     listBundleDependencies(JSON.parse(Buffer.concat(manifest).toString("utf8"))).some(
@@ -93,8 +90,6 @@ async function lstatIfPresent(target: string) {
   });
 }
 
-// npm packs a linked bundle's dependencies under its pnpm store entry, where the relocated
-// bundle cannot resolve them. Bundles whose dependencies the root installs leave no such entry.
 async function hasStorePlacedDependencies(
   sourceDir: string,
   packedRoot: string,
@@ -145,7 +140,6 @@ async function stagePackage(
   const owned = await fs.lstat(destination);
   try {
     for (const entry of await fs.readdir(source)) {
-      // Installed dependencies are resolved separately; src/node_modules can be package code.
       if (entry === "node_modules") {
         continue;
       }
@@ -161,7 +155,6 @@ async function stagePackage(
         },
       });
     }
-    // Inventory only our disposable copy: it temporarily strips lifecycle scripts.
     const { files } = collectNpmPackInventory(destination, { timeoutMs });
     const retained = new Set(files);
     for (const file of files) {
@@ -183,7 +176,6 @@ async function stagePackage(
     }
     const staged = new Map(ancestors).set(destination, source);
     for (const dependency of await installedPackageDependencies(source, packageJson)) {
-      // A cycle can use an already staged ancestor through ordinary Node resolution.
       if (hasInstalledPackageAncestor(destination, dependency, staged)) {
         continue;
       }
@@ -217,7 +209,6 @@ async function stagePackage(
   }
 }
 
-// Complete only the private extracted archive. Source links and shared stores stay untouched.
 export async function materializeMissingBundledDependencies(
   sourceDir: string,
   packedRoot: string,
@@ -248,7 +239,6 @@ export async function materializeMissingBundledDependencies(
       if (!owner && !(await hasStorePlacedDependencies(sourceDir, packedRoot, name))) {
         continue;
       }
-      // npm may have packed a same-version root copy instead of the plugin's patched bytes.
       await fs.rm(destination, { recursive: true });
     }
     const packagePath = owner

@@ -15,7 +15,6 @@ import {
   writeFixture,
 } from "./vitest-worker-artifacts.test-support.js";
 
-/** One real application build; borrowers still own independent, disposable generations. */
 export function createPreparedWorkerCompiler() {
   const root = process.cwd();
   const compilerModuleUrl = pathToFileURL(createRequire(import.meta.url).resolve("tsdown")).href;
@@ -51,11 +50,12 @@ registerFixtureSourceTransform({
   filter:fixtureSourceFileFilter([compiler,buildEntries,${JSON.stringify(compilerModuleUrl)}]),
   transform(url,readSource) {
   const narrow = globalThis[Symbol.for('openclaw.fixture.realCompiler')];
-  // These tests inspect only the declaration in the unbundled legacy graph.
-  // The CLI finalizer fixture owns the unbundled updater execution proof.
   if(url===buildEntries && process.argv[1]===${JSON.stringify(compiler)} && process.argv[2]===${JSON.stringify(template)}) {
     const original=JSON.stringify(buildEntries+'?fixture-original');
     return 'export * from '+original+';import * as original from '+original+';'+
+      'import {createRuntimeProcessBuildEntries,sharedRuntimeProcessBuildEntries} from "./runtime-process-core-build-entries.mts";'+
+      'import {runtimeProcessEntrypoints as workers} from "../../src/infra/runtime-process-entrypoints.ts";'+
+      'export const vitestWorkerBuildEntries={...sharedRuntimeProcessBuildEntries(original.vitestWorkerBuildEntries),...createRuntimeProcessBuildEntries([workers.sqliteReadOnly,workers.publicSessionCard])};'+
       'export const preservedModuleBuildSources=original.preservedModuleBuildSources.filter(source=>source==="src/infra/runtime-process-entrypoints.ts"||source==="scripts/run-with-env.mts");';
   }
   if(url===${JSON.stringify(compilerModuleUrl)} && process.argv[1]===${JSON.stringify(compiler)} && !narrow) {
@@ -104,7 +104,6 @@ registerFixtureSourceTransform({
 export function interceptCompilerBuild(directory: string, source: string): string {
   const root = process.cwd();
   const compilerModuleUrl = pathToFileURL(createRequire(import.meta.url).resolve("tsdown")).href;
-  // Compiler lifetime faults need real phases and sealing, not the entire application graph.
   const fixtureModules = {
     "scripts/lib/vitest-worker-build-entries.mts": `
 export const vitestWorkerBuildEntries = {
@@ -115,7 +114,7 @@ export const preservedModuleBuildSources = original.preservedModuleBuildSources.
 );
 `,
     "scripts/lib/vitest-worker-declarations.mts": `
-export const vitestWorkerDeclarationEntries = {
+export const vitestWorkerDeclarationEntries = process.argv.includes("--preset=tooling") ? original.vitestWorkerDeclarationEntries : {
   "infra/runtime-process-entrypoints": original.vitestWorkerDeclarationEntries["infra/runtime-process-entrypoints"],
 };
 `,
@@ -123,7 +122,6 @@ export const vitestWorkerDeclarationEntries = {
   const replacements = Object.fromEntries(
     Object.entries(fixtureModules).map(([filename, contents]) => {
       const canonical = pathToFileURL(path.join(root, filename)).href;
-      // Bypass this exact-URL replacement while retaining the owner's complete namespace.
       const original = JSON.stringify(`${canonical}?fixture-original`);
       const fixture = writeFixture(
         directory,
@@ -133,7 +131,6 @@ export const vitestWorkerDeclarationEntries = {
       return [canonical, pathToFileURL(fixture).href];
     }),
   );
-  // Sync require hooks still use the CJS filesystem loader; a resolve-only data URL is not loadable.
   const wrapper = writeFixture(
     directory,
     "tsdown-wrapper.mjs",

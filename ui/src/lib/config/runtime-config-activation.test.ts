@@ -135,7 +135,6 @@ describe("runtime config plugin activation", () => {
       }
       oldSchema.resolve({ schema: { type: "object" }, uiHints: {}, version: "old-plugin" });
       await pending;
-      // The continuation of the pending read has now had a turn to dispatch.
       await Promise.resolve();
       expect(schemaRequests).toBe(retirement === "dispose" ? 2 : 3);
       expect(runtimeConfig.state.configSchemaVersion).toBe("current");

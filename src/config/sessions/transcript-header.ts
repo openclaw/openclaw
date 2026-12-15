@@ -14,14 +14,10 @@ import { CURRENT_SESSION_VERSION } from "./version.js";
 export function createSessionTranscriptHeader(
   params: {
     sessionId?: string;
-    /** Copied history retains its original model projection policy. */
     version?: number;
     cwd?: string;
-    /** Source transcript lineage recorded on forked transcript headers. */
     parentSession?: string;
-    /** Copied events whose paths are already counted by the source transcript or its sources. */
     inheritedThrough?: readonly string[];
-    /** Stable timestamp shared with sibling records written in the same operation. */
     timestamp?: string;
   } = {},
 ) {
@@ -36,7 +32,6 @@ export function createSessionTranscriptHeader(
   };
 }
 
-/** Event ids whose paths a copied transcript inherited; see `inheritedThrough`. */
 export function readInheritedThrough(header: unknown): string[] {
   const value = asOptionalRecord(header)?.inheritedThrough;
   return Array.isArray(value)
@@ -91,7 +86,6 @@ export function readInheritedTranscriptEntrySource(
     : undefined;
 }
 
-/** Retained header fallback for the session's creation boundary. */
 export function readSessionTranscriptHeaderStartedAt(
   value: unknown,
   sessionId: string,
@@ -114,7 +108,6 @@ export function readSessionTranscriptHeaderStartedAt(
   return timestampMs !== undefined && timestampMs >= 0 ? timestampMs : undefined;
 }
 
-/** The prior transcript owns its workspace; caller context covers an unset row. */
 export function resolveResetBoundaryHeaderCwd(
   priorEntry: { spawnedCwd?: string; spawnedWorkspaceDir?: string },
   fallbackCwd: string,

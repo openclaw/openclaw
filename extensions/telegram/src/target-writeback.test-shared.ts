@@ -1,7 +1,5 @@
-// Telegram plugin module implements target writeback shared behavior.
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { beforeEach, describe, expect, it, vi, type Mock } from "vitest";
-// Keep static: compiled-worker preparation belongs at collection, not in a hook or test deadline.
 import { maybePersistResolvedTelegramTarget } from "./target-writeback.js";
 
 type AsyncUnknownMock = Mock<(...args: unknown[]) => Promise<unknown>>;

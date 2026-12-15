@@ -20,7 +20,6 @@ import {
 
 const MAX_NAVIGATION_BYTES = 16 * 1024;
 
-// This shape owns both the native envelope and its minimum serialized overhead.
 const NAVIGATION_ENVELOPE = {
   version: 1,
   report: null,
@@ -116,42 +115,37 @@ const navigationReader = createSqliteQueryCache((database: EngineConnection) =>
               )
             : eb.ref("input.event_json").as("event_projection"),
         );
-      return (
-        db
-          // Full JSON and JSONB intermediates can spill to disk when materialized.
-          .with(
-            (cte) => cte("source").notMaterialized(),
-            () => source,
-          )
-          // The size guard and returned value must reuse one envelope, not flatten into two projections.
-          .with(
-            (cte) => cte("metadata").materialized(),
-            (cteDb) =>
-              cteDb
-                .selectFrom("source")
-                .select((eb) =>
-                  navigationProjection(
-                    database,
-                    eb.ref("source.event_projection"),
-                    eb.ref("source.report_json"),
-                    eb.ref("source.event_json"),
-                  ).as("navigation_json"),
-                ),
-          )
-          .selectFrom("metadata")
-          .select((eb) =>
-            /* kysely-allow-raw: reject oversized metadata natively before returning its text to JavaScript. */ sql<
-              string | null
-            >`CASE WHEN ${jsonValid(database, eb.ref("metadata.navigation_json"))}
+      return db
+        .with(
+          (cte) => cte("source").notMaterialized(),
+          () => source,
+        )
+        .with(
+          (cte) => cte("metadata").materialized(),
+          (cteDb) =>
+            cteDb
+              .selectFrom("source")
+              .select((eb) =>
+                navigationProjection(
+                  database,
+                  eb.ref("source.event_projection"),
+                  eb.ref("source.report_json"),
+                  eb.ref("source.event_json"),
+                ).as("navigation_json"),
+              ),
+        )
+        .selectFrom("metadata")
+        .select((eb) =>
+          /* kysely-allow-raw: reject oversized metadata natively before returning its text to JavaScript. */ sql<
+            string | null
+          >`CASE WHEN ${jsonValid(database, eb.ref("metadata.navigation_json"))}
                 AND octet_length(metadata.navigation_json) <= ${MAX_NAVIGATION_BYTES}
                 THEN metadata.navigation_json ELSE NULL END`.as("navigation_json"),
-          )
-      );
+        );
     },
   ),
 );
 
-/** Build bounded navigation using the native connection's cached query. */
 export function readTranscriptPayloadNavigation(
   database: EngineConnection,
   eventJson: string,

@@ -1,8 +1,3 @@
-// node --import ./scripts/tsx.mjs scripts/perf/control-ui-connect-retry-measure.ts \
-//   --base-build /path/to/base --candidate-build /path/to/candidate --output-dir /path/to/proof
-// Rejected admission never reads session databases or workspaces: storage cardinality is irrelevant.
-// Acceptance: denied admission stays at one connect; transient admission retains exponential backoff.
-// Measure the production browser owner against synthetic wire errors, not Gateway authorization cost.
 import assert from "node:assert/strict";
 import { writeFile } from "node:fs/promises";
 import { loadavg } from "node:os";
@@ -133,7 +128,6 @@ async function measure(
   }
 }
 try {
-  // Identical-source A/A controls precede interleaved AB samples, in fresh contexts.
   for (const failure of ["denied", "unavailable"] as const) {
     for (let control = 0; control < 2; control++) {
       results.push(await measure("base", failure, "timing", `aa-${failure}-${control}`));

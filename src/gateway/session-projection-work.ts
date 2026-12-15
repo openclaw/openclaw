@@ -4,10 +4,8 @@ import { ErrorCodes } from "../../packages/gateway-protocol/src/gateway-error-co
 import { gatewayStartupUnavailableDetails } from "../../packages/gateway-protocol/src/startup-unavailable.js";
 import { createDeferredCore, type Deferred } from "../shared/deferred.js";
 
-/** A foreground read waits at most this long for a store that has never published. */
 const SESSION_PROJECTION_COLD_READ_MS = 10_000;
 
-/** Uses the startup-unavailable contract; dispatch adds the method so clients retry it. */
 export function sessionProjectionNotReady() {
   return new GatewayClientRequestError({
     code: ErrorCodes.UNAVAILABLE,
@@ -18,7 +16,6 @@ export function sessionProjectionNotReady() {
   });
 }
 
-/** Await one preparation; past the deadline, a never-published store fails retryably. */
 export async function awaitSessionProjectionPreparation(
   pending: Promise<void> | undefined,
   cold: () => boolean,
@@ -35,7 +32,6 @@ export async function awaitSessionProjectionPreparation(
           if (cold()) {
             reject(sessionProjectionNotReady());
           } else {
-            // Published stores keep the single in-flight wait.
             pending.then(resolve, reject);
           }
         }, SESSION_PROJECTION_COLD_READ_MS);
@@ -50,14 +46,12 @@ let pendingYield: Promise<void> | undefined;
 let foregroundCount = 0;
 let foregroundIdle: Deferred | undefined;
 
-/** Resident projection drains share one pending event-loop yield. */
 export function yieldSessionListWork(): Promise<void> {
   return (pendingYield ??= yieldToEventLoop().finally(() => {
     pendingYield = undefined;
   }));
 }
 
-/** One pending drain also joins work published as its previous batch settles. */
 export function createSessionProjectionDrain(params: {
   beforeEnsure(): void;
   hasWork(): boolean;
@@ -99,7 +93,6 @@ export function createSessionProjectionDrain(params: {
   return ensure;
 }
 
-/** Foreground requests take priority before the next optional transcript read. */
 export function retainSessionListForegroundWork(): () => void {
   foregroundCount++;
   let retained = true;

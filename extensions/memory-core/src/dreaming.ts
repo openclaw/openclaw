@@ -27,7 +27,6 @@ import { resolveMemoryPromotionFileMaxChars } from "./memory-budget-config.js";
 import type { PromotionRejectionCategory } from "./short-term-promotion-types.js";
 
 const RUNTIME_CRON_RECONCILE_INTERVAL_MS = 60_000;
-// Installed generations coordinate the same durable declaration without sharing managers.
 const cronMaintenance = resolveGlobalSingleton(
   Symbol.for("openclaw.memoryCore.dreamingCron"),
   () => ({
@@ -60,7 +59,6 @@ function formatRepairSummary(repair: {
 
 async function runShortTermDreamingPromotion(params: {
   runInBackground?: DreamNarrativeRequest["runInBackground"];
-  /** Agent whose heartbeat/cron turn triggered the sweep. */
   agentId?: string;
   workspaceDir?: string;
   cfg?: OpenClawConfig;
@@ -69,19 +67,16 @@ async function runShortTermDreamingPromotion(params: {
   subagent?: OpenClawPluginApi["runtime"]["subagent"];
   narrativeTimeoutMs: number;
   consolidationTimeoutMs?: number;
+  reportProgress?: (detail?: string) => void;
 }): Promise<{ handled: true; reason: string } | undefined> {
   const recencyHalfLifeDays = params.config.recencyHalfLifeDays;
   const fallbackWorkspaceDir = normalizeOptionalString(params.workspaceDir);
-  // Each completion uses its workspace owner's model and credentials. The triggering
-  // agent owns whatever the roster cannot attribute.
   const triggerAgentId = normalizeLowercaseStringOrEmpty(params.agentId);
   const workspaces = params.cfg
     ? resolveMemoryDreamingWorkspaces(params.cfg, {
         primaryWorkspaceDir: fallbackWorkspaceDir,
         ...(triggerAgentId ? { primaryAgentId: triggerAgentId } : {}),
       }).map(({ workspaceDir, agentIds }) => {
-        // The host deduplicates workspaces. Prefer their triggering agent,
-        // otherwise select a stable owner among agents sharing the workspace.
         const agentId =
           triggerAgentId && agentIds.includes(triggerAgentId)
             ? triggerAgentId
@@ -150,12 +145,14 @@ async function runShortTermDreamingPromotion(params: {
         cfg: params.cfg,
         logger: params.logger,
         nowMs: sweepNowMs,
+        reportProgress: params.reportProgress,
       });
     } catch (err) {
       failedWorkspaces += 1;
       params.logger.error(
         `memory-core: dreaming sweep failed for workspace ${workspaceDir}: ${formatErrorMessage(err)}`,
       );
+      params.reportProgress?.("dreaming:workspace_failed");
       continue;
     }
 
@@ -182,6 +179,7 @@ async function runShortTermDreamingPromotion(params: {
           maxAgeDays: params.config.maxAgeDays,
           nowMs: sweepNowMs,
         });
+        params.reportProgress?.("dreaming:deep:rank");
         totalCandidates += candidates.length;
         reportLines.push(`- Ranked ${candidates.length} candidate(s) for durable promotion.`);
         if (params.config.verboseLogging) {
@@ -225,7 +223,9 @@ async function runShortTermDreamingPromotion(params: {
           },
           timezone: params.config.timezone,
           nowMs: sweepNowMs,
+          reportProgress: params.reportProgress,
         });
+        params.reportProgress?.("dreaming:deep:promote");
         totalApplied += applied.applied;
         reportLines.push(`- Promoted ${applied.applied} candidate(s) into MEMORY.md.`);
         if (applied.rejectedCandidates.length > 0) {
@@ -300,8 +300,7 @@ async function runShortTermDreamingPromotion(params: {
         });
       }
     }
-    // The sweep owns diary publication, not the individual phases. Preserve prepared
-    // Light/REM material even when promotion/reporting failed, and publish only once.
+    params.reportProgress?.("dreaming:workspace_done");
     const firstNarrative = narratives[0];
     const lastNarrative = narratives.at(-1);
     if (!firstNarrative || !lastNarrative) {
@@ -350,8 +349,6 @@ async function runShortTermDreamingPromotion(params: {
       }
     }
   }
-  // A summary that reads identically whether the sweep worked or failed everywhere is how
-  // a broken pipeline stays unnoticed; escalate when no workspace produced anything.
   const summary = `memory-core: dreaming promotion complete (workspaces=${workspaces.length}, candidates=${totalCandidates}, applied=${totalApplied}, failed=${failedWorkspaces}, degraded=${degradedNarratives}, narrativesPending=${pendingNarratives}).`;
   if (failedWorkspaces === workspaces.length || degradedNarratives > 0) {
     params.logger.warn(summary);
@@ -413,14 +410,10 @@ export function registerShortTermPromotionDreaming(api: OpenClawPluginApi): void
         cfg: startupCfg,
       });
       const cron = resolveServiceCron?.() ?? null;
-      // Pausing automatic scheduling preserves jobs; explicitly disabling dreaming
-      // still reconciles their removal, and startup artifact cleanup stays independent.
       if (config.enabled && cron?.isEnabled && !(await cron.isEnabled())) {
         return;
       }
       if (!cron && config.enabled && !unavailableCronWarningEmitted) {
-        // A non-Gateway host may attach its scheduler later; report persistent
-        // unavailability from the regular reconciliation interval.
         if (params.reason === "startup") {
           api.logger.debug?.(
             "memory-core: cron service not yet available at service start; deferring to runtime reconciliation.",
@@ -486,8 +479,6 @@ export function registerShortTermPromotionDreaming(api: OpenClawPluginApi): void
     config: OpenClawConfig,
     startupStartedAtMs: number,
   ): Promise<void> => {
-    // Previous releases persisted narrative sessions. Reclaim those historical artifacts
-    // at startup; new prompt-only completions create no sessions to scrub.
     const { DREAMING_ORPHAN_MIN_AGE_MS, scrubDreamingNarrativeArtifacts } =
       await import("./dreaming-session-cleanup.js");
     if (disposed) {
@@ -521,19 +512,15 @@ export function registerShortTermPromotionDreaming(api: OpenClawPluginApi): void
       }
     };
 
-    // Cron reconciliation can itself stall; never classify sessions admitted after startup.
     await scrubConfiguredAgents(config, startupStartedAtMs);
     if (disposed || scheduler?.signal.aborted) {
       return;
     }
-    // Interrupted runs are initially indistinguishable from live runs; revisit once their
-    // persisted activity ages past the same guard used by normal narrative cleanup.
     startupDreamingCleanup = scheduler?.schedule({
       id: "dreaming-startup-cleanup",
       delayMs: DREAMING_ORPHAN_MIN_AGE_MS,
       async run() {
         startupDreamingCleanup = undefined;
-        // Keep the cutoff before startup, including sessions admitted in the same millisecond.
         try {
           await scrubConfiguredAgents(
             resolveCurrentConfig(),
@@ -588,7 +575,6 @@ export function registerShortTermPromotionDreaming(api: OpenClawPluginApi): void
       disposeDreaming();
       await Promise.allSettled(dreamingTasks);
       await scheduler?.stop();
-      // Failed successor preparation returns maintenance to the still-live predecessor.
       if (wasCurrent) {
         [...(cronMaintenance.owners.get(stateDir) ?? [])].at(-1)?.();
       }
@@ -602,8 +588,6 @@ export function registerShortTermPromotionDreaming(api: OpenClawPluginApi): void
     }
     startupDreamingCleanup?.cancel();
     startupDreamingCleanup = undefined;
-    // Historical cleanup is maintenance, not activation. Keep it owned by the
-    // instance and joined at service stop without consuming the start hook deadline.
     void trackDreamingTask(() =>
       startDreamingSessionCleanup(ctx.config ?? api.config, startupStartedAtMs),
     ).catch((error: unknown) => {
@@ -640,6 +624,7 @@ export function registerShortTermPromotionDreaming(api: OpenClawPluginApi): void
           logger: api.logger,
           subagent: api.runtime.subagent,
           narrativeTimeoutMs: api.runtime.agent.resolveAgentTimeoutMs({ cfg: currentConfig }),
+          reportProgress: ctx.reportProgress,
           ...(typeof currentConfig.agents?.defaults?.timeoutSeconds === "number"
             ? {
                 consolidationTimeoutMs: api.runtime.agent.resolveAgentTimeoutMs({

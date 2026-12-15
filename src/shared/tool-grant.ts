@@ -29,8 +29,6 @@ export function toolGrantPolicy(grant?: ToolGrant) {
   return grant === undefined ? undefined : isExactToolGrant(grant) ? grant : { allow: grant };
 }
 
-export type ToolGrantOptions = { toolsAllow?: string[]; exactToolGrant?: ExactToolGrant };
-
 export function readToolGrant(options?: {
   toolsAllow?: ToolGrant;
   exactToolGrant?: ExactToolGrant;

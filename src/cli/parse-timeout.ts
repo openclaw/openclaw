@@ -17,7 +17,6 @@ export function parseTimeoutMsWithFallback(
   fallbackMs: number,
   options: {
     invalidType?: "fallback" | "error";
-    // Each caller registers its own flag token; the rejection has to match it.
     flagName?: string;
   } = {},
 ): number {

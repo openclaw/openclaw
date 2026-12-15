@@ -3,7 +3,6 @@ import type { SessionProjectionEntry } from "../../packages/gateway-client/src/s
 
 export const PRIVATE_COMMAND_DISPLAY_FIELD = "openclawPrivateCommand";
 
-/** The private event carries its canonical, non-secret display for cache/connection retirement. */
 export function readPrivateCommandDisplay(
   message: unknown,
 ): { content: unknown[]; text: string } | undefined {
@@ -27,7 +26,6 @@ export function removePrivateCommandDisplay(message: unknown): unknown {
   return { ...rest, content: display.content, text: display.text };
 }
 
-/** Canonical history can refresh a row without taking away its connection-owned display. */
 export function retainPrivateCommandEntries(
   previous: readonly SessionProjectionEntry[],
   incoming: readonly SessionProjectionEntry[],

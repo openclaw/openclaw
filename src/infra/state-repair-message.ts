@@ -12,7 +12,6 @@ export function formatDoctorStateRepairFailure(problem: string, recovery: string
   return `Doctor cannot repair this state: ${problem}. ${recovery}`;
 }
 
-/** Shared diagnosis for a refused state inspection; callers own the operation prefix. */
 export function describeUnreadableStateDatabase(
   path: string,
   reason: string,

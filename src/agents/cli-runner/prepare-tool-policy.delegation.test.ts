@@ -1,6 +1,7 @@
 import { expect, it } from "vitest";
 import { intersectSessionEventToolsAllow } from "../../auto-reply/reply/session-event-target.js";
 import { buildSystemPromptReport } from "../system-prompt-report.js";
+import { attachToolAllowlistIntersection } from "../tool-policy.js";
 import { prepareCliMcpGrant } from "./prepare-mcp.js";
 import { resolveCliRuntimeToolPolicy } from "./prepare-tool-policy.js";
 import type { RunCliAgentParams } from "./types.js";
@@ -122,8 +123,6 @@ it.each<Overrides>([
   { skipsTurnPreparation: true },
   { params: { cliToolAvailability: nativeSelection } },
   { params: { sessionEntry: { ...session, execHost: "node" } } },
-  { params: { config: { tools: { exec: { host: "node" } } } } },
-  { params: { execOverrides: { host: "node" } } },
 ])("preserves the unmediated ordinary CLI surface: %j", async (overrides) => {
   await expectPolicy(makeInput(overrides, ordinary), overrides.params?.cliToolAvailability);
 });
@@ -175,7 +174,6 @@ it("keeps observed MCP names literal on completion instead of expanding write or
 function withManagedNative(overrides: Overrides, defaults = ordinary): Input {
   return makeInput(
     {
-      // Resolve by the policy agent, so per-agent selections follow the turn's owner.
       resolveManagedNativeTools: ({ agentId }) => (agentId === "coder" ? managedNative : []),
       ...overrides,
     },
@@ -193,15 +191,36 @@ it.each([
     await expectPolicy(withManagedNative(overrides), { native: managedNative, openClaw: [] }, [
       "*",
     ]);
-    // Prepare reads this list to know the selection confers no file capability.
     const result = await resolveCliRuntimeToolPolicy(withManagedNative(overrides));
     expect(result.managedNativeTools).toEqual(managedNative);
   },
 );
 
 it.each<[string, Overrides, Input]>([
+  [
+    "a wildcard narrowed by a second policy",
+    { params: { toolsAllow: attachToolAllowlistIntersection(["*"], [["*"], ["read"]]) } },
+    ordinary,
+  ],
   ["delegated execution", {}, base],
   ["workspace-only", { params: { config: { tools: { fs: { workspaceOnly: true } } } } }, ordinary],
+  [
+    "an optional sandbox",
+    { params: { config: { agents: { defaults: { sandbox: { mode: "all" } } } } } },
+    ordinary,
+  ],
+  [
+    "guarded permissions",
+    { params: { sessionEntry: { ...session, permissionMode: "guarded" } } },
+    ordinary,
+  ],
+  ["node commands", { params: { config: { tools: { exec: { host: "node" } } } } }, ordinary],
+  ["run node commands", { params: { execOverrides: { host: "node" } } }, ordinary],
+  [
+    "another CLI's node commands",
+    { backendId: "fixture-cli", params: { execOverrides: { host: "node" } } },
+    ordinary,
+  ],
   ["a caller tool cap", { params: { ...completion, toolsAllow: ["read"] } }, ordinary],
 ])("drops managed native tools for %s", async (_name, overrides, defaults) => {
   const result = await resolveCliRuntimeToolPolicy(withManagedNative(overrides, defaults));

@@ -5,7 +5,6 @@ import type { OpenClawIdTunnelPrincipal } from "../openclaw-id/tunnel-principal.
 import type { GatewayOperatorAccessAuthority } from "../operator-access-policy.types.js";
 import type { GatewayOperatorRoleActor } from "../operator-role-actor.js";
 
-/** Server-attested identity facts shared by RPC and transport client records. */
 export type GatewayAuthenticatedUserProfile = {
   profileId: string;
   displayName: string | null;
@@ -23,7 +22,6 @@ export type RemoteIngressPrincipalIdentity = Readonly<{
 
 export type RemoteIngressPrincipalSnapshot = RemoteIngressPrincipalIdentity &
   Readonly<{
-    /** Host-captured original admission, carried across further app approvals. */
     admission?: string;
     openclawIdPrincipal?: OpenClawIdTunnelPrincipal;
     recoverySource?: Readonly<{ pluginId: string; audienceId: string; recoveryId: string }>;
@@ -37,7 +35,6 @@ export type RemoteIngressPrincipalSnapshot = RemoteIngressPrincipalIdentity &
     assertCurrent(): void;
   }>;
 
-/** Core-retained grant authority; browser headers cannot create this context. */
 export type RemoteControlUiIngressContext = Readonly<{
   pluginId: string;
   audienceId: string;
@@ -56,6 +53,6 @@ export type GatewayWsBrowserOrigin = {
   origin?: string;
   isLocalClient?: boolean;
   remoteControlUiIngress?: RemoteControlUiIngressContext;
-  /** The connection was relayed by the OpenClaw ID tunnel (attested by the private ingress listener). */
   openclawIdTunnel?: boolean;
+  managedTailscaleServe?: boolean;
 };

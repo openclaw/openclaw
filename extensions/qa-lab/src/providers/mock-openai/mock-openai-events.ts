@@ -154,9 +154,7 @@ export function extractPlannedTool(events: StreamEvent[]) {
     try {
       const parsed: unknown = JSON.parse(argumentsItem.arguments);
       args = parsed && typeof parsed === "object" ? (parsed as Record<string, unknown>) : undefined;
-    } catch {
-      // Malformed arguments remain unavailable in the debug projection.
-    }
+    } catch {}
   }
   return {
     name: typeof named?.name === "string" ? named.name : undefined,

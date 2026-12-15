@@ -1,16 +1,3 @@
-/**
- * Plugin materialization owner benchmark, with 40 synthetic plugin entries and six channels.
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/plugin-auto-enable-materialize.ts \
- *   --flow rewrite --iterations 1000 [--allocation] [--module <owner-path>]
- * Flows: published (prepared runtime policy), frozen (unchanged immutable snapshot),
- * mutable (unpublished config), rewrite (immutable input requiring one plugin rewrite).
- * Supply the baseline owner beside its source to preserve relative imports; remove it afterward.
- * Run A/A controls, then five alternating baseline/candidate pairs in separate processes.
- * Timing and allocation runs are separate; allocation includes minor/major collected objects.
- * Accept identical policy/disablement, reduced CPU/allocation beyond A/A spread, and no
- * 20% worsening. This owner takes supplied metadata and does not access sessions/workspaces;
- * database size and workspace file count are therefore outside this measurement.
- */
 import assert from "node:assert/strict";
 import { hash } from "node:crypto";
 import { readFileSync } from "node:fs";
@@ -74,7 +61,6 @@ const manifestRegistry: PluginManifestRegistry = {
     id,
     channels: channels.includes(id) ? [id] : [],
     providers: id === "openai" ? [id] : [],
-    // Explicit metadata avoids a cold external-catalog lookup for synthetic channels.
     channelCatalogMeta: { id, preferOver: ["unused-fixture-predecessor"] },
     cliBackends: [],
     skills: [],

@@ -6,10 +6,6 @@ import { createTabDocumentProvenance } from "./tab-document-provenance.js";
 import { effectiveTabUrl, isValidTabId, tabEligibility } from "./tab-eligibility.js";
 import { createTabGroupRevocations } from "./tab-group-revocations.js";
 
-// Pauses live in chrome.storage.local beside the pairing they restrict. Chrome
-// clears chrome.storage.session on extension reload, update, and re-enable, while
-// the pairing and the paused tabs (same ids) remain. initialize() prunes ids of
-// closed tabs; Chromium gives restored tabs fresh IDs after browser restart.
 const DENIED_TAB_IDS_KEY = "deniedTabIdsV1";
 const TAB_ACCESS_DENIAL_MESSAGES = {
   revoked: "access was revoked",
@@ -23,15 +19,9 @@ function initialBlankDocument(tab) {
   return tab.url === "about:blank" || (!tab.url && tab.pendingUrl === "about:blank");
 }
 
-/**
- * Owns access mode, durable browser-session pauses, and revocation epochs.
- * Every authority-bearing caller captures an epoch and checks through here.
- */
 export function createTabAccessPolicy({ getGroupColor }) {
   const chrome = globalThis.chrome;
   const deniedTabIds = new Set();
-  // Only createTab below mints these records. Group membership and Tab snapshots
-  // cannot recreate initial-document ownership after navigation or worker restart.
   const createdTabs = new Map();
   const pendingCreations = new Set();
   const tabRevisions = new Map();
@@ -40,7 +30,6 @@ export function createTabAccessPolicy({ getGroupColor }) {
   let mode = ACCESS_MODE_SELECTED;
   let enabled = false;
   let transitioning = false;
-  // Single-tab mutations fail closed without retiring unrelated attachment epochs.
   const revocationBarriers = new Map();
   let revision = 0;
   let discoveryRevision = 0;
@@ -83,8 +72,6 @@ export function createTabAccessPolicy({ getGroupColor }) {
   });
 
   async function readTabDocument(tabId) {
-    // A native root commit can overtake Chrome's snapshot callback. Discard it
-    // before consuming provenance, without recapturing the admitted epoch.
     let root;
     let tab;
     do {
@@ -132,8 +119,6 @@ export function createTabAccessPolicy({ getGroupColor }) {
     ) {
       return eligibility;
     }
-    // A pending ordinary destination does not replace the initial document yet.
-    // Check it independently; restricted pending URLs never inherit admission.
     return tab.pendingUrl && tab.pendingUrl !== "about:blank"
       ? tabEligibility({ ...tab, url: tab.pendingUrl }, options)
       : { eligible: true, reason: null };
@@ -192,8 +177,6 @@ export function createTabAccessPolicy({ getGroupColor }) {
   }
 
   function epochIsCurrent(tabId, epoch, groupId) {
-    // Handoff retires the creator's epoch gate, not its initial-blank record.
-    // Commands and attachments retain their own epochs after re-selection.
     const created = createdTabs.get(tabId);
     return (
       epochMatches(tabId, epoch, groupId) &&
@@ -228,8 +211,6 @@ export function createTabAccessPolicy({ getGroupColor }) {
     }
     if (typeof change.url === "string") {
       if (created.initialBlank && change.url === "about:blank" && eligibilityForTab(tab).eligible) {
-        // The pending initial blank can commit after handoff. This is still the
-        // creator's document; settling it must not cancel client initialization.
         created.tab = { ...created.tab, url: tab.url, pendingUrl: tab.pendingUrl };
         return false;
       }
@@ -273,7 +254,6 @@ export function createTabAccessPolicy({ getGroupColor }) {
     let assertAttachment;
     const created = {
       tab,
-      // Creation owns a tab, not its first HTTP document (which may redirect).
       epoch: groupRevocations.captureEpoch(
         operationRevision,
         tabRevisions.get(tab.id)?.access ?? 0,
@@ -293,7 +273,6 @@ export function createTabAccessPolicy({ getGroupColor }) {
         }
       },
     };
-    // A removal/replacement observed before the create callback invalidates it.
     if (
       !isValidTabId(tab.id) ||
       (message.url === "about:blank" && pending.changedDocuments.has(tab.id)) ||
@@ -320,14 +299,8 @@ export function createTabAccessPolicy({ getGroupColor }) {
       created.assertCurrent();
       handoff({ tabId: tab.id, targetId: attached.targetId });
       created.handedOff = true;
-      // Earlier inventory reads must not retract the target just handed to a
-      // client. Group events advance the same revision without renewing access.
       discoveryRevision += 1;
     } catch (error) {
-      // Rollback belongs to the creator, before any id is handed to the relay.
-      // Never use ordinary close as a privileged bypass or close a user-revoked tab.
-      // Socket/native closure ends handoff authority, but not ownership of this
-      // unhanded tab. Rollback uses the creator epoch and unchanged tab identity.
       const ownsRollback = () =>
         createdTabs.get(tab.id) === created &&
         !deniedTabIds.has(tab.id) &&
@@ -383,8 +356,6 @@ export function createTabAccessPolicy({ getGroupColor }) {
         chrome.tabs.query({}),
         fileAccessAllowed(),
       ]);
-      // Chrome reloads the extension and closes its debugger sessions when this
-      // permission changes (Chromium extension_util.cc: SetAllowFileAccess).
       fileAccessGranted = allowFiles;
       const existingIds = new Set(tabs.map((tab) => tab.id).filter(isValidTabId));
       const raw = stored[DENIED_TAB_IDS_KEY];
@@ -455,7 +426,6 @@ export function createTabAccessPolicy({ getGroupColor }) {
       return;
     }
     revocationBarriers.delete(token);
-    // An epoch captured behind the barrier must not become valid when it opens.
     invalidateTab(tabId);
   }
 
@@ -483,9 +453,6 @@ export function createTabAccessPolicy({ getGroupColor }) {
       tab?.id === tabId &&
       eligibilityForTab(tab).eligible &&
       (mode === ACCESS_MODE_ALL || tab.groupId === proof.groupId);
-    // An allowed document change retires page reads/actions, not tab authority.
-    // Only an already-proven attachment gets synchronous event renewal. Without
-    // an attachment, an eligible initial HTTP commit can precede create's callback.
     if (!eligibilityForTab(tab).eligible || (!canRenew && (attachedEpoch || selectedGroupChange))) {
       invalidateTab(tabId);
     } else {
@@ -494,8 +461,6 @@ export function createTabAccessPolicy({ getGroupColor }) {
         document: ++discoveryRevision,
       });
     }
-    // Only the exact physical create callback may consume this initial-blank
-    // observation. A pause/removal/group revocation breaks its revision chain.
     for (const pending of blankObservers) {
       pending.blankRevisions.set(tabId, tabRevisions.get(tabId)?.access);
     }
@@ -531,8 +496,6 @@ export function createTabAccessPolicy({ getGroupColor }) {
     }
     const denied = mode === ACCESS_MODE_ALL && deniedTabIds.has(tabId);
     const selected = mode === ACCESS_MODE_SELECTED ? await isTabSelected(tab) : true;
-    // A lookup can observe removal before its event. Retire the same private
-    // authority now, including the creator's right to roll back this tab.
     if (!selected && (document || createdTabs.get(tabId)?.epoch === epoch)) {
       invalidateTab(tabId);
     }
@@ -602,7 +565,6 @@ export function createTabAccessPolicy({ getGroupColor }) {
       }
       return state.tab;
     }
-    // Diagnose only after rejection; the original document epoch stays invalid.
     const message =
       state.reason === "revoked" &&
       epoch.documentRevision !== undefined &&
@@ -654,8 +616,6 @@ export function createTabAccessPolicy({ getGroupColor }) {
       [...revocationBarriers.values()].some(
         (barrier) => barrier.tabId === tabId && barrier.controlledBlank,
       );
-    // Revoke synchronously: Chrome lookup and pause persistence may yield,
-    // but newly arriving authority must already fail closed.
     invalidateTab(tabId);
     deniedTabIds.add(tabId);
     let tab;
@@ -709,8 +669,6 @@ export function createTabAccessPolicy({ getGroupColor }) {
     try {
       await mutateStorage(persistDeniedIds);
     } catch (error) {
-      // Keep both identities denied in memory when persistence fails; widening
-      // access is worse than retaining a harmless stale ID until restart.
       deniedTabIds.add(removedTabId);
       throw error;
     }

@@ -116,7 +116,6 @@ it("filters ancestors and presence, then drops revoked retained text over TLS", 
     expect(watches).not.toContain(parent);
     expect(watches).not.toContain(unrelated);
 
-    // A same-socket response fences preceding event writes before negative assertions.
     await gateway.client.request("sessions.list", { agentId: "main" }, { signal });
     for (const { event, payload } of events.guest) {
       if (event !== "presence") {
@@ -151,7 +150,6 @@ it("filters ancestors and presence, then drops revoked retained text over TLS", 
     const originalSend = peer.socket.send.bind(peer.socket);
     let armed = true;
     let finishHeldWrite: (() => void) | undefined;
-    // The first frame uses real TLS; only broadcaster completion is held to retain the next.
     const send: GatewayConnectionTransport["send"] = (
       frame,
       options?: { binary: false } | ((error?: Error) => void),
@@ -185,7 +183,6 @@ it("filters ancestors and presence, then drops revoked retained text over TLS", 
     };
     using _ = vi.spyOn(peer.socket, "send").mockImplementation(send);
     let seq = 0;
-    // Synthetic deltas isolate the real broadcaster's queue and authorization owner.
     const publish = (text: string) =>
       connection.broadcast(
         "chat",

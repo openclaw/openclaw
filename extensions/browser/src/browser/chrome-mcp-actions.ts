@@ -125,9 +125,6 @@ export async function closeChromeMcpTab(
     },
     async (target) => {
       await target.callTool("close_page", { pageId: target.pageId });
-      // Retire inside the same operation lock so queued work cannot dispatch
-      // against a closed page id. A later list gets a new opaque handle even if
-      // Chrome reuses that numeric id.
       const routing = getChromeMcpRoutingState(target.session);
       routing.targetIdByPageId.delete(target.pageId);
       routing.snapshotsByTarget.delete(targetId);
@@ -198,7 +195,6 @@ export async function takeChromeMcpSnapshotOnTarget(
   return root;
 }
 
-/** Run document-bound evaluations without releasing the target/session lock. */
 export async function withChromeMcpDocument<T>(
   params: ChromeMcpTargetOperation,
   task: (document: { evaluate: (fn: string) => Promise<unknown> }) => Promise<T>,
@@ -242,7 +238,6 @@ export type ChromeMcpScreenshotOptions = {
   format?: "png" | "jpeg";
 };
 
-/** Capture within an existing target operation, including its snapshot ref lifetime. */
 export async function takeChromeMcpScreenshotOnTarget(
   params: ChromeMcpTargetOperation & ChromeMcpScreenshotOptions,
   target: ChromeMcpPinnedTarget,
@@ -251,9 +246,6 @@ export async function takeChromeMcpScreenshotOnTarget(
     { prefix: "openclaw-chrome-mcp", fileName: "screenshot" },
     async (filePath) => {
       const format = params.format ?? "png";
-      // A fresh MCP snapshot replaces its UID table, invalidating live clip
-      // refs and label cleanup. Keep the canonical snapshot's document binding.
-      // Quarantine the screenshot until that same document is admitted.
       const documentUid = target.assertDocumentAllowed
         ? (getChromeMcpRoutingState(target.session).snapshotsByTarget.get(params.targetId)
             ?.documentUid ??
@@ -323,7 +315,6 @@ export async function clickChromeMcpCoords(
   });
 }
 
-/** Select an HTML option by value; MCP fill selects by visible label instead. */
 export async function selectChromeMcpOption(
   params: ChromeMcpTargetOperation & { uid: string; value: string },
 ): Promise<void> {
@@ -467,9 +458,6 @@ export async function evaluateChromeMcpScript(
       (ref) => resolveChromeMcpSnapshotRef(target.session, params.targetId, ref).uid,
     );
     const url = await target.assertDocumentAllowed?.(args?.[0]);
-    // The renderer performs the final comparison in the same invocation as
-    // caller code. A navigation during MCP dispatch must not run that code in
-    // a replacement document. UID arguments retain their native frame binding.
     const fn =
       url === undefined
         ? params.fn

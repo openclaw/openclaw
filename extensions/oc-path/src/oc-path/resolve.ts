@@ -1,15 +1,3 @@
-/**
- * OcPath → MdAst node. Walks an in-memory AST; the file slot is
- * informational (callers verify file matching upstream).
- *
- *   { file }                         → root
- *   { file, section }                → block
- *   { file, section, item }          → item
- *   { file, section, item, field }   → kv.value
- *
- * @module @openclaw/oc-path/resolve
- */
-
 import type { AstItem, MdAst } from "./ast.js";
 import type { OcPath } from "./oc-path.js";
 import {
@@ -20,11 +8,6 @@ import {
   unquoteSeg,
 } from "./oc-path.js";
 
-/**
- * Resolve. Slugs match case-insensitively. `[frontmatter]` is a
- * literal section sentinel; the frontmatter key sits at `item` (or
- * `field` when `item` is absent).
- */
 export function resolveMdOcPath(ast: MdAst, path: OcPath) {
   if (path.section === "[frontmatter]") {
     if (path.item !== undefined && path.field !== undefined) {
@@ -53,8 +36,6 @@ export function resolveMdOcPath(ast: MdAst, path: OcPath) {
     return { kind: "block", node: block } as const;
   }
 
-  // Item dispatch: ordinal (#N) > positional ($last) > slug.
-  // Ordinal uses document order so duplicate-slug items stay distinct.
   let item: AstItem | undefined;
   if (isOrdinalSeg(path.item)) {
     const n = parseOrdinalSeg(path.item);
@@ -87,6 +68,5 @@ export function resolveMdOcPath(ast: MdAst, path: OcPath) {
   if (item.kv.key.toLowerCase() !== unquoteSeg(path.field).toLowerCase()) {
     return null;
   }
-  /** The kv.value string, surfaced for convenience. */
   return { kind: "item-field", node: item, value: item.kv.value } as const;
 }

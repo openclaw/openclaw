@@ -518,7 +518,6 @@ describe("provider profiles", () => {
 
   it("lets a stated ladder own the profile without a default", () => {
     mocks.profile.mockReturnValue({ levels: [{ id: "high" }], defaultLevel: "high" });
-    // A mapped wire alias (xhigh -> high) stays hidden on the OpenClaw runtime too.
     const params = thinkingModel({
       api: "openai-responses",
       reasoning: true,

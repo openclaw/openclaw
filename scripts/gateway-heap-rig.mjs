@@ -1,9 +1,4 @@
 #!/usr/bin/env node
-// Long-running, synthetic-only Gateway retention probe. Run on an isolated host.
-// Same-process soak: --soak --minutes 165 --snapshot-minutes 35,165
-// --sessions 10000 --clients 64 --turn-interval-ms 10000 --root .local/soak
-// Adds three independent turn streams, 40 fixture plugins, minute heap-space
-// samples and 30-minute hot config reloads. Snapshot IDs remain live throughout.
 import { spawn, spawnSync } from "node:child_process";
 import { createHash, generateKeyPairSync, randomUUID, sign } from "node:crypto";
 import {
@@ -208,7 +203,7 @@ if (retentionRoundSize && snapshotMinutes.length) {
   );
 }
 mkdirSync(path.dirname(root), { recursive: true });
-mkdirSync(root, { mode: 0o700 }); // Never reuse an operator directory or a previous run's databases.
+mkdirSync(root, { mode: 0o700 });
 const eventsPath = path.join(root, "measurements.jsonl");
 const record = (event) => {
   const line = JSON.stringify({ time: new Date().toISOString(), ...event });
@@ -220,9 +215,7 @@ config.cron = { enabled: true };
 config.gateway.controlUi.allowedOrigins = [`http://127.0.0.1:${port}`];
 config.memory = { search: { enabled: false } };
 config.plugins.slots = { memory: "none" };
-// Background reviews share the agent model and would consume its ordered tool fixtures.
 if (values["legacy-workshop"]) {
-  // The release predates the Workshop plugin cutover. Keep the workload disabled there too.
   config.skills = { ...config.skills, workshop: { autonomous: { mode: "off" } } };
 } else {
   config.plugins.entries = {
@@ -240,7 +233,6 @@ if (fixedTurnSessions || newTurnSessions) {
     model.compat = { supportsInstructions: true, supportsResponsesContinuation: true };
   }
 }
-// Utility summaries must not consume the agent mock's ordered tool-response script.
 config.models.providers["heap-rig-utility"] = {
   ...config.models.providers.openai,
   baseUrl: `http://127.0.0.1:${port + 2}/v1`,
@@ -273,7 +265,6 @@ config.agents.entries = Object.fromEntries(
   ["main", "second"].map((id) => {
     const workspace = path.join(root, `workspace-${id}`);
     mkdirSync(workspace);
-    // Git baseline discovery must not ascend into a checkout containing the live SQLite state.
     const gitInit = spawnSync(
       "git",
       ["init", "--quiet", "--template=", "--initial-branch=main", workspace],
@@ -875,7 +866,6 @@ try {
       (async () => {
         let client;
         let reconnectAt = 0;
-        // Distinct UI users do not all open the catalog in the same clock tick.
         let round = values.soak ? index % 10 : 0;
         try {
           if (values.soak) {
@@ -936,7 +926,6 @@ try {
               ) {
                 throw error;
               }
-              // Reloads can supersede a UI read. Record it and resume at the next poll.
               record({ kind: "soak-read-retry", method, error: error.cause });
               await sleep(rpcInterval);
               continue;
@@ -955,8 +944,6 @@ try {
           client?.close();
           throw error;
         }
-        // Global cleanup closes successful clients after the final snapshot,
-        // keeping the connection population equal in both heap captures.
       })().catch(fail),
     );
   }
@@ -1095,7 +1082,6 @@ try {
     ) {
       await snapshot(snapshotMinutes[nextSnapshot++]);
     }
-    // Snapshot writing can span several ticks; do not replay missed samples.
     tick = Math.max(tick, Math.floor((performance.now() - startedAt) / 10_000));
   }
   await Promise.all(currentTurns);

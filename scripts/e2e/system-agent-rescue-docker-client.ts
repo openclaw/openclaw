@@ -1,6 +1,3 @@
-// OpenClaw rescue-message Docker harness.
-// Imports packaged dist modules so the Docker lane verifies the npm tarball,
-// while this small test driver stays mounted from the checkout.
 import childProcess from "node:child_process";
 import fs from "node:fs/promises";
 import { syncBuiltinESMExports } from "node:module";
@@ -9,7 +6,6 @@ import { mock } from "node:test";
 import type { OpenClawConfig } from "../../dist/config/types.openclaw.js";
 import { createE2eStateDir } from "./lib/temp-state-dir.ts";
 
-// This lane proves persistence and approval, not live provider credentials.
 const inference = await import("../../dist/system-agent/setup-inference.js");
 let inferenceChecks = 0;
 const verifySetupInferenceConfig: typeof inference.verifySetupInferenceConfig = async () => {
@@ -148,7 +144,6 @@ async function main() {
   const refApplied = await invoke("/openclaw yes", cfg);
   assert(refApplied.includes("[openclaw] done: config.setRef"), "SecretRef set failed");
 
-  // Fresh setup chooses the workspace before an authored fleet owns it.
   const setupPlan = await invokeRescue(
     "/openclaw setup workspace /tmp/openclaw-setup model openai/gpt-5.2",
     cfg,
@@ -212,7 +207,6 @@ async function main() {
 
   const doctorRuns: string[] = [];
   const doctorCommand = makeParams("/openclaw doctor fix", cfg).command;
-  // Refusal must not launch the packaged Doctor subprocess.
   const doctorSpawn = mock.method(childProcess, "spawn", () => {
     doctorRuns.push("doctor");
     throw new Error("Remote rescue unexpectedly launched a Doctor subprocess");

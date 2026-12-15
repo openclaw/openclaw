@@ -1,4 +1,3 @@
-// Telegram Bot API sendMediaGroup accepts 2–10 items per album.
 const TELEGRAM_MEDIA_GROUP_LIMIT = 10;
 
 export async function* planTelegramMediaBatches<T>(params: {
@@ -12,8 +11,6 @@ export async function* planTelegramMediaBatches<T>(params: {
     try {
       item = await params.prepare(mediaUrl, index);
     } catch (error) {
-      // Preserve the preceding attachments when loading a later file fails.
-      // The caller records their acceptance before this failure propagates.
       if (photos) {
         yield photos;
       }
