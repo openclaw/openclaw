@@ -537,13 +537,13 @@ function maybeEmitFailureAlert(
     : previous === REPAIR_SIGNATURE
       ? undefined
       : previous;
+  if (!terminal && params.consecutiveCount < alertConfig.after) {
+    return;
+  }
   const consecutiveCount =
     previousCause === undefined || previousCause === causeIncident.signature
       ? params.consecutiveCount
       : 1;
-  if (!terminal && consecutiveCount < alertConfig.after) {
-    return;
-  }
   if (params.job.delivery?.bestEffort === true && !params.job.failureAlert) {
     return;
   }
