@@ -272,6 +272,32 @@ describe("release publication state", () => {
     },
   );
 
+  it("does not project a stale sealed write over a newer live latest when the version exists", async () => {
+    vi.stubGlobal("fetch", async () =>
+      registry("@openclaw/example", [version, "2026.9.8"], distTags("2026.9.8", "2026.9.7")),
+    );
+    const result = await observeReleaseNpmState({
+      ...pluginOptions,
+      betaFloorRoster: new Set(),
+      npmDecisions: [
+        {
+          packageName: "@openclaw/example",
+          packageVersion: version,
+          plan: { channel: "stable", publishTag: "latest", mirrorDistTags: [] },
+          decision: "plan",
+          route: null,
+          supersededBy: null,
+          bootstrap: false,
+        },
+      ],
+    });
+    expectGate(result.gates, {
+      id: "npm.package.@openclaw/example",
+      status: "FAIL",
+      message: expect.stringContaining("projected latest=2026.9.8"),
+    });
+  });
+
   it("checks the projected stable floor against the sync roster even for sealed plans", async () => {
     const packages = [pkg("openclaw"), ...corePackages, ...pluginOptions.plugins];
     vi.stubGlobal("fetch", async (input: string) => {

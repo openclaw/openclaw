@@ -336,7 +336,16 @@ export async function observeReleaseNpmState(input: {
             }
             return parsed.version;
           };
-          const writes = !published || route === "npm-tag-repair";
+          // A sealed plan predates any accepted write. The publisher reads back
+          // already-public bytes instead of advancing their primary selector.
+          const alreadyVisible = Object.hasOwn(versions, pkg.version);
+          const writes = !alreadyVisible && !published;
+          if (alreadyVisible && !published) {
+            gate.status = "WARN";
+            gate.message = `${pkg.packageName}@${pkg.version}: already visible despite the sealed plan; projecting unchanged selectors.`;
+            gate.remediation =
+              "Reconcile the original publisher and immutable bytes before dispatch.";
+          }
           const currentLatest = selector("latest");
           const currentBeta = selector("beta");
           const projected = writes && plan.publishTag === "latest" ? pkg.version : currentLatest;
