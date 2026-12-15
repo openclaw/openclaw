@@ -158,7 +158,7 @@ export function resolveEventNotificationIntent(
   if (event === "question.requested") {
     const id = normalizeWebPushDisplayLabel(value.id) ?? "pending";
     const questionId = normalizeOptionalString(value.id);
-    const body = "An agent has a question for you.";
+    const ordinaryBody = opts?.ordinaryQuestionNotice ? "Waiting for your answer." : undefined;
     const questions = (Array.isArray(value.questions) ? value.questions : []).flatMap((question) =>
       isRecord(question) && typeof question.question === "string" ? [question.question] : [],
     );
@@ -168,8 +168,8 @@ export function resolveEventNotificationIntent(
     return {
       category: "agent-question",
       title: "Agent question",
-      body,
-      identifiedBody: "Has a question for you.",
+      body: ordinaryBody ?? "An agent has a question for you.",
+      identifiedBody: ordinaryBody ?? "Has a question for you.",
       labelsSession: true,
       tag: `openclaw-question-${id}`,
       ...(questionId ? { path: `ask/${encodeURIComponent(questionId)}` } : {}),
