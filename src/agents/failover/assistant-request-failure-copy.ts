@@ -67,10 +67,12 @@ type AssistantRequestFailureCopyFacts = {
 function redactProviderFailureText(value: string): string {
   const isPrivateAddress = (address: string) =>
     isPrivateOrLoopbackIpAddress(address) || isUnspecifiedIpAddress(address);
-  const redactAddress = (address: string) =>
-    isPrivateAddress(address) || isPrivateAddress(address.replace(/:\d{1,5}$/u, ""))
-      ? "[host redacted]"
+  const redactAddress = (address: string) => {
+    const candidate = address.replace(/\.+$/u, "");
+    return isPrivateAddress(candidate) || isPrivateAddress(candidate.replace(/:\d{1,5}$/u, ""))
+      ? `[host redacted]${address.slice(candidate.length)}`
       : address;
+  };
   return redactSensitiveText(
     value.replace(/\b(?:https?|wss?):\/\/[^\s<>"']+/giu, redactSensitiveUrlLikeString),
     { mode: "tools" },
