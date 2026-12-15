@@ -222,6 +222,9 @@ export function createLogbook(
           if (pending === "askLoading" || (pending === "standupLoading" && retainedStandup)) {
             setError(formatUiError(error), pending);
           } else {
+            if (pending === "analysisPending") {
+              state.analysisError = null;
+            }
             const title =
               pending === "capturePending"
                 ? "logbook.actions.captureUnconfirmed"

@@ -106,6 +106,30 @@ it.each([
   expect(view.queryByRole("alert")).toBeNull();
 });
 
+it("replaces a confirmed Analyze refusal when the next outcome is unconfirmed", async () => {
+  const reason = "analysis already running";
+  const request = vi
+    .fn()
+    .mockResolvedValueOnce({ started: false, reason })
+    .mockRejectedValueOnce(new Error("Analysis acknowledgement unavailable."));
+  const client = clientFor(request);
+  const view = mountSolid(() => <Logbook initialClient={client} getRetired={() => neverRetired} />);
+  await waitForSolid(() =>
+    expect(view.queryByRole("button", { name: "Pause capture" })).not.toBeNull(),
+  );
+  const analyze = view.getByRole("button", { name: "Analyze now" });
+  analyze.click();
+  await waitForSolid(() => {
+    expect(view.getByRole("alert").textContent).toBe(reason);
+    expect(analyze.getAttribute("aria-describedby")).toBe("logbook-analysis-error");
+  });
+  analyze.click();
+  await waitForSolid(() => expect(showToast).toHaveBeenCalledTimes(1));
+  expect(view.queryByText(reason)).toBeNull();
+  expect(analyze.getAttribute("aria-describedby")).toBeNull();
+  expect(request.mock.calls).toEqual([["logbook.analyze.now"], ["logbook.analyze.now"]]);
+});
+
 it.each([
   { action: "Pause capture", title: "Couldn’t confirm the capture change." },
   { action: "Analyze now", title: "Couldn’t confirm that analysis started." },
