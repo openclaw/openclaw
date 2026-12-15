@@ -1,9 +1,12 @@
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
+import fs from "node:fs/promises";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
+import path from "node:path";
 import { text as readText } from "node:stream/consumers";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { anthropicTextTurn } from "../../test/anthropic-text-turn.test-support.js";
+import { writeOpenAiResponsesItem } from "../../test/helpers/openai-responses-item.test-support.js";
 import { writeOpenAiResponsesText } from "../../test/helpers/openai-responses-sse.js";
 import { modelDefinition } from "../agents/model-auth.fixtures.test-support.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
@@ -43,6 +46,11 @@ function replyFor(turns: Turn[]): string {
 
 describe.each<Api>(["openai-responses", "anthropic-messages"])("%s", (api) => {
   const requests: Turn[][] = [];
+  let overloadRequested = false;
+  let overloadToolCallDelivered = false;
+  let overloadToolOutputObserved = false;
+  let failureWebhookRequests = 0;
+  let providerOrigin = "";
   let state: Awaited<ReturnType<typeof createOpenClawTestState>>;
   let endpoint: ReturnType<typeof createServer>;
   let gateway: Awaited<ReturnType<typeof startGatewayWithClient>>;
@@ -54,8 +62,83 @@ describe.each<Api>(["openai-responses", "anthropic-messages"])("%s", (api) => {
     });
     endpoint = createServer((request: IncomingMessage, response: ServerResponse) => {
       void (async () => {
-        const turns = readTurns(api, JSON.parse(await readText(request)));
+        if (request.url === "/cron-failure") {
+          failureWebhookRequests++;
+          request.resume();
+          response.writeHead(204, { Connection: "close" });
+          response.end();
+          return;
+        }
+        const requestBody = JSON.parse(await readText(request)) as Record<string, unknown>;
+        const turns = readTurns(api, requestBody);
         requests.push(turns);
+        if (overloadRequested) {
+          if (!overloadToolCallDelivered) {
+            overloadToolCallDelivered = true;
+            writeOpenAiResponsesItem(response, `resp-tool-${requests.length}`, {
+              type: "function_call",
+              id: `fc-tool-${requests.length}`,
+              call_id: `read-tool-${requests.length}`,
+              name: "read",
+              arguments: JSON.stringify({
+                path: path.join(state.workspaceDir, "cron-overload-tool-proof.txt"),
+              }),
+            });
+            return;
+          }
+          overloadToolOutputObserved ||= JSON.stringify(requestBody).includes(
+            "CRON_TOOL_SUCCESS_MARKER",
+          );
+          const messageId = `msg-overload-${requests.length}`;
+          const text = "server_is_overloaded";
+          const item = {
+            id: messageId,
+            type: "message",
+            status: "incomplete",
+            role: "assistant",
+            content: [{ type: "output_text", text, annotations: [] }],
+          };
+          response.writeHead(200, {
+            "content-type": "text/event-stream",
+            "retry-after": "120",
+          });
+          response.end(
+            [
+              {
+                type: "response.output_item.added",
+                output_index: 0,
+                item: { ...item, content: [] },
+              },
+              {
+                type: "response.output_text.delta",
+                output_index: 0,
+                content_index: 0,
+                item_id: messageId,
+                delta: text,
+              },
+              {
+                type: "response.output_item.done",
+                output_index: 0,
+                item,
+              },
+              {
+                type: "response.failed",
+                response: {
+                  id: `resp-overload-${requests.length}`,
+                  status: "failed",
+                  error: {
+                    code: "incomplete-turn",
+                    message: "The provider returned an incomplete turn.",
+                  },
+                  output: [item],
+                },
+              },
+            ]
+              .map((event) => `data: ${JSON.stringify(event)}\n\n`)
+              .join("") + "data: [DONE]\n\n",
+          );
+          return;
+        }
         const text = replyFor(turns);
         if (api === "openai-responses") {
           writeOpenAiResponsesText(response, {
@@ -74,6 +157,7 @@ describe.each<Api>(["openai-responses", "anthropic-messages"])("%s", (api) => {
     if (!address || typeof address === "string") {
       throw new Error("Provider fixture did not bind a TCP port");
     }
+    providerOrigin = `http://127.0.0.1:${address.port}`;
     const token = "synthetic-cron-single-copy-token";
     const modelRef = "fixture/fixture";
     const cfg = {
@@ -114,7 +198,10 @@ describe.each<Api>(["openai-responses", "anthropic-messages"])("%s", (api) => {
       },
       tools: { allow: ["read"], codeMode: false, toolSearch: false },
       plugins: { enabled: false, slots: { memory: "none" } },
-      cron: { enabled: false },
+      cron: {
+        enabled: true,
+        webhookSsrfPolicy: { allowedHostnames: ["127.0.0.1"] },
+      },
       update: { checkOnStart: false },
     } satisfies OpenClawConfig;
     gateway = await startGatewayWithClient({
@@ -269,4 +356,141 @@ describe.each<Api>(["openai-responses", "anthropic-messages"])("%s", (api) => {
       },
     ]);
   }, 60_000);
+
+  it.skipIf(api !== "openai-responses")(
+    "recovers after a tool-success overload with a long Retry-After through the real Gateway and agent runner",
+    async () => {
+      await fs.mkdir(path.join(state.workspaceDir, ".openclaw"), { recursive: true });
+      await fs.writeFile(
+        path.join(state.workspaceDir, "cron-overload-tool-proof.txt"),
+        "CRON_TOOL_SUCCESS_MARKER\n",
+      );
+      await fs.writeFile(
+        path.join(state.workspaceDir, ".openclaw", "settings.json"),
+        JSON.stringify({ retry: { provider: { maxRetryDelayMs: 1_000 } } }),
+      );
+      const ownerSessionKey = `agent:main:overload-owner-${randomUUID()}`;
+      await send(ownerSessionKey, "Create an owner conversation for this scheduled job.");
+      requests.length = 0;
+      failureWebhookRequests = 0;
+      overloadToolCallDelivered = false;
+      overloadToolOutputObserved = false;
+      overloadRequested = true;
+      const job = await gateway.client.request<CronJob>("cron.add", {
+        name: `overload-recovery-${randomUUID()}`,
+        agentId: "main",
+        owner: { agentId: "main", sessionKey: ownerSessionKey },
+        enabled: true,
+        schedule: { kind: "at", at: new Date(Date.now() + 3_000).toISOString() },
+        wakeMode: "now",
+        sessionTarget: "isolated",
+        payload: { kind: "agentTurn", message: "Run the scheduled overload proof." },
+        delivery: {
+          mode: "none",
+          failureDestination: {
+            mode: "webhook",
+            to: `${providerOrigin}/cron-failure`,
+          },
+        },
+        failureAlert: { after: 1, cooldownMs: 0 },
+      });
+      try {
+        const readLatestRun = async () =>
+          await gateway.client.request<{ entries: CronRunLogEntry[] }>("cron.runs", {
+            id: job.id,
+            limit: 1,
+          });
+        await expect
+          .poll(async () => (await readLatestRun()).entries[0]?.status, { timeout: 30_000 })
+          .toBe("error");
+        const run = (await readLatestRun()).entries[0];
+        expect(run).toMatchObject({ status: "error", errorReason: "overloaded" });
+        expect(overloadToolCallDelivered).toBe(true);
+        expect(overloadToolOutputObserved).toBe(true);
+        const retryDelayMs =
+          (run?.nextRunAtMs ?? 0) - ((run?.runAtMs ?? 0) + (run?.durationMs ?? 0));
+        expect(retryDelayMs).toBe(30_000);
+        expect(run?.failureNotificationDelivery).toBeUndefined();
+        expect(requests).toHaveLength(2);
+        expect(failureWebhookRequests).toBe(0);
+        const listed = await gateway.client.request<{ jobs: CronJob[] }>("cron.list", {
+          includeDisabled: true,
+        });
+        expect(listed.jobs.find(({ id }) => id === job.id)).toMatchObject({
+          enabled: true,
+          state: { consecutiveErrors: 1, nextRunAtMs: run?.nextRunAtMs },
+        });
+        const failedJob = listed.jobs.find(({ id }) => id === job.id);
+        if (
+          process.env.OPENCLAW_CRON_GATEWAY_RECOVERY_PROOF === "1" &&
+          process.env.PROOF_SIDE !== "base"
+        ) {
+          overloadRequested = false;
+          await expect
+            .poll(
+              async () => {
+                const entries = (
+                  await gateway.client.request<{ entries: CronRunLogEntry[] }>("cron.runs", {
+                    id: job.id,
+                    limit: 10,
+                  })
+                ).entries;
+                return entries.find(
+                  (entry) =>
+                    entry.status === "ok" &&
+                    typeof entry.runAtMs === "number" &&
+                    entry.runAtMs >= (run?.nextRunAtMs ?? Infinity),
+                );
+              },
+              { timeout: 90_000, interval: 250 },
+            )
+            .toBeDefined();
+          const recoveredRuns = (
+            await gateway.client.request<{ entries: CronRunLogEntry[] }>("cron.runs", {
+              id: job.id,
+              limit: 10,
+            })
+          ).entries;
+          const recoveredRun = recoveredRuns.find(
+            (entry) =>
+              entry.status === "ok" &&
+              typeof entry.runAtMs === "number" &&
+              entry.runAtMs >= (run?.nextRunAtMs ?? Infinity),
+          );
+          expect(recoveredRun).toMatchObject({ status: "ok" });
+          expect(requests).toHaveLength(3);
+          expect(failureWebhookRequests).toBe(0);
+          const recoveredJob = (
+            await gateway.client.request<{ jobs: CronJob[] }>("cron.list", {
+              includeDisabled: true,
+            })
+          ).jobs.find(({ id }) => id === job.id);
+          expect(recoveredJob?.state?.consecutiveErrors ?? 0).toBe(0);
+          process.stdout.write(
+            `[cron-gateway-recovery-proof] ${JSON.stringify({
+              gateway: "isolated",
+              runner: "embedded production runner",
+              provider: "openai",
+              providerRequests: requests.length,
+              toolCallDelivered: overloadToolCallDelivered,
+              toolOutputObserved: overloadToolOutputObserved,
+              status: run?.status,
+              errorReason: run?.errorReason,
+              retryDelayMs,
+              recoveryStatus: recoveredRun?.status,
+              recoveredAfterRetryAtMs: run?.nextRunAtMs,
+              recoveryRunAtMs: recoveredRun?.runAtMs,
+              failedJobEnabled: failedJob?.enabled,
+              recoveredConsecutiveErrors: recoveredJob?.state?.consecutiveErrors,
+              failureWebhookRequests,
+              failureNotificationDelivery: run?.failureNotificationDelivery ?? null,
+            })}\n`,
+          );
+        }
+      } finally {
+        overloadRequested = false;
+      }
+    },
+    120_000,
+  );
 });

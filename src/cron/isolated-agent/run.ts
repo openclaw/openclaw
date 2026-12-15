@@ -76,6 +76,7 @@ import {
 import { prepareCronRunContext } from "./run-prepare-context.js";
 import type { RunCronAgentTurnParams } from "./run-prepare-runtime.js";
 import type { PreparedCronRunContext } from "./run-prepare.js";
+import { resolveCronReturnedErrorReason } from "./run-returned-error-reason.js";
 import type { MutableCronSession } from "./run-session-state.js";
 import { applyCronRunUsage, recordCronRunUsage } from "./run-usage.js";
 import { logWarn } from "./run.runtime.js";
@@ -536,9 +537,21 @@ async function runCronIsolatedAgentTurnInTrace(
                 outcome = "error";
                 outcomeError = finalized.error;
                 const runError = execution.runResult.meta?.error;
+                const operationResult = ownReplyOperation?.result;
+                const returnedErrorReason = resolveCronReturnedErrorReason({
+                  payloads: execution.runResult.payloads,
+                  operationCause:
+                    operationResult?.kind === "failed" ? operationResult.cause : undefined,
+                  error: finalized.error,
+                  failedAssistantError:
+                    execution.runResult.meta?.agentTerminal?.lastAssistantStopReason === "error"
+                      ? execution.runResult.meta.finalAssistantMessageRawText
+                      : undefined,
+                  provider: prepared.context.liveSelection.provider,
+                });
                 finalized.errorClassification = resolveCronAgentErrorClassification(
                   terminalOutcome,
-                  runError?.reason,
+                  returnedErrorReason ?? runError?.reason,
                 );
                 finalized.interruptedByRestart =
                   resolveAgentRunErrorLifecycleFields(undefined, abortSignal).stopReason ===
