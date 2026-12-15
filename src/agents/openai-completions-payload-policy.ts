@@ -1,3 +1,4 @@
+import type { TransportStream } from "@openclaw/ai/transports";
 import { streamWithPayloadPatch } from "../llm/providers/stream-wrappers/stream-payload-utils.js";
 import { log } from "./embedded-agent-runner/logger.js";
 import { resolveAliasedParamValue, sanitizeExtraParamsRecord } from "./model-extra-params.js";
@@ -7,10 +8,11 @@ import {
 } from "./provider-request-config.js";
 import type { StreamFn } from "./runtime/index.js";
 
+function appliesToModel(model: Parameters<StreamFn>[0]): boolean {
+  return model.api === "openai-completions";
+}
+
 function shouldStripOpenAICompletionsStore(model: Parameters<StreamFn>[0]): boolean {
-  if (model.api !== "openai-completions") {
-    return false;
-  }
   const capabilities =
     getModelProviderRequestRouteFacts(model)?.capabilities ??
     resolveProviderRequestPolicyConfig({
@@ -50,7 +52,8 @@ const FRAMEWORK_MANAGED_EXTRA_BODY_KEYS = new Set(["messages", "model", "stream"
 export function createOpenAICompletionsPayloadPolicyWrapper(
   streamFn: StreamFn,
   sources: ReadonlyArray<Record<string, unknown> | undefined>,
-): StreamFn {
+  resolveOutputTokens?: TransportStream["resolveOutputTokens"],
+): TransportStream {
   const configuredChatTemplateKwargs = resolveExtraBodyRecord(
     resolveAliasedParamValue(sources, ["chat_template_kwargs", "chatTemplateKwargs"]),
     "chat_template_kwargs",
@@ -59,12 +62,12 @@ export function createOpenAICompletionsPayloadPolicyWrapper(
     resolveAliasedParamValue(sources, ["extra_body", "extraBody"]),
     "extra_body",
   );
-  return (model, context, options) => {
+  const wrapped: TransportStream = (model, context, options) => {
+    if (!appliesToModel(model)) {
+      return streamFn(model, context, options);
+    }
     const stripStore = shouldStripOpenAICompletionsStore(model);
-    if (
-      model.api !== "openai-completions" ||
-      (!configuredChatTemplateKwargs && !extraBody && !stripStore)
-    ) {
+    if (!configuredChatTemplateKwargs && !extraBody && !stripStore) {
       return streamFn(model, context, options);
     }
     return streamWithPayloadPatch(streamFn, model, context, options, (payload) => {
@@ -97,4 +100,37 @@ export function createOpenAICompletionsPayloadPolicyWrapper(
       }
     });
   };
+  const replacesInput =
+    extraBody &&
+    ["model", "messages", "tools", "functions", "response_format"].some((key) =>
+      Object.hasOwn(extraBody, key),
+    );
+  if (
+    extraBody &&
+    (replacesInput || "max_tokens" in extraBody || "max_completion_tokens" in extraBody)
+  ) {
+    const override = extraBody.max_tokens ?? extraBody.max_completion_tokens;
+    const bounded =
+      !replacesInput &&
+      !("max_tokens" in extraBody && "max_completion_tokens" in extraBody) &&
+      typeof override === "number" &&
+      Number.isFinite(override) &&
+      override > 0;
+    wrapped.resolveOutputTokens = async (model, options) => {
+      const base = await resolveOutputTokens?.(model, options);
+      if (!appliesToModel(model)) {
+        return base;
+      }
+      if (base && typeof base === "object") {
+        return {
+          ...base,
+          maxTokens: bounded && base.maxTokens !== null ? Math.max(base.maxTokens, override) : null,
+        };
+      }
+      return bounded && base != null ? Math.max(base, override) : null;
+    };
+  } else {
+    wrapped.resolveOutputTokens = resolveOutputTokens;
+  }
+  return wrapped;
 }

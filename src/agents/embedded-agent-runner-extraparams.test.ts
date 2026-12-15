@@ -53,6 +53,7 @@ import {
   resolvePreparedExtraParams,
 } from "./embedded-agent-runner/extra-params.js";
 import { log } from "./embedded-agent-runner/logger.js";
+import { createOpenAICompletionsPayloadPolicyWrapper } from "./openai-completions-payload-policy.js";
 
 function installFullProviderRuntimeDepsForTest() {
   extraParamsTesting.setProviderRuntimeDepsForTest({
@@ -470,6 +471,38 @@ describe("applyExtraParamsToAgent", () => {
     });
 
     expect(payload.store).toBe(false);
+  });
+
+  it.each(["max_tokens", "max_completion_tokens"] as const)(
+    "reserves the final extra_body.%s override",
+    async (field) => {
+      const model = { ...createGoogleCompletionsModel(), compat: { maxTokensField: field } };
+      const payload = { [field]: 1200 };
+      const wrapped = createOpenAICompletionsPayloadPolicyWrapper(
+        (selected, _context, options) => {
+          void options?.onPayload?.(payload, selected);
+          return createAssistantMessageEventStream();
+        },
+        [{ extra_body: { [field]: 3000 } }],
+        () => 1200,
+      );
+      await wrapped(model, { messages: [] });
+      expect(payload[field]).toBe(3000);
+      expect(await wrapped.resolveOutputTokens?.(model, {})).toBe(payload[field]);
+    },
+  );
+
+  it("does not price replaced messages or trust a limit without a verified stream", async () => {
+    const model = createGoogleCompletionsModel();
+    const wrap = (extraBody: Record<string, unknown>, limit?: () => number) =>
+      createOpenAICompletionsPayloadPolicyWrapper(
+        () => createAssistantMessageEventStream(),
+        [{ extraBody }],
+        limit,
+      ).resolveOutputTokens?.(model, {});
+    expect(await wrap({ messages: [] }, () => 1_200)).toBeNull();
+    expect(await wrap({ max_tokens: 3_000 })).toBeNull();
+    expect(await wrap({ max_completion_tokens: 128 }, () => 3_000)).toBe(3_000);
   });
 
   it("merges extra_body into openai-completions payloads before proxy store stripping", () => {

@@ -664,10 +664,19 @@ export function applyExtraParamsToAgent(
 
   agent.streamFn = createMinimaxThinkingDisabledWrapper(agent.streamFn, thinkingLevel);
 
-  agent.streamFn = createOpenAICompletionsPayloadPolicyWrapper(
+  const providerOutputTokens =
+    pluginWrappedStreamFn && pluginWrappedStreamFn !== providerStreamBase
+      ? resolveWrappedOutputReservation(
+          options?.resolveOutputTokens,
+          providerRuntimeHandle.plugin?.resolveRequestOutputTokens,
+        )
+      : options?.resolveOutputTokens;
+  const payloadPolicy = createOpenAICompletionsPayloadPolicyWrapper(
     requireBaseStreamFn(agent.streamFn),
     [effectiveExtraParams, override],
+    providerOutputTokens,
   );
+  agent.streamFn = payloadPolicy;
 
   const rawParallelToolCalls = resolveAliasedParamValue(
     [effectiveExtraParams, override],
@@ -681,12 +690,9 @@ export function applyExtraParamsToAgent(
     log.warn(`ignoring invalid parallel_tool_calls param: ${summary}`);
   }
 
-  const resolveOutputTokens =
-    pluginWrappedStreamFn && pluginWrappedStreamFn !== providerStreamBase
-      ? resolveWrappedOutputReservation(
-          options?.resolveOutputTokens,
-          providerRuntimeHandle.plugin?.resolveRequestOutputTokens,
-        )
-      : options?.resolveOutputTokens;
-  return { effectiveExtraParams, nativeWebSearchAllowedByToolPolicy, resolveOutputTokens };
+  return {
+    effectiveExtraParams,
+    nativeWebSearchAllowedByToolPolicy,
+    resolveOutputTokens: payloadPolicy.resolveOutputTokens,
+  };
 }
