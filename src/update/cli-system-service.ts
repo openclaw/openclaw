@@ -9,14 +9,18 @@ import { ExpectedCliError } from "../cli/expected-cli-error.js";
 import {
   assertGlobalUpdateOwner,
   normalizeTag,
+  packageTargetRefusal,
   parseUpdateChannel,
   parseUpdateTimeoutMs,
   requestUpdateDowngradeConfirmation,
+  resolveTargetVersion,
   runUpdateStep,
   type UpdateCommandOptions,
 } from "../cli/update-cli/shared.js";
+import { reportUnreportedUpdateAdmissionOutcome } from "../cli/update-cli/update-command-admission-report.js";
 import { formatSystemServiceAccountRefusal } from "../cli/update-cli/update-command-admit-service-account.js";
 import { printUpdatePreviewText } from "../cli/update-cli/update-command-preview-output.js";
+import { UnreportedUpdateAdmissionOutcome } from "../cli/update-cli/update-command-result.js";
 import { isBunRuntime, isNodeRuntime } from "../daemon/runtime-binary.js";
 import { parseKeyValueOutput } from "../daemon/runtime-parse.js";
 import type { SystemdServiceAccountMismatch } from "../daemon/service-inspection-error.js";
@@ -28,12 +32,13 @@ import {
   serviceAccountArgv,
 } from "../daemon/systemd-service-account-command.js";
 import { formatErrorMessage } from "../infra/errors.js";
-import { compareSemverStrings } from "../infra/npm-registry-spec.js";
+import { compareSemverStrings, isExactRegistryVersion } from "../infra/npm-registry-spec.js";
 import { checkGlobalPackageUpdateAdmission } from "../infra/package-update-manager-preflight.js";
 import { runGlobalPackageUpdateSteps } from "../infra/package-update-steps.js";
 import { isSupportedBunVersion } from "../infra/runtime-guard.js";
-import { resolveEffectiveUpdateChannel } from "../infra/update-channels.js";
+import { channelToNpmTag, resolveEffectiveUpdateChannel } from "../infra/update-channels.js";
 import { fetchNpmPackageTargetStatus } from "../infra/update-check-package-target.js";
+import { resolveNpmChannelTag } from "../infra/update-check.js";
 import {
   canResolveRegistryVersionForPackageTarget,
   createGlobalInstallEnv,
@@ -220,6 +225,19 @@ export async function updateSystemServicePackage(
       machineOutput: refusal.message,
     });
   }
+  const refusal = packageTargetRefusal(tag);
+  if (refusal) {
+    return await reportUnreportedUpdateAdmissionOutcome(
+      new UnreportedUpdateAdmissionOutcome({
+        ...refusal,
+        root,
+        opts,
+        installKind: "package",
+        controlPlaneUpdateSentinelMeta: null,
+      }),
+      { detached: true },
+    );
+  }
   const installTarget = await resolveGlobalInstallTarget({
     manager,
     pkgRoot: root,
@@ -228,23 +246,26 @@ export async function updateSystemServicePackage(
     timeoutMs: remaining(),
   });
   await assertGlobalUpdateOwner({ root, installKind: "package", timeoutMs: remaining() });
-  const spec = resolveGlobalInstallSpec({ packageName: "openclaw", tag: tag ?? "latest" });
-  const target =
-    opts.dryRun &&
-    (!canResolveRegistryVersionForPackageTarget(spec) || spec !== `openclaw@${tag ?? "latest"}`)
-      ? null
-      : await resolveTarget({
-          kind: "package",
-          channel: effectiveChannel,
-          tag,
-          timeoutMs: remaining(),
-        });
   if (opts.dryRun) {
+    // A preview must not pack artifacts or require the registry to confirm an exact version.
+    const selector = tag ?? channelToNpmTag(effectiveChannel);
+    const spec = resolveGlobalInstallSpec({ packageName: "openclaw", tag: selector });
+    const registry =
+      canResolveRegistryVersionForPackageTarget(spec) && spec === `openclaw@${selector}`;
+    const resolved = !registry
+      ? null
+      : tag
+        ? await resolveTargetVersion(tag, remaining(), { spec })
+        : await resolveNpmChannelTag({ channel: effectiveChannel, timeoutMs: remaining() });
+    const targetVersion = resolved?.version ?? null;
+    if (targetVersion && !isExactRegistryVersion(targetVersion)) {
+      throw new Error(`The package registry returned an invalid version: ${targetVersion}.`);
+    }
+    const selected = targetVersion ? `openclaw@${targetVersion}` : spec;
     const admission = await checkGlobalPackageUpdateAdmission(installTarget, "openclaw");
     const restart = opts.restart !== false;
-    const selected = target?.kind === "package" ? target.spec : spec;
     const actions = [
-      target?.version === VERSION
+      targetVersion === VERSION
         ? `Check the already-current global package ${selected}`
         : `Replace only the global package with ${selected}`,
       restart
@@ -267,11 +288,13 @@ export async function updateSystemServicePackage(
       effectiveChannel,
       tag: selected,
       currentVersion: VERSION,
-      targetVersion: target?.version ?? null,
-      ...(!target
-        ? { targetVersionReason: "The package artifact is not staged during a dry-run." }
-        : {}),
-      downgradeRisk: target ? (compareSemverStrings(VERSION, target.version) ?? 0) > 0 : null,
+      targetVersion,
+      targetVersionReason: targetVersion
+        ? undefined
+        : registry
+          ? "The package target version could not be resolved."
+          : "The package artifact is not staged during a dry-run.",
+      downgradeRisk: targetVersion ? (compareSemverStrings(VERSION, targetVersion) ?? 0) > 0 : null,
       actions,
       notes,
       ...(admission?.stderrTail
@@ -296,7 +319,13 @@ export async function updateSystemServicePackage(
     }
     return;
   }
-  if (target?.kind !== "package") {
+  const target = await resolveTarget({
+    kind: "package",
+    channel: effectiveChannel,
+    tag,
+    timeoutMs: remaining(),
+  });
+  if (target.kind !== "package") {
     throw new Error("A system-service package update requires a package target.");
   }
   const nodeEngine =

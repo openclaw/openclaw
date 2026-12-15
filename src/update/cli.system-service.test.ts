@@ -22,7 +22,7 @@ import {
   captureConsoleSnapshot,
   restoreConsoleSnapshot,
 } from "../logging/test-helpers/console-snapshot.js";
-import { defaultRuntime } from "../runtime.js";
+import { defaultRuntime, ExitError } from "../runtime.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { createTempHomeEnv, type TempHomeEnv } from "../test-utils/temp-home.js";
 import { mockProcessPlatform } from "../test-utils/vitest-spies.js";
@@ -260,6 +260,7 @@ afterEach(async () => {
 });
 
 it("previews the system unit's package replacement without opening either account's state", async () => {
+  native.target.mockRejectedValue(new Error("registry offline"));
   const program = new Command();
   registerUpdateCli(program);
   await program.parseAsync(["update", "--dry-run", "--json", "--tag", "2026.11.29"], {
@@ -276,10 +277,47 @@ it("previews the system unit's package replacement without opening either accoun
     }),
   );
   expect(native.probe).not.toHaveBeenCalled();
+  expect(native.metadata).not.toHaveBeenCalled();
   expect(native.install).not.toHaveBeenCalled();
   expect(native.restart).not.toHaveBeenCalled();
   expect(await fs.stat(callerState).catch(() => null)).toBeNull();
   expect(await fs.readdir(serviceState)).toEqual(["openclaw.json"]);
+});
+
+it.each([{ tag: "beta" }, { channel: "beta" }])(
+  "keeps the selected system service target %j when the registry is offline",
+  async (selector) => {
+    native.target.mockRejectedValue(new Error("registry offline"));
+    native.metadata.mockResolvedValue({ version: null, error: "registry offline" });
+    await updateCommand({ dryRun: true, json: true, ...selector });
+    expect(defaultRuntime.writeJson).toHaveBeenCalledWith(
+      expect.objectContaining({
+        dryRun: true,
+        tag: "openclaw@beta",
+        targetVersion: null,
+        targetVersionReason: "The package target version could not be resolved.",
+        downgradeRisk: null,
+      }),
+    );
+    expect(native.install).not.toHaveBeenCalled();
+    await expect(updateCommand({ yes: true, ...selector })).rejects.toThrow("registry offline");
+    expect(native.install).not.toHaveBeenCalled();
+  },
+);
+
+it("refuses the main shorthand before a system service preview can query npm", async () => {
+  const error = vi.spyOn(defaultRuntime, "error").mockImplementation(() => {});
+  await expect(updateCommand({ dryRun: true, json: true, tag: "openclaw@MAIN" })).rejects.toEqual(
+    new ExitError(1),
+  );
+  expect(defaultRuntime.writeJson).toHaveBeenCalledWith(
+    expect.objectContaining({ status: "error", reason: "unsupported-package-target" }),
+  );
+  expect(error).toHaveBeenCalledWith(expect.stringContaining("openclaw update --channel dev"));
+  expect(native.target).not.toHaveBeenCalled();
+  expect(native.metadata).not.toHaveBeenCalled();
+  expect(native.install).not.toHaveBeenCalled();
+  expect(await fs.stat(callerState).catch(() => null)).toBeNull();
 });
 
 it("shows the installed version and downgrade confirmation in a system service preview", async () => {
