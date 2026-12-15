@@ -171,6 +171,9 @@ export class SessionDataOwner implements SessionCatalogDataOwner {
     };
     const onSessions = () => {
       this.synchronizeSessions(sessions);
+      if (this.sidebarContinuation && hasSidebarListFilter(this.inputs)) {
+        this.sidebarContinuation.publish();
+      }
       this.requestSessionDataUpdate();
     };
     const stops = [gateway.subscribe(onGateway)];
