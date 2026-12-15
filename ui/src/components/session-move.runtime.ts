@@ -53,7 +53,6 @@ export function showSessionMoveUndo(
     ...(change.category !== undefined || (nested && session.category)
       ? { category: session.category ?? null }
       : {}),
-    ...(nested && session.pinned ? { pinned: true } : {}),
   } satisfies Partial<SessionsPatchParams>;
   showToast({
     severity: "success",

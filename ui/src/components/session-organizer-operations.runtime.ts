@@ -497,7 +497,7 @@ export async function assignSessionCategory(
   return moveToGroup(deps, currentSession, category, scope, unpin);
 }
 
-function moveToGroup(
+export function moveToGroup(
   host: SessionActionHost,
   session: SessionActionRow,
   category: string | null,

@@ -250,7 +250,7 @@ export function createSessionsPage(
         method: "sessions.groups.create",
         requiredScope: "operator.write",
       }),
-    patch: patchSession,
+    moveToGroup: archiveActions.moveToGroup,
     dialog: inputDialog,
   });
 

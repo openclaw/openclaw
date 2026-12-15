@@ -319,6 +319,20 @@ it("rejects nonpersistent and archived destinations and follows active placement
   expect(readSession(key)?.archivedAt).toEqual(expect.any(Number));
 });
 
+it("moves under a surviving chat and restores an orphaned origin without accepting a missing destination", async () => {
+  const key = "agent:main:dashboard:orphan";
+  const parent = "agent:main:dashboard:survivor";
+  const missing = "agent:main:dashboard:removed";
+  await seedSession(key, { parentSessionKey: missing });
+  await seedSession(parent, { parentSessionKey: missing });
+  const move = (sidebarParentKey: string | null) =>
+    invokePatchSession({ key, expectedSessionId: key, sidebarParentKey });
+  expect((await move(parent))[0]?.[0]).toBe(true);
+  expect((await move(null))[0]?.[0]).toBe(true);
+  expect((await move(missing))[0]?.[0]).toBe(false);
+  expect(readSession(key)?.sidebarParentKey).toBeUndefined();
+});
+
 it("does not restore a creation link that would cycle through a chosen parent", async () => {
   const parent = "agent:main:dashboard:former-parent";
   const key = "agent:main:dashboard:promoted";

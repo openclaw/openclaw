@@ -223,7 +223,11 @@ it("moves a promoted chat via search and guards Undo against a newer placement",
   try {
     const row = sidebar.findSidebarMenuSessionByKey(family.child.key)!;
     const operation = modal.track(
-      runSessionAction(sidebar.sessionOrganizer, row, { kind: "move-under-session" }),
+      runSessionAction(
+        sidebar.sessionOrganizer,
+        { ...row, pinned: true },
+        { kind: "move-under-session" },
+      ),
     );
     const choices = () =>
       Array.from(
@@ -247,7 +251,6 @@ it("moves a promoted chat via search and guards Undo against a newer placement",
         sidebarParentKey: "agent:main:planning",
       }),
     ]);
-    expect(family.child.parentSessionKey).toBe(family.parent.key);
     show.mock.calls.at(-1)?.[0].onAction?.();
     await expect
       .poll(() => patches[1])
@@ -257,6 +260,7 @@ it("moves a promoted chat via search and guards Undo against a newer placement",
         expectedSidebarRoot: false,
         expectedSessionId: "child-id",
       });
+    expect(patches[1]).not.toHaveProperty("pinned");
   } finally {
     await modal.cleanup();
   }

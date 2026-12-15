@@ -340,15 +340,12 @@ it("maintains list order across metadata changes and archived-row rematerializat
         sidebarParentKey: second,
       });
       const sidebar = await listRows(projection, { rowMode: "sidebar" });
-      const nested = expandSessionRowFacts(sidebar.sessions, sidebar.sharedFacts).find(
-        (row) => row.key === first,
-      );
+      const sidebarRows = expandSessionRowFacts(sidebar.sessions, sidebar.sharedFacts);
+      const nested = sidebarRows.find((row) => row.key === first);
       expect(nested).toMatchObject({ sidebarParentKey: second, sidebarRoot: false });
       expect(nested?.pinned).not.toBe(true);
       expect(nested?.parentSessionKey).toBeUndefined();
-      const branch = (await listRows(projection, { rowMode: "sidebar" })).sessions.find(
-        (row) => row.key === second,
-      );
+      const branch = sidebarRows.find((row) => row.key === second);
       expect(branch?.sidebarChildSessions).toEqual([first]);
       expect(
         rowKeys(await listRows(projection, { spawnedBy: second, sidebarChildren: true })),

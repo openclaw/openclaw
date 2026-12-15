@@ -680,21 +680,22 @@ export function prepareProjectedSessionPresentation(
     recipientFacts[9] = recipientView?.invitedPermission;
     recipientFacts[10] = personalPin;
     recipientFacts[11] = childActivity.hasActiveSubagentRun;
-    const sidebarParent = record.entry.sidebarParentKey;
-    const hideSidebarParent = Boolean(
-      sidebarParent &&
-      entryFilter &&
-      !projection
-        .selectEntries({ key: sidebarParent })
-        .some((parent) =>
-          canReadLinkedEntry(
-            parent.key,
-            parent.entry,
-            parent.agentId,
-            parent.storeTarget.storePath,
+    const hidesParent = (key: string | null | undefined) =>
+      Boolean(
+        key &&
+        entryFilter &&
+        !projection
+          .selectEntries({ key })
+          .some((parent) =>
+            canReadLinkedEntry(
+              parent.key,
+              parent.entry,
+              parent.agentId,
+              parent.storeTarget.storePath,
+            ),
           ),
-        ),
-    );
+      );
+    const hideSidebarParent = hidesParent(record.entry.sidebarParentKey);
     recipientFacts[12] = hideSidebarParent;
     const chosenChildren = projection
       .readSidebarChildren?.(record.key)
@@ -713,21 +714,7 @@ export function prepareProjectedSessionPresentation(
     recipientFacts[13] = chosenChildren?.length ? JSON.stringify(chosenChildren) : undefined;
     recipientFacts[14] = movedAway?.length ? JSON.stringify(movedAway) : undefined;
     const visibleParent = projection.visibleSidebarParent?.(record);
-    const visibleKey =
-      visibleParent &&
-      entryFilter &&
-      !projection
-        .selectEntries({ key: visibleParent })
-        .some((parent) =>
-          canReadLinkedEntry(
-            parent.key,
-            parent.entry,
-            parent.agentId,
-            parent.storeTarget.storePath,
-          ),
-        )
-        ? null
-        : visibleParent;
+    const visibleKey = hidesParent(visibleParent) ? null : visibleParent;
     recipientFacts[15] = visibleKey;
     recipientFacts.length = 16;
     const variants = signature === undefined ? undefined : views?.get(signature);

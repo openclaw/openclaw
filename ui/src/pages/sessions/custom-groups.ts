@@ -2,7 +2,6 @@ import type { GatewaySessionRow } from "../../api/types.ts";
 import { t } from "../../i18n/index.ts";
 import { formatUiError } from "../../lib/format-error.ts";
 import { collectKnownSessionGroups } from "../../lib/sessions/grouping.ts";
-import type { SessionPatch } from "../../lib/sessions/patch.ts";
 import { isPinnableUiSessionRow, isSubagentSessionKey } from "../../lib/sessions/session-key.ts";
 import type { SessionsPageMutationResult } from "./mutation-runner.ts";
 import type { createSessionsDialog } from "./page-dialog.ts";
@@ -15,11 +14,10 @@ export function createSessionGroups(host: {
   captureScope: () => SessionsPageRequestScope | null;
   isCurrent: (scope: SessionsPageRequestScope) => boolean;
   accessError: (scope: SessionsPageRequestScope) => string | null;
-  patch: (
-    key: string,
-    patch: SessionPatch,
+  moveToGroup: (
+    session: GatewaySessionRow,
+    category: string | null,
     scope: SessionsPageRequestScope,
-    expectedSessionId?: string,
   ) => Promise<SessionsPageMutationResult>;
   dialog: Pick<ReturnType<typeof createSessionsDialog>, "open">;
 }) {
@@ -55,22 +53,15 @@ export function createSessionGroups(host: {
     }
   }
 
-  function assignmentPatch(session: GatewaySessionRow, category: string | null): SessionPatch {
-    return {
-      category,
-      ...(!isSubagentSessionKey(session.key) && !isPinnableUiSessionRow(session)
-        ? { sidebarRoot: true }
-        : {}),
-    };
-  }
-
   async function assign(key: string, category: string | null) {
     const session = state.result?.sessions.find((row) => row.key === key);
     if (!session) {
       return undefined;
     }
-    const patch = assignmentPatch(session, category);
-    if ((session.category?.trim() || null) === category && !patch.sidebarRoot) {
+    if (
+      (session.category?.trim() || null) === category &&
+      (isSubagentSessionKey(session.key) || isPinnableUiSessionRow(session))
+    ) {
       return undefined;
     }
     const scope = host.captureScope();
@@ -83,7 +74,7 @@ export function createSessionGroups(host: {
         return remembered;
       }
     }
-    return host.patch(key, patch, scope, session.sessionId);
+    return host.moveToGroup(session, category, scope);
   }
 
   async function create(sessionKey?: string) {
@@ -116,12 +107,7 @@ export function createSessionGroups(host: {
     if (!session) {
       return null;
     }
-    const assigned = await host.patch(
-      session.key,
-      assignmentPatch(session, name),
-      scope,
-      session.sessionId,
-    );
+    const assigned = await host.moveToGroup(session, name, scope);
     return typeof assigned === "object"
       ? formatUiError(assigned.error)
       : assigned === "stale"
