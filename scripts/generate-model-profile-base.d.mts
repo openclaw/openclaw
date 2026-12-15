@@ -3,6 +3,7 @@ export type ProfileSource = readonly [
   source: string,
   defaults?:
     | { provider: string; model: string | readonly string[] }
+    | { provider: string; classId: string; fallback: "cacheRetention" | "defaultThinkingLevel" }
     | { provider: string; task: "speech-synthesis" }
     | { provider: string; task: "transcription"; classId: string; segmentation?: "endpointing" }
     | { provider: string; task: "realtime"; classId: string; mode: "conversation" },

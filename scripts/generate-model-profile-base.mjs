@@ -17,6 +17,7 @@ const formatOptions = JSON5.parse(readFileSync(new URL(".oxfmtrc.jsonc", root), 
 
 /** @typedef {import("./generate-model-profile-base.mjs").ProfileSource} ProfileSource */
 /** @typedef {Extract<NonNullable<ProfileSource[2]>, { task: string }>} AudioDefaultsAssociation */
+/** @typedef {Extract<NonNullable<ProfileSource[2]>, { fallback: string }>} ChatFallbackAssociation */
 
 // Keep the inventory explicit. Adding a YAML file alone must not publish a
 // default or expose a new built-in profile.
@@ -168,12 +169,17 @@ function projectAudioDefaults(association, behavior) {
 /**
  * @param {import("agentprofiles").AgentProfileV2Resource} profile
  * @param {import("agentprofiles").PreparedAgentProfileRegistryV2} prepared
- * @param {AudioDefaultsAssociation} association
+ * @param {AudioDefaultsAssociation | ChatFallbackAssociation} association
  */
-function resolveAudioDefaults(profile, prepared, association) {
-  const { provider, task } = association;
+function resolvePluginLeaf(profile, prepared, association) {
+  const { provider } = association;
+  const task = "task" in association ? association.task : "chat";
+  const kind = task === "chat" ? "profile fallback" : "audio profile";
   const profileId = `${profile.metadata.namespace}/${profile.metadata.name}`;
-  const classes = task === "speech-synthesis" ? undefined : [association.classId];
+  const classes =
+    "task" in association && association.task === "speech-synthesis"
+      ? undefined
+      : [association.classId];
   const applicability = {
     providers: [provider],
     runtimes: ["embedded"],
@@ -181,7 +187,7 @@ function resolveAudioDefaults(profile, prepared, association) {
     ...(classes ? { classes } : {}),
   };
   if ((classes && !classes[0]?.trim()) || !isDeepStrictEqual(profile.appliesTo, applicability)) {
-    throw new Error(`Invalid audio profile applicability: ${profileId}`);
+    throw new Error(`Invalid ${kind} applicability: ${profileId}`);
   }
   const resolved = resolveAgentProfileV2(
     prepared,
@@ -196,8 +202,41 @@ function resolveAudioDefaults(profile, prepared, association) {
     resolved.requiredOwners.length ||
     resolved.ownerSections.some((section) => section.profileId !== "openclaw/base")
   ) {
-    throw new Error(`Unsupported audio profile ancestry or owner: ${profileId}`);
+    throw new Error(`Unsupported ${kind} ancestry or owner: ${profileId}`);
   }
+  return resolved;
+}
+
+/**
+ * @param {import("agentprofiles").AgentProfileV2Resolved} resolved
+ * @param {ChatFallbackAssociation["fallback"]} fallback
+ */
+function chatFallback(resolved, fallback) {
+  const cache = fallback === "cacheRetention";
+  const defaults = resolved.common?.behavior?.chat?.defaults;
+  const field = cache ? "cache/retention" : "reasoning/level";
+  const value = cache ? defaults?.cache?.retention : defaults?.reasoning?.level;
+  const expected = cache ? { cache: { retention: value } } : { reasoning: { level: value } };
+  const origin = resolved.origins[`/behavior/chat/defaults/${field}`];
+  if (
+    (!cache && fallback !== "defaultThinkingLevel") ||
+    value === undefined ||
+    !isDeepStrictEqual(resolved.common, { behavior: { chat: { defaults: expected } } }) ||
+    origin?.profileId !== resolved.profileId ||
+    origin.inherited ||
+    origin.kind !== "profile"
+  ) {
+    throw new Error(`Unsupported profile fallback or non-leaf origin: ${resolved.profileId}`);
+  }
+  return { suffix: cache ? "CACHE_RETENTION" : "DEFAULT_THINKING_LEVEL", value };
+}
+
+/**
+ * @param {import("agentprofiles").AgentProfileV2Resolved} resolved
+ * @param {AudioDefaultsAssociation} association
+ */
+function audioDefaults(resolved, association) {
+  const { profileId } = resolved;
   const { section, mode, defaults } = projectAudioDefaults(association, resolved.common?.behavior);
   const fields = mode ? { mode, ...defaults } : defaults;
   const paths = Object.entries(fields).flatMap(([field, value]) => {
@@ -300,40 +339,51 @@ export async function generateModelProfileModules(sources = profileSources) {
   const manifestDefaults = [];
   for (const { exportStem, source, association: manifestDefault, profile } of entries) {
     const { namespace, name } = profile.metadata;
-    if (manifestDefault && "task" in manifestDefault) {
+    if (manifestDefault && !("model" in manifestDefault)) {
+      const audio = "task" in manifestDefault;
+      const kind = audio ? "audio profile" : "profile fallback";
       const match = /^extensions\/([^/]+)\/model-profiles\/([^/]+)\.yml$/.exec(source);
       if (!match) {
-        throw new Error(`Invalid plugin audio profile source: ${source}`);
+        throw new Error(`Invalid plugin ${kind} source: ${source}`);
       }
       const manifest = JSON.parse(
         readFileSync(new URL(`extensions/${match[1]}/openclaw.plugin.json`, root), "utf8"),
       );
       // A plugin can own speech without offering a chat provider, or vice versa.
-      const providers = manifest.contracts?.[audioContracts[manifestDefault.task]];
+      const providers = audio
+        ? manifest.contracts?.[audioContracts[manifestDefault.task]]
+        : manifest.providers;
       if (
         manifest.id !== match[1] ||
         !Array.isArray(providers) ||
         !providers.includes(manifestDefault.provider)
       ) {
-        throw new Error(`Invalid plugin audio profile owner: ${source}`);
+        throw new Error(`Invalid plugin ${kind} owner: ${source}`);
       }
       const target = source.replace(/\.yml$/, ".generated.ts");
       if (outputs.has(target)) {
         throw new Error(`Duplicate model profile output ${target} from ${source}`);
       }
-      const defaults = resolveAudioDefaults(profile, prepared, manifestDefault);
+      const resolved = resolvePluginLeaf(profile, prepared, manifestDefault);
+      const { suffix, value } = audio
+        ? { suffix: "DEFAULTS", value: audioDefaults(resolved, manifestDefault) }
+        : chatFallback(resolved, manifestDefault.fallback);
       outputs.set(
         target,
         await formatDefaultTable(
           target,
           [
             header,
-            `export const ${exportStem}_DEFAULTS = ${JSON.stringify(defaults)} as const;`,
+            `export const ${exportStem}_${suffix} = ${JSON.stringify(value)} as const;`,
             "",
           ].join("\n"),
         ),
       );
-      continue;
+      // Standalone calls need the same scalar as the prepared host profile.
+      // Only audio leaves are private to the plugin.
+      if (audio) {
+        continue;
+      }
     }
     const target = `${profileDir}/${name}.generated.ts`;
     if (outputs.has(target)) {
@@ -351,7 +401,7 @@ export async function generateModelProfileModules(sources = profileSources) {
         "",
       ].join("\n"),
     );
-    if (!manifestDefault) {
+    if (!manifestDefault || !("model" in manifestDefault)) {
       continue;
     }
 
