@@ -4,8 +4,6 @@ import type { ModelCatalogEntry } from "./model-catalog.types.js";
 
 export type ModelSizeSource = Pick<ModelCatalogEntry, "nativeRuntime" | "parameterCount">;
 
-// RFC 0067 uses total parameters. A native variant in a shared catalog cannot
-// establish the size of the embedded model, even when the wire ID matches.
 export function resolveModelSizeClass(
   runtime: string | undefined,
   model: ModelSizeSource | undefined,
