@@ -1,3 +1,4 @@
+// swiftformat:options --test-case-name-format standard-identifiers
 import Foundation
 import OpenClawKit
 import Testing
@@ -13,7 +14,7 @@ import UIKit
     .serialized)
 @MainActor
 struct SimulatorCapabilityFidelityTests {
-    @Test func `network path and loopback`() async throws {
+    @Test func networkPathAndLoopback() async throws {
         let rawURL = try #require(ProcessInfo.processInfo.environment["OPENCLAW_FIDELITY_LOOPBACK_URL"])
         let url = try #require(URL(string: rawURL))
         try #require(url.scheme == "http" && url.host == "127.0.0.1" && url.path == "/health")
@@ -32,7 +33,7 @@ struct SimulatorCapabilityFidelityTests {
         #expect(payload.ok)
     }
 
-    @Test func `notification center delivery and removal`() async throws {
+    @Test func notificationCenterDeliveryAndRemoval() async throws {
         let hostState = try await self.waitForActiveHost()
         let center = UNUserNotificationCenter.current()
         let adapter = LiveNotificationCenter(center: center)

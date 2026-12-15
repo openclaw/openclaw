@@ -8,8 +8,8 @@ import { requireExactTestResults, summarizeTestResultShape } from "./ios-test-re
 
 export const IOS_SIMULATOR_CAPABILITY_SUITE = "OpenClawTests/SimulatorCapabilityFidelityTests";
 export const IOS_SIMULATOR_CAPABILITY_TESTS = [
-  `${IOS_SIMULATOR_CAPABILITY_SUITE}/network path and loopback`,
-  `${IOS_SIMULATOR_CAPABILITY_SUITE}/notification center delivery and removal`,
+  `${IOS_SIMULATOR_CAPABILITY_SUITE}/networkPathAndLoopback`,
+  `${IOS_SIMULATOR_CAPABILITY_SUITE}/notificationCenterDeliveryAndRemoval`,
 ] as const;
 
 export async function runSimulatorCapabilities(dependencies: TrialDependencies) {

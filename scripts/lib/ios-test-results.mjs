@@ -88,6 +88,15 @@ export function summarizeTestResultShape(value, expectedIds) {
   const nodeTypes = {};
   const bundleTypes = [];
   const results = [];
+  const identifierForms = [];
+  const expectedForms = expectedIds.map((identifier) => {
+    const relative = identifier.slice(identifier.indexOf("/") + 1);
+    const separator = relative.lastIndexOf("/");
+    return {
+      canonical: `${relative}()`,
+      escaped: `${relative.slice(0, separator + 1)}\`${relative.slice(separator + 1)}\`()`,
+    };
+  });
   const types = new Set([
     "Test Plan",
     "Test Bundle",
@@ -115,6 +124,15 @@ export function summarizeTestResultShape(value, expectedIds) {
       results.push(
         typeof node.result === "string" && outcomes.has(node.result) ? node.result : "other",
       );
+      identifierForms.push(
+        typeof node.nodeIdentifier !== "string"
+          ? "missing"
+          : expectedForms.some((form) => node.nodeIdentifier === form.canonical)
+            ? "canonical"
+            : expectedForms.some((form) => node.nodeIdentifier === form.escaped)
+              ? "swift-escaped"
+              : "other",
+      );
     }
     if (Array.isArray(node.children)) pending.push(...node.children.slice(0, 256));
   }
@@ -130,6 +148,7 @@ export function summarizeTestResultShape(value, expectedIds) {
     nodeTypes,
     bundleTypes,
     results,
+    identifierForms,
     unmatchedSelectors,
   };
 }

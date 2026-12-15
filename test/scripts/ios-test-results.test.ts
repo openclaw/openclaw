@@ -1,5 +1,8 @@
 import { describe, expect, it } from "vitest";
-import { requireExactTestResults } from "../../scripts/lib/ios-test-results.mjs";
+import {
+  requireExactTestResults,
+  summarizeTestResultShape,
+} from "../../scripts/lib/ios-test-results.mjs";
 
 const SCREENSHOT_TESTS = [
   "OpenClawUITests/OpenClawSnapshotUITests/testReleaseControlScreenshot",
@@ -42,6 +45,26 @@ const childRuns = (nodeType: string, ...results: string[]) => ({
 });
 
 describe("exact XCTest results", () => {
+  it("classifies identifier forms without accepting escaped names or exposing unknown text", () => {
+    const identifier = "OpenClawTests/CapabilityTests/notificationDelivery";
+    const cases = [
+      testCase(identifier),
+      testCase(identifier, { nodeIdentifier: "CapabilityTests/`notificationDelivery`()" }),
+      testCase(identifier, { nodeIdentifier: undefined }),
+      testCase(identifier, { nodeIdentifier: "private-identifier-value" }),
+    ];
+    const summary = summarizeTestResultShape(result(cases), [identifier]);
+    expect(summary.identifierForms).toEqual(["canonical", "swift-escaped", "missing", "other"]);
+    expect(JSON.stringify(summary)).not.toContain("private-identifier-value");
+    const bundle = { nodeType: "Unit test bundle", name: "OpenClawTests" };
+    expect(
+      requireExactTestResults(result([cases[0]], bundle), [identifier], "Unit test bundle"),
+    ).toEqual([{ testIdentifier: identifier, testResult: "Passed" }]);
+    expect(() =>
+      requireExactTestResults(result([cases[1]], bundle), [identifier], "Unit test bundle"),
+    ).toThrow("test-identity-or-result");
+  });
+
   it("accepts one qualification method under its exact UI bundle", () => {
     expect(
       requireExactTestResults(

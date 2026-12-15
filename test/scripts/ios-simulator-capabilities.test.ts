@@ -144,6 +144,7 @@ describe("simulator capability pair", () => {
         nodeTypes: { "UI test bundle": 1, "Test Case": 2 },
         bundleTypes: ["UI test bundle"],
         results: ["Passed", "Passed"],
+        identifierForms: ["other", "canonical"],
         unmatchedSelectors: [...IOS_SIMULATOR_CAPABILITY_TESTS],
       },
     });
