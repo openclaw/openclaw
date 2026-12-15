@@ -1765,8 +1765,9 @@ describe("systemd service install and uninstall", () => {
     "handles a %s legacy service with current unit present: %s",
     async (kind, current) => {
       const { env, unitPath } = await fixture("user");
-      const name = kind === "profile-xdg" ? "openclaw-work.service" : "clawdbot-gateway.service";
-      if (kind === "profile-xdg") {
+      const namedProfile = kind === "profile-xdg";
+      const name = namedProfile ? "openclaw-work.service" : "clawdbot-gateway.service";
+      if (namedProfile) {
         env.OPENCLAW_PROFILE = "work";
         env.XDG_CONFIG_HOME = path.join(env.HOME!, "empty");
       }
@@ -1787,8 +1788,11 @@ describe("systemd service install and uninstall", () => {
         await fs.rmdir(dir);
         await fs.symlink(tempDirs.make("shared-units-"), dir, "junction");
       }
+      const configHome = namedProfile
+        ? tempDirs.make("xdg-config-")
+        : path.join(env.HOME!, "other config");
       const legacy = path.join(
-        kind === "custom" ? path.join(env.HOME!, "other config/systemd/user") : dir,
+        kind === "custom" || namedProfile ? path.join(configHome, "systemd/user") : dir,
         name,
       );
       const stale = path.join(dir, name);
@@ -1831,7 +1835,7 @@ describe("systemd service install and uninstall", () => {
         programArguments: effective,
         fragmentPath: legacy,
         environment:
-          kind === "profile" || kind === "profile-xdg"
+          kind === "profile" || namedProfile
             ? ["OPENCLAW_PROFILE=work"]
             : kind === "clawdbot-config"
               ? ["CLAWDBOT_CONFIG_PATH=/work/clawdbot.json"]
@@ -1843,6 +1847,9 @@ describe("systemd service install and uninstall", () => {
           return await manager(command, args, options);
         }
         if (args.includes("show-environment")) {
+          if (namedProfile) {
+            return nativeExit(`XDG_CONFIG_HOME=${JSON.stringify(configHome)}\n`);
+          }
           if (kind === "manager-home") {
             return nativeExit("HOME=/other/home");
           }
