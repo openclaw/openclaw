@@ -61,6 +61,7 @@ export type ExecAuthorizationCandidate = {
   trustMode: ExecAuthorizationTrustMode;
   allowAlways: boolean;
   requiredCwd?: string;
+  pinExecutable?: true;
   effectiveCwd?: string | null;
   reasons: string[];
 };
@@ -502,6 +503,53 @@ async function literalCd(step: CommandStep, context: PlanningContext): Promise<D
   return (await realpath(normalized).catch(() => null)) === normalized ? normalized : null;
 }
 
+type DirectoryEffect = "unchanged" | "change" | "unknown";
+
+function directoryEffect(
+  candidate: ExecAuthorizationCandidate,
+  builtin: boolean,
+  context: PlanningContext,
+): DirectoryEffect {
+  const step = candidate.sourceStep;
+  const head = step.argv[0];
+  if (head === "cd") {
+    if (!builtin && !context.remoteExecution) {
+      // Only preserve the parent directory if dispatch pins the external target.
+      const target = resolvePlannedSegmentArgv(candidate.sourceSegment)?.[0];
+      if (target && path.posix.isAbsolute(target)) {
+        candidate.pinExecutable = true;
+        return "unchanged";
+      }
+      return "unknown";
+    }
+    const literalNoOp =
+      step.argv.at(-1) === "." &&
+      (step.argv.length === 2 || (step.argv.length === 3 && step.argv[1] === "-P")) &&
+      !/[$`]/u.test(step.text);
+    if (literalNoOp) {
+      return "unchanged";
+    }
+    candidate.allowAlways = false;
+    return step.indirectStatus ? "unknown" : "change";
+  }
+  if (head !== "command") {
+    return head === "pushd" || head === "popd" || head === "builtin" ? "unknown" : "unchanged";
+  }
+  if (!builtin && candidate.sourceSegment.resolution?.wrapperChain?.length) {
+    const target = resolvePlannedSegmentArgv(candidate.sourceSegment)?.[0];
+    const pinned = !context.remoteExecution && !context.nodeDirectory;
+    const operand = step.argv[1];
+    const explicit =
+      operand &&
+      path.posix.isAbsolute(operand) &&
+      operand === candidate.sourceSegment.resolution.effectiveArgv?.[0];
+    if ((pinned || explicit) && target && path.posix.isAbsolute(target)) {
+      return "unchanged";
+    }
+  }
+  return "unknown";
+}
+
 export async function applyDirectoryContext(
   groups: ExecAuthorizationGroup[],
   operators: CommandOperator[],
@@ -533,7 +581,6 @@ export async function applyDirectoryContext(
     let failed: Directory = input;
     for (const candidate of group.candidates) {
       const step = candidate.sourceStep;
-      const head = step.argv[0];
       if (input !== undefined) {
         candidate.allowAlways = false;
         candidate.effectiveCwd = input;
@@ -541,58 +588,15 @@ export async function applyDirectoryContext(
       const builtin = visit
         ? await visit(candidate)
         : isSafeBuiltinSegment({ segment: candidate.sourceSegment, platform: context.platform });
-      if (head === "cd" && !builtin && !context.remoteExecution) {
+      const effect = directoryEffect(candidate, builtin, context);
+      // Non-final stages run outside the parent. A no-op preserves both
+      // outcomes even when the shell runs the final stage in the parent.
+      if (effect === "unchanged" || candidate !== group.candidates.at(-1)) {
         continue;
       }
-      // Gateway replaces the carrier with the resolved external command.
-      // A pinned child process cannot change its parent shell's directory.
-      if (
-        head === "command" &&
-        !builtin &&
-        candidate.sourceSegment.resolution?.wrapperChain?.length
-      ) {
-        const target = resolvePlannedSegmentArgv(candidate.sourceSegment)?.[0];
-        // Node transports may retain the original spelling. A bare operand
-        // there is not proof of an external command, even if locally resolved.
-        const pinned = !context.remoteExecution && !context.nodeDirectory;
-        const operand = step.argv[1];
-        const explicit =
-          operand &&
-          path.posix.isAbsolute(operand) &&
-          operand === candidate.sourceSegment.resolution.effectiveArgv?.[0];
-        if ((pinned || explicit) && target && path.posix.isAbsolute(target)) {
-          continue;
-        }
-      }
-      const literalNoOp =
-        step.argv.at(-1) === "." &&
-        (step.argv.length === 2 || (step.argv.length === 3 && step.argv[1] === "-P")) &&
-        !/[$`]/u.test(step.text);
-      if (head === "cd" && !literalNoOp) {
-        candidate.allowAlways = false;
-      }
-      // Earlier stages cannot change the parent. The final stage may run in it.
-      if (candidate !== group.candidates.at(-1)) {
-        continue;
-      }
-      if (head === "cd" && group.candidates.length === 1) {
-        if (literalNoOp) {
-          continue;
-        }
-        if (step.indirectStatus) {
-          // The enclosing expression can select either outcome for each branch.
-          passed = null;
-          failed = null;
-          continue;
-        }
+      if (effect === "change" && group.candidates.length === 1) {
         passed = await literalCd(step, context);
-      } else if (
-        head === "cd" ||
-        head === "pushd" ||
-        head === "popd" ||
-        head === "builtin" ||
-        head === "command"
-      ) {
+      } else {
         passed = null;
         failed = null;
       }

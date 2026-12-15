@@ -67,6 +67,7 @@ type WalkState = {
 };
 
 type WalkFrame = {
+  indirectStatus: boolean;
   node: TreeSitterNode;
   context: CommandContext;
   state: WalkState;
@@ -484,6 +485,7 @@ function visitNode(
   output: MutableExplanation,
   context: CommandContext,
   state: WalkState,
+  indirectStatus: boolean,
 ): CommandContext {
   recordShape(node, output);
 
@@ -545,11 +547,7 @@ function visitNode(
       };
       // Only a plain list propagates the command's own exit status directly.
       // Shell constructs such as negation are outside the child's source span.
-      let parent = node.parent;
-      while (parent?.type === "list") {
-        parent = parent.parent;
-      }
-      if (parent?.type !== "program") {
+      if (indirectStatus) {
         step.indirectStatus = true;
       }
       if (nameNode) {
@@ -634,14 +632,21 @@ function walk(
   output.remainingNodes -= root.descendantCount;
 
   const initialRiskCount = output.risks.length;
-  const pending: WalkFrame[] = [{ node: root, context: rootContext, state: rootState }];
+  const pending: WalkFrame[] = [
+    { node: root, context: rootContext, state: rootState, indirectStatus: false },
+  ];
   for (let frame = pending.pop(); frame; frame = pending.pop()) {
     const { node, context, state } = frame;
-    const childContext = visitNode(node, output, context, state);
+    const childContext = visitNode(node, output, context, state, frame.indirectStatus);
     for (let index = node.namedChildren.length - 1; index >= 0; index -= 1) {
       const child = node.namedChildren[index];
       if (child) {
-        pending.push({ node: child, context: childContext, state });
+        pending.push({
+          node: child,
+          context: childContext,
+          state,
+          indirectStatus: frame.indirectStatus || (node.type !== "program" && node.type !== "list"),
+        });
       }
     }
   }

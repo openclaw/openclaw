@@ -147,16 +147,18 @@ export async function resolveSystemRunExecArgv(params: {
       ? resolvePlannedSegmentArgv(expectDefined(params.segments[0], "segments entry at 0"))
       : execArgv;
   }
-  const guardDirectory =
+  const requiresEnforcedRender =
     params.authorizationPlan?.ok &&
     params.authorizationPlan.groups.some((group) =>
-      group.candidates.some((candidate) => candidate.requiredCwd !== undefined),
+      group.candidates.some(
+        (candidate) => candidate.requiredCwd !== undefined || candidate.pinExecutable,
+      ),
     );
   if (!parseableTransport) {
-    return guardDirectory ? null : execArgv;
+    return requiresEnforcedRender ? null : execArgv;
   }
   if (
-    !guardDirectory &&
+    !requiresEnforcedRender &&
     !params.segmentSatisfiedBy.some((entry) => entry === "safeBins" || entry === "inlineChain")
   ) {
     return execArgv;
@@ -166,7 +168,7 @@ export async function resolveSystemRunExecArgv(params: {
   }
   const rebuilt = buildAuthorizedShellCommandFromPlan({
     plan: params.authorizationPlan,
-    mode: guardDirectory ? "enforced" : "safeBins",
+    mode: requiresEnforcedRender ? "enforced" : "safeBins",
     segmentSatisfiedBy: params.segmentSatisfiedBy,
   });
   if (!rebuilt.ok || !rebuilt.command) {

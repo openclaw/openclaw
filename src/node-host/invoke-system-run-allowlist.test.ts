@@ -4,8 +4,10 @@ import os from "node:os";
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
 import { describe, expect, it } from "vitest";
+import { makeExecApprovalsTempDir, makeExecutable } from "../infra/exec-approvals-test-helpers.js";
 import { resolveExecApprovalsFromFile, type ExecCommandSegment } from "../infra/exec-approvals.js";
 import { planShellAuthorization } from "../infra/exec-authorization-plan.js";
+import { buildCwdBoundHashedArgPattern } from "../infra/exec-command-resolution.js";
 import { resolveExecSafeBinRuntimePolicy } from "../infra/exec-safe-bin-runtime-policy.js";
 import {
   evaluateSystemRunAllowlist,
@@ -301,3 +303,61 @@ describe("resolveSystemRunExecArgv", () => {
     },
   );
 });
+
+it.skipIf(process.platform === "win32")(
+  "pins an explicitly approved cd executable before reusing the request directory grant",
+  async () => {
+    const cwd = makeExecApprovalsTempDir();
+    const executable = makeExecutable(cwd, "cd");
+    fs.writeFileSync(executable, "#!/bin/sh\nexit 0\n");
+    const shellCommand = "cd / && /bin/pwd";
+    const argv = ["/bin/sh", "-c", shellCommand];
+    const approvals = resolveExecApprovalsFromFile({
+      agentId: "main",
+      file: {
+        version: 1,
+        agents: {
+          main: {
+            allowlist: [
+              { pattern: executable },
+              {
+                pattern: "**/pwd",
+                source: "allow-always",
+                argPattern: buildCwdBoundHashedArgPattern(["/bin/pwd"], cwd, process.platform),
+              },
+            ],
+          },
+        },
+      },
+    });
+    const analysis = await evaluateSystemRunAllowlist({
+      shellCommand,
+      argv,
+      approvals,
+      security: "allowlist",
+      safeBins: new Set(),
+      safeBinProfiles: {},
+      trustedSafeBinDirs: new Set(),
+      cwd,
+      env: { PATH: cwd },
+      skillBins: [],
+      autoAllowSkills: false,
+    });
+    expect(analysis.allowlistSatisfied).toBe(true);
+    expect(analysis.segmentSatisfiedBy).toEqual(["allowlist", "allowlist"]);
+    const rendered = await resolveArgv({
+      argv,
+      shellCommand,
+      segments: analysis.segments,
+      segmentSatisfiedBy: analysis.segmentSatisfiedBy,
+      authorizationPlan: analysis.authorizationPlan,
+    });
+    expect(rendered?.[2]).toContain(executable);
+    const launched = await runExecutable({
+      argv: expectDefined(rendered, "expected pinned node argv"),
+      cwd,
+      env: { PATH: cwd },
+    });
+    expect(launched).toEqual({ exitCode: 0, stdout: cwd + "\n" });
+  },
+);
