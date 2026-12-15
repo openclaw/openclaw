@@ -47,7 +47,6 @@ it.each([
     const parentKey = "agent:main:dashboard:incognito-spawn-parent";
     const childKey = `agent:${targetAgentId}:dashboard:incognito-spawn-child`;
     const parent = memorySessionActorOwners.get(location("main"));
-    // The selected parent namespace must not capture another state root's matching agent.
     const foreign = memorySessionActorOwners.get(location(targetAgentId, "/synthetic/foreign"));
     const actor = await parent.acquire(
       { database: parent.identity, sessionKey: parentKey },
@@ -71,6 +70,7 @@ it.each([
     const create = () =>
       createInitialSubagentSession({
         cfg: {},
+        projectRequester: { kind: "internal" },
         requesterAgentId: "main",
         targetAgentId,
         requesterInternalKey: parentKey,

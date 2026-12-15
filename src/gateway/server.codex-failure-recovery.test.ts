@@ -1,19 +1,22 @@
-import childProcess, { type ChildProcess } from "node:child_process";
+import type { ChildProcess } from "node:child_process";
 import { randomUUID } from "node:crypto";
+import { EventEmitter } from "node:events";
 import fs from "node:fs/promises";
 import http from "node:http";
 import { createRequire, syncBuiltinESMExports } from "node:module";
 import path from "node:path";
 import nodeProcess from "node:process";
+import { Worker } from "node:worker_threads";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { assert, expect, it, onTestFinished, vi } from "vitest";
+import * as gatewayFixture from "../../test/helpers/gateway-integration-fixtures.js";
 import { writeOpenAiResponsesText } from "../../test/helpers/openai-responses-sse.js";
-import { createDeferred, withTestTimeout } from "../../test/helpers/promise.js";
+import { createDeferred, withinTest, withTestTimeout } from "../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import { model as createModel } from "../agents/model-catalog-fixtures.test-support.js";
+import { loadBundledPluginFacade } from "../test-utils/bundled-plugin-public-surface.js";
 import { captureEnv } from "../test-utils/env.js";
 
-// Native plugins share the actual host graph, outside Vitest's transformed graph.
-// Prepare deferred runtime during collection, outside the recovery deadline.
 const requireHost = createRequire(import.meta.url);
 requireHost("../agents/prepared-model-runtime.ts");
 requireHost("./server-start.ts");
@@ -43,9 +46,13 @@ const { clearSessionStoreCacheForTest } = requireHost(
 const { GATEWAY_STARTUP_MUTATED_ENV_KEYS } = requireHost(
   "./test-helpers.env.ts",
 ) as typeof import("./test-helpers.env.js");
+const { getRpcSource } = requireHost(
+  "../sessions/session-controller.rpc-sources.ts",
+) as typeof import("../sessions/session-controller.rpc-sources.js");
+const { captureSessionControllerSourceSettlement } = requireHost(
+  "../sessions/session-controller.mailbox.ts",
+) as typeof import("../sessions/session-controller.mailbox.js");
 
-// Native ESM exports cannot be spied on for retained-listener adoption.
-// Use the real listener with the same port-claim and client owners instead.
 async function startNativeGatewayWithClient(
   params: Pick<
     Parameters<typeof import("./test-helpers.e2e.js").startGatewayWithClient>[0],
@@ -54,6 +61,10 @@ async function startNativeGatewayWithClient(
 ) {
   const startupEnv = captureEnv([...GATEWAY_STARTUP_MUTATED_ENV_KEYS, "OPENCLAW_CONFIG_PATH"]);
   let server: Awaited<ReturnType<typeof startGatewayServer>> | undefined;
+  const close = async () => {
+    await server?.close();
+    startupEnv.restore();
+  };
   try {
     await fs.writeFile(params.configPath, `${JSON.stringify(params.cfg, null, 2)}\n`);
     process.env.OPENCLAW_CONFIG_PATH = params.configPath;
@@ -61,40 +72,39 @@ async function startNativeGatewayWithClient(
     clearConfigCache();
     clearSessionStoreCacheForTest();
     const claim = await acquireTestPortBlock({ offsets: [0, 1, 2, 3, 4] });
-    const started = await startClaimedGateway(claim, () =>
+    server = await startClaimedGateway(claim, () =>
       startGatewayServer(claim.port, {
         bind: "loopback",
         auth: { mode: "token", token: params.token },
         controlUiEnabled: false,
       }),
     );
-    server = started;
     const client = await connectGatewayClient({
       url: `ws://127.0.0.1:${claim.port}`,
       token: params.token,
       onEvent: params.onEvent,
     });
-    return {
-      client,
-      server: {
-        close: async () => {
-          await started.close();
-          startupEnv.restore();
-        },
-      },
-    };
+    return { client, server: { close } };
   } catch (error) {
-    await server?.close();
-    startupEnv.restore();
+    await close();
     throw error;
   }
 }
 
 type ProviderRequest = { body: string; threadId: string | string[] | undefined };
 type ReadyThread = { threadId: string; clientId: string; action: string };
+type NativeProcess = EventEmitter &
+  Pick<ChildProcess, "stdin" | "stdout" | "pid" | "exitCode" | "signalCode" | "kill">;
 
+function originalMethod<T, K extends keyof T>(owner: T, key: K): T[K] {
+  const prop: TypedPropertyDescriptor<T[K]> = Object.getOwnPropertyDescriptor(owner, key) ?? {};
+  assert(typeof prop.value === "function");
+  return prop.value;
+}
+
+const CODEX_UNLOAD_CONFIRMATION_MS = 10_000;
 const RECOVERY_FAILURE_TEXT =
-  "⚠️ OpenClaw couldn't finish this reply. Check the conversation before trying again. For details, open Settings → Logs in the Control UI or run `openclaw logs --follow` in your terminal.";
+  "⚠️ OpenClaw couldn't finish this reply. Check the conversation before trying again. For details, open Settings → Logs in the OpenClaw app or run `openclaw logs --follow` in your terminal.";
 const SHUTDOWN_FAILURE_DETAIL =
   "The previous conversation process did not confirm shutdown; the conversation was preserved.";
 
@@ -103,7 +113,7 @@ const cases: Array<{
   healthy?: boolean;
   activeSibling?: boolean;
   idleSibling?: "incognito" | "persistent";
-  shutdown?: "delayed" | "cancelled" | "unconfirmed";
+  shutdown?: "delayed" | "cancelled" | "unconfirmed" | "reset";
 }> = [
   {
     name: "recovers on the same client while an active sibling continues",
@@ -114,16 +124,17 @@ const cases: Array<{
   { name: "preserves an idle persistent sibling", idleSibling: "persistent" },
   { name: "waits for physical exit before recovery", shutdown: "delayed" },
   { name: "cancels during physical exit without reacquisition", shutdown: "cancelled" },
+  { name: "isolates native reset cleanup from other sessions", shutdown: "reset" },
   {
     name: "preserves its binding when physical exit is unconfirmed",
     shutdown: "unconfirmed",
   },
 ];
 
-it.each(cases)(
+it.for(cases)(
   "chat.send $name",
   { timeout: 180_000 },
-  async ({ healthy, activeSibling, idleSibling, shutdown }) => {
+  async ({ healthy, activeSibling, idleSibling, shutdown }, { signal }) => {
     const failFirst = !healthy;
     const dirs = useAutoCleanupTempDirTracker(onTestFinished);
     const root = await fs.realpath(dirs.make("gateway-native-recovery-"));
@@ -154,53 +165,77 @@ module.exports = {
 };`,
     );
 
-    const nativeProcesses = new Map<ChildProcess, { output: string }>();
+    const nativeProcesses = new Map<NativeProcess, { output: string }>();
     if (shutdown) {
-      const spawn = childProcess.spawn;
-      const spawnSpy = vi.spyOn(childProcess, "spawn").mockImplementation((...args) => {
-        // Keep native retention only in replacement controls, so no unload receipt arrives.
-        if (Array.isArray(args[1])) {
-          args[1] = args[1].map((arg) =>
-            arg === "thread_unload_delay_secs=0" ? "thread_unload_delay_secs=1800" : arg,
-          );
-        }
-        const child = spawn(...args);
-        if (Array.isArray(args[1]) && args[1].includes("app-server")) {
+      const workerInputs = new Set<Worker["stdin"]>();
+      const onWorker = (worker: Worker) => workerInputs.add(worker.stdin);
+      nodeProcess.on("worker", onWorker);
+      const emit = originalMethod(EventEmitter.prototype, "emit");
+      const observe = vi.spyOn(EventEmitter.prototype, "emit").mockImplementation(function (
+        this: EventEmitter,
+        event,
+        ...args
+      ) {
+        const child = this as NativeProcess;
+        if (event === "spawn" && child.stdin && workerInputs.has(child.stdin)) {
           const captured = { output: "" };
           nativeProcesses.set(child, captured);
           child.stdout?.on("data", (chunk: Buffer) => {
             captured.output += chunk.toString();
           });
         }
-        return child;
+        return emit.call(this, event, ...args);
       });
-      syncBuiltinESMExports();
+      const postMessage = originalMethod(Worker.prototype, "postMessage");
+      const launch = vi.spyOn(Worker.prototype, "postMessage").mockImplementation(function (
+        this: Worker,
+        message,
+        transferList,
+      ) {
+        if (isRecord(message) && message.type === "launch" && Array.isArray(message.args)) {
+          message.args = message.args.map((arg: unknown) =>
+            arg === "thread_unload_delay_secs=0" ? "thread_unload_delay_secs=1800" : arg,
+          );
+        }
+        postMessage.call(this, message, transferList);
+      });
       onTestFinished(() => {
-        spawnSpy.mockRestore();
-        syncBuiltinESMExports();
+        nodeProcess.off("worker", onWorker);
+        observe.mockRestore();
+        launch.mockRestore();
       });
     }
     const requests: ProviderRequest[] = [];
     const idleSiblingRequests: ProviderRequest[] = [];
     const primaryRequests: ProviderRequest[] = [];
+    const recoveryControls: string[] = [];
+    const wakeCompleted = createDeferred<string>();
+    let mainWakeArmed = false;
+    const finalRuns = new Set<string>();
     const siblingReceived = createDeferred<ProviderRequest>();
     const releaseSibling = createDeferred();
     const server = http.createServer((req, res) => {
       if (req.method !== "POST" || req.url !== "/v1/responses") {
-        // 426 negotiates native HTTP fallback without retrying WebSocket handshakes.
         res.writeHead(req.method === "GET" && req.url === "/v1/responses" ? 426 : 404).end();
         return;
       }
-      let body = "";
-      req.setEncoding("utf8");
-      req.on("data", (chunk: string) => {
-        body += chunk;
-      });
-      req.on("end", () => {
+      void gatewayFixture.readRequestText(req).then((body) => {
         const request = { body, threadId: req.headers["thread-id"] };
         const reply = (text: string, id: string) =>
           writeOpenAiResponsesText(res, { text, messageId: id, responseId: `${id}-response` });
         requests.push(request);
+        for (const marker of [
+          "RECOVERY_RESET_SUCCESSOR",
+          "RECOVERY_WAKE_CONTROL",
+          "RECOVERY_MAIN_SEED",
+          "RECOVERY_SIBLING_CONTROL",
+        ]) {
+          if (body.includes(marker)) {
+            recoveryControls.push(marker);
+            reply(`${marker}_OK`, `recovery-control-${recoveryControls.length}`);
+            return;
+          }
+        }
         if (body.includes("IDLE_SIBLING_CONTEXT")) {
           idleSiblingRequests.push(request);
           reply("IDLE_SIBLING_REPLY", `idle-${idleSiblingRequests.length}`);
@@ -232,17 +267,9 @@ module.exports = {
     });
     onTestFinished(async () => {
       releaseSibling.resolve();
-      server.closeAllConnections();
-      await new Promise<void>((resolve) => {
-        server.close(() => resolve());
-      });
+      await gatewayFixture.closeHttpServer(server);
     });
-    await new Promise<void>((resolve) => {
-      server.listen(0, "127.0.0.1", resolve);
-    });
-    const address = server.address();
-    assert(address && typeof address !== "string", "controlled provider must bind a local port");
-    const baseUrl = `http://127.0.0.1:${address.port}/v1`;
+    const baseUrl = `${await gatewayFixture.listenLoopback(server)}/v1`;
     const values = {
       HOME: root,
       USERPROFILE: root,
@@ -260,7 +287,6 @@ module.exports = {
       OPENCLAW_SKIP_PROVIDERS: "0",
       OPENCLAW_DISABLE_BUNDLED_PLUGINS: "0",
       OPENCLAW_BUNDLED_PLUGINS_DIR: path.join(process.cwd(), "dist/extensions"),
-      // Keep the SDK on the running source host; the plugin artifact remains compiled.
       OPENCLAW_DEV_SOURCE_ROOT: process.cwd(),
       OPENCLAW_TEST_TRUST_BUNDLED_PLUGINS_DIR: "1",
       HTTP_PROXY: "http://127.0.0.1:9",
@@ -296,22 +322,11 @@ module.exports = {
             baseUrl: "https://api.openai.com/v1",
             apiKey: "synthetic-local-only",
             api: "openai-responses",
-            models: [
-              {
-                id: model,
-                name: "Synthetic model",
-                reasoning: false,
-                input: ["text"],
-                cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-                contextWindow: 128000,
-                maxTokens: 1024,
-              },
-            ],
+            models: [createModel(model, "Synthetic model", { contextWindow: 128000 })],
           },
         },
       },
       plugins: {
-        // Keep unrelated memory retries off the fixture's held transport clock.
         slots: { memory: "none" },
         allow: ["codex", "openai", "recovery-instructions"],
         load: { paths: [plugin] },
@@ -333,7 +348,7 @@ module.exports = {
           openai: { enabled: true },
           "recovery-instructions": {
             enabled: true,
-            hooks: { allowPromptInjection: true, allowConversationAccess: true },
+            hooks: { allowPromptModification: true, allowConversationAccess: true },
           },
         },
       },
@@ -350,6 +365,12 @@ module.exports = {
           return;
         }
         const { runId, stream, data } = payload;
+        if (event === "chat" && payload.state === "final") {
+          finalRuns.add(runId);
+          if (mainWakeArmed && payload.sessionKey === "agent:main:main") {
+            wakeCompleted.resolve(runId);
+          }
+        }
         if (event === "chat" && payload.state === "aborted") {
           abortedRuns.add(runId);
         }
@@ -380,12 +401,18 @@ module.exports = {
     const runPrefix = randomUUID();
     const sessionKey = `agent:main:recovery-proof-${runPrefix}`;
     let siblingSessionKey = `agent:main:recovery-sibling-${runPrefix}`;
-    const start = (message: string, idempotencyKey: string, targetSession = sessionKey) =>
+    const start = (
+      message: string,
+      idempotencyKey: string,
+      targetSession = sessionKey,
+      queueMode?: "followup",
+    ) =>
       gateway.client.request<{ runId: string }>("chat.send", {
         sessionKey: targetSession,
         message,
         idempotencyKey: `${runPrefix}-${idempotencyKey}`,
         deliver: false,
+        queueMode,
       });
     const wait = (runId: string) =>
       gateway.client.request<{ status: string; error?: string }>(
@@ -399,6 +426,22 @@ module.exports = {
         assert(thread, "chat.send must publish its ready native thread and client");
         return thread;
       });
+    const assertHistoryAnswer = async (key: string, answer: string) => {
+      const history = await gateway.client.request<{ messages: unknown[] }>("chat.history", {
+        sessionKey: key,
+        limit: 100,
+      });
+      const matches = history.messages.filter(
+        (message) =>
+          isRecord(message) &&
+          message.role === "assistant" &&
+          Array.isArray(message.content) &&
+          message.content.some(
+            (block) => isRecord(block) && block.type === "text" && block.text === answer,
+          ),
+      );
+      expect(matches).toHaveLength(1);
+    };
     let idleThread: ReadyThread | undefined;
     if (idleSibling) {
       if (idleSibling === "incognito") {
@@ -483,16 +526,148 @@ module.exports = {
 
     await fs.writeFile(instruction, "NEW_POLICY_BETA");
     const exitGate = shutdown
-      ? holdNativeExit(nativeProcesses, previous.threadId, shutdown === "unconfirmed")
+      ? holdNativeExit(
+          nativeProcesses,
+          previous.threadId,
+          shutdown === "unconfirmed",
+          shutdown !== "reset",
+        )
       : undefined;
     if (exitGate) {
       onTestFinished(exitGate.release);
     }
+    if (shutdown === "reset") {
+      assert(exitGate);
+      const firstSource = getRpcSource(first.runId);
+      if (firstSource) {
+        await withinTest(captureSessionControllerSourceSettlement(firstSource.input), signal);
+      }
+      const api = await loadBundledPluginFacade<{
+        loadCodexResetIsolationTestFixture: () => Promise<{
+          retireRecordedCodexClientForResetTest: (clientId: string) => void;
+        }>;
+      }>({
+        pluginId: "codex",
+        artifactBasename: "test-api.js",
+      });
+      const native = await api.loadCodexResetIsolationTestFixture();
+      const priorHistory = await gateway.client.request<{ sessionId: string }>("chat.history", {
+        sessionKey,
+        limit: 1,
+      });
+      const bindings = createPluginStateKeyedStore<unknown>("codex", {
+        namespace: "app-server-thread-bindings",
+        maxEntries: 50_000,
+        overflowPolicy: "reject-new",
+      });
+      let resetSourceSettled = false;
+      try {
+        native.retireRecordedCodexClientForResetTest(previous.clientId);
+        expect(exitGate.child).toMatchObject({ exitCode: null, signalCode: null });
+        const resetting = await start("/new", "native-reset");
+        const resetSource = getRpcSource(resetting.runId);
+        assert(resetSource, "reset must retain its source until native cleanup settles");
+        const resetSettlement = captureSessionControllerSourceSettlement(resetSource.input).then(
+          () => {
+            resetSourceSettled = true;
+          },
+        );
+        void resetSettlement.catch(() => {});
+        await vi.waitFor(
+          async () => {
+            const rows = await bindings.entries();
+            expect(
+              rows.some(
+                ({ value }) =>
+                  isRecord(value) &&
+                  value.sessionId === priorHistory.sessionId &&
+                  value.state === "cleared",
+              ),
+            ).toBe(true);
+          },
+          { timeout: 10_000 },
+        );
+        const queuedDuringReset = start(
+          "RECOVERY_RESET_SUCCESSOR",
+          "reset-successor",
+          sessionKey,
+          "followup",
+        );
+        void queuedDuringReset.catch(() => {});
+        const independent = await start(
+          "RECOVERY_SIBLING_CONTROL",
+          "during-reset-sibling",
+          siblingSessionKey,
+        );
+        expect(await wait(independent.runId)).toMatchObject({ status: "ok" });
+        expect((await ready(independent.runId)).clientId).not.toBe(previous.clientId);
+        await vi.waitFor(() => expect(finalRuns.has(independent.runId)).toBe(true));
+        await assertHistoryAnswer(siblingSessionKey, "RECOVERY_SIBLING_CONTROL_OK");
+        const mainSeed = await start("RECOVERY_MAIN_SEED", "during-reset-main", "agent:main:main");
+        expect(await wait(mainSeed.runId)).toMatchObject({ status: "ok" });
+        expect((await ready(mainSeed.runId)).clientId).not.toBe(previous.clientId);
+        await vi.waitFor(() => expect(finalRuns.has(mainSeed.runId)).toBe(true));
+        mainWakeArmed = true;
+        expect(
+          await gateway.client.request("wake", {
+            mode: "now",
+            agentId: "main",
+            sessionKey: "agent:main:main",
+            text: "RECOVERY_WAKE_CONTROL",
+          }),
+        ).toMatchObject({ ok: true });
+        const wakeRunId = await withinTest(wakeCompleted.promise, signal);
+        expect((await ready(wakeRunId)).clientId).not.toBe(previous.clientId);
+        await assertHistoryAnswer("agent:main:main", "RECOVERY_WAKE_CONTROL_OK");
+        expect(resetSourceSettled).toBe(false);
+        expect(nodeProcess.kill(exitGate.pid, 0)).toBe(true);
+        expect(recoveryControls).not.toContain("RECOVERY_RESET_SUCCESSOR");
+        console.info(
+          "[native-reset gateway before exit]",
+          JSON.stringify({ resetSourceSettled, controls: recoveryControls }),
+        );
+        exitGate.release();
+        await withinTest(exitGate.exited, signal);
+        expect(await wait(resetting.runId)).toMatchObject({ status: "ok" });
+        await withinTest(resetSettlement, signal);
+        expect(resetSource.input.phase).toBe("consumed");
+        expect(resetSource.input.mailbox.entries).not.toContain(resetSource.input);
+        const cancelled = await queuedDuringReset;
+        expect(await wait(cancelled.runId)).toMatchObject({ status: "error", error: "aborted" });
+        const admitted = await start("RECOVERY_RESET_SUCCESSOR", "after-reset-current");
+        expect(await wait(admitted.runId)).toMatchObject({ status: "ok" });
+        expect((await ready(admitted.runId)).clientId).not.toBe(previous.clientId);
+        await vi.waitFor(() => expect(finalRuns.has(admitted.runId)).toBe(true));
+        await assertHistoryAnswer(sessionKey, "RECOVERY_RESET_SUCCESSOR_OK");
+        expect(resetSourceSettled).toBe(true);
+        expect(recoveryControls).toEqual([
+          "RECOVERY_SIBLING_CONTROL",
+          "RECOVERY_MAIN_SEED",
+          "RECOVERY_WAKE_CONTROL",
+          "RECOVERY_RESET_SUCCESSOR",
+        ]);
+        return;
+      } finally {
+        exitGate.release();
+      }
+    }
     const beforeRecoveryProcesses = nativeProcesses.size;
     const continued = await start("Continue with changed instructions.", "second");
+    const source = shutdown === "cancelled" ? getRpcSource(continued.runId) : undefined;
+    let sourceSettled = false;
+    const sourceSettlement = source
+      ? captureSessionControllerSourceSettlement(source.input).then(() => {
+          sourceSettled = true;
+        })
+      : undefined;
+    void sourceSettlement?.catch(() => {});
     let abortRequest: ReturnType<typeof gateway.client.request> | undefined;
     if (exitGate) {
-      await withTestTimeout(exitGate.waiting, 10_000, "startup did not wait for physical exit");
+      await withTestTimeout(
+        exitGate.waiting,
+        CODEX_UNLOAD_CONFIRMATION_MS + 10_000,
+        "startup did not wait for physical exit",
+      );
       expect(exitGate.child).toMatchObject({ exitCode: null, signalCode: null });
       expect(nativeProcesses.size).toBe(beforeRecoveryProcesses);
       expect(primaryRequests).toHaveLength(1);
@@ -503,6 +678,8 @@ module.exports = {
         await vi.waitFor(() => expect(abortedRuns.has(continued.runId)).toBe(true));
         expect(exitGate.child).toMatchObject({ exitCode: null, signalCode: null });
         expect(nodeProcess.kill(exitGate.pid, 0)).toBe(true);
+        assert(source && sourceSettlement, "canceled startup must retain its RPC source");
+        expect(sourceSettled).toBe(false);
       } else if (shutdown === "unconfirmed") {
         expect(await wait(continued.runId)).toMatchObject({
           status: "error",
@@ -527,6 +704,50 @@ module.exports = {
         expect(readyThreads.has(continued.runId)).toBe(false);
         expect(primaryRequests).toHaveLength(1);
         await assertOriginalBinding();
+        if (shutdown === "cancelled") {
+          assert(source && sourceSettlement, "canceled startup source must be observable");
+          await withinTest(sourceSettlement, signal);
+          expect(source.input.phase).toBe("consumed");
+          expect(source.input.mailbox.entries).not.toContain(source.input);
+          const successor = await start("Continue after the cancelled startup.", "after-cancel");
+          expect(await wait(successor.runId)).toMatchObject({ status: "ok" });
+          await vi.waitFor(() => expect(finalRuns.has(successor.runId)).toBe(true));
+          const resumed = await ready(successor.runId);
+          expect(resumed).toMatchObject({ threadId: previous.threadId, action: "resumed" });
+          expect(resumed.clientId).not.toBe(previous.clientId);
+          expect(primaryRequests).toHaveLength(2);
+          expect(primaryRequests[1]?.body).toContain("HISTORY_ALPHA");
+          expect(primaryRequests[1]?.body).toContain("NEW_POLICY_BETA");
+          await assertHistoryAnswer(sessionKey, "HISTORY_ALPHA NEW_POLICY_BETA");
+          const sibling = await start(
+            "RECOVERY_SIBLING_CONTROL",
+            "after-cancel-sibling",
+            siblingSessionKey,
+          );
+          expect(await wait(sibling.runId)).toMatchObject({ status: "ok" });
+          await vi.waitFor(() => expect(finalRuns.has(sibling.runId)).toBe(true));
+          await assertHistoryAnswer(siblingSessionKey, "RECOVERY_SIBLING_CONTROL_OK");
+          const mainSeed = await start("RECOVERY_MAIN_SEED", "main-seed", "agent:main:main");
+          expect(await wait(mainSeed.runId)).toMatchObject({ status: "ok" });
+          await vi.waitFor(() => expect(finalRuns.has(mainSeed.runId)).toBe(true));
+          mainWakeArmed = true;
+          const wake = await gateway.client.request("wake", {
+            mode: "now",
+            agentId: "main",
+            sessionKey: "agent:main:main",
+            text: "RECOVERY_WAKE_CONTROL",
+          });
+          expect(wake, JSON.stringify(wake)).toMatchObject({ ok: true });
+          await withinTest(wakeCompleted.promise, signal);
+          await assertHistoryAnswer("agent:main:main", "RECOVERY_WAKE_CONTROL_OK");
+          expect(recoveryControls).toEqual([
+            "RECOVERY_SIBLING_CONTROL",
+            "RECOVERY_MAIN_SEED",
+            "RECOVERY_WAKE_CONTROL",
+          ]);
+          expect(finalRuns.has(continued.runId)).toBe(false);
+          expect(exitGate.child.exitCode !== null || exitGate.child.signalCode !== null).toBe(true);
+        }
         return;
       }
     }
@@ -558,42 +779,35 @@ module.exports = {
   },
 );
 
-/** Hold only the observed native child's exit; protocol, writer lock and run cancellation stay real. */
 function holdNativeExit(
-  processes: Map<ChildProcess, { output: string }>,
+  processes: Map<NativeProcess, { output: string }>,
   threadId: string,
   withholdExitConfirmation: boolean,
+  freezeTimers = true,
 ) {
   const matches = [...processes].filter(([, captured]) => captured.output.includes(threadId));
   expect(matches).toHaveLength(1);
   const child = matches[0]?.[0];
   assert(child?.stdin && child.pid, "the native thread must belong to a captured process");
-  const stdin = child.stdin;
-  const pid = child.pid;
+  const { stdin, pid } = child;
   const waiting = createDeferred();
   const exited = createDeferred();
   let closing = false;
   child.once("exit", () => exited.resolve());
   const onListener = (event: string) => {
-    // close() installs its exit handler before ending stdin. closeAndWait()
-    // subsequently subscribes to physical exit, after closure has begun.
     if (event === "exit" && closing) {
       waiting.resolve();
     }
   };
   child.on("newListener", onListener);
   const end = vi.spyOn(stdin, "end").mockImplementation(() => {
-    // Pause only controls that release the child explicitly. Missing-exit proof
-    // needs real deadlines across asynchronous native containment.
-    if (!closing && !withholdExitConfirmation) {
+    if (!closing && !withholdExitConfirmation && freezeTimers) {
       vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     }
     closing = true;
     return stdin;
   });
   const destroy = vi.spyOn(stdin, "destroy").mockImplementation(() => stdin);
-  // Lost exit notification and stale child status must not become a successful
-  // shutdown receipt. Keep actual Node exit state separately for teardown.
   let restoreExitConfirmation = () => {};
   if (withholdExitConfirmation) {
     const restoreStatus = (["exitCode", "signalCode"] as const).map((key) => {
@@ -622,8 +836,6 @@ function holdNativeExit(
       restoreStatus.forEach((restore) => restore());
     };
   }
-  // Containment stops the launcher before killing its native child. Keep it
-  // stopped after stdin closes: on resume it mirrors the child's fatal signal.
   const kill = nodeProcess.kill.bind(nodeProcess);
   const signal = vi.spyOn(nodeProcess, "kill").mockImplementation((targetPid, value) => {
     if (
@@ -655,11 +867,8 @@ function holdNativeExit(
       vi.useRealTimers();
       child.off("newListener", onListener);
       restoreExitConfirmation();
-      end.mockRestore();
-      destroy.mockRestore();
-      signal.mockRestore();
+      [end, destroy, signal, childKill].forEach((mock) => mock.mockRestore());
       syncBuiltinESMExports();
-      childKill.mockRestore();
       stdin.end();
       killChild("SIGCONT");
     },

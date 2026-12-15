@@ -5,7 +5,7 @@ import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { AsyncWorkScope } from "../../shared/async-work-scope.js";
 import { withPluginRuntimePluginScope } from "./gateway-request-scope.js";
 import { createRuntimeLlm } from "./runtime-llm.runtime.js";
-import type { LlmCompleteParams } from "./types-core.js";
+import type { LlmCompleteParams } from "./runtime-llm.types.js";
 
 const mocks = vi.hoisted(() => ({
   acquire:
@@ -129,8 +129,6 @@ function completeOverride() {
 
 beforeEach(async () => {
   completionWork = new AsyncWorkScope();
-  // Initialize the lazily loaded agent host before installing the fixture override;
-  // otherwise the first completion replaces this host and selects native WebSocket.
   await import("../../agents/ai-transport-runtime-host.js");
   previousHost = getAiTransportHost();
   modelFetch.mockReset().mockImplementation(async () => completedResponse());
@@ -149,7 +147,6 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
-  // Caller results settle before transport drainage and the acquired model release.
   await completionWork.drain();
   configureAiTransportHost(previousHost);
   vi.restoreAllMocks();

@@ -1,14 +1,3 @@
-// Focused sessions.create RPC/phase measurement against an already-built, isolated Gateway.
-// node --import ./scripts/tsx.mjs scripts/perf/session-create-measure.ts \
-//   --output .local/create-base --revision <sha> --samples 25
-// Repeat with a fresh output directory after building the candidate. Both arms use
-// 10,800 synthetic sessions and 40 enabled bundled plugins. --allocations is a
-// separate diagnostic pass: do not use its timing/GC numbers as performance gates.
-// Reports p50/p95 with counts; p95 below 200 samples is context, not a tail gate.
-// --state-dir can consume a fresh offline team-shape fixture prepared during a build.
-// CPU distinguishes main OS-thread from whole-process usage across create/readback
-// cycles (and completed initial turns). Git launch counts cover each create interval,
-// including any unrelated background work; they are not causal attribution.
 import { spawn, type ChildProcess } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { createWriteStream, mkdirSync, readFileSync, writeFileSync } from "node:fs";

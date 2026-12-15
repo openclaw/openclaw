@@ -1,4 +1,3 @@
-/** Deep audit implementation for code-safety scans loaded only when requested. */
 import path from "node:path";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeTrimmedStringList } from "@openclaw/normalization-core/string-normalization";
@@ -9,7 +8,6 @@ import { createLazyRuntimeModule } from "../shared/lazy-runtime.js";
 import { loadSkillRootRecords } from "../skills/loading/skill-root-loader.js";
 import { loadWorkspaceSkills } from "../skills/loading/workspace-skill-loader.js";
 import type { SkillScanFinding } from "../skills/security/scanner.js";
-import { resolveWorkshopSkillsDir } from "../skills/workshop/skills-root.js";
 import type { SecurityAuditFinding } from "./audit.types.js";
 import { listInstalledPluginDirs } from "./installed-plugin-dirs.js";
 import { extensionUsesSkippedScannerPath, isPathInside } from "./scan-paths.js";
@@ -23,9 +21,6 @@ const loadSkillScannerModule = createLazyRuntimeModule(
 );
 
 const MAX_PLUGIN_MANIFEST_BYTES = 1024 * 1024;
-// Skill file audit reads are bounded like other audit reads; matches the
-// workspace loader's DEFAULT_MAX_SKILL_FILE_BYTES so oversized SKILL.md files
-// cannot force an unbounded read during the code-safety scan.
 const MAX_SKILL_AUDIT_FILE_BYTES = 256_000;
 
 async function readPluginManifestExtensions(pluginPath: string): Promise<string[]> {
@@ -53,9 +48,6 @@ async function readPluginManifestExtensions(pluginPath: string): Promise<string[
   try {
     parsed = JSON.parse(raw);
   } catch (err) {
-    // Re-throw so callers can surface a security finding for malformed manifests.
-    // A malicious plugin could use a malformed package.json to hide declared
-    // extension entrypoints from deep scan — callers must not silently drop them.
     throw new Error(`Failed to parse plugin manifest at ${manifestPath}: ${String(err)}`, {
       cause: err,
     });
@@ -176,9 +168,6 @@ export async function collectPluginsCodeSafetyFindings(params: {
     try {
       extensionEntries = await readPluginManifestExtensions(pluginPath);
     } catch (manifestErr) {
-      // Malformed package.json — surface a warning so the user investigates.
-      // A plugin could deliberately corrupt its manifest to hide declared
-      // extension entrypoints from the deep code scanner.
       findings.push({
         checkId: "plugins.code_safety.manifest_parse_error",
         severity: "warn",
@@ -189,7 +178,6 @@ export async function collectPluginsCodeSafetyFindings(params: {
         remediation:
           "Inspect the plugin package.json for syntax errors. If the plugin is untrusted, remove it from your OpenClaw extensions state directory.",
       });
-      // Continue — the code scan below still scans the plugin directory.
     }
     const forcedScanEntries: string[] = [];
     const escapedEntries: string[] = [];
@@ -266,8 +254,6 @@ export async function collectInstalledSkillsCodeSafetyFindings(params: {
       workspaceDirs.add(workspaceDir);
     }
   } catch {
-    // Deep audit accepts raw pre-migration and malformed configs. Continue
-    // scanning every entry-authored workspace instead of turning a finding into a crash.
     for (const workspaceDir of listExplicitAgentWorkspaceDirs(params.cfg)) {
       workspaceDirs.add(workspaceDir);
     }
@@ -275,7 +261,12 @@ export async function collectInstalledSkillsCodeSafetyFindings(params: {
   const entries = [...workspaceDirs].flatMap((workspaceDir) =>
     loadWorkspaceSkills(workspaceDir, { config: params.cfg }),
   );
-  const { listAgentIds } = await import("../agents/agent-scope.js");
+  const [{ listAgentIds }, { resolveAgentDir }, { resolvePluginMetadataSnapshotRequiredRuntime }] =
+    await Promise.all([
+      import("../agents/agent-scope.js"),
+      import("../agents/agent-scope-config.js"),
+      import("../plugins/plugin-metadata-snapshot-required.js"),
+    ]);
   const env = { ...process.env, OPENCLAW_STATE_DIR: params.stateDir };
   const reportWorkshopScanFailure = (filePath: string, error: unknown) => {
     findings.push({
@@ -287,21 +278,37 @@ export async function collectInstalledSkillsCodeSafetyFindings(params: {
         "Check file permissions and skill layout, then rerun `openclaw security audit --deep`.",
     });
   };
-  // Installed-code audit includes hidden and shadowed Workshop skills, not only
-  // the merged prompt inventory. Prompt discovery limits must not hide installed
-  // artifacts from the audit.
+  let agentSkillsDirs: string[] = [];
+  try {
+    const metadataSnapshot = resolvePluginMetadataSnapshotRequiredRuntime({
+      workspaceDir: [...workspaceDirs][0] ?? params.stateDir,
+      config: params.cfg,
+      env,
+    });
+    agentSkillsDirs = [
+      ...new Set(
+        metadataSnapshot.manifestRegistry.plugins.flatMap((record) =>
+          record.agentSkillsDir ? [record.agentSkillsDir] : [],
+        ),
+      ),
+    ];
+  } catch (error) {
+    reportWorkshopScanFailure(path.join(params.stateDir, "agents"), error);
+  }
   for (const agentId of listAgentIds(params.cfg)) {
-    const workshopDir = resolveWorkshopSkillsDir(params.cfg, agentId, env);
-    entries.push(
-      ...loadSkillRootRecords({
-        dir: workshopDir,
-        source: "openclaw-workshop",
-        config: params.cfg,
-        mode: "audit",
-        rejectHardlinks: true,
-        onDiagnostic: ({ path: filePath, message }) => reportWorkshopScanFailure(filePath, message),
-      }),
-    );
+    for (const name of agentSkillsDirs) {
+      entries.push(
+        ...loadSkillRootRecords({
+          dir: path.join(resolveAgentDir(params.cfg, agentId, env), name),
+          source: "openclaw-workshop",
+          config: params.cfg,
+          mode: "audit",
+          rejectHardlinks: true,
+          onDiagnostic: ({ path: filePath, message }) =>
+            reportWorkshopScanFailure(filePath, message),
+        }),
+      );
+    }
   }
   for (const entry of entries) {
     if (resolveSkillSource(entry.skill) === "openclaw-bundled") {
@@ -310,7 +317,6 @@ export async function collectInstalledSkillsCodeSafetyFindings(params: {
 
     const skillDir = path.resolve(entry.skill.baseDir);
     if (isPathInside(pluginExtensionsDir, skillDir)) {
-      // Plugin code is already covered by plugins.code_safety checks.
       continue;
     }
     if (scannedSkillDirs.has(skillDir)) {

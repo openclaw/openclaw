@@ -1,10 +1,5 @@
-// Synthetic loopback sessions.list traffic; the child owns only its fixture.
-// Cold restart burst (65 clients, one cold + one warm full sidebar page, no preconditioning):
-// node --import ./scripts/tsx.mjs scripts/perf/team-shape-measure.ts --cold-burst \
-//   --state-dir <synthetic-fixture> --entry <already-built-revision>/dist/entry.js
-// Repeat against each revision with the same fixture; result.json records selection equality,
-// startup/connect timings, client samples, raw handler phases/work, and host load.
 import { spawn, type ChildProcess } from "node:child_process";
+import { createHash } from "node:crypto";
 import { createWriteStream, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { loadavg } from "node:os";
@@ -21,6 +16,7 @@ import {
   measureGatewayCpuUsage,
   readGatewayCpuProfile,
   readGatewayCpuUsage,
+  readGatewayHeapProfile,
 } from "../lib/gateway-bench-profile.ts";
 import { buildGatewayBenchChildArgs, createGatewayBenchEnv } from "../lib/gateway-bench-runtime.ts";
 import { createGatewayWsClient } from "../lib/gateway-ws-client.ts";
@@ -30,9 +26,11 @@ const { values } = parseArgs({
   options: {
     port: { type: "string", default: "40967" },
     samples: { type: "string", default: "5" },
-    limit: { type: "string", default: "100" },
+    limit: { type: "string" },
     clients: { type: "string" },
     "cold-burst": { type: "boolean", default: false },
+    "archive-title-burst": { type: "boolean", default: false },
+    "search-allocation": { type: "boolean", default: false },
     "poll-ms": { type: "string", default: "5000" },
     "state-dir": { type: "string" },
     entry: { type: "string", default: "dist/entry.js" },
@@ -48,8 +46,10 @@ if (port > 65535) {
   throw new Error("--port must be between 40000 and 65535");
 }
 const samples = integer(values.samples, "--samples");
-const limit = integer(values.limit, "--limit");
-const coldBurst = values["cold-burst"];
+const archiveTitleBurst = values["archive-title-burst"];
+const limit = integer(values.limit ?? (archiveTitleBurst ? "3" : "100"), "--limit");
+const coldBurst = values["cold-burst"] || archiveTitleBurst;
+const searchAllocation = values["search-allocation"];
 const clientCount = integer(values.clients ?? (coldBurst ? "65" : "35"), "--clients");
 const pollMs = integer(values["poll-ms"], "--poll-ms", 0);
 const mutationMs = integer(values["mutation-ms"], "--mutation-ms", 0);
@@ -58,9 +58,10 @@ if (
   (path.basename(values.entry) !== "entry.js" ||
     path.basename(path.dirname(path.resolve(values.entry))) !== "dist" ||
     values["start-at"] ||
+    searchAllocation ||
     mutationMs)
 ) {
-  throw new Error("--cold-burst requires a built dist/entry.js and no --start-at or mutations");
+  throw new Error("--cold-burst requires a built dist/entry.js and no other workload options");
 }
 if (!values["state-dir"]) {
   throw new Error("--state-dir is required (offline team-shape fixture)");
@@ -120,7 +121,6 @@ async function connect() {
   return client;
 }
 async function connectCohort() {
-  // 32 is the server's per-IP preauthentication budget.
   for (let offset = 0; offset < clientCount; offset += 30) {
     await Promise.all(Array.from({ length: Math.min(30, clientCount - offset) }, connect));
   }
@@ -184,6 +184,9 @@ async function measure() {
     const log = createWriteStream(path.join(output, "gateway.log"));
     const config = JSON.parse(readFileSync(path.join(root, "openclaw.json"), "utf8"));
     config.diagnostics = { ...config.diagnostics, enabled: true };
+    if (searchAllocation) {
+      config.models = { ...config.models, catalogRefresh: { enabled: false } };
+    }
     const configPath = path.join(output, "openclaw.json");
     writeFileSync(configPath, JSON.stringify(config));
     const preload = path.join(output, "rpc-preload.mjs");
@@ -316,7 +319,101 @@ if (isMainThread) {
       await delay(10_000);
     }
   }
+  if (searchAllocation) {
+    const client = await connect();
+    const queries = [
+      "inv",
+      "inve",
+      "invest",
+      "agent:",
+      "assistant",
+      "openclaw",
+      "unmatched search",
+    ];
+    const round = async (
+      timings: number[],
+      digest: ReturnType<typeof createHash>,
+      rawReplies?: string[],
+    ) => {
+      for (const search of queries) {
+        const at = performance.now();
+        const result = await rpc(client, "sessions.list", {
+          search,
+          limit,
+          source: "sessions-page",
+        });
+        timings.push(performance.now() - at);
+        if (
+          !isRecord(result) ||
+          !Array.isArray(result.sessions) ||
+          typeof result.totalCount !== "number"
+        ) {
+          throw new Error("Expected full sessions.list results");
+        }
+        rawReplies?.push(JSON.stringify(result));
+        const { ts: _ts, ...page } = result;
+        page.sessions = result.sessions.map((row: unknown) => {
+          if (!isRecord(row)) {
+            throw new Error("Expected a sessions.list row");
+          }
+          const { snapshotAt: _snapshotAt, ...fields } = row;
+          return fields;
+        });
+        digest.update(JSON.stringify(page)).update("\n");
+      }
+    };
+    const warmReplies: string[] = [];
+    await round([], createHash("sha256"), warmReplies);
+    writeFileSync(path.join(output, "warm-replies.jsonl"), warmReplies.join("\n") + "\n");
+    const hostLoadAtSampling = loadavg();
+    const results = [];
+    for (let sample = 0; sample < samples; sample++) {
+      const timings: number[] = [];
+      const digest = createHash("sha256");
+      const profilePath = path.join(output, `search-${sample + 1}.heapprofile`);
+      const options = { includeCollectedObjects: true };
+      await controlGatewayProfile(gateway, "heap", "start", profilePath, options);
+      try {
+        for (let repeat = 0; repeat < 12; repeat++) {
+          await round(timings, digest);
+        }
+      } finally {
+        await controlGatewayProfile(gateway, "heap", "stop", profilePath, options);
+      }
+      const profile = readGatewayHeapProfile(profilePath, options);
+      results.push({
+        profilePath,
+        sampledBytesPerCall: profile.sampledAllocatedBytes / timings.length,
+        latencyMs: summarize(timings),
+        responseDigest: digest.digest("hex"),
+      });
+    }
+    const report = {
+      revision: values.revision,
+      fixture,
+      queries,
+      limit,
+      readyMs,
+      hostLoadBefore,
+      hostLoadAtSampling,
+      hostLoadAfter: loadavg(),
+      results,
+    };
+    writeFileSync(path.join(output, "result.json"), JSON.stringify(report, null, 2));
+    console.log(JSON.stringify({ output, results }));
+    return;
+  }
   if (coldBurst) {
+    const request: SessionsListParams = archiveTitleBurst
+      ? {
+          source: "command-palette",
+          rowMode: "compact",
+          search: "investigation",
+          searchTitlesOnly: true,
+          archived: true,
+          limit,
+        }
+      : { source: "sidebar", rowMode: "sidebar", limit, archived: false };
     await connectCohort();
     const connectedMs = performance.now() - processStarted;
     const child = gateway;
@@ -324,15 +421,11 @@ if (isMainThread) {
     let selection: { keys: string[]; totalCount: number } | undefined;
     let equalSelection = true;
     for (const phase of ["cold", "warm"] as const) {
+      const replies: Record<string, unknown>[] | undefined = archiveTitleBurst ? [] : undefined;
       const cohort = await Promise.all(
-        clients.map(async (client) => {
+        clients.map(async (client, index) => {
           const at = performance.now();
-          const result = await rpc(client, "sessions.list", {
-            source: "sidebar",
-            rowMode: "sidebar",
-            limit,
-            archived: false,
-          });
+          const result = await rpc(client, "sessions.list", request);
           const finishedMs = performance.now() - processStarted;
           const latencyMs = performance.now() - at;
           if (
@@ -354,6 +447,9 @@ if (isMainThread) {
           const selected = { keys, totalCount: result.totalCount };
           selection ??= selected;
           equalSelection &&= JSON.stringify(selected) === JSON.stringify(selection);
+          if (replies) {
+            replies[index] = result;
+          }
           return { latencyMs, finishedMs, count: keys.length, totalCount: result.totalCount };
         }),
       );
@@ -382,6 +478,16 @@ if (isMainThread) {
       });
       results.push({
         phase,
+        responseDigest:
+          replies &&
+          createHash("sha256")
+            .update(
+              JSON.stringify(
+                replies.map(({ ts: _ts, path: _path, ...page }) => page),
+                (key, value) => (key === "snapshotAt" ? undefined : value),
+              ),
+            )
+            .digest("hex"),
         latencyMs: summarize(cohort.map((sample) => sample.latencyMs)),
         firstResultFromStartMs: Math.min(...cohort.map((sample) => sample.finishedMs)),
         samples: cohort,
@@ -389,7 +495,8 @@ if (isMainThread) {
       });
     }
     const report = {
-      mode: "cold-burst",
+      mode: archiveTitleBurst ? "archive-title-burst" : "cold-burst",
+      request,
       revision: values.revision,
       entry: path.resolve(values.entry),
       fixture,
@@ -429,6 +536,10 @@ if (isMainThread) {
   const variants: Array<{ name: string; params: SessionsListParams }> = [
     { name: "sidebar", params: { rowMode: "sidebar", source: "sidebar" } },
     { name: "general", params: { source: "sessions-page" } },
+    {
+      name: "runtime-search",
+      params: { source: "sessions-page", search: "openclaw", archived: "all" },
+    },
     { name: "compact", params: { rowMode: "compact", source: "agent-roster" } },
     {
       name: "involving",
@@ -464,7 +575,6 @@ if (isMainThread) {
       },
     },
   ];
-  // Pre-establish the same client count, then discard sockets before the reconnect cohort.
   for (let index = 0; index < clientCount; index++) {
     const client = await connect();
     if (index === 0) {
@@ -510,7 +620,6 @@ if (isMainThread) {
       await controlGatewayProfile(child, "cpu", "start", profilePath);
       const before = await readGatewayCpuUsage(child);
       let mutations = 0;
-      // Exclude the final cohort's tick so response speed cannot change the workload.
       const mutationTarget =
         mutationMs && phase === "steady"
           ? Math.max(0, Math.ceil(((count - 1) * pollMs) / mutationMs) - 1)
@@ -561,8 +670,12 @@ if (isMainThread) {
               ) {
                 throw new Error("sessions.list returned no session counts");
               }
-              if (result.count === 0 || result.totalCount === 0) {
-                throw new Error(`${variant.name}: empty fixture result is not a valid measurement`);
+              if (
+                variant.name === "runtime-search"
+                  ? result.count !== 0 || result.totalCount !== 0
+                  : result.count === 0 || result.totalCount === 0
+              ) {
+                throw new Error(`${variant.name}: unexpected fixture result counts`);
               }
               if (
                 variant.name === "owner-counts" &&

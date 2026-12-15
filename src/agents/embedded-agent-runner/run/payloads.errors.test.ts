@@ -1,10 +1,4 @@
-// Error payload tests ensure embedded runs convert provider/tool failures into
-// concise user-facing replies without leaking raw provider bodies or secrets.
-import { describe, expect, it, vi } from "vitest";
-// Classification fixtures here exercise message/status tables. Provider-attributed
-// structured signals otherwise cross the plugin-consult gate and cold-materialize
-// the full bundled provider runtime, timing the unit test out under CI load
-// (src/agents/CLAUDE.md: no full-runtime cold loads for table coverage).
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 vi.mock("../../../plugins/provider-hook-runtime.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../../../plugins/provider-hook-runtime.js")>();
   return {
@@ -16,10 +10,13 @@ vi.mock("../../../plugins/provider-hook-runtime.js", async (importOriginal) => {
 
 import { getReplyPayloadMetadata } from "../../../auto-reply/reply-payload.js";
 import type { OpenClawConfig } from "../../../config/types.openclaw.js";
+import { resolveCronPayloadOutcome } from "../../../cron/isolated-agent/helpers.js";
+import { claimAgentRunContext, releaseAgentRunContext } from "../../../infra/agent-run-registry.js";
 import { formatBillingErrorMessage } from "../../failover/user-copy.js";
 import { resolvePreparedSandboxRuntimeStatus } from "../../sandbox/runtime-status.js";
 import { makeAgentAssistantMessage } from "../../test-helpers/agent-message-fixtures.js";
 import { makeAssistantMessageFixture } from "../../test-helpers/assistant-message-fixtures.js";
+import { captureAgentTerminalSnapshot } from "./attempt-terminal-snapshot.js";
 import {
   buildPayloads,
   makePayloadAssistant as makeAssistant,
@@ -28,57 +25,62 @@ import {
 } from "./payloads.test-helpers.js";
 
 describe("buildEmbeddedRunPayloads tool-error silence", () => {
-  it.each([
-    { text: "NO_REPLY", mutatingAction: false },
-    { text: "NO_REPLY", mutatingAction: true },
-    { text: "NO_REPLY", mutatingAction: undefined },
-  ])(
-    "suppresses authored silence: $text, mutatingAction=$mutatingAction",
-    ({ text, mutatingAction }) => {
-      const payloads = buildPayloads({
-        assistantTexts: [text],
-        lastToolError: {
-          toolName: "codex_apps.slack.slack_read_thread",
-          error: "429 RATE_LIMITED",
-          mutatingAction,
-        },
-      });
-      expect(payloads).toHaveLength(0);
+  it.each([false, true, undefined])(
+    "suppresses authored silence (mutatingAction=%s)",
+    (mutatingAction) => {
+      const lastToolError = {
+        toolName: "codex_apps.slack.slack_read_thread",
+        error: "429",
+        mutatingAction,
+      };
+      expect(buildPayloads({ assistantTexts: ["NO_REPLY"], lastToolError })).toHaveLength(0);
     },
   );
 
   it("does not append a bash warning after the agent edits its Slack answer and finishes silently", () => {
-    const assistant = makeAgentAssistantMessage({
-      content: [{ type: "text", text: "NO_REPLY" }],
-    });
     expect(
       buildPayloads({
         assistantTexts: ["NO_REPLY"],
-        lastAssistant: assistant,
+        lastAssistant: makeAgentAssistantMessage({ content: [{ type: "text", text: "NO_REPLY" }] }),
         didSendViaMessagingTool: true,
         lastToolError: {
           toolName: "bash",
           error: "rg: src/optional-panel: No such file or directory",
-          // Native command execution conservatively marks even searches as mutating.
           mutatingAction: true,
         },
       }),
     ).toHaveLength(0);
   });
 
-  it.each([
-    { name: "a scheduled run", mutatingAction: false, isCronTrigger: true },
-    { name: "an aborted run", mutatingAction: false, runAborted: true },
+  it.each<{
+    name: string;
+    assistantTexts?: string[];
+    isCronTrigger?: true;
+    runAborted?: true;
+    outcome?: "no_change" | "progress";
+  }>([
+    { name: "a run without an answer", assistantTexts: [] },
+    { name: "a scheduled run", isCronTrigger: true },
+    { name: "an aborted run", runAborted: true },
+    { name: "a scheduled no_change result", isCronTrigger: true, outcome: "no_change" },
+    { name: "a scheduled progress summary", isCronTrigger: true, outcome: "progress" },
   ])(
-    "keeps failure reporting for $name despite NO_REPLY",
-    ({ name: _name, mutatingAction, ...run }) => {
-      expectSingleToolErrorPayload(
-        buildPayloads({
-          ...run,
-          assistantTexts: ["NO_REPLY"],
-          lastToolError: { toolName: "read", error: "failed", mutatingAction },
-        }),
-        { title: "Read" },
+    "reports a NO_REPLY tool failure for $name unless a summary covers it",
+    ({ name, outcome, assistantTexts = ["NO_REPLY"], ...run }) => {
+      const result = outcome && { outcome, summary: "Published the CI repair." };
+      const claim = claimAgentRunContext(name, {
+        cronRunsByJobId: new Map([["job", { nextCheckEnabled: true, result }]]),
+      });
+      onTestFinished(() => releaseAgentRunContext(name, claim));
+      const lastToolError = { toolName: "read", error: "failed", mutatingAction: false };
+      const payloads = buildPayloads({
+        ...run,
+        runId: name,
+        assistantTexts,
+        lastToolError,
+      });
+      expect(payloads.map((payload) => payload.text)).toEqual(
+        outcome === "progress" ? [] : ["⚠️ Read failed"],
       );
     },
   );
@@ -94,25 +96,108 @@ describe("buildEmbeddedRunPayloads tool-error silence", () => {
       { title: "Read" },
     );
   });
-
-  it.each([false, true, undefined])(
-    "still warns without an answer (mutatingAction=%s)",
-    (mutatingAction) => {
-      expectSingleToolErrorPayload(
-        buildPayloads({
-          lastToolError: { toolName: "read", error: "failed", mutatingAction },
-        }),
-        { title: "Read" },
-      );
-    },
-  );
 });
 
 describe("buildEmbeddedRunPayloads", () => {
+  it.each([
+    { message: "429 Too Many Requests", retryAfterMs: 30_000, reason: "rate_limit", wait: 30_000 },
+    { message: "429 Too Many Requests", reason: "rate_limit" },
+    { message: "429 Too Many Requests; retry after 2s", retryAfterMs: null, reason: "rate_limit" },
+    { message: "429 Too Many Requests", retryAfterMs: 9e15, reason: "rate_limit" },
+    { message: "402 account balance exhausted", retryAfterMs: 30_000, reason: "billing" },
+    { message: "401 invalid token", reason: "auth" },
+    { message: "403 account has been deactivated", reason: "auth_permanent" },
+  ])(
+    "opts the selected terminal assistant into provider failure: $message ($retryAfterMs)",
+    ({ message, retryAfterMs, reason, wait }) => {
+      const nowMs = Date.parse("2026-12-03T12:00:00Z");
+      const clock = vi.spyOn(Date, "now").mockReturnValue(nowMs);
+      onTestFinished(() => clock.mockRestore());
+      const payloads = buildPayloads({
+        lastAssistant: makeAssistant({ content: [], errorMessage: message, retryAfterMs }),
+        provider: "fixture",
+        model: "requested-model",
+      });
+      expect(payloads).toHaveLength(1);
+      expect(payloads[0]?.isError).toBe(true);
+      expect(payloads[0]?.failure).toStrictEqual({
+        provider: "fixture",
+        model: "requested-model",
+        failoverReason: reason,
+        ...(wait === undefined ? {} : { rateLimitResetAt: nowMs + wait }),
+      });
+    },
+  );
+
+  it.each([
+    { message: "401 Unauthorized", errorCode: "api_key_expired", text: "Your API key has expired" },
+    { message: '401 {"error":{"code":"invalid_api_key","message":"Incorrect API key"}}' },
+    {
+      message: '403 {"error":{"type":"FreeTierError","message":"Free tier restriction"}}',
+      text: "free tier only in the model provider’s own app",
+    },
+    { message: "529 Overloaded" },
+  ])(
+    "keeps an ineligible provider error on the existing path: $message",
+    ({ message, errorCode, text }) => {
+      const payloads = buildPayloads({
+        lastAssistant: makeAssistant({ content: [], errorMessage: message, errorCode }),
+        provider: "fixture",
+      });
+      expect(payloads).toHaveLength(1);
+      expect(payloads[0]?.failure).toBeUndefined();
+      if (text) {
+        expect(payloads[0]?.text).toContain(text);
+      }
+    },
+  );
+
+  it("does not activate an aborted, unselected or delivery-suppressed provider error", () => {
+    const lastAssistant = makeAssistant({ content: [], errorMessage: "429 Too Many Requests" });
+    for (const input of [
+      { runAborted: true },
+      { currentAssistant: null },
+      { sourceReplyDeliveryState: "delivered" as const },
+      { sourceReplyDeliveryState: "pending" as const },
+      { didSendDeterministicApprovalPrompt: true },
+    ]) {
+      expect(buildPayloads({ lastAssistant, ...input }).every((payload) => !payload.failure)).toBe(
+        true,
+      );
+    }
+  });
+
+  it.each(["selected", "earlier", "aborted"] as const)(
+    "binds provider-error observations only to the selected assistant (%s)",
+    (source) => {
+      const assistant = makeAssistant({
+        content: [],
+        stopReason: "error",
+        errorMessage: "400 invalid request schema",
+      });
+      const agentTerminal = captureAgentTerminalSnapshot({
+        terminalMessage: assistant,
+        reachedPromptBoundary: true,
+        success: false,
+        hasHookError: false,
+      });
+      const payloads = buildPayloads({
+        lastAssistant: assistant,
+        currentAssistant: source === "earlier" ? null : assistant,
+        agentTerminal,
+        runAborted: source === "aborted",
+        isCronTrigger: true,
+      });
+      const outcome = resolveCronPayloadOutcome({ payloads });
+      expect(outcome.hasFatalStructuredErrorPayload).toBe(true);
+      expect(outcome.agentTerminal).toEqual(source === "selected" ? agentTerminal : undefined);
+    },
+  );
+
   const OVERLOADED_FALLBACK_TEXT =
     "The AI service is temporarily overloaded. Please try again in a moment.";
   const REDACTED_TEST_MODEL_FAILURE_TEXT =
-    "⚠️ OpenClaw couldn't finish this reply. For details, open Settings → Logs in the Control UI or run `openclaw logs --follow` in your terminal.";
+    "⚠️ OpenClaw couldn't finish this reply. For details, open Settings → Logs in the OpenClaw app or run `openclaw logs --follow` in your terminal.";
   const errorJson =
     '{"type":"error","error":{"details":null,"type":"overloaded_error","message":"Overloaded"},"request_id":"req_011CX7DwS7tSvggaNHmefwWg"}';
   const errorJsonPretty = `{
@@ -125,8 +210,6 @@ describe("buildEmbeddedRunPayloads", () => {
   "request_id": "req_011CX7DwS7tSvggaNHmefwWg"
 }`;
   const expectOverloadedFallback = (payloads: ReturnType<typeof buildPayloads>) => {
-    // Overloaded JSON is normalized into stable copy rather than replayed as a
-    // raw provider object.
     expect(payloads).toHaveLength(1);
     expect(payloads[0]?.text).toBe(OVERLOADED_FALLBACK_TEXT);
   };
@@ -158,7 +241,6 @@ describe("buildEmbeddedRunPayloads", () => {
 
     expectOverloadedFallback(payloads);
     expect(payloads[0]?.isError).toBe(true);
-    expect(payloads.map((payload) => payload.text)).not.toContain(errorJson);
   });
 
   it.each(["worker", "main"])("keeps global tool-error replies owned by %s", (agentId) => {
@@ -204,8 +286,6 @@ describe("buildEmbeddedRunPayloads", () => {
 
     expectOverloadedFallback(payloads);
     expect(payloads[0]?.isError).toBe(true);
-    expectNoPayloadTextContaining(payloads, "Edit");
-    expectNoPayloadTextContaining(payloads, "missing");
   });
 
   it.each([false, true])(
@@ -244,7 +324,6 @@ describe("buildEmbeddedRunPayloads", () => {
     });
 
     expectOverloadedFallback(payloads);
-    expect(payloads.map((payload) => payload.text)).not.toContain(errorJsonPretty);
   });
 
   it("suppresses raw error JSON from fallback assistant text", () => {
@@ -253,7 +332,6 @@ describe("buildEmbeddedRunPayloads", () => {
     });
 
     expectOverloadedFallback(payloads);
-    expectNoPayloadTextContaining(payloads, "request_id");
   });
 
   it.each<Parameters<typeof buildPayloads>[0] & { name: string; text: string; absent: string[] }>([
@@ -306,7 +384,7 @@ describe("buildEmbeddedRunPayloads", () => {
         errorMessage:
           "400 max_tokens (384000) exceeds model's maximum output tokens (65536) for model deepseek-v4-flash:0731",
       }),
-      text: "The reply length is set too high for this model. Lower its reply limit in the Control UI settings, or choose another model.",
+      text: "The reply length is set too high for this model. Lower its reply limit in the OpenClaw app settings, or choose another model.",
       absent: ["deepseek-v4-flash:0731"],
     },
     {
@@ -346,7 +424,7 @@ describe("buildEmbeddedRunPayloads", () => {
           '{"code":"400","message":"Param Incorrect","param":"Not supported model some-model-id"}',
         content: [],
       }),
-      text: "This model was not found. Choose another model in the Control UI.",
+      text: "This model was not found. Choose another model in the OpenClaw app.",
       absent: ["some-model-id", "Param Incorrect"],
     },
     {
@@ -632,8 +710,6 @@ describe("buildEmbeddedRunPayloads", () => {
   });
 
   it("does not emit a synthetic billing error for successful turns with stale errorMessage", () => {
-    // Some providers leave stale errorMessage fields on otherwise successful
-    // assistant messages; stopReason/content decide user-facing output.
     const payloads = buildPayloads({
       lastAssistant: makeAssistant({
         stopReason: "stop",

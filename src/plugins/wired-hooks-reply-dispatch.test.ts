@@ -99,11 +99,14 @@ describe("reply_dispatch hook runner", () => {
         ],
         { logger },
       );
-      const work = runner.runReplyDispatch(replyDispatchEvent, { ...replyDispatchCtx }, (invoke) =>
-        withNativeSubagentRequest(
-          () => ({ spawn, collect: async () => ({ completed: [], pending: [] }) }),
-          invoke,
-        ),
+      const work = runner.runReplyDispatch(
+        replyDispatchEvent,
+        { ...replyDispatchCtx, dispatchKind: outcome === "declined" ? "acp" : "agent" },
+        (invoke) =>
+          withNativeSubagentRequest(
+            () => ({ spawn, collect: async () => ({ completed: [], pending: [] }) }),
+            invoke,
+          ),
       );
       try {
         await vi.advanceTimersByTimeAsync(5);
@@ -149,7 +152,6 @@ describe("reply_dispatch hook runner", () => {
       );
       const handler = vi.fn(() => handledResult);
       const options: PluginHookRegistrationOptions<"reply_dispatch"> = {};
-      // JavaScript plugins can supply invalid metadata despite the typed contract.
       Reflect.set(options, "eligibleDispatchKinds", kinds);
       api.on("reply_dispatch", handler, options);
       const runner = createHookRunner(builder.registry);

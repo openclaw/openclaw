@@ -11,7 +11,11 @@ import {
 } from "../../infra/kysely-sync.js";
 import { openNodeSqliteDatabase } from "../../infra/node-sqlite.js";
 import { isPostgresSqlConnection, type EngineConnection } from "../../infra/sql-connection.js";
-import { prepareSqliteReadOnlyLocationSync } from "../../infra/sqlite-snapshot-source.js";
+import { resolveSqliteInspectionSignal } from "../../infra/sqlite-readonly-worker-context.js";
+import {
+  prepareSqliteReadOnlyLocation,
+  prepareSqliteReadOnlyLocationSync,
+} from "../../infra/sqlite-snapshot-source.js";
 import { registerListener } from "../../shared/listeners.js";
 import { isArtifactPreservingStateRead } from "../../state/artifact-preserving-state-reads.js";
 import { writeConfigMachineState } from "../../state/config-machine-state-write.js";
@@ -28,17 +32,15 @@ import { listLegacyAuthProfileSources } from "./legacy-source-files.js";
 import {
   noteCommittedSharedAuthStoreOwnership,
   resolveSharedAuthStorePath,
+  SHARED_AUTH_STORE_STATE_KEY,
 } from "./path-resolve.js";
 import { prepareSharedAuthStoreOwnershipForNative } from "./path-resolve.native.js";
 import { resolveSharedMainAuthAgentDir } from "./shared-main-dir.js";
-import { SHARED_AUTH_STORE_STATE_KEY } from "./sqlite-json.js";
 import type { SharedAuthStoreOwnership } from "./types.js";
 
 const PRIMARY_ROW_KEY = "primary";
 export const SHARED_AUTH_STORE_MIGRATION_KIND = "shared-auth-store-state-db";
 
-// Ownership objects are process-stable per state root. Doctor replaces the cached object
-// after relocation, so legacy inspection is memoized only for that ownership generation.
 const inspectedLegacySharedAuthOwnerships = new WeakSet<SharedAuthStoreOwnership>();
 
 export function hasInspectedLegacySharedAuthOwnership(
@@ -59,7 +61,6 @@ export type FreshSharedAuthStoreHandoff = {
 };
 const freshSharedAuthStoreHandoffs = new Set<(handoff: FreshSharedAuthStoreHandoff) => void>();
 
-/** Runtime views follow only this producer's proven empty-store relocation. */
 export function registerFreshSharedAuthStoreHandoff(
   handoff: (receipt: FreshSharedAuthStoreHandoff) => void,
 ): () => void {
@@ -126,7 +127,6 @@ export function readSharedAuthLegacyRowsFromDatabase(
   database: EngineConnection,
 ): SharedAuthLegacyRows {
   const db = getNodeSqliteKysely<SourceAuthDatabase>(database);
-  // Legacy sources can predate either auth table; admit their shape once before the row batch.
   const tables = isPostgresSqlConnection(database)
     ? [{ name: "auth_profile_store" }, { name: "auth_profile_state" }]
     : executeWithCachedStatement(
@@ -163,63 +163,106 @@ export function readSharedAuthLegacyRowsFromDatabase(
   };
 }
 
-export function inspectSharedAuthLegacyRowsReadOnly(
-  sourcePath: string,
-  behavior: { artifactPreservingReadOnly?: boolean } = {},
-): SharedAuthLegacyRows {
+function inspectNativeSharedAuthLegacyRows(sourcePath: string): SharedAuthLegacyRows {
   const postgres = agentEngineInput() !== undefined;
-  if (postgres) {
-    assertEngineStoreExecutionAllowed();
-  }
   if (inspectSharedAuthLegacySourceFile(sourcePath).status === "missing") {
     return { store: null, state: null };
   }
   let prepared: ReturnType<typeof prepareSqliteReadOnlyLocationSync> | undefined;
   try {
-    // Prepare in a child: closing the original inode here can release this
-    // process's live auth writer locks on Linux, even through a read-only handle.
     prepared =
-      !postgres && (behavior.artifactPreservingReadOnly || isArtifactPreservingStateRead())
+      !postgres && isArtifactPreservingStateRead()
         ? prepareSqliteReadOnlyLocationSync(sourcePath)
         : undefined;
   } catch (error) {
     throw new SharedAuthStoreSourceInspectionError(sourcePath, "open", error);
   }
   try {
-    let anchor: DatabaseSync;
-    try {
-      anchor = openNodeSqliteDatabase(prepared?.location ?? sourcePath, { readOnly: !postgres });
-    } catch (error) {
-      throw new SharedAuthStoreSourceInspectionError(sourcePath, "open", error);
-    }
-    let database: EngineConnection = anchor;
-    try {
-      if (postgres) {
-        database = openAgentEngineStore(
-          anchor,
-          undefined,
-          sourcePath,
-          true,
-          (connection, error) => {
-            database = connection;
-            throw error;
-          },
-        );
-      }
-      return readSharedAuthLegacyRowsFromDatabase(database);
-    } catch (error) {
-      throw new SharedAuthStoreSourceInspectionError(sourcePath, "read", error);
-    } finally {
-      try {
-        database.close();
-      } finally {
-        if (database !== anchor && anchor.isOpen) {
-          anchor.close();
-        }
-      }
-    }
+    return inspectSharedAuthLegacyRowsAtLocation(
+      sourcePath,
+      prepared?.location ?? sourcePath,
+      postgres,
+    );
   } finally {
     prepared?.cleanup();
+  }
+}
+
+export async function inspectSharedAuthLegacyRowsReadOnlyAsync(
+  sourcePath: string,
+  behavior: { artifactPreservingReadOnly?: boolean } = {},
+): Promise<SharedAuthLegacyRows> {
+  const signal = resolveSqliteInspectionSignal();
+  signal?.throwIfAborted();
+  const postgres = agentEngineInput() !== undefined;
+  if (inspectSharedAuthLegacySourceFile(sourcePath).status === "missing") {
+    return { store: null, state: null };
+  }
+  let prepared: Awaited<ReturnType<typeof prepareSqliteReadOnlyLocation>> | undefined;
+  try {
+    prepared =
+      !postgres && (behavior.artifactPreservingReadOnly || isArtifactPreservingStateRead())
+        ? await prepareSqliteReadOnlyLocation(sourcePath, {
+            preserveSourceArtifacts: true,
+            signal,
+            requireCleanup: true,
+          })
+        : undefined;
+  } catch (error) {
+    signal?.throwIfAborted();
+    throw new SharedAuthStoreSourceInspectionError(sourcePath, "open", error);
+  }
+  try {
+    signal?.throwIfAborted();
+    return inspectSharedAuthLegacyRowsAtLocation(
+      sourcePath,
+      prepared?.location ?? sourcePath,
+      postgres,
+    );
+  } finally {
+    await prepared?.cleanupAsync();
+  }
+}
+
+function inspectSharedAuthLegacyRowsAtLocation(
+  sourcePath: string,
+  readLocation: string,
+  postgres: boolean,
+): SharedAuthLegacyRows {
+  if (postgres) {
+    assertEngineStoreExecutionAllowed();
+  }
+  let anchor: DatabaseSync;
+  try {
+    anchor = openNodeSqliteDatabase(readLocation, { readOnly: !postgres });
+  } catch (error) {
+    throw new SharedAuthStoreSourceInspectionError(sourcePath, "open", error);
+  }
+  let database: EngineConnection = anchor;
+  try {
+    if (postgres) {
+      database = openAgentEngineStore(
+        anchor,
+        undefined,
+        sourcePath,
+        "inspect",
+        (connection, error) => {
+          database = connection;
+          throw error;
+        },
+      );
+    }
+    return readSharedAuthLegacyRowsFromDatabase(database);
+  } catch (error) {
+    throw new SharedAuthStoreSourceInspectionError(sourcePath, "read", error);
+  } finally {
+    try {
+      database.close();
+    } finally {
+      if (database !== anchor && anchor.isOpen) {
+        anchor.close();
+      }
+    }
   }
 }
 
@@ -291,13 +334,12 @@ function initializeFreshSharedAuthStore(env: NodeJS.ProcessEnv): void {
       inspectedLegacySharedAuthOwnerships.add(ownership);
       return;
     }
-    const rows = inspectSharedAuthLegacyRowsReadOnly(sourcePath);
+    const rows = inspectNativeSharedAuthLegacyRows(sourcePath);
     if (rows.store || rows.state || hasPendingSharedAuthCleanup(env, sourcePath)) {
       inspectedLegacySharedAuthOwnerships.add(ownership);
       return;
     }
   } catch {
-    // Doctor owns unreadable or partially migrated legacy state; never infer past it.
     inspectedLegacySharedAuthOwnerships.add(ownership);
     return;
   }
@@ -323,8 +365,6 @@ export function prepareFreshSharedAuthStoreWrite(params: {
   allowExplicitMain: boolean;
   env: NodeJS.ProcessEnv;
 }): boolean {
-  // A main-agent credential is shared; explicit main writes must follow the shared target.
-  // On legacy roots both routes already resolve to the same file, so redirecting is a no-op.
   const isSharedWrite = isSharedAuthProfileWrite(params);
   if (isSharedWrite) {
     initializeFreshSharedAuthStore(params.env);

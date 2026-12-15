@@ -1,3 +1,4 @@
+import { isHttpUrl } from "@openclaw/net-policy/url-protocol";
 import { normalizeRouteBasePath } from "@openclaw/uirouter";
 import {
   CONTROL_UI_BOOTSTRAP_CONFIG_PATH,
@@ -13,6 +14,7 @@ import { CONTROL_UI_PLUGIN_AUTH_GRANT_TTL_MS } from "../../../src/gateway/contro
 import { registerListener } from "../../../src/shared/listeners.js";
 import { uiDevGatewayResourceUrl } from "../dev-gateway.ts";
 import { normalizeAssistantIdentity } from "../lib/assistant-identity.ts";
+import { fetchControlUiResource } from "./browser-http.ts";
 import { resolveControlUiAuthCandidates, type ControlUiAuthSource } from "./control-ui-auth.ts";
 import { applyControlUiOperatorSeamColor } from "./control-ui-presentation.ts";
 import { canReloadControlUiDocument } from "./document-reload-guard.ts";
@@ -24,13 +26,14 @@ type ApplicationConfig = {
   serverBuildId?: string | null;
   devGitBranch: string | null;
   environment: ControlUiEnvironment | null;
+  readOnlyConfig?: ReadOnlyConfigNotice;
   embedSandboxMode: ControlUiEmbedSandboxMode;
   allowExternalEmbedUrls: boolean;
   automaticallyFetchFavicons: boolean;
   communityInvite: boolean;
   chatBubblesEnabled?: boolean;
+  openclawIdEnabled?: boolean;
   composerPredictionsEnabled?: boolean;
-  /** Null until the serving Gateway publishes its bootstrap policy. */
   newSessionModelDefaults?: "last-used" | "configured" | null;
   terminalEnabled: boolean;
   uploadsEnabled: boolean;
@@ -41,6 +44,16 @@ type ApplicationConfig = {
 };
 
 export type ApplicationConfigCapability = ReturnType<typeof createApplicationConfigCapability>;
+
+export type ReadOnlyConfigNotice = { message: string; docsUrl?: string };
+
+function readOnlyConfigNotice(text = ""): ReadOnlyConfigNotice {
+  const message = text.trim();
+  const docsUrl = /(?:^|\s)(https?:\/\/\S+)$/iu.exec(message)?.[1];
+  return docsUrl && isHttpUrl(docsUrl)
+    ? { message: message.slice(0, -docsUrl.length).trimEnd(), docsUrl }
+    : { message };
+}
 
 function readDocumentTerminalEnabled(): boolean | null {
   if (typeof document === "undefined") {
@@ -61,6 +74,7 @@ const DEFAULT_APPLICATION_CONFIG: ApplicationConfig = {
   automaticallyFetchFavicons: false,
   communityInvite: false,
   chatBubblesEnabled: false,
+  openclawIdEnabled: false,
   composerPredictionsEnabled: false,
   newSessionModelDefaults: null,
   terminalEnabled: readDocumentTerminalEnabled() ?? false,
@@ -76,12 +90,11 @@ function loadControlUiPresentation(
   seamColor: string | undefined,
   isCurrent: () => boolean,
 ) {
-  const root = document.documentElement;
+  const seamChanged = applyControlUiOperatorSeamColor(seamColor);
   if (
+    seamChanged ||
     environment ||
-    seamColor ||
-    root.hasAttribute(CONTROL_UI_ENVIRONMENT_ATTRIBUTE) ||
-    root.style.getPropertyValue("--ring")
+    document.documentElement.hasAttribute(CONTROL_UI_ENVIRONMENT_ATTRIBUTE)
   ) {
     void import("./control-ui-environment-presentation.runtime.ts").then(
       ({ applyControlUiPresentation }) => {
@@ -107,11 +120,16 @@ function normalizeApplicationConfig(parsed: ControlUiBootstrapConfig): Applicati
     serverBuildId: parsed.serverBuildId ?? null,
     devGitBranch: parsed.devGitBranch?.trim() || null,
     environment: parsed.environment ?? null,
+    readOnlyConfig:
+      parsed.configReadOnly === true
+        ? readOnlyConfigNotice(parsed.configReadOnlyNotice)
+        : undefined,
     embedSandboxMode: parsed.embedSandbox ?? "scripts",
     allowExternalEmbedUrls: Boolean(parsed.allowExternalEmbedUrls),
     automaticallyFetchFavicons: Boolean(parsed.automaticallyFetchFavicons),
     communityInvite: parsed.communityInvite === true,
     chatBubblesEnabled: parsed.chatBubblesEnabled === true,
+    openclawIdEnabled: parsed.openclawIdEnabled === true,
     composerPredictionsEnabled: parsed.composerPredictionsEnabled === true,
     newSessionModelDefaults: parsed.newSessionModelDefaults ?? "last-used",
     terminalEnabled: Boolean(parsed.terminalEnabled),
@@ -150,7 +168,7 @@ async function loadApplicationConfig(params: {
       if (candidate) {
         headers.Authorization = `Bearer ${candidate}`;
       }
-      res = await fetch(params.url, {
+      res = await fetchControlUiResource(params.url, {
         method: "GET",
         headers,
         credentials: "same-origin",
@@ -210,9 +228,7 @@ export function createApplicationConfigCapability(params: {
       seamColor = parsed.seamColor;
     }
   }
-  applyControlUiOperatorSeamColor(seamColor);
   loadControlUiPresentation(current.environment, seamColor, () => publishedVersion === 0);
-  // Navigation credentials need not match a bearer selected by the app.
   let authCandidates: string[] = [];
   let pending: { signal?: AbortSignal; promise: Promise<ApplicationConfig | null> } | undefined;
   const listeners = new Set<(config: ApplicationConfig) => void>();
@@ -234,14 +250,11 @@ export function createApplicationConfigCapability(params: {
         : undefined;
     },
     async refresh(options?: { ifNeeded?: boolean; signal?: AbortSignal }) {
-      // Queued bootstrap work cannot own credentials: plugin activation may
-      // request its asset grant before that queue reaches the config refresh.
       const candidates = resolveAuth();
       if (
         candidates.length !== authCandidates.length ||
         candidates.some((candidate, index) => candidate !== authCandidates[index])
       ) {
-        // Credential changes retire both cached config and in-flight authority.
         authCandidates = candidates;
         authVersion++;
         loadedAt = Number.NEGATIVE_INFINITY;
@@ -274,8 +287,6 @@ export function createApplicationConfigCapability(params: {
           return null;
         }
         const next = loaded.config;
-        // Independent callers keep their own abort signals and valid results;
-        // only the newest successful request publishes shared presentation.
         if (version < publishedVersion) {
           return next;
         }
@@ -287,8 +298,6 @@ export function createApplicationConfigCapability(params: {
         );
         const documentTerminalEnabled = readDocumentTerminalEnabled();
         if (documentTerminalEnabled !== null && next.terminalEnabled !== documentTerminalEnabled) {
-          // CSP headers cannot change on a live document. Reload in either
-          // direction so the document and accepted terminal state stay aligned.
           if (canReloadControlUiDocument()) {
             window.location.reload();
           }

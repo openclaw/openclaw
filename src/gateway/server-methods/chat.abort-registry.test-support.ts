@@ -9,8 +9,10 @@ import {
   writeSubagentSessionEntry,
 } from "../../agents/subagents/registry/subagent-registry.persistence.test-support.js";
 import { resetSubagentRegistryForTests } from "../../agents/subagents/registry/subagent-registry.test-helpers.js";
-import { enqueueSwarmRun } from "../../agents/subagents/swarm/swarm-scheduler.js";
-import { observeSwarmSchedulerWork } from "../../agents/subagents/swarm/swarm-scheduler.lifecycle.test-support.js";
+import {
+  enqueueSwarmRun,
+  observeSwarmSchedulerWork,
+} from "../../agents/subagents/swarm/swarm-scheduler.lifecycle.test-support.js";
 import { clearConfigCache, clearRuntimeConfigSnapshot } from "../../config/config.js";
 import { captureRuntimeConfigAsyncReader } from "../../config/io.runtime.js";
 import { loadExactSessionEntryReadOnly } from "../../config/sessions/session-accessor.js";
@@ -30,8 +32,8 @@ type SeedRun = Omit<FixtureRun, "sessionEntry" | "childAgentId" | "requesterSess
     lifecycleRevision?: string;
   };
 
-vi.mock("../server-recovery-runtime-context.js", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("../server-recovery-runtime-context.js")>()),
+vi.mock("../server-lifecycle-runtime-context.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../server-lifecycle-runtime-context.js")>()),
   bindGatewayLifecycleRequest:
     () =>
     async ({ method }: { method: string }) => {
@@ -62,7 +64,6 @@ export function useChatAbortRegistryFixture() {
   const settle = (keepObserving = true) =>
     settleSubagentRegistryPersistenceWork(() => settleRootWork(keepObserving));
   beforeEach(async () => {
-    // A failed drain retains its stores; the next case must not replace their owner.
     if (stateDir) {
       throw new Error("Previous chat abort registry fixture cleanup is incomplete");
     }
@@ -88,7 +89,6 @@ export function useChatAbortRegistryFixture() {
       schedulerClosed = true;
     }, recordFailure);
     await settle(false).catch(recordFailure);
-    // Delivery results can settle before their detached root's cleanup tail.
     if (schedulerClosed && getActiveGatewayRootWorkCount() === 0) {
       try {
         await resetSubagentRegistryForTests({ persist: false });
@@ -98,7 +98,6 @@ export function useChatAbortRegistryFixture() {
         clearConfigCache();
         clearRuntimeConfigSnapshot();
         if (stateDir) {
-          // Resource cleanup finished; removal failure must not retain a retired owner.
           await rm(stateDir, { recursive: true, force: true }).catch(recordFailure);
         }
         env.restore();
@@ -125,10 +124,10 @@ export function useChatAbortRegistryFixture() {
     });
   return {
     settle,
-    writeSession: (sessionKey: string, sessionId: string) =>
+    writeSession: (sessionKey: string, sessionId: string, agentId = "main") =>
       writeSubagentSessionEntry({
         stateDir,
-        agentId: "main",
+        agentId,
         sessionKey,
         defaultSessionId: sessionId,
       }),

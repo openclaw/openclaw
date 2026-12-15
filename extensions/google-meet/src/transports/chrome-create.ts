@@ -196,11 +196,6 @@ export async function createMeetWithBrowserProxyOnNode(params: {
       path: "/tabs/focus",
       body: { targetId: tab.targetId },
     });
-    // Meet automation scripts match English UI labels; a reused tab may have
-    // been opened by the browser/profile in a non-English locale. Only force
-    // English on the /new creation page or sign-in flow; a reused tab that
-    // already has a meeting code may be an active call, and reloading it would
-    // interrupt the meeting and replace its target.
     const reusedUrl = tab.url ?? "";
     const isCreatePage =
       /^https:\/\/meet\.google\.com\/new(?:$|[/?#])/i.test(reusedUrl) ||
@@ -232,8 +227,8 @@ export async function createMeetWithBrowserProxyOnNode(params: {
   }
   const notes = new Set<string>();
   let lastError: unknown;
-  const deadline = Date.now() + timeoutMs;
-  while (Date.now() <= deadline) {
+  const deadline = performance.now() + timeoutMs;
+  while (performance.now() <= deadline) {
     try {
       const evaluated = await callBrowser({
         method: "POST",

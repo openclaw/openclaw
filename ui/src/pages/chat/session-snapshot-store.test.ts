@@ -1,5 +1,7 @@
-import { IDBFactory } from "fake-indexeddb";
-import { afterEach, assert, beforeEach, describe, expect, it, vi } from "vitest";
+/* @vitest-environment jsdom */
+
+import { Blob as NodeBlob } from "node:buffer";
+import { assert, beforeEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import { parseSidebarSnapshot } from "../../components/sidebar-snapshot-data.ts";
 import { sidebarSnapshot } from "../../components/sidebar-snapshot.test-support.ts";
@@ -7,13 +9,11 @@ import {
   requestResult,
   transactionComplete as transactionDone,
 } from "../../lib/chat/control-ui-database.runtime.ts";
-import { collectGarbageForTest } from "../../test-helpers/garbage-collection.ts";
-import { createStorageMock } from "../../test-helpers/storage.ts";
+import { chatThumbnailWeight } from "../../lib/chat/row-display-facts.ts";
 import { cacheChatBoardSnapshotAfterHydration } from "./chat-board-snapshot.ts";
-import { MAX_CACHED_CHAT_SESSIONS } from "./session-cache.ts";
+import { prewarmChatSnapshot } from "./chat-snapshot-prewarm.ts";
 import {
   cacheChatSessionSnapshot,
-  observeChatCache,
   readChatSessionSnapshot,
   type ChatMessageCache,
   type ChatSessionSnapshot,
@@ -30,33 +30,22 @@ import {
   deleteStoredChatSnapshot,
 } from "./session-snapshot-invalidation.ts";
 import { resolveChatSnapshotKey } from "./session-snapshot-key.ts";
-import { prewarmChatSnapshot } from "./session-snapshot-prewarm.ts";
-import { CHAT_SNAPSHOT_PROJECTION_VERSION } from "./session-snapshot-projection.ts";
+import { CHAT_SNAPSHOT_PROJECTION_VERSION } from "./session-snapshot-record.ts";
+import {
+  cacheSnapshot,
+  key,
+  persist,
+  rawKey,
+  readSnapshot,
+  sessionKey,
+  snapshot,
+  snapshotHost,
+  useSessionSnapshotStoreFixture,
+} from "./session-snapshot-store.test-support.ts";
 import { SessionSnapshotStore } from "./session-snapshot-store.ts";
-/* @vitest-environment jsdom */
 import { writeSnapshotFixture } from "./session-snapshot.test-support.ts";
 
 const DB = "openclaw-chat-snapshots";
-const snapshotHost = {
-  settings: { gatewayUrl: "wss://cache.example" },
-  client: { recoveryScope: "account-a", recoveryScopeReady: true },
-  assistantAgentId: "main",
-  agentsList: null,
-  hello: null,
-};
-const key = (sessionKey: string) => resolveChatSnapshotKey(snapshotHost, { sessionKey });
-const rawKey = (cacheKey: string) => cacheKey.slice(cacheKey.indexOf("\u0000") + 1);
-const sessionKey = key("agent:main:session");
-function snapshot(message: unknown = "conversation", sessionId = "session-1"): ChatSessionSnapshot {
-  return {
-    displayedLeafEntryId: "leaf-1",
-    messages: [message],
-    pagination: { hasMore: true, nextOffset: 1, totalMessages: 2 },
-    sessionId,
-  };
-}
-
-const readSnapshot = (cacheKey = sessionKey) => new SessionSnapshotStore().read(cacheKey);
 function boardSnapshot(cacheKey: string, message: string, receivedAtMs = 100) {
   return {
     ...snapshot(message),
@@ -67,7 +56,11 @@ function boardSnapshot(cacheKey: string, message: string, receivedAtMs = 100) {
   };
 }
 
-function historyState(content: unknown, commands = true): ChatSessionSnapshot["historyState"] {
+function historyState(
+  content: unknown,
+  commands = true,
+  skillReferenceable?: boolean,
+): ChatSessionSnapshot["historyState"] {
   const message = { role: "user", content };
   return {
     stateRevision: {
@@ -78,7 +71,14 @@ function historyState(content: unknown, commands = true): ChatSessionSnapshot["h
     ...(commands
       ? {
           commands: [
-            { name: "x", description: "", source: "skill", scope: "text", acceptsArgs: true },
+            {
+              name: "x",
+              description: "",
+              source: "skill",
+              scope: "text",
+              acceptsArgs: true,
+              ...(skillReferenceable !== undefined ? { skillReferenceable } : {}),
+            },
           ],
         }
       : {}),
@@ -93,53 +93,41 @@ function historyState(content: unknown, commands = true): ChatSessionSnapshot["h
   };
 }
 
-function cacheSnapshot(memory: ChatMessageCache, cacheKey: string, value = snapshot(cacheKey)) {
-  cacheChatSessionSnapshot(memory, snapshotHost, { sessionKey: rawKey(cacheKey) }, value);
-}
-async function persist(store: SessionSnapshotStore, cacheKey: string, value: ChatSessionSnapshot) {
-  writeSnapshotFixture(store, cacheKey, value);
-  await store.flush();
-}
-const envelope = (cacheKey: string, value: ChatSessionSnapshot, projectionVersion?: number) => ({
-  projectionVersion: projectionVersion ?? CHAT_SNAPSHOT_PROJECTION_VERSION,
-  sessionKey: cacheKey,
-  savedAt: 1,
-  sessionId: "session-1",
-  snapshot: value,
-});
-
-async function openDatabase(version?: number, stores: string[] = []) {
+async function openDatabase(version?: number, stores: Record<string, unknown[]> = {}) {
   const request = indexedDB.open(DB, version);
   request.addEventListener("upgradeneeded", () => {
-    for (const name of stores) {
-      request.result.createObjectStore(name, { keyPath: "sessionKey" });
+    for (const [name, records] of Object.entries(stores)) {
+      const store = request.result.createObjectStore(name, { keyPath: "sessionKey" });
+      for (const record of records) {
+        store.put(record);
+      }
     }
   });
   return requestResult(request);
 }
 
 async function putRawRecord(
-  record: unknown,
-  metadata?: unknown,
-  storeName = SNAPSHOTS,
-): Promise<void> {
-  const database = await openDatabase();
-  const transaction = database.transaction(
-    storeName === SNAPSHOTS ? [SNAPSHOTS, METADATA] : storeName,
-    "readwrite",
-  );
-  const completed = transactionDone(transaction);
-  transaction.objectStore(storeName).put(record);
-  if (storeName === SNAPSHOTS) {
-    transaction.objectStore(METADATA).put(
-      metadata ?? {
-        savedAt: Date.now(),
-        sessionKey: (record as { sessionKey: string }).sessionKey,
-        weight: 0,
-      },
-    );
-  }
-  await completed;
+  cacheKey: string,
+  value: unknown,
+  {
+    projectionVersion = CHAT_SNAPSHOT_PROJECTION_VERSION,
+    metadataSavedAt = Date.now(),
+  }: { projectionVersion?: number; metadataSavedAt?: number | string } = {},
+) {
+  const database = await snapshotDatabase.openSessionSnapshotDatabase();
+  assert.isNotNull(database);
+  const transaction = database.transaction([SNAPSHOTS, METADATA], "readwrite");
+  transaction.objectStore(SNAPSHOTS).put({
+    sessionKey: cacheKey,
+    snapshot: value,
+    projectionVersion,
+    savedAt: 1,
+    sessionId: "session-1",
+  });
+  transaction
+    .objectStore(METADATA)
+    .put({ sessionKey: cacheKey, savedAt: metadataSavedAt, weight: 0 });
+  await transactionDone(transaction);
   database.close();
 }
 
@@ -158,58 +146,74 @@ async function readRawRecord(
 }
 
 describe("persistent chat session snapshots", () => {
-  it("restores model display data with the conversation, isolated from another account", async () => {
-    const writer = new SessionSnapshotStore();
-    const remembered: NonNullable<ChatSessionSnapshot["composer"]> = {
-      id: "model",
-      provider: "openai",
-      name: "Remembered model",
-      reasoning: true,
-      speed: { active: false, currentOverride: "off", label: "Standard", supported: true },
-      thinkingLevel: "high",
-      thinkingDefault: "medium",
-      thinkingLevels: [{ id: "high", label: "High" }],
-      permissionMode: "full",
-      defaultPermissionMode: "workspace",
+  it("restores conversation display facts and bytes within their account scope", async () => {
+    vi.stubGlobal("Blob", NodeBlob);
+    const thumbnail = new Blob([new Uint8Array([1, 2, 3])], { type: "image/webp" });
+    const saved = {
+      ...snapshot({ role: "assistant", content: "Synthetic image", __openclaw: { id: "reply" } }),
+      rowDisplay: {
+        reply: {
+          links: { "session:agent:main:linked": { title: "Synthetic linked task" } },
+          images: { source: { width: 480, height: 240, rendition: 480 as const, thumbnail } },
+        },
+      },
     };
-    await persist(writer, sessionKey, { ...snapshot(), composer: remembered });
-    expect((await readSnapshot())?.composer).toEqual(remembered);
-    const otherKey = resolveChatSnapshotKey(
+    await seed(saved);
+    const restored = await readSnapshot();
+    expect(restored?.rowDisplay?.reply?.links).toEqual(saved.rowDisplay.reply.links);
+    const image = restored?.rowDisplay?.reply?.images?.source;
+    expect(image).toMatchObject({ width: 480, height: 240, rendition: 480 });
+    expect(await image?.thumbnail?.arrayBuffer()).toEqual(await thumbnail.arrayBuffer());
+    const otherAccountKey = resolveChatSnapshotKey(
       { ...snapshotHost, client: { recoveryScope: "account-b", recoveryScopeReady: true } },
       { sessionKey: rawKey(sessionKey) },
     );
-    expect(await readSnapshot(otherKey)).toBeNull();
+    expect(await readSnapshot(otherAccountKey)).toBeNull();
+    const other = key("agent:main:other");
+    await seed({ ...saved, sessionId: "other" }, other);
+    await clearStoredChatSnapshots(sessionKey.slice(0, sessionKey.indexOf("\u0000") + 1));
+    expect(await readSnapshot()).toBeNull();
+    expect(await readSnapshot(other)).toBeNull();
   });
+
+  it("evicts old thumbnail bytes at the global budget without evicting transcript rows", async () => {
+    vi.stubGlobal("Blob", NodeBlob);
+    const thumbnail = new Blob([new Uint8Array(256 * 1024)], { type: "image/webp" });
+    const make = (prefix: string, count: number): ChatSessionSnapshot => ({
+      ...snapshot(),
+      messages: Array.from({ length: count }, (_, index) => ({
+        role: "assistant",
+        content: "Synthetic image",
+        __openclaw: { id: `${prefix}-${index}` },
+      })),
+      rowDisplay: Object.fromEntries(
+        Array.from({ length: count }, (_, index) => [
+          `${prefix}-${index}`,
+          { images: { source: { width: 960, height: 480, rendition: 960 as const, thumbnail } } },
+        ]),
+      ),
+    });
+    const writer = new SessionSnapshotStore();
+    await persist(writer, sessionKey, make("old", 32));
+    const nextKey = key("agent:main:new");
+    await persist(writer, nextKey, make("new", 1));
+    const old = await readSnapshot();
+    const next = await readSnapshot(nextKey);
+    expect(old?.messages).toHaveLength(32);
+    expect(next?.messages).toHaveLength(1);
+    expect(chatThumbnailWeight(old ?? {}).count + chatThumbnailWeight(next ?? {}).count).toBe(32);
+    expect(chatThumbnailWeight(old ?? {}).bytes + chatThumbnailWeight(next ?? {}).bytes).toBe(
+      8 * 1024 * 1024,
+    );
+    expect(next?.rowDisplay?.["new-0"]?.images?.source?.thumbnail).toBeInstanceOf(Blob);
+  });
+
   let writer: SessionSnapshotStore;
   const seed = async (value = snapshot(), cacheKey = sessionKey) =>
     persist(writer, cacheKey, value);
-  const connected = new Set<SessionSnapshotStore>();
-  function makeStore(memory?: ChatMessageCache, connect = false) {
-    const store = new SessionSnapshotStore(memory);
-    if (memory) {
-      observeChatCache(memory, store);
-    }
-    if (connect) {
-      store.connect();
-      connected.add(store);
-    }
-    return store;
-  }
+  const { connected, makeStore } = useSessionSnapshotStoreFixture();
   beforeEach(() => {
-    vi.stubGlobal("indexedDB", new IDBFactory());
-    vi.stubGlobal("localStorage", createStorageMock());
     writer = makeStore();
-  });
-
-  afterEach(async () => {
-    for (const store of connected) {
-      store.disconnect();
-      await store.whenIdle();
-    }
-    connected.clear();
-    await clearStoredChatSnapshots();
-    vi.restoreAllMocks();
-    vi.unstubAllGlobals();
   });
 
   it("releases one read scope without retiring another reader or its replacement", () => {
@@ -297,9 +301,34 @@ describe("persistent chat session snapshots", () => {
     },
   );
 
-  it("restores a board snapshot and its original ticket receipt with the conversation", async () => {
-    const value: ChatSessionSnapshot = {
-      ...snapshot("dashboard conversation"),
+  it.each<Partial<ChatSessionSnapshot>>([
+    { sessionState: { unarchiveAllowed: false } },
+    {
+      sessionState: {
+        unarchiveAllowed: false,
+        contextUsage: { used: 1_800, limit: 96_000, approximate: false, fromLastPrompt: true },
+        chrome: {
+          workspace: { root: "/workspace/observatory", label: "observatory" },
+          color: "blue",
+          hasVersions: true,
+        },
+      },
+    },
+    {
+      composer: {
+        id: "model",
+        provider: "openai",
+        name: "Remembered model",
+        reasoning: true,
+        speed: { active: false, currentOverride: "off", label: "Standard", supported: true },
+        thinkingLevel: "high",
+        thinkingDefault: "medium",
+        thinkingLevels: [{ id: "high", label: "High" }],
+        permissionMode: "full",
+        defaultPermissionMode: "workspace",
+      },
+    },
+    {
       board: {
         receivedAtMs: 100,
         snapshot: {
@@ -309,11 +338,18 @@ describe("persistent chat session snapshots", () => {
           ],
         },
       },
-    };
+    },
+  ])("restores scoped display facts with their original receipts (%j)", async (facts) => {
+    const value = { ...snapshot(), ...facts };
     await seed(value);
-    expect(await new SessionSnapshotStore().read(sessionKey)).toEqual(value);
+    expect(await readSnapshot()).toEqual(value);
+    const otherKey = resolveChatSnapshotKey(
+      { ...snapshotHost, client: { recoveryScope: "account-b", recoveryScopeReady: true } },
+      { sessionKey: rawKey(sessionKey) },
+    );
+    expect(await readSnapshot(otherKey)).toBeNull();
     await deleteStoredChatSnapshot(sessionKey);
-    expect(await new SessionSnapshotStore().read(sessionKey)).toBeNull();
+    expect(await readSnapshot()).toBeNull();
   });
 
   it("does not return a cached board after its pending read is invalidated", async () => {
@@ -342,7 +378,7 @@ describe("persistent chat session snapshots", () => {
     expect((await new SessionSnapshotStore().read(sessionKey))?.board).toBeNull();
   });
 
-  it.each(["plain", "pairing", "legacy"])(
+  it.each(["plain", "pairing", "legacy", "referenceable", "slash-only"])(
     "persists raw metadata with its receipts unless privacy projection changes it (%s)",
     async (mode) => {
       const value: ChatSessionSnapshot = {
@@ -353,6 +389,7 @@ describe("persistent chat session snapshots", () => {
             ? [{ type: "openclaw_pairing_qr", data: "synthetic-private-pairing" }]
             : "Follow up.",
           mode !== "legacy",
+          mode === "referenceable" ? true : mode === "slash-only" ? false : undefined,
         ),
       };
       await seed(value);
@@ -368,17 +405,8 @@ describe("persistent chat session snapshots", () => {
   it("defaults omitted sidebar presence preferences in the current projection", async () => {
     const store = makeStore(undefined, true);
     const sidebarKey = `${key("").split("\u0000")[0]}\u0000sidebar:operator`;
-    expect(await store.writeSidebar(sidebarKey, sidebarSnapshot, parseSidebarSnapshot)).toBe(true);
-    await putRawRecord(
-      {
-        sessionKey: sidebarKey,
-        projectionVersion: 3,
-        savedAt: Date.now(),
-        model: { ...sidebarSnapshot, peoplePresenceFilter: undefined, offlineUsers: undefined },
-      },
-      undefined,
-      SIDEBAR,
-    );
+    const model = { ...sidebarSnapshot, peoplePresenceFilter: undefined, offlineUsers: undefined };
+    expect(await store.writeSidebar<unknown>(sidebarKey, model, parseSidebarSnapshot)).toBe(true);
     const restored = await store.readSidebar(sidebarKey, parseSidebarSnapshot);
     expect(restored).toMatchObject({ peoplePresenceFilter: "online", offlineUsers: [] });
   });
@@ -447,43 +475,53 @@ describe("persistent chat session snapshots", () => {
 
   it("refuses Incognito records through direct reads and routed prewarm", async () => {
     const privateKey = key("agent:main:dashboard:incognito-existing");
-    await persist(writer, key("agent:main:ordinary"), snapshot("ordinary"));
-    // A foreign/older writer must not make private records readable by this UI.
-    await putRawRecord(envelope(privateKey, snapshot("private")));
+    await putRawRecord(privateKey, snapshot("private"));
     expect(await readStoredChatSnapshotRecord(privateKey)).toBeUndefined();
     void prewarmChatSnapshot(privateKey);
     expect(await new SessionSnapshotStore().read(privateKey)).toBeNull();
   });
 
-  it.each(["direct", "prewarmed"])("discards the previous projection (%s)", async (mode) => {
-    await persist(writer, sessionKey, snapshot("current"));
-    await putRawRecord(envelope(sessionKey, snapshot("old"), 4));
+  it.each(["direct", "prewarmed"])("retires a v16 display-trimmed snapshot (%s)", async (mode) => {
+    const messages = Array.from({ length: 82 }, (_, index) => index + 1)
+      .filter((seq) => seq !== 1 && seq !== 8)
+      .map((seq) => ({ role: "assistant", __openclaw: { id: `m${seq}`, seq } }));
+    await putRawRecord(
+      sessionKey,
+      {
+        ...snapshot(),
+        messages,
+        deltaCursor: "cursor-for-incomplete-history",
+        pagination: { hasMore: true, needsBoundary: true, totalMessages: 82 },
+      },
+      { projectionVersion: 16 },
+    );
     if (mode === "prewarmed") {
       void prewarmChatSnapshot(sessionKey);
     }
     expect(await new SessionSnapshotStore().read(sessionKey)).toBeNull();
+    expect(await readRawRecord(sessionKey)).toBeUndefined();
+    expect(await readRawRecord(sessionKey, METADATA)).toBeUndefined();
   });
 
   it("purges all legacy unscoped history rather than adopting an unknown account", async () => {
     const privateKey = "agent:main:dashboard:incognito-old";
     const orphanedKey = "agent:main:subagent:incognito-metadata-only";
     const ordinaryKey = "agent:main:dashboard:retained";
-    const database = await openDatabase(2, [SNAPSHOTS, METADATA]);
-    database.close();
-    for (const cacheKey of [privateKey, ordinaryKey]) {
-      const { projectionVersion: _version, ...legacy } = envelope(cacheKey, snapshot(cacheKey));
-      await putRawRecord(legacy);
-    }
-    await putRawRecord(
-      {
-        sessionKey: ordinaryKey,
+    const keys = [privateKey, ordinaryKey];
+    const database = await openDatabase(2, {
+      [SNAPSHOTS]: keys.map((cacheKey) => ({
+        sessionKey: cacheKey,
         savedAt: 1,
         sessionId: "session-1",
-        snapshot: snapshot(ordinaryKey),
-      },
-      { sessionKey: orphanedKey, savedAt: 1, weight: 0 },
-    );
-    // A direct routed prewarm must not expose previously persisted private history.
+        snapshot: snapshot(cacheKey),
+      })),
+      [METADATA]: [...keys, orphanedKey].map((cacheKey) => ({
+        sessionKey: cacheKey,
+        savedAt: 1,
+        weight: 0,
+      })),
+    });
+    database.close();
     void prewarmChatSnapshot(privateKey);
     const reader = new SessionSnapshotStore();
     expect(await reader.read(privateKey)).toBeNull();
@@ -504,43 +542,6 @@ describe("persistent chat session snapshots", () => {
     await seed();
     await seed(snapshot(1n));
     expect(await new SessionSnapshotStore().read(sessionKey)).toBeNull();
-  });
-
-  it.each([
-    { count: 60, message: "small" },
-    { count: 3, message: "x".repeat(9 * 1024 * 1024) },
-  ])("bounds pending ownership before flushing $count snapshots", async ({ count, message }) => {
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
-    try {
-      vi.setSystemTime(1);
-      const memory: ChatMessageCache = new Map();
-      const store = makeStore(memory, true);
-      await persist(store, sessionKey, snapshot("durable"));
-      vi.setSystemTime(2);
-      const { evicted, collectionControl } = await (async () => {
-        cacheSnapshot(memory, sessionKey, snapshot(message));
-        return {
-          evicted: new WeakRef(memory.get(sessionKey)!.snapshot),
-          collectionControl: new WeakRef({ unowned: true }),
-        };
-      })();
-      for (let index = 0; index < count; index += 1) {
-        cacheSnapshot(memory, key(`agent:main:pending-${index}`), snapshot(message, `${index}`));
-      }
-      expect(memory.has(sessionKey)).toBe(false);
-      // Dropping an unsaved update must preserve the older disk snapshot and its receipt.
-      expect.soft(store.readSavedAt(sessionKey)).toBe(1);
-      expect.soft(await readSnapshot()).toEqual(snapshot("durable"));
-      await collectGarbageForTest();
-      expect(collectionControl.deref()).toBeUndefined();
-      expect(evicted.deref()).toBeUndefined();
-      await store.flush();
-      expect(await readSnapshot(key(`agent:main:pending-${count - 1}`))).toEqual(
-        snapshot(message, `${count - 1}`),
-      );
-    } finally {
-      vi.useRealTimers();
-    }
   });
 
   it("suppresses unchanged writes only for the latest hydration", async () => {
@@ -564,30 +565,6 @@ describe("persistent chat session snapshots", () => {
     writeSnapshotFixture(reader, sessionKey, previousHydration);
     await reader.flush();
     expect((await readRawRecord(sessionKey))?.savedAt).toBe(2);
-  });
-
-  it("releases hydrated snapshots after the message cache evicts them", async () => {
-    const memoryCache: ChatMessageCache = new Map();
-    const store = makeStore(memoryCache);
-    await persist(store, sessionKey, snapshot("persisted"));
-    const { evicted, collectionControl } = await (async () => {
-      const hydrated = await store.read(sessionKey);
-      assert.isNotNull(hydrated);
-      cacheSnapshot(memoryCache, sessionKey, hydrated);
-      return {
-        evicted: new WeakRef(hydrated),
-        collectionControl: new WeakRef({ unowned: true }),
-      };
-    })();
-    for (let index = 0; index < MAX_CACHED_CHAT_SESSIONS; index += 1) {
-      cacheSnapshot(memoryCache, key(`agent:main:newer-${index}`), snapshot(index));
-    }
-    await store.flush();
-    expect(memoryCache.has(sessionKey)).toBe(false);
-    await collectGarbageForTest();
-    expect(collectionControl.deref()).toBeUndefined();
-    expect(evicted.deref()).toBeUndefined();
-    expect(store.readSavedAt(key("agent:main:newer-0"))).not.toBeNull();
   });
 
   it.each([
@@ -618,28 +595,32 @@ describe("persistent chat session snapshots", () => {
         },
       },
     ],
-  ])("resets corrupt %s without hydrating unrelated transcripts", async (corruption, value) => {
-    const valid = key("agent:main:valid");
-    const corrupt = key("agent:main:corrupt");
-    await persist(writer, valid, snapshot("valid"));
-    await putRawRecord(
-      { ...envelope(corrupt, snapshot()), snapshot: value },
-      corruption === "metadata"
-        ? { sessionKey: corrupt, savedAt: "invalid", weight: 0 }
-        : undefined,
-    );
-    const reader = new SessionSnapshotStore();
-    await reader.loadSavedAtIndex();
-    if (corruption !== "metadata") {
-      expect(reader.readSavedAt(valid)).not.toBeNull();
-      expect(reader.readSavedAt(corrupt)).not.toBeNull();
-      expect(await reader.read(corrupt)).toBeNull();
-    } else {
-      expect(reader.readSavedAt(corrupt)).toBeNull();
-    }
-    expect(await readStoredChatSnapshotRecord(corrupt)).toBeUndefined();
-    expect(await reader.read(valid)).toBeNull();
-  });
+  ])(
+    "rejects corrupt %s while retaining unrelated transcripts for record-local corruption",
+    async (corruption, value) => {
+      const valid = key("agent:main:valid");
+      const corrupt = key("agent:main:corrupt");
+      await persist(writer, valid, snapshot("valid"));
+      await putRawRecord(
+        corrupt,
+        value,
+        corruption === "metadata" ? { metadataSavedAt: "invalid" } : undefined,
+      );
+      const reader = new SessionSnapshotStore();
+      await reader.loadSavedAtIndex();
+      if (corruption !== "metadata") {
+        expect(reader.readSavedAt(valid)).not.toBeNull();
+        expect(reader.readSavedAt(corrupt)).not.toBeNull();
+        expect(await reader.read(corrupt)).toBeNull();
+      } else {
+        expect(reader.readSavedAt(corrupt)).toBeNull();
+      }
+      expect(await readStoredChatSnapshotRecord(corrupt)).toBeUndefined();
+      expect(await reader.read(valid)).toEqual(
+        corruption === "metadata" ? null : snapshot("valid"),
+      );
+    },
+  );
 
   it.each(["unrelated", "session", "cache-eviction", "all"] as const)(
     "settles an in-flight transcript through %s invalidation",
@@ -677,14 +658,11 @@ describe("persistent chat session snapshots", () => {
   );
 
   it.each([1, 7])("upgrades schema v%s without retaining obsolete transcripts", async (version) => {
-    const names = version === 1 ? [SNAPSHOTS] : [SNAPSHOTS, METADATA, SIDEBAR];
-    const database = await openDatabase(version, names);
-    const transaction = database.transaction(names, "readwrite");
     const record = { sessionKey, payload: "retained" };
-    for (const name of names) {
-      transaction.objectStore(name).put(record);
-    }
-    await transactionDone(transaction);
+    const database = await openDatabase(version, {
+      [SNAPSHOTS]: [record],
+      ...(version === 7 ? { [METADATA]: [record], [SIDEBAR]: [record] } : {}),
+    });
     database.close();
     const reader = new SessionSnapshotStore();
     await (version === 1 ? reader.delete(sessionKey) : reader.loadSavedAtIndex());
@@ -748,7 +726,7 @@ describe("persistent chat session snapshots", () => {
   });
 
   it("rebuilds a missing snapshot store after a non-fatal read failure", async () => {
-    const database = await openDatabase(8, [METADATA, SIDEBAR]);
+    const database = await openDatabase(8, { [METADATA]: [], [SIDEBAR]: [] });
     database.close();
     const store = new SessionSnapshotStore();
     expect(await store.read(sessionKey)).toBeNull();

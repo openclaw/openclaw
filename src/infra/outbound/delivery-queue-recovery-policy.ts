@@ -1,5 +1,10 @@
 import type { ReplyPayload } from "../../auto-reply/reply-payload.js";
-import { hasActiveDeliveryOwner, type QueuedDelivery } from "./delivery-queue-types.js";
+import { resolveDeliveryQueueAttemptCount } from "../delivery-queue-sqlite.types.js";
+import {
+  FINAL_TEXT_RECOVERY_MAX_ATTEMPTS,
+  hasActiveDeliveryOwner,
+  type QueuedDelivery,
+} from "./delivery-queue-types.js";
 
 const DEFAULT_MAX_RETRIES = 5;
 const TEXT_FINAL_FIELDS: Record<string, true> = {
@@ -29,17 +34,35 @@ export function isOrdinaryFinalText(
   );
 }
 
-export function canReplayAmbiguousFinalText(entry: QueuedDelivery): boolean {
-  return entry.retryAmbiguousFinalText === true && entry.ambiguousTransportError === true;
+export function canReplayAmbiguousFinalText(
+  entry: QueuedDelivery,
+  reconciliation?: { status: string } | null,
+): boolean {
+  return (
+    entry.retryAmbiguousFinalText === true &&
+    reconciliation?.status !== "not_sent" &&
+    (entry.ambiguousTransportError === true || entry.recoveryState === "send_attempt_started") &&
+    resolveDeliveryQueueAttemptCount(entry) <
+      Math.min(FINAL_TEXT_RECOVERY_MAX_ATTEMPTS, resolveMaxRetries(entry))
+  );
+}
+
+export type UnknownSendReplay = "blind" | "proven";
+
+export function resolveUnknownSendReplay(
+  entry: QueuedDelivery,
+  reconciliation?: { status: string } | null,
+): UnknownSendReplay | undefined {
+  if (reconciliation?.status === "not_sent" && entry.recoveryState === "send_attempt_started") {
+    return "proven";
+  }
+  return canReplayAmbiguousFinalText(entry, reconciliation) ? "blind" : undefined;
 }
 
 export function shouldInspectQueuedDelivery(entry: QueuedDelivery, now: number): boolean {
-  // The live producer may still be awaiting its committed enqueue reply. Taking
-  // an inspection claim would preempt it before we reload and skip its lease.
   return Boolean(entry.settlement) || !hasActiveDeliveryOwner(entry, now);
 }
 
-/** Resolves the platform attempt identity a recovered delivery must reconcile against. */
 export function recoveryPlatformAttemptId(entry: QueuedDelivery, claimedAttemptId?: string) {
   return claimedAttemptId !== undefined
     ? claimedAttemptId

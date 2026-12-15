@@ -32,8 +32,6 @@ const MAX_DM_MEMBER_FLAGS = 2048;
 export function createDirectRoomTracker(client: MatrixClient, opts: DirectRoomTrackerOptions = {}) {
   const log = opts.log ?? (() => {});
   let lastDmUpdateMs = 0;
-  // Once m.direct has seeded successfully, prefer the explicit cache over
-  // re-enabling the broad 2-person fallback after a later transient failure.
   let hasSeededDmCache = false;
   const joinedMembersCache = new Map<string, { members: string[]; ts: number }>();
   const directMemberFlagCache = new Map<string, { isDirect: boolean | null; ts: number }>();

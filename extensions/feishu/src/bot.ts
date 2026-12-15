@@ -1,4 +1,8 @@
 import {
+  createChannelCommandSource,
+  joinChannelCommandSources,
+  trimChannelCommandSource,
+  type ChannelCommandSource,
   formatAgentEnvelope,
   formatInboundMediaUnavailableText,
   recordChannelBotPairLoopAndCheckSuppression,
@@ -24,36 +28,29 @@ import {
 import { createChannelHistoryWindow, type HistoryEntry } from "openclaw/plugin-sdk/reply-history";
 import { resolveInboundLastRouteSessionKey } from "openclaw/plugin-sdk/routing";
 import {
+  resolveAllowlistProviderRuntimeGroupPolicy,
   resolveDefaultGroupPolicy,
-  resolveOpenProviderRuntimeGroupPolicy,
   warnMissingProviderGroupPolicyFallbackOnce,
 } from "openclaw/plugin-sdk/runtime-group-policy";
 import { resolvePinnedMainDmOwnerFromAllowlist } from "openclaw/plugin-sdk/security-runtime";
 import { resolveStorePath } from "openclaw/plugin-sdk/session-store-runtime";
 import { normalizeOptionalString, uniqueStrings } from "openclaw/plugin-sdk/string-coerce-runtime";
-import {
-  evaluateSupplementalContextVisibility,
-  normalizeAgentId,
-  resolveChannelContextVisibilityMode,
-} from "../runtime-api.js";
+import { normalizeAgentId, resolveChannelContextVisibilityMode } from "../runtime-api.js";
 import type { ClawdbotConfig, RuntimeEnv } from "../runtime-api.js";
 import { resolveFeishuRuntimeAccount } from "./accounts.js";
 import { buildFeishuAgentBody } from "./bot-agent-body.js";
 import {
   buildBroadcastSessionKey,
+  claimFeishuBroadcastAgentMessage,
   createFeishuBroadcastIngressSettlement,
   resolveBroadcastAgents,
 } from "./bot-broadcast.js";
-import {
-  normalizeFeishuCommandProbeBody,
-  parseFeishuMessageEvent,
-  resolveFeishuGroupSession,
-  resolveFeishuMediaList,
-} from "./bot-content.js";
-import { resolveGroupName } from "./bot-group-name.js";
+import { resolveFeishuGroupSession, resolveFeishuMediaList } from "./bot-content.js";
+import { resolveGroupMetadata } from "./bot-group-name.js";
 import { resolveFeishuBotName } from "./bot-name.js";
 import { resolveFeishuSenderName, type FeishuPermissionError } from "./bot-sender-name.js";
 import { prepareFeishuThreadRoot } from "./bot-thread-mentions.js";
+import { resolveFeishuInboundTopicContext } from "./bot-topic-context.js";
 import { createFeishuClient } from "./client.js";
 import { resolveConfiguredFeishuGroupSessionScope } from "./conversation-id.js";
 import {
@@ -67,6 +64,12 @@ import type { FeishuMessageEvent } from "./event-types.js";
 import type { FeishuIngressLifecycle } from "./feishu-ingress.js";
 import { isFeishuBroadcastMention, normalizeMentions } from "./mention.js";
 import {
+  normalizeFeishuCommandProbeBody,
+  normalizeFeishuCommandProbeSource,
+  parseFeishuMessageEvent,
+  projectFeishuCommandSource,
+} from "./message-content.js";
+import {
   hasExplicitFeishuGroupConfig,
   normalizeFeishuAllowEntry,
   resolveFeishuDmIngressAccess,
@@ -74,6 +77,7 @@ import {
   resolveFeishuGroupConversationIngressAccess,
   resolveFeishuGroupSenderActivationIngressAccess,
   resolveFeishuReplyPolicy,
+  shouldIncludeFetchedGroupContextMessage,
 } from "./policy.js";
 import { resolveFeishuReasoningPreviewEnabled } from "./reasoning-preview.js";
 import { shouldSendNoVisibleReplyFallback } from "./reply-delivery-result.js";
@@ -82,10 +86,8 @@ import { getFeishuRuntime } from "./runtime.js";
 import { getMessageFeishu, listFeishuThreadMessages, sendMessageFeishu } from "./send.js";
 import { getFeishuSyntheticDirectPreDispatchTarget } from "./synthetic-event-target.js";
 import { isFeishuGroupChatType, type FeishuMessageContext } from "./types.js";
-export { parseFeishuMessageEvent } from "./bot-content.js";
-export type { FeishuBotAddedEvent, FeishuMessageEvent } from "./event-types.js";
+export type { FeishuMessageEvent } from "./event-types.js";
 
-// App-scoped cooldown prevents repeated permission notifications.
 const permissionErrorNotifiedAt = new Map<string, number>();
 const PERMISSION_ERROR_COOLDOWN_MS = 5 * 60 * 1000;
 
@@ -95,44 +97,11 @@ function isFeishuTopicSessionScope(
   return scope === "group_topic" || scope === "group_topic_sender";
 }
 
-async function shouldIncludeFetchedGroupContextMessage(params: {
-  cfg: ClawdbotConfig;
-  accountId: string;
-  chatId: string;
-  isGroup: boolean;
-  allowFrom: Array<string | number>;
-  mode: "all" | "allowlist" | "allowlist_quote";
-  kind: "quote" | "thread" | "history";
-  senderId?: string;
-  senderType?: string;
-}): Promise<boolean> {
-  let senderAllowed =
-    !params.isGroup || params.allowFrom.length === 0 || params.senderType === "app";
-  const senderId = params.senderId?.trim();
-  if (!senderAllowed && senderId) {
-    const access = await resolveFeishuGroupSenderActivationIngressAccess({
-      cfg: params.cfg,
-      accountId: params.accountId,
-      chatId: params.chatId,
-      allowFrom: params.allowFrom,
-      senderOpenId: senderId,
-      senderUserId: senderId,
-      requireMention: false,
-      mentionedBot: true,
-    });
-    senderAllowed = access.senderAccess.decision === "allow";
-  }
-  return evaluateSupplementalContextVisibility({
-    mode: params.mode,
-    kind: params.kind,
-    senderAllowed,
-  }).include;
-}
-
 export async function handleFeishuMessage(params: {
   cfg: ClawdbotConfig;
   event: FeishuMessageEvent;
   preparedContent?: string;
+  preparedCommandSource?: ChannelCommandSource;
   botOpenId?: string;
   runtime?: RuntimeEnv;
   channelRuntime?: ReturnType<typeof getFeishuRuntime>["channel"];
@@ -146,6 +115,7 @@ export async function handleFeishuMessage(params: {
   const {
     event,
     preparedContent,
+    preparedCommandSource,
     botOpenId,
     runtime,
     channelRuntime,
@@ -156,7 +126,6 @@ export async function handleFeishuMessage(params: {
     turnAdoptionLifecycle,
   } = params;
 
-  // Resolve each turn from live config; DMs reauthorize after awaited work below.
   // SAFETY: config.current() returns the canonical host-validated ClawdbotConfig.
   let cfg = getFeishuRuntime().config.current() as ClawdbotConfig;
   let account = resolveFeishuRuntimeAccount({ cfg, accountId });
@@ -180,7 +149,7 @@ export async function handleFeishuMessage(params: {
     return;
   }
 
-  let ctx = parseFeishuMessageEvent(event, botOpenId, preparedContent);
+  let ctx = parseFeishuMessageEvent(event, botOpenId, preparedContent, preparedCommandSource);
   const isGroup = isFeishuGroupChatType(ctx.chatType);
   const isDirect = !isGroup;
   const directPreDispatchTarget = isDirect
@@ -204,9 +173,6 @@ export async function handleFeishuMessage(params: {
       log(`feishu[${account.accountId}]: dropping bot message ${ctx.messageId} (allowBots=false)`);
       return;
     }
-    // Feishu also offers a broad other-bot event scope, so delivery alone does not prove this
-    // bot was addressed. Re-read mismatched mentions with this app's token because open_ids are
-    // app-scoped (#40768); names are not stable recipient identities.
     if (isGroup && !ctx.mentionedBot) {
       let verifiedBotMention:
         | NonNullable<FeishuMessageEvent["message"]["mentions"]>[number]
@@ -252,13 +218,23 @@ export async function handleFeishuMessage(params: {
         );
         return;
       }
+      const verifiedPrefix = normalizeMentions(verifiedBotMention.key, [verifiedBotMention]);
+      const verifiedSource = trimChannelCommandSource(
+        joinChannelCommandSources(
+          [
+            createChannelCommandSource(verifiedPrefix, [{ start: 0, end: verifiedPrefix.length }]),
+            normalizeFeishuCommandProbeSource(
+              ctx.commandSource ?? createChannelCommandSource(ctx.content),
+            ),
+          ],
+          " ",
+        ),
+      );
       ctx = {
         ...ctx,
+        commandSource: verifiedSource,
         mentionedBot: true,
-        // Only this receiving bot's identity was verified with the local app.
-        content:
-          `${normalizeMentions(verifiedBotMention.key, [verifiedBotMention])} ${normalizeFeishuCommandProbeBody(ctx.content)}`.trim(),
-        // App-scoped IDs cannot safely identify additional recipients here.
+        content: verifiedSource.text,
         mentionTargets: undefined,
       };
     }
@@ -283,8 +259,6 @@ export async function handleFeishuMessage(params: {
     }
   }
 
-  // Resolve sender display name (best-effort) so the agent can attribute messages correctly.
-  // Optimization: skip if disabled to save API quota (Feishu free tier limit).
   let permissionErrorForAgent: FeishuPermissionError | undefined;
   if (feishuCfg.resolveSenderNames) {
     if (ctx.senderType === "bot") {
@@ -336,33 +310,10 @@ export async function handleFeishuMessage(params: {
   const groupSessionScope = isGroup
     ? resolveConfiguredFeishuGroupSessionScope({ groupConfig, feishuCfg })
     : null;
-  let effectiveThreadId = ctx.threadId;
-  if (
-    isGroup &&
-    ctx.chatType === "topic_group" &&
-    !effectiveThreadId &&
-    isFeishuTopicSessionScope(groupSessionScope ?? "group")
-  ) {
-    // Synthetic turns keep a local dedupe ID in messageId; their explicit reply target is
-    // the real Feishu message ID that topic hydration can send back to the provider.
-    const topicHydrationMessageId = ctx.replyTargetMessageId ?? ctx.messageId;
-    try {
-      const messageInfo = await getMessageFeishu({
-        cfg,
-        accountId: account.accountId,
-        messageId: topicHydrationMessageId,
-      });
-      const hydratedThreadId = messageInfo?.threadId?.trim();
-      if (hydratedThreadId) {
-        ctx = { ...ctx, threadId: hydratedThreadId };
-        effectiveThreadId = hydratedThreadId;
-      }
-    } catch (err) {
-      log(
-        `feishu[${account.accountId}]: failed to hydrate topic thread_id for message=${topicHydrationMessageId}: ${String(err)}`,
-      );
-    }
+  if (isGroup && isFeishuTopicSessionScope(groupSessionScope ?? "group")) {
+    ctx = await resolveFeishuInboundTopicContext({ cfg, account, ctx, log });
   }
+  const effectiveThreadId = ctx.threadId;
   const effectiveGroupSenderAllowFrom = isGroup
     ? (groupConfig?.allowFrom?.length ?? 0) > 0
       ? (groupConfig?.allowFrom ?? [])
@@ -390,25 +341,22 @@ export async function handleFeishuMessage(params: {
     ? uniqueStrings(rawBroadcastAgents.map(normalizeAgentId))
     : null;
 
-  // Parse message create_time early so every downstream consumer (pending
-  // history, inbound payload, etc.) uses the original authoring timestamp
-  // instead of the delivery/processing time.  Feishu uses a millisecond
-  // epoch string; fall back to Date.now() when absent or malformed.
   const messageCreateTimeMs =
     parseStrictNonNegativeInteger(event.message.create_time) ?? Date.now();
 
-  let requireMention = false; // DMs never require mention; groups may override below
+  let requireMention = false;
   if (isGroup) {
     if (groupConfig?.enabled === false) {
       log(`feishu[${account.accountId}]: group ${ctx.chatId} is disabled`);
       return;
     }
     const defaultGroupPolicy = resolveDefaultGroupPolicy(cfg);
-    const { groupPolicy, providerMissingFallbackApplied } = resolveOpenProviderRuntimeGroupPolicy({
-      providerConfigPresent: cfg.channels?.feishu !== undefined,
-      groupPolicy: feishuCfg?.groupPolicy,
-      defaultGroupPolicy,
-    });
+    const { groupPolicy, providerMissingFallbackApplied } =
+      resolveAllowlistProviderRuntimeGroupPolicy({
+        providerConfigPresent: cfg.channels?.feishu !== undefined,
+        groupPolicy: feishuCfg?.groupPolicy,
+        defaultGroupPolicy,
+      });
     warnMissingProviderGroupPolicyFallbackOnce({
       providerMissingFallbackApplied,
       providerKey: "feishu",
@@ -417,10 +365,6 @@ export async function handleFeishuMessage(params: {
     });
     const groupAllowFrom = feishuCfg?.groupAllowFrom ?? [];
 
-    // A group explicitly configured under `channels.feishu.groups.<chat_id>` is
-    // treated as admitted in allowlist mode even when `groupAllowFrom` is empty.
-    // Wildcard defaults still configure matching groups, but they are not an
-    // admission signal by themselves.
     const groupExplicitlyConfigured = hasExplicitFeishuGroupConfig({
       cfg: feishuCfg,
       groupId: ctx.chatId,
@@ -471,10 +415,6 @@ export async function handleFeishuMessage(params: {
     }
     if (groupSenderActivationIngress.ingress.admission !== "dispatch") {
       log(`feishu[${account.accountId}]: message in group ${ctx.chatId} did not mention bot`);
-      // Record to pending history for non-broadcast groups only. For broadcast groups,
-      // the mentioned handler's broadcast dispatch writes the turn directly into all
-      // agent sessions — buffering here would cause duplicate replay when this account
-      // later becomes active via the channel history window.
       if (!broadcastAgents && chatHistories && groupHistoryKey) {
         createChannelHistoryWindow({ historyMap: chatHistories }).record({
           historyKey: groupHistoryKey,
@@ -523,11 +463,21 @@ export async function handleFeishuMessage(params: {
       channel: "feishu",
       accountId: account.accountId,
     });
-    const commandProbeBody = normalizeFeishuCommandProbeBody(ctx.content);
+    const commandSource =
+      ctx.commandSource?.text === ctx.content
+        ? ctx.commandSource
+        : createChannelCommandSource(ctx.content);
+    const commandProbeBody = projectFeishuCommandSource(commandSource);
     const shouldComputeCommandAuthorized = core.channel.commands.shouldComputeCommandAuthorized(
       commandProbeBody,
       cfg,
     );
+    const chatTarget = `chat:${ctx.chatId}`;
+    const feishuTo = isGroup ? chatTarget : `user:${ctx.senderOpenId}`;
+    const feishuReplyTarget = ctx.chatId.startsWith("oc_") ? chatTarget : feishuTo;
+    const preDispatchTarget =
+      directPreDispatchTarget ??
+      (ctx.suppressReplyTarget || ctx.replyTargetMessageId ? feishuReplyTarget : chatTarget);
     const resolveDirectAuthorization = async (
       candidateCfg: ClawdbotConfig,
       mayPair: boolean,
@@ -576,7 +526,7 @@ export async function handleFeishuMessage(params: {
           sendPairingReply: async (text) => {
             await sendMessageFeishu({
               cfg: authorization.cfg,
-              to: directPreDispatchTarget ?? `chat:${ctx.chatId}`,
+              to: preDispatchTarget,
               text,
               accountId: account.accountId,
             });
@@ -619,23 +569,22 @@ export async function handleFeishuMessage(params: {
       }
     }
 
-    // In group chats, the session is scoped to the group, but the *speaker* is the sender.
-    // Using a group-scoped From causes the agent to treat different users as the same person.
     const feishuFrom = `feishu:${ctx.senderOpenId}`;
-    const feishuTo = isGroup ? `chat:${ctx.chatId}` : `user:${ctx.senderOpenId}`;
-    // Reply in the inbound conversation while keeping DM routing/session identity sender-scoped.
-    // Synthetic menu and card-action events do not always carry a real Feishu chat ID.
-    const feishuReplyTarget = ctx.chatId.startsWith("oc_") ? `chat:${ctx.chatId}` : feishuTo;
     const peerId = isGroup ? (groupSession?.peerId ?? ctx.chatId) : ctx.senderOpenId;
     const parentPeer = isGroup ? (groupSession?.parentPeer ?? null) : null;
     const directThreadReply = !isGroup && Boolean(ctx.threadId?.trim());
     const defaultReplyTargetMessageId =
       ctx.replyTargetMessageId ?? (ctx.suppressReplyTarget ? undefined : ctx.messageId);
-    const directThreadRootId = directThreadReply ? ctx.rootId?.trim() || undefined : undefined;
-    const directThreadReplyTargetMessageId = directThreadReply
-      ? (directThreadRootId ?? defaultReplyTargetMessageId)
-      : undefined;
     const replyInThread = isGroup ? (groupSession?.replyInThread ?? false) : directThreadReply;
+    const configReplyInThread =
+      isGroup &&
+      (groupConfig?.replyInThread ?? feishuCfg?.replyInThread ?? "disabled") === "enabled";
+    const topicReplyTargetMessageId = ctx.rootId ?? defaultReplyTargetMessageId;
+    const replyTargetMessageId = directThreadReply
+      ? ctx.rootId?.trim() || defaultReplyTargetMessageId
+      : isTopicSession || configReplyInThread
+        ? topicReplyTargetMessageId
+        : defaultReplyTargetMessageId;
     const feishuAcpConversationSupported = !isGroup || isTopicSession;
 
     let route = core.channel.routing.resolveAgentRoute({
@@ -649,8 +598,6 @@ export async function handleFeishuMessage(params: {
       parentPeer,
     });
 
-    // Refresh a binding written after this request snapshot, or create the DM's
-    // dynamic agent when the current account policy enables it.
     if (!isGroup && route.matchedBy === "default") {
       const runtimeLocal = getFeishuRuntime();
       const result = await maybeCreateDynamicAgent({
@@ -715,9 +662,6 @@ export async function handleFeishuMessage(params: {
       configuredBinding = configuredRoute.bindingResolution;
       route = configuredRoute.route;
 
-      // Bound Feishu conversations intentionally require an exact live conversation-id match.
-      // Sender-scoped topic sessions therefore bind on `chat:topic:root:sender:user`, while
-      // configured ACP bindings may still inherit the shared `chat:topic:root` topic session.
       const runtimeRoute = await resolveRuntimeConversationBindingRouteAsync({
         route,
         conversation: {
@@ -739,14 +683,9 @@ export async function handleFeishuMessage(params: {
         bindingResolution: configuredBinding,
       });
       if (!ensured.ok) {
-        const replyTargetMessageId = directThreadReply
-          ? directThreadReplyTargetMessageId
-          : isTopicSession
-            ? (ctx.rootId ?? ctx.messageId)
-            : ctx.messageId;
         await sendMessageFeishu({
           cfg: effectiveCfg,
-          to: directPreDispatchTarget ?? `chat:${ctx.chatId}`,
+          to: preDispatchTarget,
           text: `⚠️ Failed to initialize the configured ACP session for this Feishu conversation: ${ensured.error}`,
           replyToMessageId: replyTargetMessageId,
           replyInThread,
@@ -791,9 +730,6 @@ export async function handleFeishuMessage(params: {
             notice: `[feishu ${unavailableMediaCount > 1 ? `${unavailableMediaCount} attachments` : "attachment"} unavailable]`,
           })
         : ctx.content;
-    // Fetch quoted/replied message content before the empty-message guard
-    // so a reply with only @bot (no text, no media) is not dropped when
-    // the quoted message carries meaningful content.
     let quotedContent: string | undefined;
     if (ctx.parentId) {
       try {
@@ -825,7 +761,6 @@ export async function handleFeishuMessage(params: {
       }
     }
 
-    // Providers reject empty turns; a reply-only @bot still carries quoted context.
     if (!mediaFailureContent.trim() && mediaList.length === 0 && !quotedContent?.trim()) {
       log(
         `feishu[${account.accountId}]: skipping empty message (no text, no media, no quoted) from ${ctx.senderOpenId}`,
@@ -841,15 +776,19 @@ export async function handleFeishuMessage(params: {
           (media.kind === "audio" || media.contentType?.startsWith("audio/")),
       );
       if (audioMedia.length > 0) {
-        // Audio content is the server transcript. Use it for the shared marker path,
-        // but only after the media check so failed downloads retain their notice.
         if (ctx.content.trim()) {
           audioTranscript = ctx.content;
         } else {
           try {
             const { transcribeFirstAudio } = await import("openclaw/plugin-sdk/media-runtime");
             audioTranscript = await transcribeFirstAudio({
-              ctx: { media: audioMedia, ChatType: isGroup ? "group" : "direct" },
+              ctx: {
+                media: audioMedia,
+                Provider: "feishu",
+                Surface: "feishu",
+                ChatType: isGroup ? "group" : "direct",
+                SessionKey: route.sessionKey,
+              },
               cfg: effectiveCfg,
             });
           } catch (err) {
@@ -939,7 +878,6 @@ export async function handleFeishuMessage(params: {
     });
     const envelopeFrom = isGroup ? `${ctx.chatId}:${ctx.senderOpenId}` : ctx.senderOpenId;
     if (permissionErrorForAgent) {
-      // Keep the notice in a single dispatch to avoid duplicate replies (#27372).
       log(`feishu[${account.accountId}]: appending permission error notice to message body`);
     }
 
@@ -953,6 +891,13 @@ export async function handleFeishuMessage(params: {
 
     let combinedBody = body;
     const historyKey = groupHistoryKey;
+    const capturedHistory =
+      isGroup && historyKey && chatHistories
+        ? createChannelHistoryWindow({ historyMap: chatHistories }).capture({
+            historyKey,
+            limit: historyLimit,
+          })
+        : [];
 
     if (isGroup && historyKey && chatHistories) {
       const channelHistory = createChannelHistoryWindow({ historyMap: chatHistories });
@@ -963,7 +908,6 @@ export async function handleFeishuMessage(params: {
         formatEntry: (entry) =>
           formatAgentEnvelope({
             channel: "Feishu",
-            // Preserve speaker identity in group history as well.
             from: `${ctx.chatId}:${entry.sender}`,
             timestamp: entry.timestamp,
             body: entry.body,
@@ -988,13 +932,13 @@ export async function handleFeishuMessage(params: {
         threadLabel?: string;
       }
     >();
-    let groupNamePromise: Promise<string | undefined> | undefined;
+    let groupMetadataPromise: Promise<{ name?: string }> | undefined;
     const resolveGroupNameForLabel = (): Promise<string | undefined> => {
       if (!isGroup) {
         return Promise.resolve(undefined);
       }
-      groupNamePromise ??= resolveGroupName({ account, chatId: ctx.chatId, log });
-      return groupNamePromise;
+      groupMetadataPromise ??= resolveGroupMetadata({ account, chatId: ctx.chatId, log });
+      return groupMetadataPromise.then((group) => group.name);
     };
 
     const resolveThreadContextForAgent = async (
@@ -1136,7 +1080,6 @@ export async function handleFeishuMessage(params: {
         messageId: ctx.messageId,
         inboundEventKind: "user_request" as const,
       };
-      // Broadcast fan-out has one final session per agent; each context needs its own bound result.
       const boundChannelIngress = isGroup
         ? await resolveFeishuGroupSenderActivationIngressAccess({
             cfg: effectiveCfg,
@@ -1148,6 +1091,7 @@ export async function handleFeishuMessage(params: {
             requireMention,
             mentionedBot: ctx.mentionedBot,
             contextBinding,
+            parentId: parentPeer?.id,
             threadId: ctx.rootId && isTopicSession ? ctx.rootId : undefined,
           })
         : await resolveFeishuDmIngressAccess({
@@ -1158,7 +1102,7 @@ export async function handleFeishuMessage(params: {
             readAllowFromStore: pairing.readAllowFromStore,
             senderOpenId: ctx.senderOpenId,
             senderUserId,
-            conversationId: ctx.senderOpenId,
+            conversationId: ctx.chatId,
             mayPair: false,
             contextBinding,
           });
@@ -1205,12 +1149,28 @@ export async function handleFeishuMessage(params: {
           replyToId: ctx.parentId,
           messageThreadId: ctx.rootId && isTopicSession ? ctx.rootId : undefined,
         },
+        command: {
+          kind: core.channel.commands.isControlCommandMessage(
+            effectiveCommandProbeBody,
+            effectiveCfg,
+          )
+            ? "text-slash"
+            : "normal",
+          body: effectiveCommandProbeBody,
+          authorized: commandAuthorized === true,
+        },
         message: {
           body: combinedBody,
           bodyForAgent: messageBody,
           inboundHistory,
           rawBody: commandFacingContent,
           commandBody: effectiveCommandProbeBody,
+        },
+        channelContext: {
+          chat: {
+            commandSource: audioTranscript === undefined ? commandSource : undefined,
+            commandInvocationText: normalizeFeishuCommandProbeBody(commandFacingContent),
+          },
         },
         sessionTranscript: { historyLimit: isGroup ? historyLimit : 0 },
         access: {
@@ -1231,23 +1191,6 @@ export async function handleFeishuMessage(params: {
       });
     };
 
-    // - Topic-mode groups (group_topic / group_topic_sender): reply to the topic
-    //   root so the bot stays in the same thread.
-    // - Groups with explicit replyInThread config: reply to the root so the bot
-    //   stays in the thread the user expects.
-    // - Normal groups (auto-detected threadReply from root_id): reply to the
-    //   triggering message itself. Using rootId here would silently push the
-    //   reply into a topic thread invisible in the main chat view (#32980).
-    const configReplyInThread =
-      isGroup &&
-      (groupConfig?.replyInThread ?? feishuCfg?.replyInThread ?? "disabled") === "enabled";
-    const topicReplyTargetMessageId = ctx.rootId ?? defaultReplyTargetMessageId;
-    const replyTargetMessageId = directThreadReply
-      ? directThreadReplyTargetMessageId
-      : isTopicSession || configReplyInThread
-        ? topicReplyTargetMessageId
-        : defaultReplyTargetMessageId;
-    // Inline directives still permit ordinary chat; only control messages stop here.
     if (
       isGroup &&
       commandAuthorized === false &&
@@ -1326,6 +1269,7 @@ export async function handleFeishuMessage(params: {
         runtime: runtime as RuntimeEnv,
         chatId: ctx.chatId,
         sendTarget: feishuReplyTarget,
+        sourceTarget: feishuTo,
         replyToMessageId: replyTargetMessageId,
         typingTargetMessageId,
         skipReplyToInMessages: !isGroup && !directThreadReply,
@@ -1360,11 +1304,6 @@ export async function handleFeishuMessage(params: {
       });
 
     if (broadcastAgents) {
-      // Cross-account dedup: in multi-account setups, Feishu delivers the same
-      // event to every bot account in the group. Only one account should handle
-      // broadcast dispatch to avoid duplicate agent sessions and race conditions.
-      // Hold the shared claim until the complete fan-out adopts. Failed fan-out
-      // releases it so a transport retry can dispatch the broadcast again.
       const broadcastDedupeKey = messageDedupeKey ?? ctx.messageId;
       const broadcastClaim = await claimUnprocessedFeishuMessage({
         messageId: broadcastDedupeKey,
@@ -1388,6 +1327,7 @@ export async function handleFeishuMessage(params: {
         onAdopted: () => {
           if (isGroup && historyKey && chatHistories) {
             createChannelHistoryWindow({ historyMap: chatHistories }).clear({
+              capturedEntries: capturedHistory,
               historyKey,
               limit: historyLimit,
             });
@@ -1421,34 +1361,27 @@ export async function handleFeishuMessage(params: {
           return;
         }
 
-        let agentClaim: Awaited<ReturnType<typeof claimUnprocessedFeishuMessage>> | undefined;
-        for (let attempt = 0; attempt < 2; attempt += 1) {
-          agentClaim = await claimUnprocessedFeishuMessage({
-            messageId: broadcastDedupeKey,
-            namespace: `broadcast:${agentId}`,
-            log,
-          });
-          if (agentClaim.kind === "duplicate") {
-            return;
-          }
-          if (agentClaim.kind !== "inflight") {
-            break;
-          }
-          broadcastSettlement.onLanePending();
-          try {
-            await agentClaim.pending;
-            return;
-          } catch (err) {
-            if (attempt === 1) {
-              throw err;
-            }
-          }
+        const agentClaim = await claimFeishuBroadcastAgentMessage({
+          messageId: broadcastDedupeKey,
+          agentId,
+          log,
+          onPending: broadcastSettlement.onLanePending,
+        });
+        if (!agentClaim) {
+          return;
         }
         const lane = broadcastSettlement.createLane(
-          agentClaim?.kind === "claimed" ? agentClaim.handle : undefined,
+          agentClaim.kind === "claimed" ? agentClaim.handle : undefined,
         );
 
         try {
+          if (
+            agentId !== activeAgentId &&
+            core.channel.commands.isControlCommandMessage(effectiveCommandProbeBody, effectiveCfg)
+          ) {
+            await lane.lifecycle.onAdopted();
+            return;
+          }
           const agentSessionKey = buildBroadcastSessionKey(
             route.sessionKey,
             route.agentId,
@@ -1492,10 +1425,9 @@ export async function handleFeishuMessage(params: {
                 })
               : undefined;
           if (!dispatcher) {
-            // Observer agent: no-op dispatcher (session entry + inference, no Feishu reply).
-            // Strip CommandAuthorized so slash commands (e.g. /reset) don't silently
-            // mutate observer sessions — only the active agent should execute commands.
-            delete (agentCtx as Record<string, unknown>).CommandAuthorized;
+            agentCtx.CommandAuthorized = false;
+            delete agentCtx.CommandTurn;
+            delete agentCtx.CommandSource;
           }
           const turnResult = await runAgentTurn(agentCtx, () => ({
             cfg,
@@ -1624,6 +1556,7 @@ export async function handleFeishuMessage(params: {
           isGroup,
           historyKey,
           historyMap: chatHistories,
+          capturedEntries: capturedHistory,
           limit: historyLimit,
         },
         dispatcherOptions,
@@ -1650,4 +1583,3 @@ export async function handleFeishuMessage(params: {
     error(`feishu[${account.accountId}]: failed to dispatch message: ${String(err)}`);
   }
 }
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

@@ -1,4 +1,4 @@
-/** Builds /status replies using the command's authorized channel context. */
+import { NO_MODEL_CONFIGURED_MESSAGE } from "../../agents/model-selection-config.js";
 import { logVerbose } from "../../globals.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { logError } from "../../logger.js";
@@ -11,15 +11,15 @@ import { requireCommandFlagEnabled } from "./command-gates.js";
 import type { CommandContext } from "./commands-types.js";
 export { buildStatusText } from "../../status/status-text.js";
 
-type BuildStatusReplyParams = Omit<BuildStatusTextParams, "statusChannel"> & {
+type BuildStatusReplyParams = Omit<BuildStatusTextParams, "statusChannel" | "model"> & {
   command: CommandContext;
+  model: string | undefined;
 };
 
 function markStatusReply(payload: ReplyPayload): ReplyPayload {
   return setReplyPayloadMetadata(payload, { contextFreeCommand: true });
 }
 
-/** Builds a status reply or suppresses unauthorized status requests. */
 export async function buildStatusReply(
   params: BuildStatusReplyParams,
 ): Promise<ReplyPayload | undefined> {
@@ -29,18 +29,21 @@ export async function buildStatusReply(
     return undefined;
   }
 
+  const { model } = params;
+  if (!model) {
+    return markStatusReply({
+      text: `🦞 Status\nModel: not configured\n\n${NO_MODEL_CONFIGURED_MESSAGE}`,
+    });
+  }
   try {
     const { text, presentation } = await buildStatusReplyParts({
       ...params,
+      model,
       statusChannel: command.channel,
       statusAccountId: command.accountId,
     });
-    // The text body is the authored plain rendering of the same facts; channels
-    // with native table support render the presentation instead.
     return markStatusReply({ text, presentation, presentationTextMode: "fallback" });
   } catch (error) {
-    // Diagnostics stay in logs only; the channel reply is a fixed generic
-    // message so internal module paths or runtime details never reach users.
     logError(`/status render failed: ${formatErrorMessage(error)}`);
     return markStatusReply({ text: "⚠️ Status: error rendering response" });
   }
@@ -73,7 +76,6 @@ export async function buildStatusPluginsReply(
     });
     return markStatusReply({ text: formatDetailedPluginHealth(snapshot) });
   } catch (error) {
-    // Match the /status fallback: fixed generic reply, diagnostics in logs only.
     logError(`/status plugins render failed: ${formatErrorMessage(error)}`);
     return markStatusReply({ text: "⚠️ Plugins: health unavailable" });
   }

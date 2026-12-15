@@ -1,11 +1,14 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { CacheRetention } from "../types.js";
-import { splitSystemPromptCacheBoundary } from "../utils/system-prompt-cache-boundary.js";
+import {
+  splitSystemPromptCacheBoundaryForWire,
+  splitSystemPromptRelocatableBoundary,
+  stripSystemPromptRelocatableBoundary,
+  SYSTEM_PROMPT_RELOCATABLE_BOUNDARY,
+} from "../utils/system-prompt-cache-boundary.js";
 import type { resolveAnthropicEphemeralCacheControl } from "./anthropic-payload-policy.js";
 import type { ResolvedOpenAICompletionsCompat } from "./openai-completions-compat.js";
 
-// Payload identity lasts only for one request. Wrappers must not reinterpret a
-// builder's already-shaped boundary or its transient-message exclusions.
 const shapedPayloads = new WeakSet<object>();
 
 type CacheControl = NonNullable<ReturnType<typeof resolveAnthropicEphemeralCacheControl>>;
@@ -31,7 +34,32 @@ export function resolveCompletionsCacheControl(
   };
 }
 
-/** Shared Chat Completions policy; repeated wrapper application preserves existing checkpoints. */
+/**
+ * The lifetime the payload's Anthropic cache markers request: `ttl: "1h"` when every marker asks
+ * for it, else the 5-minute ephemeral default, which then bounds the cached tail. Undefined when
+ * the payload carries no marker, or when the route's marker is system-only (OpenRouter Gemini
+ * caches for the provider's own window, not an Anthropic tier).
+ */
+export function readCompletionsCacheWriteTtl(
+  payload: Record<string, unknown>,
+  compat: Pick<ResolvedOpenAICompletionsCompat, "cacheControlSystemOnly">,
+): "5m" | "1h" | undefined {
+  if (compat.cacheControlSystemOnly) {
+    return undefined;
+  }
+  const tools = Array.isArray(payload.tools) ? payload.tools.filter(isRecord) : [];
+  const blocks = (Array.isArray(payload.messages) ? payload.messages : [])
+    .filter(isRecord)
+    .flatMap((message) => (Array.isArray(message.content) ? message.content.filter(isRecord) : []));
+  const ttls = new Set(
+    [...tools, ...blocks]
+      .map((record) => record.cache_control)
+      .filter((marker) => isRecord(marker) && marker.type === "ephemeral")
+      .map((marker) => (isRecord(marker) && marker.ttl === "1h" ? "1h" : "5m")),
+  );
+  return ttls.has("5m") ? "5m" : ttls.has("1h") ? "1h" : undefined;
+}
+
 export function applyCompletionsAnthropicCacheControl(
   payload: Record<string, unknown>,
   cacheControl: CacheControl | null = { type: "ephemeral" },
@@ -39,6 +67,7 @@ export function applyCompletionsAnthropicCacheControl(
   markTools = true,
   markMessages = true,
   systemOnly = false,
+  sharedSystemCheckpoint = false,
 ): void {
   if (shapedPayloads.has(payload)) {
     return;
@@ -61,7 +90,6 @@ export function applyCompletionsAnthropicCacheControl(
   const blocks = messages
     .filter(isRecord)
     .flatMap((message) => (Array.isArray(message.content) ? message.content.filter(isRecord) : []));
-  // This policy owns at most three breakpoints: tools, stable system, history.
   for (const block of blocks) {
     delete block.cache_control;
   }
@@ -86,7 +114,7 @@ export function applyCompletionsAnthropicCacheControl(
       ) {
         continue;
       }
-      const split = splitBoundary ? splitSystemPromptCacheBoundary(block.text) : undefined;
+      const split = splitBoundary ? splitSystemPromptCacheBoundaryForWire(block.text) : undefined;
       if (split) {
         content.splice(
           i,
@@ -108,10 +136,8 @@ export function applyCompletionsAnthropicCacheControl(
   };
 
   if (!systemOnly && markTools && lastToolIndex >= 0) {
-    // Request-specific markers must not mutate a reusable provider descriptor.
     tools[lastToolIndex] = { ...tools[lastToolIndex], cache_control: cacheControl };
   }
-  // String-only endpoints cannot carry block markers; wrappers retain this decision.
   if (!markMessages) {
     return;
   }
@@ -120,9 +146,44 @@ export function applyCompletionsAnthropicCacheControl(
   );
   if (isRecord(system)) {
     markText(system, true);
+    if (sharedSystemCheckpoint && Array.isArray(system.content)) {
+      const openingTurn = !messages.some(
+        (message) => isRecord(message) && message.role === "assistant",
+      );
+      for (let i = 0; i < system.content.length; i++) {
+        const block: unknown = system.content[i];
+        if (!isRecord(block) || block.type !== "text" || typeof block.text !== "string") {
+          continue;
+        }
+        const raw = block.text;
+        const wireText = stripSystemPromptRelocatableBoundary(raw);
+        const seam = splitSystemPromptRelocatableBoundary(raw);
+        const start = raw.indexOf(SYSTEM_PROMPT_RELOCATABLE_BOUNDARY);
+        if (!seam?.relocatable || start < 0) {
+          block.text = wireText;
+          continue;
+        }
+        const sharedText = raw.slice(0, start);
+        const runtimeText = wireText.slice(sharedText.length);
+        // Every turn keeps the same block layout: a cached prefix spans block boundaries, so
+        // merging the blocks on later turns would miss the opening turn's whole history write.
+        // Only the opening turn spends a marker on the shared block.
+        system.content.splice(
+          i,
+          1,
+          ...(sharedText
+            ? [
+                openingTurn
+                  ? { type: "text", text: sharedText, cache_control: cacheControl }
+                  : { type: "text", text: sharedText },
+              ]
+            : []),
+          ...(runtimeText ? [{ type: "text", text: runtimeText }] : []),
+        );
+        break;
+      }
+    }
   }
-  // OpenRouter Gemini uses only the last breakpoint. Keep it before the dynamic
-  // system suffix rather than superseding it with a tool/history checkpoint.
   if (systemOnly) {
     return;
   }

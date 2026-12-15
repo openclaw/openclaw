@@ -1,6 +1,25 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { isLikelySensitiveModelProviderHeaderName } from "../secrets/model-provider-header-policy.js";
 import { parseModelCatalogJson } from "./model-catalog-json.js";
+import { captureModelsJsonSource } from "./models-config-state.js";
+import type { PreparedModelRuntimeInput } from "./prepared-model-runtime.types.js";
+
+/** Captures local inventory first, preserving the catalog owner's serialized reads. */
+export async function capturePreparedModelsJsonSource(
+  input: Pick<PreparedModelRuntimeInput, "agentDir" | "fallbackAgentDir">,
+): Promise<Readonly<{ contents: string | null; sanitizedFallback: boolean }>> {
+  const local = await captureModelsJsonSource(input.agentDir);
+  if (local.contents !== null || !input.fallbackAgentDir) {
+    return { contents: local.contents, sanitizedFallback: false };
+  }
+  const inherited = await captureModelsJsonSource(input.fallbackAgentDir);
+  return inherited.contents === null
+    ? { contents: null, sanitizedFallback: false }
+    : {
+        contents: sanitizeInheritedModelsJsonContents(inherited.contents),
+        sanitizedFallback: true,
+      };
+}
 
 type SanitizedValue = { changed: boolean; value: unknown };
 

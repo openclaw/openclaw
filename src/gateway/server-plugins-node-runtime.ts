@@ -1,7 +1,6 @@
 import { NODE_DUPLEX_INVOKE_IDLE_TIMEOUT_MS } from "../infra/node-commands.js";
 import { createNodeDuplexEndpoint } from "../infra/node-duplex-framing.js";
 import { getPluginInstance } from "../plugins/plugin-instance-scope.js";
-import { capturePluginLifecycleAuthority } from "../plugins/registry-lifecycle.js";
 import { getPluginRuntimeGatewayRequestScope } from "../plugins/runtime/gateway-request-scope.js";
 import type { PluginRuntime } from "../plugins/runtime/types.js";
 import { assertionSucceeds } from "../shared/assertion.js";
@@ -18,7 +17,6 @@ export function hasInProcessGatewayContext(
   return Boolean(getInProcessGatewayRequestContext(resolveGatewayContext));
 }
 
-/** Opens one lifecycle-fenced binary channel through the canonical node invocation owner. */
 export async function openGatewayNodeDuplex(options: {
   params: Parameters<PluginRuntime["nodes"]["openDuplex"]>[0];
   invokeNode: (
@@ -50,9 +48,6 @@ export async function openGatewayNodeDuplex(options: {
       `Node command "${params.command}" must be registered exactly once by plugin "${scope.pluginId}" and declare duplex: true or "optional".`,
     );
   }
-  const isPluginCurrent = capturePluginLifecycleAuthority(registry, record, {
-    scopedRuntime: true,
-  });
   const callerIdentity = scope.client?.internal?.agentRuntimeIdentity;
   const context = getInProcessGatewayRequestContext(resolveGatewayContext);
   if (!context?.nodeRegistry) {
@@ -69,17 +64,17 @@ export async function openGatewayNodeDuplex(options: {
     ),
     assertCurrent() {
       if (
-        isPluginCurrent?.() !== true ||
         (resolveGatewayContext && resolveGatewayContext() !== context) ||
         (callerIdentity && context.validateAgentRuntimeApprovalAuthority?.(callerIdentity) !== true)
       ) {
-        throw new Error("Plugin Gateway runtime authority is no longer current.");
+        throw new Error(
+          "Plugin Gateway runtime or delegated run ended. Open a new node duplex channel.",
+        );
       }
     },
   });
 }
 
-/** Shared framing for an already-admitted caller or service; never establishes authority. */
 export async function openOwnedGatewayNodeDuplex(options: {
   params: Parameters<PluginRuntime["nodes"]["openDuplex"]>[0];
   invokeNode: Parameters<typeof openGatewayNodeDuplex>[0]["invokeNode"];
@@ -97,6 +92,7 @@ export async function openOwnedGatewayNodeDuplex(options: {
     try {
       signal.throwIfAborted();
       options.assertCurrent();
+      params.assertCurrent?.();
     } catch (error) {
       controller.abort(error);
       throw error;
@@ -117,7 +113,6 @@ export async function openOwnedGatewayNodeDuplex(options: {
         context.nodeRegistry.sendInvokeInput(invokeId, frame);
       } catch (error) {
         if (error instanceof NodeInvokeNotPendingError) {
-          // Settlement can remove input before its typed rejection reaches this channel.
           await invocation;
         }
         throw error;
@@ -174,7 +169,6 @@ export async function openOwnedGatewayNodeDuplex(options: {
       try {
         await endpoint.send(message);
       } catch (error) {
-        // Invocation rejection can close framing before the caller resumes setup.
         assertRuntimeCurrent();
         throw error;
       }

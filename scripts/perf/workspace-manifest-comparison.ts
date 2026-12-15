@@ -1,15 +1,3 @@
-/**
- * Reconciliation preparation on synthetic 10k–50k-entry workspace inventories.
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/workspace-manifest-comparison.ts \
- *   <owner-module.ts> [entries=10000] [iterations=50] [timing|allocation] [reconcile|overlay]
- * Use workspace-manifest-overlay.ts for the overlay workload. Each iteration
- * overlays one changed incoming file onto a prepared inventory of the same size.
- * Run baseline/candidate in alternating fresh processes, at least five pairs.
- * Timing is untraced; allocation uses 32 KiB sampling including collected objects.
- * Fixture creation, warmup and forced GC are outside the measured interval.
- * Reports process CPU (not wall latency), allocation/work, GC context and host load.
- * Endpoint memory precedes a final forced GC; retained memory follows it outside timing.
- */
 import assert from "node:assert/strict";
 import { Session } from "node:inspector/promises";
 import os from "node:os";
@@ -20,6 +8,7 @@ import { pathToFileURL } from "node:url";
 import type { prepareWorkspaceReconciliation } from "../../src/gateway/worker-environments/workspace-manifest-comparison.js";
 import type { applyWorkspaceSourceOverlay } from "../../src/gateway/worker-environments/workspace-manifest-overlay.js";
 import type { WorkerWorkspaceManifest } from "../../src/gateway/worker-environments/workspace-manifest.js";
+import { startCollectedHeapSampling } from "../lib/heap-sampling.ts";
 
 const modulePath = path.resolve(process.argv[2]!);
 const count = Number(process.argv[3] ?? 10_000);
@@ -92,12 +81,7 @@ const observer = new PerformanceObserver((list) => {
 observer.observe({ entryTypes: ["gc"] });
 const inspector = new Session();
 if (mode === "allocation") {
-  inspector.connect();
-  await inspector.post("HeapProfiler.startSampling", {
-    samplingInterval: 32_768,
-    includeObjectsCollectedByMajorGC: true,
-    includeObjectsCollectedByMinorGC: true,
-  });
+  await startCollectedHeapSampling(inspector, 32_768);
 }
 const hostLoad = os.loadavg();
 const startCpu = process.cpuUsage();
@@ -121,9 +105,8 @@ const memory = process.memoryUsage();
 global.gc();
 const retainedMemory = process.memoryUsage();
 assert.ok(result);
-if ("changed" in result) {
-  assert.deepEqual([...result.changed], [entries[1]!.path]);
-  assert.equal(result.preflight.changedPaths.length, 1);
+if ("preflight" in result) {
+  assert.deepEqual(result.preflight.changedPaths, [entries[1]!.path]);
 } else {
   assert.equal(result.entries.length, entries.filter((_, index) => index % 20 !== 0).length);
   assert.deepEqual(

@@ -1,19 +1,19 @@
 import type { ResolvedCliBackend } from "../cli-backends.js";
-import { prepareConversationCapabilityProfile } from "../conversation-capability-profile.js";
+import { hashCliSessionText } from "../cli-session.js";
+import {
+  prepareConversationCapabilityProfile,
+  type ResolvedConversationCapabilityProfile,
+} from "../conversation-capability-profile.js";
+import { isConversationToolAllowed } from "../conversation-tool-policy-pipeline.js";
 import { applyEmbeddedAttemptToolsAllow } from "../embedded-agent-runner/run/attempt-tool-construction-plan.js";
 import { resolveExecConfigState } from "../exec-defaults.js";
+import { resolveSandboxRuntimeStatusAsync } from "../sandbox/runtime-status.js";
 import { resolveEffectiveToolFsWorkspaceOnly } from "../tool-fs-policy.js";
 import { expandToolGroups, normalizeToolPolicyName } from "../tool-policy.js";
+import { resolveToolSearchConfig } from "../tool-search-config.js";
+import { resolveCliNativeWebSearchEnabled } from "./bundle-mcp.js";
 import type { RunCliAgentParams } from "./types.js";
 
-/**
- * Translate the caller's runtime tool cap into the CLI run's exact tool availability.
- * Native CLI tools cannot enforce workspace, channel, or inherited completion caps, so those
- * runs expose their whole surface through the mediated MCP policy projection. Bundled
- * local Claude agent turns use that same mediated surface even without a cap, so a
- * completion does not replace the native tool prefix of a running session. Operator-selected
- * backend tools stay on both turn kinds for the same reason.
- */
 export async function resolveCliRuntimeToolPolicy(input: {
   params: RunCliAgentParams;
   policySessionKey: string | undefined;
@@ -54,8 +54,6 @@ export async function resolveCliRuntimeToolPolicy(input: {
         toolsAllow: undefined,
         cliToolAvailability: {
           native: [],
-          // Preserve the prior normalized fallback for modes without a catalog;
-          // catalog-backed paths replace it with exact names below.
           openClaw: fallbackOpenClawTools,
         },
       };
@@ -66,8 +64,6 @@ export async function resolveCliRuntimeToolPolicy(input: {
     !input.isSideQuestion &&
     input.canEnforceExactToolAvailability
   ) {
-    // Selectable backends need the exact empty cap as well as the generic flag;
-    // otherwise their native tools remain selectable and the run must fail closed.
     runtimeToolsAllowPolicy = undefined;
     params = {
       ...params,
@@ -76,8 +72,6 @@ export async function resolveCliRuntimeToolPolicy(input: {
     };
   }
   const requesterSessionKey = params.sessionKey ?? input.policySessionKey;
-  // Completion turns already require mediation. Ordinary resumes must derive the
-  // same restriction from the admitted child's policy, without guessing its sender.
   const requesterPolicy =
     params.disableTools === true || params.trustedInternalHandoff
       ? undefined
@@ -97,11 +91,42 @@ export async function resolveCliRuntimeToolPolicy(input: {
         ).policy;
   const senderRestricted = requesterPolicy?.inheritedToolPolicySource === "sender";
   const delegatedExecution = Boolean(requesterPolicy?.delegatedToolPolicy);
-  // Internal controls and backend-enforced tool-free questions have no file authority.
   const workspaceOnly =
-    params.controlOperation === undefined &&
+    (params.controlOperation === undefined || !input.skipsTurnPreparation) &&
     !(input.isSideQuestion && input.sideQuestionToolMode === "disabled") &&
     resolveEffectiveToolFsWorkspaceOnly({ cfg: params.config, agentId: input.policyAgentId });
+  const exec = resolveExecConfigState({
+    cfg: params.config,
+    sessionEntry: params.sessionEntry,
+    execOverrides: params.execOverrides,
+    agentId: input.policyAgentId,
+    sessionKey: input.policySessionKey,
+  });
+  const canMediateExecution =
+    input.bundleMcp &&
+    input.canEnforceExactToolAvailability &&
+    !input.skipsTurnPreparation &&
+    params.sessionEntry?.execHost !== "node";
+  const sandbox = canMediateExecution
+    ? await resolveSandboxRuntimeStatusAsync({
+        cfg: params.config,
+        sessionKey: params.sessionKey,
+        agentId: params.agentId,
+        classificationSessionKey: input.policySessionKey,
+        classificationAgentId: input.policyAgentId,
+        preparedSessionEntry:
+          input.policySessionKey === params.sessionKey && input.policyAgentId === params.agentId
+            ? params.sessionEntry
+            : undefined,
+      })
+    : undefined;
+  const mediatedExecution =
+    canMediateExecution &&
+    (sandbox?.sandboxed ||
+      exec.host === "sandbox" ||
+      exec.host === "node" ||
+      (params.sessionEntry?.permissionMode !== undefined &&
+        params.sessionEntry.permissionMode !== "full"));
   const ordinaryClaudeMediation =
     input.backendId === "claude-cli" &&
     input.bundleMcp &&
@@ -110,18 +135,13 @@ export async function resolveCliRuntimeToolPolicy(input: {
     !input.skipsTurnPreparation &&
     params.sessionEntry?.execHost !== "node" &&
     params.cliToolAvailability === undefined &&
-    resolveExecConfigState({
-      cfg: params.config,
-      sessionEntry: params.sessionEntry,
-      execOverrides: params.execOverrides,
-      agentId: input.policyAgentId,
-      sessionKey: input.policySessionKey,
-    }).host !== "node";
+    exec.host !== "node";
   if (
     (params.trustedInternalHandoff ||
       senderRestricted ||
       delegatedExecution ||
       workspaceOnly ||
+      mediatedExecution ||
       ordinaryClaudeMediation) &&
     params.disableTools !== true
   ) {
@@ -136,13 +156,15 @@ export async function resolveCliRuntimeToolPolicy(input: {
         `CLI backend ${input.backendId} cannot enforce ${senderRestricted ? "conversation" : delegatedExecution ? "delegated execution" : params.trustedInternalHandoff ? "completion" : "workspace-only"} tool policy`,
       );
     }
-    // Only uncapped ordinary and verified completion turns reach this list, so both kinds
-    // launch the same native surface. Restricted, delegated, and workspace-only runs keep none.
+    if (params.cliMcpStartup) {
+      return { params, runtimeToolsAllowPolicy: undefined, managedNativeTools };
+    }
     managedNativeTools =
       params.cliToolAvailability === undefined &&
       !senderRestricted &&
       !delegatedExecution &&
-      !workspaceOnly
+      !workspaceOnly &&
+      !mediatedExecution
         ? [
             ...(input.resolveManagedNativeTools?.({
               config: params.config,
@@ -151,13 +173,14 @@ export async function resolveCliRuntimeToolPolicy(input: {
           ]
         : [];
     const exactWorkspaceTools =
-      workspaceOnly && params.cliToolAvailability && runtimeToolsAllowPolicy === undefined
+      (workspaceOnly || mediatedExecution) &&
+      params.cliToolAvailability &&
+      runtimeToolsAllowPolicy === undefined
         ? [
             ...params.cliToolAvailability.openClaw,
             ...(input.projectNativeToolAuthority?.(params.cliToolAvailability.native) ?? []),
           ]
         : undefined;
-    // Exact selections must bypass policy expansion (for example, write -> apply_patch).
     if (exactWorkspaceTools === undefined) {
       runtimeToolsAllowPolicy ??= senderRestricted
         ? (params.cliToolAvailability?.openClaw ?? ["*"])
@@ -172,11 +195,6 @@ export async function resolveCliRuntimeToolPolicy(input: {
   return { params, runtimeToolsAllowPolicy, managedNativeTools };
 }
 
-/**
- * Bootstrap routing needs the run's final file access: a native file-capable
- * selection, or Claude's mediated OpenClaw read plus write tools. Managed native
- * selections confer no file capability by backend contract.
- */
 export function resolveCliBootstrapFileAccess(input: {
   backend: Pick<ResolvedCliBackend, "id" | "nativeToolMode">;
   params: Pick<RunCliAgentParams, "cliToolAvailability" | "disableTools">;
@@ -199,25 +217,118 @@ export function resolveCliBootstrapFileAccess(input: {
   );
 }
 
-type CliToolAvailability = NonNullable<RunCliAgentParams["cliToolAvailability"]>;
-
-/** Apply a `before_prompt_build` tool cap to both native and mediated CLI tools. */
 export function capCliToolAvailability(
-  availability: CliToolAvailability,
-  toolsAllow: string[],
-): CliToolAvailability {
-  const cap = (names: string[]) =>
+  params: RunCliAgentParams,
+  toolsAllow: string[] | undefined,
+  projectNativeToolAuthority?: ResolvedCliBackend["projectNativeToolAuthority"],
+): RunCliAgentParams {
+  const availability = params.cliToolAvailability;
+  if (!availability || toolsAllow === undefined) {
+    return params;
+  }
+  const cap = (names: string[], aliases?: (tool: { name: string }) => readonly string[]) =>
     applyEmbeddedAttemptToolsAllow(
       names.map((name) => ({ name })),
       toolsAllow,
+      { toolAliases: aliases },
     ).map((tool) => tool.name);
-  return { native: cap(availability.native), openClaw: cap(availability.openClaw) };
+  return {
+    ...params,
+    cliToolAvailability: {
+      ...availability,
+      native: cap(
+        availability.native,
+        projectNativeToolAuthority && ((tool) => projectNativeToolAuthority([tool.name])),
+      ),
+      openClaw: cap(availability.openClaw),
+    },
+  };
 }
 
-/** Operator-managed native tools that survived every later per-turn cap. */
+export async function retainPolicyAllowedManagedNativeTools(
+  params: RunCliAgentParams,
+  managedNativeTools: readonly string[],
+  backend: Pick<ResolvedCliBackend, "bundleMcp" | "bundleMcpMode" | "projectNativeToolAuthority">,
+  resolveCapabilityProfile: () => Promise<ResolvedConversationCapabilityProfile>,
+): Promise<RunCliAgentParams> {
+  const conferred = managedNativeTools.map(
+    (name) => [name, backend.projectNativeToolAuthority?.([name]) ?? []] as const,
+  );
+  const availability = params.cliToolAvailability;
+  if (!availability || conferred.every(([, capabilities]) => capabilities.length === 0)) {
+    return params;
+  }
+  const nativeWebSearchEnabled = resolveCliNativeWebSearchEnabled(params, backend);
+  const resolved = await resolveCapabilityProfile();
+  const { policy } = resolved;
+  const profile =
+    policy.requesterPolicySource === "completion-handoff"
+      ? {
+          ...resolved,
+          policy: { ...policy, inheritedToolPolicy: policy.sessionInheritedToolPolicy },
+        }
+      : resolved;
+  const refused = new Set(
+    conferred
+      .filter(
+        ([, capabilities]) =>
+          !capabilities.every(
+            (capability) =>
+              (capability !== "web_search" || nativeWebSearchEnabled) &&
+              isConversationToolAllowed(profile, capability),
+          ),
+      )
+      .map(([name]) => name),
+  );
+  const native = availability.native.filter((name) => !refused.has(name));
+  return { ...params, cliToolAvailability: { ...availability, native } };
+}
+
 export function keptManagedNativeTools(
   managedNativeTools: readonly string[],
   params: Pick<RunCliAgentParams, "cliToolAvailability">,
+  backend: Pick<ResolvedCliBackend, "projectNativeToolAuthority">,
 ): string[] {
-  return managedNativeTools.filter((name) => params.cliToolAvailability?.native.includes(name));
+  return managedNativeTools.filter(
+    (name) =>
+      params.cliToolAvailability?.native.includes(name) &&
+      !backend.projectNativeToolAuthority?.([name]).length,
+  );
+}
+
+export function withCliToolSearch(
+  params: RunCliAgentParams,
+  nativeToolSearch: string | undefined,
+): RunCliAgentParams {
+  const availability = params.cliToolAvailability;
+  if (
+    !nativeToolSearch ||
+    params.cliMcpStartup ||
+    !availability ||
+    params.disableTools ||
+    availability.openClaw.length === 0 ||
+    !resolveToolSearchConfig(params.config).enabled
+  ) {
+    return params;
+  }
+  return {
+    ...params,
+    cliToolAvailability: { ...availability, discovery: [nativeToolSearch] },
+  };
+}
+
+export function resolveCliToolAvailabilityHash(
+  baseHash: string | undefined,
+  availability: RunCliAgentParams["cliToolAvailability"],
+): string | undefined {
+  return availability
+    ? hashCliSessionText(
+        JSON.stringify([
+          baseHash ?? null,
+          availability.native.toSorted(),
+          availability.openClaw.toSorted(),
+          ...(availability.discovery ? [availability.discovery] : []),
+        ]),
+      )
+    : baseHash;
 }

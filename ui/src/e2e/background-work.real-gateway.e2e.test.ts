@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
+import type { GatewaySessionMessageSubscription } from "@openclaw/gateway-client/browser";
 import type { Locator, Page } from "playwright";
 import { expect, it } from "vitest";
 import type {
@@ -11,6 +12,7 @@ import type { OpenClawTestInstance } from "../../../test/helpers/openclaw-test-i
 import { runQaGatewayFixture } from "../../../test/helpers/qa-gateway-cleanup.ts";
 import type { SessionsListResult } from "../api/types.ts";
 import type { ChatHistoryResult } from "../pages/chat/chat-history-snapshot.ts";
+import { openChatPanels } from "../test-helpers/chat-layout-menu.ts";
 import { pairControlUiPage } from "../test-helpers/control-ui-browser-pairing.ts";
 import { createControlUiE2eArtifactDir } from "../test-helpers/control-ui-e2e-artifacts.ts";
 import { waitForControlUiGatewayReady } from "../test-helpers/control-ui-e2e-readiness.ts";
@@ -29,8 +31,6 @@ import {
 } from "./control-ui-e2e-suite.test-support.ts";
 import { waitForCommittedComposerDraft } from "./settle.test-support.ts";
 
-// Expensive boundary proof: one isolated Gateway and one actual exec/subagent pair.
-// This is NOT external-provider live proof; only the loopback provider is scripted.
 let instance: OpenClawTestInstance;
 let provider: Awaited<ReturnType<typeof startBackgroundWorkProvider>>;
 let artifactDir: string;
@@ -53,7 +53,6 @@ const suite = createControlUiE2eSuite({
   startServerBeforeBrowser: true,
   async startServer() {
     artifactDir = createControlUiE2eArtifactDir("background-work-real-gateway");
-    // Parent prepares built runtime/UI; never substitute a Vite/mock Gateway here.
     await fs.access("dist/control-ui/index.html");
     provider = await startBackgroundWorkProvider();
     const cleanup = () =>
@@ -114,7 +113,6 @@ async function capture(page: Page, name: string, focus: Locator) {
   const visibleText = (await page.locator("body").textContent()) ?? "";
   // oxlint-disable-next-line unicorn/prefer-dom-node-text-content -- innerText separately proves rendered visible text.
   const renderedText = await page.locator("body").innerText();
-  // Synthetic content only. Never retain handoffs, fixture secrets or private fixture paths.
   for (const [category, secret] of [
     ["gatewayToken", instance.gatewayToken],
     ["hookToken", instance.hookToken],
@@ -147,7 +145,6 @@ suite.define(() => {
           colorScheme: "dark",
         });
         await context.addInitScript(() => {
-          // Real-Gateway contexts do not install the mock helper that seeds this preference.
           const key = "openclaw:control-ui:community-invite:v2";
           if (localStorage.getItem(key) === null) {
             localStorage.setItem(key, JSON.stringify({ dismissedAtMs: 1770000000000 }));
@@ -155,7 +152,6 @@ suite.define(() => {
         });
         const page = await context.newPage();
         const wire = observeBackgroundWorkRpc(page, signal);
-        // The scenario aborts before closing the page, including native test timeouts.
         const logFailure = () =>
           console.error(
             "[background-work-real-gateway] failure",
@@ -223,7 +219,6 @@ suite.define(() => {
         );
         const assertParent = async () => {
           expect(page.url()).toBe(parentUrl);
-          // Narrow background panels hide the conversation but retain its draft.
           const retainedComposer = parent.getByRole("textbox", {
             name: "Chat composer",
             exact: true,
@@ -256,7 +251,6 @@ suite.define(() => {
           ),
         ) as SessionsListResult;
         const childRow = roster.sessions.find((row) => row.key === childKey)!;
-        // Ordinary list rows may omit activeRunIds. Do not invent a singleton to enable row Stop.
         proof.child = {
           key: childKey,
           activeRunIds: childRow.activeRunIds ?? null,
@@ -267,17 +261,25 @@ suite.define(() => {
         const detail = subagents.locator(".chat-subagent-detail");
         proof.stage = "wait for child task transcript";
         await detail.getByText(fixture.childTask, { exact: false }).waitFor();
-        proof.stage = "observe child in-flight startup response";
-        const history = payloadOf(
-          await wire.waitFor(
-            (rpc) =>
-              rpc.request.method === "chat.startup" &&
-              paramsOf(rpc).sessionKey === childKey &&
-              Boolean((rpc.response.payload as ChatHistoryResult | undefined)?.inFlightRun),
-          ),
-        ) as ChatHistoryResult;
-        const run = history.inFlightRun!;
-        proof.childHistory = { runId: run.runId, sessionAbortable: run.sessionAbortable ?? false };
+        proof.stage = "observe child in-flight history subscription";
+        const subscription = payloadOf(
+          await wire.waitFor((rpc) => {
+            const history = (rpc.response.payload as GatewaySessionMessageSubscription | undefined)
+              ?.initialHistory;
+            return (
+              rpc.request.method === "sessions.messages.subscribe" &&
+              paramsOf(rpc).key === childKey &&
+              history?.ok === true &&
+              Boolean((history.payload as ChatHistoryResult).inFlightRun)
+            );
+          }),
+        ) as GatewaySessionMessageSubscription;
+        const history = subscription.initialHistory;
+        if (!history?.ok) {
+          throw new Error("Child history subscription did not succeed");
+        }
+        const run = (history.payload as ChatHistoryResult).inFlightRun!;
+        proof.childHistory = { runId: run.runId };
         expect(run.runId).toBeTruthy();
         expect(run.runId).not.toBe(parentRunId);
         proof.stage = "render child streaming progress";
@@ -307,6 +309,7 @@ suite.define(() => {
         expect(processList.processes).toHaveLength(1);
         const processRow = processList.processes[0]!;
         expect(processRow).toMatchObject({ status: "running", canStop: true, truncated: false });
+        expect(processRow.name).toBe(fixture.processName);
         const processOpen = processes.getByRole("button", { name: processRow.name, exact: true });
         await processOpen.click();
         await processes.getByLabel("Recent output", { exact: true }).waitFor();
@@ -317,11 +320,15 @@ suite.define(() => {
         });
         await capture(page, "desktop-process-output", processStop);
         await assertParent();
-        const switchTab = async (label: string) => {
-          await parent
-            .locator(".side-panel__header .tabstrip-tab")
-            .filter({ hasText: label })
+        const switchMobileTab = async (label: string) => {
+          const panels = parent.locator(
+            '.sidebar-region--mobile-host > .chat-mobile-host[aria-label="Panels"]',
+          );
+          await panels
+            .locator(":scope > .chat-mobile-host__header")
+            .getByRole("button", { name: "Panels", exact: true })
             .click();
+          await panels.getByRole("tab").filter({ hasText: label }).click();
         };
         expect(await parent.locator(".side-panel__header .tabstrip-tab").allTextContents()).toEqual(
           expect.arrayContaining([
@@ -332,7 +339,8 @@ suite.define(() => {
 
         proof.stage = "mobile child Stop through history-owned exact run";
         await page.setViewportSize({ width: 390, height: 844 });
-        await switchTab("Subagents");
+        await openChatPanels(page, "mobile");
+        await switchMobileTab("Subagents");
         const mobileChildStop = detail.getByRole("button", {
           name: `Stop ${fixture.childLabel}`,
           exact: true,
@@ -356,36 +364,18 @@ suite.define(() => {
           ok: stoppedChild.response.ok,
         };
         await saveProof();
-        const childMethod = run.sessionAbortable ? "sessions.abort" : "chat.abort";
-        expect(stoppedChild.request.method).toBe(childMethod);
-        expect(paramsOf(stoppedChild)).toMatchObject({
-          [run.sessionAbortable ? "key" : "sessionKey"]: childKey,
-          runId: run.runId,
-        });
+        expect(paramsOf(stoppedChild)).toMatchObject({ sessionKey: childKey, runId: run.runId });
         expect(paramsOf(stoppedChild).clearQueued).toBeUndefined();
-        const childReply = payloadOf(stoppedChild) as Record<string, unknown>;
-        if (run.sessionAbortable) {
-          expect(childReply).toMatchObject({
-            ok: true,
-            status: "aborted",
-            abortedRunId: run.runId,
-          });
-        } else {
-          expect(childReply).toMatchObject({
-            ok: true,
-            aborted: true,
-            runIds: expect.arrayContaining([run.runId]),
-          });
-        }
+        expect(payloadOf(stoppedChild)).toEqual({ ok: true, aborted: true, runIds: [run.runId] });
         proof.stage = "settle child provider cancellation";
         await provider.wait(provider.childClosed, signal);
         await mobileChildStop.waitFor({ state: "hidden" });
         expect(provider.processIsOpen(), "child Stop must not stop parent exec").toBe(true);
         await assertParent();
         proof.childStop = {
-          method: childMethod,
+          method: stoppedChild.request.method,
           params: paramsOf(stoppedChild),
-          response: childReply,
+          response: payloadOf(stoppedChild),
           providerConnectionClosed: true,
         };
         await detail.getByRole("button", { name: "Back to Subagents", exact: true }).click();
@@ -396,7 +386,7 @@ suite.define(() => {
           .waitFor();
 
         proof.stage = "mobile exact process Stop and retained terminal output";
-        await switchTab("Processes");
+        await switchMobileTab("Processes");
         await processStop.waitFor();
         await capture(page, "mobile-process-output", processStop);
         const beforeProcessStop = wire.completed.length;
@@ -444,7 +434,7 @@ suite.define(() => {
         expect(terminal.tail).toContain(fixture.output);
         await processes.getByText("Stopped", { exact: true }).waitFor();
         await processStop.waitFor({ state: "hidden" });
-        await processes.getByRole("button", { name: "Back to Processes", exact: true }).click();
+        await processes.getByRole("button", { name: "Back to processes", exact: true }).click();
         const finishedToggle = processes.getByRole("button", { name: "Finished 1", exact: true });
         await finishedToggle.waitFor();
         expect(await finishedToggle.getAttribute("aria-expanded")).toBe("false");
@@ -455,7 +445,7 @@ suite.define(() => {
         await capture(
           page,
           "mobile-process-stopped-output",
-          processes.getByRole("button", { name: "Back to Processes", exact: true }),
+          processes.getByRole("button", { name: "Back to processes", exact: true }),
         );
         await assertParent();
         proof.processStop = {
@@ -481,9 +471,9 @@ suite.define(() => {
         await capture(
           page,
           "desktop-reloaded-process-output",
-          processes.getByRole("button", { name: "Back to Processes", exact: true }),
+          processes.getByRole("button", { name: "Back to processes", exact: true }),
         );
-        await switchTab("Subagents");
+        await openChatSidePanelType(parent, "Subagents");
         await childOpen.click();
         await detail.getByText(fixture.childText, { exact: true }).waitFor();
         await assertParent();

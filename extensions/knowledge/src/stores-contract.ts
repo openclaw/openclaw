@@ -1,8 +1,7 @@
 import { Type, type Static } from "typebox";
-/** Agent IDs Knowledge can bind; host agents outside this shape are reported unsupported. */
 export const AGENT_ID = "^[a-z][a-z0-9_-]{0,63}$";
-/** Stable named-store keys. Keys are identities, never paths or display text. */
 export const STORE_KEY = "^[a-z][a-z0-9-]{0,47}$";
+export const GRANT_SESSION_KEY = "^agent:[a-z][a-z0-9_-]{0,63}:\\S{1,440}$";
 
 const agent = Type.String({ pattern: AGENT_ID });
 const storeKey = Type.String({ pattern: STORE_KEY });
@@ -12,7 +11,6 @@ const requestId = Type.String({
 });
 const message = Type.String({ maxLength: 1000 });
 
-/** Lifecycle of a logical store as the registry knows it (spec §5.2). */
 export const StoreState = Type.Union([
   Type.Literal("unprovisioned"),
   Type.Literal("initializing"),
@@ -22,7 +20,6 @@ export const StoreState = Type.Union([
 ]);
 export type StoreState = Static<typeof StoreState>;
 
-/** One logical store: a named store, or an agent's isolated default. */
 export const StoreEntry = Type.Object(
   {
     binding: Type.String({ maxLength: 120 }),
@@ -31,10 +28,8 @@ export const StoreEntry = Type.Object(
     owner: Type.Optional(agent),
     label: Type.String({ maxLength: 120 }),
     members: Type.Array(agent, { maxItems: 100 }),
-    /** Retained: provisioned but no longer authored in configuration. */
     retained: Type.Boolean(),
     state: StoreState,
-    /** Authorized private-partition record count; null when not known without opening storage. */
     records: Type.Union([Type.Integer({ minimum: 0 }), Type.Null()]),
   },
   { additionalProperties: false },
@@ -46,7 +41,6 @@ const AgentEntry = Type.Object(
     id: Type.String({ maxLength: 120 }),
     name: Type.String({ maxLength: 120 }),
     supported: Type.Boolean(),
-    /** Effective store binding; absent when membership is invalid or the agent is unsupported. */
     binding: Type.Optional(Type.String({ maxLength: 120 })),
     issue: Type.Optional(message),
   },
@@ -54,14 +48,25 @@ const AgentEntry = Type.Object(
 );
 type AgentEntry = Static<typeof AgentEntry>;
 
+const grantAccess = Type.Union([Type.Literal("read"), Type.Literal("read-write")]);
+export type GrantAccess = Static<typeof grantAccess>;
+const grantSessionKey = Type.String({ pattern: GRANT_SESSION_KEY, maxLength: 512 });
+const GrantEntry = Type.Object(
+  { sessionKey: grantSessionKey, agent: Type.String({ maxLength: 120 }), access: grantAccess },
+  { additionalProperties: false },
+);
+export type GrantEntry = Static<typeof GrantEntry>;
+
 export const StoresSnapshot = Type.Object(
   {
     revision,
-    /** Absent when several agents are configured without a default. */
+    grants: Type.Object(
+      { revision, entries: Type.Array(GrantEntry, { maxItems: 500 }) },
+      { additionalProperties: false },
+    ),
     defaultAgent: Type.Optional(Type.String({ maxLength: 120 })),
     agents: Type.Array(AgentEntry, { maxItems: 200 }),
     stores: Type.Array(StoreEntry, { maxItems: 500 }),
-    /** Whether this caller may change assignments, and why not. */
     canChange: Type.Boolean(),
     changeUnavailable: Type.Optional(message),
     issues: Type.Array(message, { maxItems: 50 }),
@@ -98,7 +103,16 @@ export const StoresChangeInput = Type.Object(
 );
 export type StoresChangeInput = Static<typeof StoresChangeInput>;
 
-/** Typed outcomes; a rejected change never partially applies. */
+export const GrantChangeInput = Type.Object(
+  {
+    expectedRevision: revision,
+    sessionKey: grantSessionKey,
+    access: Type.Union([grantAccess, Type.Literal("none")]),
+  },
+  { additionalProperties: false },
+);
+export type GrantChangeInput = Static<typeof GrantChangeInput>;
+
 const ChangeOutcome = Type.Union([
   Type.Literal("applied"),
   Type.Literal("not-applied"),
@@ -118,10 +132,6 @@ export const StoresChangeOutput = Type.Object(
 );
 export type StoresChangeOutput = Static<typeof StoresChangeOutput>;
 
-/** Operator-only proxy that reads or writes as a selected agent's effective
- * store. The host forwards no selector for session actions without a session,
- * and native tools must never carry one, so selection is an explicit
- * tool-less operation. */
 export const AgentProxyInput = Type.Object(
   {
     agent,

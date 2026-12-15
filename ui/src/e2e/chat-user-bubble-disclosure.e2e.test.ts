@@ -139,7 +139,6 @@ async function expectReadableLastLine(page: Page, content: Locator) {
         const right = Math.ceil(sampleBounds.right * scaleX);
         const top = Math.floor(sampleBounds.top * scaleY);
         const sampleRow = (relativeY: number) => {
-          // Match an enclosing element crop while scaling CSS rows to device pixels.
           const y = top + Math.floor(relativeY * scaleY);
           if (left < 0 || right > image.width || right <= left || y < 0 || y >= image.height) {
             throw new Error("Disclosure sample falls outside the captured viewport");
@@ -225,7 +224,6 @@ suite.define(() => {
             ],
             timestamp: 1,
           },
-          // Source exceeds the threshold, but all five rendered lines fit the full preview.
           {
             role: "user",
             content: Array.from(
@@ -395,7 +393,6 @@ suite.define(() => {
               .getBoundingClientRect().bottom;
             return (bottom - lineTop) / lineHeight;
           });
-        // The visible summary owns the first preview line; prose supplies the next four.
         await expect.poll(fraction).toSatisfy((value: number) => value >= 0.66 && value <= 0.75);
       };
       for (const [index, body] of bodies.entries()) {
@@ -476,6 +473,7 @@ suite.define(() => {
         ),
         "Final prompt tail: the complete request remains available.",
       ];
+      const message = [...paragraphs, "```\n" + paragraphs[0] + "\n```"].join("\n\n");
       const context = await suite.newBrowserContext({
         locale: "en-US",
         colorScheme: "light",
@@ -485,7 +483,7 @@ suite.define(() => {
       const page = await context.newPage();
       await installMockGateway(page, {
         historyMessages: [
-          { role: "user", content: paragraphs.join("\n\n"), timestamp: 1 },
+          { role: "user", content: message, timestamp: 1 },
           { role: "user", content: "Short follow-up request.", timestamp: 2 },
           { role: "assistant", content: "The sample review is complete.", timestamp: 3 },
         ],
@@ -504,7 +502,6 @@ suite.define(() => {
         expect(await content.evaluate((element) => element.scrollTop)).toBe(0);
         expect(await markdown.locator("p").allTextContents()).toEqual(paragraphs);
 
-        // Browser descendant reveal can scroll an overflow-hidden preview without expanding it.
         const revealedParagraph = markdown.locator("p").nth(9);
         await revealedParagraph.scrollIntoViewIfNeeded();
         const geometry = await revealedParagraph.evaluate((paragraph) => {
@@ -514,7 +511,6 @@ suite.define(() => {
           }
           const clipRect = clip.getBoundingClientRect();
           const paragraphRect = paragraph.getBoundingClientRect();
-          // Read individual text nodes so BR boxes and duplicate element fragments are excluded.
           const walker = document.createTreeWalker(paragraph, NodeFilter.SHOW_TEXT);
           const lines: Array<{ top: number; bottom: number }> = [];
           for (let node = walker.nextNode(); node; node = walker.nextNode()) {
@@ -576,6 +572,11 @@ suite.define(() => {
         const tail = markdown.locator("p").last();
         await tail.scrollIntoViewIfNeeded();
         expect(await tail.textContent()).toBe(paragraphs.at(-1));
+        const code = markdown.locator("pre").last();
+        expect(
+          await code.evaluate((element) => element.scrollWidth - element.clientWidth),
+        ).toBeLessThanOrEqual(1);
+        expect(await code.textContent()).toBe(paragraphs[0] + "\n");
         if (captureUiProofEnabled) {
           await page.screenshot({
             path: path.join(

@@ -18,15 +18,12 @@ import { resetPluginRuntimeStateForTest } from "../plugins/runtime.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { decisionBatchV1ToV2 } from "./compatibility.js";
 import { createDecisionRegistry, unavailable } from "./contract.test-support.js";
+import type { DecisionEvaluateOptionsV2 } from "./execution-types.js";
 import type { DecisionProviderContextV2 } from "./provider-context.js";
-import {
-  evaluateDecisionInRegistry,
-  evaluateDecisionV2InRegistry,
-  prepareDecisionProviderReload,
-} from "./runtime.js";
+import { prepareDecisionProviderReload } from "./provider-reload.js";
+import type { DecisionProviderV2, DecisionProviderV1 } from "./provider-types.js";
+import { evaluateDecisionInRegistry, evaluateDecisionV2InRegistry } from "./runtime.js";
 import { answer, batch, config, options, registered } from "./runtime.test-support.js";
-import type { DecisionEvaluateOptionsV2, DecisionProviderV2 } from "./types-v2.js";
-import type { DecisionProviderV1 } from "./types.js";
 
 // mock-isolation: Keep model preparation and credential discovery outside decision host contract tests.
 vi.mock("../agents/decision-inference.js", () => ({
@@ -173,7 +170,6 @@ it.each([1, 2] as const)(
       const index = calls++;
       if (index < release.length) {
         started[index]!.resolve();
-        // Both native and bridged calls keep their slots through abort-ignoring cleanup.
         await release[index]!.promise;
       }
       return answer;
@@ -206,7 +202,6 @@ it.each([1, 2] as const)(
       await expectOverloaded("optional");
       expect(await prefilter()).toMatchObject({ status: "unavailable", shouldPruneTools: false });
       expect(calls).toBe(3);
-      // Purpose text must not turn requested work into optional admission.
       const fourth = evaluate(providerVersion, {
         ...options(),
         purpose: "tool-prefilter.semantic-gate",
@@ -281,7 +276,6 @@ it.each([
     }
     await expect(pending).resolves.toMatchObject({ status: "ok" });
     expect(evaluate).toHaveBeenCalledOnce();
-    // Capture the handoff before credential preparation splits any profile suffix.
     expect(evaluate.mock.calls[0]?.[1]).toMatchObject({
       agentId: "specialist",
       model: { id: selectedModel },
@@ -319,9 +313,7 @@ it("keeps V1 admission errors terminal through a V2 call after adapter cleanup",
     admitted = false;
     try {
       context.isAdmissible?.();
-    } catch {
-      /* adapter sanitizes while joining cleanup */
-    }
+    } catch {}
     await Promise.resolve();
     return unavailable("transport");
   });

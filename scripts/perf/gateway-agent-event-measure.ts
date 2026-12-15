@@ -1,17 +1,12 @@
-// Replay synthetic stream events through the real chat owner, without transport or persistence.
-// node --import ./scripts/tsx.mjs scripts/perf/gateway-agent-event-measure.ts
-// --output .local/chat-events/results.json --turns 10 --deltas 2000 --samples 5
-// Add --resolve-session to omit run registration/event session keys and resolve against
-// 10,000 synthetic session records. Run --no-allocation separately for untraced CPU.
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { mkdirSync, writeFileSync } from "node:fs";
-import type { HeapProfiler } from "node:inspector";
 import { Session } from "node:inspector/promises";
 import { loadavg } from "node:os";
 import path from "node:path";
 import { parseArgs } from "node:util";
 import type { AgentEventRuntimePayload } from "../../src/infra/agent-events.types.js";
+import { sumSampledHeapBytes } from "../lib/heap-sampling.ts";
 import { parseStrictIntegerOption } from "../lib/strict-integer-option.ts";
 
 const { values } = parseArgs({
@@ -106,7 +101,6 @@ const handler = createAgentEventHandler({
   toolEventRecipients: state.toolEventRecipients,
   sessionEventSubscribers: createSessionEventSubscriberRegistry(),
   sessionMessageSubscribers: createSessionMessageSubscriberRegistry(),
-  // Count demand at the callback boundary; registry lookup cost belongs to the Gateway workload.
   resolveActiveLifecycleGenerationForRun: () => {
     lifecycleLookups++;
     return "synthetic-generation";
@@ -124,9 +118,6 @@ function turn() {
     now = event.ts;
     assert.equal(handler(event), undefined, "fixture admission must stay synchronous");
   }
-}
-function allocatedBytes(node: HeapProfiler.SamplingHeapProfileNode): number {
-  return node.selfSize + node.children.reduce((sum, child) => sum + allocatedBytes(child), 0);
 }
 try {
   turn();
@@ -165,7 +156,7 @@ try {
     let bytes: number | undefined;
     if (values.allocation) {
       const { profile } = await inspector.post("HeapProfiler.stopSampling");
-      bytes = allocatedBytes(profile.head);
+      bytes = sumSampledHeapBytes(profile.head);
       writeFileSync(`${output}.${sample}.heapprofile`, JSON.stringify(profile));
     }
     const result = {

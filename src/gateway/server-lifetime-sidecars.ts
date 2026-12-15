@@ -30,11 +30,11 @@ export async function attachInitialGatewayLifetimeSidecars(params: {
   gatewayRequestContext: GatewayRequestContext;
   flushPendingSessionsChangedEvents: (context?: object) => Promise<void>;
   minimalTestGateway: boolean;
+  canStartUsageBackfill?: Promise<boolean>;
   logWarning: (message: string) => void;
   reconcileGitHubPublications?: () => Promise<void>;
   publishSidecars: GatewaySidecarStopOwner["publish"];
 }): Promise<void> {
-  // Kernel preparation precedes HTTP/internal dispatch. Incognito has no restart inventory.
   params.publishSidecars(
     startIncognitoSessionLifetime({
       scheduler: params.scheduler,
@@ -52,6 +52,7 @@ export async function attachInitialGatewayLifetimeSidecars(params: {
     params.publishSidecars(
       startSessionCostUsageProjectionLifetime({
         getConfig: params.gatewayRequestContext.getRuntimeConfig,
+        canStartBackfill: params.canStartUsageBackfill,
         warn: params.logWarning,
       }),
     );
@@ -62,6 +63,7 @@ export async function attachInitialGatewayLifetimeSidecars(params: {
   });
   params.gatewayRequestContext.modelAccountConnectService = modelAccountConnect;
   params.publishSidecars({
+    name: "model-account-connect",
     stop: async () => {
       await modelAccountConnect.stop();
       if (params.gatewayRequestContext.modelAccountConnectService === modelAccountConnect) {
@@ -87,6 +89,7 @@ export async function attachInitialGatewayLifetimeSidecars(params: {
     githubOAuth.start();
   }
   params.publishSidecars({
+    name: "github-oauth",
     stop: async () => {
       uninstallGitHubOAuth();
       await githubOAuth.stop();
@@ -145,13 +148,14 @@ export async function attachInitialGatewayLifetimeSidecars(params: {
       },
       { once: true },
     );
-    params.publishSidecars(expiryScheduler);
+    params.publishSidecars({ name: "secret-expiry", stop: expiryScheduler.stop });
     scheduleExpiry(expiryScheduler.now());
   }
   const reconcileGitHubPublications = params.reconcileGitHubPublications;
   if (reconcileGitHubPublications) {
-    params.publishSidecars(
-      params.scheduler.schedule({
+    params.publishSidecars({
+      name: "github-publication-recovery",
+      ...params.scheduler.schedule({
         id: "maintenance:github-publication",
         atMs: params.scheduler.now(),
         everyMs: 60_000,
@@ -160,10 +164,11 @@ export async function attachInitialGatewayLifetimeSidecars(params: {
             params.logWarning("GitHub publication recovery failed; will retry."),
           ),
       }),
-    );
+    });
   }
   attachSessionChangeEventLifetime(params.gatewayRequestContext, () =>
     params.publishSidecars({
+      name: "session-change-events",
       stop: async () => {
         await params.flushPendingSessionsChangedEvents(params.gatewayRequestContext);
       },

@@ -7,18 +7,14 @@ import { applyMergePatch } from "../../config/merge-patch.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { logVerbose } from "../../globals.js";
 import { createDeferredCore } from "../../shared/deferred.js";
-import { createTtsDirectiveTextStreamCleaner } from "../../tts/directives.js";
+import { createTtsDirectiveTextStreamCleaner } from "../../tts/directive-facts.js";
 import { shouldCleanTtsDirectiveText } from "../../tts/tts-config.js";
 import { normalizeMessageChannel } from "../../utils/message-channel.js";
 import type { GetReplyOptions } from "../get-reply-options.types.js";
 import type { ReplyPayload } from "../reply-payload.js";
 import { resolveTurnCommentaryProgressOwner } from "./commentary-progress-owner.js";
 import type { ChooseDispatchRouteReadyState } from "./dispatch-from-config.choose-route.js";
-import {
-  hasAskUserPayload,
-  hasExecApprovalPayload,
-  hasExecApprovalUnavailablePayload,
-} from "./dispatch-from-config.payloads.js";
+import { isToolResultPrompt } from "./dispatch-from-config.payloads.js";
 import { loadGetReplyFromConfigRuntime } from "./dispatch-from-config.runtime-loaders.js";
 import { withFullRuntimeReplyConfig } from "./get-reply-fast-path.js";
 import type { InternalGetReplyFromConfig } from "./get-reply.types.js";
@@ -42,9 +38,6 @@ export async function prepareDispatchExecution(state: ChooseDispatchRouteReadySt
     shouldSuppressProgressDelivery,
     turnLedger,
   } = state;
-  // When automatic source delivery is suppressed, still let the agent process
-  // the inbound message (context, memory, tool calls) but suppress automatic
-  // outbound source delivery.
   if (state.suppressDelivery) {
     logVerbose(
       `Delivery suppressed by ${state.deliverySuppressionReason} for session ${state.sessionStoreEntry.sessionKey ?? sessionKey ?? "unknown"} — agent will still process the message`,
@@ -69,7 +62,6 @@ export async function prepareDispatchExecution(state: ChooseDispatchRouteReadySt
       maxLines: payload.steps?.length ?? 0,
       maxLineChars: 120,
     });
-    // Generic notices retain their shipped receipt; prepared notes belong to literal-capable drafts.
     const replyPayload: ReplyPayload = {
       text:
         lines.length > 0
@@ -87,8 +79,6 @@ export async function prepareDispatchExecution(state: ChooseDispatchRouteReadySt
     markInboundDedupeReplayUnsafe();
     turnLedger.sendQueued("tool", replyPayload);
   };
-  // When block streaming succeeds, there's no final reply, so we need to generate
-  // TTS audio separately from the accumulated block content.
   const progressState = {
     accumulatedBlockText: "",
     accumulatedBlockTtsText: "",
@@ -97,14 +87,14 @@ export async function prepareDispatchExecution(state: ChooseDispatchRouteReadySt
     pendingDirectBlockReplyDelivery: Promise.resolve(),
     progressCallbackStartTail: Promise.resolve(),
   };
-  const cleanBlockTtsDirectiveText = shouldCleanTtsDirectiveText({
+  const cleanBlockTtsDirectiveText = (await shouldCleanTtsDirectiveText({
     cfg,
     preparedTtsPreferences: state.preparedTtsPreferences,
     ttsAuto: state.sessionTtsAuto,
     agentId: state.sessionAgentId,
     channelId: state.deliveryChannel,
     accountId: state.replyRoute.accountId,
-  })
+  }))
     ? createTtsDirectiveTextStreamCleaner()
     : undefined;
 
@@ -121,16 +111,9 @@ export async function prepareDispatchExecution(state: ChooseDispatchRouteReadySt
     ) {
       return null;
     }
-    if (
-      (await shouldSendToolSummariesAsync()) ||
-      hasExecApprovalPayload(payload) ||
-      hasExecApprovalUnavailablePayload(payload) ||
-      hasAskUserPayload(payload)
-    ) {
+    if ((await shouldSendToolSummariesAsync()) || isToolResultPrompt(payload)) {
       return payload;
     }
-    // Group/native flows intentionally suppress tool summary text, but media-only
-    // tool results (for example TTS audio) must still be delivered.
     const hasMedia = resolveSendableOutboundReplyParts(payload).hasMedia;
     if (!hasMedia) {
       return null;
@@ -201,7 +184,6 @@ export async function prepareDispatchExecution(state: ChooseDispatchRouteReadySt
     return async (...args: Args): Promise<Result | undefined> => {
       const start = preserveProgressCallbackStartOrder ? createDeferredCore() : undefined;
       if (start) {
-        // Reserve source order synchronously, releasing on invocation rather than completion.
         const previousStart = progressState.progressCallbackStartTail;
         progressState.progressCallbackStartTail = start.promise;
         await previousStart;
@@ -221,7 +203,6 @@ export async function prepareDispatchExecution(state: ChooseDispatchRouteReadySt
           }
         }
         if ((await shouldForwardProgressCallback(options)) && !isDispatchOperationAborted()) {
-          // Preserve the historical microtask boundary for unflagged channels.
           if (!preserveProgressCallbackStartOrder || options?.onForward) {
             await options?.onForward?.(...args);
           }
@@ -249,8 +230,6 @@ export async function prepareDispatchExecution(state: ChooseDispatchRouteReadySt
   const onReasoningStream = reasoningCallback
     ? wrapProgressCallback(
         (payload: Parameters<NonNullable<GetReplyOptions["onReasoningStream"]>>[0]) => {
-          // Preview callbacks bypass queued delivery. Clean the outward snapshot,
-          // not provider reasoning or the archived source used for replay.
           const text = sanitizeUserFacingText(payload.text, {
             conversationContext: ctx.BodyForAgent ?? ctx.Body,
             streaming: true,
@@ -264,12 +243,8 @@ export async function prepareDispatchExecution(state: ChooseDispatchRouteReadySt
       )
     : undefined;
 
-  // Snapshot verbose progress visibility for this run: commentary
-  // classification in the CLI runners is wired once at run start, so a
-  // mid-run verbose toggle cannot move inter-tool commentary between lanes.
   const standaloneCommentaryProgressVisible = await shouldEmitVerboseProgressAsync();
   state.assertProgressCurrent();
-  // GetReplyOptions still publishes a synchronous visibility callback to released plugins.
   const resolveVerboseProgressVisibility = () =>
     standaloneCommentaryProgressVisible &&
     state.shouldSendToolSummaries() &&
@@ -313,8 +288,6 @@ export async function prepareDispatchExecution(state: ChooseDispatchRouteReadySt
     forwardWhenSourceDeliverySuppressed: true,
     waitForDirectBlockReplyDelivery: true,
   });
-  // CLI runners classify preambles as item events only when this handler exists.
-  // Keep it for channel-owned capture even when delivery policy hides the event.
   const onItemEvent =
     deliverStandaloneCommentaryProgress || canForwardItemEvents
       ? async (payload: Parameters<NonNullable<GetReplyOptions["onItemEvent"]>>[0]) => {
@@ -322,7 +295,6 @@ export async function prepareDispatchExecution(state: ChooseDispatchRouteReadySt
             return;
           }
           if (!forwardItemEvent && deliverStandaloneCommentaryProgress) {
-            // The wrapped forwarder marks progress itself when present.
             markProgress();
           }
           if (

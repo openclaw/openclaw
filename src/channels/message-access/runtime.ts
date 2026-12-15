@@ -2,10 +2,9 @@ import {
   normalizeStringEntries,
   uniqueStrings,
 } from "@openclaw/normalization-core/string-normalization";
-import { prepareCommandOwnerAuthority } from "../../auto-reply/command-auth.js";
+import { prepareChannelSenderAdmission } from "../../gateway/operator-admission.js";
 import { wrapCurrentPluginInstance } from "../../plugins/plugin-instance-scope.js";
 import { DEFAULT_ACCOUNT_ID } from "../../routing/account-id.js";
-import { prepareUserChannelIdentityAuthority } from "../../state/user-channel-identity-operations.js";
 import { recordChannelIngressResolution } from "./admission-evidence.js";
 import { decideChannelIngress } from "./decision.js";
 import { resolveChannelIngressEffectiveAllowFromLists } from "./effective-allow-from.js";
@@ -127,14 +126,12 @@ function createChannelIngressResolverForOwner(
   };
 }
 
-/** Evaluate policy without admitting a host participant. */
 export function createChannelIngressPolicyResolver(
   base: CreateChannelIngressResolverParams,
 ): ChannelIngressResolver {
   return createChannelIngressResolverForOwner(base);
 }
 
-/** One trusted registry generation supplies the private owner to all ingress operations. */
 export function createHostChannelIngressRuntime(owner: ChannelIngressHostOwner) {
   return Object.freeze({
     createResolver: (base: CreateChannelIngressResolverParams) =>
@@ -383,17 +380,22 @@ async function resolveChannelMessageIngressForOwner(
             senderId: subject.identifiers[0].value,
           }
         : undefined;
-    const requester =
-      verifiedPrincipal && participantGatewayContext
-        ? await prepareUserChannelIdentityAuthority(verifiedPrincipal)
+    const gateway = participantGatewayContext;
+    const sender = verifiedPrincipal
+      ? ({ ...verifiedPrincipal, authentication: "verified" } as const)
+      : subject.identifiers[0]?.authentication === "asserted" && senderId
+        ? ({
+            channelId,
+            accountId: params.accountId ?? DEFAULT_ACCOUNT_ID,
+            senderId,
+            authentication: "asserted",
+          } as const)
         : undefined;
-    const commandOwnerAuthority =
-      verifiedPrincipal && participantGatewayContext
-        ? await prepareCommandOwnerAuthority(participantGatewayContext.getRuntimeConfig(), {
-            identity: verifiedPrincipal,
-            prepared: requester,
-          })
+    const admitted =
+      sender && gateway
+        ? await prepareChannelSenderAdmission(sender, () => gateway.getRuntimeConfig())
         : undefined;
+    const requester = admitted?.requester;
     participantInput = {
       identity: participant
         ? {
@@ -411,8 +413,6 @@ async function resolveChannelMessageIngressForOwner(
             id: senderId!,
           },
       binding: participantBinding,
-      // Tools run later, often inside the provider plugin's stream consumer.
-      // Retained channel callbacks must re-enter their own plugin instance.
       childSessionPublication: wrapCurrentPluginInstance(params.childSessionPublication),
       verifiedPrincipal,
       requesterProfile: requester
@@ -422,7 +422,9 @@ async function resolveChannelMessageIngressForOwner(
             isCurrent: requester.isCurrent,
           }
         : undefined,
-      commandOwnerAuthority,
+      operatorAuthority: admitted?.operatorAuthority,
+      commandOwnerAuthority: admitted?.commandOwnerAuthority,
+      commandOwnerPrincipal: admitted?.commandOwnerPrincipal,
       promptedAt,
       owner: participantOwner,
       gatewayContext: participantGatewayContext,

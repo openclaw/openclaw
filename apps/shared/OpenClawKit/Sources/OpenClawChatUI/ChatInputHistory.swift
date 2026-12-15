@@ -9,26 +9,37 @@ struct ChatInputHistory: Equatable, Sendable {
     private(set) var entries: [String] = []
     private(set) var cursor: Int?
     private(set) var stashedDraft: String?
+    private var stashedDraftRevision: UInt64?
+    private(set) var lastEditRevision: UInt64 = 0
     private var hasSeededTranscript = false
     private var transcriptSnapshot: [String] = []
+    private var provisionalIDs: [UUID] = []
     private var pendingTranscriptEchoes: [String] = []
 
     var isRecalling: Bool {
-        self.cursor != nil
+        self.stashedDraft != nil
     }
 
-    mutating func record(_ input: String, transcriptEcho: String? = nil) {
-        let recall = self.recallMarker()
+    mutating func record(_ input: String, transcriptEcho: String? = nil, submittedRevision: UInt64? = nil) {
         let text = Self.normalized(input)
         if !text.isEmpty, self.entries.first != text {
-            self.entries.insert(text, at: 0)
+            self.prepend(text)
             self.enforceLimit()
+        } else if self.entries.first == text, self.provisionalIDs.count == self.entries.count {
+            self.provisionalIDs.removeFirst()
         }
         if let transcriptEcho {
             let echo = Self.normalized(transcriptEcho)
             if !echo.isEmpty, echo != text, self.transcriptSnapshot.contains(echo) {
                 if let index = self.entries.firstIndex(of: echo) {
+                    let offset = index - (self.entries.count - self.provisionalIDs.count)
+                    if offset >= 0 { self.provisionalIDs.remove(at: offset) }
                     self.entries.remove(at: index)
+                    if self.cursor == index {
+                        self.cursor = nil
+                    } else if let cursor, cursor > index {
+                        self.cursor = cursor - 1
+                    }
                 }
             } else if !echo.isEmpty,
                       !self.transcriptSnapshot.contains(echo),
@@ -40,137 +51,163 @@ struct ChatInputHistory: Equatable, Sendable {
                 }
             }
         }
-        if let recall {
-            // The accepted send retired this text. If the user recalled during
-            // the pending await, the stash holds the already-sent draft;
-            // Escape/Down must not resurrect it into a duplicate send.
-            if let stash = self.stashedDraft, Self.normalized(stash) == text {
-                self.stashedDraft = ""
-            }
-            self.restoreRecall(recall)
-        } else {
-            self.resetNavigation()
-        }
+        // An edit can bring the draft back to the submitted text before recall starts.
+        if self.stashedDraftRevision == submittedRevision { self.retireStashedDraft(matching: text) }
     }
 
     /// Reconciles canonical user messages with locally captured inputs. Inputs
     /// absent from the transcript (notably local slash commands) remain recallable.
     /// Fresh launches use visible transcript text by contract; without web-style
     /// persistence, generated quote markup cannot be safely reverse-engineered.
-    mutating func seed(transcriptInputs: [String]) {
+    mutating func seed(
+        transcriptInputs: [String],
+        restoringCache: Bool = false,
+        selectedInput: Int? = nil,
+        provisionalInputs: [(id: UUID, text: String)] = [])
+    {
+        let selection = self.selectedProvisionalID
+        let selectedText = selection == nil ? nil : self.cursor.map { self.entries[$0] }
+        self.entries.removeLast(self.provisionalIDs.count)
+        self.provisionalIDs.removeAll(keepingCapacity: true)
         var transcript: [String] = []
-        for input in transcriptInputs {
+        var selectedTranscriptIndex: Int?
+        for (index, input) in transcriptInputs.enumerated() {
             let text = Self.normalized(input)
-            guard !text.isEmpty, transcript.last != text else { continue }
-            transcript.append(text)
+            guard !text.isEmpty else { continue }
+            if transcript.last != text { transcript.append(text) }
+            if index == selectedInput { selectedTranscriptIndex = transcript.count - 1 }
         }
 
-        let recall = self.recallMarker()
+        if restoringCache, provisionalInputs.isEmpty, selection == nil, self.pendingTranscriptEchoes.isEmpty,
+           self.entries.elementsEqual(self.transcriptSnapshot.reversed().prefix(Self.limit)),
+           self.cursor == nil || selectedTranscriptIndex != nil
+        {
+            self.entries = Array(transcript.reversed())
+            self.cursor = selectedTranscriptIndex.map { transcript.count - 1 - $0 }
+            self.enforceLimit()
+            self.transcriptSnapshot = transcript
+            self.hasSeededTranscript = true
+            return
+        }
+
+        var restoredCursor: Int?
         let delta = self.hasSeededTranscript
             ? Self.transcriptDelta(previous: self.transcriptSnapshot, current: transcript)
             : TranscriptDelta(older: transcript, newer: [])
         let olderAdditions = self.removePendingEchoes(from: delta.older)
         let newerAdditions = self.removePendingEchoes(from: delta.newer)
-        for entry in olderAdditions.reversed() where self.entries.last != entry {
+        for (index, entry) in olderAdditions.enumerated().reversed() where self.entries.last != entry {
+            if index == selectedTranscriptIndex, olderAdditions.count == delta.older.count {
+                restoredCursor = self.entries.count
+            }
             self.entries.append(entry)
         }
-        for entry in newerAdditions where self.entries.first != entry {
+        if selection != nil { self.cursor = restoredCursor }
+        for (index, entry) in newerAdditions.enumerated() {
             // A newer transcript addition that already exists in history is a
             // restore after transient rollback (cache vs live pagination) or a
             // resend; move it to the front instead of duplicating the entry.
-            if let existing = self.entries.firstIndex(of: entry) {
-                self.entries.remove(at: existing)
+            if self.entries.first != entry {
+                self.prepend(entry, movingFrom: self.entries.firstIndex(of: entry))
             }
-            self.entries.insert(entry, at: 0)
+            if selection != nil, self.transcriptSnapshot.isEmpty, newerAdditions.count == transcript.count,
+               index == selectedTranscriptIndex
+            {
+                self.cursor = 0
+            }
         }
         self.enforceLimit()
+        for (id, input) in provisionalInputs.reversed() {
+            guard self.entries.count < Self.limit else { break }
+            let text = Self.normalized(input)
+            guard !text.isEmpty, self.entries.last != text else { continue }
+            if id == selection { self.cursor = self.entries.count }
+            self.entries.append(text)
+            self.provisionalIDs.append(id)
+        }
         self.transcriptSnapshot = transcript
         self.hasSeededTranscript = true
-
-        if let recall {
-            self.restoreRecall(recall)
+        if let selectedText, self.cursor.map({ self.entries[$0] }) != selectedText {
+            self.cursor = nil
         }
     }
 
-    mutating func previous(draft: String) -> String? {
-        guard !self.entries.isEmpty else { return nil }
-        if self.cursor == nil {
+    var selectedProvisionalID: UUID? {
+        guard let cursor else { return nil }
+        let offset = cursor - (self.entries.count - self.provisionalIDs.count)
+        return offset >= 0 ? self.provisionalIDs[offset] : nil
+    }
+
+    mutating func previous(draft: String, revision: UInt64? = nil) -> String? {
+        let index = self.cursor.map { $0 + 1 } ?? 0
+        guard self.entries.indices.contains(index) else { return nil }
+        if !self.isRecalling {
             self.stashedDraft = draft
-            self.cursor = 0
-            return self.entries[0]
+            self.stashedDraftRevision = revision
         }
-        guard let cursor, cursor + 1 < self.entries.count else { return nil }
-        self.cursor = cursor + 1
-        return self.entries[cursor + 1]
+        self.cursor = index
+        return self.entries[index]
     }
 
     mutating func next() -> String? {
-        guard let cursor else { return nil }
-        if cursor == 0 {
-            return self.cancel()
-        }
+        guard let cursor, cursor > 0 else { return self.cancel() }
         self.cursor = cursor - 1
         return self.entries[cursor - 1]
     }
 
     mutating func cancel() -> String? {
-        guard self.cursor != nil else { return nil }
-        let draft = self.stashedDraft ?? ""
+        guard let draft = self.stashedDraft else { return nil }
         self.resetNavigation()
         return draft
     }
 
-    mutating func draftChanged(to draft: String) {
-        guard let cursor, self.entries.indices.contains(cursor), self.entries[cursor] != draft else { return }
-        self.resetNavigation()
+    @discardableResult
+    mutating func retireStashedDraft(matching input: String) -> Bool {
+        guard let stash = self.stashedDraft, Self.normalized(stash) == Self.normalized(input) else { return false }
+        self.stashedDraft = ""
+        return true
+    }
+
+    mutating func draftChanged(revision: UInt64) {
+        self.lastEditRevision = revision
+        if self.isRecalling { self.resetNavigation() }
     }
 
     func draftForSessionSwitch(currentDraft: String) -> String {
-        self.cursor == nil ? currentDraft : (self.stashedDraft ?? "")
+        self.stashedDraft ?? currentDraft
     }
 
     mutating func resetNavigation() {
         self.cursor = nil
         self.stashedDraft = nil
+        self.stashedDraftRevision = nil
+    }
+
+    private mutating func prepend(_ entry: String, movingFrom index: Int? = nil) {
+        // Only entries ahead of the moved entry shift. An older page appended
+        // at the tail leaves every existing occurrence at its original index.
+        if let cursor, cursor <= (index ?? self.entries.endIndex) {
+            self.cursor = cursor == index ? 0 : cursor + 1
+        }
+        if let index {
+            self.entries.remove(at: index)
+        }
+        self.entries.insert(entry, at: 0)
     }
 
     private mutating func enforceLimit() {
-        // Accepted tradeoff: if the actively recalled entry is the evicted
-        // oldest one, restoreRecall resets navigation and the stashed draft is
-        // dropped. Guarding that corner is not worth extra recall state.
         if self.entries.count > Self.limit {
+            self.provisionalIDs.removeLast(min(self.provisionalIDs.count, self.entries.count - Self.limit))
             self.entries.removeLast(self.entries.count - Self.limit)
+            if let cursor, !self.entries.indices.contains(cursor) {
+                self.cursor = nil
+            }
         }
-    }
-
-    private struct RecallMarker {
-        let value: String
-        let occurrence: Int
     }
 
     private struct TranscriptDelta {
         let older: [String]
         let newer: [String]
-    }
-
-    private func recallMarker() -> RecallMarker? {
-        guard let cursor, self.entries.indices.contains(cursor) else { return nil }
-        let value = self.entries[cursor]
-        // Count occurrences from the oldest end: accepted sends prepend at the
-        // newest end, so newest-relative occurrence numbers would silently
-        // re-point the cursor at a different duplicate after a late accept.
-        let occurrence = self.entries[cursor...].filter { $0 == value }.count
-        return RecallMarker(value: value, occurrence: occurrence)
-    }
-
-    private mutating func restoreRecall(_ marker: RecallMarker) {
-        let entries = self.entries
-        self.cursor = entries.indices.reversed().lazy
-            .filter { entries[$0] == marker.value }
-            .dropFirst(marker.occurrence - 1).first
-        if self.cursor == nil {
-            self.resetNavigation()
-        }
     }
 
     private mutating func removePendingEchoes(from entries: [String]) -> [String] {
@@ -232,13 +269,8 @@ extension OpenClawChatViewModel {
         return { [weak self] in
             guard let self, !self.isTransportDetached,
                   self.sessionKey == session.key,
-                  self.currentSessionSnapshot().deliveryAgentID == session.deliveryAgentID
-            else { return nil }
-            let contractSensitive = self.usesMutableContractRouting(
-                sessionKey: self.sessionKey,
-                contract: session.sessionRoutingContract) ||
-                self.usesMutableContractRouting(sessionKey: self.sessionKey, contract: self.sessionRoutingContract)
-            guard !contractSensitive || self.sessionRoutingContract == session.sessionRoutingContract
+                  self.currentSessionSnapshot().deliveryAgentID == session.deliveryAgentID,
+                  !self.routingContractChangeAffectsSession(session.sessionRoutingContract)
             else { return nil }
             return self
         }
@@ -269,7 +301,7 @@ extension OpenClawChatViewModel {
     func recallPreviousInput(caretOnFirstLine: Bool) -> Bool {
         self.recallInput { history in
             guard history.isRecalling || caretOnFirstLine || self.input.isEmpty else { return nil }
-            return history.previous(draft: self.input)
+            return history.previous(draft: self.input, revision: self.composerRevision(for: self.sessionKey))
         }
     }
 
@@ -281,8 +313,21 @@ extension OpenClawChatViewModel {
         self.recallInput { $0.cancel() }
     }
 
+    func editComposerDraft(_ edit: (String) -> String) {
+        let reserved = self.inputHistoriesBySession[self.visibleComposerKey]?.cancel()
+        let draft = reserved ?? self.input
+        let edited = edit(draft)
+        let changed = !edited.utf8.elementsEqual(draft.utf8)
+        if reserved != nil {
+            self.applyRecalledInput(edited, advancesRevision: true)
+            if changed { self.recordComposerEdit() }
+        } else if changed {
+            self.input = edited
+        }
+    }
+
     private func recallInput(_ navigate: (inout ChatInputHistory) -> String?) -> Bool {
-        let key = self.composerSessionKey(for: self.sessionKey)
+        let key = self.visibleComposerKey
         var history = self.inputHistoriesBySession[key] ?? ChatInputHistory()
         guard let draft = navigate(&history) else { return false }
         self.inputHistoriesBySession[key] = history
@@ -298,59 +343,132 @@ extension OpenClawChatViewModel {
     {
         self.inputHistoriesBySession[sessionKey, default: ChatInputHistory()].record(
             input,
-            transcriptEcho: transcriptEcho)
+            transcriptEcho: transcriptEcho,
+            submittedRevision: submittedRevision)
         if let submittedRevision, self.savedDraftRevisionsBySession[sessionKey] == submittedRevision {
             self.draftsBySession.removeValue(forKey: sessionKey)
             self.savedDraftRevisionsBySession.removeValue(forKey: sessionKey)
         }
     }
 
-    func seedInputHistory(from messages: [OpenClawChatMessage]) {
-        let transcriptInputs = messages.compactMap { message -> String? in
+    func seedInputHistory(from messages: [OpenClawChatMessage], restoringCache: Bool = false) {
+        func prompt(_ message: OpenClawChatMessage) -> String? {
             guard message.role.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "user" else {
                 return nil
             }
-            let text = ChatMessageVisibleText.visibleText(in: message)
-            return text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : text
+            let text = ChatMessageVisibleText.visibleText(in: message).trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !text.isEmpty, !Self.isLegacyAttachmentOnlyText(text, in: message) else { return nil }
+            return text
         }
-        let key = self.composerSessionKey(for: self.sessionKey)
-        self.inputHistoriesBySession[key, default: ChatInputHistory()].seed(transcriptInputs: transcriptInputs)
+        let key = self.visibleComposerKey
+        let cacheCursor = restoringCache ? self.inputHistoriesBySession[key]?.cursor : nil
+        let provisionalSelection = self.inputHistoriesBySession[key]?.selectedProvisionalID
+        var selectedID = provisionalSelection
+        if selectedID == nil, var cursor = cacheCursor {
+            var last: String?
+            for message in self.messages.reversed() {
+                guard let text = prompt(message), text != last else { continue }
+                if cursor == 0 {
+                    selectedID = message.id
+                    break
+                }
+                last = text
+                cursor -= 1
+            }
+        }
+        var inputs: [String] = []
+        var provisional: [(id: UUID, text: String)] = []
+        var selectedInput: Int?
+        for message in messages {
+            guard let text = prompt(message) else { continue }
+            if self.isProvisionalHistoryRow(message.id) {
+                provisional.append((message.id, text))
+                continue
+            }
+            if message.id == selectedID { selectedInput = inputs.count }
+            inputs.append(text)
+        }
+        self.inputHistoriesBySession[key, default: ChatInputHistory()].seed(
+            transcriptInputs: inputs,
+            restoringCache: restoringCache,
+            selectedInput: selectedInput,
+            provisionalInputs: provisional)
+        if cacheCursor != nil || provisionalSelection != nil, self.inputHistoriesBySession[key]?.cursor == nil {
+            _ = self.cancelInputRecall()
+        }
     }
 
     func noteComposerInputChanged() {
+        self.noteTypingInput()
+        self.loadMentionCandidates()
+        if self.input.isEmpty { self.sessionPresence.mentionPicks = [] }
         guard !self.isApplyingRecalledInput else { return }
-        let key = self.composerSessionKey(for: self.sessionKey)
+        self.recordComposerEdit()
+    }
+
+    private func recordComposerEdit() {
+        let key = self.visibleComposerKey
         self.composerRevisionsBySession[key, default: 0] &+= 1
-        self.inputHistoriesBySession[key, default: ChatInputHistory()].draftChanged(to: self.input)
+        self.clearComposerNotice()
+        self.inputHistoriesBySession[key, default: ChatInputHistory()].draftChanged(
+            revision: self.composerRevisionsBySession[key, default: 0])
+        self.scheduleComposerDraftSave()
     }
 
     func prepareComposerForSessionSwitch(to nextSessionKey: String, agentID: String? = nil) {
-        let currentKey = self.composerSessionKey(for: self.sessionKey)
+        let currentKey = self.visibleComposerKey
         let nextKey = self.composerSessionKey(for: nextSessionKey, agentID: agentID)
-        let currentHistory = self.inputHistoriesBySession[currentKey] ?? ChatInputHistory()
-        let draft = currentHistory.draftForSessionSwitch(currentDraft: self.input)
-        if draft.isEmpty {
-            self.draftsBySession.removeValue(forKey: currentKey)
-            self.savedDraftRevisionsBySession.removeValue(forKey: currentKey)
+        if nextKey != currentKey { self.leaveSuggestionDraftSource(currentKey) }
+        if self.composerDraftKey != nil {
+            self.unbindComposerDraft()
         } else {
-            self.draftsBySession[currentKey] = draft
-            self.savedDraftRevisionsBySession[currentKey] = self.composerRevisionsBySession[
-                currentKey,
-                default: 0,
-            ]
+            // Text with no stored draft yet stays in memory for this launch.
+            self.cancelComposerDraftLoad()
+            if self.composerDraftSync.replacesStoredDraftKey == currentKey {
+                // Restored after a failed save and not yet stored; it still replaces the row.
+                self.composerDraftSync.replacesStoredDraftKey = nil
+                self.composerDraftSync.unsavedDraftRevisions[currentKey] = self.composerRevisionsBySession[
+                    currentKey,
+                    default: 0,
+                ]
+            }
+            let currentHistory = self.inputHistoriesBySession[currentKey] ?? ChatInputHistory()
+            let draft = currentHistory.draftForSessionSwitch(currentDraft: self.input)
+            if draft.isEmpty {
+                self.draftsBySession.removeValue(forKey: currentKey)
+                self.savedDraftRevisionsBySession.removeValue(forKey: currentKey)
+            } else {
+                self.draftsBySession[currentKey] = draft
+                self.savedDraftRevisionsBySession[currentKey] = self.composerRevisionsBySession[
+                    currentKey,
+                    default: 0,
+                ]
+            }
         }
         self.inputHistoriesBySession[currentKey, default: ChatInputHistory()].resetNavigation()
         self.inputHistoriesBySession[nextKey, default: ChatInputHistory()].resetNavigation()
-        self.replyTarget = nil
+        self.savedReplyTargetsBySession[currentKey] = self.replyTarget
     }
 
     func restoreComposerAfterSessionSwitch() {
         let key = self.composerSessionKey(for: self.sessionKey)
-        self.applyRecalledInput(self.draftsBySession[key] ?? "", advancesRevision: false)
+        self.replyTarget = self.savedReplyTargetsBySession.removeValue(forKey: key)
+        guard self.composerDraftStore != nil else {
+            self.applyRecalledInput(self.draftsBySession[key] ?? "", advancesRevision: false)
+            return
+        }
+        // The load gate appends text kept in memory before this key had a stored
+        // draft; text from an unsaved switch-away replaces the stored row.
+        if self.composerDraftSync.unsavedDraftRevisions.removeValue(forKey: key) != nil {
+            self.composerDraftSync.replacesStoredDraftKey = key
+        }
+        self.applyRecalledInput(self.draftsBySession.removeValue(forKey: key) ?? "", advancesRevision: false)
+        self.syncComposerDraftKey()
     }
 
     func composerRevision(for sessionKey: String) -> UInt64 {
-        self.composerRevisionsBySession[self.composerSessionKey(for: sessionKey), default: 0]
+        let key = sessionKey == self.sessionKey ? self.visibleComposerKey : self.composerSessionKey(for: sessionKey)
+        return self.composerRevisionsBySession[key, default: 0]
     }
 
     private func applyRecalledInput(_ value: String, advancesRevision: Bool) {
@@ -358,7 +476,7 @@ extension OpenClawChatViewModel {
         self.input = value
         self.isApplyingRecalledInput = false
         if advancesRevision {
-            self.composerRevisionsBySession[self.composerSessionKey(for: self.sessionKey), default: 0] &+= 1
+            self.composerRevisionsBySession[self.visibleComposerKey, default: 0] &+= 1
         }
     }
 }

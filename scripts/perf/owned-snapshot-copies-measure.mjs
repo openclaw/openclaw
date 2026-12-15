@@ -1,15 +1,3 @@
-/**
- * Usage: node --expose-gc scripts/perf/owned-snapshot-copies-measure.mjs BASE_ROOT CANDIDATE_ROOT [CALLS]
- * Owner microbenchmark, not whole-Gateway evidence. Loads exact recovery capture and MCP
- * mutation functions from each revision. MCP IO, persistence, validation, authority
- * issuance, and non-incognito routing use in-memory stubs. Recovery starts with a
- * frozen synthetic authority; this benchmark does not prove admission policy. Five
- * counterbalanced pairs measure CPU without heap sampling, then allocations separately.
- * Fixture: 40 model references; MCP config has 40 plugins, 100 agents, and 40 servers.
- * JSON lines include source hashes, host load, CPU/work, GC (including Node kind IDs),
- * end-of-arm RSS/heap, and sampled bytes/work
- * (including objects collected during sampling). TMPDIR controls generated module files.
- */
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
@@ -20,6 +8,7 @@ import path from "node:path";
 import { PerformanceObserver, performance } from "node:perf_hooks";
 import { setImmediate } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
+import { sampledOwnerBytes } from "../lib/sampled-owner-allocation.mjs";
 
 const [baseRoot, candidateRoot, callsArg = "3000"] = process.argv.slice(2);
 assert(baseRoot && candidateRoot, "expected BASE_ROOT CANDIDATE_ROOT");
@@ -69,7 +58,6 @@ async function load(root, side) {
     "async function mutateConfiguredMcpServer(",
     "async function updateConfiguredMcpServerTools(",
   );
-  // Stubs model the already-admitted authority and external storage boundary, not owner logic.
   const code = stripTypeScriptTypes(`${sources.immutable}\n${sources.scopes}\n
 const issued = new WeakSet();
 function assertAdmittedRunOperatorAuthority(value) {
@@ -202,24 +190,6 @@ let checksum = 0;
 let gcEntries = [];
 const observer = new PerformanceObserver((list) => gcEntries.push(...list.getEntries()));
 observer.observe({ entryTypes: ["gc"] });
-function sampledOwnerBytes(profile, url) {
-  const ids = new Set();
-  function visit(node, inherited = false) {
-    const owned = inherited || node.callFrame.url === url;
-    if (owned) {
-      ids.add(node.id);
-    }
-    return (
-      (owned ? node.selfSize : 0) +
-      node.children.reduce((sum, child) => sum + visit(child, owned), 0)
-    );
-  }
-  return {
-    bytes: visit(profile.head),
-    samples: profile.samples.filter((sample) => ids.has(sample.nodeId)).length,
-  };
-}
-
 console.log(
   JSON.stringify({
     protocol: "owned-snapshot-copies-v1",
@@ -284,7 +254,6 @@ try {
               assert(allocation.bytes > 0, `no allocation attributed to ${workload.name}`);
             }
             await setImmediate();
-            // GC performance entries arrive after the first immediate callback.
             await setImmediate();
             const pauses = gcEntries.filter(
               (entry) => entry.startTime >= started && entry.startTime < ended,

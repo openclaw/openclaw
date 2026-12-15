@@ -5,14 +5,16 @@ import {
   type SessionsPatchMutation,
 } from "../../../packages/gateway-protocol/src/schema/sessions-patch.js";
 import { GatewayRequestError } from "../api/gateway-connect-errors.ts";
+import { t } from "../i18n/index.ts";
+import { registerSessionOrganizationSharedEnglish } from "../i18n/locales/en-session-organization-shared.ts";
 import { formatUiError } from "../lib/format-error.ts";
 import {
   readSessionMethodAccess,
   sessionAccessRowForBatch,
   type SessionMethodAccessRequest,
 } from "../lib/session-method-access.ts";
+import { setSessionInvolvement as writeSessionInvolvement } from "../lib/sessions/session-involvement-write.runtime.ts";
 import { resolveUiSessionRowAgentId } from "../lib/sessions/session-key.ts";
-import { requestSessionInvolvement } from "../lib/sessions/session-requests.ts";
 import type {
   SidebarRecentSession,
   SidebarSessionMutationResult,
@@ -21,11 +23,14 @@ import type {
 import type { SessionOrganizerDependencies } from "./session-organizer.ts";
 import { formatBatchSessionRemovalError } from "./session-workspace-recovery.runtime.ts";
 
+registerSessionOrganizationSharedEnglish();
+
 export type SessionActionRow = Pick<
   SidebarRecentSession,
   | "key"
   | "agentId"
   | "sessionId"
+  | "incognito"
   | "label"
   | "pinned"
   | "archived"
@@ -40,7 +45,6 @@ export type SessionActionRow = Pick<
   pinnable?: boolean;
   sidebarRoot?: boolean;
   hasArchiveDescendants?: boolean;
-  /** An enabled automation is bound to this conversation; archive and delete pause it. */
   hasAutomation?: boolean;
   archiveGuard?: Pick<
     SessionsPatchManyParams["targets"][number],
@@ -58,11 +62,6 @@ export type SessionActionHost = Pick<
   >;
 };
 
-/**
- * Gate a mutation on the connection's advertised method access, publishing the
- * refusal so the caller never fails silently. Shared by every session-organizer
- * runtime module, so it lives with the types they already import.
- */
 export function requireSessionMutationAccess(
   deps: SessionActionHost,
   scope: SidebarSessionMutationScope,
@@ -76,11 +75,6 @@ export function requireSessionMutationAccess(
   return false;
 }
 
-/**
- * Refresh each owning agent once after deferred mutations. Rows determine the
- * agent because mutations route by session key; stale scopes and failed reads
- * remain visible to the caller.
- */
 async function refreshSessionsAfterBatch(
   deps: SessionActionHost,
   scope: SidebarSessionMutationScope,
@@ -132,7 +126,7 @@ export async function patchSessionRows(
   if (typeof patch.archived === "boolean" && rows.some((row) => !row.sessionId?.trim())) {
     deps.sessionData.publishSessionMutationError(
       scope,
-      "Session lifecycle action requires a durable session identity.",
+      t("sessionsView.lifecycleIdentityRequired"),
     );
     return null;
   }
@@ -243,13 +237,12 @@ export async function patchSessionRows(
   const errors: string[] = [];
   const successful = dispatched.flatMap(({ rows: chunkRows, result }) =>
     result.outcomes.flatMap((outcome, index) => {
+      const row = chunkRows[index];
       if (!outcome.ok) {
-        errors.push(
-          `${outcome.key}: ${formatBatchSessionRemovalError(new GatewayRequestError(outcome.error))}`,
-        );
+        const message = formatBatchSessionRemovalError(new GatewayRequestError(outcome.error));
+        errors.push(row?.label ? `${row.label}: ${message}` : message);
         return [];
       }
-      const row = chunkRows[index];
       if (row && patch.archived === true) {
         deps.pruneSidebarSessionEntry(row.key);
       }
@@ -266,7 +259,6 @@ export async function patchSessionRows(
   return successful;
 }
 
-/** A personal list choice is not an archive or a shared-session mutation. */
 export async function setSessionInvolvement(
   deps: SessionActionHost,
   session: SessionActionRow,
@@ -287,24 +279,13 @@ export async function setSessionInvolvement(
     return;
   }
   try {
-    await requestSessionInvolvement(scope.client, {
-      key: session.key,
-      agentId,
-      expectedSessionId: session.sessionId,
-      hidden,
-    });
-    if (!deps.sessionData.isSessionMutationScopeCurrent(scope)) {
-      return;
-    }
-    scope.sessions.patchRowLocal(
-      session.key,
-      { hiddenFromInvolvingMe: hidden },
-      {
-        agentId,
-        sessionId: session.sessionId,
-      },
+    const latest = await scope.sessions.setInvolvement(
+      { key: session.key, agentId, expectedSessionId: session.sessionId, hidden },
+      writeSessionInvolvement,
     );
-    await deps.sessionData.refreshSidebarSessions(agentId);
+    if (latest && deps.sessionData.isSessionMutationScopeCurrent(scope)) {
+      await deps.sessionData.refreshSidebarSessions(agentId);
+    }
   } catch (error) {
     if (deps.sessionData.isSessionMutationScopeCurrent(scope)) {
       deps.sessionData.publishSessionMutationError(scope, error);

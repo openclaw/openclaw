@@ -1,4 +1,3 @@
-// Initializes this checkout's Git hooks path without replacing an existing selection.
 import { spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -8,9 +7,6 @@ import { resolveRuntimeBootstrapToolingEntrypointUrl } from "../runtime-process-
 const scriptDir = dirname(fileURLToPath(import.meta.url));
 const DEFAULT_PACKAGE_ROOT = join(scriptDir, "..");
 
-/**
- * Initializes an unset hooks path and returns a structured reason if skipped.
- */
 export function configurePrepareGitHooks(params = {}) {
   const cwd = params.cwd ?? DEFAULT_PACKAGE_ROOT;
   const exists = params.existsSync ?? existsSync;
@@ -32,12 +28,10 @@ export function configurePrepareGitHooks(params = {}) {
     return { configured: false, reason: "not-worktree" };
   }
 
-  // Inherited and explicitly empty selections already have an owner.
   const existing = runGit(["config", "--get", "core.hooksPath"]);
   if (existing.status === 0) {
     return { configured: false, reason: "already-configured" };
   }
-  // Git refuses a shared write when multiple checkouts lack private worktree config.
   const configured =
     existing.status === 1
       ? runGit(["config", "--worktree", "core.hooksPath", "git-hooks"])
@@ -56,7 +50,6 @@ export function configurePrepareGitHooks(params = {}) {
 
 if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
   if (existsSync(join(DEFAULT_PACKAGE_ROOT, "src/state/openclaw-state-schema.sql"))) {
-    // Source preparation uses the generator CLI; packaged installs have no schemas.
     const generated = spawnSync(
       process.execPath,
       [fileURLToPath(resolveRuntimeBootstrapToolingEntrypointUrl("kyselyTypes"))],
@@ -71,8 +64,12 @@ if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
       process.exit(generated.status ?? 1);
     }
   }
-  configurePrepareGitHooks();
+  if (!process.env.CI) {
+    configurePrepareGitHooks();
+  }
   if (existsSync(join(DEFAULT_PACKAGE_ROOT, "scripts/native-protocol-inputs.json"))) {
+    const { prepareProtocolValidators } = await import("./prepare-protocol-validators.mjs");
+    prepareProtocolValidators("available");
     const { prepareNativeProtocol } = await import("./prepare-native-protocol.mjs");
     await prepareNativeProtocol();
   }

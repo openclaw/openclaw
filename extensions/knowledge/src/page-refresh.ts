@@ -1,10 +1,59 @@
+import { t } from "./i18n/index.js";
 import { loadVocabulary } from "./inspection-client.js";
 import type { Page } from "./page-context.js";
 import { el, time } from "./page-dom.js";
+import { countScribesOn, renderScribesTab } from "./scribes-view.js";
 import { storeLabel, storeOf } from "./stores-view.js";
 import { showLoadingFailure } from "./view-frame.js";
 
-/** Re-check store facts and status, reset store-bound state on change, then reload or offer updates. */
+const revealCopy = (ui: Page) => ui.root.classList.remove("knowledge-copy-pending");
+const dropPendingCounts = (...tabs: HTMLElement[]) => {
+  for (const tab of tabs) {
+    tab.querySelector(".knowledge-tab-count-pending")?.remove();
+  }
+};
+
+type Vocabulary = Awaited<ReturnType<typeof loadVocabulary>>;
+
+async function loadTabCounts(ui: Page, vocabularyRequest: Promise<Vocabulary | null | undefined>) {
+  const { s } = ui;
+  const agent = ui.viewedAgent();
+  const [vocabulary, scribesOn] = await Promise.all([
+    vocabularyRequest,
+    s.scribesCountAgent === agent || s.tab === "scribes"
+      ? undefined
+      : countScribesOn(s.context.host, agent).catch(() => null),
+  ]);
+  return { agent, vocabulary, scribesOn };
+}
+
+function applyTabCounts(
+  ui: Page,
+  n: number,
+  { agent, vocabulary, scribesOn }: Awaited<ReturnType<typeof loadTabCounts>>,
+  ready: boolean,
+) {
+  const { s, browseTab, scribesTab } = ui;
+  if (s.disposed || n !== s.statusGeneration) {
+    return;
+  }
+  if (vocabulary === null) {
+    dropPendingCounts(browseTab);
+  } else if (!ready || vocabulary) {
+    browseTab.replaceChildren(document.createTextNode(t("knowledge.page.tabs.browse")));
+  }
+  if (vocabulary) {
+    const pageCount = vocabulary.definitions.reduce((sum, d) => sum + d.recordCount, 0);
+    const countBadge = el("span", pageCount.toLocaleString(), "knowledge-tab-count");
+    countBadge.setAttribute("aria-hidden", "true");
+    browseTab.append(countBadge);
+  }
+  if (scribesOn !== undefined) {
+    renderScribesTab(scribesTab, scribesOn ?? 0);
+    s.scribesCountAgent = scribesOn === null ? "" : agent;
+  }
+}
+
 export async function refreshScope(ui: Page, replaceLocation = true) {
   const {
     s,
@@ -15,7 +64,6 @@ export async function refreshScope(ui: Page, replaceLocation = true) {
     status,
     banner,
     updates,
-    browseTab,
     recentBack,
     displayName,
     announce,
@@ -29,11 +77,19 @@ export async function refreshScope(ui: Page, replaceLocation = true) {
     return;
   }
   if (!s.context.host.connection.connected) {
+    revealCopy(ui);
+    dropPendingCounts(ui.browseTab, ui.scribesTab);
     ++s.statusGeneration;
-    status.textContent = s.viewReady ? "Reconnecting…" : "Offline";
+    status.textContent = s.viewReady
+      ? t("knowledge.page.reconnecting")
+      : t("knowledge.page.offline");
     status.hidden = false;
     banner.hidden = false;
-    banner.textContent = `Can’t reach the vault. ${s.viewReady ? `Showing the last readable view, checked at ${s.lastChecked ? time(s.lastChecked) : "an unknown time"}. Retrying.` : "Reconnect to read your agent’s knowledge."}`;
+    banner.textContent = s.viewReady
+      ? t("knowledge.page.unreachableRetrying", {
+          time: s.lastChecked ? time(s.lastChecked) : t("knowledge.page.unknownTime"),
+        })
+      : t("knowledge.page.unreachable");
     return;
   }
   if (s.refreshing) {
@@ -45,9 +101,13 @@ export async function refreshScope(ui: Page, replaceLocation = true) {
   const n = ++s.statusGeneration;
   let observedGeneration = s.generation;
   try {
-    // Store facts first: with several agents and no default, the view
-    // must name an agent before reading anything.
-    const stores = await base.invoke("stores_snapshot", {}).catch(() => undefined);
+    const viewingBefore = s.viewing,
+      factsBefore = s.storesSnapshot;
+    let statusRequest = !s.viewing || s.storesSnapshot ? feature.invoke("status", {}) : undefined;
+    statusRequest?.catch(() => undefined);
+    const stores = await base
+      .invoke("stores_snapshot", { includeRecordCounts: false })
+      .catch(() => undefined);
     if (s.disposed || n !== s.statusGeneration || !s.context.host.connection.connected) {
       return;
     }
@@ -60,22 +120,24 @@ export async function refreshScope(ui: Page, replaceLocation = true) {
       }
       renderStoreContext();
     }
-    const report = await feature.invoke("status", {});
+    if (
+      !statusRequest ||
+      s.viewing !== viewingBefore ||
+      (factsBefore && s.storesSnapshot?.defaultAgent !== factsBefore.defaultAgent)
+    ) {
+      statusRequest = feature.invoke("status", {});
+    }
+    const report = await statusRequest;
     if (s.disposed || n !== s.statusGeneration || !s.context.host.connection.connected) {
       return;
     }
     const nextIdentity = JSON.stringify([report.agent, report.vault, report.scope]);
     if (s.identity && s.identity !== nextIdentity) {
-      // The viewed agent's store changed (an assignment or recovery). Never
-      // show one store's content under another's label: reset store-bound
-      // navigation and say what happened.
       ++s.generation;
       ++s.suggestGeneration;
       root.querySelector(".knowledge-chat-handoff")?.remove();
       if (!s.expectedVault) {
         s.selectedId = "";
-        // Settings and Scribes are not store content, so they stay open; a first scribe write
-        // that creates the store must not send the operator away from the scribe they watch.
         if (s.tab !== "settings" && s.tab !== "scribes") {
           s.tab = "recent";
         }
@@ -87,12 +149,21 @@ export async function refreshScope(ui: Page, replaceLocation = true) {
       s.snapshot = undefined;
       s.viewReady = false;
       s.vocabulary = undefined;
+      s.retainedViews.clear();
       content.replaceChildren();
       renderToolbar();
       const entry = s.storesSnapshot && storeOf(s.storesSnapshot, report.agent);
       observedGeneration = s.generation;
       announce(
-        `${displayName(report.agent)}’s knowledge store changed${entry ? ` to ${storeLabel(entry, displayName)}` : ""}.${s.expectedVault && s.expectedVault !== report.vault ? " This link still points to the original store." : " Showing it now."}`,
+        t(
+          s.expectedVault && s.expectedVault !== report.vault
+            ? "knowledge.page.storeChangedLink"
+            : "knowledge.page.storeChanged",
+          {
+            agent: displayName(report.agent),
+            store: entry ? storeLabel(entry, displayName) : t("knowledge.page.anotherStore"),
+          },
+        ),
       );
     }
     const stateChanged = s.storeState !== report.store;
@@ -105,8 +176,8 @@ export async function refreshScope(ui: Page, replaceLocation = true) {
     s.identity = nextIdentity;
     s.agentId = report.agent;
     s.storeState = report.store;
-    s.storeMessage = report.message;
     renderStoreContext();
+    revealCopy(ui);
     writeLocation(replaceLocation);
     if (stateChanged) {
       renderToolbar();
@@ -116,69 +187,94 @@ export async function refreshScope(ui: Page, replaceLocation = true) {
     status.hidden = true;
     banner.hidden = true;
     banner.textContent = "";
-    // Scribe state lives in sessions and automations, not the vault, so the vault snapshot
-    // cannot tell whether the Scribes tab is current: reload it in the background every resync.
-    if (s.tab === "scribes" && s.viewReady && !s.loadingGeneration && s.displayView === viewKey()) {
-      await load(true);
-      return;
-    }
-    if (
-      s.loadingGeneration ||
-      (s.viewReady &&
-        s.displayView === viewKey() &&
-        report.snapshot &&
-        s.snapshot === report.snapshot)
-    ) {
-      return;
-    }
-    if (s.storeState !== "ready") {
-      browseTab.replaceChildren(document.createTextNode("Browse"));
-      if (!s.viewReady || s.displayView !== viewKey()) {
-        await load();
-      }
-      return;
-    }
-    if (s.scopeMismatch) {
-      await load();
-      return;
-    }
-    s.vocabulary = await loadVocabulary(feature);
-    if (s.disposed || n !== s.statusGeneration) {
-      return;
-    }
-    const pageCount = s.vocabulary.definitions.reduce((sum, d) => sum + d.recordCount, 0);
-    const countBadge = el("span", pageCount.toLocaleString(), "knowledge-tab-count");
-    countBadge.setAttribute("aria-hidden", "true");
-    browseTab.replaceChildren(document.createTextNode("Browse"), countBadge);
-    // A navigation started during the check owns the screen now.
-    if (s.generation !== observedGeneration || s.loadingGeneration) {
-      return;
-    }
-    if (
+    const unchanged = Boolean(
       s.viewReady &&
       s.displayView === viewKey() &&
-      s.tab === "recent" &&
-      !s.selectedId &&
-      !s.recentCursor
-    ) {
-      const recent = await feature.invoke("recent", { limit: 50, groupBySource: true });
-      if (s.disposed || n !== s.statusGeneration || s.generation !== observedGeneration) {
+      report.snapshot &&
+      s.snapshot === report.snapshot,
+    );
+    const ready = s.storeState === "ready" && !s.scopeMismatch;
+    const readVocabulary = ready && (!unchanged || !s.vocabulary);
+    const vocabularyRequest = readVocabulary
+      ? loadVocabulary(feature).then((vocabulary) => {
+          if (!s.disposed && n === s.statusGeneration) {
+            s.vocabulary = vocabulary;
+          }
+          return vocabulary;
+        })
+      : Promise.resolve(undefined);
+    vocabularyRequest.catch(() => undefined);
+    const counts =
+      readVocabulary || !ready || s.scribesCountAgent !== ui.viewedAgent()
+        ? loadTabCounts(
+            ui,
+            vocabularyRequest.catch(() => null),
+          ).then((found) => applyTabCounts(ui, n, found, ready))
+        : undefined;
+    const reloadView = async () => {
+      if (s.disposed || n !== s.statusGeneration) {
         return;
       }
-      const count = recent.items.filter((item) => item.sequence > s.recentSequence).length;
-      s.pendingSnapshot = report.snapshot;
-      updates.textContent = count
-        ? `↑ ${count}${recent.nextBefore !== null ? "+" : ""} activity ${count === 1 ? "update" : "updates"} · Show`
-        : "Knowledge changed · Show";
-      updates.hidden = false;
-      return;
-    }
-    if (await load(s.viewReady && s.displayView === viewKey())) {
-      s.snapshot = report.snapshot;
-    }
+      if (
+        s.tab === "scribes" &&
+        s.viewReady &&
+        !s.loadingGeneration &&
+        s.displayView === viewKey()
+      ) {
+        await load(true);
+        return;
+      }
+      if (s.loadingGeneration || unchanged) {
+        return;
+      }
+      if (s.storeState !== "ready") {
+        if (!s.viewReady || s.displayView !== viewKey()) {
+          await load();
+        }
+        return;
+      }
+      if (s.scopeMismatch) {
+        await load();
+        return;
+      }
+      if (s.generation !== observedGeneration || s.loadingGeneration) {
+        return;
+      }
+      if (
+        s.viewReady &&
+        s.displayView === viewKey() &&
+        s.tab === "recent" &&
+        !s.selectedId &&
+        !s.recentCursor
+      ) {
+        const recent = await feature.invoke("recent", { limit: 50, groupBySource: true });
+        if (s.disposed || n !== s.statusGeneration || s.generation !== observedGeneration) {
+          return;
+        }
+        const count = recent.items.filter((item) => item.sequence > s.recentSequence).length;
+        s.pendingSnapshot = report.snapshot;
+        updates.textContent = count
+          ? t(count === 1 ? "knowledge.page.activityUpdate" : "knowledge.page.activityUpdates", {
+              count: `${count}${recent.nextBefore !== null ? "+" : ""}`,
+            })
+          : t("knowledge.page.changedShow");
+        updates.hidden = false;
+        return;
+      }
+      if (await load(s.viewReady && s.displayView === viewKey())) {
+        s.snapshot = report.snapshot;
+      }
+    };
+    const view =
+      readVocabulary && s.tab === "browse" && !s.selectedId
+        ? vocabularyRequest.then(reloadView)
+        : reloadView();
+    await Promise.all([counts, view]);
   } catch (error) {
+    revealCopy(ui);
+    dropPendingCounts(ui.browseTab, ui.scribesTab);
     if (!s.disposed && n === s.statusGeneration) {
-      status.textContent = "Refresh unavailable";
+      status.textContent = t("knowledge.page.refreshFailed");
       status.hidden = false;
       if (!s.viewReady) {
         showLoadingFailure(ui, error, () => {

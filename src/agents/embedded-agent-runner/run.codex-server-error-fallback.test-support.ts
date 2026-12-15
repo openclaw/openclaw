@@ -1,4 +1,3 @@
-// Full-entry coverage for handing Codex server_error turns to model fallback.
 import { afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import type { OpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { makeAssistantMessageFixture } from "../test-helpers/assistant-message-fixtures.js";
@@ -38,10 +37,6 @@ describe("runEmbeddedAgent Codex server_error fallback handoff", () => {
   });
 
   it("throws FailoverError for persistent Codex server_error after transient retries", async () => {
-    // Codex server_error is a provider failure, not a normal assistant reply.
-    // The transient retry owner continues the same model first; once the failure
-    // persists past the retry budget, configured fallbacks receive it through
-    // the failover path.
     const rawCodexError =
       'Codex error: {"type":"error","error":{"type":"server_error","code":"server_error","message":"An error occurred while processing your request."},"sequence_number":2}';
 
@@ -58,6 +53,7 @@ describe("runEmbeddedAgent Codex server_error fallback handoff", () => {
     });
     mockedRunEmbeddedAttempt.mockResolvedValue(
       makeAttemptResult({
+        providerRetryMaxRetries: 8,
         assistantTexts: [],
         lastAssistant: currentAttemptAssistant,
         currentAttemptAssistant,
@@ -78,7 +74,6 @@ describe("runEmbeddedAgent Codex server_error fallback handoff", () => {
     await expect(promise).rejects.toThrow(
       "⚠️ The AI service is having trouble. Please try again in a moment.",
     );
-    // Initial attempt plus the full same-model transient retry budget.
     expect(mockedRunEmbeddedAttempt).toHaveBeenCalledTimes(9);
   });
 });

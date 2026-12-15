@@ -1,6 +1,7 @@
-import { GATEWAY_SERVER_CAPS } from "../../../../packages/gateway-protocol/src/server-capabilities.js";
+import { BOARD_WIDGET_PUT_CANVAS_DOC } from "../../../../packages/gateway-protocol/src/server-capabilities.js";
 import type { GatewaySessionRow } from "../../api/types.ts";
 import { gatewayPresentationScope } from "../../app/gateway-presentation-scope.ts";
+import { isNativeMobileHost } from "../../app/native-web-chrome.ts";
 import {
   hasOperatorApprovalsAccess,
   hasOperatorReadAccess,
@@ -20,7 +21,6 @@ import {
 } from "../../lib/board/provider.ts";
 import { updateBoardSessionView } from "../../lib/board/settings.ts";
 import { currentDisplayConfig } from "../../lib/config/config-state-model.ts";
-import { formatUiError } from "../../lib/format-error.ts";
 import {
   isGatewayCapabilityAdvertised,
   isGatewayMethodAdvertised,
@@ -172,14 +172,17 @@ export abstract class ChatPaneBoard extends ChatPaneHistory {
       if (!result) {
         throw new Error(t("chat.sidePanel.defaultSaveFailed"));
       }
-      // The session capability publishes the acknowledged metadata. Never turn
-      // its value into a personal override or rearrange any active viewer.
-      showToast({ message: t("chat.sidePanel.defaultSaved"), anchor: this.element });
+      showToast({
+        severity: "success",
+        message: t("chat.sidePanel.defaultSaved"),
+        anchor: this.element,
+      });
     } catch (error) {
       if (isCurrent()) {
         this.publishHeaderError(error, scope.headerOutcomeOwner);
         showToast({
-          message: t("chat.sidePanel.defaultSaveError", { error: formatUiError(error) }),
+          severity: "error",
+          message: t("chat.sidePanel.defaultSaveError"),
           anchor: this.element,
         });
       }
@@ -200,6 +203,18 @@ export abstract class ChatPaneBoard extends ChatPaneHistory {
     }
     const initialized = this.initializeBrowserSidebarLayout(layout);
     state.updateSidebarLayout(this.fitPaneSidebarLayout(initialized), options);
+    if (options?.automaticResource || options?.retireAutomaticResource) {
+      const mobile = this.mobileHost(state.sidebarLayout);
+      if (options.automaticResource && mobile && !mobile.open) {
+        mobile.navigate({ area: "panels", slot: options.automaticResource });
+      } else if (
+        options.retireAutomaticResource &&
+        mobile?.destination.area === "panels" &&
+        !state.sidebarLayout.open
+      ) {
+        mobile.close();
+      }
+    }
   }
 
   private fitPaneSidebarLayout(layout: SidebarLayout): SidebarLayout {
@@ -285,9 +300,7 @@ export abstract class ChatPaneBoard extends ChatPaneHistory {
     const canGrant = !gateway || hasOperatorApprovalsAccess(auth);
     const canPinWidgets =
       canMutate &&
-      (!gateway ||
-        isGatewayCapabilityAdvertised(gateway, GATEWAY_SERVER_CAPS.BOARD_WIDGET_PUT_CANVAS_DOC) ===
-          true);
+      (!gateway || isGatewayCapabilityAdvertised(gateway, BOARD_WIDGET_PUT_CANVAS_DOC) === true);
     const canPinMcpApps =
       canMutate &&
       (!gateway ||
@@ -440,7 +453,6 @@ export abstract class ChatPaneBoard extends ChatPaneHistory {
           (savedLayout.dashboardPresentationOverride === undefined ||
             savedPresentation === presentation)
         ) {
-          // Preserve side tabs and legacy layouts when their presentation still applies.
           this.retainDashboardPresentation();
           this.commitSidebarLayout(this.restorePaneSidebarLayout(savedLayout), { persist: false });
         } else {
@@ -453,6 +465,7 @@ export abstract class ChatPaneBoard extends ChatPaneHistory {
       this.observedBoardPresence.set(sessionKey, board.hasBoard);
       if (
         this.presented &&
+        !isNativeMobileHost() &&
         previous === false &&
         board.hasBoard &&
         board.face === "chat" &&
@@ -474,7 +487,6 @@ export abstract class ChatPaneBoard extends ChatPaneHistory {
 
   protected refreshSwarmRoster(): void {
     const context = this.context;
-    // Load before admission so mounting cannot retire the state captured by a held import.
     void import("../../lib/sessions/swarm-roster.ts")
       .then((swarm) => {
         if (!this.isConnected || this.context !== context) {
@@ -524,8 +536,6 @@ export abstract class ChatPaneBoard extends ChatPaneHistory {
       context.runtimeConfig ? currentDisplayConfig(context.runtimeConfig.state) : null,
       agentId,
     );
-    // The child roster also owns ordinary subagent waits, launch rows, and
-    // attention. Disabling swarm must not hide those recorded outcomes.
     if (!state.connected) {
       this.swarm.hydrator?.dispose();
       this.swarm.hydrator = null;
@@ -594,7 +604,6 @@ export abstract class ChatPaneBoard extends ChatPaneHistory {
   }
 
   private pageBoardWidget(layout: SidebarLayout | undefined, board: ResolvedBoardView) {
-    // Eligibility belongs to the loaded snapshot, not the lazy renderer registration.
     if (
       !layout ||
       !this.state ||
@@ -632,7 +641,6 @@ export abstract class ChatPaneBoard extends ChatPaneHistory {
         ) {
           return;
         }
-        // The retained board owns actions and errors; the header only relocates its menu.
         const view = this.boardView;
         if (
           view?.isConnected &&
@@ -669,14 +677,13 @@ export abstract class ChatPaneBoard extends ChatPaneHistory {
       return;
     }
     const layout = openDashboardPresentation(state.sidebarLayout, expanded ? "expanded" : "split");
-    // Retain the transient layout until the parent acknowledges its route.
     this.retainDashboardPresentation(this.routeFace !== "dashboard" && !this.dashboardExpanded);
     this.commitSidebarLayout(layout, { persist: false });
     this.onFaceChange?.(this.paneId, this.sessionKey, "dashboard");
   }
 
   protected handleBoardCommand(event: BoardCommandEvent): void {
-    if (!this.presented) {
+    if (!this.presented || isNativeMobileHost()) {
       return;
     }
     const board = this.resolveBoardView();

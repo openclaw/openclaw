@@ -3,7 +3,6 @@ import { closeOpenClawStateDatabaseAsync } from "../state/openclaw-state-db.js";
 import { withTestDir } from "../test-helpers/temp-dir.js";
 import { createSystemAgentTranscriptStore, readTranscriptTailAsync } from "./transcript-store.js";
 
-// Mirrors the store's internal retention bound (kept module-local there).
 const SYSTEM_AGENT_TRANSCRIPT_MAX_ENTRIES = 1_000;
 
 describe("system-agent transcript store", () => {

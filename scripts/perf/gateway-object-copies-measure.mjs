@@ -1,9 +1,3 @@
-// Owner microbenchmark; this does not measure whole-Gateway latency or production frequency.
-// Usage: node --expose-gc scripts/perf/gateway-object-copies-measure.mjs BASE_ROOT CAND_ROOT [CALLS=5000]
-// Five alternating AB/BA passes, untraced CPU and separate sampled allocation passes.
-// Reads exact source from both roots, including the unchanged canonical-entry helpers.
-// Covers patch-entry canonicalization and empty worker-title reads; PR failure returns
-// and async title fallbacks are covered by focused regressions, not this workload.
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -14,6 +8,7 @@ import path from "node:path";
 import { PerformanceObserver, performance } from "node:perf_hooks";
 import { setImmediate } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
+import { sampledOwnerBytes } from "../lib/sampled-owner-allocation.mjs";
 
 const [baseRoot, candidateRoot, callsArgument = "5000"] = process.argv.slice(2);
 assert(baseRoot && candidateRoot, "provide BASE_ROOT and CAND_ROOT");
@@ -76,9 +71,6 @@ async function load(root, side) {
     "// Session-list title probes",
   );
   const title = between(source.title, "export function readSessionTitleFieldsFromTranscript(");
-  // Storage selection and its empty watermark are fixtures. Valid rows never
-  // reach the migration-error constructor; focused patch tests cover rejection.
-  // The canonicalizer's checks and normalizers remain exact source.
   const code = stripTypeScriptTypes(
     `class SessionStoreMigrationRequiredError extends Error {}
 ${helpers}\n${delivery}\n
@@ -164,23 +156,6 @@ let checksum = 0;
 let gcEntries = [];
 const observer = new PerformanceObserver((list) => gcEntries.push(...list.getEntries()));
 observer.observe({ entryTypes: ["gc"] });
-function allocationBytes(profile, url) {
-  const ids = new Set();
-  function visit(node, parentOwned = false) {
-    const owned = parentOwned || node.callFrame.url === url;
-    if (owned) {
-      ids.add(node.id);
-    }
-    return (
-      (owned ? node.selfSize : 0) +
-      node.children.reduce((sum, child) => sum + visit(child, owned), 0)
-    );
-  }
-  return {
-    bytes: visit(profile.head),
-    samples: profile.samples.filter((sample) => ids.has(sample.nodeId)).length,
-  };
-}
 console.log(
   JSON.stringify({
     protocol: "gateway-object-copies-v1",
@@ -232,7 +207,7 @@ try {
             const used = process.threadCpuUsage(cpu);
             const memory = process.memoryUsage();
             const allocation = inspector
-              ? allocationBytes(
+              ? sampledOwnerBytes(
                   (await inspector.post("HeapProfiler.stopSampling")).profile,
                   owners[side].url,
                 )

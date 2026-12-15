@@ -1,20 +1,3 @@
-/**
- * Synthetic real-recorder/SQLite proof; complements, never replaces, Gateway stress.
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/trajectory-persistence.ts \
- *   --state-dir "$PWD/.local/trajectory-candidate" --mode timing --turns 30
- * Repeat with --mode allocation in a fresh directory. Allocation sampling includes
- * collected objects; only untraced timing runs gate CPU, flush latency and GC.
- * Baseline: preserve changed source modules under their repository-relative paths
- * in an overlay; set OPENCLAW_BENCH_BASELINE_DIR=/absolute/overlay and add
- * --import ./scripts/perf/worker-retained-heap-preload.ts after the TSX preload.
- * Candidate: omit the overlay. Pass --compare-golden <base>/persisted-normalized.jsonl
- * to require identical persisted bytes, normalizing ONLY envelope timestamps.
- * Use identical --turns and counterbalanced launch order. Fixtures, recorder setup,
- * forced GC and persisted readback are outside capture/flush timing. Allocation
- * covers capture plus flush and measurement bookkeeping, in the main isolate only.
- * Runtime intentionally preserves credential-looking strings; media capture remains
- * redacted. Export credential redaction needs its own proof.
- */
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
@@ -25,6 +8,7 @@ import { setImmediate as nextTurn } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import type { DB } from "../../src/state/openclaw-agent-db.generated.js";
+import { startCollectedHeapSampling } from "../lib/heap-sampling.ts";
 import { parseStrictIntegerOption } from "../lib/strict-integer-option.ts";
 
 const { values } = parseArgs({
@@ -88,6 +72,18 @@ function fixture(index: number): EventInput[] {
   const systemPrompt = "Synthetic system instruction with ordinary prose. ".repeat(160);
   const messages = Array.from({ length: 24 }, (_, message) => ({
     role: message % 2 ? "assistant" : "user",
+    ...(message % 2
+      ? {
+          providerReplay: {
+            v: 1,
+            type: "anthropic-compaction",
+            data: "opaque".repeat(8192),
+            provider: "synthetic",
+            api: "synthetic",
+            model: "mock",
+          },
+        }
+      : {}),
     content: [{ type: "text", text: `Message ${message}. ${"Synthetic context. ".repeat(48)}` }],
   }));
   const tools = Array.from({ length: 40 }, (_, tool) => ({
@@ -225,12 +221,7 @@ try {
   await nextTurn();
   await nextTurn();
   if (values.mode === "allocation") {
-    inspector.connect();
-    await inspector.post("HeapProfiler.startSampling", {
-      samplingInterval: 8192,
-      includeObjectsCollectedByMajorGC: true,
-      includeObjectsCollectedByMinorGC: true,
-    });
+    await startCollectedHeapSampling(inspector, 8192);
     sampling = true;
   }
   const memoryBefore = process.memoryUsage();
@@ -287,7 +278,6 @@ try {
     };
   }
   await closeOpenClawAgentDatabasesAsync();
-  // One-shot offline readback outside measurement preserves JSON bytes before parsing.
   const persisted = withOpenClawAgentDatabaseReadOnly(
     (database) => {
       const db = getNodeSqliteKysely<DB>(database.db);

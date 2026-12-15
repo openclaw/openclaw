@@ -1,27 +1,12 @@
-/**
- * Measure durable input custody when row publication already retained the entry.
- * node --import ./scripts/tsx.mjs scripts/perf/session-input-custody-measure.ts \
- *   --state-dir .local/custody-base --iterations 2000 --mode timing
- * Run the identical script on base/candidate, alternate order, then repeat with
- * --mode allocation and fresh state directories. Inspector allocation is MAIN
- * thread sampled allocation including collected objects; total CPU includes workers.
- * Each batch creates 32 fresh sessions with 32 KiB skills outside measurement,
- * below the actor replica's residency budget. Measurement includes real stage
- * mutations, native worker custody/settlement and publication, but excludes row
- * creation, initial pending-input reads, actor acquisition and release. This is
- * an owner microbenchmark, not whole-Gateway or provider latency evidence.
- * Memory checkpoints sample tracked direct workers outside the measured windows.
- * Memory checkpoints outside those windows report direct-worker coverage and
- * fresh samples after warmup, before close and after close, without forcing GC.
- */
 import assert from "node:assert/strict";
 import fs from "node:fs/promises";
-import { Session, type HeapProfiler } from "node:inspector/promises";
+import { Session } from "node:inspector/promises";
 import { loadavg } from "node:os";
 import path from "node:path";
 import { PerformanceObserver } from "node:perf_hooks";
 import { setImmediate, setTimeout as delay } from "node:timers/promises";
 import { parseArgs } from "node:util";
+import { sumSampledHeapBytes } from "../lib/heap-sampling.ts";
 
 const { values } = parseArgs({
   options: {
@@ -78,7 +63,6 @@ async function memoryCheckpoint(phase: "afterWarmup" | "beforeClose" | "afterClo
       ({ sampleAgeMs }) =>
         sampleAgeMs !== undefined && sampleAgeMs <= performance.now() - requestedAt + 1,
     );
-  // Request once; reading completed replies must not queue more native interrupts.
   if (workers.workerCount > 0) {
     do {
       await delay(10);
@@ -94,9 +78,6 @@ async function memoryCheckpoint(phase: "afterWarmup" | "beforeClose" | "afterClo
   };
 }
 const memoryCheckpoints: Awaited<ReturnType<typeof memoryCheckpoint>>[] = [];
-function allocated(node: HeapProfiler.SamplingHeapProfileNode): number {
-  return node.selfSize + node.children.reduce((sum, child) => sum + allocated(child), 0);
-}
 const authority = { assertCurrent() {}, authorize() {} };
 async function prepare(index: number) {
   const scope = {
@@ -186,7 +167,6 @@ async function measure() {
       inspector.connect();
     }
     observer.observe({ entryTypes: ["gc"] });
-    // Keep cold module/worker startup out of the measured comparison.
     const warm = await prepare(-1);
     await warm.run();
     await warm.release();
@@ -222,7 +202,7 @@ async function measure() {
         totalCpuMs += (totalUsed.user + totalUsed.system) / 1000;
         if (values.mode === "allocation") {
           const profile = await inspector.post("HeapProfiler.stopSampling");
-          sampledAllocatedBytes += allocated(profile.profile.head);
+          sampledAllocatedBytes += sumSampledHeapBytes(profile.profile.head);
         }
       } finally {
         for (const item of batch) {

@@ -1,5 +1,3 @@
-// Gateway callers need canonical per-agent keys even when stores are split by `{agentId}`.
-
 import nodePath from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
@@ -14,8 +12,8 @@ import {
   parseAgentSessionKey,
 } from "../../routing/session-key.js";
 import {
-  assertAgentDatabaseAdmitted,
-  readAgentDatabaseAdmissionRefusal,
+  assertAgentDatabaseReadAdmitted,
+  readAgentDatabaseReadAdmissionRefusal,
 } from "../../state/agent-database-admission.js";
 import { getAgentDatabaseStartupAdmission } from "../../state/agent-database-startup.js";
 import { getPreparedAgentDeletionDiscovery } from "../../state/agent-deletion-journal-status.js";
@@ -90,10 +88,8 @@ type PreparedConfiguredSessionStoreTargets = {
   resolved: ResolvedGatewaySessionStoreTargets;
 };
 
-// Durable target discovery follows config and registry receipts. Memory owners are read directly.
 let preparedConfiguredSessionStoreTargets: PreparedConfiguredSessionStoreTargets | undefined;
 
-// The listing accessor owns delivery-key validation; federation owns config aliases and targets.
 function mergeSessionEntryIntoCombined(params: {
   combined: Record<string, SessionEntry>;
   targetsBySessionKey: Map<string, GatewayStoredSessionTarget>;
@@ -106,7 +102,6 @@ function mergeSessionEntryIntoCombined(params: {
   const projectedKey = params.projectedKey ?? canonicalKey;
   const existing = combined[projectedKey];
   if (existing && (canonicalKey === "global" || canonicalKey === "unknown")) {
-    // Reserved sentinels keep their per-store source; target order owns the combined projection.
     return;
   }
   if (existing) {
@@ -124,8 +119,6 @@ export function projectGatewaySessionEntry(
   resolveSourceKey?: (key: string) => string,
 ): SessionEntry {
   let projected = entry;
-  // Global display uses the captured parent selection; per-sender lineage stays literal.
-  // Raw sentinels keep their physical owner and are never reinterpreted here.
   if (cfg.session?.scope === "global") {
     for (const field of ["parentSessionKey", "spawnedBy"] as const) {
       const sessionKey = projected[field];
@@ -407,12 +400,11 @@ export function resolveGatewaySessionStoreTargets(
 ): ResolvedGatewaySessionStoreTargets {
   const readOptions = gatewayDiscoveryReadOptions(cfg, opts.discovery);
   if (opts.agentId?.trim()) {
-    assertAgentDatabaseAdmitted(opts.agentId, { env: readOptions.env });
+    assertAgentDatabaseReadAdmitted(opts.agentId, { env: readOptions.env });
   }
   let resolved = resolveGatewaySessionStoreTopology(cfg, opts);
   if (opts.preserveSentinelOwners === "physical") {
     const { physicalTargets, onResolvedTarget } = capturePhysicalStoreTargets();
-    // Group discovery keeps its claimant/order before the full roster adds registered stores.
     const groupDiscovery = new Map<string, { agentId: string; order: number }>();
     const discoveredTargets = resolveAllAgentSessionStoreTargetsSync(cfg, {
       ...readOptions,
@@ -454,7 +446,6 @@ export function resolveGatewaySessionStoreTargets(
   return applyGatewaySessionStoreAdmission(cfg, opts, resolved);
 }
 
-/** Admission remains with the Gateway that owns the startup refusal state. */
 export function applyGatewaySessionStoreAdmission(
   cfg: OpenClawConfig,
   opts: GatewaySessionStoreOptions,
@@ -463,7 +454,7 @@ export function applyGatewaySessionStoreAdmission(
   const diagnostics = [...resolved.diagnostics];
   const env = opts.discovery?.env ?? process.env;
   if (opts.agentId?.trim()) {
-    assertAgentDatabaseAdmitted(opts.agentId, { env });
+    assertAgentDatabaseReadAdmitted(opts.agentId, { env });
   }
   const isConfiguredDatabase =
     opts.preserveSentinelOwners === "physical" && getAgentDatabaseStartupAdmission()
@@ -475,8 +466,8 @@ export function applyGatewaySessionStoreAdmission(
       return false;
     }
     const refusal =
-      readAgentDatabaseAdmissionRefusal(target.agentId, { env }) ??
-      (physical && readAgentDatabaseAdmissionRefusal(physical.agentId, { env }));
+      readAgentDatabaseReadAdmissionRefusal(target.agentId, { env }) ??
+      (physical && readAgentDatabaseReadAdmissionRefusal(physical.agentId, { env }));
     if (!refusal) {
       return true;
     }
@@ -486,7 +477,6 @@ export function applyGatewaySessionStoreAdmission(
     }
     return false;
   };
-  // Cached topology stays complete; each boot's admission is applied when consumed.
   const durableTargets = resolved.durableTargets.filter(admitted);
   const incognitoTargets = resolved.incognitoTargets.filter((target) => admitted(target));
   if (
@@ -545,10 +535,7 @@ export function mergeCombinedSessionStore(
 ): GatewayCombinedSessionStore {
   const env = opts.discovery?.env;
   const excluded = createGatewayRetainedStoreMatcher(cfg, opts.discovery);
-  // Store-wide metadata reads must not materialize saved prompts for every row.
-  // Consumers of retained prompt fields opt into the full projection.
   const { projection } = prepared;
-  // Admission and projection share the prepared target set.
   const {
     configuredAgentIds,
     diagnostics,
@@ -562,8 +549,6 @@ export function mergeCombinedSessionStore(
     storeConfig,
   } = prepared.targets;
   const combined: Record<string, SessionEntry> = {};
-  // Federation chooses both the logical owner and physical store once. Fresh reads
-  // must not re-admit a sentinel through public aliases or select a different store.
   const targetsBySessionKey = new Map<string, GatewayStoredSessionTarget>();
   const projectionDiagnostics = [...diagnostics];
   const modelSources = createSessionModelSources(
@@ -577,9 +562,8 @@ export function mergeCombinedSessionStore(
     const agentId = target.agentId;
     const storePath = target.storePath;
     const store = readEntries(storeTarget);
-    assertAgentDatabaseAdmitted(agentId, { env });
-    assertAgentDatabaseAdmitted(storeTarget.agentId, { env });
-    // Legacy selector paths can be shared by distinct physical agent partitions.
+    assertAgentDatabaseReadAdmitted(agentId, { env });
+    assertAgentDatabaseReadAdmitted(storeTarget.agentId, { env });
     const rowAgentId =
       sharedStoreRowOwner?.target.storePath === storePath &&
       sharedStoreRowOwner.target.agentId === agentId
@@ -590,7 +574,6 @@ export function mergeCombinedSessionStore(
       rowAgentId,
       prepared.targets.groupDiscovery?.get(storeTarget.storePath) ?? null,
     );
-    // Completeness comes from loaded targets, even when their rows are empty or filtered.
     preparedAgentIds?.add(agentId);
     preparedAgentIds?.add(storeTarget.agentId);
     preparedAgentIds?.add(rowAgentId);
@@ -599,7 +582,6 @@ export function mergeCombinedSessionStore(
       const parsed = parseAgentSessionKey(key);
       const canonicalKey = resolveStoredSessionKeyForAgentStore({
         cfg,
-        // Qualified retired-owner keys keep their physical store's canonicalization context.
         agentId: parsed ? storeTarget.agentId : rowAgentId,
         sessionKey: key,
         preserveQualifiedAddress: true,
@@ -614,13 +596,10 @@ export function mergeCombinedSessionStore(
         continue;
       }
       preparedAgentIds?.add(canonicalAgentId);
-      // A scoped row can inherit a differently owned parent from this same physical store.
       const source = addModelEntry(canonicalAgentId, canonicalKey, entry);
       if (requestedAgentId && canonicalAgentId !== requestedAgentId) {
         continue;
       }
-      // Canonical stored keys are agent-prefixed or raw sentinels; this private
-      // pair cannot collide with a literal agent:<id>:global or :unknown session.
       const projectedKey =
         opts.preserveSentinelOwners && (canonicalKey === "global" || canonicalKey === "unknown")
           ? JSON.stringify([
@@ -665,7 +644,6 @@ export function mergeCombinedSessionStore(
     });
   }
 
-  // Parent selection must see later stores too, before display/filter lineage is projected.
   for (const [key, target] of targetsBySessionKey) {
     combined[key] = projectGatewaySessionEntry(cfg, combined[key]!, target.resolveSourceKey);
   }

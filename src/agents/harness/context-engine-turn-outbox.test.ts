@@ -66,6 +66,7 @@ const runtimeContext = {
   modelId: "claude-sonnet-4-6",
   tokenBudget: 180_000,
   modelContextWindow: 200_000,
+  promptCache: { lastCallUsage: { input: 1_200, cacheRead: 150_000, total: 151_200 } },
 };
 type TurnPayload = Parameters<typeof enqueueContextEngineTurnCommit>[0]["payload"];
 
@@ -197,7 +198,6 @@ describe("context-engine turn outbox", () => {
         });
         await waitForSessionTranscriptProjection(target);
       } else if (change === "reset") {
-        // Append-only resets keep closed historical turns; later messages must not replace the receipt.
         await manager.appendResetBoundaryAsync("reset");
         await manager.appendMessageAsync({ role: "user", content: "next turn", timestamp: 2 });
         await manager.appendMessageAsync(
@@ -215,6 +215,7 @@ describe("context-engine turn outbox", () => {
           sessionIdUsed: target.sessionId,
           sessionKey: target.sessionKey,
           sessionFile: target.storePath,
+          runtimeContext: { promptCache: runtimeContext.promptCache },
           turnCandidate: {
             admission,
             terminalEntryId: appended.entryId,
@@ -234,6 +235,8 @@ describe("context-engine turn outbox", () => {
           { role: "user", content: "current" },
           message,
         ]);
+        const { promptCache } = runtimeContext;
+        expect(commitTurn.mock.calls[0]![0].runtimeContext).toMatchObject({ promptCache });
         expect(warn).not.toHaveBeenCalled();
       } else {
         expect(commitTurn).not.toHaveBeenCalled();
@@ -373,7 +376,6 @@ describe("context-engine turn outbox", () => {
         ).toHaveLength(0);
         expect(commitTurn.mock.calls[0]?.[0]).not.toHaveProperty("prePromptMessageCount");
         recorder.markRuntimePersisted(currentMessage, currentAdmission);
-        // The dispatch wait settles admission in the agent database worker.
         expect(recorder.hasRuntimePersistencePending()).toBe(true);
         await recorder.waitForRuntimePersistence();
       } else {
@@ -441,7 +443,6 @@ describe("context-engine turn outbox", () => {
       warn: runWarn,
     });
 
-    // The terminal marker was reported when it was blocked; later runs stay quiet.
     expect(runWarn).not.toHaveBeenCalled();
     expect(commitTurn).toHaveBeenCalledExactlyOnceWith(
       expect.objectContaining({ advancementKey: "session-a:later-ready" }),
@@ -452,6 +453,32 @@ describe("context-engine turn outbox", () => {
     expect(readPayload(database, currentAdmission.logicalTurnId)).toMatchObject({
       state: "admitted",
     });
+  });
+
+  it("leaves non-ready session heads queued without spinning or overtaking them", async () => {
+    const commitTurn = createCommitTurn();
+    const { database, enqueue, drain } = outboxFixture(commitTurn, false);
+    for (const sessionId of ["admitted", "accepted"]) {
+      const payload = createPayload(database.path, `${sessionId}:head`, sessionId);
+      enqueueContextEngineTurnIntent({
+        database,
+        engineId: "test",
+        admission: payload.boundary.admission,
+      });
+      if (sessionId === "accepted") {
+        acceptContextEngineTurnIntent({ database, engineId: "test", boundary: payload.boundary });
+      }
+      enqueue(`${sessionId}:tail`, sessionId);
+    }
+    const before = database.db.prepare("SELECT * FROM context_engine_turn_outbox").all();
+    const store = openContextEngineTurnOutboxWorkerStore({ agentId: "main", path: database.path });
+    const read = vi.spyOn(store, "readNextPending");
+
+    expect(await drain({ store })).toEqual({ pending: true });
+
+    expect(read).not.toHaveBeenCalled();
+    expect(commitTurn).not.toHaveBeenCalled();
+    expect(database.db.prepare("SELECT * FROM context_engine_turn_outbox").all()).toEqual(before);
   });
 
   it("does not let later same-session turns overtake a failed commit", async () => {
@@ -587,7 +614,6 @@ describe("context-engine turn outbox", () => {
     const { stateDir, target, admission, database } = await createTranscript("lane-turn");
     const { currentMessage, recorder, lease } = await prepareRuntimeAdmission(target);
 
-    // An unrelated store may have queued work when runtime persistence is reported.
     const otherDatabase = openOpenClawAgentDatabase({
       agentId: "other",
       env: { OPENCLAW_STATE_DIR: stateDir },
@@ -669,6 +695,68 @@ describe("context-engine turn outbox", () => {
     }
   });
 
+  it("skips ready payload bodies during recovery and falls back for NULL or unknown state", () => {
+    const { database, enqueue } = outboxFixture(createCommitTurn());
+    const ready = enqueue("session-a:ready-large");
+    const legacyNull = enqueue("session-a:legacy-null");
+    const legacyUnknown = enqueue("session-a:legacy-unknown");
+    const readyKey = ready.boundary.admission.logicalTurnId;
+    const nullKey = legacyNull.boundary.admission.logicalTurnId;
+    const unknownKey = legacyUnknown.boundary.admission.logicalTurnId;
+    const readyBody = JSON.stringify({
+      ...(readPayload(database, readyKey) as Record<string, unknown>),
+      padding: "x".repeat(64 * 1024),
+    });
+    database.db
+      .prepare("UPDATE context_engine_turn_outbox SET payload_json = ? WHERE advancement_key = ?")
+      .run(readyBody, readyKey);
+    database.db
+      .prepare(
+        "UPDATE context_engine_turn_outbox SET payload_state = NULL WHERE advancement_key = ?",
+      )
+      .run(nullKey);
+    database.db
+      .prepare(
+        "UPDATE context_engine_turn_outbox SET payload_state = 'legacy' WHERE advancement_key = ?",
+      )
+      .run(unknownKey);
+    const nullBody = (readRow(database, nullKey, "payload_json") as { payload_json: string })
+      .payload_json;
+    const unknownBody = (readRow(database, unknownKey, "payload_json") as { payload_json: string })
+      .payload_json;
+
+    const observation = observeSqliteReadSql(StatementSync.prototype);
+    const parse = vi.spyOn(JSON, "parse");
+    let pending = false;
+    let parsedPayloads: unknown[] = [];
+    let recoveryQueries: string[] = [];
+    try {
+      pending = recoverContextEngineTurnOutbox({
+        database,
+        engineId: "test",
+        sessionId: "session-a",
+        warn: vi.fn(),
+      });
+      parsedPayloads = parse.mock.calls.map(([payload]) => payload);
+      recoveryQueries = observation.queries.filter((query) =>
+        query.includes("context_engine_turn_outbox"),
+      );
+    } finally {
+      parse.mockRestore();
+      observation.restore();
+    }
+
+    expect(pending).toBe(true);
+    expect(parsedPayloads).not.toContain(readyBody);
+    expect(parsedPayloads).toContain(nullBody);
+    expect(parsedPayloads).toContain(unknownBody);
+    expect(
+      parsedPayloads.filter((payload) => payload === nullBody || payload === unknownBody),
+    ).toEqual([nullBody, unknownBody]);
+    expect(recoveryQueries).toHaveLength(1);
+    expect(recoveryQueries[0]?.toLowerCase()).toMatch(/order by .*enqueue_sequence.*asc/u);
+  });
+
   it("reuses admitted outbox schema across worker commands without DDL or catalog reads", async () => {
     const { target, database } = await createTranscript("schema-turn");
     for (const firstUse of [false, true]) {
@@ -688,7 +776,6 @@ describe("context-engine turn outbox", () => {
       };
       if (firstUse) {
         expect(backend.execute(command)).toBe(false);
-        // Consume the schema revision invalidated by the committed first-use DDL.
         expect(backend.execute(command)).toBe(false);
       }
       const exec = vi.spyOn(connection, "exec");

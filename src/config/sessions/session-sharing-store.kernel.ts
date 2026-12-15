@@ -4,6 +4,7 @@ import type { DB as OpenClawAgentKyselyDatabase } from "../../state/openclaw-age
 import type { OpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
 import { readSessionEntryRow } from "./session-accessor.sqlite-entry-read.js";
 import { readSessionActorTransactionState } from "./session-actor-transaction.js";
+import { sessionMemberWithAccess } from "./session-member-access-facts.js";
 import type { SessionMember } from "./session-membership-facts.types.js";
 import type { InternalSessionEntry } from "./types.js";
 
@@ -12,7 +13,6 @@ export type SessionMembersSnapshot = {
   members: SessionMember[];
 };
 
-/** Management authority and its disclosed evidence come from one current stored snapshot. */
 export function readSessionMembersInDatabase(
   database: Pick<OpenClawAgentDatabase, "agentId" | "db">,
   sessionKey: string,
@@ -35,17 +35,26 @@ export function listSessionMembersInDatabase(
     database.db,
     getSessionMemberKysely(database)
       .selectFrom("session_members")
-      .select(["identity_id", "added_by", "added_at"])
+      .select(["identity_id", "added_by", "added_at", "access"])
       .where("session_key", "=", sessionKey)
       .orderBy("identity_id"),
-  ).rows.map((row) => ({
-    identityId: row.identity_id,
-    addedBy: row.added_by,
-    addedAt: row.added_at,
-  }));
+  ).rows.map((row) =>
+    sessionMemberWithAccess(
+      {
+        identityId: row.identity_id,
+        addedBy: row.added_by,
+        addedAt: row.added_at,
+      },
+      row.access,
+    ),
+  );
 }
 
-type SessionMemberDatabase = Pick<OpenClawAgentKyselyDatabase, "session_members">;
+type SessionMemberDatabase = {
+  session_members: Omit<OpenClawAgentKyselyDatabase["session_members"], "access"> & {
+    access: SessionMember["access"] | null;
+  };
+};
 
 export function getSessionMemberKysely(database: Pick<OpenClawAgentDatabase, "db">) {
   return getNodeSqliteKysely<SessionMemberDatabase>(database.db);

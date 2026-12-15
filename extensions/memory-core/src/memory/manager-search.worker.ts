@@ -3,6 +3,8 @@ import {
   openOpenClawAgentDatabaseReadOnly,
   retainOpenClawAgentDatabaseReadOnly,
   loadSqliteVecExtension,
+  readOpenClawAgentDatabaseIdentity,
+  withOpenClawAgentDatabaseReadOnly,
 } from "openclaw/plugin-sdk/memory-core-host-engine-knn";
 import {
   isPostgresSqlConnection,
@@ -13,10 +15,6 @@ import {
   MEMORY_INDEX_FTS_TABLE,
   MEMORY_INDEX_STATE_TABLE,
 } from "openclaw/plugin-sdk/memory-core-host-engine-storage";
-import {
-  readOpenClawAgentDatabaseIdentity,
-  withOpenClawAgentDatabaseReadOnly,
-} from "openclaw/plugin-sdk/sqlite-runtime";
 import {
   executeSqliteQuerySync,
   getNodeSqliteKysely,
@@ -38,20 +36,19 @@ import {
   readMemoryRetrievalIndexState,
   readMemoryRecallData,
   readMemoryDatabaseFacts,
-  type MemoryRecallData,
   type MemoryRecallQuery,
 } from "./manager-retrieval-read.js";
+import { searchKeywordWithFallback } from "./manager-search-keyword.js";
 import {
   searchPostgresMemoryKeyword,
   searchPostgresMemoryVector,
 } from "./manager-search-postgres.js";
-import type { MemoryKeywordWorkerQuery, MemoryVectorWorkerQuery } from "./manager-search-types.js";
+import type {
+  MemoryKeywordWorkerQuery,
+  MemoryKeywordWorkerResult,
+  MemoryVectorWorkerQuery,
+} from "./manager-search-types.js";
 import { searchChunksByEmbedding } from "./manager-search-vector.js";
-import {
-  searchKeywordWithFallback,
-  type searchKeyword,
-  type searchPathKeyword,
-} from "./manager-search.js";
 import { inspectMemoryIndexPresenceInWorker } from "./manager-status-presence.js";
 import { collectMemoryStatusSnapshot, type MemoryStatusQuery } from "./manager-status-state.js";
 
@@ -80,7 +77,6 @@ export type MemorySearchWorkerInput =
           checkProvenanceRepair: boolean;
         }
     ));
-type QueryResult<T> = { rows: T; error?: string };
 export type MemorySearchWorkerOutput =
   | { kind: "forget-index-plan"; plan: ForgetIndexPlan }
   | MemoryOriginReadOutput
@@ -97,22 +93,13 @@ export type MemorySearchWorkerOutput =
       rows: ReturnType<typeof readCuratedMemoryTriggerCandidates>;
       provenanceRepairPending: boolean;
     }
-  | {
-      kind: "keyword";
-      indexState?: ReturnType<typeof readMemoryRetrievalIndexState>;
-      recallData?: MemoryRecallData;
-      body: QueryResult<Awaited<ReturnType<typeof searchKeyword>>>;
-      path: QueryResult<Awaited<ReturnType<typeof searchPathKeyword>>>;
-    }
+  | MemoryKeywordWorkerResult
   | {
       kind: "vector";
       rows: Awaited<ReturnType<typeof searchChunksByEmbedding>>;
       capabilityError?: { capability: "fullText" | "vector"; message: string };
     };
 
-export type MemoryKeywordWorkerResult = Extract<MemorySearchWorkerOutput, { kind: "keyword" }>;
-
-/** Both engine paths consume the worker's admitted connection. */
 export function executeMemorySearchWorkerQuery(
   database: EngineConnection,
   request: { kind: "vector"; query: MemoryVectorWorkerQuery },
@@ -142,7 +129,6 @@ serveWorkerTasks(async (input): Promise<MemorySearchWorkerOutput> => {
   // SAFETY: The paired runtime constructs the private request union.
   const request = input as MemorySearchWorkerInput;
   if (request.kind === "prewarm") {
-    // A reply confirms module evaluation without opening an index or loading a provider.
     return { kind: "prewarm" };
   }
   if (request.kind === "presence") {
@@ -163,7 +149,6 @@ serveWorkerTasks(async (input): Promise<MemorySearchWorkerOutput> => {
       );
       return { kind: "presence", present: result.found && result.value };
     }
-    // This pre-manager probe also recognizes shipped memory-only databases.
     return { kind: "presence", present: inspectMemoryIndexPresenceInWorker(request.databasePath) };
   }
   if (request.kind === "forget-index-plan") {
@@ -259,7 +244,6 @@ serveWorkerTasks(async (input): Promise<MemorySearchWorkerOutput> => {
     if (request.kind === "index-read") {
       return {
         kind: "index-read",
-        // Cache entries are independent content-addressed values; eviction is a cache miss.
         read: readMemoryIndex(db, request.command),
       };
     }
@@ -318,8 +302,6 @@ serveWorkerTasks(async (input): Promise<MemorySearchWorkerOutput> => {
       ...(recallData ? { recallData } : {}),
     };
   } finally {
-    // Release this request's borrow; the database owner retains the idle reader.
-    // Extension loading needs its own connection and must not change that reader.
     if ("claim" in opened) {
       opened.claim.release();
     } else {

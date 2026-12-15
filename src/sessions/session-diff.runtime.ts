@@ -29,11 +29,7 @@ const MAX_TOTAL_PATCH_BYTES = 1_500_000;
 const MAX_BASELINE_GIT_OUTPUT_BYTES = 512_000;
 const MAX_BASELINE_FILE_BYTES = 4 * 1024 * 1024;
 const MAX_BASELINE_TOTAL_BYTES = 16 * 1024 * 1024;
-// Past this the full-patch git call is skipped entirely: runGit buffers stdout
-// in memory, so a pathological diff must degrade to stats-only entries.
 const MAX_TOTAL_CHANGED_LINES = 100_000;
-// Patch consumers require a/b paths. Pin formatting without changing Git's
-// content conversions; read-scoped RPCs must not execute diff/textconv drivers.
 const PATCH_DIFF_ARGS = [
   "--patch",
   "--no-color",
@@ -49,8 +45,6 @@ async function gitOut(
   okCodes: readonly number[] = [0],
 ): Promise<string | null> {
   try {
-    // quotePath=false keeps non-ASCII paths raw instead of octal-escaped, so
-    // -z output tokens match the byte-for-byte paths git reports elsewhere.
     const result = await runGit(cwd, ["-c", "core.quotePath=false", ...args]);
     return okCodes.includes(result.code ?? -1) ? result.stdout : null;
   } catch {
@@ -62,9 +56,6 @@ async function loadCheckoutRevision(
   cwd: string,
 ): Promise<{ root: string; head?: string; branch?: string; objectFormat?: string } | undefined> {
   try {
-    // Keep format/root options before --verify: old Git echoes unknown options here,
-    // and exit 1 still preserves an unborn checkout's root. Only remove the first
-    // format line and final successful OID so embedded root newlines remain intact.
     const result = await runGit(cwd, [
       "rev-parse",
       "--show-object-format",
@@ -83,13 +74,11 @@ async function loadCheckoutRevision(
     if (!root) {
       return undefined;
     }
-    const branchOut = head
-      ? (await gitOut(root, ["rev-parse", "--abbrev-ref", "HEAD"]))?.trim()
-      : undefined;
+    const branchOut = head ? (await gitOut(root, ["branch", "--show-current"]))?.trim() : undefined;
     return {
       root,
       head,
-      branch: branchOut && branchOut !== "HEAD" ? branchOut : undefined,
+      branch: branchOut || undefined,
       objectFormat,
     };
   } catch {
@@ -98,9 +87,6 @@ async function loadCheckoutRevision(
 }
 
 function readPatchHeader(chunk: string): { additions?: number; binary: boolean } {
-  // A null-to-file addition has one hunk spanning the converted postimage.
-  // Stop at the first LF-delimited header so content (including CR) cannot
-  // masquerade as binary metadata or a later hunk.
   const header = /(?:^|\n)(@@ [^\n]*|Binary files [^\n]* differ|GIT binary patch)\n/.exec(
     chunk,
   )?.[1];
@@ -111,20 +97,10 @@ function readPatchHeader(chunk: string): { additions?: number; binary: boolean }
   };
 }
 
-/**
- * A patch-producing `git diff` reads working-tree file contents, so a
- * checkout-planted hardlink to an out-of-tree secret would otherwise leak
- * through this read-scoped RPC (same threat the fs-safe workspace readers
- * reject). Content is only emitted for a real, single-linked regular file
- * whose realpath stays inside the checkout. Deleted files are exempt: git
- * reads their content from the object DB, never the filesystem.
- */
 async function isPatchableWorkingTreePath(realRoot: string, relPath: string): Promise<boolean> {
   const abs = nodePath.resolve(realRoot, relPath);
   try {
     const info = await fs.lstat(abs);
-    // Symlinks never leak file contents (git diff shows the link target text,
-    // not the pointee), but a hardlink is a second name for another inode.
     if (!info.isFile() || info.nlink !== 1) {
       return false;
     }
@@ -157,12 +133,16 @@ async function collectUntrackedFiles(
   realRoot: string,
   budget: PatchBudget,
   summaryOnly: boolean,
+  preparedPaths?: string[],
 ): Promise<{ files: SessionDiffFile[]; truncated: boolean }> {
-  const listing = await gitOut(root, ["ls-files", "--others", "--exclude-standard", "-z"]);
-  if (listing === null) {
-    throw new Error("Unable to read untracked Git changes");
+  let paths = preparedPaths;
+  if (!paths) {
+    const listing = await gitOut(root, ["ls-files", "--others", "--exclude-standard", "-z"]);
+    if (listing === null) {
+      throw new Error("Unable to read untracked Git changes");
+    }
+    paths = listing.split("\0", MAX_UNTRACKED_FILES + 1).filter(Boolean);
   }
-  const paths = listing.split("\0", MAX_UNTRACKED_FILES + 1).filter(Boolean);
   const truncated = paths.length > MAX_UNTRACKED_FILES;
   const files: SessionDiffFile[] = [];
   const safePaths: string[] = [];
@@ -195,11 +175,8 @@ async function collectUntrackedFiles(
     const resolveGitPath = (value: string) =>
       nodePath.resolve(root, normalizeGitPathForFilesystem(value.replace(/\r?\n$/, "")));
     const index = nodePath.join(directory, "index");
-    // Like --no-index, start without tracked entries or index-backed attributes.
-    // Intent-to-add writes only to this private index/object store, never the checkout.
     const objects = nodePath.join(directory, "objects");
     await fs.mkdir(nodePath.join(objects, "info"), { recursive: true });
-    // Keep inherited alternate stores while adding the checkout's primary store.
     const alternate = [...Buffer.from(resolveGitPath(objectsPath))]
       .map((byte) => `\\${byte.toString(8).padStart(3, "0")}`)
       .join("");
@@ -254,8 +231,6 @@ async function collectUntrackedFiles(
     if (result.termination === "exit" && result.code === 0) {
       output.push(result.stdout);
     } else {
-      // A required clean filter can fail one file. Preserve the RPC's partial-result
-      // contract with isolated retries only after a failed batch, never on healthy polls.
       for (const filePath of safePaths) {
         const single = await read([filePath]);
         if (single.termination === "exit" && single.code === 0) {
@@ -351,8 +326,6 @@ async function collectTrackedFiles(
       files.push(file);
       continue;
     }
-    // Like the deleted-file exemption, two-revision commit diffs read every
-    // path from the object DB. Only emitted working-tree content needs the hardlink guard.
     const safe =
       !chunk ||
       revisions.length === 2 ||
@@ -387,82 +360,143 @@ export async function collectCheckoutDiff(
     return empty("not_git");
   }
   const { root, head, branch, objectFormat } = checkout;
-  // Canonical root for the hardlink/escape guard: show-toplevel can contain
-  // symlinked path segments, and containment is compared against realpaths.
   const realRoot = await fs.realpath(root).catch(() => root);
-  const branchBase = params.baseCommit
-    ? { base: params.baseCommit, baseRef: params.baseCommit }
+  const scope = params.scope ?? "all";
+  const summaryOnly = params.summaryOnly === true;
+  const worktreeStatus =
+    params.worktreeStatus?.root === realRoot && params.worktreeStatus.head === head
+      ? params.worktreeStatus
+      : undefined;
+  const branchBasePromise = params.baseCommit
+    ? Promise.resolve({ base: params.baseCommit, baseRef: params.baseCommit })
     : head
-      ? await resolveSessionDiffBase({ branch, gitOut, head, root })
-      : await resolveSessionDiffEmptyTree(root, objectFormat);
-  const metadata =
-    head && branchBase && !params.summaryOnly
-      ? await loadSessionDiffBranchMetadata({ base: branchBase.base, gitOut, head, root })
-      : {};
-  const repositoryFields = {
+      ? resolveSessionDiffBase({ branch, gitOut, head, root })
+      : resolveSessionDiffEmptyTree(root, objectFormat);
+  const metadataPromise = summaryOnly
+    ? Promise.resolve({})
+    : branchBasePromise.then((resolved) =>
+        head && resolved
+          ? loadSessionDiffBranchMetadata({ base: resolved.base, gitOut, head, root })
+          : {},
+      );
+  const buildRepositoryFields = (
+    resolvedBase: { base: string; baseRef?: string } | null,
+    resolvedMetadata: Awaited<ReturnType<typeof loadSessionDiffBranchMetadata>>,
+  ) => ({
     root,
     ...(branch ? { branch } : {}),
-    ...(branchBase?.baseRef ? { baseRef: branchBase.baseRef } : {}),
-    ...metadata,
-  };
-  const unknownCommit = (): CheckoutDiffResult => ({
-    ...repositoryFields,
-    files: [],
-    additions: 0,
-    deletions: 0,
-    unavailableReason: "unknown_commit",
+    ...(resolvedBase?.baseRef ? { baseRef: resolvedBase.baseRef } : {}),
+    ...resolvedMetadata,
   });
-  const scope = params.scope ?? "all";
-  // Fresh status already inventoried tracked and untracked changes at this HEAD.
-  const cleanWorktree =
-    params.cleanWorktree?.root === realRoot && params.cleanWorktree.head === head;
+  const collectFiles = async (
+    revisions: readonly [string] | readonly [string, string] | undefined,
+  ): Promise<{
+    tracked: { files: SessionDiffFile[]; truncated: boolean };
+    untracked: { files: SessionDiffFile[]; truncated: boolean };
+  }> => {
+    const budget: PatchBudget = { remaining: MAX_TOTAL_PATCH_BYTES };
+    if (summaryOnly && scope !== "commit") {
+      const [tracked, untracked] = await Promise.all([
+        revisions
+          ? collectTrackedFiles(root, realRoot, revisions, budget, true)
+          : Promise.resolve({ files: [], truncated: false }),
+        collectUntrackedFiles(root, realRoot, budget, true, worktreeStatus?.untrackedPaths),
+      ]);
+      return { tracked, untracked };
+    }
+    const tracked = revisions
+      ? await collectTrackedFiles(root, realRoot, revisions, budget, summaryOnly)
+      : { files: [], truncated: false };
+    const untracked =
+      scope === "commit"
+        ? { files: [], truncated: false }
+        : await collectUntrackedFiles(
+            root,
+            realRoot,
+            budget,
+            summaryOnly,
+            worktreeStatus?.untrackedPaths,
+          );
+    return { tracked, untracked };
+  };
+
+  let branchBase: { base: string; baseRef?: string } | null;
+  let metadata: Awaited<ReturnType<typeof loadSessionDiffBranchMetadata>>;
   let revisions: readonly [string] | readonly [string, string] | undefined;
-  if (scope === "commit") {
-    if (!head || !branchBase || branchBase.base === "HEAD" || branchBase.base === head) {
-      return unknownCommit();
+  let collected:
+    | {
+        tracked: { files: SessionDiffFile[]; truncated: boolean };
+        untracked: { files: SessionDiffFile[]; truncated: boolean };
+      }
+    | undefined;
+
+  if (scope === "uncommitted" && head) {
+    revisions = [head];
+    if (worktreeStatus?.clean) {
+      [branchBase, metadata] = await Promise.all([branchBasePromise, metadataPromise]);
+      return {
+        ...buildRepositoryFields(branchBase, metadata),
+        files: [],
+        additions: 0,
+        deletions: 0,
+      };
     }
-    const commit = (
-      await gitOut(root, [
-        "rev-parse",
-        "--verify",
-        "--quiet",
-        "--end-of-options",
-        `${params.commit}^{commit}`,
-      ])
-    )?.trim();
-    if (!commit) {
-      return unknownCommit();
-    }
-    // Commit scope is fenced to the advertised merge-base..HEAD history so an
-    // operator.read client cannot read arbitrary commits from the object database.
-    const isCommitInHeadHistory =
-      (await gitOut(root, ["merge-base", "--is-ancestor", commit, head], [0])) !== null;
-    const isCommitInBaseHistory =
-      (await gitOut(root, ["merge-base", "--is-ancestor", commit, branchBase.base], [0])) !== null;
-    if (!isCommitInHeadHistory || isCommitInBaseHistory) {
-      return unknownCommit();
-    }
-    const parent = (await gitOut(root, ["rev-parse", "--verify", "--quiet", `${commit}^`]))?.trim();
-    const commitBase = parent
-      ? { base: parent }
-      : await resolveSessionDiffEmptyTree(root, objectFormat);
-    revisions = commitBase ? [commitBase.base, commit] : undefined;
-  } else if (scope === "uncommitted") {
-    revisions = head ? [head] : branchBase ? [branchBase.base] : undefined;
+    [branchBase, metadata, collected] = await Promise.all([
+      branchBasePromise,
+      metadataPromise,
+      collectFiles(revisions),
+    ]);
   } else {
-    revisions = branchBase ? [branchBase.base] : undefined;
+    [branchBase, metadata] = await Promise.all([branchBasePromise, metadataPromise]);
+    const repositoryFields = buildRepositoryFields(branchBase, metadata);
+    const unknownCommit = (): CheckoutDiffResult => ({
+      ...repositoryFields,
+      files: [],
+      additions: 0,
+      deletions: 0,
+      unavailableReason: "unknown_commit",
+    });
+    if (scope === "commit") {
+      if (!head || !branchBase || branchBase.base === "HEAD" || branchBase.base === head) {
+        return unknownCommit();
+      }
+      const commit = (
+        await gitOut(root, [
+          "rev-parse",
+          "--verify",
+          "--quiet",
+          "--end-of-options",
+          `${params.commit}^{commit}`,
+        ])
+      )?.trim();
+      if (!commit) {
+        return unknownCommit();
+      }
+      const isCommitInHeadHistory =
+        (await gitOut(root, ["merge-base", "--is-ancestor", commit, head], [0])) !== null;
+      const isCommitInBaseHistory =
+        (await gitOut(root, ["merge-base", "--is-ancestor", commit, branchBase.base], [0])) !==
+        null;
+      if (!isCommitInHeadHistory || isCommitInBaseHistory) {
+        return unknownCommit();
+      }
+      const parent = (
+        await gitOut(root, ["rev-parse", "--verify", "--quiet", `${commit}^`])
+      )?.trim();
+      const commitBase = parent
+        ? { base: parent }
+        : await resolveSessionDiffEmptyTree(root, objectFormat);
+      revisions = commitBase ? [commitBase.base, commit] : undefined;
+    } else {
+      revisions = branchBase ? [branchBase.base] : undefined;
+    }
+    if (worktreeStatus?.clean && revisions?.length === 1 && revisions[0] === head) {
+      return { ...repositoryFields, files: [], additions: 0, deletions: 0 };
+    }
+    collected = await collectFiles(revisions);
   }
-  if (cleanWorktree && revisions?.length === 1 && revisions[0] === head) {
-    return { ...repositoryFields, files: [], additions: 0, deletions: 0 };
-  }
-  const budget: PatchBudget = { remaining: MAX_TOTAL_PATCH_BYTES };
-  const tracked = revisions
-    ? await collectTrackedFiles(root, realRoot, revisions, budget, params.summaryOnly === true)
-    : { files: [], truncated: false };
-  const untracked =
-    scope === "commit" || cleanWorktree
-      ? { files: [], truncated: false }
-      : await collectUntrackedFiles(root, realRoot, budget, params.summaryOnly === true);
+  const repositoryFields = buildRepositoryFields(branchBase, metadata);
+  const { tracked, untracked } = collected;
   const files = [...tracked.files, ...untracked.files].toSorted((a, b) =>
     a.path.localeCompare(b.path),
   );
@@ -481,7 +515,6 @@ export async function collectCheckoutDiff(
     ? await applySessionDiffBaseline({
         baseline: params.baseline,
         checkout,
-        // Stored fingerprints use the default base, not an explicit managed review base.
         defaultBase: params.baseCommit ? undefined : branchBase,
         diff,
         scope,
@@ -543,8 +576,6 @@ async function fingerprintBaselineCandidate(params: {
       ? undefined
       : hashBaselineDescriptor(candidate, `symlink:${target}`);
   }
-  // Even a raw close in a Worker releases the Gateway's SQLite POSIX locks.
-  // Skip before opening: fs-safe's hardlink rejection also closes its descriptor.
   if (initial.nlink !== 1 || isSqliteFilePath(absolutePath)) {
     return undefined;
   }
@@ -680,7 +711,6 @@ async function applySessionDiffBaseline(params: {
     return diff;
   }
   const fingerprints = new Map(baseline.files.map((file) => [file.path, file.fingerprint]));
-  // No returned path can be hidden by this baseline; avoid another checkout scan.
   if (!diff.files.some((file) => fingerprints.has(file.path))) {
     return diff;
   }
@@ -696,8 +726,6 @@ async function applySessionDiffBaseline(params: {
         ).candidates
       : diff.files;
   const visiblePaths = new Set(diff.files.map((file) => file.path));
-  // New paths cannot match the baseline; hashing them can exhaust the budget
-  // before an unchanged pre-session file is compared.
   const current = await fingerprintBaselineCandidates({
     candidates: candidates.filter(
       (file) => fingerprints.has(file.path) && visiblePaths.has(file.path),

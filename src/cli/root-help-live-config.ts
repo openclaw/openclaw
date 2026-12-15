@@ -8,14 +8,13 @@ function hasListEntries(value: string[] | undefined): boolean {
   return (value?.length ?? 0) > 0;
 }
 
-/** Load render options only when config/env can affect plugin help output. */
 export async function loadRootHelpRenderOptionsForConfigSensitivePlugins(
   env: NodeJS.ProcessEnv = process.env,
 ): Promise<RootHelpRenderOptions | null> {
   const configModule = await import("../config/config.js");
   const snapshot = await configModule.readConfigFileSnapshot({
     observe: false,
-    skipPluginValidation: true,
+    pluginValidation: "core-only",
   });
   if (!snapshot.valid) {
     return null;

@@ -1,29 +1,15 @@
-/**
- * Real config-health reads against an existing synthetic Team-shaped state directory.
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/config-health-read-measure.ts
- *   --state-dir .local/team-fixture/state --config-path .local/team-fixture/openclaw.json
- *   --iterations 3000 --mode timing --output .local/health-timing.json
- * Repeat in a fresh process with --mode allocation (4 KiB sampling including collected
- * objects). --owner <saved-io.health-state.ts> loads baseline source at its canonical URL.
- * --read-owner <saved-openclaw-state-read-operation.ts> replaces the read dispatcher;
- * --live-owner holds the synthetic fixture open in a separate Gateway-owner process.
- * Alternate base/candidate order. The first read measures cold owner work after imports;
- * subsequent reads measure the warm receipt cache. No database or fixture is created.
- * Cold wall time includes reader-worker startup; compare built Gateway boots separately.
- * Compare snapshotFingerprint across arms. CPU and allocation describe the main thread;
- * worker CPU/allocation and native buffers are not included. Never time the traced pass.
- */
 import assert from "node:assert/strict";
 import { spawn, type ChildProcess } from "node:child_process";
 import { createHash } from "node:crypto";
 import { statSync, writeFileSync } from "node:fs";
-import { Session, type HeapProfiler } from "node:inspector/promises";
+import { Session } from "node:inspector/promises";
 import { registerHooks } from "node:module";
 import { loadavg } from "node:os";
 import path from "node:path";
 import { setImmediate } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
+import { sumSampledHeapBytes } from "../lib/heap-sampling.ts";
 import { parseStrictIntegerOption } from "../lib/strict-integer-option.ts";
 
 const { values } = parseArgs({
@@ -103,9 +89,6 @@ const observe = () =>
   withArtifactPreservingStateReads(() => captureConfigHealthStateStore(deps, configPath).read());
 type Snapshot = Awaited<ReturnType<typeof observe>>;
 let expected: Snapshot | undefined;
-function sampledBytes(node: HeapProfiler.SamplingHeapProfileNode): number {
-  return node.selfSize + node.children.reduce((sum, child) => sum + sampledBytes(child), 0);
-}
 const inspector = new Session();
 let liveOwner: ChildProcess | undefined;
 let ownerExit: Promise<number | null> | undefined;
@@ -137,7 +120,7 @@ async function measure(count: number) {
   const memoryAfter = process.memoryUsage();
   const allocatedBytes =
     values.mode === "allocation"
-      ? sampledBytes((await inspector.post("HeapProfiler.stopSampling")).profile.head)
+      ? sumSampledHeapBytes((await inspector.post("HeapProfiler.stopSampling")).profile.head)
       : undefined;
   return {
     iterations: count,
@@ -183,7 +166,6 @@ try {
     );
     liveOwner = child;
     ownerExit = new Promise((resolve, reject) => {
-      // Inherited stdio needs no drain; IPC disconnect may omit Node's close event.
       child.once("exit", resolve);
       child.once("error", reject);
     });

@@ -59,8 +59,6 @@ const hitTest = (page: Page, selector: string, point: { x: number; y: number }) 
       point,
     );
 
-// Playwright types generic trace records as string dictionaries, while Chromium
-// sends structured arguments. Validate the records this regression relies on.
 const layoutTraceEventSchema = z.discriminatedUnion("name", [
   z.object({
     name: z.literal("Layout"),
@@ -113,8 +111,6 @@ describeBrowserLayout.concurrent("chat footer browser layout", () => {
 
   it("does not rebuild the footer layout tree while autosizing the editor", async () => {
     await withBrowserPage(openBrowserPage(1200, 800), async (page) => {
-      // Keep the grid/flex chain: a directly sized conversation cannot reproduce
-      // the intermediate height-query changes during flex measurement.
       await page.setContent(`<style>${readUiCss()}</style>
         <section class="chat">${nest(
           "chat-workbench > chat-workbench__main > chat-split-container > chat-main > chat-main__conversation-column",
@@ -168,8 +164,6 @@ describeBrowserLayout.concurrent("chat footer browser layout", () => {
         await page.locator("textarea").evaluate((editor: HTMLTextAreaElement) => {
           for (const letter of "typing中文") {
             editor.value += letter;
-            // Match the synchronous auto/scrollHeight sizing boundary without
-            // app startup or a machine-dependent elapsed-time assertion.
             editor.style.height = "auto";
             editor.style.height = `${editor.scrollHeight}px`;
             editor.getBoundingClientRect();
@@ -188,7 +182,6 @@ describeBrowserLayout.concurrent("chat footer browser layout", () => {
       expect(layouts).toBeGreaterThan(0);
       expect(footerReattachments).toEqual([]);
 
-      // The fix must retain height queries, not just avoid their invalidations.
       const fadeContent = () => style(page, ".chat-footer", "content", "::before");
       const editorCap = () => style(page, "textarea", "max-height").then(Number.parseFloat);
       expect(await fadeContent()).toBe("none");
@@ -201,14 +194,66 @@ describeBrowserLayout.concurrent("chat footer browser layout", () => {
       expect(await fadeContent()).toBe("none");
       expect(await editorCap()).toBeLessThan(tallEditorCap);
       expect(thread.height).toBeGreaterThan(0);
-      expect(thread.bottom).toBeLessThanOrEqual(footer.top);
+      await page.locator(".chat-thread").evaluate((node) => node.scrollTo(0, node.scrollHeight));
+      const lastMessage = await getRect(page, ".chat-thread > p:last-child");
+      expect(lastMessage.bottom).toBeLessThanOrEqual(footer.top);
       expect(footer.bottom).toBeLessThanOrEqual(shortConversation.bottom);
     });
   });
 
+  it.each([390, 1200])(
+    "keeps the editor inset when a %spx-wide pane crosses the short-pane height",
+    async (width) => {
+      await withBrowserPage(openBrowserPage(width, 844), async (page) => {
+        await page.setContent(`<style>${readUiCss()}</style>
+          <section class="chat" style="height:340px">${nest(
+            "chat-workbench > chat-workbench__main > chat-split-container > chat-main > chat-main__conversation-column",
+            conversation(
+              `<div class="chat-thread">${"<p>Earlier message</p>".repeat(20)}</div>${nest(
+                "chat-footer > agent-chat__composer-shell > agent-chat__input agent-chat__input--chat agent-chat__input--mobile-toolbar",
+                `${nest(
+                  "agent-chat__composer-input-row > agent-chat__composer-combobox",
+                  '<textarea placeholder="Message"></textarea>',
+                )}<div class="agent-chat__composer-footer"><button>Send</button></div>`,
+              )}`,
+            ),
+          )}</section>`);
+        const editor = async () => {
+          await waitForLayoutSettled(page, ".chat-main__conversation, .chat-footer");
+          return page.locator("textarea").evaluate((textarea) => {
+            const box = textarea.getBoundingClientRect();
+            const computed = getComputedStyle(textarea);
+            const paddingTop = Number.parseFloat(computed.paddingTop);
+            const paddingBottom = Number.parseFloat(computed.paddingBottom);
+            const surface = textarea.closest(".agent-chat__input")!.getBoundingClientRect();
+            return {
+              pane: textarea.closest(".chat-main__conversation")!.getBoundingClientRect().height,
+              textInset: box.top + paddingTop - surface.top,
+              paddingBottom,
+              lineRoom: textarea.clientHeight - paddingTop - paddingBottom,
+              line: Number.parseFloat(computed.lineHeight),
+              cap: Number.parseFloat(computed.maxHeight),
+            };
+          });
+        };
+        const tall = await editor();
+        expect(tall.pane).toBe(340);
+        await page.locator(".chat").evaluate((chat) => {
+          chat.style.height = "300px";
+        });
+        const short = await editor();
+        expect(short.pane).toBe(300);
+        expect(short.textInset).toBe(tall.textInset);
+        expect(short.paddingBottom).toBe(tall.paddingBottom);
+        expect(short.lineRoom).toBeGreaterThanOrEqual(short.line);
+        expect(short.cap).toBeLessThan(tall.cap);
+        expect(short.cap).toBe(short.line + 2 * short.paddingBottom);
+      });
+    },
+  );
+
   it("aligns and separates mobile cards above the composer after Chat styles load", async () => {
     await withBrowserPage(openBrowserPage(390, 844), async (page) => {
-      // New Session can load composer styles before Chat's lazy layout stylesheet.
       await page.setContent(`<style>${readUiCss()}${readStyleSheet("ui/src/styles/chat/layout.css")}</style>
         <section class="chat">${conversation(
           composerFooter(
@@ -286,8 +331,6 @@ describeBrowserLayout.concurrent("chat footer browser layout", () => {
       const bounds = await page.evaluate(() => {
         const row = document.querySelector<HTMLElement>("[data-focused-row]")!;
         const control = document.querySelector<HTMLElement>(".msg-meta__summary")!;
-        // Keep the clipping boundary at the control, independent of turn spacing.
-        // Otherwise extra room below the footer makes the below-row pixel oracle vacuous.
         row.style.height = `${control.getBoundingClientRect().bottom - row.getBoundingClientRect().top}px`;
         const rowRect = row.getBoundingClientRect();
         const controlRect = control.getBoundingClientRect();
@@ -342,8 +385,6 @@ describeBrowserLayout.concurrent("chat footer browser layout", () => {
         },
       );
 
-      // A clipped ring leaves only a vertical edge (the outline's device-pixel
-      // width). A wider run proves the rounded bottom edge was painted too.
       expect(widestAccentRunBelowRow).toBeGreaterThan(bounds.deviceScaleFactor * 2);
     });
   });
@@ -370,17 +411,17 @@ describeBrowserLayout.concurrent("chat footer browser layout", () => {
           "chat-main > chat-main__conversation-column",
           `<div class="chat-topbar-notices"></div>${conversation(`
             <div class="chat-thread" role="log">${nest("chat-thread-inner", "Transcript")}</div>
-            ${nest("chat-gutter-stack > task-suggestions", "Task suggestion")}
+            ${nest("chat-gutter-stack > chat-gutter-header", "Details")}
             ${composerFooter("Composer", footerContext)}`)}`,
         );
         await page.setContent(`<!doctype html><html><head><style>${readUiCss()}</style></head>
           <body style="margin:0;height:100vh;overflow:hidden">
-            <div class="shell shell--chat ${label.startsWith("mobile") ? "shell--mobile-nav shell--merged-chat-chrome" : ""}">
+            <div class="shell shell--chat shell--session ${label.startsWith("mobile") ? "shell--mobile-nav shell--merged-chat-chrome" : ""}">
               <main class="content content--chat" style="padding:0"><div class="sidebar-region">
                 ${nest("sidebar-region__header", '<header class="chat-pane__header">Session</header>')}
                 <div class="sidebar-region__primary" data-region="main"><section class="chat">${chat}</section></div>
               </div></main>
-              <openclaw-toast-host data-toast-placement="shell">${nest("app-toast", "Connection notice")}</openclaw-toast-host>
+              <openclaw-toast-host data-toast-placement="shell">${nest("app-toast-lanes > app-toast-lane app-toast-lane--top-center > app-toast", "Connection notice")}</openclaw-toast-host>
             </div>
           </body></html>`);
         await waitForLayoutSettled(page, ".chat-main__conversation, .agent-chat__composer-shell");
@@ -400,11 +441,23 @@ describeBrowserLayout.concurrent("chat footer browser layout", () => {
               input: rect(".agent-chat__input"),
               fadeContent: fade.content,
               thread: rect(".chat-thread"),
+              content: rect(".chat-thread-inner"),
             };
           });
         expect(await page.locator(".chat-topbar-notices").isVisible()).toBe(false);
         expect(await page.locator(".agent-chat__composer-notices").isVisible()).toBe(false);
         expect(await page.locator(".chat-footer__context").isVisible()).toBe(withPullRequest);
+        const restingGutterPadding = await style(page, ".chat-gutter-stack", "padding-top");
+        await page.locator(".sidebar-region__header").evaluate((header) => {
+          const indicator = document.createElement("span");
+          indicator.className = "chat-pane__connection";
+          header.append(indicator);
+        });
+        expect(await style(page, ".chat-gutter-stack", "padding-top")).toBe("38px");
+        expect(await style(page, ".chat-topbar-notices", "padding-top")).toBe("38px");
+        await page.locator(".chat-pane__connection").evaluate((indicator) => indicator.remove());
+        expect(await style(page, ".chat-gutter-stack", "padding-top")).toBe(restingGutterPadding);
+        expect(await style(page, ".chat-topbar-notices", "padding-top")).toBe("0px");
         const before = await geometry();
         await page.locator(".chat-footer__context").evaluate((node) => {
           const notices = node.querySelector(".agent-chat__composer-notices")!;
@@ -425,7 +478,7 @@ describeBrowserLayout.concurrent("chat footer browser layout", () => {
         expect(await page.locator(".chat-footer__context").isVisible()).toBe(withPullRequest);
         expect(await geometry()).toEqual(before);
         expect(before.fadeContent).toBe("none");
-        expect(before.thread.bottom).toBeLessThanOrEqual(before.footer.top);
+        expect(before.content.bottom).toBeLessThanOrEqual(before.footer.top);
         await setHtml(
           page,
           ".chat-topbar-notices",
@@ -434,7 +487,7 @@ describeBrowserLayout.concurrent("chat footer browser layout", () => {
         await setHtml(
           page,
           ".agent-chat__composer-notices",
-          '<span class="chat-composer-lit-content" style="display:contents"><div class="chat-composer-neighbor-card chat-error">Model unavailable</div></span>',
+          '<span class="chat-composer-lit-content" style="display:contents"><div class="app-toast chat-error">Model unavailable</div></span>',
         );
         await waitForLayoutSettled(page, ".chat-main__conversation, .agent-chat__composer-shell");
         expect(await page.getByText("Disk space low").isVisible()).toBe(true);
@@ -448,7 +501,7 @@ describeBrowserLayout.concurrent("chat footer browser layout", () => {
         expect(after.input).toEqual(before.input);
         expect(after.footer.height).toBeGreaterThan(before.footer.height);
         expect(after.thread.height).toBeLessThan(before.thread.height);
-        expect(after.thread.bottom).toBeLessThanOrEqual(after.footer.top);
+        expect(after.content.bottom).toBeLessThanOrEqual(after.footer.top);
         const notices = await getRect(page, ".agent-chat__composer-notices");
         expect(notices.top).toBeGreaterThanOrEqual(after.footer.top);
         expect(notices.bottom).toBeLessThanOrEqual(after.input.top);
@@ -461,16 +514,20 @@ describeBrowserLayout.concurrent("chat footer browser layout", () => {
         ).toBe(false);
         if (withPullRequest) {
           const pullRequest = await getRect(page, ".chat-pr");
-          expect(pullRequest.top).toBeGreaterThanOrEqual(after.thread.bottom);
+          expect(pullRequest.top).toBeGreaterThanOrEqual(after.content.bottom);
           expect(pullRequest.bottom).toBeLessThanOrEqual(notices.top);
           await page.getByRole("link", { name: "PR #42" }).click({ trial: true });
         }
         const position = (selector: string) => style(page, selector, "position");
         expect(await position(".chat-topbar-notices")).toBe("absolute");
         const header = await getBoundingBox(page, ".chat-pane__header");
-        for (const selector of [".chat-topbar-notices", ".chat-gutter-stack", ".app-toast"]) {
+        for (const selector of [
+          ".chat-topbar-notices",
+          ".chat-gutter-stack",
+          ".app-toast-lane .app-toast",
+        ]) {
           const top = (await getBoundingBox(page, selector)).y;
-          if (label.startsWith("mobile") || selector === ".app-toast") {
+          if (label.startsWith("mobile") || selector === ".app-toast-lane .app-toast") {
             expect(top, selector).toBeGreaterThanOrEqual(header.y + header.height);
           } else if (selector === ".chat-topbar-notices") {
             expect(top).toBeCloseTo(header.y + header.height + 8, 0);
@@ -510,7 +567,6 @@ describeBrowserLayout.concurrent("chat footer browser layout", () => {
         );
         let optionPoint = center(optionBounds);
         if (menuPlacement === "inline") {
-          // Short landscape keeps the menu inside the input; notices remain above it.
           const inputBounds = await getBoundingBox(page, ".agent-chat__input");
           expect(rectsOverlap(optionBounds, noticeBounds)).toBe(false);
           expect(noticeBounds.y + noticeBounds.height).toBeLessThanOrEqual(optionBounds.y);

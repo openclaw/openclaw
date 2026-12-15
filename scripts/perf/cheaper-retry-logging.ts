@@ -1,15 +1,3 @@
-/**
- * Logging-owner benchmark. Run unchanged on both revisions in five alternating pairs:
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/cheaper-retry-logging.ts \
- *   --scenario chat-send --mode timing --iterations 5000
- * Scenarios: chat-send, disabled-runtime, disabled-context, registry-miss, provider-429.
- * Repeat with --mode allocation for inclusive sampled bytes; sampler timing is not a gate.
- * Provider-429 uses the real Responses SDK/transport and an in-process HTTP 429 fixture,
- * with 40 tool definitions. Console bytes are captured after real logger formatting;
- * they exclude retry-controller scheduling and are not whole-Gateway journal throughput.
- * Accept fewer owner operations and lower CPU/allocation with unchanged error/redaction
- * behavior; Gateway correctness and journal-volume evidence remain a separate run.
- */
 import assert from "node:assert/strict";
 import { Session } from "node:inspector/promises";
 import { loadavg } from "node:os";
@@ -30,6 +18,7 @@ import {
 } from "../../src/logging/secret-redaction-registry.js";
 import { loggingState } from "../../src/logging/state.js";
 import { createSubsystemLogger, runtimeForLogger } from "../../src/logging/subsystem.js";
+import { startCollectedHeapSampling } from "../lib/heap-sampling.ts";
 import { parseStrictIntegerOption } from "../lib/strict-integer-option.ts";
 
 const { values } = parseArgs({
@@ -181,7 +170,6 @@ async function run(count: number) {
         transport: "sse",
       });
       for await (const event of response) {
-        // Drain the real transport, including terminal error delivery.
         void event;
       }
       return response.result();
@@ -209,12 +197,7 @@ for (scenario of scenarios) {
     logLines = logBytes = requests = failures = reports = 0;
     const inspector = new Session();
     if (mode === "allocation") {
-      inspector.connect();
-      await inspector.post("HeapProfiler.startSampling", {
-        samplingInterval: 8192,
-        includeObjectsCollectedByMajorGC: true,
-        includeObjectsCollectedByMinorGC: true,
-      });
+      await startCollectedHeapSampling(inspector, 8192);
     }
     const hostLoad = loadavg();
     const before = process.threadCpuUsage();

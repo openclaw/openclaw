@@ -1,13 +1,3 @@
-/**
- * Replica seed/read CPU and allocation with eight synthetic 128-message sessions.
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/transcript-snapshot-copy-measure.ts
- *   --mode complete --iterations 3000 [--owner /absolute/base-owner.ts] [--replica] [--allocations]
- * --replica selects the transcript replica owner instead of the snapshot copier.
- * Repeat for window/exact, alternating base/candidate processes. Allocation sampling
- * includes collected objects; run it separately from timing. Setup and content/isolation
- * checks are outside measurement. Accept identical contents and less CPU/allocation;
- * this owner benchmark makes no whole-Gateway latency claim.
- */
 import assert from "node:assert/strict";
 import { hash } from "node:crypto";
 import { readFileSync } from "node:fs";
@@ -21,6 +11,7 @@ import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 import type { SessionActorHotState } from "../../src/config/sessions/session-actor-state.types.js";
 import type { PreparedSessionTranscriptHydration } from "../../src/config/sessions/session-history-read.types.js";
+import { startCollectedHeapSampling } from "../lib/heap-sampling.ts";
 import { parseStrictIntegerOption } from "../lib/strict-integer-option.ts";
 
 const { values } = parseArgs({
@@ -166,12 +157,7 @@ for (const operation of ["seed", "read"] as const) {
   observer.observe({ entryTypes: ["gc"] });
   const inspector = new Session();
   if (values.allocations) {
-    inspector.connect();
-    await inspector.post("HeapProfiler.startSampling", {
-      samplingInterval: 4096,
-      includeObjectsCollectedByMajorGC: true,
-      includeObjectsCollectedByMinorGC: true,
-    });
+    await startCollectedHeapSampling(inspector, 4096);
   }
   const hostLoad = loadavg();
   const cpu = process.cpuUsage();

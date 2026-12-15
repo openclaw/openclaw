@@ -6,7 +6,10 @@ import { modelCatalogRowToEntry } from "./model-catalog-entry.js";
 import { createPreparedModelCatalogProviderNormalizer } from "./model-catalog-provider-normalizer.js";
 import { MODEL_RUNTIME_PROVIDER_DISCOVERY_TIMEOUT_MS } from "./model-catalog-timeouts.js";
 import type { ModelCatalogSnapshot } from "./model-catalog.types.js";
-import { ensureOpenClawModelsJson, planOpenClawModelsJsonSource } from "./models-config.js";
+import {
+  ensureOpenClawModelsJsonWithInput,
+  planOpenClawModelsJsonSourceWithInput,
+} from "./models-config.core.js";
 import { loadPersistedPluginModelCatalogs } from "./plugin-model-catalog-execution.js";
 import type {
   PreparedModelRuntimeAgentFacts,
@@ -16,6 +19,7 @@ import {
   materializePreparedModelCatalog,
   prepareFullCatalogFacts,
 } from "./prepared-model-runtime.full-catalog.js";
+import { capturePreparedModelsJsonSource } from "./prepared-model-runtime.inherited-catalog.js";
 import { discardPreparedPluginGeneration } from "./prepared-model-runtime.plugin-lifetime.js";
 import type {
   PreparedModelRuntimeCatalogMode,
@@ -23,7 +27,6 @@ import type {
   PreparedModelRuntimePluginGeneration,
 } from "./prepared-model-runtime.types.js";
 
-/** Builds a request-scoped read-only catalog; live discovery requires an explicit mode. */
 export async function prepareScopedReadOnlyModelCatalog(
   input: PreparedModelRuntimeInput,
   providerDiscoveryProviderIds: readonly string[],
@@ -67,7 +70,10 @@ export async function prepareScopedReadOnlyModelCatalog(
 
 export async function prepareAgentCatalogSource(
   agentFacts: Pick<PreparedModelRuntimeAgentFacts, "input" | "env" | "providerIds">,
-  pluginGeneration: PreparedModelRuntimePluginGeneration,
+  pluginGeneration: Pick<
+    PreparedModelRuntimePluginGeneration,
+    "pluginMetadataSnapshot" | "pluginRegistry" | "preparedStaticProviderCatalog"
+  >,
   catalogMode: PreparedModelRuntimeCatalogMode,
   persist = true,
   sourceOptions: {
@@ -116,24 +122,23 @@ export async function prepareAgentCatalogSource(
   };
   const prepareSource = async () => {
     if (!persist) {
-      const source = await planOpenClawModelsJsonSource(input.config, input.agentDir, {
+      const source = await planOpenClawModelsJsonSourceWithInput(input.config, input.agentDir, {
         ...options,
         ...(sourceOptions.authStore ? { authStore: sourceOptions.authStore } : {}),
       });
-      const { captureModelsJsonSource } = await import("./prepared-model-runtime.facts.js");
-      const captured = captureModelsJsonSource(input);
-      const usesCapturedSource = source.modelsJsonContents === null;
+      const captured =
+        source.modelsJsonContents === null
+          ? await capturePreparedModelsJsonSource(input)
+          : { contents: source.modelsJsonContents, sanitizedFallback: false };
       return {
-        modelsJsonContents: source.modelsJsonContents ?? captured.contents,
-        ...(usesCapturedSource && captured.sanitizedFallback
-          ? { modelsJsonSanitizedFallback: true }
-          : {}),
+        modelsJsonContents: captured.contents,
+        ...(captured.sanitizedFallback ? { modelsJsonSanitizedFallback: true } : {}),
         pluginCatalogs: source.pluginCatalogs,
         providerOutcomes: resultOutcomes(),
       };
     }
     if (!input.readOnly) {
-      const { publishedSource } = await ensureOpenClawModelsJson(
+      const { publishedSource } = await ensureOpenClawModelsJsonWithInput(
         input.config,
         input.agentDir,
         options,
@@ -142,10 +147,7 @@ export async function prepareAgentCatalogSource(
         return { ...publishedSource, providerOutcomes: resultOutcomes() };
       }
     }
-    // Capture immediately after the serialized write. Another owner may share this directory and
-    // publish a different workspace generation before full-catalog parsing begins.
-    const { captureModelsJsonSource } = await import("./prepared-model-runtime.facts.js");
-    const captured = captureModelsJsonSource(input);
+    const captured = await capturePreparedModelsJsonSource(input);
     return {
       modelsJsonContents: captured.contents,
       ...(captured.sanitizedFallback ? { modelsJsonSanitizedFallback: true } : {}),
@@ -154,13 +156,12 @@ export async function prepareAgentCatalogSource(
     };
   };
   const { pluginMetadataSnapshot: metadataSnapshot, pluginRegistry } = pluginGeneration;
-  // Read-only inventories can request live discovery without preparing a runtime registry.
-  const { value, providerExpiries, servingLimits } = await captureProviderCatalogExpiries(
+  const { value, ...observations } = await captureProviderCatalogExpiries(
     () =>
       pluginRegistry
         ? withPluginRuntimeGenerationScope({ metadataSnapshot, pluginRegistry }, prepareSource)
         : prepareSource(),
     { refresh: sourceOptions.refresh },
   );
-  return { ...value, providerExpiries, servingLimits };
+  return { ...value, ...observations };
 }

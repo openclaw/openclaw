@@ -10,7 +10,11 @@ import {
 } from "../call-brief.js";
 import { resolveVoiceCallEffectiveConfig, resolveVoiceCallSessionKey } from "../config.js";
 import { TerminalStates, type CallRecord, type EndReason, type NormalizedEvent } from "../types.js";
-import { buildCallbackMetadata, findRecentOutboundCallback } from "./callbacks.js";
+import {
+  buildCallbackMetadata,
+  callbacksAdmitted,
+  findRecentOutboundCallback,
+} from "./callbacks.js";
 import type { CallManagerContext } from "./context.js";
 import { finalizeCall } from "./lifecycle.js";
 import { findCall } from "./lookup.js";
@@ -33,12 +37,14 @@ export type ProcessEventResult =
       waiterResolved: boolean;
     };
 
-function shouldAcceptInbound(
+export function isCallAdmitted(
   config: CallManagerContext["config"],
-  from: string | undefined,
+  call: { direction?: CallRecord["direction"]; from?: string; isCallback: boolean },
 ): boolean {
+  if (call.direction !== "inbound" || (call.isCallback && callbacksAdmitted(config))) {
+    return true;
+  }
   const { inboundPolicy: policy, allowFrom } = config;
-
   switch (policy) {
     case "disabled":
       log.info("Inbound call rejected: policy is disabled");
@@ -50,14 +56,16 @@ function shouldAcceptInbound(
 
     case "allowlist":
     case "pairing": {
-      const normalized = normalizePhoneNumber(from);
+      const normalized = normalizePhoneNumber(call.from);
       if (!normalized) {
         log.info("Inbound call rejected: missing caller ID");
         return false;
       }
       const allowed = isAllowlistedCaller(normalized, allowFrom);
       const status = allowed ? "accepted" : "rejected";
-      log.info(`Inbound call ${status}: caller=${redactIdentifier(from)} allowlisted=${allowed}`);
+      log.info(
+        `Inbound call ${status}: caller=${redactIdentifier(call.from)} allowlisted=${allowed}`,
+      );
       return allowed;
     }
 
@@ -77,7 +85,6 @@ async function endDetectedCall(
   }
 }
 
-/** Realtime speech owns voicemail when connected; carrier Say/Hangup is the fallback. */
 async function playDetectedCallMessage(
   ctx: CallManagerContext,
   call: CallRecord,
@@ -169,7 +176,6 @@ export async function processEvent(
             callIdOrProviderCallId: event.providerCallId,
           })
         : undefined);
-    // Bridge close emits final transcripts through this same queue, so drain outside it.
     if (call && ctx.beforeCallEnd) {
       try {
         await ctx.beforeCallEnd(call);
@@ -205,7 +211,6 @@ async function processEventInQueue(
     if (!retained && providerCallId && providerCallId !== event.callId) {
       retained = await findCallInStore(ctx.storePath, providerCallId, ctx.stateRuntime);
     }
-    // A policy rejection records an attempt, not confirmed carrier termination.
     if (retained && retained.metadata?.rejectionReason !== "inbound-policy") {
       call = ctx.activeCalls.get(retained.callId);
       if (!call) {
@@ -220,25 +225,19 @@ async function processEventInQueue(
       providerCallId === event.callId && retained
         ? retained
         : await findCallInStore(ctx.storePath, providerCallId, ctx.stateRuntime);
-    // Known aliases cannot replace the live owner's newer provider ID.
     if (providerOwner?.callId === call.callId) {
       providerCallId = call.providerCallId;
     }
   }
-  // Auto-register untracked calls arriving via webhook. This covers both
-  // true inbound calls and externally-initiated outbound-api calls (e.g. calls
-  // placed directly via the Twilio REST API pointing at our webhook URL).
   if (!call && providerCallId && event.direction) {
-    // Apply inbound policy for true inbound calls; external outbound-api calls
-    // are implicitly trusted because the caller controls the webhook URL.
     const callback =
-      event.direction === "inbound" && ctx.config.realtime.enabled
-        ? await findRecentOutboundCallback(ctx, event.from)
-        : undefined;
+      event.direction === "inbound" ? await findRecentOutboundCallback(ctx, event.from) : undefined;
     if (
-      event.direction === "inbound" &&
-      !callback &&
-      !shouldAcceptInbound(ctx.config, event.from)
+      !isCallAdmitted(ctx.config, {
+        direction: event.direction,
+        from: event.from,
+        isCallback: callback !== undefined,
+      })
     ) {
       const pid = providerCallId;
       if (!ctx.provider) {
@@ -332,7 +331,6 @@ async function processEventInQueue(
     ctx.activeCalls.set(callId, call);
     ctx.providerCallIdMap.set(providerCallId, callId);
     log.info(`Created ${event.direction} call record: ${callId} caller=${redactIdentifier(from)}`);
-    // Normalize event to internal ID for downstream consumers.
     event.callId = call.callId;
   }
 
@@ -498,7 +496,7 @@ async function processEventInQueue(
       prepareLiveDurationTimer();
       transitionState(activeCall, "speaking");
       if (event.type === "call.assistant-speech" && event.transcript.trim()) {
-        addTranscriptEntry(activeCall, "bot", event.transcript);
+        addTranscriptEntry(activeCall, "bot", event.transcript, event.timestamp);
       }
       break;
 
@@ -510,7 +508,7 @@ async function processEventInQueue(
           result = { kind: "ignored" };
           break;
         }
-        addTranscriptEntry(activeCall, "user", event.transcript);
+        addTranscriptEntry(activeCall, "user", event.transcript, event.timestamp);
         const speechResult: Extract<ProcessEventResult, { kind: "final-speech" }> = {
           kind: "final-speech",
           call,
@@ -545,7 +543,6 @@ async function processEventInQueue(
     case "call.error":
     case "call.ended":
       if (event.type === "call.error" && event.retryable) {
-        // Retryable provider errors remain uncommitted for a later redelivery.
         result = { kind: "processed", replayable: true };
         break;
       }
@@ -577,7 +574,6 @@ async function processEventInQueue(
       return { kind: "processed" };
   }
 
-  // Persist reversible call mutations before publishing dedupe, timers, or waiters.
   await persistCallRecord(ctx.storePath, activeCall, ctx.stateRuntime);
   Object.assign(call, activeCall);
   publishProviderCallId();

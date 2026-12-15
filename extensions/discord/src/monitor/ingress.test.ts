@@ -10,10 +10,7 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import type { APIMessage } from "discord-api-types/v10";
-import {
-  closeOpenClawStateDatabaseForTest,
-  createChannelIngressQueueForTests,
-} from "openclaw/plugin-sdk/channel-ingress-test-runtime";
+import { createChannelIngressQueueForTests } from "openclaw/plugin-sdk/channel-ingress-test-runtime";
 import type { ChannelIngressQueue } from "openclaw/plugin-sdk/channel-outbound";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import {
@@ -21,7 +18,8 @@ import {
   initializeGlobalHookRunner,
   resetGlobalHookRunner,
 } from "openclaw/plugin-sdk/plugin-test-runtime";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import * as sqliteRuntimeTesting from "openclaw/plugin-sdk/sqlite-runtime-testing";
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createAsyncGate } from "../../../test-support/async-gate.test-support.js";
 import * as ingressRuntime from "./ingress.js";
 import type { DiscordIngressLifecycle } from "./ingress.js";
@@ -69,27 +67,56 @@ beforeEach(async () => {
   });
 });
 afterEach(async () => {
+  const errors: unknown[] = [];
+  const stopped = await Promise.allSettled(
+    Array.from(monitors, async (monitor) => {
+      await monitor.stop();
+    }),
+  );
+  errors.push(
+    ...stopped.flatMap((result) => (result.status === "rejected" ? [result.reason] : [])),
+  );
+  monitors.clear();
   try {
-    await Promise.all(Array.from(monitors, (monitor) => monitor.stop()));
-  } finally {
-    monitors.clear();
     resetGlobalHookRunner();
-    closeOpenClawStateDatabaseForTest();
+  } catch (error) {
+    errors.push(error);
+  }
+  try {
+    await sqliteRuntimeTesting.closeOpenClawStateDatabaseByPathAsync(
+      path.join(stateDir, "state", "openclaw.sqlite"),
+    );
     await fs.rm(stateDir, { recursive: true, force: true });
+  } catch (error) {
+    errors.push(error);
+  }
+  try {
     vi.restoreAllMocks();
+  } catch (error) {
+    errors.push(error);
+  }
+  if (errors.length === 1) {
+    throw errors[0];
+  }
+  if (errors.length > 1) {
+    throw new AggregateError(errors, "Discord ingress fixture cleanup failed");
   }
 });
 
 function createPausedMonitor(
   dispatch: Parameters<typeof createDiscordIngressMonitor>[0]["dispatch"],
   ingressQueue = queue,
+  onDeadLetter?: Parameters<typeof createDiscordIngressMonitor>[0]["onDeadLetter"],
+  abortSignal?: AbortSignal,
 ) {
   const monitor = createDiscordIngressMonitor({
     accountId: "default",
     client: {} as never,
     runtime: { error: vi.fn(), log: vi.fn() },
     queue: ingressQueue,
+    abortSignal,
     dispatch,
+    onDeadLetter,
   });
   monitors.add(monitor);
   return monitor;
@@ -101,6 +128,36 @@ function createMonitor(...args: Parameters<typeof createPausedMonitor>) {
 }
 
 describe("Discord durable ingress", () => {
+  it.each(["queue-cap-old", "queue-cap-new"] as const)(
+    "does not post a repeated-failure notice for %s",
+    async (reason) => {
+      const onDeadLetter = vi.fn();
+      const settled = createDeferred<void>();
+      const monitor = createMonitor(
+        async (_event, lifecycle) => {
+          await lifecycle.onDropped?.(reason);
+          settled.resolve();
+          return { kind: "deferred" };
+        },
+        queue,
+        onDeadLetter,
+      );
+      await monitor.accept(createRawMessage("policy-drop"));
+      await settled.promise;
+      expect(onDeadLetter).not.toHaveBeenCalled();
+      expect(await queue.listFailed?.()).toMatchObject([{ id: "policy-drop", reason }]);
+    },
+  );
+  it("refuses new ingress after the account aborts", async () => {
+    const controller = new AbortController();
+    const dispatch = vi.fn();
+    const monitor = createMonitor(dispatch, queue, undefined, controller.signal);
+    controller.abort();
+    await expect(monitor.accept(createRawMessage("aborted"))).rejects.toThrow("stopped");
+    expect(await queue.listPending()).toEqual([]);
+    expect(dispatch).not.toHaveBeenCalled();
+  });
+
   it("stores only the awaited ingress transform, before any message dispatch", async () => {
     const raw = {
       ...createRawMessage("privacy-event"),
@@ -240,8 +297,6 @@ describe("Discord durable ingress", () => {
       expect(deferredClaim?.id).toBe("1007");
 
       await handler(createRawMessage("1008"), {} as never);
-      // A later message in another lane reaches adoption even when the
-      // correction is blocked, so the regression fails without a timeout.
       await handler(createRawMessage("1009", "channel-2"), {} as never);
       await markerAdopted.promise;
       expect(processed).toEqual(["1006", "1007", "1008", "1009"]);
@@ -274,7 +329,6 @@ describe("Discord durable ingress", () => {
   it("does not normalize or dispatch before the durable append completes", async () => {
     const appendGate = createAsyncGate();
     const gateAppend = vi.fn(appendGate.wait);
-    // An idle monitor admits a fresh singleton through the fused append-and-claim.
     const enqueueAndClaim = queue.enqueueAndClaim?.bind(queue);
     const gatedQueue: ChannelIngressQueue<DiscordIngressPayload> = {
       ...queue,
@@ -309,43 +363,157 @@ describe("Discord durable ingress", () => {
     }
   });
 
-  it("recovers a claimed row with a fresh drain and dispatches it exactly once", async () => {
-    const firstDispatch = vi.fn(async () => ({ kind: "deferred" as const }));
-    const first = createMonitor(firstDispatch);
-    await first.accept(createRawMessage("1002"));
-    await vi.waitFor(() => expect(firstDispatch).toHaveBeenCalledTimes(1));
-    await first.stop();
-
-    const recoveredDispatch = vi.fn(async (_event, lifecycle: DiscordIngressLifecycle) => {
-      await lifecycle.onAdopted();
-    });
-    createMonitor(recoveredDispatch);
-
-    await vi.waitFor(async () => {
-      expect(await queue.enqueue("1002", payloadFor(createRawMessage("1002")))).toMatchObject({
+  it.each(["current", "replacement"] as const)(
+    "deduplicates concurrent delivery and completed redelivery on a %s monitor",
+    async (owner) => {
+      const started = createDeferred<DiscordIngressLifecycle>();
+      const dispatch = vi.fn(async (_event, lifecycle: DiscordIngressLifecycle) => {
+        started.resolve(lifecycle);
+        return { kind: "deferred" as const };
+      });
+      let monitor = createMonitor(dispatch);
+      const rawMessage = createRawMessage("1002");
+      await Promise.all([monitor.accept(rawMessage), monitor.accept(rawMessage)]);
+      const lifecycle = await started.promise;
+      const recovered = createDeferred<void>();
+      const recoveredDispatch = vi.fn(async (_event, next: DiscordIngressLifecycle) => {
+        await next.onAdopted();
+        recovered.resolve();
+      });
+      if (owner === "replacement") {
+        await monitor.stop();
+        monitor = createMonitor(recoveredDispatch);
+        await recovered.promise;
+      } else {
+        await lifecycle.onAdopted();
+      }
+      expect(await queue.enqueue("1002", payloadFor(rawMessage))).toMatchObject({
         kind: "completed",
       });
+      await monitor.accept(rawMessage);
+      expect(dispatch).toHaveBeenCalledTimes(1);
+      expect(recoveredDispatch).toHaveBeenCalledTimes(owner === "replacement" ? 1 : 0);
+    },
+  );
+});
+
+describe("Discord ingress fixture cleanup", () => {
+  type Observation = {
+    root: string;
+    databasePath: string;
+    bodyReached: boolean;
+    deliberateFailureReached: boolean;
+    databaseCreated: boolean;
+    monitorStopped: boolean;
+    closedDatabasePaths: string[];
+    removalsAfterClose: boolean[];
+  };
+  const observations: Observation[] = [];
+  const originalClose = sqliteRuntimeTesting.closeOpenClawStateDatabaseByPathAsync;
+  const originalRemove = fs.rm;
+  let current: Observation;
+
+  beforeEach(() => {
+    const entry: Observation = {
+      root: stateDir,
+      databasePath: path.join(stateDir, "state", "openclaw.sqlite"),
+      bodyReached: false,
+      deliberateFailureReached: false,
+      databaseCreated: false,
+      monitorStopped: false,
+      closedDatabasePaths: [],
+      removalsAfterClose: [],
+    };
+    observations.push(entry);
+    current = entry;
+    vi.spyOn(sqliteRuntimeTesting, "closeOpenClawStateDatabaseByPathAsync").mockImplementation(
+      async (...args) => {
+        const closed = await originalClose(...args);
+        if (args[0] === entry.databasePath) {
+          entry.closedDatabasePaths.push(args[0]);
+        }
+        return closed;
+      },
+    );
+    vi.spyOn(fs, "rm").mockImplementation(async (...args) => {
+      const owned = args[0] === entry.root;
+      const databaseClosed = entry.closedDatabasePaths.includes(entry.databasePath);
+      const result = await originalRemove(...args);
+      if (owned) {
+        entry.removalsAfterClose.push(databaseClosed);
+      }
+      return result;
     });
-    expect(recoveredDispatch).toHaveBeenCalledTimes(1);
   });
 
-  it("deduplicates concurrent RESUME delivery and later delivery after completion", async () => {
-    let lifecycle: DiscordIngressLifecycle | undefined;
-    const dispatch = vi.fn(async (_event, claimedLifecycle: DiscordIngressLifecycle) => {
-      lifecycle = claimedLifecycle;
-      return { kind: "deferred" as const };
+  async function exerciseFixture(fail: boolean) {
+    const entry = current;
+    const delivered = createDeferred<void>();
+    const monitor = createMonitor(async (_event, lifecycle) => {
+      await lifecycle.onAdopted();
+      delivered.resolve();
     });
-    const monitor = createMonitor(dispatch);
-    const rawMessage = createRawMessage("1003");
-    await Promise.all([monitor.accept(rawMessage), monitor.accept(rawMessage)]);
-    await vi.waitFor(() => expect(dispatch).toHaveBeenCalledTimes(1));
-    await lifecycle?.onAdopted();
-    await vi.waitFor(async () => {
-      const verdict = await queue.enqueue("1003", payloadFor(rawMessage));
-      expect(verdict.kind).toBe("completed");
-    });
+    const stop = monitor.stop;
+    monitor.stop = async () => {
+      await stop();
+      entry.monitorStopped = true;
+    };
+    await monitor.accept(createRawMessage(fail ? "cleanup-failure" : "cleanup-success"));
+    await delivered.promise;
+    entry.databaseCreated = (await fs.stat(entry.databasePath)).isFile();
+    entry.bodyReached = true;
+    if (fail) {
+      entry.deliberateFailureReached = true;
+      throw new Error("expected fixture body failure");
+    }
+  }
 
-    await monitor.accept(rawMessage);
-    expect(dispatch).toHaveBeenCalledTimes(1);
+  it("closes its database before removing a successful fixture", async () => {
+    await exerciseFixture(false);
+  });
+
+  it.fails("closes its database before removing a failed fixture", async () => {
+    await exerciseFixture(true);
+  });
+
+  afterAll(async () => {
+    const errors: unknown[] = [];
+    try {
+      expect(observations).toHaveLength(2);
+      expect(new Set(observations.map((entry) => entry.root)).size).toBe(2);
+      expect(observations.filter((entry) => entry.deliberateFailureReached)).toHaveLength(1);
+      for (const entry of observations) {
+        expect(entry.bodyReached).toBe(true);
+        expect(entry.databaseCreated).toBe(true);
+        expect(entry.monitorStopped).toBe(true);
+      }
+      for (const entry of observations) {
+        expect(entry.removalsAfterClose).toEqual([true]);
+        expect(entry.closedDatabasePaths).toEqual([entry.databasePath]);
+        await expect(fs.stat(entry.root)).rejects.toMatchObject({ code: "ENOENT" });
+      }
+    } catch (error) {
+      errors.push(error);
+    }
+    try {
+      vi.restoreAllMocks();
+    } catch (error) {
+      errors.push(error);
+    }
+    const cleanup = await Promise.allSettled(
+      observations.map(async (entry) => {
+        await originalClose(entry.databasePath);
+        await originalRemove(entry.root, { recursive: true, force: true });
+      }),
+    );
+    errors.push(
+      ...cleanup.flatMap((result) => (result.status === "rejected" ? [result.reason] : [])),
+    );
+    if (errors.length === 1) {
+      throw errors[0];
+    }
+    if (errors.length > 1) {
+      throw new AggregateError(errors, "Discord ingress fixture verification failed");
+    }
   });
 });

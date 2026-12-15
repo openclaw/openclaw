@@ -1,7 +1,12 @@
 import { prepareSystemAgentRunAdmission } from "../../agents/admitted-run-context.js";
 import { resolveDefaultAgentId } from "../../agents/agent-scope-config.js";
 import type { MemoryFlushToolRunContext } from "../../agents/agent-tools.memory-flush.types.js";
+import { filterToolsByMessageProvider } from "../../agents/agent-tools.message-provider-policy.js";
+import { prepareConversationCapabilityProfile } from "../../agents/conversation-capability-profile.js";
+import { projectConversationToolNames } from "../../agents/conversation-tool-policy-pipeline.js";
+import type { SandboxToolPolicy } from "../../agents/sandbox/types.js";
 import { createSessionMaintenanceFollowup } from "../../agents/session-maintenance/run.js";
+import { captureUserMessageExcerptResolver } from "../../agents/tools/user-message-excerpt.js";
 import { resolveSessionStorePathForScope } from "../../config/sessions/session-store-path.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
@@ -12,20 +17,22 @@ import {
   resolveMemoryAudienceFromEntry,
 } from "../../plugins/memory-audience.js";
 import { getMemoryProviderRuntime } from "../../plugins/memory-state.js";
+import { resolvePluginMetadataSnapshotAsync } from "../../plugins/plugin-metadata-snapshot.js";
 import type { UserTurnTranscriptAdmissionReceipt } from "../../sessions/user-turn-transcript.types.js";
-import { resolveModelFallbackOptions } from "./agent-runner-utils.js";
+import { buildEmbeddedRunContext, resolveModelFallbackOptions } from "./agent-runner-utils.js";
 import {
   isToolsMemoryFlushPlan,
   type MemoryFlushPlanForRunResolution,
 } from "./memory-flush-plan.js";
 import {
+  assertMemoryFlushTargetPath,
   deriveMemoryFlushId,
-  ensureMemoryFlushTargetFile,
   prepareMemoryFlushSession,
 } from "./memory-flush-session.js";
 import type { FollowupRun } from "./queue.js";
 
 const log = createSubsystemLogger("auto-reply/memory-flush");
+const MEMORY_FLUSH_FILE_WRITE_TOOLS = ["write"] as const;
 
 export async function prepareMemoryFlushAttempt(params: {
   cfg: OpenClawConfig;
@@ -36,6 +43,7 @@ export async function prepareMemoryFlushAttempt(params: {
   storePath?: string;
   preflightAdmission?: UserTurnTranscriptAdmissionReceipt;
   recoveryContextTokenBudget?: number;
+  sandboxToolPolicy?: SandboxToolPolicy;
   flushRunId: string;
   resolution: MemoryFlushPlanForRunResolution;
   abortSignal?: AbortSignal;
@@ -50,11 +58,79 @@ export async function prepareMemoryFlushAttempt(params: {
     throw new Error("Memory flush has no current transcript target.");
   }
   const agentId = followupRun.run.agentId ?? resolveDefaultAgentId(params.cfg);
+  const selection = resolveModelFallbackOptions(followupRun.run, params.cfg);
+  const sourcePolicySessionKey =
+    params.runtimePolicySessionKey ?? followupRun.run.runtimePolicySessionKey ?? sessionKey;
+  const maintenanceRun = createSessionMaintenanceFollowup({
+    run: followupRun.run,
+    sessionEntry,
+    cfg: params.cfg,
+    sessionKey,
+    runtimePolicySessionKey: sourcePolicySessionKey,
+    provider: selection.provider,
+    model: selection.model,
+    auth: followupRun.run,
+  }).run;
+  if (params.recoveryContextTokenBudget !== undefined) {
+    maintenanceRun.sessionUserProfileId = undefined;
+  }
+  const context = buildEmbeddedRunContext({
+    run: maintenanceRun,
+    sessionCtx: {},
+    hasRepliedRef: undefined,
+  });
+  const capabilityProfile = await prepareConversationCapabilityProfile({
+    ...context,
+    config: params.cfg,
+    sessionKey: sourcePolicySessionKey,
+    modelProvider: selection.provider,
+    modelId: selection.model,
+    sandboxToolPolicy: params.sandboxToolPolicy,
+    operatorAuthority: followupRun.operatorAuthority,
+    pluginExecutionAuthority: followupRun.operatorAuthority,
+    pluginMetadataSnapshot: await resolvePluginMetadataSnapshotAsync({
+      config: params.cfg,
+      workspaceDir: maintenanceRun.workspaceDir,
+    }),
+  });
+  if (isToolsMemoryFlushPlan(plan)) {
+    const permitted = projectConversationToolNames({
+      capabilityProfile,
+      toolNames: filterToolsByMessageProvider(
+        plan.persistenceToolNames.map((name) => ({ name })),
+        context.messageProvider,
+      ).map((tool) => tool.name),
+      toolMeta: () => ({ pluginId: resolution.pluginId }),
+      warn: () => {},
+    });
+    if (!permitted.some((name) => name !== "read")) {
+      log.debug("memory flush skipped: no declared persistence tool survived policy", {
+        event: "memory_flush_tools_unavailable",
+        sourceSessionKey: sessionKey,
+        pluginId: resolution.pluginId,
+      });
+      return null;
+    }
+  } else {
+    const permittedFileWriters = projectConversationToolNames({
+      capabilityProfile,
+      toolNames: MEMORY_FLUSH_FILE_WRITE_TOOLS,
+      warn: () => {},
+    });
+    if (permittedFileWriters.length === 0) {
+      log.debug("memory flush skipped: no file-write tool survived policy", {
+        event: "memory_flush_file_tools_unavailable",
+        sourceSessionKey: sessionKey,
+        pluginId: resolution.pluginId,
+      });
+      return null;
+    }
+  }
+  params.assertCurrent();
   const sourceStorePath = resolveSessionStorePathForScope(
     { agentId, sessionKey, storePath: params.storePath },
     params.cfg,
   );
-  // Only a native provider consumes audiences; other tool-plan owners resolve none.
   const sourceAudience =
     isToolsMemoryFlushPlan(plan) && getMemoryProviderRuntime()
       ? await resolveMemoryAudienceFromEntry(
@@ -62,7 +138,6 @@ export async function prepareMemoryFlushAttempt(params: {
             agentId,
             sessionKey,
             sessionId: sessionEntry.sessionId,
-            // Maintenance copies carry the source turn's owner status apart from their own grant.
             senderIsOwner: followupRun.memoryAudienceSenderIsOwner ?? followupRun.run.senderIsOwner,
             storePath: sourceStorePath,
             resolveAgentStorePath: (hopAgentId) =>
@@ -72,7 +147,6 @@ export async function prepareMemoryFlushAttempt(params: {
           sessionEntry,
         )
       : undefined;
-  // The source turn's own attempt resolves the same lineage and owns the operator warning.
   if (sourceAudience?.status === "denied") {
     log.debug("memory flush skipped: source turn has no memory audience", {
       event: "memory_flush_no_audience",
@@ -84,15 +158,12 @@ export async function prepareMemoryFlushAttempt(params: {
     });
     return null;
   }
-  // The caller releases both grants once the flush run settles; a preparation
-  // failure before that hand-off releases them here.
   let delegated: MemoryAudienceGrant | undefined;
   const release = () => {
     delegated?.release();
     sourceAudience?.release();
   };
   try {
-    // The detached transcript keeps maintenance messages out of the source session.
     params.assertCurrent();
     const memorySession = await prepareMemoryFlushSession({
       admission: params.preflightAdmission,
@@ -107,29 +178,17 @@ export async function prepareMemoryFlushAttempt(params: {
       signal: params.abortSignal,
     });
     if (!isToolsMemoryFlushPlan(plan)) {
-      await ensureMemoryFlushTargetFile({
+      assertMemoryFlushTargetPath({
         workspaceDir: followupRun.run.workspaceDir,
         relativePath: plan.relativePath,
-        assertCurrent: params.assertCurrent,
       });
     }
     const systemPrompt = [followupRun.run.extraSystemPrompt, plan.systemPrompt]
       .filter(Boolean)
       .join("\n\n");
-    const selection = resolveModelFallbackOptions(followupRun.run, params.cfg);
-    const sourcePolicySessionKey =
-      params.runtimePolicySessionKey ?? followupRun.run.runtimePolicySessionKey ?? sessionKey;
-    const maintenanceRun = createSessionMaintenanceFollowup({
-      run: followupRun.run,
-      sessionEntry: { sessionId: memorySession.sessionId, updatedAt: Date.now() },
-      cfg: params.cfg,
-      sessionKey: memorySession.sessionKey,
-      runtimePolicySessionKey: sourcePolicySessionKey,
-      provider: selection.provider,
-      model: selection.model,
-      auth: followupRun.run,
-    }).run;
-    // Delegation shares source revocation while binding tool use to the detached session.
+    maintenanceRun.sessionId = memorySession.sessionId;
+    maintenanceRun.sessionKey = memorySession.sessionKey;
+    maintenanceRun.sessionFile = memorySession.sessionFile;
     params.assertCurrent();
     delegated = sourceAudience
       ? await delegateMemoryAudience(sourceAudience.audience, {
@@ -146,6 +205,9 @@ export async function prepareMemoryFlushAttempt(params: {
             sourceLifecycleRevision: sessionEntry.lifecycleRevision,
             compactionCount: sessionEntry.compactionCount ?? 0,
           }),
+          resolveUserMessageExcerpt: captureUserMessageExcerptResolver(
+            memorySession.sessionManager.buildSessionContext().messages,
+          ),
           ownerPluginId: resolution.pluginId,
           persistenceToolNames: plan.persistenceToolNames,
           lookupToolNames: plan.lookupToolNames,

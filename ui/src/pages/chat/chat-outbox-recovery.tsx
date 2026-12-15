@@ -39,7 +39,6 @@ type RecoveryHost = Parameters<typeof captureChatOutboxRecoveryDestination>[0] &
     sessionsResult?: SessionsListResult | null;
   };
 
-// Start at the first admitted refresh, preserving promise ordering for recovery actions.
 let draftStore: Promise<typeof import("../../lib/chat/composer-draft-store.runtime.ts")>;
 const loadDraftStore = () =>
   (draftStore ??= import("../../lib/chat/composer-draft-store.runtime.ts"));
@@ -50,19 +49,16 @@ type RecoveryProps = {
   onRestored?: () => void;
 };
 
-/** Recovery is owner-scoped and intentionally outside every automatic drain. */
 function createChatOutboxRecovery(props: RecoveryProps, element: () => HTMLElement) {
   const [entries, setEntries] = createSignal<ChatOutboxRecoveryEntry[]>([]);
   const [drafts, setDrafts] = createSignal<DurableComposerRecoveryEntry[]>([]);
   const [failure, setError] = createSignal("");
   const [busy, setBusy] = createOptimistic(false);
-  // Ordinary error writes settle with the action; hide prior feedback during its retry.
   const error = () => (busy() ? "" : failure());
   const rows = createMemo(() => [...entries(), ...drafts()]);
   let generation = 0;
   let refreshQueued = false;
   let active = true;
-  // Admission stays synchronous while Solid defers the busy presentation.
   let changeInFlight = false;
   const isConnected = () => active && element().isConnected;
   const readOwner = () => {
@@ -81,7 +77,6 @@ function createChatOutboxRecovery(props: RecoveryProps, element: () => HTMLEleme
         return;
       }
       refreshQueued = true;
-      // Storage notifications can fire inside the owner's transfer fence.
       queueMicrotask(() => {
         refreshQueued = false;
         if (isConnected()) {
@@ -116,8 +111,8 @@ function createChatOutboxRecovery(props: RecoveryProps, element: () => HTMLEleme
     const request = ++generation;
     const host = props.host;
     const owner = readOwner();
-    setDrafts([]);
     if (!owner) {
+      setDrafts([]);
       setEntries([]);
       setError("");
       return;
@@ -130,13 +125,11 @@ function createChatOutboxRecovery(props: RecoveryProps, element: () => HTMLEleme
         if (result !== "unchanged") {
           recovery = readChatOutboxRecovery(host);
         }
-        // A conflict means another writer moved first; the next refresh retries.
         if (result === "storage-failed") {
           retirementError = t("chat.outboxRecoveryStorageFailed");
         }
       }
       setEntries(recovery?.entries ?? []);
-      setError(retirementError || (recovery?.blocked ? t("chat.outboxRecoveryFull") : ""));
       const result = await (await loadDraftStore()).prepareDurableComposerRecovery(owner);
       if (request !== generation || !isConnected()) {
         return;
@@ -145,6 +138,7 @@ function createChatOutboxRecovery(props: RecoveryProps, element: () => HTMLEleme
         throw new Error("storage-failed");
       }
       setDrafts(result.entries);
+      setError(retirementError || (recovery?.blocked ? t("chat.outboxRecoveryFull") : ""));
     } catch {
       if (request !== generation || !isConnected()) {
         return;
@@ -182,7 +176,6 @@ function createChatOutboxRecovery(props: RecoveryProps, element: () => HTMLEleme
     setError("");
     try {
       if (!restoring) {
-        // A dialog must render outside the transaction waiting for its answer.
         const confirmed: boolean = yield Promise.resolve().then(() =>
           isCurrent()
             ? showConfirmDialog({
@@ -305,8 +298,6 @@ function createChatOutboxRecovery(props: RecoveryProps, element: () => HTMLEleme
       if (!result || !isConnected() || props.host !== host || props.identity !== identity) {
         return;
       }
-      // Finish the mutation before publishing another owner's state. A refresh
-      // inside the held action would also hold the restored composer's render.
       if (result === "restored") {
         props.onRestored?.();
       }
@@ -390,8 +381,6 @@ function RecoveryRow(props: {
     const currentScope = props.host
       ? resolveUiConversationIdentity(props.host, props.host.sessionKey)
       : undefined;
-    // Old global/main buckets do not identify a conversation. Never use today's
-    // defaults to invent their source or show an inaccessible chat's raw key.
     const source =
       scope &&
       !["global", "main"].includes(scope.sessionKey) &&

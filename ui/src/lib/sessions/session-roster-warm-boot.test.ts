@@ -342,7 +342,6 @@ describe("session capability warm roster", () => {
           await new Promise<void>((resolve) => {
             setImmediate(resolve);
           });
-          // rAF callbacks precede paint; routing must wait for the following task.
           expect(settled).not.toHaveBeenCalled();
           await vi.advanceTimersByTimeAsync(0);
         } else {

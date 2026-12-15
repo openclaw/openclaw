@@ -1,10 +1,33 @@
 import type { Model } from "../../llm/types.js";
 import { applyLocalNoAuthHeaders, resolveExplicitProviderNoAuth } from "../model-auth-markers.js";
+import { modelTransportRoutesPhysicallyMatch } from "../model-compat-catalog.js";
+import {
+  getModelProviderRequestTransport,
+  applyPreparedRuntimeAuthToModel,
+} from "../provider-request-config.js";
 import type { AuthStorage } from "./auth-storage.js";
 import type { ProviderRequestConfig, ResolvedRequestAuth } from "./model-registry-sources.js";
-import { resolveConfigValueOrThrow, resolveHeadersOrThrow } from "./resolve-config-value.js";
+import {
+  resolveConfigValueOrThrow,
+  resolveConfigValueUncached,
+  resolveHeadersOrThrow,
+} from "./resolve-config-value.js";
 
-/** Resolves registry request auth after the registry has scoped the provider to this route. */
+export function scopeModelProviderRequestConfig(
+  config: ProviderRequestConfig | undefined,
+  model: Model,
+): ProviderRequestConfig | undefined {
+  if (
+    config?.baseUrls &&
+    !config.baseUrls.some((baseUrl) =>
+      modelTransportRoutesPhysicallyMatch({ baseUrl }, { baseUrl: model.baseUrl }),
+    )
+  ) {
+    return undefined;
+  }
+  return config;
+}
+
 export async function resolveModelRegistryRequestAuth(params: {
   model: Model;
   providerConfig: ProviderRequestConfig | undefined;
@@ -13,41 +36,61 @@ export async function resolveModelRegistryRequestAuth(params: {
 }): Promise<ResolvedRequestAuth> {
   const { model, providerConfig, authStorage } = params;
   try {
+    if (providerConfig?.auth === "native-command") {
+      return { ok: false, error: "Native command auth requires the Codex runtime." };
+    }
     const noAuth = resolveExplicitProviderNoAuth({
       provider: model.provider,
       providerConfig: { auth: providerConfig?.auth },
       modelApi: model.api,
     });
+    const requestAuth = getModelProviderRequestTransport(model)?.auth;
+    const hasExplicitRequestAuth = requestAuth && requestAuth.mode !== "provider-default";
     const usesAwsSdkAuth = providerConfig?.auth === "aws-sdk";
-    const apiKeyFromAuthStorage = noAuth
-      ? noAuth.apiKey
-      : usesAwsSdkAuth
-        ? undefined
-        : await authStorage.getApiKey(model.provider, {
-            includeFallback: false,
-            baseUrl: model.baseUrl,
-          });
+    const apiKeyFromAuthStorage = hasExplicitRequestAuth
+      ? undefined
+      : noAuth
+        ? noAuth.apiKey
+        : usesAwsSdkAuth
+          ? undefined
+          : await authStorage.getApiKey(model.provider, {
+              includeFallback: false,
+              baseUrl: model.baseUrl,
+            });
     const apiKey =
       apiKeyFromAuthStorage ??
-      (!usesAwsSdkAuth && providerConfig?.apiKey
-        ? resolveConfigValueOrThrow(
+      (!hasExplicitRequestAuth && !usesAwsSdkAuth && providerConfig?.apiKey
+        ? await resolveConfigValueOrThrow(
             providerConfig.apiKey,
             `API key for provider "${model.provider}"`,
           )
         : undefined);
 
-    // Unused Authorization values must not trigger environment or command credential resolution.
+    const replacedHeaders = new Set<string>();
+    if (hasExplicitRequestAuth) {
+      for (const name of ["authorization", "api-key", "x-api-key"]) {
+        replacedHeaders.add(name);
+      }
+      if (requestAuth.mode === "header") {
+        replacedHeaders.add(requestAuth.headerName.trim().toLowerCase());
+      }
+    } else if (noAuth) {
+      replacedHeaders.add("authorization");
+    }
     const resolveHeaders = (headers: Record<string, string> | undefined, description: string) =>
       resolveHeadersOrThrow(
-        noAuth && headers
+        headers
           ? Object.fromEntries(
-              Object.entries(headers).filter(([name]) => name.toLowerCase() !== "authorization"),
+              Object.entries(headers).filter(([name]) => !replacedHeaders.has(name.toLowerCase())),
             )
           : headers,
         description,
       );
-    const providerHeaders = resolveHeaders(providerConfig?.headers, `provider "${model.provider}"`);
-    const modelHeaders = resolveHeaders(
+    const providerHeaders = await resolveHeaders(
+      providerConfig?.headers,
+      `provider "${model.provider}"`,
+    );
+    const modelHeaders = await resolveHeaders(
       params.modelHeaders,
       `model "${model.provider}/${model.id}"`,
     );
@@ -56,7 +99,12 @@ export async function resolveModelRegistryRequestAuth(params: {
         ? { ...model.headers, ...providerHeaders, ...modelHeaders }
         : undefined;
 
-    if (noAuth) {
+    if (hasExplicitRequestAuth) {
+      headers = applyPreparedRuntimeAuthToModel(
+        { ...model, headers },
+        { request: { auth: requestAuth } },
+      ).headers;
+    } else if (noAuth) {
       headers = applyLocalNoAuthHeaders(model.api, noAuth.apiKey, headers);
     } else if (providerConfig?.authHeader) {
       if (!apiKey) {
@@ -76,4 +124,39 @@ export async function resolveModelRegistryRequestAuth(params: {
       error: error instanceof Error ? error.message : String(error),
     };
   }
+}
+
+export async function resolveModelRegistryProviderApiKey(params: {
+  provider: string;
+  readProviderConfig: () => ProviderRequestConfig | undefined;
+  authStorage: AuthStorage;
+}): Promise<string | undefined> {
+  if (params.readProviderConfig()?.auth === "native-command") {
+    return undefined;
+  }
+  const apiKey = await params.authStorage.getApiKey(params.provider, { includeFallback: false });
+  if (apiKey !== undefined) {
+    return apiKey;
+  }
+  const providerApiKey = params.readProviderConfig()?.apiKey;
+  return providerApiKey ? resolveConfigValueUncached(providerApiKey) : undefined;
+}
+
+export function hasModelRegistryConfiguredAuth(params: {
+  model: Model;
+  providerConfig: ProviderRequestConfig | undefined;
+  authStorage: AuthStorage;
+}): boolean {
+  const { model, providerConfig, authStorage } = params;
+  if (providerConfig?.auth === "native-command") {
+    return false;
+  }
+  if (providerConfig?.auth === "none") {
+    return model.api === "openai-completions";
+  }
+  return (
+    authStorage.hasAuth(model.provider) ||
+    providerConfig?.auth === "aws-sdk" ||
+    providerConfig?.apiKey !== undefined
+  );
 }

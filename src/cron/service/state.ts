@@ -34,11 +34,13 @@ import type {
   CronEvent,
   CronJob,
   CronNextCheckProposal,
+  CronScriptEvidence,
   CronJobCreate,
   CronJobPatch,
   CronRunDeliveryResult,
   CronMessageChannel,
   CronRunOutcome,
+  CronJobExecutionResult,
   CronRunTelemetry,
   CronStoredJob,
   CronStoreFile,
@@ -54,8 +56,10 @@ import type {
 
 export type { CronAddOptions } from "./job-options.types.js";
 
-/** Transient internal context delivered beside, but never projected into, a CronEvent. */
 type CronEventContext = {
+  runNotStarted?: boolean;
+  admissionDeferredReason?: "busy" | "active-hours";
+  quietTrigger?: boolean;
   failureNotificationDetail?: CronFailureNotificationDetail;
 };
 
@@ -81,10 +85,8 @@ type CronSystemEventEnqueueResult =
       adopted?: Promise<boolean>;
     };
 
-/** Notifications queued by cron mutations until their state is durable. */
 export type DeferredCronNotifications = CronNotificationIntent[];
 
-/** One captured notice selection and scratch read retained through its scheduled turn. */
 export type CronSessionRunPreparation = {
   agentId: string;
   sessionKey: string;
@@ -102,38 +104,22 @@ export type CronIdleAdmissionWait = (
 export type CronIdleAdmissionSource = { signal: AbortSignal; assertCurrent: () => void };
 
 export type CronServiceDeps = {
-  /** Shares the Gateway's state-directory selection across admission checks. */
   env?: NodeJS.ProcessEnv;
   nowMs?: () => number;
   scheduler: GatewayScheduler;
   log: Logger;
   storePath: string;
   cronEnabled: boolean;
-  /** CronConfig for session retention settings. */
   cronConfig?: CronConfig;
-  /** Host-owned, read-only diagnostics before startup recovery can dispatch loaded jobs. */
-  describeJobLoadWarning?: (job: CronStoredJob) => string | undefined;
-  /** Disallow automation jobs that run commands or scripts on the host. */
   hostExecutionDisabled?: boolean;
   resolveUserTimezone?: () => string | undefined;
-  /** Resident admission facts; normal reply admission owns recovery barriers. */
   isExecutionIdle?: (
     job: CronJob,
     ownSessionKey?: string,
     ownReplyOperation?: ReplyOperationObservation,
   ) => boolean;
-  /**
-   * Loaded plugin instances that can serve requester-command schedules. The claim re-arms a
-   * restartable schedule from an earlier Gateway process onto a matching one; without it, such
-   * schedules retire at their next occurrence.
-   */
   resolvePluginCommandScheduleHosts?: () => PluginCommandScheduleHost[];
-  /** List enabled, configured channel ids without exposing channel machinery to cron core. */
   listConfiguredChannels?: () => readonly string[] | Promise<readonly string[]>;
-  /**
-   * Admits one occurrence before any trigger or payload work. When unset (local
-   * harnesses), every run's context is a `fail` result.
-   */
   admitScheduledOccurrence?: (params: { job: CronStoredJob }) => Promise<ScheduledOccurrence>;
   evaluateCronTrigger?: (params: {
     occurrence: ScheduledOccurrence;
@@ -145,33 +131,14 @@ export type CronServiceDeps = {
     abortSignal?: AbortSignal;
     executionIdentity?: CronExecutionIdentityAdmission;
   }) => Promise<CronTriggerEvaluationResult>;
-  /** Default agent id for jobs without an agent id. */
   defaultAgentId?: string;
-  /** Resolve the current default when runtime config can change after startup. */
   resolveDefaultAgentId?: () => string | undefined;
-  /** Resolve configured or persisted owners whose session stores need periodic cleanup. */
   resolveSessionStoreAgentIds?: () => string[] | Promise<string[]>;
-  /** Revalidate resident policy using the worker's deletion facts. */
   isAgentAvailable?: CronAgentAvailability;
   resolveSessionStorePath?: (agentId?: string) => string;
-  /** Path to the session store (sessions.json) for reaper use. */
   sessionStorePath?: string;
-  /**
-   * Delay in ms between missed job executions on startup.
-   * Prevents overwhelming the gateway when many jobs are overdue.
-   * See: https://github.com/openclaw/openclaw/issues/18892
-   */
   missedJobStaggerMs?: number;
-  /**
-   * Maximum number of missed jobs to run immediately on startup.
-   * Additional missed jobs will be rescheduled to fire gradually.
-   * See: https://github.com/openclaw/openclaw/issues/18892
-   */
   maxMissedJobsPerRestart?: number;
-  /**
-   * Delay before replaying missed agent-turn jobs found during gateway startup.
-   * Keeps model/tool bootstrap work out of the channel connect window.
-   */
   startupDeferredMissedAgentJobDelayMs?: number;
   enqueueSystemEvent: (
     text: string,
@@ -182,32 +149,32 @@ export type CronServiceDeps = {
       deliveryContext?: DeliveryContext;
     },
   ) => CronSystemEventEnqueueResult;
-  /**
-   * Resolve the channel-correct origin delivery context for a session key (the
-   * value the channel's send expects, e.g. Telegram message_thread_id), sourced
-   * from the session store entry the wake targets. Used to carry the bound
-   * thread/topic onto manual wake system events. Optional: when unset, wakes
-   * route as before. Returning `undefined` is also a no-op (default routing).
-   */
   resolveOriginDeliveryContext?: (params: {
     sessionKey?: string;
     agentId?: string;
   }) => DeliveryContext | undefined | Promise<DeliveryContext | undefined>;
-  /** Binds the Gateway for complete scheduled operations, including admission and settlement. */
   runSchedulerOwned?: <T>(run: () => Promise<T>) => Promise<T>;
-  /** Producer events enter ordinary session admission even when scheduling is disabled. */
   enqueueSessionEvent?: (
     text: string,
     opts?: {
       agentId?: string;
       sessionKey?: string;
       contextKey?: string;
+      deliver?: false;
+      skipRepairAfterPost?: true;
+      requireExactSessionKey?: true;
       deliveryContext?: DeliveryContext;
       expectedTarget?: SessionEventTarget;
       createIfMissing?: true;
       assertAcceptanceCurrent?: () => void;
+      jobId?: string;
     },
   ) => void | Promise<{ ok: true } | { ok: false; error: string }>;
+  postScriptNotice?: (
+    text: string,
+    target: SessionEventTarget,
+    assertCurrent: () => void,
+  ) => Promise<void>;
   deferSessionEvent?: (
     text: string,
     job: CronJob,
@@ -221,12 +188,29 @@ export type CronServiceDeps = {
     },
     createIfMissing?: true,
   ) => void | Promise<void>;
+  restoreDeferredSessionEvents?: (job: CronStoredJob) => Promise<(() => Promise<void>) | undefined>;
+  deferredNoticeWarning?: (
+    previous: CronStoredJob,
+    job: CronStoredJob,
+  ) => Promise<string | undefined>;
+  releaseDeferredSessionEvents?: () => Promise<void>;
+  rescheduleDeferredSessionEvents?: (
+    jobId: string,
+    from: number | ReadonlySet<string>,
+    toMs: number,
+    overflowForJobCreatedAtMs?: number,
+  ) => Promise<void>;
+  discardDeferredSessionEvents?: (
+    jobId: string,
+    keepOverflowForJobCreatedAtMs?: number,
+  ) => Promise<ReadonlySet<string> | void>;
   captureSessionEventTarget?: (job: CronJob) => Promise<SessionEventTarget | undefined>;
   resolveSessionEventTarget?: (opts?: { agentId?: string; sessionKey?: string }) => {
     agentId?: string;
     sessionKey?: string;
   };
   runIsolatedAgentJob: (params: {
+    manualRun?: boolean;
     occurrence: ScheduledOccurrence;
     waitForIdle?: CronIdleAdmissionWait;
     deliveryAttemptFence: CronCompletionDeliveryFence | null;
@@ -237,18 +221,19 @@ export type CronServiceDeps = {
     onExecutionStarted?: (info?: CronAgentExecutionStarted) => void;
     onExecutionPhase?: (info: CronAgentExecutionPhaseUpdate) => void;
     onLaneWait?: (info?: { waiting?: boolean }) => void;
+    providerRunSlot?: import("./timer-execution-timeout.js").CronProviderRunSlot;
     executionIdentity?: CronExecutionIdentityAdmission;
   }) => Promise<
     CronRunOutcome &
       CronRunTelemetry &
       CronRunDeliveryResult & {
-        /** Last non-empty agent text output (not truncated). */
         outputText?: string;
         nextCheck?: CronNextCheckProposal;
+        scriptEvidence?: CronScriptEvidence;
       }
   >;
-  /** Shared-conversation work settles through the session controller's ordinary turn owner. */
   runSessionEvent?: (params: {
+    onReplyCommitted?: (result: CronJobExecutionResult) => void;
     occurrence: ScheduledOccurrence;
     waitForIdle?: CronIdleAdmissionWait;
     sessionPreparation?: CronSessionRunPreparation;
@@ -258,6 +243,7 @@ export type CronServiceDeps = {
     onExecutionStarted?: (info?: CronAgentExecutionStarted) => void;
     onExecutionPhase?: (info: CronAgentExecutionPhaseUpdate) => void;
     onLaneWait?: (info?: { waiting?: boolean }) => void;
+    providerRunSlot?: import("./timer-execution-timeout.js").CronProviderRunSlot;
     executionIdentity?: CronExecutionIdentityAdmission;
     job: CronStoredJob;
     text: string;
@@ -270,10 +256,9 @@ export type CronServiceDeps = {
       CronRunDeliveryResult & { nextCheck?: CronNextCheckProposal }
   >;
   runCommandJob?: (params: {
-    /** Consumed by the occurrence; command runs are not agent runs and mint no context. */
     occurrence: ScheduledOccurrence;
     deliveryAttemptFence: CronCompletionDeliveryFence | null;
-    job: CronJob;
+    job: CronStoredJob;
     abortSignal?: AbortSignal;
   }) => Promise<CronRunOutcome & CronRunDeliveryResult>;
   runScriptJob?: (params: {
@@ -293,7 +278,6 @@ export type CronServiceDeps = {
         nextCheck?: CronNextCheckProposal;
       }
   >;
-  /** Deliver a primary cron webhook before the run outcome is finalized. */
   sendCronWebhook?: (params: {
     job: CronJob;
     event: CronEvent;
@@ -317,27 +301,22 @@ export type CronServiceDeps = {
     payload: ReplyPayload;
     runAtMs?: number;
     channel: CronMessageChannel;
+    target?: ResolvedFailureAlert["target"];
+    directPolicy?: ResolvedFailureAlert["directPolicy"];
     to?: string;
     mode?: "announce" | "webhook";
     accountId?: string;
     threadId?: string | number;
     inheritSessionThread?: false;
-    /** Persists the transport-owned terminal fact before Gateway work admission releases. */
     onDeliverySettled: (outcome: CronFailureNotificationDelivery) => Promise<void>;
   }) => Promise<void>;
-  /** Uses the same resolved timeout as the owner-conversation agent turn. */
   failureRepairTimeoutMs?: number;
-  /**
-   * Runs one ordinary turn in the conversation that owns a failing job, resolving
-   * only after settlement; its authored reply goes to the conversation's own route.
-   */
   runCronFailureRepair?: (request: CronFailureRepairRequest) => Promise<void>;
   onEvent?: (evt: CronEvent, context?: CronEventContext) => void;
   onDefinitionChange?: (previous: CronJob | undefined, next: CronJob | undefined) => void;
   onProvisionedJobsReloaded?: () => Promise<void>;
 };
 
-/** The scheduler's repair request for one failure incident of an owned job. */
 export type CronFailureRepairRequest = {
   jobId: string;
   repairId: string;
@@ -359,57 +338,46 @@ type CronServiceDepsInternal = Omit<CronServiceDeps, "env" | "nowMs"> & {
   nowMs: () => number;
 };
 
-/** Dependencies consumed by job policy before its mutation is committed. */
 export type CronJobPolicyContext = {
-  deps: Pick<CronServiceDepsInternal, "cronConfig" | "nowMs" | "log" | "failureRepairTimeoutMs">;
-  /** Resolved by the host for this exact job while its recovery transaction holds the row. */
+  deps: Pick<CronServiceDepsInternal, "cronConfig" | "nowMs" | "log" | "defaultAgentId"> &
+    Partial<Pick<CronServiceDepsInternal, "resolveDefaultAgentId" | "resolveUserTimezone">>;
   preparedFailureAlert?: { jobId: string; value: ResolvedFailureAlert | null };
 };
 
 export type CronServiceState = {
+  readAvailableMemoryBytes?: () => number | undefined;
   deps: CronServiceDepsInternal;
   store: CronStoreFile | null;
-  /** Revisions of the last published definitions, replaced with each committed snapshot. */
   jobConfigRevisions: ReadonlyMap<string, CronJobConfigRevisionResult>;
-  /** Detached rows and their content digests survive unchanged store publications. */
   listSnapshotRows?: ReturnType<typeof resolveCronListSnapshotRows>;
-  /** Worker publications replace the source rows or advance the store revision. */
   readSnapshot?: {
     storeRevision: number;
     source: CronJob[] | undefined;
+    rows?: CronServiceState["listSnapshotRows"];
     status: CronStatusSummary;
     lists: {
       filteredJobs: CronJob[];
       sortBy: CronJobsSortBy;
       sortDir: CronSortDir;
-      /** Frozen rows captured with this exact list revision. */
       jobs: CronJob[];
       snapshotRevision: string;
     }[];
     searchText: WeakMap<CronJob, string>;
   };
-  /** Last known durable wake for each persisted job. Map presence distinguishes
-   * a durably unscheduled job from one that is not part of durable topology. */
   durableNextRunAtMsByJobId: Map<string, number | undefined>;
   schedulerScope: GatewaySchedulerScope;
-  /** Retains stopped generations while an immediate restart admits new work. */
   schedulerDrain: Promise<void>;
   stopped: boolean;
-  /** Rotates synchronously on stop so an immediate restart cannot revive old work. */
+  handedOver?: boolean;
   lifecycleGeneration: number;
   schedulingPaused: boolean;
   schedulerStarted: boolean;
+  liveSinceMs: number | undefined;
   activeManualRunJobIds: Set<string>;
-  /** Accepted manual runs until their terminal history row is written, keyed by runId. */
   queuedManualRuns: Map<string, Promise<unknown>>;
   manualSetupTimeoutNotified: boolean;
-  /** Serializes mutating service operations so store writes and timers stay ordered. */
   op: Promise<unknown>;
   warnedDisabled: boolean;
-  /**
-   * Persisted job rows with non-canonical storage shape are skipped in memory
-   * until the runtime can quarantine and sanitize the active store.
-   */
   warnedInvalidPersistedJobKeys: Set<string>;
   pendingQuarantineConfigJobs: QuarantinedCronConfigJob[];
   lastQuarantineFailureWarnKey: string | null;
@@ -419,7 +387,6 @@ export type CronServiceState = {
 export const CRON_HOST_EXECUTION_DISABLED_MESSAGE =
   "Automation jobs that execute on the Gateway host are disabled by OPENCLAW_DISABLE_CRON_HOST_EXECUTION; contact the Gateway deployment administrator to enable them.";
 
-/** Triggers and process-backed schedules can start host work independently of the job payload. */
 export function describeCronHostExecutionRestriction(
   job: CronStoredJob,
   hostExecutionDisabled: boolean | undefined,
@@ -445,17 +412,16 @@ export function assertCronHostExecutionAllowed(state: CronServiceState, job: Cro
 }
 
 export function createCronServiceState(deps: CronServiceDeps): CronServiceState {
-  // The public CronService constructor shipped before roster-aware callers.
-  // Preserve its implicit owner unless a static or dynamic configured default exists.
   const defaultAgentId =
     deps.defaultAgentId ?? (deps.resolveDefaultAgentId ? undefined : LEGACY_IMPLICIT_AGENT_ID);
+  const nowMs = deps.nowMs ?? (() => deps.scheduler.now());
   return {
     deps: {
       ...deps,
       env: deps.env ?? process.env,
       storeKey: cronStoreKey(deps.storePath),
       defaultAgentId,
-      nowMs: deps.nowMs ?? (() => deps.scheduler.now()),
+      nowMs,
     },
     store: null,
     jobConfigRevisions: new Map(),
@@ -466,6 +432,7 @@ export function createCronServiceState(deps: CronServiceDeps): CronServiceState 
     lifecycleGeneration: 0,
     schedulingPaused: false,
     schedulerStarted: false,
+    liveSinceMs: nowMs(),
     activeManualRunJobIds: new Set<string>(),
     queuedManualRuns: new Map<string, Promise<unknown>>(),
     manualSetupTimeoutNotified: false,
@@ -487,7 +454,6 @@ const preparedStoreSelections = new WeakMap<
   }
 >();
 
-/** Resolve once per admission; warm callers enter their operation queue without yielding. */
 export function prepareCronServiceStore(state: CronServiceState): Promise<void> | undefined {
   const { admission } = captureOpenClawStateReadContext();
   const previous = preparedStoreSelections.get(state);
@@ -523,8 +489,25 @@ export function prepareCronServiceStore(state: CronServiceState): Promise<void> 
   return promise;
 }
 
-/** Dispatches a cron event without letting subscriber errors escape scheduler work. */
+export async function discardCommittedJobNotices(
+  state: CronServiceState,
+  jobId: string,
+  keepOverflowForJobCreatedAtMs?: number,
+) {
+  try {
+    await state.deps.discardDeferredSessionEvents?.(jobId, keepOverflowForJobCreatedAtMs);
+  } catch (error) {
+    state.deps.log.warn(
+      { jobId, error: String(error) },
+      "cron: saved deferred notices were not removed",
+    );
+  }
+}
+
 export function emit(state: CronServiceState, evt: CronEvent, context?: CronEventContext) {
+  if (evt.action === "removed") {
+    void discardCommittedJobNotices(state, evt.jobId);
+  }
   try {
     const publicEvent = evt.job ? { ...evt, job: toPublicCronJob(evt.job) } : evt;
     if (context) {
@@ -532,12 +515,9 @@ export function emit(state: CronServiceState, evt: CronEvent, context?: CronEven
     } else {
       state.deps.onEvent?.(publicEvent);
     }
-  } catch {
-    /* ignore */
-  }
+  } catch {}
 }
 
-/** Publish committed membership/configuration changes independently of runtime events. */
 export function emitCronDefinitionChanges(
   state: CronServiceState,
   previousJobs: readonly CronJob[] | undefined,
@@ -549,13 +529,12 @@ export function emitCronDefinitionChanges(
   if (!previousJobs || !state.deps.onDefinitionChange) {
     return;
   }
+  let inventoryChanged = false;
   const previousById = new Map(previousJobs.map((job) => [job.id, job]));
   const publish = (previous: CronJob | undefined, next: CronJob | undefined) => {
     try {
       state.deps.onDefinitionChange?.(previous, next);
-    } catch {
-      /* Observers cannot undo committed jobs. */
-    }
+    } catch {}
   };
   for (const next of nextJobs) {
     const previous = previousById.get(next.id);
@@ -573,6 +552,9 @@ export function emitCronDefinitionChanges(
         throw nextRevision;
       }
       if (previousRevision === nextRevision) {
+        inventoryChanged ||=
+          previous.state.oneShotEnded !== next.state.oneShotEnded ||
+          previous.pendingOwnerProfileId !== next.pendingOwnerProfileId;
         continue;
       }
     }
@@ -581,16 +563,17 @@ export function emitCronDefinitionChanges(
   for (const previous of previousById.values()) {
     publish(previous, undefined);
   }
+  if (inventoryChanged) {
+    publish(undefined, undefined);
+  }
 }
 
-/** Direct-run mode: respect due time, force execution, or run immediately while enabled. */
 export type CronRunMode = "due" | "force" | "if-enabled";
 
 export function isImmediateCronRunMode(mode: CronRunMode | undefined): boolean {
   return mode === "force" || mode === "if-enabled";
 }
 
-/** Main-session wake strategy used after enqueuing cron text. */
 export type CronWakeMode = "now" | "next-heartbeat";
 
 export type CronStatusSummary = {
@@ -599,10 +582,10 @@ export type CronStatusSummary = {
   /** @deprecated Alias for `sqlitePath`. */
   storePath: string;
   storage: "sqlite";
-  /** Resolved path to the shared state SQLite database. */
   sqlitePath: string;
   jobs: number;
   nextWakeAtMs: number | null;
+  reauthorizationRequired: number;
 };
 
 export type CronRunResult =
@@ -616,7 +599,6 @@ export type CronRunResult =
   | { ok: true; ran: false; reason: "ownerless" }
   | { ok: false };
 
-/** Remove result, including deferred base-session cleanup after durable deletion. */
 export type CronRemoveResult =
   | {
       ok: true;
@@ -632,16 +614,16 @@ type CronDeclarativeAddResult = CronStoredJob & {
   job: CronStoredJob;
 };
 export type CronAddResult = CronStoredJob | CronDeclarativeAddResult;
-export type CronUpdateResult = CronJob;
+export type CronUpdateResult = CronJob & { warning?: string };
 
 export type CronListResult = CronJob[];
 export type CronAddInput = CronJobCreate;
 export type CronUpdateInput = CronJobPatch;
-/** Authenticated caller provenance used only when a tool policy is explicitly adopted. */
 export type CronUpdateOptions = Pick<
   CronAddOptions,
   | "operatorSource"
   | "operatorSourceExecutionRevision"
+  | "sourceConversation"
   | "toolsAllowProvenance"
   | "toolsAllowExecTarget"
   | "commitGuard"
@@ -650,22 +632,24 @@ export type CronUpdateOptions = Pick<
   | "execPolicy"
   | "streamExecApproval"
   | "streamSandbox"
+  | "streamOperatorSource"
   | "sessionEntryCurrent"
 > & {
-  /** Parent incarnation recorded by `automations bind`; only fills an absent link. */
+  offerOwnerProfileId?: string | null;
+  expectedOfferedOwner?: string;
+  requireOwnerReauthorization?: true;
+  operatorSourceCaptured?: true;
+  adoptPersonalOwner?: CronStoredJob["owner"];
+  watchedCommandExited?: true;
   bindSourceConversation?: NonNullable<CronStoredJob["sourceConversation"]>;
-  /** Null forbids policy adoption; undefined retains in-process operator defaults. */
   scheduledToolPolicy?: CronScheduledToolPolicy | null;
 };
 
 export type CronCommitGuardOptions = {
-  /** Synchronous Gateway-owned liveness check repeated at mutation admission and commit. */
   commitGuard?: () => void;
 };
 export type CronRemoveOptions = CronCommitGuardOptions & {
   systemOwned?: boolean;
-  /** The reviewed definition must still match at the store lock and durable commit. */
   expectedConfigRevision?: string;
 };
-/** Cron-store-locked guard evaluated against the current job before an update applies. */
 export type CronUpdatePrecondition = (job: CronJob, nowMs: number) => void | Promise<void>;

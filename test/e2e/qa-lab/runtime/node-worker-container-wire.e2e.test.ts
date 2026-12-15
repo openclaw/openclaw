@@ -404,7 +404,7 @@ it.runIf(CONTAINER_WIRE_ENABLED)(
           controlUiProof.fullAccessPatch.prematureChatSend,
           controlUiProof.page
             .locator(".chat-queue")
-            .getByText("Applying chat settings")
+            .getByText("Applying session settings")
             .waitFor({ state: "visible", timeout: 30_000 })
             .then(() => "queued-behind-settings" as const),
         ]);
@@ -492,7 +492,7 @@ it.runIf(CONTAINER_WIRE_ENABLED)(
           ).toBe("started"),
         );
 
-        await controlUiProof.page.getByRole("button", { name: "Stop generating" }).click();
+        await controlUiProof.page.getByRole("button", { name: "Stop", exact: true }).click();
         await cancellationEntered.promise;
         expect(controlUiProof.requests.at(-1)).toMatchObject({
           method: "chat.abort",
@@ -510,7 +510,7 @@ it.runIf(CONTAINER_WIRE_ENABLED)(
         });
         const recoveryRunId = recoveryRequest?.params?.idempotencyKey;
         expect(recoveryRunId).toBeTruthy();
-        await controlUiProof.page.getByRole("button", { name: "Stop generating" }).waitFor();
+        await controlUiProof.page.getByRole("button", { name: "Stop", exact: true }).waitFor();
         releasePendingCancellation();
         releasePendingCancellation = undefined;
         await expect(waitForRun(recoveryRunId)).resolves.toMatchObject({ status: "ok" });
@@ -530,7 +530,6 @@ it.runIf(CONTAINER_WIRE_ENABLED)(
       await workerNode.waitForWorkersIdle();
       await expect(containerIds(`id=${container.id}`)).resolves.toBe("");
 
-      // Reuse the accepted Docker result for the move/teardown authority boundary.
       const request = operator.request.bind(operator);
       const session = <T>(method: string, params = {}) =>
         request<T>(`sessions.${method}`, { key: sessionKey, ...params });

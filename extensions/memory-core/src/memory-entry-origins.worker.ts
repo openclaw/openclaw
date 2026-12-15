@@ -13,6 +13,7 @@ import {
   runSqliteImmediateTransactionSync,
   tableExists,
   withSqlitePostCommitPublications,
+  type SynchronousSqliteCallback,
 } from "openclaw/plugin-sdk/sqlite-worker-runtime";
 import { deleteMemoryEntryOriginsInDatabase } from "./memory-entry-origins-delete.js";
 import type {
@@ -23,7 +24,6 @@ import { markMemoryForgotten, purgeForgottenMemory } from "./memory-forget-kerne
 import { ensureMemorySessionTombstones } from "./memory-session-tombstones.js";
 import { extractPromotionKeys } from "./short-term-promotion-memory-write.js";
 
-/** The existing agent executor owns this connection and its native lifetime. */
 export function bindSqliteWorkerBackend(
   input: MemoryEntryOriginBinding,
   context: { database: EngineConnection; admit(stage: "transaction" | "commit"): void },
@@ -36,7 +36,7 @@ export function bindSqliteWorkerBackend(
       commit();
     },
   };
-  const transact = <T>(run: () => T): T =>
+  const transact = <T>(run: SynchronousSqliteCallback<T>): T =>
     runSqliteImmediateTransactionSync(
       db,
       () => {
@@ -68,7 +68,6 @@ export function bindSqliteWorkerBackend(
     !isPostgresSqlConnection(db) &&
     !tableExists(db, "memory_entry_origins")
   ) {
-    // A rejected origin batch must not undo the original additive schema preparation.
     withSqlitePostCommitPublications(db, () => transact(() => ensureMemoryEntryOriginsSchema(db)));
   }
   return bindSqliteWorkerDatabase<MemoryEntryOriginOperations>(db, {

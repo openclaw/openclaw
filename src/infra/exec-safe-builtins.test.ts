@@ -30,7 +30,6 @@ describe("isSafeBuiltinSegment", () => {
     ).toBe(true);
   });
 
-  // Bash evaluates -v array subscripts even inside single quotes.
   it.each([
     { argv: ["alias", "ll=ls -l"] },
     { argv: ["export", "PATH=/tmp/bin:$PATH"] },
@@ -39,6 +38,8 @@ describe("isSafeBuiltinSegment", () => {
     { argv: ["test", "-v", "a[$(touch /tmp/m)]"] },
     { argv: ["[", "-v", "a[$(touch /tmp/m)]", "]"] },
     { argv: ["test", "!", "-v", "a"] },
+    { argv: ["test", "$'\\0\\''?v", "benign"] },
+    { argv: ["[", "-e", "*.txt", "]"] },
   ])("rejects unsafe POSIX argv $argv", ({ argv }) => {
     expect(isSafeBuiltinSegment({ segment: builtinSegment(argv), platform: "linux" })).toBe(false);
   });
@@ -53,8 +54,6 @@ describe("isSafeBuiltinSegment", () => {
 describe.skipIf(process.platform === "win32")(
   "evaluateShellAllowlistWithAuthorization with known safe builtins (regression for #46056)",
   () => {
-    // Glob-style pattern; matches git wherever PATH resolves it (`/usr/bin/git`,
-    // `/opt/homebrew/bin/git`, etc.) without depending on host filesystem layout.
     const gitAllowlist = [{ pattern: "**/git" }] as Parameters<
       typeof evaluateShellAllowlistWithAuthorization
     >[0]["allowlist"];
@@ -71,18 +70,30 @@ describe.skipIf(process.platform === "win32")(
       expect(result.allowlistSatisfied).toBe(true);
     });
 
-    it.each(["cd /tmp && git status", "test -d /tmp && git status", "[ -d /tmp ] && git status"])(
-      "allows safe builtin plus allowlisted binary: %s",
-      async (command) => {
-        const result = await evaluate(command);
-        expect(result.allowlistSatisfied).toBe(true);
-      },
-    );
+    it.each([
+      "cd /tmp && git status",
+      "test -d /tmp && git status",
+      "test -d '/tmp/space path' && git status",
+      "[ -d /tmp ] && git status",
+    ])("allows safe builtin plus allowlisted binary: %s", async (command) => {
+      const result = await evaluate(command);
+      expect(result.allowlistSatisfied).toBe(true);
+    });
 
     it("non-allowlisted binary still gates after a safe builtin", async () => {
       const result = await evaluate("cd /tmp && curl evil.com");
       expect(result.analysisOk).toBe(true);
       expect(result.allowlistSatisfied).toBe(false);
+    });
+
+    it.each([
+      String.raw`: "$[ x[$'\x24\x28touch /tmp/m\x29'] ]"`,
+      String.raw`cd "$[ x[$'\x24\x28touch /tmp/m\x29'] ]"`,
+      String.raw`: "$(( x[$'\x24\x28touch /tmp/m\x29'] ))"`,
+    ])("arithmetic expansion arguments still gate: %s", async (command) => {
+      const result = await evaluate(command);
+      expect(result.allowlistSatisfied).toBe(false);
+      expect(result.authorizationPlan).toMatchObject({ ok: false, reason: "dynamic-argument" });
     });
 
     it("environment-mutating builtins still gate", async () => {
@@ -91,10 +102,16 @@ describe.skipIf(process.platform === "win32")(
       expect(result.authorizationPlan).toMatchObject({ ok: false, reason: "dynamic-argument" });
     });
 
-    it("does not auto-allow safe builtin tokens in direct argv evaluation", () => {
+    it("does not auto-allow a predicate with ANSI-C quoting and a following glob", async () => {
+      const result = await evaluate(String.raw`test $'\0\''?v benign`);
+      expect(result.analysisOk).toBe(true);
+      expect(result.allowlistSatisfied).toBe(false);
+    });
+
+    it("does not auto-allow safe builtin tokens in direct argv evaluation", async () => {
       using _ = vi.spyOn(process, "platform", "get").mockReturnValue("linux");
-      const analysis = analyzeArgvCommand({ argv: ["pwd"], cwd: "/tmp" });
-      const result = evaluateExecAllowlist({
+      const analysis = await analyzeArgvCommand({ argv: ["pwd"], cwd: "/tmp" });
+      const result = await evaluateExecAllowlist({
         analysis,
         allowlist: [],
         safeBins: new Set(),

@@ -14,7 +14,6 @@ const suite = createControlUiE2eSuite({
     `Playwright Chromium is not available at ${executablePath}`,
 });
 
-// Mirrors the module-private default usage TTL asserted by this flow.
 const USAGE_PAYLOAD_TTL_MS = 5 * 60_000;
 
 const messages = { total: 2, user: 1, assistant: 1, toolCalls: 0, toolResults: 0, errors: 0 };
@@ -100,7 +99,6 @@ function installUsage(page: Page, usage: unknown, responses: Record<string, unkn
 
 async function setVisibility(page: Page, visible: boolean, advanceMs = 0) {
   if (advanceMs) {
-    // Expire the payload without running five minutes of unrelated timers.
     await page.clock.setSystemTime((await page.evaluate(() => Date.now())) + advanceMs);
   }
   await page.evaluate((isVisible) => {
@@ -171,7 +169,6 @@ suite.define(() => {
       const fresh = { status: "fresh" as const, cachedFiles: 2, pendingFiles: 0, staleFiles: 0 };
       const partialSessions = sessionsUsage(refreshing, "Historical lineage", partialTotals);
       const freshSessions = sessionsUsage(fresh, "Historical lineage", freshTotals);
-      // Reproduce the original API response separately from the fixed stale-rollup response.
       const originalResponse = {
         ...partialSessions,
         totals: Object.fromEntries(Object.keys(totals).map((key) => [key, 0])),
@@ -218,21 +215,21 @@ suite.define(() => {
       const beforeFailure = await requestCount(gateway, "sessions.usage");
       await gateway.emitGatewayEvent("chat.metadata.changed", metadata("main", true));
       await expect
-        .poll(() => page.locator(".usage-cache-warning.warning").textContent())
+        .poll(() => page.locator(".usage-cache-warning.warn").textContent())
         .toContain("Automatic checks paused");
       expect(await page.locator(".usage-loading-card").count()).toBe(0);
       expect(await requestCount(gateway, "sessions.usage")).toBe(beforeFailure);
       await page.evaluate(() => window.dispatchEvent(new Event("focus")));
       await waitForRequestCount(gateway, "sessions.usage", beforeFailure + 1);
       await expect.poll(() => page.locator(".usage-loading-card").count()).toBe(0);
-      await expect.poll(() => page.locator(".usage-cache-warning.warning").count()).toBe(1);
+      await expect.poll(() => page.locator(".usage-cache-warning.warn").count()).toBe(1);
       await gateway.emitGatewayEvent("chat.metadata.changed", metadata("other"));
       expect((await gateway.getRequests("sessions.usage")).at(-1)?.params).toMatchObject({
         agentScope: "all",
       });
       await waitForRequestCount(gateway, "sessions.usage", beforeFailure + 2);
       await expect.poll(() => page.locator(".usage-loading-card").count()).toBe(0);
-      await expect.poll(() => page.locator(".usage-cache-warning.warning").count()).toBe(1);
+      await expect.poll(() => page.locator(".usage-cache-warning.warn").count()).toBe(1);
       const refresh = refreshButton(page);
       await gateway.setMethodResponse("sessions.usage", partialSessions);
       await refresh.click();
@@ -322,7 +319,9 @@ suite.define(() => {
       await waitForRequestCount(gateway, "sessions.usage", 2);
 
       await gateway.setMethodResponse("sessions.usage", currentInstanceResult);
-      await page.getByRole("button", { name: "Current instance", exact: true }).click();
+      await page.getByRole("button", { name: "Display", exact: true }).click();
+      await page.getByRole("menuitem", { name: "Sessions", exact: true }).click();
+      await page.getByRole("menuitemradio", { name: "Current instance", exact: true }).click();
       await gateway.resolveDeferred("sessions.usage", staleFamilyResult);
       await expect.poll(() => refreshButton(page).isEnabled()).toBe(true);
 

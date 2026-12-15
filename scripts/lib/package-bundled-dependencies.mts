@@ -13,6 +13,10 @@ import {
 import { collectPackageDistImportErrors } from "./package-dist-imports.mjs";
 import { isRecord } from "./record-shared.mjs";
 
+const PATCHED_CIAO_NAME = "@homebridge/ciao";
+const PATCHED_CIAO_ENTRY = `${PATCHED_CIAO_NAME}/native.js`;
+const DIST_SCRIPT_RE = /^dist\/.*\.(?:cjs|js|mjs)$/u;
+
 type BundledPackage = {
   entries: ReadonlySet<string>;
   files: string[];
@@ -20,13 +24,11 @@ type BundledPackage = {
   packageRoot: string;
   readText: (relativePath: string) => string;
 };
-// Strict Docker artifacts bundle this private runtime rather than resolving it
-// from npm. Keep the concrete load-bearing entries explicit instead of
-// reimplementing Node's conditional package-exports resolver here.
 const REQUIRED_AI_RUNTIME_ENTRIES = [
   { subpath: "", whenExported: false },
   { subpath: "providers", whenExported: false },
   { subpath: "transports", whenExported: true },
+  { subpath: "internal/env-api-keys", whenExported: true },
   { subpath: "internal/model-request-body", whenExported: true },
   { subpath: "internal/openai-completions-compat", whenExported: true },
   { subpath: "internal/openai-responses-payload-policy", whenExported: true },
@@ -77,8 +79,6 @@ function collectBundledAiRuntimeErrors(
   const errors: string[] = [];
   const packagePrefix = `node_modules/${name}/`;
   const packageExports = isRecord(bundledPackageJson.exports) ? bundledPackageJson.exports : {};
-  // Trusted current-main harnesses validate frozen release targets. Require
-  // post-cut runtime subpaths only when the candidate manifest owns them.
   const runtimeEntries = REQUIRED_AI_RUNTIME_ENTRIES.filter(
     ({ whenExported }) => !whenExported || Object.hasOwn(packageExports, whenExported),
   );
@@ -160,9 +160,15 @@ export function collectBundledDependencyErrors({
   const errors: string[] = [];
   const dependencies = isRecord(packageJson.dependencies) ? packageJson.dependencies : {};
   const bundledDependencies = new Set(listBundleDependencies(packageJson));
-  const required = new Map<string, string>([
-    [PATCHED_MCP_NAME, "its patched runtime must not be replaced by the registry package"],
-  ]);
+  const patchedRuntime = "its patched runtime must not be replaced by the registry package";
+  const required = new Map<string, string>([[PATCHED_MCP_NAME, patchedRuntime]]);
+  if (
+    runtime.files.some(
+      (file) => DIST_SCRIPT_RE.test(file) && runtime.readText(file).includes(PATCHED_CIAO_ENTRY),
+    )
+  ) {
+    required.set(PATCHED_CIAO_NAME, patchedRuntime);
+  }
   if (requireBundledWorkspaceDeps) {
     required.set("@openclaw/ai", "it is private to the OpenClaw workspace");
   }
@@ -203,9 +209,6 @@ export function collectBundledDependencyErrors({
       errors.push(`bundled ${name} package.json must name ${name}`);
       continue;
     }
-    // npm infers peers of bundled packages are already in the bundle, while
-    // packlist excludes them unless explicitly bundled. Missing peers are not
-    // installed, even when the root declares them as required dependencies.
     const peers = isRecord(manifest.peerDependencies) ? manifest.peerDependencies : {};
     for (const peer of Object.keys(peers)) {
       if (

@@ -1,4 +1,3 @@
-// Shared admission state; policy and logging stay in gateway-work-admission.ts.
 import { setMaxListeners } from "node:events";
 import type { GatewaySuspension } from "../../packages/gateway-protocol/src/schema/gateway-suspend.js";
 import { AsyncContext } from "../shared/async-context.js";
@@ -9,6 +8,7 @@ export type GatewaySuspendAdmissionPhase = GatewaySuspension["phase"];
 export type GatewayShutdownTrigger =
   | "SIGTERM"
   | "SIGINT"
+  | "SIGHUP"
   | "SIGUSR2"
   | "hosted Gateway stop"
   | "process exit"
@@ -21,6 +21,7 @@ export type GatewayRootWorkAdmission = {
   origin: string;
   references: number;
   released: boolean;
+  subscription?: true;
   retiredByReset?: true;
   releaseObservers?: Set<(reason: "settled" | "reset") => void>;
 };
@@ -31,6 +32,7 @@ export const currentRootWork = new AsyncContext<GatewayRootWorkAdmission>(
 export const reloadWaitingRoots = new AsyncContext<ReadonlySet<GatewayRootWorkAdmission>>(
   Symbol("gatewayReloadWaitingRoots"),
 );
+export const subscriptionRootWork = new AsyncContext<true>(Symbol("gatewaySubscriptionRootWork"));
 
 export function createShutdownCleanupController(): AbortController {
   const controller = new AbortController();
@@ -51,6 +53,7 @@ export const GATEWAY_WORK_ADMISSION_STATE = resolveGlobalSingleton(
     suspendAttribution?: string;
     suspendInvalidated?: () => void;
     activeRootWork: Set<GatewayRootWorkAdmission>;
+    rootWorkReleaseListeners: Set<() => void>;
     suspendOpenWaiters: Set<() => void>;
     suspendListeners: Set<(phase: GatewaySuspendAdmissionPhase) => void>;
   } => ({
@@ -62,34 +65,39 @@ export const GATEWAY_WORK_ADMISSION_STATE = resolveGlobalSingleton(
     suspendPhase: "accepting",
     suspendGeneration: 0,
     activeRootWork: new Set(),
+    rootWorkReleaseListeners: new Set(),
     suspendOpenWaiters: new Set(),
     suspendListeners: new Set(),
   }),
 );
 
-/** Active root requests/ticks, optionally excluding the caller running prepare. */
-export function getActiveGatewayRootWorkCount(opts?: { excludeCurrent?: boolean }): number {
-  const active = GATEWAY_WORK_ADMISSION_STATE.activeRootWork;
-  if (!opts?.excludeCurrent) {
-    return active.size;
+function isActiveRootWork(
+  admission: GatewayRootWorkAdmission,
+  opts: { excludeCurrent?: boolean } | undefined,
+): boolean {
+  if (admission.subscription && GATEWAY_WORK_ADMISSION_STATE.restartDrainReason === undefined) {
+    return false;
   }
-  const excluded = new Set(reloadWaitingRoots.getStore());
-  const current = currentRootWork.getStore();
-  if (current) {
-    excluded.add(current);
-  }
-  return active.size - [...excluded].filter((root) => active.has(root)).length;
+  return (
+    opts?.excludeCurrent !== true ||
+    (admission !== currentRootWork.getStore() && !reloadWaitingRoots.getStore()?.has(admission))
+  );
 }
 
-/** Bounded, deterministic root-owner inventory for shutdown diagnostics. */
+export function getActiveGatewayRootWorkCount(opts?: { excludeCurrent?: boolean }): number {
+  let count = 0;
+  for (const admission of GATEWAY_WORK_ADMISSION_STATE.activeRootWork) {
+    if (isActiveRootWork(admission, opts)) {
+      count += 1;
+    }
+  }
+  return count;
+}
+
 export function getActiveGatewayRootWorkHolders(opts?: { excludeCurrent?: boolean }): string[] {
-  const current = currentRootWork.getStore();
   const counts = new Map<string, number>();
   for (const admission of GATEWAY_WORK_ADMISSION_STATE.activeRootWork) {
-    if (
-      opts?.excludeCurrent === true &&
-      (admission === current || reloadWaitingRoots.getStore()?.has(admission))
-    ) {
+    if (!isActiveRootWork(admission, opts)) {
       continue;
     }
     counts.set(admission.origin, (counts.get(admission.origin) ?? 0) + 1);

@@ -1,7 +1,3 @@
-/**
- * Test harness mocks for embedded-run overflow compaction coverage.
- */
-
 import { matchesContextOverflowMessage } from "@openclaw/ai/internal/shared";
 import { type Mock, vi } from "vitest";
 import type { ThinkLevel } from "../../auto-reply/thinking.js";
@@ -12,8 +8,6 @@ import type {
   PluginHookBeforeAgentFinalizeEvent,
   PluginHookBeforeAgentFinalizeResult,
 } from "../../plugins/hook-types.js";
-import { createPluginMetadataSnapshotFixture } from "../../plugins/plugin-metadata.test-support.js";
-import { getActivePluginRegistry } from "../../plugins/runtime.js";
 import type {
   PluginHookAgentContext,
   PluginHookBeforeAgentReplyResult,
@@ -28,12 +22,12 @@ import { clearAgentHarnesses, registerAgentHarness } from "../harness/registry.j
 import type { AgentHarnessAttemptParams } from "../harness/types.js";
 import type { ResolvedProviderAuth } from "../model-auth-runtime-shared.js";
 import { preparedModelRuntimeConfigsMatch } from "../prepared-model-runtime.owner.js";
-import type {
-  PreparedModelRuntimeInput,
-  PreparedModelRuntimeLeaseOptions,
-} from "../prepared-model-runtime.types.js";
 import type { AgentRuntimePlan } from "../runtime-plan/types.js";
-import { makeAttemptResult, makeMockRuntimePlan } from "./run.overflow-compaction.fixture.js";
+import {
+  acquireOverflowCompactionPreparedModelRuntime,
+  makeAttemptResult,
+  makeMockRuntimePlan,
+} from "./run.overflow-compaction.fixture.js";
 import { createRunWorkspaceMock } from "./run.workspace-ownership.test-support.js";
 import type { RunEmbeddedAgentInternalParams } from "./run/internal-params.js";
 import type { buildEmbeddedRunPayloads } from "./run/payloads.js";
@@ -67,8 +61,6 @@ export type TestRunEmbeddedAgent = (
   params: RunEmbeddedAgentInternalParams,
 ) => ReturnType<ProductionRunEmbeddedAgent>;
 
-// Shared Vitest harness for overflow, compaction, failover, and hook tests.
-// Tests import these mocks directly so each scenario can override one seam.
 type MockCompactionResult =
   | {
       ok: true;
@@ -105,8 +97,6 @@ type MockResolvedModel = {
   baseUrl?: string;
   reasoning?: boolean;
 };
-
-const emptyPluginMetadataSnapshot = createPluginMetadataSnapshotFixture();
 
 type MockAgentDiscoveryStores = {
   authStorage: {
@@ -164,37 +154,9 @@ export const mockedCompactDirect = mockedContextEngine.compact;
 const mockedResolveContextEngine = vi.fn(async () => mockedContextEngine);
 const mockedResolveContextEngineOwnerPluginId = vi.fn(() => undefined);
 const buildMockAgentRuntimePlan = () => makeMockRuntimePlan() as AgentRuntimePlan;
-export const mockedBuildAgentRuntimePlan = vi.fn<() => AgentRuntimePlan>(buildMockAgentRuntimePlan);
+const mockedBuildAgentRuntimePlan = vi.fn<() => AgentRuntimePlan>(buildMockAgentRuntimePlan);
 export const mockedAcquireAgentRunPreparedModelRuntime = vi.fn(
-  async (input: PreparedModelRuntimeInput, options?: PreparedModelRuntimeLeaseOptions) => {
-    const admitted = options?.pluginGeneration;
-    const pluginRegistry = admitted ? admitted.pluginRegistry : getActivePluginRegistry();
-    const metadataSnapshot = admitted
-      ? admitted.pluginMetadataSnapshot
-      : { ...emptyPluginMetadataSnapshot, workspaceDir: input.workspaceDir };
-    const snapshot = {
-      agentId: input.agentId,
-      agentDir: input.agentDir,
-      config: input.config,
-      workspaceDir: input.workspaceDir,
-      pluginRegistry: pluginRegistry
-        ? { ...pluginRegistry, agentHarnesses: [...pluginRegistry.agentHarnesses] }
-        : undefined,
-      metadataSnapshot,
-      createStores: () => ({ authStorage: {}, modelRegistry: {} }),
-    };
-    return {
-      snapshot,
-      pluginGeneration: admitted ?? {
-        remoteCatalog: null,
-        pluginMetadataSnapshot: metadataSnapshot,
-        pluginRegistry: snapshot.pluginRegistry,
-        configuredCatalogEntries: [],
-        inlineProviderModels: [],
-      },
-      [Symbol.asyncDispose]: vi.fn(async () => {}),
-    };
-  },
+  acquireOverflowCompactionPreparedModelRuntime,
 );
 const mockedRunPostCompactionSideEffects = vi.fn(async () => {});
 const mockedSleepWithAbort = vi.fn(async (_ms: number, _abortSignal?: AbortSignal) => undefined);
@@ -316,7 +278,7 @@ const mockedExtractObservedOverflowTokenCount = vi.fn(extractObservedOverflowTok
 export const mockedFormatAssistantErrorText = vi.fn(() => "");
 const mockedIsAuthAssistantError = vi.fn(() => false);
 const mockedIsBillingAssistantError = vi.fn(() => false);
-export const mockedIsCompactionFailureError = vi.fn(() => false);
+const mockedIsCompactionFailureError = vi.fn(() => false);
 export const mockedIsFailoverAssistantError = vi.fn<MockAssistantErrorProbe>(() => false);
 function matchesCanonicalOverflowFixture(msg?: string): boolean {
   const raw = msg ?? "";
@@ -326,7 +288,7 @@ function matchesCanonicalOverflowFixture(msg?: string): boolean {
     matchesContextOverflowMessage(raw, "failover-hint")
   );
 }
-export const mockedIsLikelyContextOverflowError = vi.fn(matchesCanonicalOverflowFixture);
+const mockedIsLikelyContextOverflowError = vi.fn(matchesCanonicalOverflowFixture);
 const mockedParseImageSizeError = vi.fn(() => null);
 const mockedParseImageDimensionError = vi.fn(() => null);
 export const mockedIsRateLimitAssistantError = vi.fn<MockAssistantErrorProbe>(() => false);
@@ -412,10 +374,6 @@ const mockedHasUsableCustomProviderApiKey = vi.fn(() => false);
 const mockedMarkAuthProfileSuccess = vi.fn(async () => {});
 const mockedShouldPreferExplicitConfigApiKeyAuth = vi.fn(() => false);
 
-// No provider here means model resolution defaults to anthropic/test-model, which
-// the mocked codex harness does not claim: such runs select the built-in openclaw
-// host harness and pay its one-time source-compile cost. Suites proving plugin
-// harness behavior must pin provider "openai" (see run.session-permissions.test.ts).
 export function createOverflowRunParams(state: Pick<OpenClawTestState, "workspaceDir">) {
   return {
     agentId: "main",
@@ -457,10 +415,7 @@ function resetMockAgentHarness(): void {
   });
 }
 
-/** Reset every mocked runner dependency to the default successful no-op state. */
 function resetRunOverflowCompactionHarnessMocks(): void {
-  // Loading and warmup can run inside an already-owned environment. Only the
-  // per-test reset restores stubbed env, before the next fixture applies it.
   resetCommandQueueStateForTest();
   resetMockAgentHarness();
   mockedGlobalHookRunner.hasHooks.mockReset();
@@ -631,7 +586,6 @@ function resetRunOverflowCompactionHarnessMocks(): void {
   mockedSleepWithAbort.mockResolvedValue(undefined);
 }
 
-/** Reset only the seams mutated by the shared public-entry integration suites. */
 export function resetSharedRunIntegrationHarnessMocks(): void {
   vi.unstubAllEnvs();
   resetCommandQueueStateForTest();
@@ -700,7 +654,6 @@ export function resetSharedRunIntegrationHarnessMocks(): void {
   mockedSleepWithAbort.mockClear();
 }
 
-/** Install module mocks, import the runner, and return the mocked entrypoint. */
 export async function loadRunOverflowCompactionHarness(): Promise<{
   registerPreparedAgentHarness: typeof import("../harness/registry.js").registerAgentHarness;
   runEmbeddedAgent: TestRunEmbeddedAgent;
@@ -785,8 +738,6 @@ export async function loadRunOverflowCompactionHarness(): Promise<{
     prepareProviderExtraParams: vi.fn(async () => ({})),
     wrapProviderStreamFn: vi.fn((_cfg: unknown, _model: unknown, fn: unknown) => fn),
   }));
-  // Runtime preparation already carries the fixture's provider facts. Keep the
-  // real handle shape without rediscovering every bundled provider plugin.
   vi.doMock("../../plugins/provider-hook-runtime.js", () => ({
     attachModelProviderRuntimePluginHandle: (model: object) => model,
     resolveLoadedProviderPluginsForHooks: vi.fn(() => undefined),
@@ -852,7 +803,6 @@ export async function loadRunOverflowCompactionHarness(): Promise<{
 
   vi.doMock("../workspace-run.js", createRunWorkspaceMock);
 
-  // Capture real predicates/rendering once; only scenario-controlled exports are mocked.
   vi.doMock("../failover/classify.js", () => ({
     ...realFailoverClassify,
     classifyFailoverReason: mockedClassifyFailoverReason,
@@ -939,8 +889,6 @@ export async function loadRunOverflowCompactionHarness(): Promise<{
     shouldPreferExplicitConfigApiKeyAuth: mockedShouldPreferExplicitConfigApiKeyAuth,
   }));
 
-  // Auth policy remains real; only manifest-derived discovery facts are
-  // prepared here so the shared runner does not rescan all bundled plugins.
   vi.doMock("../model-auth-env-vars.js", () => ({
     listKnownProviderEnvApiKeyNames: vi.fn(() => ["ANTHROPIC_OAUTH_TOKEN", "ANTHROPIC_API_KEY"]),
     listProviderEnvAuthLookupKeys: vi.fn(() => ["anthropic"]),
@@ -960,7 +908,6 @@ export async function loadRunOverflowCompactionHarness(): Promise<{
 
   vi.doMock("../prepared-model-runtime.js", () => ({
     preparedModelRuntimeConfigsMatch,
-    // Standalone runner fixtures have no configured Gateway publication.
     loadPublishedGatewayReplyDispatchRuntime: vi.fn(async () => undefined),
     activateStandalonePreparedModelRuntime: vi.fn(async () => {}),
     acquireAgentRunPreparedModelRuntime: mockedAcquireAgentRunPreparedModelRuntime,
@@ -1070,7 +1017,6 @@ export async function loadRunOverflowCompactionHarness(): Promise<{
   };
 }
 
-/** Move one-time runner compilation out of individual behavior timings. */
 export async function warmRunOverflowCompactionHarness(
   runEmbeddedAgent: TestRunEmbeddedAgent,
   state: Pick<OpenClawTestState, "workspaceDir">,
@@ -1086,4 +1032,3 @@ export async function warmRunOverflowCompactionHarness(
     runId: params?.runId ?? "run-overflow-compaction-harness-warmup",
   });
 }
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

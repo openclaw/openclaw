@@ -41,7 +41,6 @@ function applyLitellmBaseUrl(cfg: OpenClawConfig, baseUrl: unknown): OpenClawCon
   if (!normalized) {
     return cfg;
   }
-  // Preserve authored settings even when the provider key uses different casing.
   const existingProvider = resolveMergedModelProviderConfig(cfg, PROVIDER_ID);
   return {
     ...cfg,
@@ -78,8 +77,6 @@ async function promptLitellmBaseUrl(ctx: ProviderAuthContext): Promise<string> {
     resolveMergedModelProviderConfig(ctx.config, PROVIDER_ID)?.baseUrl?.trim() ?? "";
   const answer = await ctx.prompter.text({
     message: "LiteLLM proxy base URL",
-    // Prefilling the default would make typed input append to it; hint it instead and
-    // only prefill when there is a real value the operator may want to edit.
     initialValue: configured || undefined,
     placeholder: LITELLM_BASE_URL,
     validate: validateProxyBaseUrl,
@@ -119,9 +116,7 @@ async function promptLitellmModel(ctx: ProviderAuthContext, apiKey: string): Pro
     } else if (result.kind === "invalid-response") {
       reason = "the proxy returned an invalid model list";
     }
-  } catch {
-    // Discovery is advisory; keep request errors and credentials out of the prompt.
-  }
+  } catch {}
   ctx.signal?.throwIfAborted();
   ctx.assertCurrent?.();
   if (modelIds.length > 0) {
@@ -230,6 +225,21 @@ export default definePluginEntry({
             if (!runNonInteractive) {
               return null;
             }
+            const urlError = validateProxyBaseUrl(
+              normalizeOptionalSecretInput(ctx.opts.customBaseUrl) ?? "",
+            );
+            if (urlError) {
+              await runNonInteractive({
+                ...ctx,
+                resolveApiKey: async (params) => {
+                  await ctx.resolveApiKey(params);
+                  return null;
+                },
+              });
+              ctx.runtime.error(urlError);
+              ctx.runtime.exit(1);
+              return null;
+            }
             return await runNonInteractive({
               ...ctx,
               config: applyLitellmBaseUrl(ctx.config, ctx.opts.customBaseUrl),
@@ -240,8 +250,6 @@ export default definePluginEntry({
       catalog: {
         order: "simple",
         run: (ctx) => {
-          // LiteLLM serves models at both /models and /v1/models, and operators
-          // configure bases with or without /v1; the shared join does not dedupe it.
           const explicitBaseUrl =
             findNormalizedProviderValue(ctx.config.models?.providers, PROVIDER_ID)?.baseUrl ?? "";
           const versionedBaseUrl = /\/v1\/*$/.test(explicitBaseUrl.trim());

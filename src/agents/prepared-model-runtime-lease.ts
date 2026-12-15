@@ -1,20 +1,22 @@
-/** Agent-run lease admission for lifecycle-owned prepared model runtimes. */
+import { createRuntimeConfigReader } from "../config/runtime-snapshot.js";
 import { createAbortError, racePromiseWithAbortSignal } from "../infra/abort-signal.js";
 import { withPluginMetadataSnapshotScope } from "../plugins/current-plugin-metadata-snapshot.js";
 import { resolvePluginMetadataSnapshotAsync } from "../plugins/plugin-metadata-snapshot.js";
 import { runOutsidePluginRuntimeGenerationScope } from "../plugins/runtime/generation-scope.js";
 import { isReservedSystemAgentId } from "../system-agent/agent-id.js";
-import {
-  getPreparedSharedAuthStoreOwnership,
-  prepareSharedAuthStoreOwnership,
-} from "./auth-profiles/path-resolve.js";
+import { prepareSharedAuthStoreOwnership } from "./auth-profiles/path-resolve.async.js";
+import { getPreparedSharedAuthStoreOwnership } from "./auth-profiles/path-resolve.js";
 import { assertPreparedModelRuntimeAdmissionCanWait } from "./prepared-model-runtime-admission.js";
+import { getPreparedModelRuntimePolicyConfigReader } from "./prepared-model-runtime-auth.js";
 import {
   getPreparedModelRuntimeBorrowedSnapshot,
   getPreparedModelRuntimePluginGeneration,
   runOutsidePreparedModelRuntimePluginGenerationScope,
 } from "./prepared-model-runtime-generation-scope.js";
-import { capturePreparedModelRuntimeCatalog } from "./prepared-model-runtime.capture.js";
+import {
+  capturePreparedModelRuntimeCatalog,
+  withPreparedModelRuntimePolicyConfig,
+} from "./prepared-model-runtime.capture.js";
 import { isPreparedModelRuntimeMissingOwnerError } from "./prepared-model-runtime.errors.js";
 import {
   PreparedModelRuntimeOwnerNotPublishedError,
@@ -25,6 +27,7 @@ import {
   publishModelRuntimeSnapshot,
   rebindInputToCommittedConfiguredOwner,
   resolveConfiguredOwner,
+  resolveInventoryInput,
   type PreparedModelRuntimeInput,
   type PreparedModelRuntimeLease,
   type PreparedModelRuntimeOwner,
@@ -37,7 +40,7 @@ import {
   preparedPluginGenerationReusesBase,
   preparedPluginGenerationSupportsSelections,
 } from "./prepared-model-runtime.plugin-generation.js";
-import { retainPreparedPluginGeneration } from "./prepared-model-runtime.plugin-lifetime.js";
+import { createPreparedModelRuntimeLease } from "./prepared-model-runtime.plugin-lifetime.js";
 import {
   retirePreparedModelRuntimeOwnerIfUnused,
   type PreparedModelRuntimeOwnerRetention,
@@ -58,6 +61,7 @@ type PreparedModelRuntimeLeaseContext = {
   getPendingReplacement(
     input?: PreparedModelRuntimeInput,
   ): PreparedModelRuntimeReplacement | undefined;
+  ensureReady(params: { agentId: string; abortSignal?: AbortSignal }): Promise<void>;
 };
 
 function createPreparedModelRuntimeAdmissionClaim(context: PreparedModelRuntimeLeaseContext) {
@@ -125,6 +129,21 @@ export async function acquirePreparedModelRuntimeLeaseFromOwners(
   options: PreparedModelRuntimeLeaseOptions = {},
 ): Promise<PreparedModelRuntimeLease> {
   const assertLifetime = context.captureLifetime();
+  const { selectedPluginGeneration, ...unpinnedOptions } = options;
+  const firstOptions: PreparedModelRuntimeLeaseOptions = selectedPluginGeneration
+    ? { ...unpinnedOptions, pluginGeneration: selectedPluginGeneration }
+    : options;
+  const generation = firstOptions.pluginGeneration ?? getPreparedModelRuntimePluginGeneration();
+  const borrowed = generation && getPreparedModelRuntimeBorrowedSnapshot(generation);
+  const input = {
+    ...rawInput,
+    readPolicyConfig:
+      rawInput.readPolicyConfig ??
+      (borrowed?.config === rawInput.config
+        ? getPreparedModelRuntimePolicyConfigReader(borrowed)
+        : undefined) ??
+      createRuntimeConfigReader(rawInput.config),
+  };
   const assertAdmission = () => {
     assertLifetime();
     if (options.abortSignal?.aborted) {
@@ -133,33 +152,35 @@ export async function acquirePreparedModelRuntimeLeaseFromOwners(
       });
     }
   };
-  const acquire = () =>
+  const acquire = (attemptOptions: PreparedModelRuntimeLeaseOptions) =>
     acquirePreparedModelRuntimeLeaseAttempt(
-      rawInput,
+      input,
       provenance,
       context,
-      options,
+      attemptOptions,
       assertAdmission,
     );
   for (let attempt = 0; ; attempt += 1) {
     try {
       return await (attempt === 0
-        ? acquire()
+        ? acquire(firstOptions)
         : runOutsidePreparedModelRuntimePluginGenerationScope(() =>
-            runOutsidePluginRuntimeGenerationScope(acquire),
+            runOutsidePluginRuntimeGenerationScope(() => acquire(unpinnedOptions)),
           ));
     } catch (error) {
-      // Explicit and inherited pins belong to admitted work, including nested completions.
+      // A selected generation was captured before execution, so no model or tool work is
+      // pinned to it yet. Admitted generations (explicit or inherited scope) never leave.
       if (
         !(error instanceof PreparedModelRuntimePublicationSupersededError) ||
         provenance !== "run" ||
-        options.pluginGeneration ||
-        getPreparedModelRuntimePluginGeneration()
+        (!selectedPluginGeneration &&
+          (options.pluginGeneration || getPreparedModelRuntimePluginGeneration()))
       ) {
         throw error;
       }
       assertAdmission();
-      if (attempt === 1) {
+      // Discarding a stale selection does not use up the fresh admission's own retry.
+      if (attempt === (selectedPluginGeneration ? 2 : 1)) {
         throw new PreparedModelRuntimePublicationSupersededError(
           "Model runtime changed during both preparation attempts; retry the request",
           { cause: error },
@@ -177,7 +198,7 @@ async function acquirePreparedModelRuntimeLeaseAttempt(
   assertAdmission: () => void,
 ): Promise<PreparedModelRuntimeLease> {
   assertAdmission();
-  const generation = options.pluginGeneration;
+  const generation = options.pluginGeneration ?? getPreparedModelRuntimePluginGeneration();
   const borrowed = generation && getPreparedModelRuntimeBorrowedSnapshot(generation);
   if (provenance === "run" && options.catalogMode !== "live" && generation && borrowed) {
     const deriveSelections = options.deriveRuntimePluginSelections;
@@ -200,13 +221,11 @@ async function acquirePreparedModelRuntimeLeaseAttempt(
         : {}),
     });
     if (preparedModelRuntimeBorrowMatchesInput(borrowed, generation, input)) {
-      // Admitted work must finish before replacement can drain its retained generation.
       assertAdmission();
-      return {
-        snapshot: borrowed,
-        pluginGeneration: generation,
-        [Symbol.asyncDispose]: retainPreparedPluginGeneration(generation),
-      };
+      return createPreparedModelRuntimeLease(
+        withPreparedModelRuntimePolicyConfig(borrowed, input.readPolicyConfig),
+        generation,
+      );
     }
   }
   if (!getPreparedSharedAuthStoreOwnership(rawInput.env ?? process.env)) {
@@ -214,10 +233,6 @@ async function acquirePreparedModelRuntimeLeaseAttempt(
   }
   assertAdmission();
   let replacement = context.getPendingReplacement(rawInput);
-  // Drain, retirement, and failed-activation recovery each own one gate; further churn is best effort.
-  // A refresh continuation has already run tools, so it waits through back-to-back reloads: each
-  // gate is one reload that settles within its own drain and stop budget, a gate that settles
-  // without giving way ends the wait, and the run's abort signal still cancels it.
   const maxWaits = options.waitForReplacementPublication ? Number.POSITIVE_INFINITY : 3;
   for (let waits = 0; replacement && waits < maxWaits; waits += 1) {
     assertPreparedModelRuntimeAdmissionCanWait();
@@ -225,7 +240,6 @@ async function acquirePreparedModelRuntimeLeaseAttempt(
     await racePromiseWithAbortSignal(awaited.promise, options.abortSignal);
     assertAdmission();
     replacement = context.getPendingReplacement(rawInput);
-    // An unbounded wait still needs each gate to give way to the next reload.
     if (replacement === awaited && options.waitForReplacementPublication) {
       break;
     }
@@ -243,6 +257,15 @@ async function acquirePreparedModelRuntimeLeaseAttempt(
   });
   if (provenance === "run" && context.getGatewayLifecycleActive()) {
     const configured = resolveConfiguredOwner(context.owners, input);
+    const recoveryAgentId = configured?.input.agentId;
+    if (configured?.catalogRecovery && configured.needsRefresh && recoveryAgentId) {
+      await runOutsidePreparedModelRuntimePluginGenerationScope(() =>
+        runOutsidePluginRuntimeGenerationScope(() =>
+          context.ensureReady({ agentId: recoveryAgentId, abortSignal: options.abortSignal }),
+        ),
+      );
+      assertAdmission();
+    }
     if (configured?.pending) {
       assertPreparedModelRuntimeAdmissionCanWait(configured);
       await racePromiseWithAbortSignal(configured.pending, options.abortSignal);
@@ -314,8 +337,6 @@ async function acquirePreparedModelRuntimeLeaseAttempt(
     const configuredGeneration = generationAuthorityOwner?.pluginGeneration;
     const requiredConfiguredGeneration =
       requestedGeneration && getPreparedPluginGenerationConfiguredBase(requestedGeneration);
-    // A selected run view may change execution workspaces only while its exact lease remains open
-    // and the configured generation it was derived from still owns publication authority.
     const requestedGenerationIsCurrent =
       configuredGeneration === requestedGeneration ||
       (requestedGeneration !== undefined &&
@@ -342,10 +363,7 @@ async function acquirePreparedModelRuntimeLeaseAttempt(
       );
     }
 
-    // Gateway inventory belongs to the configured agent; the session cwd only controls execution.
-    const inventoryInput = context.getGatewayLifecycleActive()
-      ? { ...input, workspaceDir: configuredOwner?.input.workspaceDir }
-      : input;
+    const inventoryInput = resolveInventoryInput(input, configuredOwner);
     if (
       provenance === "run" &&
       context.getGatewayLifecycleActive() &&
@@ -425,7 +443,6 @@ async function acquirePreparedModelRuntimeLeaseAttempt(
         `prepared model runtime publication was superseded for ${input.agentDir}`,
       );
     }
-    // Execution purpose isolates plugins, not the configured agent's published inventory.
     const catalogOwner =
       configuredOwner &&
       ownerKey({
@@ -443,45 +460,32 @@ async function acquirePreparedModelRuntimeLeaseAttempt(
         ? configuredOwner
         : owner;
     snapshot = capturePreparedModelRuntimeCatalog(snapshot, catalogOwner.snapshot);
+    snapshot = withPreparedModelRuntimePolicyConfig(snapshot, input.readPolicyConfig);
     const pluginGeneration = owner.pluginGeneration!;
     if (options.pluginGeneration) {
       bindPreparedPluginGenerationConfiguredBase(pluginGeneration, options.pluginGeneration);
     }
     if (owner.provenance !== provenance) {
-      return {
-        snapshot,
-        pluginGeneration,
-        [Symbol.asyncDispose]: retainPreparedPluginGeneration(pluginGeneration),
-      };
+      return createPreparedModelRuntimeLease(snapshot, pluginGeneration);
     }
     if (provenance === "run" && options.retainIdleRunOwner) {
       context.retainedDirectRunOwners.retain(key, owner, context.owners);
     } else if (provenance === "run" && context.getGatewayLifecycleActive()) {
       context.retainedGatewayRunOwners.retain(key, owner, context.owners);
     }
-    const releaseGeneration = retainPreparedPluginGeneration(pluginGeneration);
+    const lease = createPreparedModelRuntimeLease(snapshot, pluginGeneration, () => {
+      owner.leaseCount = Math.max(0, (owner.leaseCount ?? 1) - 1);
+      retirePreparedModelRuntimeOwnerIfUnused(
+        context.owners,
+        key,
+        owner,
+        context.retainedDirectRunOwners.has(key, owner) ||
+          context.retainedGatewayRunOwners.has(key, owner),
+      );
+    });
     owner.leaseCount = (owner.leaseCount ?? 0) + 1;
     admission.release();
-    let released = false;
-    return {
-      snapshot,
-      pluginGeneration,
-      [Symbol.asyncDispose]: async () => {
-        if (released) {
-          return;
-        }
-        released = true;
-        owner.leaseCount = Math.max(0, (owner.leaseCount ?? 1) - 1);
-        retirePreparedModelRuntimeOwnerIfUnused(
-          context.owners,
-          key,
-          owner,
-          context.retainedDirectRunOwners.has(key, owner) ||
-            context.retainedGatewayRunOwners.has(key, owner),
-        );
-        await releaseGeneration();
-      },
-    };
+    return lease;
   } finally {
     admission.release();
   }

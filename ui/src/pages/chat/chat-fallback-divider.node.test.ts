@@ -57,35 +57,36 @@ describe("model fallback transcript dividers", () => {
     expect(messages).toEqual(before);
   });
 
-  it.each([false, true])(
-    "renders a durable switch as a divider after history reload=%s",
-    (reload) => {
-      const source = reload ? structuredClone(notice) : notice;
-      const history = [
-        { role: "user", content: "Continue the work", timestamp: 1000 },
-        source,
-        { role: "assistant", content: "The work continued", timestamp: 3000 },
-      ];
-      const items = buildItems({ messages: history });
-      expect(items.filter((item) => item.kind === "divider")).toEqual([
-        expect.objectContaining({
-          label: "Model fallback: primary/model-a → secondary/model-b",
-          description: "Reason: empty response",
-          timestamp: 2000,
-        }),
-      ]);
-      expect(
-        items.some(
-          (item) =>
-            item.kind === "group" && item.messages.some(({ message }) => message === history[1]),
-        ),
-      ).toBe(false);
-      expect(items.filter((item) => item.kind === "group")).toHaveLength(2);
-      expect(source).toEqual(notice);
-    },
-  );
+  it("renders a durable switch as a divider", () => {
+    const source = structuredClone(notice);
+    const history = [
+      { role: "user", content: "Continue the work", timestamp: 1000 },
+      source,
+      { role: "assistant", content: "The work continued", timestamp: 3000 },
+    ];
+    const items = buildItems({ messages: history });
+    expect(items.filter((item) => item.kind === "divider")).toEqual([
+      expect.objectContaining({
+        label: "Model fallback: primary/model-a → secondary/model-b",
+        description: "Reason: empty response",
+        timestamp: 2000,
+      }),
+    ]);
+    expect(
+      items.some(
+        (item) =>
+          item.kind === "group" && item.messages.some(({ message }) => message === history[1]),
+      ),
+    ).toBe(false);
+    expect(items.filter((item) => item.kind === "group")).toHaveLength(2);
+    expect(source).toEqual(notice);
+  });
 
-  it.each([false, true])("renders a successful return after history reload=%s", (reload) => {
+  it("shows a different fallback, restoration and later reuse of the same fallback", () => {
+    const requestedSpeedNotice = {
+      ...notice,
+      openclawDeliveryMirror: { ...notice.openclawDeliveryMirror, requestedFastMode: false },
+    };
     const restored = {
       ...notice,
       timestamp: 4000,
@@ -93,22 +94,68 @@ describe("model fallback transcript dividers", () => {
       openclawDeliveryMirror: {
         kind: "model-fallback",
         phase: "restored",
+        requestedFastMode: "ultrafast",
         runId: "run-2",
-        fromModel: "secondary/model-b",
+        fromModel: "secondary/model-c",
         toModel: "primary/model-a",
       },
     };
-    const history = [notice, restored];
-    const items = buildItems({ messages: reload ? structuredClone(history) : history });
+    const other = {
+      ...notice,
+      timestamp: 3000,
+      __openclaw: { id: "switch-2", runId: "run-1", seq: 3 },
+      openclawDeliveryMirror: {
+        ...notice.openclawDeliveryMirror,
+        toModel: "secondary/model-c",
+        requestedFastMode: "ultrafast",
+        reason: undefined,
+      },
+    };
+    const again = {
+      ...notice,
+      timestamp: 5000,
+      __openclaw: { id: "switch-3", runId: "run-3", seq: 5 },
+    };
+    const history = [requestedSpeedNotice, other, restored, again];
+    const items = buildItems({ messages: structuredClone(history) });
     expect(items.filter((item) => item.kind === "divider")).toEqual([
-      expect.objectContaining({ label: "Model fallback: primary/model-a → secondary/model-b" }),
+      expect.objectContaining({
+        label: "Model fallback: primary/model-a → secondary/model-b",
+        description: "Reason: empty response",
+      }),
+      expect.objectContaining({
+        label: "Model fallback: primary/model-a → secondary/model-c",
+        description: undefined,
+      }),
       expect.objectContaining({
         key: expect.stringContaining("restore-1"),
-        label: "Returned to selected model: secondary/model-b → primary/model-a",
+        label: "Returned to selected model: secondary/model-c → primary/model-a",
+        description: "Speed: Ultrafast",
         timestamp: 4000,
+      }),
+      expect.objectContaining({
+        key: expect.stringContaining("switch-3"),
+        label: "Model fallback: primary/model-a → secondary/model-b",
       }),
     ]);
     expect(items.filter((item) => item.kind === "group")).toHaveLength(0);
+  });
+
+  it("does not repeat a fallback whose only change is the requested speed", () => {
+    const standard = {
+      ...notice,
+      openclawDeliveryMirror: { ...notice.openclawDeliveryMirror, requestedFastMode: false },
+    };
+    const ultrafast = {
+      ...notice,
+      timestamp: 3000,
+      __openclaw: { id: "switch-2", runId: "run-1", seq: 3 },
+      openclawDeliveryMirror: { ...notice.openclawDeliveryMirror, requestedFastMode: "ultrafast" },
+    };
+    const items = buildItems({ messages: [standard, ultrafast] });
+    expect(items.filter((item) => item.kind === "divider")).toEqual([
+      expect.objectContaining({ key: expect.stringContaining("switch-1") }),
+    ]);
   });
 
   it("does not interpret an unknown phase as a transition", () => {
@@ -121,6 +168,105 @@ describe("model fallback transcript dividers", () => {
       ],
     });
     expect(items.some((item) => item.kind === "divider")).toBe(false);
+  });
+
+  describe("context handoff", () => {
+    const reply = (model: string, timestamp: number, contextHandoff?: object) => ({
+      role: "assistant",
+      provider: "fixture",
+      model,
+      content: [{ type: "text", text: `Answer from ${model}` }],
+      stopReason: "stop",
+      timestamp,
+      __openclaw: { id: `reply-${timestamp}`, ...(contextHandoff ? { contextHandoff } : {}) },
+    });
+    const switchTo = (model: string, previous: string, timestamp: number) => ({
+      role: "user",
+      content: "Keep going",
+      timestamp,
+      __openclaw: {
+        id: `input-${timestamp}`,
+        modelSelection: {
+          provider: "fixture",
+          model,
+          previous: { provider: "fixture", model: previous },
+        },
+      },
+    });
+    const fallback = (timestamp: number, fromModel: string, toModel: string) => ({
+      ...notice,
+      timestamp,
+      __openclaw: { id: `fallback-${timestamp}`, runId: `run-${timestamp}` },
+      openclawDeliveryMirror: { ...notice.openclawDeliveryMirror, fromModel, toModel },
+    });
+    const userTurn = (timestamp: number, steerTargetRunId?: string) => ({
+      role: "user",
+      content: "Next",
+      timestamp,
+      __openclaw: { id: `input-${timestamp}`, ...(steerTargetRunId ? { steerTargetRunId } : {}) },
+    });
+    const transitions = (messages: unknown[]) =>
+      buildItems({ messages }).flatMap((item) =>
+        item.kind === "notice" || item.kind === "divider" ? [item] : [],
+      );
+
+    it("labels the change into the model whose request was served a recorded view", () => {
+      const detail = (omitted: number) =>
+        `Earlier messages omitted: ${omitted} · Full history still saved`;
+      const handoff = (from: string, to: string, omitted: number, extra = {}) =>
+        expect.objectContaining({
+          ...extra,
+          kind: "notice",
+          icon: "arrowLeftRight",
+          label: `Context handoff fixture/${from} → fixture/${to}`,
+          modelChange: { from: `fixture/${from}`, to: `fixture/${to}` },
+          handoffDetail: detail(omitted),
+        });
+      const items = transitions([
+        reply("a", 1000),
+        switchTo("b", "a", 2000),
+        reply("b", 3000, { previousModel: "fixture/a", omitted: 12 }),
+        // A warm return replays the whole history and records nothing.
+        switchTo("a", "b", 4000),
+        reply("a", 5000),
+        // The failed model's error reply records its view too; the fallback after the answer that
+        // records the next view takes one divider with its reason still shown.
+        switchTo("b", "a", 6000),
+        reply("b", 6500, { previousModel: "fixture/a", omitted: 8 }),
+        reply("c", 7000, { previousModel: "fixture/b", omitted: 9 }),
+        fallback(8000, "fixture/b", "fixture/c"),
+        // A fallback to a model that read the whole history keeps its plain divider, while the
+        // bounded view before it keeps its label (no selection changed, so the record adds it).
+        userTurn(9000),
+        reply("b", 9500, { previousModel: "fixture/c", omitted: 12 }),
+        fallback(10_000, "fixture/b", "fixture/a"),
+        reply("a", 10_500),
+        // A changed default shows no model change, so the view adds one, once across a steer.
+        userTurn(11_000),
+        reply("d", 12_000, { previousModel: "fixture/c", omitted: 4 }),
+        userTurn(12_500, "run-12000"),
+        reply("d", 13_000, { previousModel: "fixture/c", omitted: 4 }),
+        userTurn(14_000),
+        reply("d", 15_000),
+        // The model that last answered, not the previous selection, handed the context off.
+        switchTo("c", "b", 16_000),
+        reply("c", 17_000, { previousModel: "fixture/d", omitted: 5 }),
+      ]);
+      expect(items).toEqual([
+        handoff("a", "b", 12),
+        expect.objectContaining({ label: "Model changed from fixture/b to fixture/a." }),
+        expect.objectContaining({ label: "Model changed from fixture/a to fixture/b." }),
+        handoff("b", "c", 9, { description: "Reason: empty response" }),
+        handoff("c", "b", 12),
+        expect.objectContaining({
+          kind: "divider",
+          label: "Model fallback: fixture/b → fixture/a",
+          description: "Reason: empty response",
+        }),
+        handoff("c", "d", 4),
+        handoff("d", "c", 5),
+      ]);
+    });
   });
 
   it("does not interpret a malformed marker as a switch", () => {

@@ -28,12 +28,14 @@ import {
   createInboundDebouncer,
   resolveInboundDebounceMs,
 } from "../../auto-reply/inbound-debounce.js";
+import type { InternalGetReplyOptions } from "../../auto-reply/reply/get-reply.types.js";
 import { finalizeInboundContext } from "../../auto-reply/reply/inbound-context.js";
 import {
   buildMentionRegexes,
   matchesMentionPatterns,
   matchesMentionWithExplicit,
 } from "../../auto-reply/reply/mentions.js";
+import { replyCallbackCustody } from "../../auto-reply/reply/reply-callback-custody.js";
 import { createReplyDispatcherWithTyping } from "../../auto-reply/reply/reply-dispatcher.js";
 import {
   createAckReactionHandle,
@@ -99,6 +101,7 @@ import {
 } from "../../plugin-sdk/session-store-runtime.js";
 import { buildAgentSessionKey, resolveAgentRoute } from "../../routing/resolve-route.js";
 import { createLazyRuntimeMethod, createLazyRuntimeModule } from "../../shared/lazy-runtime.js";
+import { dispatchReplyWithBufferedBlockDispatcher } from "../legacy-sdk-reply-dispatch.js";
 import { pluginInstanceInvocation } from "../plugin-instance-invocation.js";
 import {
   getPluginInstanceOwner,
@@ -110,14 +113,9 @@ import { createChannelRuntimeContextRegistry } from "./channel-runtime-contexts.
 import { getPluginRuntimeGenerationRegistry } from "./generation-state.js";
 import type { PluginRuntime } from "./types.js";
 
-// Text and registration helpers must not initialize the agent dispatch graph.
 const dispatchLowLevelChannelReplyFromConfig = createLazyRuntimeMethod(
   createLazyRuntimeModule(() => import("../../auto-reply/reply/dispatch-from-config.js")),
   (runtime) => runtime.dispatchLowLevelChannelReplyFromConfig,
-);
-const dispatchReplyWithBufferedBlockDispatcherCore = createLazyRuntimeMethod(
-  createLazyRuntimeModule(() => import("../../auto-reply/reply/provider-dispatcher.js")),
-  (runtime) => runtime.dispatchReplyWithBufferedBlockDispatcherCore,
 );
 const loadChannelTurnLifecycle = createLazyRuntimeModule(
   () => import("../../channels/turn/lifecycle.js"),
@@ -135,13 +133,26 @@ function bindChannelCallbacks<T extends object>(callbacks: T, consumer: PluginIn
     get: (target, key) =>
       consumer.run(() => {
         const value: unknown = Reflect.get(target, key, target);
+        if (key === "onQueuedFollowupReplyBatch" && typeof value === "function") {
+          const originalCallback = getPluginOriginalValue(value, instance);
+          return typeof originalCallback === "function"
+            ? consumer.wrap(
+                new Proxy(originalCallback, {
+                  apply: (_target, _receiver, args) => Reflect.apply(value, undefined, args),
+                  construct: (_target, args, newTarget) =>
+                    Reflect.construct(value, args, newTarget),
+                }),
+              )
+            : value;
+        }
         return value && typeof value === "object"
           ? (getPluginOriginalValue(value, instance) ?? value)
           : value;
       }),
   });
 }
-type ChannelDeliveryCustody = { deferred: boolean };
+type ChannelDeliveryCustody = { retain: () => () => void };
+
 function bindChannelDelivery<
   T extends {
     delivery: object;
@@ -149,38 +160,22 @@ function bindChannelDelivery<
     turnAdoptionLifecycle?: TurnAdoptionLifecycle;
   },
 >(params: T, consumer?: PluginInstanceConsumer, custody?: ChannelDeliveryCustody): T {
-  let replyOptions = params.replyOptions;
+  let replyOptions: InternalGetReplyOptions | undefined = params.replyOptions;
   let adoption: TurnAdoptionLifecycle | undefined;
-  if (consumer && custody && replyOptions?.onQueuedFollowupReplyBatch) {
-    // Queued source delivery outlives dispatch; the queue owns its final release.
-    const source = params.turnAdoptionLifecycle ?? replyOptions.turnAdoptionLifecycle;
-    adoption = {
-      ...source,
-      onAdopted: source?.onAdopted ?? (() => {}),
-      onDeferred: () => {
-        const accepted = source?.onDeferred?.();
-        if (accepted !== false) {
-          custody.deferred = true;
-        }
-        return accepted;
-      },
-      onSettled: async () => {
-        try {
-          await source?.onSettled?.();
-        } finally {
-          if (custody.deferred) {
-            consumer.release();
-          }
-        }
-      },
+  const source = params.turnAdoptionLifecycle ?? replyOptions?.turnAdoptionLifecycle;
+  if (consumer && custody) {
+    adoption = source && bindChannelCallbacks(source, consumer);
+    replyOptions = {
+      ...(replyOptions ? bindChannelCallbacks(replyOptions, consumer) : {}),
+      [replyCallbackCustody]: custody,
+      ...(adoption ? { turnAdoptionLifecycle: adoption } : {}),
     };
-    replyOptions = { ...replyOptions, turnAdoptionLifecycle: adoption };
   }
   return consumer
     ? {
         ...params,
         delivery: consumer.wrap(params.delivery),
-        ...(adoption ? { turnAdoptionLifecycle: bindChannelCallbacks(adoption, consumer) } : {}),
+        ...(adoption ? { turnAdoptionLifecycle: adoption } : {}),
         ...(replyOptions ? { replyOptions: bindChannelCallbacks(replyOptions, consumer) } : {}),
       }
     : params;
@@ -200,13 +195,23 @@ async function withChannelDeliveryCustody<T, R>(
     undefined,
     generation?.plugins.includes(owner.record) ? generation : owner.registry,
   );
-  const custody: ChannelDeliveryCustody = { deferred: false };
+  let references = 1;
+  const release = () => {
+    if (--references === 0) {
+      consumer?.release();
+    }
+  };
+  const custody: ChannelDeliveryCustody | undefined = consumer && {
+    retain: () =>
+      consumer.run(() => {
+        references++;
+        return release;
+      }),
+  };
   try {
     return await dispatch(params, consumer, custody);
   } finally {
-    if (!custody.deferred) {
-      consumer?.release();
-    }
+    release();
   }
 }
 const dispatchAssembledChannelTurn: PluginRuntime["channel"]["inbound"]["dispatchReply"] = (
@@ -230,7 +235,7 @@ const runChannelTurnCore = createLazyRuntimeMethod(
 ) as typeof import("../../channels/turn/run-channel-turn.js").runChannelTurn;
 const runChannelTurn = ((params: Parameters<typeof runChannelTurnCore>[0]) =>
   withChannelDeliveryCustody(params, (turn, consumer, custody) => {
-    if (!consumer) {
+    if (!consumer || !custody) {
       return runChannelTurnCore(publicChannelTurnParams(turn));
     }
     const adapter = bindChannelCallbacks(turn.adapter, consumer);
@@ -239,17 +244,25 @@ const runChannelTurn = ((params: Parameters<typeof runChannelTurnCore>[0]) =>
       const instance = getPluginValueInstance(consumer.wrap(() => undefined))!;
       // SAFETY: Exact-owner restoration preserves the adapter's resolved turn contract.
       const original = (getPluginOriginalValue(resolved, instance) ?? resolved) as typeof resolved;
-      return "delivery" in original ? bindChannelDelivery(original, consumer, custody) : original;
+      if (!("delivery" in original)) {
+        return original;
+      }
+      if (turn.turnAdoptionLifecycle) {
+        preparedTurn.turnAdoptionLifecycle = bindChannelCallbacks(
+          turn.turnAdoptionLifecycle,
+          consumer,
+        );
+      }
+      return bindChannelDelivery(original, consumer, custody);
     };
-    return runChannelTurnCore(
-      publicChannelTurnParams({
-        ...turn,
-        adapter: new Proxy(adapter, {
-          get: (target, key) =>
-            key === "resolveTurn" ? resolveTurn : Reflect.get(target, key, target),
-        }),
+    const preparedTurn = publicChannelTurnParams({
+      ...turn,
+      adapter: new Proxy(adapter, {
+        get: (target, key) =>
+          key === "resolveTurn" ? resolveTurn : Reflect.get(target, key, target),
       }),
-    );
+    });
+    return runChannelTurnCore(preparedTurn);
     // SAFETY: Forwarding async overloads unchanged preserves raw-event and dispatch-result generics.
   })) as typeof import("../../channels/turn/run-channel-turn.js").runChannelTurn;
 
@@ -290,8 +303,6 @@ export function createRuntimeChannel(options?: {
     resolveStorePath: resolveSessionStorePathCore,
     readSessionUpdatedAt,
     readSessionUpdatedAtAsync: readSessionUpdatedAtInWorker,
-    // Plugin runtime property names are a shipped contract; the implementations
-    // route through the session accessor boundary.
     recordSessionMetaFromInbound: (params: Parameters<typeof recordInboundSessionMeta>[0]) =>
       recordInboundSessionMeta(params).then(copyMutableSessionEntry),
     recordInboundSession,
@@ -314,8 +325,7 @@ export function createRuntimeChannel(options?: {
       convertMarkdownTables,
     },
     reply: {
-      dispatchReplyWithBufferedBlockDispatcher: (params) =>
-        dispatchReplyWithBufferedBlockDispatcherCore(publicChannelTurn(params)),
+      dispatchReplyWithBufferedBlockDispatcher,
       createReplyDispatcherWithTyping,
       resolveEffectiveMessagesConfig,
       resolveHumanDelayConfig,

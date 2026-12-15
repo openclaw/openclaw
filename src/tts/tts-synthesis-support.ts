@@ -16,11 +16,8 @@ import {
   normalizeSpeechProviderId,
 } from "./provider-registry-core.js";
 import type {
-  SpeechProviderConfig,
-  SpeechProviderOverrides,
   SpeechProviderPrepareSynthesisContext,
   SpeechSynthesisRequest,
-  SpeechSynthesisTarget,
 } from "./provider-types.js";
 import {
   getResolvedSpeechProviderConfigForVoiceModel,
@@ -32,9 +29,14 @@ import {
   resolveTtsProviderCandidates,
   type TtsProviderRegistry,
 } from "./tts-provider-resolution.js";
-import type { TtsProviderAttempt } from "./tts-runtime-types.js";
+import type {
+  SpeechProviderConfig,
+  SpeechProviderOverrides,
+  SpeechSynthesisTarget,
+  TtsProviderAttempt,
+} from "./tts-runtime-types.js";
 import {
-  readTtsPrefs,
+  readTtsPrefsAsync,
   resolveTtsPersonaFromPrefs,
   resolveTtsConfig,
   resolveTtsPrefsPathAsync,
@@ -42,8 +44,6 @@ import {
 } from "./tts-settings.js";
 import type { VoiceProviderCandidate } from "./voice-models.js";
 
-// The transport names its abort "TimeoutError" (fetch-timeout.ts) and provider
-// deadlines throw plain Errors ending in "timed out"; AbortError alone misses both.
 function isTtsTimeoutError(err: unknown): boolean {
   if (!(err instanceof Error)) {
     return false;
@@ -66,15 +66,15 @@ export function sanitizeTtsErrorForLog(err: unknown): string {
   return redactSensitiveText(raw).replace(/\r/g, "\\r").replace(/\n/g, "\\n").replace(/\t/g, "\\t");
 }
 
-/** Projection diagnostics remain primary when releasing an already-created synthesis also fails. */
 export async function throwTtsProjectionError(
   error: unknown,
   cleanup: () => void | Promise<void>,
 ): Promise<never> {
-  const [result] = await Promise.allSettled([Promise.resolve().then(cleanup)]);
-  if (result.status === "rejected") {
-    throw new AggregateError([error, result.reason], formatErrorMessage(error), { cause: error });
-  }
+  await Promise.resolve()
+    .then(cleanup)
+    .catch((cleanupError: unknown) => {
+      throw new AggregateError([error, cleanupError], formatErrorMessage(error), { cause: error });
+    });
   throw error;
 }
 
@@ -120,7 +120,6 @@ type AcquiredTtsRequest =
       "run" | "release"
     >);
 
-/** Keeps catalog and direct lookup selections in one explicit speech request owner. */
 export async function acquireTtsRequest(
   params: TtsRequestSetupParams,
 ): Promise<AcquiredTtsRequest> {
@@ -136,7 +135,7 @@ export async function acquireTtsRequest(
       error: `Text too long (${params.text.length} chars, max ${config.maxTextLength})`,
     };
   }
-  const prefs = readTtsPrefs(prefsPath);
+  const prefs = await readTtsPrefsAsync(prefsPath);
   const persona = resolveTtsPersonaFromPrefs(config, prefs);
   const queries = await acquirePluginCapabilityProviders({ key: "speechProviders", cfg });
   try {
@@ -176,7 +175,6 @@ export async function acquireTtsRequest(
           requested.add(canonical);
         }
       }
-      // One request keeps its prepared selections; reloads apply to the next request.
       const providerRegistry: TtsProviderRegistry = {
         ...createSpeechProviderRegistry({
           getProvider: (providerId) => lookups.get(providerId),
@@ -205,7 +203,6 @@ export async function acquireTtsRequest(
   }
 }
 
-/** Finite speech calls finish their work before returning a materialized result. */
 export async function withOwnedTtsRequest<T>(
   params: TtsRequestSetupParams,
   run: (setup: TtsRequestSetup | { error: string }) => T | Promise<T>,
@@ -253,6 +250,7 @@ export async function executeTtsProviderAttempts<TSynthesis, TResult>(params: {
   persona?: ResolvedTtsPersona;
   providers: VoiceProviderCandidate[];
   synthesisText: string;
+  isTalk?: boolean;
   providerOverrides?: Record<string, SpeechProviderOverrides>;
   timeoutMs?: number;
   target: SpeechSynthesisTarget;
@@ -295,6 +293,7 @@ export async function executeTtsProviderAttempts<TSynthesis, TResult>(params: {
   );
 
   for (const { provider, voiceModel } of providers) {
+    const isModelFallback = attemptedProviders.includes(provider);
     attemptedProviders.push(provider);
     const providerStart = Date.now();
     try {
@@ -311,15 +310,17 @@ export async function executeTtsProviderAttempts<TSynthesis, TResult>(params: {
         }
         const providerConfig = getResolvedSpeechProviderConfigForVoiceModel({
           config,
-          providerId: candidateProvider.id,
+          provider: candidateProvider,
           cfg,
           voiceModel,
+          isModelFallback,
           registry: providerRegistry,
         });
         const merged = mergeProviderConfigWithPersona({
           providerConfig,
           persona,
           providerId: candidateProvider.id,
+          isModelFallback,
         });
         if (persona?.fallbackPolicy === "fail" && merged.personaBinding === "missing") {
           return {
@@ -391,11 +392,16 @@ export async function executeTtsProviderAttempts<TSynthesis, TResult>(params: {
         cfg,
         providerConfig: resolvedProvider.providerConfig,
         providerOverrides: params.providerOverrides?.[resolvedProvider.provider.id],
+        isTalk: params.isTalk,
         persona: resolvedProvider.synthesisPersona,
         personaProviderConfig: resolvedProvider.personaProviderConfig,
         target: params.target,
         timeoutMs,
       };
+      if (isModelFallback && request.providerOverrides) {
+        const { model: _model, modelId: _modelId, ...rest } = request.providerOverrides;
+        request.providerOverrides = rest;
+      }
       const overrides = await resolvedProvider.provider.prepareSynthesis?.({ ...request });
       const prepared = {
         text: overrides?.text ?? request.text,

@@ -1,5 +1,8 @@
 import { createHash } from "node:crypto";
-import { PROCESS_NODE_VERSION_CHECK } from "../../../node-version.mjs";
+import {
+  PROCESS_NODE_VERSION_CHECK,
+  SUPPORTED_NODE_VERSION_RANGE,
+} from "../../../node-version.mjs";
 import {
   type WorkerAdmissionHandshake,
   WORKER_PROTOCOL_MAX_FEATURE_LENGTH,
@@ -116,7 +119,6 @@ const selected = fs.readFileSync(process.argv[1], "utf8").split("\n").filter((en
 if (selected.length !== 1) throw new Error("missing or duplicate packaged worker bundle archive");
 process.stdout.write(selected.join("\n") + "\n");`;
 
-// Recompute the gateway's canonical flat file manifest before a receipt can attest to it.
 const VERIFY_INSTALL_JS = String.raw`const crypto = require("node:crypto");
 const fs = require("node:fs");
 const path = require("node:path");
@@ -441,7 +443,6 @@ type WorkerBootstrapRequest = {
   ssh: WorkerSshEndpoint;
   artifact: WorkerInstallationArtifact;
   operationId: string;
-  /** Provider endpoint host key copied by the gateway bootstrap adapter. */
   pinnedHostKey?: string;
 };
 
@@ -585,7 +586,7 @@ function parsePreflight(
   }
   if (matchesCommandFailure(result, NODE_UNSUPPORTED_EXIT_CODE, NODE_UNSUPPORTED_MARKER)) {
     throw new Error(
-      "Worker bootstrap requires Node 24.22.1+ or 26.12.1+ with WAL-reset-safe SQLite on the leased host; install a supported Node runtime in the provider setup phase and retry",
+      `Worker bootstrap requires Node ${SUPPORTED_NODE_VERSION_RANGE.replace(" || ", ", or ")} with WAL-reset-safe SQLite on the leased host; install a supported Node runtime in the provider setup phase and retry`,
     );
   }
   if (!isSuccess(result)) {
@@ -608,7 +609,6 @@ function parsePreflight(
   return { action: "install", path: normalizedPath };
 }
 
-/** Installs one exact worker artifact over SSH and returns its admission receipt. */
 export async function bootstrapWorker(
   request: WorkerBootstrapRequest,
   dependencies: WorkerBootstrapDependencies,
@@ -663,7 +663,6 @@ export async function bootstrapWorker(
     assertCurrent();
     const preflight = parsePreflight(preflightResult, receipt, uploadFilename);
     if (preflight.action === "current") {
-      // A validated current response already removed this operation's upload in preflight.
       needsUploadCleanup = false;
       return preflight.receipt;
     }
@@ -726,7 +725,6 @@ export async function bootstrapWorker(
     return parseReceiptJson(output.payload, receipt);
   } finally {
     if (needsUploadCleanup) {
-      // One operation reuses this upload across candidate attempts; only terminal cleanup removes it.
       await cleanupRemoteUpload({
         prepared,
         bundleHash: receipt.bundleHash,

@@ -81,7 +81,6 @@ function assertDiscordSearchResponse(
     throw new Error("Unexpected Discord response for message search: expected object.");
   }
   const result = value as Record<string, unknown>;
-  // Discord returns HTTP 202 with code 110000 while the guild search index is warming.
   if (result.code === 110000) {
     const message =
       typeof result.message === "string" && result.message.trim()
@@ -210,7 +209,6 @@ export async function deleteMessageDiscord(
     try {
       await deleteChannelMessage(rest, channelId, messageId);
     } catch (err) {
-      // A lost response can hide an applied delete; the replay then reports Unknown Message.
       if (mayHaveApplied && isUnknownDiscordMessageError(err)) {
         return;
       }
@@ -224,22 +222,25 @@ export async function deleteMessageDiscord(
 export async function listPinsDiscord(
   channelId: string,
   opts: DiscordReactOpts,
+  limit?: number,
 ): Promise<APIMessage[]> {
   const rest = resolveDiscordRest(opts);
   const messages: APIMessage[] = [];
   let before: string | undefined;
   while (true) {
     const response = await rest.get(Routes.channelMessagesPins(channelId), {
-      limit: 50,
+      limit: limit === undefined ? 50 : Math.min(50, limit - messages.length),
       ...(before ? { before } : {}),
     });
     // SAFETY: Discord's current pin endpoint returns items and has_more.
     const page = response as RESTGetAPIChannelMessagesPinsResult;
     messages.push(...page.items.map((pin) => pin.message));
-    if (!page.has_more) {
+    if (!page.has_more || (limit !== undefined && messages.length >= limit)) {
+      if (limit !== undefined && messages.length > limit) {
+        messages.length = limit;
+      }
       return messages;
     }
-    // Pagination uses the last pin timestamp verbatim, not its message snowflake.
     const nextBefore = page.items.at(-1)?.pinned_at;
     if (!nextBefore || nextBefore === before) {
       throw new Error("Discord pin pagination did not advance.");
@@ -261,11 +262,8 @@ export async function createThreadDiscord(
   }
   let channel: APIChannel | undefined;
   if (!payload.messageId) {
-    // Channel metadata only enriches standalone creation; Discord still validates it.
     channel = await getChannel(rest, channelId).catch(() => undefined);
   }
-  // Discord clients preselect the parent default, but REST thread creation needs
-  // it explicitly. Keep a caller override authoritative when one was supplied.
   const archiveDuration =
     payload.autoArchiveMinutes ??
     (channel && "default_auto_archive_duration" in channel
@@ -291,9 +289,6 @@ export async function createThreadDiscord(
       body.applied_tags = payload.appliedTags;
     }
   }
-  // When creating a standalone thread (no messageId) in a non-forum channel,
-  // default to public thread (type 11). Discord defaults to private (type 12)
-  // which is unexpected for most users. (#14147)
   if (!payload.messageId && !isForumLike && body.type === undefined) {
     body.type = ChannelType.PublicThread;
   }
@@ -302,8 +297,6 @@ export async function createThreadDiscord(
     return createThread(rest, channelId, { body }, payload.messageId);
   });
 
-  // Forum creation accepts exactly one starter message, so keep the first chunk in the
-  // create request and deliver any remainder after Discord returns the new thread.
   const followupChunks = isForumLike ? initialMessageChunks.slice(1) : initialMessageChunks;
   const deliveredMessageIds = isForumLike ? [resolveDiscordThreadStarterMessageId(thread)] : [];
   let deliveredChunkCount = isForumLike ? 1 : 0;
@@ -355,8 +348,6 @@ export async function createThreadDiscord(
     }
   }
 
-  // Creation counters predate follow-up sends. Keep them unchanged and return
-  // confirmed delivery separately so callers do not retry accepted content.
   return deliveredChunkCount > 0
     ? {
         ...thread,

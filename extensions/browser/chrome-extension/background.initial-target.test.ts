@@ -138,7 +138,6 @@ describe("created initial target in selected mode", () => {
             return staleTabs;
           });
         } else {
-          // Hold the real completed read at the await boundary before publication.
           holdSnapshot = true;
         }
         h.updateTab(100, { url: "about:blank" });
@@ -197,7 +196,6 @@ describe("created initial target in selected mode", () => {
           false,
         );
         const getGroup = h.tabGroupsGet.getMockImplementation()!;
-        // Commit between the two access reads, before Chrome's tab snapshot catches up.
         h.tabGroupsGet.mockImplementationOnce(async (groupId) => {
           h.debuggerEventListener?.({ tabId: 101 }, "Page.frameNavigated", {
             frame: { id: result.frameId, loaderId: result.loaderId, url },
@@ -289,7 +287,6 @@ describe("created initial target in selected mode", () => {
       } else {
         revoke[revocation](h);
         if (revocation === "replacement" || revocation === "removal") {
-          // A copied/reused snapshot must not restore authority after the event.
           h.updateTab(revocation === "replacement" ? 102 : 101, { url: "about:blank", groupId: 7 });
         }
       }
@@ -298,7 +295,6 @@ describe("created initial target in selected mode", () => {
       await mutation;
       expectUnused(h.tabsRemove);
       if (revocation === "cancel") {
-        // Chrome's onDetach already destroyed this exact native client.
         expectUnused(h.debuggerDetach);
       } else {
         expect(h.debuggerDetach).toHaveBeenCalledWith({ targetId: "tab-101" });
@@ -356,7 +352,7 @@ it("retires stale page data across a reload without a URL change", async () => {
   const reading = await heldCommand(h, cdp("Runtime.evaluate"));
   h.updateTab(101, { status: "loading" });
   reading.finish();
-  expectType(await reading.result, "error");
+  expectError(await reading.result, expect.stringContaining("document changed"));
 });
 
 describe("physical tab creation authority", () => {
@@ -491,7 +487,7 @@ describe("physical tab creation authority", () => {
         h.tabsRemovedListener?.(101);
       } else {
         pausing = setAccess(h, false, "all");
-        await vi.waitFor(() => expect(h.sessionStorageValues.deniedTabIdsV1).toEqual([101]));
+        await vi.waitFor(() => expect(h.storageValues.deniedTabIdsV1).toEqual([101]));
       }
       lookup.resolve(await h.tabsGet(101));
       await pausing;
@@ -655,8 +651,6 @@ async function completeAcrossCommit(
   }
   await assertReceiptAndContinuity(rig, response);
 }
-// The native completion is the only fault-injected boundary. Real background
-// policy, Fetch lease/pause ownership, and both logical relay sessions participate.
 describe("tab-scoped relay completions", () => {
   it.each([
     ["Network.setCacheDisabled", "all", { cacheDisabled: true }, "result"],
@@ -664,7 +658,9 @@ describe("tab-scoped relay completions", () => {
     ["Network.setExtraHTTPHeaders", "selected", { headers: { "X-Test": "synthetic" } }, "result"],
     ["Network.setBypassServiceWorker", "selected", { bypass: true }, "result"],
     ["Network.getResponseBody", "selected", { requestId: "synthetic" }, "error"],
+    ["Network.getResponseBody", "all", { requestId: "synthetic" }, "error"],
     ["Fetch.getResponseBody", "selected", { requestId: "synthetic" }, "error"],
+    ["Fetch.getResponseBody", "all", { requestId: "synthetic" }, "error"],
   ] as const)(
     "settles native %s across a commit in %s mode",
     async (method, mode, params, type) => {
@@ -676,7 +672,10 @@ describe("tab-scoped relay completions", () => {
       });
       const response = await h.command(cdp(method, params));
       if (type === "error") {
-        expectError(response, "tab 101 access was revoked");
+        expectError(
+          response,
+          "tab 101 document changed while the command was in flight; inspect the current page before retrying",
+        );
         expect(response.result).toBeUndefined();
       } else {
         expectResult(response, {});

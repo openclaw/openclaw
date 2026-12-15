@@ -1,4 +1,5 @@
-import { isAgentRunRestartAbortReason } from "../../agents/run-termination.js";
+import { readRunOperatorAuthority } from "../../agents/admitted-run-context.js";
+import { assertParticipationWorkerExecution } from "../../agents/participation-ceiling.js";
 import { withRequiredSessionPlacement } from "../../agents/session-placement-admission.js";
 import type {
   PreparedSessionPlacementSandbox,
@@ -11,14 +12,13 @@ import {
 } from "../../config/sessions/session-source-authority.js";
 import { emitAgentRunStatusEvent } from "../../infra/agent-run-status-events.js";
 import { markDiagnosticRunProgress } from "../../logging/diagnostic-run-activity.js";
-import { getGatewayRestartDrainSignal } from "../../process/gateway-work-admission.js";
 import { getReplyOperationSessionReader } from "../../sessions/session-controller.state.js";
 import { createLazyRuntimeModule } from "../../shared/lazy-runtime.js";
 import { WORKER_ADMISSION_DEADLINE_MS } from "../../worker/worker-connection-contract.js";
 import { StaleWorkerBuildError } from "./admission.js";
 import { raceNodeWorkerOperation } from "./node-worker-abort.js";
 import { isCurrentPlacementTurnClaim, sameWorkerSessionTurnClaim } from "./placement-record.js";
-import type { WorkerSessionTurnClaim } from "./placement-store.js";
+import type { WorkerSessionPlacementRecord, WorkerSessionTurnClaim } from "./placement-store.js";
 import { matchesWorkerPlacementTarget } from "./placement-target.js";
 import { ActiveTurnClaimError } from "./placement-turn-claims.js";
 import { WorkerRuntimeRefreshPendingError } from "./provider-runtime-refresh.js";
@@ -57,6 +57,7 @@ import { AcceptedWorkspacePublicationIndeterminateError } from "./workspace-acce
 
 const loadWorkerTurnExecution = createLazyRuntimeModule(() => import("./worker-turn-execution.js"));
 const loadRemoteExecTurn = createLazyRuntimeModule(() => import("./workspace-result-finalize.js"));
+const loadRetainedWorkerTurn = createLazyRuntimeModule(() => import("./worker-turn-retained.js"));
 
 export function createWorkerSessionTurnPlacementProvider(options: WorkerTurnLauncherOptions) {
   const activeWorkerTurns = new Map<string, workerTurnOwner.ActiveWorkerTurn>();
@@ -93,7 +94,7 @@ export function createWorkerSessionTurnPlacementProvider(options: WorkerTurnLaun
         assertCurrent,
       });
     },
-    async executeTurn(claim, inputTurn, runLocal, onAdmitted, assertRunCurrent) {
+    async executeTurn(claim, inputTurn, executeLocal, onAdmitted, assertRunCurrent) {
       const sessionlessModelRun = inputTurn.modelRun === true && !claim.sessionKey?.trim();
       if (!inputTurn.replyOperation && !sessionlessModelRun) {
         return await admitWorkerTurn(
@@ -101,7 +102,7 @@ export function createWorkerSessionTurnPlacementProvider(options: WorkerTurnLaun
             placements: options.placements,
             claim,
             turn: inputTurn,
-            runLocal,
+            runLocal: executeLocal,
             onAdmitted,
             assertCurrent: assertRunCurrent,
           },
@@ -110,8 +111,12 @@ export function createWorkerSessionTurnPlacementProvider(options: WorkerTurnLaun
       }
       const previous = activeWorkerTurns.get(claim.sessionId);
       const reply = await workerTurnOwner.prepareWorkerTurnReplyDelivery(previous, inputTurn);
-      // The reply can arrive before workspace and context-engine settlement finish.
       const releaseExecution = inputTurn.replyOperation?.retainExecution();
+      let releaseUnstartedProbe = inputTurn.releaseUnstartedProbe;
+      const runLocal = () => {
+        releaseUnstartedProbe = undefined;
+        return executeLocal();
+      };
       const execution = withRequiredSessionPlacement(
         claim,
         {
@@ -120,7 +125,6 @@ export function createWorkerSessionTurnPlacementProvider(options: WorkerTurnLaun
           signal: inputTurn.abortSignal,
         },
         async () => {
-          const restartSignal = getGatewayRestartDrainSignal();
           const assertCurrent = composeSessionSourceAssertion(
             [assertRunCurrent],
             (assertSource) => {
@@ -156,6 +160,9 @@ export function createWorkerSessionTurnPlacementProvider(options: WorkerTurnLaun
             return await runLocalTurn(prepared);
           }
           prepared.release();
+          assertParticipationWorkerExecution(
+            readRunOperatorAuthority(inputTurn)?.participationCeiling,
+          );
           let identity = resolvePlacementIdentity(claim, current);
           const reportProvisioning = () =>
             emitAgentRunStatusEvent({
@@ -166,11 +173,10 @@ export function createWorkerSessionTurnPlacementProvider(options: WorkerTurnLaun
             });
           let initialSetup: Awaited<ReturnType<typeof waitForInitialWorkerPlacement>> | undefined;
           await using _ = { [Symbol.asyncDispose]: async () => initialSetup?.release() };
-          // Every admission wait retains the caller's authority, not only initial setup.
           const initialSetupSource = createDynamicSessionSourceAssertion(
             () => initialSetup?.assertCurrent,
             () => {
-              throw new Error("Worker setup authority changed during turn admission");
+              throw new Error("Worker setup ended during turn admission. Start a new turn.");
             },
           );
           const assertAdmissionCurrent = composeSessionSourceAssertion(
@@ -180,7 +186,6 @@ export function createWorkerSessionTurnPlacementProvider(options: WorkerTurnLaun
               assertSources();
             },
           );
-          // An admission wait ends without authority; retry from the durable placement.
           const readRoutablePlacement = async (message: string, cause?: unknown) => {
             const refreshed = await options.placements.getAsync(identity.sessionId);
             assertAdmissionCurrent();
@@ -194,22 +199,15 @@ export function createWorkerSessionTurnPlacementProvider(options: WorkerTurnLaun
           let recoveredAdmission = false;
           let admissionReported = false;
           let userMessagePersisted = inputTurn.suppressNextUserMessagePersistence === true;
-          // Initial placement and result facts share one read. Admission waits discard
-          // that preparation; the claim transaction still checks current ownership.
           let preparedResultPending: boolean | undefined = Boolean(
             prepared.pendingResult &&
             (prepared.pendingResult.runId !== claim.runId || !current.turnClaim),
           );
-          let routablePlacement = await requiredAdmission.recoverInterruptedTurn(
-            current,
-            inputTurn,
-            assertAdmissionCurrent,
-          );
+          let routablePlacement: WorkerSessionPlacementRecord = current;
           for (;;) {
             if (routablePlacement.state === "local") {
               return await runLocalTurn();
             }
-            // Remote-exec temporarily updates the caller's prompt for attachments.
             let turn = inputTurn;
             assertAdmissionCurrent();
             if (
@@ -289,8 +287,22 @@ export function createWorkerSessionTurnPlacementProvider(options: WorkerTurnLaun
               );
               continue;
             }
+            const retained = options.environments.get(environmentId)?.retention
+              ? await (
+                  await loadRetainedWorkerTurn()
+                ).prepareRetainedWorkerTurn({
+                  options,
+                  placement,
+                  turn,
+                  assertCurrent: assertAdmissionCurrent,
+                })
+              : undefined;
+            if (retained) {
+              placement = retained.placement;
+            }
             const assertClaimCurrent = () => {
               assertAdmissionCurrent();
+              retained?.assertCurrent();
               if (options.environments.readRuntimeRefresh?.(environmentId)) {
                 throw new WorkerRuntimeRefreshPendingError(
                   "Worker runtime refresh started during turn admission",
@@ -302,6 +314,7 @@ export function createWorkerSessionTurnPlacementProvider(options: WorkerTurnLaun
             try {
               admitted = await claimWorkerTurn({
                 placements: options.placements,
+                environments: options.environments,
                 identity,
                 placement,
                 runId: claim.runId,
@@ -342,6 +355,8 @@ export function createWorkerSessionTurnPlacementProvider(options: WorkerTurnLaun
                 error,
               );
               continue;
+            } finally {
+              await retained?.release();
             }
             if (!admitted) {
               routablePlacement = await readRoutablePlacement(
@@ -403,15 +418,11 @@ export function createWorkerSessionTurnPlacementProvider(options: WorkerTurnLaun
                 composeSessionSourceAssertion([assertAdmissionCurrent], readPreparedPlacement),
               );
               assertPreparationCurrent();
-              // Worker-turn has a cancellation owner as soon as its durable run owner exists.
-              // Remote-exec keeps the queued owner until the tunnel accepts process custody.
               if (!remoteExec && !admissionReported) {
                 onAdmitted?.();
                 admissionReported = true;
               }
               assertPreparationCurrent();
-              // These preparations only read/resolve facts. Cancellation may stop
-              // waiting, but no late result can enter execution after the exact owner closes.
               let workspace: WorkerSessionWorkspace;
               try {
                 workspace = await raceNodeWorkerOperation(
@@ -436,6 +447,9 @@ export function createWorkerSessionTurnPlacementProvider(options: WorkerTurnLaun
                 environments: options.environments,
                 onHandoff: (custody?: { requiresTerminalReceipt: true }) => {
                   handedOff = true;
+                  if (!remoteExec) {
+                    releaseUnstartedProbe = undefined;
+                  }
                   terminalReceiptRequired = custody?.requiresTerminalReceipt === true;
                   activeWorkerTurn?.beginExecution();
                   if (!admissionReported) {
@@ -447,6 +461,9 @@ export function createWorkerSessionTurnPlacementProvider(options: WorkerTurnLaun
                   terminalAtMs = Date.now();
                 },
                 onReply: reply.deliver,
+                ...(activeWorkerTurn
+                  ? { bindToolAuthorityRoute: activeWorkerTurn.bindToolAuthorityRoute }
+                  : {}),
                 placement,
                 placements: options.placements,
                 workspace,
@@ -468,21 +485,14 @@ export function createWorkerSessionTurnPlacementProvider(options: WorkerTurnLaun
                 () => execute(executionOptions),
               );
             } catch (error) {
+              if (!handedOff && error instanceof WorkerRunnerUnavailableError) {
+                error.providerDispatchStarted = false;
+              }
               if (
                 workspaceResolutionFailed ||
                 error instanceof AcceptedWorkspacePublicationIndeterminateError
               ) {
                 throw error;
-              }
-              const abortReason = turn.abortSignal?.reason;
-              if (
-                !remoteExec &&
-                restartSignal.aborted &&
-                isAgentRunRestartAbortReason(abortReason)
-              ) {
-                // Keep the exact claim and pending result for startup's stop-and-recover owner.
-                // Releasing here would allow a new turn before the old worker is settled.
-                throw abortReason;
               }
               const disconnectedBeforeHandoff =
                 !handedOff &&
@@ -501,8 +511,6 @@ export function createWorkerSessionTurnPlacementProvider(options: WorkerTurnLaun
                   options.placements.validateTurnClaim(turnClaim) &&
                   !pendingResults.some((pending) => pending.sessionId === placement.sessionId);
                 if (canRecoverAdmission) {
-                  // This claim never launched work. Release it so runtime refresh does not
-                  // mistake admission for an executing turn that must finish first.
                   try {
                     assertAdmissionCurrent();
                     turn.abortSignal?.throwIfAborted();
@@ -511,22 +519,24 @@ export function createWorkerSessionTurnPlacementProvider(options: WorkerTurnLaun
                   }
                   assertAdmissionCurrent();
                   turn.abortSignal?.throwIfAborted();
-                  // Reconciliation may supersede the placement captured by initial setup.
                   await initialSetup?.release();
                   initialSetup = undefined;
                   if (!recoveredAdmission) {
                     const waitTimeoutMs = Math.min(WORKER_ADMISSION_DEADLINE_MS, turn.timeoutMs);
                     if (waitTimeoutMs <= 0) {
-                      throw new WorkerRunnerUnavailableError();
+                      const unavailable = new WorkerRunnerUnavailableError();
+                      unavailable.providerDispatchStarted = false;
+                      throw unavailable;
                     }
                     const reconnect = new AbortController();
                     const reconnectSignal = turn.abortSignal
                       ? AbortSignal.any([turn.abortSignal, reconnect.signal])
                       : reconnect.signal;
-                    const timeout = setTimeout(
-                      () => reconnect.abort(new WorkerRunnerUnavailableError()),
-                      waitTimeoutMs,
-                    ).unref();
+                    const timeout = setTimeout(() => {
+                      const unavailable = new WorkerRunnerUnavailableError();
+                      unavailable.providerDispatchStarted = false;
+                      reconnect.abort(unavailable);
+                    }, waitTimeoutMs).unref();
                     try {
                       const admissionFacts = await options.placements.prepareRuntimeRefresh(
                         placement.sessionId,
@@ -622,13 +632,10 @@ export function createWorkerSessionTurnPlacementProvider(options: WorkerTurnLaun
               if (
                 error instanceof WorkerRunnerCapacityError ||
                 (error instanceof WorkerRunnerUnavailableError && !handedOff) ||
-                // An unconfirmed node cancellation must retain the teardown fence,
-                // not reopen a reusable placement while its process may still run.
                 (!remoteExec &&
                   handedOff &&
                   turn.abortSignal?.aborted &&
                   (!terminalReceiptRequired || terminalAtMs !== undefined)) ||
-                // Recovery precedes launch; only this admission claim belongs to the attempt.
                 (error instanceof WorkerWorkspaceReconciliationError && !handedOff) ||
                 (error instanceof WorkerTurnExecutionError &&
                   options.placements.validateTurnClaim(turnClaim))
@@ -644,8 +651,6 @@ export function createWorkerSessionTurnPlacementProvider(options: WorkerTurnLaun
                 settledPlacement.activeOwnerEpoch === placement.activeOwnerEpoch &&
                 settledPlacement.turnClaim === null
               ) {
-                // Reconciliation already released this turn. Neither runtime's model
-                // error may turn its reusable placement into box teardown.
                 throw error;
               }
               if (handedOff) {
@@ -681,7 +686,12 @@ export function createWorkerSessionTurnPlacementProvider(options: WorkerTurnLaun
             }
           }
         },
-      ).finally(() => releaseExecution?.());
+      )
+        .catch((error: unknown) => {
+          releaseUnstartedProbe?.();
+          throw error;
+        })
+        .finally(() => releaseExecution?.());
       return await reply.wait(execution);
     },
   };

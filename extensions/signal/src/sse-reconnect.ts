@@ -61,6 +61,7 @@ export async function runSignalSseLoop({
     ...policy,
   };
   let reconnectAttempts = 0;
+  let lastEventId: string | undefined;
 
   for (;;) {
     if (abortSignal?.aborted) {
@@ -74,12 +75,16 @@ export async function runSignalSseLoop({
         abortSignal,
         timeoutMs,
         transportKind,
+        ...(lastEventId ? { lastEventId } : {}),
         onStreamOpen: () => {
           statusSink?.(channelReadyPatch());
         },
         onEvent: async (event: SignalSseEvent) => {
           reconnectAttempts = 0;
           await onEvent(event);
+          if (event.id !== undefined) {
+            lastEventId = event.id || undefined;
+          }
         },
         logger: {
           log: runtime.log,
@@ -96,8 +101,6 @@ export async function runSignalSseLoop({
         return;
       }
       runtime.error?.(`Signal stream error: ${String(err)}`);
-      // signal-cli uses other 4xx responses for request/configuration rejection.
-      // These three statuses explicitly permit a later retry.
       if (
         err instanceof SignalSseRejectionError &&
         err.status >= 400 &&

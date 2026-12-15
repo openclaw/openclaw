@@ -36,6 +36,7 @@ vi.mock("./browser-proxy-upload.js", async (load) => ({
 }));
 
 import { createBrowserNodeProxyRequest } from "./browser-node-proxy.js";
+import { browserArmFileChooser } from "./browser/client-actions.js";
 import { BrowserServiceError } from "./browser/client-fetch.js";
 
 function createSessionProxy(
@@ -192,11 +193,11 @@ it("rejects node file transfer failures without activating host fallback", async
 it("sends Gateway-owned upload bytes without node-facing source paths", async () => {
   uploads.prepareBrowserProxyUploadRequest.mockResolvedValueOnce(preparedUpload);
 
-  await createSessionProxy()(uploadRequest);
+  await browserArmFileChooser(createSessionProxy(), { ...originalBody, timeoutMs: 90_000 });
 
   expect(runtime.callGatewayTool.mock.lastCall?.[2]).toMatchObject({
     command: "browser.proxy.upload.v1",
-    params: preparedUpload,
+    params: { ...preparedUpload, timeoutMs: 95_000 },
   });
   expect(runtime.callGatewayTool.mock.lastCall).not.toHaveProperty("2.params.body.paths");
 });

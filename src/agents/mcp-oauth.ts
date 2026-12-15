@@ -1,7 +1,7 @@
-/** MCP OAuth credential provider, flow coordinator, and login helpers. */
 import type { FetchLike } from "@modelcontextprotocol/client";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { racePromiseWithAbortSignal } from "../../packages/retry/src/index.js";
+import type { OpenClawStateLeaseWorkerAuthority } from "../state/openclaw-state-lease-worker-owner.js";
 import {
   type OpenClawStateAsyncLeaseContext,
   withOpenClawStateLeaseAsync,
@@ -10,7 +10,7 @@ import { captureOpenClawStateWorkerContext } from "../state/openclaw-state-worke
 import type { OpenClawStateWorkerContext } from "../state/openclaw-state-worker-context.types.js";
 import { buildMcpOAuthAuthorizationFetch, buildMcpOAuthHttpFetch } from "./mcp-http-fetch.js";
 import {
-  mcpOAuthSignInHint,
+  McpOAuthDiagnosticError,
   requesterMcpOAuthStoreKeyPrefix,
   type McpOAuthIdentity,
 } from "./mcp-oauth-identity.js";
@@ -22,6 +22,7 @@ import {
 } from "./mcp-oauth-provider.js";
 import { createMcpOAuthRefreshBoundary } from "./mcp-oauth-refresh-boundary.js";
 import {
+  isStoredMcpOAuthAccessTokenUsable,
   projectMcpOAuthCredentialsStatus,
   type McpOAuthPrincipalStatus,
 } from "./mcp-oauth-status.js";
@@ -50,7 +51,6 @@ type McpOAuthAuthorizationStartResult =
   | { status: "redirect"; authorizationUrl: string; redirectUrl: string; state: string };
 
 const LOCALHOST_REDIRECT_URL = "http://localhost:8989/oauth/callback";
-const TOKEN_EXPIRY_SKEW_MS = 30_000;
 const MCP_OAUTH_LEASE_MS = 60_000;
 const MCP_OAUTH_LEASE_WAIT_MS = 30_000;
 
@@ -92,24 +92,6 @@ type ResolveMcpOAuthAccessTokenParams = {
   signal?: AbortSignal;
 };
 
-function isStoredMcpOAuthAccessTokenUsable(
-  store: McpOAuthStore,
-  params: ResolveMcpOAuthAccessTokenParams,
-): boolean {
-  const tokens = store.tokens;
-  if (!tokens?.access_token || params.rejectedAccessToken === tokens.access_token) {
-    return false;
-  }
-  const tokenIsFresh =
-    store.tokenExpiresAt !== undefined && store.tokenExpiresAt > Date.now() + TOKEN_EXPIRY_SKEW_MS;
-  return (
-    tokenIsFresh ||
-    (store.tokenExpiresAt === undefined &&
-      (params.acceptUnknownExpiry === true || !tokens.refresh_token))
-  );
-}
-
-/** Returns a current MCP-native OAuth token; refreshes run under one cross-process flow lease. */
 export function resolveMcpOAuthAccessToken(
   params: ResolveMcpOAuthAccessTokenParams & { allowMissingToken: true },
 ): Promise<string | undefined>;
@@ -122,7 +104,6 @@ export async function resolveMcpOAuthAccessToken(
   const storeKey = params.identity.storeKey;
   const caller = params.signal;
   caller?.throwIfAborted();
-  // Reusable credentials need no flow lease; mutations still re-read under the lease.
   if (params.authorizationChallenge !== true) {
     const store = await readMcpOAuthStoreReadOnly(storeKey);
     caller?.throwIfAborted();
@@ -134,8 +115,6 @@ export async function resolveMcpOAuthAccessToken(
       return store.tokens?.access_token;
     }
   }
-  // Lease waiting follows the caller; once admitted, a caller abort detaches instead of
-  // interrupting a possibly rotating exchange that must settle under its lease.
   const waiting = new AbortController();
   const detached = new AbortController();
   let admitted = false;
@@ -172,13 +151,17 @@ export async function resolveMcpOAuthAccessToken(
         params.interactiveAuthorizationRequired === true &&
         challengeAppliesToCurrentState
       ) {
-        throw mcpOAuthAuthorizationRequiredError(params.identity, context.admission, true);
+        throw mcpOAuthAuthorizationRequiredError(params.identity, context.admission, "additional");
       }
       if (store.pendingAuthorizationChallenge?.requiresAuthorization === true) {
-        throw mcpOAuthAuthorizationRequiredError(params.identity, context.admission, true);
+        throw mcpOAuthAuthorizationRequiredError(params.identity, context.admission, "additional");
       }
       if (store.refreshClaim) {
-        throw new Error("MCP OAuth refresh outcome is uncertain; sign in again.");
+        throw mcpOAuthAuthorizationRequiredError(
+          params.identity,
+          context.admission,
+          "uncertainRefresh",
+        );
       }
       if (!tokens?.access_token) {
         if (params.allowMissingToken === true) {
@@ -191,9 +174,7 @@ export async function resolveMcpOAuthAccessToken(
         return tokens.access_token;
       }
       if (!tokens.refresh_token) {
-        throw new Error(
-          `MCP server "${params.identity.serverName}" has expired OAuth credentials. ${mcpOAuthSignInHint(params.identity)}`,
-        );
+        throw new McpOAuthDiagnosticError(params.identity, "has expired OAuth credentials.");
       }
 
       const { auth } = await import("@modelcontextprotocol/client");
@@ -231,9 +212,7 @@ export async function resolveMcpOAuthAccessToken(
       await lease.assertOwned();
       const refreshedTokens = await provider.tokens();
       if (result !== "AUTHORIZED" || !refreshedTokens?.access_token) {
-        throw new Error(
-          `MCP server "${params.identity.serverName}" could not refresh OAuth credentials. ${mcpOAuthSignInHint(params.identity)}`,
-        );
+        throw new McpOAuthDiagnosticError(params.identity, "could not refresh OAuth credentials.");
       }
       return refreshedTokens.access_token;
     },
@@ -246,7 +225,6 @@ export async function resolveMcpOAuthAccessToken(
   }
 }
 
-/** Persist a terminal resource rejection without overwriting newer credentials. */
 export async function recordMcpOAuthAuthorizationRequired(params: {
   identity: McpOAuthIdentity;
   rejectedAccessToken: string;
@@ -279,60 +257,64 @@ export async function recordMcpOAuthAuthorizationRequired(params: {
   );
 }
 
-/** Deletes one OAuth session without racing an in-flight refresh or login. */
-export async function clearMcpOAuthCredentials(identity: McpOAuthIdentity): Promise<void> {
-  await clearMcpOAuthStoreKey(identity.storeKey);
+export async function clearMcpOAuthCredentials(
+  identity: McpOAuthIdentity,
+  authority?: OpenClawStateLeaseWorkerAuthority,
+): Promise<void> {
+  await clearMcpOAuthStoreKey(identity.storeKey, captureOpenClawStateWorkerContext(), authority);
 }
 
 async function clearMcpOAuthStoreKey(
   storeKey: string,
-  context: OpenClawStateWorkerContext = captureOpenClawStateWorkerContext(),
+  context: OpenClawStateWorkerContext,
+  authority?: OpenClawStateLeaseWorkerAuthority,
 ): Promise<void> {
+  authority?.assertCurrent();
   await withMcpOAuthLease(
     storeKey,
     async (lease) => {
-      await clearMcpOAuthStore({ storeKey, lease, context });
+      await clearMcpOAuthStore({ storeKey, lease, context }, authority);
     },
-    undefined,
+    authority?.signal,
     context,
   );
 }
 
-/** Clear operator and requester credentials bound to one configured server URL. */
-export async function clearMcpOAuthServer(identity: McpOAuthIdentity): Promise<void> {
+export async function clearMcpOAuthServer(
+  identity: McpOAuthIdentity,
+  authority?: OpenClawStateLeaseWorkerAuthority,
+): Promise<void> {
   const context = captureOpenClawStateWorkerContext();
-  await clearMcpOAuthStoreKey(identity.storeKey, context);
-  await clearMcpOAuthRequesters(identity, context);
+  await clearMcpOAuthStoreKey(identity.storeKey, context, authority);
+  await clearMcpOAuthRequesters(identity, context, authority);
 }
 
-/** Clear requester credentials without changing the operator row for this server URL. */
 export async function clearMcpOAuthRequesters(
   identity: McpOAuthIdentity,
   context: OpenClawStateWorkerContext = captureOpenClawStateWorkerContext(),
+  authority?: OpenClawStateLeaseWorkerAuthority,
 ): Promise<void> {
   const prefix = requesterMcpOAuthStoreKeyPrefix(identity.serverName, identity.serverUrl);
   const requesterKeys = await listMcpOAuthStoreKeysByPrefix(prefix, context);
   for (const storeKey of requesterKeys) {
-    await clearMcpOAuthStoreKey(storeKey, context);
+    await clearMcpOAuthStoreKey(storeKey, context, authority);
   }
+  authority?.assertCurrent();
   await deleteMcpOAuthPendingAuthorizationsByPrefix(prefix, context);
 }
 
-/** Count authorized requester principals for one configured server URL. */
 export async function countMcpOAuthPrincipals(identity: McpOAuthIdentity): Promise<number> {
   return countMcpOAuthStorePrincipals(
     requesterMcpOAuthStoreKeyPrefix(identity.serverName, identity.serverUrl),
   );
 }
 
-/** Read one ordered requester set within a single current storage lifetime. */
 export async function readMcpOAuthCredentialsStatuses(
   identities: readonly McpOAuthIdentity[],
 ): Promise<McpOAuthPrincipalStatus[]> {
   return readMcpOAuthStoreStatuses(identities.map((identity) => identity.storeKey));
 }
 
-/** Reads stored OAuth credential presence without exposing values or creating state. */
 export async function readMcpOAuthCredentialsStatus(
   identity: McpOAuthIdentity,
   preparedStore?: McpOAuthStore,
@@ -409,14 +391,12 @@ export async function startMcpOAuthAuthorization(
       opts.login?.assertCurrent();
       await lease.assertOwned();
       opts.login?.assertCurrent();
-      // A fenced refresh claim blocks every token use, so only a new sign-in can clear it.
+      const tokenUsable = isStoredMcpOAuthAccessTokenUsable(store, { acceptUnknownExpiry: true });
       if (
         opts.login &&
-        store.tokens?.access_token &&
         !store.refreshClaim &&
         store.pendingAuthorizationChallenge?.requiresAuthorization !== true &&
-        (store.tokenExpiresAt === undefined ||
-          store.tokenExpiresAt > Date.now() + TOKEN_EXPIRY_SKEW_MS)
+        tokenUsable
       ) {
         return { status: "authorized" };
       }
@@ -437,7 +417,9 @@ export async function startMcpOAuthAuthorization(
           ? new URL(pendingChallenge.resourceMetadataUrl)
           : undefined,
         scope: normalizeOptionalString(pendingChallenge?.scope),
-        suppressStoredTokens: pendingChallenge?.requiresAuthorization === true,
+        suppressStoredTokens:
+          pendingChallenge?.requiresAuthorization === true ||
+          (store.tokens !== undefined && !store.tokens.refresh_token && !tokenUsable),
         login: opts.login,
       };
       let result: "authorized" | "redirect";
@@ -557,7 +539,6 @@ async function completeMcpOAuthAuthorizationUnderLease(
   return "authorized";
 }
 
-/** Claims one callback state and completes its exchange under the same store lease. */
 export async function completeOAuthCallback(
   identity: McpOAuthIdentity,
   config: ResolvedHttpMcpTransportConfig,

@@ -6,14 +6,12 @@ import * as descriptions from "../../media-understanding/image-runtime.js";
 import * as registry from "../../media-understanding/provider-registry.js";
 import { encodePngRgba, fillPixel } from "../../media/png-encode.js";
 import * as media from "../../media/web-media.js";
-import type { WebMediaResult } from "../../media/web-media.js";
 import type {
   ImageDescriptionRequest,
   MediaUnderstandingProvider,
 } from "../../plugin-sdk/media-understanding.js";
 import * as capabilities from "../../plugins/capability-provider-runtime.js";
 import * as models from "../embedded-agent-runner/model.js";
-import { decodeDataUrl } from "./image-tool.helpers.js";
 import { createImageTool } from "./image-tool.js";
 import * as execution from "./image-tool.model-execution.js";
 
@@ -49,7 +47,6 @@ export async function executeImplicitImageTool(
       return { text: "inspected", model: request.model };
     });
   const provider = vi.spyOn(registry, "getMediaUnderstandingProvider").mockReturnValue(undefined);
-  // Routing keeps image bytes real; independent compression cases own metadata.
   const compression = vi
     .spyOn(execution, "prepareImageCompressionPolicy")
     .mockImplementation(async ({ imageCount }) => ({ imageCount }));
@@ -69,16 +66,6 @@ export async function executeImplicitImageTool(
 
 type ResolveModelAsync = (typeof import("../embedded-agent-runner/model.js"))["resolveModelAsync"];
 
-type ImageToolLoadWebMediaOptions = Exclude<
-  Parameters<typeof media.loadWebMedia>[1],
-  number | undefined
->;
-
-type ImageWebMediaRuntime = {
-  loadWebMedia(mediaUrl: string, options?: ImageToolLoadWebMediaOptions): Promise<WebMediaResult>;
-  optimizeImageBufferForWebMedia: typeof media.optimizeImageBufferForWebMedia;
-};
-
 type ImageToolProviderDeps = {
   buildProviderRegistry: typeof registry.buildMediaUnderstandingRegistry;
   getMediaUnderstandingProvider: typeof registry.getMediaUnderstandingProvider;
@@ -92,7 +79,8 @@ type ImageToolProviderDeps = {
     cfg?: OpenClawConfig;
   }): MediaUnderstandingProvider | undefined;
   resolveImageCompressionPolicy: typeof execution.prepareImageCompressionPolicy;
-  loadImageWebMediaRuntime: () => Promise<ImageWebMediaRuntime>;
+  loadWebMedia: typeof media.loadWebMedia;
+  optimizeImageBufferForWebMedia: typeof media.optimizeImageBufferForWebMedia;
 };
 
 const restoreSpies: Array<{ mockRestore(): void }> = [];
@@ -149,25 +137,15 @@ function setProviderDepsForTest(overrides?: Partial<ImageToolProviderDeps>): voi
       );
     restoreSpies.push(spy);
   }
-  if (overrides.loadImageWebMediaRuntime) {
-    const load = overrides.loadImageWebMediaRuntime;
-    const loadSpy = vi.spyOn(media, "loadWebMedia").mockImplementation(async (url, options) => {
-      if (typeof options === "number") {
-        throw new Error("Image fixture expects structured media options");
-      }
-      return (await load()).loadWebMedia(url, options);
-    });
-    const optimizeSpy = vi
-      .spyOn(media, "optimizeImageBufferForWebMedia")
-      .mockImplementation(async (...args) =>
-        (await load()).optimizeImageBufferForWebMedia(...args),
-      );
-    restoreSpies.push(loadSpy, optimizeSpy);
-  }
+  installOverride(overrides.loadWebMedia, (impl) =>
+    vi.spyOn(media, "loadWebMedia").mockImplementation(impl),
+  );
+  installOverride(overrides.optimizeImageBufferForWebMedia, (impl) =>
+    vi.spyOn(media, "optimizeImageBufferForWebMedia").mockImplementation(impl),
+  );
 }
 
 export const testing = {
-  decodeDataUrl,
   resolveImageCompressionPolicy: (
     params: Parameters<typeof execution.prepareImageCompressionPolicy>[0],
   ) => execution.prepareImageCompressionPolicy(params),
@@ -190,8 +168,6 @@ export function createLargeColorBlockPng(size: number): Buffer {
 }
 
 export function readJpegDimensions(buffer: Buffer): { width: number; height: number } {
-  // The tests inspect JPEG SOF markers directly so resize assertions do not
-  // depend on an external decoder.
   let offset = 2;
   while (offset + 9 < buffer.length) {
     if (buffer[offset] !== 0xff) {

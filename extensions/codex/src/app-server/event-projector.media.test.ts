@@ -18,6 +18,7 @@ import {
 import {
   describe,
   registerCodexEventProjectorTestLifecycle,
+  buildEmptyToolTelemetry,
   expect,
   it,
   vi,
@@ -45,24 +46,20 @@ function nativeImage(id: string, result?: string, savedPath?: string) {
     ...(savedPath ? { savedPath } : {}),
   };
 }
-function codexImage(id: string) {
-  return nativeImage(id, tinyPngBase64, `${codexImages}/${id}.png`);
-}
-function readImages(urls: string[] = []) {
-  return Promise.all(
+const codexImage = (id: string) => nativeImage(id, tinyPngBase64, `${codexImages}/${id}.png`);
+const readImages = (urls: string[] = []) =>
+  Promise.all(
     urls.map(async (url) => ({ url, base64: (await fs.readFile(url)).toString("base64") })),
   );
-}
 function rawImage(id: string, result = tinyPngBase64) {
   return { type: "image_generation_call", id, status: "completed", result };
 }
-function assistantEvent(id: string, text: string, raw = false) {
-  return forCurrentTurn(raw ? "rawResponseItem/completed" : "item/completed", {
+const assistantEvent = (id: string, text: string, raw = false) =>
+  forCurrentTurn(raw ? "rawResponseItem/completed" : "item/completed", {
     item: raw
       ? { type: "message", id, role: "assistant", content: [{ type: "output_text", text }] }
       : { type: "agentMessage", id, text },
   });
-}
 function expectUndeliverableImage(events: Events) {
   const result = events.result();
   expect(result.toolMediaUrls).toBeUndefined();
@@ -101,6 +98,7 @@ function sendMedia(
   bridge: ReturnType<typeof createCodexDynamicToolBridge>,
   mediaUrl: string,
   target?: string,
+  final = true,
 ) {
   return bridge.handleToolCall({
     threadId: "thread-1",
@@ -113,7 +111,7 @@ function sendMedia(
       mediaUrl,
       ...(target
         ? { provider: "telegram", to: target }
-        : { message: "Original source reply arguments" }),
+        : { message: "Original source reply arguments", final }),
     },
   });
 }
@@ -123,15 +121,13 @@ function receipt(partialDelivery = false) {
 function messageResult(details: unknown): AgentToolResult<unknown> {
   return { content: [{ type: "text", text: "Sent." }], details };
 }
-function internalReply(mediaUrl: unknown) {
-  return {
-    deliveryStatus: "sent",
-    sourceReplySink: "internal-ui",
-    sourceReply: { text: "Attached.", mediaUrls: [mediaUrl] },
-  };
-}
+const internalReply = (mediaUrl: unknown) => ({
+  deliveryStatus: "sent",
+  sourceReplySink: "internal-ui",
+  sourceReply: { text: "Attached.", mediaUrls: [mediaUrl] },
+});
 
-async function createRemoteGeneratedMediaDelivery(
+async function createRemoteMediaDelivery(
   send: (args: Record<string, unknown>) => Promise<AgentToolResult<unknown>>,
 ) {
   const params = await createParams();
@@ -145,8 +141,15 @@ async function createRemoteGeneratedMediaDelivery(
     ["generated-first", sources.first, tinyPngBase64],
     ["generated-second", sources.second, SECOND_PNG_BASE64],
   ] as const) {
-    await events.completed(nativeImage(id, result, savedPath));
+    await events.completed({ type: "imageView", id, path: savedPath });
+    await events.raw({
+      type: "function_call_output",
+      id,
+      call_id: id,
+      output: [{ type: "input_image", image_url: `data:image/png;base64,${result}` }],
+    });
   }
+  expect(events.result().replayMetadata?.hadPotentialSideEffects).toBe(false);
   const { bridge, execute } = createMessageBridge(send, {
     workspaceDir: params.workspaceDir,
     remoteWorkspaceRoot,
@@ -270,12 +273,30 @@ describe("CodexAppServerEventProjector media projection", () => {
     },
   );
 
-  it("preserves generated media and route-specific identity after sending first to chat-source", async () => {
-    const { events, bridge, execute, sources } = await createRemoteGeneratedMediaDelivery(
-      async () =>
-        messageResult({
-          messageDelivery: { ...receipt(), primaryPlatformMessageId: "sent-media-1" },
-        }),
+  it("drops inspected screenshots from silent replies but keeps generated images", async () => {
+    const { projector, events } = await createProjection();
+    await events.raw({
+      type: "custom_tool_call_output",
+      call_id: "inspect-reference",
+      output: [{ type: "input_image", image_url: `data:image/png;base64,${SECOND_PNG_BASE64}` }],
+    });
+    await events.completed(codexImage("generated-final"));
+    await projector.handleNotification(assistantEvent("final", "NO_REPLY"));
+    await events.complete();
+    const generated = [await expectImage(events)];
+    const afterFinal = events.result({
+      ...buildEmptyToolTelemetry(),
+      finalSourceReplyDelivered: true,
+    });
+    expect(afterFinal.toolMediaUrls).toEqual(generated);
+    expect(afterFinal.hostOwnedToolMediaUrls).toEqual(generated);
+  });
+
+  it("preserves screenshot media and route-specific identity after sending first to chat-source", async () => {
+    const { events, bridge, execute, sources } = await createRemoteMediaDelivery(async () =>
+      messageResult({
+        messageDelivery: { ...receipt(), primaryPlatformMessageId: "sent-media-1" },
+      }),
     );
     const sent = await sendMedia(bridge, sources.first, "chat-source");
     expect(sent.success).toBe(true);
@@ -286,11 +307,11 @@ describe("CodexAppServerEventProjector media projection", () => {
     await events.complete();
     const result = events.result(bridge.telemetry);
 
-    expect(result.hostOwnedToolMediaUrls).toEqual(result.toolMediaUrls);
-    const generated = await readImages(result.toolMediaUrls);
-    const first = generated.find((image) => image.base64 === tinyPngBase64);
-    const second = generated.find((image) => image.base64 === SECOND_PNG_BASE64);
-    expect(generated.map(({ base64 }) => base64).toSorted()).toEqual(
+    expect(result.hostOwnedToolMediaUrls).toBeUndefined();
+    const screenshots = await readImages(result.toolMediaUrls);
+    const first = screenshots.find((image) => image.base64 === tinyPngBase64);
+    const second = screenshots.find((image) => image.base64 === SECOND_PNG_BASE64);
+    expect(screenshots.map(({ base64 }) => base64).toSorted()).toEqual(
       [tinyPngBase64, SECOND_PNG_BASE64].toSorted(),
     );
     expect(result.messagingToolSentTargets).toEqual([
@@ -306,9 +327,14 @@ describe("CodexAppServerEventProjector media projection", () => {
     expect(result.messagingToolSentMediaUrls).not.toContain(second?.url);
   });
 
-  it.each(["file-url", "error"] as const)(
-    "preserves the processed internal UI attachment: %s",
-    async (presentation) => {
+  it.each([
+    { presentation: "file-url", final: false, remaining: [SECOND_PNG_BASE64] },
+    { presentation: "error", final: false, remaining: [tinyPngBase64, SECOND_PNG_BASE64] },
+    { presentation: "file-url", final: true, remaining: [] },
+    { presentation: "error", final: true, remaining: [] },
+  ])(
+    "preserves the processed internal UI attachment: $presentation, final=$final",
+    async ({ presentation, final, remaining }) => {
       installCodexToolResultMiddleware((event) => {
         if (presentation === "error") {
           return { ...event.result, details: { status: "error" } };
@@ -321,15 +347,14 @@ describe("CodexAppServerEventProjector media projection", () => {
           details: internalReply(pathToFileURL(event.args.mediaUrl).href),
         };
       });
-      const { events, bridge, execute, sources } = await createRemoteGeneratedMediaDelivery(
-        async (args) =>
-          messageResult({
-            status: "ok",
-            ...internalReply(args.mediaUrl),
-            messageDelivery: { ...receipt(), sourceReplyDelivered: true },
-          }),
+      const { events, bridge, execute, sources } = await createRemoteMediaDelivery(async (args) =>
+        messageResult({
+          status: "ok",
+          ...internalReply(args.mediaUrl),
+          messageDelivery: { ...receipt(), sourceReplyDelivered: true },
+        }),
       );
-      const sent = await sendMedia(bridge, sources.first);
+      const sent = await sendMedia(bridge, sources.first, undefined, final);
       expect(sent.success).toBe(presentation !== "error");
       const stagedPath = execute.mock.calls[0]?.[0].mediaUrl;
       if (typeof stagedPath !== "string") {
@@ -339,19 +364,14 @@ describe("CodexAppServerEventProjector media projection", () => {
       const result = events.result(bridge.telemetry);
       const mediaUrls = [pathToFileURL(stagedPath).href];
       expect(result.messagingToolSourceReplyPayloads).toEqual(
-        presentation === "error" ? [] : [{ text: "Attached.", sourceReplyFinal: true, mediaUrls }],
+        presentation === "error" ? [] : [{ text: "Attached.", sourceReplyFinal: final, mediaUrls }],
       );
       expect(result.messagingToolSentTargets).toEqual([]);
       expect(result.messagingToolSentMediaUrls).toEqual([]);
       expect(result.messagingToolSentTexts).toEqual([]);
-      expect(result.hostOwnedToolMediaUrls).toEqual(result.toolMediaUrls);
+      expect(result.hostOwnedToolMediaUrls).toBeUndefined();
       const remainingImages = (await readImages(result.toolMediaUrls)).map((image) => image.base64);
-      expect(remainingImages.toSorted()).toEqual(
-        (presentation === "file-url"
-          ? [SECOND_PNG_BASE64]
-          : [tinyPngBase64, SECOND_PNG_BASE64]
-        ).toSorted(),
-      );
+      expect(remainingImages.toSorted()).toEqual(remaining.toSorted());
     },
   );
 

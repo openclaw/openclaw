@@ -1,3 +1,4 @@
+import type { CronScriptOffer } from "../../../../src/cron/script-offer.js";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import type {
   CronJob,
@@ -18,22 +19,27 @@ import type {
 type CronDelivery = NonNullable<CronJob["delivery"]>;
 type CronFormAnnounceDelivery = Extract<CronDelivery, { mode: "announce" }>;
 
+export type CronRunsFailure = {
+  reason: "load" | "more" | "readAccess" | "accessDenied" | "automationUnavailable" | "blocked";
+  detail: string;
+};
+
 export type CronFormState = {
   name: string;
   description: string;
   agentId: string;
+  ownerProfileId: string;
   sessionKey: string;
   clearAgent: boolean;
   enabled: boolean;
   deleteAfterRun: boolean;
-  // Process-backed schedules are read-only because the form cannot edit their commands.
-  // Preserve their schedule verbatim on save instead of rebuilding it.
   scheduleKind: CronJob["schedule"]["kind"];
   eventServer: string;
   eventName: string;
   eventArguments: string;
   eventSource: string;
   scheduleAt: string;
+  originalScheduleAt?: { at: string; local: string };
   everyAmount: string;
   everyUnit: "seconds" | "minutes" | "hours" | "days";
   cronExpr: string;
@@ -54,8 +60,6 @@ export type CronFormState = {
   triggerOnce: boolean;
   sessionTarget: "main" | "isolated" | "current" | `session:${string}`;
   wakeMode: CronJob["wakeMode"];
-  // System-owned payloads are always payloadLocked; the form only
-  // displays it, never submits it.
   payloadKind: CronPayload["kind"];
   payloadLocked: boolean;
   payloadText: string;
@@ -78,10 +82,12 @@ export type CronFormState = {
   failureAlertTo: string;
   failureAlertDeliveryMode: "" | "announce" | "webhook";
   failureAlertAccountId: string;
+  failureAlertThreadId: CronDelivery["threadId"] | undefined;
   timeoutSeconds: string;
 };
 
 export type CronFieldKey =
+  | "recentChatSource"
   | "name"
   | "eventServer"
   | "eventName"
@@ -89,6 +95,7 @@ export type CronFieldKey =
   | "scheduleAt"
   | "everyAmount"
   | "cronExpr"
+  | "cronTz"
   | "staggerAmount"
   | "activeHoursStart"
   | "activeHoursEnd"
@@ -107,13 +114,11 @@ export type CronFieldKey =
 export type CronFieldErrors = Partial<Record<CronFieldKey, string>>;
 
 export type CronJobsState<Row = CronJob> = {
-  // Read admission belongs to the page; accepted mutation chains remain independent.
   canRefresh?: () => boolean;
   client: GatewayBrowserClient | null;
   connected: boolean;
   cronLoading: boolean;
   cronJobsError: string | null;
-  /** A rejected inventory read, independent of the last connection advertisement. */
   cronJobsReadDenied?: boolean;
   cronJobsLoadingMore: boolean;
   cronJobsReloadPending: boolean;
@@ -136,27 +141,27 @@ export type CronJobsState<Row = CronJob> = {
 };
 
 export type CronState<Row = CronJob> = CronJobsState<Row> & {
+  canRefreshRuns?: () => boolean;
   cronStatus: CronStatus | null;
   cronScopedTotal: number | null;
   cronScopedNextWakeAtMs: number | null;
+  cronStatusError: string | null;
   cronError: string | null;
-  // Neutral outcome of the last action, e.g. a queued run; failures use cronError.
+  onActionError?: (message: string) => void;
   cronNotice: string | null;
   cronForm: CronFormState;
-  // True while the create panel owns the detail pane; job selection (editing)
-  // always wins over it when deriving the visible panel.
+  cronFormEdited: boolean;
   cronCreateOpen: boolean;
   cronFieldErrors: CronFieldErrors;
-  // Exact definition the editor was opened or refreshed against; cronJobs is
-  // only the current filtered/paged table cache.
   cronEditingJob: CronJob | null;
   cronCloningJob: CronJob | null;
-  cronRunsError: string | null;
+  cronRunsError: CronRunsFailure | null;
   cronRunsJobId: string | null;
   cronRunsRunId?: string | null;
   cronRunsLoadingMore: boolean;
   cronRuns: CronRunLogEntry[];
   cronRunsHasMore: boolean;
+  cronRunsScriptOffer: CronScriptOffer | null;
   cronRunsNextOffset: number | null;
   cronRunsLimit: number;
   cronRunsScope: CronRunScope;
@@ -164,5 +169,9 @@ export type CronState<Row = CronJob> = CronJobsState<Row> & {
   cronRunsDeliveryStatuses: CronDeliveryStatus[];
   cronRunsQuery: string;
   cronRunsSortDir: CronSortDir;
-  cronBusy: boolean;
+  cronMutations: Map<string | null, "command" | "toggle">;
+  cronActionFeedback: Map<
+    string,
+    { name: string; field: "cronError" | "cronNotice"; message: string }
+  >;
 };

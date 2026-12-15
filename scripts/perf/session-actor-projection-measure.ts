@@ -1,11 +1,3 @@
-/**
- * Owner-only projection benchmark; no Gateway, SQLite, or operator state access.
- * Run timing and allocation in separate processes for each revision, alternating AB/BA:
- * node --import ./scripts/tsx.mjs scripts/perf/session-actor-projection-measure.ts --iterations 20000
- * Add --allocations for sampled allocation, --output <file> to save JSON.
- * --owner <path> selects the real hydration module from a prepared revision. Alternatively,
- * preload worker-retained-heap-preload.ts with OPENCLAW_BENCH_BASELINE_DIR for source overrides.
- */
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { writeFile } from "node:fs/promises";
@@ -17,6 +9,7 @@ import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 import { GCProfiler } from "node:v8";
 import type { SessionActorStoredState } from "../../src/config/sessions/session-actor-hydration.types.js";
+import { summarizeGcByKind } from "../lib/gc-profile-summary.ts";
 import { parseStrictIntegerOption } from "../lib/strict-integer-option.ts";
 
 const { values } = parseArgs({
@@ -153,7 +146,7 @@ function digest() {
   }
   return hash.digest("hex");
 }
-run(actors); // Warm every distinct state and establish the canonical projected shape.
+run(actors);
 const expected = digest();
 const inspector = new Session();
 inspector.connect();
@@ -194,17 +187,7 @@ try {
   }
   const actual = digest();
   assert.equal(actual, expected, "Projection changed between warmup and measurement");
-  const byKind = [...new Set(statistics.map((sample) => sample.gcType))].map((kind) => {
-    const samples = statistics
-      .filter((sample) => sample.gcType === kind)
-      .map((sample) => sample.cost / 1000);
-    return {
-      kind,
-      count: samples.length,
-      totalMs: samples.reduce((sum, value) => sum + value, 0),
-      maxMs: Math.max(0, ...samples),
-    };
-  });
+  const byKind = summarizeGcByKind(statistics);
   const result = {
     node: process.version,
     owner: ownerUrl.href,

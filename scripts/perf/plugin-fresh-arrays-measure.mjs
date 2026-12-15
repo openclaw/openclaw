@@ -1,15 +1,3 @@
-/**
- * node --import ./scripts/tsx.mjs --expose-gc scripts/perf/plugin-fresh-arrays-measure.mjs BASE_REF [CALLS=1000] [PAIRS=5] [WORKLOAD=all] [CANDIDATE_REF=WORKTREE]
- * Exact complete owner modules from BASE_REF versus CANDIDATE_REF, with shared
- * unchanged dependencies and in-memory API responses. Adjacent temporary modules
- * preserve normal import resolution and are removed on exit. No Gateway claim.
- * Workloads: ~1.5 KiB Discord Markdown, 100 Slack history messages, 50 X posts.
- * Counterbalanced CPU passes are untraced; allocation passes separately sample
- * owner stacks including collected objects. JSONL records source hashes, host load,
- * GC count/time/max/kind, RSS/heap, CPU/op, and sampled allocation/op.
- * WORKLOAD: all, discord, channel, dm, or x. Use one workload per short local run.
- * Set CANDIDATE_REF to BASE_REF for an A/A control; WORKTREE reads current files.
- */
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -20,6 +8,7 @@ import path from "node:path";
 import { PerformanceObserver, performance } from "node:perf_hooks";
 import { setImmediate } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
+import { sampledOwnerBytes } from "../lib/sampled-owner-allocation.mjs";
 
 const [baseRef, callsArg = "1000", pairsArg = "5", selected = "all", candidateRef = "WORKTREE"] =
   process.argv.slice(2);
@@ -156,23 +145,6 @@ const workloads = [
       ),
   },
 ];
-function sampleOwner(profile, url) {
-  const ids = new Set();
-  function visit(node, inherited = false) {
-    const owned = inherited || node.callFrame.url === url;
-    if (owned) {
-      ids.add(node.id);
-    }
-    return (
-      (owned ? node.selfSize : 0) +
-      node.children.reduce((sum, child) => sum + visit(child, owned), 0)
-    );
-  }
-  return {
-    bytes: visit(profile.head),
-    samples: profile.samples.filter((s) => ids.has(s.nodeId)).length,
-  };
-}
 let gcEntries = [];
 const observer = new PerformanceObserver((list) => gcEntries.push(...list.getEntries()));
 observer.observe({ entryTypes: ["gc"] });
@@ -250,7 +222,7 @@ try {
             const threadUsed = thread && process.threadCpuUsage(thread),
               memory = process.memoryUsage();
             const allocated = inspector
-              ? sampleOwner(
+              ? sampledOwnerBytes(
                   (await inspector.post("HeapProfiler.stopSampling")).profile,
                   owners[side][workload.key].url,
                 )

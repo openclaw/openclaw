@@ -33,15 +33,17 @@ import {
   OPENAI_COMPATIBLE_EMBEDDING_PROVIDER_ID,
   OPENAI_COMPATIBLE_MODEL_APIS,
 } from "../plugins/embedding-provider-config.js";
+import { isInstalledPluginEnabled } from "../plugins/installed-plugin-index.js";
 import { resolveManifestOwnerBasePolicyBlock } from "../plugins/manifest-owner-policy.js";
 import {
   getActiveMemoryProviderCore,
   resolveActiveMemoryBackendConfig,
 } from "../plugins/memory-runtime.js";
+import { loadPluginRegistrySnapshot } from "../plugins/plugin-registry-snapshot.js";
 import { loadPluginManifestRegistryForPluginRegistry } from "../plugins/plugin-registry.js";
 import {
   listProviderPolicyOwners,
-  loadProviderPolicyArtifacts,
+  loadProviderPolicyArtifactsAsync,
 } from "../plugins/provider-public-artifacts.js";
 import { defaultSlotIdForKey } from "../plugins/slots.js";
 import { getProviderEnvVarsCore } from "../secrets/provider-env-vars.js";
@@ -119,19 +121,17 @@ function hasActiveAlternateMemoryPluginSlot(cfg: OpenClawConfig): boolean {
   return entry.enabled === true || entry.config !== undefined;
 }
 
-function resolveActiveMemoryConversationRecallSupport(cfg: OpenClawConfig) {
+function resolveActiveMemoryConversationRecallSupport(
+  cfg: OpenClawConfig,
+  activeMemoryEnabled: boolean,
+) {
   const plugins = normalizePluginsConfig(cfg.plugins);
   const entry = plugins.entries["active-memory"];
   const pluginConfig = isRecord(entry?.config) ? entry.config : undefined;
   const rawConfig = cfg.plugins?.entries?.["active-memory"]?.config;
   const config = isRecord(rawConfig) ? rawConfig : undefined;
   return {
-    available:
-      plugins.enabled &&
-      !plugins.deny.includes("active-memory") &&
-      (plugins.allow.length === 0 || plugins.allow.includes("active-memory")) &&
-      entry?.enabled !== false &&
-      pluginConfig?.enabled !== false,
+    available: activeMemoryEnabled && pluginConfig?.enabled !== false,
     providerSupported: plugins.slots.memory === defaultSlotIdForKey("memory"),
     memorySearchAllowed:
       !Array.isArray(config?.toolsAllow) ||
@@ -140,6 +140,33 @@ function resolveActiveMemoryConversationRecallSupport(cfg: OpenClawConfig) {
           typeof toolName === "string" && toolName.trim().toLowerCase() === "memory_search",
       ),
   };
+}
+
+function describeActiveMemoryEnablementSteps(cfg: OpenClawConfig): string {
+  const plugins = normalizePluginsConfig(cfg.plugins);
+  const entry = plugins.entries["active-memory"];
+  const pluginConfig = isRecord(entry?.config) ? entry.config : undefined;
+  const steps: string[] = [];
+  if (!plugins.enabled) {
+    steps.push("set plugins.enabled=true");
+  }
+  if (plugins.deny.includes("active-memory")) {
+    steps.push("remove active-memory from plugins.deny");
+  }
+  if (plugins.allow.length > 0 && !plugins.allow.includes("active-memory")) {
+    steps.push("add active-memory to plugins.allow");
+  }
+  if (entry?.enabled !== true) {
+    steps.push("set plugins.entries.active-memory.enabled=true");
+  }
+  if (pluginConfig?.enabled === false) {
+    steps.push("set plugins.entries.active-memory.config.enabled=true");
+  }
+  if (steps.length === 0) {
+    return "Enable the Active Memory plugin";
+  }
+  const sentence = steps.join(", ");
+  return sentence.charAt(0).toUpperCase() + sentence.slice(1);
 }
 
 type MemorySearchHealthPath =
@@ -159,15 +186,19 @@ type MemorySearchHealthReporter = (
 function inspectRememberAcrossConversationsHealth(params: {
   cfg: OpenClawConfig;
   agentId: string;
+  activeMemoryEnabled: boolean;
   report: MemorySearchHealthReporter;
 }): boolean {
   if (!resolveRememberAcrossConversations(params.cfg, params.agentId)) {
     return false;
   }
-  const conversationRecallSupport = resolveActiveMemoryConversationRecallSupport(params.cfg);
+  const conversationRecallSupport = resolveActiveMemoryConversationRecallSupport(
+    params.cfg,
+    params.activeMemoryEnabled,
+  );
   if (!conversationRecallSupport.available) {
     params.report(
-      `Remember across conversations is effectively enabled for agent "${params.agentId}", but the Active Memory plugin is disabled. Enable the plugin or set memory.search.rememberAcrossConversations to false.`,
+      `Remember across conversations is effectively enabled for agent "${params.agentId}", but the Active Memory plugin is disabled. ${describeActiveMemoryEnablementSteps(params.cfg)}, or set memory.search.rememberAcrossConversations to false.`,
     );
   } else if (!conversationRecallSupport.providerSupported) {
     params.report(
@@ -228,6 +259,14 @@ async function inspectMemorySearchHealth(
   const cfg = captureRuntimeConfig(sourceConfig);
   const scopes = resolveMemoryDoctorAgentScopes(cfg);
   const defaultAgentId = tryResolveDefaultAgentId(cfg);
+  const activeMemoryEnabled =
+    scopes.some(({ agentId }) => resolveRememberAcrossConversations(cfg, agentId)) &&
+    isInstalledPluginEnabled(
+      loadPluginRegistrySnapshot({ config: cfg, env: opts.env }),
+      "active-memory",
+      cfg,
+      opts.env,
+    );
   const labelAgents = scopes.length > 1;
   for (const scope of scopes) {
     if (opts.includeWorkspaceMemoryHealth !== false) {
@@ -251,7 +290,6 @@ async function inspectMemorySearchHealth(
         .trim();
       emit({
         text,
-        // Labeled disabled-agent notes have historically remained lint warnings.
         finding:
           informational || (disabled && !labelAgents)
             ? null
@@ -267,6 +305,7 @@ async function inspectMemorySearchHealth(
     await inspectMemorySearchHealthForAgent(
       cfg,
       scope,
+      activeMemoryEnabled,
       {
         ...opts,
         gatewayMemoryProbe:
@@ -282,6 +321,7 @@ async function inspectMemorySearchHealth(
 async function inspectMemorySearchHealthForAgent(
   cfg: OpenClawConfig,
   scope: MemoryDoctorAgentScope,
+  activeMemoryEnabled: boolean,
   opts: MemorySearchHealthOptions,
   report: MemorySearchHealthReporter,
 ): Promise<void> {
@@ -292,6 +332,7 @@ async function inspectMemorySearchHealthForAgent(
     const recallEnabled = inspectRememberAcrossConversationsHealth({
       cfg,
       agentId,
+      activeMemoryEnabled,
       report,
     });
     report(
@@ -319,8 +360,6 @@ async function inspectMemorySearchHealthForAgent(
     );
     return;
   }
-  // Resolve the owner only where Memory Core's checks need it, so these early
-  // returns never load the slot plugin.
   const backendConfig = resolveActiveMemoryBackendConfig({ cfg, agentId });
   if (backendConfig?.backend === "provider-runtime") {
     let memoryProvider: Awaited<ReturnType<typeof getActiveMemoryProviderCore>>["provider"] = null;
@@ -373,6 +412,7 @@ async function inspectMemorySearchHealthForAgent(
   inspectRememberAcrossConversationsHealth({
     cfg,
     agentId,
+    activeMemoryEnabled,
     report,
   });
   const hasRemoteApiKey = hasConfiguredMemorySecretInput(resolved.remote?.apiKey);
@@ -434,7 +474,7 @@ async function inspectMemorySearchHealthForAgent(
       .filter(({ policyBlock }) => !policyBlock)
       .map(({ owner }) => owner);
     const policyArtifacts =
-      eligibleOwners.length > 0 ? loadProviderPolicyArtifacts(eligibleOwners) : null;
+      eligibleOwners.length > 0 ? await loadProviderPolicyArtifactsAsync(eligibleOwners) : null;
     const selectedPolicy = policyArtifacts
       ? { owner: policyArtifacts.owner, policyBlock: null }
       : ownerPolicies.find(({ policyBlock }) => policyBlock);
@@ -531,7 +571,6 @@ async function inspectMemorySearchHealthForAgent(
     if (opts?.gatewayMemoryProbe?.checked && opts.gatewayMemoryProbe.ready) {
       return;
     }
-    // Shallow probes are intentionally skipped; transport timeouts still warrant a warning.
     if (opts?.gatewayMemoryProbe?.skipped) {
       return;
     }
@@ -593,9 +632,6 @@ function hasLocalEmbeddings(local: { modelPath?: string }): boolean {
   if (!modelPath) {
     return false;
   }
-  // Remote/downloadable models (hf: or http:) aren't pre-resolved on disk,
-  // so we can't confirm availability without a network call. Treat as
-  // potentially available — the user configured it intentionally.
   if (/^(hf:|https?:)/i.test(modelPath)) {
     return true;
   }

@@ -79,7 +79,6 @@ export function normalizeExtensionInstallWaitMs(value: unknown): number {
   return parsed;
 }
 
-/** Copy, pre-register Store plus deterministic IDs, then verify Chrome's recorded identity. */
 export async function installChromeExtensionBootstrap(params: {
   bundledDir: string;
   pluginRoot: string;
@@ -124,7 +123,6 @@ export async function installChromeExtensionBootstrap(params: {
       executable: params.nativeHostExecutable,
       extensionIds: predictedIds,
     });
-    // Keep the accepted post-mutation receipt: no automatic follow-up or retry can hide a partial result.
     return await browserExtensionStatus({ ...params, windowsObservation: windows });
   }
   const preRegistrationIssues: string[] = [];
@@ -136,7 +134,6 @@ export async function installChromeExtensionBootstrap(params: {
         if (platform !== "darwin" || root.product !== "chrome") {
           continue;
         }
-        // First-launch preparation creates only documented host/request directories, not a profile.
         await ensurePrivateDirectory(root.userDataDir);
       }
       await assertOwnedPath(root.userDataDir, "directory");
@@ -188,7 +185,7 @@ export async function installChromeExtensionBootstrap(params: {
     );
   }
   const waitMs = normalizeExtensionInstallWaitMs(params.waitMs);
-  const deadline = Date.now() + waitMs;
+  const deadline = performance.now() + waitMs;
   let discovery = await discoverChromeExtensionIds({
     approvedDirs: approvedPaths,
     storeExtensionId: FOUNDATION_CHROME_WEB_STORE_EXTENSION_ID,
@@ -197,14 +194,14 @@ export async function installChromeExtensionBootstrap(params: {
   while (
     discovery.discovered.length === 0 &&
     discovery.storeDiscovered.length === 0 &&
-    Date.now() < deadline
+    performance.now() < deadline
   ) {
     if (!announcedWait) {
       params.onProgress?.("Waiting for Chrome to verify the OpenClaw extension…");
       announcedWait = true;
     }
     params.signal?.throwIfAborted();
-    await sleep(Math.min(500, Math.max(1, deadline - Date.now())));
+    await sleep(Math.min(500, Math.max(1, deadline - performance.now())));
     params.signal?.throwIfAborted();
     discovery = await discoverChromeExtensionIds({
       approvedDirs: approvedPaths,
@@ -221,7 +218,6 @@ export async function installChromeExtensionBootstrap(params: {
   };
 }
 
-/** Read-only extension copy, profile discovery, and native registration report. */
 export async function browserExtensionStatus(params: {
   bundledDir: string;
   pluginRoot?: string;
@@ -319,7 +315,6 @@ export async function browserExtensionStatus(params: {
   };
 }
 
-/** Resolve the installed stable copy when present, bundled source otherwise. */
 export async function resolveChromeExtensionLoadPath(bundledDir: string): Promise<string> {
   const installedPath = stableChromeExtensionDir();
   const installed = await inspectInstalledCopy(installedPath);

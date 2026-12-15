@@ -33,6 +33,10 @@ import {
 } from "../plugin-sdk/session-store-runtime.js";
 import { readSessionTranscriptEvents } from "../plugin-sdk/session-transcript-runtime.js";
 import { appendSqliteSessionTranscriptEventForTest } from "../plugin-sdk/sqlite-runtime-testing.js";
+import {
+  bindLegacyPluginSdkResourceHost,
+  LegacyPluginSdkResourceHost,
+} from "../plugins/legacy-sdk-resource-host.js";
 import { getPluginInstance, getPluginOriginalValue } from "../plugins/plugin-instance-scope.js";
 import { createPluginRegistry } from "../plugins/registry.js";
 import { bindGatewayContextResolver } from "../plugins/runtime/gateway-request-scope.js";
@@ -90,6 +94,8 @@ const disabledCron = {
 
 function createManagedMemoryCore(config: OpenClawConfig, logger: OpenClawPluginApi["logger"]) {
   const runtime = createTestPluginApi().runtime;
+  const resourceHost = new LegacyPluginSdkResourceHost();
+  onTestFinished(() => resourceHost.close());
   Object.assign(runtime, { config: { current: () => config } });
   const owner = createPluginRegistry({ logger, runtime, activateGlobalSideEffects: false });
   const record = createPluginRecord({
@@ -106,7 +112,9 @@ function createManagedMemoryCore(config: OpenClawConfig, logger: OpenClawPluginA
     api,
     bindGateway() {
       const gateway = createGatewayRequestContext(makeContextParams());
-      bindGatewayContextResolver(runtime, () => gateway);
+      const resolver = () => gateway;
+      bindLegacyPluginSdkResourceHost(resolver, resourceHost);
+      bindGatewayContextResolver(runtime, resolver);
     },
     dispose: () => getPluginInstance(record)!.dispose(),
   };
@@ -125,7 +133,7 @@ function dreamingFixture(state: OpenClawTestState, config: OpenClawConfig) {
   const hook = owner.registry.typedHooks.find(
     (entry) => entry.hookName === "gateway_start",
   )?.handler;
-  assert(service && service.apiVersion !== 2 && hook, "Missing Memory Core startup lifecycle");
+  assert(service && service.apiVersion === 2 && hook, "Missing Memory Core startup lifecycle");
   const scheduler = createTestPluginServiceScheduler();
   const context = {
     config,
@@ -240,15 +248,15 @@ it.for(["inspection", "preparation"] as const)(
           state,
           async (admission, activate) => {
             const joining = createDeferredCore();
-            const wait = admission.waitForAgentPreparation.bind(admission);
-            vi.spyOn(admission, "waitForAgentPreparation").mockImplementation((...args) => {
+            const observer = admission.observation;
+            const wait = observer.waitForAgentPreparation;
+            vi.spyOn(observer, "waitForAgentPreparation").mockImplementation((...args) => {
               expect(getAgentDatabaseStartupAdmission()).toBeUndefined();
               const preparation = wait(...args);
               joining.resolve();
               return preparation;
             });
             const startup = fixture.start();
-            // Startup returns while background cleanup waits for database preparation.
             await withinTest(startup, signal);
             await withinTest(joining.promise, signal);
             const prepared = wait("main", { env: state.env });
@@ -294,7 +302,7 @@ it("does not wait for unrelated pending agents when the selected agent is prepar
       await expect(
         cleanupSessionLifecycleArtifacts({ ...cleanupParams, agentId: "healthy" }),
       ).resolves.toEqual(emptyCleanup);
-      expect(admission.hasPendingAgents).toBe(true);
+      expect(admission.observation.hasPendingAgents).toBe(true);
     });
   });
 });
@@ -352,7 +360,6 @@ it("does not warn when fresh agent stores are created during dreaming startup cl
         }
         expect(fs.existsSync(state.agentDir(params.agentId))).toBe(false);
         const pending = cleanup(params);
-        // First creation races after the real cleanup captures the absent source.
         createStore(params.agentId);
         startedAgents.push(params.agentId);
         if (startedAgents.length === agentIds.length) {
@@ -433,10 +440,12 @@ it.for([
     const service = owner.registry.services.find(
       (entry) => entry.service.id === "memory-core-index",
     )?.service;
-    assert(registeredRuntime && service && service.apiVersion !== 2, "Missing indexing lifecycle");
+    assert(
+      registeredRuntime && service && service.apiVersion !== 2 && service.apiVersion !== 3,
+      "Missing indexing lifecycle",
+    );
     const runtime = (getPluginOriginalValue(registeredRuntime, instance) ??
       registeredRuntime) as typeof registeredRuntime;
-    // Service restarts reopen indexes only after a manager has run in this process.
     const earlier = await runtime.getMemorySearchManager({ cfg: config, agentId: "main" });
     assert(earlier.manager, earlier.error ?? "Expected an earlier memory manager");
     await runtime.closeAllMemorySearchManagers?.();
@@ -454,9 +463,10 @@ it.for([
         state,
         async (admission, activate) => {
           const joined = createDeferredCore();
-          const wait = admission.waitForAgentPreparation.bind(admission);
+          const observer = admission.observation;
+          const wait = observer.waitForAgentPreparation;
           let joinedPreparation = false;
-          vi.spyOn(admission, "waitForAgentPreparation").mockImplementation((...args) => {
+          vi.spyOn(observer, "waitForAgentPreparation").mockImplementation((...args) => {
             const preparation = wait(...args);
             joinedPreparation ||= preparation !== undefined;
             joined.resolve();
@@ -464,7 +474,6 @@ it.for([
           });
           owner.bindGateway();
           try {
-            // Gateway releases preparationReady only after plugin services return.
             await withinTest(Promise.resolve(service.start(context)), signal);
             await withinTest(Promise.race([joined.promise, acquired.promise]), signal);
             expect(joinedPreparation).toBe(true);

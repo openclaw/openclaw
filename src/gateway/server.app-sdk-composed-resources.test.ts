@@ -1,4 +1,3 @@
-// Scenario-owned proof for composed preview App SDK Gateway contracts.
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -30,6 +29,7 @@ import { isSessionHistoryWorkerCold } from "../config/sessions/session-transcrip
 import { emitAgentEvent } from "../infra/agent-events.js";
 import { registerAgentRunContext } from "../infra/agent-run-registry.js";
 import { withTimeout } from "../infra/fs-safe.js";
+import * as hostMemory from "../infra/host-memory.js";
 import { prewarmGatewaySessionHistory } from "./server-history-prewarm.js";
 import { environmentsHandlers } from "./server-methods/environments.js";
 import type { GatewayRequestHandlerOptions, RespondFn } from "./server-methods/types.js";
@@ -69,14 +69,14 @@ function assertSchema(schema: TSchema, value: unknown, label: string): void {
   }
 }
 
-// Generic agent/event/artifact wire behavior lives in packages/sdk/src/index.e2e.test.ts.
-// Retain this real handler composition for the worker-create schema and projection.
 async function proveWorkerCreation(): Promise<void> {
   const dateNow = vi.spyOn(Date, "now").mockReturnValue(10_000);
   const gateway = await createSdkWebSocketServer();
   let oc: OpenClaw | undefined;
   try {
     const record: WorkerEnvironmentServiceRecord = {
+      resourceReceipt: null,
+      retention: null,
       environmentId: "worker-sdk-e2e",
       providerId: "testbox",
       profileId: "development",
@@ -94,8 +94,8 @@ async function proveWorkerCreation(): Promise<void> {
     };
     const context = {
       workerEnvironmentService: {
-        create: async () => record,
-      } satisfies Pick<WorkerEnvironmentServiceContract, "create">,
+        createWithRequest: async () => record,
+      } satisfies Pick<WorkerEnvironmentServiceContract, "createWithRequest">,
     } as unknown as GatewayRequestHandlerOptions["context"];
     gateway.setRequestHandler((socket, frame) => {
       void (async () => {
@@ -226,11 +226,11 @@ async function proveRealGatewayContracts(): Promise<void> {
 
     const token = "sdk-real-gateway-token";
     started = await startServer(token, { controlUiEnabled: false });
-    // The minimal test Gateway skips the post-ready sidecar that prewarms history workers,
-    // and backend SDK clients do not trigger the operator connect prewarm. Join the same
-    // owner so request budgets measure warm reads, not first worker boot.
-    await prewarmGatewaySessionHistory(getRuntimeConfig());
-    expect(isSessionHistoryWorkerCold()).toBe(false);
+    {
+      using _ = vi.spyOn(hostMemory, "isMemoryPressureHigh").mockReturnValue(false);
+      await prewarmGatewaySessionHistory(getRuntimeConfig());
+      expect(isSessionHistoryWorkerCold()).toBe(false);
+    }
     oc = new OpenClaw({
       transport: new GatewayClientTransport({
         url: `ws://127.0.0.1:${started.port}`,
@@ -312,7 +312,6 @@ async function proveRealGatewayContracts(): Promise<void> {
       error: { message: "provider timed out" },
     });
 
-    // run.wait can precede acceptance, and accepted writes may still wait in the owner queue.
     await lifecycleWritesAccepted.promise;
     await lifecycleWrites.drain();
     expect(loadSessionEntry({ storePath: testState.sessionStorePath, sessionKey })).toMatchObject({

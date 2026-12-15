@@ -1,12 +1,18 @@
 import type { SessionTreeEntry } from "@openclaw/agent-core";
+import {
+  isPendingBackgroundResultMessage,
+  projectPlacedBackgroundResultMessage,
+  readBackgroundResultPlacement,
+} from "../../../packages/agent-core/src/harness/session/background-result-placement.js";
 import { iterateSessionContextEntries } from "../../../packages/agent-core/src/harness/session/session.js";
 import { isTranscriptArtifactProvider } from "../../../packages/agent-core/src/harness/session/transcript-model.js";
-import { isCompactionReplayCheckpoint } from "../../../packages/ai/src/transports/provider-compaction-checkpoint.js";
+import { readCacheTtlCheckpoint } from "../../agents/embedded-agent-runner/cache-ttl-checkpoint.js";
 import type { TranscriptEvent } from "./session-accessor.types.js";
 import type {
   SessionModelContextLimits,
   SessionTranscriptModelContext,
 } from "./session-history-read.types.js";
+import { isRetiredCompactionReplay } from "./session-model-context-entry.js";
 import {
   selectBoundedModelRequests,
   type ContextEntry,
@@ -15,21 +21,36 @@ import {
 } from "./session-model-context-window.js";
 import type { SessionTranscriptContextVersion } from "./session-transcript-context-version.types.js";
 
-/** Canonical request membership is shared by cold reads and committed append deltas. */
 export function collectSessionModelContextRequests(entries: ContextEntry[]): ModelContextRequest[] {
   const requests: ModelContextRequest[] = [];
-  for (const { entry, context } of iterateSessionContextEntries(entries)) {
+  for (const { entry, placement } of iterateSessionContextEntries(entries)) {
     const omitCheckpoint =
-      context !== "current" &&
       entry.type === "message" &&
       entry.message.role === "assistant" &&
-      isCompactionReplayCheckpoint(entry.message.providerReplay);
-    requests.push({ entry, omitCheckpoint });
+      isRetiredCompactionReplay(entry.message.providerReplay);
+    requests.push({ entry, ...(placement ? { placement } : {}), omitCheckpoint });
   }
   return requests;
 }
 
-/** Select before reading payloads; durable and memory backends share context projection. */
+export function collectSessionPendingBackgroundResultRequests(
+  entries: ContextEntry[],
+): ModelContextRequest[] {
+  const pending = new Map<string, ModelContextRequest>();
+  for (const entry of entries) {
+    if (entry.type === "reset" || entry.type === "branch_summary") {
+      pending.clear();
+    }
+    if (entry.type === "message" && isPendingBackgroundResultMessage(entry.message)) {
+      pending.set(entry.id, { entry, omitCheckpoint: false });
+    }
+    for (const id of readBackgroundResultPlacement(entry)?.resultEntryIds ?? []) {
+      pending.delete(id);
+    }
+  }
+  return [...pending.values()];
+}
+
 export function projectSessionModelContext(
   {
     header,
@@ -51,10 +72,64 @@ export function projectSessionModelContext(
   limits?: SessionModelContextLimits,
 ): SessionTranscriptModelContext {
   const requests = prepared?.requests ?? collectSessionModelContextRequests(entries);
+  const pending = collectSessionPendingBackgroundResultRequests(entries);
+  const pendingBytes =
+    limits && pending.length
+      ? [...readModelEntrySizes(pending).values()].reduce((total, bytes) => total + bytes, 0)
+      : 0;
+  if (limits && pendingBytes > limits.maxBytes) {
+    throw new RangeError("Required background result payload exceeds the model-context limit");
+  }
   const selected = limits
-    ? selectBoundedModelRequests(requests, readModelEntrySizes, limits, prepared?.prefix)
+    ? selectBoundedModelRequests(
+        requests,
+        readModelEntrySizes,
+        { ...limits, maxBytes: limits.maxBytes - pendingBytes },
+        prepared?.prefix,
+      )
     : requests;
-  const payloads = readModelEntries(selected);
+  const payloads = readModelEntries(pending.length ? [...selected, ...pending] : selected);
+  if (!limits) {
+    for (const entry of entries.toReversed()) {
+      if (entry.type === "reset") {
+        break;
+      }
+      if (entry.type !== "custom" || entry.customType !== "openclaw.cache-ttl") {
+        continue;
+      }
+      const checkpoint = readModelEntries([{ entry, omitCheckpoint: false }]).get(entry);
+      if (checkpoint) {
+        payloads.set(entry, checkpoint);
+        if (readCacheTtlCheckpoint([checkpoint])) {
+          break;
+        }
+      }
+    }
+  }
+  const placedSources = new Set<ContextEntry>();
+  const placements = new Map<ContextEntry, SessionTreeEntry[]>();
+  for (const { entry, placement } of selected) {
+    if (!placement) {
+      continue;
+    }
+    const payload = payloads.get(entry);
+    if (payload?.type !== "message") {
+      throw new Error("Background result placement payload was not hydrated");
+    }
+    placedSources.add(entry);
+    const projected = {
+      ...payload,
+      message: projectPlacedBackgroundResultMessage(payload.message),
+    };
+    const results = placements.get(placement);
+    if (results) {
+      results.push(projected);
+    } else {
+      placements.set(placement, [projected]);
+    }
+  }
+  const placedPayload = (entry: ContextEntry): SessionTreeEntry[] | undefined =>
+    placements.get(entry) ?? (placedSources.has(entry) ? [] : undefined);
   let contextEntries: SessionTreeEntry[];
   if (limits) {
     const model = entries.findLast(
@@ -66,6 +141,10 @@ export function projectSessionModelContext(
     );
     const thinking = entries.findLast((entry) => entry.type === "thinking_level_change");
     const detached = entries.flatMap((entry) => {
+      const placed = placedPayload(entry);
+      if (placed) {
+        return placed;
+      }
       const payload = payloads.get(entry);
       if (payload) {
         return [payload];
@@ -107,7 +186,24 @@ export function projectSessionModelContext(
       return entry;
     });
   } else {
-    contextEntries = entries.map((entry) => payloads.get(entry) ?? { ...entry });
+    contextEntries = entries.flatMap(
+      (entry) => placedPayload(entry) ?? [payloads.get(entry) ?? { ...entry }],
+    );
+    for (const entry of contextEntries) {
+      if (entry.type === "compaction" || entry.type === "reset") {
+        const placement = entries.find((candidate) => candidate.id === entry.firstKeptEntryId);
+        const firstPlaced = placement ? placements.get(placement)?.[0] : undefined;
+        if (firstPlaced) {
+          entry.firstKeptEntryId = firstPlaced.id;
+        }
+      }
+    }
+    if (placements.size > 0) {
+      contextEntries = contextEntries.map((entry, index) => ({
+        ...entry,
+        parentId: contextEntries[index - 1]?.id ?? null,
+      }));
+    }
   }
   return {
     events: [...(header ? [header] : []), ...contextEntries],

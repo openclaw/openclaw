@@ -2,7 +2,6 @@ import {
   runWithAgentHarnessCompletionCustody,
   type AgentHarnessCompletionCustody,
 } from "../agents/agent-harness-completion-custody.js";
-import { reconcileHarnessCompletionDelivery } from "../agents/agent-harness-completion-delivery.js";
 import {
   assertAgentHarnessCompletionScope,
   assertHarnessCompletionSourceAdmission,
@@ -24,11 +23,19 @@ import {
   captureRequesterSessionEntryCurrent,
   withSubagentRequesterSource,
 } from "../agents/subagents/announce/subagent-announce-delivery.runtime.js";
+import { createSubagentAnnounceObligation } from "../agents/subagents/announce/subagent-announce-obligation-lifecycle.js";
+import { isDurableAnnounceDelivery } from "../agents/subagents/announce/subagent-announce-obligation.js";
 import {
   resolveAnnounceOrigin,
   resolveSubagentCompletionOrigin,
 } from "../agents/subagents/announce/subagent-announce-origin.js";
 import {
+  deliverGoalCommandResult,
+  resumeParkedGoal,
+} from "../auto-reply/reply/goal-continuation.js";
+import { runWithOperatorToolGatewayContinuationContext } from "../gateway/server-plugin-in-process-authority.js";
+import {
+  getInProcessGatewayRequestContext,
   getGatewayContextResolver,
   withPluginRuntimeGatewayContextResolver,
 } from "../plugins/runtime/gateway-request-scope.js";
@@ -43,18 +50,42 @@ export {
 } from "../agents/agent-harness-completion-custody.js";
 export type { AgentHarnessCompletionCustody, AgentHarnessCompletionScope };
 
-/** Completion states a harness task can report to its requester. */
 export type AgentHarnessCompletionStatus = "succeeded" | "failed" | "cancelled";
 
-/** Delivery result returned after routing a harness task completion announcement. */
 export type AgentHarnessCompletionDelivery = Awaited<
   ReturnType<typeof deliverSubagentAnnouncement>
 > & { recoveryPending?: true; recoveryBlocked?: true };
 
-/** Delivers a completed harness task result back to the requester or parent session. */
+const detachedCompletionScope = {};
+
+export function registerAgentHarnessCompletion<Completion>(params: {
+  scope: AgentHarnessCompletionScope;
+  assignmentId: string;
+  isCurrent(): boolean;
+  readiness(): "ready" | "waiting" | "blocked" | "unavailable";
+  observeConsumption(assertCurrent: () => void): Promise<boolean>;
+  deliver(
+    completion: Completion,
+    assertCurrent: () => void,
+  ): Promise<AgentHarnessCompletionDelivery>;
+  retire(
+    outcome: "consumed" | "undelivered" | "unavailable",
+    assertCurrent: () => void,
+  ): Promise<void>;
+  settleExecution(): void;
+  onError(error: unknown): void;
+}) {
+  const { scope: scopeInput, assignmentId, ...lifecycle } = params;
+  const scope = assertAgentHarnessCompletionScope(scopeInput);
+  return createSubagentAnnounceObligation(undefined, {
+    ...lifecycle,
+    scope: detachedCompletionScope,
+    key: `${scope.requesterAgentId}\0${scope.requesterSessionKey}\0${assignmentId}`,
+  });
+}
+
 export async function deliverAgentHarnessCompletion(params: {
   scope: AgentHarnessCompletionScope;
-  /** Retained during native admission and released by the assignment lifecycle owner. */
   completionCustody?: AgentHarnessCompletionCustody;
   childSessionKey: string;
   childSessionId: string;
@@ -65,11 +96,13 @@ export async function deliverAgentHarnessCompletion(params: {
   taskLabel?: string;
   announceType?: string;
   replyInstruction?: string;
-  /** Current source owner may admit new delivery work; accepted work keeps its own lifecycle. */
   isSourceSessionAdmissionAllowed: () => boolean;
   signal?: AbortSignal;
-  /** Plugin-owned historical locator can narrow admission, never grant ownership. */
-  expectedRequester?: { sessionId: string; lifecycleRevision?: string };
+  /**
+   * @deprecated Ignored. A completion goes to the requester session key, also after a reset
+   * or a compaction successor. Kept for one release so that older plugins still compile.
+   */
+  expectedRequester?: { sessionId?: string; lifecycleRevision?: string };
 }): Promise<AgentHarnessCompletionDelivery> {
   const scope = assertAgentHarnessCompletionScope(params.scope);
   const run = () =>
@@ -87,7 +120,9 @@ export async function deliverAgentHarnessCompletion(params: {
           : deliverAgentHarnessCompletionBound(params),
     );
   return params.completionCustody
-    ? runWithAgentHarnessCompletionCustody(params.completionCustody, scope, run)
+    ? runWithAgentHarnessCompletionCustody(params.completionCustody, scope, () =>
+        runWithOperatorToolGatewayContinuationContext(run, scope.requesterAgentId),
+      )
     : run();
 }
 
@@ -106,7 +141,6 @@ async function deliverAgentHarnessCompletionBound(
   const announceType = params.announceType?.trim() || "Agent harness task";
   const statusLabel = params.statusLabel?.trim() || params.status;
   const eventStatus = params.status === "succeeded" ? "ok" : "error";
-  const expectedRequester = params.expectedRequester;
   const requesterCurrent = await captureRequesterSessionEntryCurrent(
     requesterSessionKey,
     scope.requesterAgentId,
@@ -115,7 +149,6 @@ async function deliverAgentHarnessCompletionBound(
   try {
     const requester = await loadRequesterSessionEntry(requesterSessionKey, scope.requesterAgentId);
     const requesterSessionId = requester.entry?.sessionId;
-    const requesterLifecycleRevision = requester.entry?.lifecycleRevision;
     const isRequesterCurrent = (rejectRetiredCustody = false) => {
       if (completionCustody) {
         try {
@@ -127,20 +160,11 @@ async function deliverAgentHarnessCompletionBound(
           return false;
         }
       }
-      let current: ReturnType<typeof readRequesterCurrent>;
       try {
-        current = readRequesterCurrent();
+        return readRequesterCurrent() !== undefined;
       } catch {
         return false;
       }
-      return (
-        Boolean(requesterSessionId) &&
-        current?.sessionId === requesterSessionId &&
-        current?.lifecycleRevision === requesterLifecycleRevision &&
-        (!expectedRequester ||
-          (current?.sessionId === expectedRequester.sessionId &&
-            current?.lifecycleRevision === expectedRequester.lifecycleRevision))
-      );
     };
     const isSourceSessionEffectsAllowed = () =>
       !signal?.aborted && isRequesterCurrent() && params.isSourceSessionAdmissionAllowed();
@@ -176,6 +200,7 @@ async function deliverAgentHarnessCompletionBound(
       },
     ];
     const prompt = formatAgentInternalEventsForPrompt(internalEvents);
+    const sourceRunId = buildAnnounceIdempotencyKey(params.announceId);
     const deliver = async (): Promise<AgentHarnessCompletionDelivery> => {
       if (!requesterSessionId || !isRequesterCurrent(true)) {
         return {
@@ -185,55 +210,17 @@ async function deliverAgentHarnessCompletionBound(
           error: "completion requester locator is missing or replaced",
         };
       }
-      if (requester.agentId && requester.storePath) {
-        const custody = await reconcileHarnessCompletionDelivery({
-          agentId: requester.agentId,
-          storePath: requester.storePath,
-          sessionKey: requester.canonicalKey,
-          sourceRunId: buildAnnounceIdempotencyKey(params.announceId),
-          taskRunId: childSessionKey,
-        });
-        if (!isRequesterCurrent()) {
-          return {
-            delivered: false,
-            path: "none",
-            recoveryBlocked: true,
-            error: "completion requester locator is missing or replaced",
-          };
-        }
-        if (custody === "delivered") {
-          return { delivered: true, path: "direct" };
-        }
-        if (custody !== "unowned") {
-          return {
-            delivered: false,
-            path: "none",
-            ...(custody === "pending"
-              ? { recoveryPending: true as const }
-              : { recoveryBlocked: true as const }),
-            error:
-              custody === "pending"
-                ? "completion is owned by requester recovery"
-                : "completion recovery receipt or owner is unresolved",
-          };
-        }
-      }
       return await withAgentHarnessCompletionAdmission(
         {
           scope,
           sourceSessionKey: childSessionKey,
-          sourceRunId: buildAnnounceIdempotencyKey(params.announceId),
-          requesterSessionId,
-          requesterLifecycleRevision,
+          sourceRunId,
           isSourceCurrent: isSourceSessionEffectsAllowed,
         },
         async () => {
-          const sourceRunId = buildAnnounceIdempotencyKey(params.announceId);
           const assertCurrent = assertHarnessCompletionSourceAdmission({
             requesterSessionKey,
             requesterAgentId: scope.requesterAgentId,
-            requesterSessionId,
-            requesterLifecycleRevision,
             sourceSessionKey: childSessionKey,
             sourceRunId,
           });
@@ -257,32 +244,58 @@ async function deliverAgentHarnessCompletionBound(
                   },
                 })
               : undefined;
-          try {
-            return await deliverSubagentAnnouncement({
-              requesterSessionKey,
-              requesterAgentId: scope.requesterAgentId,
-              isSourceSessionEffectsAllowed,
-              triggerMessage: prompt,
-              internalEvents,
-              requesterSessionOrigin: scope.requesterOrigin,
-              completionDirectOrigin: completionDirectOrigin ?? directOrigin,
-              directOrigin,
-              sourceSessionKey: childSessionKey,
-              sourceTool: "agent_harness_completion",
-              isSourceSessionAdmissionAllowed: isSourceSessionEffectsAllowed,
-              targetRequesterSessionKey: requesterSessionKey,
-              requesterIsSubagent,
-              expectsCompletionMessage: true,
-              bestEffortDeliver: true,
-              directIdempotencyKey: buildAnnounceIdempotencyKey(params.announceId),
-              signal,
-              controllerInput,
-            });
-          } finally {
-            if (controllerInput && !controllerInput.custody.rpcAdopted) {
-              retireSessionControllerInput(controllerInput);
+          const announce = async () => {
+            try {
+              return await deliverSubagentAnnouncement({
+                requesterSessionKey,
+                requesterAgentId: scope.requesterAgentId,
+                isSourceSessionEffectsAllowed,
+                triggerMessage: prompt,
+                internalEvents,
+                requesterSessionOrigin: scope.requesterOrigin,
+                completionDirectOrigin: completionDirectOrigin ?? directOrigin,
+                directOrigin,
+                sourceSessionKey: childSessionKey,
+                sourceTool: "agent_harness_completion",
+                isSourceSessionAdmissionAllowed: isSourceSessionEffectsAllowed,
+                targetRequesterSessionKey: requesterSessionKey,
+                requesterIsSubagent,
+                expectsCompletionMessage: true,
+                bestEffortDeliver: true,
+                directIdempotencyKey: sourceRunId,
+                signal,
+                controllerInput,
+              });
+            } finally {
+              if (controllerInput && !controllerInput.custody.rpcAdopted) {
+                retireSessionControllerInput(controllerInput);
+              }
             }
+          };
+          if (!controllerInput) {
+            return announce();
           }
+          const resumable = params.status === "succeeded" || params.status === "failed";
+          const receipt = await deliverGoalCommandResult(
+            {
+              sessionKey: requester.canonicalKey,
+              ...(resumable ? { runId: sourceRunId } : {}),
+              input: controllerInput,
+            },
+            announce,
+          );
+          if (
+            resumable &&
+            receipt.path === "direct" &&
+            isDurableAgentHarnessCompletionDelivery(receipt)
+          ) {
+            await resumeParkedGoal(requester.canonicalKey, sourceRunId).catch(() =>
+              getInProcessGatewayRequestContext(resolveGatewayContext)?.logGateway.warn(
+                "Child result delivered, but Goal continuation failed. Check the session before resuming.",
+              ),
+            );
+          }
+          return receipt;
         },
       );
     };
@@ -297,24 +310,8 @@ async function deliverAgentHarnessCompletionBound(
   }
 }
 
-/** Returns true when completion delivery reached a persistent direct or steered path. */
 export function isDurableAgentHarnessCompletionDelivery(
   delivery: AgentHarnessCompletionDelivery,
 ): boolean {
-  if (!delivery.delivered) {
-    return false;
-  }
-  if (delivery.path === "steered") {
-    return true;
-  }
-  if (delivery.path !== "direct") {
-    return false;
-  }
-  const phases = Array.isArray(delivery.phases) ? delivery.phases : undefined;
-  if (!phases) {
-    return true;
-  }
-  return phases.some(
-    (phase) => phase.phase === "direct-primary" && phase.delivered && phase.path === "direct",
-  );
+  return isDurableAnnounceDelivery(delivery);
 }

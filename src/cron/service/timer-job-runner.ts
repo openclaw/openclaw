@@ -1,4 +1,7 @@
-import { resolveAgentRunAbortLifecycleFields } from "../../agents/run-termination.js";
+import {
+  AGENT_RUN_RESTART_ABORT_ERROR_CODE,
+  resolveAgentRunAbortLifecycleFields,
+} from "../../agents/run-termination.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { trackAsyncWork } from "../../shared/async-work-scope.js";
 import { createDeferredCore } from "../../shared/deferred.js";
@@ -18,7 +21,6 @@ import {
   registerActiveCronTaskRun,
   trackActiveCronTaskRunSettlement,
 } from "./active-run-cancellation.js";
-import { isDeferredCronAdmission } from "./admission-deferred.js";
 import {
   createCronAgentWatchdog,
   CRON_AGENT_SETUP_WATCHDOG_MS,
@@ -45,6 +47,7 @@ import { resolveDeliveryState } from "./timer-trigger.js";
 
 type CronRunTimeout = { timeoutMs: number; reason: string };
 type CronCoreRunOptions = {
+  manualRun?: boolean;
   migrationPending?: boolean;
   idleAdmission?: CronIdleAdmissionSource;
   runId?: string;
@@ -52,6 +55,9 @@ type CronCoreRunOptions = {
   streamBatch?: string;
   streamScheduleKey?: string;
   streamSourceIdentity?: string;
+  onConditionFired?: ExecuteJobCoreOptions["onConditionFired"];
+  providerRunSlot?: ExecuteJobCoreOptions["providerRunSlot"];
+  onProviderAttempt?: (provider: string) => void;
   executionIdentity?: import("./state.js").CronExecutionIdentityAdmission;
 } & (
   | { runReceipt: CronRunReceiptHandle; runReceiptContext: OpenClawStateWorkerContext }
@@ -69,8 +75,6 @@ async function deliverPrimaryWebhook(
   deliveryAttemptFence?: CronCompletionDeliveryFence,
 ): Promise<CronCoreRunOutcome> {
   const settle = (settledResult: CronCoreRunOutcome) => {
-    // Publish the terminal delivery fact before this async function resolves;
-    // cancellation can win the outer race during the following microtask.
     progress.settledDeliveryResult ??= settledResult;
     return progress.settledDeliveryResult;
   };
@@ -78,7 +82,7 @@ async function deliverPrimaryWebhook(
   if (
     plan.mode !== "webhook" ||
     result.triggerEval?.fired === false ||
-    isDeferredCronAdmission(job, result)
+    (result.status !== "error" && result.executionStarted === false)
   ) {
     return result;
   }
@@ -228,7 +232,6 @@ async function deliverPrimaryWebhook(
   }
 }
 
-/** Executes cron job core logic with the configured wall-clock timeout and watchdog cleanup. */
 async function executeJobCoreWithTimeoutUnfinalized(
   state: CronServiceState,
   job: CronJob,
@@ -236,6 +239,7 @@ async function executeJobCoreWithTimeoutUnfinalized(
 ): Promise<CronCoreRunOutcome> {
   const runAbortController = new AbortController();
   const progress: CronRunProgress = {};
+  let committedReminder: CronCoreRunOutcome | undefined;
   let commandSettlement: Promise<CronCoreRunOutcome> | undefined;
   const assertRunCurrent = async () => {
     runAbortController.signal.throwIfAborted();
@@ -276,6 +280,19 @@ async function executeJobCoreWithTimeoutUnfinalized(
     if (settled) {
       return settled;
     }
+    if (interruption !== "cancelled" && committedReminder) {
+      const reminderDeliveryError =
+        "The reminder reply was saved, but delivery timed out. Check the conversation and the destination before retrying.";
+      return {
+        ...committedReminder,
+        deliveryError: reminderDeliveryError,
+        deliveryState: {
+          status: "unknown",
+          error: reminderDeliveryError,
+          failureNotification: { status: "not-requested" },
+        },
+      };
+    }
     if (interruption !== "cancelled") {
       await settleTimedOutCronRun(state, job, interruption.timeoutMs, execution, commandSettlement);
       if (commandSettlement) {
@@ -295,17 +312,18 @@ async function executeJobCoreWithTimeoutUnfinalized(
       job.sessionTarget === "isolated" &&
       isSetupTimeoutErrorText(error) &&
       !watchdog?.observedLaneWait()
-        ? { error, timeoutMs: CRON_AGENT_SETUP_WATCHDOG_MS, otherCronJobsActiveAtTimeout: false }
+        ? {
+            error,
+            timeoutMs: watchdog?.setupTimeoutMs() ?? CRON_AGENT_SETUP_WATCHDOG_MS,
+            otherCronJobsActiveAtTimeout: false,
+          }
         : undefined;
     const result: CronCoreRunOutcome = {
       status: "error",
       error,
       interruptedByRestart:
         resolveAgentRunAbortLifecycleFields(runAbortController.signal).stopReason === "restart",
-      // A timeout raised by this service-owned watchdog is authoritative even
-      // when the interrupted main-session turn has no model attribution.
       errorClassification,
-      // The abort race must retain attribution already reported by the runner.
       ...(execution && {
         provider: execution.provider,
         model: execution.model,
@@ -343,7 +361,6 @@ async function executeJobCoreWithTimeoutUnfinalized(
     }
     const timeout = createDeferredCore<CronRunTimeout>();
 
-    // Ordinary turns retain queue admission separately from their execution deadline.
     const deferTimeoutUntilExecutionStart =
       job.payload.kind === "agentTurn" ||
       job.payload.kind === "systemEvent" ||
@@ -352,7 +369,12 @@ async function executeJobCoreWithTimeoutUnfinalized(
       jobTimeoutMs === undefined
         ? undefined
         : createCronAgentWatchdog({
-            executionKind: job.payload.kind === "command" ? "command" : "agent",
+            executionKind:
+              job.payload.kind === "command"
+                ? "command"
+                : job.payload.kind === "agentTurn" && job.sessionTarget === "isolated"
+                  ? "isolated"
+                  : "agent",
             deferUntilRunner: deferTimeoutUntilExecutionStart,
             jobTimeoutMs,
             triggerTimeout: (reason) => {
@@ -362,7 +384,6 @@ async function executeJobCoreWithTimeoutUnfinalized(
               timeout.resolve({ timeoutMs: jobTimeoutMs, reason });
             },
           });
-    // Unlimited runs still retain attribution when cancellation wins the race.
     let untimedExecution: CronAgentExecutionStarted | undefined;
     const accumulateExecution = (info?: CronAgentExecutionStarted) => {
       if (info) {
@@ -377,6 +398,9 @@ async function executeJobCoreWithTimeoutUnfinalized(
       watchdog?.noteLaneWait();
     };
     const noteRunnerStarted = (info?: CronAgentExecutionStarted) => {
+      if (info?.provider) {
+        opts?.onProviderAttempt?.(info.provider);
+      }
       if (watchdog) {
         watchdog.noteRunnerStarted(info);
       } else {
@@ -385,7 +409,9 @@ async function executeJobCoreWithTimeoutUnfinalized(
     };
     const trackExecution = !watchdog || deferTimeoutUntilExecutionStart;
     const executionIdentity = opts?.executionIdentity;
+    const providerRunSlot = opts?.providerRunSlot;
     const coreOptions: ExecuteJobCoreOptions = {
+      manualRun: opts?.manualRun,
       migrationPending: opts?.migrationPending,
       idleAdmission: opts?.idleAdmission,
       deliveryAttemptFence,
@@ -396,7 +422,25 @@ async function executeJobCoreWithTimeoutUnfinalized(
       onExecutionStarted: trackExecution ? noteRunnerStarted : undefined,
       onExecutionPhase: trackExecution ? (watchdog?.notePhase ?? accumulateExecution) : undefined,
       onLaneWait: watchdog && deferTimeoutUntilExecutionStart ? noteLaneState : undefined,
+      onReplyCommitted:
+        job.schedule.kind === "at" && job.payload.kind === "systemEvent"
+          ? (result) => {
+              committedReminder = result;
+            }
+          : undefined,
       assertRunCurrent,
+      onConditionFired: opts?.onConditionFired,
+      providerRunSlot: providerRunSlot && {
+        tryStart: providerRunSlot.tryStart,
+        wait: async (provider, signal) => {
+          noteLaneState({ waiting: true });
+          try {
+            await providerRunSlot.wait(provider, signal);
+          } finally {
+            noteLaneState({ waiting: false });
+          }
+        },
+      },
       executionIdentity: executionIdentity && {
         ...executionIdentity,
         onPostAdmission: (context) => {
@@ -408,7 +452,6 @@ async function executeJobCoreWithTimeoutUnfinalized(
     watchdog?.start();
     const corePromise = executeJobCore(state, job, runAbortController.signal, coreOptions);
     commandSettlement = job.payload.kind === "command" ? corePromise : undefined;
-    // Cancellation returns early, but the launch still owns the core's cleanup and delivery tail.
     const runPromise = trackAsyncWork(async () => {
       const result = await corePromise;
       progress.completedCoreResult = result;
@@ -423,7 +466,6 @@ async function executeJobCoreWithTimeoutUnfinalized(
         deliveryAttemptFence,
       );
     });
-    // Abort-ignoring work remains tracked by the task owner for shutdown cleanup.
     trackActiveCronTaskRunSettlement(
       runPromise,
       runAbortController.signal,
@@ -440,14 +482,20 @@ async function executeJobCoreWithTimeoutUnfinalized(
     try {
       const first = await Promise.race([runPromise, timeout.promise, operatorCancellation.promise]);
       if (first === operatorCancellationMarker) {
-        return await createInterruptionOutcome(
-          "cancelled",
-          watchdog?.activeExecution() ?? untimedExecution,
-        );
+        return {
+          ...(await createInterruptionOutcome(
+            "cancelled",
+            watchdog?.activeExecution() ?? untimedExecution,
+          )),
+          executionSettlement: runPromise,
+        };
       }
       return "status" in first
         ? first
-        : await createInterruptionOutcome(first, watchdog?.activeExecution(), watchdog);
+        : {
+            ...(await createInterruptionOutcome(first, watchdog?.activeExecution(), watchdog)),
+            executionSettlement: runPromise,
+          };
     } finally {
       watchdog?.dispose();
     }
@@ -493,12 +541,54 @@ export function authorCronRunCompletion<
   };
 }
 
-/** Authors completion after execution and primary delivery have both settled. */
 export async function executeJobCoreWithTimeout(
   state: CronServiceState,
   job: CronJob,
   opts?: CronCoreRunOptions,
 ) {
-  const result = await executeJobCoreWithTimeoutUnfinalized(state, job, opts);
+  let result = await executeJobCoreWithTimeoutUnfinalized(state, job, opts);
+  if (
+    job.payload.kind === "script" &&
+    result.interruptedByRestart &&
+    resolveCronDeliveryPlan(job).mode === "webhook" &&
+    result.deliveryState?.status === "not-delivered"
+  ) {
+    const controller = new AbortController();
+    const timeout = setTimeout(() => {
+      const error = new Error("cron restart webhook delivery deadline exceeded");
+      error.name = "TimeoutError";
+      controller.abort(error);
+    }, 5_000);
+    timeout.unref?.();
+    try {
+      const fence = opts?.runReceipt
+        ? createCronCompletionDeliveryFence({
+            state,
+            job,
+            handle: opts.runReceipt,
+            activeJobMarker: opts.activeJobMarker,
+            signal: controller.signal,
+            settlingRestart: true,
+          })
+        : undefined;
+      result = await deliverPrimaryWebhook(
+        state,
+        job,
+        {
+          ...result,
+          error:
+            "Gateway restarted during the run. The script was not rerun. | " +
+            AGENT_RUN_RESTART_ABORT_ERROR_CODE,
+        },
+        controller.signal,
+        {},
+        undefined,
+        opts?.activeJobMarker,
+        fence,
+      );
+    } finally {
+      clearTimeout(timeout);
+    }
+  }
   return authorCronRunCompletion(job, result);
 }

@@ -34,7 +34,7 @@ Behavior:
 - Uses the active runtime's steering path, so the model sees the guidance at
   the next supported runtime boundary.
 
-With `messages.queue.allowCollaborativeSteering: false` and quiet fallback selected, steering another person’s
+With an explicit `messages.queue.allowCollaborativeSteering: false` and quiet fallback selected, steering another person’s
 active turn queues quietly as a separate turn under the sender’s identity and
 current policy. Set `messages.queue.collaborativeSteeringFallback: "reject"` to
 refuse instead and offer `/followup <message>` for an explicit separate turn. This applies to `/steer` and
@@ -95,15 +95,22 @@ back to their parent/requester session; `/subagents` is for visibility only.
 
 ## ACP sessions
 
+A chat whose model is an ACP agent (for example `acp-antigravity/...`) steers
+like any other run when the agent supports it: a message sent while the turn is
+running or still starting joins that turn, in the order it was sent. Antigravity
+1.5.0 and later, and agents that advertise ACP steering, support it. With other
+agents, or when the turn has already ended, the message runs as a follow-up turn.
+Images always run as a follow-up turn.
+
 Use `/acp steer` when the target is an ACP harness session:
 
 ```text
 /acp steer --session agent:main:acp:codex tighten the repro
 ```
 
-ACP harness sessions cannot accept input mid-turn. `/acp steer` queues the
-instruction and runs it after the active turn finishes; use `/acp cancel` first
-to stop work in progress. See [ACP controls](/tools/acp-agents/controls#acp-controls).
+`/acp steer` does not add input to the running turn. It queues the instruction
+and runs it after the active turn finishes; use `/acp cancel` first to stop work
+in progress. See [ACP controls](/tools/acp-agents/controls#acp-controls).
 
 See [ACP agents](/tools/acp-agents) for ACP session selection and runtime
 behavior.

@@ -6,7 +6,7 @@ import type {
   SimpleStreamOptions,
   StreamFn,
 } from "@openclaw/llm-core";
-import OpenAI from "openai";
+import type OpenAI from "openai";
 import type { ChatCompletion, ChatCompletionChunk } from "openai/resources/chat/completions.js";
 import { getEnvApiKey } from "../env-api-keys.js";
 import { getAiTransportHost } from "../host.js";
@@ -19,7 +19,8 @@ import { resolveProviderContext } from "../provider-types.js";
 import { resolveCacheRetention } from "../providers/cache-retention.js";
 import { buildCopilotDynamicHeaders } from "../providers/github-copilot-headers.js";
 import { finalizeOpenAICompletionsToolCalls } from "../providers/openai-completions-tool-calls.js";
-import { createOpenAIProviderClient } from "../providers/openai-provider-client.js";
+import { applyResponsesServiceTierPricing } from "../providers/openai-responses-shared.js";
+import { mapOpenAIStopReason } from "../providers/openai-stop-reason.js";
 import { toOpenAIResponsesToolChoice } from "../providers/openai-tool-projection.js";
 import { notifyLlmRequestActivity } from "../utils/llm-request-activity.js";
 import {
@@ -33,6 +34,7 @@ import { createAssistantOutput } from "./assistant-output.js";
 import { buildGuardedModelFetch } from "./host-policy.js";
 import { prepareModelRequestBody } from "./model-request-body.js";
 import { hasOpenAICompatibleConversationTurn } from "./openai-compatible-conversation-turn.js";
+import { readCompletionsCacheWriteTtl } from "./openai-completions-cache-control.js";
 import {
   isNativeOpenAIEndpoint,
   resolveOpenAICompletionsCompat,
@@ -41,6 +43,8 @@ import { isAzureOpenAICompatibleHost } from "./openai-completions-host.js";
 import {
   buildOpenAICompletionsRequest,
   resolveCompletionsContextOutputBudget,
+  assertCompletionsPrewarmable,
+  withPrewarmOutputCap,
 } from "./openai-completions-params.js";
 import {
   processCompletionsStream,
@@ -60,7 +64,6 @@ import {
 } from "./openai-transport-params.js";
 import {
   createOpenAIProviderAcceptanceHook,
-  isOpenAICompletionsThinkingEnabled,
   resolveOpenAIClientBaseUrl,
   resolvePromptCacheKey,
   withOpenAIErrorResponseHook,
@@ -73,6 +76,7 @@ import {
 } from "./provider-transport-turn-state.js";
 import { resolveOpencodeSessionHeaders } from "./session-affinity.js";
 import {
+  awaitProviderLifecycleCallback,
   createWritableTransportEventStream,
   failTransportStream,
   finalizeTransportStream,
@@ -96,8 +100,6 @@ function assertOpenAICompletionsPayloadHasConversationTurn(
   );
 }
 
-// Bound provider chunks, not repeated cumulative assistant snapshots. A normal
-// multi-token reasoning response otherwise exhausts the event buffer quadratically.
 const MAX_CONTEXT_BUDGET_BUFFER_CHUNKS = 8_192;
 const MAX_CONTEXT_BUDGET_BUFFER_BYTES = 4 * 1_024 * 1_024;
 type Completion = ChatCompletionChunk | ChatCompletion;
@@ -220,24 +222,29 @@ function createDirectCompletionsEventStream(
   };
 }
 
+const nativeCompletionsPolicy = {
+  reasoningToolsViaResponses: true,
+  applyServiceTierPricing: applyResponsesServiceTierPricing,
+};
+
+function resolveCompletionsPolicy(endpoint: { provider?: string; baseUrl?: string }) {
+  return isNativeOpenAIEndpoint(endpoint) ? nativeCompletionsPolicy : undefined;
+}
+
 export function createOpenAICompletionsTransportStreamFn(): StreamFn {
   const streamResponses = createOpenAIResponsesTransportStreamFn();
   return (model, context, options) => {
     const completionsOptions = options as OpenAICompletionsOptions | undefined;
-    // Official Chat Completions rejects function tools alongside reasoning for
-    // current GPT models; Responses serves the same API-key route and keeps reasoning.
     if (
       model.reasoning &&
       context.tools?.length &&
       supportsModelTools(model) &&
-      isNativeOpenAIEndpoint(model)
+      resolveCompletionsPolicy(model)?.reasoningToolsViaResponses
     ) {
       const toolChoice = completionsOptions?.toolChoice;
       const responsesOptions: SimpleStreamOptions &
         Pick<OpenAIResponsesOptions, "reasoningEffort" | "toolChoice"> = {
         ...options,
-        // Managed Completions defaults an unset selector to high; Responses would
-        // otherwise apply its own model default, which is none for some models.
         ...(completionsOptions?.reasoning === undefined &&
         completionsOptions?.reasoningEffort === undefined
           ? { reasoningEffort: "high" }
@@ -274,13 +281,9 @@ export function streamOpenAICompletionsRequest(
     let firstEventAbort: ReturnType<typeof createFirstStreamEventAbortController> | undefined;
     try {
       const requestContext = await resolveProviderContext(context, options);
+      const { default: OpenAI } = await import("openai");
+      const { createOpenAIProviderClient } = await import("../providers/openai-provider-client.js");
       const apiKey = options?.apiKey || getEnvApiKey(model.provider) || "";
-      const directEmitReasoning = Boolean(
-        mode === "direct" &&
-        model.reasoning &&
-        options?.reasoningEffort &&
-        isOpenAICompletionsThinkingEnabled(options.reasoningEffort),
-      );
       const cacheRetention = resolveCacheRetention(options?.cacheRetention);
       const policy =
         mode === "direct"
@@ -331,10 +334,7 @@ export function streamOpenAICompletionsRequest(
                 options,
                 turnState?.headers,
               );
-              // The SDK consumes DONE without yielding it; native tool calls need to distinguish it from EOF.
               const doneDetector = createSseDoneDetector();
-              // The SDK replaces the fetch signal; keep liveness keyed to the exact
-              // caller signal watched by the idle timer.
               const baseFetch = withOpenAIErrorResponseHook(
                 buildGuardedModelFetch(model, undefined, {
                   onSseComment: () => notifyLlmRequestActivity(options?.signal, false),
@@ -375,7 +375,6 @@ export function streamOpenAICompletionsRequest(
               let baseURL = model.baseUrl;
               let isAzureHost = false;
 
-              // Keep invalid configured URLs unchanged so the OpenAI SDK owns their errors.
               const parsed = URL.parse(model.baseUrl);
               if (parsed) {
                 isAzureHost = isAzureOpenAICompatibleHost(parsed.hostname.toLowerCase());
@@ -420,9 +419,18 @@ export function streamOpenAICompletionsRequest(
       const builtParams = buildOpenAICompletionsRequest(model, requestContext, options, policy);
       let params = builtParams;
       const encodeBody = prepareModelRequestBody(options);
-      const nextParams = await options?.onPayload?.(params, model);
+      const nextParams = await awaitProviderLifecycleCallback(
+        options?.onPayload ? () => options.onPayload?.(params, model) : undefined,
+        options?.signal,
+      );
       if (nextParams !== undefined) {
         params = nextParams as typeof params;
+      }
+      if (options?.cachePrewarm) {
+        // Chat Completions has no zero-output request: one output token reads the cached prefix,
+        // which the output cap is not part of. Applied after onPayload, which may replay a limit.
+        assertCompletionsPrewarmable(params, getCompat(model));
+        params = withPrewarmOutputCap(params, getCompat(model).maxTokensField);
       }
       if (mode === "managed") {
         if (
@@ -443,10 +451,7 @@ export function streamOpenAICompletionsRequest(
         }
       }
       const contextOutputBudget = resolveCompletionsContextOutputBudget(builtParams, params);
-      const emitReasoning =
-        mode === "direct"
-          ? directEmitReasoning
-          : shouldEmitOpenAICompletionsReasoning(model, options);
+      const emitReasoning = shouldEmitOpenAICompletionsReasoning(model, options, mode);
       firstEventAbort = createFirstStreamEventAbortController(options?.signal);
       const requestOptions =
         mode === "direct"
@@ -462,6 +467,9 @@ export function streamOpenAICompletionsRequest(
               }),
               ...(await encodeBody(params)),
             };
+      if (URL.parse(client.baseURL)?.origin === "https://api.cortecs.ai") {
+        Object.assign(requestOptions.headers, { "x-cortecs-cost-unit": "USD" });
+      }
       const request = client.chat.completions.create(
         params as OpenAI.Chat.Completions.ChatCompletionCreateParams,
         requestOptions,
@@ -469,7 +477,6 @@ export function streamOpenAICompletionsRequest(
       const response = await request.asResponse();
       const responseStream = {
         async *[Symbol.asyncIterator]() {
-          // Parse only after provider acceptance; JSON bodies are consumed here too.
           if (!params.stream) {
             yield (await boundResponseBody(response, {
               maxBytes: 16 * 1024 * 1024,
@@ -542,15 +549,13 @@ export function streamOpenAICompletionsRequest(
                   bufferedBytes += chunkBytes;
                   const chunkFinishReason = chunk?.choices?.[0]?.finish_reason;
                   if (chunkFinishReason) {
-                    finishReason = chunkFinishReason;
+                    finishReason = mapOpenAIStopReason(chunkFinishReason).stopReason;
                   }
                   options?.signal?.throwIfAborted();
                 }
               } catch (error) {
                 failed = true;
                 sourceError = error;
-                // Replay the received prefix into the reducer before surfacing this error,
-                // retaining real provider usage without publishing incomplete candidate tools.
                 void iterator.return?.(undefined).catch(() => undefined);
               }
               const bounded = overflow === undefined;
@@ -607,10 +612,13 @@ export function streamOpenAICompletionsRequest(
                   beforeContentBlock: directEvents.beforeContentBlock,
                 }
               : { mode: "managed" as const }),
+            applyServiceTierPricing: resolveCompletionsPolicy({ baseUrl: client.baseURL })
+              ?.applyServiceTierPricing,
             signal: discardCandidate ? undefined : options?.signal,
             emitReasoning,
             strictReasoningTags: reasoningTagTextPolicy.isStrict(options),
             sawStreamDONE,
+            cacheWriteTtl: readCompletionsCacheWriteTtl(params, getCompat(model)),
           },
         );
         if (discardCandidate) {
@@ -634,6 +642,9 @@ export function streamOpenAICompletionsRequest(
       } catch (error) {
         directEvents?.finish(false);
         throw error;
+      }
+      if (options?.cachePrewarm && output.stopReason === "length") {
+        output.stopReason = "stop";
       }
       directEvents?.finish(output.stopReason === "toolUse");
       finalizeTransportStream({ stream, output, signal: options?.signal });

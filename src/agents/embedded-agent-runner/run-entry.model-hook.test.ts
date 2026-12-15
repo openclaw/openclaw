@@ -9,8 +9,13 @@ import {
 import { createEmptyPluginRegistry } from "../../plugins/registry-empty.js";
 import { resetPluginRuntimeStateForTest, setActivePluginRegistry } from "../../plugins/runtime.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
+import { prepareSystemAgentRunAdmission } from "../admitted-run-context.js";
 import { FailoverError } from "../failover-error.js";
 import { resetFallbackSkipCacheForTest } from "../fallback-skip-cache.test-support.js";
+import {
+  prepareCandidateModelProfile,
+  prepareProvisionalModelProfile,
+} from "../model-profile-selection.js";
 import { createModelFallbackConfig } from "../test-helpers/model-fallback-config-fixture.js";
 import { runEmbeddedAgentEntry } from "./run-entry.js";
 import { createDirectHarness, makeResult } from "./run-entry.test-support.js";
@@ -24,6 +29,54 @@ afterEach(() => {
   resetGlobalHookRunner();
   resetPluginRuntimeStateForTest();
   resetFallbackSkipCacheForTest();
+});
+
+it("stops a late routing result when the logical run closes before admission", async () => {
+  await withOpenClawTestState({ label: "hook-closed-preparation" }, async (state) => {
+    const cfg = createModelFallbackConfig("fixture/primary", ["fixture/backup"]);
+    setRuntimeConfigSnapshot(cfg);
+    const runId = "hook-closed-preparation";
+    const admission = prepareSystemAgentRunAdmission(cfg, runId, "main", "routing-test");
+    const entered = createDeferred();
+    const release = createDeferred();
+    const registry = createEmptyPluginRegistry();
+    registry.typedHooks.push({
+      pluginId: "local-routing",
+      hookName: "before_model_resolve",
+      source: "test",
+      handler: async () => {
+        entered.resolve();
+        await release.promise;
+        return { modelOverride: "late-model" };
+      },
+    });
+    setActivePluginRegistry(registry);
+    initializeGlobalHookRunner(registry);
+    const attempt = vi.fn(async (provider: string, model: string) =>
+      makeResult({ provider, model }),
+    );
+    const pending = runEmbeddedAgentEntry({
+      preparedRunAdmission: admission,
+      selection: { cfg, provider: "fixture", model: "primary", agentDir: state.agentDir() },
+      modelResolve: { prompt: "Synthetic canceled request" },
+      identity: { runId, agentId: "main", sessionId: runId },
+      harness: createDirectHarness(state.workspaceDir, "openclaw"),
+      behavior: { kind: "maintenance" },
+      sessionOverride: { kind: "preserve" },
+      runCandidate: attempt,
+    });
+    try {
+      await awaitGateBeforeSettlement(entered.promise, pending, "routing did not start");
+      admission.close();
+      release.resolve();
+      await expect(pending).rejects.toMatchObject({ name: "AgentHarnessPreflightError" });
+      expect(attempt).not.toHaveBeenCalled();
+    } finally {
+      release.resolve();
+      await Promise.allSettled([pending]);
+      admission.close();
+    }
+  });
 });
 
 it.each<[string, string[] | undefined, string[], boolean, boolean]>([
@@ -172,6 +225,70 @@ it.each([undefined, [] as string[]])(
         { model: "hook-selected", access: "daybreak_blue" },
       ]);
       expect(result.result.meta.agentMeta?.model).toBe("hook-selected");
+      expect(hook).toHaveBeenCalledOnce();
+    });
+  },
+);
+
+it.each([false, true])(
+  "validates the profile after a route hook (override=%s)",
+  async (override) => {
+    await withOpenClawTestState({ label: "hook-profile-selection" }, async (state) => {
+      const cfg = createModelFallbackConfig("anthropic/claude-opus-4-1", []);
+      cfg.agents = {
+        ...cfg.agents,
+        defaults: { ...cfg.agents?.defaults, modelProfile: "openclaw/openai-gpt-5" },
+      };
+      setRuntimeConfigSnapshot(cfg);
+      const selection = { provider: "anthropic", modelId: "claude-opus-4-1", runtime: "openclaw" };
+      expect(prepareProvisionalModelProfile({ ...selection, config: cfg })).toBeUndefined();
+      const registry = createEmptyPluginRegistry();
+      const hook = vi.fn(() =>
+        override ? { providerOverride: "openai", modelOverride: "gpt-5.4" } : {},
+      );
+      registry.typedHooks.push({
+        pluginId: "profile-routing",
+        hookName: "before_model_resolve",
+        source: "test",
+        handler: hook,
+      });
+      setActivePluginRegistry(registry);
+      initializeGlobalHookRunner(registry);
+      const result = runEmbeddedAgentEntry({
+        selection: {
+          cfg,
+          provider: selection.provider,
+          model: selection.modelId,
+          agentDir: state.agentDir(),
+        },
+        modelResolve: { prompt: "Synthetic profile routing" },
+        identity: {
+          runId: "hook-profile-selection",
+          agentId: "main",
+          sessionId: "hook-profile-selection",
+        },
+        harness: createDirectHarness(state.workspaceDir, "openclaw"),
+        behavior: { kind: "maintenance" },
+        sessionOverride: { kind: "preserve" },
+        runCandidate: async (provider, model, options) => {
+          const resolved = options.resolvedModelSelection ?? { provider, modelId: model };
+          const profile = prepareCandidateModelProfile({
+            config: cfg,
+            provider: resolved.provider,
+            modelId: resolved.modelId,
+            runtime: "openclaw",
+          });
+          expect(profile.modelProfile.resolved.profileId).toBe("openclaw/openai-gpt-5");
+          return makeResult({ provider: resolved.provider, model: resolved.modelId });
+        },
+      });
+      if (override) {
+        await expect(result).resolves.toMatchObject({
+          result: { meta: { agentMeta: { provider: "openai", model: "gpt-5.4" } } },
+        });
+      } else {
+        await expect(result).rejects.toThrow("Explicit profile does not apply");
+      }
       expect(hook).toHaveBeenCalledOnce();
     });
   },

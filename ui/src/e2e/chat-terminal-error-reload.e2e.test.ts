@@ -64,7 +64,7 @@ suite.define(() => {
         },
       });
       await page.goto(controlUiSessionUrl(suite.server.baseUrl, sessionKey));
-      const stop = page.getByRole("button", { name: "Stop generating" });
+      const stop = page.getByRole("button", { name: "Stop", exact: true });
       const failure = page.locator(".chat-run-failure");
       const draft = page.locator(".agent-chat__input textarea");
       await stop.waitFor();
@@ -99,7 +99,6 @@ suite.define(() => {
         ...(!suppressed ? { openclawRunError: { runId, summary } } : {}),
         __openclaw: { id: "failure", seq: reloadActive ? 2 : 3, runId },
       };
-      // History is display-projected; custom receipts have no session.message event.
       const settled = {
         sessionId: active.sessionId,
         sessionInfo: failed,

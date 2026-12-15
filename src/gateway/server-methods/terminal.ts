@@ -4,10 +4,6 @@ import {
   GATEWAY_CLIENT_CAPS,
   hasGatewayClientCap,
 } from "../../../packages/gateway-protocol/src/client-info.js";
-// Operator terminal gateway methods: open a PTY shell bound to the caller's
-// connection, then stream input/resize/close over the same WebSocket. All
-// methods require admin scope (enforced by the descriptor table); this module
-// re-checks that the feature is enabled and that isolation permits a host shell.
 import {
   ErrorCodes,
   errorShape,
@@ -26,6 +22,7 @@ import { NODE_TERMINAL_UPLOAD_COMMAND } from "../../infra/node-commands.js";
 import { mergeProcessEnv } from "../../infra/process-env.js";
 import type { TerminalUploadFile } from "../../infra/terminal-file-upload.js";
 import type { SessionCatalogTerminalPlan } from "../../plugins/session-catalog.js";
+import { parseAgentSessionKey } from "../../routing/session-key.js";
 import { applyPluginNodeInvokePolicy } from "../node-invoke-plugin-policy.js";
 import { resolveRequestedSessionAgentId } from "../session-request-agent.js";
 import { resolveStoredSessionKeyForAgentStore } from "../session-store-key.js";
@@ -111,7 +108,6 @@ async function stageNodeTerminalUpload(
   if (!validateTerminalUploadResult(payload)) {
     throw new Error("terminal node returned an invalid upload result");
   }
-  // Insertion policy belongs to the admitted catalog plan, not the node reply.
   return { path: payload.path, size: payload.size };
 }
 
@@ -124,7 +120,6 @@ function respondLaunchBlocked(
     respondTerminalUnavailable(respond, "terminal is disabled", hint);
     return;
   }
-  // Fail closed: a sandboxed agent must never receive a host shell.
   const message =
     block.kind === "unknown-agent"
       ? `unknown agent "${block.agentId}"`
@@ -134,8 +129,6 @@ function respondLaunchBlocked(
   invalid(respond, terminalFailureMessage(message, hint));
 }
 
-// A start RPC has no emulator dimensions yet. Match the Control UI's existing
-// fallback grid; terminal.resize replaces it once the new tab is mounted.
 export const CATALOG_TERMINAL_INITIAL_SIZE = { cols: 80, rows: 24 } as const;
 
 type TerminalSessionOpenRequest = {
@@ -145,14 +138,12 @@ type TerminalSessionOpenRequest = {
   rows: number;
   requiredCwd?: string;
   requireCliAgents?: boolean;
-  /** Gateway-parsed node selected by the caller before invoking the catalog provider. */
   catalogNodeId?: string;
   resolveCatalogPlan?: (agentId: string) => Promise<SessionCatalogTerminalPlan>;
   catalogFailureMessage?: string;
   failureHint?: string;
 };
 
-/** Canonical terminal admission and launch path shared by shell, resume, and start RPCs. */
 export async function openTerminalSession(
   opts: GatewayRequestHandlerOptions,
   request: TerminalSessionOpenRequest,
@@ -206,7 +197,6 @@ async function openTerminalSessionWithSource(
   }
   const localTerminalBlockReason = manager.gatewayLocalTerminalBlockReason;
   if (localTerminalBlockReason) {
-    // Catalog providers can run a local login shell while preparing a plan.
     if (!request.catalogNodeId || !request.resolveCatalogPlan) {
       unavailable(localTerminalBlockReason);
       return;
@@ -216,7 +206,20 @@ async function openTerminalSessionWithSource(
       return;
     }
   }
-  const launch = context.resolveTerminalLaunchPolicy(request.agentId);
+  const qualifiedSession = parseAgentSessionKey(request.sessionKey?.trim());
+  let launch = context.resolveTerminalLaunchPolicy(request.agentId);
+  if (request.sessionKey && (launch.ok || qualifiedSession)) {
+    const requestedOwner = resolveRequestedSessionAgentId(
+      context.getRuntimeConfig(),
+      request.sessionKey,
+      qualifiedSession || !launch.ok ? request.agentId : launch.plan.agentId,
+    );
+    if (!requestedOwner.ok) {
+      respond(false, undefined, requestedOwner.error);
+      return;
+    }
+    launch = context.resolveTerminalLaunchPolicy(requestedOwner.agentId);
+  }
   if (!launch.ok) {
     respondLaunchBlocked(respond, launch.block, request.failureHint);
     return;
@@ -302,7 +305,6 @@ async function openTerminalSessionWithSource(
         invalidPlan("catalog terminal plan has invalid params");
         return;
       }
-      // Pairing promotion mutates NodeSession in place; freeze its identity before policy awaits.
       nodeRelay = {
         plan: nodeCatalogPlan,
         params: nodeParams,
@@ -343,18 +345,9 @@ async function openTerminalSessionWithSource(
   let agentOwner: AgentTerminalOwner | undefined;
   if (request.sessionKey) {
     const runtimeConfig = context.getRuntimeConfig();
-    const requestedOwner = resolveRequestedSessionAgentId(
-      runtimeConfig,
-      request.sessionKey,
-      launch.plan.agentId,
-    );
-    if (!requestedOwner.ok) {
-      respond(false, undefined, requestedOwner.error);
-      return;
-    }
     const agentSessionKey = resolveStoredSessionKeyForAgentStore({
       cfg: runtimeConfig,
-      agentId: requestedOwner.agentId,
+      agentId: launch.plan.agentId,
       sessionKey: request.sessionKey,
     });
     source?.assertCurrent();
@@ -363,7 +356,7 @@ async function openTerminalSessionWithSource(
       (await loadGatewaySessionEntryReadOnlyInWorker({
         cfg: runtimeConfig,
         key: agentSessionKey,
-        agentId: requestedOwner.agentId,
+        agentId: launch.plan.agentId,
       }));
     const agentSessionId = entry?.sessionId?.trim();
     if (!agentSessionId) {
@@ -379,7 +372,7 @@ async function openTerminalSessionWithSource(
       kind: "agent",
       agentSessionKey,
       agentSessionId,
-      agentId: requestedOwner.agentId,
+      agentId: launch.plan.agentId,
     };
   }
   if (context.isConnectionActive?.(connId) === false) {
@@ -396,13 +389,7 @@ async function openTerminalSessionWithSource(
     );
     return;
   }
-  if (!context.isTerminalEnabled()) {
-    unavailable("terminal is disabled");
-    return;
-  }
-  const refreshedLaunch = context.resolveTerminalLaunchPolicy(
-    agentOwner?.agentId ?? request.agentId,
-  );
+  const refreshedLaunch = context.resolveTerminalLaunchPolicy(launch.plan.agentId);
   if (!refreshedLaunch.ok) {
     respondLaunchBlocked(respond, refreshedLaunch.block, request.failureHint);
     return;
@@ -414,7 +401,6 @@ async function openTerminalSessionWithSource(
       unavailable(access.message);
       return;
     }
-    // Policy awaits cannot authorize a replacement connection or pairing.
     if (
       access.node.connId !== relay.connId ||
       access.node.pairingGeneration !== relay.pairingGeneration
@@ -428,13 +414,10 @@ async function openTerminalSessionWithSource(
         nodeId: relay.plan.nodeId,
         expectedConnId: access.node.connId,
         expectedPairingGeneration: access.node.pairingGeneration,
-        // Pairing resolution can yield after admission. Fence the live authority
-        // at the registry's final transport handoff, not after a CLI has started.
         isDispatchAuthorized: () => {
           source?.assertCurrent();
           return (
             context.isConnectionActive?.(connId) !== false &&
-            context.isTerminalEnabled() &&
             (!request.requireCliAgents ||
               context.getRuntimeConfig().gateway?.cliAgents?.enabled !== false) &&
             context.resolveTerminalLaunchPolicy(refreshedLaunch.plan.agentId).ok &&
@@ -457,8 +440,6 @@ async function openTerminalSessionWithSource(
       ? mergeProcessEnv([
           buildTerminalEnv(process.env),
           catalogPlan.env,
-          // Preserve the PATH that found a login-shell CLI so env-based shebangs
-          // can resolve their interpreter inside the spawned terminal process.
           catalogPlan.pathEnv ? { PATH: catalogPlan.pathEnv } : undefined,
         ])
       : buildTerminalEnv(process.env);
@@ -488,8 +469,6 @@ async function openTerminalSessionWithSource(
     }, deadline);
   } catch (error) {
     if (error instanceof TerminalOpenDeadlineError) {
-      // The backend can register immediately before deadline arbitration.
-      // Close a late success by id so timeout never leaves an unreachable PTY.
       if (openingTerminal) {
         void openingTerminal.then(
           (lateOutcome) => {
@@ -521,8 +500,6 @@ async function openTerminalSessionWithSource(
     throw error;
   }
   if (context.isConnectionActive?.(connId) === false) {
-    // A browser deadline can close the socket while PTY creation is still
-    // finishing. Release the raced session instead of leaving an orphan.
     closeOpenedSession(outcome.sessionId);
     unavailable("terminal connection closed");
     return;
@@ -555,7 +532,6 @@ function terminalSessionHandler<T extends { sessionId: string }>(
     if (!connId) {
       return;
     }
-    // Runtime policy flips before its restart; stop input and resize immediately.
     if (method !== "terminal.close" && !context.isTerminalEnabled()) {
       context.terminalSessions?.close(connId, params.sessionId);
       respond(true, { ok: false });
@@ -634,8 +610,6 @@ export const terminalHandlers: GatewayRequestHandlers = {
     if (!connId) {
       return;
     }
-    // Same defense-in-depth as input/resize: the disable restart may still be
-    // in flight, so refuse handing a live PTY stream to a new connection.
     if (!context.terminalSessions || !context.isTerminalEnabled()) {
       respondTerminalUnavailable(respond, "terminal is not available");
       return;
@@ -652,7 +626,6 @@ export const terminalHandlers: GatewayRequestHandlers = {
       opts.client?.connect?.caps,
       GATEWAY_CLIENT_CAPS.TERMINAL_OFFSET_SEQ,
     );
-    // Older protocol-4 clients validate closed reply shapes from before this metadata existed.
     const supportsMetadata = hasGatewayClientCap(
       opts.client?.connect?.caps,
       GATEWAY_CLIENT_CAPS.TERMINAL_SESSION_METADATA,
@@ -677,8 +650,6 @@ export const terminalHandlers: GatewayRequestHandlers = {
     if (!connId) {
       return;
     }
-    // An empty list (not an error) when the surface is off/unwired keeps the
-    // reconnect flow simple: clients just fall back to opening fresh sessions.
     const supportsMetadata = hasGatewayClientCap(
       opts.client?.connect?.caps,
       GATEWAY_CLIENT_CAPS.TERMINAL_SESSION_METADATA,
@@ -691,7 +662,6 @@ export const terminalHandlers: GatewayRequestHandlers = {
             shell: session.shell,
             title: supportsMetadata ? session.title : undefined,
             cwd: session.cwd,
-            // Mirrors terminal.open: only unconfined host shells exist today.
             confined: false,
             attached: session.attached,
             owner: session.owner,

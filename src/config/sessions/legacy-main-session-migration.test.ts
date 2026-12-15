@@ -28,7 +28,7 @@ import {
 import { loadSessionEntry, replaceSessionEntry } from "./session-accessor.js";
 import * as retirement from "./session-retirement-read.js";
 import type { SessionRetirementReadOperation } from "./session-retirement-read.types.js";
-import { runSessionStartupMigration } from "./startup-migration.js";
+import { runSessionStartupMigration } from "./startup-migration-runtime.js";
 import * as sessionTargets from "./targets.js";
 
 const { tempDirs, createFixture } = setupLegacyMainSessionMigrationTests();
@@ -297,7 +297,6 @@ it.each(["doctor-fix", "detect"] as const)(
         ]);
         return;
       }
-      // Doctor and worker comparison share the same streaming generation reader.
       expect(transcriptReads.length).toBeGreaterThan(0);
       expect(new Set(transcriptReads.flatMap((read) => read.parameters))).toEqual(
         new Set(["agent:main:two", "agent:ops:two"]),
@@ -395,7 +394,6 @@ it("reports legacy session repairs without rewriting stored claims at startup", 
     expect(log.warn).toHaveBeenCalledWith(expect.stringContaining("openclaw doctor --fix"));
     expect(captureReader).toHaveBeenCalled();
 
-    // Deferred preparation owns one agent; the boot pass already reported legacy history.
     captureReader.mockClear();
     handoffDatabase.mockClear();
     await runSessionStartupMigration({

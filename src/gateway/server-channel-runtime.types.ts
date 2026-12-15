@@ -1,6 +1,7 @@
 import type { ChannelGatewayContextV2 } from "../channels/plugins/types.adapters.js";
 import type { AnyChannelPlugin as ChannelPlugin } from "../channels/plugins/types.plugin.js";
 import type { ChannelId, ChannelAccountSnapshot } from "../channels/plugins/types.public.js";
+import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { PluginRuntimeCapabilityLease } from "../plugins/capability-lease.js";
 import type { PluginServiceSchedulerV1 } from "../plugins/service-scheduler.types.js";
 
@@ -22,7 +23,6 @@ export type ChannelAccountStopOutcome =
 export type StopChannelOptions = {
   manual?: boolean;
   routeHandoff?: boolean;
-  /** Report unfinished cleanup to the caller after the bounded stop attempt. */
   strict?: boolean;
 };
 
@@ -35,18 +35,21 @@ export type ChannelAccountStopState = (
 
 export type ChannelRuntimeSnapshotOptions = {
   channelId?: ChannelId;
-  /** Controls read recorded state without invoking fallible diagnostic inspectors. */
   inspectAccounts?: boolean;
+  onAccountInventory?: (
+    plugin: ChannelPlugin,
+    cfg: OpenClawConfig,
+    accountIds: ReadonlySet<string>,
+    defaultAccountId: string,
+  ) => void;
 };
 
 export type ChannelRuntimeSnapshot = {
-  /** Host admission is paused; status must use captured facts without invoking plugin callbacks. */
   reloadingChannels?: ReadonlyMap<ChannelId, string | undefined>;
   channels: Partial<Record<ChannelId, ChannelAccountSnapshot>>;
   channelAccounts: Partial<Record<ChannelId, Record<string, ChannelAccountSnapshot>>>;
 };
 
-/** The lifecycle owner's decision for one requested account start, separate from connectivity. */
 export type ChannelAccountStartOutcome =
   | { status: "handed-off" }
   | { status: "retry"; reason: "stop-in-flight" | "task-owned" }
@@ -64,7 +67,6 @@ export type ChannelAccountStartOutcome =
     };
 
 export type StartChannelOptions = {
-  /** Lifecycle trigger, recorded once when an account is handed to its plugin. */
   reason?:
     | "startup"
     | "autostart-recovery"
@@ -77,9 +79,7 @@ export type StartChannelOptions = {
     | "host-thaw";
   preserveRestartAttempts?: boolean;
   preserveManualStop?: boolean;
-  /** Reload leaves snapshot-cold accounts stopped without bypassing credential-file reinspection. */
   skipUnavailableAccounts?: boolean;
-  deferAccountStartUntil?: Promise<void>;
   manual?: boolean;
 };
 
@@ -94,7 +94,9 @@ export type ChannelAccountLifecycle = {
     channel: ChannelId,
     accountId: string,
     reason: StartChannelOptions["reason"],
+    options?: { resetRestartAttempts?: boolean },
   ) => ((shouldContinue: () => boolean) => Promise<boolean>) | undefined;
+  resetRestartAttempts: (channelId: ChannelId, accountId: string) => void;
   isManuallyStopped: (channelId: ChannelId, accountId: string) => boolean;
   isAccountListed: (channelId: ChannelId, accountId: string) => boolean;
 };

@@ -1,8 +1,6 @@
 import type { ControlUiMockGateway } from "./control-ui-e2e-contract.ts";
 import type { createControlUiSessionFixtures } from "./control-ui-session-fixtures.ts";
 
-// Serialized into the page alongside the session fixture owner. Keep runtime
-// dependencies explicit: imported types disappear before toString() injection.
 export function createControlUiMockResponses(
   input: {
     methodResponses: Record<string, unknown>;
@@ -26,6 +24,9 @@ export function createControlUiMockResponses(
   };
   const methodResponseSequenceIndexes = new Map<string, number>();
   const sessions = input.sessions;
+  const sessionListReplies: { child: boolean; rows: number }[] = [];
+  let sessionListRepliesTruncated = false;
+  let unavailableSessionListReplies = 0;
 
   const startupPendingResponses = new Map(
     [
@@ -100,14 +101,19 @@ export function createControlUiMockResponses(
     if (Object.is(actual, expected)) {
       return true;
     }
-    if ((actual && typeof actual === "object") || (expected && typeof expected === "object")) {
-      try {
-        return JSON.stringify(actual) === JSON.stringify(expected);
-      } catch {
-        return false;
-      }
+    if (Array.isArray(expected)) {
+      return (
+        Array.isArray(actual) &&
+        actual.length === expected.length &&
+        expected.every((value, index) => valuesEqual(actual[index], value))
+      );
     }
-    return false;
+    return (
+      isRecord(expected) &&
+      isRecord(actual) &&
+      Object.keys(actual).length === Object.keys(expected).length &&
+      paramsMatch(actual, expected)
+    );
   }
 
   function paramsMatch(params: unknown, match: Record<string, unknown> | undefined): boolean {
@@ -160,7 +166,6 @@ export function createControlUiMockResponses(
       if (advanceSequence) {
         methodResponseSequenceIndexes.set(method, index + 1);
       }
-      // Keep the final response stable so harmless UI retries remain deterministic.
       return { found: true, value: sequence[Math.min(index, sequence.length - 1)] };
     }
     const cases = responseCases(configured);
@@ -206,7 +211,6 @@ export function createControlUiMockResponses(
     };
   }
 
-  /** Static transcript overrides also serve the startup read inside a subscription. */
   function historyTranscript(): Record<string, unknown> {
     const configured = input.methodResponses["chat.history"];
     if (!isRecord(configured) || responseCases(configured) || responseSequence(configured)) {
@@ -233,8 +237,6 @@ export function createControlUiMockResponses(
     response: Record<string, unknown>,
   ) {
     const scope = isRecord(params.scope) ? params.scope : {};
-    // Explicit search snapshots model matches outside a bounded roster. Otherwise
-    // reuse the fixture's list-case selection without issuing a browser list RPC.
     const configuredList = Array.isArray(response.sessions)
       ? { sessions: response.sessions }
       : configuredResponse("sessions.list", scope, false).value;
@@ -290,8 +292,6 @@ export function createControlUiMockResponses(
         rows.set(key, { ...row, key });
       }
     }
-    // Fixture hits are already query-ranked; membership must precede LIMIT so
-    // excluded high-ranking hits cannot crowd a visible session out of the page.
     const hits = Array.isArray(response.results)
       ? response.results.filter(
           (hit): hit is Record<string, unknown> & { sessionKey: string } =>
@@ -310,6 +310,55 @@ export function createControlUiMockResponses(
   }
 
   return {
+    get sessionListResponseFacts() {
+      return {
+        replies: sessionListReplies.map((reply) => ({ ...reply })),
+        truncated: sessionListRepliesTruncated,
+        unavailableReplies: unavailableSessionListReplies,
+      };
+    },
+    deliver(
+      request: { id: string; method: string; params: unknown },
+      payload: unknown,
+      client: {
+        readyState: number;
+        deliver: (frame: unknown) => void;
+        sessionMessageSubscriptions: {
+          recordRequest: (method: string, params: unknown, result?: unknown) => void;
+        };
+      },
+      openState: number,
+    ) {
+      const mockError =
+        isRecord(payload) && isRecord(payload["__mockError"]) ? payload["__mockError"] : null;
+      if (!mockError) {
+        client.sessionMessageSubscriptions.recordRequest(request.method, request.params, payload);
+      }
+      const wasOpen = client.readyState === openState;
+      client.deliver(
+        mockError
+          ? { id: request.id, ok: false, error: mockError, type: "res" }
+          : { id: request.id, ok: true, payload, type: "res" },
+      );
+      if (wasOpen && !mockError && request.method === "sessions.list") {
+        if (isRecord(payload) && Array.isArray(payload.sessions)) {
+          sessionListReplies.push({
+            child:
+              isRecord(request.params) &&
+              typeof request.params.spawnedBy === "string" &&
+              request.params.spawnedBy.trim().length > 0,
+            rows: payload.sessions.length,
+          });
+          if (sessionListReplies.length > 8) {
+            sessionListReplies.shift();
+            sessionListRepliesTruncated = true;
+          }
+        } else {
+          unavailableSessionListReplies++;
+        }
+      }
+      return mockError;
+    },
     select: configuredResponse,
     startupPending,
     applyAgentModel,

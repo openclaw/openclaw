@@ -1,9 +1,3 @@
-// Diagnostic dispatcher owner benchmark (not whole-Gateway latency).
-// node --import ./scripts/tsx.mjs scripts/perf/diagnostic-frozen-trace-measure.ts
-//   --workload tool|rpc --consumers core|all|none --mode timing|allocation|counts --iterations 5000
-// RPCs copy their captured trace for each of four phases; tools reuse one trace
-// across start/terminal events. Core models run-activity + audit subscriptions;
-// all adds an exporter-shaped subscriber. Payloads are synthetic and bounded.
 import assert from "node:assert/strict";
 import { Session, type HeapProfiler } from "node:inspector/promises";
 import { loadavg } from "node:os";
@@ -16,6 +10,7 @@ import {
   type DiagnosticEventInput,
 } from "../../src/infra/diagnostic-events.js";
 import { freezeDiagnosticTraceContext } from "../../src/infra/diagnostic-trace-context.js";
+import { startCollectedHeapSampling } from "../lib/heap-sampling.ts";
 import { parseStrictIntegerOption } from "../lib/strict-integer-option.js";
 
 const { values } = parseArgs({
@@ -115,12 +110,7 @@ if (values.mode === "counts") {
 }
 const inspector = new Session();
 if (values.mode === "allocation") {
-  inspector.connect();
-  await inspector.post("HeapProfiler.startSampling", {
-    samplingInterval: 1024,
-    includeObjectsCollectedByMajorGC: true,
-    includeObjectsCollectedByMinorGC: true,
-  });
+  await startCollectedHeapSampling(inspector, 1024);
 }
 const hostLoad = loadavg();
 const cpuStart = process.cpuUsage();

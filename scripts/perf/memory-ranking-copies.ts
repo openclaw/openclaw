@@ -1,16 +1,3 @@
-/**
- * Owner benchmark for redundant ranking copies; no Gateway or live state.
- * node --import ./scripts/tsx.mjs scripts/perf/memory-ranking-copies.ts \
- *   --owner hybrid --mode cpu --iterations 2000
- * Use --owner knowledge for a 1,000-record vault, and --module <absolute .ts path>
- * for a frozen baseline owner with its relative imports intact. Run baseline and
- * candidate alternately in fresh processes. Repeat with --mode allocation; its
- * collected-object sampling distorts timing, so only cpu-mode timings are evidence.
- * Hybrid has 256 distinct candidates, overlapping vector/keyword hits, all exact
- * tiers, and disabled MMR/decay. Knowledge has pages, aliases, tied hubs, filed and
- * unfiled claims, and relationships. Fixtures are prepared before warmup.
- * Accept identical checksums and input bytes with lower CPU or allocation per op.
- */
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { Session } from "node:inspector/promises";
@@ -22,6 +9,7 @@ import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 import type { LoadedRecord } from "../../extensions/knowledge/src/model.js";
 import type { mergeHybridResults } from "../../extensions/memory-core/src/memory/hybrid.js";
+import { startCollectedHeapSampling } from "../lib/heap-sampling.ts";
 import { parseStrictIntegerOption } from "../lib/strict-integer-option.ts";
 
 const { values } = parseArgs({
@@ -149,12 +137,7 @@ await nextTurn();
 
 const profiler = values.mode === "allocation" ? new Session() : undefined;
 if (profiler) {
-  profiler.connect();
-  await profiler.post("HeapProfiler.startSampling", {
-    samplingInterval: 4096,
-    includeObjectsCollectedByMajorGC: true,
-    includeObjectsCollectedByMinorGC: true,
-  });
+  await startCollectedHeapSampling(profiler, 4096);
 }
 const gcEntries: PerformanceEntry[] = [];
 const observer = new PerformanceObserver((list) => gcEntries.push(...list.getEntries()));

@@ -22,13 +22,13 @@ export type SessionSubscribePhase =
   | "response"
   | "cleanup";
 
-/** The router owns the lifetime so preparation waits are included before handler entry. */
 export function startSlowRequestDiagnostics<Phase extends string>(
   log: Pick<SubsystemLogger, "warn" | "isEnabled">,
   message: string,
   operation: string,
   initialPhase: Phase,
   details?: () => Record<string, unknown>,
+  observedSpans: readonly string[] = [],
 ) {
   if (!stages.hasSubscribers && (!areDiagnosticsEnabledForProcess() || !log.isEnabled("warn"))) {
     return undefined;
@@ -37,6 +37,8 @@ export function startSlowRequestDiagnostics<Phase extends string>(
   const startedAt = checkpoint;
   const timing = createStageTimingTracker(() => checkpoint);
   const trace = getActiveDiagnosticTraceContext();
+  const spans = new Map<string, number>();
+  let finished = false;
   let phase = initialPhase;
   const mark = (next: Phase) => {
     checkpoint = performance.now();
@@ -45,8 +47,20 @@ export function startSlowRequestDiagnostics<Phase extends string>(
   };
   return {
     mark,
+    observeSpan: (name: string) => {
+      if (finished || !observedSpans.includes(name)) {
+        return undefined;
+      }
+      const started = performance.now();
+      return () => {
+        if (!finished) {
+          spans.set(name, (spans.get(name) ?? 0) + performance.now() - started);
+        }
+      };
+    },
     [Symbol.dispose]() {
       mark(phase);
+      finished = true;
       const elapsedMs = checkpoint - startedAt;
       const warn =
         elapsedMs >= SLOW_GATEWAY_REQUEST_MS &&
@@ -60,7 +74,9 @@ export function startSlowRequestDiagnostics<Phase extends string>(
         for (const stage of timing.snapshot().stages) {
           phaseDurationsMs[stage.name] = (phaseDurationsMs[stage.name] ?? 0) + stage.durationMs;
         }
-        // Numeric stages remain observable below the slow-log threshold, without request data.
+        for (const [name, duration] of spans) {
+          phaseDurationsMs[`detail.${name}`] = Math.round(duration);
+        }
         stages.publish({ operation, elapsedMs, phaseDurationsMs });
         if (!warn) {
           return;
@@ -73,9 +89,7 @@ export function startSlowRequestDiagnostics<Phase extends string>(
             ...details?.(),
           }),
         );
-      } catch {
-        // Diagnostic sinks cannot replace the response or original error.
-      }
+      } catch {}
     },
   };
 }

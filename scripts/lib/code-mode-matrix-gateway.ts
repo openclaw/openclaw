@@ -43,6 +43,7 @@ import {
 } from "./code-mode-matrix-provider.ts";
 import {
   readMatrixSessionLedger,
+  readMatrixModelAccounting,
   captureMatrixLedgerBoundary,
   selectMatrixLedgerRows,
   collectMatrixUsage,
@@ -139,7 +140,6 @@ export function evaluateGatewayMatrixActivation(params: {
   const observedActivation = params.diagnostics.filter((entry) =>
     requiredActivationRuns.includes(entry.runId),
   );
-  // Isolated no-tool finalization is outside the surface being compared.
   const qualifyingActivation = observedActivation.filter(
     (entry) => entry.toolsEnabled && !entry.toolsDisabled && !entry.rawRun,
   );
@@ -192,6 +192,7 @@ export type GatewayMatrixWorkload = ReturnType<typeof createGatewayMatrixWorkloa
 
 export type GatewayMatrixEvidence = GatewayMatrixWorkload & {
   behavior: Record<string, boolean>;
+  modelAccounting: Awaited<ReturnType<typeof readMatrixModelAccounting>>;
   taskElapsedMs?: number;
   taskResponseAt?: number;
   startupMs: number;
@@ -218,6 +219,7 @@ export type GatewayMatrixEvidence = GatewayMatrixWorkload & {
     taskReceipts: string;
     interviewReceipts: string;
     log: string;
+    modelTimeline: string;
     deliveredFiles?: string;
   };
 };
@@ -243,7 +245,6 @@ function matrixFixture(
 
 type BehaviorChecks = Record<string, boolean> & { answer: boolean; actualCodeMode: boolean };
 
-/** Workload identity exists before launch, including when a cell cannot start. */
 export function createGatewayMatrixWorkload(
   task: GatewayMatrixTask,
   repetition: number,
@@ -340,7 +341,6 @@ function addObservedNumber(total: number | undefined, value: unknown): number | 
   return total !== undefined && number !== undefined ? total + number : undefined;
 }
 
-/** Only actual assistant calls and persisted terminal activity count as execution. */
 export function collectGatewayMatrixTrace(events: readonly unknown[]) {
   const calls: ToolCall[] = [];
   const outcomes: ToolOutcome[] = [];
@@ -422,8 +422,6 @@ export function collectGatewayMatrixTrace(events: readonly unknown[]) {
       });
     }
   }
-  // Deferred Tool Search and Code Mode already persist the underlying activity.
-  // Only ordinary direct calls need projection from their matching tool result.
   for (const outcome of outcomes) {
     const call = calls.find(
       (item) => item.id === outcome.id && item.sessionKey === outcome.sessionKey,
@@ -559,7 +557,6 @@ function isDirectApiRead(call: ToolCall, method: "list" | "read", argument: stri
 }
 
 function normalizeCaughtError(message: string): string {
-  // Host activity retains the catalog ID; the guest bridge exposes the callable name.
   return message
     .replace(/\r\n/gu, "\n")
     .trim()
@@ -940,8 +937,6 @@ export function evaluateGatewayMatrixTask(params: {
         failedWait !== undefined &&
         failedWait.eventIndex > wrongWait.eventIndex &&
         (failedWait.isError || failedWait.details.status === "failed");
-      // A later assistant call proves the failed result reached a new model turn;
-      // activity completion alone could also come from a premature/same-turn poll.
       const processCalls = trace.activities
         .filter((item) => item.name === "process")
         .map((item) => ({
@@ -1113,7 +1108,6 @@ export function evaluateGatewayMatrixTask(params: {
   return checks;
 }
 
-/** Claims support the interview; an attempted expired read also needs observed runtime evidence. */
 export function evaluateGatewayMatrixInterview(
   task: GatewayMatrixContractTask,
   taskTrace: GatewayMatrixTrace,
@@ -1201,9 +1195,7 @@ async function waitReady(child: ManagedRun, port: number, signal?: AbortSignal):
       if (response.ok) {
         return;
       }
-    } catch {
-      /* Readiness is the observed startup condition. */
-    }
+    } catch {}
     await delay(250);
   }
   throw new Error("Owned benchmark Gateway did not become ready within 90 seconds");
@@ -1363,7 +1355,6 @@ async function captureDeliveredFiles(params: {
   return evidence;
 }
 
-/** Run a neutral workload or an explicit contract probe in a disposable Gateway. */
 export async function runGatewayMatrixCell(
   params: RunCellParams & { cell: RunCellParams["cell"] & { task: GatewayMatrixTask } },
 ): Promise<CodeModeMatrixCellResult> {
@@ -1512,6 +1503,7 @@ export async function runGatewayMatrixCell(
   };
   let failure: unknown;
   let cleanupCertain: boolean;
+  let gatewayExitedCleanly = false;
   let task: ResponseResult = { final: "" };
   let interview: ResponseResult = { final: "" };
   let taskEvents: unknown[] = [];
@@ -1573,7 +1565,11 @@ export async function runGatewayMatrixCell(
         "--allow-unconfigured",
       ],
       cwd: workspace,
-      env,
+      env: {
+        ...env,
+        OPENCLAW_DIAGNOSTICS: "timeline",
+        OPENCLAW_DIAGNOSTICS_TIMELINE_PATH: path.join(artifactDir, "model-timeline.jsonl"),
+      },
       exactEnv: true,
       stdinMode: "pipe-closed",
       timeoutMs: (params.timeoutSeconds * (performance ? 1 : 2) + 120) * 1_000,
@@ -1652,7 +1648,14 @@ export async function runGatewayMatrixCell(
     }
     child?.cancel("manual-cancel");
     cleanupCertain = true;
-    for (const settle of [() => child?.wait(), cleanup, () => supervisor.shutdown()]) {
+    for (const settle of [
+      async () => {
+        const result = await child?.wait();
+        gatewayExitedCleanly = result?.exitCode === 0 && result.exitSignal === null;
+      },
+      cleanup,
+      () => supervisor.shutdown(),
+    ]) {
       try {
         await settle();
       } catch (error) {
@@ -1709,6 +1712,17 @@ export async function runGatewayMatrixCell(
     await fs.writeFile(path.join(artifactDir, "gateway.log"), redact(log), { mode: 0o600 });
   }
   const trace = collectGatewayMatrixTrace(taskEvents);
+  const modelAccounting = await readMatrixModelAccounting({
+    file: path.join(artifactDir, "model-timeline.jsonl"),
+    joined: cleanupCertain && gatewayExitedCleanly,
+    foregroundRunIds: [
+      task.id,
+      interview.id,
+      ...(ledger?.runs
+        .filter((run) => run.requesterSessionKey === rootSessionKey)
+        .map((run) => run.runId) ?? []),
+    ].filter((id): id is string => Boolean(id)),
+  });
   const interviewTrace = collectGatewayMatrixTrace(interviewEvents);
   const accounting = ledger
     ? collectMatrixUsage({
@@ -1860,6 +1874,7 @@ export async function runGatewayMatrixCell(
     failure instanceof Error &&
     (failure.name === "TimeoutError" || /timed out|deadline|timeout/iu.test(failure.message));
   const gateway: GatewayMatrixEvidence = {
+    modelAccounting,
     ...createGatewayMatrixWorkload(
       params.cell.task,
       params.cell.repetition,
@@ -1900,6 +1915,7 @@ export async function runGatewayMatrixCell(
       taskReceipts: artifactPath("task-receipts.json"),
       interviewReceipts: artifactPath("interview-receipts.json"),
       log: artifactPath("gateway.log"),
+      modelTimeline: artifactPath("model-timeline.jsonl"),
       ...(deliveredFiles ? { deliveredFiles: artifactPath("delivered-files.json") } : {}),
     },
   };

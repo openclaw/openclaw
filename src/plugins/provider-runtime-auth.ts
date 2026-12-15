@@ -19,6 +19,16 @@ type ProviderAuthRuntimeLookup = Pick<
   "provider" | "config" | "workspaceDir" | "env"
 >;
 
+export const formatProviderAuthProfileApiKeyWithPlugin = (
+  params: ProviderAuthRuntimeLookup & {
+    context: Parameters<NonNullable<ProviderPlugin["formatApiKey"]>>[0];
+  },
+) => {
+  const plugin = resolveProviderRuntimePlugin(params);
+  const hook = plugin?.formatApiKey;
+  return hook?.call(plugin, params.context);
+};
+
 export class UnsupportedProviderRuntimeAuthCapabilityError extends Error {
   constructor() {
     super("Provider credential exchange requires a full chat model; use prepareRuntimeAuthV2.");
@@ -42,16 +52,11 @@ export async function prepareProviderRuntimeAuth(
     return undefined;
   }
   const context = params.context;
-  // A legacy exchange may require costs or context limits. Never skip it or
-  // manufacture those fields when a capability provides only transport identity.
   if (!prepareRuntimeAuthV2 && "capability" in context) {
     throw new UnsupportedProviderRuntimeAuthCapabilityError();
   }
-  // The lazy runtime import may outlive the caller's authority to exchange credentials.
   params.assertCurrent?.();
   assertProviderAuthAuthority(params.context.model);
-  // Secret material crosses into provider code only when that provider owns an
-  // auth hook. Callers can safely pass sentinels without probing plugin state.
   const preparedInput = unwrapSecretSentinelsForProviderEgress(
     params.context.apiKey,
     "provider runtime auth exchange",
@@ -121,8 +126,9 @@ export async function resolveProviderOAuthCredentialWithPlugin(
   return { status: "available" as const, credential, apiKey };
 }
 
-/** Resolve whether the current provider plugin generation owns OAuth refresh. */
-export function resolveProviderOAuthRefreshCapabilityWithPlugin(params: ProviderAuthRuntimeLookup) {
+export function resolveProviderOAuthRefreshCapabilityWithPlugin(
+  params: ProviderAuthRuntimeLookup & { profile?: Pick<OAuthCredential, "tokenEndpoint"> },
+) {
   const ownership = resolveProviderRefOwnership(params);
   const plugin = resolveProviderRuntimePlugin(params);
   if (!plugin) {
@@ -130,9 +136,13 @@ export function resolveProviderOAuthRefreshCapabilityWithPlugin(params: Provider
       status: ownership.status === "unowned" ? "unowned" : "configured-unavailable",
     } as const;
   }
-  return plugin.refreshOAuth
-    ? ({ status: "available" } as const)
-    : ({ status: "unhandled" } as const);
+  if (!plugin.refreshOAuth) {
+    return { status: "unhandled" } as const;
+  }
+  return params.profile &&
+    plugin.isOAuthRefreshConfigured?.(params.profile, params.config) === false
+    ? ({ status: "profile-ineligible" } as const)
+    : ({ status: "available" } as const);
 }
 
 export async function refreshProviderOAuthCredentialWithPlugin(

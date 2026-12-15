@@ -10,6 +10,7 @@ import type {
 } from "./server-reload-contracts.js";
 import {
   createDefaultGatewayReloadState,
+  createHotReloadHandlerTestParams,
   createTestCronState,
   makePluginReloadResult,
 } from "./server-reload-handlers.config.test-support.js";
@@ -28,7 +29,6 @@ vi.mock("../agents/prepared-model-runtime.js", async (importOriginal) => ({
 }));
 
 beforeEach(() => {
-  // Each case needs a cold import to suspend the first requested cron rebuild.
   vi.resetModules();
   buildGatewayCronService.mockReset();
   vi.doMock("./server-cron.js", () => ({ buildGatewayCronService }));
@@ -66,30 +66,13 @@ async function createFixture() {
     state = value;
   });
   const requestRecoveryRestart = vi.fn(() => ({ status: "emitted" as const }));
-  const params: GatewayReloadHandlerParams = {
+  const params = createHotReloadHandlerTestParams({
     scheduler: createTestGatewayScheduler(),
     deps: {} as GatewayReloadHandlerParams["deps"],
-    broadcast: vi.fn(),
     getState: () => state,
     setState,
-    getPluginRegistry: vi.fn(),
-    startChannel: vi.fn(async () => new Map()),
-    stopChannel: vi.fn(async () => {}),
-    releaseChannelRouteHandoffs: vi.fn(),
-    pruneInactiveChannelAccountState: vi.fn(),
-    reloadPlugins: vi.fn<GatewayReloadHandlerParams["reloadPlugins"]>(async () =>
-      makePluginReloadResult(),
-    ),
-    logHooks: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
-    logChannels: { info: vi.fn(), error: vi.fn() },
-    logCron: { error: vi.fn() },
-    logReload: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
-    cronReconciliation: {
-      arm: vi.fn(() => ({ complete: vi.fn(async () => {}) })),
-      invalidate: vi.fn(),
-    },
     requestRecoveryRestart,
-  };
+  });
   const handlers = createGatewayReloadHandlers(params);
   const nextConfig: OpenClawConfig = { cron: { enabled: true } };
   const plan = buildGatewayReloadPlan(["cron.enabled"]);
@@ -137,7 +120,6 @@ describe("cron reload loading", { concurrent: false }, () => {
     expect(fixture.previousCron.stop).toHaveBeenCalledOnce();
   });
 
-  // Each await rechecks the same ownership guard; cover every cause and await point.
   it.each([
     { phase: "load", action: "stop", plugins: false },
     { phase: "handoff", action: "replace", plugins: false },
@@ -207,7 +189,6 @@ describe("cron reload loading", { concurrent: false }, () => {
           replacement?.stopRestartRetries();
         },
       };
-      // Observe the owning await, not a timer or an assumed import microtask count.
       expect(
         await Promise.race([entered.promise.then(() => "entered"), settled.then(() => "settled")]),
       ).toBe("entered");
@@ -240,7 +221,6 @@ describe("cron reload loading", { concurrent: false }, () => {
     vi.doMock("./server-cron.js", () => {
       throw failure;
     });
-    // Vitest wraps mock factory failures and preserves the original error as cause.
     await expect(
       fixture.handlers.applyHotReload(fixture.plan, fixture.nextConfig),
     ).rejects.toSatisfy((error: unknown) => error instanceof Error && error.cause === failure);

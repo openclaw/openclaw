@@ -1,4 +1,3 @@
-// Github Copilot tests cover replay policy transport dispatch.
 import { expectDefined } from "@openclaw/normalization-core";
 import type { ProviderReplayPolicyContext } from "openclaw/plugin-sdk/plugin-entry";
 import { describe, expect, it } from "vitest";
@@ -13,7 +12,6 @@ describe("buildGithubCopilotReplayPolicy", () => {
   it("leaves transcript tool ids to the Copilot stream wrapper", () => {
     const policy = buildPolicy("anthropic-messages", "claude-opus-5");
     expect(policy).toMatchObject({
-      appendOnlyRuntimeContext: false,
       validateAnthropicTurns: true,
       sanitizeMode: "full",
       repairToolUseResultPairing: true,
@@ -21,6 +19,7 @@ describe("buildGithubCopilotReplayPolicy", () => {
       allowSyntheticToolResults: true,
       dropThinkingBlocks: true,
     });
+    expect(policy).not.toHaveProperty("appendOnlyRuntimeContext");
     expect(policy).not.toHaveProperty("sanitizeToolCallIds");
     expect(policy).not.toHaveProperty("toolCallIdMode");
   });

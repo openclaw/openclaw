@@ -1,10 +1,5 @@
-/**
- * Filters environment variables before they cross into sandbox runtimes.
- *
- * The default path blocks common credential names and suspicious value shapes while allowing
- * ordinary process environment needed for shells and Node-based tools.
- */
 import { isDeepStrictEqual } from "node:util";
+import { isGatewayCredentialEnvVarName } from "../../infra/host-env-security.js";
 import { getCurrentPluginMetadataSnapshot } from "../../plugins/current-plugin-metadata-snapshot.js";
 import { isInstalledPluginEnabled } from "../../plugins/installed-plugin-index.js";
 import { listKnownSecretEnvVarNames } from "../../secrets/provider-env-vars.js";
@@ -54,7 +49,6 @@ export function resolveDockerEnvPolicyEpoch(
     : SANDBOX_DOCKER_EXPLICIT_ENV_POLICY_EPOCH;
 }
 
-/** Returns a warning or block reason for environment values that look unsafe to forward. */
 export function validateEnvVarValue(value: string): string | undefined {
   if (value.includes("\0")) {
     return "Contains null bytes";
@@ -72,15 +66,12 @@ function matchesAnyPattern(value: string, patterns: readonly RegExp[]): boolean 
   return patterns.some((pattern) => pattern.test(value));
 }
 
-/** Sanitizes inherited environment variables for automatic sandbox propagation. */
 export function sanitizeEnvVars(
   envVars: Record<string, string | undefined>,
   options: EnvSanitizationOptions = {},
 ): EnvVarSanitizationResult {
   const blockedPatterns = [...BLOCKED_ENV_VAR_PATTERNS, ...(options.customBlockedPatterns ?? [])];
   const allowedPatterns = [...ALLOWED_ENV_VAR_PATTERNS, ...(options.customAllowedPatterns ?? [])];
-  // Credential metadata belongs to the host; the candidate container environment
-  // must not redirect discovery to another state directory or plugin inventory.
   const metadataSnapshot = getCurrentPluginMetadataSnapshot({
     allowScopedSnapshot: true,
     allowWorkspaceScopedSnapshot: true,
@@ -102,13 +93,13 @@ export function sanitizeEnvVars(
   return sanitizeSandboxEnvValues(
     envVars,
     (key) =>
+      isGatewayCredentialEnvVarName(key) ||
       knownSecretNames.has(key.toUpperCase()) ||
       matchesAnyPattern(key, blockedPatterns) ||
       (Boolean(options.strictMode) && !matchesAnyPattern(key, allowedPatterns)),
   );
 }
 
-/** Sanitizes env vars explicitly requested by config, preserving names but still validating values. */
 export function sanitizeExplicitSandboxEnvVars(
   envVars: Record<string, string | undefined>,
 ): EnvVarSanitizationResult {

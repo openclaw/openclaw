@@ -16,7 +16,7 @@ import {
 } from "./chat-display-projection.core.js";
 import {
   dropPreSessionStartAnnouncePairs,
-  isProjectedHistoryTurnBoundaryMessage,
+  projectedHistoryTurnBoundary,
   createPreSessionStartAnnouncePairFilter,
 } from "./chat-display-projection.history.js";
 import type { CurrentUserProfileDisplayResolver } from "./current-user-profile-display.js";
@@ -26,7 +26,7 @@ import type {
   SessionTranscriptReadScope,
 } from "./session-transcript-read.types.js";
 
-const SILENT_CHAT_HISTORY_TAIL_SCAN_MAX_MESSAGES = 8_000;
+export const SILENT_CHAT_HISTORY_TAIL_SCAN_MAX_MESSAGES = 8_000;
 const SILENT_CHAT_HISTORY_TAIL_SCAN_CHUNK_MESSAGES = 100;
 const SILENT_CHAT_HISTORY_TAIL_SCAN_MAX_CHUNK_MESSAGES = 400;
 const HISTORY_PAGE_MAX_BYTES = 1024 * 1024;
@@ -56,13 +56,37 @@ export function buildPaginatedSessionHistory(params: {
   };
 }
 
+function resolveChatHistoryPageStart(
+  messages: unknown[],
+  limit: number,
+  endExclusive = messages.length,
+  sequence = readChatHistoryMessageSeq,
+): number {
+  let start = Math.max(0, endExclusive - limit);
+  if (start > 0) {
+    const pageSeqs = new Set<number>();
+    let indexedStart = endExclusive;
+    for (let index = start - 1; index >= 0; index--) {
+      while (indexedStart > start) {
+        const pageSeq = sequence(messages[--indexedStart]);
+        if (pageSeq !== undefined) {
+          pageSeqs.add(pageSeq);
+        }
+      }
+      const seq = sequence(messages[index]);
+      if (seq !== undefined && pageSeqs.has(seq)) {
+        start = index;
+      }
+    }
+  }
+  return start;
+}
+
 export function paginateSessionMessages(
   messages: SessionHistoryMessage[],
   limit: number | undefined,
   cursor: string | undefined,
 ): PaginatedSessionHistory {
-  // Cursors point at transcript sequence watermarks. The returned page is the
-  // window before that cursor, matching "older messages" pagination.
   const cursorSeq = resolveCursorSeq(cursor);
   let endExclusive = messages.length;
   if (typeof cursorSeq === "number") {
@@ -77,26 +101,10 @@ export function paginateSessionMessages(
       endExclusive = messages.length;
     }
   }
-  let start = typeof limit === "number" && limit > 0 ? Math.max(0, endExclusive - limit) : 0;
-  // Projection can interleave several rows from the same transcript records.
-  // Close the page over their seq groups because the public cursor cannot split one.
-  if (start > 0) {
-    const pageSeqs = new Set<number>();
-    let indexedStart = endExclusive;
-    for (let index = start - 1; index >= 0; index--) {
-      // Index only admitted intervals; unrelated older gaps need no retained sequence set.
-      while (indexedStart > start) {
-        const pageSeq = readChatHistoryMessageSeq(messages[--indexedStart]);
-        if (pageSeq !== undefined) {
-          pageSeqs.add(pageSeq);
-        }
-      }
-      const seq = readChatHistoryMessageSeq(messages[index]);
-      if (seq !== undefined && pageSeqs.has(seq)) {
-        start = index;
-      }
-    }
-  }
+  const start =
+    typeof limit === "number" && limit > 0
+      ? resolveChatHistoryPageStart(messages, limit, endExclusive)
+      : 0;
   const paginatedMessages = messages.slice(start, endExclusive);
   const firstSeq = readChatHistoryMessageSeq(paginatedMessages[0]);
   return buildPaginatedSessionHistory({
@@ -125,27 +133,6 @@ export function readChatHistoryPaginationKey(message: unknown): string | undefin
   return seq === undefined ? undefined : `seq:${seq}`;
 }
 
-function capOffsetChatHistoryProjectedMessages(
-  messages: unknown[],
-  max: number,
-  sequence = readChatHistoryMessageSeq,
-): unknown[] {
-  if (messages.length <= max) {
-    return messages;
-  }
-  const start = Math.max(0, messages.length - max);
-  const boundarySeq = sequence(messages[start]);
-  if (boundarySeq === undefined) {
-    return messages.slice(start);
-  }
-  // Numeric cursors resume at transcript records, so projected siblings stay together.
-  let safeStart = start;
-  while (safeStart > 0 && sequence(messages[safeStart - 1]) === boundarySeq) {
-    safeStart--;
-  }
-  return messages.slice(safeStart);
-}
-
 export function dropChatHistoryOverreadContextMessage(
   messages: unknown[],
   contextMessage: unknown,
@@ -165,7 +152,48 @@ export type IncrementalChatHistoryTail = {
   rawMessages: unknown[];
   rawPageMessages: number;
   readPage: ReadRecentSessionMessagesResult;
+  oldestMessageId?: string;
+  newestMessageId?: string;
+  hasOlder: boolean;
 };
+
+export async function readChatHistoryAnchorPage(
+  readers: SessionTranscriptPageReader,
+  scope: SessionTranscriptReadScope,
+  options: Parameters<SessionTranscriptPageReader["readSessionMessagesAroundIdWithStatsAsync"]>[1],
+) {
+  const page = await readers.readSessionMessagesAroundIdWithStatsAsync(scope, {
+    ...options,
+    captureReadWindow: Boolean(options.direction),
+  });
+  if (
+    !options.direction ||
+    !page.found ||
+    page.windowReset ||
+    page.messages.length !== 1 ||
+    readChatHistoryMessageId(page.messages[0]) !== options.messageId ||
+    (options.direction === "older"
+      ? readChatHistoryMessageSeq(page.messages[0]) === 1
+      : page.offset === 0)
+  ) {
+    return page;
+  }
+  const next = await readers.readSessionMessagesAroundIdWithStatsAsync(scope, {
+    ...options,
+    excludeAnchor: true,
+    expectedReadWindow: page.readWindow,
+  });
+  if (!next.found || next.windowReset || next.displaySource !== page.displaySource) {
+    return { ...next, messages: [], windowReset: true };
+  }
+  return {
+    ...next,
+    messages:
+      options.direction === "older"
+        ? [...next.messages, ...page.messages]
+        : [...page.messages, ...next.messages],
+  };
+}
 
 async function readNewerChatHistoryMessages(params: {
   anchorId: string;
@@ -176,8 +204,7 @@ async function readNewerChatHistoryMessages(params: {
   expectedReadWindow?: TranscriptReadWindow;
   readOnly?: boolean;
 }): Promise<unknown[]> {
-  // Anchor lookup and positioning share one snapshot; numeric offsets drift on appends.
-  const page = await params.readers.readSessionMessagesAroundIdWithStatsAsync(params.readScope, {
+  const page = await readChatHistoryAnchorPage(params.readers, params.readScope, {
     messageId: params.anchorId,
     maxMessages: params.limit + 1,
     direction: "newer",
@@ -203,7 +230,6 @@ async function readNewerChatHistoryMessages(params: {
   return page.messages.slice(anchorIndex + 1, anchorIndex + 1 + params.limit);
 }
 
-/** Resolve only the newer turn context a historical page needs to classify its pending error. */
 export async function readChatHistoryRecoveryContext(params: {
   messages: unknown[];
   createRecovery: (messages: unknown[]) => {
@@ -249,7 +275,6 @@ export async function readChatHistoryRecoveryContext(params: {
       if (scannedBytes > params.maxBytes) {
         return context;
       }
-      // Hidden rows still consume the scan budget and advance the next indexed anchor.
       anchorId = readChatHistoryMessageId(message);
       if (filterAnnounces([message]).length === 0) {
         continue;
@@ -272,7 +297,6 @@ export async function readChatHistoryRecoveryContext(params: {
   return context;
 }
 
-/** Scans indexed transcript records until one bounded visible history page is filled. */
 async function readIncrementalChatHistoryTailAttempt(params: {
   entry: SessionEntry | undefined;
   readScope: SessionTranscriptReadScope;
@@ -280,6 +304,7 @@ async function readIncrementalChatHistoryTailAttempt(params: {
   effectiveMaxChars: number;
   toolResultMaxChars?: number;
   includePluginSteering?: boolean;
+  includeCommentaryLineRanges?: boolean;
   max: number;
   maxBytes: number;
   offset?: number;
@@ -302,8 +327,6 @@ async function readIncrementalChatHistoryTailAttempt(params: {
   let offset = params.offset ?? 0;
   const requestedBeforeSeq = params.beforeSeq;
   const rawHistoryWindowMessages = Math.max(1, Math.floor(params.max)) * 20 + 20;
-  // Sequence-cursor transports group tool results and derived mirrors together,
-  // so their initial read keeps the established wider projection context.
   let initialMessages =
     requestedBeforeSeq !== undefined
       ? Math.min(rawHistoryWindowMessages, Math.max(1, params.max))
@@ -347,7 +370,6 @@ async function readIncrementalChatHistoryTailAttempt(params: {
     beforeSeq: requestedBeforeSeq,
     offset,
   });
-  // Every later read stays below this snapshot's head, including sparse offset and tail scans.
   const beforeSeq = availableMessages + 1;
   if (requestedBeforeSeq !== undefined) {
     offset = readPage.totalMessages - availableMessages;
@@ -391,6 +413,7 @@ async function readIncrementalChatHistoryTailAttempt(params: {
       {
         subagentCoordination: params.readers.subagentCoordination,
         includeCommentaryFallbacks: true,
+        includeCommentaryLineRanges: params.includeCommentaryLineRanges,
         includePluginSteering: params.includePluginSteering,
         maxChars: params.effectiveMaxChars,
         toolResultMaxChars: params.toolResultMaxChars,
@@ -398,7 +421,7 @@ async function readIncrementalChatHistoryTailAttempt(params: {
         ...(resolveProfileDisplay && !params.deferProfileDisplay
           ? { resolveCurrentUserProfileDisplay }
           : {}),
-        turnBoundaryPending: isProjectedHistoryTurnBoundaryMessage(contextMessage),
+        turnBoundaryPending: projectedHistoryTurnBoundary(contextMessage),
       },
     );
     if (newerContext.length > 0) {
@@ -406,12 +429,13 @@ async function readIncrementalChatHistoryTailAttempt(params: {
         (message) => (readSequence(message) ?? Infinity) <= (newestPageSeq ?? -1),
       );
     }
-    const projected =
-      offset === 0
-        ? projection.messages.length > params.max
-          ? projection.messages.slice(-params.max)
-          : projection.messages
-        : capOffsetChatHistoryProjectedMessages(projection.messages, params.max, readSequence);
+    const start = resolveChatHistoryPageStart(
+      projection.messages,
+      params.max,
+      undefined,
+      readSequence,
+    );
+    const projected = start > 0 ? projection.messages.slice(start) : projection.messages;
     return { filteredRawMessages, projected, projection };
   };
   const projectWindow = async () => {
@@ -480,13 +504,10 @@ async function readIncrementalChatHistoryTailAttempt(params: {
       expectedReadWindow: readWindow,
       maxMessages: chunkMessages + 1,
       maxBytes: HISTORY_PAGE_MAX_BYTES,
-      // Preserve an indivisible event; the next snapshot resumes before it.
       allowOversizedFirst: true,
       allowResetArchiveFallback: true,
       readOnly: params.readOnly,
     });
-    // Separate awaits may cross a destructive rewrite, even when a page is empty.
-    // Restart assembly instead of mixing records from different windows.
     if (page.windowReset || page.displaySource !== readPage.displaySource) {
       throw new SessionTranscriptProjectionUnavailableError(
         params.readScope.sessionId,
@@ -496,13 +517,11 @@ async function readIncrementalChatHistoryTailAttempt(params: {
     if (page.messages.length === 0) {
       break;
     }
-    // One older context row preserves stale-pair and heartbeat boundaries across chunks.
     const contextMessage = page.messages.length > chunkMessages ? page.messages[0] : undefined;
     const chunkRawMessages = dropChatHistoryOverreadContextMessage(page.messages, contextMessage);
     rawPageMessages += chunkRawMessages.length;
     rawMessages = chunkRawMessages.concat(rawMessages);
     overreadContextMessage = contextMessage;
-    // Estimate with fresh rows; only the whole-window projection can finish the page.
     const chunkProjection = project(chunkRawMessages, contextMessage, false, []).projection;
     estimatedProjection = {
       messages: chunkProjection.messages.concat(estimatedProjection.messages),
@@ -511,8 +530,6 @@ async function readIncrementalChatHistoryTailAttempt(params: {
     projectionDirty = true;
     unmeasuredPages.push(page.messages);
     if (rawPageMessages > rawHistoryWindowMessages) {
-      // The byte guard only bounds the extended sparse scan. Preserve its exact
-      // accounting without serializing pages that already fill the ordinary window.
       for (const messages of unmeasuredPages) {
         scannedBytes += Buffer.byteLength(JSON.stringify(messages), "utf8");
       }
@@ -521,7 +538,6 @@ async function readIncrementalChatHistoryTailAttempt(params: {
         break;
       }
     }
-    // Grow sparse scans geometrically while bounding each indexed page's allocation.
     nextChunkMessages = Math.min(
       nextChunkMessages * 2,
       SILENT_CHAT_HISTORY_TAIL_SCAN_MAX_CHUNK_MESSAGES,
@@ -538,6 +554,15 @@ async function readIncrementalChatHistoryTailAttempt(params: {
     rawMessages: result.filteredRawMessages,
     rawPageMessages,
     readPage,
+    oldestMessageId: readChatHistoryMessageId(
+      result.projected.length < result.projection.messages.length
+        ? result.projected[0]
+        : rawMessages[0],
+    ),
+    newestMessageId: readChatHistoryMessageId(rawMessages.at(-1)),
+    hasOlder:
+      rawPageMessages < availableMessages ||
+      result.projected.length < result.projection.messages.length,
   };
 }
 

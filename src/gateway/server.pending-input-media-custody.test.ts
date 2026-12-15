@@ -6,6 +6,7 @@ import { createDeferred, withinTest } from "../../test/helpers/promise.js";
 import type { AgentCommandGatewayIngressOpts } from "../agents/command/types.js";
 import type { dispatchInboundMessage } from "../auto-reply/dispatch.js";
 import * as sessionAccessor from "../config/sessions/session-accessor.js";
+import { readPendingInputSnapshotForTest } from "../config/sessions/session-pending-input-snapshot.test-support.js";
 import type { SqliteWorkerOperationAdmission } from "../infra/sqlite-worker-operation-admission.js";
 import * as workerAdmission from "../infra/sqlite-worker-operation-admission.js";
 import * as workerStore from "../infra/sqlite-worker-store.js";
@@ -28,8 +29,6 @@ function returned<T>(results: readonly MockResult<T>[]) {
   return results.flatMap((result) => (result.type === "return" ? [result.value] : []));
 }
 
-// Lose evidence only after the real pending-input or actor transaction commits.
-// The ordinary reply alone cannot establish custody; never synthesize the row.
 function observeInputAdmission(
   outcome: Outcome,
   sessionKey: string,
@@ -111,7 +110,6 @@ function observeInputAdmission(
                       .mockReturnValue({ ...owned.settlement, kind: "unknown" }),
                   );
                   if (actor) {
-                    // Hide the recovery witness before the committed observer runs.
                     observers.push(vi.spyOn(owned, "committed", "get").mockReturnValue(undefined));
                   }
                 }
@@ -186,11 +184,7 @@ it.for(
     const saveObserver = vi.spyOn(mediaStore, "saveMediaBuffer");
     const deleteObserver = vi.spyOn(mediaStore, "deleteMediaBuffer");
     const deletions = () => returned(deleteObserver.mock.results);
-    const staging = observeInputAdmission(
-      outcome,
-      f.sessionKey,
-      goal ? "turn" : chat ? "pending" : "legacy",
-    );
+    const staging = observeInputAdmission(outcome, f.sessionKey, chat ? "turn" : "legacy");
     const chatSettled = createDeferred();
     const emitChange = sessionChangeEvent.emitSessionsChanged;
     const settlementObserver = vi
@@ -236,10 +230,8 @@ it.for(
       const response = await send();
       if (chat && accepted) {
         expect(response.ok).toBe(true);
-        // Detached dispatch must settle, not just acknowledge startup.
         await withinTest(chatSettled.promise, signal);
       }
-      // Join handler finalization before checking detached file cleanup.
       await f.drain();
       const deletionResults = await Promise.allSettled(deletions());
       expect(staging.counts).toEqual({
@@ -252,11 +244,20 @@ it.for(
       const media = expectDefined(saved[0], "real inbound file");
       const pending = await sessionAccessor.listSessionPendingInputs(f.scope);
       const transcript = sessionAccessor.loadTranscriptEventsSync(f.scope);
-      expect(pending.total).toBe(!goal && outcome === "unknown" ? 1 : 0);
-      if (goal && outcome !== "refused") {
+      if (!chat && outcome === "unknown") {
+        expect(pending).toMatchObject({
+          total: 1,
+          items: [{ id: expect.any(String), runId: f.runId, state: "queued" }],
+        });
+        expect(JSON.stringify(pending.items[0]?.message)).toContain(media.id);
+        expect(JSON.stringify(pending.items[0]?.message)).toContain(request.message);
+      } else {
+        expect(pending.total).toBe(0);
+      }
+      if (goal) {
         expect(sessionAccessor.loadSessionEntry(f.scope)?.goal?.objective).toBe(request.message);
       }
-      if (outcome === "refused" || (!goal && outcome === "unknown")) {
+      if (outcome === "refused" || (!chat && outcome === "unknown")) {
         expect(transcript).toEqual(f.before);
       }
       if (!accepted) {
@@ -275,9 +276,8 @@ it.for(
           });
         }
       }
-      if (goal && outcome === "unknown") {
+      if (chat && outcome === "unknown") {
         expect(transcript.slice(0, f.before.length)).toEqual(f.before);
-        // Allow a goal lifecycle notice, but retain exactly one user input.
         const inputs = transcript
           .slice(f.before.length)
           .filter(
@@ -285,21 +285,21 @@ it.for(
           );
         expect(inputs).toHaveLength(1);
         expect(JSON.stringify(inputs[0])).toContain(media.id);
+        expect(JSON.stringify(inputs[0])).toContain(request.message);
       }
       if (outcome === "refused") {
-        if (goal) {
-          expect(sessionAccessor.loadSessionEntry(f.scope)?.goal).toBeUndefined();
-        }
         await expect(fs.stat(media.path)).rejects.toMatchObject({ code: "ENOENT" });
       } else {
         expect(await fs.readFile(media.path)).toEqual(bytes);
-        if (outcome === "unknown" && !goal) {
-          // History reconciles the committed, ownerless row to interrupted.
-          expect(pending).toMatchObject({
-            total: 1,
-            items: [{ runId: f.runId, state: "interrupted" }],
+        if (outcome === "unknown" && !chat) {
+          const source = await readPendingInputSnapshotForTest(f.scope, `${f.runId}:user`);
+          expect(source).toMatchObject({
+            current: true,
+            pending: { run_id: f.runId, state: "queued" },
           });
-          expect(JSON.stringify(pending.items[0]?.message)).toContain(media.id);
+          expect(pending.items[0]?.id).toBe(source.pending?.input_id);
+          expect(source.pending?.message_json).toContain(media.id);
+          expect(source.pending?.message_json).toContain(request.message);
         } else if (accepted) {
           expect(response.ok).toBe(true);
           expect(transcript).toHaveLength(f.before.length + 1);

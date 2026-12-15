@@ -35,6 +35,9 @@ a second webhook server. If standalone fallback cannot bind the configured
 `serve.port`, the error identifies the likely running Gateway instead of
 printing a raw `EADDRINUSE` failure.
 
+Twilio refusals include the carrier's numeric error code and HTTPS documentation
+link when supplied, so otherwise identical refusal messages can be distinguished.
+
 ## Subcommands
 
 ```bash
@@ -121,7 +124,9 @@ openclaw voicecall call -m "Heads up" --mode notify
 
 Use `--brief` for a task in plain text or a JSON object. `--brief-file` reads a
 JSON object from a regular file or a symlink to one; the flags are mutually exclusive.
-Special files such as FIFOs are rejected before starting a call. The existing
+Special files such as FIFOs are rejected before starting a call. File contents
+must be valid UTF-8; re-save a file named in an encoding error as
+UTF-8 before retrying. Rejected files do not start a call. The existing
 16,000-character input limit also applies to file briefs. The opening message
 is still spoken verbatim first. See [Per-call briefs](/plugins/voice-call/realtime-and-streaming#per-call-briefs-and-errands)
 for the schema, permissions, and duration cap.
@@ -139,6 +144,10 @@ Alias for `call` with a different default flag shape.
 ### `continue`
 
 Speak a message and wait for a response.
+
+When waiting for a Gateway response, Ctrl-C or SIGTERM stops local polling and
+exits with status 130 or 143. It does not end the call or cancel the Gateway's
+speech operation. A request already starting that operation settles before exit.
 
 | Flag               | Required | Description       |
 | ------------------ | -------- | ----------------- |
@@ -211,6 +220,10 @@ whose basename is not `calls.jsonl`, prints the last `--since` nonempty complete
 lines on start, then streams new complete lines. Partial lines wait for a newline;
 file replacement or observed truncation starts a fresh stream. Slow output pipes
 pause reading instead of accumulating the rest of the log in memory.
+SIGINT or SIGTERM stops either tail source, settles any active history read,
+and exits with status 130 or 143 without printing later records.
+When the output pipe closes (for example `| head -n 1`), tail stops the same
+way and exits with status 0.
 
 | Flag            | Default                    | Description                    |
 | --------------- | -------------------------- | ------------------------------ |
@@ -220,9 +233,11 @@ pause reading instead of accumulating the rest of the log in memory.
 
 ### `latency`
 
-Summarize turn-latency and listen-wait metrics from SQLite or an existing custom
-log selected with `--file`. Output is JSON with `recordsScanned`, `turnLatency`,
-and `listenWait` summaries.
+Summarize turn-latency and listen-wait metrics from SQLite or a custom JSONL log
+selected with `--file`. A path named `calls.jsonl` selects SQLite history in that
+directory. Other paths must point to an existing log file; a missing file is an
+error, not an empty summary. Successful output is JSON with `recordsScanned`,
+`turnLatency`, and `listenWait` summaries.
 
 Custom logs are scanned incrementally without a byte cap on requested history.
 `latency` selects the last N nonempty records, skips malformed JSON, and accepts
@@ -230,10 +245,10 @@ a final JSON record without a newline. It parses one selected record at a time;
 memory still scales with the largest selected JSON record and the requested
 number of metric samples.
 
-| Flag            | Default                    | Description                          |
-| --------------- | -------------------------- | ------------------------------------ |
-| `--file <path>` | resolved from plugin store | Path to `calls.jsonl`.               |
-| `--last <n>`    | `200` (minimum 1)          | Number of recent records to analyze. |
+| Flag            | Default                    | Description                                       |
+| --------------- | -------------------------- | ------------------------------------------------- |
+| `--file <path>` | resolved from plugin store | Custom JSONL log path or SQLite history selector. |
+| `--last <n>`    | `200` (minimum 1)          | Number of recent records to analyze.              |
 
 ## Exposing webhooks
 

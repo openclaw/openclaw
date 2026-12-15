@@ -4,10 +4,12 @@ import { pathToFileURL } from "node:url";
 import { readCloneFileMetadata } from "@openclaw/fs-safe/copy";
 import { afterEach, beforeEach, describe, expect, it as baseTest, vi } from "vitest";
 import { slugifySessionKey } from "../agents/sandbox/shared.js";
-import { resolveStagedInputMediaPaths } from "../media/staged-inputs.js";
+import { resolveStagedInputMediaPaths, STAGED_INPUT_MAX_BYTES } from "../media/staged-inputs.js";
 import { MEDIA_MAX_BYTES } from "../media/store.js";
+import { resetPluginRuntimeStateForTest, setActivePluginRegistry } from "../plugins/runtime.js";
+import { createChannelTestPluginBase, createTestRegistry } from "../test-utils/channel-plugins.js";
 import { CONFIG_DIR } from "../utils.js";
-import { SANDBOX_MEDIA_MAX_BYTES, stageSandboxMedia } from "./reply/stage-sandbox-media.js";
+import { stageSandboxMedia } from "./reply/stage-sandbox-media.js";
 import {
   createSandboxMediaContexts,
   createSandboxWorkspacePreparation,
@@ -331,7 +333,7 @@ describe("stageSandboxMedia", () => {
     ]
   >([
     ["above generic store limit", MEDIA_MAX_BYTES + 1, true],
-    ["above sandbox limit", SANDBOX_MEDIA_MAX_BYTES + 1, false],
+    ["above sandbox limit", STAGED_INPUT_MAX_BYTES + 1, false],
     ["agent limit", 50 * 1024 * 1024 + 1, true, { agent: 51 }],
     ["channel limit", 50 * 1024 * 1024 + 1, true, { channel: 51 }],
     ["account overrides channel", 50 * 1024 * 1024 + 1, true, { channel: 50, account: 51 }],
@@ -367,9 +369,29 @@ describe("stageSandboxMedia", () => {
       await expectPathMissing(join(sandboxDir, "media", "inbound"));
       if (!limits) {
         expect(warn).toHaveBeenCalledWith(
-          `Inbound media staging skipped for input-large.bin: file exceeds limit of ${SANDBOX_MEDIA_MAX_BYTES} bytes (got ${size})`,
+          `Inbound media staging skipped for input-large.bin: file exceeds limit of ${STAGED_INPUT_MAX_BYTES} bytes (got ${size})`,
         );
       }
+    }
+  });
+
+  it("stages a file the channel's declared platform limit admitted", async ({ media: m }) => {
+    const plugin = createChannelTestPluginBase({
+      id: "roomchat",
+      capabilities: { chatTypes: ["direct"], mediaMaxMb: { inbound: 1024 } },
+    });
+    setActivePluginRegistry(createTestRegistry([{ pluginId: "roomchat", source: "test", plugin }]));
+    try {
+      const size = STAGED_INPUT_MAX_BYTES + 1;
+      const mediaPath = await m.inbound("large.bin", "");
+      await fs.truncate(mediaPath, size);
+      const { ctx, sessionCtx } = createSandboxMediaContexts(mediaPath);
+      ctx.Surface = "roomchat";
+      const result = await m.run({ ctx, sessionCtx });
+      const stagedPath = expectStaged({ ctx, sessionCtx, result }, m.sandboxDir);
+      await expect(fs.stat(join(m.sandboxDir, stagedPath))).resolves.toMatchObject({ size });
+    } finally {
+      resetPluginRuntimeStateForTest();
     }
   });
 });

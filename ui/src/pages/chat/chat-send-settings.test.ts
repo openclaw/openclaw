@@ -10,10 +10,15 @@ import {
 import { sessionMutationGatewayHello } from "../../test-helpers/gateway-methods.ts";
 import { createStorageMock } from "../../test-helpers/storage.ts";
 import { waitForFast } from "../../test-helpers/wait-for.ts";
-import { expectRpc, makeChatHost } from "./chat-host.test-support.ts";
+import type { ChatHistoryResult } from "./chat-history-snapshot.ts";
+import { loadChatHistory } from "./chat-history.ts";
+import { expectRpc, makeChatHost, requestCalls } from "./chat-host.test-support.ts";
+import { resumeChatQueue, steerQueuedChatMessage } from "./chat-send-actions.ts";
+import { chatOutboxDrainDependencies } from "./chat-send-delivery.ts";
 import { handleSendChat } from "./chat-send-submit.ts";
 import { switchChatModel } from "./chat-session.ts";
 import { getPendingChatPickerPatch } from "./chat-settings-patches.ts";
+import { handleAbortChat } from "./run-lifecycle.ts";
 
 afterEach(() => vi.unstubAllGlobals());
 beforeEach(() => vi.stubGlobal("sessionStorage", createStorageMock()));
@@ -85,7 +90,7 @@ it.each(["success", "failure"] as const)(
     });
     await host.sessions.refresh({ agentId: "main", force: true });
     const selection = switchChatModel(host, `openai/${model}`);
-    const send = handleSendChat(host);
+    const send = handleSendChat(host, undefined, undefined, new Event("submit"));
     let later: Promise<void> | undefined;
     try {
       await waitForFast(() => expect(host.chatQueue[0]?.sendState).toBe("waiting-model"));
@@ -114,6 +119,86 @@ it.each(["success", "failure"] as const)(
       reconciliation.resolve(result);
       unrelated.resolve(result);
       await Promise.allSettled([selection, send, later]);
+    }
+  },
+);
+
+it.each([
+  ["before submit", "Resume"],
+  ["during history wait", "Resume"],
+  ["during history wait", "Steer"],
+] as const)(
+  "keeps a follow-up paused after Stop when the model change starts %s, until %s",
+  async (timing, action) => {
+    const patch = createDeferred<SessionsPatchResult>();
+    const history = createDeferred<ChatHistoryResult>();
+    const initial = createSessionsListResult({ model: "gpt-5", modelOverrideSource: "user" });
+    const runId = "running-turn";
+    const prompt = "Send the revised meeting notes";
+    const session = { ...initial.sessions[0]!, sessionId: "main" };
+    const idle: ChatHistoryResult = {
+      messages: [],
+      sessionInfo: { ...session, hasActiveRun: false },
+    };
+    const readHistory = vi.fn(async () => idle);
+    const latePicker = timing === "during history wait";
+    if (latePicker) {
+      readHistory.mockImplementationOnce(() => history.promise);
+    }
+    const host = modelHost({
+      currentSessionId: session.sessionId,
+      chatRunId: runId,
+      chatMessage: prompt,
+      requestHandlers: {
+        "chat.history": readHistory,
+        "sessions.patch": () => patch.promise,
+        "sessions.list": initial,
+        "sessions.abort": { status: "aborted" },
+        "chat.send": { status: "started" },
+      },
+    });
+    await host.sessions.refresh({ agentId: "main", force: true });
+    const loading = latePicker ? loadChatHistory(host, { deferBranches: true }) : undefined;
+    const drain = vi.spyOn(chatOutboxDrainDependencies, "sendQueuedChatMessage");
+    const selectModel = () => switchChatModel(host, `openai/${model}`);
+    let selection = latePicker ? undefined : selectModel();
+    const send = handleSendChat(host, undefined, { followUpMode: "steer" });
+    try {
+      if (latePicker) {
+        await waitForFast(() => expect(drain).toHaveBeenCalledOnce());
+        expect(host.chatLoading).toBe(true);
+        expect(readHistory).toHaveBeenCalledOnce();
+        selection = selectModel();
+        history.resolve({
+          messages: [],
+          sessionInfo: { ...session, hasActiveRun: true, activeRunIds: [runId], status: "running" },
+        });
+        await loading;
+      }
+      await waitForFast(() => expect(host.chatQueue[0]?.sendState).toBe("waiting-model"));
+      const row = host.chatQueue[0]!;
+      await handleAbortChat(host, { scope: "session", preserveDraft: true });
+      patch.resolve(createResolvedModelPatch(model, "openai"));
+      await expect(selection).resolves.toBe(true);
+      await send;
+      expect(requestCalls(host.request, "chat.send")).toHaveLength(0);
+      expect(host.chatQueue).toMatchObject([{ id: row.id, text: prompt }]);
+
+      if (action === "Steer") {
+        await steerQueuedChatMessage(host, row.id);
+      } else {
+        host.chatRunId = null;
+        resumeChatQueue(host);
+      }
+      await waitForFast(() =>
+        expectRpc(host.request, "chat.send", expect.objectContaining({ message: prompt })),
+      );
+      expect(requestCalls(host.request, "chat.send")).toHaveLength(1);
+    } finally {
+      history.resolve(idle);
+      patch.resolve(createResolvedModelPatch(model, "openai"));
+      await Promise.allSettled([loading, selection, send]);
+      drain.mockRestore();
     }
   },
 );

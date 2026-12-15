@@ -1,17 +1,16 @@
 import {
+  buildGeminiEmbeddingRequest,
+  DEFAULT_GEMINI_EMBEDDING_MODEL,
+  isGeminiEmbedding2Model,
+} from "openclaw/plugin-sdk/embedding-native-runtime";
+import {
   hasNonTextEmbeddingParts,
-  isMissingEmbeddingApiKeyError,
   mapBatchEmbeddingsByIndex,
   sanitizeEmbeddingCacheHeaders,
   type MemoryEmbeddingProviderAdapter,
 } from "openclaw/plugin-sdk/memory-core-host-engine-embeddings";
 import { runGeminiEmbeddingBatches } from "./embedding-batch.js";
-import {
-  buildGeminiEmbeddingRequest,
-  createGeminiEmbeddingProvider,
-  DEFAULT_GEMINI_EMBEDDING_MODEL,
-  isGeminiEmbedding2Model,
-} from "./embedding-provider.js";
+import { createGeminiEmbeddingProvider } from "./embedding-provider.js";
 
 export const geminiMemoryEmbeddingProviderAdapter: MemoryEmbeddingProviderAdapter = {
   id: "gemini",
@@ -20,9 +19,7 @@ export const geminiMemoryEmbeddingProviderAdapter: MemoryEmbeddingProviderAdapte
   transport: "remote",
   authProviderId: "google",
   autoSelectPriority: 30,
-  allowExplicitWhenConfiguredAuto: true,
-  supportsMultimodalEmbeddings: ({ model }) => isGeminiEmbedding2Model(model),
-  shouldContinueAutoSelection: isMissingEmbeddingApiKeyError,
+  mediaModalities: ({ model }) => (isGeminiEmbedding2Model(model) ? ["image", "audio"] : []),
   create: async (options) => {
     const { provider, client } = await createGeminiEmbeddingProvider({
       ...options,
@@ -38,9 +35,6 @@ export const geminiMemoryEmbeddingProviderAdapter: MemoryEmbeddingProviderAdapte
           baseUrl: client.baseUrl,
           model: client.model,
           outputDimensionality: client.outputDimensionality,
-          // x-goog-api-client is generated partner attribution (openclaw/<version>).
-          // Keep it on outbound requests, but exclude it from durable memory identity so
-          // OpenClaw version bumps do not pause otherwise-compatible Gemini indexes.
           headers: sanitizeEmbeddingCacheHeaders(client.headers, [
             "authorization",
             "x-goog-api-key",

@@ -18,6 +18,7 @@ import {
 import type { CapturedSessionEntryReadSource } from "../../config/sessions/session-entry-read-source.types.js";
 import { rewritePreparedAssistantTranscriptMessageForRun } from "../../config/sessions/session-message-rewrite.js";
 import { withPreparedTranscriptCorrection } from "../../config/sessions/session-transcript-correction.js";
+import { withSessionTranscriptHydrationCaller } from "../../config/sessions/session-transcript-hydration-caller.js";
 import { withoutSessionTranscriptReadFence } from "../../config/sessions/session-transcript-read-fence.js";
 import type { SessionLifecycleRevisionExpectation } from "../../config/sessions/session-transcript-turn-lifecycle.types.js";
 import { applyAssistantDeliveryDirectives } from "../../config/sessions/transcript-assistant-delivery.js";
@@ -37,6 +38,7 @@ import {
   abortedPartialPersistenceError,
   type AbortedPartialSnapshot,
 } from "./chat-aborted-partial.js";
+import { appendCaptionUsage, findAssistantCaptionBlocks } from "./chat-assistant-caption.js";
 import {
   sanitizeAssistantDisplayText,
   type AssistantDisplayContentBlock,
@@ -59,6 +61,7 @@ export type ResolvedAssistantTranscriptScope = SessionTranscriptWriteScope & {
 export type SourceReplyContentState = {
   broadcastContent: AssistantDisplayContentBlock[];
   persistedContent: AssistantDisplayContentBlock[];
+  mediaBySource?: AssistantDisplayMediaBySource;
   hasManagedOutgoingContent: boolean;
   backedManagedOutgoingContent: boolean;
 };
@@ -102,10 +105,46 @@ function mergeAssistantDisplayContent(
   return content;
 }
 
+export function splitAssistantMediaText(
+  text: string,
+  mediaFor: (source: string) => readonly AssistantDisplayContentBlock[] | undefined,
+) {
+  const isUnsupportedFile = (source: string) => {
+    const group = mediaFor(source);
+    return (
+      group !== undefined &&
+      group.length > 0 &&
+      group.every(
+        (media) =>
+          media.type === "attachment_error" &&
+          transcriptEventRecord(media.attachment)?.code === "unsupported-format",
+      )
+    );
+  };
+  const kept: string[] = [];
+  const parsed = splitMediaFromOutput(text);
+  if (
+    !parsed.segments?.some((segment) => segment.type === "media" && isUnsupportedFile(segment.url))
+  ) {
+    return { parsed, segments: parsed.segments, kept };
+  }
+  const { segments } = splitMediaFromOutput(text, {
+    keepFileLink: (destination) => {
+      const keep = isUnsupportedFile(destination);
+      if (keep) {
+        kept.push(destination);
+      }
+      return keep;
+    },
+  });
+  return { parsed, segments, kept };
+}
+
 export function buildAssistantDisplayRewrite(params: {
   message: Record<string, unknown>;
   displayContent: AssistantDisplayContentBlock[];
   mediaBySource?: AssistantDisplayMediaBySource;
+  responseUsageLine?: string;
   managedMediaUrls?: readonly string[];
   retainOriginalText?: true;
 }): Record<string, unknown> {
@@ -133,8 +172,6 @@ export function buildAssistantDisplayRewrite(params: {
     : [];
   let original = previousDisplay ?? modelContent;
   if (previousDisplay && params.mediaBySource?.size) {
-    // Display rewrites have no MEDIA markers. Recover final-answer slots from
-    // immutable model text while leaving already prepared commentary in place.
     const phasedFinal = readAssistantTextBlocksForPhase(params.message, "final_answer");
     const finalText = phasedFinal.length
       ? phasedFinal
@@ -164,19 +201,20 @@ export function buildAssistantDisplayRewrite(params: {
   const joinedCaption = authoredText
     ? sanitizeAssistantDisplayText(splitMediaFromOutput(authoredText).text)
     : undefined;
-  // Delivery can join multiple authored blocks into one caption. Consume that
-  // caption while retaining the original blocks around their selected media.
-  const matchingCaptions =
+  const nativeMirror = Boolean(
+    readNonBlankString(transcriptEventRecord(params.message["__openclaw"])?.externalId),
+  );
+  const captions =
     params.mediaBySource?.size && joinedCaption
-      ? prepared.content.filter(
-          (block) =>
-            block.type === "text" &&
-            typeof block.text === "string" &&
-            sanitizeAssistantDisplayText(block.text) === joinedCaption,
-        )
-      : [];
+      ? findAssistantCaptionBlocks({
+          content: prepared.content,
+          caption: joinedCaption,
+          nativeMirror,
+          usageLine: params.responseUsageLine,
+        })
+      : { blocks: [], usage: "" };
+  const matchingCaptions = captions.blocks;
   const retainOriginalText = params.retainOriginalText || matchingCaptions.length > 0;
-  // Final delivery replaces its own media while retaining prepared progress segments.
   let inCommentary = false;
   const content: AssistantDisplayContentBlock[] = [];
   const seenText = new Set<string>();
@@ -190,10 +228,14 @@ export function buildAssistantDisplayRewrite(params: {
       continue;
     }
     if (block.type === "text" && typeof block.text === "string" && params.mediaBySource) {
-      const parsed = splitMediaFromOutput(block.text);
-      const segments = parsed.segments ?? [];
+      const mediaBySource = params.mediaBySource;
+      const split = splitAssistantMediaText(block.text, (source) =>
+        mediaBySource.get(normalizeMediaReferenceForComparison(source)),
+      );
+      const parsed = split.parsed;
+      const segments = split.segments ?? [];
       const visibleText = sanitizeAssistantDisplayText(parsed.text);
-      const hasManagedSlot = segments.some(
+      const hasManagedSlot = (parsed.segments ?? []).some(
         (segment) =>
           segment.type === "media" &&
           params.mediaBySource?.has(normalizeMediaReferenceForComparison(segment.url)),
@@ -205,8 +247,6 @@ export function buildAssistantDisplayRewrite(params: {
           sanitizeAssistantDisplayText(candidate.text) === visibleText,
       );
       if (hasManagedSlot && (retainOriginalText || matchingText.length > 0 || !visibleText)) {
-        // Use selected source associations, never positional guesses after normalization.
-        // Aliases and duplicate directives consume one prepared group only once.
         for (const segment of segments) {
           if (segment.type === "media") {
             const group = params.mediaBySource.get(
@@ -224,6 +264,16 @@ export function buildAssistantDisplayRewrite(params: {
             if (text) {
               const { textSignature: _textSignature, ...rest } = block;
               content.push({ ...rest, text });
+            }
+          }
+        }
+        for (const source of split.kept) {
+          for (const sourceBlock of mediaBySource.get(
+            normalizeMediaReferenceForComparison(source),
+          ) ?? []) {
+            const media = preparedBlocks.get(sourceBlock);
+            if (media) {
+              consumedDisplay.add(media);
             }
           }
         }
@@ -261,6 +311,7 @@ export function buildAssistantDisplayRewrite(params: {
       content.push({ ...block, text: "" });
     }
   }
+  appendCaptionUsage(content, captions.usage);
   for (const block of prepared.content) {
     if (
       block.type === "text" &&
@@ -356,7 +407,6 @@ function findAssistantTranscriptMessageByTurnIndexAndMediaInEvents(
   }
   const parsed = splitMediaFromOutput(text);
   const actualMedia = mediaReferenceSet(parsed.mediaUrls ?? []);
-  // A reply whose only directives were rejected is identified by their count.
   const exactMediaMatch =
     actualMedia.size === expectedMedia.size &&
     [...expectedMedia].every((value) => actualMedia.has(value)) &&
@@ -420,9 +470,6 @@ export async function persistAbortedPartials(params: {
 }): Promise<string | undefined> {
   let warning: string | undefined;
   for (const snapshot of params.snapshots) {
-    if (snapshot.ok && snapshot.settlement.deferred) {
-      continue;
-    }
     try {
       warning = (await persistAbortedPartial({ ...params, snapshot })) ?? warning;
     } catch (error) {
@@ -456,7 +503,9 @@ export async function persistAbortedPartial(params: {
         activeWriterRunId: snapshot.runId,
       },
     };
-    const manager = await withoutSessionTranscriptReadFence(() => SessionManager.openAsync(target));
+    const manager = await withoutSessionTranscriptReadFence(() =>
+      withSessionTranscriptHydrationCaller("correction", () => SessionManager.openAsync(target)),
+    );
     const messages = manager.buildSessionContext().messages;
     const start = messages.findLastIndex((message) => message.role === "user");
     for (const result of repairToolUseResultPairing(messages.slice(Math.max(0, start)), {
@@ -593,6 +642,7 @@ export async function rewriteSourceReplyTranscriptMirrors(params: {
 export async function rewriteAssistantTranscriptMessageByIdempotencyKey(params: {
   content: AssistantDisplayContentBlock[];
   mediaBySource?: AssistantDisplayMediaBySource;
+  responseUsageLine?: string;
   idempotencyKey: string;
   managedMediaUrls?: readonly string[];
   scope: SessionTranscriptWriteScope;
@@ -601,27 +651,33 @@ export async function rewriteAssistantTranscriptMessageByIdempotencyKey(params: 
   if (!idempotencyKey || params.content.length === 0) {
     return null;
   }
-  return await withPreparedTranscriptCorrection(params.scope, async (transcript) => {
-    const events = await transcript.readEvents();
-    const target = findAssistantTranscriptMessageByIdempotencyKeyInEvents(events, idempotencyKey);
-    if (!target) {
-      return null;
-    }
-    const rewrittenEvents = events.map((event) =>
-      transcriptEventId(event) === target.messageId
-        ? Object.assign({}, event as Record<string, unknown>, {
-            message: buildAssistantDisplayRewrite({
-              message: target.message,
-              displayContent: params.content,
-              mediaBySource: params.mediaBySource,
-              managedMediaUrls: params.managedMediaUrls,
-            }),
-          })
-        : event,
-    );
-    await transcript.replaceEvents(rewrittenEvents);
-    return { messageId: target.messageId };
-  });
+  return await withPreparedTranscriptCorrection(
+    params.scope,
+    async (transcript) => {
+      const events = await transcript.readEvents();
+      const target = findAssistantTranscriptMessageByIdempotencyKeyInEvents(events, idempotencyKey);
+      if (!target) {
+        return null;
+      }
+      const rewrittenEvents = events.map((event) =>
+        transcriptEventId(event) === target.messageId
+          ? Object.assign({}, event as Record<string, unknown>, {
+              message: buildAssistantDisplayRewrite({
+                message: target.message,
+                displayContent: params.content,
+                mediaBySource: params.mediaBySource,
+                responseUsageLine: params.responseUsageLine,
+                managedMediaUrls: params.managedMediaUrls,
+              }),
+            })
+          : event,
+      );
+      await transcript.replaceEvents(rewrittenEvents);
+      return { messageId: target.messageId };
+    },
+    undefined,
+    idempotencyKey,
+  );
 }
 
 export async function rewriteAssistantTranscriptMessageByTurnIndexAndMedia(params: {
@@ -629,6 +685,7 @@ export async function rewriteAssistantTranscriptMessageByTurnIndexAndMedia(param
   assistantMessageIndex: number;
   content: AssistantDisplayContentBlock[];
   mediaBySource?: AssistantDisplayMediaBySource;
+  responseUsageLine?: string;
   expectedGeneration: string | null;
   mediaUrls: readonly string[];
   rejectedMediaCount: number;
@@ -648,8 +705,6 @@ export async function rewriteAssistantTranscriptMessageByTurnIndexAndMedia(param
       if (transcript.generation !== params.expectedGeneration && !initialGenerationMaterialized) {
         return null;
       }
-      // The pre-dispatch SQLite sequence is the exact turn boundary; timestamps can collide.
-      // Exact-row rewrites preserve that sequence while rotating the generation returned to callers.
       const events = await transcript.readEvents();
       const target = findAssistantTranscriptMessageByTurnIndexAndMediaInEvents(events, params);
       if (!target) {
@@ -659,8 +714,8 @@ export async function rewriteAssistantTranscriptMessageByTurnIndexAndMedia(param
         message: target.message,
         displayContent: params.content,
         mediaBySource: params.mediaBySource,
+        responseUsageLine: params.responseUsageLine,
         managedMediaUrls: params.mediaUrls,
-        // Indexed replies can contain earlier chunks; exact final/mirror replacements cannot.
         retainOriginalText: true,
       });
       await transcript.replaceEvents(
@@ -678,10 +733,10 @@ export async function rewriteAssistantTranscriptMessageByTurnIndexAndMedia(param
   );
 }
 
-/** Adds managed display media to the completion reply without rewriting model content. */
 export async function enrichAssistantTranscriptMediaForRun(params: {
   content: AssistantDisplayContentBlock[];
   mediaBySource?: AssistantDisplayMediaBySource;
+  responseUsageLine?: string;
   mediaUrls: readonly string[];
   runId: string;
   expectedLifecycleRevision: SessionLifecycleRevisionExpectation;
@@ -698,11 +753,10 @@ export async function enrichAssistantTranscriptMediaForRun(params: {
         message,
         displayContent: params.content,
         mediaBySource: params.mediaBySource,
+        responseUsageLine: params.responseUsageLine,
         managedMediaUrls: params.mediaUrls,
         retainOriginalText: true,
       }),
-      // The display projection owns MEDIA stripping; transcript signatures and
-      // prompt-prefix bytes must remain identical to the model's original reply.
       content: message.content,
     }),
   });

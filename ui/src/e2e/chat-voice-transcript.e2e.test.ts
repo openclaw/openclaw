@@ -53,14 +53,13 @@ suite.define(() => {
         await transcript.getByText(backend, { exact: true }).first().waitFor();
         expect(await disclosure.getAttribute("open")).toBeNull();
         await page.locator(".agent-chat__composer-combobox textarea").focus();
-        await page.keyboard.press("Control+f");
-        const search = page.getByRole("textbox", { name: "Search messages", exact: true });
+        await page.keyboard.press("ControlOrMeta+f");
+        const search = page.getByRole("textbox", { name: "Search loaded messages", exact: true });
         await search.fill("code zero");
         await transcript.getByText(speech, { exact: true }).waitFor();
         expect(await disclosure.getAttribute("open")).not.toBeNull();
         await search.press("Escape");
 
-        // Speech-only dialogue remains available without a backing answer.
         const casualText = "Happy to help with your next question.";
         const casualMessage = message("assistant", casualText, "casual", {
           ...spoken,

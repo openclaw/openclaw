@@ -90,14 +90,32 @@ not overwrite the existing skill.
 
 ## Flags
 
+Local non-interactive onboarding migrates legacy credential JSON before applying
+an auth choice. It uses Doctor's verified SQLite import and archives the original
+files. Migration warnings name any recovery still needed. Deployment wrappers
+should pass credentials through supported onboarding or model-auth commands
+instead of writing `auth-profiles.json` or modifying SQLite directly.
+
 - `--classic`: opens the full step-by-step wizard. It cannot be combined with
   `--non-interactive`; omit `--classic` for automated setup.
-- `--agent-name <name>`: names the first agent when no roster exists. Interactive
-  onboarding asks **What should we call your first agent?** and suggests `main`;
-  non-interactive onboarding keeps `main` unless this flag is provided. The id
+- `--agent-name <name>`: names the first agent when no roster exists. Without this flag,
+  interactive setup creates the single agent with ID `main` and no display name.
+  The first chat introduces it as Molty. Non-interactive onboarding keeps `main`. The id
   `main` is not reserved: if you later recreate it beside a named agent, run
   `openclaw doctor --fix` first when creation reports legacy-session or
   shared-auth ownership still attached to the old `main` installation.
+- `--team`: creates the bundled small team instead of a single agent: a
+  coordinator plus the `researcher`, `writer`, and `reviewer` specialists, each
+  in its own `<workspace>/<agent-id>` folder. `--agent-name` names the
+  coordinator; without it, interactive onboarding asks **What should we call
+  your chief of staff?** and suggests `coordinator`, and non-interactive
+  onboarding uses `coordinator`. Local guided or non-interactive onboarding
+  only: combining `--team` with `--classic`, a remote target, or an import
+  (`--flow import`, `--import-from`, `--import-source`) is rejected. If an agent
+  roster already exists the run stops and points at
+  `openclaw agents team create`. See
+  [CLI onboarding hub](/start/wizard#choose-one-agent-or-a-team) for the team
+  prompts, completion checks, and recovery.
 - `--flow quickstart`: opens the classic wizard with minimal prompts, uses
   a generated Gateway secret by default, without asking you to choose token or
   password. Existing password and trusted-proxy configurations are preserved. Explicit local Gateway flags such as
@@ -121,8 +139,8 @@ not overwrite the existing skill.
 ## Guided flow
 
 Plain `openclaw onboard` starts the guided flow. It shows the security notice,
-asks for the first agent's name when no roster exists, then asks one discovery
-question up front: **full access** (recommended — setup looks for
+offers one agent or a small team when no roster exists, and lets you choose
+how it discovers AI access: **full access** (recommended — setup looks for
 AI apps, keys, and local runtimes automatically) or **ask first** (setup asks
 once before looking around, or lets you configure manually). The
 choice persists as `wizard.accessMode`. With discovery allowed, onboarding
@@ -146,7 +164,7 @@ then appear in a second menu. Supported browser or device sign-in and masked
 API-key or token methods use the same live completion path. OpenClaw persists
 only the verified model route and its credential after the test succeeds; a
 failed candidate does not replace the configured model or save the attempted
-credential. In local onboarding, **Skip for now** prepares the named agent's
+credential. In local onboarding, **Skip for now** prepares the agent's
 workspace and local Gateway configuration, then exits without starting the Gateway
 or AI chat. Rerun `openclaw onboard` when you are ready to connect AI; interrupted
 baseline setup resumes under its existing onboarding owner.
@@ -192,8 +210,13 @@ On headless Linux, WSL without an opener, or over SSH without a display, it prin
 copy-pasteable dashboard URL, including an SSH port-forward command for a
 loopback Gateway, and waits up to five minutes. A successful connection
 continues in the browser; an unreachable Gateway or a timeout falls back to the
-same terminal hatch as before. Pass `--tui` to skip the browser handoff and
-force that terminal hatch.
+terminal. Pass `--tui` to go straight there. On a fresh single-agent setup with a
+running Gateway, whichever client opens shows **🦞 Welcome to OpenClaw**, an empty
+saved conversation. Your configured model then writes the greeting without waiting
+for you to type. The agent uses the name you supplied or wrote in `IDENTITY.md`, or
+Molty with the lobster avatar by default. If you pass `--tui` and decline the
+background service, no Gateway is running, so the terminal opens an ordinary first
+chat without the saved welcome.
 If applying setup fails after inference succeeds, the status identifies workspace,
 Gateway, or general setup failure rather than an AI check failure. The detailed
 error keeps its recovery guidance, and onboarding falls back to the conversational OpenClaw
@@ -217,6 +240,10 @@ non-inference setup and repair, run `openclaw setup`; `openclaw onboard
 --modern` is a compatibility alias through the same inference gate. The classic
 wizard can optionally verify the default model with a live completion, but
 OpenClaw will not start until its own live inference check passes.
+
+After a manual package upgrade, classic local setup checks whether the existing agent
+database needs migration before saving setup choices. If prompted, stop the Gateway
+and running agents, run `openclaw doctor --fix`, and start setup again.
 
 In an interactive terminal, bare `openclaw` (no subcommand) routes by config
 state:
@@ -444,7 +471,7 @@ openclaw onboard --non-interactive --accept-risk --skip-health \
 ### Z.AI endpoint choices
 
 <Note>
-`--auth-choice zai-api-key` auto-detects the best Z.AI endpoint and model for your key: Coding Plan endpoints prefer `zai/glm-5.3`, falling back to `glm-5.1` and then `glm-4.7` when the key does not expose them; general API endpoints use the Z.AI provider default, `zai/glm-5.2`. To force a Coding Plan endpoint, pick `zai-coding-global` or `zai-coding-cn` directly.
+`--auth-choice zai-api-key` auto-detects the best Z.AI endpoint and model for your key. Coding Plan endpoints prefer `zai/glm-5.4` and fall back to `glm-5.1` and then `glm-4.7` based on availability. General API endpoints use the Z.AI provider default, `zai/glm-5.2`. To force a Coding Plan endpoint, pick `zai-coding-global` or `zai-coding-cn` directly.
 </Note>
 
 ```bash

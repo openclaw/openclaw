@@ -1,5 +1,3 @@
-// Focused wait-layer coverage for the outer-timer race behind #89095.
-// Parent announce delivery is a separate contract and remains outside this test.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AGENT_RUN_RESTART_ABORT_STOP_REASON } from "../../agents/run-termination.js";
 import { emitAgentEvent } from "../../infra/agent-events.js";
@@ -56,7 +54,6 @@ async function resolveOuterTimeoutRace(data: Readonly<Record<string, unknown>>) 
     ...data,
   });
 
-  // Fire the outer wait before the 15-second terminal retry grace publishes.
   await vi.advanceTimersByTimeAsync(6_000);
   return await waitPromise;
 }
@@ -69,6 +66,24 @@ describe("waitForAgentJob timeout fallback", () => {
   afterEach(() => {
     vi.clearAllTimers();
     vi.useRealTimers();
+  });
+
+  it("includes a slow restored-completion read in the wait deadline", async () => {
+    const seen = vi.fn();
+    const wait = waitForAgentJob({
+      runId: "slow-restored-completion",
+      timeoutMs: 10,
+      canRestoreCompletion: () => true,
+      readRestoredCompletion: () =>
+        new Promise((resolve) => {
+          setTimeout(() => resolve({ status: "ok" }), 80);
+        }),
+    }).then(seen);
+    await vi.advanceTimersByTimeAsync(10);
+    expect(seen).toHaveBeenCalledWith(null);
+    await vi.advanceTimersByTimeAsync(70);
+    await wait;
+    expect(seen).toHaveBeenCalledTimes(1);
   });
 
   for (const phase of HARD_TIMEOUT_PHASES) {

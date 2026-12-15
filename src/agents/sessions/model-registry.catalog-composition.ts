@@ -1,25 +1,8 @@
 import type { Model } from "../../llm/types.js";
 import { isLikelySensitiveModelProviderHeaderName } from "../../secrets/model-provider-header-policy.js";
 import { sanitizeModelHeaders } from "../embedded-agent-runner/model.inline-provider.js";
-import { modelTransportRoutesMatch } from "../model-compat-catalog.js";
-import type { ProviderModelCatalog } from "../models-config.merge.js";
-import type { ModelsConfig, ProviderAuthMode } from "./model-registry-schema.js";
-
-export type RegistryProviderSources = Record<
-  string,
-  ProviderModelCatalog &
-    Pick<ModelsConfig["providers"][string], "apiKey" | "auth" | "authHeader"> & {
-      headers?: Record<string, string>;
-    }
->;
-
-export interface ProviderRequestConfig {
-  baseUrls?: readonly string[];
-  apiKey?: string;
-  auth?: ProviderAuthMode;
-  headers?: Record<string, string>;
-  authHeader?: boolean;
-}
+import { modelTransportRoutesPhysicallyMatch } from "../model-compat-catalog.js";
+import type { RegistryProviderSources } from "./model-registry-sources.js";
 
 function sanitizeFallbackRequestHeaders(
   headers: Record<string, string> | undefined,
@@ -47,7 +30,8 @@ export function applySanitizedFallbackRequestHeaders(params: {
   for (const model of params.models) {
     const fallbackProvider = params.fallbackProviders[model.provider];
     const fallbackModel = fallbackProvider?.models?.find(
-      (candidate) => candidate.id === model.id && modelTransportRoutesMatch(candidate, model),
+      (candidate) =>
+        candidate.id === model.id && modelTransportRoutesPhysicallyMatch(candidate, model),
     );
     if (!fallbackProvider || !fallbackModel) {
       continue;

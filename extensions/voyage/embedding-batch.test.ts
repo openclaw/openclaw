@@ -174,7 +174,7 @@ it("clamps polling and avoids status fetch after expiry", async ({ signal }) => 
   vi.useFakeTimers();
   vi.setSystemTime(0);
   const fetchMock = stubBatchFetch();
-  const nowSpy = vi.spyOn(Date, "now");
+  const nowSpy = vi.spyOn(performance, "now");
   const polling = createDeferred<void>();
   const result = runBatch({
     pollIntervalMs: 2_000,
@@ -191,7 +191,6 @@ it("clamps polling and avoids status fetch after expiry", async ({ signal }) => 
   const rejection = expect(result).rejects.toThrow("voyage batch batch-0 timed out after 1000ms");
   const settled = Promise.allSettled([result, rejection]);
   try {
-    // The polling owner logs immediately before arming its wait; submission may span I/O turns.
     await withinTest(
       awaitGateBeforeSettlement(polling.promise, result, "Voyage batch settled before polling"),
       signal,

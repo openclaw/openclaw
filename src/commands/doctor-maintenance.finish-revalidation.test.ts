@@ -3,6 +3,7 @@ import { hostname } from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterAll, afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
+import { expectFamilyEqual, expectFilesEqual } from "../../test/helpers/file-snapshots.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import * as restartHealthProbe from "../cli/daemon-cli/restart-health-probe.js";
 import { waitForGatewayHealthyRestart } from "../cli/daemon-cli/restart-health.js";
@@ -16,6 +17,10 @@ import { createSystemdCommandQuery } from "../daemon/systemd-command-query.js";
 import { readLoadedSystemdServiceRuntime } from "../daemon/systemd-loaded-runtime.js";
 import { readGatewayLockProcessNamespace } from "../infra/gateway-lock-payload.js";
 import * as gatewayLock from "../infra/gateway-lock.js";
+import {
+  acquireGatewayStateOwnerFile,
+  StateDatabaseAdmissionPendingError,
+} from "../infra/gateway-state-owner-record.js";
 import { acquireGatewayStateOwner } from "../infra/gateway-state-owner.js";
 import { openNodeSqliteDatabase } from "../infra/node-sqlite.js";
 import * as packageJson from "../infra/package-json.js";
@@ -63,7 +68,6 @@ const mocks = vi.hoisted(() => ({
 }));
 vi.mock("../daemon/service-process-membership.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../daemon/service-process-membership.js")>()),
-  // This in-memory service places Doctor outside its synthetic process scope.
   inspectServiceProcessMembershipSync: (pid: number) =>
     pid === mocks.gatewayPid ? "outside" : "unknown",
 }));
@@ -112,7 +116,6 @@ beforeEach(() => {
   });
   mocks.stops = 0;
   vi.mocked(waitForGatewayHealthyRestart).mockClear();
-  // Exercise the real owner-lease reader without depending on a host listener or dist build.
   vi.spyOn(packageJson, "readPackageVersion").mockResolvedValue("2026.9.5");
   vi.spyOn(updateGitRuntime, "readBuiltGatewayBuildId").mockResolvedValue("doctor-fixture-build");
   vi.spyOn(portsInspect, "inspectPortUsage").mockImplementation(async (port) => ({
@@ -147,6 +150,7 @@ type StoppedUnitState =
   | "runtime-timeout-changed-command"
   | "runtime-timeout-changed-manager"
   | "inspection-competing"
+  | "restoration-maintenance"
   | "lifecycle-contended"
   | "gateway-lifecycle-contended"
   | "legacy-gateway-lifecycle-contended";
@@ -258,14 +262,8 @@ async function runDoctorFinishForStoppedUnit(
             now,
           );
         }
-        // Publish damaged bytes only after seeding the serving lease in the valid catalog.
         createDanglingSkillWorkshopReviewIndex(pathname);
-        const readArtifacts = () =>
-          snapshotSourceFamily(pathname).files.map(({ pathname: file, bytes, mtimeNs }) => ({
-            file,
-            bytes,
-            mtimeNs,
-          }));
+        const readArtifacts = () => snapshotSourceFamily(pathname).files;
         const beforeArtifacts = readArtifacts();
         let beforeCatalog = fs.readFileSync(pathname);
         if (scenario === "gateway-lifecycle-contended") {
@@ -279,13 +277,12 @@ async function runDoctorFinishForStoppedUnit(
                   .run().changes,
               ).toBe(1);
             });
-            // Only the simulated Gateway's shutdown writes; Doctor must preserve its result.
             beforeCatalog = fs.readFileSync(pathname);
           };
         }
         assertCatalogUnchanged = () =>
           expect(fs.readFileSync(pathname).equals(beforeCatalog)).toBe(true);
-        assertPreStopArtifactsUnchanged = () => expect(readArtifacts()).toEqual(beforeArtifacts);
+        assertPreStopArtifactsUnchanged = () => expectFilesEqual(readArtifacts(), beforeArtifacts);
         expect(() => listUpdateRuns()).toThrow(/legacy-workshop-review-index.*doctor --fix/);
         assertPreStopArtifactsUnchanged();
         if (lateRun) {
@@ -427,7 +424,6 @@ async function runDoctorFinishForStoppedUnit(
               }
             }
             opts?.loadForInspection?.assertCurrent();
-            // Plain status omits UID; collected units also need authorized inspection.
             return opts?.requireLoaded
               ? { status: "stopped", systemd: { managerUid: 2001 } }
               : { status: "stopped" };
@@ -455,6 +451,37 @@ async function runDoctorFinishForStoppedUnit(
       }
       const { runtime, logs } = createCapturingTestRuntime();
       const databasePath = path.join(home, ".openclaw", "state", "openclaw.sqlite");
+      let competingMaintenance: ReturnType<typeof acquireGatewayStateOwnerFile> | undefined;
+      let refusedMaintenance = false;
+      if (scenario === "restoration-maintenance") {
+        const acquire = gatewayLock.acquireGatewayLock;
+        vi.spyOn(gatewayLock, "acquireGatewayLock").mockImplementation(async (options) => {
+          const owner = await acquire(options);
+          if (!owner) {
+            return owner;
+          }
+          return {
+            ...owner,
+            async release() {
+              await owner.release();
+              try {
+                competingMaintenance = acquireGatewayStateOwnerFile(databasePath, owner.lockPath, {
+                  pid: process.ppid,
+                  createdAt: new Date().toISOString(),
+                  configPath: path.join(home, ".openclaw", "openclaw.json"),
+                  processNamespace: readGatewayLockProcessNamespace(),
+                  role: "sqlite-maintenance",
+                });
+              } catch (error) {
+                if (!(error instanceof StateDatabaseAdmissionPendingError)) {
+                  throw error;
+                }
+                refusedMaintenance = true;
+              }
+            },
+          };
+        });
+      }
       otherOwner =
         scenario === "lifecycle-contended" || gatewayContended
           ? acquireGatewayStateOwner({
@@ -507,7 +534,7 @@ async function runDoctorFinishForStoppedUnit(
         expect(restart).not.toHaveBeenCalled();
       }
       if (legacyCatalog) {
-        expect(() => maintenance?.run(() => listUpdateRuns())).toThrow();
+        expect(maintenance?.run(() => listUpdateRuns())).toEqual([]);
       }
       if (continuation === "terminal-dead-before-restart") {
         if (runId) {
@@ -550,6 +577,8 @@ async function runDoctorFinishForStoppedUnit(
         }
       } catch (error) {
         finishError = error;
+      } finally {
+        competingMaintenance?.release();
       }
       const unauthorizedRestarts = restart.mock.calls.length - restartsBefore;
       if (custody.startsWith("copied")) {
@@ -566,10 +595,20 @@ async function runDoctorFinishForStoppedUnit(
           savedRun?.steps.filter((step) => step.step === "finalize:repair-takeover").length ?? 0,
         runStatus: savedRun?.status,
         unauthorizedRestarts,
+        refusedMaintenance,
       };
     },
   );
 }
+
+it("restores its stopped Gateway before queued CLI maintenance can acquire ownership", async () => {
+  expect(await runDoctorFinishForStoppedUnit("restoration-maintenance")).toMatchObject({
+    finishError: undefined,
+    restartCalls: 1,
+    refusedMaintenance: true,
+    logs: expect.arrayContaining(["Gateway restarted and verified after Doctor maintenance."]),
+  });
+});
 
 it.each(["copied", "copied-release", "consumed", "released-during-inspection"] as const)(
   "refuses %s maintenance custody without another service mutation",
@@ -593,7 +632,7 @@ it.each([
     const result = await runDoctorFinishForStoppedUnit(scenario, undefined, catalog);
     expect(result).toMatchObject({ finishError: undefined, restartCalls: 1 });
     expect(mocks.stops).toBe(1);
-    expect(result.logs).toContain("Gateway restarted and verified after Doctor repair.");
+    expect(result.logs).toContain("Gateway restarted and verified after Doctor maintenance.");
   },
 );
 
@@ -618,7 +657,7 @@ it.each(process.platform === "win32" ? ["0600"] : ["0600", "0444"])(
     await expect(admission).rejects.toThrow("newer schema version");
     await expect(admission).rejects.toThrow(/restore.*backup/);
     await expect(admission).rejects.not.toThrow(/doctor --fix/);
-    expect(snapshotSourceFamily(databasePath)).toEqual(before);
+    expectFamilyEqual(snapshotSourceFamily(databasePath), before);
     expect(fs.statSync(databasePath).mode).toBe(beforeMode);
     expect(mocks.stops).toBe(0);
   },
@@ -653,7 +692,12 @@ it("continues owning-run Doctor maintenance", async () => {
   expect(result).toMatchObject({ finishError: undefined, restartCalls: 1 });
   expect(mocks.stops).toBe(1);
   expect(result.logs).toContain("Stopped the managed Gateway for Doctor repair.");
-  expect(result.logs).toContain("Gateway restarted and verified after Doctor repair.");
+  expect(result.logs).toContainEqual(
+    expect.stringContaining("its repairs write state that the running Gateway also writes"),
+  );
+  const restarted = result.logs.indexOf("Gateway restarted and verified after Doctor maintenance.");
+  expect(restarted).toBeGreaterThan(-1);
+  expect(result.logs[restarted + 1]).toMatch(/^The Gateway was stopped for \d+\.\d s\.$/u);
 });
 
 it("rechecks update admission after failed restoration inspection", async () => {
@@ -703,5 +747,5 @@ it("restores the Gateway and records one takeover when the owner terminalizes an
     takeoverSteps: 1,
     runStatus: "failed",
   });
-  expect(result.logs).toContain("Gateway restarted and verified after Doctor repair.");
+  expect(result.logs).toContain("Gateway restarted and verified after Doctor maintenance.");
 });

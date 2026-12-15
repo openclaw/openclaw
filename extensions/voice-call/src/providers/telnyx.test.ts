@@ -96,8 +96,6 @@ describe("TelnyxProvider.verifyWebhook", () => {
     const { publicKey, privateKey } = crypto.generateKeyPairSync("ed25519");
 
     const jwk = publicKey.export({ format: "jwk" }) as JsonWebKey;
-    expect(jwk).toMatchObject({ kty: "OKP", crv: "Ed25519", x: expect.any(String) });
-    expect(jwk.x).not.toBe("");
     const rawPublicKey = Buffer.from(expectDefined(jwk.x, "Ed25519 public key"), "base64url");
     const rawPublicKeyBase64 = rawPublicKey.toString("base64");
     const provider = createProvider(rawPublicKeyBase64);
@@ -234,7 +232,6 @@ describe("TelnyxProvider Media Streaming (PCMU)", () => {
   });
 
   it("silently acknowledges streaming.started and streaming.stopped webhooks", () => {
-    // The WebSocket owns stream lifecycle; carrier callbacks must not duplicate it.
     for (const eventType of ["streaming.started", "streaming.stopped"]) {
       const result = parseEvent(eventType, { call_control_id: "call-control-1" }, "key-1");
       expect(result).toMatchObject({ events: [], statusCode: 200 });

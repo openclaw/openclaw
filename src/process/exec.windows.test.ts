@@ -249,6 +249,31 @@ describe("Windows command execution", () => {
     expectCmdWrappedInvocation(requireExecaCall(0), "npm.cmd");
   });
 
+  it.each([
+    "npm.exe",
+    "npx.exe",
+    "C:/selected/npm.exe",
+    "C:\\selected\\npx.exe",
+    "C:/selected/npm.cmd",
+    "C:\\selected\\npx.bat",
+  ])("honors the caller-selected %s even when bundled npm exists", async (selected) => {
+    vi.spyOn(fs, "existsSync").mockReturnValue(true);
+    vi.spyOn(process, "execPath", "get").mockReturnValue("C:\\Program Files\\nodejs\\node.exe");
+    await runCommandWithTimeout([selected, "--version"], { timeoutMs: 1_000 });
+    const call = requireExecaCall(0);
+    if (/\.(cmd|bat)$/.test(selected)) {
+      expectCmdWrappedInvocation(call, selected);
+    } else {
+      expect(call[0]).toBe(
+        selected.includes("/") || selected.includes("\\")
+          ? selected
+          : `C:\\openclaw-test-bin\\${selected}`,
+      );
+      expect(call[1]).toEqual(["--version"]);
+      expect(call[2]).toMatchObject({ shell: false, windowsHide: true });
+    }
+  });
+
   it("infers success when a spawned Windows shim has no exit state", async () => {
     const command = pendingCommand();
 
@@ -339,7 +364,6 @@ describe("Windows command execution", () => {
     controller.abort();
     await vi.advanceTimersByTimeAsync(300);
     expect(requireExecaCall(2)[1]).toEqual(["/PID", "1234", "/T", "/F"]);
-    // Graceful taskkill expires while its later-started forced sibling still owns the root.
     await vi.advanceTimersByTimeAsync(5_000 - 300);
     gracefulTaskkill.finish({ signal: "SIGTERM", timedOut: true });
     await vi.advanceTimersByTimeAsync(0);

@@ -36,7 +36,6 @@ Put config under `plugins.entries.memory-wiki.config`:
     enabled: true,
     useOfficialCli: true,
     vaultName: "OpenClaw Wiki",
-    openAfterWrites: false,
   },
 
   bridge: {
@@ -55,8 +54,6 @@ Put config under `plugins.entries.memory-wiki.config`:
 
   ingest: {
     autoCompile: true,
-    maxConcurrentJobs: 1,
-    allowUrlIngest: true,
   },
 
   search: {
@@ -69,7 +66,6 @@ Put config under `plugins.entries.memory-wiki.config`:
   },
 
   render: {
-    preserveHumanBlocks: true,
     createBacklinks: true, // writes managed ## Related blocks with sources, backlinks, and related pages
     createDashboards: true,
   },
@@ -198,6 +194,10 @@ openclaw wiki obsidian daily
 openclaw wiki status --agent support
 openclaw wiki search "refund policy" --agent support
 ```
+
+Wiki search ignores sentence-final periods in query terms, so `gateway port.` can
+find a page containing those words without the final period. Internal dots in
+identifiers such as `config.yaml` remain part of the term.
 
 ChatGPT imports preserve active-branch message text, including pasted JSON.
 Serialized image parts are omitted; serialized text parts are decoded as text.

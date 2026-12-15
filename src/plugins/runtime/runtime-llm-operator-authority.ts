@@ -4,12 +4,19 @@ import {
   type AdmittedRunOperatorAuthority,
 } from "../../agents/admitted-run-context.js";
 import type { ModelRef } from "../../agents/model-ref-shared.js";
+import { getGatewayToolCallerIdentity } from "../../agents/tools/gateway-caller-context.js";
 import { captureAmbientGatewayOperatorAuthority } from "../../gateway/operator-invocation-authority.js";
+import { readPluginSessionWorkAuthority } from "../../gateway/plugin-session-work-authority.js";
 import { runWithAsyncWorkResources } from "../../shared/async-work-resources.js";
 import { createLlmOperatorAuthorizationError } from "./runtime-llm-error.js";
-import type { LlmCompleteCaller, LlmCompleteParams, LlmCompleteResult } from "./types-core.js";
+import type {
+  LlmCompleteCaller,
+  LlmCompleteParams,
+  LlmCompleteResult,
+} from "./runtime-llm.types.js";
 
 type CompletionOperatorSource = {
+  agentBinding?: { kind: "foreground" | "recovery"; agentId: string; sessionKey: string };
   operatorAuthority?: AdmittedRunOperatorAuthority;
   signal?: AbortSignal;
   assertCurrent: () => void;
@@ -27,7 +34,6 @@ function withOperatorAuthorization<T>(check: () => T): T {
   }
 }
 
-/** Keep the original requester through preparation, provider work, and asynchronous cleanup. */
 export function bindLlmOperatorAuthority(
   hostCaller: LlmCompleteCaller | undefined,
   complete: (
@@ -38,8 +44,6 @@ export function bindLlmOperatorAuthority(
   return (input) => {
     const params = { ...input };
     return runWithAsyncWorkResources(async (onAcquired) => {
-      // Only the host-issued context-engine capability identifies bounded system maintenance.
-      // A request's caller/purpose fields cannot change its execution authority.
       if (hostCaller?.kind === "context-engine") {
         return await complete(params, {
           signal: params.signal,
@@ -48,6 +52,27 @@ export function bindLlmOperatorAuthority(
           bindModelExecution: () => undefined,
         });
       }
+      const borrowed = readPluginSessionWorkAuthority();
+      const caller = getGatewayToolCallerIdentity();
+      const target = borrowed?.target ?? caller;
+      const agentBinding = target
+        ? {
+            kind: borrowed ? ("recovery" as const) : ("foreground" as const),
+            agentId: target.agentId,
+            sessionKey: target.sessionKey,
+          }
+        : undefined;
+      withOperatorAuthorization(() => {
+        borrowed?.assertCurrent();
+        if (
+          borrowed &&
+          caller &&
+          (caller.agentId !== borrowed.target.agentId ||
+            caller.sessionKey !== borrowed.target.sessionKey)
+        ) {
+          throw new Error("Plugin LLM completion has conflicting invocation targets.");
+        }
+      });
       const capturedOperator = await captureAmbientGatewayOperatorAuthority({
         missingBindingError: () =>
           new Error("Plugin model completion requires its current Gateway binding."),
@@ -61,20 +86,19 @@ export function bindLlmOperatorAuthority(
       }
       onAcquired({ release: () => resources.disposeAsync() });
       const operatorAuthority = capturedOperator?.authority;
-      const signal = operatorAuthority?.signal
-        ? params.signal
-          ? AbortSignal.any([params.signal, operatorAuthority.signal])
-          : operatorAuthority.signal
-        : params.signal;
-      // Operator currency only: the caller's own abort settles through the provider result.
+      const signals = [params.signal, operatorAuthority?.signal, borrowed?.signal].filter(
+        (signal): signal is AbortSignal => signal !== undefined,
+      );
+      const signal = signals.length > 1 ? AbortSignal.any(signals) : signals[0];
       const assertCurrent = () => {
         withOperatorAuthorization(() => {
+          borrowed?.assertCurrent();
           capturedOperator.assertInvocationCurrent?.();
-          operatorAuthority?.assertCurrent();
         });
       };
       assertCurrent();
       return await complete(params, {
+        agentBinding,
         operatorAuthority,
         signal,
         assertCurrent,

@@ -84,6 +84,7 @@ import {
 } from "../helpers/fixture-receipts.js";
 import { awaitGateBeforeSettlement, createDeferred, withinTest } from "../helpers/promise.js";
 import { cleanupTempDirs, makeTempDir, useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
+import { fixtureReadyBeforeSettlement } from "./run-process.test-support.js";
 import { toolingMtsEntrypoints } from "./tooling-mts-runtime.test-support.mts";
 
 it("resource proof requires clean joined Gateway exit, not forced termination", () => {
@@ -215,26 +216,6 @@ beforeAll(async () => {
 afterAll(async () => {
   await receipts?.close();
 });
-
-// The parent writes readiness before sending a receipt, so process settlement
-// can consult the durable record if the independent receipt pipe arrives late.
-function fixtureReadyBeforeSettlement(readyPath: string, operation: PromiseLike<unknown>) {
-  return Promise.race([
-    receipts.waitFor(readyPath, "ready"),
-    Promise.resolve(operation).then(
-      () => {
-        if (!existsSync(readyPath)) {
-          throw new Error("timed out waiting for condition");
-        }
-      },
-      (error: unknown) => {
-        if (!existsSync(readyPath)) {
-          throw error;
-        }
-      },
-    ),
-  ]);
-}
 
 it("admits resource comparison explicitly without inheriting developer credentials", () => {
   expect(validateCliArgs([])).toBeUndefined();
@@ -372,8 +353,6 @@ async function sampleWindowsSnapshot(stdout: string, commandLineNeedles?: string
 let processFixtureCleanup: (() => Promise<void>) | undefined;
 afterEach(async () => {
   try {
-    // Vitest runs afterEach before onTestFinished, including after a timeout.
-    // Join fake-time process cleanup before restoring the clock it still owns.
     await processFixtureCleanup?.();
   } finally {
     processFixtureCleanup = undefined;
@@ -402,6 +381,14 @@ function useGatewayLogFixture() {
 }
 
 describe("kitchen-sink RPC isolated state", () => {
+  it("loads the branch-recorded fixture from the actual compiled consumer", async () => {
+    const compiled = resolveRuntimeWorkerUrl(toolingMtsEntrypoints.kitchenSinkRpcWalk);
+    expect(compiled.pathname).toContain("/dist/legacy-finalizer/");
+    const result = await runCommand(process.execPath, [fileURLToPath(compiled), "--help"], {
+      env: { ...process.env, OPENCLAW_KITCHEN_SINK_NPM_SPEC: "" },
+    });
+    expect(result.stdout).toContain("branch-recorded npm version");
+  });
   const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 
   it.for([
@@ -426,7 +413,6 @@ describe("kitchen-sink RPC isolated state", () => {
       try {
         executable = (await runCommand("bun", ["-p", "process.execPath"])).stdout.trim();
       } catch (error) {
-        // Ordinary Node CI does not install Bun; dedicated Bun proof must run every row.
         if ((error as NodeJS.ErrnoException).code === "ENOENT") {
           context.skip("Bun is not installed; Bun runtime qualification is required separately");
         }
@@ -434,7 +420,6 @@ describe("kitchen-sink RPC isolated state", () => {
       }
     }
     const root = tempDirs.make("openclaw-kitchen-rpc-runtime-");
-    // Do not inherit repository aliases when the temp parent is inside the checkout.
     writeFileSync(path.join(root, "tsconfig.json"), "{}\n");
     const receiptPath = path.join(root, "entry.json");
     const fixture = `
@@ -1037,7 +1022,10 @@ setInterval(() => {}, 1000);
     onTestFinished(cleanup);
 
     try {
-      await withinTest(fixtureReadyBeforeSettlement(grandchildReadyPath, runPromise), signal);
+      await withinTest(
+        fixtureReadyBeforeSettlement(receipts, grandchildReadyPath, runPromise),
+        signal,
+      );
       grandchildPid = Number.parseInt(readText(grandchildPidPath), 10);
       expect(Number.isInteger(grandchildPid)).toBe(true);
       expect(isProcessAlive(grandchildPid)).toBe(true);
@@ -1201,8 +1189,6 @@ setInterval(() => {}, 1000);
         "utf8",
       );
 
-      // Advance command deadlines only after the real processes report that
-      // their signal handlers are installed.
       vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
       const runPromise = runCommand(
         process.execPath,
@@ -1227,7 +1213,6 @@ setInterval(() => {}, 1000);
       const cleanup = () =>
         (cleanupPromise ??= (async () => {
           try {
-            // A readiness/assertion failure must still fire the deadline and kill grace.
             await finishCommand();
           } finally {
             vi.clearAllTimers();
@@ -1245,7 +1230,10 @@ setInterval(() => {}, 1000);
       onTestFinished(cleanup);
 
       try {
-        await withinTest(fixtureReadyBeforeSettlement(grandchildReadyPath, runPromise), signal);
+        await withinTest(
+          fixtureReadyBeforeSettlement(receipts, grandchildReadyPath, runPromise),
+          signal,
+        );
         grandchildPid = Number.parseInt(readText(grandchildPidPath), 10);
         const parentPid = Number.parseInt(readText(parentPidPath), 10);
         expect(Number.isInteger(grandchildPid)).toBe(true);
@@ -1321,7 +1309,6 @@ await runCommand(process.execPath, [${JSON.stringify(scriptPath)}], {
       let cleanupPromise: Promise<void> | undefined;
       const cleanup = () =>
         (cleanupPromise ??= (async () => {
-          // Let the runner retire its detached command group even if readiness failed.
           if (runner?.pid && isProcessAlive(runner.pid)) {
             runner.kill("SIGTERM");
           }
@@ -1351,7 +1338,7 @@ await runCommand(process.execPath, [${JSON.stringify(scriptPath)}], {
           child.once("error", reject);
           child.once("close", (code, exitSignal) => resolve({ code, signal: exitSignal }));
         });
-        await withinTest(fixtureReadyBeforeSettlement(readyPath, closed), signal);
+        await withinTest(fixtureReadyBeforeSettlement(receipts, readyPath, closed), signal);
         grandchildPid = Number.parseInt(readText(grandchildPidPath), 10);
         expect(Number.isInteger(grandchildPid)).toBe(true);
         expect(isProcessAlive(grandchildPid)).toBe(true);
@@ -2292,8 +2279,8 @@ describe("kitchen-sink RPC process sampling", () => {
     });
   });
 
-  it.each(["", "true"])("rejects missing and invalid RSS in Actions mode %s", (actions) => {
-    vi.stubEnv("GITHUB_ACTIONS", actions);
+  it("rejects missing and invalid RSS before advisory policy", () => {
+    vi.stubEnv("GITHUB_ACTIONS", "true");
     expect(() => assertResourceCeiling(null)).toThrow("gateway RSS sample was not captured");
     expect(() => assertCommandResourceCeiling(null)).toThrow("command RSS sample was not captured");
     expect(() => assertResourceCeiling({ rssMiB: 0 })).toThrow(
@@ -2309,8 +2296,6 @@ function readText(file: string) {
   return readFileSync(file, "utf8");
 }
 
-// runCommand bounds its group probe; it cannot join a foreign descendant's
-// kernel exit. Keep that observation deadline-free and tied to the test lifetime.
 async function waitForProcessExit(pid: number, signal: AbortSignal) {
   while (isProcessAlive(pid)) {
     try {

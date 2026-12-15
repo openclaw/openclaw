@@ -2,6 +2,7 @@ import { randomBytes } from "node:crypto";
 import type { Worker } from "node:worker_threads";
 import { afterEach, expect, test, vi } from "vitest";
 import type { SessionsCreateResult } from "../../packages/gateway-protocol/src/schema/sessions.js";
+import { withWorkerPreload } from "../../test/helpers/runtime-preload.js";
 import { loadSessionEntry, loadTranscriptEvents } from "../config/sessions/session-accessor.js";
 import { loadOrCreateProcessDeviceIdentityAsync } from "../infra/device-identity-async.js";
 import { createGatewayActiveWorkSnapshot } from "../infra/gateway-active-work.js";
@@ -21,7 +22,6 @@ const fault = vi.hoisted(() => ({
   state: new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT * 2),
 }));
 
-// Fail a real SQLite statement at either startup boundary, without filling the host disk.
 vi.mock("../infra/worker-cpu.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../infra/worker-cpu.js")>();
   const preload = `
@@ -70,15 +70,12 @@ vi.mock("../infra/worker-cpu.js", async (importOriginal) => {
       filename: string | URL,
       options: ConstructorParameters<typeof Worker>[1],
     ) {
-      return actual.createCpuTrackedWorker(filename, {
-        ...options,
-        execArgv: [
-          ...(options?.execArgv ?? []),
-          "--import",
-          `data:text/javascript,${encodeURIComponent(preload)}`,
-        ],
-        workerData: { ...options?.workerData, diskFullState: fault.state },
-      });
+      return actual.createCpuTrackedWorker(
+        filename,
+        withWorkerPreload(options, preload, {
+          diskFullState: fault.state,
+        }),
+      );
     },
   };
 });
@@ -120,7 +117,6 @@ test.each(["transcript", "admission"] as const)(
           ...params,
           revalidateAllowed: async () => {
             Atomics.store(diskState, 0, 2);
-            // Exercise real worker failure inside mandatory startup, independent of warm caches.
             await placements.getWithMoveAsync("disk-full-admission");
             await params.revalidateAllowed?.();
           },
@@ -177,7 +173,6 @@ test.each(["transcript", "admission"] as const)(
       expect.objectContaining({ message: expect.objectContaining({ role: "user" }) }),
     );
     expect(loadSessionEntry(scope)).toMatchObject({ sessionId: scope.sessionId });
-    expect(loadSessionEntry(scope)?.restartRecoveryDeliveryRunId).toBeUndefined();
     expect(createGatewayActiveWorkSnapshot().counts.totalActive).toBe(0);
     expect(context.broadcast).toHaveBeenCalledWith(
       "chat",

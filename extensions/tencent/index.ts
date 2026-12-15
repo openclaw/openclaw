@@ -25,7 +25,6 @@ const TENCENT_PROVIDER_IDS: ReadonlySet<string> = new Set([
 
 type StreamOptions = NonNullable<Parameters<StreamFn>[2]> & { reasoningEffort?: unknown };
 
-// Only hy3 has a verified two-rung override. Other models retain shared effort handling.
 const TENCENT_TWO_RUNG_EFFORT_MAP: Readonly<Record<string, string>> = {
   off: "none",
   none: "none",
@@ -46,9 +45,10 @@ const TENCENT_PROVIDERS = [
     defaultModel: readManifestProviderDefaultModelRef(manifest, TOKENHUB_PROVIDER_ID)!,
     baseUrl: TOKENHUB_BASE_URL,
     catalogModels: TOKENHUB_MODEL_CATALOG,
-    // Specific model aliases must not follow the manifest's changing default.
     aliases: [
       { modelRef: `${TOKENHUB_PROVIDER_ID}/hy4-preview`, alias: "Hy4 preview (TokenHub)" },
+      { modelRef: `${TOKENHUB_PROVIDER_ID}/hy4`, alias: "Hy4 (TokenHub)" },
+      { modelRef: `${TOKENHUB_PROVIDER_ID}/hy4-flash`, alias: "Hy4 flash (TokenHub)" },
       { modelRef: `${TOKENHUB_PROVIDER_ID}/hy3`, alias: "Hy3 (TokenHub)" },
       { modelRef: `${TOKENHUB_PROVIDER_ID}/hy3-preview`, alias: "Hy3 preview (TokenHub)" },
     ],
@@ -66,6 +66,8 @@ const TENCENT_PROVIDERS = [
     catalogModels: TOKENPLAN_MODEL_CATALOG,
     aliases: [
       { modelRef: `${TOKENPLAN_PROVIDER_ID}/hy4-preview`, alias: "Hy4 preview (TokenPlan)" },
+      { modelRef: `${TOKENPLAN_PROVIDER_ID}/hy4`, alias: "Hy4 (TokenPlan)" },
+      { modelRef: `${TOKENPLAN_PROVIDER_ID}/hy4-flash`, alias: "Hy4 flash (TokenPlan)" },
       { modelRef: `${TOKENPLAN_PROVIDER_ID}/hy3`, alias: "Hy3 (TokenPlan)" },
     ],
     choiceId: "tokenplan-api-key",
@@ -124,6 +126,7 @@ export default definePluginEntry({
               ctx,
               providerId: provider.providerId,
               buildProvider: provider.buildProvider,
+              modelDiscovery: { unknownModelChatEvidence: "unlikely" },
             }),
         },
         staticCatalog: {

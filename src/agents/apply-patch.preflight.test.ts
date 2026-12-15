@@ -8,10 +8,8 @@ import { createApplyPatchTool } from "./apply-patch.js";
 import { applyPatch, createMemoryPatchSandbox } from "./apply-patch.test-support.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
-// The temp root's volume decides whether two spellings name one entry (APFS and NTFS by default).
 const caseInsensitiveTemp = existsSync(os.tmpdir().toUpperCase());
 
-// The tracker canonicalizes the system temp root before creating directories.
 let dir: string;
 beforeEach(() => {
   dir = tempDirs.make("openclaw-patch-preflight-");
@@ -111,7 +109,6 @@ describe("applyPatch preflight", () => {
     },
   );
 
-  // Linux link(2) hardlinks the symlink entry itself instead of the file it names.
   it.runIf(process.platform === "linux")(
     "updates the other name of a hardlinked symlink after deleting one name",
     async () => {
@@ -305,7 +302,9 @@ describe("applyPatch preflight", () => {
       await fs.writeFile(path.join(dir, "unrelated.txt"), "keep\n", "utf8");
       const input = patch("*** Delete File: unrelated.txt", update("link.txt", "keep", "changed"));
 
-      await expect(applyPatch(input, { cwd: dir })).rejects.toThrow(/sandbox root/);
+      await expect(applyPatch(input, { cwd: dir, workspaceOnly: true })).rejects.toThrow(
+        /sandbox root/,
+      );
 
       await expect(fs.readFile(path.join(dir, "unrelated.txt"), "utf8")).resolves.toBe("keep\n");
     },

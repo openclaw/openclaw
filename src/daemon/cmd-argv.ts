@@ -1,4 +1,4 @@
-import { splitArgsPreservingQuotes } from "./arg-split.js";
+import { parseWindowsNativeArguments } from "../process/windows-command-line.js";
 import { assertNoCmdLineBreak } from "./cmd-set.js";
 
 export function quoteCmdScriptArg(
@@ -6,29 +6,25 @@ export function quoteCmdScriptArg(
   options: { delayedExpansion?: boolean } = {},
 ): string {
   assertNoCmdLineBreak(value, "Command argument");
-  if (!value) {
-    return '""';
-  }
-  const quoted = value.replace(/"/g, '\\"').replace(/%/g, "%%");
+  const quoted = value.replace(/%/g, "%%");
   const escaped = options.delayedExpansion === false ? quoted : quoted.replace(/!/g, "^!");
-  if (!/[ \t"&|<>^()%!]/g.test(value)) {
+  if (value && !/[ \t"&|<>^()%!]/g.test(value)) {
     return escaped;
   }
-  return `"${escaped}"`;
+  return `"${escaped.replace(/(\\*)"/g, '$1$1\\"').replace(/\\+$/g, "$&$&")}"`;
 }
 
 export function parseCmdScriptCommandLine(value: string): string[] {
-  // Script renderer escapes quotes (`\"`) and cmd expansions (`%%`, `^!`).
-  // Keep all other backslashes literal so Windows drive/UNC paths survive.
-  return splitArgsPreservingQuotes(value, { escapeMode: "backslash-quote-only" }).map((argument) =>
+  return parseWindowsNativeArguments(value).map((argument) =>
     argument.replace(/\^!/g, "!").replace(/%%/g, "%"),
   );
 }
 
 export function stripTrailingCmdRedirections(commandLine: string): string | null {
   const tokens: { start: number; end: number; redirect?: string }[] = [];
-  // Validate the entire command before removing anything. A compound command or
-  // uncertain cmd/argv quote boundary must never become exact process-ownership proof.
+  if (/[\r\n]|(?:^|[^\\])(?:\\\\)*\\"/.test(commandLine)) {
+    return null;
+  }
   for (let index = 0; index < commandLine.length;) {
     if (/[ \t]/.test(commandLine.charAt(index))) {
       index++;
@@ -41,8 +37,6 @@ export function stripTrailingCmdRedirections(commandLine: string): string | null
       if (previous && !previous.redirect && previous.end === index) {
         const word = commandLine.slice(previous.start, previous.end);
         if (/\d$/.test(word)) {
-          // A digit attached to an argument can instead be cmd's handle number.
-          // Do not guess which bytes of that argument belong to the process.
           if (!/^\d$/.test(word)) {
             return null;
           }
@@ -69,12 +63,7 @@ export function stripTrailingCmdRedirections(commandLine: string): string | null
     let quoted = false;
     while (index < commandLine.length) {
       const char = commandLine.charAt(index);
-      if (
-        char === "\r" ||
-        char === "\n" ||
-        (char === "\\" && commandLine[index + 1] === '"') ||
-        (char === "^" && (!quoted || commandLine[index + 1] === '"'))
-      ) {
+      if (char === "^" && (!quoted || commandLine[index + 1] === '"')) {
         return null;
       }
       if (char === '"') {
@@ -113,7 +102,6 @@ export function stripTrailingCmdRedirections(commandLine: string): string | null
       return null;
     }
     const value = commandLine.slice(target.start, target.end);
-    // Unquoted expansions can introduce filename delimiters and leave extra argv.
     if (
       (value.includes('"') && !/^"[^"]+"$/.test(value)) ||
       (!value.includes('"') && /[,;=%!]/.test(value)) ||
@@ -122,6 +110,5 @@ export function stripTrailingCmdRedirections(commandLine: string): string | null
       return null;
     }
   }
-  // Redirection alone has no executable for the service reader to inspect.
   return commandLine.slice(0, firstToken.start);
 }

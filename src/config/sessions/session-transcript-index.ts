@@ -1,12 +1,4 @@
-// Active transcript projection maintenance shared by the SQLite session
-// accessor, bounded history readers, and full-text search. Both projections
-// mirror the ACTIVE transcript branch only. Invariant: the
-// watermark's leaf_event_id always equals the append parent the accessor
-// would resolve next; an append that chains onto it forward-indexes in the
-// same transaction, anything ambiguous (leaf controls, branch switches)
-// marks the session dirty for its write or maintenance owner to rebuild from
-// the canonical visible-path resolver.
-import { sql, type Expression } from "kysely";
+import { expressionBuilder, sql, type Expression } from "kysely";
 import {
   executeSqliteQuerySync,
   executeSqliteQueryTakeFirstSync,
@@ -24,17 +16,20 @@ import {
   readSessionActorTransactionState,
   writableSessionActorMap,
 } from "./session-actor-transaction.js";
+import { createSessionTranscriptActiveFactsInserter } from "./session-transcript-active-facts.js";
 import {
   createSessionTranscriptFtsInserter,
   deleteSessionTranscriptFtsRowsInTransaction,
 } from "./session-transcript-fts.js";
 import {
   createPostgresProjectionFlusher,
+  type TranscriptWindowPostimage,
   type TranscriptWindowUpdate,
 } from "./session-transcript-index-postgres.js";
 import {
   prepareSessionTranscriptProjectionAppend,
   type SessionTranscriptProjectionState,
+  type TranscriptIndexAppend,
   type TranscriptIndexEntry,
 } from "./session-transcript-projection-append.js";
 import {
@@ -47,19 +42,13 @@ type TranscriptIndexDatabase = Pick<
   OpenClawAgentKyselyDatabase,
   | "session_windows"
   | "session_transcript_active_events"
+  | "session_transcript_cold_archives"
   | "session_transcript_fts_rows"
   | "session_transcript_index_state"
   | "transcript_events"
 >;
 
 export type { SessionTranscriptProjectionState } from "./session-transcript-projection-append.js";
-
-type TranscriptIndexAppend = {
-  seq: number;
-  event: unknown;
-  eventId: string | null;
-  createdAt: number;
-};
 
 type SessionTranscriptIndexProjectionRow =
   PreparedSessionTranscriptProjection["activeRows"][number] & {
@@ -73,16 +62,14 @@ export type SessionTranscriptIndexProjection = {
   leafEventId: string | null;
 };
 
-// FTS rebuilds cost about 60 ms per 1,000 events/1 MiB on dev hardware; cap synchronous
-// work near a 250 ms event-loop stall and leave larger projections to the reconcile worker.
 export const SYNC_REBUILD_MAX_ROWS = 4_000;
 export const SYNC_REBUILD_MAX_BYTES = 4 * 1024 * 1024;
+const REBUILD_FTS_BATCH_MAX_BYTES = 256 * 1024;
 
 function getIndexKysely(db: EngineConnection) {
   return getNodeSqliteKysely<TranscriptIndexDatabase>(db);
 }
 
-/** Size the old projection and incoming rows before their owning transaction mutates either. */
 export function shouldRebuildSessionTranscriptIndexSynchronously(
   db: EngineConnection,
   sessionId: string,
@@ -105,7 +92,7 @@ export function shouldRebuildSessionTranscriptIndexSynchronously(
       )
       .select((eb) => [
         eb.fn.countAll<number>().as("event_count"),
-        eb.fn.sum<number>("stored.event_bytes").as("event_bytes"),
+        eb.cast<number | null>(eb.fn.sum("stored.event_bytes"), "bigint").as("event_bytes"),
       ]),
   );
   if ((stored?.event_count ?? 0) + events.length > SYNC_REBUILD_MAX_ROWS) {
@@ -177,10 +164,39 @@ function readSessionTranscriptProjectionState(
   };
 }
 
-/** The projection owner supplies the same readiness predicate to compound readers. */
+function hasInvalidProjectionPositions(
+  db: EngineConnection,
+  sessionId: string | Expression<string>,
+  eventCount: Expression<number | null>,
+  messageCount: Expression<number | null>,
+) {
+  const kysely = getIndexKysely(db);
+  const eb = expressionBuilder<TranscriptIndexDatabase>();
+  const active = kysely
+    .selectFrom("session_transcript_active_events")
+    .select("session_id")
+    .where("session_id", "=", sessionId);
+  return eb.and([
+    eb.not(
+      eb.exists(
+        kysely
+          .selectFrom("session_transcript_cold_archives")
+          .select("session_id")
+          .where("session_id", "=", sessionId),
+      ),
+    ),
+    eb.or([
+      eb.exists(active.where("active_position", ">=", eventCount)),
+      eb.exists(active.where("message_position", ">=", messageCount)),
+      eb(active.clearSelect().select(eb.fn.countAll<number>().as("row_count")), "<", eventCount),
+    ]),
+  ]);
+}
+
 export function selectSessionTranscriptIndexStatus(
   db: EngineConnection,
   sessionId: string | Expression<string>,
+  options: { checkPositions?: boolean } = {},
 ) {
   const kysely = getIndexKysely(db);
   const postgres = isPostgresSqlConnection(db);
@@ -205,6 +221,16 @@ export function selectSessionTranscriptIndexStatus(
           eb("state.needs_rebuild", distinct, 0),
           eb("state.indexed_seq", distinct, eb.ref("latest.seq")),
           eb("state.has_unclassified", "=", postgres ? sql.lit(true) : 1),
+          ...(options.checkPositions
+            ? [
+                hasInvalidProjectionPositions(
+                  db,
+                  sessionId,
+                  eb.ref("state.active_event_count"),
+                  eb.ref("state.active_message_count"),
+                ),
+              ]
+            : []),
         ])
         .as("needs_reconcile"),
     );
@@ -255,7 +281,6 @@ function createWatermarkWriter(db: EngineConnection, sessionId: string, updateEx
 
 function createActiveEventInserter(db: EngineConnection, sessionId: string) {
   type ActiveRow = PreparedSessionTranscriptProjection["activeRows"][number];
-  // Each executor is used only with the chunk length that defines its bound indexes.
   const prepare = (count: number) =>
     prepareSqliteQuerySync<readonly ActiveRow[]>(db, (parameter) =>
       getIndexKysely(db)
@@ -271,6 +296,7 @@ function createActiveEventInserter(db: EngineConnection, sessionId: string) {
         ),
     );
   const inserts = new Map<number, ReturnType<typeof prepare>>();
+  const insertFacts = createSessionTranscriptActiveFactsInserter(db, sessionId);
   return (rows: readonly ActiveRow[]) => {
     for (let offset = 0; offset < rows.length; offset += TRANSCRIPT_INSERT_BATCH_SIZE) {
       const chunk = rows.slice(offset, offset + TRANSCRIPT_INSERT_BATCH_SIZE);
@@ -278,7 +304,10 @@ function createActiveEventInserter(db: EngineConnection, sessionId: string) {
       if (!inserts.has(chunk.length)) {
         inserts.set(chunk.length, write);
       }
-      withSqliteDatabaseWriteScope(db, [sqliteSessionIdWriteScope(sessionId)], () => write(chunk));
+      withSqliteDatabaseWriteScope(db, [sqliteSessionIdWriteScope(sessionId)], () => {
+        write(chunk);
+        insertFacts(chunk);
+      });
     }
   };
 }
@@ -294,13 +323,6 @@ function deleteActiveEventRows(db: EngineConnection, sessionId: string): void {
   );
 }
 
-/**
- * In-transaction batch appender. Forward-indexes the event when it
- * unambiguously extends the active branch and marks the session for rebuild
- * otherwise. Runs inside the same write transaction as the event insert, so
- * the index can never lag or tear relative to committed transcript rows.
- * Retain only within a synchronous batch whose source cannot mutate this session.
- */
 export function createTranscriptIndexAppenderInTransaction(
   db: EngineConnection,
   sessionId: string,
@@ -308,7 +330,10 @@ export function createTranscriptIndexAppenderInTransaction(
 ): {
   append: (params: TranscriptIndexAppend) => boolean;
   flushRows: () => void;
-  flush: (windowUpdate?: TranscriptWindowUpdate) => void;
+  flush: (windowUpdate?: TranscriptWindowUpdate) => TranscriptWindowPostimage | undefined;
+  readPostimage: () =>
+    | { state: Readonly<SessionTranscriptProjectionState>; flushed: boolean }
+    | undefined;
 } {
   const actor = readSessionActorTransactionState({ db }, { sessionId });
   const initial = prepared ? prepared.state : readSessionTranscriptProjectionState(db, sessionId);
@@ -354,12 +379,10 @@ export function createTranscriptIndexAppenderInTransaction(
     }
   };
   const appendEvent = (params: TranscriptIndexAppend) => {
-    // Existing unindexed rows need a rebuild; only sequence zero initializes a projection.
     if ((!watermark && params.seq !== 0) || watermark?.needsRebuild) {
       return true;
     }
     if (watermark && hasUnclassifiedEvents) {
-      // Older projections need rebuilding; this batch's new rows are explicitly classified.
       markDirty(watermark);
       return true;
     }
@@ -373,8 +396,6 @@ export function createTranscriptIndexAppenderInTransaction(
       },
     });
     if (!append) {
-      // Out-of-band writes, branch changes, and legacy/canonical transitions
-      // need the full visible-tree resolver rather than append-time inference.
       if (watermark) {
         markDirty(watermark);
       }
@@ -417,7 +438,7 @@ export function createTranscriptIndexAppenderInTransaction(
           pendingUpdatedAt !== undefined && watermark
             ? { ...watermark, updatedAt: pendingUpdatedAt }
             : undefined;
-        flushPostgres(
+        const postimage = flushPostgres(
           { activeRows: pendingActiveRows, ftsRows: pendingFtsRows, watermark: next },
           persisted,
           windowUpdate,
@@ -428,11 +449,11 @@ export function createTranscriptIndexAppenderInTransaction(
           persisted = true;
           pendingUpdatedAt = undefined;
         }
-        return;
+        return postimage;
       }
       flushRows();
       if (pendingUpdatedAt === undefined || !watermark) {
-        return;
+        return undefined;
       }
       const write = persisted
         ? (updateWatermark ??= createWatermarkWriter(db, sessionId, true))
@@ -440,11 +461,20 @@ export function createTranscriptIndexAppenderInTransaction(
       write({ ...watermark, updatedAt: pendingUpdatedAt });
       persisted = true;
       pendingUpdatedAt = undefined;
+      return undefined;
+    },
+    readPostimage() {
+      if (!watermark || watermark.needsRebuild || hasUnclassifiedEvents) {
+        return undefined;
+      }
+      return {
+        state: watermark,
+        flushed: persisted && pendingUpdatedAt === undefined && pendingActiveRows.length === 0,
+      };
     },
   };
 }
 
-/** Marks one session for lazy rebuild without touching its FTS rows. */
 export function markSessionTranscriptIndexDirtyInTransaction(
   db: EngineConnection,
   sessionId: string,
@@ -470,7 +500,6 @@ export function markSessionTranscriptIndexDirtyInTransaction(
   return dirty;
 }
 
-/** In-transaction delete hook: drops index rows alongside transcript rows. */
 export function deleteSessionTranscriptIndexInTransaction(
   db: EngineConnection,
   sessionId: string,
@@ -487,7 +516,6 @@ export function deleteSessionTranscriptIndexInTransaction(
   );
 }
 
-/** Replaces only the derived rows affected by an exact raw transcript suffix mutation. */
 export function replaceSessionTranscriptIndexSuffixInTransaction(
   db: EngineConnection,
   sessionId: string,
@@ -517,7 +545,6 @@ export function replaceSessionTranscriptIndexSuffixInTransaction(
       current?.contextEligible === expected?.contextEligible &&
       current?.eventSeq === expected?.eventSeq &&
       current?.messagePosition === expected?.messagePosition;
-    // The canonical source and both projections were prepared in this write transaction.
     const previousPrefix = previous.activeRows.filter(
       (row) => row.eventSeq < params.unchangedBeforeSeq,
     );
@@ -579,11 +606,6 @@ export function replaceSessionTranscriptIndexSuffixInTransaction(
   });
 }
 
-/**
- * Rebuilds one session's index from its full event set: drops existing FTS
- * rows, indexes the resolved active branch, and resets the watermark to the
- * same append parent the accessor's next append will resolve.
- */
 function rebuildSessionTranscriptIndexInTransaction(db: EngineConnection, sessionId: string): void {
   deleteSessionTranscriptFtsRowsInTransaction(db, sessionId);
   deleteActiveEventRows(db, sessionId);
@@ -591,6 +613,7 @@ function rebuildSessionTranscriptIndexInTransaction(db: EngineConnection, sessio
   const pendingActiveRows: PreparedSessionTranscriptProjection["activeRows"] = [];
   const insertFts = createSessionTranscriptFtsInserter(db, sessionId);
   const pendingFtsRows: TranscriptIndexEntry[] = [];
+  let pendingFtsBytes = 0;
   const projection = visitSessionTranscriptProjection(db, sessionId, {
     activeRow: (row) => {
       pendingActiveRows.push(row);
@@ -600,11 +623,18 @@ function rebuildSessionTranscriptIndexInTransaction(db: EngineConnection, sessio
       }
     },
     ftsRow: (row) => {
-      pendingFtsRows.push(row);
-      if (pendingFtsRows.length === TRANSCRIPT_INSERT_BATCH_SIZE) {
+      const bytes = Buffer.byteLength(row.text);
+      if (
+        pendingFtsRows.length &&
+        (pendingFtsRows.length === TRANSCRIPT_INSERT_BATCH_SIZE ||
+          pendingFtsBytes + bytes > REBUILD_FTS_BATCH_MAX_BYTES)
+      ) {
         insertFts(pendingFtsRows);
         pendingFtsRows.length = 0;
+        pendingFtsBytes = 0;
       }
+      pendingFtsRows.push(row);
+      pendingFtsBytes += bytes;
     },
   });
   insertActive(pendingActiveRows);
@@ -623,7 +653,6 @@ function rebuildSessionTranscriptIndexInTransaction(db: EngineConnection, sessio
   });
 }
 
-/** Rebuilds one lagging projection under its current write transaction. */
 export function reconcileSessionTranscriptIndexInTransaction(
   db: EngineConnection,
   sessionId: string,
@@ -640,69 +669,59 @@ export function reconcileSessionTranscriptIndexInTransaction(
   return true;
 }
 
-// Native synchronous SDK callbacks and operator maintenance retain their owning connection.
-// Runtime disk reconciliation consumes the publication worker's maintained facts.
 function selectSessionsNeedingTranscriptIndexReconcile(db: EngineConnection) {
   const kysely = getIndexKysely(db);
-  return (
-    kysely
-      .selectFrom("session_windows")
-      .innerJoin("transcript_events as latest", (join) =>
-        join
-          .onRef("latest.session_id", "=", "session_windows.session_id")
-          .on((eb) =>
-            eb(
-              "latest.seq",
-              "=",
-              eb
-                .selectFrom("transcript_events as candidate")
-                .select("candidate.seq")
-                .whereRef("candidate.session_id", "=", "session_windows.session_id")
-                .orderBy("candidate.seq", "desc")
-                .limit(1),
-            ),
+  return kysely
+    .selectFrom("session_windows")
+    .innerJoin("transcript_events as latest", (join) =>
+      join
+        .onRef("latest.session_id", "=", "session_windows.session_id")
+        .on((eb) =>
+          eb(
+            "latest.seq",
+            "=",
+            eb
+              .selectFrom("transcript_events as candidate")
+              .select("candidate.seq")
+              .whereRef("candidate.session_id", "=", "session_windows.session_id")
+              .orderBy("candidate.seq", "desc")
+              .limit(1),
           ),
-      )
-      .leftJoin(
-        "session_transcript_index_state as st",
-        "st.session_id",
-        "session_windows.session_id",
-      )
-      .select("session_windows.session_id")
-      .where((eb) =>
-        eb.or([
-          eb(eb.fn.coalesce("st.needs_rebuild", eb.val(1)), "!=", 0),
-          eb("latest.seq", ">", eb.fn.coalesce("st.indexed_seq", eb.val(-1))),
-          eb.and([
-            // A clean store has no pending rows; check once before per-session probes.
-            eb.exists(
-              eb
-                .selectFrom("session_transcript_active_events as any_pending")
-                .select("any_pending.session_id")
-                .where("any_pending.context_eligible", "is", null)
-                .limit(1),
-            ),
-            eb.exists(
-              eb
-                .selectFrom("session_transcript_active_events as pending")
-                .select("pending.session_id")
-                .whereRef("pending.session_id", "=", "session_windows.session_id")
-                .where("pending.context_eligible", "is", null),
-            ),
-          ]),
+        ),
+    )
+    .leftJoin("session_transcript_index_state as st", "st.session_id", "session_windows.session_id")
+    .select("session_windows.session_id")
+    .where((eb) =>
+      eb.or([
+        eb(eb.fn.coalesce("st.needs_rebuild", eb.val(1)), "!=", 0),
+        eb("latest.seq", ">", eb.fn.coalesce("st.indexed_seq", eb.val(-1))),
+        eb.and([
+          eb.exists(
+            eb
+              .selectFrom("session_transcript_active_events as any_pending")
+              .select("any_pending.session_id")
+              .where("any_pending.context_eligible", "is", null)
+              .limit(1),
+          ),
+          eb.exists(
+            eb
+              .selectFrom("session_transcript_active_events as pending")
+              .select("pending.session_id")
+              .whereRef("pending.session_id", "=", "session_windows.session_id")
+              .where("pending.context_eligible", "is", null),
+          ),
         ]),
-      )
-      // Ordering keeps the session-window scan and one latest-row index seek per session.
-      // Without it, SQLite can scan every transcript row even for an existence check.
-      .orderBy("session_windows.session_id")
-  );
+        hasInvalidProjectionPositions(
+          db,
+          eb.ref("session_windows.session_id"),
+          eb.ref("st.active_event_count"),
+          eb.ref("st.active_message_count"),
+        ),
+      ]),
+    )
+    .orderBy("session_windows.session_id");
 }
 
-/**
- * Sessions whose index needs reconcile work: flagged rebuilds, transcripts
- * that gained rows without index state (doctor imports), and watermarks
- * behind the newest row. Ordered for deterministic reconcile passes.
- */
 export function listSessionsNeedingTranscriptIndexReconcile(
   db: EngineConnection,
   limit?: number,
@@ -723,20 +742,16 @@ function selectOrphanedTranscriptOwners(
   table: (typeof transcriptIndexTables)[number],
 ) {
   const kysely = getIndexKysely(db);
-  return (
-    kysely
-      .selectFrom(table)
-      .select("session_id")
-      .distinct()
-      .except(kysely.selectFrom("transcript_events").select("session_id").distinct())
-      // Older SQLite needs ordering to merge owner sets and skip duplicate keys.
-      .orderBy("session_id")
-  );
+  return kysely
+    .selectFrom(table)
+    .select("session_id")
+    .distinct()
+    .except(kysely.selectFrom("transcript_events").select("session_id").distinct())
+    .orderBy("session_id");
 }
 
 export function deleteOrphanedTranscriptIndexRowsInTransaction(db: EngineConnection): void {
   const kysely = getIndexKysely(db);
-  // The subquery discovers owners in SQLite; this maintenance write is database-wide.
   for (const table of transcriptIndexTables) {
     withoutSqliteDatabaseWriteScope(db, () =>
       executeSqliteQuerySync(

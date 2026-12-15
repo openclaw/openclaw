@@ -25,13 +25,18 @@ plugins and connected apps remain available under the configured policy; owners 
 still browse and install plugins with `/codex plugins available` and
 `/codex plugins install <plugin>@<marketplace>`.
 
+Settled plugin metadata is cached in memory for up to one hour, measured by
+elapsed time rather than the host's wall clock. A clock correction does not
+force an early refresh or extend freshness. Runtime and marketplace scopes,
+explicit invalidation, and failed-catalog handling remain unchanged.
+
 ## Requirements
 
 - The agent runtime must be the native Codex harness.
 - `plugins.entries.codex.enabled` is `true`.
 - `plugins.entries.codex.config.codexPlugins.enabled` is `true`.
 - Codex app-server reports `0.149.0` or newer. The official plugin ships
-  `@openai/codex` `0.160.1` and may select a newer installed Codex; newer
+  `@openai/codex` `0.177.3` and may select a newer installed Codex; newer
   custom, remote, and macOS desktop-owned binaries continue with a
   compatibility warning and normal runtime validation.
 - The target Codex app-server can see the expected marketplace, plugin, and
@@ -49,6 +54,12 @@ still browse and install plugins with `/codex plugins available` and
 - OpenClaw excludes the `visualize@openai-bundled` skill from Codex threads.
   That skill emits Codex-specific inline visualization directives, while
   OpenClaw visualizations use the `show_widget` tool on supported surfaces.
+
+New OpenAI models can require a newer Codex version than your OpenClaw release
+bundles. GPT-6.3 Astra needs Codex `0.177.0` or newer. For upgrades, see
+[Newer installed Codex](/plugins/codex-harness-reference/app-server-transport#newer-installed-codex).
+With a ChatGPT/Codex login, select the **Codex** runtime for your session.
+Installing Codex alone does not fix automatic routing or grant model access.
 
 `codexPlugins` has no effect on OpenClaw-provider runs, ACP conversation
 bindings, or other harnesses, because those paths never create Codex
@@ -449,12 +460,23 @@ from the marketplaces visible in that scope, including disabled plugin
 identities; failed or incomplete snapshots are never cached. Conversations in
 the same runtime and workspace share this metadata, and owner installation
 invalidates it for all of them. App readiness remains specific to each thread.
-`plugin/read` is
-limited to exact configured plugin details required to establish ownership.
-Explicit discovery queries `plugin/list` with the conversation workspace to
-find repository marketplaces. Routine setup retains its existing curated
-recovery behavior; additional marketplace installation requires the explicit
-owner or administrator command.
+
+If an enabled plugin is missing from `plugin/installed`, OpenClaw searches
+by name with `plugin/search`. It requests up to eight pages of 16 results
+and follows the cursor even after an empty page. OpenClaw skips the plugin
+if the search fails, stops early, or doesn't identify exactly one match in
+the configured marketplace. Other plugins can still load. Plugins from
+`workspace-directory` must appear in `plugin/installed`.
+
+Search stops halfway through the startup budget so OpenClaw can finish
+checking installed plugins. When Codex confirms the marketplace exists,
+OpenClaw caches a completed search with no match for up to one hour.
+An interrupted or ambiguous search stays eligible for retry on the next turn.
+
+Only `plugin/installed` establishes whether a plugin is active. OpenClaw uses
+`plugin/read` to verify app ownership. It can restore curated plugins during
+setup. Other marketplaces require an owner or administrator to install the
+plugin. Explicit catalog browsing still uses `plugin/list`.
 
 Codex owns skill, hook, and MCP refresh after plugin installation. OpenClaw
 refreshes its plugin and app inventories without reloading unrelated threads.
@@ -470,6 +492,17 @@ not force a connector refresh for every new thread. OpenClaw caches the
 combined inventory in memory for one hour and refreshes stale or missing
 entries asynchronously. The cache is process-local; restarting the CLI or
 gateway drops it.
+
+When a configured plugin's app remains missing or inaccessible, readiness repair
+reuses a successful forced refresh for up to one minute within the same account,
+thread, and covered app set. The next turn after that interval can retry, so an
+unavailable connector does not force hosted discovery on every message or stay
+excluded indefinitely. Initial cold-runtime repair, installation, explicit cache
+invalidation, and `/codex plugins refresh` still refresh immediately. Native app
+policy checks continue on enabled-policy turns; reusing inventory grants no access.
+Runtime refresh invalidates cached thread readiness for that account/runtime too,
+so the next message can reconsider a newly connected app without waiting for the
+minute to elapse. Other accounts and runtimes retain their own cached readiness.
 
 Missing inventory methods, authentication errors, transport failures, and
 connector refresh failures do not admit app tools. Ordinary turns, including
@@ -709,13 +742,14 @@ Destructive plugin elicitations are allowed by default for configured Codex
 plugins, while unsafe schemas and ambiguous ownership are rejected:
 
 Set `read_only: true` on a configured plugin entry to limit its connected apps
-to tools explicitly marked read-only by `app/read`. Missing tool metadata and
-disabled tools fail closed. OpenClaw projects this restriction into native Codex
-tool permissions, including on thread recovery and side questions; an old saved
-tool grant cannot enable a write. All eligible read tools are available. This
-does not restrict individual actions within a tool or configure unrelated
-`mcp_servers` entries. If multiple enabled plugins own the same app, a read-only
-restriction from any owner remains in force. The default is `false`.
+to enabled actions that both `app/read` and the hosted MCP server mark read-only.
+OpenClaw binds each grant to the exact MCP tool name for that app and action.
+Missing or inconsistent metadata leaves the tool disabled. Thread recovery and
+side questions recheck the grants against the current inventory. The setting
+applies to whole tools within the plugin's connected apps. Separate MCP servers
+have their own `mcp_servers` configuration. If multiple enabled plugins own the
+same app, a read-only restriction from any owner remains in force. The default is
+`false`.
 
 - Global `allow_destructive_actions` defaults to `true`.
 - Per-plugin `allow_destructive_actions` overrides the global policy for
@@ -783,7 +817,8 @@ explaining why a tool ran or why no prompt appeared.
 | `app_inventory_unavailable`                       | Strict source app verification was requested but the source Codex app inventory refresh failed.                                      | Fix source Codex app-server access, or retry without `--verify-plugin-apps` to accept the faster account-gated plan.   |
 | `codex_subscription_required`                     | The source app-server positively identified an API-key or other non-ChatGPT account.                                                 | Log in to the Codex app with subscription auth, then rerun migration.                                                  |
 | `codex_account_unavailable`                       | The source account was missing or `account/read` failed without strict app verification.                                             | Restore source account access, or use `--verify-plugin-apps` when authenticated source app inventory can prove access. |
-| `marketplace_missing`, `plugin_missing`           | The exact marketplace or configured plugin is unavailable in the installed snapshot; plugin apps are blocked.                        | Verify the target app-server's `plugin/installed` response and exact configured plugin identity.                       |
+| `marketplace_missing`, `plugin_missing`           | OpenClaw couldn't find the configured plugin in its marketplace.                                                                     | Verify the exact plugin name and marketplace in Codex.                                                                 |
+| `plugin_search_failed`                            | Codex couldn't complete the search or returned ambiguous results.                                                                    | Check that Codex supports `plugin/search` and that the configured identity names one plugin.                           |
 | `plugin_detail_unavailable`                       | OpenClaw could not read the exact configured plugin's ownership details.                                                             | Inspect the target app-server's `plugin/installed` and `plugin/read` responses.                                        |
 | `plugin_disabled`                                 | Codex reports the plugin installed but disabled.                                                                                     | Enable the plugin in Codex, or have the owner explicitly install and authorize it again.                               |
 | `plugin_activation_failed`                        | Plugin activation did not complete.                                                                                                  | Use the attached diagnostic to distinguish marketplace, auth, refresh, or workspace-readiness failures.                |

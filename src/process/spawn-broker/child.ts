@@ -25,11 +25,11 @@ type ChildMessage = Exclude<
       | "pipe-prefix"
       | "execa-result"
       | "file-read-chunk"
-      | "file-read-result";
+      | "file-read-result"
+      | "file-output";
   }
 >;
 
-/** Native pipes remain native streams; only lifecycle and IPC cross the broker. */
 export class BrokerChild extends EventEmitter implements ChildProcess {
   private readonly callbackContext = new AsyncResource("OpenClawSpawnBrokerChild");
   pid: number | undefined;
@@ -65,16 +65,15 @@ export class BrokerChild extends EventEmitter implements ChildProcess {
       handle?: SendHandle,
       initiateSpawn?: SpawnInitiation,
     ) => Promise<void>,
+    private fileOutputPending = false,
   ) {
     super();
     this.spawnfile = argv[0]!;
     this.spawnargs = [...argv];
     void this.opened.promise.catch(() => {});
-    // Errors remain observable after admission and before caller listeners attach.
     this.on("error", () => {});
   }
 
-  /** Only the admission owner can establish that no native process was started. */
   markNotStarted(): void {
     this.processNotStarted = true;
   }
@@ -91,14 +90,16 @@ export class BrokerChild extends EventEmitter implements ChildProcess {
     return this.callbackContext.runInAsyncScope(() => super.emit(event, ...args));
   }
 
-  /** Transport bookkeeping survives disposal of the caller's event listeners. */
   waitForClose(): Promise<void> {
     return this.completion.promise;
   }
 
+  settleFileOutput(): void {
+    this.fileOutputPending = false;
+    this.finishClose();
+  }
+
   attachPipe(fd: number, socket: Socket): void {
-    // IPC creates these sockets in the broker host's context. Callbacks belong
-    // to the command's original scope, just like locally spawned stdio.
     socket.emit = this.callbackContext.bind(socket.emit.bind(socket));
     this.stdio[fd] = socket;
     if (fd === 0) {
@@ -156,8 +157,6 @@ export class BrokerChild extends EventEmitter implements ChildProcess {
           return;
         }
         this.emit("spawn");
-        // Awaiters of both ready() and the native spawn event must finish their
-        // microtask chains before coalesced IPC can publish terminal events.
         setImmediate(() => {
           for (const [fd, pipe] of this.stdio.entries()) {
             if (fd > 0 && pipe instanceof Socket && !pipe.destroyed) {
@@ -257,14 +256,13 @@ export class BrokerChild extends EventEmitter implements ChildProcess {
       return;
     }
     this.opened.reject(error);
-    this.failSends(error);
     const wasConnected = this.connected;
     this.connected = false;
     this.channel = undefined;
+    this.failSends(error);
     if (wasConnected) {
       this.emit("disconnect");
     }
-    // Broker loss cannot revoke a direct child's already observed exit outcome.
     if (!this.exited) {
       this.emit("error", error);
     }
@@ -276,7 +274,13 @@ export class BrokerChild extends EventEmitter implements ChildProcess {
   }
 
   private finishClose(): void {
-    if (!this.exited || this.channel || this.pipes.size > 0 || this.closed) {
+    if (
+      !this.exited ||
+      this.channel ||
+      this.pipes.size > 0 ||
+      this.closed ||
+      this.fileOutputPending
+    ) {
       return;
     }
     this.closed = true;

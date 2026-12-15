@@ -40,7 +40,7 @@ function toggle(title: string) {
 }
 
 it.each([
-  ["onUpdateNow", "Update Gateway…"],
+  ["onUpdateNow", "Retry update"],
   ["onReportFailure", "Report update failure"],
 ] as const)(
   "retains %s progress until its admitted operation completes",
@@ -68,13 +68,43 @@ it.each([
   },
 );
 
+it("offers retry after rollback without telling the user to diagnose before retrying", () => {
+  const onUpdateNow = vi.fn(async () => {});
+  const run = createUpdateRunFixture({
+    status: "failed",
+    phase: "finished",
+    reason: "The new version did not finish starting; v2026.9.1 is still running",
+    verification: {
+      serviceRunning: true,
+      runningVersion: "2026.9.1",
+      coreReady: true,
+      rollbackOutcome: { status: "succeeded", reason: "startup timed out" },
+    },
+  });
+  renderUpdates({
+    onUpdateNow,
+    gatewayVersion: "2026.9.1",
+    update: { updateRun: run, reportableUpdateFailureId: run.runId },
+  });
+  const retry = [...container.querySelectorAll<HTMLButtonElement>("button")].find(
+    (button) => button.textContent?.trim() === "Retry update",
+  )!;
+  expect(retry.disabled).toBe(false);
+  expect(container.textContent).not.toContain("Diagnose the cause before retrying");
+  expect(container.textContent).toContain("Report update failure");
+  retry.click();
+  expect(onUpdateNow).toHaveBeenCalledOnce();
+});
+
 it("shows a failed confirmation load and retries the command", async () => {
   const onUpdateNow = vi
     .fn<() => Promise<void>>()
     .mockRejectedValueOnce(new Error("Confirmation unavailable"))
     .mockResolvedValue(undefined);
   renderUpdates({ onUpdateNow });
-  row("Update Gateway…").querySelector<HTMLButtonElement>("button")!.click();
+  [...container.querySelectorAll<HTMLButtonElement>("button")]
+    .find((candidate) => candidate.textContent?.trim() === "Update and restart")!
+    .click();
   const alert = () => container.querySelector('[role="alert"]');
   await waitForSolid(() => expect(alert()?.textContent).toContain("Confirmation unavailable"));
   container.querySelector<HTMLButtonElement>('[role="alert"] button')!.click();
@@ -101,6 +131,7 @@ it("keeps native automatic-update intent until acknowledgement and permits retry
   await waitForSolid(() => {
     expect(input.checked).toBe(false);
     expect(input.getAttribute("aria-disabled")).toBe("true");
+    expect(input.closest(".settings-row")?.textContent).not.toContain("Saving");
   });
   first.reject(new Error("Automatic updates could not be saved"));
   await waitForSolid(() =>

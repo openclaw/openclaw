@@ -1,4 +1,4 @@
-import { compareSemverStrings } from "./update-check.js";
+import { compareSemverStrings } from "./npm-registry-spec.js";
 
 const EXTERNAL_SERVICE_REPAIR_POLICY_MIN_VERSION = "2026.4.25-beta.1";
 
@@ -13,7 +13,6 @@ export function resolveUpdateDoctorExecutionPolicy(params: { targetVersion: stri
   if (support !== null && support >= 0) {
     return { fix: true, serviceRepairPolicy: "external" };
   }
-  // Older targets ignore ownership markers and the external-service policy.
   return { fix: false };
 }
 
@@ -35,7 +34,6 @@ export function buildUpdateDoctorEnv(params: {
       ? "1"
       : "0",
     OPENCLAW_UPDATE_PARENT_ALLOWS_GATEWAY_ACTIVATION: params.allowGatewayActivation ? "1" : "0",
-    // An absent phase policy must clear the inherited value at the spawn boundary.
     OPENCLAW_SERVICE_REPAIR_POLICY: params.serviceRepairPolicy,
     ...(params.compatibilityHostVersion
       ? { OPENCLAW_COMPATIBILITY_HOST_VERSION: params.compatibilityHostVersion }

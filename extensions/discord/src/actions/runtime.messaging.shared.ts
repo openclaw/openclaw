@@ -43,6 +43,7 @@ export type DiscordMessagingActionOptions = {
   mediaAccess?: ChannelMessageActionContext["mediaAccess"];
   mediaLocalRoots?: readonly string[];
   mediaReadFile?: (filePath: string) => Promise<Buffer>;
+  callerSignal?: AbortSignal;
   conversationReadOrigin?: ConversationReadInvocationOrigin;
   readContext?: {
     requesterAccountId?: string | null;
@@ -61,6 +62,7 @@ export type DiscordMessagingActionContext = {
   accountConfig: DiscordAccountConfig;
   options?: DiscordMessagingActionOptions;
   accountId?: string;
+  resolvedAccountId: string;
   resolveChannelId: () => string;
   assertReadTargetAllowed: (params: {
     guildId?: string;
@@ -137,8 +139,6 @@ async function resolveDiscordReadAncestry(params: {
   const ancestors: DiscordReadAncestor[] = [];
   const visited = new Set([params.channelId]);
   let parentId = params.parentId;
-  // Discord hierarchy is bounded at thread -> channel -> category. Preserve
-  // that bound so malformed metadata cannot expand authorization-time I/O.
   for (let depth = 0; parentId && depth < 2; depth++) {
     if (visited.has(parentId)) {
       return { ancestors, complete: false };
@@ -296,7 +296,14 @@ export function createDiscordMessagingActionContext(params: {
   const directDmEnabled =
     accountConfig.dm?.enabled !== false && (accountConfig.dmPolicy ?? "pairing") !== "disabled";
   const withOpts = (extra?: Record<string, unknown>) =>
-    createDiscordActionOptions({ cfg: params.cfg, accountId, extra });
+    createDiscordActionOptions({
+      cfg: params.cfg,
+      accountId,
+      extra: {
+        ...(params.options?.callerSignal ? { callerSignal: params.options.callerSignal } : {}),
+        ...extra,
+      },
+    });
   const resolvedReactionAccountId = accountId ?? resolveDefaultDiscordAccountId(params.cfg);
   const isCurrentReadTarget = (channelId: string): boolean => {
     const requesterAccountId = currentReadContext?.requesterAccountId?.trim();
@@ -404,8 +411,6 @@ export function createDiscordMessagingActionContext(params: {
           channelSlug: target.channelSlug,
         }));
     if (!target.metadataKnown) {
-      // Without provider metadata, the target might be a guild channel, DM, or
-      // group DM. Every plausible scope must allow it before provider content reads.
       return (
         groupPolicy !== "disabled" &&
         directDmEnabled &&
@@ -434,6 +439,7 @@ export function createDiscordMessagingActionContext(params: {
     accountConfig,
     options: params.options,
     accountId,
+    resolvedAccountId: normalizeAccountId(resolvedReactionAccountId),
     resolveChannelId: () =>
       resolveDiscordChannelId(
         readStringParam(params.input, "channelId", {
@@ -455,9 +461,6 @@ export function createDiscordMessagingActionContext(params: {
       }
       const targetGuildId = guildId || target.guildId;
       const guildInfo = targetGuildId ? await resolveReadGuildEntry(targetGuildId) : null;
-      // Known non-guild targets must never borrow a guild wildcard or channel
-      // allowlist. Unknown metadata may use only the helper's fail-closed,
-      // stable-ID path while every plausible non-guild scope remains enabled.
       const allowedWithoutGuild =
         !targetGuildId &&
         !target.metadataKnown &&
@@ -582,7 +585,6 @@ export function createDiscordMessagingActionContext(params: {
             }
           }
         }
-        // Resolving a user through the send path can create a DM before read policy runs.
         return resolveDiscordChannelId(target);
       }
       try {
@@ -592,6 +594,7 @@ export function createDiscordMessagingActionContext(params: {
           await resolveDiscordTargetChannelId(target, {
             cfg: params.cfg,
             accountId: resolvedReactionAccountId,
+            ...(params.options?.callerSignal ? { callerSignal: params.options.callerSignal } : {}),
           })
         ).channelId;
       }
@@ -600,6 +603,7 @@ export function createDiscordMessagingActionContext(params: {
     withReactionRuntimeOptions: (extra) =>
       ({
         ...reactionRuntimeOptions,
+        ...(params.options?.callerSignal ? { callerSignal: params.options.callerSignal } : {}),
         ...extra,
       }) as DiscordReactOpts & NonNullable<typeof extra>,
     normalizeMessage: (message: unknown) => {

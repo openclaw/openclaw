@@ -1,9 +1,25 @@
 import { toStringifiedError } from "@openclaw/normalization-core/error-coercion";
 import { PluginInstanceUnavailableError } from "../plugins/plugin-instance-error.js";
-import { PreparedModelRuntimeOwnerNotPublishedError } from "./prepared-model-runtime-admission-errors.js";
+import {
+  isPreparedModelRuntimePluginLifecycleFailure,
+  isPreparedModelRuntimePublicationSupersededAssistantError,
+  isPreparedModelRuntimePublicationSupersededError,
+  PreparedModelRuntimeOwnerNotPublishedError,
+  PreparedModelRuntimePluginGenerationRetiredError,
+  PreparedModelRuntimePublicationSupersededError,
+  PreparedModelRuntimeSupersededBeforeRequestError,
+} from "./prepared-model-runtime-admission-errors.js";
 import type { PreparedModelRuntimeInput } from "./prepared-model-runtime.types.js";
 
-export { PreparedModelRuntimeOwnerNotPublishedError };
+export {
+  isPreparedModelRuntimePluginLifecycleFailure,
+  isPreparedModelRuntimePublicationSupersededAssistantError,
+  isPreparedModelRuntimePublicationSupersededError,
+  PreparedModelRuntimeOwnerNotPublishedError,
+  PreparedModelRuntimePluginGenerationRetiredError,
+  PreparedModelRuntimePublicationSupersededError,
+  PreparedModelRuntimeSupersededBeforeRequestError,
+};
 
 const refreshErrorSnapshots = new WeakMap<Error, Error>();
 
@@ -15,16 +31,13 @@ function refreshErrorText(error: Error, field: "name" | "message" | "stack", fal
   }
 }
 
-/** Keep recovery identity without retaining the rejected error's generation or cause graph. */
 export function capturePreparedModelRuntimeRefreshError(value: unknown): Error {
   const error = toStringifiedError(value);
   const existing = refreshErrorSnapshots.get(error);
   if (existing) {
     return existing;
   }
-  // Never copy a plugin-defined prototype or capture another lazy stack of this build.
   const kind = [
-    PreparedModelRuntimeInitialRunAdmissionError,
     PreparedModelRuntimePublicationSupersededError,
     PreparedModelRuntimeOwnerNotPublishedError,
     PreparedModelRuntimePluginGenerationRetiredError,
@@ -45,37 +58,16 @@ export function capturePreparedModelRuntimeRefreshError(value: unknown): Error {
     if (typeof code === "string" || typeof code === "number") {
       Object.assign(snapshot, { code });
     }
-  } catch {
-    // An opaque diagnostic property must not block publication settlement.
-  }
+  } catch {}
   refreshErrorSnapshots.set(error, snapshot);
   refreshErrorSnapshots.set(snapshot, snapshot);
   return snapshot;
-}
-
-/** The embedded runner refused its initial admission before executing a generation. */
-export class PreparedModelRuntimeInitialRunAdmissionError extends PreparedModelRuntimeOwnerNotPublishedError {
-  constructor(error: PreparedModelRuntimeOwnerNotPublishedError) {
-    super(error.message, { cause: error, admissionBlocked: true });
-  }
 }
 
 export function isPreparedModelRuntimeMissingOwnerError(
   error: unknown,
 ): error is PreparedModelRuntimeOwnerNotPublishedError {
   return error instanceof PreparedModelRuntimeOwnerNotPublishedError && !error.admissionBlocked;
-}
-
-export class PreparedModelRuntimePublicationSupersededError extends PreparedModelRuntimeOwnerNotPublishedError {}
-
-export class PreparedModelRuntimePluginGenerationRetiredError extends Error {}
-
-export function isPreparedModelRuntimePluginLifecycleFailure(error: unknown): boolean {
-  return (
-    error instanceof PluginInstanceUnavailableError ||
-    error instanceof PreparedModelRuntimePluginGenerationRetiredError ||
-    error instanceof PreparedModelRuntimePublicationSupersededError
-  );
 }
 
 export function assertPreparedModelRuntimeInputCurrent(

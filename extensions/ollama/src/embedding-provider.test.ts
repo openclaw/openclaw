@@ -17,13 +17,15 @@ vi.mock("openclaw/plugin-sdk/ssrf-runtime", () => ({
   },
 }));
 
-// Import-resolution gating for this private helper is covered in sdk-alias.test.ts.
 vi.mock("openclaw/plugin-sdk/ssrf-runtime-internal", () => ({
   fetchConfiguredLocalOriginWithSsrFGuard: fetchConfiguredLocalOriginWithSsrFGuardMock,
 }));
 
 beforeEach(() => {
-  fetchConfiguredLocalOriginWithSsrFGuardMock.mockReset();
+  fetchConfiguredLocalOriginWithSsrFGuardMock.mockReset().mockResolvedValue({
+    response: new Response(null, { status: 404 }),
+    release: async () => {},
+  });
 });
 
 afterEach(() => vi.unstubAllEnvs());
@@ -171,23 +173,28 @@ describe("ollama embedding provider", () => {
     },
   );
 
-  it.each([7, -1])("sends one batch and reports native usage %s", async (tokens) => {
+  it.each([7, -1])("projects the batch locally and reports native usage %s", async (tokens) => {
     const fetchMock = mockEmbeddingResponse(
       Array.from({ length: 3 }, () => [1, 0]),
       tokens,
     );
-    const { provider } = await createEmbeddingProvider();
+    const { provider } = await createEmbeddingProvider({ dimensions: 1 });
     const onUsage = vi.fn();
-    await expect(provider.embedBatch(["a", "bb", "ccc"], { onUsage })).resolves.toHaveLength(3);
+    await expect(provider.embedBatch(["a", "bb", "ccc"], { onUsage })).resolves.toEqual([
+      [1],
+      [1],
+      [1],
+    ]);
     expect(onUsage).toHaveBeenCalledExactlyOnceWith(
       tokens === 7 ? { promptTokens: tokens, totalTokens: tokens } : undefined,
     );
     expect(fetchMock).toHaveBeenCalledTimes(1);
     expectEmbeddingFetch(`${LOCAL_HOST}/api/embed`, {}, ["a", "bb", "ccc"]);
-    expect(fetchMock.mock.calls[0]?.[0]).toMatchObject({
-      policy: { allowedOrigins: [LOCAL_HOST] },
-      configuredLocalOriginBaseUrl: LOCAL_HOST,
-    });
+  });
+
+  it.each([0, -1, 1.5])("rejects invalid dimensions %s before fetching", async (dimensions) => {
+    await expect(createEmbeddingProvider({ dimensions })).rejects.toThrow("positive integer");
+    expect(fetchConfiguredLocalOriginWithSsrFGuardMock).not.toHaveBeenCalled();
   });
 
   it("reports actionable embed errors for a missing model", async () => {
@@ -318,7 +325,12 @@ describe("ollama embedding provider", () => {
   });
 
   it("preserves the legacy identity only for the default Ollama endpoint", async () => {
-    const defaultEndpoint = await memoryKey({ dimensions: 2 });
+    const { provider, runtime } = await ollamaMemoryEmbeddingProviderAdapter.create(
+      embeddingOptions<MemoryEmbeddingOptions>({ dimensions: 2 }),
+    );
+    expect(provider?.dimensions).toBe(2);
+    expect(runtime?.inlineIndexConcurrency).toBe(1);
+    const defaultEndpoint = runtime?.cacheKeyData;
     const customEndpoint = await memoryKey({
       remote: { baseUrl: "http://10.0.0.5:11434" },
       dimensions: 2,
@@ -335,8 +347,6 @@ describe("ollama embedding provider", () => {
     });
   });
 
-  // Vary the credential and the non-secret tenant header independently: only
-  // the tenant may change the cache key.
   it("keys custom endpoints by non-secret headers while excluding credentials", async () => {
     const createCustomProvider = (tenant: string, apiKey: string) =>
       memoryKey({

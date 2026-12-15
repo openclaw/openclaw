@@ -6,17 +6,11 @@ import { truncateUtf16Safe } from "openclaw/plugin-sdk/memory-core-host-engine-f
 import { listSessionTranscriptCorpusEntriesForAgent } from "openclaw/plugin-sdk/memory-core-host-engine-sessions";
 import { listMemoryArtifactProvenance } from "openclaw/plugin-sdk/memory-core-host-runtime-core";
 import type { MemorySearchResult } from "openclaw/plugin-sdk/memory-core-host-runtime-files";
-import {
-  formatMemoryDreamingDay,
-  resolveMemoryLightDreamingConfig,
-  resolveMemoryRemDreamingConfig,
-} from "openclaw/plugin-sdk/memory-core-host-status";
-import type { OpenClawPluginApi } from "openclaw/plugin-sdk/plugin-entry";
+import { formatMemoryDreamingDay } from "openclaw/plugin-sdk/memory-core-host-status";
 import { normalizeStringEntries, uniqueStrings } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { normalizeConceptToken } from "./concept-vocabulary.js";
 import { isPromotionOriginBlocked } from "./dreaming-consolidation-candidates.js";
 import { readRecentDreamDiaryEntries } from "./dreaming-dreams-file.js";
-import { appendFailedDreamingEvent } from "./dreaming-events.js";
 import {
   readSessionIngestionState,
   writeSessionIngestionState,
@@ -30,9 +24,12 @@ import {
   type DailyIngestionFileState,
   type DailyIngestionState,
 } from "./dreaming-ingestion-state.js";
-import { writeDailyDreamingPhaseBlock } from "./dreaming-markdown.js";
-import type { NarrativePhaseData, PreparedDreamNarrative } from "./dreaming-narrative.js";
-import { formatErrorMessage } from "./dreaming-shared.js";
+import type {
+  DreamingPhasePreparation,
+  DreamingPhaseRunParams,
+  LightDreamingConfig,
+  RemDreamingConfig,
+} from "./dreaming-phase-types.js";
 import { dedupeEntries, prioritizeLightEntriesByDiaryCoverage } from "./dreaming-snippet-dedupe.js";
 import { findForgottenMemorySessionIds } from "./memory-entry-origins.js";
 import {
@@ -44,7 +41,6 @@ import { withMemoryWorkspaceLock } from "./memory-workspace-lock.js";
 import {
   appendSessionCorpusLines,
   mergeTrackedMessageHashes,
-  resolveAdmissionPolicy,
   resolveSessionAgentsForWorkspace,
   resolveSessionIngestionFileCap,
   scanSessionIngestionSource,
@@ -64,36 +60,9 @@ import {
   filterFreshLightDreamingEntries,
   readLightStagedKeys,
   readShortTermRecallEntries,
-  recordDreamingPhaseSignals,
-  recordRemConsideredPhaseSignals,
   recordShortTermRecalls,
   type ShortTermRecallEntry,
 } from "./short-term-promotion.js";
-
-type Logger = Pick<OpenClawPluginApi["logger"], "info" | "warn" | "error">;
-type LightDreamingConfig = ReturnType<typeof resolveMemoryLightDreamingConfig>;
-type RemDreamingConfig = ReturnType<typeof resolveMemoryRemDreamingConfig>;
-type DreamingSweepParams = {
-  agentId?: string;
-  workspaceDir: string;
-  pluginConfig?: Record<string, unknown>;
-  cfg?: OpenClawConfig;
-  logger: Logger;
-  nowMs?: number;
-};
-type DreamingPhaseRunParams<TConfig extends LightDreamingConfig | RemDreamingConfig> =
-  DreamingSweepParams & {
-    config: TConfig;
-    nowMs: number;
-    admissionPolicy?: SessionAdmissionPolicy;
-  };
-type DreamingPhasePreparation = {
-  bodyLines: string[];
-  keys: string[];
-  consideredKeys?: string[];
-  logMessage: string;
-  data?: NarrativePhaseData;
-};
 const DAILY_INGESTION_SCORE = 0.62;
 const DAILY_INGESTION_MAX_SNIPPET_CHARS = 280;
 const DAILY_INGESTION_MIN_SNIPPET_CHARS = 8;
@@ -202,7 +171,13 @@ function buildDailySnippetChunks(lines: string[], limit: number): DailySnippetCh
     chunkLines = [];
   };
 
-  for (let index = 0; index < lines.length; index += 1) {
+  const hasSessionHeader =
+    /^# Session: \d{4}-\d{2}-\d{2} /.test(lines[0] ?? "") &&
+    lines[1] === "" &&
+    lines[2]?.startsWith("- **Session Key**: ") &&
+    lines[3]?.startsWith("- **Session ID**: ") &&
+    /^- \*\*(?:Source|Reason)\*\*: /.test(lines[4] ?? "");
+  for (let index = hasSessionHeader ? 5 : 0; index < lines.length; index += 1) {
     const line = lines[index]!;
 
     const heading = normalizeDailyHeading(line);
@@ -279,8 +254,6 @@ function buildDailySnippetChunks(lines: string[], limit: number): DailySnippetCh
           startLine: index + 1,
           endLine: endIndex + 1,
           snippet: contextualSnippet,
-          // The rendered semantic context is part of claim identity, keeping
-          // identical bullet text for different subjects or events separate.
           identitySnippet: contextualSnippet,
         });
       }
@@ -321,8 +294,6 @@ function resolveDailyFileProvenance(params: {
   defaultObservedAt: number;
   recorded?: { fileHash: string; originClass: "agent" | "untrusted"; observedAt: number };
 }): { originClass: "agent" | "untrusted"; observedAt: number } {
-  // Untracked workspace notes are operator-trusted; filesystem writers already
-  // own the host, while explicit flush quarantine stays sticky across edits.
   if (params.recorded?.originClass === "untrusted") {
     return { originClass: "untrusted", observedAt: params.recorded.observedAt };
   }
@@ -448,10 +419,6 @@ function entryWithinLookback(entry: ShortTermRecallEntry, cutoffMs: number): boo
     Math.max(0, Math.floor(entry.recallCount ?? 0)) === 0 &&
     Math.max(0, Math.floor(entry.groundedCount ?? 0)) === 0;
   if (isDailyOnly) {
-    // The 14-day ingestion horizon gathers recurrence evidence; light/REM keep
-    // their own shorter freshness window by evaluating daily file days only.
-    // Claim keys are daily-only by contract; recall/grounded writers retain
-    // path-qualified keys and cannot merge into this aggregate.
     return false;
   }
   const lastRecalledAtMs = Date.parse(entry.lastRecalledAt);
@@ -490,6 +457,7 @@ async function collectSessionIngestionBatches(params: {
   timezone?: string;
   state: SessionIngestionState;
   admissionPolicy?: SessionAdmissionPolicy;
+  reportProgress?: (detail?: string) => void;
 }) {
   if (!params.cfg) {
     const nextState = { version: 3 as const, files: {}, seenMessages: {} };
@@ -505,8 +473,6 @@ async function collectSessionIngestionBatches(params: {
   });
   const cutoffMs = calculateLookbackCutoffMs(params.nowMs, params.lookbackDays);
   const batchByDay = new Map<string, SessionIngestionMessage[]>();
-  // A bounded sweep must retain checkpoints for sources it never reaches.
-  // Only a source that was discovered and then proved absent may be removed.
   const nextFiles = { ...params.state.files };
   const nextSeenMessages: Record<string, string[]> = { ...params.state.seenMessages };
   const sources: SessionIngestionSource[] = [];
@@ -515,6 +481,7 @@ async function collectSessionIngestionBatches(params: {
     const corpus = await listSessionTranscriptCorpusEntriesForAgent(agentId, {
       config: params.cfg,
       includeRetainedSqlite: true,
+      includeContentRevision: false,
     });
     const forgottenSessionIds = await findForgottenMemorySessionIds({
       agentId,
@@ -536,8 +503,6 @@ async function collectSessionIngestionBatches(params: {
     for (const source of selectedSources) {
       const excludedReason = excludedReasons.get(source);
       if (excludedReason) {
-        // Record exclusion before reading transcript content; the empty
-        // fingerprint makes removing the policy re-admit this session.
         nextFiles[source.stateKey] = {
           mtimeMs: source.buildOptions.updatedAtMs ?? 0,
           size: 0,
@@ -550,13 +515,12 @@ async function collectSessionIngestionBatches(params: {
       }
       sources.push(source);
     }
-    // Complete corpus enumeration proves which owned checkpoints are stale;
-    // foreign backfill checkpoints belong to a separate lifecycle.
     for (const stateKey of Object.keys(nextFiles)) {
       if (stateKey.startsWith(`${agentId}:`) && !knownStateKeys.has(stateKey)) {
         delete nextFiles[stateKey];
       }
     }
+    params.reportProgress?.("dreaming:session_corpus");
   }
   const sortedSources = sources.toSorted((a, b) => {
     if (a.agentId !== b.agentId) {
@@ -580,6 +544,7 @@ async function collectSessionIngestionBatches(params: {
       maxCandidates: fileCap,
       classifyDay: (day) => (isDayWithinLookback(day, cutoffMs) ? "include" : "skip"),
     });
+    params.reportProgress?.("dreaming:session_scan");
     if (scan.status === "absent") {
       delete nextFiles[source.stateKey];
       continue;
@@ -638,8 +603,6 @@ type DailyIngestionCollectionResult = {
 const DEFAULT_DAILY_INGESTION_LOOKBACK_DAYS = 14;
 
 function dailyIngestionLookbackDays(phaseLookbackDays: number): number {
-  // Three-day recurrence gates need enough daily-note history to observe a
-  // repeated claim even when light/REM intentionally use shorter phase windows.
   return Math.max(DEFAULT_DAILY_INGESTION_LOOKBACK_DAYS, phaseLookbackDays);
 }
 
@@ -671,8 +634,6 @@ async function collectDailyIngestionBatches(params: {
 
   const batches: DailyIngestionBatch[] = [];
   const currentPaths = new Set(files.map((file) => `memory/${file.fileName}`));
-  // A bounded sweep must retain checkpoints for current files it never reaches.
-  // Files absent from the current lookback remain pruned from the next state.
   const nextFiles: Record<string, DailyIngestionFileState> = Object.fromEntries(
     Object.entries(params.state.files).filter(([relativePath]) => currentPaths.has(relativePath)),
   );
@@ -720,9 +681,6 @@ async function collectDailyIngestionBatches(params: {
       continue;
     }
     const recordedProvenance = provenanceByPath.get(relativePath);
-    // Workspace daily notes are owner-controlled and default to 'agent' (hand
-    // edits, imports, and pre-existing notes must stay promotable), except a
-    // file the flush explicitly quarantined remains untrusted across edits.
     const results = buildDailyIngestionResults({
       raw,
       path: relativePath,
@@ -826,8 +784,6 @@ export async function seedHistoricalDailyMemorySignals(params: {
       }
       const relativePath = resolveWorkspaceMemoryRelativePath(params.workspaceDir, entry.filePath);
       const recordedProvenance = provenanceByPath.get(relativePath);
-      // Same owner-controlled default as live daily ingestion above: workspace
-      // notes are 'agent' unless the flush explicitly recorded a downgrade.
       const results = buildDailyIngestionResults({
         raw,
         path: relativePath,
@@ -925,7 +881,6 @@ function buildRemReflections(
 ): string[] {
   const tagStats = new Map<string, { count: number; evidence: Set<string> }>();
   for (const entry of entries) {
-    // Stored spellings may normalize to one topic; each memory contributes only once.
     for (const tag of new Set(entry.conceptTags.map(normalizeConceptToken))) {
       if (!tag) {
         continue;
@@ -998,7 +953,7 @@ export function previewRemDreaming(params: {
   };
 }
 
-async function ingestDreamingPhaseSignals(
+export async function ingestDreamingPhaseSignals(
   params: DreamingPhaseRunParams<LightDreamingConfig | RemDreamingConfig>,
 ): Promise<void> {
   const { workspaceDir, nowMs } = params;
@@ -1018,11 +973,10 @@ async function ingestDreamingPhaseSignals(
         query: `__dreaming_${source}__:${batch.day}`,
         results: batch.results,
         signalType: "daily",
-        // Daily checkpoints already dedupe unchanged files, leaving file days
-        // as recurrence buckets. Sessions dedupe queries in the current sweep day.
         dedupeByQueryPerDay: source === "sessions",
         dayBucket: ingestionDayBucket ?? batch.day,
       });
+      params.reportProgress?.(`dreaming:record_${source}_batch`);
     }
   };
   await withMemoryWorkspaceLock(workspaceDir, async () => {
@@ -1048,6 +1002,7 @@ async function ingestDreamingPhaseSignals(
       lookbackDays: params.config.lookbackDays,
       admissionPolicy: params.admissionPolicy,
       state,
+      reportProgress: params.reportProgress,
     });
     const ingestionDayBucket = formatMemoryDreamingDay(nowMs, ingestionParams.timezone);
     await recordBatches(collected.batches, "sessions", ingestionDayBucket);
@@ -1078,7 +1033,7 @@ async function readDreamingPhaseEntries(
   ).filter((entry) => !isPromotionOriginBlocked(entry));
 }
 
-async function prepareLightDreaming(
+export async function prepareLightDreaming(
   params: DreamingPhaseRunParams<LightDreamingConfig>,
 ): Promise<DreamingPhasePreparation> {
   const { nowMs } = params;
@@ -1099,7 +1054,7 @@ async function prepareLightDreaming(
   });
   const entries = prioritizeLightEntriesByDiaryCoverage(rankedEntries, recentDiaryEntries);
   const capped = entries.slice(0, params.config.limit);
-  let data: NarrativePhaseData | undefined;
+  let data: DreamingPhasePreparation["data"];
   if (capped.length > 0) {
     const themes = uniqueStrings(capped.flatMap((e) => e.conceptTags).filter(Boolean));
     data = {
@@ -1119,13 +1074,11 @@ async function prepareLightDreaming(
   };
 }
 
-async function prepareRemDreaming(
+export async function prepareRemDreaming(
   params: DreamingPhaseRunParams<RemDreamingConfig>,
 ): Promise<DreamingPhasePreparation> {
   const { nowMs } = params;
   const allEntries = await readDreamingPhaseEntries(params, "rem");
-  // Prefer entries staged by light sleep so REM synthesises from the
-  // sequential light→REM pipeline instead of rescanning the full store.
   const lightKeys = await readLightStagedKeys({
     workspaceDir: params.workspaceDir,
     nowMs,
@@ -1138,7 +1091,7 @@ async function prepareRemDreaming(
     limit: params.config.limit,
     minPatternStrength: params.config.minPatternStrength,
   });
-  let data: NarrativePhaseData | undefined;
+  let data: DreamingPhasePreparation["data"];
   if (entries.length > 0) {
     const snippets = preview.candidateTruths.map((t) => t.snippet).filter(Boolean);
     const themes = preview.reflections.filter(
@@ -1165,69 +1118,3 @@ async function prepareRemDreaming(
     data,
   };
 }
-
-export async function runDreamingSweepPhases(
-  params: DreamingSweepParams,
-): Promise<{ narratives: PreparedDreamNarrative[]; failed: boolean }> {
-  // All phases in one sweep share the same observation and report timestamp.
-  const sweepNowMs =
-    typeof params.nowMs === "number" && Number.isFinite(params.nowMs) ? params.nowMs : Date.now();
-  const admissionPolicy = resolveAdmissionPolicy(params.pluginConfig);
-  const narratives: PreparedDreamNarrative[] = [];
-  let failed = false;
-  async function runPhase<TConfig extends LightDreamingConfig | RemDreamingConfig>(
-    phase: "light" | "rem",
-    config: TConfig,
-    prepare: (params: DreamingPhaseRunParams<TConfig>) => Promise<DreamingPhasePreparation>,
-  ): Promise<void> {
-    if (!config.enabled || config.limit <= 0) {
-      return;
-    }
-    try {
-      const phaseParams = { ...params, config, nowMs: sweepNowMs, admissionPolicy };
-      await ingestDreamingPhaseSignals(phaseParams);
-      // Keep source selection and report publication inside the forget boundary;
-      // model work runs outside it and revalidates its inputs before publication.
-      const data = await withMemoryWorkspaceLock(params.workspaceDir, async () => {
-        const prepared = await prepare(phaseParams);
-        const publication = { workspaceDir: params.workspaceDir, phase, nowMs: sweepNowMs };
-        await writeDailyDreamingPhaseBlock({
-          ...publication,
-          bodyLines: prepared.bodyLines,
-          hasContent: prepared.data !== undefined,
-          timezone: config.timezone,
-          storage: config.storage,
-        });
-        if (prepared.consideredKeys?.length) {
-          await recordRemConsideredPhaseSignals({ ...publication, keys: prepared.consideredKeys });
-        }
-        await recordDreamingPhaseSignals({ ...publication, keys: prepared.keys });
-        if (prepared.data && config.storage.mode !== "separate") {
-          params.logger.info(prepared.logMessage);
-        }
-        return prepared.data;
-      });
-      if (data) {
-        narratives.push({ data, timezone: config.timezone, model: config.execution?.model });
-      }
-    } catch (err) {
-      await appendFailedDreamingEvent({
-        workspaceDir: params.workspaceDir,
-        phase,
-        error: formatErrorMessage(err),
-        storageMode: config.storage.mode,
-        nowMs: sweepNowMs,
-        logger: params.logger,
-      });
-      params.logger.error(`memory-core: ${phase} dreaming failed: ${formatErrorMessage(err)}`);
-      failed = true;
-    }
-  }
-  await runPhase("light", resolveMemoryLightDreamingConfig(params), prepareLightDreaming);
-  if (!failed) {
-    await runPhase("rem", resolveMemoryRemDreamingConfig(params), prepareRemDreaming);
-  }
-  return { narratives, failed };
-}
-
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

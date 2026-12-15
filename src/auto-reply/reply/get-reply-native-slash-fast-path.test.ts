@@ -30,7 +30,6 @@ const { handleCommandsMock, buildStatusReplyMock } = vi.hoisted(() => ({
   buildStatusReplyMock: vi.fn(),
 }));
 
-// Runtime eligibility belongs to the published-owner tests; these cases exercise its consumers.
 vi.mock("../../agents/model-runtime-choice.js", () => ({
   preparePublishedModelRuntimeChoice: vi.fn<
     typeof import("../../agents/model-runtime-choice.js").preparePublishedModelRuntimeChoice
@@ -93,7 +92,6 @@ describe("maybeResolveNativeSlashCommandFastReply", () => {
         throw new Error("native command attempted synchronous CLI setup discovery");
       },
     });
-    // Keep scoped thinking reads on the same catalog fixture as model selection.
     const catalogSnapshot: ModelCatalogSnapshot = {
       entries: createNativeModelCatalog(),
       routeVariants: [],
@@ -142,6 +140,21 @@ describe("maybeResolveNativeSlashCommandFastReply", () => {
 
     return { result, typing, storePath: resolvedConfig.session?.store };
   }
+
+  it.each(["[example] /help", "Ada: /help"])(
+    "does not admit wrapped canonical text to the native fast path: %j",
+    async (body) => {
+      handleCommandsMock.mockResolvedValue({ shouldContinue: false, reply: { text: "help" } });
+      const result = await runTestNativeSlashFastReply({
+        ctx: buildNativeCommandCtx(body, { SenderName: "Ada" }),
+        cfg: markCompleteReplyConfig({
+          session: { store: path.join(tempDirs.make("openclaw-wrapped-native-"), "sessions.json") },
+        }),
+      });
+      expect(result).toEqual({ handled: false });
+      expect(handleCommandsMock).not.toHaveBeenCalled();
+    },
+  );
 
   it("persists a native exec node selection before model dispatch", async () => {
     const { result, storePath } = await resolveNativeDirectiveCommand(
@@ -195,7 +208,7 @@ describe("maybeResolveNativeSlashCommandFastReply", () => {
       `/model openai/gpt-5.5 --runtime codex -s`,
       {
         session: { store: storePath },
-        agents: { defaults: { models: { "openai/gpt-5.5": {} } } },
+        agents: { defaults: { model: "openai/gpt-5.5", models: { "openai/gpt-5.5": {} } } },
       },
       { shouldContinue: true },
     );
@@ -416,7 +429,6 @@ describe("maybeResolveNativeSlashCommandFastReply", () => {
     const call = handleCommandsMock.mock.calls[0]?.[0] as
       | { provider?: string; model?: string; contextTokens?: number }
       | undefined;
-    // The selected model owns the context budget forwarded into command handling.
     expect(call?.provider).toBe("anthropic");
     expect(call?.model).toMatch(/claude-fable-5/);
     expect(call?.contextTokens).toBe(1_000_000);
@@ -727,7 +739,6 @@ describe("maybeResolveNativeSlashCommandFastReply", () => {
       sessionId: "session-1",
       updatedAt: 1,
       lastInteractionAt: 1,
-      channel: "old-channel",
     } as SessionEntry);
     handleCommandsMock.mockImplementationOnce(async (params: { sessionEntry?: unknown }) => {
       const persisted = loadSessionEntry({ sessionKey, storePath });
@@ -736,10 +747,10 @@ describe("maybeResolveNativeSlashCommandFastReply", () => {
         sessionStartedAt: 100,
         updatedAt: 100,
         lastInteractionAt: 100,
-        channel: "telegram",
       };
       expect(params.sessionEntry).toMatchObject(initialized);
       expect(persisted).toMatchObject(initialized);
+      expect(persisted).not.toHaveProperty("channel");
       return { shouldContinue: false, reply: { text: "ok" } };
     });
     const nowSpy = vi.spyOn(Date, "now").mockReturnValue(100);

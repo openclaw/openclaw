@@ -45,10 +45,14 @@ describe("placement startup Stop", () => {
     const reclaim = createDeferred<{ ok: true }>();
     let nextDispatch = 0;
     const request = startupRequest({
-      "sessions.describe": () =>
-        Promise.resolve({
-          session: { placement: createStartupPlacement("reclaimed", 2) },
-        }),
+      "sessions.describe": async () => ({
+        session: {
+          placement:
+            nextDispatch === 1
+              ? (await dispatch.promise).placement
+              : createStartupPlacement("reclaimed", 2),
+        },
+      }),
       "sessions.dispatch": () =>
         nextDispatch++ === 0
           ? dispatch.promise
@@ -383,7 +387,7 @@ describe("placement startup Retry", () => {
       }
     });
 
-    it("reuses a worker that becomes active after recovery times out and sends only once", async () => {
+    it("queues on the existing provisioning worker and sends only once as it becomes active", async () => {
       vi.useFakeTimers();
       let placement = createStartupPlacement("provisioning", 1);
       const request = startupRequest({
@@ -391,7 +395,6 @@ describe("placement startup Retry", () => {
           session: { sessionId: "physical-startup-session", placement },
         }),
         "sessions.dispatch": async () => {
-          // The Gateway rejects redispatch once an existing placement is active.
           throw new GatewayRequestError({
             code: "INVALID_REQUEST",
             message: `session cannot dispatch from placement ${placement.state}`,
@@ -408,18 +411,9 @@ describe("placement startup Retry", () => {
       const { sessionKey, gatewayUrl, recoveryScope, messageId } = input.recovery;
       startup.resumeRecovery();
       await vi.runAllTimersAsync();
-      expect(startup.get(sessionKey)).toMatchObject({
-        phase: "failed",
-        action: "retry",
-        error:
-          "Worker setup is still in progress. Retry to check the existing worker; your message has not been sent.",
-        initialTurn: { text: input.recovery.message, sendRunId: messageId },
-      });
-      expect(readSessionPlacementRecovery(gatewayUrl, recoveryScope, sessionKey)).toMatchObject({
-        phase: "paused",
-        reason: "not-sent",
-        messageId,
-      });
+      expect(startup.get(sessionKey)).toBeNull();
+      expect(readSessionPlacementRecovery(gatewayUrl, recoveryScope, sessionKey)).toBeNull();
+      expect(startupCalls(request, "chat.send")).toHaveLength(1);
       expect(request.mock.calls.some(([method]) => method === "sessions.reclaim")).toBe(false);
 
       placement = createStartupPlacement("active", 2);
@@ -483,7 +477,13 @@ describe("placement startup Retry", () => {
         startup.retry(key);
         startup.retry(key);
         await vi.waitFor(() => {
-          if (released) {
+          if (state === "missing") {
+            expect(startup.get(key)).toMatchObject({
+              phase: "failed",
+              action: "retry",
+              initialTurn: { text: "fix the cloud task" },
+            });
+          } else if (released) {
             expect(startup.get(key)).toBeNull();
           } else {
             expect(startup.get(key)).toMatchObject({
@@ -495,10 +495,12 @@ describe("placement startup Retry", () => {
         });
         expect(startupMethods(request)).toEqual([
           "sessions.describe",
-          ...(state === "missing" ? [] : ["sessions.dispatch", ...(released ? ["chat.send"] : [])]),
+          ...(state === "missing"
+            ? []
+            : ["sessions.dispatch", "sessions.describe", ...(released ? ["chat.send"] : [])]),
         ]);
         if (state === "missing") {
-          expect(sessionStorage.length).toBe(0);
+          expect(sessionStorage.length).toBe(1);
         }
       },
     );
@@ -561,7 +563,6 @@ describe("placement startup Retry", () => {
 describe("placement startup reload", () => {
   beforeEach(() => {
     vi.spyOn(Math, "random").mockReturnValue(0);
-    // Each case represents a fresh document, including in-memory reload ownership.
     vi.stubGlobal("sessionStorage", createStorageMock());
   });
   afterEach(() => restoreMocksAndGlobals());
@@ -637,7 +638,7 @@ describe("placement startup reload", () => {
         expect(startup.get(sessionKey)).toMatchObject({
           phase: "failed",
           retryable: false,
-          error: "Recovery needs a reload. Unsaved starts will be lost.",
+          error: "Page not reloaded. Reloading would discard an unsaved session start.",
         });
       }
       startup.retry(key);
@@ -658,7 +659,6 @@ describe("placement startup reload", () => {
       ).toEqual(saved);
       expect(startup.hasPendingTurn(privateKey)).toBe(true);
 
-      // Credential replacement retires this input's authority; it cannot block the new owner.
       Object.assign(gateway, { connectionRevision: gateway.connectionRevision + 1 });
       vi.mocked(gateway.subscribe).mock.calls[0]?.[0](gateway.snapshot);
       expect(startup.get(privateKey)).toBeNull();

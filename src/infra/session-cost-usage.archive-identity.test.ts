@@ -22,6 +22,7 @@ import {
   replaceSessionEntry,
   upsertSessionEntryCore,
 } from "../config/sessions/session-accessor.js";
+import { replaceTranscriptEvents } from "../config/sessions/session-accessor.sqlite-transcript-write.test-support.js";
 import { resolveSessionColdArchivePath } from "../config/sessions/session-cold-storage-codec.js";
 import { readSessionColdTranscript as readCold } from "../config/sessions/session-cold-storage-state.js";
 import { runSessionColdStorageMaintenance as maintainCold } from "../config/sessions/session-cold-storage.js";
@@ -31,6 +32,7 @@ import {
   openOpenClawAgentDatabase,
   runOpenClawAgentWriteTransaction,
 } from "../state/openclaw-agent-db.js";
+import { observeMainThreadFs } from "../test-utils/main-thread-fs-spies.test-support.js";
 import { withoutMainThreadSql } from "../test-utils/main-thread-sql-spies.test-support.js";
 import {
   createOpenClawTestState,
@@ -44,6 +46,7 @@ import {
   listUsageCountedTranscriptStats as listTranscripts,
   resolveUsageCostTranscriptFile as resolveTranscript,
 } from "./session-cost-usage-collection.test-support.js";
+import { readForkRecountCompleteInDatabase } from "./session-cost-usage-fork-recount.worker.js";
 import { resolveUsageCostPricingFingerprint } from "./session-cost-usage-pricing-context.js";
 import { decodeUsageCostRollupEnvelope } from "./session-cost-usage-rollup-codec.js";
 import {
@@ -211,7 +214,19 @@ describe("usage archive identity", () => {
       sessionEntry: { sessionFile: marker, sessionId, updatedAt: 1 },
       sessionFile: artifact,
     };
-    expect(await resolve(historicalInput)).toBe(artifact);
+    {
+      using observation = observeMainThreadFs();
+      expect(await resolve(historicalInput)).toBe(artifact);
+      const archived = `${artifact}.reset.2026-10-01T00-00-00.000Z`;
+      await fs.rename(artifact, archived);
+      expect(await resolve(historicalInput)).toBe(archived);
+      expect(await loadSessionLogs({ agentId: "main", sessionId, sessionFile: artifact })).toEqual(
+        [],
+      );
+      expect(observation.calls().existsSync ?? 0).toBe(0);
+      expect(observation.calls().readdirSync ?? 0).toBe(0);
+      await fs.rename(archived, artifact);
+    }
     expect(await resolve({ ...historicalInput, sessionFile: foreign })).toBeUndefined();
     expect(await resolve({ sessionFile: stale })).toBeUndefined();
     expect(await resolve({ sessionFile: marker })).toBe(marker);
@@ -409,15 +424,6 @@ describe("usage archive identity", () => {
     expect(readCold(database.db, scope.sessionId)).toBeDefined();
     await expectTotal("main", 36);
     expect(readCold(database.db, scope.sessionId)).toBeDefined();
-    expect(
-      executeSqliteQuerySync(
-        database.db,
-        getNodeSqliteKysely<DB>(database.db)
-          .selectFrom("transcript_events")
-          .select("seq")
-          .where("session_id", "=", scope.sessionId),
-      ).rows,
-    ).toEqual([]);
     const discovered = expectDefined(
       (await discoverAllSessions(main)).find((session) => session.sessionId === scope.sessionId),
       "cold usage discovery",
@@ -428,10 +434,68 @@ describe("usage archive identity", () => {
       summaries: [{ totalTokens: 17, totalCost: 0.017 }],
       cacheStatus: { status: "fresh" },
     });
+    expect(
+      await cachedSessions({
+        ...main,
+        sessions: [{ sessionFile: before.filePath }],
+        startMs: archiveTime - 1,
+        endMs: archiveTime + 1,
+        requestRefresh: false,
+      }),
+    ).toMatchObject({
+      summaries: [{ totalTokens: 17, totalCost: 0.017 }],
+      cacheStatus: { status: "fresh" },
+    });
+    const kysely = getNodeSqliteKysely<DB>(database.db);
+    const header = executeSqliteQuerySync(
+      database.db,
+      kysely
+        .selectFrom("transcript_events")
+        .select("event_json")
+        .where("session_id", "=", scope.sessionId)
+        .where("seq", "=", 0),
+    ).rows[0]?.event_json;
+    expect(header).toEqual(expect.stringContaining('"type":"session"'));
+    executeSqliteQuerySync(
+      database.db,
+      kysely
+        .updateTable("transcript_events")
+        .set({
+          event_json: JSON.stringify({ ...JSON.parse(header!), inheritedThrough: ["parent-turn"] }),
+        })
+        .where("session_id", "=", scope.sessionId)
+        .where("seq", "=", 0),
+    );
+    executeSqliteQuerySync(
+      database.db,
+      kysely.deleteFrom("cache_entries").where("scope", "=", "session-cost-usage-fork-recount"),
+    );
     const rollups = readRollups("main");
     await refreshCostUsageCacheForAgent(main);
     expect(readRollups("main")).toEqual(rollups);
+    expect(readForkRecountCompleteInDatabase(database.db)).toBe(true);
     expect(readCold(database.db, scope.sessionId)).toBeDefined();
+    executeSqliteQuerySync(
+      database.db,
+      kysely.deleteFrom("cache_entries").where("scope", "=", "session-cost-usage-fork-recount"),
+    );
+    const coldArchive = resolveSessionColdArchivePath(
+      database.path,
+      expectDefined(readCold(database.db, scope.sessionId), "cold fork archive").archive_name,
+    );
+    await fs.rename(coldArchive, `${coldArchive}.away`);
+    try {
+      await refreshCostUsageCacheForAgent({
+        ...main,
+        sessionFiles: [before.filePath],
+        forkRecount: [before.filePath],
+        waitForRefresh: true,
+      });
+    } finally {
+      await fs.rename(`${coldArchive}.away`, coldArchive);
+    }
+    expect(readRollups("main")).toEqual(rollups);
+    expect(readForkRecountCompleteInDatabase(database.db)).toBe(true);
     const missingScope = scopeFor("missing-usage", scope.storePath);
     await seed(missingScope, 19, false);
     await ageTranscript(missingScope);
@@ -453,7 +517,7 @@ describe("usage archive identity", () => {
 
   it("discovers and reads compressed deleted archives for a non-main agent", async ({ signal }) => {
     const agentId = "worker";
-    const { manager, sessionId, sessionFile } = await archiveFixture({
+    const { sessionId, sessionFile } = await archiveFixture({
       reason: "deleted",
       agentId,
       generated: true,
@@ -463,10 +527,7 @@ describe("usage archive identity", () => {
     expect(sessions).toEqual([{ sessionId, sessionFile, mtime: sourceStats.mtimeMs }]);
 
     const resolved = expectDefined(await resolveTranscript(sessionFile), "resolved archive");
-    expect(resolved).toMatchObject({
-      size: Buffer.byteLength(serialize(manager)),
-      mtimeMs: sourceStats.mtimeMs,
-    });
+    expect(resolved).toMatchObject({ size: sourceStats.size, mtimeMs: sourceStats.mtimeMs });
     expect(resolved.filePath).not.toBe(sessionFile);
 
     const cacheLookup = { agentId, config, sessions: [{ sessionId, sessionFile }] };
@@ -536,6 +597,38 @@ describe("usage archive identity", () => {
     await expectTotal("worker", 100);
   });
 
+  it("keeps the first billing path order when timeline timestamps tie", async () => {
+    const scope = scopeFor("rewound-usage");
+    await upsertSessionEntryCore(scope, { sessionId: scope.sessionId, updatedAt: archiveTime });
+    const timestamp = new Date(archiveTime).toISOString();
+    await replaceTranscriptEvents(scope, [
+      { type: "message", id: "root", parentId: null, timestamp, message: assistant(1) },
+      { type: "message", id: "old", parentId: "root", timestamp, message: assistant(2) },
+      {
+        type: "leaf",
+        id: "rewind",
+        parentId: "old",
+        targetId: "root",
+        timestamp,
+        billsDisplaced: true,
+      },
+      { type: "message", id: "new", parentId: "root", timestamp, message: assistant(4) },
+      { type: "message", id: "tip", parentId: "new", timestamp, message: assistant(3) },
+    ]);
+
+    expect(
+      await timeSeries({
+        ...usageLookup(formatSqliteSessionFileMarker(scope)),
+        maxPoints: 2,
+      }),
+    ).toMatchObject({
+      points: [
+        { totalTokens: 5, cumulativeTokens: 5 },
+        { totalTokens: 5, cumulativeTokens: 10 },
+      ],
+    });
+  });
+
   it("keeps newest-archive and primary precedence with compressed archives", async () => {
     const manager = transcript();
     const sessionId = manager.getSessionId();
@@ -574,7 +667,7 @@ describe("usage archive identity", () => {
     expect(rows.map((row) => row.key)).toEqual([replacement.filePath]);
     const fingerprint = await resolveUsageCostPricingFingerprint(config, state.agentDir());
     const rollup = expectDefined(rows[0], "replacement archive rollup");
-    const size = Buffer.byteLength(serialize(manager));
+    const { size } = await fs.stat(sessionFile);
     expect(decodeUsageCostRollupEnvelope(rollup.valueJson, fingerprint)?.checkpoint).toMatchObject({
       kind: "jsonl",
       parsedOffset: size,
@@ -592,18 +685,29 @@ describe("usage archive identity", () => {
     expect(readRollups("main")).toEqual(rows);
   });
 
-  it("preserves rollups when a compressed source becomes unreadable", async () => {
-    const { manager, sessionFile } = await archiveFixture();
-    await sessionSummary(usageLookup(sessionFile));
-    const rows = readRollups("main");
-    expect(rows).toHaveLength(1);
-    await fs.writeFile(sessionFile, "not a zstd frame");
+  it.each(["full", "targeted"])(
+    "preserves unreadable archive rollups in a %s refresh",
+    async (kind) => {
+      const { manager, sessionFile } = await archiveFixture();
+      await sessionSummary(usageLookup(sessionFile));
+      const rows = readRollups("main");
+      expect(rows).toHaveLength(1);
+      await fs.writeFile(sessionFile, "not a zstd frame");
 
-    await expect(resolveTranscript(sessionFile)).resolves.toBeUndefined();
-    expect(await discoverAllSessions({ agentId: "main" })).toMatchObject([
-      { sessionId: manager.getSessionId(), sessionFile },
-    ]);
-    await expect(refreshCostUsageCacheForAgent(main)).rejects.toThrow();
-    expect(readRollups("main")).toEqual(rows);
-  });
+      expect((await resolveTranscript(sessionFile))?.filePath).not.toBe(rows[0]!.key);
+      expect(await discoverAllSessions({ agentId: "main" })).toMatchObject([
+        { sessionId: manager.getSessionId(), sessionFile },
+      ]);
+      await expect(
+        refreshCostUsageCacheForAgent(
+          kind === "targeted" ? { ...main, sessionFiles: [sessionFile] } : main,
+        ),
+      ).resolves.toBe("refreshed");
+      const carried = readRollups("main");
+      expect(carried.map((row) => row.key)).toEqual([
+        (await resolveTranscript(sessionFile))?.filePath,
+      ]);
+      expect(carried[0]!.updatedAt).toBe(rows[0]!.updatedAt);
+    },
+  );
 });

@@ -13,7 +13,6 @@ vi.mock("openclaw/plugin-sdk/runtime-env", async (importOriginal) => ({
 let isWSL2Sync: typeof import("openclaw/plugin-sdk/runtime-env").isWSL2Sync;
 let resolveTelegramAutoSelectFamilyDecision: typeof import("./network-config.js").resolveTelegramAutoSelectFamilyDecision;
 
-// Reload after resetModules so each WSL2 case gets a fresh platform-detection cache.
 async function loadModule() {
   const { isWSL2Sync: loadedIsWSL2Sync } = await import("openclaw/plugin-sdk/runtime-env");
   isWSL2Sync = loadedIsWSL2Sync;
@@ -35,6 +34,7 @@ describe("resolveTelegramAutoSelectFamilyDecision", () => {
     vi.mocked(isWSL2Sync).mockReset().mockReturnValue(false);
     vi.stubEnv("OPENCLAW_TELEGRAM_ENABLE_AUTO_SELECT_FAMILY", undefined);
     vi.stubEnv("OPENCLAW_TELEGRAM_DISABLE_AUTO_SELECT_FAMILY", undefined);
+    vi.stubEnv("OPENCLAW_TELEGRAM_DNS_RESULT_ORDER", undefined);
   });
 
   afterEach(() => {

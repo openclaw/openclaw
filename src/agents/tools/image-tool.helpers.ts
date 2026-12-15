@@ -1,46 +1,18 @@
-import { estimateBase64DecodedBytes } from "@openclaw/media-core/base64";
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
-import { formatMediaSize } from "../../media/store.shared.js";
 import { isMinimaxVlmProvider } from "../minimax-vlm.js";
+import { findModelInCatalog, modelSupportsVision } from "../model-catalog-lookup.js";
+import type { ModelRef } from "../model-ref-shared.js";
 import { findNormalizedProviderValue, normalizeProviderId } from "../model-selection.js";
-import { coerceToolModelConfig, type ToolModelConfig } from "./model-config.helpers.js";
+import { readCapturedPreparedModelRuntimeCatalog } from "../prepared-model-runtime.capture.js";
+import type { PreparedModelRuntimeSnapshot } from "../prepared-model-runtime.js";
+import {
+  coerceToolModelConfig,
+  resolveDefaultModelRef,
+  type ToolModelConfig,
+} from "./model-config.helpers.js";
 
 export type ImageModelConfig = ToolModelConfig;
-
-/** Decodes a base64 image data URL with optional decoded-size protection. */
-export function decodeDataUrl(
-  dataUrl: string,
-  opts?: { maxBytes?: number },
-): {
-  buffer: Buffer;
-  mimeType: string;
-  kind: "image";
-} {
-  const trimmed = dataUrl.trim();
-  // Capturing the full payload can exhaust the RegExp stack before the size guard.
-  const match = /^data:([^;,]+);base64,/i.exec(trimmed);
-  const b64 = match ? trimmed.slice(match[0].length) : "";
-  if (!match || !b64 || /[^a-z0-9+/=\r\n]/i.test(b64)) {
-    throw new Error("Invalid data URL (expected base64 data: URL).");
-  }
-  const mimeType = normalizeLowercaseStringOrEmpty(match[1]);
-  if (!mimeType.startsWith("image/")) {
-    throw new Error(`Unsupported data URL type: ${mimeType || "unknown"}`);
-  }
-  const estimatedBytes = estimateBase64DecodedBytes(b64);
-  if (typeof opts?.maxBytes === "number" && estimatedBytes > opts.maxBytes) {
-    // Estimate before decoding so oversized inline payloads do not allocate large buffers.
-    throw new Error(
-      `Invalid data URL: payload exceeds size limit (${formatMediaSize(estimatedBytes)}, limit ${formatMediaSize(opts.maxBytes)}).`,
-    );
-  }
-  const buffer = Buffer.from(b64, "base64");
-  if (buffer.length === 0) {
-    throw new Error("Invalid data URL: empty payload.");
-  }
-  return { buffer, mimeType, kind: "image" };
-}
 
 export function coerceImageModelConfig(cfg?: OpenClawConfig): ImageModelConfig {
   return coerceToolModelConfig(cfg?.agents?.defaults?.imageModel);
@@ -140,4 +112,20 @@ export function resolveProviderVisionModelFromConfig(params: {
   const idProvider = slash === -1 ? "" : normalizeLowercaseStringOrEmpty(id.slice(0, slash));
   const selectedProvider = normalizeLowercaseStringOrEmpty(params.provider);
   return idProvider && idProvider === selectedProvider ? id : `${params.provider}/${id}`;
+}
+
+export function resolveCatalogVisionDefaultModel(
+  cfg: OpenClawConfig | undefined,
+  preparedModelRuntime: PreparedModelRuntimeSnapshot | undefined,
+): ModelRef | undefined {
+  const primary = resolveDefaultModelRef(cfg);
+  if (!primary || !preparedModelRuntime || isMinimaxVlmProvider(primary.provider)) {
+    return undefined;
+  }
+  const catalog =
+    readCapturedPreparedModelRuntimeCatalog(preparedModelRuntime) ??
+    preparedModelRuntime.modelCatalog;
+  return modelSupportsVision(findModelInCatalog(catalog.entries, primary.provider, primary.model))
+    ? primary
+    : undefined;
 }

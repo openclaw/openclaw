@@ -142,7 +142,7 @@ describe("skills-clawhub", () => {
           : await install("agentreceipt", {
               version: "2.0.0",
               force: true,
-              clawManaged: true,
+              templateManaged: true,
               ...(failure === "ClawHub receipt" ? deferred : {}),
             });
       expect(result).toMatchObject({
@@ -285,7 +285,7 @@ describe("skills-clawhub", () => {
     },
   );
 
-  it("requires live warning confirmation for a forced Claw-managed update", async () => {
+  it("requires live warning confirmation for a forced Template-managed update", async () => {
     denySecurity(["security.status_not_clean"], {
       overview: "Review the skill before updating it.",
       security: { status: "suspicious", passed: false },
@@ -296,7 +296,7 @@ describe("skills-clawhub", () => {
       await install("agentreceipt", {
         version: "1.0.0",
         force: true,
-        clawManaged: true,
+        templateManaged: true,
         confirmInstall,
       }),
     ).toMatchObject({ ok: false, error: "Install cancelled." });
@@ -593,7 +593,6 @@ describe("skills-clawhub", () => {
       await fs.symlink(target, lockPath);
     } catch (error) {
       if (process.platform === "win32" && hasErrnoCode(error, "EPERM")) {
-        // Windows file symlinks require a host-granted capability.
         context.skip();
         return;
       }
@@ -781,8 +780,6 @@ describe("skills-clawhub", () => {
       baseUrl: undefined,
       forceInstall: true,
     });
-    // GitHub-backed skills are approved by the install resolver before it
-    // returns this pinned commit; they do not have a ClawHub release version.
     expect(mocks.verdict).not.toHaveBeenCalled();
     expect(mocks.github).toHaveBeenCalledWith({ repo: "NVIDIA/skills", commit });
     expect(mocks.install.mock.calls[0]?.[0]?.sourceDir).toBe(
@@ -1247,4 +1244,3 @@ describe("ClawHub origin provenance readback", () => {
     });
   });
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

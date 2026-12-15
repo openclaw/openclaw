@@ -273,7 +273,6 @@ function resolveConfigIssueLineInRaw(
   return offset === undefined ? undefined : lineAtOffset(raw, offset);
 }
 
-/** Render invalid config issues with source locations, received values, and version-skew advice. */
 export function renderConfigValidationIssueLines(
   snapshot: Pick<ConfigFileSnapshot, "issues" | "raw" | "parsed" | "sourceConfig" | "path">,
   marker = "-",
@@ -291,15 +290,12 @@ export function renderConfigValidationIssueLines(
     const literalValue = resolveConfigValueAtPath(snapshot.parsed, segments);
     const effectiveValue = resolveConfigValueAtPath(snapshot.sourceConfig, segments);
     const line = raw === null ? undefined : resolveConfigIssueLineInRaw(raw, segments);
-    // Validation follows includes, env substitution, and migrations. Only a
-    // matching root-file literal is both accurate and safe to echo here.
     const canShowReceivedValue = line !== undefined && Object.is(literalValue, effectiveValue);
     const message = canShowReceivedValue
       ? appendReceivedValueHint(issue.message, issue.path, effectiveValue, segments)
       : issue.message;
     return {
       ...issue,
-      // Validation path metadata is non-enumerable; preserve it through this display copy.
       pathSegments: segments,
       message,
       ...(line === undefined ? {} : { line, sourceFile }),

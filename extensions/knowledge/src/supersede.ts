@@ -1,3 +1,4 @@
+import { hashMatches } from "./hash-fence.js";
 import { lifecycleImpact, lifecycleRecord } from "./lifecycle.js";
 import { mergeRedirects } from "./merge.js";
 import type { LoadedRecord } from "./model.js";
@@ -6,13 +7,6 @@ import type { Prepared } from "./storage-types.js";
 
 type Fence = SupersedeInput["by"];
 
-/**
- * Plan marking earlier claims superseded by one existing claim, or undoing that. The
- * superseding claim is never rewritten: each earlier claim gets `superseded_by` and a
- * lifecycle_change, exactly like the original side of a correction. `current` holds the
- * caller's eligible (active, in-scope) records. The superseding claim must be current and every
- * superseded claim active, so a supersession can never form a cycle.
- */
 export function planSupersede(
   data: Prepared["data"],
   current: LoadedRecord[],
@@ -34,7 +28,7 @@ export function planSupersede(
       !r.valid ||
       r.kind !== "claim" ||
       r.revision !== fence.expectedRevision ||
-      r.hash !== fence.expectedHash
+      !hashMatches(r.hash, fence.expectedHash)
     ) {
       throw new Error(
         `${role} claim unavailable, not a claim, invalid or changed: ${fence.id}. Reread it with knowledge_record and retry with a new request. No publication accepted.`,
@@ -66,7 +60,6 @@ export function planSupersede(
       `Superseding claim ${by.title} (${by.id}) is not current in this scope: it is ${by.lifecycle}, expired, or depends on an unavailable record. No publication accepted.`,
     );
   }
-  // Plausibly the same subject: both claims are filed on at least one common page.
   const redirects = mergeRedirects(data.records);
   const subjects = (r: LoadedRecord) =>
     [
@@ -88,8 +81,14 @@ export function planSupersede(
     }
     return { before: r, after: lifecycleRecord(r, "superseded", change, actor, by.id) };
   });
-  // Dependents of every superseded claim, once each; the claims themselves are receipt items.
   const impacts = ids.map((id) => lifecycleImpact(data.records, id));
+  const hidden = impacts.findIndex((i) => i.items.some((item) => item.id === by.id));
+  if (hidden !== -1) {
+    const r = changes[hidden]!.before;
+    throw new Error(
+      `${by.title} (${by.id}) depends on ${r.title} (${r.id}), directly or through its dependents, so superseding it would hide the replacement too. Supersede by a claim that does not depend on it. No publication accepted.`,
+    );
+  }
   const items = [
     ...new Map(
       impacts

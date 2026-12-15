@@ -23,13 +23,17 @@ import {
 
 const oid = /^[0-9a-f]{40}$/;
 const attemptId = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
-const mergeCapture = /^merge-output(?:\..+)?\.log$/u;
+const mergeCapture = /^merge-output(?:\..*)?\.log$/su;
 const positiveInteger = (value) => Number.isSafeInteger(value) && value > 0;
 const nonempty = (value) => typeof value === "string" && value.trim().length > 0;
 const digest = (value) => createHash("sha256").update(value).digest("hex");
 const blobOid = (bytes) =>
   createHash("sha1").update(`blob ${bytes.length}\0`).update(bytes).digest("hex");
 const preExisting = (value) => value.changeKind === "pre-existing-failure";
+// Only the optional built-artifact workflow has this separate-primary contract.
+// Other secondary workflows, especially security publishers, are not CI exceptions.
+const secondaryWorkflow = ".github/workflows/ci-build-artifacts-testbox.yml";
+const secondaryFailure = (value) => value.primaryCi !== undefined;
 const git = (args) =>
   execFileSync(process.env.OPENCLAW_PR_GIT || "git", args, {
     env: { ...process.env, GIT_NO_LAZY_FETCH: "1" },
@@ -44,6 +48,7 @@ function requireEvidence(condition, message) {
 function isUnacceptedPriorCiRestSquash(record) {
   return (
     record?.version === 1 &&
+    !Object.hasOwn(record, "forkDispatchRefusal") &&
     record.phase === "intent" &&
     record.accepted === false &&
     record.landed === null &&
@@ -131,6 +136,165 @@ function qualifyCaptureSet(source, label, expected, verify, allowExtra = false) 
     files[name] = entry.oid;
   }
   return files;
+}
+
+function verifyForkDispatchRefusal(inspectRecord, outcome, ...sources) {
+  const label = "native fork pre-dispatch refusal";
+  requireEvidence(oid.test(outcome), label);
+  const record = (commit) => JSON.parse(git(["show", `${commit}:outcome.json`]));
+  const predecessor = (commit) =>
+    git(["rev-parse", `${commit}^@`])
+      .toString()
+      .trim()
+      .split("\n")
+      .at(-1);
+  const evidenceUnchanged = (before, after) =>
+    git(["diff-tree", "--quiet", before, after, "--", ":(top,exclude)outcome.json"]);
+  const captures = (source) =>
+    new Map(readCaptures(source, label).map(({ name, oid: blob }) => [name, blob]));
+  let refused = record(outcome);
+  if (inspectRecord && refused.phase !== "intent") {
+    let cursor = outcome;
+    const priorPhases = {
+      merged: ["intent"],
+      commenting: ["merged"],
+      commented: ["merged", "commenting", "commented"],
+      complete: ["commented"],
+    };
+    while (refused.phase !== "intent") {
+      const parent = predecessor(cursor);
+      const prior = record(parent);
+      requireEvidence(
+        priorPhases[refused.phase]?.includes(prior.phase) &&
+          oid.test(refused.landed) &&
+          (prior.phase === "intent" || prior.landed === refused.landed) &&
+          isDeepStrictEqual(refused, { ...prior, phase: refused.phase, landed: refused.landed }),
+        `${label} settlement did not preserve the refused attempt`,
+      );
+      evidenceUnchanged(parent, cursor);
+      cursor = parent;
+      refused = prior;
+    }
+    return verifyForkDispatchRefusal(false, cursor);
+  }
+  const { forkDispatchRefusal, ...unchanged } = refused;
+  const intent = forkDispatchRefusal?.intent;
+  requireEvidence(
+    oid.test(intent) &&
+      ["fork-protection", "admin-authority", "deadline"].includes(forkDispatchRefusal.gate) &&
+      Object.keys(forkDispatchRefusal).length === 2 &&
+      isUnacceptedPriorCiRestSquash(unchanged) &&
+      unchanged.forkSource &&
+      predecessor(outcome) === intent &&
+      isDeepStrictEqual(unchanged, record(intent)),
+    `${label} did not directly succeed its unchanged original intent`,
+  );
+  evidenceUnchanged(intent, outcome);
+  const inherited = captures(`git:${intent}`);
+  requireEvidence(
+    (inherited.size === 0 || unchanged.recovery || unchanged.forkRefusalRecovery) &&
+      !inherited.has(`merge-output.${unchanged.attempt}.log`),
+    `${label} conflicts with a retained request capture`,
+  );
+  for (const source of sources) {
+    const actual = captures(source);
+    if (source !== ".local") {
+      const successor = source.slice(4);
+      const recovered = record(successor);
+      const proof = recovered.forkRefusalRecovery ?? recovered.recovery;
+      requireEvidence(
+        proof?.outcome === outcome &&
+          proof.attempt === unchanged.attempt &&
+          nonempty(proof.actor) &&
+          attemptId.test(recovered.attempt) &&
+          recovered.attempt !== unchanged.attempt &&
+          ["repo", "pr", "prId", "base", "head", "method", "route", "forkSource"].every((key) =>
+            isDeepStrictEqual(recovered[key], unchanged[key]),
+          ),
+        "recovery did not name the exact fork refusal, head and attempt",
+      );
+      const capture = `merge-output.${recovered.attempt}.log`;
+      const response = actual.get(capture);
+      requireEvidence(!inherited.has(capture), "reused attempt capture in fork recovery");
+      if (recovered.accepted) {
+        requireEvidence(response, "accepted fork recovery did not retain its request capture");
+      }
+      const identity = ({
+        phase: _phase,
+        accepted: _accepted,
+        landed: _landed,
+        forkDispatchRefusal: _refused,
+        ...value
+      }) => value;
+      let first = successor;
+      let state = recovered;
+      while (state.phase !== "intent" || state.accepted || state.forkDispatchRefusal) {
+        const parent = predecessor(first);
+        requireEvidence(parent !== outcome, "recovery did not start with an unaccepted intent");
+        state = record(parent);
+        requireEvidence(
+          isDeepStrictEqual(identity(state), identity(recovered)),
+          "fork recovery identity changed after admission",
+        );
+        if (state.accepted) {
+          requireEvidence(
+            git(["rev-parse", `${parent}:${capture}`])
+              .toString()
+              .trim() === response,
+            "fork recovery response changed after acceptance",
+          );
+        }
+        first = parent;
+      }
+      requireEvidence(
+        predecessor(first) === outcome && isUnacceptedPriorCiRestSquash(state),
+        "recovery did not consume the exact refusal",
+      );
+      evidenceUnchanged(outcome, first);
+      if (recovered.phase !== "intent" || recovered.accepted) {
+        actual.delete(capture);
+      }
+    }
+    requireEvidence(isDeepStrictEqual(inherited, actual), `${label} capture set changed`);
+  }
+}
+
+function verifyForkRecoveryReader(provenance, intent) {
+  const { from, to } = JSON.parse(provenance);
+  requireEvidence(oid.test(from) && oid.test(to), "invalid fork recovery workflow sources");
+  const cleanup = (revision) =>
+    git(["show", `${revision}:scripts/pr-lib/merge-outcome.sh`])
+      .toString()
+      .match(/^merge_outcome_require_cleanup_absent\(\) \{\n[\s\S]*?^\}$/m)?.[0];
+  const current = cleanup(to);
+  requireEvidence(
+    current && cleanup(from) === current,
+    "cannot qualify the original bound workflow to complete with the contributor fork intact; refusal retained, no dispatch",
+  );
+  if (from !== to && Object.hasOwn(intent, "recovery")) {
+    const inventory = git(["show", `${to}:scripts/pr-lib/wrapper-components.txt`])
+      .toString("utf8")
+      .trimEnd()
+      .split("\n");
+    const changed = git([
+      "--literal-pathspecs",
+      "diff-tree",
+      "-r",
+      "--no-renames",
+      "--no-commit-id",
+      "--name-only",
+      from,
+      to,
+      "--",
+      "scripts/pr",
+      "scripts/pr-lib",
+      ...inventory,
+    ]);
+    requireEvidence(
+      changed.length === 0,
+      "cannot qualify the original bound workflow to settle a refused recovery without a new request capture; original outcome retained, no dispatch",
+    );
+  }
 }
 
 function qualifyProviderRejection(recordJson, outcome, source) {
@@ -278,6 +442,15 @@ function readEvidence(path, repository, pr, head, immutable) {
       ),
     "scoped passing commands and their evidence are required; these remain operator attestations",
   );
+  if (secondaryFailure(value)) {
+    requireEvidence(
+      preExisting(value) &&
+        positiveInteger(value.primaryCi?.runId) &&
+        positiveInteger(value.primaryCi?.runAttempt) &&
+        value.primaryCi.runId !== value.runId,
+      "artifact-build failure requires a separate exact primary CI run and attempt",
+    );
+  }
   const delta = priorCiDelta(value.priorHead, head);
   requireEvidence(
     value.deltaSha256 === delta.deltaSha256,
@@ -368,10 +541,13 @@ function qualifyPreExistingFailure(evidence, run, jobs, cancelledRoots) {
     "all current-attempt jobs must have complete, matching terminal identities",
   );
   const gate = jobs.find((job) => job.name === "openclaw/ci-gate");
-  requireEvidence(gate, "selected failed attempt must contain a CI gate");
+  requireEvidence(
+    secondaryFailure(evidence) ? !gate : gate,
+    "selected failed attempt has an invalid CI gate",
+  );
   const security = jobs.filter((job) => job.name === "security-fast");
   requireEvidence(
-    security.length === 1 && security[0].conclusion === "success",
+    secondaryFailure(evidence) || (security.length === 1 && security[0].conclusion === "success"),
     "security-fast must pass independently",
   );
   const failed = jobs.filter(
@@ -442,6 +618,26 @@ function qualifyPreExistingFailure(evidence, run, jobs, cancelledRoots) {
       sourceObjects,
     };
   });
+  if (secondaryFailure(evidence)) {
+    requireEvidence(
+      run.conclusion === "failure" &&
+        jobs.every((job) => job.conclusion !== "cancelled") &&
+        evidence.aggregate === undefined &&
+        evidence.cancellation === undefined &&
+        positiveInteger(run.workflow_id) &&
+        positiveInteger(run.check_suite_id) &&
+        Number.isFinite(Date.parse(run.created_at)) &&
+        failures.every((failure) => failure.sourcePaths.includes(secondaryWorkflow)),
+      "artifact-build failure requires unchanged workflow inputs and no cancellation or aggregate exception",
+    );
+    return {
+      failures,
+      workflowId: run.workflow_id,
+      workflowPath: secondaryWorkflow,
+      checkSuiteId: run.check_suite_id,
+      runCreatedAt: run.created_at,
+    };
+  }
   const rootIds = failures.map((entry) => entry.jobId).toSorted((a, b) => a - b);
   const causedByRoots = (entry) =>
     references(entry) &&
@@ -473,20 +669,23 @@ async function preparePreExistingFailure(
   repositoryId,
   immutable,
   deferMain,
+  primary,
 ) {
   if (!deferMain) {
     git(["merge-base", "--is-ancestor", evidence.priorHead, main]);
   }
-  const gates = jobs.filter((job) => job.name === "openclaw/ci-gate");
+  const gates = (primary?.jobs ?? jobs).filter((job) => job.name === "openclaw/ci-gate");
   // Completed job data is fixed, but its check-run and annotations remain mutable.
-  const cancelledRoots = await qualifyPriorCiCancelledRoots({
-    evidence,
-    run,
-    jobs,
-    gate: gates[0],
-    git,
-    requireEvidence,
-  });
+  const cancelledRoots = secondaryFailure(evidence)
+    ? new Map()
+    : await qualifyPriorCiCancelledRoots({
+        evidence,
+        run,
+        jobs,
+        gate: gates[0],
+        git,
+        requireEvidence,
+      });
   const fixed = (immutable.failure ??= qualifyPreExistingFailure(
     evidence,
     run,
@@ -494,22 +693,26 @@ async function preparePreExistingFailure(
     cancelledRoots,
   ));
   return async (checks, qualifiedMain) => {
+    // Distinct workflow events remain independent required checks. Only the
+    // attested attempt's suite and job may receive the prior-failure exception.
     const current = checks.filter(
       (check) =>
         check.name === "openclaw/ci-gate" &&
         positiveInteger(check.checkRunId) &&
-        check.publisherId === 15368,
+        check.publisherId === 15368 &&
+        check.checkSuiteId === (primary?.run ?? run).check_suite_id &&
+        gates[0]?.check_run_url ===
+          `https://api.github.com/repos/${evidence.repository}/check-runs/${check.checkRunId}`,
     );
     requireEvidence(
       gates.length === 1 &&
         current.length === 1 &&
-        ["failure", "cancelled"].includes(gates[0].conclusion) &&
-        ["fail", "cancel"].includes(current[0].bucket) &&
+        (primary
+          ? gates[0].conclusion === "success"
+          : ["failure", "cancelled"].includes(gates[0].conclusion)) &&
+        (primary ? current[0].bucket === "pass" : ["fail", "cancel"].includes(current[0].bucket)) &&
         current[0].publisherId === 15368 &&
-        positiveInteger(run.check_suite_id) &&
-        current[0].checkSuiteId === run.check_suite_id &&
-        gates[0].check_run_url ===
-          `https://api.github.com/repos/${evidence.repository}/check-runs/${current[0].checkRunId}`,
+        positiveInteger((primary?.run ?? run).check_suite_id),
       "selected failed attempt must own the currently effective CI gate check-run",
     );
     const combined = checks.filter(
@@ -521,8 +724,8 @@ async function preparePreExistingFailure(
       repositoryId,
       pr: evidence.pr,
       head: evidence.head,
-      ciRunId: evidence.runId,
-      ciRunAttempt: evidence.runAttempt,
+      ciRunId: primary?.run.id ?? evidence.runId,
+      ciRunAttempt: primary?.run.run_attempt ?? evidence.runAttempt,
       main: qualifiedMain,
       statusId: combined[0].statusId,
     });
@@ -530,8 +733,9 @@ async function preparePreExistingFailure(
       checks.every(
         (check) =>
           check.bucket === "pass" ||
-          check === current[0] ||
-          (check === combined[0] && check.statusId === securityReview.combinedStatusId),
+          (!primary &&
+            (check === current[0] ||
+              (check === combined[0] && check.statusId === securityReview.combinedStatusId))),
       ),
       "pre-existing CI authority does not waive other required checks, including security",
     );
@@ -775,9 +979,10 @@ async function verifyPriorCiAdmin({
     return review;
   };
   const query =
-    "query($owner:String!,$name:String!,$number:Int!,$cursor:String){repository(owner:$owner,name:$name){pullRequest(number:$number){headRefOid reviewDecision reviewThreads(first:100){nodes{isResolved} pageInfo{hasNextPage}} commits(last:1){nodes{commit{oid statusCheckRollup{contexts(first:100,after:$cursor){totalCount nodes{__typename ... on CheckRun{name isRequired(pullRequestNumber:$number) checkSuite{app{databaseId}}} ... on StatusContext{context isRequired(pullRequestNumber:$number)}} pageInfo{hasNextPage endCursor}}}}}}}}}";
+    "query($owner:String!,$name:String!,$number:Int!,$cursor:String){repository(owner:$owner,name:$name){pullRequest(number:$number){headRefOid reviewDecision reviewThreads(first:100){nodes{isResolved} pageInfo{hasNextPage}} commits(last:1){nodes{commit{oid statusCheckRollup{contexts(first:100,after:$cursor){totalCount nodes{__typename ... on CheckRun{databaseId name status conclusion isRequired(pullRequestNumber:$number) checkSuite{databaseId app{databaseId} workflowRun{databaseId event createdAt runAttempt workflow{databaseId}}}} ... on StatusContext{context state isRequired(pullRequestNumber:$number)}} pageInfo{hasNextPage endCursor}}}}}}}}}";
   const readReview = async () => {
     const requirements = new Map();
+    const secondaryChecks = [];
     const cursors = new Set();
     let cursor;
     let count = 0;
@@ -831,6 +1036,9 @@ async function verifyPriorCiAdmin({
             typeof node.isRequired === "boolean",
           "per-PR required check marker is unavailable",
         );
+        if (secondaryFailure(evidence)) {
+          secondaryChecks.push(node);
+        }
         if (!node.isRequired) {
           continue;
         }
@@ -857,6 +1065,63 @@ async function verifyPriorCiAdmin({
       cursors.add(cursor);
     } while (cursor);
     requireEvidence(count === total, "per-PR required check inventory is incomplete");
+    if (secondaryFailure(evidence)) {
+      const expected = evidence.failures.map((failure) => {
+        const job = immutable.jobs.find((candidate) => candidate.id === failure.jobId);
+        const id = Number(job?.check_run_url?.match(/\/check-runs\/([1-9][0-9]*)$/u)?.[1]);
+        requireEvidence(
+          positiveInteger(id) &&
+            job.check_run_url === `https://api.github.com/repos/${repository}/check-runs/${id}`,
+          "artifact-build failed job must bind its exact check-run",
+        );
+        return { id, job };
+      });
+      for (const node of secondaryChecks) {
+        const workflowRun = node.checkSuite?.workflowRun;
+        if (
+          workflowRun?.workflow?.databaseId === immutable.failure.workflowId &&
+          workflowRun.event === "pull_request" &&
+          workflowRun.databaseId !== evidence.runId
+        ) {
+          requireEvidence(
+            Number.isFinite(Date.parse(workflowRun.createdAt)) &&
+              Date.parse(workflowRun.createdAt) < Date.parse(immutable.failure.runCreatedAt),
+            "a newer artifact-build workflow run invalidates the selected failure",
+          );
+        }
+        const match = expected.find(({ id }) => id === node.databaseId);
+        if (match) {
+          requireEvidence(
+            node.__typename === "CheckRun" &&
+              node.isRequired === false &&
+              node.name === match.job.name &&
+              node.status === "COMPLETED" &&
+              node.conclusion === match.job.conclusion.toUpperCase() &&
+              node.checkSuite?.databaseId === immutable.failure.checkSuiteId &&
+              node.checkSuite?.app?.databaseId === 15368 &&
+              node.checkSuite?.workflowRun?.databaseId === evidence.runId &&
+              node.checkSuite.workflowRun.event === "pull_request" &&
+              node.checkSuite.workflowRun.runAttempt === evidence.runAttempt &&
+              node.checkSuite.workflowRun.workflow?.databaseId === immutable.failure.workflowId,
+            "artifact-build failed check must be optional and match the exact job, suite, workflow, and publisher",
+          );
+        } else {
+          requireEvidence(
+            node.__typename === "CheckRun"
+              ? node.status === "COMPLETED" &&
+                  ["SUCCESS", "SKIPPED", "NEUTRAL"].includes(node.conclusion)
+              : node.state === "SUCCESS",
+            "artifact-build failure admission does not waive other failed or unfinished checks",
+          );
+        }
+      }
+      requireEvidence(
+        expected.every(
+          ({ id }) => secondaryChecks.filter((node) => node.databaseId === id).length === 1,
+        ),
+        "every artifact-build failure needs one current native optional-check marker",
+      );
+    }
     const known = policy.rules
       .filter((rule) => rule.type === "required_status_checks")
       .flatMap((rule) => rule.parameters.required_status_checks);
@@ -885,7 +1150,7 @@ async function verifyPriorCiAdmin({
   const authorityRead = readWriterAuthority(repository, actor, evidence, policy, writerRead);
   const [writer, , run, latest, pages] = await readAll([
     authorityRead,
-    deferFinalAuthority ? null : readReview(),
+    deferFinalAuthority || secondaryFailure(evidence) ? null : readReview(),
     read(`repos/${repository}/actions/runs/${evidence.runId}/attempts/${evidence.runAttempt}`),
     preExisting(evidence) ? read(`repos/${repository}/actions/runs/${evidence.runId}`) : null,
     immutable.jobs
@@ -903,12 +1168,11 @@ async function verifyPriorCiAdmin({
     );
   }
   const runHead = preExisting(evidence) ? head : evidence.priorHead;
+  // GitHub refreshes nested PR heads after pushes; the run's head_sha below
+  // binds the tested commit while this association binds the PR and repository.
   let samePullRequest =
     Array.isArray(run?.pull_requests) &&
-    run.pull_requests.some(
-      (pull) =>
-        pull.number === pr && pull.head?.sha === runHead && pull.base?.repo?.id === authority.id,
-    );
+    run.pull_requests.some((pull) => pull.number === pr && pull.base?.repo?.id === authority.id);
   let runAssociation = "pull-request";
   if (
     preExisting(evidence) &&
@@ -957,11 +1221,15 @@ async function verifyPriorCiAdmin({
       run.run_attempt === evidence.runAttempt &&
       run.head_sha === runHead &&
       run.repository?.full_name === repository &&
-      /^\.github\/workflows\/ci\.yml(?:@.+)?$/u.test(run.path ?? "") &&
+      (secondaryFailure(evidence)
+        ? run.path === secondaryWorkflow && run.event === "pull_request"
+        : /^\.github\/workflows\/ci\.yml(?:@.+)?$/u.test(run.path ?? "")) &&
       ["pull_request", "workflow_dispatch"].includes(run.event) &&
       run.status === "completed" &&
       (preExisting(evidence)
-        ? ["failure", "cancelled"].includes(run.conclusion)
+        ? secondaryFailure(evidence)
+          ? run.conclusion === "failure"
+          : ["failure", "cancelled"].includes(run.conclusion)
         : run.conclusion === "success") &&
       samePullRequest,
     "selected CI attempt must have the expected conclusion and belong to this PR and tested head",
@@ -986,6 +1254,72 @@ async function verifyPriorCiAdmin({
   );
   const jobs = pages.flatMap((page) => page.jobs);
   immutable.jobs = jobs;
+  let primary;
+  if (secondaryFailure(evidence)) {
+    const prefix = `repos/${repository}/actions/runs/${evidence.primaryCi.runId}`;
+    const [selected, latestPrimary, primaryPages] = await readAll([
+      read(`${prefix}/attempts/${evidence.primaryCi.runAttempt}`),
+      read(prefix),
+      read(`${prefix}/attempts/${evidence.primaryCi.runAttempt}/jobs?per_page=20`, true),
+    ]);
+    requireEvidence(
+      selected?.id === evidence.primaryCi.runId &&
+        selected.run_attempt === evidence.primaryCi.runAttempt &&
+        selected.head_sha === head &&
+        selected.repository?.full_name === repository &&
+        selected.path === ".github/workflows/ci.yml" &&
+        selected.event === "pull_request" &&
+        selected.status === "completed" &&
+        selected.conclusion === "success" &&
+        positiveInteger(selected.head_repository?.id) &&
+        selected.head_repository.id === run.head_repository?.id &&
+        selected.head_branch === run.head_branch &&
+        Array.isArray(selected.pull_requests) &&
+        runBelongsToPullRequest(
+          selected,
+          pr,
+          new Set([head]),
+          run.head_branch,
+          run.head_repository.full_name,
+        ) &&
+        latestPrimary?.id === selected.id &&
+        latestPrimary.run_attempt === selected.run_attempt &&
+        latestPrimary.head_sha === head &&
+        latestPrimary.status === "completed" &&
+        latestPrimary.conclusion === "success" &&
+        positiveInteger(selected.workflow_id) &&
+        positiveInteger(selected.check_suite_id),
+      "artifact-build failure requires the current successful primary CI attempt on the same PR source",
+    );
+    requireEvidence(
+      Array.isArray(primaryPages) &&
+        primaryPages.length > 0 &&
+        primaryPages.every(
+          (page) => Array.isArray(page.jobs) && page.total_count === primaryPages[0].total_count,
+        ) &&
+        primaryPages.flatMap((page) => page.jobs).length === primaryPages[0].total_count,
+      "primary CI job evidence is incomplete",
+    );
+    const primaryJobs = primaryPages.flatMap((page) => page.jobs);
+    requireEvidence(
+      new Set(primaryJobs.map((job) => job.id)).size === primaryJobs.length &&
+        primaryJobs.every(
+          (job) =>
+            positiveInteger(job.id) &&
+            job.run_id === selected.id &&
+            job.head_sha === head &&
+            job.status === "completed" &&
+            ["success", "skipped"].includes(job.conclusion),
+        ) &&
+        ["openclaw/ci-gate", "security-fast"].every(
+          (name) =>
+            primaryJobs.filter((job) => job.name === name).length === 1 &&
+            primaryJobs.find((job) => job.name === name).conclusion === "success",
+        ),
+      "primary CI gate and security-fast must pass with complete terminal coverage",
+    );
+    primary = { run: selected, jobs: primaryJobs };
+  }
   const gate = jobs.filter((job) => job.name === "openclaw/ci-gate");
   if (!preExisting(evidence)) {
     requireEvidence(
@@ -1011,6 +1345,7 @@ async function verifyPriorCiAdmin({
         authority.id,
         immutable,
         Boolean(sharedSnapshot),
+        primary,
       )
     : undefined;
   const failureProof =
@@ -1039,7 +1374,7 @@ async function verifyPriorCiAdmin({
     // Historical proof precedes the final observation; mutable reviews and
     // security follow it, with writer authority last and no duplicate inventory.
     const [, finalFailureProof] = await readAll([
-      deferFinalAuthority ? readReview() : null,
+      deferFinalAuthority || secondaryFailure(evidence) ? readReview() : null,
       deferFinalAuthority && finishFailureProof
         ? finishFailureProof(currentChecks, qualifiedMain)
         : failureProof,
@@ -1103,6 +1438,14 @@ async function verifyMode(mode, options) {
 if (isDirectRunUrl(process.argv[1], import.meta.url)) {
   try {
     const [mode, ...args] = process.argv.slice(2);
+    if (mode === "fork-recovery-reader") {
+      verifyForkRecoveryReader(args[0], JSON.parse(readFileSync(0, "utf8")));
+      process.exit(0);
+    }
+    if (mode === "fork-dispatch-refusal" || mode === "fork-refusal-record") {
+      verifyForkDispatchRefusal(mode === "fork-refusal-record", ...args);
+      process.exit(0);
+    }
     const result =
       mode === "verify-main-sources"
         ? verifyPriorCiSecurityMainSources(

@@ -1,9 +1,3 @@
-// Owner microbench: 40 unchanged extensions, two missing-handler lookups per delta.
-// Verify live registration/removal before warmup. No whole-Gateway latency claim.
-// node --expose-gc --import ./scripts/tsx.mjs scripts/perf/extension-handler-lookup-measure.ts
-// --events 100000 [--allocations] [--module /absolute/frozen/runner.ts]
-// Run at least five alternating base/candidate pairs. Sample allocations separately
-// from CPU; the frozen owner must resolve its imports against the same dependencies.
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import type { HeapProfiler } from "node:inspector";
@@ -15,6 +9,7 @@ import { createExtensionRuntime } from "../../src/agents/sessions/extensions/loa
 import type { Extension } from "../../src/agents/sessions/extensions/types.js";
 import type { ModelRegistry } from "../../src/agents/sessions/model-registry.js";
 import type { SessionManager } from "../../src/agents/sessions/session-manager.js";
+import { startCollectedHeapSampling } from "../lib/heap-sampling.ts";
 
 const { values } = parseArgs({
   options: {
@@ -36,7 +31,6 @@ const extensions = Array.from({ length: 40 }, (_, index) => ({
   path: `/synthetic/extension-${index}.ts`,
   handlers: new Map<string, Array<(...args: unknown[]) => Promise<unknown>>>(),
 })) as Extension[];
-// The lookup owner never accesses session persistence or model discovery.
 const runner = new ExtensionRunner(
   extensions,
   createExtensionRuntime(),
@@ -76,12 +70,7 @@ run(100_000);
 globalThis.gc();
 const inspector = new Session();
 if (values.allocations) {
-  inspector.connect();
-  await inspector.post("HeapProfiler.startSampling", {
-    samplingInterval: 4096,
-    includeObjectsCollectedByMajorGC: true,
-    includeObjectsCollectedByMinorGC: true,
-  });
+  await startCollectedHeapSampling(inspector, 4096);
 }
 const load = loadavg();
 const cpuStart = process.threadCpuUsage();

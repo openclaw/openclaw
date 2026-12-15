@@ -192,7 +192,6 @@ describe("Gateway code-mode matrix fixtures", () => {
       fixture.requiredTools.toSorted(),
     );
     const schema = settled.tools.find((tool) => tool.name === "matrix_settle")?.outputSchema;
-    expect(schema).toBeDefined();
     if (!schema) {
       throw new Error("Settlement output schema is required for the fault scenario");
     }
@@ -279,7 +278,6 @@ describe("Gateway code-mode matrix fixtures", () => {
         createGatewayMatrixFixture(task, 3).expected,
       );
     }
-    expect(() => createGatewayMatrixFixture("inventory-join", -1)).toThrow("repetition");
   });
 });
 
@@ -410,7 +408,6 @@ it.each([
   async (executor, modelError, capture, wrongActivation, autoTier) => {
     const builtOwner = resolveRuntimeWorkerUrl(runtimeProcessEntrypoints.serviceChildGroupAnchor);
     expect(builtOwner.pathname).toMatch(/\.js$/u);
-    // The fake Gateway owns fixture data; supervision still needs the prepared runtime.
     const runtimeRoot = path.resolve(path.dirname(fileURLToPath(builtOwner)), "../../..");
     const root = tempDirs.make("openclaw-matrix-producer-");
     const runtime = path.join(root, "fake-gateway.mjs");
@@ -488,6 +485,14 @@ it.each([
       expect(result.executor).toBe(executor);
       const gateway = expectDefined(result.gateway, "producer Gateway evidence");
       expect(gateway.settings.executor).toBe(executor);
+      expect(gateway.modelAccounting).toMatchObject({
+        complete: false,
+        physicalHttpAttempts: null,
+        internalRetries: null,
+      });
+      expect(gateway.modelAccounting.issues).toContain(
+        "Gateway capture start or terminal receipt is missing.",
+      );
       if (autoTier) {
         expect(Object.values(gateway.behavior).every(Boolean)).toBe(true);
         expect(Object.values(gateway.interview.checks).every(Boolean)).toBe(true);

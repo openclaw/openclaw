@@ -16,6 +16,22 @@ feedback, and what to check when automation stays quiet.
 Barnacle and ClawSweeper help maintainers keep the review queue usable. They do
 not replace maintainer judgment.
 
+## Simplification before publication
+
+Before opening your own PR or pushing substantial repairs, run
+[pr-simplify](https://github.com/openclaw/openclaw/blob/main/.agents/skills/pr-simplify/SKILL.md)
+against the complete merge-base diff. Record the base and resulting head, what
+unnecessary machinery was removed, and the behavior and distinct regression
+coverage retained. A justified no-change result is valid; explain why the existing
+shape is the smallest complete fix. After later repairs, revisit the changed
+owners and refresh the evidence that those edits affect.
+
+This authoring requirement applies to native and managed publication routes.
+The reviewer inspects the actual candidate and supporting evidence before calling
+it ready. Passing tests, ordinary code review, reading the skill, or repeating an
+author's completion claim does not establish that the pass happened. Review-only
+authority permits inspection and findings, not edits.
+
 ## Local review before a PR
 
 Choose one local review route before asking for review. Complete the change and
@@ -35,6 +51,11 @@ duplicate hosted review. This route does not replace required independent
 review, CI, security approval, release review, or the native maintainer workflow.
 Maintainers may request missing review or validation evidence before reviewing
 a contributor PR.
+
+Every route reviews against the repository's `AGENTS.md` rules. Report as P1
+any change that checks authority again after a turn or request starts, such as
+an `assertCurrent()`-style re-check or a tool-time owner check. The rule and its
+exceptions are "Decide authority once" in the root `AGENTS.md`.
 
 ### Set up a local reviewer
 
@@ -94,8 +115,8 @@ not need to add labels themselves.
 ## ClawSweeper
 
 ClawSweeper is the AI-assisted review and maintenance bot for OpenClaw
-repositories. It can review PRs, evaluate proof, leave durable review comments,
-and help maintainers with guarded repair or automerge flows.
+repositories. It can review PRs, evaluate proof, and leave durable review comments.
+Repair and automerge commands are retired.
 
 A positive ClawSweeper result is supporting evidence, not maintainer approval.
 Maintainers still decide whether and when a PR is ready to merge.
@@ -107,9 +128,16 @@ PR or adding a review request. Label updates after a ClawSweeper run can also
 take time.
 
 The initial automatic review runs once. Later pushes, description edits,
-and reopens do not start another review on their own. Maintainers can also queue
-review, repair, or automerge flows with labels or commands. When the selected
-route or a maintainer requires another hosted review, complete the branch,
+and reopens do not start another review on their own.
+
+A successful source-event workflow does not prove that a review started or covers
+the current head. Intake can return `deduped: true` with
+`dedupe_reason: review_request_required` after the automatic review allowance is
+consumed. That refusal occurs before allocating a new queue revision.
+Check for a separate active request instead of treating this response as a queued review.
+
+Maintainers can also request a review with commands. When the selected
+route, a maintainer, or the user requires another hosted review, complete the branch,
 PR description, and proof first. Request it with one new PR comment:
 
 ```text
@@ -120,6 +148,10 @@ PR authors can also use `@clawsweeper re-run`; users with repository write
 access can use either command on any open item. The plain
 `@clawsweeper review` command is maintainer-only. Be patient: asking again
 before the requested changes are present just adds queue noise.
+
+When the user explicitly requires hosted review, check that the resulting review
+covers the current head and PR description. Intake success alone does not satisfy
+that request. Otherwise, follow the native workflow's advisory ClawSweeper policy.
 
 When ClawSweeper leaves review conversations, treat them like normal review
 feedback and use the follow-up checklist below.
@@ -199,6 +231,28 @@ Keep enum values bare, without annotations such as `(allowed: ...)`:
 | `docs`                             | `up_to_date`, `missing`, `not_applicable`                                       |
 | `changelog`                        | `required`, `not_required`                                                      |
 
+The `simplification` record contains `performed`, `head`, `summary`, and an
+`evidence` array. New templates start with `performed: false` and no evidence.
+READY requires `performed: true`, the exact reviewed commit in `head`, a nonblank
+summary of the reduction or justified no-change result, and nonblank supporting
+evidence entries. A claimed completed pass must meet those requirements even when
+other findings keep the review at NEEDS WORK. Existing active READY artifacts without
+this record need an actual simplification assessment, not an automatic stamp.
+Authenticated historical baseline reconstruction retains the older validation
+contract when archived records have no simplification field. Their signed,
+hash-bound bytes must not be rewritten. This compatibility path does not make an
+old review a current assessment; fresh READY and proof-publication decisions still
+require current-head simplification evidence.
+Proof-only correction publication also requires completed simplification before
+binding the review bytes. The proof may stay pending; a later acceptance must not
+need to rewrite the simplification assessment in that published review.
+
+The record belongs to the existing review; it is not a second approval service.
+Changing the reviewed head invalidates an older simplification record. Evidence
+for unchanged inputs can be reused after inspecting the current diff and recording
+why it still applies. Validation checks completeness and head identity, not the
+truth or quality of the analysis. The reviewer remains responsible for that judgment.
+
 `nitSweep` is optional and omitted from a fresh template. If supplied, it requires
 `performed: true`, a status consistent with the NIT findings, and a non-empty
 summary. Required issue and behavior summaries must also be non-empty, and each
@@ -223,7 +277,7 @@ local investigation does not authorize a CI exception.
 ## When automation stays quiet
 
 Automation may stay quiet when a maintainer is already handling the item, a
-review or repair request is still queued, the event is routine, or the
+review request is still queued, the event is routine, or the
 ClawSweeper lane is not configured for the requested action.
 
 It may also avoid action when a trusted workflow would need to run untrusted

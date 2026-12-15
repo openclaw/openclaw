@@ -1,7 +1,3 @@
-/**
- * Browser plugin registration helpers. This file keeps registration lazy while
- * advertising Browser tools, services, node-host commands, and audits.
- */
 import { AsyncLocalStorage } from "node:async_hooks";
 import { createLazyRuntimeSurface } from "openclaw/plugin-sdk/lazy-runtime";
 import type {
@@ -36,6 +32,7 @@ import {
 } from "./src/browser-runtime-state.js";
 import { createBrowserToolDefinition } from "./src/browser-tool-description.js";
 import { getGatewayExtensionRelayModule } from "./src/browser/extension-relay.runtime.js";
+import { completedPageReads } from "./src/browser/request-scope.js";
 import {
   initializeBrowserSessionTabStore,
   drainBrowserSessionTabStore,
@@ -198,7 +195,6 @@ export const browserSecurityAuditCollectors: OpenClawPluginSecurityAuditCollecto
   },
 ];
 
-/** One service subscription owns discovery and reconciliation through shutdown. */
 function bindBrowserDashboardEvents(
   events: OpenClawPluginGatewayEvents,
   onWarn: (message: string) => void,
@@ -284,7 +280,6 @@ function bindBrowserDashboardEvents(
     }
     reconcilePending();
   };
-  // Board publishers run outside the service's instance-local runtime scope.
   let unsubscribe: (() => void) | undefined = events.onSessionsChanged(
     AsyncLocalStorage.bind(onBoardChanged),
   );
@@ -312,8 +307,6 @@ function createLazyBrowserPluginService(
   let accepting = false;
   return {
     id: "browser-control",
-    // Policy changes drain the service's generation before adopting new values.
-    // Profile-level refresh keeps the admitted policy until this owner stops.
     reload: {
       configPrefixes: [
         "browser.enabled",
@@ -339,7 +332,6 @@ function createLazyBrowserPluginService(
             }
             return trimmed;
           },
-          // Keep the default module import static so compiled builds still bundle it.
           loadDefaultModule: async () => await import("./src/server.js"),
           startExportNames: [
             "startBrowserControlServiceFromConfig",
@@ -439,12 +431,13 @@ export function registerBrowserPlugin(api: OpenClawPluginApi) {
       onWarn: (message) => logger.warn(message),
     });
   });
-  configureSystemProfileImportStateStore(
+  const releaseImportStateStore = configureSystemProfileImportStateStore(
     api.runtime.state.openKeyedStore<SystemProfileImportState>({
       namespace: "browser.system-profile-import",
       maxEntries: 1,
     }),
   );
+  api.lifecycle.onDispose?.(releaseImportStateStore);
   api.registerTool(
     (ctx: OpenClawPluginToolContext) => {
       const config = ctx.getRuntimeConfig?.() ?? ctx.runtimeConfig ?? ctx.config;
@@ -453,7 +446,11 @@ export function registerBrowserPlugin(api: OpenClawPluginApi) {
         config,
       );
     },
-    { name: "browser", workspaceAccess: false },
+    {
+      name: "browser",
+      workspaceAccess: false,
+      verifyRead: (result) => completedPageReads.delete(result),
+    },
   );
   registerBrowserCliMetadata(api);
   api.registerGatewayMethod(
@@ -479,7 +476,6 @@ export function registerBrowserPlugin(api: OpenClawPluginApi) {
   );
   for (const { path, client, loadUpgrade } of [
     {
-      // Keep the relay path in sync with GATEWAY_EXTENSION_RELAY_PATH without eager loading.
       path: "/browser/extension",
       client: "the OpenClaw Chrome extension",
       loadUpgrade: async () =>
@@ -494,7 +490,6 @@ export function registerBrowserPlugin(api: OpenClawPluginApi) {
   ]) {
     api.registerHttpRoute({
       path,
-      // Each upgrade handler validates its own authority before admitting the socket.
       auth: "plugin",
       match: "exact",
       handler: (_req, res) => {
@@ -502,7 +497,6 @@ export function registerBrowserPlugin(api: OpenClawPluginApi) {
         res.end(`Upgrade Required: connect ${client} over WebSocket.`);
       },
       handleUpgrade: async (req, socket, head) => {
-        // Direct socket activity prepares teardown consumed by lazy service shutdown.
         await loadBrowserRegistrationRuntimeModule();
         await getPluginRuntimeGatewayRequestScope()?.revalidate?.();
         const upgrade = await loadUpgrade();

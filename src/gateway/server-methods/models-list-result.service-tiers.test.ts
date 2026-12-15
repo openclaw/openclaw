@@ -23,7 +23,11 @@ import {
 } from "../server-model-catalog-auth.js";
 import { WITHOUT_OPENAI_ENV_AUTH } from "../test-helpers.env.js";
 import { buildModelsListResult, prepareModelsListResult } from "./models-list-result.js";
-import { createModelsListTestContext } from "./models-list-result.openai-routes.test-support.js";
+import {
+  createModelsListTestContext,
+  listModels,
+  providerCatalogEntry,
+} from "./models-list-result.openai-routes.test-support.js";
 
 afterEach(() => vi.useRealTimers());
 
@@ -86,6 +90,54 @@ function preparePublic(context: ReturnType<typeof createModelsListTestContext>) 
     params: { view: "all", preparedOnly: true, includeDefaultModels: false },
   });
 }
+
+it.each(["codex", "openclaw"])(
+  "respects native Standard-only limits on the %s picker row",
+  async (runtime) => {
+    const model = catalogModel("synthetic-native-speed");
+    const pluginRegistry = createEmptyPluginRegistry();
+    pluginRegistry.agentHarnesses.push({
+      pluginId: "codex",
+      source: "test",
+      harness: {
+        id: "codex",
+        label: "Codex",
+        supports: () => ({ supported: true }),
+        runAttempt: vi.fn(),
+      },
+    });
+    const cfg = modelConfig([model.id], runtime, ["codex", "openclaw"]);
+    cfg.models = {
+      providers: {
+        openai: { ...platformRoute, auth: "api-key", apiKey: apiCredential.key, models: [] },
+      },
+    };
+    const context = createModelsListTestContext({
+      cfg,
+      pluginRegistry,
+      catalog: [
+        model,
+        {
+          id: model.id,
+          provider: model.provider,
+          name: model.name,
+          nativeRuntime: "codex",
+          compat: { supportedServiceTiers: [] },
+        },
+      ],
+      preparedAuthStore: { version: 1, profiles: {} },
+    });
+    const row = readModel(await preparePublic(context), model.id);
+    expect(row?.agentRuntime?.id).toBe(runtime);
+    const choices = [row, ...(row?.runtimeChoices ?? [])];
+    const codex = choices.find((choice) => choice?.agentRuntime?.id === "codex");
+    expect(codex?.available).toBe(true);
+    expect(codex?.supportsFastMode).toBe(false);
+    expect(choices.find((choice) => choice?.agentRuntime?.id === "openclaw")?.serviceTiers).toEqual(
+      advertisedTiers,
+    );
+  },
+);
 
 it.each(["profile", "direct"] as const)(
   "keeps %s API-key tiers selectable and projects transient fulfillment without discovery",
@@ -163,6 +215,67 @@ it.each(["profile", "direct"] as const)(
     expect(read()).toMatchObject({ serviceTiers: advertisedTiers });
   },
 );
+it.each(["profile", "direct"] as const)(
+  "offers %s API keys only the tiers their account advertises for each model",
+  (source) =>
+    withOpenClawTestState(
+      {
+        layout: "state-only",
+        prefix: "api-key-tiers-",
+        agentEnv: "main",
+        env: WITHOUT_OPENAI_ENV_AUTH,
+      },
+      async (state) => {
+        const ids = ["synthetic-standard-only", "synthetic-fast-only", "synthetic-unadvertised"];
+        const profileId = source === "profile" ? "openai:api-fixture" : undefined;
+        const cfg = modelConfig(ids);
+        if (source === "direct") {
+          cfg.models = {
+            providers: {
+              openai: { ...platformRoute, auth: "api-key", apiKey: apiCredential.key, models: [] },
+            },
+          };
+        }
+        const read = async (outcomeProfileId = profileId) => {
+          const result = await listModels({
+            agentDir: state.agentDir("main"),
+            workspaceDir: state.workspaceDir,
+            cfg,
+            catalog: ids.map((id) => catalogModel(id)),
+            preparedOnly: true,
+            includeDefaultModels: false,
+            preparedAuthStore: {
+              version: 1,
+              profiles: profileId ? { [profileId]: apiCredential } : {},
+            },
+            routeResolverFactory: routeResolverFactory(dualRoutes),
+            catalogDiagnostics: {
+              providerOutcomes: [
+                {
+                  provider: "openai",
+                  ...(outcomeProfileId ? { profileId: outcomeProfileId } : {}),
+                  status: "ready",
+                  modelServiceTiers: [
+                    [ids[0], []],
+                    [ids[1], ["priority"]],
+                  ].map(([modelId, serviceTiers]) => ({
+                    modelId: modelId as string,
+                    runtimeId: "openclaw",
+                    api: platformRoute.api,
+                    baseUrl: platformRoute.baseUrl,
+                    serviceTiers: serviceTiers as string[],
+                  })),
+                },
+              ],
+            },
+          });
+          return ids.map((id) => result.models.find((model) => model.id === id)?.serviceTiers);
+        };
+        expect(await read()).toEqual([[], ["priority"], advertisedTiers]);
+        expect(await read("openai:other-account")).toEqual(ids.map(() => advertisedTiers));
+      },
+    ),
+);
 it.for(["codex", "openclaw"] as const)(
   "filters Codex tiers with %s selected while retaining account scope",
   async (selectedRuntime, { signal }) =>
@@ -231,7 +344,14 @@ it.for(["codex", "openclaw"] as const)(
           cfg,
           agentDir: state.agentDir("main"),
           workspaceDir: state.workspaceDir,
-          catalog: [model],
+          catalog: [
+            model,
+            {
+              ...model,
+              nativeRuntime: "codex",
+              compat: { supportedServiceTiers: advertisedTiers },
+            },
+          ],
           pluginRegistry: registry,
         });
         let current = true;
@@ -288,7 +408,9 @@ it.for(["codex", "openclaw"] as const)(
           expect(readRuntime(result, "codex")?.serviceTiers).toEqual(tiers);
         expectTiers(await prepare(accountA));
         expect(discover).toHaveBeenCalledOnce();
-        expectTiers(await prepare(accountB, false, true), []);
+        const b = await prepare(accountB, false, true);
+        expectTiers(b, []);
+        expect(readRuntime(b, "codex")?.supportsFastMode).not.toBe(false);
         expect(discover).toHaveBeenCalledTimes(2);
         expectTiers(await prepare(accountA, true));
         expect(discover).toHaveBeenCalledTimes(2);
@@ -314,7 +436,6 @@ it.for(["codex", "openclaw"] as const)(
         expect(discover).toHaveBeenCalledTimes(3);
         expect(a.isCurrent()).toBe(false);
         current = false;
-        // Descriptive rows may survive retirement, but cannot carry tiers or publish a result.
         expect(readRuntime(a, "codex")?.serviceTiers).toBeUndefined();
         expect(readRuntime(a, "openclaw")?.serviceTiers).toBeUndefined();
         await expect(buildModelsListResult(requestParams(accountA, true))).rejects.toThrow(
@@ -335,15 +456,34 @@ it("publishes provider tier restrictions through the model catalog projection", 
       id: "openai",
       label: "OpenAI",
       auth: [],
-      resolveFastModeSupport: ({ modelId }) => modelId === ids[0],
-      resolveServiceTiers: ({ modelId }) =>
-        modelId === ids[0] ? ["default", "priority"] : ["default"],
+      resolveFastModeSupport: ({ supportedServiceTiers }) =>
+        supportedServiceTiers?.includes("priority"),
+      resolveServiceTiers: ({ supportedServiceTiers }) => supportedServiceTiers,
     },
   });
   const context = createModelsListTestContext({
     pluginRegistry,
     cfg: modelConfig(ids),
-    catalog: ids.map((id) => catalogModel(id)),
+    catalog: ids.map((id, i) => ({
+      ...catalogModel(id),
+      compat: { supportedServiceTiers: i === 0 ? ["default", "priority"] : ["default"] },
+    })),
+    catalogDiagnostics: {
+      providerOutcomes: [
+        {
+          provider: "openai",
+          profileId: "openai:policy-fixture",
+          status: "ready",
+          modelServiceTiers: ids.map((modelId) => ({
+            modelId,
+            runtimeId: "openclaw",
+            api: platformRoute.api,
+            baseUrl: platformRoute.baseUrl,
+            serviceTiers: ["default", "priority", "ultrafast"],
+          })),
+        },
+      ],
+    },
     preparedAuthStore: { version: 1, profiles: { "openai:policy-fixture": apiCredential } },
   });
   const result = await preparePublic(context);
@@ -358,5 +498,46 @@ it("publishes provider tier restrictions through the model catalog projection", 
       supportsFastMode,
       serviceTiers,
     });
+  }
+});
+
+it("asks speed policy about the implicit OpenClaw runtime a row will use", async () => {
+  const provider = "example-router";
+  const ids = ["synthetic-priority-route", "synthetic-standard-route"];
+  const pluginRegistry = createEmptyPluginRegistry();
+  pluginRegistry.providers.push({
+    pluginId: provider,
+    source: "test",
+    provider: {
+      id: provider,
+      label: "Example router",
+      auth: [],
+      resolveFastModeSupport: ({ modelId, runtimeId }) =>
+        runtimeId === "openclaw" ? modelId === ids[0] : undefined,
+    },
+  });
+  const context = createModelsListTestContext({
+    pluginRegistry,
+    cfg: { agents: { defaults: { model: `${provider}/${ids[0]}` } } },
+    catalog: ids.map((id) => providerCatalogEntry(provider, id)),
+    preparedAuthStore: {
+      version: 1,
+      profiles: {
+        [`${provider}:fixture`]: { type: "api_key", provider, key: "synthetic-api-key" },
+      },
+    },
+  });
+  const models = (await preparePublic(context)).read().models;
+  for (const [index, supportsFastMode] of [
+    [0, true],
+    [1, false],
+  ] as const) {
+    const row = models.find((candidate) => candidate.id === ids[index]);
+    expect(row?.agentRuntime).toMatchObject({
+      id: "openclaw",
+      source: "implicit",
+      cloudPlacementExecutionMode: "worker-turn",
+    });
+    expect(row?.supportsFastMode).toBe(supportsFastMode);
   }
 });

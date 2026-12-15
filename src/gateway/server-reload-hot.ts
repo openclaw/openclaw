@@ -27,6 +27,7 @@ import type { GatewayHotReloadApplication } from "./config-reload-status.types.j
 import { commitHookTransformMappingReload } from "./hooks-mapping.js";
 import { resolveHooksConfig } from "./hooks.js";
 import type { GatewayCronExitWatcherHandoff } from "./server-cron-contract.js";
+import { reconcileOrphanedMemoryDreamingJobs } from "./server-cron-memory-dreaming-jobs.js";
 import { applyGatewayLaneConcurrency, resolveGatewayLaneConcurrency } from "./server-lanes.js";
 import { createGatewayActiveWorkTracker } from "./server-reload-active-work.js";
 import { reviveAgentDatabasesAfterConfigCommit } from "./server-reload-agent-databases.js";
@@ -51,6 +52,7 @@ import {
 import { startGatewayCronWithLogging } from "./server-runtime-services.js";
 import { isChannelStartupSuppressedByEnvironment } from "./server-sidecar-startup-mode.js";
 import { resolveHookClientIpConfig } from "./server/hook-client-ip-config.js";
+import { reconcileTailscaleSandboxRoute } from "./tailscale-published-origin.js";
 
 const MCP_RUNTIME_RELOAD_DISPOSE_TIMEOUT_MS = 5_000;
 
@@ -85,9 +87,10 @@ export function createGatewayReloadHandlers(
 
   const applyHotReload = async (
     plan: GatewayReloadPlan,
-    nextConfig: OpenClawConfig,
+    preparedConfig: OpenClawConfig,
     publication?: GatewayHotReloadPublication,
   ): Promise<GatewayHotReloadApplication> => {
+    let nextConfig = preparedConfig;
     publication?.assertInvokerOwned?.();
     assertIrreversibleReloadPlanHasRecoveryOwner(plan, restartRecoveryAvailable);
     const isCurrent = () => !isRestartRetryStopped() && (publication?.isCurrent?.() ?? true);
@@ -102,7 +105,7 @@ export function createGatewayReloadHandlers(
       withPluginRuntimeRegistryScope(params.getPluginRegistry(), () =>
         mrReload.refreshModelRuntimeAfterHotReload({
           config,
-          agentIds: modelRuntime.agentIds,
+          ...modelRuntime.scope,
           pluginMetadataSnapshot: params.getPluginMetadataSnapshot?.(),
           ...(isPublicationCurrent ? { isPublicationCurrent } : {}),
         }),
@@ -146,8 +149,6 @@ export function createGatewayReloadHandlers(
         deps: params.deps,
         broadcast: params.broadcast,
         env: candidateEnv,
-        // Without this a cron hot reload silently drops scheduler gateway
-        // context, so scheduled runs regress to contextless after any reload.
         resolveGatewayContext: params.resolveGatewayContext,
         resolvePluginRegistry: params.getPluginRegistry,
       });
@@ -212,7 +213,6 @@ export function createGatewayReloadHandlers(
         );
         drain.release();
       };
-      // Unfinished publication must cancel its acquisition before the plugin owner drains it.
       if (drain.pendingPublication) {
         retire();
       }
@@ -251,7 +251,6 @@ export function createGatewayReloadHandlers(
     let releasePreparedModelRuntimeDrain: (() => void) | undefined;
     let recoveryRestartScheduled = false;
     const laneConcurrency = resolveGatewayLaneConcurrency(nextConfig);
-    // Use one candidate env snapshot before publication and through later channel starts.
     const shouldSkipChannelRestart = isChannelStartupSuppressedByEnvironment(candidateEnv);
     const channelReloadTargets = () =>
       new Set<ChannelKind>([...channelsToRestart, ...restartChannelAccounts.keys()]);
@@ -265,16 +264,14 @@ export function createGatewayReloadHandlers(
         if (plan.restartCron) {
           assertCronReloadCurrent();
         }
-        // Plugin publication can reject its prepared registry. Keep config and
-        // secret rollback available until that selection succeeds.
         publication?.assertInvokerOwned?.();
         if (runtime) {
           runtime.publish();
           params.setState(nextState);
           runtimeCommitted = true;
         }
+        nextConfig = publication ? getRuntimeConfig() : nextConfig;
         if (modelRuntime.required) {
-          // Retire model/auth inputs together so requests cannot mix generations.
           preparedModelRuntimeReplacementGateId = markPreparedModelRuntimeSnapshotsStale(
             "prepared model runtime owner is stale before config publication",
             { waitForReplacement: true, ...modelRuntime.scope },
@@ -286,8 +283,6 @@ export function createGatewayReloadHandlers(
           params.setState(nextState);
           runtimeCommitted = true;
         }
-        // Accepted config owns the remaining effects. A failure here must retain
-        // its secrets and report a committed operation instead of restoring old state.
         if (plan.reloadHooks) {
           commitHookTransformMappingReload();
         }
@@ -312,10 +307,7 @@ export function createGatewayReloadHandlers(
         }
         throw error;
       } finally {
-        // Committed runtime owners read the published plugin generation.
         await runAfterPluginLifecycleCommit(async () => {
-          // Commit removes the predecessor from runtime state. Drain it even if
-          // later publication fails or the replacement loses lifecycle ownership.
           try {
             if (runtimeCommitted && plan.restartCron) {
               if (ownsCron()) {
@@ -381,7 +373,11 @@ export function createGatewayReloadHandlers(
         preparedModelRuntimeReplacementGateId,
         err ?? new Error(`prepared model runtime replacement stopped during ${surface}`),
       );
-      if (plan.pluginLifecycle && !reloadPlanNeedsRecovery(remainingPlan)) {
+      if (
+        plan.pluginLifecycle &&
+        !reloadPlanNeedsRecovery(remainingPlan) &&
+        !(err instanceof PluginRuntimeApplicationError && err.details.runtimeRestorationFailed)
+      ) {
         throw new PluginRuntimeApplicationError(
           `Plugin runtime application failed during ${surface}: ${formatErrorMessage(err)}`,
           {
@@ -430,7 +426,6 @@ export function createGatewayReloadHandlers(
         return;
       }
       try {
-        // Drain active work through the ordinary config-restart path.
         const restartTransaction = restartCoordinator.requestGatewayRestart(
           recoveryPlan,
           nextConfig,
@@ -455,8 +450,6 @@ export function createGatewayReloadHandlers(
       if (!remainingPlan.restartServices?.size || !isReloadOwnerActive()) {
         return;
       }
-      // Replaced plugin owners start their own services; this committed config
-      // still owns retained services even when a different plugin fails activation.
       try {
         if (!params.reloadPluginServices) {
           throw new Error("Plugin service reload owner is unavailable");
@@ -469,13 +462,12 @@ export function createGatewayReloadHandlers(
     let pluginRuntimeApplication: GatewayPluginReloadResult["runtime"] | undefined;
     try {
       if (plan.reloadPlugins) {
-        // The plugin lifecycle owner drains and restores its own channel/service instances.
-        // This config transaction owns only publication and unrelated config effects.
         const result = await params.reloadPlugins({
           nextConfig,
           sourceConfig: publication ? publication.sourceConfig : nextConfig,
           changedPaths: plan.changedPaths,
           reloadPluginIds: plan.reloadPluginIds,
+          restartServiceIds: plan.restartServices,
           pluginLifecycle: plan.pluginLifecycle,
           prepareConfigEffects,
           commitRuntime,
@@ -493,19 +485,15 @@ export function createGatewayReloadHandlers(
       }
 
       const channelTargets = channelReloadTargets();
-      // Plugin replacement can admit new agent work while an account monitor stays live.
-      // Recheck that work here; durable ingress replay remains owned by the fresh monitor drain.
       if (!pluginReloadAborted && channelTargets.size > 0 && !shouldSkipChannelRestart) {
         const waitCancelled = await waitForActiveWorkBeforeChannelReload(
           channelTargets,
           isCurrent,
           !runtimeCommitted,
         );
-        // The committed owner finishes its channel/model tail before the next config runs.
         pluginReloadAborted = waitCancelled && isPluginReloadAborted();
       }
       if (pluginReloadAborted) {
-        // Cancellation before commit leaves its receipt available to a queued successor.
         throw createReloadCancellationError(
           !runtimeCommitted && publication?.isCurrent() === false,
         );
@@ -522,13 +510,19 @@ export function createGatewayReloadHandlers(
       }
       try {
         if (
+          !runtimeCommitted &&
+          error instanceof PluginRuntimeApplicationError &&
+          error.details.runtimeRestorationFailed &&
+          isReloadOwnerActive()
+        ) {
+          scheduleRecoveryRestart("model/reply runtime restoration", error);
+        }
+        if (
           runtimeCommitted &&
           error instanceof PluginRuntimeApplicationError &&
           error.details.committed &&
           isReloadOwnerActive()
         ) {
-          // Failed activation leaves the committed registry authoritative. Restore its
-          // model/reply owners independently, without clearing the plugin failure.
           try {
             await refreshModelRuntimeSnapshots(nextConfig, isReloadOwnerActive);
           } catch (refreshError) {
@@ -549,7 +543,6 @@ export function createGatewayReloadHandlers(
           }
         }
       } finally {
-        // Service startup can acquire a model owner; settle its gate before joining that startup.
         rejectPendingPreparedModelRuntimeReplacement(preparedModelRuntimeReplacementGateId, error);
         releasePreparedModelRuntimeDrain?.();
         if (runtimeCommitted && error instanceof PluginRuntimeApplicationError) {
@@ -581,8 +574,10 @@ export function createGatewayReloadHandlers(
           modelRuntime.complete();
         }
       } catch (err) {
-        if (err instanceof PreparedModelRuntimePublicationSupersededError) {
-          // The successor rebuilds stale owners even when its own edit is model-neutral.
+        if (
+          err instanceof PreparedModelRuntimePublicationSupersededError &&
+          (publication?.isCurrent() === false || publication?.hasNewerSourceObservation?.())
+        ) {
           modelRuntime.defer();
           params.logReload.warn(
             `prepared model runtime reload superseded: ${formatErrorMessage(err)}; rebuilding with the newer config`,
@@ -593,6 +588,22 @@ export function createGatewayReloadHandlers(
         return "applied-restart-required";
       } finally {
         await reloadRetainedPluginServices();
+      }
+
+      if (plan.reloadPlugins) {
+        const cleanupConfig = getRuntimeConfig();
+        const cleanupRegistry = params.getPluginRegistry();
+        await reconcileOrphanedMemoryDreamingJobs({
+          cron: nextState.cronState.cron,
+          cfg: cleanupConfig,
+          logger: params.logReload,
+          manifestRegistry: params.getPluginMetadataSnapshot?.()?.manifestRegistry,
+          isCurrent: () =>
+            ownsCron() &&
+            isReloadOwnerActive() &&
+            cleanupConfig === getRuntimeConfig() &&
+            cleanupRegistry === params.getPluginRegistry(),
+        });
       }
 
       if (plan.disposeMcpRuntimes) {
@@ -606,6 +617,10 @@ export function createGatewayReloadHandlers(
           timeoutMs: MCP_RUNTIME_RELOAD_DISPOSE_TIMEOUT_MS,
           onWarn: params.logReload.warn,
         });
+      }
+
+      if (plan.reconcileTailscaleSandbox) {
+        reconcileTailscaleSandboxRoute(nextConfig.mcp?.apps?.sandboxOrigin);
       }
 
       if (plan.restartGmailWatcher) {

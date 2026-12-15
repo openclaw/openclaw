@@ -3,13 +3,15 @@ import {
   embeddedAgentLog,
 } from "openclaw/plugin-sdk/agent-harness-runtime";
 import { isIncognitoSessionKey } from "openclaw/plugin-sdk/session-key-runtime";
-import { racePromiseWithAbortSignal } from "openclaw/plugin-sdk/time-runtime";
+import { racePromiseWithAbortSignal, raceWithTimeout } from "openclaw/plugin-sdk/time-runtime";
 import {
+  CODEX_APP_SERVER_INTERRUPT_TIMEOUT_MS,
   CODEX_APP_SERVER_UNSUBSCRIBE_TIMEOUT_MS,
   closeCodexStartupClientBestEffort,
   CodexAppServerUnsafeSubscriptionError,
   unsubscribeCodexThreadBestEffort,
 } from "./attempt-client-cleanup.js";
+import { CodexAppServerStartupError } from "./attempt-timeouts.js";
 import {
   consumeCodexAppServerLiveThread,
   isCodexAppServerClientRuntimeLive,
@@ -18,8 +20,12 @@ import {
   isCodexAppServerLiveThreadProtected,
   releaseCodexAppServerLiveThread,
   readCodexLiveThreadEphemeralPolicy,
+  waitForCodexAppServerThreadBackgroundCleanup,
 } from "./client-runtime.js";
-import { wasCodexAppServerThreadClosed } from "./client-thread-closure.js";
+import {
+  CODEX_THREAD_UNLOAD_CONFIRMATION_TIMEOUT_MS,
+  wasCodexAppServerThreadClosed,
+} from "./client-thread-closure.js";
 import { createCodexEphemeralThreadPolicy } from "./client-thread-owner.js";
 import type { CodexAppServerClient } from "./client.js";
 import {
@@ -32,13 +38,17 @@ import {
   type CodexPluginThreadConfig,
 } from "./plugin-thread-config.js";
 import { isJsonObject, type CodexThread } from "./protocol.js";
+import { instructionPathKey } from "./remote-workspace-path.js";
 import type { CodexAppServerThreadBinding } from "./session-binding.js";
 import { retainSharedCodexAppServerClientByInstanceId } from "./shared-client.js";
 import {
   fingerprintCodexThreadConfig,
   fingerprintRestrictedThreadConfig,
 } from "./thread-fingerprints.js";
-import { CodexThreadBindingConflictError } from "./thread-lifecycle-errors.js";
+import {
+  CodexThreadBindingConflictError,
+  CodexThreadBusyError,
+} from "./thread-lifecycle-errors.js";
 import {
   buildCodexThreadRequestConfig,
   prepareCodexThreadFinalConfigPatch,
@@ -57,8 +67,10 @@ import {
 import {
   assertAdoptedCodexThreadResumeAllowed,
   CodexIncognitoPolicyChangeError,
+  isCodexNativeSectionStale,
   refreshCodexThreadInstructions,
 } from "./thread-policy.js";
+import { buildCodexThreadGenericInstructions } from "./thread-requests.js";
 
 type CodexWarmThreadReuseParams = CodexThreadRequestContext & {
   params: CodexStartOrResumeThreadParams;
@@ -89,14 +101,12 @@ type CodexLiveThreadReleaseParams = {
   signal?: AbortSignal;
 };
 
-/** Preserves the caller's abort reason across thread ownership transitions. */
 export function throwIfCodexThreadLifecycleAborted(signal?: AbortSignal): void {
   if (signal?.aborted) {
     throw codexThreadLifecycleAbortError(signal);
   }
 }
 
-// Converts an aborted lifecycle signal into the error its caller observes.
 function codexThreadLifecycleAbortError(signal: AbortSignal): Error {
   const reason = signal.reason;
   if (reason instanceof Error) {
@@ -111,7 +121,6 @@ function codexThreadLifecycleAbortError(signal: AbortSignal): Error {
   return error;
 }
 
-/** Releases consumed subscription ownership or retires an unsafe client. */
 export async function releaseCodexConsumedLiveThread(
   options: CodexLiveThreadReleaseParams,
 ): Promise<void> {
@@ -141,7 +150,6 @@ async function abandonCodexLiveThreadRelease(
   );
 }
 
-/** Releases through the retained owner, preserving its guarded callback and rollback. */
 async function releaseCodexRetainedLiveThread(
   options: CodexLiveThreadReleaseParams,
 ): Promise<boolean> {
@@ -155,7 +163,6 @@ async function releaseCodexRetainedLiveThread(
       ),
     );
   } catch (error) {
-    // An owner callback may already have retired the client; do not close it twice.
     if (error instanceof CodexAppServerUnsafeSubscriptionError) {
       throw error;
     }
@@ -163,17 +170,15 @@ async function releaseCodexRetainedLiveThread(
   }
 }
 
-/** Release follows the physical owner across connection rotation, never a copied thread id. */
 export async function releaseCodexBoundLiveThread(
   options: CodexLiveThreadReleaseParams & {
     clientId?: string;
     ownerClientId?: string;
-    /** Runs synchronously when `signal` ends a wait for the previous owner's exit. */
+    waitForBackgroundCleanup?: boolean;
     onExitWaitCancelled?: () => void;
   },
 ): Promise<boolean> {
   const exitWaitAbortError = (signal: AbortSignal) => {
-    // Abort dispatch calls this synchronously, before any rejection handler runs.
     options.onExitWaitCancelled?.();
     return codexThreadLifecycleAbortError(signal);
   };
@@ -189,11 +194,10 @@ export async function releaseCodexBoundLiveThread(
   }
   const client = previous?.client ?? options.client;
   let threadClosed: Promise<void> | undefined;
+  let released = false;
   let stopWatching: (() => void) | undefined;
   let stopReading: (() => void) | undefined;
   if (previous) {
-    // Unsubscribe acknowledges detachment, not shutdown. Observe this physical
-    // owner's stopped runtime before release can trigger its idle unload.
     threadClosed = new Promise<void>((resolve) => {
       stopWatching = client.addNotificationHandler((notification) => {
         if (
@@ -205,14 +209,34 @@ export async function releaseCodexBoundLiveThread(
         }
       });
     });
-    // The exact closure may have arrived before this handoff could subscribe.
-    // Runtime notification delivery records the physical-client receipt before
-    // this synchronous check; later generations clear it when they retain.
     if (wasCodexAppServerThreadClosed(client, options.threadId)) {
       threadClosed = Promise.resolve();
     }
   }
   try {
+    if (
+      options.waitForBackgroundCleanup &&
+      !isCodexAppServerLiveThreadClaimed(client, options.threadId) &&
+      isCodexAppServerLiveThreadBackgroundOnly(client, options.threadId)
+    ) {
+      const deadline = AbortSignal.timeout(CODEX_APP_SERVER_INTERRUPT_TIMEOUT_MS);
+      const signal = options.signal ? AbortSignal.any([options.signal, deadline]) : deadline;
+      try {
+        await options.lifecycleTiming.measure("background-thread-cleanup", () =>
+          waitForCodexAppServerThreadBackgroundCleanup(client, options.threadId, signal),
+        );
+      } catch (error) {
+        throwIfCodexThreadLifecycleAborted(options.signal);
+        if (!deadline.aborted) {
+          throw error;
+        }
+      }
+      options.assertCurrent?.();
+      const closed = client.getCloseError();
+      if (closed) {
+        throw closed;
+      }
+    }
     const claimed = isCodexAppServerLiveThreadClaimed(client, options.threadId);
     const protectedWork = isCodexAppServerLiveThreadProtected(client, options.threadId);
     if (claimed || protectedWork) {
@@ -223,11 +247,13 @@ export async function releaseCodexBoundLiveThread(
         protected: protectedWork,
         backgroundOnly: isCodexAppServerLiveThreadBackgroundOnly(client, options.threadId),
       });
-      throw new AgentHarnessPreflightError(
-        `Codex thread ${options.threadId} is claimed by active work; stop it first.`,
+      throw new CodexThreadBusyError(
+        options.waitForBackgroundCleanup && !claimed && protectedWork
+          ? `Codex thread ${options.threadId} still has background work after waiting for cleanup; stop its running work and retry.`
+          : `Codex thread ${options.threadId} is claimed by active work; stop it first.`,
       );
     }
-    return await releaseCodexRetainedLiveThread({
+    released = await releaseCodexRetainedLiveThread({
       ...options,
       client,
       abandonClient: previous ? undefined : options.abandonClient,
@@ -241,9 +267,9 @@ export async function releaseCodexBoundLiveThread(
           }
         : undefined,
     });
+    return released;
   } finally {
     try {
-      // Rejection must free the lane so the claimed run can still be stopped.
       const retiredExit = previous?.release(
         !isCodexAppServerLiveThreadClaimed(client, options.threadId) &&
           !isCodexAppServerLiveThreadProtected(client, options.threadId),
@@ -251,8 +277,6 @@ export async function releaseCodexBoundLiveThread(
       if (retiredExit) {
         const stopped = threadClosed ? [retiredExit, threadClosed] : [retiredExit];
         if (!client.getCloseError() && !wasCodexAppServerThreadClosed(client, options.threadId)) {
-          // Hot reload can attach closure tracking after the old runtime unloaded.
-          // Read that physical owner once; native resume still owns its writer lock.
           const readController = new AbortController();
           stopReading = () => readController.abort();
           const signal = options.signal
@@ -272,16 +296,41 @@ export async function releaseCodexBoundLiveThread(
                   }
                   return thread.status?.type === "notLoaded" ? undefined : retiredExit;
                 },
-                // Closing rejects pending requests before the transport exits; a
-                // failed read proves nothing, so keep the exit/closure fence.
                 () => retiredExit,
               ),
           );
         }
-        // Siblings may keep the old process alive after this exact thread stops.
         await options.lifecycleTiming.measure("retired-thread-runtime-release", () =>
-          racePromiseWithAbortSignal(Promise.race(stopped), options.signal, exitWaitAbortError),
+          raceWithTimeout(
+            Promise.race(stopped),
+            CODEX_THREAD_UNLOAD_CONFIRMATION_TIMEOUT_MS,
+            () => {
+              options.onExitWaitCancelled?.();
+              throw new CodexAppServerStartupError(
+                "timed_out",
+                "The previous Codex thread did not confirm shutdown before the handoff timed out. Try sending your message again in a few seconds. If the conversation still cannot resume, start a new chat.",
+              );
+            },
+            {
+              signal: options.signal,
+              onAbort: (signal) => {
+                throw exitWaitAbortError(signal);
+              },
+            },
+          ),
         );
+      } else if (released && threadClosed) {
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        await racePromiseWithAbortSignal(
+          Promise.race([
+            threadClosed,
+            new Promise<void>((resolve) => {
+              timer = setTimeout(resolve, CODEX_APP_SERVER_UNSUBSCRIBE_TIMEOUT_MS);
+            }),
+          ]),
+          options.signal,
+          exitWaitAbortError,
+        ).finally(() => clearTimeout(timer));
       }
     } finally {
       stopReading?.();
@@ -290,7 +339,6 @@ export async function releaseCodexBoundLiveThread(
   }
 }
 
-/** Reuses one safely owned, fully matching subscription on its original client. */
 export async function tryReuseCodexLiveThread(
   options: CodexWarmThreadReuseParams,
 ): Promise<CodexWarmThreadReuseResult> {
@@ -308,6 +356,17 @@ export async function tryReuseCodexLiveThread(
     throwIfAborted,
   } = options;
   const incognito = isIncognitoSessionKey(params.params.sessionKey);
+  const reuseInstructionSources = (
+    sources: CodexAppServerThreadLifecycleBinding["preparedInstructionSources"],
+  ) => {
+    if (
+      instructionPathKey(binding.cwd) !== instructionPathKey(params.cwd) ||
+      binding.environmentSelectionFingerprint !== environmentSelectionFingerprint
+    ) {
+      return null;
+    }
+    return sources && !("observedPaths" in sources) ? { observedPaths: sources } : sources;
+  };
   const creationPolicy = incognito
     ? readCodexLiveThreadEphemeralPolicy(params.client, binding.threadId)
     : undefined;
@@ -324,8 +383,6 @@ export async function tryReuseCodexLiveThread(
     }
   }
 
-  // These native-owned ephemeral lifetimes do not enter ordinary
-  // configuration ownership. Keep their existing live-only continuation path.
   if (incognito && (binding.preserveNativeModel || binding.connectionScope === "supervision")) {
     if (options.admittedNativeThread?.status?.type === "notLoaded") {
       return { kind: "rotate" };
@@ -336,19 +393,31 @@ export async function tryReuseCodexLiveThread(
       ((await options.buildLoadedPluginThreadConfig(binding))?.fingerprint ??
         binding.pluginAppsFingerprint) === binding.pluginAppsFingerprint
     ) {
-      // Native adoption cannot establish immutable creation settings from current defaults.
       if (!creationPolicy && params.appServer.serviceTier === "ultrafast") {
         throw new CodexIncognitoPolicyChangeError("compaction settings");
       }
       await prepareCodexThreadFinalConfigPatch(params, options.nativeModelInputTools, binding);
       throwIfAborted();
       params.assertCurrent?.();
-      return { kind: "ready", binding: { ...binding, lifecycle: { action: "resumed" } } };
+      return {
+        kind: "ready",
+        binding: {
+          ...binding,
+          preparedOpenClawBaseInstructions: creationPolicy?.baseInstructions,
+          preparedInstructionSources: reuseInstructionSources(creationPolicy?.instructionSources),
+          lifecycle: { action: "resumed" },
+        },
+      };
     }
     return { kind: "rotate" };
   }
 
-  if (!binding.clientId || binding.clientId !== clientId || (ringZeroActive && !incognito)) {
+  if (
+    !binding.clientId ||
+    binding.clientId !== clientId ||
+    (params.inferenceRoute && !getCodexInferenceThread(params.client, binding.threadId)) ||
+    (ringZeroActive && !incognito)
+  ) {
     return { kind: "resume" };
   }
 
@@ -358,14 +427,10 @@ export async function tryReuseCodexLiveThread(
   }
   const assertWarmOwner = () => {
     throwIfAborted();
-    // Startup attaches router abort after this lifecycle call. A closed client's
-    // inventory failure must not be treated as revocation of the durable binding.
     if (!isCodexAppServerClientRuntimeLive(params.client)) {
       throw params.client.getCloseError() ?? new Error("codex app-server client is closed");
     }
     try {
-      // Notifications can revoke this exact claim while its physical client stays
-      // healthy. Both subscription and host authority must survive policy awaits.
       retainedThread.assertCurrent();
       params.params.hostCapabilities.assertActive();
       params.assertCurrent?.();
@@ -404,9 +469,7 @@ export async function tryReuseCodexLiveThread(
           } else {
             retain();
           }
-        } catch {
-          // Rejected admission never transfers the consumed claim back to idle storage.
-        }
+        } catch {}
       }
       if (pendingRetention) {
         if (!(await pendingRetention)) {
@@ -415,7 +478,6 @@ export async function tryReuseCodexLiveThread(
           };
         }
       } else {
-        // Keep the claim's generation fence across policy awaits and binding conflicts.
         await retainedThread.release(binding.threadId);
       }
     } catch (cause) {
@@ -446,8 +508,6 @@ export async function tryReuseCodexLiveThread(
             assertWarmOwner,
           ));
       } catch (error) {
-        // This read-only preflight cannot change native configuration. Direct-input
-        // refusals and failed reads preserve it too, but revocation or cancellation cannot.
         assertWarmOwner();
         const currentBinding = await params.bindingStore.readAsync(bindingIdentity);
         assertWarmOwner();
@@ -460,16 +520,15 @@ export async function tryReuseCodexLiveThread(
         return { kind: "resume" };
       }
     }
+    const nativeModel =
+      binding.connectionScope === "supervision" ? nativeThread?.model?.trim() : undefined;
+    const promptBinding = nativeModel ? { ...binding, model: nativeModel } : binding;
     const pluginThreadConfig = await options.buildLoadedPluginThreadConfig(binding);
     assertWarmOwner();
     if (pluginThreadConfig && pluginThreadConfig.fingerprint !== binding.pluginAppsFingerprint) {
-      // Rotation has not changed native policy. Keep the idle owner available
-      // if background work prevents the caller from releasing this subscription.
       preserveSubscription = true;
       return { kind: "rotate" };
     }
-    // Engine identity, projection epoch, and policy were checked by the owner
-    // before this call; compatible bootstrap threads must keep their session.
 
     const prebuiltFinalConfigPatch = await prepareCodexThreadFinalConfigPatch(
       params,
@@ -492,7 +551,7 @@ export async function tryReuseCodexLiveThread(
       prebuiltFinalConfigPatch.configPatch,
     );
     const resumeParams = await lifecycleTiming.measure("warm-thread-resume-params", () =>
-      options.buildResumeParams(binding, resumeAuthProfileId, resumeConfig),
+      options.buildResumeParams(promptBinding, resumeAuthProfileId, resumeConfig),
     );
     options.assertInferenceConfig(
       resumeParams.config,
@@ -505,7 +564,13 @@ export async function tryReuseCodexLiveThread(
     if (
       incognito &&
       (!ephemeralPolicy ||
-        ephemeralPolicy.developerInstructions !== params.developerInstructions ||
+        ephemeralPolicy.developerInstructions !==
+          buildCodexThreadGenericInstructions(params.params, {
+            ...params,
+            config: resumeParams.config,
+          }) ||
+        ephemeralPolicy.baseInstructions !==
+          options.resolveOpenClawBaseInstructions(promptBinding) ||
         getCodexInferenceThread(params.client, binding.threadId) !== params.inferenceRoute ||
         [...(params.inferenceProviderRoutes?.keys() ?? [])].some(
           (provider) =>
@@ -532,7 +597,6 @@ export async function tryReuseCodexLiveThread(
             params,
           ))
     ) {
-      // Refusal must leave the original ephemeral or protected owner available.
       preserveSubscription = true;
       if (incognito) {
         throw new CodexIncognitoPolicyChangeError("creation policy");
@@ -548,9 +612,8 @@ export async function tryReuseCodexLiveThread(
           binding,
           params,
         );
-    if (!incognito && retainedThread.configFingerprint !== liveThreadConfigFingerprint) {
-      // Return the same owner first: cold-resume preparation must observe native teardown
-      // before releasing it, otherwise a loaded resume can silently ignore new policy.
+    const staleSection = isCodexNativeSectionStale(params, binding.threadId, ephemeralPolicy);
+    if (staleSection || retainedThread.configFingerprint !== liveThreadConfigFingerprint) {
       preserveSubscription = true;
       return { kind: "resume", prebuiltFinalConfigPatch };
     }
@@ -567,7 +630,6 @@ export async function tryReuseCodexLiveThread(
         withCurrent: params.authority?.withCurrent,
       });
     } catch (error) {
-      // Admission can reject before its consumer runs; keep warm-owner guidance.
       assertWarmOwner();
       throw error;
     }
@@ -587,15 +649,12 @@ export async function tryReuseCodexLiveThread(
           withCurrent: params.authority?.withCurrent,
         });
       } catch (error) {
-        // The ephemeral conversation survives a failed instruction handoff; the retained
-        // record still names the old instructions, so the next turn delivers it again.
         preserveSubscription = true;
         throw error;
       }
     }
     const nativeHookRelayGeneration =
       prebuiltFinalConfigPatch.nativeHookRelayGeneration ?? binding.nativeHookRelayGeneration;
-    // Older App Servers omit model metadata; newer ones report native changes between turns.
     const model = binding.preserveNativeModel
       ? nativeThread?.model?.trim() || binding.model
       : startModelSelection.model;
@@ -609,9 +668,6 @@ export async function tryReuseCodexLiveThread(
       nativeHookRelayGeneration,
       environmentSelectionFingerprint,
     };
-    // Validate ownership even when relay generation is unchanged; reset may
-    // have replaced the persisted binding since it was first read. Model and
-    // cwd are sticky turn settings, so future turns and /btw need current facts.
     const committed =
       incognito ||
       (await lifecycleTiming.measure("warm-thread-write-binding", () =>
@@ -620,8 +676,6 @@ export async function tryReuseCodexLiveThread(
           {
             kind: "patch",
             threadId: binding.threadId,
-            // Environment selection is sticky turn/start state, like cwd/model;
-            // recording its new value must not recreate the approval-bearing thread.
             patch: bindingPatch,
           },
           assertWarmOwner,
@@ -642,13 +696,12 @@ export async function tryReuseCodexLiveThread(
     });
     const liveThreadEphemeralPolicy = ephemeralPolicy && {
       ...ephemeralPolicy,
+      instructionSources: reuseInstructionSources(ephemeralPolicy.instructionSources),
       refreshableInstructions: params.refreshableInstructions,
     };
     ownershipTransferred = true;
     return {
       kind: "ready",
-      // Publication or enclosing lease settlement can fail after this transfer.
-      // Protected work keeps a current warm owner, not a deferred unsubscribe claim.
       cleanupOnFailure: () =>
         cleanup(isCodexAppServerLiveThreadProtected(params.client, binding.threadId), {
           ...retainedThread,
@@ -661,9 +714,11 @@ export async function tryReuseCodexLiveThread(
         liveThreadConfigFingerprint,
         liveThreadEphemeralPolicy,
         liveThreadOwnership: retainedThread,
+        preparedOpenClawBaseInstructions: options.resolveOpenClawBaseInstructions(promptBinding),
         ...(!incognito && retainedThread.serviceTier && resumeParams.serviceTier === undefined
           ? { clearInheritedServiceTier: true }
           : {}),
+        preparedInstructionSources: liveThreadEphemeralPolicy?.instructionSources,
         lifecycle: { action: "resumed" },
       },
     };

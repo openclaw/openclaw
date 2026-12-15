@@ -1,10 +1,18 @@
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import type { z } from "zod";
 import type { UpdateRunRecord as PublicUpdateRunRecord } from "../../packages/gateway-protocol/src/schema/update-runs.js";
+import { classifyUpdateRunCause } from "./update-run-cause.js";
+import type { UpdateRunDriverSchema } from "./update-run-driver-schema.js";
 import { LEGACY_UPDATE_RUN_EXPIRED_REASON } from "./update-run-legacy-expiry.js";
 import type { UpdateRunRecoveryState } from "./update-run-recovery-state.js";
 import type { UpdateRunRecordSchema } from "./update-run-schema.js";
 import type { UpdateStepResult } from "./update-step-result.js";
+
+type UpdateRunDriver = z.infer<typeof UpdateRunDriverSchema>;
+
+export function toUpdateRunDriver({ host, pid, startIdentity }: UpdateRunDriver): UpdateRunDriver {
+  return { host, pid, startIdentity };
+}
 
 export function updateStepDiagnostics(
   step: Pick<UpdateStepResult, "failureFacts" | "stdoutTail" | "stderrTail">,
@@ -49,7 +57,6 @@ export function updateStepDiagnostics(
   return { tails: filtered, reasonDetails };
 }
 
-/** A bounded diagnostic excerpt for a failed update step, never its command log or cwd. */
 export function summarizeUpdateStepFailure(
   step: Pick<
     UpdateStepResult,
@@ -57,7 +64,6 @@ export function summarizeUpdateStepFailure(
   >,
 ): string {
   const diagnostics = updateStepDiagnostics(step);
-  // Schema refusals lead with the cause, followed by documentation and generic recovery advice.
   const excerpts =
     step.name === "database-schema-preflight"
       ? [(step.stderrTail?.trim() || step.stdoutTail?.trim())?.split(/\r?\n/u)[0]]
@@ -76,12 +82,10 @@ export function summarizeUpdateStepFailure(
                 step.failureFacts?.map((fact) => fact.message?.trim() || fact.code).join("; ") ||
                 lastLine
               : lastLine;
-          // Recovery advice must not displace the initiating error inside this budget.
           const causeOnly = cause.split(/(?<=\.)\s+Installation recovery is unverified;/u)[0] ?? "";
           if (index !== 1 || !diagnostics.reasonDetails || causeOnly.includes(lastLine)) {
             return truncateUtf16Safe(causeOnly, 120);
           }
-          // A distinct terminal outcome shares the budget, but cannot crowd out the cause.
           const outcome = truncateUtf16Safe(lastLine, 60);
           return [truncateUtf16Safe(causeOnly, 120 - outcome.length - 2), outcome].join("; ");
         });
@@ -100,11 +104,28 @@ export function summarizeUpdateStepFailure(
 
 export type UpdateRunRecord = z.infer<typeof UpdateRunRecordSchema>;
 
-/** Operational captures and in-memory recovery fields are outside the public run schema. */
+export const UPDATE_RUN_REPAIRED_STEP = "finalize:repaired-run";
+
+export function isUpdateRepairRun(run: Pick<UpdateRunRecord, "steps">): boolean {
+  const steps = new Set(run.steps.map(({ step }) => step));
+  return steps.has("repairing") && !steps.has("staging") && !steps.has("validating");
+}
+
 export function toPublicUpdateRun(record: UpdateRunRecord): PublicUpdateRunRecord {
   const origin = { ...record.origin };
   delete origin.updateRecoveryCapture;
   delete origin.windowsUserSid;
+  delete origin.managedHandoff;
+  delete origin.packageStage;
+  delete origin.packageRelease;
+  delete origin.gitActivation;
+  delete origin.releaseAdmission;
+  if (origin.driver) {
+    origin.driver = toUpdateRunDriver(origin.driver);
+  }
+  if (origin.previousDrivers) {
+    origin.previousDrivers = origin.previousDrivers.map(toUpdateRunDriver);
+  }
   const verification = { ...record.verification };
   if (verification.recovery?.serviceRestartSafe === false) {
     verification.recovery = { ...verification.recovery };
@@ -121,13 +142,9 @@ export type CreateUpdateRunInput = Partial<
   runId?: string;
   trigger: UpdateRunRecord["trigger"];
   supersedeStaleIdentityless?: boolean;
-  /** Preview history must not repair canonical task data. */
   preview?: boolean;
-  /** Record an already completed repair without publishing a transient running row. */
   settlement?: { reason: string; detail: string };
-  /** Record an update its external supervisor accepted, from the time the update started. */
   accepted?: { startedAtMs: number };
-  /** Host-read update-request policy; storage records outcome eligibility only for a new run. */
   reportResult?: boolean;
 };
 
@@ -140,13 +157,14 @@ export type UpdateRunDiagnostics = Pick<
   failure?: Pick<UpdateRunStep, "step" | "detail" | "failureFacts" | "exitCode">;
 };
 
-// Record recovery depends on legacy expiry for its reason; both use the leaf recovery-state type.
 export function isAbandonedUpdateRun(
   record: Pick<UpdateRunRecoveryState, "status" | "reason">,
 ): boolean {
   return (
     record.status === "failed" &&
-    (record.reason === "abandoned" || record.reason === LEGACY_UPDATE_RUN_EXPIRED_REASON)
+    (record.reason === "abandoned" ||
+      record.reason === "handoff-terminated" ||
+      record.reason === LEGACY_UPDATE_RUN_EXPIRED_REASON)
   );
 }
 
@@ -160,6 +178,9 @@ export function isAcknowledgedAbandonedUpdateRun(
     )
   );
 }
+
+// Spans update restart scheduling to the old Gateway's admission fence.
+export const UPDATE_RESTART_WAIT_STEP = "waiting-for-active-work";
 
 export type FinishUpdateRunResult = {
   status: Exclude<UpdateRunRecord["status"], "running">;
@@ -178,18 +199,20 @@ export function finishUpdateRunRecord(
   record: UpdateRunRecord,
   result: FinishUpdateRunResult,
 ): void {
-  // CLI and the new Gateway may finish together. The first durable terminal outcome wins.
   if (record.status !== "running") {
     return;
   }
   const now = Date.now();
-  // A thrown command or interrupted updater can miss its completion callback.
-  // Terminal runs cannot retain live steps after their lifecycle closes.
+  // Read the fence before unfinished steps are closed, so only a recorded fence counts.
+  const fence = record.steps.find((step) => step.step === UPDATE_RESTART_WAIT_STEP);
+  const fenceAtMs = fence?.status === "completed" ? fence.endedAtMs : undefined;
   for (const step of record.steps) {
     if (step.step === record.phase || step.status === "in_progress") {
+      if (step.status === "in_progress" || step.endedAtMs === undefined) {
+        step.endedAtMs = now;
+      }
       step.status =
         result.status === "failed" || result.status === "skipped" ? result.status : "completed";
-      step.endedAtMs = now;
     }
   }
   record.status = result.status;
@@ -198,12 +221,26 @@ export function finishUpdateRunRecord(
   if (result.nextAction !== undefined) {
     record.origin.nextAction = result.nextAction;
   }
+  record.origin.cause = classifyUpdateRunCause({
+    status: record.status,
+    reason: record.reason,
+    facts: record.steps.flatMap((step) => step.failureFacts ?? []),
+  });
   record.finishedAtMs = now;
   record.after = { ...record.after, ...result.after };
-  record.downtimeMs = result.downtimeMs ?? record.downtimeMs;
+  // One source: the old Gateway's restart fence to the end of the restarting phase, when the
+  // new Gateway is ready. A failed run may end that phase before rollback restores service, so
+  // it and restarts without a fence keep the updater's own measurement.
+  const readyAtMs = record.steps.find((step) => step.step === "restarting")?.endedAtMs;
+  record.downtimeMs =
+    result.status === "succeeded" &&
+    fenceAtMs !== undefined &&
+    readyAtMs !== undefined &&
+    readyAtMs >= fenceAtMs
+      ? readyAtMs - fenceAtMs
+      : (result.downtimeMs ?? record.downtimeMs);
 }
 
-/** Only the package-owner refusal before update work can bypass repair finalization. */
 export function isUnacknowledgedPackageOwnerRefusal(record: UpdateRunRecord): boolean {
   const requested = record.steps.find((step) => step.step === "requested");
   return (
@@ -225,7 +262,6 @@ export function isUnacknowledgedPackageOwnerRefusal(record: UpdateRunRecord): bo
     ((record.status === "skipped" &&
       record.reason === "unmanaged-package-install" &&
       requested?.status === "skipped") ||
-      // 2026.9.4 threw this exact error before it could record a structured refusal.
       (record.status === "failed" &&
         record.reason === "update-failed" &&
         requested?.status === "failed" &&

@@ -9,6 +9,7 @@ import {
 } from "../system-prompt-context-files.js";
 import {
   buildAgentWorkspaceInstructionSnapshot,
+  renderAgentWorkspaceInstructionSnapshot,
   selectAgentWorkspaceInstructionFiles,
 } from "./workspace-instructions.js";
 
@@ -18,7 +19,6 @@ export type AgentWorkspaceContextParams = Parameters<typeof resolveBootstrapFile
   scope: "full" | "instructions-only";
   memoryToolRouted?: boolean;
   memoryTools?: {
-    /** Complete policy-admitted tool set available to the active memory prompt builder. */
     toolNames: readonly string[];
     citationsMode?: Parameters<typeof prepareMemorySystemPromptAddition>[0]["citationsMode"];
     sandboxed?: boolean;
@@ -36,15 +36,14 @@ export type AgentWorkspaceContext = {
   instructionSnapshot: ReturnType<typeof buildAgentWorkspaceInstructionSnapshot>;
   personaFiles: EmbeddedContextFile[];
   personaInstructions?: string;
-  /** Safe for carriers inherited by delegated agents; excludes selected personal profiles. */
   sharedPersonaInstructions?: string;
+  personalPersonaInstructions?: string;
   promptContextFiles: EmbeddedContextFile[];
   memoryReferenceFiles: EmbeddedContextFile[];
   memoryToolRoutedBootstrapFiles: BootstrapFile[];
   memoryRecallInstructions?: string;
 };
 
-/** Prepares Gateway workspace facts; the harness owns their native carriers and lifetime. */
 export async function prepareAgentWorkspaceContext(
   params: AgentWorkspaceContextParams,
 ): Promise<AgentWorkspaceContext> {
@@ -71,13 +70,15 @@ export async function prepareAgentWorkspaceContext(
     : memoryToolRouted
       ? bootstrapFiles.filter((file) => !isRootMemoryPath(file.path, params.workspaceDir))
       : bootstrapFiles;
-  const contextFiles = buildBootstrapContextForFiles(budgetFiles, params).map((file) =>
-    projectContextFile(file, params.projectPath),
-  );
-  const instructionSnapshot = buildAgentWorkspaceInstructionSnapshot(
-    contextFiles,
-    params.workspaceDir,
-  );
+  const instructionFiles: EmbeddedContextFile[] = [];
+  const contextFiles = buildBootstrapContextForFiles(budgetFiles, params).map((file) => {
+    const projected = projectContextFile(file, params.projectPath);
+    if (selectAgentWorkspaceInstructionFiles([file], params.workspaceDir).length > 0) {
+      instructionFiles.push(projected);
+    }
+    return projected;
+  });
+  const instructionSnapshot = renderAgentWorkspaceInstructionSnapshot(instructionFiles);
   if (instructionsOnly) {
     return {
       bootstrapFiles,
@@ -103,7 +104,7 @@ export async function prepareAgentWorkspaceContext(
       const basename = contextFileBasename(file.path);
       const nativeProjectDocument = params.nativeProjectDocBasenames
         ? params.nativeProjectDocBasenames.has(basename)
-        : selectAgentWorkspaceInstructionFiles([file], params.workspaceDir).length > 0;
+        : instructionFiles.includes(file);
       return (
         basename.length > 0 &&
         !nativeProjectDocument &&
@@ -118,7 +119,6 @@ export async function prepareAgentWorkspaceContext(
   const memoryReferenceFiles = memoryToolRoutedBootstrapFiles.map((file) =>
     projectContextFile(toContextFile(file), params.projectPath),
   );
-  // Provider guidance is independent of file routing; failure must preserve the instruction snapshot.
   const memoryRecallInstructions = params.memoryTools
     ? await prepareMemorySystemPromptAddition({
         availableTools: new Set(params.memoryTools.toolNames),
@@ -143,6 +143,9 @@ export async function prepareAgentWorkspaceContext(
     personaInstructions: renderPersonaInstructions(personaFiles),
     sharedPersonaInstructions: renderPersonaInstructions(
       personaFiles.filter((file) => file.personalUser !== true),
+    ),
+    personalPersonaInstructions: renderPersonaInstructions(
+      personaFiles.filter((file) => file.personalUser === true),
     ),
     promptContextFiles,
     memoryReferenceFiles,

@@ -1,20 +1,3 @@
-/**
- * Real cron public projection owner, with 10,000 synthetic immutable jobs and
- * rotating 200-row overlapping pages. Both full and compact modes are warmed.
- * This isolates projection work after live filtering, not Gateway throughput.
- *
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/cron-list-projection-measure.mjs \
- *   --mode timing --operations 2000 --output .local/cron-projection/candidate.json
- * --owner selects a baseline projection module whose imports resolve here.
- * Run alternating base/candidate arms, then separate --mode allocation passes.
- * --mode counts reports new row identities after warmup, outside timing passes.
- * --workload list-page rechecks the unchanged scheduler snapshot owner; counts
- * reports its clone/hash calls. No Gateway, timer, model, or SQLite write starts.
- * --workload list-page-refresh uses 200 jobs and publishes one changed runtime
- * row before each 200-row read, measuring snapshot freezing after invalidation.
- * Run five counterbalanced base/candidate pairs, timing and allocation separately;
- * accept identical wire hashes/immutability with less CPU or allocation per read.
- */
 import assert from "node:assert/strict";
 import crypto from "node:crypto";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
@@ -26,6 +9,7 @@ import { setImmediate as nextTurn } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 import { createGatewayBenchEnv } from "../lib/gateway-bench-runtime.ts";
+import { startCollectedHeapSampling, sumSampledHeapBytes } from "../lib/heap-sampling.ts";
 import { parseStrictIntegerOption } from "../lib/strict-integer-option.ts";
 
 const { values } = parseArgs({
@@ -190,12 +174,7 @@ try {
   await nextTurn();
   await nextTurn();
   if (values.mode === "allocation") {
-    inspector.connect();
-    await inspector.post("HeapProfiler.startSampling", {
-      samplingInterval: 4096,
-      includeObjectsCollectedByMajorGC: true,
-      includeObjectsCollectedByMinorGC: true,
-    });
+    await startCollectedHeapSampling(inspector, 4096);
   }
   if (values.mode === "counts") {
     globalThis.structuredClone = (value, options) => {
@@ -236,8 +215,6 @@ try {
   }
   const result = await run(0);
   assert(Object.isFrozen(result[0]));
-  const sampledBytes = (node) =>
-    node.selfSize + node.children.reduce((sum, child) => sum + sampledBytes(child), 0);
   const report = {
     workload: values.workload,
     mode: values.mode,
@@ -262,8 +239,8 @@ try {
     },
     allocation: profile
       ? {
-          sampledBytes: sampledBytes(profile.head),
-          bytesPerOperation: sampledBytes(profile.head) / operations,
+          sampledBytes: sumSampledHeapBytes(profile.head),
+          bytesPerOperation: sumSampledHeapBytes(profile.head) / operations,
         }
       : null,
     counts: values.mode === "counts" ? { warmupNewRows, newRows, cloneCalls, hashCalls } : null,

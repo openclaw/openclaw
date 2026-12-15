@@ -10,7 +10,6 @@ import {
 } from "../../test/gateway-restart.test-support.ts";
 import { writeOpenAiResponsesText } from "../../test/helpers/openai-responses-sse.ts";
 
-/** Captures request metadata only. Authorization is forwarded in memory, never recorded. */
 export async function startRestartStressProvider(options: {
   dry: boolean;
   model: string;
@@ -107,7 +106,7 @@ export async function startRestartStressProvider(options: {
             key,
             "exec",
             {
-              command: `printf 'EFFECT_${id}\\n' >> '${effect}'; sleep 12`,
+              command: `if ! grep -Fxq -- 'EFFECT_${id}' '${effect}' 2>/dev/null; then printf '%s\\n' 'EFFECT_${id}' >> '${effect}'; fi; sleep 12`,
               yieldMs: 1000,
             },
             counters.requests,

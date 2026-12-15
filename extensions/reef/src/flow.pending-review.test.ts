@@ -33,8 +33,6 @@ describe("ReefMessageFlow pending review receipts", () => {
       const entry = inbox(
         await envelope(peerKeys, keys, "01JZ0000000000000000000106", "review me"),
       );
-      // The first retry observes the newly created pending review. Later polls
-      // carry that receipt until the review owner invalidates it.
       for (let attempt = 0; attempt < 3; attempt++) {
         await expect(flow.processEntries([entry])).rejects.toBeInstanceOf(
           ReefInboxEntryParkedError,

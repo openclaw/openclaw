@@ -208,7 +208,7 @@ it("rejects signed delegated authority after terminal, replacement, and restart 
   expect(valid(replacementIdentity)).toBe(false);
 });
 
-it("creates direct identities without credentials and rejects inactive runs or expired context", async () => {
+it("creates direct identities without credentials and rejects inactive runs", async () => {
   const run = operationalRun();
   const params = runtimeParams({}, run);
   await expect(api.direct(params)).resolves.toMatchObject({
@@ -216,12 +216,6 @@ it("creates direct identities without credentials and rejects inactive runs or e
     ...params,
   });
   expect(readSocketToken()).toBeUndefined();
-  await expect(
-    api.direct({
-      ...params,
-      messageActionContext: { expiresAtMs: Date.now() - 1 },
-    }),
-  ).resolves.toBeUndefined();
   releaseAgentRunDelegatedAuthority(run.delegatedAuthority);
   await expect(api.direct(params)).rejects.toThrow("requires active delegated run authority");
 });
@@ -325,6 +319,27 @@ it("round-trips explicit local turn provenance without inferring it from the ses
   );
 });
 
+it("authenticates a trimmed node tool call ID independently of the turn token", async () => {
+  const decodePayload = (raw: string): unknown =>
+    JSON.parse(Buffer.from(raw.split(".")[0] ?? "", "base64url").toString("utf8"));
+  const token = await api.mint(runtimeParams({ nodeInvokeToolCallId: "  call-verified  " }));
+  expect(decodePayload(token)).toMatchObject({ nodeInvokeToolCallId: "call-verified" });
+  await expect(api.verify(token)).resolves.toMatchObject({ nodeInvokeToolCallId: "call-verified" });
+  await expect(
+    api.verify(rewriteSignedPayload(token, { nodeInvokeToolCallId: "forged" }, false)),
+  ).resolves.toBeUndefined();
+  const blankToken = await api.mint(runtimeParams({ nodeInvokeToolCallId: "   " }));
+  expect(decodePayload(blankToken)).not.toHaveProperty("nodeInvokeToolCallId");
+  for (const candidate of [
+    blankToken,
+    rewriteSignedPayload(token, { nodeInvokeToolCallId: "   " }),
+  ]) {
+    const verified = await api.verify(candidate);
+    expect(verified).toBeDefined();
+    expect(verified).not.toHaveProperty("nodeInvokeToolCallId");
+  }
+});
+
 it("preserves the signed payload structural acceptance boundary", async () => {
   const token = await api.mint(runtimeParams({ sessionKey: "agent:main:main" }));
   await expect(
@@ -359,6 +374,7 @@ it.each(["run-1", "run-other"])(
       requesterProfileId: "profile-vito",
       requesterSenderIsOwner: false,
       completionOwnerSessionKey: "agent:main:discord:direct:alice",
+      createdIndependently: true,
       resolvedModel: { provider: "custom", model: "custom/model" },
       spawnModelAutoSelection: { model: "custom/custom/model", hasFallbackOrigin: true },
     };
@@ -510,6 +526,42 @@ it("carries a signed live native requester grant without claiming complete tool 
   }
 });
 
+it("round-trips scoped cron requester grants without promoting them to local authority", async () => {
+  const grants = await import("./cron-creator-authority-grant.js");
+  const run = operationalRun("run-scoped-requester");
+  const scope = grants.createCronCreatorAuthorityRunScope(
+    run.operationalRunInstance.runId,
+    { kind: "unknown" },
+    undefined,
+    undefined,
+    undefined,
+    true,
+  );
+  try {
+    const grant = grants.mintCronCreatorAuthorityGrant(
+      scope,
+      undefined,
+      undefined,
+      undefined,
+      "requester",
+    );
+    const params = runtimeParams({ cronCreatorAuthorityGrant: grant }, run);
+    const token = await api.mint(params);
+    const identity = await api.verify(token);
+    expect(identity).toMatchObject({ cronCreatorAuthorityGrant: grant });
+    expect(identity).not.toHaveProperty("cronToolsAllowCapture");
+    expect(grants.resolveCronCreatorAuthorityGrantProvenance(grant, scope.runId)).toEqual({
+      capturesRuntimeAuthority: false,
+      callerScopedCreation: true,
+    });
+    grants.revokeCronCreatorAuthorityRunScope(scope);
+    await expect(api.verify(token)).resolves.toBeUndefined();
+    await expect(api.mint(params)).rejects.toThrow("authenticated-requester provenance");
+  } finally {
+    grants.revokeCronCreatorAuthorityRunScope(scope);
+  }
+});
+
 it("does not mint local credentials while rejecting invalid presented tokens", async () => {
   await expect(api.verify("not-a-valid-token")).resolves.toBeUndefined();
   expect(readSocketToken()).toBeUndefined();
@@ -527,63 +579,53 @@ it("rejects a shortened signature or a changed requesting UI", async () => {
   await expect(api.verify(tampered)).resolves.toBeUndefined();
 });
 
-it.each([
-  { expiresAtMs: 5000, verifyAtMs: 4000, expectedExpiry: 5000 },
-  { expiresAtMs: Number.MAX_SAFE_INTEGER, verifyAtMs: 60_999, expectedExpiry: 61_000 },
-])(
-  "bounds and expires a message action bearer with lifetime $expiresAtMs",
-  async ({ expiresAtMs, verifyAtMs, expectedExpiry }) => {
-    vi.spyOn(Date, "now").mockReturnValue(1000);
-    const messageActionContext =
-      expiresAtMs === 5000
-        ? {
-            expiresAtMs,
-            sourceReplyFinal: true as const,
-            sourceReplyToolCallId: "message-call-1",
-            sourceReplySessionKey: "agent:main:main",
-            sessionId: "session-id-1",
-            requesterAccountId: "ops",
-            requesterSenderId: "sender-1",
-            requesterSenderName: "Sender One",
-            requesterSenderUsername: "sender-one",
-            requesterSenderE164: "+15551234567",
-            toolContext: {
-              currentChannelProvider: "matrix",
-              currentChannelId: "!room:example.org",
-              currentChatType: "direct" as const,
-              currentSourceTurnId: "channel-user:v1:source-1",
-            },
-          }
-        : { expiresAtMs };
-    const params = runtimeParams({ messageActionContext });
-    const token = await api.mint(params);
-    await expect(api.verify(token, verifyAtMs)).resolves.toMatchObject({
-      kind: "agentRuntime",
-      ...params,
-      messageActionContext: { ...messageActionContext, expiresAtMs: expectedExpiry },
-    });
-    await expect(api.verify(token, expectedExpiry)).resolves.toBeUndefined();
-  },
-);
+it("expires a message action bearer one minute after minting", async () => {
+  vi.spyOn(Date, "now").mockReturnValue(1000);
+  const messageActionContext = {
+    sourceReplyFinal: true as const,
+    sourceReplyToolCallId: "message-call-1",
+    sourceReplySessionKey: "agent:main:main",
+    sessionId: "session-id-1",
+    requesterAccountId: "ops",
+    requesterSenderId: "sender-1",
+    requesterSenderName: "Sender One",
+    requesterSenderUsername: "sender-one",
+    requesterSenderE164: "+15551234567",
+    toolContext: {
+      currentChannelProvider: "matrix",
+      currentChannelId: "!room:example.org",
+      currentChatType: "direct" as const,
+      currentSourceTurnId: "channel-user:v1:source-1",
+    },
+  };
+  const params = runtimeParams({ messageActionContext });
+  const token = await api.mint(params);
+  await expect(api.verify(token, 60_999)).resolves.toMatchObject({
+    kind: "agentRuntime",
+    ...params,
+    messageActionContext: { ...messageActionContext, expiresAtMs: 61_000 },
+  });
+  await expect(api.verify(token, 61_000)).resolves.toBeUndefined();
+});
 
 it.each([false, true])(
   "queues token verification behind approvals updates and rechecks expiry (expires: %s)",
   async (expires) => {
     const { updateExecApprovals } = await import("../infra/exec-approvals.js");
     const params = runtimeParams();
+    const nowSpy = vi.spyOn(Date, "now").mockReturnValue(1000);
     const token = await api.mint({
       ...params,
-      ...(expires ? { messageActionContext: { expiresAtMs: 5000 } } : {}),
+      ...(expires ? { messageActionContext: {} } : {}),
     });
-    const nowSpy = vi.spyOn(Date, "now").mockReturnValue(4000);
+    nowSpy.mockReturnValue(4000);
     const count = expires ? 1 : 8;
     const write = updateExecApprovals({
       update: { kind: "replace", file: readExecApprovalsSnapshot().file },
     });
-    // Each queued read retains its expiry check while the approvals writer settles.
     const verifications = Array.from({ length: count }, () => api.verify(token));
     if (expires) {
-      nowSpy.mockReturnValue(5000);
+      nowSpy.mockReturnValue(61_000);
     }
     await write;
     const expected = expires

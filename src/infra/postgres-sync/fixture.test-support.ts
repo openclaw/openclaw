@@ -4,10 +4,10 @@ import { createSqliteWorkerOperationAdmission } from "../sqlite-worker-operation
 import { PostgresSyncConnection } from "./connection.js";
 
 export function usePostgresFixture() {
-  const cleanups: Array<() => void> = [];
-  afterEach(() => {
+  const cleanups: Array<() => void | Promise<void>> = [];
+  afterEach(async () => {
     for (const cleanup of cleanups.splice(0).toReversed()) {
-      cleanup();
+      await cleanup();
     }
     vi.restoreAllMocks();
   });
@@ -20,12 +20,12 @@ export function usePostgresFixture() {
     cleanups,
     nativeDatabase,
     connection() {
-      // Exercise the real connection methods without starting a bridge.
       const db = Object.create(PostgresSyncConnection.prototype) as PostgresSyncConnection;
       Object.defineProperties(db, {
         [Symbol.for("openclaw.postgres-sync-connection")]: { value: true },
         anchor: { value: nativeDatabase() },
         advisoryLockKey: { value: -42n },
+        bridgeParameters: { value: {} },
       });
       return Object.assign(db, { isOpen: true, isTransaction: false, mutationRevision: 0 });
     },

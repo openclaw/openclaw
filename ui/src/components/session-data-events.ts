@@ -11,13 +11,13 @@ import type {
   SessionListSnapshot,
 } from "../lib/sessions/index.ts";
 import { normalizeAgentId } from "../lib/sessions/session-key.ts";
+import { showToast } from "../lib/toast.ts";
 import type {
   SidebarSessionOwnerFilter,
   SidebarSessionStatusFilter,
   SidebarSessionMutationScope,
 } from "./app-sidebar-session-types.ts";
 
-// Chat panes announce catalog adoptions so rows bind immediately.
 export function subscribeSessionCatalogBrowserEvents(
   onContinued: EventListener,
   onPageActivation: EventListener,
@@ -38,31 +38,14 @@ type SidebarSessionListOwner = {
   sessionsLoading: boolean;
   sessionsStartupPending?: boolean;
   sessionMutationError: string | null;
+  sessionListError: string | null;
   expandedAgentId(): string;
   sessionListQuery(agentId: string): SessionListOptions;
   requestSessionDataUpdate(): void;
 };
 
-const sidebarSessionErrorOwners = new WeakMap<SidebarSessionListOwner, "list" | "action">();
-
-export function publishSidebarSessionError(
-  owner: SidebarSessionListOwner,
-  error: string | null,
-  source: "list" | "action",
-): void {
-  if (source === "list" && sidebarSessionErrorOwners.get(owner) === "action") {
-    return;
-  }
-  owner.sessionMutationError = error;
-  if (error === null) {
-    sidebarSessionErrorOwners.delete(owner);
-  } else {
-    sidebarSessionErrorOwners.set(owner, source);
-  }
-}
-
-export function clearSidebarSessionError(owner: SidebarSessionListOwner): void {
-  publishSidebarSessionError(owner, null, "action");
+export function clearSidebarSessionListError(owner: SidebarSessionListOwner): void {
+  owner.sessionListError = null;
   owner.requestSessionDataUpdate();
 }
 
@@ -74,8 +57,8 @@ export function publishScopedSessionError(
   error: unknown,
 ): void {
   if (owner.isSessionMutationScopeCurrent(scope)) {
-    publishSidebarSessionError(owner, formatUiError(error), "action");
-    owner.requestSessionDataUpdate();
+    owner.sessionMutationError = formatUiError(error);
+    showToast({ severity: "error", placement: "top-right", message: owner.sessionMutationError });
   }
 }
 
@@ -86,7 +69,6 @@ export function subscribeSidebarAgentSessionCaches(
 ): () => void {
   const synchronize = () => {
     const roster = agents.state.agentsList;
-    // A null roster is transient during reconnect; only a concrete list can evict agent caches.
     if (roster) {
       const agentIds = roster.agents.map((agent) => agent.id);
       const retainedAgentIds = new Set(agentIds.map(normalizeAgentId));
@@ -102,7 +84,6 @@ export function subscribeSidebarAgentSessionCaches(
     }
   };
   synchronize();
-  // Prune removed-agent caches before publishing the owner update.
   return agents.subscribe(() => {
     synchronize();
     notify();
@@ -126,7 +107,7 @@ export function sidebarSessionListQuery(owner: SidebarSessionQueryOwner, agentId
     excludeDock: true,
     ownerId: involvingMe ? undefined : ownerId || undefined,
     involvingMe: involvingMe || undefined,
-    agentId: ownerId ? undefined : agentId,
+    agentId,
     archivedFilter: owner.sidebarSessionStatusFilter(),
     limit: SIDEBAR_SESSION_ROSTER_LIMIT,
     rowMode: "sidebar",
@@ -162,12 +143,11 @@ export function subscribeFilteredSidebarSessions(
     if (!isCurrent()) {
       return;
     }
-    // Keep visible rows across reconnect until the new connection owns a fresh list.
     if (owner.context?.gateway.snapshot.phase !== "connected" && !snapshot.result) {
       return;
     }
     publishSidebarSessionList(owner, snapshot);
-    publishSidebarSessionError(owner, snapshot.error, "list");
+    owner.sessionListError = snapshot.error;
     owner.requestSessionDataUpdate();
   };
   const unsubscribe = sessions.subscribeList(scope, apply);
@@ -176,7 +156,7 @@ export function subscribeFilteredSidebarSessions(
     bootstrap?.cancelQueued(stop);
     unsubscribe();
     owner.sessionsStartupPending = false;
-    publishSidebarSessionError(owner, null, "list");
+    owner.sessionListError = null;
   };
   return stop;
 }
@@ -222,7 +202,6 @@ export function refreshSidebarSessionList(
 ): Promise<void> {
   const result = owner.sessionsResult;
   const query = owner.sessionListQuery(agentId ?? owner.expandedAgentId());
-  // An omitted cursor falls back to accumulated rows; an explicit null is terminal.
   const offset = result?.nextOffset === undefined ? result?.sessions.length : result.nextOffset;
   if (
     !owner.context?.sessions ||

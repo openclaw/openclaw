@@ -10,6 +10,7 @@ import { buildGatewayReloadPlan } from "../gateway/config-reload-plan.js";
 import { createGatewayCronReconciliation } from "../gateway/server-cron-reconciled.js";
 import {
   createDefaultGatewayReloadState,
+  createHotReloadHandlerTestParams,
   createTestCronState,
 } from "../gateway/server-reload-handlers.config.test-support.js";
 import { createGatewayReloadHandlers } from "../gateway/server-reload-hot.js";
@@ -127,7 +128,6 @@ async function startAuthenticatedMcpProofServer() {
       statusMessageOrHeaders?: string | http.OutgoingHttpHeaders | http.OutgoingHttpHeader[],
       headers?: http.OutgoingHttpHeaders | http.OutgoingHttpHeader[],
     ) => {
-      // Hono passes SDK response headers directly to writeHead; getHeader cannot observe them.
       const responseHeaders =
         typeof statusMessageOrHeaders === "string" ? headers : statusMessageOrHeaders;
       if (responseHeaders && !Array.isArray(responseHeaders)) {
@@ -219,7 +219,6 @@ describe("mcp connection resolver helpers", () => {
     const previousExternalRestartPolicy = isGatewayRestartExternallyAllowed();
 
     try {
-      // Keep provider discovery outside the MCP credential-revocation fixture.
       vi.spyOn(
         await import("./prepared-model-runtime.js"),
         "refreshPreparedModelRuntimeSnapshots",
@@ -272,42 +271,40 @@ describe("mcp connection resolver helpers", () => {
         pluginIds: ["active-drive", "startup-mail"],
         sourceDigests: {},
       };
-      const gatewayReload = createGatewayReloadHandlers({
-        scheduler,
-        deps: {},
-        broadcast() {},
-        getState: () => gatewayState,
-        getPluginRegistry: () => attachedRegistry,
-        setState(nextState) {
-          gatewayState = nextState;
-        },
-        async startChannel() {
-          return new Map();
-        },
-        async stopChannel() {},
-        releaseChannelRouteHandoffs() {},
-        pruneInactiveChannelAccountState() {},
-        async reloadPlugins({ commitRuntime }) {
-          await commitRuntime({
-            publish() {
-              attachedRegistry = replacement.registry;
-              setActivePluginRegistry(replacement.registry);
-            },
-          });
-          return { restartChannels: new Set(), activeChannels: new Set(), runtime };
-        },
-        logHooks: reloadLog,
-        logChannels: reloadLog,
-        logCron: reloadLog,
-        logReload: reloadLog,
-        cronReconciliation: createGatewayCronReconciliation({
-          port: 0,
-          workspaceDir: process.cwd(),
-          isClosing: () => false,
-          async runHook() {},
+      const gatewayReload = createGatewayReloadHandlers(
+        createHotReloadHandlerTestParams({
+          scheduler,
+          deps: {},
+          getState: () => gatewayState,
+          getPluginRegistry: () => attachedRegistry,
+          setState(nextState) {
+            gatewayState = nextState;
+          },
+          async reloadPlugins({ commitRuntime }) {
+            await commitRuntime({
+              publish() {
+                attachedRegistry = replacement.registry;
+                setActivePluginRegistry(replacement.registry);
+              },
+            });
+            return { restartChannels: new Set(), activeChannels: new Set(), runtime };
+          },
+          logHooks: reloadLog,
+          logChannels: reloadLog,
+          logCron: reloadLog,
+          logReload: reloadLog,
+          cronReconciliation: createGatewayCronReconciliation({
+            port: 0,
+            workspaceDir: process.cwd(),
+            isClosing: () => false,
+            getConfig: () => nextConfig,
+            getPluginRegistry: () => attachedRegistry,
+            logger: reloadLog,
+            async runHook() {},
+          }),
+          requestRecoveryRestart,
         }),
-        requestRecoveryRestart,
-      });
+      );
 
       await expect(gatewayReload.applyHotReload(reloadPlan, nextConfig)).resolves.toEqual({
         status: "applied",
@@ -405,7 +402,6 @@ describe("mcp connection resolver helpers", () => {
       register("ok-plugin", "other", async () => ({ url: "https://example.test/other" }));
       vi.useFakeTimers();
       const pending = resolveFor(["mail-a", "mail-b", "other"], "sender");
-      // Concurrent resolves: one timeout window covers both stalls, not two sequential waits.
       const settled = vi.fn();
       void pending.then(settled);
       await vi.advanceTimersByTimeAsync(9_999);

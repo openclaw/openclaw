@@ -4,7 +4,7 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { GatewayActiveWorkInspectors } from "../infra/gateway-active-work.js";
 import type { GatewayScheduler } from "../infra/gateway-scheduler.js";
 import { createGatewayUpdateLifecycle } from "../infra/update-check-lifecycle.js";
-import type { createGatewayUpdateCheck } from "../infra/update-startup.js";
+import type { createGatewayUpdateCheck } from "../infra/update-startup-scheduler.js";
 import type { PluginRegistry } from "../plugins/registry.js";
 import { withPluginRuntimeRegistryScope } from "../plugins/runtime/gateway-request-scope.js";
 import { runWithGatewayIndependentRootWorkAdmission } from "../process/gateway-work-admission.js";
@@ -23,7 +23,6 @@ export function createDeferredGatewayUpdateCheck(params: {
   scheduler: GatewayScheduler;
   startupTrace?: GatewayStartupTrace;
   getConfig: () => OpenClawConfig;
-  /** Catalog republication borrows unchanged plugin instances from this live Gateway registry. */
   getPluginRegistry: () => PluginRegistry | undefined;
   log: {
     info: (msg: string) => void;
@@ -67,8 +66,6 @@ export function createDeferredGatewayUpdateCheck(params: {
     );
   };
 
-  // Early RPC discovery shares the same cancellation and publication owner,
-  // even before the post-ready background factory has been admitted.
   const lifecycle = createGatewayUpdateLifecycle(params.scheduler, {
     onUpdateAvailableChange: (updateAvailable) => {
       latestUpdateAvailable = updateAvailable;
@@ -88,11 +85,9 @@ export function createDeferredGatewayUpdateCheck(params: {
     },
   });
 
-  const stop = () => {
+  const stopGatewayUpdateCheck = () => {
     stopped = true;
     return (stopPromise ??= (async () => {
-      // Fence immediately; a lazy factory that finishes later stops its own
-      // owner below. Never join the post-ready barrier during failed startup.
       const cleanup = Promise.all([lifecycle.stop(), runWatcher?.stop(), owner?.stop()]);
       await ownerReady;
       await cleanup;
@@ -120,7 +115,7 @@ export function createDeferredGatewayUpdateCheck(params: {
       }
       ownerReady = (async () => {
         try {
-          owner = (await import("../infra/update-startup.js")).createGatewayUpdateCheck({
+          owner = (await import("../infra/update-startup-scheduler.js")).createGatewayUpdateCheck({
             lifecycle,
             getConfig: params.getConfig,
             applyRemoteCatalogUpdate: (signal) =>
@@ -165,5 +160,5 @@ export function createDeferredGatewayUpdateCheck(params: {
     });
   };
 
-  return { start, stop };
+  return { start, stop: stopGatewayUpdateCheck };
 }

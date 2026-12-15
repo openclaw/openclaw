@@ -60,10 +60,10 @@ async function mutateExternalState(
         type: "cron.mutateExternalState",
         input: { storeKey: source.storeKey, jobId, change },
         assertCurrent: () => source.assertCurrent(),
-        // A config reload may race this submitted mutation; the worker uses this snapshot.
         snapshot: {
           nowMs: state.deps.nowMs(),
           cronConfig: change.kind === "failure" ? state.deps.cronConfig : undefined,
+          defaultAgentId: state.deps.resolveDefaultAgentId?.() ?? state.deps.defaultAgentId,
         },
         publish(outcome) {
           committed = outcome;
@@ -73,7 +73,6 @@ async function mutateExternalState(
         },
       });
     } catch (error) {
-      // A missing outcome cannot certify that the resident row is still current.
       noteCronJobsStoreCommit(source.storeKey);
       failure = { error };
     }
@@ -126,7 +125,6 @@ async function mutateExternalState(
     if (failure) {
       if (change.kind === "retire" && retiredIdentity === undefined) {
         try {
-          // A lost reply can hide a committed retirement; read its chosen identity once.
           const loaded = await loadCronJobsStoreWithConfigJobsReadOnlyByKey(
             state.deps.storeKey,
             source.context.environment,
@@ -168,7 +166,6 @@ export async function recordExternalFailure(
   await mutateExternalState(state, id, { kind: "failure", error, statePatch, source });
 }
 
-/** Source-qualified state cannot overwrite the identity of its replacement. */
 export async function updateExternalState(
   state: CronServiceState,
   id: string,
@@ -199,7 +196,6 @@ export async function retireExternalStreamSource(
   return job?.state.streamSourceIdentity;
 }
 
-/** Loss counters remain monotonic across logical source replacement. */
 export async function updateExternalCounters(
   state: CronServiceState,
   id: string,

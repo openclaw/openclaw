@@ -12,8 +12,12 @@ import {
   buildMediaUnderstandingRegistry,
   getMediaUnderstandingProvider,
 } from "../../media-understanding/provider-registry.js";
-import { resolveTimeoutMs } from "../../media-understanding/resolve.js";
-import type { MediaUnderstandingProvider } from "../../media-understanding/types.js";
+import type { MediaUnderstandingProvider } from "../../media-understanding/provider-types.js";
+import {
+  resolveImageRequestEndpoint,
+  resolveModelEntries,
+  resolveTimeoutMs,
+} from "../../media-understanding/resolve.js";
 import type { ImageCompressionPolicy } from "../../media/web-media.js";
 import { resolvePluginCapabilityProvider } from "../../plugins/capability-provider-runtime.js";
 import { runWithAsyncWorkResources } from "../../shared/async-work-resources.js";
@@ -57,13 +61,7 @@ export async function prepareImageCompressionPolicy(params: {
   operatorAuthority?: AdmittedRunOperatorAuthority;
 }): Promise<ImageCompressionPolicy> {
   const overrideConfig = resolveImageModelConfigForOverride(params);
-  const configuredImageModelConfig = params.imageModelConfig
-    ? resolveConfiguredImageModelRefs({
-        cfg: params.cfg,
-        imageModelConfig: params.imageModelConfig,
-      })
-    : null;
-  const effectiveImageModelConfig = overrideConfig ?? configuredImageModelConfig;
+  const effectiveImageModelConfig = overrideConfig ?? params.imageModelConfig;
   const effectiveCfg = effectiveImageModelConfig
     ? applyAgentDefaultModelConfig(params.cfg, "imageModel", effectiveImageModelConfig)
     : params.cfg;
@@ -94,7 +92,7 @@ export async function prepareImageCompressionPolicy(params: {
   };
 }
 
-function matchesImageTimeoutEntry(params: {
+function matchesImageModelEntry(params: {
   entry: MediaUnderstandingModelConfig;
   provider: string;
   model: string;
@@ -150,11 +148,12 @@ export async function runImagePrompt(params: {
     modelOverride: params.modelOverride,
     operatorAuthority: params.operatorAuthority,
     abortSignal: params.signal,
-    run: (provider, modelId) =>
+    run: (provider, modelId, configuredDefault) =>
       runWithAsyncWorkResources(async (onAcquired) => {
         const execution = bindOperatorModelExecution(params.operatorAuthority, {
           provider,
           model: modelId,
+          configuredDefault,
         });
         if (execution) {
           onAcquired({ release: execution.release });
@@ -170,8 +169,6 @@ export async function runImagePrompt(params: {
           execution?.assertCurrent();
         };
         assertCurrent();
-        // The fallback candidate owns runtime loading; an unrelated media plugin must not
-        // block a selected image provider before its request timeout can start.
         const selectedProvider = preparedProviders
           ? findCapabilityProviderById({
               providers: preparedProviders,
@@ -188,11 +185,28 @@ export async function runImagePrompt(params: {
           providerCfg,
           preparedProviders ?? [],
         );
-        const sharedEntry = providerCfg.tools?.media?.models?.find((entry) =>
-          matchesImageTimeoutEntry({ entry, provider, model: modelId, providerRegistry }),
+        const media = providerCfg.tools?.media;
+        const matches = media?.models?.filter((entry) =>
+          matchesImageModelEntry({ entry, provider, model: modelId, providerRegistry }),
         );
+        const exact = matches?.find((entry) => entry.model?.trim());
+        const firstMatch = matches?.[0];
+        const endpointEntry =
+          exact?.baseUrl?.trim() ||
+          (media?.image?.baseUrl?.trim() &&
+            (exact?.headers ||
+              exact?.request?.headers ||
+              exact?.request?.auth?.mode === "authorization-bearer"))
+            ? exact
+            : matches?.find((entry) => !entry.model?.trim());
+        const [selected] = resolveModelEntries({
+          cfg: providerCfg,
+          capability: "image",
+          providerRegistry,
+          modelOverride: { provider, model: modelId },
+        });
         const timeoutMs = resolveTimeoutMs(
-          sharedEntry?.timeoutSeconds ?? providerCfg.tools?.media?.image?.timeoutSeconds,
+          exact?.timeoutSeconds ?? firstMatch?.timeoutSeconds ?? media?.image?.timeoutSeconds,
           MEDIA_CAPABILITY_DEFAULTS.image.timeoutSeconds,
         );
         const imageProvider = getMediaUnderstandingProvider(provider, providerRegistry);
@@ -202,6 +216,9 @@ export async function runImagePrompt(params: {
           prompt: params.prompt,
           maxTokens: 4096,
           timeoutMs,
+          requestEndpoint: await resolveImageRequestEndpoint(media?.image, endpointEntry),
+          profile: selected?.entry.profile,
+          preferredProfile: selected?.entry.preferredProfile,
           ...(signal ? { signal } : {}),
           cfg: providerCfg,
           ...(params.agentId ? { agentId: params.agentId } : {}),
@@ -217,7 +234,6 @@ export async function runImagePrompt(params: {
           (imageProvider?.describeImages || !imageProvider?.describeImage)
         ) {
           const describeImages = imageProvider?.describeImages ?? describeImagesWithModel;
-          // A run cancelled mid-dispatch must not buy another provider call.
           assertCurrent();
           const described = await describeImages({
             images: params.images.map((image, index) => ({
@@ -233,7 +249,6 @@ export async function runImagePrompt(params: {
         const describeImage = imageProvider?.describeImage ?? describeImageWithModel;
         const parts: string[] = [];
         for (const [index, image] of params.images.entries()) {
-          // A run cancelled mid-dispatch must not buy another provider call.
           assertCurrent();
           const described = await describeImage({
             buffer: image.buffer,

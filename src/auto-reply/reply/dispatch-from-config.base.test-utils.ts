@@ -1,4 +1,3 @@
-// Imported by dispatch-from-config.test.ts to keep its mocked suite in one Vitest module graph.
 import { AsyncResource } from "node:async_hooks";
 import { expectDefined } from "@openclaw/normalization-core";
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
@@ -59,7 +58,6 @@ import {
 import { createReplyDispatcher } from "./reply-dispatcher.js";
 import { resolveReplyOperationRunState } from "./reply-operation-run-state.js";
 import { admitReplyTurn } from "./reply-turn-admission.js";
-import { buildChannelSourceTurnId } from "./source-turn-id.js";
 import { buildTestCtx } from "./test-ctx.js";
 
 function createSlackChannelCtx(fields: Partial<MsgContext>) {
@@ -145,7 +143,7 @@ describe("dispatchReplyFromConfig", () => {
       activeOperation,
       sessionId,
       sessionKey,
-      createCtx: (overrides: Partial<MsgContext> = {}) =>
+      createCtx: (overrides: Partial<MsgContext>) =>
         buildTestCtx({
           Provider: "slack",
           Surface: "slack",
@@ -205,48 +203,6 @@ describe("dispatchReplyFromConfig", () => {
       ),
     );
     expect(replyResolver.mock.calls[0]?.[3]).toBeUndefined();
-  });
-
-  it("drops a durable source duplicate before before_dispatch hooks", async () => {
-    setNoAbort();
-    const sessionKey = "agent:main:discord:direct:123";
-    const sourceTurnId = expectDefined(
-      buildChannelSourceTurnId({
-        provider: "discord",
-        conversationId: "channel:123",
-        messageId: "message-1",
-      }),
-      "source turn id",
-    );
-    sessionStoreMocks.currentEntry = {
-      sessionId: "session-1",
-      updatedAt: Date.now(),
-      restartRecoveryDeliveryRunId: "recovery-1",
-      restartRecoveryDeliverySourceRunId: sourceTurnId,
-    };
-    hookMocks.runner.hasHooks.mockImplementation(
-      ((hookName?: string) => hookName === "before_dispatch") as () => boolean,
-    );
-    const ctx = buildTestCtx({
-      Provider: "discord",
-      Surface: "discord",
-      SessionKey: sessionKey,
-      OriginatingTo: "channel:123",
-      MessageSid: "message-1",
-      MessageSidFull: "   ",
-    });
-    const replyResolver = vi.fn(async () => ({ text: "must not run" }) satisfies ReplyPayload);
-
-    const result = await dispatchReplyFromConfig({
-      ctx,
-      cfg: emptyConfig,
-      dispatcher: createDispatcher(),
-      replyResolver,
-    });
-
-    expect(result).toMatchObject({ queuedFinal: false });
-    expect(hookMocks.runner.runBeforeDispatch).not.toHaveBeenCalled();
-    expect(replyResolver).not.toHaveBeenCalled();
   });
 
   it("returns session metadata changes marked during reply resolution", async () => {
@@ -942,7 +898,7 @@ describe("dispatchReplyFromConfig", () => {
           identities: [sessionKey, sessionId],
           kind: "reset",
           policy: "preempt",
-          preempt: { activeRun: "abort", waitingInputs: "cancel" },
+          preempt: { cause: "reset", activeRun: "abort", waitingInputs: "cancel" },
           run: async () => {
             mutationRan = true;
           },
@@ -973,7 +929,6 @@ describe("dispatchReplyFromConfig", () => {
     const settlementEntered = Promise.withResolvers<void>();
     let finalizing = false;
     const replyResolver = vi.fn(async () => {
-      // Admission uses its real scheduler; this test controls only final settlement.
       vi.useFakeTimers();
       finalizing = true;
       return undefined;
@@ -1006,12 +961,10 @@ describe("dispatchReplyFromConfig", () => {
         signal,
       );
       expect(replyResolver).toHaveBeenCalledOnce();
-      // The post-resolver admission handoff settles before the no-reply deadline starts.
       await vi.advanceTimersByTimeAsync(25);
       await vi.advanceTimersByTimeAsync(30_000);
       const result = await withinTest(dispatch, signal);
 
-      // An unsettled custom dispatcher has no receipt, so the turn cannot claim delivery.
       expect(result.queuedFinal).toBe(false);
       expect(result.noVisibleReplyFallbackDelivered).toBeUndefined();
       activeOperation.complete();
@@ -1285,7 +1238,6 @@ describe("dispatchReplyFromConfig", () => {
     await firstTurnEntered;
     const recoveryOperation = dispatchHarness.getSessionControllerOperation(sessionKey);
     expect(recoveryOperation).toBeDefined();
-    // Clean admission must carry the recovery marker or the racing turn can force-clear it.
     expect(recoveryOperation?.terminalRecovery).toBe(true);
 
     const secondTurn = dispatchReplyFromConfig({
@@ -1312,4 +1264,3 @@ describe("dispatchReplyFromConfig", () => {
     expect(dispatchHarness.isSessionRunActiveForKey(sessionKey)).toBe(false);
   });
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

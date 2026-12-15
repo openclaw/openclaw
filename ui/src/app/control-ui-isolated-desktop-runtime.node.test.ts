@@ -77,7 +77,6 @@ it.each([false, true])(
     const chat = modulePath("../pages/chat/route-loader.ts");
     const composer = modulePath("../pages/chat/components/chat-composer.tsx");
     const composerInteraction = modulePath("../pages/chat/components/chat-composer-slash-menu.tsx");
-    // Real manifest entry IDs and payloads above the production group's minimum size.
     const sidebarValue = "sidebar-value-".repeat(12_000);
     const outboxValue = "outbox-value-".repeat(12_000);
     const chatValue = "chat-value-".repeat(50_000);
@@ -214,7 +213,7 @@ it("prioritizes signing and route dependencies over unevaluated interaction hint
     online: modulePath("../components/app-sidebar-online.tsx"),
     catalog: modulePath("../components/mcp-app-catalog-view.tsx"),
     placement: modulePath("./session-placement-startup.runtime.ts"),
-    creator: modulePath("../pages/claws/creator-review-view.tsx"),
+    creator: modulePath("../pages/templates/creator-review-view.tsx"),
     signer: modulePath("../lib/nodes/device-signing.runtime.ts"),
     chat: modulePath("../pages/chat/route-entry.ts"),
   };
@@ -255,7 +254,6 @@ it("prioritizes signing and route dependencies over unevaluated interaction hint
       .join("\n"),
   );
   const outDir = local("dist");
-  // Exercise hints independently of the previous measured boot grouping.
   const { chunks, html } = await buildFixture(
     root,
     outDir,
@@ -312,4 +310,52 @@ it("prioritizes signing and route dependencies over unevaluated interaction hint
   expect(fixture.events).toEqual(["common", "online"]);
   expect((await fixture.load.placement!()).value).toBe("placement");
   expect(fixture.events).toEqual(["common", "online", "placement-dependency", "placement"]);
+});
+
+it("keeps shared path labels out of the chat presentation chunk", async () => {
+  const root = tempDirs.make("control-ui-shared-path-labels-");
+  const local = (name: string) => path.join(root, name);
+  const modulePath = (name: string) => fileURLToPath(new URL(name, import.meta.url));
+  const fileKind = modulePath("../components/file-kind.ts");
+  const labels = modulePath("../lib/shortest-suffix-labels.ts");
+  const catalog = modulePath("../pages/plugins/plugin-icon-owner.ts");
+  const chat = modulePath("../pages/chat/components/chat-thread-view.tsx");
+  const sources = {
+    [catalog]:
+      'import { shortestFileLabels } from "fixture:file-kind"; export const labels = shortestFileLabels(["/catalog/item.md"]);',
+    [chat]:
+      'import { shortestFileLabels } from "fixture:file-kind"; export const labels = shortestFileLabels(["/chat/item.md"]);',
+  };
+  await fs.writeFile(local("package.json"), '{"type":"module"}');
+  await fs.writeFile(
+    local("index.html"),
+    '<html><head></head><body><script type="module" src="./main.js"></script></body></html>',
+  );
+  await fs.writeFile(
+    local("main.js"),
+    'globalThis.loadCatalog = () => import("fixture:catalog"); globalThis.loadChat = () => import("fixture:chat");',
+  );
+  const { chunks } = await buildFixture(root, local("dist"), sources, {
+    "fixture:file-kind": fileKind,
+    "fixture:catalog": catalog,
+    "fixture:chat": chat,
+  });
+  const chunkFor = (id: string) => {
+    const chunk = chunks.find((entry) => id in entry.modules);
+    if (!chunk) {
+      throw new Error(`Missing fixture chunk for ${id}`);
+    }
+    return chunk;
+  };
+  expect(chunkFor(labels).fileName).toBe(chunkFor(fileKind).fileName);
+  const dependencies = new Set<string>();
+  const pending = [chunkFor(catalog).fileName];
+  for (let file = pending.pop(); file !== undefined; file = pending.pop()) {
+    if (dependencies.has(file)) {
+      continue;
+    }
+    dependencies.add(file);
+    pending.push(...(chunks.find((chunk) => chunk.fileName === file)?.imports ?? []));
+  }
+  expect(dependencies.has(chunkFor(chat).fileName)).toBe(false);
 });

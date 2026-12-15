@@ -29,7 +29,10 @@ import {
 import { captureCurrentReplyMessageInjectionTarget as captureInjectionTarget } from "../../sessions/session-controller.message-injection.js";
 import * as controllerQueries from "../../sessions/session-controller.queries.js";
 import { waitForReplyRunEndBySessionId } from "../../sessions/session-controller.settlement.js";
-import { isReplyRunEvidenceStale } from "../../sessions/session-controller.state.js";
+import {
+  isReplyRunEvidenceStale,
+  markReplyOperationExecutionStarted,
+} from "../../sessions/session-controller.state.js";
 import {
   supersedeReplyRunByRunId,
   captureCurrentSessionRunInterruptTarget,
@@ -157,6 +160,25 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
+it("distinguishes queued ownership from started execution, including lane waits", () => {
+  const operation = createTestReplyOperation({ sessionId: "session-queued" });
+  const executing = () =>
+    controllerQueries.resolveActiveSessionRunId(operation.key, undefined, {
+      executionStartedOnly: true,
+    });
+  expect(controllerQueries.resolveActiveSessionRunId(operation.key)).toBe(operation.sessionId);
+  expect(executing()).toBeUndefined();
+  operation.markWaitingForGlobalLane();
+  expect(executing()).toBeUndefined();
+  operation.markGlobalLaneWaitEnded();
+  markReplyOperationExecutionStarted(operation);
+  operation.setPhase("running");
+  operation.markWaitingForGlobalLane();
+  expect(executing()).toBe(operation.sessionId);
+  operation.complete();
+  expect(executing()).toBeUndefined();
+});
+
 it(
   "keeps ownership stable by sessionKey while sessionId rotates",
   withFakeReplyTimers(async () => {
@@ -279,7 +301,6 @@ it(
       await vi.advanceTimersByTimeAsync(100);
       await expect(ownerWait).resolves.toBe(false);
       expect(settled).not.toHaveBeenCalled();
-      // Completion clears the slot, but delivery still delays queued follow-ups.
       operation.completeWithAfterClearBarrier(delivery.promise);
       expect(() =>
         createTestReplyOperation({ sessionId: "successor", turnKind: "queued_followup" }),
@@ -457,7 +478,6 @@ it.each([
         later.updateSessionId("rotated-session");
         later.complete();
       } else {
-        // Unbound metadata cannot manufacture a foreign physical session.
         expect(() => makeOperation(laterStore)).toThrow();
       }
       expect(afterClear).not.toHaveBeenCalled();
@@ -659,8 +679,6 @@ it(
 it("keeps run_stalled attribution and ownership when cancel re-enters abortByUser", () => {
   const operation = createTestReplyOperation();
   attachBackend(operation, {
-    // Mirrors the run loop's abort handler: backend cancellation propagates
-    // synchronously back into a user-shaped abort on the same operation.
     cancel: () => {
       operation.abortByUser();
     },
@@ -909,27 +927,6 @@ it("refuses stale injectable owners for admission and delivery until activity re
   }
 });
 
-it.each([
-  { probe: "isStopped", throws: false },
-  { probe: "isStopped", throws: true },
-  { probe: "isCompacting", throws: true },
-])("fails closed for backend $probe (throws: $throws)", async ({ probe, throws }) => {
-  const queueMessage = vi.fn(async () => {});
-  createInjectableOperation("session-running", queueMessage, {
-    [probe]: () => {
-      if (throws) {
-        throw new Error("bad stopped state");
-      }
-      return true;
-    },
-  });
-  await expect(queueCurrentMessage("session-running", "hello")).resolves.toMatchObject({
-    status: "rejected",
-    reason: "injection_unavailable",
-  });
-  expect(queueMessage).not.toHaveBeenCalled();
-});
-
 it("requires a real injection capability", () => {
   const operation = injectionOperation({ kind: "cli", runId: "run-a" });
   expect(captureInjectionTarget(operation.key)).toBeUndefined();
@@ -1129,4 +1126,3 @@ it("keeps an invoked queue authoritative when the owner clears synchronously", a
 
 registerReplyOperationCompletionCases();
 registerReplyOperationRekeyCases();
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

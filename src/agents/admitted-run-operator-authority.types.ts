@@ -1,32 +1,58 @@
-import type { SessionSourceAssertion } from "../config/sessions/session-source-authority.js";
 import type { GatewayOperatorRoleDefinition } from "../config/types.gateway.js";
+import type { GatewayAuthPolicyFacts } from "../gateway/auth-policy.types.js";
+import type { RemoteIngressPrincipalIdentity } from "../gateway/server/client-identity-types.js";
 import type { GatewayAccessGrantRef } from "../plugins/gateway-access-policy.types.js";
+import type { UserChannelIdentity } from "../state/user-profiles.types.js";
 import type { PreparedOperatorModelPolicy } from "./operator-model-policy.types.js";
+
+export type AdmittedRunOperatorRoleFacts = Readonly<{
+  openclawIdAccountIds?: readonly string[];
+  assignedRole: string | null;
+  githubLogin?: string | null;
+  policy?: GatewayOperatorRoleDefinition;
+}>;
+
+export type TurnGrant = Readonly<{
+  owner: boolean;
+  automations: "none" | "self" | "manage";
+  skillAuthoring: boolean;
+  questionReplace: boolean;
+  commands: "none" | "all";
+}>;
 
 export type AdmittedRunOperatorAuthority = Readonly<{
   profileId: string;
-  /** Host-captured original input; claim/occurrence owners revalidate it for continuations. */
+  canonicalIdentity: Readonly<{ profileId: string }> | null;
+  clientId?: import("../../packages/gateway-protocol/src/client-info.js").GatewayClientId;
+  openclawIdPrincipal?: import("../gateway/openclaw-id/tunnel-principal.js").OpenClawIdTunnelPrincipal;
+  device?: Readonly<{ deviceId: string; key: string }>;
+  deviceScopeCeiling?: readonly string[];
+  authPolicy?: GatewayAuthPolicyFacts;
+  sharedGeneration?: string;
+  ingress?: Readonly<
+    RemoteIngressPrincipalIdentity & {
+      signal: AbortSignal;
+      scopeCeiling: readonly string[];
+    }
+  >;
   recoverySnapshot?: import("../gateway/operator-run-recovery-source.codec.js").OperatorRunRecoverySnapshot;
-  /** Existing immutable policy and link; accepted-input owners may retain them for recovery. */
+  recoverySnapshotUnavailableReason?: import("../gateway/operator-run-recovery-source.codec.js").OperatorRecoveryUnavailableReason;
   channelRecoverySource?: Readonly<{
     reference: import("../state/user-profiles.types.js").UserChannelAuthorizationReference;
     modelPolicy?: PreparedOperatorModelPolicy;
   }>;
+  channelOwner?: Readonly<UserChannelIdentity>;
+  localOwner?: true;
   scopes: readonly string[];
-  /** Original access dependency; null is proven independent, undefined is unclassified. */
+  grant: TurnGrant;
+  originStartGrant?: "operator.cron";
+  participationCeiling?: import("./participation-ceiling.js").BoundParticipationCeiling;
   gatewayAccessGrant?: GatewayAccessGrantRef | null;
-  assertCurrent: SessionSourceAssertion;
   signal?: AbortSignal;
-  /** Opaque original source identity used only to compare compatible queued input. */
   source?: object;
-  /** Retains the original source independently of a foreground run or request. */
+  invocation?: object;
   retain?: () => () => void;
-  /** Assignment and verified login from one check of the original live profile authority. */
-  readCurrentRoleFacts?: (this: void) => Readonly<{
-    assignedRole: string | null;
-    githubLogin?: string | null;
-  }>;
-  /** Prepared role permissions; source-policy changes revoke the owning authority. */
+  readCurrentRoleFacts?: (this: void) => AdmittedRunOperatorRoleFacts;
   rolePolicy?: Readonly<{
     sessionAccessCap: GatewayOperatorRoleDefinition["sessions"]["others"];
     sandboxRequired: boolean;
@@ -38,6 +64,13 @@ export type AdmittedRunOperatorAuthority = Readonly<{
     }>;
   }>;
   modelPolicy?: PreparedOperatorModelPolicy;
-  /** Committed policy changes invalidate only executions using a removed model. */
-  onModelPolicyChanged?: (listener: () => void) => () => void;
+}>;
+
+export type AdmittedRunInvocationAuthority = Readonly<{
+  participationAuthority?: AdmittedRunOperatorAuthority;
+  participationCeiling?: import("./participation-ceiling.js").BoundParticipationCeiling;
+  assertCurrent: () => void;
+  assertFenceCurrent?: () => void;
+  signal?: AbortSignal;
+  release?: () => void;
 }>;

@@ -8,7 +8,6 @@ import type {
 import type { DevicePolicyRead } from "./devices-policy-reads.ts";
 
 export type DevicesRouteData = {
-  // Client identity alone cannot distinguish provider replacement or reconnect epochs.
   gateway: ApplicationContext["gateway"];
   gatewaySnapshot: ApplicationGatewaySnapshot;
   devices: DevicesPageDataState;
@@ -19,6 +18,7 @@ export type DevicesProps = Omit<
   "client" | "requestGeneration" | "nodesLoading" | "nodesQueuedRefresh" | "devicesQueuedRefresh"
 > & {
   loading: boolean;
+  initialInventoryReady: boolean;
   configRead: DevicePolicyRead;
   execApprovalsRead: DevicePolicyRead;
   inventoryRead: () => void;
@@ -33,25 +33,19 @@ export type DevicesProps = Omit<
   canPairDevice: boolean;
   canManagePairing: boolean;
   canAdmin: boolean;
+  roleAllowsAdmin?: boolean;
   configForm: Record<string, unknown> | null;
+  savedConfig: Record<string, unknown> | null;
   configLoading: boolean;
   configSaving: boolean;
-  configDirty: boolean;
   configFormMode: "form" | "raw";
   execApprovalsTarget: "gateway" | "node";
   execApprovalsTargetNodeId: string | null;
   onDevicePairSetupOpen: () => void;
   onDeviceApprove: (requestId: string) => void;
   onDeviceReject: (requestId: string) => void;
-  /** Carries the row's resolved display name so the rotation outcome names the same
-   *  device the operator just clicked, without rederiving the label precedence. */
   onDeviceRotate: (device: { id: string; name: string }, role: string, scopes?: string[]) => void;
-  onDeviceRevoke: (deviceId: string, role: string) => void;
-  /**
-   * Opens the alias editor for one paired device. `operatorLabel` is the alias
-   * currently stored for it, undefined while the device still shows its
-   * self-reported name.
-   */
+  onDeviceRevoke: (device: { id: string; name: string }, role: string) => void;
   onDeviceRename: (device: { id: string; name: string; operatorLabel?: string }) => void;
   onNodeApprove: (requestId: string) => void;
   onNodeReject: (requestId: string) => void;
@@ -61,9 +55,7 @@ export type DevicesProps = Omit<
   onLoadExecApprovals: () => void;
   onBindDefault: (nodeId: string | null) => void;
   onBindAgent: (agentId: string, nodeId: string | null) => void;
-  onSaveBindings: () => void;
   onExecApprovalsTargetChange: (kind: "gateway" | "node", nodeId: string | null) => void;
-  onExecApprovalsSelectAgent: (agentId: string) => void;
   onExecApprovalsPatch: (path: Array<string | number>, value: unknown) => void;
   onExecApprovalsRemove: (path: Array<string | number>) => void;
   onSaveExecApprovals: () => void;

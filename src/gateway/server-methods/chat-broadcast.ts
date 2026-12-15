@@ -1,3 +1,4 @@
+import { GATEWAY_CLIENT_CAPS } from "../../../packages/gateway-protocol/src/client-info.js";
 import { getReplyPayloadMetadata, type ReplyPayload } from "../../auto-reply/reply-payload.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { getAgentRunContext } from "../../infra/agent-run-registry.js";
@@ -9,15 +10,17 @@ import {
 } from "../chat-abort-lifecycle-internal.js";
 import { projectChatDisplayMessage } from "../chat-display-projection.js";
 import { capLiveAssistantText } from "../live-chat-projector.js";
+import { captureNotificationRunFacts } from "../notification-run-facts.js";
 import type { GatewayBroadcastOpts } from "../server-broadcast-types.js";
 import { tryResolveSessionCompatibilityOwnerAgentId } from "../session-request-agent.js";
+import type { NotificationRunFacts } from "./shared-types.js";
 import type { GatewayRequestContext } from "./types.js";
 
 type ChatBroadcastContext = Pick<
   GatewayRequestContext,
   "broadcast" | "nodeSendToSession" | "agentRunSeq"
 > &
-  Partial<Pick<GatewayRequestContext, "getRuntimeConfig" | "chatRunState">>;
+  Partial<Pick<GatewayRequestContext, "getRuntimeConfig" | "chatRunState" | "broadcastToConnIds">>;
 
 type SideResultPayload = {
   kind: "btw";
@@ -95,6 +98,8 @@ type ChatBroadcastParams = {
   runId: string;
   sessionKey: string;
   agentId?: string;
+  notificationRun?: NotificationRunFacts;
+  privateDisplay?: { connId: string; message: Record<string, unknown>; deltaText?: string };
 };
 
 function broadcastChatPayload(
@@ -112,6 +117,7 @@ type ChatTerminal =
   | {
       state: "error";
       errorMessage?: string;
+      errorDetail?: RpcSourceRef["adapter"]["terminalErrorDetail"];
       stopReason?: string;
       errorKind?: "timeout" | "state_contention";
     };
@@ -125,6 +131,7 @@ type ChatFrame = ChatTerminal | { state: "delta"; text: string };
 function broadcastChatFrame(
   params: ChatBroadcastParams & ChatFrame,
   liveText?: GatewayBroadcastOpts["liveText"],
+  excludeClientCapability?: GatewayBroadcastOpts["excludeClientCapability"],
 ): void {
   const visibility = getAgentRunContext(params.runId);
   if (visibility?.isControlUiVisible === false && visibility.projectSessionMessages === false) {
@@ -152,6 +159,7 @@ function broadcastChatFrame(
         : {
             state: params.state,
             errorMessage: params.errorMessage,
+            ...(params.errorDetail ? { errorDetail: params.errorDetail } : {}),
             ...(params.stopReason ? { stopReason: params.stopReason } : {}),
             ...(params.errorKind ? { errorKind: params.errorKind } : {}),
           };
@@ -168,7 +176,13 @@ function broadcastChatFrame(
     (group
       ? { group, settle: params.state === "final" || params.state === "error" ? true : undefined }
       : undefined);
+  const notificationRun =
+    params.state === "delta"
+      ? undefined
+      : (params.notificationRun ?? captureNotificationRunFacts(params.runId));
   const opts: GatewayBroadcastOpts = {
+    ...(excludeClientCapability ? { excludeClientCapability } : {}),
+    ...(notificationRun ? { notificationRun } : {}),
     ...(delivery ? { liveText: delivery } : {}),
     ...(liveText ? { dropIfSlow: true } : {}),
     sessionKeys: resolveChatSessionKeys({
@@ -177,7 +191,34 @@ function broadcastChatFrame(
       agentId: payloadAgentId,
     }),
   };
-  broadcastChatPayload({ ...params, agentId: payloadAgentId }, "chat", payload, opts);
+  const privateDisplay = params.privateDisplay;
+  const privateRecipients = privateDisplay ? new Set([privateDisplay.connId]) : undefined;
+  broadcastChatPayload(
+    { ...params, agentId: payloadAgentId },
+    "chat",
+    payload,
+    privateRecipients ? { ...opts, excludeConnIds: privateRecipients } : opts,
+  );
+  if (privateDisplay && privateRecipients) {
+    params.context.broadcastToConnIds?.(
+      "chat",
+      {
+        ...payload,
+        message: projectChatDisplayMessage(privateDisplay.message),
+        ...(params.state === "delta" ? { deltaText: privateDisplay.deltaText ?? "" } : {}),
+      },
+      privateRecipients,
+      opts,
+    );
+  }
+}
+
+export function broadcastChatQueueNotice(params: ChatBroadcastParams & { text: string }): void {
+  broadcastChatFrame(
+    { ...params, state: "delta" },
+    undefined,
+    GATEWAY_CLIENT_CAPS.CHAT_QUEUE_STATUS,
+  );
 }
 
 export function broadcastChatDelta(
@@ -195,7 +236,6 @@ export function broadcastChatDelta(
   run.buffer = text;
   run.bufferIsCurrent = params.isCurrent;
   run.liveTextGroup ??= new AbortController();
-  // Command snapshots share the run's bounded queue and retire with its abort owner.
   broadcastChatFrame(
     { ...params, state: "delta", text },
     {
@@ -216,6 +256,7 @@ export function broadcastChatTerminal(params: ChatTerminalBroadcastParams & Chat
   ) {
     return;
   }
+  params.context.chatRunState?.flushPendingText(params.runId);
   markChatAbortTerminalOutcome(params.terminalEntry);
   broadcastChatFrame(params);
   params.context.agentRunSeq.delete(params.runId);

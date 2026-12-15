@@ -5,7 +5,6 @@ import { getControlUiContextHandle } from "../test-helpers/control-ui-e2e-contex
 type SettledFormControl = { locator: Locator } & ({ value: string } | { checked: boolean });
 
 async function waitForStableValue<T>(page: Page, read: () => Promise<T>, expected: T) {
-  // Resolve async probes and require a match on both sides of a render boundary.
   await expect.poll(read).toEqual(expected);
   await page.evaluate(() => new Promise<number>(requestAnimationFrame));
   await expect.poll(read).toEqual(expected);
@@ -53,7 +52,6 @@ export async function isComposerDraftCommitted({ context, expected }: DraftProbe
     return false;
   }
   const gatewayOwner = gateway.connection.gatewayUrl.trim() || "default";
-  // Serialized probe: read the durable key independently of the renderer.
   const database = await new Promise<IDBDatabase>((resolve, reject) => {
     const request = indexedDB.open(dbName);
     request.addEventListener("success", () => resolve(request.result), { once: true });
@@ -64,6 +62,7 @@ export async function isComposerDraftCommitted({ context, expected }: DraftProbe
     type Draft = {
       revision: number;
       text: string;
+      permissionMode?: string;
       replyTarget?: { sourceMessageId?: string };
       attachments: { fileName?: string; selectionAnnotation?: { comment: string } }[];
     };
@@ -79,6 +78,7 @@ export async function isComposerDraftCommitted({ context, expected }: DraftProbe
     });
     return Boolean(
       draft &&
+      (expected.permissionMode === undefined || draft.permissionMode === expected.permissionMode) &&
       (expected.replySourceMessageId === undefined ||
         (draft.replyTarget?.sourceMessageId ?? null) === expected.replySourceMessageId) &&
       (expected.text === null
@@ -104,6 +104,7 @@ export async function waitForCommittedComposerDraft(
   attachments: number | readonly string[],
   annotationComments?: readonly (string | null)[],
   replySourceMessageId?: string | null,
+  permissionMode?: string,
 ): Promise<void> {
   const context = await getControlUiContextHandle(page);
   try {
@@ -111,6 +112,7 @@ export async function waitForCommittedComposerDraft(
       context,
       expected: {
         scopeKey,
+        ...(permissionMode !== undefined ? { permissionMode } : {}),
         text,
         attachmentCount: typeof attachments === "number" ? attachments : attachments.length,
         attachmentNames: typeof attachments === "number" ? null : JSON.stringify(attachments),

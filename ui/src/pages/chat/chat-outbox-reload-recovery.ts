@@ -21,7 +21,6 @@ export type ChatOutboxReloadBinding = {
 };
 export type CapturedChatOutboxInput<T> = { entry: T; item: ChatQueueItem };
 
-/** Presentation and guard registration only; the account outbox keeps and retires custody. */
 export function protectChatOutboxFromReload<T extends { item: ChatQueueItem }>(options: {
   ownerKey: () => string;
   inputs: ReadonlyMap<string, T>;
@@ -40,8 +39,6 @@ export function protectChatOutboxFromReload<T extends { item: ChatQueueItem }>(o
       settings: gateway.connection,
     }) === options.ownerKey();
   const changed = () => {
-    // Defer closed-dialog code during ordinary boot, but prepare it while custody
-    // still has the current build's assets. Module/custom-element owners deduplicate loads.
     if (options.inputs.size && binding) {
       void preloadPrivateComposerRecovery().catch(() => undefined);
     }
@@ -91,7 +88,7 @@ export function protectChatOutboxFromReload<T extends { item: ChatQueueItem }>(o
       }
       const removed = options.discard({ entry, item });
       if (!removed) {
-        showToast({ message: t("chat.queue.memoryOnlyChanged") });
+        showToast({ severity: "error", message: t("chat.queue.memoryOnlyChanged") });
         return;
       }
       const attachments = removed.attachments ?? [];
@@ -102,11 +99,10 @@ export function protectChatOutboxFromReload<T extends { item: ChatQueueItem }>(o
       releaseChatAttachmentPayloads(
         attachments.filter((attachment) => !retained.has(attachment.id)),
       );
-      // The explicit choice retires one row. Every remaining input and edit still guards reload.
       await retryStaleChunkReloadWhenReachable({ timeoutMs: 0, ...reload });
     } catch {
       if (current()) {
-        showToast({ message: t("chat.queue.memoryOnlyUnavailable") });
+        showToast({ severity: "error", message: t("chat.queue.memoryOnlyUnavailable") });
       }
     } finally {
       if (active?.controller === controller) {
@@ -118,6 +114,8 @@ export function protectChatOutboxFromReload<T extends { item: ChatQueueItem }>(o
     () => options.inputs.size === 0,
     () =>
       showToast({
+        severity: "error",
+        actionPrimary: true,
         message: t("chat.queue.memoryOnlyReloadBlocked"),
         actionLabel: t("chat.queue.memoryOnlyReview"),
         onAction: () => void review(),

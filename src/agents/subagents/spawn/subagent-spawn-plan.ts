@@ -15,6 +15,7 @@ import {
   resolveSubagentConfiguredModelSelection,
   resolveSubagentSpawnModelSelection,
 } from "../../model-selection.js";
+import { buildThinkingCatalog } from "../../model-thinking-default-core.js";
 import { supportsModelTools } from "../../model-tool-support.js";
 import { summarizeSpawnError } from "../../spawn-pipeline.js";
 import { resolveSubagentThinkingOverride } from "./subagent-spawn-thinking.js";
@@ -72,8 +73,12 @@ export async function resolveSubagentModelAndThinkingPlan(params: {
   const thinkingPlan = resolveSubagentThinkingOverride(params);
   if (thinkingPlan.status === "error") {
     const { provider, model } = splitModelRef(requestedModel);
-    // The hint is provider/model-specific because valid thinking levels vary by backend.
-    const hint = formatThinkingLevels(provider, model);
+    const hint = formatThinkingLevels(
+      provider,
+      model,
+      ", ",
+      buildThinkingCatalog({ cfg: params.cfg, provider, model }),
+    );
     return {
       status: "error" as const,
       resolvedModel: requestedModel,
@@ -153,8 +158,6 @@ export async function resolveSubagentModelAndThinkingPlan(params: {
       modelOverrideSource,
       ...(modelOrigin
         ? {
-            // Selected child models are session overrides, not legacy fallback residue.
-            // Self-origin metadata keeps cleanup from discarding them before first use.
             modelOverrideFallbackOriginProvider: modelOrigin.provider,
             modelOverrideFallbackOriginModel: modelOrigin.model,
           }

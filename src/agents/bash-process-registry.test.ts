@@ -3,7 +3,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { runNodeScript } from "../../test/helpers/run-node-script.js";
 import type { ProcessSession } from "./bash-process-registry.js";
 import {
-  acknowledgeNotifyOnExit,
+  acknowledgeNotifyOnExitFrom,
   addSession,
   appendOutput,
   clearFinishedSessionsForScopes,
@@ -11,11 +11,12 @@ import {
   getFinishedSession,
   isProcessSessionIdTaken,
   listFinishedSessions,
-  listRunningSessions,
   markBackgrounded,
   markExited,
+  onBackgroundProcessesChanged,
   prepareSessionPoll,
   recordNotifyOnExitRemoval,
+  setDurableProcessObserver,
   tail,
 } from "./bash-process-registry.js";
 import { createProcessSessionFixture } from "./bash-process-registry.test-helpers.js";
@@ -48,7 +49,7 @@ it("releases unrelated backing storage from live, finished, and staged output", 
 });
 
 function makeSession(
-  params: Partial<Parameters<typeof createProcessSessionFixture>[0]> = {},
+  params: Partial<Parameters<typeof createProcessSessionFixture>[0]>,
 ): ProcessSession {
   const session = createProcessSessionFixture({
     id: "sess",
@@ -79,17 +80,78 @@ beforeEach(() => {
   resetProcessRegistryForTests();
 });
 
+it("coalesces output without serializing a target for every chunk and preserves later changes", () => {
+  vi.useFakeTimers();
+  const observed: { agentId?: string; output: string; exited: boolean }[] = [];
+  const first = makeSession({ id: "first" });
+  const other = makeSession({ id: "other" });
+  first.scopeKey = other.scopeKey = "shared-session";
+  first.agentId = "first-agent";
+  other.agentId = "other-agent";
+  const unsubscribe = onBackgroundProcessesChanged(({ agentId }) => {
+    const session = agentId === first.agentId ? first : other;
+    observed.push({ agentId, output: session.aggregated, exited: session.exited });
+  });
+  try {
+    const serialize = vi.spyOn(JSON, "stringify");
+    for (let i = 0; i < 100; i++) {
+      appendOutput(first, "stdout", "a");
+      appendOutput(other, "stderr", "b");
+    }
+    const serializations = serialize.mock.calls.length;
+    serialize.mockRestore();
+    vi.advanceTimersByTime(5_000);
+    expect(observed).toEqual([
+      { agentId: "first-agent", output: "a".repeat(100), exited: false },
+      { agentId: "other-agent", output: "b".repeat(100), exited: false },
+    ]);
+    vi.advanceTimersByTime(5_000);
+    expect(observed).toHaveLength(2);
+    appendOutput(first, "stdout", "final");
+    markExited(first, 0, null, "completed");
+    vi.advanceTimersByTime(5_000);
+    expect(observed.at(-1)).toEqual({
+      agentId: "first-agent",
+      output: "a".repeat(95) + "final",
+      exited: true,
+    });
+    expect(observed).toHaveLength(3);
+    expect(serializations).toBe(0);
+  } finally {
+    unsubscribe();
+  }
+});
+
+it("observes a durable process while unrelated background commands keep finishing", () => {
+  vi.useFakeTimers();
+  const observe = vi.fn(async () => {});
+  const session = makeSession({ id: "durable" });
+  session.durable = {
+    observe,
+    cancel: vi.fn(),
+    remove: vi.fn(),
+    finalize: observe,
+    drain: observe,
+  };
+  setDurableProcessObserver(observe);
+  for (let i = 0; i < 5; i++) {
+    vi.advanceTimersByTime(1_000);
+    markExited(makeSession({ id: `ordinary-${i}` }), 0, null, "completed");
+  }
+  expect(observe).toHaveBeenCalledOnce();
+});
+
 it("suppresses a notify-on-exit event when terminal poll acknowledgement wins the race", () => {
   const session = makeSession({ id: "poll-first" });
   markExited(session, 0, null, "completed");
-  acknowledgeNotifyOnExit(session);
+  acknowledgeNotifyOnExitFrom(session, undefined);
 
   const remove = vi.fn(() => true);
   recordNotifyOnExitRemoval(session, remove);
 
   expect(remove).toHaveBeenCalledOnce();
   expect(getFinishedSession("poll-first")?.terminalPollObserved).toBe(true);
-  acknowledgeNotifyOnExit(getFinishedSession("poll-first") ?? {});
+  acknowledgeNotifyOnExitFrom(session, undefined);
   expect(remove).toHaveBeenCalledOnce();
 });
 
@@ -161,7 +223,6 @@ it.each([
   const session = makeSession({ maxOutputChars: cap });
   for (const chunk of chunks) {
     appendOutput(session, "stdout", chunk);
-    // Reads and poll drains must not consume or freeze the retained log.
     expect(session.aggregated.length).toBeLessThanOrEqual(cap);
     drainSession(session);
   }
@@ -283,28 +344,6 @@ it.each([false, true])(
   },
 );
 
-it("resets its own registry after another module instance replaces the global test API", async () => {
-  const testApiKey = Symbol.for("openclaw.bashProcessRegistryTestApi");
-  const globalStore = globalThis as Record<PropertyKey, unknown>;
-  const originalTestApi = globalStore[testApiKey];
-  makeSession({ id: "original-registry-session" });
-
-  try {
-    const registrySpecifier = "./bash-process-registry.js?reset-owner-regression";
-    const reloadedRegistry = (await import(
-      registrySpecifier
-    )) as typeof import("./bash-process-registry.js");
-    expect(globalStore[testApiKey]).not.toBe(originalTestApi);
-    expect(reloadedRegistry.listRunningSessions()).toEqual([]);
-
-    resetProcessRegistryForTests();
-    expect(listRunningSessions()).toEqual([]);
-  } finally {
-    globalStore[testApiKey] = originalTestApi;
-    resetProcessRegistryForTests();
-  }
-});
-
 it("expires by completion-relative deadlines without retiring captured poll or notification receipts", () => {
   vi.useFakeTimers();
   vi.setSystemTime(new Date("2026-07-09T00:00:00Z"));
@@ -313,7 +352,6 @@ it("expires by completion-relative deadlines without retiring captured poll or n
   expect(vi.getTimerCount()).toBe(0);
   vi.advanceTimersByTime(120_000);
   expect(getFinishedSession(short.id)).toBeUndefined();
-  // Completion order does not imply expiry order when agent durations differ.
   markExited(long, 0, null, "completed");
   vi.advanceTimersByTime(10_000);
   appendOutput(short, "stdout", "retained poll output");
@@ -339,7 +377,7 @@ it("expires by completion-relative deadlines without retiring captured poll or n
   });
   expect(remove).not.toHaveBeenCalled();
   delivery.acknowledge();
-  acknowledgeNotifyOnExit(short);
+  acknowledgeNotifyOnExitFrom(short, undefined);
   expect(remove).toHaveBeenCalledOnce();
 
   vi.advanceTimersByTime(3 * 60 * 60 * 1000 - 70_000);

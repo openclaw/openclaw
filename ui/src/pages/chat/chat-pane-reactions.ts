@@ -90,7 +90,6 @@ export abstract class ChatPaneReactions extends ChatPaneSharingActions {
       });
       if (snapshot?.sessionId === sessionId && snapshot.messageReactions) {
         this.reactionHydrated = true;
-        // Events received while storage opens outrank the saved display facts.
         this.reactionServer = new Map([
           ...Object.entries(snapshot.messageReactions),
           ...this.reactionServer,
@@ -120,7 +119,6 @@ export abstract class ChatPaneReactions extends ChatPaneSharingActions {
         if (!isCurrent() || result.sessionId !== sessionId) {
           return;
         }
-        // Events committed after the list began outrank its older snapshot.
         this.reactionHydrated = true;
         this.reactionServer = new Map([...Object.entries(result.reactions), ...updates]);
         this.publishReactions();
@@ -212,7 +210,6 @@ export abstract class ChatPaneReactions extends ChatPaneSharingActions {
     ) {
       return;
     }
-    // Pending offline writes remain presentation-only until the Gateway accepts them.
     const messageReactions = projectChatMessageReactions(snapshot.messages, this.reactionServer);
     const entries = Object.entries(messageReactions);
     if (
@@ -273,7 +270,15 @@ export abstract class ChatPaneReactions extends ChatPaneSharingActions {
       state.sessionKey === sessionKey &&
       (selectedChatSessionRow(state)?.sessionId ?? state.currentSessionId) === sessionId;
     const key = `reaction:${sessionKey}:${messageId}:${emoji}`;
-    let pending: PendingReaction | undefined;
+    const self = gatewayPresentationScope(gateway).displayUser;
+    const pending: PendingReaction | undefined =
+      self?.identity?.type === "profile"
+        ? { messageId, emoji, remove, identity: { id: self.identity.id, label: self.name } }
+        : undefined;
+    if (pending) {
+      this.reactionPending.set(key, pending);
+      this.publishReactions();
+    }
     const run = async (requestClient: NonNullable<typeof client>) => {
       const publicationScope = deferredOwner ? this.captureConnectionScope() : scope;
       const revision = this.reactionRevisions.get(messageId) ?? 0;
@@ -306,35 +311,31 @@ export abstract class ChatPaneReactions extends ChatPaneSharingActions {
           !requestClient.offlineRecoveryRetired &&
           gatewayPresentationScope(gateway) === deferredOwner
         ) {
-          showToast({ message: formatUiError(error) });
+          showToast({ severity: "error", message: formatUiError(error) });
         }
       } finally {
-        if (ownsTarget()) {
-          if (pending && this.reactionPending.get(key) === pending) {
-            this.reactionPending.delete(key);
-          }
-          if (this.reactionWrites.get(messageId) === operation) {
-            this.reactionWrites.delete(messageId);
-          }
+        const removePending = pending && this.reactionPending.get(key) === pending;
+        if (removePending) {
+          this.reactionPending.delete(key);
+        }
+        if (this.reactionWrites.get(messageId) === operation) {
+          this.reactionWrites.delete(messageId);
+        }
+        if (removePending || ownsTarget()) {
           this.publishReactions();
         }
       }
     };
     if (!scope || deferredOwner) {
-      const self = deferredOwner?.displayUser;
-      if (self?.identity?.type !== "profile") {
+      if (!pending) {
         return;
       }
-      pending = { messageId, emoji, remove, identity: { id: self.identity.id, label: self.name } };
       const discard = () => {
         if (ownsTarget() && this.reactionPending.get(key) === pending) {
           this.reactionPending.delete(key);
           this.publishReactions();
         }
       };
-      // Install the replacement before the queue discards its superseded intent.
-      this.reactionPending.set(key, pending);
-      this.publishReactions();
       const agentId = resolveChatAgentId(state);
       if (
         !context.gateway.defer({

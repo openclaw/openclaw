@@ -20,6 +20,7 @@ import {
   redactProviderResponseErrorText,
   resolveProviderHttpRequestConfig,
 } from "openclaw/plugin-sdk/provider-http";
+import { sleepWithAbort } from "openclaw/plugin-sdk/retry-runtime";
 import {
   normalizeSecretInputString,
   resolveConfiguredSecretInputString,
@@ -40,7 +41,7 @@ import {
   normalizeOptionalString,
   uniqueStrings,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
-import { resolveUserPath, sleep } from "openclaw/plugin-sdk/text-utility-runtime";
+import { resolveUserPath } from "openclaw/plugin-sdk/text-utility-runtime";
 import {
   createComfyTimeoutError,
   readJsonResponse,
@@ -86,7 +87,6 @@ const DEFAULT_COMFY_LOCAL_BASE_URL = "http://127.0.0.1:8188";
 const DEFAULT_COMFY_CLOUD_BASE_URL = "https://cloud.comfy.org";
 const DEFAULT_POLL_INTERVAL_MS = 1_500;
 const DEFAULT_TIMEOUT_MS = 5 * 60_000;
-// randomInt requires a range below 2**48; these seeds also round-trip through JSON exactly.
 const RANDOM_SEED_EXCLUSIVE_MAX = 2 ** 48 - 1;
 
 export const DEFAULT_COMFY_MODEL = "workflow";
@@ -265,9 +265,6 @@ function resolveComfyNetworkPolicy(params: {
   if (!params.allowPrivateNetwork) {
     return localHostnamePolicy;
   }
-  // Local mode auto-trusts loopback/IP targets and Compose-style single-label
-  // service names; public-looking FQDNs require the operator's explicit
-  // allowPrivateNetwork opt-in.
   if (!params.explicitAllowPrivateNetwork && params.mode !== "local") {
     return undefined;
   }
@@ -309,8 +306,6 @@ function extractHistoryEntry(history: unknown, promptId: string): ComfyHistoryEn
   return null;
 }
 
-// Only env refs can be checked without I/O. Keep other refs selectable until
-// the async request resolver can establish their availability.
 function hasUnavailableComfyHeaderSecret(value: unknown, cfg?: OpenClawConfig): boolean {
   if (!isRecord(value)) {
     return false;
@@ -370,7 +365,6 @@ function resolveComfyConfigurationReadiness(
   return undefined;
 }
 
-/** The released resolveCapabilityModelCandidates SDK needs this hook through 2026-12-31. */
 export function isComfyCapabilityConfigured(params: ComfyCapabilityConfiguredParams): boolean {
   return (
     resolveComfyConfigurationReadiness(params) ??
@@ -402,6 +396,7 @@ export async function runComfyWorkflow(params: {
   prompt: string;
   model?: string;
   timeoutMs?: number;
+  signal?: AbortSignal;
   capability: ComfyCapability;
   inputImage?: ComfySourceImage;
 }) {
@@ -484,7 +479,6 @@ export async function runComfyWorkflow(params: {
     mode,
   });
 
-  // One monotonic budget covers every network stage, including response bodies.
   const deadline = performance.now() + timeoutMs;
   const remainingMs = () => resolveComfyRemainingMs(deadline, timeoutMs);
 
@@ -515,6 +509,7 @@ export async function runComfyWorkflow(params: {
       url: `${baseUrl}${mode === "cloud" ? "/api/upload/image" : "/upload/image"}`,
       init: {
         method: "POST",
+        signal: params.signal,
         headers: uploadHeaders,
         body: form,
       },
@@ -540,6 +535,7 @@ export async function runComfyWorkflow(params: {
     init: {
       method: "POST",
       headers,
+      signal: params.signal,
       body: JSON.stringify(submitPayload),
     },
     deadline,
@@ -563,6 +559,7 @@ export async function runComfyWorkflow(params: {
         url: `${baseUrl}${path}`,
         init: {
           method: "GET",
+          signal: params.signal,
           headers,
         },
         deadline,
@@ -595,7 +592,7 @@ export async function runComfyWorkflow(params: {
         }
       }
       const pollDelayMs = resolveComfyRemainingMs(deadline, timeoutMs, pollIntervalMs);
-      await sleep(pollDelayMs);
+      await sleepWithAbort(pollDelayMs, params.signal);
     }
   };
   const history = await waitForHistory();
@@ -627,8 +624,6 @@ export async function runComfyWorkflow(params: {
         }
         for (const file of bucket) {
           if (params.capability === "video" && kind === "images") {
-            // Comfy SaveVideo shares the images bucket with real image outputs.
-            // Filter before download so mixed workflows cannot return images as videos.
             const fileName =
               normalizeOptionalString(file.filename) || normalizeOptionalString(file.name);
             if (!fileName || !/\.(?:mp4|webm)$/i.test(fileName)) {
@@ -665,6 +660,7 @@ export async function runComfyWorkflow(params: {
       url: `${baseUrl}${viewPath}?${query.toString()}`,
       init: {
         method: "GET",
+        signal: params.signal,
         headers,
       },
       auditContext,
@@ -683,7 +679,7 @@ export async function runComfyWorkflow(params: {
       const buffer = await readProviderBinaryResponse(
         firstResponse.response,
         downloadLabel,
-        params.capability,
+        params.capability === "music" ? "audio" : params.capability,
         {
           maxBytes,
           chunkTimeoutMs: remainingMs(),

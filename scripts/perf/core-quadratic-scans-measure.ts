@@ -1,8 +1,3 @@
-// Owner microbench; does not measure Gateway/RPC or storage latency.
-// node --expose-gc --import ./scripts/tsx.mjs scripts/perf/core-quadratic-scans-measure.ts
-//   --workload plugins|memory --mode timing|allocation --iterations 2000 [--owner saved-base.ts]
-// Alternate base/candidate order. Memory uses 512 retained entries and 32 daily signals;
-// only storage, workspace lock, file inspection, lineage, and host-event I/O are replaced.
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
@@ -14,6 +9,7 @@ import { setImmediate as nextTurn } from "node:timers/promises";
 import { parseArgs } from "node:util";
 import type { ShortTermRecallStore } from "../../extensions/memory-core/src/short-term-promotion-types.js";
 import { createPluginManifestRecordFixture } from "../../src/plugins/plugin-metadata.test-support.js";
+import { startCollectedHeapSampling } from "../lib/heap-sampling.ts";
 
 const { values } = parseArgs({
   options: {
@@ -177,12 +173,7 @@ const observer = new PerformanceObserver((list) => {
 });
 const inspector = new Session();
 if (values.mode === "allocation") {
-  inspector.connect();
-  await inspector.post("HeapProfiler.startSampling", {
-    samplingInterval: 4096,
-    includeObjectsCollectedByMajorGC: true,
-    includeObjectsCollectedByMinorGC: true,
-  });
+  await startCollectedHeapSampling(inspector, 4096);
 } else {
   observer.observe({ entryTypes: ["gc"] });
 }

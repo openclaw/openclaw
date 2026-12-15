@@ -10,6 +10,7 @@ import { readDatabasePathIdentitySync } from "../../infra/sqlite-worker-identity
 import { sampleTrackedWorkerMemory } from "../../infra/worker-cpu.js";
 import { flushLogger, setLoggerOverride } from "../../logging/logger.js";
 import { createDeferredCore } from "../../shared/deferred.js";
+import { readOpenClawAgentDatabaseIdentity } from "../../state/openclaw-agent-db-identity.js";
 import {
   closeOpenClawAgentDatabasesAsync,
   openOpenClawAgentDatabase,
@@ -123,6 +124,7 @@ function maintenanceFixture(state: OpenClawTestState) {
   const active = seed(state, "active");
   const victim = seed(state, "victim", 1);
   const databaseOptions = databaseFor(state);
+  const identity = readOpenClawAgentDatabaseIdentity(openOpenClawAgentDatabase(databaseOptions));
   const input = {
     activeSessionKeys: [active.sessionKey],
     archiveDirectory: state.path("archives"),
@@ -131,6 +133,12 @@ function maintenanceFixture(state: OpenClawTestState) {
     storePath: databaseOptions.path,
   };
   const request = {
+    source: {
+      kind: "file" as const,
+      physicalIdentity: identity.identity,
+      birthtime: identity.birthtime,
+      nativeLocation: identity.canonicalPath,
+    },
     activeSessionKey: active.sessionKey,
     archiveDirectory: input.archiveDirectory,
     maintenanceConfig: input.maintenance,
@@ -186,7 +194,6 @@ test("samples retained Worker buffers and retires it by the requester's symlinke
     const link = path.join(state.root, "state-link");
     const stateDir = expectDefined(state.env.OPENCLAW_STATE_DIR, "test state directory");
     await fs.symlink(stateDir, link, process.platform === "win32" ? "junction" : "dir");
-    // The Worker runs at the physical path; cleanup selects the lexical path the caller used.
     const options = { agentId: "main", env: { ...state.env, OPENCLAW_STATE_DIR: link } };
     const databaseOptions = reclamation.resolveSessionReclamationDatabaseOptions(options);
     const { plan } = createEntryFixture(state, "linked", databaseOptions, options.env);
@@ -221,7 +228,6 @@ test.each(["established", "first-created"] as const)(
         "synthetic-late-lease",
         databaseFor(state, env),
       );
-      // Exercise lease publication during preparation, before deletion is admitted.
       await closeOpenClawAgentDatabasesAsync(state.stateDir);
       const sharedPath = resolveOpenClawStateSqlitePath(databaseOptions.env);
       const admission = stateCache.captureOpenClawStateDatabaseReadAdmission(sharedPath);
@@ -229,7 +235,6 @@ test.each(["established", "first-created"] as const)(
       let revoked = false;
       const workers = observeWorkers((message) => {
         if (message.type === "lease") {
-          // Native acquisition already committed, but its notification has not reached the owner.
           expect(message.receipt).toMatchObject({
             sharedStateIdentity: readDatabasePathIdentitySync(sharedPath).key,
             sharedStatePath: sharedPath,
@@ -334,7 +339,6 @@ test.each(["active key", "provider"] as const)(
           if (raced || !armed) {
             return;
           }
-          // Change live protection after native selection, before writer admission.
           raced = true;
           runOpenClawAgentWriteTransaction((owner) => {
             writeSessionEntry(owner, unrelated.sessionKey, {

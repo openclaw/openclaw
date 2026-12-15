@@ -1,22 +1,25 @@
 import { fileURLToPath } from "node:url";
 import type { UserConfig } from "tsdown";
 import { packageActivationRuntimeEntrypoint } from "../../src/infra/package-update-activation-runtime-assets.ts";
-import { managedHandoffRuntimeEntrypoint } from "../../src/infra/update-managed-service-handoff-runtime-assets.ts";
+import {
+  managedHandoffPostgresBridgeEntrypoint,
+  managedHandoffRuntimeEntrypoint,
+} from "../../src/infra/update-managed-service-handoff-runtime-assets.ts";
 import { createFsSafeWindowsHelperAssetPlugin } from "./fs-safe-windows-helper-asset.mts";
 import { createStateSchemaInlinePlugin } from "./state-schema-inline-plugin.mts";
 
-/** The installed CLI and invocation compiler seal the same typed lease owner. */
 export function createManagedHandoffBuildConfigs() {
-  return [managedHandoffRuntimeEntrypoint, packageActivationRuntimeEntrypoint].map((entry) =>
-    createSealedRecoveryBuildConfig(entry),
-  );
+  return [
+    managedHandoffRuntimeEntrypoint,
+    packageActivationRuntimeEntrypoint,
+    managedHandoffPostgresBridgeEntrypoint,
+  ].map((entry) => createSealedRecoveryBuildConfig(entry));
 }
 
 function createSealedRecoveryBuildConfig(entry: typeof managedHandoffRuntimeEntrypoint) {
   const identityReader = fileURLToPath(
     new URL("../../src/shared/freebsd-process-identity.ts", import.meta.url),
   );
-  // Literal URLs keep both loaders visible to declaration-input capture.
   const nativeLoader = fileURLToPath(
     entry === managedHandoffRuntimeEntrypoint
       ? new URL("../../src/infra/update-managed-service-handoff-native-loader.ts", import.meta.url)
@@ -40,8 +43,6 @@ function createSealedRecoveryBuildConfig(entry: typeof managedHandoffRuntimeEntr
       createStateSchemaInlinePlugin(),
       {
         name: "openclaw:managed-handoff-native-loader",
-        // All shared identity consumers in this bundle use its recovery-owned loader.
-        // Normal installations and other sealed builds keep their own loader policy.
         resolveId(source, importer) {
           return source === "./freebsd-process-identity-native.ts" && importer === identityReader
             ? nativeLoader

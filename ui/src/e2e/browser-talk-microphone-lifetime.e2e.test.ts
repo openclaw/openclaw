@@ -36,7 +36,7 @@ suite.define(() => {
       });
       await page.goto(`${suite.server.baseUrl}chat`);
       await waitForTalkReady(page);
-      await page.getByRole("button", { name: "Start voice input" }).click();
+      await page.getByRole("button", { name: "Tap to talk" }).click();
       await expect
         .poll(() =>
           page.evaluate(
@@ -75,7 +75,7 @@ suite.define(() => {
       const gateway = await installMicrophone(page, "voice-microphone-loss-e2e");
       await page.goto(`${suite.server.baseUrl}chat`);
       await waitForTalkReady(page);
-      await page.getByRole("button", { name: "Start voice input" }).click();
+      await page.getByRole("button", { name: "Tap to talk" }).click();
       await expect
         .poll(() => page.locator(".agent-chat__voice-activity").getAttribute("data-status"))
         .toBe("listening");
@@ -86,7 +86,7 @@ suite.define(() => {
         ).openclawMicrophoneLossE2e?.endMicrophone();
       });
 
-      const alert = page.locator('.agent-chat__talk-status[role="alert"]');
+      const alert = page.locator('.agent-chat__composer-alert[role="alert"]');
       await expect
         .poll(() => alert.textContent())
         .toContain("Microphone input stopped. Choose an available input and start again.");

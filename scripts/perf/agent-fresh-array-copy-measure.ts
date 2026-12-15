@@ -1,14 +1,3 @@
-/**
- * Agent schema owner microbenchmark, with 40 synthetic plugins x 25 tools.
- * Each iteration renders one plugin's 25 tools, rotating through the inventory.
- * node --import ./scripts/tsx.mjs scripts/perf/agent-fresh-array-copy-measure.ts \
- *   --workload schema --iterations 3000 --mode timing --owner-dir .local/base
- * Omit --owner-dir for current sources. Run schema and mcp separately, alternate
- * base/candidate timing passes, then allocation passes (instrumentation affects
- * timing). Counts mode supports --expect-copies 0 and fails on the old owners.
- * This measures owner work, not Gateway latency. Only isRecord is fixture-bound;
- * schema rendering, parameter documents and virtual files use exact owner source.
- */
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
@@ -19,6 +8,7 @@ import { loadavg } from "node:os";
 import path from "node:path";
 import { parseArgs } from "node:util";
 import type { McpApiServerDoc } from "../../src/agents/code-mode-mcp-api.js";
+import { startCollectedHeapSampling } from "../lib/heap-sampling.ts";
 
 const { values } = parseArgs({
   options: {
@@ -146,12 +136,7 @@ const cpuUsage = (previous?: NodeJS.CpuUsage) =>
     ? process.threadCpuUsage(previous)
     : process.cpuUsage(previous);
 if (values.mode === "allocation") {
-  inspector.connect();
-  await inspector.post("HeapProfiler.startSampling", {
-    samplingInterval: 32768,
-    includeObjectsCollectedByMajorGC: true,
-    includeObjectsCollectedByMinorGC: true,
-  });
+  await startCollectedHeapSampling(inspector, 32768);
 }
 try {
   if (values.mode === "counts") {

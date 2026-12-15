@@ -1,5 +1,5 @@
 import { execFileSync, spawnSync } from "node:child_process";
-import { mkdirSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, symlinkSync } from "node:fs";
 import path from "node:path";
 import { afterEach, expect, it } from "vitest";
 import { detectChangedLanes } from "../../scripts/changed-lanes.mts";
@@ -12,16 +12,13 @@ import {
   selectExtensionOxlintStripe,
 } from "../../scripts/run-oxlint-shards.mts";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
+import { fixtureFiles } from "./script-fixture-files.test-support.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 
 function workspace(files: Record<string, string> = {}) {
   const cwd = tempDirs.make("extension-lint-");
-  const write = (file: string, contents: string) => {
-    const target = path.join(cwd, file);
-    mkdirSync(path.dirname(target), { recursive: true });
-    writeFileSync(target, contents);
-  };
+  const { write } = fixtureFiles(cwd);
   for (const [file, contents] of Object.entries(files)) {
     write(file, contents);
   }
@@ -219,19 +216,24 @@ function selectionWorkspace() {
     git(["add", "--", file]);
   };
   git(["init", "--quiet"]);
-  write("scripts/lib/plugin-sdk-entrypoints.json", '["api", "public"]');
-  write("scripts/lib/plugin-sdk-private-local-only-subpaths.json", "[]");
-  for (const id of ["alpha", "beta", "unrelated", "telegram", "codex", "slack"]) {
-    write(`extensions/${id}/package.json`, '{"private":true}');
+  const files = {
+    "scripts/lib/plugin-sdk-entrypoints.json": '["api", "public"]',
+    "scripts/lib/plugin-sdk-private-local-only-subpaths.json": "[]",
+    ...Object.fromEntries(
+      ["alpha", "beta", "unrelated", "telegram", "codex", "slack"].map((id) => [
+        `extensions/${id}/package.json`,
+        '{"private":true}',
+      ]),
+    ),
+    "extensions/alpha/index.ts":
+      'import type { Result } from "openclaw/plugin-sdk/public"; export type Response = Result;\n',
+    "extensions/beta/index.ts":
+      'import type { Response } from "../alpha/index.js"; export type Reply = Response;\n',
+  };
+  for (const [file, content] of Object.entries(files)) {
+    writeFile(file, content);
   }
-  write(
-    "extensions/alpha/index.ts",
-    'import type { Result } from "openclaw/plugin-sdk/public"; export type Response = Result;\n',
-  );
-  write(
-    "extensions/beta/index.ts",
-    'import type { Response } from "../alpha/index.js"; export type Reply = Response;\n',
-  );
+  git(["add", "--", ...Object.keys(files)]);
   git(["commit", "--quiet", "--allow-empty", "-m", "fixture base"]);
   return { cwd, write, baseRef: git(["rev-parse", "HEAD"]).trim() };
 }

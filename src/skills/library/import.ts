@@ -50,7 +50,6 @@ async function publishDirectory(
   );
 }
 
-/** Imports through the existing source policy/verification flow into private temporary artifacts. */
 export async function importSkillLibrary(
   authority: SkillLibraryAuthority,
   params: SkillsLibraryImportParams,
@@ -81,7 +80,6 @@ export async function importSkillLibrary(
   );
 }
 
-/** Upload bytes never enter the admin upload store; every stage resolves the durable profile anew. */
 export async function uploadSkillLibrary(
   authority: SkillLibraryAuthority,
   params: SkillsLibraryUploadParams,
@@ -124,7 +122,6 @@ export async function uploadSkillLibrary(
           maxArchiveBytes: SKILL_LIBRARY_MAX_BUNDLE_BYTES,
           maxExtractedBytes: SKILL_LIBRARY_MAX_BUNDLE_BYTES,
           maxEntryBytes: SKILL_LIBRARY_MAX_FILE_BYTES,
-          // Packed roots may have one wrapper directory outside the library tree.
           maxEntries: SKILL_LIBRARY_MAX_TREE_ENTRIES + 1,
           maxEntryPathComponents: SKILL_LIBRARY_MAX_PATH_COMPONENTS + 1,
         },

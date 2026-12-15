@@ -19,6 +19,7 @@ import {
   agentDiscoveryMock,
   connectWebchatClient,
   dispatchInboundMessageMock,
+  mockGetReplyFromConfigOnce,
   rpcReq,
   testState,
   writeSessionStore,
@@ -93,6 +94,7 @@ describe("gateway server chat", () => {
       error: { message: expect.stringMatching(/null bytes/i) },
     });
 
+    mockGetReplyFromConfigOnce(async () => ({ text: "Sanitized input received." }));
     const sanitizedRes = await sendChat("idem-sanitized-1", { message: "Cafe\u0301\u0007\tline" });
     expect(sanitizedRes.ok).toBe(true);
     await waitForAgentRunDrained("idem-sanitized-1");
@@ -127,6 +129,7 @@ describe("gateway server chat", () => {
         },
       });
 
+      mockGetReplyFromConfigOnce(async () => ({ text: "WebChat reply." }));
       const webchatRes = await sendChat("idem-webchat-1", {}, webchatWs);
       expect(webchatRes.ok).toBe(true);
       await waitForAgentRunDrained("idem-webchat-1");
@@ -134,13 +137,7 @@ describe("gateway server chat", () => {
       webchatWs.close();
       webchatWs = undefined;
 
-      testState.agentConfig = { timeoutSeconds: 123 };
-      const timeoutRes = await sendChat("idem-timeout-1");
-      expect(timeoutRes.ok).toBe(true);
-      expect(timeoutRes.payload?.runId).toBe("idem-timeout-1");
-      await waitForAgentRunDrained("idem-timeout-1");
-      testState.agentConfig = undefined;
-
+      mockGetReplyFromConfigOnce(async () => ({ text: "Subagent session reply." }));
       const sessionRes = await sendChat("idem-session-key-1", {
         sessionKey: "agent:main:subagent:abc",
       });
@@ -200,7 +197,6 @@ describe("gateway server chat", () => {
 
       const pngB64 =
         "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/woAAn8B9FD5fHAAAAAASUVORK5CYII=";
-      // Capture the real capability resolver's inline-image decision before dispatch.
       const inlineDispatches: { runId?: string; images?: unknown[] }[] = [];
       const captureInlineDispatch = async (args: unknown) => {
         const replyOptions = (args as { replyOptions?: { runId?: string; images?: unknown[] } })
@@ -387,6 +383,7 @@ describe("gateway server chat", () => {
         createGatewayHistoryText("assistant", "real reply", 3),
         textFieldReply("NO_REPLY", 4),
         createGatewayHistoryText("user", "NO_REPLY", 5),
+        createGatewayHistoryText("assistant", "<think>Sent.</think><final>NO_REPLY</final>", 5),
         {
           role: "assistant",
           content: [

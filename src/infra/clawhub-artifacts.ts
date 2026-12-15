@@ -228,6 +228,7 @@ export async function downloadClawHubGitHubSkillArchive(params: {
   const { bytes } = await fetchClawHubArchive(
     {
       url: downloadUrl.toString(),
+      baseUrl,
       skipAuth: true,
     },
     `GitHub source archive for ${params.repo}@${params.commit}`,

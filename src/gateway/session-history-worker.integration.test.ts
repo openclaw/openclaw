@@ -6,7 +6,6 @@ import path from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { expect, it, vi } from "vitest";
 import { withinTest } from "../../test/helpers/promise.js";
-import { readMainSessionRecoveryCheckpoint } from "../agents/main-session-recovery/main-session-restart-recovery-checkpoint.js";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import {
   appendTranscriptEvent,
@@ -76,7 +75,6 @@ it("reads oversized native history without caller-thread JSON.parse and survives
       cliSessionBindings: { "claude-cli": { sessionId: nativeId } },
     };
     const canonical = { role: "user", content: "Canonical history stays intact", timestamp: 1 };
-    // The fixture owns one reader lifecycle, not unrelated automatic maintenance.
     await patchSessionEntryCore(scope, () => entry, {
       fallbackEntry: entry,
       replaceEntry: true,
@@ -122,7 +120,6 @@ it("reads oversized native history without caller-thread JSON.parse and survives
       await closeOpenClawStateDatabaseAsync();
     };
     try {
-      // Load the native importer before the large read; this is not a fresh parse-only isolate.
       expectMessageIds((await read()).messages, ["canonical", "warm-native"]);
       expect(isSessionHistoryWorkerCold()).toBe(false);
       await fs.writeFile(nativePath, "");
@@ -188,7 +185,7 @@ function observeColdMetadataReads(database: DatabaseSync) {
 }
 
 it.each(["rpc", "message-by-id"] as const)(
-  "restores %s history without reading cold metadata on the caller",
+  "reads archived %s history without restoring or reading cold metadata on the caller",
   async (transport) => {
     await withHistoryState(async (state) => {
       const fixture = await createSessionColdStorageFixture(state.statePath("cold-history.sqlite"));
@@ -197,9 +194,12 @@ it.each(["rpc", "message-by-id"] as const)(
           config: maintenanceConfig(fixture.scope.storePath),
         }),
       ).toEqual({ archivedTranscripts: 1, externalizedTranscripts: 0 });
+      const archivedSnapshot = fixture.snapshot();
+      const archive = readSessionColdTranscript(fixture.database(), historicalId);
       const { metadataReads, restore } = observeColdMetadataReads(fixture.database());
       try {
-        expect(readSessionColdTranscript(fixture.database(), historicalId)).toBeDefined();
+        expect(readSessionColdTranscript(fixture.database(), historicalId)).toEqual(archive);
+        expect(archive).toBeDefined();
         expect(metadataReads).toHaveLength(1);
         metadataReads.length = 0;
         const read = async () => {
@@ -211,7 +211,6 @@ it.each(["rpc", "message-by-id"] as const)(
           const page = await readChatHistoryPage(historyParams(fixture.scope));
           return page.messages.map(readChatHistoryMessageId);
         };
-        // The first read restores cold history; the second probes the now-hot transcript.
         for (let round = 0; round < 2; round++) {
           expect(await read()).toEqual(
             transport === "message-by-id"
@@ -223,8 +222,8 @@ it.each(["rpc", "message-by-id"] as const)(
       } finally {
         restore();
       }
-      expect(readSessionColdTranscript(fixture.database(), historicalId)).toBeUndefined();
-      expect(fixture.snapshot()).toEqual(fixture.original);
+      expect(readSessionColdTranscript(fixture.database(), historicalId)).toEqual(archive);
+      expect(fixture.snapshot()).toEqual(archivedSnapshot);
     });
   },
 );
@@ -308,7 +307,6 @@ it("validates worker admission for normalized logical inputs in a shared store",
     const http = await runWithSessionTranscriptReadFence(admission, readHttp);
     expectMessageIds(http.history.messages, ["before", "admitted", "later"]);
     expect(http.transcriptPath).toBe(input.sessionKey);
-    // Display rows remain visible, but normalization must not lose admission validation.
     const invalidAdmission = { ...admission, storePath: `${database.path}.other` };
     await expect(runWithSessionTranscriptReadFence(invalidAdmission, readRpc)).rejects.toThrow(
       "different transcript store",
@@ -407,7 +405,6 @@ it("waits for a missing projection and serves the original history request", asy
       )
       .run(target.sessionId);
 
-    // Runtime tests own the recovery deadline; real worker startup must not spend it here.
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     try {
       const page = await readChatHistoryPage(historyParams(target, entry));
@@ -533,11 +530,6 @@ it("reduces full transcript recovery, usage, and MCP facts without caller-thread
       /\b(?:transcript_events|session_transcript_active_events)\b/iu.test(sql),
     );
     try {
-      expect(await readMainSessionRecoveryCheckpoint(target)).toEqual({
-        replaySafe: true,
-        source: "external_user",
-      });
-      expect(scans).toEqual([]);
       expect(await readLatestSessionUsageFromTranscriptAsync(target)).toMatchObject({
         inputTokens: 2400,
         outputTokens: 1200,

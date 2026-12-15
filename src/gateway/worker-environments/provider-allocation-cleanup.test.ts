@@ -157,7 +157,6 @@ describe("worker allocation cleanup", () => {
     const destroy = vi.fn(async () => {});
     const provider = createProvider({
       provision: refusedProvision(),
-      // Exercise the untyped plugin result boundary without changing the public contract.
       resolveAllocation: async () => ({ leaseId: "unattested-host" }) as never,
       destroy,
     });
@@ -190,7 +189,6 @@ describe("worker allocation cleanup", () => {
       environmentId: pending.environmentId,
       state: pending.state,
     });
-    // Cleanup must use the persisted profile even after the operator removes it.
     testState.config.cloudWorkers!.profiles = {};
     service = await reopenService(provider);
     await service.reconcileOnce();
@@ -210,6 +208,7 @@ describe("worker allocation cleanup", () => {
     expect(destroy).toHaveBeenCalledExactlyOnceWith({
       leaseId: "operation-cleanup",
       profile: { region: "test" },
+      assertCurrent: expect.any(Function),
       signal: expect.any(AbortSignal),
     });
     expect(testState.prepareInstallation).not.toHaveBeenCalled();
@@ -371,7 +370,6 @@ describe("worker allocation cleanup", () => {
       stopping = service.stop().then(() => {
         stopped = true;
       });
-      // The retry and shutdown have been admitted, but neither can release the provider queue.
       await new Promise<void>((resolve) => {
         setImmediate(resolve);
       });

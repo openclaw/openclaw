@@ -86,6 +86,20 @@ function fixture() {
 }
 
 describe("session-scoped attached worker portals", () => {
+  it("closes a padded owned id while rejecting a padded foreign id", async () => {
+    const f = fixture();
+    await f.invoke("open", { port: 3000 });
+    const owned = f.service.list()[0]!;
+    const foreign = await f.service.open({ targetPort: 3000 });
+    expect((await f.invoke("close", { id: ` ${foreign.id}\n` }))?.[0]).toBe(false);
+    expect((await f.invoke("close", { id: ` ${owned.id}\n` }))?.slice(0, 2)).toEqual([
+      true,
+      { closed: true },
+    ]);
+    expect((await f.invoke("list"))?.[1]).toEqual({ portals: [] });
+    expect(f.service.list()).toEqual([foreign]);
+  });
+
   it.each([
     { kind: "worker", retire: "resetSession" },
     { kind: "worker", retire: "unqualify" },
@@ -126,7 +140,6 @@ describe("session-scoped attached worker portals", () => {
       }
       expect((await f.invoke("open", { port: 3000 }))?.[1]).toEqual(scoped);
       expect(f.service.list()).toHaveLength(2);
-      // Reuse releases only the unused new carrier, leaving both original resources owned.
       expect(f.close).toHaveBeenCalledOnce();
       expect(closeGlobal).not.toHaveBeenCalled();
       f[retire]();
@@ -149,7 +162,6 @@ describe("session-scoped attached worker portals", () => {
     const next = f.service.list().find((portal) => portal.id !== first.id)!;
     expect(next.url).not.toBe(first.url);
     expect((await f.invoke("list"))?.[1]).toEqual({ portals: [next] });
-    // Environment teardown still finds every scoped prefix and the legacy worker suffix.
     await f.service.closeWorkerPortals("attached", 1);
     expect(f.service.list()).toEqual([]);
     expect(f.close).toHaveBeenCalledTimes(2);

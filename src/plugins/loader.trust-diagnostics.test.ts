@@ -13,6 +13,7 @@ import { drainGlobalSingletonLifecycleState } from "../shared/global-singleton.j
 import { closeOpenClawStateDatabaseAsync } from "../state/openclaw-state-db.js";
 import { withEnvAsync } from "../test-utils/env.js";
 import { refreshPersistedInstalledPluginIndex } from "./installed-plugin-index-store-write.js";
+import { writeFixtureJson } from "./loader-fixture-builders.test-support.js";
 import { clearPluginRegistryLoadCache, loadOpenClawPlugins } from "./loader.js";
 import {
   cleanupPluginLoaderFixturesForTest,
@@ -154,6 +155,12 @@ describe("recorded plugin trust diagnostics", () => {
     {
       name: "local npm archive",
       override: { artifactKind: "npm-pack" },
+      reason: "origin-path",
+      trusted: false,
+    },
+    {
+      name: "matching local archive install",
+      override: { source: "archive" },
       reason: "origin-path",
       trusted: false,
     },
@@ -335,11 +342,7 @@ describe("recorded plugin trust diagnostics", () => {
         const warnings = warn.mock.calls.filter(([message]) =>
           String(message).includes("OpenClaw can't verify where this plugin came from"),
         );
-        if (
-          reason === "record-missing" ||
-          reason === "provenance-missing" ||
-          reason === "provenance-invalid"
-        ) {
+        if (reason === "provenance-missing" || reason === "provenance-invalid") {
           expect(warnings).toHaveLength(1);
           expect(warnings[0]![0]).toContain(`reason=${reason}`);
           expect(warnings[0]![0]).toContain(`openclaw plugins inspect ${plugin.id}`);
@@ -412,14 +415,11 @@ describe("recorded plugin trust diagnostics", () => {
       }),
     );
     for (const plugin of plugins) {
-      fs.writeFileSync(
-        path.join(plugin.dir, "openclaw.plugin.json"),
-        JSON.stringify({
-          id: plugin.id,
-          configSchema: { type: "object" },
-          contracts: { tools: [plugin.id] },
-        }),
-      );
+      writeFixtureJson(plugin.dir, "openclaw.plugin.json", {
+        id: plugin.id,
+        configSchema: { type: "object" },
+        contracts: { tools: [plugin.id] },
+      });
     }
     await withEnvAsync({ OPENCLAW_STATE_DIR: stateDir }, async () => {
       const dispatchHookAgentTurn = vi.fn(async () => ({

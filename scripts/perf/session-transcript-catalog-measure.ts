@@ -1,19 +1,8 @@
-// Real catalog-page owner over 10k synthetic session rows and 16 user/tool transcripts.
-// node --import ./scripts/tsx.mjs scripts/perf/session-transcript-catalog-measure.ts \
-//   --output .local/catalog-candidate --mode timing --iterations 2000
-// Add --owner-file .local/catalog-base.ts to substitute the exact baseline owner.
-// Run timing/allocation separately and counterbalance base/candidate order. Setup is excluded.
-// Acceptance: identical items/cursor positions, fewer worker requests, lower allocation/CPU
-// without material adverse timing or GC. Inspector allocation covers the MAIN ISOLATE only;
-// process CPU includes workers. This owner probe does not measure whole-Gateway stress.
-// Output identity hashes omit cursor scope/source, which bind each fixture's unique DB path.
-// Each run still verifies exact cursor bytes against its own unchanged fixture.
 import assert from "node:assert/strict";
 import { hash } from "node:crypto";
 import { channel } from "node:diagnostics_channel";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { Session, type HeapProfiler } from "node:inspector/promises";
-import { registerHooks } from "node:module";
 import os from "node:os";
 import path from "node:path";
 import { PerformanceObserver } from "node:perf_hooks";
@@ -22,6 +11,8 @@ import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 import type { TranscriptEvent } from "../../src/config/sessions/session-accessor.sqlite-contract.js";
 import type { SessionTranscriptCatalogPage } from "../../src/gateway/session-transcript-catalog.js";
+import { startCollectedHeapSampling } from "../lib/heap-sampling.ts";
+import { registerPerfOwnerReplacement } from "../lib/perf-owner-replacement.ts";
 
 const { values } = parseArgs({
   options: {
@@ -66,22 +57,10 @@ const ownerUrl = new URL("../../src/gateway/session-transcript-catalog.ts", impo
 const sourceUrl = values["owner-file"]
   ? pathToFileURL(path.resolve(values["owner-file"]))
   : ownerUrl;
-let ownerLoaded = false;
-if (values["owner-file"]) {
-  registerHooks({
-    load(url, context, nextLoad) {
-      if (url === ownerUrl.href) {
-        ownerLoaded = true;
-        const loaded = nextLoad(sourceUrl.href, context);
-        return { format: loaded.format, source: loaded.source, shortCircuit: true };
-      }
-      return nextLoad(url, context);
-    },
-  });
-}
+const wasOwnerReplaced = registerPerfOwnerReplacement(ownerUrl.href, values["owner-file"]);
 const { readSessionTranscriptCatalogPage: read } =
   await import("../../src/gateway/session-transcript-catalog.js");
-assert(!values["owner-file"] || ownerLoaded, "Baseline owner substitution was not loaded");
+assert(!values["owner-file"] || wasOwnerReplaced(), "Baseline owner substitution was not loaded");
 const { setRuntimeConfigSnapshot } = await import("../../src/config/runtime-snapshot.js");
 const { importSqliteSessionRowsBatch } =
   await import("../../src/config/sessions/session-accessor.sqlite-import.js");
@@ -214,12 +193,7 @@ try {
   observer.observe({ entryTypes: ["gc"] });
   tasks.subscribe(recordTask);
   if (values.mode === "allocation") {
-    inspector.connect();
-    await inspector.post("HeapProfiler.startSampling", {
-      samplingInterval: 32768,
-      includeObjectsCollectedByMajorGC: true,
-      includeObjectsCollectedByMinorGC: true,
-    });
+    await startCollectedHeapSampling(inspector, 32768);
   }
   const loadBefore = os.loadavg();
   const memoryBefore = process.memoryUsage();

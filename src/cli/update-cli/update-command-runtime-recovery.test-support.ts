@@ -1,14 +1,10 @@
 import { execFileSync } from "node:child_process";
 import path from "node:path";
-import { expect, vi } from "vitest";
+import { vi } from "vitest";
 import { buildRuntimeProbeEnv } from "../../daemon/runtime-paths.js";
-import * as containerEnvironment from "../../infra/container-environment.js";
-import type { UpdateRunRecord } from "../../infra/update-run-record.js";
 import type { UpdateRecoveryStep } from "../../shared/update-outcome.js";
-import * as versionManagerPath from "../../shared/version-manager-path.js";
 import { resolveTestNodeExecPath } from "../../test-utils/node-process.js";
 import { quoteCliArg, quotePowerShellArg } from "../quote-cli-arg.js";
-import { updateResult } from "./update-command-maintenance-fixtures.test-support.js";
 
 const nodeRuntimeVersions = new Map<string, NodeJS.ProcessVersions>();
 
@@ -16,7 +12,6 @@ export function getNodeRuntimeFixture() {
   const nodeExecutable = resolveTestNodeExecPath();
   let versions = nodeRuntimeVersions.get(nodeExecutable);
   if (!versions) {
-    // Bun's Node compatibility version is not the selected executable's version.
     versions = process.versions.bun
       ? (JSON.parse(
           execFileSync(nodeExecutable, ["-p", "JSON.stringify(process.versions)"], {
@@ -47,11 +42,6 @@ export function stubNodeRuntime() {
   return runtime;
 }
 
-export function mockNonContainerSystemRuntime(): void {
-  vi.spyOn(versionManagerPath, "resolveNodeVersionManager").mockReturnValue("system");
-  vi.spyOn(containerEnvironment, "isContainerEnvironment").mockReturnValue(false);
-}
-
 export function expectedRuntimeSelectionCommand(manager: "nvm" | "fnm", version: string): string {
   return process.platform === "win32"
     ? `${manager} install ${version}; if ($LASTEXITCODE -eq 0) { ${manager} use ${version} }`
@@ -65,7 +55,6 @@ const instruction = (kind: UpdateRecoveryStep["kind"], text: string): UpdateReco
   instruction: text,
 });
 
-// Independent operator-facing fixtures shared by CLI and preflight boundary tests.
 export function expectedRuntimeRecoverySteps(
   node: string,
   root?: string,
@@ -128,46 +117,3 @@ export const unsupportedServiceRuntimeFixture = {
   sqliteProbe: { available: true, version: "3.51.3", text: false, blob: true, json: true },
   capabilityError: "Node 22.18.0: node:sqlite truncates TEXT at embedded NUL (nodejs/node#61954)",
 } as const;
-
-export function currentGitCoreFixture(root: string, version: string) {
-  const outcome = updateResult({
-    status: "skipped",
-    mode: "git",
-    root,
-    reason: "already-current",
-    before: { version, sha: "abc123" },
-  });
-  return {
-    outcome,
-    runtimeRefusal: {
-      status: "error",
-      reason: "node-runtime-preflight",
-      failedStep: { recoverySteps: expectedRuntimeRecoverySteps("24.22.1", root) },
-    },
-  };
-}
-
-export function expectInterruptedDoctorPackageRollback(runs: UpdateRunRecord[]): void {
-  expect(runs).toMatchObject([
-    {
-      phase: "finished",
-      status: "failed",
-      reason: "doctor-failed",
-      verification: {
-        recovery: {
-          serviceRestartSafe: false,
-          packageRollbackVerified: true,
-          reason: "runtime-verification-failed",
-        },
-        rollbackOutcome: { status: "succeeded" },
-      },
-      steps: expect.arrayContaining([
-        expect.objectContaining({
-          step: "openclaw doctor",
-          status: "failed",
-          detail: expect.stringContaining("interrupted lifecycle"),
-        }),
-      ]),
-    },
-  ]);
-}

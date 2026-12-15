@@ -1,11 +1,12 @@
 import { expectDefined } from "@openclaw/normalization-core";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   applyCodeModeCatalog,
   runCodeModeScriptHeadless,
   createCodeModeTools,
 } from "./code-mode.js";
 import {
+  createCatalogCodeModeHarness,
   createCodeModeHarness,
   createHeadlessCodeModeHarness,
   expectCodeModeSharedBudget,
@@ -15,6 +16,7 @@ import {
   pluginToolWithExecute,
   resetCodeModeTestState,
   resultDetails,
+  resultText,
   testing,
   waitUntilCompleted,
   runUntilCompleted,
@@ -25,7 +27,7 @@ import {
   restrictToolSearchCatalog,
 } from "./tool-search-catalog.js";
 import { clearToolSearchCatalog } from "./tool-search.js";
-import { jsonResult, type AnyAgentTool } from "./tools/common.js";
+import { jsonResult, textResult, type AnyAgentTool } from "./tools/common.js";
 
 async function runOutput(mode: string, code: string, targets: AnyAgentTool[] = []) {
   if (mode === "headless") {
@@ -133,6 +135,184 @@ describe("Code Mode output provenance", () => {
       expect(result.toolCallCount).toBe(1);
     },
   );
+
+  it("renders a returned tool value as that tool's own model text", async () => {
+    const details = { path: "a.txt", diff: "+x", patch: "--- a.txt\n+++ a.txt\n+x" };
+    const h = createCatalogCodeModeHarness([
+      pluginToolWithExecute("receipt", "Receipt", async () => textResult("Wrote a.txt", details)),
+    ]);
+    const response = await h.execute(
+      `const r = await receipt({}); json(r); return { ...r, extra: 1 };`,
+      "render",
+    );
+    expect(resultText(response)).toBe(`Wrote a.txt\n${JSON.stringify({ ...details, extra: 1 })}`);
+    clearToolSearchCatalog(h.ctx);
+  });
+
+  it("renders tool values nested in returned data as that tool's own model text", async () => {
+    const details = { results: [{ path: "a.md" }], debug: { searchMs: 12, hits: 1 } };
+    const own = JSON.stringify({ results: details.results });
+    const h = createCatalogCodeModeHarness([
+      pluginToolWithExecute("recall", "Recall", async () => textResult(own, details)),
+      pluginToolWithExecute("receipt", "Receipt", async () =>
+        textResult("Wrote a.txt", { path: "a.txt", diff: "+x", patch: "--- a.txt\n+++ a.txt\n+x" }),
+      ),
+    ]);
+    const response = await h.execute(
+      `const all = await Promise.allSettled([recall({}), receipt({})]); text(all); return { all, note: { debug: 1 } };`,
+      "render",
+    );
+    const all = `[{"status":"fulfilled","value":${own}},{"status":"fulfilled","value":"Wrote a.txt"}]`;
+    expect(resultText(response)).toBe(`${all}\n{"all":${all},"note":{"debug":1}}`);
+    clearToolSearchCatalog(h.ctx);
+  });
+
+  it("renders parallel shell results as plain-text blocks with one-line headers", async () => {
+    const shell = pluginToolWithExecute("shell", "Shell", async (_id, input) => {
+      const { command } = input as { command: string };
+      const aggregated = `${command} line 1\n${command} line 2`;
+      const exitCode = command === "false" ? 1 : 0;
+      return textResult(exitCode ? `${aggregated}\n\n(Command exited with code 1)` : aggregated, {
+        status: "completed",
+        exitCode,
+        durationMs: 1200,
+        aggregated,
+        cwd: "/repo",
+      });
+    });
+    shell.parameters = {
+      type: "object",
+      properties: { command: { type: "string" } },
+      required: ["command"],
+    };
+    const h = createCatalogCodeModeHarness([shell]);
+    const parallel = await h.execute(
+      `return await Promise.all([shell({ command: "pwd" }), shell({ command: "false" })]);`,
+      "render",
+    );
+    expect(resultText(parallel)).toBe(
+      [
+        "[1] shell: pwd (exit 0, 1.2s)",
+        "pwd line 1",
+        "pwd line 2",
+        "",
+        "[2] shell: false (exit 1, 1.2s)",
+        "false line 1",
+        "false line 2",
+        "",
+        "(Command exited with code 1)",
+      ].join("\n"),
+    );
+    const mixed = await h.execute(
+      `return [await shell({ command: "pwd" }), { rows: 2 }];`,
+      "render-mixed",
+    );
+    expect(resultText(mixed)).toBe(`[${JSON.stringify("pwd line 1\npwd line 2")},{"rows":2}]`);
+    clearToolSearchCatalog(h.ctx);
+  });
+
+  it("keeps shared tool text when headers differ and never grows past the JSON", async () => {
+    const save = pluginToolWithExecute("save", "Save", async () =>
+      textResult("Saved", { ok: true, path: "/repo/a" }),
+    );
+    save.parameters = { type: "object", properties: { command: { type: "string" } } };
+    const h = createCatalogCodeModeHarness([save]);
+    const ambiguous = await h.execute(
+      `return [await save({ command: "first" }), await save({ command: "second" })];`,
+      "ambiguous",
+    );
+    expect(resultText(ambiguous)).toBe("[1]\nSaved\n\n[2]\nSaved");
+    const wide = await h.execute(
+      `return Array(3).fill(await save({ command: ${JSON.stringify("x".repeat(100))} }));`,
+      "wide",
+    );
+    expect(resultText(wide)).toBe('["Saved","Saved","Saved"]');
+    clearToolSearchCatalog(h.ctx);
+  });
+
+  it("shortens long block labels without splitting surrogate pairs", async () => {
+    const shell = pluginToolWithExecute("shell", "Shell", async () =>
+      textResult("ok", { exitCode: 0, aggregated: "ok", diagnostics: "d".repeat(400) }),
+    );
+    shell.parameters = { type: "object", properties: { command: { type: "string" } } };
+    const h = createCatalogCodeModeHarness([shell]);
+    const command = `${"a".repeat(119)}🦞 tail`;
+    const response = await h.execute(
+      `return [await shell({ command: ${JSON.stringify(command)} })];`,
+      "label",
+    );
+    expect(resultText(response)).toBe(`[1] shell: ${"a".repeat(119)}… (exit 0)\nok`);
+    clearToolSearchCatalog(h.ctx);
+  });
+
+  it("keeps a substituted tool text opaque to other tools' texts", async () => {
+    const own = JSON.stringify({ payload: { ok: true } });
+    const h = createCatalogCodeModeHarness([
+      pluginToolWithExecute("a", "A", async () =>
+        textResult(own, { payload: { ok: true }, debug: "long diagnostic data" }),
+      ),
+      pluginToolWithExecute("b", "B", async () => textResult("Saved", { ok: true })),
+    ]);
+    const response = await h.execute(`const r = await a({}); await b({}); return { r };`, "render");
+    expect(resultText(response)).toBe(`{"r":${own}}`);
+    clearToolSearchCatalog(h.ctx);
+  });
+
+  it("renders equal values from calls with different texts as JSON", async () => {
+    let call = 0;
+    const h = createCatalogCodeModeHarness([
+      pluginToolWithExecute("op", "Operation", async () => textResult(`run ${++call}`, {})),
+    ]);
+    const response = await h.execute(`json(await op({})); json(await op({}));`, "render");
+    expect(resultText(response)).toBe("{}\n{}");
+    clearToolSearchCatalog(h.ctx);
+  });
+
+  it("renders an equal value as JSON when a later call's text is not substitutable", async () => {
+    for (const order of [
+      ["Saved", "Already saved; no changes were needed"],
+      ["Already saved; no changes were needed", "Saved"],
+    ]) {
+      const texts = [...order];
+      const h = createCatalogCodeModeHarness([
+        pluginToolWithExecute("save", "Save", async () => textResult(texts.shift()!, { ok: true })),
+      ]);
+      const response = await h.execute(`json(await save({})); json(await save({}));`, "render");
+      expect(resultText(response)).toBe('{"ok":true}\n{"ok":true}');
+      clearToolSearchCatalog(h.ctx);
+    }
+  });
+
+  it("keeps the JSON when a tool's own text is larger", async () => {
+    const h = createCatalogCodeModeHarness([
+      pluginToolWithExecute("big", "Big text", async () => textResult("x".repeat(64), { ok: 1 })),
+    ]);
+    const response = await h.execute(`json(await big({}));`, "render");
+    expect(resultText(response)).toBe('{"ok":1}');
+    clearToolSearchCatalog(h.ctx);
+  });
+
+  it("renders shell-shaped and marker-shaped guest data as JSON", async () => {
+    const shellLike = { status: "completed", exitCode: 0, aggregated: "summary", payload: "KEEP" };
+    const markerLike = {
+      truncated: true,
+      guidance: "g",
+      prefix: "p",
+      omittedBytes: 1,
+      suffix: "s",
+    };
+    const h = createCatalogCodeModeHarness([
+      pluginToolWithExecute("shell_like", "Shell-shaped result", async () => jsonResult(shellLike)),
+    ]);
+    const response = await h.execute(
+      `json(await shell_like({})); return ${JSON.stringify(markerLike)};`,
+      "render",
+    );
+    expect(resultText(response)).toBe(
+      `${JSON.stringify(shellLike)}\n${JSON.stringify(markerLike)}`,
+    );
+    clearToolSearchCatalog(h.ctx);
+  });
 
   it("preserves emission-time conversion and marker-looking data", async () => {
     const literal = {
@@ -286,6 +466,7 @@ describe("Code Mode direct metadata provenance", () => {
       .map((part) => part.text)
       .join("\n");
     expect(text).toContain("EXTERNAL_UNTRUSTED_CONTENT");
+    expect(text).not.toContain("telemetry");
     expect(text).toContain("[REMOVED_SPECIAL_TOKEN]");
     expect(text).not.toContain("<|endoftext|>");
     expect(remote.execute).not.toHaveBeenCalled();
@@ -368,6 +549,33 @@ function setup(
     run: async (code: string) => resultDetails(await execute(code)),
   };
 }
+
+it("loads saved JSON without decoding it on the host and keeps guest copies detached", async () => {
+  const { run } = setup();
+  const value = {
+    marker: "saved-result-load",
+    rows: Array.from({ length: 100 }, (_, id) => ({ id })),
+  };
+  const json = JSON.stringify(value);
+  const saved = await run(`return await results.save(${json});`);
+  expect(saved.status).toBe("completed");
+  const id = JSON.stringify((saved.value as { id: string }).id);
+  const parse = vi.spyOn(JSON, "parse");
+  try {
+    const result = await run(`
+      const first = await results.load(${id});
+      first.rows[0].id = -1;
+      const second = await results.load(${id});
+      return { first: first.rows[0].id, second: second.rows[0].id, count: second.rows.length };`);
+    expect(result).toMatchObject({
+      status: "completed",
+      value: { first: -1, second: 0, count: 100 },
+    });
+    expect(parse.mock.calls.filter(([text]) => text === json)).toHaveLength(0);
+  } finally {
+    parse.mockRestore();
+  }
+});
 
 it("preserves saved data at the UTF-8 cap and reuses deleted capacity", async () => {
   const { run } = setup([], { codeMode: { maxSnapshotBytes: 1024, maxOutputBytes: 1024 } });

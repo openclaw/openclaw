@@ -1,28 +1,14 @@
-/**
- * Warm duplicate keyed-store claims through the SDK and real SQLite worker.
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/plugin-state-claims-measure.ts
- *   --iterations 2000 [--allocations] [--owner .local/plugin-state-worker-client-base.ts]
- * Save the baseline owner before editing; alternate base/candidate processes.
- * The 44 namespaces hold 128 rows each: seven caller-shaped claim stores and 37
- * inert stores. Test-only transaction seeding is outside the measured SDK path.
- * Census models ten duplicate claims per active namespace per simulated minute;
- * these are configured rates, not production observations. Worker-message counting
- * ends before timing. Allocation sampling is a separate main-isolate pass.
- * Setup, verification, forced GC, and cleanup are excluded. Accept identical false
- * results and unchanged stored metadata with fewer writer requests and lower CPU
- * or allocation. This measures the store boundary, not whole-Gateway latency.
- */
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import { Session } from "node:inspector/promises";
-import { registerHooks } from "node:module";
 import { loadavg } from "node:os";
 import path from "node:path";
-import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 import { deserialize } from "node:v8";
 import { Worker } from "node:worker_threads";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
+import { startCollectedHeapSampling } from "../lib/heap-sampling.ts";
+import { registerPerfOwnerReplacement } from "../lib/perf-owner-replacement.ts";
 
 const { values } = parseArgs({
   options: {
@@ -37,26 +23,13 @@ const gc = global.gc;
 assert(gc, "Run with --expose-gc");
 const ownerUrl = new URL("../../src/plugin-state/plugin-state-worker-client.ts", import.meta.url)
   .href;
-let replaced = false;
-if (values.owner) {
-  const replacement = pathToFileURL(path.resolve(values.owner)).href;
-  registerHooks({
-    load(url, context, nextLoad) {
-      if (url !== ownerUrl) {
-        return nextLoad(url, context);
-      }
-      replaced = true;
-      const result = nextLoad(replacement, context);
-      return { format: result.format, source: result.source, shortCircuit: true };
-    },
-  });
-}
+const wasOwnerReplaced = registerPerfOwnerReplacement(ownerUrl, values.owner);
 const { createPluginStateKeyedStoreV2 } =
   await import("../../src/plugin-sdk/plugin-state-store-runtime.js");
 const { withOpenClawTestState } = await import("../../src/test-utils/openclaw-test-state.js");
 const { seedPluginStateEntriesForTests } =
   await import("../../src/plugin-state/plugin-state-store.test-helpers.js");
-assert(!values.owner || replaced, "Baseline owner was not loaded");
+assert(!values.owner || wasOwnerReplaced(), "Baseline owner was not loaded");
 
 const hour = 60 * 60 * 1000;
 const shapes = [
@@ -143,7 +116,6 @@ try {
       simulatedClaimsPerMinute: 10,
       writerRequestsPerSimulatedMinute: 0,
     }));
-    // Restore the exact descriptor; Reflect.apply below preserves the receiver.
     const postMessageDescriptor = Object.getOwnPropertyDescriptor(Worker.prototype, "postMessage");
     assert(postMessageDescriptor, "Worker.prototype.postMessage descriptor");
     const countClaims = function (this: Worker, ...args: Parameters<Worker["postMessage"]>) {
@@ -173,12 +145,7 @@ try {
     await run(active.length * 20);
     gc();
     if (values.allocations) {
-      inspector.connect();
-      await inspector.post("HeapProfiler.startSampling", {
-        samplingInterval: 4096,
-        includeObjectsCollectedByMajorGC: true,
-        includeObjectsCollectedByMinorGC: true,
-      });
+      await startCollectedHeapSampling(inspector, 4096);
     }
     const hostLoadBefore = loadavg();
     const memoryBefore = process.memoryUsage();

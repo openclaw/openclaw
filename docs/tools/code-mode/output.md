@@ -100,8 +100,7 @@ return await conversations_send({
 
 The nested calls still use normal tool policy, hooks, and approvals. If a full
 contract is exact but too large for the bounded quick index, it remains
-available through the callable handle's `describe()` and the arrow stays
-`-> ?`.
+available through the native declaration below and the arrow stays `-> ?`.
 
 Full native-tool declarations are also available on demand through
 `API.list("tools")` and `API.read("tools/<callableName>.d.ts")`, using the same
@@ -118,8 +117,10 @@ object used by runtime normalization; genuinely required inputs remain required.
 Known output declarations describe intact normalized tool values. Program-data
 admission rejects an oversized reply rather than substituting a successful
 truncation marker. Declarations have
-independent size, depth, and traversal bounds; use `describe()` for the original
-schema when those bounds require an unknown type. Reading declarations does not
+independent size, depth, and traversal bounds; use
+`describe({ includeRarelyNeededOutputSchema: true })` for the original schema
+when those bounds require an unknown type. Plain `describe()` omits
+`outputSchema` to keep large schemas out of context. Reading declarations does not
 execute tools or typecheck cells; they guide the agent's JavaScript composition.
 
 The contract rules are strict:
@@ -130,7 +131,8 @@ The contract rules are strict:
   the tool has no stable structured result.
 - Close object layers with `{ additionalProperties: false }` for a complete
   quick-index hint. Open, oversized, or otherwise partial schemas stay
-  available through handle `describe()` but do not enable one-turn field use.
+  available through `API.read` declarations but do not enable one-turn field
+  use.
 - OpenClaw compiles the schema before running the tool, then validates final
   `details` after normal tool hooks and before a catalog call returns. An
   invalid schema cannot run the tool; a mismatch fails without printing the
@@ -140,8 +142,8 @@ The contract rules are strict:
   Code Mode, without running the tool or throwing a call error. Policy blocks
   retain their existing call-error behavior for tools with declared outputs.
   Tool-authored lookalike fields do not bypass output validation.
-- Compact hints follow fixed rules and size limits. Handle `describe()` exposes
-  the full trusted schema when the compact hint is insufficient.
+- Compact hints follow fixed rules and size limits. `API.read` declarations
+  render the full trusted schema when the compact hint is insufficient.
 - Installed plugin code is already trusted local code. Remote MCP and client
   metadata remains untrusted and cannot opt into these quick-index hints.
 
@@ -344,6 +346,22 @@ indexed JSON objects; use `Array.from(...)` when you want a JSON array. Final
 returned values do not invoke custom `toJSON` methods. Convert special values
 explicitly, such as returning `date.toISOString()` for a date string.
 
+In model-facing text, a returned or emitted tool value renders as that tool's own
+recorded text. Text is recorded only when it is nonempty, smaller than the
+value's JSON, contains any `aggregated` output from the value, fits the cell's
+1 MiB recorded-text budget, and matches the text of every earlier call that
+returned an equal value. Otherwise, including when equal values came with
+different texts, the value stays JSON. An array whose every element
+is an object or array matching a recorded tool value, such as
+`await Promise.all([exec(a), exec(b)])`, renders as numbered plain-text blocks
+when those blocks are no larger than the array's JSON. Each block starts with a
+one-line header: the tool name, the executed `title` or first `command` line, and
+the exit code and duration when the result reports them. Repeated calls that
+return an equal value and text keep their label when their rendered headers
+match; when those headers conflict, the blocks show only the number. Arrays with
+any other element and other structured data stay JSON. The guest always receives
+the JSON value.
+
 Final value conversion runs within the cell. Output and tool calls created by
 property getters follow the ordinary settlement and suspension rules before
 the cell completes.
@@ -374,7 +392,7 @@ or failure diagnostic still share one `maxOutputBytes` serialized UTF-8 budget
 across all waits. Oversized errors retain their leading cause and end with
 `[error truncated]`; truncation does not turn a failure into success. For
 successful emitted or returned output that exceeds this budget, OpenClaw returns a bounded value
-with `truncated: true`, a UTF-8-safe `prefix`, `omittedBytes`, and guidance to
+with `truncated: true`, UTF-8-safe `prefix` and `suffix`, `omittedBytes`, and guidance to
 rerun with narrower arguments. Treat that marker as a successful partial result:
 reduce the search scope, paginate, select fewer files, or return a smaller
 projection. Non-serializable values are converted to plain strings or errors;
@@ -400,7 +418,7 @@ If even the identity cannot fit, the new save is released and the completed
 result explains that retention was unavailable. Capacity or data-allowance
 failures likewise preserve the original successful truncation semantics,
 without evicting earlier references. Small values, plain strings, emitted
-output, failures, headless execution, and restart-safe cells retain their
+output, failures, and headless execution retain their
 ordinary output behavior.
 
 Marker prefixes and omitted-byte counts describe the original compact JSON after
@@ -411,7 +429,7 @@ summary of that same original output.
 
 Model-facing `exec` and `wait` results also fit the effective model's per-result
 context and persistence limits. OpenClaw reserves the complete result envelope,
-including status, continuation, diagnostics, telemetry, and JSON formatting,
+including status, continuation, diagnostics, and JSON formatting,
 using the same compact representation for budget fitting and delivery before
 projecting output from its retained original source. Network-derived
 results retain the untrusted-content wrapper and its smaller content limit.
@@ -425,5 +443,5 @@ still shorten or replace historical tool text. Already-sent results stay
 unchanged during ordinary continuation. Conventional tools keep their own text
 and image formats: a declared output schema describes `details`, not model-visible
 text. The file-read producer reserves its exact paging footer within the same
-model limits, and oversized skill instructions are refused rather than silently
-served in part.
+model limits. Oversized skill instructions page through that same continuation
+rather than being silently served in part.

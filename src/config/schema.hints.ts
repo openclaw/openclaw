@@ -40,6 +40,7 @@ const GROUP_HINTS = [
   ["worktreeRoot", "Worktree Root", 105],
   ["worktreeAcceleration", "Worktree Acceleration", 106],
   ["worktreeMaxCount", "Maximum Managed Worktrees", 107],
+  ["repositoryBranchPrefix", "Repository Branch Prefix", 108],
   ["hooks", "Hooks", 110],
   ["ui", "UI", 120],
   ["browser", "Browser", 130],
@@ -52,7 +53,6 @@ const GROUP_HINTS = [
   ["voicewake", "Voice Wake", 230],
 ] as const;
 
-// docsUrl targets task-oriented or beginner pages; configuration-reference anchors are banned.
 const SECTION_DOCS_URLS = {
   accessGroups: "https://docs.openclaw.ai/channels/access-groups",
   messages: "https://docs.openclaw.ai/concepts/messages",
@@ -96,6 +96,7 @@ const SECTION_DOCS_URLS = {
   database: "https://docs.openclaw.ai/reference/database-engines",
   storage: "https://docs.openclaw.ai/concepts/storage-locations",
   desktop: "https://docs.openclaw.ai/gateway/configuration",
+  repositoryBranchPrefix: "https://docs.openclaw.ai/gateway/config-runtime#repositorybranchprefix",
   worktreeRoot: "https://docs.openclaw.ai/concepts/managed-worktrees",
   worktreeAcceleration: "https://docs.openclaw.ai/concepts/managed-worktrees",
   worktreeMaxCount: "https://docs.openclaw.ai/concepts/managed-worktrees",
@@ -109,7 +110,7 @@ const FIELD_PLACEHOLDERS: Record<string, string> = {
   "plugins.entries.*.hooks.timeouts.*": "Automatic (plugin or hook default)",
   "gateway.cliAgents.enabled": "Default (enabled)",
   "nodeHost.autoUpdate.enabled": "Default (enabled)",
-  "tools.loopDetection.enabled": "Default (post-compaction protection only)",
+  "tools.loopDetection.enabled": "Default (on)",
   "gateway.publicOrigin": "https://gateway.example.com",
   "gateway.remote.url": "ws://host:18789",
   "gateway.remote.tlsFingerprint": "sha256:ab12cd34…",
@@ -123,7 +124,6 @@ const FIELD_PLACEHOLDERS: Record<string, string> = {
   "agents.entries.*.identity.avatar": "avatars/openclaw.png",
 };
 
-/** Build core config UI hints while leaving plugin-owned channel hints to plugin schemas. */
 export function buildBaseHints(): ConfigUiHints {
   const hints: ConfigUiHints = {};
   for (const [group, label, order] of GROUP_HINTS) {
@@ -148,6 +148,12 @@ export function buildBaseHints(): ConfigUiHints {
       }
     }
   }
+  for (const path of Object.keys(INHERITED_DEFAULT_PLACEHOLDERS)) {
+    if (hints[path]) {
+      hints[path] = { ...hints[path], inheritedDefault: true };
+    }
+  }
+
   for (const path of ["agents.defaults.models.*", "agents.entries.*.models.*"]) {
     const runtimePath = `${path}.agentRuntime`;
     const codeModePath = `${path}.codeMode`;
@@ -157,7 +163,6 @@ export function buildBaseHints(): ConfigUiHints {
   return applyConfigTierHints(hints);
 }
 
-/** Mark sensitive config paths in a hint map without overwriting explicit sensitivity metadata. */
 export function applySensitiveHints(
   hints: ConfigUiHints,
   allowedKeys?: ReadonlySet<string>,
@@ -176,7 +181,6 @@ export function applySensitiveHints(
   return next;
 }
 
-/** Add the sensitive-url tag to hint paths that carry URLs with credential risk. */
 export function applySensitiveUrlHints(
   hints: ConfigUiHints,
   allowedKeys?: ReadonlySet<string>,
@@ -198,10 +202,6 @@ export function applySensitiveUrlHints(
   return next;
 }
 
-/**
- * Traverses the Zod schema tree and returns a copy of `hints` with every
- * sensitive path marked and credential-bearing URL paths tagged.
- */
 export function mapSensitivePaths(
   schema: z.ZodType,
   path: string,

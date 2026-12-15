@@ -1,4 +1,3 @@
-// Native cancellation E2E covers child owner/generation fences and real ACP process interrupts.
 import fs from "node:fs/promises";
 import path from "node:path";
 import type { AcpRuntimeEvent } from "@openclaw/acp-core/runtime/types";
@@ -180,8 +179,7 @@ it("allows the owner and rejects foreign or replaced backing runs before termina
         .spyOn(subagentRegistry, "activateSubagentRegistry")
         .mockImplementation((resolver) => {
           activationEntered.resolve();
-          const settled = releaseActivation.promise.then(() => activate(resolver).settled);
-          return { initial: settled, pending: new Map(), settled };
+          return releaseActivation.promise.then(() => activate(resolver));
         });
       onTestFinished(() => {
         releaseActivation.resolve();
@@ -227,7 +225,7 @@ it("allows the owner and rejects foreign or replaced backing runs before termina
         }),
       );
       const acpxService = acpxServices.at(0);
-      if (!acpxService) {
+      if (!acpxService || acpxService.apiVersion === 2 || acpxService.apiVersion === 3) {
         throw new Error("ACPX plugin did not register its runtime service");
       }
       const scheduler = createTestPluginServiceScheduler();
@@ -470,7 +468,6 @@ it("allows the owner and rejects foreign or replaced backing runs before termina
           },
         });
         const queuedCancelPromise = cancelAcp(queuedAcpChild, queuedAcpRunId, queuedTargetContext);
-        // Cancellation joins the native interrupt and target turn; the fixture traces before replying.
         await withinTest(queuedCancelPromise, signal);
         const interruptsAfterTargetCancel = await traceEntries("turn/interrupt");
         const targetInterrupts = interruptsAfterTargetCancel.slice(interruptsBeforeQueuedCancel);

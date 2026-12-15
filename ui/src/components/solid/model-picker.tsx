@@ -1,14 +1,18 @@
 import { createMemo, For, Show } from "solid-js";
+import { liveValue } from "../../lib/reactive/live-value.ts";
+import {
+  ModelProviderIcon,
+  useProviderDisplayLabel,
+} from "../../lib/reactive/provider-presentation.tsx";
 import { modelPickerOptions, type ModelPickerParams } from "../model-picker-options.ts";
-import { providerDisplayLabel } from "../provider-icon-data.ts";
 import { Picker, type PickerParams } from "../select-picker.ts";
-import { ProviderBrandIcon } from "./provider-icon.tsx";
 
 export type { ModelPickerOption, ModelPickerParams } from "../model-picker-options.ts";
 
 type ModelSelectOption = ReturnType<typeof modelPickerOptions>["options"][number];
 
 export function ModelPicker(props: ModelPickerParams & { windowed?: boolean }) {
+  const providerDisplayLabel = useProviderDisplayLabel();
   const options = createMemo(() => props.options);
   const selectedValue = createMemo(() => props.value);
   const customLabel = createMemo(() => props.custom?.label);
@@ -28,7 +32,7 @@ export function ModelPicker(props: ModelPickerParams & { windowed?: boolean }) {
     }
   };
   const providerIcon = (provider: string) => (
-    <ProviderBrandIcon provider={provider} class="model-picker__provider-icon" />
+    <ModelProviderIcon provider={provider} class="model-picker__provider-icon" />
   );
   const renderWindowSizer = (visible: readonly ModelSelectOption[]) => {
     const groups = new Map<
@@ -41,20 +45,15 @@ export function ModelPicker(props: ModelPickerParams & { windowed?: boolean }) {
       }
     >();
     for (const option of visible) {
-      // Every provider icon has the same 20px track. Equal detail text therefore
-      // lets one multiline label reproduce a group's widest intrinsic row.
       const key = `${Boolean(option.provider)}:${option.description ?? ""}`;
       let group = groups.get(key);
       if (!group) {
-        // Unusual catalogs with many distinct details keep their original sizing
-        // and rendering instead of growing a second large set of row owners.
         if (groups.size === 32) {
           return undefined;
         }
         group = { key, provider: option.provider, description: option.description, labels: [] };
         groups.set(key, group);
       }
-      // Labels normally collapse CSS whitespace; only our separators start lines.
       group.labels.push(option.label.replace(/[ \t\n\r\f]+/g, " ").replace(/^ | $/g, ""));
     }
     return (
@@ -91,6 +90,7 @@ export function ModelPicker(props: ModelPickerParams & { windowed?: boolean }) {
     title: props.title,
     placement: props.placement,
     searchable: true,
+    phoneSheet: false,
     windowed: props.windowed ? renderWindowSizer : undefined,
     searchPlaceholder: props.searchPlaceholder,
     groupBy: props.groupByProvider
@@ -114,8 +114,12 @@ export function ModelPicker(props: ModelPickerParams & { windowed?: boolean }) {
     onChangeTarget: (value) => {
       const input = props.custom ? customInput : undefined;
       if (input) {
-        input.hidden = value !== choices().customValue;
-        if (!input.hidden) {
+        const isCustom = value === choices().customValue;
+        if (isCustom && input.hidden) {
+          input.value = selectedValue();
+        }
+        input.hidden = !isCustom;
+        if (isCustom) {
           queueMicrotask(() => input.focus());
           return;
         }
@@ -128,14 +132,13 @@ export function ModelPicker(props: ModelPickerParams & { windowed?: boolean }) {
       <Picker params={pickerParams()} />
       {props.custom ? (
         <input
-          ref={(input) => (customInput = input)}
+          ref={[(input) => (customInput = input), liveValue(selectedValue)]}
           id={props.custom.id}
           class="settings-input model-picker__custom"
           aria-label={props.custom.label}
           aria-invalid={props.custom.invalid ? "true" : "false"}
           aria-describedby={props.custom.describedBy}
           placeholder={props.custom.placeholder ?? ""}
-          value={props.value}
           hidden={choices().selectedIndex >= 0}
           disabled={props.disabled}
           onInput={commitCustom}

@@ -71,7 +71,6 @@ function createRequiredWorkerSessionPreparation(
     options.dispatch as WorkerPlacementDispatchService,
     createGatewayWorkerDispatchAdmission(),
     undefined,
-    undefined,
     options,
   );
   return createRequiredPreparation({ getConfig: options.getConfig, dispatch });
@@ -94,8 +93,6 @@ afterEach(async () => {
   closeOpenClawStateDatabaseForTest();
 });
 
-// Real handler, config/session persistence and managed worktree lifecycle. Physical
-// worker preparation is the boundary fixture; this is not provider execution proof.
 test("a write-only ordinary create retains its owned workspace and unsent message when required preparation fails", async () => {
   const { storePath } = await createSessionStoreDir();
   const config = await getGatewayConfigModule();
@@ -294,8 +291,6 @@ test.each(["channel", "incognito", "shared"] as const)(
     let pending: ReturnType<typeof stagePlacementTurnClaimWorkerPublication> | undefined;
     let dispatchAssertion: (() => void) | undefined;
     const warn = vi.fn();
-    // Dispatch is the existing coordinator boundary: this fixture records its real
-    // durable admission and pauses provider work. No remote worker is simulated as live.
     const dispatch = vi.fn<
       Parameters<typeof createRequiredWorkerSessionPreparation>[0]["dispatch"]["dispatch"]
     >(async (request, onTransition, assertCurrent, signal, awaitRequestedHandoff) => {
@@ -387,7 +382,6 @@ test.each(["channel", "incognito", "shared"] as const)(
       });
       expect(dispatch).toHaveBeenCalledOnce();
       expect((await managedWorktrees.findLiveByOwner("session", key))?.id).toBe(worktree.id);
-      // Coordinator custody survives RPC completion, not a runtime selection change.
       expect(() => dispatchAssertion!()).not.toThrow();
       await patchSessionEntryCore({ ...identity, storePath }, () => ({ execNode: "other-node" }));
       expect(() => dispatchAssertion!()).toThrow("Session changed during worker admission");
@@ -398,7 +392,6 @@ test.each(["channel", "incognito", "shared"] as const)(
       }
       finish.resolve();
       if (dispatch.mock.results.length > 0) {
-        // Await the actual retained operation, so cleanup cannot close its source early.
         await dispatch.mock.results[0]?.value.catch(() => undefined);
         const failed = placements.get(identity.sessionId)!;
         expect(failed).toMatchObject({
@@ -511,9 +504,7 @@ test.each(["unchanged", "caller", "runtime"] as const)(
         }
         preparedWorktreePath = result.value.sessionRoot;
         expect(preparedWorktreePath).toEqual(expect.any(String));
-        // A separate connection cannot publish into either admitted source's host projection.
         if (change !== "unchanged") {
-          // Another thread (e.g. a WAL checkpoint owner) may briefly hold the write lock.
           const foreign = new (requireNodeSqlite().DatabaseSync)(storePath, { timeout: 5_000 });
           try {
             const sessionKey = change === "caller" ? caller.sessionKey : identity.sessionKey;
@@ -540,7 +531,6 @@ test.each(["unchanged", "caller", "runtime"] as const)(
               if (!row) {
                 throw new Error("Foreign entry mutation lost its existing row");
               }
-              // Validate the synthetic external writer's stored bytes; publish no host authority.
               validateCanonicalSessionRowEntry(row, parseSessionEntryJson(row, "list"), "read");
               foreign
                 .prepare("UPDATE session_nodes SET entry_valid = 1 WHERE session_key = ?")
@@ -581,7 +571,7 @@ test.each(["unchanged", "caller", "runtime"] as const)(
       } else {
         await expect(pending).rejects.toThrow(
           change === "runtime"
-            ? "SQLite session state changed while preparing session-entry.patch"
+            ? "Session state changed while preparing session-entry.patch"
             : "Session changed during worker admission",
         );
         expect(dispatch).not.toHaveBeenCalled();
@@ -744,8 +734,6 @@ test.each(["failed", "reclaimed"] as const)(
       nodeDeviceId: "original-node",
       profileSnapshot,
     };
-    // Allocation records the immutable profile before activation; later state updates
-    // deliberately cannot rewrite that snapshot to the currently configured device.
     writePlacementEnvironmentFixture(database, originalEnvironment);
     const active = await advancePlacementFixtureToActive(placements, database, identity);
     const owner = {

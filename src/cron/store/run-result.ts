@@ -11,7 +11,6 @@ import type { CronEvent, CronJob } from "../types.js";
 import type { CronRunHistoryWrite } from "./run-history.types.js";
 import type { CronRunFinalizationOutcome } from "./runtime-worker.types.js";
 
-/** The persisted terminal fact and the published event describe the same result. */
 export function cronRunResultEvent(
   job: CronJob,
   result: Omit<CronRunFinalizationOutcome, "errorReason">,
@@ -27,6 +26,9 @@ export function cronRunResultEvent(
     summary: quiet ? undefined : result.summary,
     result: quiet ? undefined : result.result,
     diagnostics: result.diagnostics,
+    ...(result.status === "error" && result.agentTerminal
+      ? { agentTerminal: result.agentTerminal }
+      : {}),
     delivered: result.deliveryState.delivered,
     deliveryStatus: result.deliveryState.status,
     deliveryError: result.deliveryState.error,
@@ -35,11 +37,11 @@ export function cronRunResultEvent(
     delivery: result.delivery,
     sessionId: result.sessionId,
     sessionKey: result.sessionKey,
-    runId: result.request?.runId,
+    runId: result.request?.runId ?? result.taskRunId,
     runAtMs: result.startedAt,
     durationMs: Math.max(0, result.endedAt - result.startedAt),
     nextRunAtMs: job.state.nextRunAtMs,
-    ...(result.triggerEval?.fired ? { triggerFired: true } : {}),
+    ...(result.triggerEval ? { triggerFired: result.triggerEval.fired } : {}),
     model: result.model,
     provider: result.provider,
     usage: result.usage,
@@ -79,6 +81,7 @@ export function cronRunResultHistory(
             storeKey,
             scriptResult: result,
             triggerEval: result.triggerEval,
+            scriptEvidence: result.scriptEvidence,
           }),
   };
 }

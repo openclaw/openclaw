@@ -9,7 +9,6 @@ export type OnboardingPluginInstallEntry = {
   label: string;
   install: PluginPackageInstall;
   trustedSourceLinkedOfficialInstall?: boolean;
-  /** Keep this official runtime package on the same release cohort as OpenClaw. */
   versionBoundToOpenClaw?: boolean;
 };
 
@@ -20,6 +19,8 @@ export type OnboardingPluginInstallOptions = {
   runtime: RuntimeEnv;
   workspaceDir?: string;
   promptInstall?: boolean;
+  promptLocalFallback?: boolean;
+  failureOutput?: "caller";
   autoConfirmSingleSource?: boolean;
   beforePersistentEffect?: () => void | Promise<void>;
   beforePersistentApply?: () => void;
@@ -32,6 +33,5 @@ export type OnboardingPluginInstallResult = {
   installed: boolean;
   pluginId: string;
   status: "installed" | "skipped" | "failed" | "timed_out";
-  /** Sanitized actionable detail for non-interactive callers. */
   error?: string;
 };

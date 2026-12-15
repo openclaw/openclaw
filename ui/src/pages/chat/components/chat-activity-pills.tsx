@@ -1,25 +1,28 @@
 import type { JSX } from "@solidjs/web";
-import { children, createMemo, For, onSettled, Show } from "solid-js";
+import { children, createMemo, For, merge, onSettled, Show } from "solid-js";
 import type {
   ControlUiSessionPullRequest,
   ControlUiSessionPullRequestSnapshot,
 } from "../../../../../src/gateway/control-ui-contract.js";
+import { fnv1aUtf16 } from "../../../../../src/shared/fnv1a.js";
 import { observeScrollState } from "../../../components/scroll-state-observer.ts";
 import { progressCardPresentation } from "../../../components/session-progress-card.ts";
 import { BrandIcon, Icon, type IconName } from "../../../components/solid/icon.tsx";
 import { registerChatGoalsEnglish } from "../../../i18n/locales/en-chat-goals.ts";
 import { registerChatSessionOptionalEnglish } from "../../../i18n/locales/en-chat-session-optional.ts";
 import { registerGitHubEnglish } from "../../../i18n/locales/en-github.ts";
-import { fnv1aUtf16 } from "../../../lib/fnv1a.ts";
+import { openExternalUrlSafe } from "../../../lib/open-external-url.ts";
+import { useOptionalApplication } from "../../../lib/reactive/context.ts";
 import { elementRef } from "../../../lib/reactive/element-ref.ts";
 import { registerEnglishCatalog, t } from "../../../lib/reactive/i18n.ts";
 import { listen } from "../../../lib/reactive/listener.ts";
 import { observeIntersection } from "../../../lib/reactive/observers.ts";
 import { createScrollStateRef } from "../../../lib/reactive/scroll-state.ts";
 import type { GitHubPublicationView } from "../../../lib/sessions/github-publication-owner.ts";
+import { projectProgressCardRuntime } from "../chat-progress-card-runtime.ts";
 import type { ChatActivityPillsProps } from "./chat-activity-pills-types.ts";
-import { hasVisibleChatActivityPills } from "./chat-activity-pills-visibility.ts";
-import { chatPullRequestId } from "./chat-pull-requests.ts";
+import { visibleChatActivityPills } from "./chat-activity-pills-visibility.ts";
+import { chatPullRequestId, publicationPullRequestTarget } from "./chat-pull-requests.ts";
 import "./chat-activity-pills.css";
 
 registerEnglishCatalog(registerChatSessionOptionalEnglish);
@@ -98,16 +101,8 @@ function ActivityGlyph(props: { name: Glyph }) {
 
 function goalView(input: NonNullable<ChatActivityPillsProps["goal"]>): PillView {
   const goal = input.value;
-  const recovery = input.recovery;
-  if (recovery?.goalId === goal.id && recovery.action === "resume" && !recovery.retired) {
-    return recovery.pending
-      ? { label: t("chat.goals.resuming"), icon: "spinner" }
-      : {
-          label: t("chat.activityPills.goal.resumeUnconfirmed"),
-          icon: "alertTriangle",
-          tone: "warn",
-          attention: true,
-        };
+  if (input.pending?.goalId === goal.id && input.pending.action === "resume") {
+    return { label: t("chat.goals.resuming"), icon: "spinner" };
   }
   switch (goal.status) {
     case "active":
@@ -139,54 +134,85 @@ function goalView(input: NonNullable<ChatActivityPillsProps["goal"]>): PillView 
 }
 
 function progressView(input: NonNullable<ChatActivityPillsProps["progress"]>): PillView {
+  const { pane, card } = input;
+  const session = pane.selectedSession;
+  const runtime = projectProgressCardRuntime(session, pane, card.updatedAt, pane.connected);
   const view = progressCardPresentation(
-    input.card,
-    input.sessionStatus,
-    input.startedAt,
-    input.endedAt,
+    card,
+    session?.status,
+    session?.startedAt,
+    session?.endedAt,
     input.hasActiveRun,
+    runtime,
   );
-  let badge: Badge;
+  let status: Badge;
   if (input.refresh === "pending") {
-    badge = { icon: "spinner", tone: "normal", label: t("chat.activityPills.progress.updating") };
+    status = { icon: "spinner", tone: "normal", label: t("chat.activityPills.progress.updating") };
   } else if (input.refresh === "failed" || input.refresh === "timeout") {
-    badge = {
+    status = {
       icon: "alertTriangle",
       tone: "warn",
       label: t("chat.activityPills.progress.updateUnavailable"),
     };
+  } else if (runtime.connected === false || runtime.known === false) {
+    status = {
+      icon: "alertTriangle",
+      tone: "warn",
+      label: t(
+        runtime.connected === false
+          ? "sessionProgressCard.runtime.offline"
+          : "sessionProgressCard.runtime.unknown",
+      ),
+    };
+  } else if (runtime.children?.failed) {
+    status = {
+      icon: "x",
+      tone: "danger",
+      label: t("sessionProgressCard.runtime.failed", {
+        count: String(runtime.children.failed),
+      }),
+    };
   } else if (!view.counts) {
     return { label: t("sessionProgressCard.composerTitle"), icon: "listChecks" };
   } else if (view.hasCurrentRunActivity) {
-    badge = { icon: "spinner", tone: "normal", label: t("common.running") };
+    status = { icon: "spinner", tone: "normal", label: t("common.running") };
   } else if (view.complete) {
-    badge = { icon: "check", tone: "ok", label: t("common.completed") };
+    status = { icon: "check", tone: "ok", label: t("common.completed") };
   } else if (view.effectiveSessionStatus === "timeout") {
-    badge = {
+    status = {
       icon: "alertTriangle",
       tone: "warn",
       label: t("chat.activityPills.progress.timedOut"),
     };
   } else if (view.terminalOutcome === "failed") {
-    badge = { icon: "x", tone: "danger", label: t("chat.activityPills.progress.failed") };
+    status = { icon: "x", tone: "danger", label: t("chat.activityPills.progress.failed") };
   } else if (view.terminalOutcome === "stopped") {
-    badge = { icon: "filledStop", tone: "danger", label: t("chat.activityPills.progress.stopped") };
+    status = {
+      icon: "filledStop",
+      tone: "danger",
+      label: t("chat.activityPills.progress.stopped"),
+    };
   } else if (view.presentedCurrentStatus === "paused") {
-    badge = { icon: "pause", tone: "warn", label: t("chat.activityPills.paused") };
+    status = { icon: "pause", tone: "warn", label: t("chat.activityPills.paused") };
   } else {
-    badge = { icon: "clock", tone: "warn", label: t("chat.activityPills.pending") };
+    status = { icon: "clock", tone: "warn", label: t("chat.activityPills.pending") };
   }
   if (!view.counts) {
     return {
       label: t("sessionProgressCard.composerTitle"),
-      icon: "listChecks",
-      badge,
+      icon: status.icon,
+      tone: status.tone,
+      description: t("chat.activityPills.withBadge", {
+        label: t("sessionProgressCard.composerTitle"),
+        badge: status.label,
+      }),
       attention: input.refresh === "failed" || input.refresh === "timeout",
     };
   }
   return {
     label: view.stepLabel,
-    icon: "listChecks",
+    icon: status.icon,
+    tone: status.tone,
     count: t("chat.activityPills.progress.count", {
       completed: String(view.counts.completed),
       total: String(view.counts.total),
@@ -195,9 +221,8 @@ function progressView(input: NonNullable<ChatActivityPillsProps["progress"]>): P
       step: view.stepLabel,
       completed: String(view.counts.completed),
       total: String(view.counts.total),
-      status: badge.label,
+      status: status.label,
     }),
-    badge,
     attention:
       input.refresh === "failed" ||
       input.refresh === "timeout" ||
@@ -282,7 +307,6 @@ function publicationView(view: GitHubPublicationView): PillView {
       attention: true,
     };
   }
-  // A failed verification must stay visible over the retained request/result.
   if (view.error || (view.locked && !view.result)) {
     return {
       label: t("chat.activityPills.publication.unconfirmed"),
@@ -296,8 +320,11 @@ function publicationView(view: GitHubPublicationView): PillView {
     };
   }
   if (view.result?.status === "published") {
+    const target = publicationPullRequestTarget(view);
     return {
-      label: t("chat.activityPills.publication.published"),
+      label: target
+        ? t("chat.activityPills.pullRequest.number", { number: String(target.number) })
+        : t("chat.activityPills.publication.published"),
       icon: "gitPullRequest",
       badge: {
         icon: "check",
@@ -355,6 +382,7 @@ function ActivityPill(props: {
   leading?: JSX.Element;
   trailing?: JSX.Element;
   flow?: boolean;
+  navigates?: boolean;
 }) {
   const leading = children(() => props.leading);
   let button!: HTMLButtonElement;
@@ -391,7 +419,7 @@ function ActivityPill(props: {
       data-tone={props.view.tone ?? "normal"}
       data-counted={props.view.count ? "true" : "false"}
       type="button"
-      aria-haspopup="dialog"
+      aria-haspopup={props.navigates ? undefined : "dialog"}
       aria-label={accessibleLabel()}
       title={accessibleLabel()}
       onClick={(event) => props.onOpen(event.currentTarget)}
@@ -420,16 +448,8 @@ function ActivityPill(props: {
       >
         {leading()}
       </Show>
-      <span
-        ref={labelRef}
-        class={["activity-pill__label", { "activity-pill__label--shine": props.view.shine }]}
-      >
+      <span ref={labelRef} class={["activity-pill__label", { "text-shimmer": props.view.shine }]}>
         {props.view.label}
-        <Show when={props.view.shine}>
-          <span class="activity-pill__shimmer" aria-hidden="true">
-            {props.view.label}
-          </span>
-        </Show>
       </span>
       <Show when={props.view.count}>
         {(count) => <span class="activity-pill__count">{count()}</span>}
@@ -439,7 +459,6 @@ function ActivityPill(props: {
   );
 }
 
-// Identity determines artwork colors, not current position or execution status.
 const avatarPalette = [
   ["#34383b", "#bdc3c7"],
   ["#34414b", "#afc4d4"],
@@ -456,8 +475,43 @@ function avatarColors(key: string) {
   return avatarPalette[hash % avatarPalette.length]!;
 }
 
-/** Controlled mobile leaf. No navigation, queries, mutations, timers or persisted state. */
-export function ChatActivityPills(props: ChatActivityPillsProps) {
+export function ChatActivityPills(input: ChatActivityPillsProps) {
+  const dock = useOptionalApplication()?.assistantDock;
+  const open = (action: (source: HTMLButtonElement) => void, source: HTMLButtonElement) =>
+    input.navigate ? dock?.openHomePage() : action(source);
+  const pullRequests = createMemo(() =>
+    input.navigate && input.pullRequests
+      ? {
+          ...input.pullRequests,
+          items: input.pullRequests.items.filter(
+            (pr) => pr.state === "open" || pr.state === "draft",
+          ),
+        }
+      : input.pullRequests,
+  );
+  const props = merge(input, {
+    get goal() {
+      return input.navigate && input.goal?.value.status === "complete" ? undefined : input.goal;
+    },
+    get progress() {
+      const steps = input.progress?.card.steps;
+      return input.navigate && steps?.length && steps.every((step) => step.status === "completed")
+        ? undefined
+        : input.progress;
+    },
+    get pullRequests() {
+      return pullRequests();
+    },
+    get publication() {
+      const view = input.publication?.view;
+      return input.navigate &&
+        !view?.activity &&
+        !view?.error &&
+        view?.result?.status === "published"
+        ? undefined
+        : input.publication;
+    },
+  });
   let strip!: HTMLDivElement;
   let row!: HTMLDivElement;
   const buttons = new Set<HTMLButtonElement>();
@@ -541,7 +595,6 @@ export function ChatActivityPills(props: ChatActivityPillsProps) {
       return;
     }
     target.focus({ preventScroll: true });
-    // Reveal only this strip; opening a pill must not move the transcript underneath it.
     const bounds = strip.getBoundingClientRect();
     const item = target.getBoundingClientRect();
     if (item.left < bounds.left + 20) {
@@ -556,8 +609,9 @@ export function ChatActivityPills(props: ChatActivityPillsProps) {
         strip = element;
       }}
       class="chat-activity-pills"
-      hidden={!hasVisibleChatActivityPills(props)}
+      hidden={!visibleChatActivityPills(props)}
       data-presented={props.presented ? "true" : "false"}
+      data-navigates={props.navigate ? "true" : undefined}
       role="group"
       aria-label={t("chat.activityPills.label")}
       onKeyDown={navigate}
@@ -571,13 +625,14 @@ export function ChatActivityPills(props: ChatActivityPillsProps) {
         <Show when={!props.approvalPending && working().length > 0}>
           <ActivityPill
             registerButton={registerButton}
+            navigates={props.navigate}
             family="subagents"
             view={{
               label: t("chat.activityPills.working", { count: String(working().length) }),
               icon: "bot",
               shine: true,
             }}
-            onOpen={(source) => props.subagents!.onOpen(source)}
+            onOpen={(source) => open(props.subagents!.onOpen, source)}
             flow={working().length >= 10}
             leading={
               <span class="activity-pill__avatars" aria-hidden="true">
@@ -603,6 +658,7 @@ export function ChatActivityPills(props: ChatActivityPillsProps) {
         <Show when={hasGoal()}>
           <ActivityPill
             registerButton={registerButton}
+            navigates={props.navigate}
             family="goal"
             view={{
               ...goalView(props.goal!),
@@ -611,15 +667,16 @@ export function ChatActivityPills(props: ChatActivityPillsProps) {
                 objective: props.goal!.value.objective,
               }),
             }}
-            onOpen={(source) => props.goal!.onOpen(source)}
+            onOpen={(source) => open(props.goal!.onOpen, source)}
           />
         </Show>
         <Show when={!props.approvalPending && props.progress}>
           <ActivityPill
             registerButton={registerButton}
+            navigates={props.navigate}
             family="progress"
             view={progressView(props.progress!)}
-            onOpen={(source) => props.progress!.onOpen(source)}
+            onOpen={(source) => open(props.progress!.onOpen, source)}
           />
         </Show>
         <Show when={!props.approvalPending}>
@@ -627,9 +684,14 @@ export function ChatActivityPills(props: ChatActivityPillsProps) {
             {(pr) => (
               <ActivityPill
                 registerButton={registerButton}
+                navigates={props.navigate}
                 family="pull-request"
                 view={pullRequestView(pr(), props.pullRequests!.status)}
-                onOpen={(source) => props.pullRequests!.onOpen(pr(), source)}
+                onOpen={(source) =>
+                  props.navigate
+                    ? openExternalUrlSafe(pr().url)
+                    : props.pullRequests!.onOpen(pr(), source)
+                }
                 trailing={
                   <Show
                     when={props.pullRequests!.status !== "ready"}
@@ -657,9 +719,10 @@ export function ChatActivityPills(props: ChatActivityPillsProps) {
           <Show when={props.publication}>
             <ActivityPill
               registerButton={registerButton}
+              navigates={props.navigate}
               family="publication"
               view={publicationView(props.publication!.view)}
-              onOpen={(source) => props.publication!.onOpen(source)}
+              onOpen={(source) => open(props.publication!.onOpen, source)}
             />
           </Show>
         </Show>

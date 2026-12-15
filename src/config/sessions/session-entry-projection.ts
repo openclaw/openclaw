@@ -1,4 +1,5 @@
 import { clearAllCliSessions } from "./cli-session-binding.js";
+import type { SessionEntryWithForkRequesterInput } from "./session-entry-lineage.js";
 import { resolveSessionCreatorActor } from "./session-entry-provenance.js";
 import type { AgentPatchedSessionModelFallback } from "./session-model-fallback.js";
 import {
@@ -14,21 +15,31 @@ type RetiredSessionMetadata = {
 };
 
 export const SESSION_ENTRY_PRIVATE_CLEAR_PATCH = {
+  pendingFirstRunWelcome: undefined,
+  forkRequesterUserEntryId: undefined,
+  titleFallbackReady: undefined,
+  localWorkspaceHandoff: undefined,
   activeWriterRunId: undefined,
   lastRunId: undefined,
   lifecycleRunId: undefined,
+  lifecycleRestartScope: undefined,
+  resumeAfterRestart: undefined,
+  pendingShellCalls: undefined,
   mainRestartRecovery: undefined,
-  pendingExecNotifications: undefined,
-  restartRecoveryOperatorSource: undefined,
-  restartRecoveryRequesterSource: undefined,
   pendingProjectGitUrl: undefined,
   pendingWorktree: undefined,
   priorWorkspace: undefined,
+  scheduledMemoryParent: undefined,
+  skillLibraryAuthoringPresentation: undefined,
   sessionDiffBaselineCapture: undefined,
   transcriptByteCompactionLatch: undefined,
-} satisfies Partial<InternalSessionEntry>;
+} satisfies Partial<SessionEntryWithForkRequesterInput>;
 
 const PRIVATE_SESSION_ENTRY_KEYS = [
+  "pendingFirstRunWelcome",
+  "forkRequesterUserEntryId",
+  "titleFallbackReady",
+  "localWorkspaceHandoff",
   "inheritedGitContributorProfileIds",
   "profileInvolvement",
   "cliHistoryBoundary",
@@ -36,16 +47,19 @@ const PRIVATE_SESSION_ENTRY_KEYS = [
   "activeWriterRunId",
   "lastRunId",
   "lifecycleRunId",
+  "lifecycleRestartScope",
+  "resumeAfterRestart",
+  "pendingShellCalls",
+  "operatorSources",
   "mainRestartRecovery",
-  "pendingExecNotifications",
-  "restartRecoveryOperatorSource",
-  "restartRecoveryRequesterSource",
   "pendingProjectGitUrl",
   "pendingWorktree",
   "priorWorkspace",
+  "scheduledMemoryParent",
+  "skillLibraryAuthoringPresentation",
   "sessionDiffBaselineCapture",
   "transcriptByteCompactionLatch",
-] as const satisfies readonly (keyof InternalSessionEntry)[];
+] as const satisfies readonly (keyof SessionEntryWithForkRequesterInput)[];
 
 function stripPrivateSessionEntryFields(
   entry: InternalSessionEntry,
@@ -56,15 +70,28 @@ function stripPrivateSessionEntryFields(
   identity: "public" | "execution",
 ): Partial<SessionEntry>;
 function stripPrivateSessionEntryFields(
-  entry: Partial<InternalSessionEntry> & RetiredSessionMetadata,
+  entry: Partial<SessionEntryWithForkRequesterInput> & RetiredSessionMetadata,
   identity: "public" | "execution",
 ): Partial<SessionEntry> {
   const projected = { ...entry };
   for (const key of PRIVATE_SESSION_ENTRY_KEYS) {
     delete projected[key];
   }
-  if (identity === "public" && projected.createdActor) {
-    projected.createdActor = resolveSessionCreatorActor(projected.createdActor);
+  for (const key of Object.keys(projected)) {
+    if (
+      key === "pendingExecNotifications" ||
+      key === "subagentRecovery" ||
+      key.startsWith("restartRecovery")
+    ) {
+      Reflect.deleteProperty(projected, key);
+    }
+  }
+  if (identity === "public") {
+    delete projected.delegatedOperatorSource;
+    delete projected.inheritedTelegramPostingRestrictions;
+    if (projected.createdActor) {
+      projected.createdActor = resolveSessionCreatorActor(projected.createdActor);
+    }
   }
   delete projected.thinkingLevelSelection;
   delete projected.compactionCheckpoints;
@@ -77,7 +104,6 @@ function stripPrivateSessionEntryFields(
   return projected;
 }
 
-/** Internal execution retains the immutable sandbox actor, not its display projection. */
 export function projectExecutionSessionEntry(entry: InternalSessionEntry): SessionEntry {
   return stripPrivateSessionEntryFields(entry, "execution");
 }
@@ -92,7 +118,6 @@ export function projectPublicSessionEntryPatch(
   return stripPrivateSessionEntryFields(patch, "public");
 }
 
-// A completed context rewrite invalidates the previous run snapshot, not the transcript ledger.
 export const COMPACTION_RUN_USAGE_CLEAR_PATCH = {
   usageReport: undefined,
   inputTokens: undefined,
@@ -100,17 +125,16 @@ export const COMPACTION_RUN_USAGE_CLEAR_PATCH = {
   cacheRead: undefined,
   cacheWrite: undefined,
   estimatedCostUsd: undefined,
+  promptCacheExpiresAt: undefined,
 } satisfies Partial<InternalSessionEntry>;
 
 export function projectCompactionAccountingPatch(
   current: InternalSessionEntry,
   params: {
     amount?: number;
-    compactionKind?: "context-engine" | "native-harness" | "server-endpoint";
+    compactionKind?: "context-engine" | "native-harness";
     now?: number;
-    /** Null invalidates an earlier estimate without incrementing the boundary count. */
     tokensAfter?: number | null;
-    /** Omission preserves host suppression; null clears it across the worker boundary. */
     transcriptByteCompactionLatch?: InternalSessionEntry["transcriptByteCompactionLatch"] | null;
   },
 ): Partial<InternalSessionEntry> {

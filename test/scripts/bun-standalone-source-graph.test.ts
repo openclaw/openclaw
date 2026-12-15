@@ -1,6 +1,5 @@
 import fs from "node:fs";
 import { createRequire } from "node:module";
-import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
@@ -9,17 +8,12 @@ import { createStandaloneSourceGraph } from "../../scripts/lib/bun-standalone-so
 import { prepareStandaloneWorkers } from "../../scripts/lib/bun-standalone-workers.mjs";
 import { collectNativeTypeScriptDiagnostics } from "../../scripts/lib/native-typescript-diagnostics.mts";
 import { createNativeTypeScriptProject } from "../../scripts/lib/native-typescript.mts";
+import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
 
-const roots: string[] = [];
-afterEach(() => {
-  for (const root of roots.splice(0)) {
-    fs.rmSync(root, { recursive: true, force: true });
-  }
-});
+const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 
 function fixture() {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), "openclaw-source-graph-"));
-  roots.push(root);
+  const root = tempDirs.make("openclaw-source-graph-");
   const sourceRoot = path.join(root, "source");
   const outputRoot = path.join(root, "output");
   const runtimeRoot = path.join(outputRoot, "runtime");
@@ -81,6 +75,27 @@ describe("standalone original-source graph", () => {
     expect(capture("src/helper.ts?other")).not.toEqual(capture("src/helper.ts?optional-native"));
     expect(capture("/external/shared/helper.ts")).toEqual(capture("/external/shared/helper.ts"));
     expect(capture("/external/other/helper.ts")).not.toEqual(capture("/external/shared/helper.ts"));
+  });
+
+  it("leaves imports only native compilation can see to the runtime loader", () => {
+    const fixtureRoot = fixture();
+    const { sourceRoot, write } = fixtureRoot;
+    write(sourceRoot, "src/index.ts", "export {};\n");
+    const sourceEntries = createStandaloneSourceEntries({
+      sourceRoot,
+      configs: [{ entry: { entry: "src/index.ts" } }],
+    });
+    const graph = createStandaloneSourceGraph({ ...fixtureRoot, sourceEntries, embeddedPaths: {} });
+    const importer = requireFilename(graph.addEntry("dist/entry.mjs"));
+    const edge = (specifier: string, kind = "dynamic-import") => ({
+      importer,
+      path: specifier,
+      kind,
+    });
+    expect(graph.isRuntimeImport(edge("./lazy.js"), { native: false })).toBe(false);
+    expect(graph.isRuntimeImport(edge("./lazy.js"), { native: true })).toBe(false);
+    expect(graph.isRuntimeImport(edge("vite"), { native: true })).toBe(true);
+    expect(graph.isRuntimeImport(edge("vite", "import-statement"), { native: true })).toBe(false);
   });
 
   it("shares the application package across synthetic contexts and preserves real child packages", () => {
@@ -241,6 +256,8 @@ describe("standalone original-source graph", () => {
     const ambientDeclaration = "interface AmbientContract { value: number }\n";
     write(sourceRoot, "extensions/tsconfig.json", extensionConfig);
     write(sourceRoot, "test/types/ambient.d.ts", ambientDeclaration);
+    const nativeDeclaration = "export interface Endpoint { id: string }\n";
+    write(sourceRoot, "crates/native/index.d.ts", nativeDeclaration);
     const gatewayConfig = '{"extends":"../../config/tsconfig/source.json"}\n';
     const inheritedConfig =
       '{"extends":"../../tsconfig.json","compilerOptions":{"useDefineForClassFields":false}}\n';
@@ -281,6 +298,9 @@ describe("standalone original-source graph", () => {
       JSON.parse(fs.readFileSync(stagedExtensionConfig, "utf8")).files[0],
     );
     expect(fs.readFileSync(ambientPath, "utf8")).toBe(ambientDeclaration);
+    expect(fs.readFileSync(path.join(stagedRoot, "crates/native/index.d.ts"), "utf8")).toBe(
+      nativeDeclaration,
+    );
     const sdkRoot = path.join(stagedRoot, "packages/plugin-sdk/dist");
     expect(fs.readFileSync(path.join(sdkRoot, "src/plugin-sdk/index.d.ts"), "utf8")).toBe(
       declaration,
@@ -669,7 +689,6 @@ describe("standalone original-source graph", () => {
       expect(versionOf(staged, "root-only")).toBe("root");
       expect(versionOf(staged, "@fixture/root-only")).toBe("root-scoped");
     }
-    // Four packages should retain their small local tables, not copy 27 hoisted names each.
     expect(countLinks(contextRoot) - before).toBeLessThanOrEqual(20);
 
     const physical = writePackage(path.join(sourceRoot, "node_modules"), "physical", "physical");

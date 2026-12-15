@@ -1,12 +1,3 @@
-/**
- * Measures real cron/config owners against 10,000 jobs and 40 agent/channel inputs.
- * node --import ./scripts/tsx.mjs scripts/perf/core-object-copy-measure.ts \
- *   --workload cron --iterations 5000 --mode timing --owner-dir .local/base
- * Repeat for config/migration; omit --owner-dir for candidate source. The base
- * directory holds row-codec.ts, run-config.ts and channel-compat-normalization.ts.
- * Run five alternating AB/BA pairs, timing separately from sampled allocation.
- * No Gateway or production data is used; these are owner costs, not RPC latency.
- */
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
@@ -18,6 +9,7 @@ import path from "node:path";
 import { parseArgs } from "node:util";
 import type { OpenClawConfig } from "../../src/config/types.openclaw.js";
 import type { CronStoredJob } from "../../src/cron/types.js";
+import { startCollectedHeapSampling } from "../lib/heap-sampling.ts";
 
 const { values } = parseArgs({
   options: {
@@ -128,12 +120,7 @@ function run(count: number) {
 run(500);
 const inspector = new Session();
 if (values.mode === "allocation") {
-  inspector.connect();
-  await inspector.post("HeapProfiler.startSampling", {
-    samplingInterval: 4096,
-    includeObjectsCollectedByMajorGC: true,
-    includeObjectsCollectedByMinorGC: true,
-  });
+  await startCollectedHeapSampling(inspector, 4096);
 }
 const cpu = process.threadCpuUsage();
 const started = performance.now();

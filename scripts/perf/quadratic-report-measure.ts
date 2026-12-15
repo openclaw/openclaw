@@ -1,12 +1,3 @@
-/**
- * Whole-owner report benchmark; synthetic state, no provider calls or Gateway.
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/quadratic-report-measure.ts \
- *   --case prompt --mode timing --iterations 2000
- * Use --case plugins for 40 decision providers; prompt uses 400 tools from 40 plugins.
- * Repeat alternating revisions, then use --mode allocation for a separate sampled pass.
- * --owner /absolute/path/to/owner.ts selects an alternate owner module (same export contract).
- * Allocation sampling includes collected objects. Sampled CPU/GC are context only.
- */
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { mkdir, mkdtemp, rm } from "node:fs/promises";
@@ -14,7 +5,7 @@ import type { HeapProfiler } from "node:inspector";
 import { Session } from "node:inspector/promises";
 import { loadavg } from "node:os";
 import path from "node:path";
-import { PerformanceObserver, type PerformanceEntry } from "node:perf_hooks";
+import { PerformanceObserver } from "node:perf_hooks";
 import { setImmediate as nextTurn } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
@@ -22,6 +13,8 @@ import type { buildSystemPromptReport } from "../../src/agents/system-prompt-rep
 import type { ToolSearchCatalogEntry } from "../../src/agents/tool-search-types.js";
 import type { AnyAgentTool } from "../../src/agents/tools/common.js";
 import type { buildAllPluginInspectReports } from "../../src/plugins/status.js";
+import { startCollectedHeapSampling } from "../lib/heap-sampling.ts";
+import { recordGcCollections } from "../lib/perf-gc-collections.ts";
 
 const { values } = parseArgs({
   options: {
@@ -121,26 +114,14 @@ try {
   await nextTurn();
   const inspector = new Session();
   if (values.mode === "allocation") {
-    inspector.connect();
-    await inspector.post("HeapProfiler.startSampling", {
-      samplingInterval: 16384,
-      includeObjectsCollectedByMajorGC: true,
-      includeObjectsCollectedByMinorGC: true,
-    });
+    await startCollectedHeapSampling(inspector, 16384);
   }
   const collections: { kind: number; ms: number }[] = [];
   let start = Infinity;
   let end = Infinity;
-  const observer = new PerformanceObserver((list) => {
-    for (const entry of list.getEntries()) {
-      if (entry.startTime >= start && entry.startTime < end) {
-        collections.push({
-          kind: (entry as PerformanceEntry & { detail: { kind: number } }).detail.kind,
-          ms: entry.duration,
-        });
-      }
-    }
-  });
+  const observer = new PerformanceObserver((list) =>
+    recordGcCollections(list.getEntries(), collections, start, end),
+  );
   observer.observe({ entryTypes: ["gc"] });
   const hostLoadBefore = loadavg();
   const memoryBefore = process.memoryUsage();
@@ -192,7 +173,6 @@ try {
       memoryAfter,
       hostLoadBefore,
       hostLoadAfter,
-      // Host generation IDs and the isolated workspace path vary between processes.
       outputDigest: createHash("sha256")
         .update(
           JSON.stringify(output, (key, value: unknown) =>

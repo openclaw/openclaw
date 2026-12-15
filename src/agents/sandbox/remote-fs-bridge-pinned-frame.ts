@@ -1,12 +1,3 @@
-/**
- * Pinned mutation frame helpers for the remote shell-backed sandbox bridge.
- *
- * An already-authorized pinned destination is converted into the canonical
- * frame the mutation helper walks. Only the infrastructure-owned mount root
- * alias is re-read; sandbox-writable path components are never followed
- * again, so a post-authorization swap fails the containment check instead of
- * redirecting the mutation.
- */
 import path from "node:path";
 import type {
   SandboxBackendCommandParams,
@@ -17,12 +8,6 @@ import { relativePathEscapesContainerRoot } from "./path-utils.js";
 import type { RemoteCanonicalPath } from "./remote-fs-bridge-canonical-path.js";
 import { normalizeContainerPath } from "./remote-fs-bridge-paths.js";
 
-/**
- * Builds the canonical frame for an already-authorized pinned destination.
- * File-backed operations pin the canonical parent (the filename is stripped
- * and re-attached by the caller); directory operations pin the directory
- * itself, which an existing alias may have renamed.
- */
 export async function resolveRemotePinnedCanonicalFrame(params: {
   pinnedPath: string;
   directory: boolean;
@@ -56,12 +41,6 @@ export async function resolveRemotePinnedCanonicalFrame(params: {
   };
 }
 
-/**
- * Validates a pre-authorized pinned destination against the requested entry.
- * File-backed pins must preserve the requested basename so the mutation lands
- * on the authorized entry; directory pins authorize the full directory, which
- * an existing alias may rename.
- */
 export function authorizedRemotePinnedPath(
   pinnedPath: string | undefined,
   containerPath: string,

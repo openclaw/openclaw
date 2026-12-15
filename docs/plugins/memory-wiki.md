@@ -12,6 +12,9 @@ title: "Memory wiki"
 navigable wiki: pages built from saved data, structured claims with evidence,
 provenance, dashboards, and machine-readable digests.
 
+In native mode, generated link labels display page titles literally, including
+Markdown markers, HTML-like text, and entity names such as `&amp;`.
+
 It does not replace the active memory plugin. Recall, promotion, indexing, and
 dreaming stay owned by the configured memory plugin (`memory-core`, Honcho,
 and others). `memory-wiki` sits beside it and compiles
@@ -50,6 +53,10 @@ then confirm the active memory plugin supports public artifacts.
 - `isolated` (default): own vault, own sources, no dependency on the active memory plugin. Use this for a self-contained curated knowledge store.
 - `bridge`: reads public memory artifacts and event logs from the active memory plugin through public plugin SDK interfaces. Use this to compile the memory plugin's exported artifacts without reaching into private plugin internals.
 - `unsafe-local`: explicit same-machine escape hatch for local private paths. Intentionally experimental and non-portable; use only when you understand the trust boundary and specifically need local filesystem access bridge mode cannot provide.
+
+Bridge imports read regular files within each provider's workspace and skip
+symlinked source paths. Use `unsafe-local` for explicit local paths outside that
+boundary.
 
 Bridge and unsafe-local source files must contain valid UTF-8. If a changed
 source contains malformed bytes, its import fails without replacing its existing
@@ -248,6 +255,9 @@ When automatic compilation is enabled, source synchronization for status and
 wiki tools checks for a valid externally published cache before rebuilding a
 missing in-process snapshot. An unchanged vault reuses that publication;
 changed imports, missing indexes, or an invalid cache still require compilation.
+Explicit compilation retains a valid cached publication when both the source
+identity and compiled output are unchanged. Changed sources or output, missing
+rows, and corrupt rows still produce a replacement publication.
 ChatGPT import rollback records post-import edits before compile and keeps
 their recovery paths in plugin state, so an interrupted rollback can reconcile
 the recovery directory and report the same preserved pages on retry. Target
@@ -280,6 +290,22 @@ When `render.createDashboards` is enabled, compile maintains dashboards under
 | `reports/relationship-graph.md`     | structured relationship edges                      |
 | `reports/provenance-coverage.md`    | evidence class coverage                            |
 | `reports/privacy-review.md`         | non-public privacy tiers needing review before use |
+
+To rebuild a missing dashboard, run `openclaw wiki compile` with
+`render.createDashboards` enabled. This recreates generated content, not notes
+or metadata from the deleted file.
+
+On these reports, compile sets `pageType`, `id`, and `title`. It keeps a nonblank
+string `status` or uses `active`, and sets `updatedAt` when it rewrites the file.
+In ordinary YAML frontmatter with string keys at the top level, compile keeps
+the fields you add, their order, comments, and numeric spellings such as `007`
+and `1.10`. Compile can still normalize spacing and rewrite a report whose
+generated content hasn't changed.
+
+If a valid mapping contains an anchor, an alias, an explicit YAML tag, or a
+non-string top-level key, compile writes the block from its parsed values
+instead. Comments and numeric spellings can be lost, and large numeric IDs can
+be rounded. Quote IDs that must keep every digit.
 
 ## Search and retrieval
 
@@ -342,6 +368,12 @@ plugin supports corpus selection.
 
 ## Browsing the wiki in the Control UI
 
+With Knowledge selected as the memory engine, open **Memory → Dreams → Memory wiki**.
+Select **Browse Knowledge** or enter a keyword in **Search Knowledge records**.
+Both actions open the [Knowledge reader](/plugins/knowledge/control-ui) for
+the selected agent under your existing access. You do not need to import the
+records, compile the wiki, or change `search.corpus`.
+
 The [Control UI](/web/control-ui) can browse the compiled wiki directly: open
 the Memory page, then **Dreams → Diary → Memory Wiki**. The tab clusters
 synthesis, entity, and concept pages — plus source and report pages that
@@ -377,6 +409,12 @@ supplements.
 
 ## Configuration
 
+If your config still contains `ingest.maxConcurrentJobs`, `ingest.allowUrlIngest`,
+`render.preserveHumanBlocks`, or `obsidian.openAfterWrites`, run `openclaw doctor --fix`.
+Doctor backs up the config and removes those settings. Ingest still reads local
+files, writes to the same vault still wait for each other, regeneration keeps
+handwritten notes, and writing a page does not open Obsidian.
+
 Put config under `plugins.entries.memory-wiki.config`:
 
 ```json5
@@ -396,7 +434,6 @@ Put config under `plugins.entries.memory-wiki.config`:
             enabled: true,
             useOfficialCli: true,
             vaultName: "OpenClaw Wiki",
-            openAfterWrites: false,
           },
           bridge: {
             enabled: false,
@@ -412,8 +449,6 @@ Put config under `plugins.entries.memory-wiki.config`:
           },
           ingest: {
             autoCompile: true,
-            maxConcurrentJobs: 1,
-            allowUrlIngest: true,
           },
           search: {
             backend: "shared",
@@ -423,7 +458,6 @@ Put config under `plugins.entries.memory-wiki.config`:
             includeCompiledDigestPrompt: false,
           },
           render: {
-            preserveHumanBlocks: true,
             createBacklinks: true,
             createDashboards: true,
           },
@@ -443,6 +477,7 @@ Key toggles:
 | `vault.path`                               | global default `<state-dir>/wiki/main`         | exact vault globally; agent-scope parent defaults to `<state-dir>/wiki`                    |
 | `vault.renderMode`                         | `native` (default), `obsidian`                 | `obsidian` writes Obsidian-friendly pages instead of native output                         |
 | `bridge.readMemoryArtifacts`               | default `true`                                 | import active memory plugin public artifacts                                               |
+| `bridge.ownership`                         | `sandboxed-only` (default), `owner`            | scope bridge-page reads only for sandboxed callers, or for every caller                    |
 | `bridge.followMemoryEvents`                | default `true`                                 | include event logs in bridge mode                                                          |
 | `unsafeLocal.allowPrivateMemoryCoreAccess` | default `false`                                | required to run `unsafe-local` imports                                                     |
 | `unsafeLocal.paths`                        | default `[]`                                   | explicit local paths to import in `unsafe-local` mode                                      |
@@ -457,6 +492,24 @@ The state directory is `~/.openclaw` by default. When `OPENCLAW_STATE_DIR` is
 set, default wiki vaults use that directory instead. Explicit `vault.path`
 values keep their configured location, and `~/` still expands against the home
 directory.
+
+### Bridge page visibility in a shared vault
+
+For agents that share one global wiki but should retrieve only their own imported
+memory notes, set `bridge.ownership` to `owner`. `wiki_search` and `wiki_get`
+then apply the existing sandbox ownership filter to non-sandboxed callers too.
+Bridge pages without ownership metadata are hidden. Native wiki pages remain
+shared, including aggregate pages that may mention other agents' material.
+
+The default, `sandboxed-only`, preserves today's behavior: non-sandboxed callers
+can read every bridge page, while sandboxed callers see only their own. Neither
+setting widens sandboxed reads. CLI reads use the configured default agent unless
+`--agent` is passed; a caller without a resolved agent cannot read bridge pages
+in `owner` mode.
+
+This setting filters wiki query results, not filesystem access or compiled prompt
+digests. Use per-agent vaults when the whole wiki, including native pages and
+digests, should be separate.
 
 ### Per-agent vaults
 
@@ -619,6 +672,14 @@ Prefer these over `memory_search` when you want wiki-specific ranking or page-le
 </Step>
 <Step title="Use wiki_apply for narrow syntheses or metadata updates">
 Avoid hand-editing managed generated blocks.
+
+For `update_metadata`, supplied `claims`, `questions`, `contradictions`, and
+`sourceIds` replace the complete stored list; they do not append or merge. Read
+with `wiki_get` first and include every entry you want to retain. Omit a list to
+preserve it, or pass `[]` to clear it. Empty `sourceIds` remains `[]`; clearing the
+other three lists removes their frontmatter keys. Successful results include
+`metadataListChanges` with `before`/`after` counts for each supplied list and a
+visible replacement summary, including reductions.
 </Step>
 <Step title="Run wiki_lint after meaningful changes">
 Catches contradictions, open questions, and provenance gaps.

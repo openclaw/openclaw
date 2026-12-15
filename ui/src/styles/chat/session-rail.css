@@ -66,21 +66,16 @@ openclaw-chat-session-rail {
   overscroll-behavior-y: contain;
 }
 
-/* Exchanges add no spacing or dividers: like the main transcript, each group
-   owns the turn gap and footer row after it. */
 .chat-session-rail__exchange {
   display: flex;
   min-width: 0;
   flex-direction: column;
 }
 
-/* The panel is a narrow transcript: groups take the main chat's narrow-viewport
-   geometry (no avatar column, 82% user column, full-width answers). */
 .chat-session-rail__exchange > .chat-group {
   --chat-avatar-column: 0px;
   --chat-avatar-gap: 0px;
-  --chat-group-inset-start: 0px;
-  --chat-group-inset-end: 0px;
+  --chat-group-inset: 0px;
 }
 
 .chat-session-rail__exchange > .chat-group.user {

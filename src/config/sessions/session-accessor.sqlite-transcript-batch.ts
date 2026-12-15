@@ -14,16 +14,18 @@ import type {
   TranscriptInsertRow,
 } from "./session-accessor.sqlite-transcript-append.types.js";
 import {
-  readTranscriptAppendIdentities,
   createTranscriptIdentityInserter,
   readIdempotencyKeyOwner,
   readTranscriptEventIdentity,
 } from "./session-accessor.sqlite-transcript-identity.js";
+import { readTranscriptAppendIdentities } from "./session-accessor.sqlite-transcript-metadata-read.js";
 import {
   touchTranscriptMutationInTransaction,
   touchTranscriptWindowRecency,
 } from "./session-accessor.sqlite-transcript-state.js";
 import { readSessionActorTransactionState } from "./session-actor-transaction.js";
+import { publishIndeterminateTranscriptAppend } from "./session-transcript-authority.js";
+import type { SessionTranscriptContextVersion } from "./session-transcript-context-version.types.js";
 import type { TranscriptMutationAdvance } from "./session-transcript-mutation-projection.js";
 import { scheduleTranscriptProjectionReconcile } from "./session-transcript-reconcile.js";
 import { copyRetainedTranscriptPayload } from "./session-transcript-retained-data.js";
@@ -39,8 +41,6 @@ export function createTranscriptAppendBatch(
   events: Iterable<TranscriptEvent, unknown, boolean>,
   options: Omit<TranscriptAppendOptions, "onProjectionReconcileNeeded">,
 ) {
-  // Prepared arrays and the import spool cannot mutate the destination between
-  // rows. Sequence and projection facts belong only to this synchronous batch.
   const batch: NonNullable<TranscriptAppendCursor["batch"]> = {
     events: [],
     identities: new Map(),
@@ -77,7 +77,6 @@ export function createTranscriptAppendBatch(
       [scope.sessionKey, sqliteSessionIdWriteScope(scope.sessionId)],
       () =>
         preserveSessionEntryCacheAcrossWrite(database, () => {
-          // PG uses the payload CTE's accepted sequences; SQLite keeps its two writes.
           const identities = [...batch.identities.values()];
           if (cursor.insertEvent?.batchWithIdentities) {
             cursor.insertEvent.batchWithIdentities(batch.events, identities);
@@ -110,36 +109,76 @@ export function createTranscriptAppendBatch(
       projectionNeedsRebuild: boolean,
       logicalAdvance?: TranscriptMutationAdvance,
     ) {
-      // A caller may catch an iterator error and commit the accepted prefix.
-      // Settle its index and attempt recency without advancing the mutation fence.
+      let version: SessionTranscriptContextVersion | undefined;
       preserveSessionEntryCacheAcrossWrite(database, () => {
         flushRows(false);
+        const index = cursor.appendToIndex;
+        const touches = completed && appended > 0 && options.touchMutation !== false;
+        const actorWindow = readSessionActorTransactionState(database, scope)?.window;
         const flushProjectionWithMutation =
-          completed &&
-          appended > 0 &&
-          options.touchMutation !== false &&
-          !projectionNeedsRebuild &&
-          isPostgresSqlConnection(database.db) &&
-          readSessionActorTransactionState(database, scope)?.window
-            ? cursor.appendToIndex?.flush
+          touches && !projectionNeedsRebuild && isPostgresSqlConnection(database.db) && actorWindow
+            ? index?.flush
             : undefined;
-        if (!flushProjectionWithMutation) {
-          cursor.appendToIndex?.flush();
+        const postimage = !projectionNeedsRebuild ? index?.readPostimage() : undefined;
+        const generation = cursor.generation;
+        const rawSeq = (cursor.nextSeq ?? 0) - 1;
+        const fold =
+          touches &&
+          logicalAdvance !== undefined &&
+          !actorWindow &&
+          isPostgresSqlConnection(database.db) &&
+          index &&
+          generation &&
+          postimage?.state.indexedSeq === rawSeq
+            ? { index, generation, rawSeq, state: postimage.state }
+            : undefined;
+        if (!flushProjectionWithMutation && !fold) {
+          index?.flush();
         }
-        if (completed && appended > 0 && options.touchMutation !== false) {
-          touchTranscriptMutationInTransaction(
+        let flushedWithWindow = false;
+        if (touches) {
+          version = touchTranscriptMutationInTransaction(
             database,
             scope.sessionId,
             {
               windowUpdatedAt: cursor.windowUpdatedAt,
               rowTranscript: projectionNeedsRebuild ? undefined : cursor.rowTranscript,
               projectionReady: !projectionNeedsRebuild,
+              forwardSearchAppend: postimage?.state.indexedSeq === rawSeq,
               writeActorMutation: flushProjectionWithMutation,
+              ...(fold
+                ? {
+                    writeWindowMutation: (update) => {
+                      const window = fold.index.flush(update);
+                      flushedWithWindow = true;
+                      return window
+                        ? {
+                            sessionId: scope.sessionId,
+                            ...window,
+                            generation: fold.generation,
+                            rawSeq: fold.rawSeq,
+                            leafEventId: fold.state.leafEventId,
+                            indexedSeq: fold.state.indexedSeq,
+                            activeMessageCount: fold.state.activeMessageCount,
+                            needsRebuild: 0,
+                          }
+                        : undefined;
+                    },
+                  }
+                : {}),
             },
             logicalAdvance,
           );
-        } else if (cursor.windowUpdatedAt !== undefined) {
-          touchTranscriptWindowRecency(database, scope.sessionId, cursor.windowUpdatedAt, cursor);
+        } else {
+          if (appended > 0 && projectionNeedsRebuild) {
+            publishIndeterminateTranscriptAppend(database, scope.sessionKey);
+          }
+          if (cursor.windowUpdatedAt !== undefined) {
+            touchTranscriptWindowRecency(database, scope.sessionId, cursor.windowUpdatedAt, cursor);
+          }
+        }
+        if (fold && !flushedWithWindow) {
+          index?.flush();
         }
       });
       if (completed && appended > 0) {
@@ -150,11 +189,11 @@ export function createTranscriptAppendBatch(
           options,
         );
       }
+      return version;
     },
   };
 }
 
-/** Inserts exact transcript rows without mutating the forward-only projection. */
 export function insertTranscriptRowsWithoutProjectionInTransaction(
   database: OpenClawAgentDatabase,
   sessionId: string,

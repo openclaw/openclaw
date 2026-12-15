@@ -11,10 +11,12 @@ import { installControlUiE2eRendererStallProbe } from "../test-helpers/control-u
 import {
   controlUiBundledSettingsStorageKey,
   controlUiSessionUrl,
-  installMockGateway,
-  type ControlUiMockGatewayScenario,
   type MockGatewayControls,
 } from "../test-helpers/control-ui-e2e.ts";
+import {
+  installNativePluginMockGateway,
+  type NativeControlUiMockGatewayScenario,
+} from "../test-helpers/control-ui-plugin-e2e.ts";
 import { workboardUi } from "../test-helpers/control-ui-workboard-fixture.ts";
 import { useCanvasSandboxFixture } from "./canvas-sandbox.test-support.ts";
 import {
@@ -36,7 +38,6 @@ const suite = createControlUiE2eSuite({
 });
 
 async function showDashboard(page: Page): Promise<void> {
-  // Every scenario starts in a fresh browser context; no saved views need merging.
   await page.addInitScript(
     ({ key, storageKey }) => {
       localStorage.setItem(
@@ -56,8 +57,8 @@ async function createProofContext() {
   return { page, close: () => suite.closeBrowserContext(context) };
 }
 
-async function setupDashboard(page: Page, scenario: ControlUiMockGatewayScenario) {
-  const gateway = await installMockGateway(page, {
+async function setupDashboard(page: Page, scenario: NativeControlUiMockGatewayScenario) {
+  const gateway = await installNativePluginMockGateway(page, {
     ...scenario,
     sessionKey,
     featureMethods: [
@@ -143,17 +144,42 @@ suite.define(() => {
   const canvasView = useCanvasSandboxFixture();
   it("reveals granted widget permissions with the keyboard", async () => {
     const { page, close } = await createProofContext();
-    await setupDashboard(page, {
+    const declaredSummary = [
+      "Network access: https://example.com",
+      "Tool access: sessions.list",
+      'GitHub Actions query main-ci: repository="owner/repo"; workflow="ci.yml"; branch="main"; status=null; created=null; perPage=5; excludePullRequests=true; fields=conclusion, status (uses the agent\'s credentials; shares selected private and future results with session readers)',
+    ];
+    const namedQueryWidget = {
+      ...boardSnapshot.widgets[0]!,
+      sizeH: 8,
+      grantState: "granted",
+      declared: {
+        netOrigins: ["https://example.com"],
+        tools: ["sessions.list"],
+        queries: [
+          {
+            name: "main-ci",
+            bindingId: "github.actions.runs",
+            params: {
+              repository: "owner/repo",
+              workflow: "ci.yml",
+              branch: "main",
+              status: null,
+              created: null,
+              perPage: 5,
+              excludePullRequests: true,
+            },
+            fields: ["conclusion", "status"],
+          },
+        ],
+      },
+      declaredSummary,
+    };
+    const gateway = await setupDashboard(page, {
       methodResponses: {
         "board.get": {
           ...boardSnapshot,
-          widgets: [
-            {
-              ...boardSnapshot.widgets[0]!,
-              grantState: "granted",
-              declared: { netOrigins: ["https://example.com"], tools: ["sessions.list"] },
-            },
-          ],
+          widgets: [namedQueryWidget],
         },
       },
     });
@@ -167,8 +193,13 @@ suite.define(() => {
       await page.keyboard.press("Tab");
       expect(await badge.evaluate((element) => element.matches(":focus"))).toBe(true);
       await tooltip.waitFor({ state: "visible" });
-      expect(await tooltip.textContent()).toContain("https://example.com");
-      expect(await tooltip.textContent()).toContain("sessions.list");
+      for (const summary of [
+        "Network: https://example.com",
+        "Tool: sessions.list",
+        declaredSummary[2],
+      ]) {
+        expect(await tooltip.textContent()).toContain(summary);
+      }
       await page.keyboard.press("Escape");
       await tooltip.waitFor({ state: "hidden" });
       expect(await badge.evaluate((element) => element.matches(":focus"))).toBe(true);
@@ -182,6 +213,25 @@ suite.define(() => {
           .locator(".board-widget__menu-trigger")
           .evaluate((element) => element.matches(":focus")),
       ).toBe(true);
+
+      await gateway.setMethodResponse("board.get", {
+        ...boardSnapshot,
+        revision: 2,
+        widgets: [{ ...namedQueryWidget, grantState: "pending", revision: 2 }],
+      });
+      await gateway.emitGatewayEvent("board.changed", { sessionKey, revision: 2 });
+      const pending = widget.locator('[data-test-id="board-pending"]');
+      await pending.waitFor();
+      for (const summary of [
+        "Network origins",
+        "Host tools and data",
+        "https://example.com",
+        "sessions.list",
+        declaredSummary[2],
+      ]) {
+        expect(await pending.textContent()).toContain(summary);
+      }
+      await pending.getByRole("button", { name: "Allow", exact: true }).waitFor();
     } finally {
       await close();
     }
@@ -294,6 +344,11 @@ suite.define(() => {
     await page.setViewportSize({ width: 1440, height: 900 });
     const preview = page.locator('.chat-tool-card__preview[data-kind="canvas"]');
     const widgetActions = preview.locator("[data-widget-actions]");
+    await expect
+      .poll(() =>
+        widgetActions.getByRole("button", { name: "Annotate widget", exact: true }).count(),
+      )
+      .toBe(1);
     await expect.poll(() => preview.locator(".chat-tool-card__preview-header").count()).toBe(0);
     await expectStyle(preview.locator(".chat-tool-card__preview-panel"), "padding", "0px");
     await page.mouse.move(0, 0);
@@ -303,7 +358,6 @@ suite.define(() => {
     const more = preview.getByRole("button", { name: "Widget actions", exact: true });
     await pin.focus();
     await pin.hover();
-    // Hover keeps the toolbar visible after keyboard focus leaves it.
     await page.locator(".agent-chat__composer-combobox textarea").focus();
     await expectStyle(widgetActions, "opacity", "1");
     const geometry = await preview.evaluate((element) => {
@@ -319,7 +373,7 @@ suite.define(() => {
         gap: pinBox.left - box.right,
         actionLeftOffset: moreBox.left - pinBox.left,
         actionVerticalGap: moreBox.top - pinBox.bottom,
-        top: pinBox.top - box.top,
+        top: element.querySelector("[data-widget-actions]")!.getBoundingClientRect().top - box.top,
         box: { x: box.x, y: box.y, width: box.width, height: box.height },
         panelWidth: panelBox.width,
       };
@@ -349,7 +403,6 @@ suite.define(() => {
       await page.setViewportSize({ width, height: 900 });
       await expect.poll(() => conversation.count()).toBe(1);
       if (width !== 1440) {
-        // Mobile panels share the screen with the retained conversation.
         await expect.poll(() => conversation.isVisible()).toBe(true);
         await page.locator('.chat-mobile-host[data-mode="dock"]').waitFor();
         await expect.poll(() => page.locator(".board-session-surface").isVisible()).toBe(true);
@@ -388,7 +441,6 @@ suite.define(() => {
       featureMethods: ["board.update", "board.widget.grant", "board.widget.put"],
       historyMessages: canvasDocumentHistory("Stale release status", "cv_stale"),
       methodResponses: {
-        // Pin failure does not depend on widget scripting; keep the visible preview deterministic.
         "canvas.document.view": canvasView(
           "<!doctype html><html><body><p>Stale release status</p></body></html>",
         ),
@@ -433,14 +485,14 @@ suite.define(() => {
     await expect.poll(async () => (await gateway.getRequests("board.widget.put")).length).toBe(1);
     const toast = page.locator("openclaw-toast-host .app-toast");
     await toast.waitFor();
-    expect(await toast.textContent()).toContain("Could not pin to dashboard. Try again.");
+    expect(await toast.textContent()).toContain("Couldn’t pin to dashboard. Try again.");
     expect(await pin.isEnabled()).toBe(true);
     await page.mouse.move(0, 0);
     await pin.focus();
     await pin.hover();
     const hint = page.locator(".tooltip-surface[popover]:popover-open");
     await hint.locator(".tooltip-content").waitFor({ state: "visible" });
-    expect(await hint.textContent()).toContain("Could not pin to dashboard. Try again.");
+    expect(await hint.textContent()).toContain("Couldn’t pin to dashboard. Try again.");
     expect(await page.getByText("internal path detail", { exact: false }).count()).toBe(0);
     await close();
   });

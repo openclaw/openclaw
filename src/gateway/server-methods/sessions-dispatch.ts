@@ -1,3 +1,4 @@
+import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import {
   ErrorCodes,
@@ -11,7 +12,10 @@ import { assertRequiredWorkerSelection } from "../../config/required-worker-prof
 import type { SessionEntry } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { formatErrorMessage } from "../../infra/errors.js";
+import { acceptGatewayDeviceSourceAuthority } from "../device-revocation.js";
 import { ADMIN_SCOPE } from "../method-scopes.js";
+import { assertOperatorCloudProfileDispatchAllowed } from "../operator-role-policy.js";
+import { repositoryDispatchCredentialReader } from "../repository-dispatch.js";
 import {
   loadWorkerPlacementSessionRuntimeModule,
   resolveWorkerPlacementSessionTarget,
@@ -23,8 +27,9 @@ import { resolveDevicePlacementEligibility } from "../worker-environments/device
 import { selectDevicePlacementCandidates } from "../worker-environments/device-placement-selector.js";
 import { DEVICE_WORKER_PROVIDER_ID } from "../worker-environments/device-provider-identity.js";
 import { deviceUnavailableText } from "../worker-environments/device-provider.js";
-import type { WorkerPlacementAuthorization } from "../worker-environments/placement-authorization.js";
+import { composePlacementAuthorization } from "../worker-environments/placement-authorization.js";
 import {
+  isPairedDeviceDestination,
   resolveProjectProfileDestination,
   resolveWorkerPlacementDestination,
 } from "../worker-environments/placement-destination.js";
@@ -47,13 +52,9 @@ import { readSessionWorkerPlacementAsync } from "../worker-environments/session-
 import type { WorkerSessionWorkspace } from "../worker-environments/session-workspace.js";
 import { listGatewayEnvironments } from "./environments.js";
 import { emitSessionsChanged } from "./session-change-event.js";
+import { withWorkerPlacementAuthorization } from "./session-placement-authorization.js";
 import { isWorkerDispatchInputError, requireSessionKey } from "./sessions-shared.js";
-import type {
-  GatewayRequestContext,
-  GatewayRequestHandlers,
-  RespondFn,
-  SessionMutationAuthorization,
-} from "./types.js";
+import type { GatewayRequestContext, GatewayRequestHandlers, RespondFn } from "./types.js";
 import { assertValidParams } from "./validation.js";
 
 function respondInvalidWorkerSession(respond: RespondFn, message: string): void {
@@ -61,26 +62,8 @@ function respondInvalidWorkerSession(respond: RespondFn, message: string): void 
 }
 
 const MAX_AUTO_DEVICE_PLACEMENT_ATTEMPTS = 3;
-
-async function withWorkerPlacementAuthorization<T>(
-  authorization: SessionMutationAuthorization | undefined,
-  operation: (authorize: WorkerPlacementAuthorization | undefined) => Promise<T>,
-): Promise<T> {
-  const assertCurrent = authorization?.assertCurrent;
-  const prepared = await authorization?.prepareWorkerGrant?.();
-  try {
-    return await operation(
-      prepared
-        ? Object.assign(() => prepared.assertCurrent(), {
-            assertWorkerGrant: prepared.assertCurrent,
-            assertWorkerLifetime: prepared.assertLifetimeCurrent,
-          })
-        : assertCurrent,
-    );
-  } finally {
-    await prepared?.release();
-  }
-}
+const REQUIRED_SANDBOX_DEVICE_ERROR =
+  "This session requires a sandbox, and a paired device runs its tools outside one. Keep it on the Gateway or choose a cloud worker.";
 
 async function withWorkerSessionTarget(
   method: "dispatch" | "move" | "reclaim",
@@ -201,8 +184,6 @@ function respondWorkerPlacement(params: {
       placement: projectWorkerSessionPlacement(
         params.placement,
         params.context.workerPlacementDiskSpaceReader?.read(params.placement),
-        // Canonical fenced runner reader; a node lost after durable provision
-        // must project offline here exactly as sessions.list would.
         params.context.workerPlacementRunnerAvailabilityReader?.read(params.placement),
         readWorkerPlacementIdentity(params.placement, params.context.workerEnvironmentService),
       ),
@@ -232,6 +213,7 @@ export const sessionDispatchHandlers: GatewayRequestHandlers = {
     context,
     client,
     signal,
+    hasCurrentClientAuthority,
     sessionMutationAuthorization,
   }) => {
     if (
@@ -256,7 +238,24 @@ export const sessionDispatchHandlers: GatewayRequestHandlers = {
     return withWorkerSessionTarget("dispatch", params, context, respond, async (resolved) => {
       const { cfg, entry, session, service: dispatchService } = resolved;
       const { sessionId, sessionKey, agentId } = session;
+      const runSetupScript = client?.connect?.scopes?.includes(ADMIN_SCOPE) === true;
+      const assertCloudProfileAllowed = () =>
+        assertOperatorCloudProfileDispatchAllowed({
+          config: context.getRuntimeConfig(),
+          client,
+          target: params,
+          createdActor: entry.createdActor,
+          runSetupScript,
+        });
+      assertCloudProfileAllowed();
       let { dispatchTarget } = resolved;
+      if (
+        entry.sandbox === "required" &&
+        (params.autoDevice === true || isPairedDeviceDestination(cfg, dispatchTarget))
+      ) {
+        respondInvalidWorkerSession(respond, REQUIRED_SANDBOX_DEVICE_ERROR);
+        return;
+      }
       if (
         entry.deviceFolder &&
         (params.autoDevice === true ||
@@ -385,9 +384,7 @@ export const sessionDispatchHandlers: GatewayRequestHandlers = {
             context.workerEnvironmentService,
           );
           providerId = identity?.providerId;
-        } catch {
-          // Missing inventory proof must retain the refusal even when its label is unknown.
-        }
+        } catch {}
         respondInvalidWorkerSession(
           respond,
           providerId === DEVICE_WORKER_PROVIDER_ID
@@ -426,6 +423,10 @@ export const sessionDispatchHandlers: GatewayRequestHandlers = {
           respondWorkerDispatchError(error, respond);
           return;
         }
+        if (entry.sandbox === "required" && isPairedDeviceDestination(cfg, dispatchTarget)) {
+          respondInvalidWorkerSession(respond, REQUIRED_SANDBOX_DEVICE_ERROR);
+          return;
+        }
       }
       if (!dispatchTarget) {
         respondInvalidWorkerSession(respond, "worker dispatch target is missing");
@@ -439,6 +440,10 @@ export const sessionDispatchHandlers: GatewayRequestHandlers = {
         const result = await withWorkerPlacementAuthorization<
           { placement: WorkerSessionPlacementRecord } | { invalid: string }
         >(sessionMutationAuthorization, async (authorize) => {
+          const authorizeDispatch = composePlacementAuthorization(
+            authorize,
+            assertCloudProfileAllowed,
+          );
           let candidateTarget = initialDispatchTarget;
           let lastEligibilityError: string | undefined;
           const candidates = autoDevice ? automaticDeviceIds : [candidateTarget.deviceId];
@@ -471,7 +476,6 @@ export const sessionDispatchHandlers: GatewayRequestHandlers = {
                 lastEligibilityError = eligibility.error;
                 continue;
               }
-              // Keep the final capacity check and pending-owner registration in one synchronous turn.
               if (
                 devicePlacement?.consumesWorkerSlot &&
                 eligibility.availableSlots <=
@@ -492,20 +496,32 @@ export const sessionDispatchHandlers: GatewayRequestHandlers = {
               const request: WorkerPlacementDispatchRequest = {
                 ...session,
                 executionMode,
-                runSetupScript: client?.connect?.scopes?.includes(ADMIN_SCOPE) === true,
+                runSetupScript,
                 ...candidateTarget,
                 ...(devicePlacement ? { devicePlacement } : {}),
               };
+              if (workspace.kind === "repository") {
+                request.readNativeCredential = repositoryDispatchCredentialReader({
+                  ...session,
+                  client,
+                  hasCurrentClientAuthority,
+                  requestDigest: sha256Hex(JSON.stringify(request)),
+                  assertCurrent: authorizeDispatch,
+                });
+              }
               const placement = await dispatchService.dispatch(
                 request,
                 (observed) => {
+                  if (request.readNativeCredential && observed.state === "requested") {
+                    acceptGatewayDeviceSourceAuthority(hasCurrentClientAuthority);
+                  }
                   attemptedPlacement = { ...observed };
                   emitSessionsChanged(context, {
                     reason: "dispatch",
                     sessionKey,
                   });
                 },
-                authorize,
+                authorizeDispatch,
                 signal,
               );
               return { placement };
@@ -555,8 +571,16 @@ export const sessionDispatchHandlers: GatewayRequestHandlers = {
       return;
     }
     return withWorkerSessionTarget("move", params, context, respond, async (resolved) => {
-      const { entry, session, service: placementService } = resolved;
+      const { cfg, entry, session, service: placementService } = resolved;
       const { sessionId, sessionKey } = session;
+      if (
+        entry.sandbox === "required" &&
+        params.target.kind !== "gateway" &&
+        isPairedDeviceDestination(cfg, params.target)
+      ) {
+        respondInvalidWorkerSession(respond, REQUIRED_SANDBOX_DEVICE_ERROR);
+        return;
+      }
       if (entry.deviceFolder) {
         respondInvalidWorkerSession(
           respond,
@@ -630,9 +654,7 @@ export const sessionDispatchHandlers: GatewayRequestHandlers = {
         }
         try {
           emitSessionsChanged(context, { reason: "move", sessionKey });
-        } catch {
-          // Reporting cannot replace the placement owner's failure response.
-        }
+        } catch {}
         respondWorkerDispatchError(error, respond);
       }
     });
@@ -665,9 +687,7 @@ export const sessionDispatchHandlers: GatewayRequestHandlers = {
         }
         try {
           emitSessionsChanged(context, { reason: "reclaim", sessionKey });
-        } catch {
-          // Reporting cannot replace a committed reclaim outcome.
-        }
+        } catch {}
       };
       if (
         existingPlacement?.state !== "failed" &&

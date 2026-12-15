@@ -18,7 +18,7 @@ import { listManagedPluginNpmRootsSync } from "../plugins/npm-project-roots.js";
 import {
   auditOpenClawPeerDependenciesInManagedNpmRoot,
   reconcileRegisteredOpenClawHostLinks,
-  relinkOpenClawPeerDependenciesInManagedNpmRoot,
+  repairInstalledOpenClawHostLinks,
 } from "../plugins/plugin-peer-link.js";
 import { shortenHomePath } from "../utils.js";
 import type { DoctorPrompter } from "./doctor-prompter.js";
@@ -56,8 +56,6 @@ async function loadHostLinkInstallRecords(params: InstalledPluginIndexRecordStor
   try {
     records = await readPersistedInstalledPluginIndexInstallRecordsAsync(params);
   } catch (error) {
-    // Invalid records and lost read authority still refuse repair. Only unreadable
-    // storage falls back to discovery so a recoverable I/O hiccup stays best effort.
     if (
       !["EACCES", "EPERM", "EIO", "SQLITE_CANTOPEN", "SQLITE_IOERR"].some((code) =>
         hasErrnoCode(error, code),
@@ -67,7 +65,6 @@ async function loadHostLinkInstallRecords(params: InstalledPluginIndexRecordStor
     }
     return null;
   }
-  // Recovery discovers every generation; a readable ledger already owns selection.
   return records ?? (await loadInstalledPluginIndexInstallRecords(params));
 }
 
@@ -84,7 +81,6 @@ function resolveHostLinkNpmRoots(
   });
 }
 
-/** Audits managed npm and registered plugin host links without mutating either root. */
 export async function listPluginOpenClawHostLinkIssues(
   params: InstalledPluginIndexRecordStoreOptions,
 ) {
@@ -172,41 +168,25 @@ export async function maybeRepairPluginOpenClawHostLinks(
     info() {},
     warn: (message: string) => warnings.push(`- ${message}`),
   };
-  const warnReadFailure = (kind: string) => (error: unknown, packageDir: string) => {
-    logger.warn(
-      `Could not inspect ${kind} package ${shortenHomePath(packageDir)}: ${formatPackageReadFailure(error)}`,
-    );
-  };
-  const results = await Promise.allSettled(
-    npmRoots.map((npmRoot) =>
-      relinkOpenClawPeerDependenciesInManagedNpmRoot({
-        npmRoot,
-        logger,
-        onPackageReadError: warnReadFailure("managed npm"),
-        beforePersistentEffect: params.beforePersistentEffect,
-      }),
-    ),
-  );
-  let repaired = 0;
-  for (const result of results) {
-    if (result.status === "rejected") {
-      throw result.reason;
-    }
-    repaired += result.value.repaired;
-  }
-  const registeredRepair = await reconcileRegisteredOpenClawHostLinks({
+  const repair = await repairInstalledOpenClawHostLinks({
+    managedNpmRoots: npmRoots,
     installRecords: installRecords ?? {},
     extensionsDir: resolveRegisteredPluginExtensionsRoot(params),
     env: params.env,
-    mode: "repair",
+    stateDir: params.stateDir,
+    filePath: params.filePath,
     logger,
-    onPackageReadError: warnReadFailure("registered"),
+    onPackageReadError: (error, packageDir, kind) => {
+      logger.warn(
+        `Could not inspect ${kind} package ${shortenHomePath(packageDir)}: ${formatPackageReadFailure(error)}`,
+      );
+    },
     beforePersistentEffect: params.beforePersistentEffect,
   });
 
   for (const [count, kind] of [
-    [repaired, "managed npm"],
-    [registeredRepair.repaired, "registered"],
+    [repair.managedRepaired, "managed npm"],
+    [repair.registeredRepaired, "registered"],
   ] as const) {
     if (count > 0) {
       note(
@@ -219,5 +199,5 @@ export async function maybeRepairPluginOpenClawHostLinks(
     note(["OpenClaw host peer link warnings:", ...warnings].join("\n"), "Plugin registry");
   }
 
-  return repaired > 0 || registeredRepair.repaired > 0;
+  return repair.managedRepaired > 0 || repair.registeredRepaired > 0;
 }

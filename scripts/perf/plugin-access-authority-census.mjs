@@ -1,22 +1,6 @@
-/**
- * Count authority checks in an isolated, already-built Gateway (diagnostic only):
- * node --import ./scripts/tsx.mjs scripts/perf/transcript-broadcast-measure.ts \
- *   --state-dir <synthetic-fixture> --entry <build>/dist/entry.js \
- *   --scenario memory-soak --operator-access-policy --operator-access-policies 40 \
- *   --stress-tools --stress-subagents --clients 4 --runs 1 --soak-rounds 2 \
- *   --warmup-ms 0 --retained-profile-ms 0 --reset-every-rounds 0 \
- *   --port 41980 --mock-port 41982 --gateway-preload <absolute-path-to-this-file>
- * The fixture must contain a real synthetic project (--projects 1 or greater).
- * result.json samples[].operatorAccessPolicy.scopeCounts records checks and scope
- * calls in the same window as plugin callbacks, primaryTurns and sourceEvents.
- * One selected policy returns a grant; the other 39 return no applicable grant.
- * Use fresh fixtures for historical builds with their matching database schemas.
- * Access assertion caller stacks (40 frames) are grouped in each round's callers
- * map. Stack capture adds diagnostic overhead; counts retain the same boundaries.
- * Never combine these injected counters with allocation/CPU acceptance evidence.
- */
 import { registerHooks } from "node:module";
 import { isMainThread } from "node:worker_threads";
+import { findBundledModuleRegion } from "../lib/bundled-module-regions.mjs";
 
 if (isMainThread) {
   const key = Symbol.for("openclaw.benchmark.accessAuthorityCensus");
@@ -28,17 +12,17 @@ if (isMainThread) {
     {
       owner: "src/config/sessions/session-source-authority.ts",
       name: "assertSources",
-      declaration: /const assertSources = \(\) => \{/g,
+      declaration: /const assertSources\s*=\s*\(\)\s*=>\s*\{/g,
     },
     {
       owner: "src/gateway/operator-access-policy.ts",
       name: "accessAssertCurrent",
-      declaration: /const assertCurrent = \(\) => \{/g,
+      declaration: /const assertCurrent\s*=\s*\(\)\s*=>\s*\{/g,
     },
     {
       owner: "src/plugins/runtime/gateway-request-scope.ts",
       name: "pluginGatewayScopeCalls",
-      declaration: /function runWithPluginGatewayScope\([^)]*\) \{/g,
+      declaration: /function runWithPluginGatewayScope\([^)]*\)\s*\{/g,
     },
   ];
   const census = {
@@ -76,13 +60,12 @@ if (isMainThread) {
       let source =
         typeof result.source === "string" ? result.source : new TextDecoder().decode(result.source);
       for (const { owner, name, declaration } of observers) {
-        const marker = `//#region ${owner}\n`;
-        const start = source.indexOf(marker);
-        if (start < 0) {
+        const bounds = findBundledModuleRegion(source, owner);
+        if (!bounds) {
           continue;
         }
-        const end = source.indexOf("//#endregion", start);
-        if (end < 0) {
+        const { start, end } = bounds;
+        if (bounds.label.startsWith("//#region ") && !source.startsWith("//#endregion", end)) {
           throw new Error(`Authority census owner region is incomplete: ${owner}`);
         }
         const region = source.slice(start, end);

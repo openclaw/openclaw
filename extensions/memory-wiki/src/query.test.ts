@@ -5,11 +5,11 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { OpenClawConfig } from "../api.js";
 import { compileMemoryWikiVault } from "./compile.js";
 import type { MemoryWikiPluginConfig } from "./config.js";
-import { renderWikiMarkdown, type WikiClaim } from "./markdown.js";
+import type { WikiClaim } from "./markdown.js";
 import { getMemoryWikiPage, searchMemoryWiki } from "./query.js";
 import { registerSessionlessAgentScopeQueryTests } from "./query.session-scope.test-support.js";
 import { createMemoryWikiTestHarness } from "./test-helpers.js";
-import { createWikiGetTool } from "./tool.js";
+import { createWikiGetTool, createWikiSearchTool } from "./tool.js";
 
 const {
   getActiveMemorySearchManagerMock,
@@ -65,22 +65,6 @@ function relationship(kind: string, note: string) {
   return { targetId: "entity.alice", targetTitle: "Alice", kind, note };
 }
 
-function writeVaultPage(
-  rootDir: string,
-  relativePath: string,
-  title: string,
-  body: string,
-  fields: Record<string, unknown> = {},
-) {
-  const pageType = relativePath.startsWith("entities/") ? "entity" : "source";
-  const id = pageType + "." + path.basename(relativePath, ".md");
-  return fs.writeFile(
-    path.join(rootDir, relativePath),
-    renderWikiMarkdown({ frontmatter: { pageType, id, title, ...fields }, body }),
-    "utf8",
-  );
-}
-
 const { createVault } = createMemoryWikiTestHarness();
 
 function searchWiki(
@@ -112,7 +96,6 @@ beforeEach(() => {
     .mockReset()
     .mockResolvedValue({ manager: null, error: "unavailable" });
   getActiveMemoryProviderMock.mockReset();
-  // Memory Core owns the slot unless a test selects a native provider.
   isActiveMemoryProviderNativeMock.mockReset().mockResolvedValue(false);
   loadMemorySearchSessionStoreMock
     .mockReset()
@@ -130,14 +113,24 @@ async function createQueryVault(options?: {
     initialize: options?.initialize ?? true,
     config: options?.config,
   });
+  function writePage(
+    relativePath: string,
+    title: string,
+    body: string,
+    fields: Record<string, unknown> = {},
+  ) {
+    const pageType = relativePath.startsWith("entities/") ? "entity" : "source";
+    const id = pageType + "." + path.basename(relativePath, ".md");
+    return vault.page(relativePath, { pageType, id, title, ...fields }, body);
+  }
   return {
     ...vault,
     search: (query: string, opts?: SearchOptions) => searchWiki(vault.config, query, opts),
     searchPaths: async (query: string, opts?: SearchOptions) =>
       (await searchWiki(vault.config, query, opts)).map((result) => result.path),
-    writePage: writeVaultPage.bind(null, vault.rootDir),
+    writePage,
     writeNote: (relativePath: string, title: string, text: string, fields = {}) =>
-      writeVaultPage(vault.rootDir, relativePath, title, `# ${title}\n\n${text}\n`, fields),
+      writePage(relativePath, title, `# ${title}\n\n${text}\n`, fields),
   };
 }
 
@@ -299,21 +292,21 @@ describe("searchMemoryWiki", () => {
     ]);
   });
 
-  it("matches non-ASCII query terms without an exact phrase", async () => {
+  it("matches non-ASCII and sentence-final query terms without an exact phrase", async () => {
     const { searchPaths, writeNote } = await createQueryVault();
     const pages = [
-      ["ru", "Альфа — это новый внутренний проект."],
-      ["ja", "会議は来週東京で開きます。"],
-      ["de", "Die Straße gehört Herrn Müller."],
-      ["controller", "The controller strategy is documented here."],
+      ["ru", "Альфа — это новый внутренний проект.", "проект альфа"],
+      ["ja", "会議は来週東京で開きます。", "東京 会議"],
+      ["de", "Die Straße gehört Herrn Müller.", "Müller Straße"],
+      ["controller", "The controller strategy is in config.yaml.", "config.yaml strategy."],
     ] as const;
     for (const [slug, body] of pages) {
       await writeNote(`entities/${slug}.md`, `Notes ${slug}`, body);
     }
 
-    expect(await searchPaths("проект альфа")).toEqual(["entities/ru.md"]);
-    expect(await searchPaths("東京 会議")).toEqual(["entities/ja.md"]);
-    expect(await searchPaths("Müller Straße")).toEqual(["entities/de.md"]);
+    for (const [slug, , query] of pages) {
+      expect(await searchPaths(query)).toEqual([`entities/${slug}.md`]);
+    }
   });
 
   it("routes people through cards and compiled relationships and exposes claim evidence", async () => {
@@ -575,9 +568,9 @@ describe("getMemoryWikiPage", () => {
     },
   );
 
-  it("returns provenance for imported wiki source pages", async () => {
+  it("returns provenance and exact EOF for imported wiki source pages", async () => {
     const { config, writeNote } = await createQueryVault();
-    await writeNote("sources/imported-source-alpha.md", "Unsafe Alpha", "secret alpha", {
+    await writeNote("sources/alpha.md", "Unsafe Alpha", "secret alpha", {
       id: "source.unsafe.alpha",
       sourceType: "memory-unsafe-local",
       provenanceMode: "unsafe-local",
@@ -587,16 +580,16 @@ describe("getMemoryWikiPage", () => {
       updatedAt: "2026-04-05T13:00:00.000Z",
     });
 
-    const result = await readWiki(config, "sources/imported-source-alpha.md");
-
-    expect(result).toMatchObject({
+    expect(await readWiki(config, "sources/alpha.md", { lineCount: 4 })).toMatchObject({
       corpus: "wiki",
-      path: "sources/imported-source-alpha.md",
+      path: "sources/alpha.md",
       sourceType: "memory-unsafe-local",
       provenanceMode: "unsafe-local",
       sourcePath: "/tmp/private/alpha.md",
       provenanceLabel: "unsafe-local: alpha.md",
       updatedAt: "2026-04-05T13:00:00.000Z",
+      totalLines: 4,
+      truncated: false,
     });
   });
 
@@ -674,10 +667,10 @@ describe("getMemoryWikiPage", () => {
 });
 
 describe("wiki corpus bridge page agent scoping", () => {
-  async function createBridgeVisibilityVault() {
+  async function createBridgeVisibilityVault(bridge?: MemoryWikiPluginConfig["bridge"]) {
     const vault = await createQueryVault({
       initialize: true,
-      config: { vault: { scope: "global" } },
+      config: { vault: { scope: "global" }, bridge },
     });
     for (const [owner, title, agentIds] of [
       ["main", "Main", ["Main"]],
@@ -700,6 +693,38 @@ describe("wiki corpus bridge page agent scoping", () => {
     await vault.writeNote("sources/shared-note.md", "Shared Note", "wikiscope marker shared");
     return vault;
   }
+
+  it.each([undefined, "sandboxed-only", "owner"] as const)(
+    "applies bridge ownership %s through wiki tools without widening sandbox reads",
+    async (ownership) => {
+      const { config } = await createBridgeVisibilityVault({ ownership });
+      const appConfig = createAgentSessionVisibilityAppConfig();
+      for (const sandboxed of [false, true]) {
+        const caller = { agentId: "main", sandboxed };
+        const scoped = sandboxed || ownership === "owner";
+        const search = await createWikiSearchTool(config, appConfig, caller).execute("search", {
+          query: "wikiscope marker",
+        });
+        expect(search.details).toMatchObject({
+          results: expect.arrayContaining([
+            expect.objectContaining({ path: "sources/main-daily-note.md" }),
+            expect.objectContaining({ path: "sources/shared-note.md" }),
+          ]),
+        });
+        expect(search.details).toHaveProperty("results.length", scoped ? 2 : 4);
+        for (const lookup of ["secondary-daily-note", "unowned-daily-note"]) {
+          const get = await createWikiGetTool(config, appConfig, caller).execute("get", { lookup });
+          expect(get.details).toMatchObject({ found: !scoped });
+        }
+      }
+      if (ownership === "owner") {
+        expect(await readWiki(config, "secondary-daily-note")).toBeNull();
+        expect(await readWiki(config, "main-daily-note", { appConfig })).toMatchObject({
+          content: expect.stringContaining("wikiscope marker main"),
+        });
+      }
+    },
+  );
 
   it("resolves sandboxed ownership from the session key and fails closed without it", async () => {
     const { config } = await createBridgeVisibilityVault();

@@ -6,6 +6,7 @@ import {
   withOwnedSessionTranscriptWrites,
 } from "../config/sessions/transcript-write-context.js";
 import {
+  attachedEnvironment,
   cleanupWorkerTurnLauncherTest,
   createWorkerSessionTurnPlacementProvider,
   placements,
@@ -71,7 +72,6 @@ function expectChildReleased() {
   expect(placements.get(SESSION_ID)?.turnClaim).toBeNull();
 }
 
-// Enter a real live parent attempt, as an in-process sessions tool does.
 async function fromParent(
   run: (owner: {
     admittedRunContext: AdmittedRunContext;
@@ -140,13 +140,15 @@ describe("independent placement caller scope", () => {
     "registers a worker proxy without consuming authority from a %s",
     async (scenario) => {
       await seedActivePlacement();
-      const input = turn(scenario === "reused run id" ? "parent-run" : "child-worker-run");
       const reachedWorkerExecution = new Error("test worker execution reached");
-      const get = vi.fn(() => {
-        expect(resolveActiveEmbeddedRunOwner(SESSION_ID)?.runId).toBe(input.runId);
-        throw reachedWorkerExecution;
-      });
-      installWorkerProvider({ ...unusedEnvironments(), get });
+      const input = {
+        ...turn(scenario === "reused run id" ? "parent-run" : "child-worker-run"),
+        onExecutionStarted: () => {
+          expect(resolveActiveEmbeddedRunOwner(SESSION_ID)?.runId).toBe(input.runId);
+          throw reachedWorkerExecution;
+        },
+      };
+      installWorkerProvider({ ...unusedEnvironments(), get: attachedEnvironment });
       try {
         let queued: Promise<void> | undefined;
         const { promise: ready, resolve: release } = createDeferred();
@@ -157,7 +159,6 @@ describe("independent placement caller scope", () => {
             ).rejects.toBe(reachedWorkerExecution);
           };
           if (scenario === "closed parent") {
-            // Queue while parent ALS is active, then let its attempt close first.
             queued = ready.then(execute);
           } else {
             await execute();

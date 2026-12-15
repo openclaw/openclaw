@@ -1,8 +1,8 @@
 import { createMemo, For, Show } from "solid-js";
-import { Icon } from "../../../components/solid/icon.tsx";
 import { elementRef } from "../../../lib/reactive/element-ref.ts";
 import { t } from "../../../lib/reactive/i18n.ts";
 import type { SidebarSlotId } from "../sidebar-layout.ts";
+import { PanelIcon } from "./chat-panel-icon.tsx";
 import type {
   SidebarPanelDefinition,
   RegionProps,
@@ -10,12 +10,14 @@ import type {
 } from "./chat-sidebar-region-types.ts";
 import "./chat-panel-launcher-mobile.css";
 
-type LauncherDefinition = Pick<SidebarPanelDefinition, "slot" | "label" | "icon" | "available">;
+type LauncherDefinition = Pick<
+  SidebarPanelDefinition,
+  "slot" | "label" | "icon" | "iconSvg" | "available" | "prepare"
+>;
 
 export type MobilePanelLauncherProps = {
   definitions: readonly LauncherDefinition[];
   onScrollPortRef?: RegionProps["onScrollPortRef"];
-  /** The host owns native create/select behavior and returning from the launcher. */
   onOpen: SidebarRegionCallbacks["openSlot"];
 };
 
@@ -39,17 +41,19 @@ function LauncherOption(props: {
       type="button"
       class="chat-panel-launcher-mobile__option"
       disabled={!props.definition.available}
-      onClick={() => props.onOpen(props.definition.slot)}
+      onClick={() => {
+        props.definition.prepare?.();
+        props.onOpen(props.definition.slot);
+      }}
     >
       <span class="chat-panel-launcher-mobile__icon" aria-hidden="true">
-        <Icon name={props.definition.icon} />
+        <PanelIcon icon={props.definition.icon} iconSvg={props.definition.iconSvg} size={20} />
       </span>
       <span class="chat-panel-launcher-mobile__label">{props.definition.label}</span>
     </button>
   );
 }
 
-/** Same controlled content for empty Panels and +; no tabs or resource state live here. */
 export function MobilePanelLauncher(props: MobilePanelLauncherProps) {
   const available = createMemo(() =>
     props.definitions.filter(

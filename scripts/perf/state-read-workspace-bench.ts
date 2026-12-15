@@ -1,18 +1,7 @@
-/**
- * Warm repository-workspace lookups across 10,000 synthetic SQLite rows.
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/state-read-workspace-bench.ts
- * --iterations 5000 --owner <prepared owner module> selects a revision.
- * Add --allocations for a separate collected-object allocation sampling pass.
- * Alternate base/candidate processes; compare untraced CPU separately from allocation.
- * This runs the worker's query owner, not worker transport or a whole Gateway.
- * No result cache: owners alternate across 40 agents. Validation includes 40 misses.
- * Acceptance: identical result digest, fewer query constructions, lower allocation
- * and CPU per lookup. Forced GC is outside measured work; retain host-load context.
- */
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
-import { Session, type HeapProfiler } from "node:inspector/promises";
+import { Session } from "node:inspector/promises";
 import { hostname, loadavg } from "node:os";
 import { resolve } from "node:path";
 import { setImmediate as nextTurn } from "node:timers/promises";
@@ -25,6 +14,7 @@ import {
   runSqliteReadOperationSync,
 } from "../../src/infra/sqlite-schema-facts.js";
 import { extractSqliteTableSchema } from "../../src/infra/sqlite-schema-sql.js";
+import { startCollectedHeapSampling, sumSampledHeapBytes } from "../lib/heap-sampling.ts";
 import { parseStrictIntegerOption } from "../lib/strict-integer-option.ts";
 
 const { values } = parseArgs({
@@ -91,9 +81,6 @@ function run(count: number) {
   }
   return found;
 }
-function allocated(node: HeapProfiler.SamplingHeapProfileNode): number {
-  return node.selfSize + node.children.reduce((sum, child) => sum + allocated(child), 0);
-}
 await nextTurn();
 global.gc();
 const memoryBefore = process.memoryUsage();
@@ -105,14 +92,11 @@ let elapsedMs: number | undefined;
 let found: number;
 try {
   if (values.allocations) {
-    inspector.connect();
-    await inspector.post("HeapProfiler.startSampling", {
-      samplingInterval: 4096,
-      includeObjectsCollectedByMajorGC: true,
-      includeObjectsCollectedByMinorGC: true,
-    });
+    await startCollectedHeapSampling(inspector, 4096);
     found = run(iterations);
-    allocatedBytes = allocated((await inspector.post("HeapProfiler.stopSampling")).profile.head);
+    allocatedBytes = sumSampledHeapBytes(
+      (await inspector.post("HeapProfiler.stopSampling")).profile.head,
+    );
   } else {
     const cpuBefore = process.threadCpuUsage();
     const started = performance.now();

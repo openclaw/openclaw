@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { once } from "node:events";
 import fsSync from "node:fs";
 import fs from "node:fs/promises";
-import { createServer } from "node:net";
+import { createServer, type Socket } from "node:net";
 import path from "node:path";
 import { setImmediate } from "node:timers/promises";
 import { afterAll, beforeAll, expect, it, vi } from "vitest";
@@ -10,6 +10,7 @@ import {
   openFixtureReceiptChannel,
   type FixtureReceiptChannel,
 } from "../../../test/helpers/fixture-receipts.js";
+import { installPrivateUpdateHandoffWorker } from "../../../test/helpers/private-update-handoff-store.js";
 import { withinTest } from "../../../test/helpers/promise.js";
 import { createTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import { withTimeout } from "../../infra/fs-safe.js";
@@ -25,7 +26,6 @@ import {
 } from "./run-loop-package-helper.test-support.js";
 import { expectUncalled, type UpdateRespawnFixtures } from "./run-loop.test-support.js";
 
-/** Real package staging, helper IPC and run-loop Stop share one held script. */
 export function registerPackageLifecycleStopTests(fixtures: UpdateRespawnFixtures): void {
   let receipts: FixtureReceiptChannel;
   beforeAll(async () => {
@@ -49,8 +49,6 @@ export function registerPackageLifecycleStopTests(fixtures: UpdateRespawnFixture
       const hosted = signal === "hosted Gateway stop";
       fixtures.setPlatform(fixtures.originalPlatformDescriptor!.value);
       const dirs = createTempDirTracker();
-      // The runner removes its TMPDIR after failure; unresolved ownership evidence
-      // must survive that outer cleanup until its test owner can inspect it.
       const evidenceRoot = path.resolve(".artifacts", "run-loop-package-lifecycle");
       await fs.mkdir(evidenceRoot, { recursive: true });
       const home = dirs.make("case-", await fs.realpath(evidenceRoot));
@@ -81,11 +79,19 @@ export function registerPackageLifecycleStopTests(fixtures: UpdateRespawnFixture
             TSX_TSCONFIG_PATH: path.resolve("tsconfig.json"),
           },
           async () => {
-            const server = createServer((socket) => socket.end("serving"));
+            const sockets = new Set<Socket>();
+            const server = createServer((socket) => {
+              sockets.add(socket);
+              socket.once("close", () => sockets.delete(socket));
+              socket.end("serving");
+            });
             const closeServer = async () => {
               if (server.listening) {
                 await new Promise<void>((resolve) => {
                   server.close(() => resolve());
+                  for (const socket of sockets) {
+                    socket.destroy();
+                  }
                 });
               }
             };
@@ -138,6 +144,7 @@ export function registerPackageLifecycleStopTests(fixtures: UpdateRespawnFixture
                 const temporarySpy = vi
                   .spyOn(temporary, "resolvePreferredOpenClawTmpDir")
                   .mockReturnValue(control);
+                const leaseWorker = installPrivateUpdateHandoffWorker(control);
                 const handoff = await vi.importActual<
                   typeof import("../../infra/update-managed-service-handoff.js")
                 >("../../infra/update-managed-service-handoff.js");
@@ -198,6 +205,7 @@ export function registerPackageLifecycleStopTests(fixtures: UpdateRespawnFixture
                   kind: "managed-update-handoff",
                   handoffId: randomUUID(),
                   installRoot: root,
+                  updateRunId: run.runId,
                 };
                 const helper = await observeFixtureHelper(
                   root,
@@ -259,7 +267,7 @@ export function registerPackageLifecycleStopTests(fixtures: UpdateRespawnFixture
                       configPath: resolvePathViaExistingAncestorSync(configPath),
                     },
                     beforePark: async () => {
-                      expect(handoff.claimManagedServiceUpdateHandoff(identity)).toBe(true);
+                      expect(await handoff.claimManagedServiceUpdateHandoff(identity)).toBe(true);
                       expect(ledger.getUpdateRun(run.runId)?.status).toBe("running");
                       if (!admission.isGatewayRestartDraining()) {
                         fixtures.consumeGatewayRestartIntent.mockReturnValueOnce({
@@ -318,8 +326,6 @@ export function registerPackageLifecycleStopTests(fixtures: UpdateRespawnFixture
                     expect(runtime.exit).not.toHaveBeenCalled();
                     expect(store.read(root).kind).toBe("current");
                     released = true;
-                    // The RPC caller already cancels when its transfer is refused.
-                    // Process closure and lease absence establish the joined result.
                     await handoff.cancelManagedServiceUpdateHandoff(identity);
                     await withinTest(helper.waitForClose(), context.signal);
                     expect(await withTimeout(exited, 15000)).toBe(0);
@@ -329,8 +335,6 @@ export function registerPackageLifecycleStopTests(fixtures: UpdateRespawnFixture
                     return;
                   }
                   expect(await handoff.transferManagedServiceUpdateHandoff(identity)).toBe(true);
-                  // The script writes the marker before reporting on its separate receipt
-                  // socket; helper close can overtake that socket's final delivery.
                   await withinTest(
                     Promise.race([
                       receipts.waitFor(control, "script-entered"),
@@ -352,8 +356,7 @@ export function registerPackageLifecycleStopTests(fixtures: UpdateRespawnFixture
                   expect(await fs.readFile(pendingPath, "utf8")).toBe(
                     "pending candidate lifecycle\n",
                   );
-                  expect(handoff.claimManagedServiceUpdateHandoff(identity)).toBe(true);
-                  // Observe the real Stop owner's wait or the regression's premature exit.
+                  expect(await handoff.claimManagedServiceUpdateHandoff(identity)).toBe(true);
                   await requestStop();
                   expect(
                     stop.earlyExit,
@@ -392,7 +395,7 @@ export function registerPackageLifecycleStopTests(fixtures: UpdateRespawnFixture
                     await setImmediate();
                     expectUncalled(close, runtime.exit);
                     expect(server.listening).toBe(true);
-                    expect(handoff.claimManagedServiceUpdateHandoff(identity)).toBe(true);
+                    expect(await handoff.claimManagedServiceUpdateHandoff(identity)).toBe(true);
                     expect(
                       fixtures.completeForegroundUpdateHandoffAfterClose,
                     ).not.toHaveBeenCalled();
@@ -426,7 +429,10 @@ export function registerPackageLifecycleStopTests(fixtures: UpdateRespawnFixture
                     await withinTest(helper.waitForClose(), context.signal);
                   } else {
                     await withTimeout(exited, handoffParams.timeoutMs!);
-                    expect(controlExists("outcome.json")).toBe(true);
+                    expect(
+                      controlExists("outcome.json"),
+                      await fs.readFile(prepared.logPath, "utf8"),
+                    ).toBe(true);
                   }
                   await expect.poll(() => store.read(root).kind, { timeout: 15000 }).toBe("absent");
                   const { isPidAlive } = await import("../../shared/pid-alive.js");
@@ -477,7 +483,6 @@ export function registerPackageLifecycleStopTests(fixtures: UpdateRespawnFixture
                         .poll(() => isPidAlive(lifecycleScriptPid!), { timeout: 15000 })
                         .toBe(false);
                     });
-                    // Cancellation alone is not settlement: join the captured child and lease below.
                     await settle(() => handoff.cancelManagedServiceUpdateHandoff(identity));
                     await settle(() => helper.close());
                     await settle(() => {
@@ -500,6 +505,7 @@ export function registerPackageLifecycleStopTests(fixtures: UpdateRespawnFixture
                     drain.mockRestore();
                     admission.resetGatewayWorkAdmission();
                     temporarySpy.mockRestore();
+                    leaseWorker.mockRestore();
                     fixtures.gatewayLog.info.mockReset();
                     if (cleanupErrors.length) {
                       throw new AggregateError(
@@ -517,7 +523,6 @@ export function registerPackageLifecycleStopTests(fixtures: UpdateRespawnFixture
             }
           },
         );
-        // Retain this body and its cleanup after Vitest cancels its timeout wrapper.
         context.onTestFinished(() => work.catch(() => {}));
         await work;
       } catch (error) {

@@ -23,6 +23,7 @@ type ModelAccountsSnapshot = {
 export type ModelAccountsTargetSource = {
   read: () => ModelAccountsSnapshot;
   subscribe: (listener: () => void) => () => void;
+  subscribeRefresh?: (listener: () => void) => () => void;
 };
 
 export type ModelAccountsProps = {
@@ -38,11 +39,15 @@ type AccountTarget = {
 };
 type AccountAction = "request" | "answer" | "cancel";
 
-/** Model-account actions belong to the connection, not the profile editor's refresh cycle. */
+function onlyOption<T>(options: readonly T[] | undefined) {
+  return options?.length === 1 ? options[0] : undefined;
+}
+
 export class ModelAccountsState {
   links: UserProfileAuthLink[] = [];
   accounts: UserModelAccount[] = [];
   nextCursor: string | undefined;
+  inventoryLoaded = false;
   inventoryLoading = false;
   inventoryError: string | null = null;
   inventoryReceipt = { result: Promise.resolve<string | null>(null) };
@@ -107,8 +112,6 @@ export class ModelAccountsState {
     const identityId = connected
       ? (snapshot.selfUser?.id ?? null)
       : (this.target?.identityId ?? null);
-    // users.self returns canonical IDs while presence may still name a merged alias.
-    // Bind the parent's canonical result to its exact authenticated connection identity.
     const profileId = client && identityId === profileIdentityId ? canonicalProfileId : null;
     const canAdmin = transportConnected
       ? canWrite && hasOperatorAdminAccess(snapshot.hello?.auth ?? null)
@@ -140,6 +143,7 @@ export class ModelAccountsState {
         client && identityId && profileId ? { client, identityId, profileId, canAdmin } : null;
       this.links = [];
       this.accounts = [];
+      this.inventoryLoaded = false;
       this.nextCursor = undefined;
       this.linkDraft = "";
       this.signIn = null;
@@ -186,6 +190,7 @@ export class ModelAccountsState {
       );
       if (isCurrent()) {
         this.accounts = cursor ? [...this.accounts, ...result.accounts] : result.accounts;
+        this.inventoryLoaded = true;
         this.nextCursor = result.nextCursor;
         this.applyLinks(result.links);
       }
@@ -236,7 +241,9 @@ export class ModelAccountsState {
       }
     } catch (error) {
       if (this.isCurrent(target, generation)) {
-        this.error = formatUiError(error, t("profilePage.modelAccounts.actionFailed"));
+        this.error = [t("profilePage.modelAccounts.actionFailed"), formatUiError(error)]
+          .filter(Boolean)
+          .join(" ");
       }
     } finally {
       if (this.isCurrent(target, generation)) {
@@ -282,8 +289,13 @@ export class ModelAccountsState {
         target.client.request<UsersAuthConnectCatalogResult>("users.authConnect.catalog", {
           profileId: target.profileId,
         }),
-      (result) => {
-        this.signIn = { providers: result.providers, provider: "", method: "" };
+      ({ providers }) => {
+        const provider = onlyOption(providers);
+        this.signIn = {
+          providers,
+          provider: provider?.methods.length ? provider.id : "",
+          method: onlyOption(provider?.methods)?.id ?? "",
+        };
       },
     );
     const generation = this.generation;
@@ -300,7 +312,7 @@ export class ModelAccountsState {
       this.signIn = {
         ...choice,
         provider,
-        method: entry.methods.length === 1 ? (entry.methods[0]?.id ?? "") : "",
+        method: onlyOption(entry.methods)?.id ?? "",
       };
       this.publish();
     }
@@ -335,7 +347,9 @@ export class ModelAccountsState {
   applyConnectStatus(result: UsersAuthConnectStatusResult) {
     if (result.status === "pending") {
       if (result.error) {
-        this.error = formatUiError(result.error);
+        this.error = [t("profilePage.modelAccounts.signInFailed"), formatUiError(result.error)]
+          .filter(Boolean)
+          .join(" ");
       }
       if (this.connectFlow) {
         if (this.connectFlow.step?.id !== result.step?.id) {
@@ -401,7 +415,6 @@ export class ModelAccountsState {
     if (!this.connected || !flow || !step || step.id !== stepId || step.type === "progress") {
       return undefined;
     }
-    // Do not retain submitted secrets while the Gateway runs the provider-owned step.
     if (step.sensitive) {
       this.stepValue = undefined;
     }
@@ -459,8 +472,6 @@ export class ModelAccountsState {
       this.applyConnectStatus(result);
       this.publish();
       if (this.connectFlow) {
-        // Poll serially and only through the server deadline. If clocks disagree,
-        // leave the attempt cancellable instead of inventing an expiry outcome.
         if (Date.now() >= flow.expiresAtMs) {
           this.statusUnavailable = true;
           this.error = t("profilePage.modelAccounts.statusTimedOut");
@@ -472,7 +483,9 @@ export class ModelAccountsState {
     } catch (error) {
       if (this.isCurrent(target, generation)) {
         this.statusUnavailable = true;
-        this.error = formatUiError(error, t("profilePage.modelAccounts.statusFailed"));
+        this.error = [t("profilePage.modelAccounts.statusFailed"), formatUiError(error)]
+          .filter(Boolean)
+          .join(" ");
         this.publish();
       }
     }

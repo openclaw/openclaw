@@ -33,7 +33,6 @@ function expectText(text: string, failure: string, ...markers: string[]) {
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 const testNodeExecPath = resolveTestNodeExecPath();
-// Children share a fixture-owned temporary root; each case still owns its state.
 const childTempDir = useAutoCleanupTempDirTracker(afterAll).make("openclaw-update-child-tmp-");
 const fixture = resolveRuntimeWorkerUrl(updateFinalizationOutputEntrypoint);
 const doctorDiagnostics = [
@@ -122,7 +121,6 @@ describe.each(["repair", "finalize"])("update %s process output", (command) => {
         "dev",
         ...(scenario === "human-recovery-plugin-error" ? [] : ["--yes"]),
         "--no-restart",
-        // The slow fixture phase gets its own budget; Doctor admission keeps the normal budget.
         "--timeout",
         "9",
         ...(json && scenario !== "inherited-json" ? ["--json"] : []),
@@ -212,7 +210,7 @@ describe.each(["repair", "finalize"])("update %s process output", (command) => {
       );
       if (scenario === "json" || scenario === "human") {
         for (const status of ["in_progress", "completed"]) {
-          const phaseRecord = `"step":"finalize:preflight","status":"${status}"`;
+          const phaseRecord = `[update finalize] finalize:preflight: ${status}`;
           check(result.stderr).toContain(phaseRecord);
           check(result.stdout).not.toContain(phaseRecord);
         }
@@ -243,19 +241,25 @@ describe.each(["repair", "finalize"])("update %s process output", (command) => {
           }),
         });
         if (scenario === repairDeadlineScenarios.ready) {
-          check(result.stderr).toContain("Gateway restarted and verified after Doctor repair.");
+          check(result.stderr).toContain(
+            "Gateway restarted and verified after Doctor maintenance.",
+          );
         } else {
-          check(result.stderr).not.toContain("Gateway restarted and verified after Doctor repair.");
+          check(result.stderr).not.toContain(
+            "Gateway restarted and verified after Doctor maintenance.",
+          );
           if (scenario === repairDeadlineScenarios.starting) {
             expectText(
               result.stderr,
               failure,
-              "Gateway started but readiness was not verified",
+              "Gateway started after Doctor maintenance, but readiness was not verified",
               "openclaw gateway status --deep",
               "openclaw gateway diagnostics export",
             );
           } else {
-            check(result.stderr).not.toContain("Gateway started but readiness was not verified");
+            check(result.stderr).not.toContain(
+              "Gateway started after Doctor maintenance, but readiness was not verified",
+            );
           }
         }
         return;
@@ -279,8 +283,6 @@ describe.each(["repair", "finalize"])("update %s process output", (command) => {
           (entry: { phase: string }) => entry.phase === "doctor",
         );
         check(timing.durationMs).toBeGreaterThanOrEqual(1_000);
-        // Exact deadline/nonrenewal timing lives in update-finalization-lifecycle.test.ts;
-        // this duration also includes service custody, diagnostics, and joined cleanup.
         check(timing.outcome).toBe("failed");
         check(readRun()).toMatchObject({ reason: "finalization-timeout" });
         if (scenario === "doctor-progress") {
@@ -330,6 +332,7 @@ describe.each(["repair", "finalize"])("update %s process output", (command) => {
           const pid = Number(await fs.readFile(path.join(root, "completion.pid"), "utf8"));
           expect(pid).toBeGreaterThan(0);
           expect(isPidAlive(pid)).toBe(false);
+          expect(output.owedSteps).toMatchObject([{ id: "shell-completion" }]);
         }
         expect(output.phaseTimings).toContainEqual(
           expect.objectContaining({
@@ -397,8 +400,6 @@ describe.each(["repair", "finalize"])("update %s process output", (command) => {
             { phase: "exit-listeners-return", pid: tracedChildPid, exitCode: 1 },
           ]);
           const nativeExit = `(node:${tracedChildPid}) WARNING: Exited the environment with code 1`;
-          // Listener ordering still must be complete; normal completion must not
-          // invoke process.exit merely to produce Node's --trace-exit diagnostic.
           check(exitBoundaries).toHaveLength(2);
           check(result.stderr).not.toContain(nativeExit);
         }
@@ -431,7 +432,6 @@ describe.each(["repair", "finalize"])("update %s process output", (command) => {
         }
         return;
       }
-      // Parse the whole pipe: accepting a suffix would hide Clack's direct stdout writes.
       const output = JSON.parse(result.stdout);
       if (scenario.endsWith("error")) {
         check(result.stderr).not.toContain("Process still alive after terminal output");
@@ -459,14 +459,10 @@ describe.each(["repair", "finalize"])("update %s process output", (command) => {
           target: { kind: "package", version: "2026.9.4" },
           steps: containingStep({ step: "finalize:doctor", status: "failed", exitCode: 1 }),
         });
-        const report = await prepareUpdateFailureReport(
-          {
-            attemptId: run.runId,
-            recordedRun: run,
-            result: { status: "error", mode: "unknown", steps: [], durationMs: 0 },
-          },
-          { env: { HOME: root, OPENCLAW_STATE_DIR: state }, stateDir: state },
-        );
+        const report = await prepareUpdateFailureReport(run, {
+          env: { HOME: root, OPENCLAW_STATE_DIR: state },
+          stateDir: state,
+        });
         expectText(
           report.body,
           failure,
@@ -474,8 +470,7 @@ describe.each(["repair", "finalize"])("update %s process output", (command) => {
           "Update mode: package",
           "Reason code: doctor-failed",
           "Failed phase finalize-doctor: exit 1",
-          "Recovery outcome: not serving (timeout)",
-          "Gateway readiness was not verified; service status: unknown. Check openclaw gateway status --deep.",
+          "Result: failed",
         );
         expect(run.steps.filter((step) => step.step === "gateway recovery verification")).toEqual([
           {

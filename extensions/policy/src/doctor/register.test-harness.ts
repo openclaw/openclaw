@@ -1,4 +1,3 @@
-// Policy tests cover register plugin behavior.
 import { promises as fs } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -196,8 +195,8 @@ export function createDocsMcpPolicyConfig() {
     mcp: {
       servers: {
         DocsServer: {
-          command: "npx",
-          args: ["-y", "@modelcontextprotocol/server-fetch"],
+          command: "uvx",
+          args: ["mcp-server-fetch"],
         },
       },
     },

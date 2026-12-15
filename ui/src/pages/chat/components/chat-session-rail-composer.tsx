@@ -4,11 +4,13 @@ import type { ChatSendShortcut } from "../../../app/settings.ts";
 import { Icon } from "../../../components/solid/icon.tsx";
 import { registerChatSessionOptionalEnglish } from "../../../i18n/locales/en-chat-session-optional.ts";
 import { isMobileBrowserPlatform, keepMobileReturnNative } from "../../../lib/browser-platform.ts";
+import { preserveComposerActionTarget } from "../../../lib/composer-input.ts";
 import {
   clearCompositionEnd,
   isComposingKeyboardEvent,
   recordCompositionEnd,
 } from "../../../lib/ime.ts";
+import { useOptionalApplication } from "../../../lib/reactive/context.ts";
 import { registerEnglishCatalog, t } from "../../../lib/reactive/i18n.ts";
 import { liveValue } from "../../../lib/reactive/live-value.ts";
 import { projectOwner } from "../../../lib/reactive/projection.ts";
@@ -55,14 +57,9 @@ export function sessionRailQuestion(companion: ChatSessionCompanionThread): stri
   );
 }
 
-/**
- * Side chat questions use the main composer's affordances that apply to a
- * read-only companion: image attachments, emoji shortcodes, dictation, and the
- * model and effort pickers, which choose Side chat's own model per question.
- * Session-scoped controls (commands, permissions, Talk) stay with the main chat.
- */
 export function SessionRailComposer(props: {
   sessionKey: string;
+  agentId?: string | null;
   companion: ChatSessionCompanionThread;
   modelControls?: ChatModelControlsProps;
   client: GatewayBrowserClient | null;
@@ -83,15 +80,16 @@ export function SessionRailComposer(props: {
   const inputHandle = createChatAttachmentInputHandle();
   const [plusMenuOpen, setPlusMenuOpen] = createSignal(false);
   const [settled, setSettled] = createSignal(false);
+  const application = useOptionalApplication();
   const dictationControl = new DirectDictationControl({
     textarea: createDirectDictationTextarea(() => textarea ?? null),
     getClient: () => props.client,
     isConnected: () => props.connected,
-    // Follow-ups stay editable while an answer is pending; submit owns that gate.
     canCommit: () => props.connected,
-    onMessage: (message) => props.onDraftChange?.(message.slice(0, SIDE_CHAT_QUESTION_MAX_LENGTH)),
-    onError: (message) => showToast({ message }),
+    onMessage: (message) => props.onDraftChange?.(message),
+    onError: (message) => showToast({ severity: "error", message }),
     onSubmit: () => props.submit(),
+    onOpenDictationSettings: application ? () => application.navigate("talk") : undefined,
   });
   const dictation = projectOwner(dictationControl, (owner) => owner);
   onSettled(() => {
@@ -108,8 +106,25 @@ export function SessionRailComposer(props: {
       }
     };
   });
+  const pendingAskId = () => props.companion.turns.find((turn) => turn.status === "pending")?.askId;
+  const stop = async () => {
+    const askId = pendingAskId();
+    if (!props.client || !askId) {
+      return;
+    }
+    try {
+      await props.client.request("sessions.companion.reset", {
+        sessionKey: props.sessionKey,
+        ...(props.agentId ? { agentId: props.agentId } : {}),
+        cancelAskId: askId,
+      });
+    } catch {
+      if (pendingAskId() === askId) {
+        showToast({ severity: "error", message: t("chat.rail.askStopFailed") });
+      }
+    }
+  };
   const dictationActive = createMemo(() => dictation.read().active);
-  // Dictation admission reads these inputs synchronously; a changed input re-prepares it.
   const dictationRevision = createMemo(() => ({
     revision: dictation.revision(),
     client: props.client,
@@ -120,7 +135,6 @@ export function SessionRailComposer(props: {
     return dictationControl.previewDraft() ?? props.companion.draft;
   });
   const draftRef = liveValue<HTMLTextAreaElement>(visibleDraft, scheduleTextareaHeightAdjustment);
-  // The dictated preview reaches the draft only on commit, so submission finishes it first.
   const submit = () => {
     const active = dictationControl.dictation;
     if (!active?.active) {
@@ -175,7 +189,6 @@ export function SessionRailComposer(props: {
         pendingReads={props.attachmentProps.attachmentReads?.pendingReads ?? 0}
       />
       <div class="agent-chat__composer-lede">
-        <ComposerDictationStatus readDictation={() => dictation.read().dictation} />
         <Show when={props.companion.commentsSaving}>
           <div class="muted chat-session-rail__save-status" role="status">
             {t("common.saving")}
@@ -265,7 +278,7 @@ export function SessionRailComposer(props: {
           </span>
         </label>
       </div>
-      <div class="agent-chat__composer-footer">
+      <div class="agent-chat__composer-footer" onMouseDown={preserveComposerActionTarget}>
         <div class="agent-chat__composer-lead">
           <ChatComposerPlusMenu
             menu={{
@@ -290,8 +303,9 @@ export function SessionRailComposer(props: {
               </div>
             )}
           </Show>
+          <ComposerDictationStatus readDictation={() => dictation.read().dictation} />
           <div class="agent-chat__composer-actions">
-            {/* Preparing dictation starts capability reads and follows the settled rail. */}
+            {}
             <Show when={settled()}>
               <DirectDictationView
                 control={dictationControl}
@@ -300,19 +314,35 @@ export function SessionRailComposer(props: {
                 renderRevision={dictationRevision()}
               />
             </Show>
-            <Show when={!dictationActive()}>
+            <Show
+              when={pendingAskId() && props.client}
+              fallback={
+                <Show when={!dictationActive()}>
+                  <button
+                    class="chat-send-btn"
+                    type="submit"
+                    aria-label={t("chat.rail.askSubmit")}
+                    disabled={
+                      !props.connected ||
+                      props.pending ||
+                      Boolean(props.attachmentProps.attachmentReads?.pendingReads) ||
+                      !sessionRailQuestion(props.companion)
+                    }
+                  >
+                    <Icon name="arrowUp" />
+                  </button>
+                </Show>
+              }
+            >
               <button
-                class="chat-send-btn"
-                type="submit"
-                aria-label={t("chat.rail.askSubmit")}
-                disabled={
-                  !props.connected ||
-                  props.pending ||
-                  Boolean(props.attachmentProps.attachmentReads?.pendingReads) ||
-                  !sessionRailQuestion(props.companion)
-                }
+                class="chat-send-btn chat-send-btn--stop"
+                type="button"
+                aria-label={t("chat.rail.askStop")}
+                title={t("chat.rail.askStop")}
+                disabled={!props.connected}
+                onClick={() => void stop()}
               >
-                <Icon name="arrowUp" />
+                <Icon name="stop" />
               </button>
             </Show>
           </div>

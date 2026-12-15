@@ -5,8 +5,8 @@ import { fileURLToPath } from "node:url";
 import { afterEach, expect, it, vi } from "vitest";
 import { setRuntimeConfigSnapshot } from "../config/config.js";
 import type { ModelProviderConfig } from "../config/types.models.js";
+import { DecisionContractError } from "../decisions/contract-error.js";
 import { evaluateDecisionInRegistry, evaluateDecisionV2InRegistry } from "../decisions/runtime.js";
-import { DecisionContractError } from "../decisions/validation.js";
 import { withGuardedFetchRequestAuthority } from "../infra/net/fetch-request-authority.js";
 import {
   clearSecretsRuntimeSnapshot,
@@ -67,8 +67,8 @@ it.each([
         if (profiles) {
           delete provider.apiKey;
         }
-        if (privateRoute && route !== "private denied") {
-          request.allowPrivateNetwork = true;
+        if (privateRoute) {
+          request.allowPrivateNetwork = route !== "private denied";
         }
         if (route === "unresolved header") {
           request.headers!["X-Unresolved"] = {
@@ -94,7 +94,6 @@ it.each([
               reasoning: false,
               input: ["text", "image"],
               maxTokens: 128000,
-              // Configured header values are guarded as credentials; avoid response field names.
               headers: { "X-Model": "synthetic-model-header", "X-Precedence": "model" },
               cost: { input: 42, output: 42, cacheRead: 0, cacheWrite: 0 },
             },
@@ -130,7 +129,6 @@ it.each([
           },
           path.dirname(pluginRoot),
         );
-        // Private routes retain real sockets and guarded fetch; only public HTTP is synthetic.
         if (!privateRoute) {
           mockFetch(baseUrl + "/decisions");
         }
@@ -162,8 +160,8 @@ it.each([
               preferBuiltPluginArtifacts: false,
               pluginSdkResolution: "src",
             });
+            await harness.warmRegisteredDecisionProvider(registry, "openai");
             const agentId = resolveDefaultAgentId(config);
-            // Unresolved config must fail through the public host, including preparation.
             await using prepared =
               route === "unresolved header"
                 ? undefined
@@ -207,7 +205,6 @@ it.each([
                 }
                 return lookup(...args);
               });
-              // The loaded SDK uses native modules, outside Vitest's facade.
               syncBuiltinESMExports();
               restoreDns = () => {
                 spy.mockRestore();
@@ -261,10 +258,12 @@ it.each([
                   {
                     settled: { outcome: harness.unavailable("retiring") },
                     aborted: false,
-                    finalAdmission: false,
+                    finalAdmission: true,
                   },
                 );
-                expectNoEffects();
+                expect(requests).toHaveLength(1);
+                expect(events).toEqual([]);
+                expect(registry.decisionProviders[0]?.host.inspect(config).activeRequests).toBe(0);
               } finally {
                 release.resolve();
                 await settled;

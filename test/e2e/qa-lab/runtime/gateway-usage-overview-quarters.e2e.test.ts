@@ -33,7 +33,6 @@ import { createOpenClawTestState } from "../../../../src/test-utils/openclaw-tes
 import { isolatedGatewayEnv } from "./gateway-recovery.test-support.js";
 
 const TEST_TIMEOUT_MS = 120_000;
-// Asia/Kolkata (+05:30) days start at 18:30Z. Each session's usage is known exactly.
 const SESSIONS = [
   {
     id: "overview-boundary",
@@ -57,7 +56,7 @@ const OVERVIEW = {
 };
 
 it(
-  "reports exact usage totals, including right after an upgrade that left partitions without quarter rows",
+  "reports exact usage totals after background backfill of missing quarter rows",
   { timeout: TEST_TIMEOUT_MS },
   async () => {
     const portClaim = await acquireGatewayE2ePortBlock();
@@ -89,7 +88,6 @@ it(
     let server: Awaited<ReturnType<typeof startGatewayServer>> | undefined;
     let client: Awaited<ReturnType<typeof connectGatewayClient>> | undefined;
     const startGateway = async () => {
-      // The first start adopts the reserved claim; restarts reclaim the same port.
       server = await startClaimedGateway(unstartedPortClaim ?? port, () =>
         startGatewayServer(port, {
           bind: "loopback",
@@ -133,22 +131,26 @@ it(
         Object.fromEntries(result.aggregates.costDaily.map((day) => [day.date, day.totalTokens])),
       ).toEqual(TRUTH.daily);
       const { startDate, endDate, mode, timeZone } = OVERVIEW;
-      const cost = (await client!.request("usage.cost", {
-        agentId: "main",
-        startDate,
-        endDate,
-        mode,
-        timeZone,
-      })) as {
-        totals: { totalTokens: number };
-        daily: Array<{ date: string; totalTokens: number }>;
-        cacheStatus: { status: string };
-      };
-      expect(cost.cacheStatus.status).toBe("fresh");
+      const readCost = () =>
+        client!.request("usage.cost", {
+          agentId: "main",
+          startDate,
+          endDate,
+          mode,
+          timeZone,
+        }) as Promise<{
+          totals: { totalTokens: number };
+          daily: Array<{ date: string; totalTokens: number }>;
+          cacheStatus: { status: string };
+        }>;
+      const cost = await readCost();
       expect(cost.totals.totalTokens).toBe(TRUTH.tokens);
       expect(Object.fromEntries(cost.daily.map((day) => [day.date, day.totalTokens]))).toEqual(
         TRUTH.daily,
       );
+      await expect
+        .poll(async () => (await readCost()).cacheStatus.status, { timeout: 10_000 })
+        .toBe("fresh");
     };
     const sessionFiles = SESSIONS.map(({ id }) =>
       formatSqliteSessionFileMarker({ agentId: "main", sessionId: id, storePath }),
@@ -206,7 +208,6 @@ it(
       await expectExact();
       await stopGateway();
 
-      // An older build leaves month partitions without quarter rows.
       runOpenClawAgentWriteTransaction(
         ({ db }) => {
           executeSqliteQuerySync(
@@ -218,7 +219,6 @@ it(
         },
         { agentId: "main", env: state.env },
       );
-      // One bounded backfill batch runs, then the Gateway restarts mid-backfill.
       const remaining: string[] = [];
       await refreshCostUsageCacheForAgent({
         config,
@@ -229,13 +229,14 @@ it(
       expect(remaining).toHaveLength(2);
       await closeOpenClawAgentDatabasesAsync();
 
-      // The first reads after the restart ask the refresh owner to finish the backfill
-      // for their sessions and wait for it, so they are exact without a partial answer.
       await startGateway();
+      await expect.poll(overview, { timeout: 10_000 }).toMatchObject({
+        cacheStatus: { status: "fresh" },
+        totals: { totalTokens: TRUTH.tokens },
+      });
       await expectExact();
       await stopGateway();
 
-      // The backfilled rows persist; the next Gateway answers from them directly.
       await closeOpenClawAgentDatabasesAsync();
       await startGateway();
       await expectExact();

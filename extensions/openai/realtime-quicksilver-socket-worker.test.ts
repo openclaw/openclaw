@@ -4,13 +4,15 @@ import { createRequire } from "node:module";
 import { connect, type AddressInfo, type Socket } from "node:net";
 import { pathToFileURL } from "node:url";
 import { MessageChannel, Worker } from "node:worker_threads";
-import { rawDataToString } from "openclaw/plugin-sdk/realtime-voice-provider";
+import {
+  rawDataToString,
+  REALTIME_VOICE_AUDIO_FORMAT_PCM16_24KHZ,
+} from "openclaw/plugin-sdk/realtime-voice-provider";
 import { describe, expect, it, vi } from "vitest";
 import { WebSocketServer } from "ws";
 import { closeOpenAILiveSocket } from "./realtime-quicksilver-protocol.js";
 import { OpenAIQuicksilverWorkerSocket } from "./realtime-quicksilver-socket.js";
 
-// Timestamp on an independent receiver loop while the Gateway is blocked.
 const receiverSource =
   "const { parentPort, workerData } = require('node:worker_threads');\nconst { fileURLToPath } = require('node:url');\nconst { WebSocketServer } = require(fileURLToPath(workerData.wsUrl));\nconst counts = new Int32Array(workerData.count);\nconst times = new Float64Array(workerData.times);\nconst outputCounts = new Int32Array(workerData.outputCount);\nconst outputState = new Int32Array(workerData.outputState);\nworkerData.outputPort.on('message', message => {\n  if (message.type === 'audio') {\n    if (Atomics.load(outputState, 0) === 0 && message.audio instanceof Uint8Array && message.audio.byteLength === 960 && message.audio[0] === 1 && message.audio[1] === 1) Atomics.add(outputCounts, 0, 1);\n    workerData.outputPort.postMessage({ type: 'ack' });\n  }\n});\nconst server = new WebSocketServer({ host: '127.0.0.1', port: 0 });\nserver.on('connection', socket => socket.on('message', data => {\n  const event = JSON.parse(data.toString());\n  if (event.type === 'session.input_audio.append') {\n    const index = Atomics.load(counts, 0);\n    times[index] = performance.now();\n    Atomics.store(counts, 0, index + 1);\n    socket.send(JSON.stringify({ type: 'session.output_audio.delta', delta: event.audio }));\n  }\n  if (event.type === 'session.close') {\n    socket.send(JSON.stringify({ type: 'session.input_transcript.delta', delta: 'final transcript', start_ms: 0, end_ms: 100 }));\n    socket.send(JSON.stringify({ type: 'session.closed', reason: 'close_requested' }));\n  }\n}));\nserver.on('listening', () => parentPort.postMessage('ws://127.0.0.1:' + server.address().port));";
 
@@ -108,60 +110,49 @@ describe("GPT-Live socket worker", () => {
   }, 10_000);
 });
 
-// Managed proxy hooks live only in the Gateway isolate; the media worker sees the env.
 describe("GPT-Live socket worker managed proxy", () => {
   it.each([true, false])(
     "exchanges audio only when the managed proxy admits the tunnel (%s)",
     async (admit) => {
       const target = await startAudioEchoTarget();
       const proxy = await startForwardProxy(admit);
-      // Success requires the proxy's DNS; refusal uses a directly reachable target
-      // so an unauthorized direct fallback would be observable.
       stubManagedProxyEnv(proxy.url, admit ? "gateway-only" : "proxy");
       const authority = `${admit ? "gpt-live.openai.test" : "127.0.0.1"}:${target.port}`;
-      const audio: Buffer[] = [];
       const errors: Error[] = [];
-      const { promise: firstAudio, resolve: echoed } = Promise.withResolvers<void>();
-      const socket = OpenAIQuicksilverWorkerSocket.create(
-        `ws://${authority}`,
-        { maxPayload: admit ? 1024 * 1024 : 1024 },
-        { model: "gpt-live-1", paced: true },
-        {
-          onAudio: (chunk) => {
-            audio.push(chunk);
-            echoed();
-          },
-        },
-      );
-      socket.on("error", (error) => errors.push(error));
+      const { promise: firstAudio, resolve: echoed } = Promise.withResolvers<Buffer>();
+      const audioFormat = REALTIME_VOICE_AUDIO_FORMAT_PCM16_24KHZ;
+      let socket: OpenAIQuicksilverWorkerSocket | undefined;
       try {
+        socket = OpenAIQuicksilverWorkerSocket.create(
+          `ws://${authority}`,
+          { maxPayload: admit ? 1024 * 1024 : 1024 },
+          { model: "gpt-live-1", paced: true, audioFormat },
+          { onAudio: echoed },
+        );
+        socket.on("error", (error) => errors.push(error));
         const startup = await settleStartup(socket);
         expect(proxy.connects).toEqual([authority]);
+        expect(startup).toBe(admit ? "open" : "close");
         if (!admit) {
-          expect(startup).toBe("close");
-          expect(errors).toHaveLength(1);
           expect(target.connections()).toBe(0);
-          return;
+        } else {
+          socket.sendAudio(Buffer.alloc(960, 1));
+          socket.startAudio();
+          expect(await firstAudio).toEqual(Buffer.alloc(960, 1));
+          const closed = once(socket, "close");
+          socket.close();
+          await closed;
         }
-        expect(startup).toBe("open");
-        socket.sendAudio(Buffer.alloc(960, 1));
-        socket.startAudio();
-        await firstAudio;
-        expect(audio[0]).toEqual(Buffer.alloc(960, 1));
-        const closed = once(socket, "close");
-        socket.close();
-        await closed;
-        expect(errors).toEqual([]);
       } finally {
-        socket.close();
+        socket?.close();
         await Promise.all([target.close(), proxy.close()]);
       }
+      expect(errors).toHaveLength(admit ? 0 : 1);
     },
     10_000,
   );
 });
 
-// Mirrors the env startProxy exports for runtimes that cannot share its hooks.
 function stubManagedProxyEnv(proxyUrl: string, loopbackMode: "gateway-only" | "proxy"): void {
   for (const key of ["http_proxy", "https_proxy", "HTTP_PROXY", "HTTPS_PROXY"]) {
     vi.stubEnv(key, proxyUrl);
@@ -172,7 +163,7 @@ function stubManagedProxyEnv(proxyUrl: string, loopbackMode: "gateway-only" | "p
   for (const key of ["no_proxy", "NO_PROXY"]) {
     vi.stubEnv(
       key,
-      loopbackMode === "gateway-only" ? "127.0.0.1,localhost,localhost.,::1,[::1],127.0.0.0/8" : "",
+      loopbackMode === "gateway-only" ? "127.0.0.1,localhost,localhost.,::1,127.0.0.0/8" : "",
     );
   }
 }

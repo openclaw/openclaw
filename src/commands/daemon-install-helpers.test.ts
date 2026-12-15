@@ -380,7 +380,6 @@ describe("buildGatewayInstallPlan", () => {
     vi.clearAllMocks();
   });
 
-  // Isolate state-dir fallback from the developer's real ~/.openclaw/.env.
   let isolatedHome: string;
   beforeEach(() => {
     isolatedHome = fs.mkdtempSync(path.join(os.tmpdir(), "oc-plan-test-"));
@@ -397,13 +396,13 @@ describe("buildGatewayInstallPlan", () => {
     mocks.resolveGatewayProgramArguments.mockResolvedValue({
       programArguments: [bunPath, "/opt/openclaw/dist/index.js", "gateway"],
     });
-    await buildGatewayInstallPlan({ env: { HOME: isolatedHome }, port: 3000, runtime: "bun" });
-    expect(mocks.resolvePreferredBunPath).toHaveBeenCalledWith({
-      env: { HOME: isolatedHome },
-      runtime: "bun",
-    });
+    const env = isolatedPlanEnv();
+    await buildGatewayInstallPlan({ env, port: 3000, runtime: "bun" });
+    expect(env).toEqual({ HOME: isolatedHome });
+    expect(mocks.resolvePreferredBunPath).toHaveBeenCalledWith({ env, runtime: "bun" });
     expect(mocks.resolvePreferredNodePath).not.toHaveBeenCalled();
     expect(mocks.resolveGatewayProgramArguments).toHaveBeenCalledWith({
+      env,
       port: 3000,
       allowUnconfigured: false,
       dev: false,
@@ -452,7 +451,7 @@ describe("buildGatewayInstallPlan", () => {
 
   it("adds the active openclaw command bin directory to the managed service PATH", async () => {
     const originalArgv = process.argv;
-    const openclawBinPath = path.join(isolatedHome, ".npm-global", "bin", "openclaw");
+    const openclawBinPath = path.resolve("/home/test/.npm-global/bin/openclaw");
     process.argv = ["node", openclawBinPath, "gateway", "install"];
     try {
       await buildNodePlan({
@@ -591,6 +590,21 @@ describe("buildGatewayInstallPlan", () => {
     expect(plan.environment.GH_TOKEN).toBeUndefined();
     expect(plan.environment.UNRECOGNIZED_API_KEY).toBeUndefined();
     expect(plan.environment.NODE_OPTIONS).toBeUndefined();
+  });
+
+  it("does not persist process-local provider credential sentinels", async () => {
+    const sentinel = "oc-sent-v2.fixture.end";
+    const plan = await buildNodePlan({
+      env: isolatedPlanEnv({ OPENAI_API_KEY: sentinel, ANTHROPIC_API_KEY: "durable-key" }),
+      existingEnvironment: { GOOGLE_API_KEY: sentinel, ANTHROPIC_API_KEY: sentinel },
+      existingEnvironmentValueSources: { GOOGLE_API_KEY: "file", ANTHROPIC_API_KEY: "file" },
+      platform: "linux",
+      config: {},
+    });
+    expect(plan.environment.OPENAI_API_KEY).toBeUndefined();
+    expect(plan.environment.GOOGLE_API_KEY).toBeUndefined();
+    expect(plan.environment.ANTHROPIC_API_KEY).toBe("durable-key");
+    expect(plan.environmentValueSources?.ANTHROPIC_API_KEY).toBe("file");
   });
 
   it("does not let enabled third-party plugins capture ambient provider API keys", async () => {
@@ -1030,6 +1044,7 @@ describe("buildGatewayInstallPlan — dotenv merge", () => {
       existingEnvironment: {
         OPENCLAW_GATEWAY_STARTUP_TRACE: "1",
         OPENCLAW_CONFIG_READONLY: "1",
+        OPENCLAW_CONFIG_READONLY_NOTICE: "Edit the deployment.",
         OPENCLAW_GATEWAY_PORT: "18789",
         OPENCLAW_GATEWAY_RESTART_TRACE: "1",
         CUSTOM_TOOL_HOME: "/custom-tool",
@@ -1037,6 +1052,7 @@ describe("buildGatewayInstallPlan — dotenv merge", () => {
     });
     expect(plan.environment.OPENCLAW_GATEWAY_STARTUP_TRACE).toBe("1");
     expect(plan.environment.OPENCLAW_CONFIG_READONLY).toBe("1");
+    expect(plan.environment.OPENCLAW_CONFIG_READONLY_NOTICE).toBe("Edit the deployment.");
     expect(plan.environment.OPENCLAW_GATEWAY_PORT).toBe("3000");
     expect(plan.environment.OPENCLAW_GATEWAY_RESTART_TRACE).toBeUndefined();
     expect(plan.environment.CUSTOM_TOOL_HOME).toBe("/custom-tool");

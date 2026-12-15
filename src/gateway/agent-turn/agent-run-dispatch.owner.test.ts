@@ -3,6 +3,7 @@ import { createDeferred } from "../../../test/helpers/promise.js";
 import { sanitizeAgentRunTerminalReply } from "../../agents/agent-run-terminal-reply.js";
 import type { AgentCommandDeliveryResult } from "../../agents/command/delivery-result.js";
 import type { AgentCommandOpts } from "../../agents/command/types.js";
+import { ReplaySafeRunAbortError } from "../../agents/embedded-agent-runner/transcript-conflict.js";
 import { createAgentRunRestartAbortError } from "../../agents/run-termination.js";
 import { SessionFollowupCompletion } from "../../agents/subagents/completion/session-followup-completion.js";
 import type { SubagentRunRecord } from "../../agents/subagents/registry/subagent-registry.types.js";
@@ -10,6 +11,7 @@ import {
   getRpcSourceIdentity,
   getRpcSourceLifecycleGeneration,
 } from "../../sessions/session-controller.rpc-sources.js";
+import { SessionWatchdogError } from "../../sessions/session-controller.watchdog-error.js";
 import { rpcSourceTesting } from "../../sessions/session-lifecycle-admission.test-support.js";
 import * as transcript from "../../sessions/user-turn-transcript-admission.js";
 import { createChatAbortOps } from "../chat-abort-ops.js";
@@ -83,6 +85,7 @@ describe("Gateway dispatch run ownership", () => {
       targetSessionKey: f.sessionKey,
       custody: {
         run: (work) => work(),
+        runWithRequester: (work) => work(),
         assertCurrent: vi.fn(),
         signal: new AbortController().signal,
         release: vi.fn(),
@@ -167,50 +170,74 @@ describe("Gateway dispatch run ownership", () => {
     return finish;
   }
 
-  it.each(["command", "command-cleanup", "media"] as const)(
-    "joins a captured terminal save with the %s producer failure",
-    async (startup) => {
-      const { entry, params } = createDispatch(true);
-      const finishCommand = createDeferred();
-      const save = createGate();
-      const failure = new Error("Synthetic startup failure");
-      const failStartup = async (options?: AgentCommandOpts) => {
-        await finishCommand.promise;
-        if (startup === "command-cleanup") {
-          await options?.beforeTerminalDelivery?.(undefined, failure);
-        }
-        throw failure;
-      };
-      if (startup !== "media") {
-        mocks.agentCommand.mockImplementationOnce(failStartup);
-      }
-      const { emitFinal } = params.io;
-      const completion = dispatchAgentRunFromGateway({
-        ...params,
-        loadMedia: startup === "media" ? failStartup : undefined,
-      });
-      releaseAfterTest(completion, finishCommand, save);
-      const producer = entry.adapter.resolveTerminalProducer?.();
-      expect(
-        producer?.handoff(async (producerCompleted) => {
-          expect(await producerCompleted).toBe(failure);
-          await save.wait();
-        }),
-      ).toBe(true);
-      testRpcSourceController(entry).abort();
-      finishCommand.resolve();
-      await save.entered;
-      expect(emitFinal).not.toHaveBeenCalled();
-      save.resolve();
-      await completion;
-      expectCalls(1, emitFinal, params.cleanupAbortController);
-      expect(entry.adapter.resolveTerminalProducer?.()).toBeUndefined();
-    },
-  );
+  it("preserves an authentication failure after cleanup cancels its unconsumed input", async () => {
+    const { params } = createDispatch(true);
+    const failure = new Error('No credentials found for profile "synthetic:default".');
+    const withdrawal = vi.spyOn(transcript, "readWithdrawnUserTurnInputId");
+    withdrawal.mockReturnValue(undefined);
+    onTestFinished(() => withdrawal.mockRestore());
+    mocks.agentCommand.mockRejectedValueOnce(failure);
+    params.cleanupAbortController.mockImplementation(() => {
+      withdrawal.mockReturnValue("pending-input-1");
+    });
 
-  it.each([false, true])(
-    "publishes confirmed withdrawal after cleanup (late timeout: %s)",
-    async (late) => {
+    await dispatchAgentRunFromGateway(params);
+
+    const payload = { runId: params.runId, status: "error", summary: failure.message };
+    expect(params.io.emitFinal).toHaveBeenCalledWith(
+      [false, payload, expect.objectContaining({ message: failure.message, cause: failure })],
+      expect.objectContaining({ error: failure.message }),
+    );
+    expect(setGatewayDedupeEntries).toHaveBeenCalledWith(
+      expect.objectContaining({
+        entry: expect.objectContaining({ ok: false, payload }),
+      }),
+    );
+  });
+
+  it("keeps a watchdog's shell failure in the terminal receipt and wait replay", async () => {
+    const { params } = createDispatch(true);
+    const reason = new SessionWatchdogError(
+      "Reply ran out of time, with exec pending for 15 minutes (process session synthetic)",
+      "no_activity",
+      [
+        {
+          toolName: "exec",
+          toolCallId: "shell-call",
+          elapsedMs: 900_000,
+          explicitDeadline: false,
+          awaiting: [
+            { kind: "exec", phase: "running", deadlineSource: "none", sessionId: "synthetic" },
+          ],
+        },
+      ],
+    );
+    mocks.agentCommand.mockRejectedValueOnce(
+      new Error("Tool execution was aborted", { cause: reason }),
+    );
+    const onSettled = vi.fn(() => true);
+
+    await dispatchAgentRunFromGateway({ ...params, onSettled });
+
+    expect(onSettled).toHaveBeenCalledWith(
+      expect.objectContaining({
+        terminalOutcome: expect.objectContaining({ error: reason.message }),
+      }),
+    );
+    expect(setGatewayDedupeEntries).toHaveBeenCalledWith(
+      expect.objectContaining({
+        entry: expect.objectContaining({
+          payload: expect.objectContaining({ error: reason.message }),
+        }),
+      }),
+    );
+  });
+
+  it.each(["rpc", "timeout", "late-timeout"] as const)(
+    "publishes confirmed withdrawal after cleanup (%s)",
+    async (reason) => {
+      const late = reason === "late-timeout";
+      const stopReason = reason === "rpc" ? "rpc" : "timeout";
       const { params, entry } = createDispatch(true);
       const withdrawal = vi.spyOn(transcript, "readWithdrawnUserTurnInputId");
       withdrawal.mockReturnValue(undefined);
@@ -218,8 +245,8 @@ describe("Gateway dispatch run ownership", () => {
       const timeout = new Error("deadline elapsed");
       timeout.name = "TimeoutError";
       const abort = () => {
-        entry.adapter.abortStopReason = "timeout";
-        testRpcSourceController(entry).abort(timeout);
+        entry.adapter.abortStopReason = stopReason;
+        testRpcSourceController(entry).abort(stopReason === "rpc" ? "rpc" : timeout);
       };
       mocks.agentCommand.mockImplementation(async () => {
         if (!late) {
@@ -245,10 +272,12 @@ describe("Gateway dispatch run ownership", () => {
 
       const payload = expect.objectContaining({
         status: late ? "error" : "timeout",
-        stopReason: "timeout",
+        stopReason,
         reason: "input_withdrawn_before_turn",
         pendingInputId: "pending-input-1",
-        summary: expect.stringContaining("Raise --timeout and retry"),
+        summary: expect.stringContaining(
+          stopReason === "timeout" ? "Raise --timeout and retry" : "Resend it when ready",
+        ),
       });
       expect(params.io.emitFinal).toHaveBeenCalledWith(
         [!late, payload, late ? expect.objectContaining({ message: "startup failed" }) : undefined],
@@ -257,31 +286,6 @@ describe("Gateway dispatch run ownership", () => {
       expect(setGatewayDedupeEntries).toHaveBeenCalledWith(
         expect.objectContaining({ entry: expect.objectContaining({ ok: !late, payload }) }),
       );
-    },
-  );
-
-  it.each(["registration", "controller", "session", "instance"] as const)(
-    "rejects captured transcript custody after %s replacement",
-    async (replacement) => {
-      const { runId, entry, params } = createDispatch(true);
-      const finish = holdCommand();
-      const completion = dispatchAgentRunFromGateway(params);
-      releaseAfterTest(completion, finish);
-      const producer = entry.adapter.resolveTerminalProducer?.();
-      expect(producer).toBeDefined();
-      if (replacement === "registration") {
-        rpcSourceTesting.set(runId, { ...entry });
-      } else if (replacement === "controller") {
-        const successor = createSuccessor(entry, runId);
-        rpcSourceTesting.set(runId, successor);
-      } else if (replacement === "session") {
-        setTestRpcSourceIdentity(entry, { sessionId: "successor-session" });
-      } else {
-        entry.adapter.operationalRunInstance = { runId, instanceId: "successor-instance" };
-      }
-      const save = vi.fn(async () => {});
-      expect(producer?.handoff(save)).toBe(false);
-      expect(save).not.toHaveBeenCalled();
     },
   );
 
@@ -311,7 +315,7 @@ describe("Gateway dispatch run ownership", () => {
     expect(emitFinal).toHaveBeenCalledOnce();
   });
 
-  it.each(["success", "failure", "cancelled", "restart"] as const)(
+  it.each(["success", "failure", "cancelled", "safe-cancelled", "restart"] as const)(
     "joins continuation and input settlement before publishing final or replay for %s",
     async (outcome) => {
       const { runId, entry, params } = createDispatch();
@@ -327,9 +331,10 @@ describe("Gateway dispatch run ownership", () => {
           testRpcSourceController(entry).abort(reason);
           throw reason;
         }
-        if (outcome === "cancelled") {
+        if (outcome === "cancelled" || outcome === "safe-cancelled") {
           testRpcSourceController(entry).abort();
-          throw entry.input.abortSignal.reason;
+          const reason = entry.input.abortSignal.reason;
+          throw outcome === "safe-cancelled" ? new ReplaySafeRunAbortError(reason) : reason;
         }
         return commandResult();
       });
@@ -353,6 +358,9 @@ describe("Gateway dispatch run ownership", () => {
       cleanup.resolve();
       await completion;
       expectCalls(1, setGatewayDedupeEntries, cleanupAbortController);
+      expect(emitFinal.mock.calls[0]?.[0][1]?.replaySafe).toBe(
+        outcome === "safe-cancelled" ? true : undefined,
+      );
       expect(emitFinal).toHaveBeenCalledExactlyOnceWith(
         [
           outcome !== "failure",
@@ -387,22 +395,18 @@ describe("Gateway dispatch run ownership", () => {
           terminalReply: { disposition: "visible", text: "Original result" },
         }),
       );
-      const save = createGate();
       const observed = vi.fn();
       const reply = owner.take();
       void reply.then(observed, observed);
       const completion = dispatch();
-      releaseAfterTest(completion, finishCommand, save);
-      const producer = entry.adapter.resolveTerminalProducer?.();
-      expect(
-        producer?.handoff(async (producerCompleted) => {
-          await producerCompleted;
-          await save.wait();
-        }),
-      ).toBe(true);
+      releaseAfterTest(completion, finishCommand);
       if (replacement === "removed-by-abort") {
         expect(
-          abortChatRunById(createChatAbortOps(context), { runId, sessionKey, stopReason: "rpc" }),
+          abortChatRunById(createChatAbortOps(context), {
+            diagnosticReason: "rpc",
+            runId,
+            stopReason: "rpc",
+          }),
         ).toEqual({ aborted: true });
         expect(rpcSourceTesting.has(runId)).toBe(false);
       } else if (replacement === "mutated-entry") {
@@ -413,9 +417,6 @@ describe("Gateway dispatch run ownership", () => {
         rpcSourceTesting.set(runId, successor);
       }
       finishCommand.resolve();
-      await save.entered;
-      expect(observed).not.toHaveBeenCalled();
-      save.resolve();
       await completion;
       if (replacement === "same-session" || replacement === "mutated-entry") {
         await expect(reply).rejects.toThrow("lost its Gateway registration");

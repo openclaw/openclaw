@@ -1,15 +1,3 @@
-// Context-hook owner proof, not default Gateway traffic: 20 resident histories,
-// each with 32 distinct 64 KiB tool results. A registered no-op hook sees a writable
-// projection on every call. Compare identical serialized bytes outside timing.
-// node --expose-gc --import ./scripts/tsx.mjs scripts/perf/extension-context-copy-measure.ts
-//   --output .local/context-candidate.json --iterations 2000 [--allocations]
-// Add --owner-file <saved runner.ts> for baseline. Alternate arms; sample allocation
-// separately from timing. --snapshot <path> captures the 20 retained projections
-// after measurement; snapshot work and explicit GC are outside the timing window.
-// For large-string census, pass --heap-snapshot-string-limit=131072 to Node
-// and --string-limit 131072 to scripts/heap-snapshot-diff.mjs.
-// Acceptance: reduced allocation/retention without material CPU regression;
-// no transcript-byte changes and writable, detached hook containers.
 import assert from "node:assert/strict";
 import { hash } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
@@ -25,6 +13,7 @@ import { createExtensionRuntime } from "../../src/agents/sessions/extensions/loa
 import type { Extension } from "../../src/agents/sessions/extensions/types.js";
 import type { ModelRegistry } from "../../src/agents/sessions/model-registry.js";
 import type { SessionManager } from "../../src/agents/sessions/session-manager.js";
+import { startCollectedHeapSampling } from "../lib/heap-sampling.ts";
 
 const { values } = parseArgs({
   options: {
@@ -62,7 +51,6 @@ const extensions = [
     handlers: new Map([["context", [async () => undefined]]]),
   },
 ] as Extension[];
-// Context dispatch does not access persistence or the model catalog.
 const runner = new ExtensionRunner(
   extensions,
   createExtensionRuntime(),
@@ -96,12 +84,7 @@ await setImmediate();
 globalThis.gc();
 const inspector = new Session();
 if (values.allocations) {
-  inspector.connect();
-  await inspector.post("HeapProfiler.startSampling", {
-    samplingInterval: 32768,
-    includeObjectsCollectedByMajorGC: true,
-    includeObjectsCollectedByMinorGC: true,
-  });
+  await startCollectedHeapSampling(inspector, 32768);
 }
 const hostLoad = loadavg();
 const cpuStart = process.threadCpuUsage();

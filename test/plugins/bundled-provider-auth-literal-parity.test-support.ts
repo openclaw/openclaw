@@ -7,13 +7,12 @@ import { afterAll, expect, it } from "vitest";
 import { createPluginRuntimeMock } from "../../src/plugin-sdk/plugin-test-runtime.js";
 import { listBundledPluginMetadata } from "../../src/plugins/bundled-plugin-metadata.js";
 import type { OpenClawPluginDefinition } from "../../src/plugins/plugin-definition.types.js";
-import type { ProviderResolveNonInteractiveApiKeyParams } from "../../src/plugins/types.js";
+import type { ProviderResolveNonInteractiveApiKeyParams } from "../../src/plugins/provider-auth-types.js";
 import { createNonExitingRuntime } from "../../src/runtime.js";
 import { createCapturedPluginRegistration } from "../../src/test-utils/plugin-registration.js";
 
 const PARITY_SHARD_COUNT = 3;
 const SENTINEL_API_KEY = "parity-sentinel-api-key";
-// Manifest-derived factories and Copilot's full token setup have their own owner proof.
 const OWNER_TESTED_PLUGIN_IDS = new Set(
   `abliteration baseten byteplus cerebras clawrouter cohere deepseek featherless fireworks gmi groq
   huggingface kilocode kimi longcat meta mistral novita nvidia opencode opencode-go
@@ -21,7 +20,6 @@ const OWNER_TESTED_PLUGIN_IDS = new Set(
     /\s+/,
   ),
 );
-// Regional factories return before configuration in the null-key probe.
 const SHARED_LITERAL_FACTORIES = new Set(["minimax", "stepfun", "xiaomi", "zai"]);
 
 const allParityCases = listBundledPluginMetadata({ includeChannelConfigs: false }).flatMap(
@@ -32,7 +30,6 @@ const allParityCases = listBundledPluginMetadata({ includeChannelConfigs: false 
       }
       if (choice.cliOption) {
         const option = new Option(choice.cliOption);
-        // Boolean setup flags have no API-key literal to probe.
         if (!option.required && !option.optional) {
           return [];
         }
@@ -79,7 +76,6 @@ export function defineBundledProviderAuthLiteralParityTests(shardIndex: number):
     if (existing) {
       return existing;
     }
-    // Lazy load: eager built-plugin graphs break co-resident unit-fast mocks.
     const { loadBundledPluginFacade } =
       await import("../../src/test-utils/bundled-plugin-public-surface.js");
     const mod = await loadBundledPluginFacade<
@@ -113,7 +109,6 @@ export function defineBundledProviderAuthLiteralParityTests(shardIndex: number):
         (entry) => entry.id === providerId || entry.hookAliases?.includes(providerId),
       );
       if (!provider) {
-        // Capability-only plugins may omit text providers, never declare different ones.
         expect(
           captured.providers,
           `${pluginId} manifest declares ${providerId} but runtime registers different providers`,
@@ -132,7 +127,6 @@ export function defineBundledProviderAuthLiteralParityTests(shardIndex: number):
           agentDir: probeAgentDir,
           config: {},
           baseConfig: {},
-          // Only the expected key gets the sentinel; preflight options get distinct placeholders.
           opts: new Proxy<Record<string, unknown>>(
             { [optionKey]: SENTINEL_API_KEY },
             {
@@ -147,9 +141,7 @@ export function defineBundledProviderAuthLiteralParityTests(shardIndex: number):
           },
           toApiKeyCredential: () => null,
         });
-      } catch {
-        // Some methods throw when credentials are incomplete; captured params still count.
-      }
+      } catch {}
       assert(probed, `${pluginId}/${methodId} did not resolve an API key non-interactively`);
 
       expect(probed).toMatchObject({ flagName: cliFlag, flagValue: SENTINEL_API_KEY });

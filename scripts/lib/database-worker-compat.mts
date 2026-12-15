@@ -1,16 +1,16 @@
 import path from "node:path";
 import * as ts from "typescript/ast";
 import { serverFS } from "typescript/fs";
-import { SymbolFlags, type Symbol } from "typescript/sync";
+import { SymbolFlags, type Symbol, type Type } from "typescript/sync";
 import {
+  containsTrigger,
   createNativeTypeScriptProject,
+  identifierTokens,
   reportNativeTypeScriptPhase,
   type NativeTypeScriptObserver,
 } from "./native-typescript.mts";
 import { inspectPersonalCredentialWriters } from "./personal-credential-writer-guard.mts";
 
-// Each entry is a reviewed, released compatibility boundary, not a whole-file exemption.
-// Kernels may join this list only after their bundled callers have moved to workers.
 const reviewed = new Map<string, readonly string[]>([
   ["src/agents/agent-tools.ts", ["createOpenClawCodingToolsInternal", "createOpenClawCodingTools"]],
   ["src/agents/openclaw-tools.ts", ["createOpenClawTools"]],
@@ -114,7 +114,6 @@ const reviewed = new Map<string, readonly string[]>([
   ],
 ]);
 
-// Mixed SDK receivers retain only these deprecated members, never their live factories.
 const reviewedMembers = new Map<string, readonly string[]>([
   [
     "src/gateway/github-oauth-lifecycle.ts",
@@ -183,13 +182,16 @@ const reviewedMembers = new Map<string, readonly string[]>([
   ],
 ]);
 
-// These are candidates, not exemptions: every value reference must resolve to
-// another proven candidate or an inventory-reviewed worker/maintenance entry.
 const nonRuntimeCandidates = new Map<string, readonly string[]>([
   [
     "src/config/sessions/session-cold-storage-chunks.ts",
-    ["readSessionColdChunks", "iterateSessionColdRecords"],
+    ["readSessionColdChunks", "readVerifiedSessionColdChunk", "iterateSessionColdRecords"],
   ],
+  [
+    "src/config/sessions/session-cold-storage-navigation.ts",
+    ["retainSessionColdNavigationInTransaction"],
+  ],
+  ["src/config/sessions/session-cold-storage-records.ts", ["writeSessionColdRecordsInTransaction"]],
   [
     "src/config/sessions/session-cold-storage-prepare.ts",
     [
@@ -262,7 +264,6 @@ const nonRuntimeCandidates = new Map<string, readonly string[]>([
   ],
 ]);
 
-// These one-shot owners retain the identity callback only in their returned CLI authority.
 const nonRuntimeMemberForwards = new Map([
   [
     "src/gateway/channel-operator-authority.ts",
@@ -283,7 +284,6 @@ const nonRuntimeMemberForwards = new Map([
   ],
 ]);
 
-// These exact declarations consume their inline callbacks synchronously.
 const synchronousScopes = new Map<string, ReadonlyMap<string, number>>([
   [
     "src/agents/subagents/spawn/subagent-session-store-legacy.ts",
@@ -351,7 +351,6 @@ type BoundaryOperation = {
     | ts.ClassDeclaration;
 };
 
-/** Prove compatibility and maintenance kernels from their complete value-reference graph. */
 export function inspectDatabaseWorkerBoundaries(
   root: string,
   sourceTexts: ReadonlyMap<string, string>,
@@ -377,8 +376,6 @@ export function inspectDatabaseWorkerBoundaries(
   }
   const config = ".openclaw-database-worker-compat.tsconfig.json";
   const files = Object.fromEntries(sourceTexts);
-  // Keep historical snapshots hermetic, but preserve member identities through
-  // Required<T>: without this standard mapped type, noLib erases those receivers.
   const globals = ".openclaw-database-worker-compat.globals.d.ts";
   files[globals] = "type Required<T> = { [P in keyof T]-?: T[P] };";
   files[config] = JSON.stringify({
@@ -401,7 +398,6 @@ export function inspectDatabaseWorkerBoundaries(
     include: [],
   });
   reportNativeTypeScriptPhase(observer, "inputs", { files: sourceTexts.size });
-  // The supplied snapshot owns all source bytes, including historical comparisons.
   using session = createNativeTypeScriptProject({
     cwd: root,
     configFileName: config,
@@ -419,8 +415,21 @@ export function inspectDatabaseWorkerBoundaries(
     },
   });
   const { checker, program } = session.project;
+  const compilerSymbols = new Map<ts.Node, Symbol | undefined>();
+  const symbolsAt = (nodes: readonly ts.Node[]): (Symbol | undefined)[] => {
+    const missing = [...new Set(nodes.filter((node) => !compilerSymbols.has(node)))];
+    for (let offset = 0; offset < missing.length; offset += 256) {
+      const batch = missing.slice(offset, offset + 256);
+      const symbols = checker.getSymbolAtLocation(batch);
+      for (const [index, node] of batch.entries()) {
+        compilerSymbols.set(node, symbols[index]);
+      }
+    }
+    return nodes.map((node) => compilerSymbols.get(node));
+  };
+  const symbolAt = (node: ts.Node): Symbol | undefined =>
+    compilerSymbols.has(node) ? compilerSymbols.get(node) : symbolsAt([node])[0];
   const forwarded = new Map<Symbol, Symbol>();
-  // Compiler aliases are immutable; prepared binding overrides are applied separately.
   const aliasTargets = new Map<Symbol, Symbol>();
   const resolveSymbol = (symbol: Symbol | undefined): Symbol | undefined => {
     let target = symbol;
@@ -461,6 +470,7 @@ export function inspectDatabaseWorkerBoundaries(
     }
     return parts.join(".");
   };
+  const inlineArguments = new Map<ts.CallExpression, ts.Expression | undefined>();
   const isInlineInvocation = (node: ts.Node): boolean => {
     const call = node.parent;
     if (!ts.isCallExpression(call)) {
@@ -469,7 +479,11 @@ export function inspectDatabaseWorkerBoundaries(
     if (call.expression === node) {
       return true;
     }
-    const symbol = resolveSymbol(checker.getSymbolAtLocation(call.expression));
+    if (inlineArguments.has(call)) {
+      return inlineArguments.get(call) === node;
+    }
+    inlineArguments.set(call, undefined);
+    const symbol = resolveSymbol(symbolAt(call.expression));
     const declaration = symbol?.valueDeclaration?.resolve();
     const callable =
       declaration && ts.isVariableDeclaration(declaration) ? declaration.initializer : declaration;
@@ -478,7 +492,9 @@ export function inspectDatabaseWorkerBoundaries(
     }
     const file = path.relative(root, callable.getSourceFile().fileName).split(path.sep).join("/");
     const argument = synchronousScopes.get(file)?.get(operationName(callable));
-    return argument !== undefined && call.arguments[argument] === node;
+    const inlineArgument = argument === undefined ? undefined : call.arguments[argument];
+    inlineArguments.set(call, inlineArgument);
+    return inlineArgument === node;
   };
   const registered = new Map<Symbol, BoundaryOperation>();
   const declarations = new Map<ts.Node, BoundaryOperation>();
@@ -496,7 +512,15 @@ export function inspectDatabaseWorkerBoundaries(
       : "name" in node
         ? node.name
         : undefined;
-  const sources = [...sourceTexts.keys()].map((file) => {
+  const sourceFiles = [...sourceTexts.keys()];
+  for (let offset = 0; offset < sourceFiles.length; offset += 32) {
+    session.api.batch(
+      ...sourceFiles
+        .slice(offset, offset + 32)
+        .map((file) => program.getSourceFile.gen(path.resolve(root, file))),
+    );
+  }
+  const sources = sourceFiles.map((file) => {
     const source = program.getSourceFile(path.resolve(root, file));
     if (!source) {
       throw new Error(`Compatibility scan did not load ${file}`);
@@ -530,7 +554,7 @@ export function inspectDatabaseWorkerBoundaries(
       if (!node || !nameNode) {
         continue;
       }
-      const symbol = resolveSymbol(checker.getSymbolAtLocation(nameNode));
+      const symbol = resolveSymbol(symbolAt(nameNode));
       if (!symbol) {
         throw new Error(`Compatibility scan could not resolve ${file}:${name}`);
       }
@@ -557,8 +581,6 @@ export function inspectDatabaseWorkerBoundaries(
           ? operation.node.parent.parent
           : undefined;
       if (member && object && ts.isObjectLiteralExpression(object)) {
-        // Explicit receiver types create distinct symbols at each instantiation.
-        // Match their member declaration, never the spelling on unrelated stores.
         const contract = checker.getContextualType(object)?.getProperty(nameNode.getText());
         if (contract) {
           forwarded.set(contract, symbol);
@@ -573,17 +595,13 @@ export function inspectDatabaseWorkerBoundaries(
       declarations.set(node, operation);
       declarationNames.add(nameNode);
     }
-    return { file, source };
+    return { file, source, text: sourceTexts.get(file)! };
   });
   session.checkpoint?.("sources-registration");
   if (validateCredentialWriters) {
-    violations.push(...inspectPersonalCredentialWriters(sources, checker));
+    violations.push(...inspectPersonalCredentialWriters(sources, checker, symbolsAt));
     session.checkpoint?.("credential-writers");
   }
-  // Follow named kernels from the reviewed boundaries. A symbol reference from
-  // outside this closure (or an escaped callback) will make that kernel live.
-  // A returned receiver exists only through its factory. Keep its methods in
-  // the same reachability family; a live factory or escaped member retires it.
   const addMember = (owner: BoundaryOperation, node: BoundaryOperation["node"]) => {
     let member = declarations.get(node);
     if (!member) {
@@ -608,7 +626,7 @@ export function inspectDatabaseWorkerBoundaries(
       if (name) {
         declarationNames.add(name);
       }
-      const symbol = name ? resolveSymbol(checker.getSymbolAtLocation(name)) : undefined;
+      const symbol = name ? resolveSymbol(symbolAt(name)) : undefined;
       if (symbol) {
         registered.set(symbol, member);
         if (name && ts.isIdentifier(name)) {
@@ -616,8 +634,6 @@ export function inspectDatabaseWorkerBoundaries(
         }
       }
     }
-    // An explicitly reviewed member has its own compatibility boundary even
-    // when its factory also creates live async methods.
     if (!member.reviewed) {
       const family = families.get(owner) ?? new Set<BoundaryOperation>();
       family.add(member);
@@ -633,8 +649,6 @@ export function inspectDatabaseWorkerBoundaries(
     "withOpenClawAgentDatabaseReadOnly",
   ]);
   const examined = new Set<Symbol>();
-  // Factory and member expansion can revisit the same call in this immutable snapshot.
-  // Query each location once; distinct locations still need the symbol-level guard.
   const seenReferences = new Set<ts.Node>();
   const expandedMembers = new Set<ts.Node>();
   let pending = [...registered.values()];
@@ -693,8 +707,6 @@ export function inspectDatabaseWorkerBoundaries(
         child.forEachChild(findReturns);
       };
       if (ts.isClassDeclaration(node)) {
-        // Class-definition effects run without constructing a receiver. Inherited
-        // or field-bearing instances also need a separate ownership proof.
         if (
           node.heritageClauses?.length ||
           node.modifiers?.some((modifier) => ts.isDecorator(modifier)) ||
@@ -739,7 +751,7 @@ export function inspectDatabaseWorkerBoundaries(
     for (const member of pending) {
       expandedMembers.add(member.node);
     }
-    const symbols = references.length ? checker.getSymbolAtLocation(references) : [];
+    const symbols = symbolsAt(references);
     for (const raw of symbols) {
       const symbol = resolveSymbol(raw);
       if (!symbol || examined.has(symbol) || registered.has(symbol)) {
@@ -804,11 +816,17 @@ export function inspectDatabaseWorkerBoundaries(
       pending.push(operation);
     }
   }
+  session.checkpoint?.("closure-expansion");
   const aliases: [string, string][] = [];
   const namespaces: (ts.Identifier | ts.StringLiteral)[] = [];
   const bindings: ts.VariableDeclaration[] = [];
-  for (const { source } of sources) {
-    const visit = (node: ts.Node) => {
+  const moduleKeywords = /\b(?:import|export)\b/g;
+  for (const { source, text } of sources) {
+    const descend = containsTrigger(text, moduleKeywords);
+    const visit = (node: ts.Node, declaration = false) => {
+      if (ts.isTypeNode(node)) {
+        return;
+      }
       if (ts.isImportSpecifier(node) || ts.isExportSpecifier(node)) {
         aliases.push([node.propertyName?.text ?? node.name.text, node.name.text]);
       } else if (ts.isImportClause(node) && node.name) {
@@ -818,9 +836,12 @@ export function inspectDatabaseWorkerBoundaries(
       } else if (ts.isVariableDeclaration(node) && node.initializer) {
         bindings.push(node);
       }
-      node.forEachChild(visit);
+      const whole = declaration || ts.isImportDeclaration(node) || ts.isExportDeclaration(node);
+      if (whole || descend(node)) {
+        node.forEachChild((child) => visit(child, whole));
+      }
     };
-    source.forEachChild(visit);
+    source.forEachChild((child) => visit(child));
   }
   const contained = new Map<Symbol, Set<BoundaryOperation>>();
   const targets = (rawSymbol: Symbol | undefined): Set<BoundaryOperation> => {
@@ -834,7 +855,6 @@ export function inspectDatabaseWorkerBoundaries(
     }
     const found = new Set<BoundaryOperation>();
     contained.set(symbol, found);
-    // Instantiated receiver properties retain their declaration, but get a new symbol.
     const declaration = symbol.valueDeclaration?.resolve();
     const direct =
       registered.get(symbol) ??
@@ -860,13 +880,12 @@ export function inspectDatabaseWorkerBoundaries(
     }
     return found;
   };
-  const namespaceSymbols = checker.getSymbolAtLocation(namespaces);
+  const namespaceSymbols = symbolsAt(namespaces);
   for (const [index, namespace] of namespaces.entries()) {
     if (targets(namespaceSymbols[index]).size) {
       names.add(namespace.text);
     }
   }
-  // Candidate spelling narrows native queries; declaration identity decides every exemption.
   let changed = true;
   while (changed) {
     changed = false;
@@ -887,13 +906,13 @@ export function inspectDatabaseWorkerBoundaries(
         ? expression
         : undefined;
     const module = dynamicImport?.arguments[0]
-      ? resolveSymbol(checker.getSymbolAtLocation(dynamicImport.arguments[0]))
+      ? resolveSymbol(symbolAt(dynamicImport.arguments[0]))
       : undefined;
     if (!dynamicImport || !module) {
       continue;
     }
     const record = (name: ts.Identifier, target: Symbol | undefined) => {
-      const local = checker.getSymbolAtLocation(name);
+      const local = symbolAt(name);
       if (local && target) {
         forwarded.set(local, target);
         handledImportBindings.add(name);
@@ -929,6 +948,7 @@ export function inspectDatabaseWorkerBoundaries(
       handledImports.add(dynamicImport);
     }
   }
+  session.checkpoint?.("binding-forwarding");
   const edges = new Map<BoundaryOperation, Set<BoundaryOperation>>();
   const callerEdges = new Map<BoundaryOperation, Set<BoundaryOperation>>();
   const runtimeReferences = new Set<BoundaryOperation>();
@@ -944,13 +964,8 @@ export function inspectDatabaseWorkerBoundaries(
       edges.set(member, memberEdges);
     }
   }
-  const compiledAccesses = new Map<ts.Expression, Symbol | undefined>();
-  const compilerSymbol = (expression: ts.Expression): Symbol | undefined =>
-    compiledAccesses.has(expression)
-      ? compiledAccesses.get(expression)
-      : checker.getSymbolAtLocation(expression);
   const accessSymbol = (expression: ts.Expression): Symbol | undefined => {
-    const known = resolveSymbol(compilerSymbol(expression));
+    const known = resolveSymbol(symbolAt(expression));
     if (known) {
       return known;
     }
@@ -962,7 +977,7 @@ export function inspectDatabaseWorkerBoundaries(
       expression.expression.kind === ts.SyntaxKind.ImportKeyword &&
       expression.arguments[0]
     ) {
-      return resolveSymbol(compilerSymbol(expression.arguments[0]));
+      return resolveSymbol(symbolAt(expression.arguments[0]));
     }
     if (ts.isPropertyAccessExpression(expression)) {
       const base = accessSymbol(expression.expression);
@@ -989,10 +1004,14 @@ export function inspectDatabaseWorkerBoundaries(
         ts.isStringLiteral(expression.parent.argumentExpression))
     );
   };
-  for (const { file, source } of sources) {
+  const bindingMembers = new Map<ts.Node, Symbol>();
+  const receiverBindings = new Map<ts.Identifier, ts.ObjectBindingPattern>();
+  const referenceTokens = identifierTokens(names);
+  const isReferenceToken = (token: string) => token === "import" || names.has(token);
+  const sourceReferences = sources.map(({ file, source, text }) => {
     const references: ts.Node[] = [];
+    const descend = containsTrigger(text, referenceTokens, isReferenceToken);
     const visit = (node: ts.Node) => {
-      // `extends` is a runtime reference even though its AST wrapper is a type.
       if (
         ts.isExpressionWithTypeArguments(node) &&
         ts.isHeritageClause(node.parent) &&
@@ -1015,6 +1034,7 @@ export function inspectDatabaseWorkerBoundaries(
         !declarationNames.has(node) &&
         !handledImportBindings.has(node) &&
         !declarations.has(node.parent) &&
+        !(ts.isPropertyAssignment(node.parent) && node.parent.name === node) &&
         !(
           ts.isBindingElement(node.parent) &&
           node.parent.name === node &&
@@ -1024,14 +1044,61 @@ export function inspectDatabaseWorkerBoundaries(
       ) {
         references.push(node);
       }
-      node.forEachChild(visit);
+      if (descend(node)) {
+        node.forEachChild(visit);
+      }
     };
     source.forEachChild(visit);
-    const symbols = references.length ? checker.getSymbolAtLocation(references) : [];
-    compiledAccesses.clear();
+    for (const node of references) {
+      if (
+        ts.isIdentifier(node) &&
+        ts.isBindingElement(node.parent) &&
+        node.parent.name === node &&
+        !node.parent.propertyName &&
+        ts.isObjectBindingPattern(node.parent.parent)
+      ) {
+        receiverBindings.set(node, node.parent.parent);
+      }
+    }
+    return { file, source, references };
+  });
+  const patterns = [...new Set(receiverBindings.values())];
+  const bindingTypes = new Map<ts.ObjectBindingPattern, Type>();
+  for (let offset = 0; offset < patterns.length; offset += 256) {
+    const batch = patterns.slice(offset, offset + 256);
+    const types = session.api.batch(
+      ...batch.map((pattern) => checker.getTypeAtLocation.gen(pattern)),
+    );
+    for (const [index, pattern] of batch.entries()) {
+      bindingTypes.set(pattern, types[index]!);
+    }
+  }
+  const members = [...receiverBindings];
+  for (let offset = 0; offset < members.length; offset += 256) {
+    const batch = members.slice(offset, offset + 256);
+    const symbols = session.api.batch(
+      ...batch.map(([node, pattern]) => bindingTypes.get(pattern)!.getProperty.gen(node.text)),
+    );
+    for (const [index, [node]] of batch.entries()) {
+      const member = symbols[index];
+      if (member) {
+        bindingMembers.set(node, member);
+      }
+    }
+  }
+  symbolsAt(
+    sourceReferences.flatMap(({ references }) =>
+      references.filter(
+        (node) => !bindingMembers.has(node) && !ts.isShorthandPropertyAssignment(node.parent),
+      ),
+    ),
+  );
+  session.checkpoint?.("reference-prefetch");
+  const accessBatch: ts.Expression[] = [];
+  for (const { references } of sourceReferences) {
     const pendingAccesses = new Set<ts.Expression>();
-    for (const [index, node] of references.entries()) {
-      if (symbols[index]) {
+    for (const node of references) {
+      if (compilerSymbols.get(node)) {
         continue;
       }
       const parent = node.parent;
@@ -1043,6 +1110,13 @@ export function inspectDatabaseWorkerBoundaries(
             : undefined;
       while (receiver && !pendingAccesses.has(receiver)) {
         pendingAccesses.add(receiver);
+        if (!compilerSymbols.has(receiver)) {
+          accessBatch.push(receiver);
+          if (accessBatch.length === 256) {
+            symbolsAt(accessBatch);
+            accessBatch.length = 0;
+          }
+        }
         receiver =
           ts.isAwaitExpression(receiver) ||
           ts.isParenthesizedExpression(receiver) ||
@@ -1054,25 +1128,13 @@ export function inspectDatabaseWorkerBoundaries(
               : undefined;
       }
     }
-    // Query the same receiver nodes as the fallback, without a round trip per access.
-    const accessLocations = [...pendingAccesses];
-    const accessSymbols = accessLocations.length
-      ? checker.getSymbolAtLocation(accessLocations)
-      : [];
-    for (const [index, expression] of accessLocations.entries()) {
-      compiledAccesses.set(expression, accessSymbols[index]);
-    }
+  }
+  symbolsAt(accessBatch);
+  for (const { file, source, references } of sourceReferences) {
+    const symbols = references.map((node) => compilerSymbols.get(node));
     for (const [index, node] of references.entries()) {
-      const bindingMember =
-        ts.isIdentifier(node) &&
-        ts.isBindingElement(node.parent) &&
-        node.parent.name === node &&
-        !node.parent.propertyName &&
-        ts.isObjectBindingPattern(node.parent.parent)
-          ? checker.getTypeAtLocation(node.parent.parent).getProperty(node.text)
-          : undefined;
       let symbol = resolveSymbol(
-        bindingMember ??
+        bindingMembers.get(node) ??
           (ts.isShorthandPropertyAssignment(node.parent)
             ? checker.getShorthandAssignmentValueSymbol(node.parent)
             : symbols[index]),
@@ -1090,8 +1152,6 @@ export function inspectDatabaseWorkerBoundaries(
       if (!callees.size) {
         continue;
       }
-      // Namespace member access is inspected at its member. A computed/escaped
-      // namespace cannot prove which member will be used, so it remains a caller.
       if (
         symbol &&
         symbol.flags & SymbolFlags.Module &&
@@ -1114,7 +1174,6 @@ export function inspectDatabaseWorkerBoundaries(
           ts.isFunctionDeclaration(parent) ||
           ((ts.isArrowFunction(parent) || ts.isFunctionExpression(parent)) &&
             !isInlineInvocation(parent) &&
-            // Reviewed worker-only modules retain their callbacks in the worker realm.
             classifyEntry(file, "") !== "W")
         ) {
           unprovenCallback = ts.isArrowFunction(parent) || ts.isFunctionExpression(parent);
@@ -1157,16 +1216,12 @@ export function inspectDatabaseWorkerBoundaries(
               tier === "T3" &&
               ts.isCallExpression(consumer) &&
               nonRuntimeMemberForwards.get(file)?.some((forward) => {
-                // Receiver identity needs a compiler round trip only after the
-                // local facts select an exact reviewed forwarding contract.
                 const receiver =
                   forward.caller === name &&
                   callee.file === file &&
                   forward.member === callee.name &&
                   consumer.arguments[forward.argument] === expression &&
-                  resolveSymbol(
-                    checker.getSymbolAtLocation(consumer.expression),
-                  )?.valueDeclaration?.resolve();
+                  resolveSymbol(symbolAt(consumer.expression))?.valueDeclaration?.resolve();
                 return (
                   receiver &&
                   ts.isFunctionDeclaration(receiver) &&
@@ -1205,6 +1260,7 @@ export function inspectDatabaseWorkerBoundaries(
       }
     }
   }
+  session.checkpoint?.("caller-classification");
   const compatibilityReachable = new Set(
     [...registered.values()].filter((operation) => operation.reviewed && !operation.candidate),
   );
@@ -1213,8 +1269,6 @@ export function inspectDatabaseWorkerBoundaries(
       compatibilityReachable.add(callee);
     }
   }
-  // A public export can be called outside this source snapshot. Only reviewed
-  // deprecated boundaries may rely on the separate compatibility contract.
   for (const { file, source } of sources) {
     if (
       !file.startsWith("src/plugin-sdk/") &&
@@ -1222,13 +1276,12 @@ export function inspectDatabaseWorkerBoundaries(
     ) {
       continue;
     }
-    for (const operation of targets(checker.getSymbolAtLocation(source))) {
+    for (const operation of targets(symbolAt(source))) {
       if (!compatibilityReachable.has(operation)) {
         operation.nonRuntimeValid = false;
       }
     }
   }
-  // A reachable wrapper also makes its callees live.
   changed = true;
   while (changed) {
     changed = false;
@@ -1251,7 +1304,6 @@ export function inspectDatabaseWorkerBoundaries(
       }
     }
   }
-  // An unproven member keeps its family live, but does not establish a factory caller.
   for (const caller of runtimeReferences) {
     for (const callee of [...(callerEdges.get(caller) ?? []), ...(families.get(caller) ?? [])]) {
       runtimeReferences.add(callee);
@@ -1289,7 +1341,6 @@ export function inspectDatabaseWorkerBoundaries(
       const source = operation.node.getSourceFile();
       const visit = (node: ts.Node) => {
         if (ts.isFunctionLikeDeclaration(node) && node !== operation.node) {
-          // Only IIFEs and reviewed callback entries retain this execution scope.
           if (!isInlineInvocation(node)) {
             return;
           }

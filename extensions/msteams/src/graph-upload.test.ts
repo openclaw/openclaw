@@ -2,11 +2,7 @@ import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { withFetchPreconnect, withServer } from "openclaw/plugin-sdk/test-env";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { buildTeamsFileInfoCard } from "./graph-chat.js";
-import {
-  getDriveItemProperties,
-  requireMSTeamsSharePointSiteId,
-  uploadAndShareSharePoint,
-} from "./graph-upload.js";
+import { getDriveItemProperties, uploadAndShareSharePoint } from "./graph-upload.js";
 import {
   MSTEAMS_REQUEST_TIMEOUT_MS,
   resolveMSTeamsSharePointUploadTimeoutMs,
@@ -256,13 +252,6 @@ async function startTimedUpload(
 }
 
 describe("graph upload helpers", () => {
-  it("requires a non-empty SharePoint site ID", () => {
-    expect(() => requireMSTeamsSharePointSiteId()).toThrow(
-      "channels.msteams.sharePointSiteId is required",
-    );
-    expect(requireMSTeamsSharePointSiteId(" site-123 ")).toBe("site-123");
-  });
-
   it.each(["application/pdf"])(
     "uploads to SharePoint with the site drive path and MIME %s",
     async (contentType) => {
@@ -302,9 +291,6 @@ describe("graph upload helpers", () => {
   );
 
   it("uploads with conflictBehavior=rename and resolves the assigned file name by id", async () => {
-    // Regression: openclaw-runtime image assets reuse names (image-1.png). Graph's default
-    // replace overwrote the prior file and Teams (caching cards by driveItem URL) showed the
-    // stale image; rename mints a distinct item, whose properties supply the file card's name.
     const fetchFn = vi.fn(async (url: string) =>
       Response.json(
         url.includes("/drive/items/item-9?")
@@ -713,7 +699,6 @@ describe("graph upload send authority", () => {
           const realFetch = globalThis.fetch.bind(globalThis);
           const fetchFn = vi.fn<typeof fetch>(async (input, init) => {
             const url = new URL(input instanceof Request ? input.url : String(input));
-            // Map only the URL: baseline fetch must retain its native automatic redirects.
             return await realFetch(new URL(`${url.pathname}${url.search}`, baseUrl), init);
           });
 
@@ -768,7 +753,7 @@ describe("graph upload response limits", () => {
       (_req, res) => {
         res.writeHead(200, { "content-type": "application/json" });
         const chunk = Buffer.alloc(64 * 1024, 0x20);
-        let remaining = 257; // >16 MiB when combined with the JSON prefix.
+        let remaining = 257;
         res.write(
           '{"id":"item-big","webUrl":"https://example.com/big","name":"big.txt","padding":"',
         );

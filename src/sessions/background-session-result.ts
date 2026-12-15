@@ -1,4 +1,3 @@
-// Commits detached background results into an existing conversation generation.
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { makeZeroUsageSnapshot } from "../agents/usage.js";
 import { resolveSessionWorkStartError } from "../config/sessions/lifecycle.js";
@@ -22,29 +21,29 @@ import {
   OPENCLAW_TRANSCRIPT_ARTIFACT_PROVIDER,
   type SUBAGENT_COMPLETION_RESULT_KIND,
 } from "../shared/transcript-only-openclaw-assistant.js";
+import { isSessionControllerWorkActive } from "./session-controller.lifecycle-observation.js";
 import { captureSessionTarget, runSessionMutation } from "./session-controller.lifecycle.js";
 
 type BackgroundSessionResultCommit = { ok: true } | { ok: false; reason: string };
 
-/** Identifies which background producer wrote a result row. */
-export type BackgroundSessionResultProvenance =
-  | { kind: "cron"; jobId: string; runId: string }
-  | { kind: typeof SUBAGENT_COMPLETION_RESULT_KIND };
+export type BackgroundSessionTurn = { startedAtMs: number; endedAtMs: number };
 
-/** Appends a background result without waiting for the target conversation's active turn. */
+export type BackgroundSessionResultProvenance =
+  | { kind: "cron"; jobId: string; runId: string; turn?: BackgroundSessionTurn }
+  | { kind: typeof SUBAGENT_COMPLETION_RESULT_KIND }
+  | { kind: "session"; sessionKey: string };
+
 export async function commitBackgroundResultToSession(params: {
   agentId: string;
   sessionKey: string;
-  /** Pins output to the conversation generation that admitted the background run. */
-  expectedGeneration: { sessionId: string; lifecycleRevision: string | undefined };
   text: string;
   prepareDisplayContent?: () => Promise<readonly Record<string, unknown>[] | undefined>;
   onMessageCommitted?: SessionTranscriptTurnPersistOptions["onMessageCommitted"];
   idempotencyKey: string;
   provenance?: BackgroundSessionResultProvenance;
+  displayOnly?: true;
   config: OpenClawConfig;
   signal?: AbortSignal;
-  /** Revalidate the producer after preparation and inside the transcript commit. */
   assertCurrent?: () => void;
 }): Promise<BackgroundSessionResultCommit> {
   const sessionKey = normalizeOptionalString(params.sessionKey);
@@ -57,14 +56,6 @@ export async function commitBackgroundResultToSession(params: {
   const storePath = resolveSessionStorePathCore(params.config.session?.store, {
     agentId: params.agentId,
   });
-  const expectedSessionId = normalizeOptionalString(params.expectedGeneration.sessionId);
-  if (!expectedSessionId) {
-    return { ok: false, reason: "background session result has an invalid expected generation" };
-  }
-  const expectedLifecycleRevision = normalizeOptionalString(
-    params.expectedGeneration.lifecycleRevision,
-  );
-  const identities = [sessionKey, expectedSessionId];
 
   params.assertCurrent?.();
   return await runSessionMutation({
@@ -73,12 +64,9 @@ export async function commitBackgroundResultToSession(params: {
     target: captureSessionTarget({
       storeScope: storePath,
       sessionKey,
-      aliases: identities,
-      incarnation: expectedSessionId,
       agentId: params.agentId,
     }),
     signal: params.signal,
-    // The transcript writer orders appends; only destructive mutations need turn settlement.
     policy: "allow-live",
     run: async () => {
       params.assertCurrent?.();
@@ -98,14 +86,12 @@ export async function commitBackgroundResultToSession(params: {
             throw read.error;
           }
           const current = read.value;
-          if (
-            current?.sessionId !== expectedSessionId ||
-            normalizeOptionalString(current.lifecycleRevision) !== expectedLifecycleRevision
-          ) {
-            return { ok: false, reason: `session rebound for sessionKey: ${sessionKey}` };
+          if (!current?.sessionId) {
+            return { ok: false, reason: `session deleted for sessionKey: ${sessionKey}` };
           }
+          const sessionId = current.sessionId;
           const unavailable = resolveSessionWorkStartError(sessionKey, current, {
-            expectedSessionId,
+            expectedSessionId: sessionId,
             purpose: "accepted-result-settlement",
           });
           if (unavailable) {
@@ -114,15 +100,15 @@ export async function commitBackgroundResultToSession(params: {
           const scope = {
             agentId: params.agentId,
             sessionKey,
-            sessionId: expectedSessionId,
+            sessionId,
             storePath,
           };
-          // A retry owns the original committed payload, including its managed-media IDs.
-          // Restaging media would conflict with the transcript's exact replay contract.
-          const prior = await findTranscriptEvent(scope, {
-            kind: "idempotency",
-            key: idempotencyKey,
-          });
+          const prior = await findTranscriptEvent(
+            scope,
+            { kind: "idempotency", key: idempotencyKey },
+            undefined,
+            "background-result",
+          );
           const priorMessage = prior && readTranscriptEventMessage(prior.event);
           const priorId = prior && readTranscriptEventId(prior.event);
           if (prior && (!priorMessage || !priorId)) {
@@ -142,17 +128,23 @@ export async function commitBackgroundResultToSession(params: {
             stopReason: "stop",
             timestamp: Date.now(),
             idempotencyKey,
+            ...(params.displayOnly
+              ? { excludeFromContext: true }
+              : isSessionControllerWorkActive(storePath, [sessionKey, sessionId], params.agentId)
+                ? { excludeFromContext: true, openclawModelPlacement: "pending" as const }
+                : {}),
             ...(params.provenance ? { openclawAutomation: params.provenance } : {}),
           } satisfies SessionTranscriptAssistantMessage & {
             idempotencyKey: string;
             openclawAutomation?: BackgroundSessionResultProvenance;
+            openclawModelPlacement?: "pending";
           };
           owner.assertCurrent();
           params.assertCurrent?.();
           const committed = await persistSessionTranscriptTurn(scope, {
             cwd: current.spawnedCwd,
-            expectedSessionId,
-            expectedLifecycleRevision: expectedLifecycleRevision ?? null,
+            expectedSessionId: sessionId,
+            expectedLifecycleRevision: current.lifecycleRevision ?? null,
             assertCurrent: () => {
               owner.assertCurrent();
               params.assertCurrent?.();
@@ -181,9 +173,11 @@ export async function commitBackgroundResultToSession(params: {
               },
             ],
             touchSessionEntry: true,
-            sessionLifecyclePatch: { lastInteractionAt: message.timestamp },
+            sessionLifecyclePatch: {
+              lastInteractionAt: message.timestamp,
+              lastActivityAt: message.timestamp,
+            },
             updateMode: "inline",
-            // A retry can finish media ownership after a committed append failed to publish.
             publishWhen: params.prepareDisplayContent ? "always" : undefined,
             config: params.config,
             onMessageCommitted: params.onMessageCommitted,

@@ -3,6 +3,7 @@ import { listen } from "../lib/reactive/listener.ts";
 import type { ShellOwner } from "./app-host.tsx";
 import type { ApplicationContext } from "./context.ts";
 import { connectControlUiFavicon } from "./control-ui-favicon-status.runtime.ts";
+import { trackForegroundActivity } from "./foreground-activity.ts";
 
 function canPreload(): boolean {
   // SAFETY: Network Information is optional and is not in TypeScript's DOM library.
@@ -10,7 +11,6 @@ function canPreload(): boolean {
   return navigator.onLine && !connection?.saveData && document.visibilityState === "visible";
 }
 
-/** Optional shell services share the existing deferred import and its lifetime. */
 export function connectShellIdle(
   host: ShellOwner,
   context: ApplicationContext,
@@ -47,7 +47,7 @@ export function connectShellIdle(
     .getElementById("openclaw-navigation-preloads")
     ?.getAttribute("content");
   const base = new URL(`${resourceBasePath.replace(/\/$/u, "")}/`, location.origin);
-  const pending = new Set<string>();
+  const visitedOrWarmed = new Set<string>();
   const seen = new Set(performance.getEntriesByType("resource").map((entry) => entry.name));
   const links = new Map<HTMLLinkElement, () => void>();
   const intentTimers = new Map<Element, ReturnType<typeof setTimeout>>();
@@ -58,10 +58,9 @@ export function connectShellIdle(
   let timer: ReturnType<typeof setTimeout> | undefined;
   let idle: number | undefined;
   let intent: string | undefined;
-  // Explicit intent wins. A declared next interaction owns this route's idle work;
-  // routes without one fall back to New Session.
+  const pending = (key: string) => manifest?.[key] && !visitedOrWarmed.has(key);
   const nextPending = () => {
-    if (intent && pending.has(intent)) {
+    if (intent && pending(intent)) {
       return intent;
     }
     const currentRoute = router.getState().matches[0]?.routeId;
@@ -71,10 +70,13 @@ export function connectShellIdle(
         : currentRoute
           ? `${currentRoute}-next`
           : undefined;
-    if (currentNext && manifest?.[currentNext]) {
-      return pending.has(currentNext) ? currentNext : undefined;
+    if (currentNext && pending(currentNext)) {
+      return currentNext;
     }
-    return pending.has("new-session") ? "new-session" : undefined;
+    if (currentRoute !== "chat" && currentNext && manifest?.[currentNext]) {
+      return undefined;
+    }
+    return pending("new-session") ? "new-session" : undefined;
   };
   const available = () => {
     const state = router.getState();
@@ -97,11 +99,14 @@ export function connectShellIdle(
   };
   const schedule = () => {
     cancel();
+    const state = router.getState();
+    const route = state.matches[0]?.routeId;
+    if (state.status === "success" && route) {
+      visitedOrWarmed.add(route);
+    }
     if (!available() || running || (manifest && !nextPending())) {
       return;
     }
-    // Readiness can precede first paint. Leave a quiet window, then ask for idle
-    // time without a deadline that could force work into a busy frame.
     timer = setTimeout(() => {
       timer = undefined;
       if (!ready()) {
@@ -130,28 +135,21 @@ export function connectShellIdle(
           manifest = {};
           return;
         }
-        // The build owns this hashed descriptor and its same-origin asset paths.
         const entries: Record<string, string[]> = await response.json();
         manifest = entries;
-        Object.keys(entries).forEach((key) => pending.add(key));
       }
       if (!ready()) {
         return;
-      }
-      const currentRoute = router.getState().matches[0]?.routeId;
-      if (currentRoute) {
-        pending.delete(currentRoute);
       }
       const key = nextPending();
       intent = undefined;
       if (!key) {
         return;
       }
-      pending.delete(key);
+      visitedOrWarmed.add(key);
       const loads: Promise<void>[] = [];
       for (const file of manifest?.[key] ?? []) {
         const href = new URL(file, base).href;
-        // Plugin activation owns its styles; roster warming only applies host Chat CSS.
         const applyStyle =
           key === "roster-next" && file.endsWith(".css") && !file.startsWith("assets/plugins/");
         const styleApplied = () =>
@@ -161,9 +159,12 @@ export function connectShellIdle(
         }
         seen.add(href);
         const link = document.createElement("link");
-        link.rel = file.endsWith(".css") ? "preload" : "modulepreload";
+        const entryOnly = key === "chat-session-menu" || key === "sidebar-menus";
+        link.rel = file.endsWith(".css") || entryOnly ? "preload" : "modulepreload";
         if (file.endsWith(".css")) {
           link.as = "style";
+        } else if (entryOnly) {
+          link.as = "script";
         }
         link.crossOrigin = "";
         link.fetchPriority = "low";
@@ -180,8 +181,6 @@ export function connectShellIdle(
               "load",
               () => {
                 if (applyStyle && !styleApplied()) {
-                  // Keep Chat's style matching out of Create Claw, but its JS lazy.
-                  // Vite adopts this loaded sheet; it must outlive the idle owner.
                   link.rel = "stylesheet";
                   link.removeAttribute("as");
                   links.delete(link);
@@ -196,18 +195,16 @@ export function connectShellIdle(
           }),
         );
       }
-      await Promise.all(loads);
+      await trackForegroundActivity(Promise.all(loads));
     } catch {
-      // Speculation never triggers stale-chunk recovery; navigation owns failures.
       manifest = {};
-      pending.clear();
     } finally {
       running = false;
       schedule();
     }
   };
   const prioritize = (key: string) => {
-    if (!manifest || pending.has(key)) {
+    if (!manifest || pending(key)) {
       intent = key;
       if (!running && ready()) {
         cancel();
@@ -229,12 +226,20 @@ export function connectShellIdle(
     prioritize(routeId === "config" ? "appearance" : routeId);
     try {
       await warmRoute(routeId);
-    } catch {
-      // Actual navigation owns route-load failures.
-    }
+    } catch {}
   };
   const onIntent = (event: Event) => {
     if (!(event.target instanceof Element)) {
+      return;
+    }
+    if (event.type === "pointerdown") {
+      if (
+        event instanceof MouseEvent &&
+        event.button === 2 &&
+        event.target.closest(".sidebar--rail [data-session-key]")
+      ) {
+        prioritize("sidebar-menus");
+      }
       return;
     }
     const anchor = event.target.closest<HTMLAnchorElement>("a[href]");
@@ -277,16 +282,18 @@ export function connectShellIdle(
       ? "palette"
       : event.target.closest(".chat-controls__model-trigger")
         ? "model-picker"
-        : event.target.closest('[data-value="command:settings"]')
-          ? "appearance"
-          : event.target.closest('[data-value="command:debug-overlay"]')
-            ? "debug"
-            : undefined;
+        : event.target.closest(".chat-header-session-menu__trigger")
+          ? "chat-session-menu"
+          : event.target.closest(".sidebar-identity-card, [data-sidebar-session-menu]")
+            ? "sidebar-menus"
+            : event.target.closest('[data-value="command:settings"]')
+              ? "appearance"
+              : event.target.closest('[data-value="command:debug-overlay"]')
+                ? "debug"
+                : undefined;
     if (key) {
       prioritize(key);
       if (key === "appearance" && ready()) {
-        // The Settings command has no route href; warm its owner's config/schema
-        // through the same loader used by ordinary navigation links.
         void warmRoute("appearance").catch(() => undefined);
       }
     }
@@ -297,6 +304,7 @@ export function connectShellIdle(
     context.theme.subscribe(schedule),
     listen(shell, "pointerover", onIntent),
     listen(shell, "pointerout", onIntent),
+    listen(shell, "pointerdown", onIntent, { passive: true }),
     listen(shell, "focusin", onIntent),
     listen(shell, "focusout", onIntent),
     listen(shell, "touchstart", onIntent, { passive: true }),

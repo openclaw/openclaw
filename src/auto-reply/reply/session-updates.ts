@@ -35,7 +35,6 @@ async function persistSkillSnapshot(params: {
   assertCurrent?: SessionSourceAssertion;
 }): Promise<SessionEntry | undefined> {
   params.assertCurrent?.();
-  // Refreshing cached skills is not conversation activity; admission owns recency.
   const updates = {
     ...(params.isFirstTurnInSession ? { systemSent: true } : {}),
     skillsSnapshot: params.skillsSnapshot,
@@ -44,8 +43,6 @@ async function persistSkillSnapshot(params: {
     const current = params.sessionEntryHandle
       ? params.sessionEntryHandle.get(params.sessionKey)
       : params.sessionStore?.[params.sessionKey];
-    // Preparation can yield to session management. Apply only the owned fields
-    // to its current row, including field removals such as unpinning.
     const nextEntry = { ...(current ?? params.currentEntry), ...updates };
     publishReplySessionEntry(params, nextEntry);
     return nextEntry;
@@ -85,7 +82,6 @@ export async function ensureSkillSnapshot(params: {
   executionWorkspaceDir?: string;
   cfg: OpenClawConfig;
   execOverrides?: ExecPolicyOverrides;
-  /** If provided, only load skills with these names (for per-channel skill filtering) */
   skillFilter?: string[];
   skillOverrides?: Record<string, boolean>;
   assertCurrent?: SessionSourceAssertion;
@@ -95,8 +91,6 @@ export async function ensureSkillSnapshot(params: {
   systemSent: boolean;
 }> {
   if (isFastTestRuntimeEnv()) {
-    // In fast unit-test runs we skip filesystem scanning, watchers, and session-store writes.
-    // Dedicated skills tests cover snapshot generation behavior.
     return readSkillSnapshotState(params.sessionEntry);
   }
 
@@ -121,8 +115,6 @@ export async function ensureSkillSnapshot(params: {
   };
   assertCurrent();
 
-  // Prepare this turn's cache once. A simultaneous reset can refresh it on the
-  // next turn; only the owned cache fields are persisted below.
   let nextEntry = sessionEntryHandle?.getCurrent() ?? sessionEntry;
   const execParams = {
     cfg,
@@ -145,10 +137,7 @@ export async function ensureSkillSnapshot(params: {
       const result = await resolveReusableWorkspaceSkillSnapshot({
         assertCurrent,
         workspaceDir,
-        ...resolveSessionSkillExecutionWorkspace(
-          nextEntry?.worktree?.canonicalWorkspaceDir,
-          params.executionWorkspaceDir,
-        ),
+        ...resolveSessionSkillExecutionWorkspace(nextEntry, params.executionWorkspaceDir),
         config: cfg,
         agentId,
         skillFilter,
@@ -190,7 +179,6 @@ export async function ensureSkillSnapshot(params: {
   return { sessionEntry: nextEntry, skillsSnapshot, systemSent: nextEntry?.systemSent ?? false };
 }
 
-/** Accounts completed compaction without creating or changing session ownership. */
 export async function incrementCompactionCount(
   params: Parameters<typeof projectCompactionAccountingPatch>[1] & {
     agentId?: string;
@@ -238,7 +226,6 @@ export async function incrementCompactionCount(
       {
         onCommitted: (entry) => {
           committed = true;
-          // Publish while this commit owns the row, before maintenance yields to a new writer.
           if (sessionStore) {
             sessionStore[sessionKey] = entry;
           }

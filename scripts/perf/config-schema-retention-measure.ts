@@ -1,24 +1,12 @@
-/**
- * Retained config schemas across 40-plugin metadata generations, keeping only the
- * current response. Run each arm in a fresh process, reversing launch order:
- * node --import ./scripts/tsx.mjs scripts/perf/config-schema-retention-measure.ts
- *   --iterations 1000 [--owner-file /absolute/baseline-schema.ts] [--allocations]
- *   [--snapshot /absolute/endpoint.heapsnapshot] [--assert-released]
- * Each generation yields so WeakRefs do not pin obsolete responses for the job.
- * Timing and allocation passes are separate. Endpoint GC is outside the measured
- * window. This is schema generation churn, not warm Gateway schema reads: those
- * are cached by config/plugin generation at the runtime owner.
- */
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { Session } from "node:inspector/promises";
-import { registerHooks } from "node:module";
 import { loadavg } from "node:os";
 import path from "node:path";
 import { setImmediate as nextTurn } from "node:timers/promises";
-import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 import { writeHeapSnapshot } from "node:v8";
+import { registerPerfOwnerReplacement } from "../lib/perf-owner-replacement.ts";
 
 const { values } = parseArgs({
   options: {
@@ -32,22 +20,9 @@ const { values } = parseArgs({
 const iterations = Number(values.iterations);
 assert(Number.isSafeInteger(iterations) && iterations >= 2);
 const ownerUrl = new URL("../../src/config/schema.ts", import.meta.url);
-let ownerLoaded = false;
-if (values["owner-file"]) {
-  const replacement = pathToFileURL(path.resolve(values["owner-file"]));
-  registerHooks({
-    load(url, context, nextLoad) {
-      if (url !== ownerUrl.href) {
-        return nextLoad(url, context);
-      }
-      ownerLoaded = true;
-      const loaded = nextLoad(replacement.href, context);
-      return { format: loaded.format, source: loaded.source, shortCircuit: true };
-    },
-  });
-}
+const wasOwnerReplaced = registerPerfOwnerReplacement(ownerUrl.href, values["owner-file"]);
 const { buildConfigSchemaCore } = await import("../../src/config/schema.ts");
-assert(!values["owner-file"] || ownerLoaded, "Requested schema owner was not loaded");
+assert(!values["owner-file"] || wasOwnerReplaced(), "Requested schema owner was not loaded");
 const plugins = Array.from({ length: 40 }, (_plugin, index) => ({
   id: `synthetic-${index}`,
   name: `Synthetic ${index}`,
@@ -119,7 +94,6 @@ try {
   };
   console.log(JSON.stringify(result));
   if (values.snapshot) {
-    // deref() keeps targets alive for this job; snapshot the actual owners next.
     await nextTurn();
     await inspector.post("HeapProfiler.collectGarbage");
     writeHeapSnapshot(path.resolve(values.snapshot));

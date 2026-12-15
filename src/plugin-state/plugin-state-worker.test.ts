@@ -20,6 +20,7 @@ import {
   mixedAgentConnection,
   useMixedAgentPair,
 } from "../infra/database-engine/mixed-agent.conformance.test-support.js";
+import { GatewayScheduler } from "../infra/gateway-scheduler.js";
 import { PostgresSyncConnection } from "../infra/postgres-sync/connection.js";
 import { isPostgresSqlConnection } from "../infra/sql-connection.js";
 import { SQLITE_WORKER_MAX_RESULT_BYTES } from "../infra/sqlite-worker-contract.js";
@@ -28,6 +29,8 @@ import {
   appendMemoryHostEvent,
   readMemoryHostEventRecords,
 } from "../plugin-sdk/memory-host-events.js";
+import { LegacyPluginSdkResourceHost } from "../plugins/legacy-sdk-resource-host.js";
+import { createOwnedTestInstance } from "../plugins/plugin-instance.test-support.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { withArtifactPreservingStateReads } from "../state/artifact-preserving-state-reads.js";
 import { closeOpenClawStateDatabaseAsync } from "../state/openclaw-state-db-cache.js";
@@ -133,7 +136,6 @@ it.for([false, true])(
       expect(await store.lookup("key")).toBe("persisted");
     }
     const databasePath = resolveOpenClawStateSqlitePath(state.env);
-    // Deliberate disk corruption without a host reader: inspection must use private durable bytes.
     const writer = new DatabaseSync(databasePath);
     try {
       writer
@@ -180,7 +182,6 @@ it("checks cross-namespace leases in the write transaction", async ({ state }) =
       conditions: [{ namespace: "head", key: "writer", comparison }],
     });
 
-  // The released synchronous writer can replace a lease after async preparation.
   const legacy = syncKeyedStore<string>("lease-test", "head", { ...options });
   legacy.register("writer", "replacement-owner");
   expect(await link(lease.comparison)).toEqual({ status: "conflict", current: previous });
@@ -331,45 +332,80 @@ it("opens cold state and cleans expiry off-thread on reopen", async ({ state }) 
   expect(persisted.lookup("live")).toEqual({ live: true });
 });
 
-it("revalidates cold observe after namespace loading", async ({ state }) => {
-  const revoked = new Error("plugin owner revoked after namespace loading");
-  const owner = authority(revoked);
-  const store = createPluginStateKeyedStore<string>(
-    "memory-core",
-    { namespace: "read-authority", retention: "retained", env: state.env },
-    owner.assertCurrent,
-  );
-  await store.register("workspace", "owner");
-  const loaded = createDeferredCore();
-  const release = createDeferredCore();
-  observePluginStateReads(async () => {
-    loaded.resolve();
-    await release.promise;
-  });
-  const pending = store.observe("workspace").then(
-    (value) => ({ ok: true, value }) as const,
-    (error: unknown) => ({ ok: false, error }) as const,
-  );
-  try {
-    await Promise.race([
-      loaded.promise,
-      pending.then(() => {
-        throw new Error("Plugin observation settled before namespace loading");
-      }),
-    ]);
-    owner.revoke();
-    release.resolve();
-    await expect(pending).resolves.toMatchObject({
-      ok: false,
-      error: { code: "PLUGIN_STATE_READ_FAILED", cause: revoked },
+it.for(["revoked", "closing"])(
+  "settles cold plugin observation while %s",
+  async (mode, { state }) => {
+    const host = new LegacyPluginSdkResourceHost();
+    const scheduler = new GatewayScheduler();
+    host.bindScheduler(scheduler);
+    const instance = createOwnedTestInstance("memory-core");
+    const events: string[] = [];
+    host.adopt(
+      {},
+      {
+        release: async () => {
+          events.push("retired");
+        },
+      },
+    );
+    let closing: Promise<void> | undefined;
+    const revoked = new Error("plugin owner revoked after namespace loading");
+    const owner = authority(revoked);
+    const store = createPluginStateKeyedStore<string>(
+      "memory-core",
+      { namespace: "read-authority", retention: "retained", env: state.env },
+      owner.assertCurrent,
+    );
+    await store.register("workspace", "owner");
+    const loaded = createDeferredCore();
+    const release = createDeferredCore();
+    observePluginStateReads(async () => {
+      loaded.resolve();
+      await release.promise;
+      events.push("read");
     });
-  } finally {
-    release.resolve();
-    await pending;
-    owner.restore();
-  }
-  expect(await store.observe("workspace")).toMatchObject({ value: "owner" });
-});
+    const pending = host
+      .run(() => instance.run(() => store.observe("workspace")))
+      .then(
+        (value) => ({ ok: true, value }) as const,
+        (error: unknown) => ({ ok: false, error }) as const,
+      );
+    try {
+      await Promise.race([
+        loaded.promise,
+        pending.then(() => {
+          throw new Error("Plugin observation settled before namespace loading");
+        }),
+      ]);
+      if (mode === "revoked") {
+        owner.revoke();
+      } else {
+        scheduler.beginClose();
+        closing = host.close();
+        await expect(
+          host.run(() => instance.run(() => store.register("late", "refused"))),
+        ).rejects.toMatchObject({ code: "STATE_DATABASE_READ_ADMISSION_INVALIDATED" });
+      }
+      release.resolve();
+      await expect(pending).resolves.toMatchObject(
+        mode === "revoked"
+          ? { ok: false, error: { code: "PLUGIN_STATE_READ_FAILED", cause: revoked } }
+          : { ok: true, value: { value: "owner" } },
+      );
+      await closing;
+      if (mode === "closing") {
+        expect(events).toEqual(["read", "retired"]);
+      }
+    } finally {
+      release.resolve();
+      await pending;
+      await host.close();
+      await scheduler.stop();
+      owner.restore();
+    }
+    expect(await store.observe("workspace")).toMatchObject({ value: "owner" });
+  },
+);
 
 it("revalidates contended compareDelete and rolls back refused transactions", async ({ state }) => {
   const revoked = new Error("plugin owner revoked after dispatch");
@@ -422,7 +458,6 @@ it("revalidates contended compareDelete and rolls back refused transactions", as
         throw new Error("Plugin operation settled before worker dispatch");
       }),
     ]);
-    // The dispatched operation must revalidate authority after acquiring the native writer.
     owner.revoke();
     foreign.release();
     await expect(pending).resolves.toMatchObject({
@@ -439,7 +474,6 @@ it("revalidates contended compareDelete and rolls back refused transactions", as
     owner.restore();
   }
   expect(await store.lookup("workspace")).toBe("owner");
-  // Claim the actual writer lock before closing the worker to prove refusal rolled back.
   const nextOwner = holdForeignWriter(captured);
   nextOwner.close();
   await expect(execute()).resolves.toEqual({ status: "applied" });
@@ -583,7 +617,6 @@ it.for(["created_at", "expires_at"] as const)(
     expect(() => sync.entries()).toThrowError(expect.objectContaining(corrupt));
     await expect(store.entries()).rejects.toMatchObject(corrupt);
 
-    // Raw fault injection starts a new owner lifecycle, outside the publication contract.
     await closeOpenClawStateDatabaseAsync();
     updateRow(pluginId, namespace, "unsafe", column, 9223372036854775807n);
     const { db } = openOpenClawStateDatabase();

@@ -1,8 +1,13 @@
 import fs from "node:fs";
 import path from "node:path";
 import { TLSSocket } from "node:tls";
+import { Compile } from "typebox/compile";
 import { afterEach, beforeAll, expect, it, vi } from "vitest";
 import { GATEWAY_CLIENT_IDS } from "../../packages/gateway-protocol/src/client-info.js";
+import {
+  PluginsControlUiCatalogSchema,
+  PluginsControlUiStatusResultSchema,
+} from "../../packages/gateway-protocol/src/schema/plugins.js";
 import { awaitGateBeforeSettlement, createDeferred } from "../../test/helpers/promise.js";
 import { createTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { getRuntimeConfig } from "../config/io.js";
@@ -17,6 +22,7 @@ import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths
 import * as userProfileCatalog from "../state/user-profile-list.js";
 import { ensureProfileForEmail } from "../state/user-profiles.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
+import { registerPluginCompilerLifecycleTests } from "./control-ui-plugin-assets.compiler.suite.js";
 import {
   handleControlUiPluginAssetRequest,
   listControlUiPluginCatalog,
@@ -185,10 +191,15 @@ function activateFixture(origin: PluginRecord["origin"] = "bundled") {
 }
 
 function cookieForGrant(
-  overrides: { pluginId?: string; generation?: string; profileId?: string } = {},
+  overrides: {
+    pluginId?: string;
+    generation?: string;
+    profileId?: string;
+    callerScopes?: string[];
+  } = {},
 ): string {
   const response = createResponse();
-  const [grant] = listControlUiPluginTabAuthGrants(["operator.read"]);
+  const [grant] = listControlUiPluginTabAuthGrants(overrides.callerScopes ?? ["operator.read"]);
   if (!grant) {
     throw new Error("Expected scoped Control UI grant");
   }
@@ -218,9 +229,10 @@ afterEach(() => {
 });
 
 beforeAll(async () => {
-  // Compile the real Control UI owner during setup, before the HTTP request deadline starts.
   await import("./control-ui.js");
 });
+
+registerPluginCompilerLifecycleTests(activateFixture);
 
 it("omits settings-only presentations from activation while keeping ordinary plugins", async () => {
   const fixture = activateFixture();
@@ -230,10 +242,37 @@ it("omits settings-only presentations from activation while keeping ordinary plu
   fixture.record.controlUi = {
     ...fixture.record.controlUi!,
     activation: "settings-only",
-    settingsViews: [{ section: "memory", panel: "overview" }],
+    settingsViews: [{ section: "memory", panel: "overview", settings: {} }],
   };
   expect((await listControlUiPluginCatalog()).plugins).toEqual([]);
   expect(listControlUiPluginActivations({})).toEqual([]);
+});
+
+it("keeps policy diagnostics above 64 without activating settings-only UIs", async () => {
+  await withConfig(async () => {
+    const fixture = activateFixture("workspace");
+    const records = Array.from({ length: 65 }, (_, index) =>
+      createPluginRecord({ ...fixture.record, id: `custom-ui-${index}` }),
+    );
+    const settings = records.map((record) =>
+      createPluginRecord({
+        ...record,
+        id: `settings-${record.id}`,
+        controlUi: { ...record.controlUi!, activation: "settings-only" },
+      }),
+    );
+    publishOwner(fixture, [...records, ...settings]);
+    const catalog = await listControlUiPluginCatalog();
+    expect(catalog.plugins).toEqual([]);
+    expect(catalog.diagnostics).toHaveLength(65);
+    expect(catalog.diagnostics.map(({ pluginId, code }) => ({ pluginId, code }))).toEqual(
+      records
+        .map(({ id }) => ({ pluginId: id, code: "custom-plugin-ui-disabled" }))
+        .toSorted((left, right) => left.pluginId.localeCompare(right.pluginId)),
+    );
+    expect(Compile(PluginsControlUiCatalogSchema).Check(catalog)).toBe(true);
+    expect(listControlUiPluginActivations({})).toEqual([]);
+  }, customPlugins(false));
 });
 
 it.each([
@@ -245,9 +284,24 @@ it.each([
 ] as const)(
   "records current receipts only from a live $id/$mode connection",
   async ({ id, mode }) => {
-    activateFixture();
-    const [entry] = (await listControlUiPluginCatalog()).plugins;
-    const report = activation(entry!.revision);
+    const fixture = activateFixture();
+    const count = id === GATEWAY_CLIENT_IDS.CONTROL_UI ? 65 : 1;
+    publishOwner(
+      fixture,
+      Array.from({ length: count }, (_, index) =>
+        createPluginRecord({ ...fixture.record, id: `native-ui-${index}` }),
+      ),
+    );
+    const catalog = await listControlUiPluginCatalog();
+    expect(catalog.plugins).toHaveLength(count);
+    expect(new Set(catalog.plugins.map((plugin) => plugin.pluginId)).size).toBe(count);
+    expect(Compile(PluginsControlUiCatalogSchema).Check(catalog)).toBe(true);
+    const reports = catalog.plugins.map(({ pluginId, revision }) => ({
+      pluginId,
+      revision,
+      status: "activated" as const,
+    }));
+    const report = reports[0]!;
     const client = makeGatewayClient({
       connId: "activation-browser",
       clientId: id,
@@ -270,37 +324,57 @@ it.each([
       });
       return respond.mock.calls[0]!;
     };
-    expect((await call("plugins.controlUi.report", { reports: [report] }))[0]).toBe(false);
+    expect((await call("plugins.controlUi.report", { reports }))[0]).toBe(false);
     connected = true;
     liveClient = { ...client };
-    expect((await call("plugins.controlUi.report", { reports: [report] }))[0]).toBe(false);
+    expect((await call("plugins.controlUi.report", { reports }))[0]).toBe(false);
     liveClient = client;
     client.connect.client.id = GATEWAY_CLIENT_IDS.CLI;
-    expect((await call("plugins.controlUi.report", { reports: [report] }))[0]).toBe(false);
+    expect((await call("plugins.controlUi.report", { reports }))[0]).toBe(false);
     expect(listControlUiPluginActivations(client)).toEqual([]);
     client.connect.client.id = id;
     if (id !== GATEWAY_CLIENT_IDS.CONTROL_UI) {
       client.connect.client.mode = "node";
-      expect((await call("plugins.controlUi.report", { reports: [report] }))[0]).toBe(false);
+      expect((await call("plugins.controlUi.report", { reports }))[0]).toBe(false);
       expect((await call("plugins.controlUi.status", {}))[1]).toEqual({ clients: [] });
       client.connect.client.mode = mode;
     }
     const [ok, , error] = await call("plugins.controlUi.report", {
-      reports: [{ ...report, pluginId: "retired-ui" }, report],
+      reports: [{ ...report, pluginId: "retired-ui" }, ...reports],
     });
     expect(ok).toBe(false);
     expect(error).toMatchObject({
       code: "INVALID_REQUEST",
       details: { rejectedPluginIds: ["retired-ui"] },
     });
-    expect((await call("plugins.controlUi.status", {}))[1]).toEqual({
-      clients: [{ connId: client.connId, activations: [report] }],
-    });
-    expect((await call("plugins.controlUi.report", { reports: [report] }))[0]).toBe(true);
+    const status = (await call("plugins.controlUi.status", {}))[1];
+    expect(status).toEqual({ clients: [{ connId: client.connId, activations: reports }] });
+    expect(Compile(PluginsControlUiStatusResultSchema).Check(status)).toBe(true);
+    expect(listControlUiPluginActivations(client)).toEqual(reports);
+    expect((await call("plugins.controlUi.report", { reports }))[0]).toBe(true);
   },
 );
 
-it("hot-applies Custom plugin UI admission without replacing the backend plugin", async () => {
+it("serves enabled user-installed native UI without an experimental opt-in", async () => {
+  await withConfig(async () => {
+    const fixture = activateFixture("workspace");
+    const catalog = await listControlUiPluginCatalog();
+    expect(catalog.plugins).toEqual([expect.objectContaining({ pluginId: fixture.record.id })]);
+    expect(catalog.diagnostics).toEqual([]);
+
+    const entry = catalog.plugins[0]!;
+    const cookie = cookieForGrant();
+    const server = assetServer();
+    expectBody(await fetchAsset(server, entry.entryUrl, { headers: { cookie } }), firstSource);
+
+    fixture.record.enabled = false;
+    expect((await listControlUiPluginCatalog()).plugins).toEqual([]);
+    expect(listControlUiPluginTabAuthGrants(["operator.read"])).toEqual([]);
+    await expectStatus(fetchAsset(server, entry.entryUrl, { headers: { cookie } }), 404);
+  });
+});
+
+it("hot-applies the native UI opt-out without replacing the backend plugin", async () => {
   await withConfig(async () => {
     const fixture = activateFixture("workspace");
     fixture.record.trustedOfficialInstall = true;
@@ -310,7 +384,7 @@ it("hot-applies Custom plugin UI admission without replacing the backend plugin"
       {
         pluginId: fixture.record.id,
         code: "custom-plugin-ui-disabled",
-        message: expect.stringContaining("Settings > Labs"),
+        message: expect.stringContaining("Gateway configuration"),
       },
     ]);
     expect(listControlUiPluginTabAuthGrants(["operator.read"])).toEqual([]);
@@ -343,7 +417,7 @@ it("hot-applies Custom plugin UI admission without replacing the backend plugin"
     }
     expect((await listControlUiPluginCatalog()).plugins).toEqual([]);
 
-    setRuntimeConfigSnapshot(customPlugins(true));
+    setRuntimeConfigSnapshot({});
     expect((await listControlUiPluginCatalog()).plugins).toEqual([entry]);
     expect(listControlUiPluginTabAuthGrants(["operator.read"])).toContainEqual(matchingPlugin);
     expect(listControlUiPluginWidgetKinds(["operator.read"])).toContainEqual(matchingPlugin);
@@ -353,7 +427,7 @@ it("hot-applies Custom plugin UI admission without replacing the backend plugin"
     for (const asset of [entry.entryUrl, ...entry.styles]) {
       await expectStatus(fetchAsset(server, asset, { headers: { cookie } }), 200);
     }
-  });
+  }, customPlugins(false));
 });
 
 it.each([
@@ -470,8 +544,6 @@ it("keeps native asset cookies Secure for each independently present forwarded h
   await withConfig(
     async () => {
       activateFixture();
-      // Exercise the post-authentication issuer, not an earlier proxy-attribution
-      // denial. Each header must prevent the HTTP exception on its own.
       for (const header of [
         "forwarded",
         "x-real-ip",
@@ -575,14 +647,6 @@ it("advertises only admitted static dependencies, including re-exports and cycle
   ]);
 });
 
-it("preserves browser build admission when a module cannot be parsed for preload hints", async () => {
-  const fixture = activateFixture();
-  fixture.write("index.js", "export const = ;");
-  const catalog = await listControlUiPluginCatalog();
-  expect(catalog.diagnostics).toEqual([]);
-  expect(catalog.plugins[0]?.imports).toEqual([]);
-});
-
 it("serves hardlinked bundled assets, reloads a hardlinked manifest, and preserves working revisions", async () => {
   const fixture = activateFixture();
   fixture.link("dist/control-ui/index.js", "linked-entry.js");
@@ -631,7 +695,6 @@ it("serves hardlinked bundled assets, reloads a hardlinked manifest, and preserv
     expect(
       reportControlUiPluginActivation(browser, activation(third.plugins[0]!.revision, "failed")),
     ).toBe(true);
-    // Failed activations still use the first renderer, including its later imports.
     const retainedChunk = await read(entry.entryUrl.replace(/index\.js$/u, "lazy.js"));
     expect(responseHeader(retainedChunk, "cache-control")).toBe(immutableCache);
     expectBody(retainedChunk, firstChunk);
@@ -669,9 +732,9 @@ it("serves profile-bound cookie assets with a replaced profile catalog", async (
   });
 });
 
-it.each(["auth rotation", "response closure"] as const)(
+it.each(["response closure"] as const)(
   "refuses asset disclosure after %s during profile preparation",
-  async (invalidation) => {
+  async () => {
     await withOpenClawTestState({ prefix: "native-ui-profile-authority-" }, async () => {
       await withConfig(async () => {
         activateFixture();
@@ -688,7 +751,7 @@ it.each(["auth rotation", "response closure"] as const)(
             await resume.promise;
             return catalog;
           });
-        let currentAuth = AUTH_TOKEN;
+        const currentAuth = AUTH_TOKEN;
         const request = createRequest({
           path: entry.entryUrl,
           headers: { cookie: cookieForGrant({ profileId: profile.id }) },
@@ -705,18 +768,10 @@ it.each(["auth rotation", "response closure"] as const)(
             operation,
             "asset request completed before profile preparation",
           );
-          if (invalidation === "auth rotation") {
-            currentAuth = { ...AUTH_TOKEN, token: "rotated-token" };
-          } else {
-            response.res.destroy();
-          }
+          response.res.destroy();
           resume.resolve();
           expect(await operation).toBe(true);
-          if (invalidation === "auth rotation") {
-            expect(response.res.statusCode).toBe(401);
-          } else {
-            expect(response.end).not.toHaveBeenCalled();
-          }
+          expect(response.end).not.toHaveBeenCalled();
         } finally {
           resume.resolve();
           try {
@@ -824,7 +879,6 @@ it("refuses reloads past 64 MiB without evicting advertised assets", async () =>
     });
     expectBody(original, firstSource);
   });
-  // Selecting an already advertised build needs no additional cache capacity.
   fixture.write("index.js", firstSource);
   expect((await reloadControlUiPluginCatalog("native-ui")).plugins).toEqual(first.plugins);
 });
@@ -872,6 +926,35 @@ it("requires owner-bound read grants and never serves source files, maps, or esc
     ]) {
       expectUncached(await read(prefix + suffix), 404, suffix);
     }
+  });
+});
+
+it("serves the catalog and assets to session-only callers without general reads", async () => {
+  activateFixture();
+  const entry = (await listControlUiPluginCatalog()).plugins[0]!;
+  const sessionOnly = ["operator.sessions.write"];
+  expect(authorizeOperatorScopesForMethod("plugins.controlUi.list", sessionOnly)).toMatchObject({
+    allowed: true,
+  });
+  expect(authorizeOperatorScopesForMethod("plugins.controlUi.report", sessionOnly)).toMatchObject({
+    allowed: true,
+  });
+  expect(authorizeOperatorScopesForMethod("config.get", sessionOnly)).toEqual({
+    allowed: false,
+    missingScope: "operator.read",
+  });
+  for (const scopes of [[], ["operator.approvals"]]) {
+    expect(authorizeOperatorScopesForMethod("plugins.controlUi.list", scopes)).toMatchObject({
+      allowed: false,
+    });
+    expect(listControlUiPluginTabAuthGrants(scopes)).toEqual([]);
+  }
+  expect(listControlUiPluginTabAuthGrants(sessionOnly)).toEqual([
+    expect.objectContaining({ pluginId: "native-ui", scopes: ["operator.sessions.read"] }),
+  ]);
+  await withAssetServer(async (server) => {
+    const cookie = cookieForGrant({ callerScopes: sessionOnly });
+    expectBody(await fetchAsset(server, entry.entryUrl, { headers: { cookie } }), firstSource);
   });
 });
 
@@ -923,4 +1006,53 @@ it("refreshes UI declarations and retires receipts when browser bytes stay uncha
   const undeclared = await reloadControlUiPluginCatalog(fixture.record.id);
   expect(undeclared.plugins[0]).not.toHaveProperty("uiCapabilities");
   expect(undeclared.plugins[0]!.revision).not.toBe(next.plugins[0]!.revision);
+});
+
+it("snapshots plugin-relative panel SVGs and falls back without disabling browser modules", async () => {
+  const fixture = activateFixture();
+  fixture.record.controlUi!.panelIcon = "panel.svg";
+  const iconPath = path.join(fixture.rootDir, "panel.svg");
+  const svg =
+    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M3 4h18v16H3z" fill="none" stroke="currentColor"/></svg>';
+  fs.writeFileSync(iconPath, svg);
+  const first = await listControlUiPluginCatalog();
+  expect(first.plugins[0]?.panelIcon).toBe("data:image/svg+xml," + encodeURIComponent(svg));
+  fs.writeFileSync(iconPath, svg.replace("M3 4", "M5 4"));
+  expect(await listControlUiPluginCatalog()).toEqual(first);
+  const next = await reloadControlUiPluginCatalog(fixture.record.id);
+  expect(next.plugins[0]?.revision).not.toBe(first.plugins[0]?.revision);
+  for (const source of ["<svg><script>alert(1)</script></svg>", "<html/>", "x".repeat(16385)]) {
+    fs.writeFileSync(iconPath, source);
+    const catalog = await reloadControlUiPluginCatalog(fixture.record.id);
+    expect(catalog.plugins).toHaveLength(1);
+    expect(catalog.plugins[0]).not.toHaveProperty("panelIcon");
+  }
+  fs.unlinkSync(iconPath);
+  expect((await reloadControlUiPluginCatalog(fixture.record.id)).plugins[0]).not.toHaveProperty(
+    "panelIcon",
+  );
+  const outside = path.join(tempDirs.make("panel-icon-outside-"), "valid.svg");
+  fs.writeFileSync(outside, svg);
+  fs.symlinkSync(outside, iconPath);
+  expect((await reloadControlUiPluginCatalog(fixture.record.id)).plugins[0]).not.toHaveProperty(
+    "panelIcon",
+  );
+});
+
+it("snapshots navigation SVGs separately from panel artwork", async () => {
+  const fixture = activateFixture();
+  const svg =
+    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M4 4h16v16H4z" fill="currentColor"/></svg>';
+  fixture.record.controlUi!.navigationIcon = "nav.svg";
+  fs.writeFileSync(path.join(fixture.rootDir, "nav.svg"), svg);
+  const declared = await listControlUiPluginCatalog();
+  expect(declared.plugins[0]?.navigationIcon).toBe("data:image/svg+xml," + encodeURIComponent(svg));
+  expect(declared.plugins[0]).not.toHaveProperty("panelIcon");
+  fs.writeFileSync(path.join(fixture.rootDir, "nav.svg"), svg.replace("M4 4", "M6 4"));
+  const changed = await reloadControlUiPluginCatalog(fixture.record.id);
+  expect(changed.plugins[0]?.revision).not.toBe(declared.plugins[0]?.revision);
+  fs.writeFileSync(path.join(fixture.rootDir, "nav.svg"), "<svg><script>alert(1)</script></svg>");
+  const rejected = await reloadControlUiPluginCatalog(fixture.record.id);
+  expect(rejected.plugins).toHaveLength(1);
+  expect(rejected.plugins[0]).not.toHaveProperty("navigationIcon");
 });

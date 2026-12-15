@@ -17,7 +17,7 @@ it.each([false, true])(
         "sessions.patch",
         "sessions.patchMany",
         "sessions.delete",
-        "sessions.groups.put",
+        "sessions.groups.create",
       ]),
     );
     client.testOptions.onClose?.({ code: 1006, reason: "lost", willRetry: true });

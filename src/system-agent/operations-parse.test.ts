@@ -49,6 +49,12 @@ describe("operation grammar", () => {
     ["install npm plugin @openclaw/discord", "plugin-install", { spec: "npm:@openclaw/discord" }],
     ["plugin install clawhub:openclaw-demo", "plugin-install", { spec: "clawhub:openclaw-demo" }],
     ["plugin install @composio/composio", "plugin-install", { spec: "@composio/composio" }],
+    ["plugin install npm:@example/plugin", "plugin-install", { spec: "npm:@example/plugin" }],
+    [
+      "plugin install git:github.com/example/plugin@main",
+      "plugin-install",
+      { spec: "git:github.com/example/plugin@main" },
+    ],
     ["plugin uninstall openclaw-demo", "plugin-uninstall", { pluginId: "openclaw-demo" }],
     [
       'create agent Work name "QA" role writer purpose "Check sums." workspace "/tmp/my work" model openai/gpt-5.2',
@@ -105,7 +111,7 @@ describe("operation grammar", () => {
   });
   it.each([
     ["create agent editor role unknown", "Unknown agent role"],
-    ["plugin install npm:@example/plugin", "trusted shell"],
+    ["plugin install git:file:///tmp/plugin.git", "requires a remote package source"],
   ])("explains rejected command %s", (input, message) => {
     expect(parseOperation(input)).toMatchObject({
       kind: "none",
@@ -119,6 +125,8 @@ describe("operation grammar", () => {
     [String.raw`channels.synology-chat.accounts.prod\ guild.webhookUrl`, '"secret"'],
     ['plugins.entries.codex.config.appServer.headers["X-Test"]', '"secret"'],
     ['broadcast["token=prod"]', '["telegram"]'],
+    ["proxy.proxyUrl", "http://127.0.0.1:3128"],
+    ["models.providers.openai.request.proxy.url", "http://127.0.0.1:3128"],
   ])("preserves config write path %s", (path, value) => {
     expect(parseOperation(`config set ${path} ${value}`)).toEqual({
       kind: "config-set",
@@ -148,6 +156,7 @@ describe("operation grammar", () => {
     "config unset",
     "config unset gateway..port",
     "config unset gateway[",
+    'config unset env.vars["EXAMPLE_NAME=secret"]',
   ])("keeps malformed or sensitive paths off model fallback: %s", (input) => {
     expect(parseOperation(input)).toEqual({
       kind: "none",
@@ -176,6 +185,16 @@ describe("operation grammar", () => {
     [
       'config unset agents.defaults.models["openai/gpt-5.2"].params.fastMode',
       { kind: "config-unset", path: 'agents.defaults.models["openai/gpt-5.2"].params.fastMode' },
+      true,
+    ],
+    [
+      "config unset env.vars.EXAMPLE_NAME",
+      { kind: "config-unset", path: "env.vars.EXAMPLE_NAME" },
+      true,
+    ],
+    [
+      "config unset env.vars.EXAMPLE_API_KEY",
+      { kind: "config-unset", path: "env.vars.EXAMPLE_API_KEY" },
       true,
     ],
     ["connect telegram", { kind: "channel-setup", channel: "telegram" }, false],

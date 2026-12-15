@@ -1,19 +1,6 @@
-/**
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/session-files-list-measure.ts
- * --state-dir "$PWD/.local/files-list" [--seed] [--source /absolute/adjacent-owner-copy.ts]
- * [--base-source /absolute/adjacent-base-owner-copy.ts]
- * [--iterations 400] [--samples 1] [--mode timing|allocation] [--case root|nested|search]
- * Seed once. --base-source alternates AB/BA against the SAME fixture; --samples 5 measures
- * 2,000 operations per arm by default. All responseHash values must match across both arms.
- * Acceptance: identical output, fewer filesystem operations, and lower CPU/allocation per
- * operation without a reproducible wall-time regression. Timing and allocation are separate.
- * This owner benchmark browses 80 root entries above 2,000 files, including ignored output;
- * it does not measure Gateway admission, session state, WebSocket clients, or RPC latency.
- */
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { mkdir, writeFile } from "node:fs/promises";
-import type { HeapProfiler } from "node:inspector";
 import { Session } from "node:inspector/promises";
 import { loadavg } from "node:os";
 import path from "node:path";
@@ -21,6 +8,7 @@ import { PerformanceObserver } from "node:perf_hooks";
 import { setImmediate } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
+import { sumSampledHeapBytes } from "../lib/heap-sampling.ts";
 import { parseStrictIntegerOption } from "../lib/strict-integer-option.ts";
 
 const { values } = parseArgs({
@@ -45,7 +33,6 @@ const samples = integer("samples");
 const root = path.resolve(values["state-dir"], "fixture");
 if (values.seed) {
   await mkdir(path.dirname(root), { recursive: true });
-  // Exclusive creation prevents a rerun from overwriting an existing fixture or user data.
   await mkdir(root);
   await writeFile(path.join(root, ".git"), "gitdir: synthetic-metadata\n", { flag: "wx" });
   await writeFile(path.join(root, ".gitignore"), "node_modules/\ndist/\n", { flag: "wx" });
@@ -102,9 +89,6 @@ async function run(list: typeof listSessionWorkspaceFiles, count: number) {
   for (let index = 0; index < count; index++) {
     result = await list(request);
   }
-}
-function allocated(node: HeapProfiler.SamplingHeapProfileNode): number {
-  return node.selfSize + node.children.reduce((sum, child) => sum + allocated(child), 0);
 }
 for (const { list } of arms) {
   await run(list, 10);
@@ -163,7 +147,7 @@ for (let sample = 0; sample < samples; sample++) {
         rssBytes: process.memoryUsage().rss,
         heapUsedBytes: process.memoryUsage().heapUsed,
         ...(allocation
-          ? { sampledBytesPerOperation: allocated(allocation.profile.head) / iterations }
+          ? { sampledBytesPerOperation: sumSampledHeapBytes(allocation.profile.head) / iterations }
           : {}),
       }),
     );

@@ -22,7 +22,41 @@ function normalizeProviderForMatch(
   return normalized && normalizeProviderId ? normalizeProviderId(normalized) : normalized;
 }
 
-/** Finds a provider by id or alias using the caller's provider-id normalization rules. */
+export function buildCapabilityProviderDefaultRefs(params: {
+  providers: readonly CapabilityModelProviderCandidate[];
+  preferredProvider: string | undefined;
+  normalizeProviderId?: ProviderIdNormalizer;
+}): string[] {
+  const defaults = new Map<string, { ref: string; aliases: readonly string[] }>();
+  for (const provider of params.providers) {
+    const providerId = normalizeOptionalString(provider.id);
+    const modelId = normalizeOptionalString(provider.defaultModel);
+    if (!providerId || !modelId || defaults.has(providerId)) {
+      continue;
+    }
+    defaults.set(providerId, {
+      ref: `${providerId}/${modelId}`,
+      aliases: provider.aliases ?? [],
+    });
+  }
+
+  const preferred = normalizeProviderForMatch(params.preferredProvider, params.normalizeProviderId);
+  const prioritized: string[] = [];
+  const remaining: string[] = [];
+  for (const [providerId, entry] of [...defaults].toSorted(([left], [right]) =>
+    left < right ? -1 : left > right ? 1 : 0,
+  )) {
+    const matchesPreferred =
+      preferred !== undefined &&
+      (normalizeProviderForMatch(providerId, params.normalizeProviderId) === preferred ||
+        entry.aliases.some(
+          (alias) => normalizeProviderForMatch(alias, params.normalizeProviderId) === preferred,
+        ));
+    (matchesPreferred ? prioritized : remaining).push(entry.ref);
+  }
+  return [...prioritized, ...remaining];
+}
+
 export function findCapabilityProviderById<T extends CapabilityModelProviderCandidate>(params: {
   providers: readonly T[];
   providerId?: string;
@@ -44,7 +78,6 @@ export function findCapabilityProviderById<T extends CapabilityModelProviderCand
   });
 }
 
-/** Resolves a bare model name to the provider that advertises it for this capability. */
 export function resolveCapabilityProviderModelOnlyRef(params: {
   providers: readonly CapabilityModelProviderCandidate[];
   raw?: string;
@@ -60,7 +93,6 @@ export function resolveCapabilityProviderModelOnlyRef(params: {
   return provider ? { provider: provider.id, model } : null;
 }
 
-/** Resolves provider/model refs first, then falls back to model-only catalog matching. */
 export function resolveCapabilityModelRefForProviders(params: {
   providers: readonly CapabilityModelProviderCandidate[];
   raw?: string;

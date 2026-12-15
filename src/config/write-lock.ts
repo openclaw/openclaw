@@ -1,4 +1,3 @@
-// Shared lock owner for root/include mutation and direct config IO writes.
 import { AsyncLocalStorage } from "node:async_hooks";
 import { realpathSync } from "node:fs";
 import fs from "node:fs/promises";
@@ -16,7 +15,7 @@ import {
 import {
   getUpdateDoctorConfigWriteAuthority,
   recordUpdateDoctorConfigWriteRefusal,
-} from "../infra/update-doctor-result.js";
+} from "../infra/update-doctor-config-capture.js";
 import { createManagedHandoffLeaseStore } from "../infra/update-managed-service-handoff-lease.js";
 import { KeyedAsyncQueue } from "../plugin-sdk/keyed-async-queue.js";
 import { createDeferredCore } from "../shared/deferred.js";
@@ -58,7 +57,6 @@ function enqueueConfigMutation<T>(pathname: string, run: () => Promise<T>): Prom
   });
 }
 
-/** Capture the live source owner, not merely the fact that a lock was once held. */
 export function captureConfigWriteLockGuard(pathname: string): (() => void) | undefined {
   const context = activeConfigMutationLocks.getStore();
   const guarded = [...new Set(context?.paths.values())].filter((scope) => scope.assertCurrent);
@@ -117,9 +115,6 @@ async function runConfigLockScope<T>(
         scope.accepting = false;
       }
       const failures: unknown[] = [];
-      // Join work still pending when the callback settles. Earlier, reconciled
-      // failures belong to the caller; drainage failures must not become success.
-      // The source lock and captured executor guard remain live through this join.
       while (scope.pending.size > 0) {
         for (const result of await Promise.allSettled(scope.pending)) {
           if (result.status === "rejected") {
@@ -178,8 +173,6 @@ export async function withConfigWriteLock<T>(
   const inheritedScope = inherited?.paths.get(configPath);
   if (inheritedScope?.active) {
     const running = Promise.resolve().then(() => {
-      // Borrower custody may have changed since this nested call was queued,
-      // including for ordinary config writers without an explicit source guard.
       assertResourceUnborrowed(configPath);
       captureConfigWriteLockGuard(configPath)?.();
       return guard ? runConfigLockScope([configPath], fn, guard) : fn();
@@ -215,7 +208,6 @@ export async function withConfigWriteLock<T>(
   });
 }
 
-/** Hold all config sources without waiting for another lock while retaining a partial set. */
 export async function withConfigSourceLocks<T>(
   paths: readonly string[],
   run: (assertCurrent: () => void) => Promise<T>,
@@ -268,7 +260,6 @@ export async function withConfigSourceLocks<T>(
     let contended = queuePaths.find((pathname) => queuedConfigMutations.has(pathname));
     if (!contended) {
       const released = createDeferredCore();
-      // Reserve the complete key set in one turn; later writers keep their normal FIFO place.
       const reservations = queuePaths.map((pathname) =>
         enqueueConfigMutation(pathname, () => released.promise),
       );
@@ -283,7 +274,6 @@ export async function withConfigSourceLocks<T>(
           if (heldLockPaths.size > 0) {
             const sidecar = `${pathname}.lock`;
             try {
-              // Different target spellings can address the same ordinary sidecar.
               alreadyHeld =
                 (await fs.lstat(sidecar)).isFile() && heldLockPaths.has(await fs.realpath(sidecar));
             } catch (error) {
@@ -336,7 +326,6 @@ export async function withConfigSourceLocks<T>(
         return outcome.value;
       }
     }
-    // A root/include inversion can now finish: no other path remains reserved or locked.
     await enqueueConfigMutation(contended!, () =>
       withFileLock(contended!, lockOptions, async () => guard()),
     );
@@ -369,9 +358,6 @@ async function isPermissionErrorInDirectory(error: unknown, directory: string): 
   if (failedDir === directory) {
     return true;
   }
-  // Node reports the canonical path, so a config directory reached through a symlink (a macOS
-  // /var -> /private/var home, for one) never matches the raw string. Resolve only on mismatch to
-  // keep the successful write path free of an extra syscall.
   const canonicalDirectory = await fs.realpath(directory).catch(() => undefined);
   return canonicalDirectory !== undefined && failedDir === canonicalDirectory;
 }

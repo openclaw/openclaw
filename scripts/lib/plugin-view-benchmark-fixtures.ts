@@ -1,5 +1,5 @@
 import type { ControlUiMockGateway } from "../../ui/src/test-helpers/control-ui-e2e.ts";
-import { createControlUiMockSessionRow } from "../../ui/src/test-helpers/control-ui-session-fixtures.ts";
+import { createControlUiMockSessionRow } from "../../ui/src/test-helpers/control-ui-mock-session-row.ts";
 
 export const remainingPluginIds = [
   "x",
@@ -236,7 +236,6 @@ export function createWhatsAppFixture(now: number, localeProof = false) {
       },
       channelDefaultAccountId: { whatsapp: "default" },
     },
-    // A local synthetic PNG. No relay, phone, or account is contacted.
     qrDataUrl:
       "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=",
   };
@@ -337,7 +336,6 @@ export type RemainingFixture = ReturnType<
   | typeof createKnowledgeFixture
 >;
 
-/** Runs inside the browser; state belongs to the synthetic transport, never the renderer. */
 export function installRemainingPluginMock(fixture: RemainingFixture) {
   const gateway = (window as Window & { openclawControlUiE2eGateway?: ControlUiMockGateway })
     .openclawControlUiE2eGateway;
@@ -541,7 +539,7 @@ export function installRemainingPluginMock(fixture: RemainingFixture) {
                 index: { state: "ready", lag: false, snapshot: fixture.hash, message: "" },
               }),
         });
-      } else if (operation === "record") {
+      } else if (operation === "record_detail") {
         const record = fixture.pages.find((entry) => entry.id === input.id) ?? fixture.pages[0]!;
         const preview = input.maxChars === 5000;
         const initial =
@@ -573,6 +571,16 @@ export function installRemainingPluginMock(fixture: RemainingFixture) {
         });
       } else if (operation === "connections") {
         reply({ connections: [], total: 0, nextOffset: null, snapshot: fixture.hash });
+      } else if (operation === "timeline") {
+        reply({
+          items: [],
+          total: 0,
+          offset,
+          nextOffset: null,
+          snapshot: fixture.hash,
+          freshness: fixture.freshness,
+          coverage: { complete: true, message: "Fixture records have no dated sources." },
+        });
       } else if (operation === "history") {
         reply({
           git: { state: "idle", pending: 0, message: "" },
@@ -630,17 +638,19 @@ export function installRemainingPluginMock(fixture: RemainingFixture) {
       }),
     );
     gateway.setRequestHandler("web.login.wait", ({ respond }) => {
-      Object.assign(fixture.status.channels.whatsapp, {
-        linked: true,
-        running: true,
-        connected: true,
+      Reflect.set(globalThis, "__openclawBenchWhatsAppScan", () => {
+        Object.assign(fixture.status.channels.whatsapp, {
+          linked: true,
+          running: true,
+          connected: true,
+        });
+        Object.assign(fixture.status.channelAccounts.whatsapp[0]!, {
+          linked: true,
+          running: true,
+          connected: true,
+        });
+        respond({ connected: true, message: "Linked." });
       });
-      Object.assign(fixture.status.channelAccounts.whatsapp[0]!, {
-        linked: true,
-        running: true,
-        connected: true,
-      });
-      respond({ connected: true, message: "Linked." });
     });
   }
 }

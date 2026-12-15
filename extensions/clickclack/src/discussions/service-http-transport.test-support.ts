@@ -1,3 +1,4 @@
+import { vi } from "vitest";
 import { z } from "zod";
 import type * as Http from "../http-client.js";
 import type { ClickClackMessage } from "../types.js";
@@ -37,7 +38,7 @@ type HttpErrorClass = typeof Http.ClickClackHttpError;
 
 export function registerDiscussionTestTransport(remote: Remote, HttpError: HttpErrorClass): string {
   const origin = `https://discussion-${++nextTransport}.fixture.invalid`;
-  transports.set(origin, async (input, init) => {
+  const transport = vi.fn<typeof fetch>(async (input, init) => {
     const request = new Request(input, init);
     const url = new URL(request.url);
     try {
@@ -64,7 +65,6 @@ export function registerDiscussionTestTransport(remote: Remote, HttpError: HttpE
       if (!(error instanceof HttpError)) {
         throw error;
       }
-      // The real client translates HTTP errors; transport rejections remain errors.
       const { status, headers } = error;
       return new Response(error.message.slice(`ClickClack ${status}: `.length), {
         status,
@@ -72,6 +72,7 @@ export function registerDiscussionTestTransport(remote: Remote, HttpError: HttpE
       });
     }
   });
+  transports.set(origin, transport);
   return origin;
 }
 

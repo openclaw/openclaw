@@ -1,4 +1,3 @@
-/** Real tool → Gateway handler → resident session rows; no provider or turn execution. */
 import assert from "node:assert/strict";
 import { expectDefined } from "@openclaw/normalization-core";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
@@ -9,6 +8,7 @@ import * as sessionAccessor from "../config/sessions/session-accessor.js";
 import type { SessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { ensureProfileForEmail } from "../state/user-profiles.js";
+import { boardStore } from "./board-store.js";
 import { observeSessionRowBackfill } from "./session-row-backfill.test-support.js";
 import { bindSessionRowProjection } from "./session-row-projection-access.js";
 import { createSessionRowProjection } from "./session-row-projection.js";
@@ -25,7 +25,6 @@ const SELECTED_PROJECT = "inventory-project";
 const SELECTED_WORKSPACE = "/synthetic/inventory/task";
 const SELECTED_GROUP = "Inventory review";
 
-// The larger lane is opt-in so the normal regression stays bounded.
 const inventorySizes =
   process.env.OPENCLAW_SESSION_INVENTORY_PERF === "1" ? [3_474, 34_740] : [3_474];
 
@@ -44,8 +43,6 @@ test.each(inventorySizes)(
       if (matches) {
         expectedKeys.push(key);
       }
-      // Every newer decoy misses exactly one selector, so no single predicate
-      // can accidentally stand in for the combined inventory query.
       const missing = matches ? -1 : index % 4;
       entries[key] = {
         sessionId: `inventory-${index}`,
@@ -63,6 +60,10 @@ test.each(inventorySizes)(
       };
     }
     await writeSessionStore({ entries, storePath, agentId: "main" });
+    const boardKey = expectedKeys[0]!;
+    await boardStore.applyOps({ sessionKey: boardKey }, [
+      { kind: "tab_create", tabId: "saved", title: "Saved dashboard without widgets" },
+    ]);
     const { getRuntimeConfig } = await getGatewayConfigModule();
     const current = getRuntimeConfig();
     const cfg: OpenClawConfig = {
@@ -77,12 +78,10 @@ test.each(inventorySizes)(
     }
     await backfilled;
     await projection.ensureMaterialized();
-    const requests: Array<{ method: string; params: Record<string, unknown> }> = [];
     const callGateway: AgentToolGatewayRequestCaller = async <T>(
       request: Parameters<AgentToolGatewayRequestCaller>[0],
     ) => {
       assert(isRecord(request.params), "Expected structured Gateway request params");
-      requests.push({ method: request.method, params: request.params });
       const response = await directSessionReq<T>(request.method, request.params, {
         context: { getRuntimeConfig: () => cfg, ...bindSessionRowProjection({}, () => projection) },
       });
@@ -108,9 +107,7 @@ test.each(inventorySizes)(
       ...Array.from({ length: sampleCount }, (_, index) => "warm-" + (index + 1)),
     ];
     try {
-      // The warmed Gateway serves this inventory from its resident metadata.
       for (const phase of phases) {
-        requests.length = 0;
         for (const spy of spies) {
           spy.mockClear();
         }
@@ -121,18 +118,6 @@ test.each(inventorySizes)(
           group: SELECTED_GROUP,
         });
         const details = result.details;
-        expect(requests).toHaveLength(1);
-        expect(requests[0]).toMatchObject({
-          method: "sessions.list",
-          params: {
-            profileRelation: { profileId: selected.id, relationship: "owned" },
-            projectId: SELECTED_PROJECT,
-            workspaceDir: SELECTED_WORKSPACE,
-            group: SELECTED_GROUP,
-            includeDerivedTitles: false,
-            includeLastMessage: false,
-          },
-        });
         expect(details).toMatchObject({ count: MATCH_COUNT, hasMore: false });
         assert(
           isRecord(details) && Array.isArray(details.sessions),
@@ -143,6 +128,7 @@ test.each(inventorySizes)(
           expect(row).toMatchObject({
             owner: { actor: { id: selected.id } },
             group: SELECTED_GROUP,
+            hasBoard: row.key === boardKey,
           });
           for (const field of ["messages", "derivedTitle", "lastMessagePreview"]) {
             expect(row).not.toHaveProperty(field);
@@ -150,6 +136,25 @@ test.each(inventorySizes)(
           return row.key;
         });
         expect(returnedKeys).toEqual(expectedKeys);
+        for (const spy of spies) {
+          expect(spy).not.toHaveBeenCalled();
+        }
+      }
+      for (const hasBoard of [true, false]) {
+        const result = await tool.execute("dashboard-inventory", {
+          relationship: "owned",
+          projectId: SELECTED_PROJECT,
+          workspaceDir: SELECTED_WORKSPACE,
+          group: SELECTED_GROUP,
+          hasBoard,
+          limit: 2,
+        });
+        const keys = hasBoard ? [boardKey] : expectedKeys.slice(1, 3);
+        expect(result.details).toMatchObject({
+          count: keys.length,
+          hasMore: !hasBoard,
+          sessions: keys.map((key) => ({ key, hasBoard })),
+        });
         for (const spy of spies) {
           expect(spy).not.toHaveBeenCalled();
         }

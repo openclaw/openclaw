@@ -1,5 +1,5 @@
 import { expect, test } from "vitest";
-import type { ModelCatalogEntry } from "../agents/model-catalog.js";
+import type { ModelCatalogEntry } from "../agents/model-catalog.types.js";
 import { projectSessionsPatchEntry } from "./sessions-patch.js";
 import {
   MAIN_SESSION_KEY,
@@ -8,8 +8,6 @@ import {
   mainStoreEntry,
 } from "./sessions-patch.test-support.js";
 
-// The selected runtime route row owns effort support, but the logical row's configured
-// reasoning flag still decides whether the model reasons at all.
 test.each([
   {
     level: "max",

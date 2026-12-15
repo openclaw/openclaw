@@ -1,4 +1,3 @@
-// Synthetic Linux maintenance-owner proof; run only on an approved benchmark host.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
@@ -8,7 +7,7 @@ import path from "node:path";
 import { monitorEventLoopDelay, PerformanceObserver } from "node:perf_hooks";
 import { setTimeout as delay } from "node:timers/promises";
 import { parseArgs } from "node:util";
-import { GATEWAY_GC_TRACE_MARKER, readGatewayGcTrace } from "../lib/gateway-bench-profile.ts";
+import { writeGatewayGcTraceMarker, readGatewayGcTrace } from "../lib/gateway-bench-profile.ts";
 
 const { values } = parseArgs({
   options: {
@@ -44,14 +43,9 @@ if (values["owner-dir"]) {
   process.env.NODE_OPTIONS = `${process.env.NODE_OPTIONS ?? ""} --import=${preload}`;
   await import("./database-page-cache-preload.mjs");
 }
-const marker = (phase: string, profilePath?: string) =>
-  fs.writeSync(
-    1,
-    `${GATEWAY_GC_TRACE_MARKER}${JSON.stringify({ phase, pid: process.pid, profilePath })}\n`,
-  );
-marker("identify-start");
+writeGatewayGcTraceMarker("identify-start");
 global.gc();
-marker("identify-stop");
+writeGatewayGcTraceMarker("identify-stop");
 const [
   { prepareGatewayStartupSessions },
   { warmGatewayDatabasePageCache },
@@ -138,7 +132,6 @@ const results = [];
 try {
   for (let pass = 0; !values["prepare-only"] && pass < passes; pass++) {
     if (values.cold) {
-      // Evict only the explicitly named synthetic files; never drop host caches.
       execFileSync("python3", [
         "-c",
         "import os,sys\nfor p in sys.argv[1:]:\n f=os.open(p,os.O_RDONLY); os.posix_fadvise(f,0,0,os.POSIX_FADV_DONTNEED); os.close(f)",
@@ -195,7 +188,7 @@ try {
     }
     loop.reset();
     const childCpuStart = childCpuMs() + brokerCpuMs();
-    marker("diagnostics-start", profilePath);
+    writeGatewayGcTraceMarker("diagnostics-start", profilePath);
     const cpuStart = process.cpuUsage(),
       threadStart = process.threadCpuUsage();
     captureStart = performance.now();
@@ -211,7 +204,7 @@ try {
       thread = process.threadCpuUsage(threadStart);
     const childrenMs = childCpuMs() + brokerCpuMs() - childCpuStart;
     active = false;
-    marker("diagnostics-stop", profilePath);
+    writeGatewayGcTraceMarker("diagnostics-stop", profilePath);
     loop.disable();
     let sampledBytes: number | undefined;
     let heapProfile: HeapProfiler.SamplingHeapProfile | undefined;
@@ -222,7 +215,6 @@ try {
       cpuProfile = (await inspector.post("Profiler.stop")).profile;
       inspector.disconnect();
     }
-    // Drain observer delivery, without adding idle samples to the operation's loop histogram.
     await delay(0);
     observer.disconnect();
     if (heapProfile) {

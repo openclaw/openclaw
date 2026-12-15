@@ -88,7 +88,7 @@ export async function verifyReversibleFenceRecovery(
         pauseScheduling,
         resumeScheduling,
       });
-      assert(prepared.status === "draining");
+      assert(prepared.status === "ready");
       expect(prepared.activeCount).toBeGreaterThan(0);
       expect(pauseScheduling).toHaveBeenCalledOnce();
       releaseFence = () => {
@@ -110,8 +110,6 @@ export async function verifyReversibleFenceRecovery(
     releaseStop.resolve();
     if (fence === "restart signal") {
       await candidateCleanup.promise;
-      // Let candidate teardown settle while signal delivery still owns its fence.
-      // Recovery's command work must wait for that owner to reopen admission.
       await setImmediate();
       expect(reloading.settled).toBe(false);
       expect(recoveryWork).not.toHaveBeenCalled();

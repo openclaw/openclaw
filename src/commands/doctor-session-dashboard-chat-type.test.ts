@@ -26,7 +26,6 @@ const dashboardRootKey = (suffix: number, agentId = "main") =>
   `agent:${agentId}:dashboard:7d3c1f00-0000-4000-8000-${String(suffix).padStart(12, "0")}`;
 const ROOT_KEY = dashboardRootKey(1);
 
-// The durable shape v2026.10.6 wrote for a dashboard chat created without a message.
 const legacyRoot = (overrides: Partial<SessionEntry> = {}): SessionEntry => ({
   sessionId: "legacy-root",
   updatedAt: 1,
@@ -115,13 +114,13 @@ describe("doctor dashboard chat type backfill", () => {
       before: Record<string, SessionEntry>,
       eligibleKey: string,
     ) => {
-      const preview = repairLegacyDashboardChatTypes({ apply: false, cfg, env });
+      const preview = await repairLegacyDashboardChatTypes({ apply: false, cfg, env });
       await settle();
       expect(preview).toMatchObject({ found: 1, repaired: 0 });
       expect(read()).toEqual(before);
       expectNote("Would record");
 
-      const fixed = repairLegacyDashboardChatTypes({ apply: true, cfg, env });
+      const fixed = await repairLegacyDashboardChatTypes({ apply: true, cfg, env });
       await settle();
       expect(fixed).toMatchObject({ found: 1, repaired: 1 });
       const eligible = before[eligibleKey];
@@ -132,10 +131,9 @@ describe("doctor dashboard chat type backfill", () => {
         ...before,
         [eligibleKey]: { ...eligible, chatType: "direct" as const },
       };
-      // The stamp is the only change: every other durable field stays current.
       expect(read()).toEqual(after);
       expectNote("Recorded");
-      const repeated = repairLegacyDashboardChatTypes({ apply: true, cfg, env });
+      const repeated = await repairLegacyDashboardChatTypes({ apply: true, cfg, env });
       await settle();
       expect(repeated).toMatchObject({ found: 0, repaired: 0 });
       expect(read()).toEqual(after);

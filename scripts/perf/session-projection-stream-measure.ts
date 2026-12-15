@@ -1,16 +1,6 @@
-// Run from the revision under test:
-// node --expose-gc --import ./scripts/tsx.mjs scripts/perf/session-projection-stream-measure.ts \
-//   --output .local/session-projection-timing.json
-// Add --allocations for a separate 4 KiB collected-object sampling pass; sampled
-// timing is diagnostic only. Six browser projection owners retain 199 completed
-// runs and one active run each. After 1,000 warm-up deltas, measure 3,000 deltas
-// round-robin through the public Gateway event reducer. --iterations and --retained
-// vary those counts. Compare identical fixtures and Node versions, interleaving
-// base/candidate runs. This is owner CPU/allocation proof, not browser/Gateway
-// latency proof. Keep natural GC enabled and report absolute GC deltas.
 import assert from "node:assert/strict";
 import { mkdir, writeFile } from "node:fs/promises";
-import { Session, type HeapProfiler } from "node:inspector/promises";
+import { Session } from "node:inspector/promises";
 import { loadavg } from "node:os";
 import { dirname } from "node:path";
 import { PerformanceObserver } from "node:perf_hooks";
@@ -21,6 +11,7 @@ import {
   reduceSessionProjectionRunEvent,
   type SessionProjectionState,
 } from "../../packages/gateway-client/src/session-projection.js";
+import { startCollectedHeapSampling, sumSampledHeapBytes } from "../lib/heap-sampling.ts";
 import { parseStrictIntegerOption } from "../lib/strict-integer-option.ts";
 
 const { values } = parseArgs({
@@ -86,10 +77,6 @@ function stream(count: number, sequenceOffset: number) {
   }
 }
 
-function allocated(node: HeapProfiler.SamplingHeapProfileNode): number {
-  return node.selfSize + node.children.reduce((sum, child) => sum + allocated(child), 0);
-}
-
 const inspector = new Session();
 const collections: { startTime: number; duration: number; kind: number }[] = [];
 const observer = new PerformanceObserver((list) => {
@@ -106,12 +93,7 @@ try {
   global.gc();
   await nextTurn();
   if (values.allocations) {
-    inspector.connect();
-    await inspector.post("HeapProfiler.startSampling", {
-      samplingInterval: 4096,
-      includeObjectsCollectedByMajorGC: true,
-      includeObjectsCollectedByMinorGC: true,
-    });
+    await startCollectedHeapSampling(inspector, 4096);
   }
   observer.observe({ entryTypes: ["gc"] });
   const memoryBefore = process.memoryUsage();
@@ -150,9 +132,8 @@ try {
       ],
     });
   }
-  const allocatedBytes = profile ? allocated(profile.head) : undefined;
+  const allocatedBytes = profile ? sumSampledHeapBytes(profile.head) : undefined;
   const elapsedMs = ended - started;
-  // Compare retained heap outside timing, without retaining an allocation profile.
   if (!values.allocations) {
     global.gc();
   }

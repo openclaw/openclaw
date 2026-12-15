@@ -2,6 +2,7 @@ import { readFileSync, readdirSync, statSync } from "node:fs";
 import { mkdir, rename, rm, symlink } from "node:fs/promises";
 import path from "node:path";
 import { describe, expect, vi } from "vitest";
+import { nativeObjectFixture } from "../helpers/mac-native.js";
 import {
   addon,
   artifactFixture,
@@ -49,8 +50,6 @@ function withMachResourceKind(
     return contents;
   }
   const bytes = Buffer.from(contents);
-  // lipo -create ignores MH_CORE inputs. Build real object containers first, then
-  // change only their object header kinds: these are synthetic controls, not dumps.
   const filetypes = {
     object: 1,
     "synthetic-core": 4,
@@ -77,8 +76,6 @@ function withMachResourceKind(
 describe.skipIf(process.platform !== "darwin")(
   "portable elevation native artifact verification",
   () => {
-    // The following archive case owns a new lifetime and must prepare successfully
-    // after this failed flight; keep the failure probe ahead of the concurrent cases.
     it("rejects all borrowers of a failed native preparation", ({ mac }) =>
       mac.lifetime.run(async () => {
         const root = mac.createTempDir("openclaw-native-preparation-failure-");
@@ -102,6 +99,35 @@ describe.skipIf(process.platform !== "darwin")(
           };
           expect(results).toEqual([rejected, rejected]);
           expect(tool).toHaveBeenCalledTimes(1);
+        } finally {
+          tool.mockRestore();
+        }
+      }));
+
+    it("compiles shared object slices without preparing full images", ({ mac }) =>
+      mac.lifetime.run(async () => {
+        const root = mac.createTempDir("mac-object-preparation-");
+        const tool = vi.spyOn(mac, "run");
+        try {
+          const requests = ["fat32", "fat64"] as const;
+          const outputs = await Promise.all(
+            requests.map((format) => nativeObjectFixture(path.join(root, format), format, mac)),
+          );
+          expect(outputs.map((bytes) => bytes.readUInt32BE(0))).toEqual([0xcafebabe, 0xcafebabf]);
+          const compilers = tool.mock.calls.filter(([command]) => command === "/usr/bin/xcrun");
+          expect(compilers).toHaveLength(2);
+          expect(tool.mock.calls.filter(([command]) => command === "/usr/bin/lipo")).toHaveLength(
+            2,
+          );
+          for (const format of requests) {
+            const arches = await runMacFixtureTool(
+              "/usr/bin/lipo",
+              ["-archs", path.join(root, format, "object")],
+              root,
+              mac,
+            );
+            expect(arches.split(/\s+/u).toSorted()).toEqual(["arm64", "x86_64"]);
+          }
         } finally {
           tool.mockRestore();
         }
@@ -162,7 +188,6 @@ describe.skipIf(process.platform !== "darwin")(
         expect(result.stdout).toBe("Elevation code verified\n");
         const count = harness.fileCallCount();
         console.info(`portable verifier: 80 resources, ${count} file classifier invocations`);
-        // Allow different batch sizes, but never one process per resource.
         expect(count).toBeGreaterThan(0);
         expect(count).toBeLessThanOrEqual(12);
         expect(readFileSync(harness.calls, "utf8")).toContain(`/${addon}`);
@@ -283,7 +308,7 @@ describe.skipIf(process.platform !== "darwin")(
         const harness = await artifactFixture(mac);
         const bytes = Buffer.from(harness.binaries.universalArchive);
         expect(bytes.readUInt32BE(0)).toBe(0xcafebabe);
-        expect(bytes.readUInt32BE(8)).toBe(0x01000007); // x86_64 comes first in lipo output.
+        expect(bytes.readUInt32BE(8)).toBe(0x01000007);
         bytes.fill(0, bytes.readUInt32BE(16), bytes.readUInt32BE(16) + 8);
         await write(harness.at(`${runtimeRoot}/${addon}`), bytes);
         const result = await harness.verify();
@@ -336,7 +361,7 @@ describe.skipIf(process.platform !== "darwin")(
       mac.lifetime.run(async () => {
         const harness = await artifactFixture(mac);
         const bytes = Buffer.from(await macObjectFixture(harness.home, "arm64", mac));
-        bytes.writeUInt32LE(12, 4); // Synthetic ARMv7 resource; it is never executed.
+        bytes.writeUInt32LE(12, 4);
         bytes.writeUInt32LE(9, 8);
         const relative = `${runtimeRoot}/lib/object-resource are: arm64 x86_64\nNon-fat file: injected is architecture: arm64`;
         await write(harness.at(relative), bytes);
@@ -400,7 +425,6 @@ describe.skipIf(process.platform !== "darwin")(
             relative.endsWith(addon) ? 0o644 : 0o755,
           );
         }
-        // Shared slice enforcement retains find -perm -111 semantics, not just -x.
         for (const mode of [0o644, 0o700, 0o750]) {
           await write(
             harness.at(`Contents/Frameworks/thin-${mode}.dylib`),
@@ -476,7 +500,6 @@ describe.skipIf(process.platform !== "darwin")(
         expect(calls).toContain(`/${addon}`);
         expect(calls).toContain(`/${library}`);
 
-        // verifyCode receives this tree; verify above inspects a separate ZIP extraction.
         const code = await harness.verifyCode();
         expect(code.status, code.stderr).toBe(0);
         expect(code.stdout).toBe("Elevation code verified\n");

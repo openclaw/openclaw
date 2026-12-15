@@ -75,11 +75,11 @@ async function startGatedRead(scope: SessionAccessScope, assertCurrent = noop) {
   const entered = createDeferredCore();
   const release = createDeferredCore();
   let armed = false;
-  const capture = executionOwner.captureOpenClawAgentDatabaseExecution;
+  const capture = executionOwner.captureOpenClawAgentDatabaseExecutionAsync;
   const intercept = vi
-    .spyOn(executionOwner, "captureOpenClawAgentDatabaseExecution")
-    .mockImplementation((...args) => {
-      const execution = capture(...args);
+    .spyOn(executionOwner, "captureOpenClawAgentDatabaseExecutionAsync")
+    .mockImplementation(async (...args) => {
+      const execution = await capture(...args);
       const runExisting = execution.runExisting.bind(execution);
       execution.runExisting = (source, operation, options) =>
         runExisting(
@@ -182,7 +182,6 @@ it.each(["standalone", "admitted"] as const)(
     };
     seed(scope, { ...entry, ...snapshots });
     const reader = route === "admitted" ? (await admitCohort(scope)).reader : undefined;
-    // Native writes invalidate retained facts, forcing the first read through the worker.
     database.db
       .prepare("UPDATE session_nodes SET entry_json = entry_json WHERE session_key = ?")
       .run(scope.sessionKey);
@@ -252,7 +251,6 @@ it("refreshes admitted cohorts after a known write and a foreign membership comm
       ]);
     }),
   );
-  // Completing the writer before releasing the external wait proves no FIFO is held between phases.
   await patchTarget(readTarget, () => ({ label: "known write" }), { skipMaintenance: true });
   peer.prepare("DELETE FROM session_members WHERE session_key = ?").run(scope.sessionKey);
   peer
@@ -306,7 +304,6 @@ it.each(["native mutation", "caller revocation"] as const)(
       }
     });
     const mutate = () => {
-      // Native SDK writes bypass FIFO and sessionChanges publication.
       database.db
         .prepare(
           "UPDATE session_members SET added_at = added_at + 1 WHERE session_key = ? AND identity_id = 'native-member'",
@@ -391,7 +388,6 @@ it.for([
     });
     try {
       if (phase === "queue") {
-        // Queued cancellation must settle while the unrelated writer still holds FIFO.
         await expect(withinTest(reading, signal)).rejects.toThrow(revoked);
       }
       await expect(reader.withRead(requestFor(scope), noop, consume)).rejects.toThrow(revoked);
@@ -438,7 +434,6 @@ it("refuses malformed folded candidate state while retaining the healthy request
   } finally {
     foreign.close();
   }
-  // The selected row is unchanged; this phase must still refuse its corrupted folded guard.
   await expect(read()).rejects.toMatchObject({ code: "SESSION_CANONICAL_KEY_MIGRATION_REQUIRED" });
   await expect(Promise.resolve().then(() => loadSessionEntry(scope))).rejects.toMatchObject({
     code: "SESSION_CANONICAL_KEY_MIGRATION_REQUIRED",

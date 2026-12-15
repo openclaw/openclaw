@@ -1,10 +1,10 @@
-/** Mailbox identity, source reservations and native producer admission. */
 import { randomUUID } from "node:crypto";
 import type { FollowupRun, QueueSettings } from "../auto-reply/reply/queue/types.js";
 import {
   resolveExplicitSessionStorePathForScope,
   resolveSessionStorePathCore,
 } from "../config/sessions/paths.js";
+import { runWithoutOwnedSessionTranscriptWrites } from "../config/sessions/transcript-write-context-store.js";
 import { notifyGatewayWorkMetricsChanged } from "../infra/gateway-work-metrics-events.js";
 import {
   bindGatewayContextResolver,
@@ -19,7 +19,6 @@ import {
   type SessionControllerSourceAdapter,
 } from "./session-controller.contracts.js";
 import { logSessionControllerSourceClaim } from "./session-controller.diagnostics.js";
-import { bindSessionControllerMailboxRestartDrain } from "./session-controller.mailbox-cleanup.js";
 import { pumpSessionControllerMailbox } from "./session-controller.mailbox-dispatch.js";
 import {
   bindSessionControllerSource,
@@ -76,7 +75,7 @@ export function getSessionControllerMailbox(
     owner,
     nextSequence: 0,
     entries: [],
-    wake: () => pumpSessionControllerMailbox(mailbox),
+    wake: () => runWithoutOwnedSessionTranscriptWrites(() => pumpSessionControllerMailbox(mailbox)),
     abortController: new AbortController(),
     get items() {
       return mailbox.entries.flatMap((input) =>
@@ -100,10 +99,7 @@ export function getSessionControllerMailbox(
     cap: 20,
     dropPolicy: "summarize",
     droppedCount: 0,
-    summaryLines: [],
     summarySources: [],
-    activeSummarySources: new Set(),
-    summaryElisions: [],
     recentSources: new Map(),
   };
   owner.mailbox = mailbox;
@@ -182,6 +178,9 @@ export function claimSessionControllerInput(
   }
   signal?.addEventListener("abort", abort, { once: true });
   input.phase = "waiting";
+  if (input.custody.rpcAccepted) {
+    notifyGatewayWorkMetricsChanged(input.mailbox.owner.aliases);
+  }
   logSessionControllerSourceClaim(input, "waiting");
   input.mailbox.wake();
   return pending.promise;
@@ -195,12 +194,13 @@ export function detachSessionControllerSources(sources: readonly FollowupRun[]):
   }
 }
 
-/** Native producer admission enters the same sequence, not a parallel runnable list. */
 export function submitSessionControllerTask(
   key: string,
   params: {
     signal?: AbortSignal;
     target?: SessionTarget;
+    projectSessionActive?: false;
+    requester?: SessionControllerSourceAdapter["requester"];
     onCancelled?: (reason?: unknown) => void;
     onSettled?: () => Promise<void>;
     start(claim: SessionControllerMailboxClaim): void;
@@ -211,11 +211,12 @@ export function submitSessionControllerTask(
     target: params.target,
     adapter: {
       signal: params.signal,
+      requester: params.requester,
+      projectSessionActive: params.projectSessionActive,
       cancel: params.onCancelled,
       onSettled: params.onSettled,
     },
   });
-  // A task submitted by a mutation body for its own session is that mutation's turn.
   input.mutation = [...(ownerContext.getStore()?.mutations ?? [])].find(
     (mutation) => mutation.phase === "active" && mutation.entries.includes(input.mailbox.owner),
   );
@@ -229,7 +230,6 @@ type SessionControllerSourceReservation = {
   protocolRunId?: string;
   sourceSessionId?: string;
   reservationId?: string;
-  /** Restart recovery may retire an unclaimed reservation bound to an older target. */
   replaceInactiveTarget?: boolean;
   continuationCaller?: SessionControllerInput["continuationCaller"];
   policy: QueueSettings;
@@ -237,7 +237,6 @@ type SessionControllerSourceReservation = {
   target?: SessionTarget;
 };
 
-/** Reserves identity/custody before attachment or prompt preparation, without owning a turn. */
 export function reserveSessionControllerSource(
   key: string,
   params: SessionControllerSourceReservation,
@@ -245,8 +244,7 @@ export function reserveSessionControllerSource(
   return reserveOrJoinSessionControllerSource(key, params).input;
 }
 
-/** Reserves an input or joins the live one with the same reservationId; only the creator may retire it. */
-export function reserveOrJoinSessionControllerSource(
+function reserveOrJoinSessionControllerSource(
   key: string,
   params: SessionControllerSourceReservation,
 ): { input: SessionControllerInput; created: boolean } {
@@ -284,7 +282,6 @@ export function reserveOrJoinSessionControllerSource(
       retireSessionControllerInput(existing);
     }
   }
-  bindSessionControllerMailboxRestartDrain();
   const mailbox = getSessionControllerMailbox(key, target);
   const cancellation = new AbortController();
   const injectionOrder = createDeferredCore<boolean>();
@@ -325,7 +322,7 @@ export function reserveOrJoinSessionControllerSource(
   };
   bindGatewayContextResolver(input, getPluginRuntimeGatewayRequestScope()?.resolveGatewayContext);
   mailbox.entries.push(input);
-  notifyGatewayWorkMetricsChanged();
+  notifyGatewayWorkMetricsChanged(mailbox.owner.aliases);
   if (params.policy.mode === "interrupt") {
     mailbox.priority = input;
   }
@@ -348,7 +345,6 @@ export function reserveOrJoinSessionControllerSource(
   return { input, created: true };
 }
 
-/** Transfers one unclaimed in-process reservation into its Gateway turn owner. */
 export function adoptSessionControllerSource(
   input: SessionControllerInput,
   params: {
@@ -373,14 +369,12 @@ export function adoptSessionControllerSource(
     input.abortSignal.throwIfAborted();
   };
   assertAdoptable();
-  params.adapter.authority?.assertCurrent();
+  params.adapter.authority?.assertCurrent?.();
   assertAdoptable();
   input.target = params.target;
   input.protocolRunId = params.protocolRunId;
   input.sourceAdapter = params.adapter;
   input.custody.rpcAdopted = true;
-  // Adoption keeps the original input signal stable for existing observers.
-  // Forward the new source lifetime into that same cancellation owner.
   const signals = [params.adapter.signal, params.adapter.authority?.signal].filter(
     (signal): signal is AbortSignal => Boolean(signal),
   );
@@ -418,7 +412,6 @@ function resolveSourceTarget(key: string, source: FollowupRun, storePath?: strin
   });
 }
 
-/** Read source-scoped history without creating a mailbox for a rejected redelivery. */
 export function findSessionControllerSourceMailbox(
   key: string,
   source: FollowupRun,
@@ -430,7 +423,6 @@ export function findSessionControllerSourceMailbox(
   );
 }
 
-/** Capture source identity synchronously, before configuration reads or custody callbacks. */
 export function submitSessionControllerInput(
   key: string,
   source: FollowupRun,
@@ -456,8 +448,6 @@ export function submitSessionControllerInput(
   return input;
 }
 
-/** A native command may resolve its execution target after out-of-band handling.
- * Move its still-unbound source, not its identity/custody or a second reservation. */
 export function retargetSessionControllerSource(
   input: SessionControllerInput,
   target: SessionTarget,
@@ -470,7 +460,7 @@ export function retargetSessionControllerSource(
     input.abortSignal.throwIfAborted();
   };
   assertUnbound();
-  input.sourceAdapter?.authority?.assertCurrent();
+  input.sourceAdapter?.authority?.assertCurrent?.();
   assertUnbound();
   const previous = input.mailbox;
   if (

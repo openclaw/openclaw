@@ -1,20 +1,8 @@
-/**
- * Synthetic trajectory-owner proof; no Gateway, model calls, or persisted state.
- * node --expose-gc --import ./scripts/tsx.mjs \
- *   scripts/perf/trajectory-attempt-metadata-measure.ts --mode timing --iterations 2000
- * Repeat with --mode allocation; alternate five base/candidate passes per mode.
- * Base: set OPENCLAW_BENCH_BASELINE_DIR to an absolute repository-relative source
- * overlay and add --import ./scripts/perf/worker-retained-heap-preload.ts after tsx.
- * Both arms use the same fixture and dependency tree. Compare outputHash before
- * interpreting metrics. Only capture timestamps are normalized; argv/env are fixed.
- * Timing CPU/GC is untraced; allocation sampling includes already-collected objects.
- * Acceptance: identical output, fewer repeated projections, and reduced CPU/allocation.
- * Report absolute GC deltas; short owner runs do not establish Gateway tail latency.
- */
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { Session } from "node:inspector/promises";
+import { registerHooks } from "node:module";
 import { loadavg } from "node:os";
 import path from "node:path";
 import { PerformanceObserver } from "node:perf_hooks";
@@ -28,7 +16,7 @@ import { createEmptyPluginRegistry } from "../../src/plugins/registry-empty.js";
 import { setActivePluginRegistry } from "../../src/plugins/runtime.js";
 import { createPluginRecord } from "../../src/plugins/status.test-helpers.js";
 import { buildTrajectoryRunMetadata } from "../../src/trajectory/metadata.js";
-import { toTrajectoryToolDefinitions } from "../../src/trajectory/runtime.js";
+import { startCollectedHeapSampling } from "../lib/heap-sampling.ts";
 import { parseStrictIntegerOption } from "../lib/strict-integer-option.ts";
 
 const { values } = parseArgs({
@@ -46,6 +34,29 @@ const iterations = parseStrictIntegerOption({
   label: "--iterations",
 });
 assert(iterations <= 100_000, "Use at most 100000 iterations");
+const sinkUrl = `data:text/javascript,${encodeURIComponent(`
+let line;
+export const readLine = () => line;
+export const createSqliteTrajectoryRuntimeSink = async () => ({
+  write: (_event, next) => { line = next; }, flush: async () => {},
+  describeFlushState: () => undefined,
+});`)}`;
+const hook = registerHooks({
+  resolve(specifier, context, nextResolve) {
+    return specifier.endsWith("/runtime-store-writer.js")
+      ? { url: sinkUrl, shortCircuit: true }
+      : nextResolve(specifier, context);
+  },
+});
+const sink: { readLine(): string } = await import(sinkUrl);
+const { createTrajectoryRuntimeRecorder, toTrajectoryToolDefinitions } =
+  await import("../../src/trajectory/runtime.js");
+hook.deregister();
+const recorder = await createTrajectoryRuntimeRecorder({
+  sessionId: "synthetic",
+  env: { OPENCLAW_TRAJECTORY: "1" },
+});
+assert(recorder);
 const pluginCount = 40;
 const toolCount = 60;
 const registry = createEmptyPluginRegistry();
@@ -128,10 +139,16 @@ function tools(revision: number) {
 
 const configs = [config(1), config(2)];
 const catalogs = [tools(1), tools(2)] as const;
+const skillsSnapshot = {
+  prompt: "Synthetic skill catalog. ".repeat(100),
+  version: 1,
+  skills: Array.from({ length: 10 }, (_, index) => ({ name: `skill-${index}` })),
+};
 const metadata = (index: number) =>
   buildTrajectoryRunMetadata({
     env,
     config: configs[index % configs.length],
+    skillsSnapshot,
     workspaceDir: "/synthetic/workspace",
     sessionKey: "agent:synthetic:benchmark",
     provider: "synthetic",
@@ -144,6 +161,19 @@ const golden = [0, 1, 0].map((index) => ({
   metadata: { ...metadata(index), capturedAt: "<timestamp>" },
   tools: toolDefinitions(index),
 }));
+const captureMetadata = (index: number) => {
+  recorder.recordEvent("trace.metadata", metadata(index));
+  return sink.readLine();
+};
+const persisted = [0, 1, 0].map((index) => {
+  const event = JSON.parse(captureMetadata(index));
+  event.ts = "<timestamp>";
+  event.seq = event.sourceSeq = 1;
+  event.data.capturedAt = "<timestamp>";
+  return JSON.stringify(event);
+});
+assert.equal(persisted[0], persisted[2]);
+assert.notEqual(persisted[0], persisted[1]);
 const goldenJson = JSON.stringify(golden);
 assert(!goldenJson.includes("synthetic-secret-"), "Config credential redaction failed");
 assert(!goldenJson.includes("synthetic-token-"), "Nested credential redaction failed");
@@ -153,6 +183,7 @@ assert.deepEqual(golden[0], golden[2], "Interleaved identities must retain their
 const scenarios = [];
 for (const [name, capture] of [
   ["metadata-40-plugins", metadata],
+  ["session-start-metadata-capture", captureMetadata],
   ["tool-definitions-60-tools", toolDefinitions],
 ] as const) {
   for (let warmup = 0; warmup < 100; warmup++) {
@@ -169,12 +200,7 @@ for (const [name, capture] of [
     }
   });
   if (values.mode === "allocation") {
-    inspector.connect();
-    await inspector.post("HeapProfiler.startSampling", {
-      samplingInterval: 8192,
-      includeObjectsCollectedByMajorGC: true,
-      includeObjectsCollectedByMinorGC: true,
-    });
+    await startCollectedHeapSampling(inspector, 8192);
   }
   observer.observe({ entryTypes: ["gc"] });
   const memoryBefore = process.memoryUsage();
@@ -253,6 +279,8 @@ console.log(
       ]),
     ),
     outputHash: createHash("sha256").update(goldenJson).digest("hex"),
+    persistedHash: createHash("sha256").update(JSON.stringify(persisted)).digest("hex"),
+    persistedBytes: persisted.map((line) => Buffer.byteLength(line)),
     scenarios,
   }),
 );

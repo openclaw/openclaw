@@ -1,21 +1,24 @@
 import type { ChatEvent } from "../../../../packages/gateway-protocol/src/schema/logs-chat.ts";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import type { AgentsListResult } from "../../api/types.ts";
+import { t } from "../../i18n/index.ts";
+import { nativeHistoryMessageSourceIdentity } from "../../lib/chat/history-message-identity.ts";
 import {
   areUiSessionKeysEquivalent,
   isUiSelectedGlobalSessionKey,
   normalizeAgentId,
   resolveUiSelectedSessionAgentId,
 } from "../../lib/sessions/session-key.ts";
+import { resolveChatAgentId } from "./chat-agent-id.ts";
 import { captureChatConnectionOwner } from "./chat-connection-owner.ts";
 import { loadChatBranches } from "./chat-history-branches.ts";
 import { hydrateChatHistory } from "./chat-history-hydration.ts";
-import { CHAT_HISTORY_REQUEST_LIMIT } from "./chat-history-request.ts";
-import type { ObservedChatHistoryResult } from "./chat-history-snapshot.ts";
-import { historySessionId } from "./chat-history-snapshot.ts";
+import type { ChatHistoryResult, ObservedChatHistoryResult } from "./chat-history-snapshot.ts";
+import { clearHistoryCursor, historySessionId } from "./chat-history-snapshot.ts";
 import {
   chatHistoryRequests,
   getChatHistoryLoadState,
+  matchesChatHistoryTarget,
   setChatHistoryLoad,
 } from "./chat-history-state.ts";
 import { readChatInputRunIds } from "./chat-pending-inputs.ts";
@@ -25,11 +28,37 @@ import { readChatHistoryCursor, readChatHistoryState } from "./session-message-c
 
 type LoadChatHistoryOptions = {
   deferBranches?: boolean;
-  supersedeInFlight?: boolean;
+  supersedeInFlight?: boolean | "append";
   startup?: boolean;
 };
 
 type ChatErrorDetail = Extract<ChatEvent, { state: "error" }>["errorDetail"];
+
+export function requiresChatHistoryReload(
+  result: ChatHistoryResult,
+  sessionId: string,
+  boundary?: string | null,
+): boolean {
+  return Boolean(
+    result.windowReset ||
+    (sessionId && historySessionId(result) !== sessionId) ||
+    (boundary && nativeHistoryMessageSourceIdentity(result.messages?.[0]) !== boundary),
+  );
+}
+
+export async function reloadChatHistoryWindow(state: ChatHistoryHost): Promise<void> {
+  const ownsConnection = captureChatConnectionOwner(state);
+  const sessionKey = state.sessionKey;
+  const agentId = resolveChatAgentId(state);
+  chatHistoryRequests(state).windowReset = {
+    isCurrent: () =>
+      ownsConnection() && state.sessionKey === sessionKey && resolveChatAgentId(state) === agentId,
+  };
+  clearHistoryCursor(state, sessionKey, agentId);
+  if (!(await loadChatHistory(state, { supersedeInFlight: true }))) {
+    throw new Error(state.chatError ?? t("chat.thread.earlierInterrupted"));
+  }
+}
 
 export async function loadChatHistory(
   state: ChatHistoryHost,
@@ -40,8 +69,6 @@ export async function loadChatHistory(
     ? resolveUiSelectedSessionAgentId(state)
     : undefined;
   const previous = getChatHistoryLoadState(state);
-  // Hidden custody refreshes may consume paused startup, but cannot downgrade
-  // the first authoritative admission or open its send gate prematurely.
   const startup =
     opts.startup === true ||
     ((previous.phase === "pending-presentation" || previous.phase === "pending-connection") &&
@@ -61,52 +88,50 @@ export async function loadChatHistory(
   const connectionEpoch = state.connectionEpoch;
   const ownsConnection = captureChatConnectionOwner(state);
   const connectionIsCurrent = () => ownsConnection() && state.sessions === sessions;
-  const agentIsCurrent = () =>
-    !isUiSelectedGlobalSessionKey(state, sessionKey) ||
-    resolveUiSelectedSessionAgentId(state) === requestAgentId;
+  const targetIsCurrent = () => matchesChatHistoryTarget(state, sessionKey, requestAgentId);
   const deltaCursor = readChatHistoryCursor(state);
-  const requestModeKey = deltaCursor === undefined ? "page" : `cursor:${deltaCursor}`;
   const inputRunIds = readChatInputRunIds(state);
-  const requestKeyPrefix = JSON.stringify([
-    connectionEpoch,
-    method,
-    sessionKey,
-    requestAgentId ?? "",
-    CHAT_HISTORY_REQUEST_LIMIT,
-    inputRunIds,
-  ]);
-  const requestKey = `${requestKeyPrefix}${requestModeKey}${JSON.stringify(readChatHistoryState(state, deltaCursor)?.stateRevision ?? null)}`;
-  const inFlight = requests.historyLoad;
-  // Retire stale publication immediately, but let its raw read settle before
-  // issuing one fresh snapshot for all changes observed while it was pending.
-  if (
-    inFlight.phase === "in-flight" &&
-    inFlight.sessionKey === sessionKey &&
-    inFlight.requestAgentId === requestAgentId &&
-    inFlight.client === client &&
-    inFlight.sessions === sessions &&
-    inFlight.connectionEpoch === connectionEpoch
-  ) {
+  const historyKey = (
+    cursor: string | undefined,
+    history: ReturnType<typeof readChatHistoryState>,
+  ) =>
+    JSON.stringify([
+      connectionEpoch,
+      method,
+      sessionKey,
+      requestAgentId,
+      inputRunIds,
+      cursor,
+      history?.stateRevision,
+    ]);
+  const requestKey = historyKey(deltaCursor, readChatHistoryState(state, deltaCursor));
+  if (previous.phase === "in-flight") {
+    const inFlight = previous;
     if (inFlight.refresh) {
       inFlight.refresh.startup ||= startup;
       inFlight.refresh.deferBranches &&= opts.deferBranches === true;
+      if (opts.supersedeInFlight === true) {
+        inFlight.refresh.version = ++requests.historyVersion;
+      }
       return inFlight.refresh.promise;
     }
-    if (opts.supersedeInFlight !== true && inFlight.key === requestKey) {
+    if (!opts.supersedeInFlight && inFlight.key === requestKey) {
       return inFlight.promise;
     }
-    const version = ++requests.historyVersion;
+    if (opts.supersedeInFlight !== "append" || requests.acceptedHistory) {
+      requests.historyVersion++;
+    }
     const refresh = {
       startup: startup || inFlight.startup,
       deferBranches: opts.deferBranches === true,
+      version: requests.historyVersion,
       promise: Promise.resolve<ObservedChatHistoryResult | undefined>(undefined),
     };
     refresh.promise = inFlight.request.then(() => {
       if (
-        requests.historyVersion !== version ||
+        requests.historyVersion !== refresh.version ||
         !connectionIsCurrent() ||
-        state.sessionKey !== sessionKey ||
-        !agentIsCurrent()
+        !targetIsCurrent()
       ) {
         return undefined;
       }
@@ -124,13 +149,11 @@ export async function loadChatHistory(
     requestAgentId,
     method,
     inputRunIds,
-    requestKeyPrefix,
+    historyKey,
   ).then((result) => {
     const current = requests.historyLoad;
     if (current.phase === "in-flight" && current.request === promise) {
       if (result) {
-        // Appends can invalidate branch tips while this coalesced history read is pending.
-        // Check freshness on settlement so that invalidation is not lost to its early return.
         if (
           opts.deferBranches !== true &&
           (!areUiSessionKeysEquivalent(state.chatBranchesSessionKey, sessionKey) ||
@@ -146,17 +169,9 @@ export async function loadChatHistory(
           sessionKey,
           requestAgentId,
           sessionInfo: result.sessionInfo,
-          // A read begun during creation cannot prove that its provisional key expired.
           sessionId: historySessionId(result) ?? (creationPending ? undefined : null),
         });
-      } else if (
-        state.sessionKey === sessionKey &&
-        agentIsCurrent() &&
-        (!state.connected ||
-          current.client !== state.client ||
-          current.sessions !== state.sessions ||
-          current.connectionEpoch !== state.connectionEpoch)
-      ) {
+      } else if (targetIsCurrent() && !connectionIsCurrent()) {
         setChatHistoryLoad(state, {
           phase: "pending-connection",
           sessionKey,
@@ -183,8 +198,6 @@ export async function loadChatHistory(
     requestAgentId,
     startup,
   };
-  // Consumers await the current snapshot, including replacements admitted while
-  // this read is pending. Refresh scheduling waits only for the raw request.
   load.promise = promise.then((result) => load.refresh?.promise ?? result);
   setChatHistoryLoad(state, load);
   return load.promise;
@@ -192,6 +205,7 @@ export async function loadChatHistory(
 
 export function resumePendingChatHistoryLoad(
   state: ChatHistoryHost,
+  startup = false,
 ): Promise<ObservedChatHistoryResult | undefined> | undefined {
   const load = getChatHistoryLoadState(state);
   if (
@@ -199,7 +213,7 @@ export function resumePendingChatHistoryLoad(
     load.phase === "pending-presentation" ||
     (load.phase === "failed" && load.retryable)
   ) {
-    return loadChatHistory(state, { startup: load.startup, deferBranches: true });
+    return loadChatHistory(state, { startup: startup || load.startup, deferBranches: true });
   }
   return undefined;
 }

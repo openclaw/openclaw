@@ -25,7 +25,6 @@ function modelKey(baseUrl?: string, modelBaseUrl?: string): OpenClawConfig {
   return { models: { providers: { deepseek } } } as OpenClawConfig;
 }
 const CHAT_PROXY = "https://chat-proxy.example/v1";
-// The model-provider key belongs to chat's routes; only DeepSeek's own API origin may reuse it.
 const CHAT_ROUTES = [
   [undefined, undefined, true],
   ["", undefined, true],
@@ -139,7 +138,6 @@ describe("DeepSeek search execution", () => {
     "does not reuse a model key while any entry for the provider routes chat elsewhere (%s, %s)",
     async (first, second) => {
       vi.stubEnv("DEEPSEEK_API_KEY", undefined);
-      // Whitespace variants of one provider id: chat reads key and route through different views.
       const providers = {
         deepseek: { apiKey: "model-key", baseUrl: first, models: [] },
         " deepseek ": { baseUrl: second, models: [] },
@@ -198,8 +196,11 @@ describe("DeepSeek search execution", () => {
   });
 
   it("uses count defaults, configuration, and explicit overrides", async () => {
-    await searchTool().execute({ query: "count defaults" });
-    await searchTool({}, { maxResults: 2 }).execute({ query: "count configured" });
+    const defaults = searchTool();
+    const configured = searchTool({}, { maxResults: 2 });
+    expect(defaults.parameters).toBe(configured.parameters);
+    await defaults.execute({ query: "count defaults" });
+    await configured.execute({ query: "count configured" });
     await searchTool({}, { maxResults: 2 }).execute({ query: "count override", count: 10 });
     await expect(searchTool().execute({ query: "invalid count", count: 11 })).rejects.toThrow(
       "count must be an integer",

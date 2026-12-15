@@ -1,15 +1,13 @@
 import { createMemo } from "solid-js";
-import { fnv1aUtf16 } from "../lib/fnv1a.ts";
+import { fnv1aUtf16 } from "../../../src/shared/fnv1a.js";
 
 const hues = [8, 32, 48, 82, 142, 174, 202, 232, 272, 322] as const;
 
-/** The agent ID keeps every feature stable across clients and render order. */
 export function AgentAvatarFace(props: { agentId: string }) {
   const id = createMemo(() => props.agentId);
   const face = createMemo(() => {
     const seed = fnv1aUtf16(id());
     const hue = hues[seed % hues.length];
-    // Consume separate digits so palette and expression can vary independently.
     const eyeSeed = Math.floor(seed / hues.length);
     const mouthSeed = Math.floor(eyeSeed / 4);
     return {

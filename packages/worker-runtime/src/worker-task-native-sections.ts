@@ -6,7 +6,6 @@ const SECTION = 2;
 
 export type WorkerNativeSectionState = Int32Array<SharedArrayBuffer>;
 
-// Lazy runtime chunks share the carrier, not the authority of an individual task.
 const nativeSectionKey = Symbol.for("openclaw.workerTaskNativeSection");
 // SAFETY: Every runtime copy owns this symbol's same AsyncLocalStorage carrier.
 const nativeSectionStore = globalThis as typeof globalThis & {
@@ -17,7 +16,7 @@ const currentNativeSection = (nativeSectionStore[nativeSectionKey] ??= new Async
 >());
 
 export type WorkerTaskControl = {
-  /** Await one bounded native operation before allowing the worker to be terminated. */
+  signal: AbortSignal;
   runNativeSection: <T>(operation: () => T | Promise<T>) => Promise<T>;
   throwIfCancelled: () => void;
 };
@@ -50,7 +49,6 @@ function acquireWorkerNativeSection(
   };
 }
 
-/** Make this task's native custody available without retaining ordinary task work. */
 export function withWorkerTaskNativeSectionScope<T>(
   state: WorkerNativeSectionState,
   isActive: () => boolean,
@@ -59,7 +57,6 @@ export function withWorkerTaskNativeSectionScope<T>(
   return currentNativeSection.run(() => acquireWorkerNativeSection(state, isActive), run);
 }
 
-/** Acquire before a durable side effect; release only after its cleanup or settlement. */
 export function retainCurrentWorkerNativeSection(): () => void {
   return currentNativeSection.getStore()?.() ?? (() => {});
 }
@@ -69,7 +66,6 @@ export function createWorkerNativeSectionState(): WorkerNativeSectionState {
 }
 
 export function cancelWorkerNativeSections(state: WorkerNativeSectionState): void {
-  // Close admission atomically: a worker cannot enter after retirement observes no sections.
   Atomics.or(state, 0, CANCELLED);
   Atomics.notify(state, 0);
 }
@@ -95,7 +91,6 @@ export function observeWorkerTaskCancellation(
   })();
   return () => {
     observing = false;
-    // Normal task completion must also wake and join its otherwise indefinite wait.
     Atomics.notify(state, 0);
     return settled;
   };
@@ -118,13 +113,11 @@ export function waitForWorkerNativeSections(
   })();
 }
 
-/** Cancellation must close admission before this fact permits native termination. */
 export function areWorkerNativeSectionsSettled(state: WorkerNativeSectionState): boolean {
   return Atomics.load(state, 0) < SECTION;
 }
 
 export function releaseWorkerNativeSectionsOnExit(state: WorkerNativeSectionState): void {
-  // Actual exit proves even an interrupted or failed section no longer owns native resources.
   Atomics.store(state, 0, CANCELLED);
   Atomics.notify(state, 0);
 }
@@ -132,9 +125,11 @@ export function releaseWorkerNativeSectionsOnExit(state: WorkerNativeSectionStat
 export function createWorkerTaskControl(
   state: WorkerNativeSectionState,
   isActive: () => boolean,
+  signal: AbortSignal = new AbortController().signal,
 ): WorkerTaskControl {
   const throwIfCancelled = () => assertWorkerTaskActive(Atomics.load(state, 0), isActive);
   return {
+    signal,
     throwIfCancelled,
     runNativeSection: async <T>(operation: () => T | Promise<T>): Promise<T> => {
       const release = acquireWorkerNativeSection(state, isActive);

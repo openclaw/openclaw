@@ -3,9 +3,12 @@ import { mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { SYSTEM_PROMPT_RELOCATABLE_BOUNDARY_END } from "@openclaw/ai/internal/shared";
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { WORKER_TERMINAL_EVIDENCE_PROTOCOL_FEATURE } from "../../../packages/gateway-protocol/src/schema/worker-admission.js";
 import { WORKER_TURN_ADMISSION_PROTOCOL_FEATURE } from "../../../packages/gateway-protocol/src/schema/worker-turn-admission.js";
+import { createSolidPngBuffer } from "../../../test/helpers/image-fixtures.js";
 import { resolveAgentDir } from "../../agents/agent-scope.js";
 import { acquireAgentRunPreparedModelRuntime } from "../../agents/prepared-model-runtime.js";
+import { resolveReplyExpectation } from "../../agents/reply-completion.js";
 import { makeAgentUserMessage } from "../../agents/test-helpers/agent-message-fixtures.js";
 import {
   initializeGlobalHookRunner,
@@ -57,6 +60,7 @@ function executeTurn(
 ) {
   const tunnel = createWorkerTurnTunnel({
     launchTurn,
+    stageAttachments: async () => {},
     reconcileWorkspace: reconcileUnchangedLocalWorkspace,
   });
   return createWorkerSessionTurnPlacementProvider({
@@ -81,19 +85,37 @@ describe("worker-side before_agent_run admission", () => {
   afterEach(resetGlobalHookRunner);
   afterEach(() => vi.unstubAllEnvs());
 
-  it.each([
+  it.each<{
+    modern: boolean;
+    block: boolean;
+    recorderOwned: boolean;
+    forged: boolean;
+    terminalEvidence?: true;
+  }>([
     { modern: true, block: false, recorderOwned: false, forged: false },
+    { modern: true, block: false, recorderOwned: false, forged: false, terminalEvidence: true },
     { modern: true, block: false, recorderOwned: true, forged: false },
     { modern: true, block: true, recorderOwned: false, forged: false },
     { modern: true, block: true, recorderOwned: true, forged: false },
     { modern: false, block: true, recorderOwned: false, forged: false },
     { modern: false, block: false, recorderOwned: false, forged: false },
+    { modern: false, block: true, recorderOwned: true, forged: false },
+    { modern: false, block: false, recorderOwned: true, forged: false },
     { modern: true, block: false, recorderOwned: false, forged: true },
   ])(
     "gates the final worker prompt before inference and persistence (%j)",
-    async ({ modern, block, recorderOwned, forged }) => {
+    async ({ modern, block, recorderOwned, forged, terminalEvidence }) => {
       await seedActivePlacement();
-      const input = turn(`admission-${modern}-${block}-${recorderOwned}`);
+      const image = {
+        type: "image" as const,
+        data: createSolidPngBuffer(1, 1, { r: 1, g: 2, b: 3 }).toString("base64"),
+        mimeType: "image/png",
+      };
+      const input = {
+        ...turn(`admission-${modern}-${block}-${recorderOwned}-${terminalEvidence ?? false}`),
+        images: [image],
+        modelHasVision: true,
+      };
       const retainedHistory = forged
         ? [makeAgentUserMessage({ content: "Gateway-retained policy context", timestamp: 1 })]
         : [];
@@ -108,8 +130,9 @@ describe("worker-side before_agent_run admission", () => {
         : undefined;
       let messagesAtGate: unknown[] | undefined;
       const handler = vi.fn(async (event: PluginHookBeforeAgentRunEvent) => {
-        // Both Gateway persistence owners must wait for the policy decision.
         messagesAtGate = (await openSessionManager()).buildSessionContext().messages;
+        expect(event.images).toEqual([image]);
+        event.images![0]!.data = "hook mutation";
         return block || (modern && !event.systemPrompt?.includes("stable prefix"))
           ? { outcome: "block" as const, reason: "Synthetic policy", message: "Request blocked." }
           : { outcome: "pass" as const };
@@ -119,6 +142,7 @@ describe("worker-side before_agent_run admission", () => {
         agentId: input.agentId,
         agentDir: resolveAgentDir(input.config, input.agentId),
         workspaceDir: input.workspaceDir,
+        runtimePluginSelections: [{ provider: input.provider, modelId: input.model }],
       });
       const registry = runtime.snapshot.pluginRegistry;
       assert(registry);
@@ -136,10 +160,20 @@ describe("worker-side before_agent_run admission", () => {
       if (modern) {
         bootstrapReceipt.protocolFeatures.push(WORKER_TURN_ADMISSION_PROTOCOL_FEATURE);
       }
+      if (terminalEvidence) {
+        bootstrapReceipt.protocolFeatures.push(WORKER_TERMINAL_EVIDENCE_PROTOCOL_FEATURE);
+      }
       const observedModel = new Error("Synthetic model boundary reached");
       let promptForWorker: string | undefined;
       const stream = vi.fn<Parameters<typeof runWorkerEmbeddedTurn>[0]["inference"]["stream"]>(
         ({ context }) => {
+          expect(
+            context.messages.flatMap((message) =>
+              Array.isArray(message.content)
+                ? message.content.filter((part) => part.type === "image")
+                : [],
+            ),
+          ).toEqual([image]);
           const event = handler.mock.calls[0]?.[0];
           if (modern) {
             expect(event?.systemPrompt).toBe(context.systemPrompt);
@@ -155,8 +189,12 @@ describe("worker-side before_agent_run admission", () => {
       const launch = vi.fn<NonNullable<ReturnType<typeof createWorkerTurnTunnel>["launchTurn"]>>(
         async ({ plan, turnClaim, onDispatchReady, assertCurrent }) => {
           onDispatchReady?.();
-          assert(typeof plan.assignment.prompt === "string");
-          promptForWorker = plan.assignment.prompt;
+          promptForWorker =
+            typeof plan.assignment.prompt === "string"
+              ? plan.assignment.prompt
+              : plan.assignment.prompt
+                  .flatMap((part) => (part.type === "text" ? [part.text] : []))
+                  .join("\n");
           const identity = {
             environmentId: environment.environmentId,
             ownerEpoch: environment.ownerEpoch,
@@ -234,11 +272,16 @@ describe("worker-side before_agent_run admission", () => {
                   );
                   assert(admission.ok);
                   const { result } = admission;
-                  if (result.outcome === "allow") {
-                    expect(result.baseLeafId).toBe((await openSessionManager()).getLeafId());
-                    expect(result.baseLeafId).not.toBeNull();
+                  if (result.outcome !== "allow") {
+                    return false;
                   }
-                  return result.outcome === "allow";
+                  expect(result.baseLeafId).toBe((await openSessionManager()).getLeafId());
+                  expect(result.baseLeafId).not.toBeNull();
+                  // Only a bundle that reads it receives the turn's reply expectation.
+                  expect(result.replyExpectation).toBe(
+                    terminalEvidence ? resolveReplyExpectation(input) : undefined,
+                  );
+                  return { replyExpectation: result.replyExpectation };
                 }
               : undefined,
           });
@@ -269,6 +312,7 @@ describe("worker-side before_agent_run admission", () => {
             }),
           ]);
           expect(JSON.stringify(readWorkerTurnTranscriptStorageRows())).not.toContain(input.prompt);
+          expect(JSON.stringify(readWorkerTurnTranscriptStorageRows())).not.toContain(image.data);
         } else {
           await expect(execution).rejects.toThrow(observedModel.message);
           expect(stream).toHaveBeenCalledOnce();
@@ -276,7 +320,11 @@ describe("worker-side before_agent_run admission", () => {
             ...retainedHistory,
             expect.objectContaining({
               role: "user",
-              content: recorderOwned ? input.prompt : [{ type: "text", text: input.prompt }],
+              content: recorderOwned
+                ? input.prompt
+                : expect.arrayContaining([
+                    { type: "text", text: expect.stringContaining(input.prompt) },
+                  ]),
             }),
           ]);
         }
@@ -367,7 +415,7 @@ describe("worker-side before_agent_run admission", () => {
       execute,
       store: createWorkerInferenceStore({ path: database.path }),
     });
-    const committer = createWorkerTranscriptCommitter({ getConfig: () => input.config });
+    const committer = createWorkerTranscriptCommitter();
     const applyLiveEvent = vi.fn<
       NonNullable<Parameters<typeof createWorkerTurnRpc>[0]["liveEvents"]>["apply"]
     >(async ({ request }) => ({ ok: true, result: { ackedSeq: request.seq } }));
@@ -382,7 +430,7 @@ describe("worker-side before_agent_run admission", () => {
       },
       isStopping: () => false,
       now: Date.now,
-      withLock: async (_key, task) => await task(),
+      withTurnLock: async (_key, task) => await task(),
     });
     const admissionError =
       "Worker turn input admission is required before persistence or inference";
@@ -498,7 +546,6 @@ describe("worker-side before_agent_run admission", () => {
           kind: "lifecycle",
           payload: { phase: "finishing", endedAt: 1, aborted: true },
         });
-        // A valid successful result must not let finalization persist unapproved input.
         return createCommandResult({
           stdout: JSON.stringify({
             status: "completed",
@@ -511,7 +558,6 @@ describe("worker-side before_agent_run admission", () => {
     try {
       await expect(
         executeTurn(input, environment, launch, {
-          // The scrubbed terminal ACK hands recovery back to this external lifecycle owner.
           reconcileActivePlacement: async () => {},
         }),
       ).rejects.toThrow(admissionError);

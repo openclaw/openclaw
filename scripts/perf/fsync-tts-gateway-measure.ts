@@ -1,4 +1,3 @@
-// Synthetic TTS persistence over real Gateway WebSocket RPCs; approved benchmark hosts only.
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import { registerHooks, syncBuiltinESMExports } from "node:module";
@@ -7,8 +6,13 @@ import { constants, monitorEventLoopDelay, PerformanceObserver } from "node:perf
 import { setImmediate as nextTurn, setTimeout as delay } from "node:timers/promises";
 import { parseArgs } from "node:util";
 import workerThreads from "node:worker_threads";
-import { GATEWAY_GC_TRACE_MARKER, readGatewayGcTrace } from "../lib/gateway-bench-profile.ts";
+import {
+  GATEWAY_GC_TRACE_MARKER,
+  writeGatewayGcTraceMarker,
+  readGatewayGcTrace,
+} from "../lib/gateway-bench-profile.ts";
 import { BASE_GATEWAY_BENCH_CONFIG, createGatewayBenchEnv } from "../lib/gateway-bench-runtime.ts";
+import { recordGcCollections } from "../lib/perf-gc-collections.ts";
 import { parseStrictIntegerOption } from "../lib/strict-integer-option.ts";
 
 const { values } = parseArgs({
@@ -70,7 +74,6 @@ process.env = createGatewayBenchEnv(path.join(directory, "home"), configPath, {
     OPENCLAW_SKIP_CHANNELS: "1",
   },
 });
-// Materialize these two baseline files alongside their originals with `git show <base>:<path>`.
 const baselineLoads = new Set<string>();
 if (values.baseline) {
   const replacements = new Map(
@@ -94,15 +97,9 @@ if (values.baseline) {
   });
 }
 const profilePath = path.join(directory, "main-isolate");
-const marker = (phase: string) =>
-  fs.writeSync(
-    1,
-    `${GATEWAY_GC_TRACE_MARKER}${JSON.stringify({ phase, pid: process.pid, profilePath })}\n`,
-  );
-marker("identify-start");
+writeGatewayGcTraceMarker("identify-start", profilePath);
 global.gc();
-marker("identify-stop");
-// Give every isolate the same injected storage delay; counts stay in this fixture's buffer.
+writeGatewayGcTraceMarker("identify-stop", profilePath);
 const workerProbe = new Int32Array(new SharedArrayBuffer(4 * Int32Array.BYTES_PER_ELEMENT));
 workerThreads.setEnvironmentData("openclaw.synthetic-tts-fsync", {
   control: workerProbe.buffer,
@@ -177,7 +174,6 @@ fs.fsyncSync = (fd) => {
   }
 };
 syncBuiltinESMExports();
-// Calibrate the probe through the real RPC before accepting a relocated-worker comparison.
 measuring = true;
 Atomics.store(workerProbe, 0, 1);
 await run(-1);
@@ -197,15 +193,9 @@ const loop = monitorEventLoopDelay({ resolution: 10 });
 const collections: Array<{ kind: number; ms: number }> = [];
 let begin = Infinity;
 let end = Infinity;
-const observer = new PerformanceObserver((entries) => {
-  for (const entry of entries.getEntries()) {
-    if (entry.startTime < begin || entry.startTime >= end) {
-      continue;
-    }
-    const detail = entry.toJSON().detail as { kind: number };
-    collections.push({ kind: detail.kind, ms: entry.duration });
-  }
-});
+const observer = new PerformanceObserver((entries) =>
+  recordGcCollections(entries.getEntries(), collections, begin, end),
+);
 observer.observe({ entryTypes: ["gc"] });
 function distribution(samples: number[]) {
   const sorted = samples.toSorted((a, b) => a - b);
@@ -217,7 +207,6 @@ function distribution(samples: number[]) {
     p99Ms: sorted[Math.ceil(sorted.length * 0.99) - 1] ?? null,
   };
 }
-// Include worker collection cost so moving writes off main cannot hide their GC work.
 function processGcTrace(logPath: string) {
   let capturing = false;
   const processCollections: Array<{ kind: string; ms: number; promoted: number }> = [];
@@ -271,7 +260,6 @@ try {
   console.log("FSYNC_READY", JSON.stringify({ startAt, pid: process.pid }));
   if (startAt) {
     assert.ok(Date.now() < startAt, "Missed --start-at after warmup");
-    // Keep the candidate's idle-retiring writer warm while both sides await placement.
     while (Date.now() + 10_000 < startAt) {
       await delay(10_000);
       await run(-1);
@@ -283,7 +271,7 @@ try {
   loop.enable();
   const cpuStart = process.cpuUsage();
   const mainCpuStart = process.threadCpuUsage();
-  marker("heap-start");
+  writeGatewayGcTraceMarker("heap-start", profilePath);
   begin = performance.now();
   measuring = true;
   Atomics.store(workerProbe, 0, 1);
@@ -296,7 +284,7 @@ try {
   end = performance.now();
   measuring = false;
   Atomics.store(workerProbe, 0, 0);
-  marker("heap-stop");
+  writeGatewayGcTraceMarker("heap-stop", profilePath);
   const cpu = process.cpuUsage(cpuStart);
   const mainCpu = process.threadCpuUsage(mainCpuStart);
   loop.disable();

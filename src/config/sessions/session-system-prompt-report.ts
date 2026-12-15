@@ -1,4 +1,3 @@
-/** Persisted size and provenance summary for one assembled system prompt. */
 export type SessionSystemPromptReport = {
   source: "run" | "estimate";
   generatedAt: number;
@@ -26,14 +25,13 @@ export type SessionSystemPromptReport = {
     chars: number;
     projectContextChars: number;
     nonProjectContextChars: number;
+    estimatedChars?: number;
     hash?: string;
   };
   currentTurn?: {
     kind?: "user_request" | "room_event";
     promptChars: number;
     runtimeContextChars: number;
-    // Hook prepend/append context sent to the model but absent from the
-    // persisted transcript prompt; consumers add it on top of transcript sums.
     modelOnlyPromptChars?: number;
   };
   injectedWorkspaceFiles: Array<
@@ -48,7 +46,7 @@ export type SessionSystemPromptReport = {
       rawChars: number;
     } & (
       | {
-          injectionStatus?: "verified";
+          injectionStatus?: "verified" | "overridden";
           injectedChars: number;
           truncated: boolean;
         }
@@ -78,9 +76,7 @@ export type SessionSystemPromptReport = {
       schemaHash?: string;
       propertiesCount?: number | null;
     }>;
-    /** Available schemas, not part of the consumed schemaChars total. */
     deferred?: {
-      /** Sum of known sizes; entries with null sizes remain unmeasured. */
       schemaChars: number;
       entries: Array<{
         name: string;
@@ -99,10 +95,6 @@ const pathTail = (filePath: string, segments: number) =>
     .slice(-segments)
     .join("/");
 
-/**
- * Layered workspaces can inject one basename from two directories; label those by source path.
- * `compact` keeps only the trailing segments that tell them apart, for labels that get clipped.
- */
 export function formatInjectedWorkspaceFileLabel(
   file: { name: string; path: string },
   shownFiles: ReadonlyArray<{ name: string; path: string }>,

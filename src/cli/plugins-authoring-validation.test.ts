@@ -57,10 +57,11 @@ it.each(
       throw new Error("Malformed package fixture did not produce a native parser error");
     }
     const detail = debug ? ` | ${parserError.message}` : "";
+    const terminalDetail = detail.replaceAll("\n", "\\n");
     await expectFailure(
       { root: rootDir, ...(entry === "explicit" ? { entry: "./unused-entry.js" } : {}) },
       { OPENCLAW_HOME: homeDir, OPENCLAW_DEBUG: debug ? "1" : undefined },
-      `Malformed JSON in ${packagePath}${detail}`,
+      `Malformed JSON in ${packagePath}${terminalDetail}`,
       `Malformed JSON in $OPENCLAW_HOME/plugins/malformed/package.json${detail}`,
     );
     expect(fs.readFileSync(packagePath, "utf8")).toBe(packageBytes);
@@ -93,7 +94,7 @@ it.each(
         openclaw: { extensions: ["./entry.cjs"] },
       }),
       "openclaw.plugin.json": JSON.stringify({ id: "validation-non-error", configSchema: {} }),
-      "entry.cjs": `module.exports = function () { throw ${expression}; };\n`,
+      "entry.cjs": `throw ${expression};\n`,
     };
     for (const [name, contents] of Object.entries(files)) {
       fs.writeFileSync(path.join(rootDir, name), contents);

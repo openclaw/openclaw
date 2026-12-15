@@ -7,7 +7,7 @@ import {
   resolveDefaultAgentId,
 } from "../../agents/agent-scope-config.js";
 import { resolveAgentSessionDirsFromAgentsDirSync } from "../../agents/session-dirs.js";
-import { normalizeAgentId } from "../../routing/session-key.js";
+import { normalizeAgentIdStrict } from "../../routing/session-key.js";
 import { isSameOpenClawAgentDatabasePath } from "../../state/openclaw-agent-db.paths.js";
 import {
   resolveSessionStoreCompatibilityAgentId,
@@ -58,7 +58,6 @@ export { dedupeSessionStoreTargetsBySqliteTarget } from "./targets-collision.js"
 export { resolveSessionStoreCompatibilityAgentId } from "../legacy.default-agent-owner.js";
 export { isPerAgentSessionStoreConfig } from "./session-store-config.js";
 
-/** CLI/session-store target selection options. */
 export type SessionStoreSelectionOptions = {
   store?: string;
   agent?: string;
@@ -125,8 +124,6 @@ function resolveSessionStoreDiscoveryState(
     }
   }
   agentsRoots.add(path.join(resolveStateDir(env), "agents"));
-  // Search both configured template roots and the default state root so retired/manual agents are
-  // visible even when no longer listed in config.
   return {
     configuredTargets: agentIds
       ? configuredTargets.filter((target) => agentIds.has(target.agentId))
@@ -135,7 +132,6 @@ function resolveSessionStoreDiscoveryState(
   };
 }
 
-/** Resolves all configured and discoverable agent session stores synchronously. */
 export function resolveAllAgentSessionStoreTargetsSync(
   cfg: OpenClawConfig,
   params: {
@@ -152,10 +148,6 @@ export function resolveAllAgentSessionStoreTargetsSync(
   return resolveAllAgentSessionStoreTargets(cfg, params, false);
 }
 
-/**
- * Resolves recovery candidates without requiring either the legacy store or SQLite file.
- * Callers must validate the selected artifact before performing filesystem mutations.
- */
 export function resolveAllAgentSessionStoreCandidateTargetsSync(
   cfg: OpenClawConfig,
   params: {
@@ -191,8 +183,6 @@ function resolveAllAgentSessionStoreTargets(
       return [];
     }
     const agentsRoot = resolveAgentsDirFromSessionStorePath(target.storePath);
-    // Configured explicit non-agent paths are accepted as-is; only agent-tree paths need
-    // containment validation.
     if (!agentsRoot || (recoveryCandidates && !fsSync.existsSync(agentsRoot))) {
       return [target];
     }
@@ -270,7 +260,6 @@ export type ExistingAgentSessionStoreTargetResolver = (
   excludeStorePath?: string,
 ) => SessionStoreTarget[];
 
-/** Resolves session store targets for one agent, including retired/manual stores. */
 export function resolveAgentSessionStoreTargetsSync(
   cfg: OpenClawConfig,
   agentId: string,
@@ -285,7 +274,11 @@ export function resolveAgentSessionStoreTargets(
   params: SessionStoreTargetReadOptions & { sqliteOnly?: boolean },
 ): SessionStoreTarget[] {
   const env = params.env ?? process.env;
-  const requested = normalizeAgentId(agentId);
+  const normalized = normalizeAgentIdStrict(agentId);
+  if (!normalized.ok) {
+    return [];
+  }
+  const requested = normalized.value;
   const storePaths = new Set<string>([
     resolveCapturedSessionStorePath(cfg.session?.store, requested, env, params.readPaths),
     resolveCapturedSessionStorePath(
@@ -334,8 +327,6 @@ export function resolveAgentSessionStoreTargets(
     }
   }
 
-  // Configured agents own canonical direct paths; broad discovery is retired/manual-only.
-  // Falling through here makes per-agent Gateway prewarm scan the full roster quadratically.
   if (isConfiguredSessionStoreAgentId(cfg, requested)) {
     return dedupeTargetsByStorePath(targets);
   }
@@ -347,10 +338,10 @@ export function resolveAgentSessionStoreTargets(
       if (!realAgentsRoot) {
         continue;
       }
-      for (const sessionsDir of resolveAgentSessionDirsFromAgentsDirSync(
-        agentsDir,
-        (dirName) => normalizeAgentId(dirName) === requested,
-      )) {
+      for (const sessionsDir of resolveAgentSessionDirsFromAgentsDirSync(agentsDir, (dirName) => {
+        const normalizedDir = normalizeAgentIdStrict(dirName);
+        return normalizedDir.ok && normalizedDir.value === requested;
+      })) {
         const target = toDiscoveredSessionStoreTarget(
           sessionsDir,
           path.join(sessionsDir, "sessions.json"),
@@ -379,7 +370,6 @@ export function resolveAgentSessionStoreTargets(
   return dedupeTargetsByStorePath(targets);
 }
 
-/** Candidate files for version inspection only; this does not assign migration ownership. */
 export function resolveConfiguredAgentDatabaseCandidatePaths(
   cfg: OpenClawConfig,
   params: { env: NodeJS.ProcessEnv },
@@ -400,32 +390,41 @@ export function resolveConfiguredAgentDatabaseCandidatePaths(
   ];
 }
 
-/** Include Gateway-owned agent roots and configured stores with their exact database owners. */
 export function resolveConfiguredAgentDatabaseTargets(
   cfg: OpenClawConfig,
   params: {
     env: NodeJS.ProcessEnv;
     registeredDatabases?: SessionStoreRegistryRead;
     agentId?: string;
-    /** Restrict native roots for inventory callers; configured session claims remain intact. */
     nativeAgentIds?: ReadonlySet<string>;
+    excludeTarget?: SessionStoreTargetReadOptions["excludeTarget"];
   },
 ): Array<{ agentId: string; path: string }> {
   const { env } = params;
-  const requested = params.agentId === undefined ? undefined : normalizeAgentId(params.agentId);
+  let requested: string | undefined;
+  if (params.agentId !== undefined) {
+    const normalized = normalizeAgentIdStrict(params.agentId);
+    if (!normalized.ok) {
+      return [];
+    }
+    requested = normalized.value;
+  }
   const targets = new Map<string, { agentId: string; path: string }>();
   const add = (agentId: string, pathname: string) => {
     if (requested === undefined || agentId === requested) {
       targets.set(`${agentId}\0${pathname}`, { agentId, path: pathname });
     }
   };
-  // Physical store collisions still require all configured claims; only the selected
-  // agent's native directory needs preparation for a per-agent startup guard.
-  dedupeSessionStoreTargetsBySqliteTarget(resolveConfiguredSessionStoreTargets(cfg, env), {
-    ...params,
-    defaultAgentId: resolveSessionStoreCompatibilityAgentId(cfg),
-    onResolvedTarget: (_selected, physical) => add(physical.agentId, physical.storePath),
-  });
+  dedupeSessionStoreTargetsBySqliteTarget(
+    resolveConfiguredSessionStoreTargets(cfg, env).filter(
+      (target) => !params.excludeTarget?.(target),
+    ),
+    {
+      ...params,
+      defaultAgentId: resolveSessionStoreCompatibilityAgentId(cfg),
+      onResolvedTarget: (_selected, physical) => add(physical.agentId, physical.storePath),
+    },
+  );
   for (const agentId of listGatewayOwnedAgentIds(cfg)) {
     if (
       (requested === undefined || agentId === requested) &&
@@ -442,7 +441,6 @@ export function isConfiguredAgentDatabaseTarget(
   agentId: string | undefined,
   pathname: string,
 ): boolean {
-  // Only concrete files prove aliases; preserve exact configured claims for inspection.
   return targets.some(
     (target) =>
       (agentId === undefined || target.agentId === undefined || target.agentId === agentId) &&
@@ -453,7 +451,14 @@ export function isConfiguredAgentDatabaseTarget(
   );
 }
 
-/** Resolves session store targets from explicit CLI-style selection options. */
+function normalizeExplicitAgentId(cfg: OpenClawConfig, requestedAgent: string): string {
+  const normalized = normalizeAgentIdStrict(requestedAgent);
+  if (!normalized.ok) {
+    return resolveConfiguredAgentId(cfg, requestedAgent);
+  }
+  return normalized.value;
+}
+
 export function resolveSessionStoreTargets(
   cfg: OpenClawConfig,
   opts: SessionStoreSelectionOptions,
@@ -485,7 +490,9 @@ export function resolveSessionStoreTargets(
     if (persistedStoreOwner.kind === "retired") {
       throw new Error(`Session store owner is retired: ${persistedStoreOwner.agentId}`);
     }
-    const requestedAgentId = requestedAgent ? normalizeAgentId(requestedAgent) : undefined;
+    const requestedAgentId = requestedAgent
+      ? normalizeExplicitAgentId(cfg, requestedAgent)
+      : undefined;
     if (
       requestedAgentId &&
       persistedStoreOwner.kind === "configured" &&
@@ -532,7 +539,7 @@ export function resolveSessionStoreTargets(
   }
 
   if (hasAgent) {
-    const requested = normalizeAgentId(requestedAgent);
+    const requested = normalizeExplicitAgentId(cfg, requestedAgent);
     resolveConfiguredAgentId(cfg, requested);
     return [
       {

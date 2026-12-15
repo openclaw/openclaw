@@ -1,10 +1,10 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import type { MemorySearchManager } from "../../packages/memory-host-sdk/src/host/search-manager.types.js";
 import { runWithLocalStateOwner } from "../cli/local-state-owner.js";
 import { getScopedDatabaseEngineSelection } from "../infra/database-engine/context.js";
 import { captureGatewayStateOwner } from "../infra/gateway-state-owner.js";
-import type { MemorySearchManager } from "../memory-host-sdk/host/types.js";
 import type { getActiveMemorySearchManagerCore } from "../plugins/memory-runtime.js";
 import {
   createOpenClawTestState,
@@ -16,12 +16,10 @@ const plugin = vi.hoisted(() => ({
   open: vi.fn<typeof getActiveMemorySearchManagerCore>(),
 }));
 
-// The selected plugin is external I/O; physical custody and config loading stay real.
 vi.mock("../plugins/memory-runtime.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../plugins/memory-runtime.js")>()),
   getActiveMemorySearchManagerCore: plugin.open,
 }));
-// Host sizing is measured state; pin it so scheduling does not depend on the CI runner.
 const host = vi.hoisted(() => ({ rebuildConcurrency: undefined as number | undefined }));
 vi.mock("./doctor-database-port-memory-concurrency.js", async (importOriginal) => {
   const actual =
@@ -265,7 +263,6 @@ function overlappingSyncs(expected: number) {
       if (started >= expected) {
         allStarted.resolve();
       }
-      // Release only once `expected` rebuilds overlap; a sequential scheduler fails by test timeout.
       await allStarted.promise;
       active -= 1;
     },

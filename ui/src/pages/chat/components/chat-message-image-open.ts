@@ -99,11 +99,31 @@ export async function readImageOriginalBlob(
   return await response.blob();
 }
 
+export function withMessageImageGallery(
+  options: ImageRenderOptions | undefined,
+  images: readonly ImageBlock[],
+): ImageRenderOptions {
+  return {
+    ...options,
+    galleryImages:
+      options?.galleryImages ??
+      ((selected) => ({
+        index: images.indexOf(selected),
+        items: images.map((image) => ({ image, messageId: options?.messageId })),
+      })),
+  };
+}
+
 export function openMessageImage(
   img: ImageBlock,
   previewUrl: string,
   opts: ImageRenderOptions | undefined,
+  requestVersion = opts?.onRequestOpenImage?.(),
+  previewWidth = chatImageRenditionWidth("inline"),
 ) {
+  if (opts?.mediaReadAllowed === false) {
+    return;
+  }
   const safePreviewUrl = resolveSafeExternalUrl(previewUrl, window.location.href, {
     allowDataImage: true,
   });
@@ -111,20 +131,17 @@ export function openMessageImage(
     return;
   }
   const title = imageTitle(img);
-  const requestVersion = opts?.onRequestOpenImage?.();
-  const images = opts?.galleryImages;
-  const index = images?.indexOf(img) ?? -1;
+  const gallery = opts?.galleryImages?.(img);
   const onOpenImage = opts?.onOpenImage;
   const open = (item: ImageLightboxItem) => {
     const nextItem = { ...item, width: img.width, height: img.height };
-    if (images && images.length > 1 && index >= 0) {
+    if (gallery && gallery.items.length > 1 && gallery.index >= 0) {
       nextItem.gallery = {
-        index,
-        items: images.map(
-          (image) =>
-            (retryFailed = false) =>
-              loadGalleryImage(image, opts, retryFailed),
-        ),
+        index: gallery.index,
+        items: gallery.items.map(({ image, messageId }) => {
+          const options = messageId === opts?.messageId ? opts : { ...opts, messageId };
+          return (retryFailed = false) => loadGalleryImage(image, options, retryFailed);
+        }),
       };
     }
     if (requestVersion === undefined) {
@@ -142,7 +159,7 @@ export function openMessageImage(
           img.artifactId,
           managedImageInlineVariant(img),
           false,
-          chatImageRenditionWidth("inline"),
+          previewWidth,
         )
       : undefined;
     const bounded = managed

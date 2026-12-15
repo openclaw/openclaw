@@ -112,8 +112,6 @@ export async function resolveSlackUserAllowlist(params: {
               )
             : false,
     );
-    // Every candidate already matches the same id, email, or name. Only account
-    // health ranks candidates; equal scores retain Slack's directory order.
     const match = parsed.id
       ? matches[0]
       : matches.toSorted((a, b) => scoreSlackUser(b) - scoreSlackUser(a))[0];

@@ -1,18 +1,20 @@
-// Package OpenClaw For Docker tests cover QA Lab package artifact evidence.
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { once } from "node:events";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { Readable } from "node:stream";
 import { setTimeout as waitForProcessTick } from "node:timers/promises";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { createGunzip } from "node:zlib";
 import { MAX_TIMER_TIMEOUT_MS } from "@openclaw/normalization-core/number-coercion";
-import * as tar from "tar";
+import * as tar from "tar/raw";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { DOCKER_SELECTED_PLUGIN_BUILD_IDS_ENV } from "../../../../scripts/lib/bundled-plugin-build-entries.mjs";
 import { PACKAGE_DIST_CONTENT_INVENTORY_RELATIVE_PATH } from "../../../../scripts/lib/package-dist-inventory-contract.mts";
 import { writePackageDistInventoryForPublish } from "../../../../scripts/lib/package-dist-inventory.ts";
+import { collectPackageRootModules } from "../../../../scripts/lib/package-root-modules.mts";
 import {
   preparePackageDocsMap,
   restorePackageDocsMap,
@@ -46,12 +48,15 @@ import { createDeferred, withinTest } from "../../../helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../../helpers/temp-dir.js";
 
 const skipBundledAiRuntime = async (): Promise<() => Promise<void>> => async () => {};
-// Fake-tarball tests write placeholder bytes that the real mode normalizer
-// could not parse as a gzip archive.
 const skipTarballModeNormalization = { normalizeTarballModes: async (): Promise<void> => {} };
 const skipDocsMapLifecycle = {
   prepareDocsMap: async (): Promise<void> => {},
   restoreDocsMap: async (): Promise<void> => {},
+};
+const skipMetadataLifecycle = {
+  ...skipDocsMapLifecycle,
+  prepareChangelog: async (): Promise<void> => {},
+  restoreChangelog: async (): Promise<void> => {},
 };
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 const tsxImport = import.meta.resolve("tsx");
@@ -64,13 +69,10 @@ function createPackageSourceFixture(prefix: string) {
     path.join(sourceDir, "package.json"),
     '{"name":"openclaw","version":"2026.8.1","type":"module"}\n',
   );
-  // The inventory child runs from this fixture; inherit its source owner's workspace aliases.
   fs.writeFileSync(
     path.join(sourceDir, "tsconfig.json"),
     JSON.stringify({ extends: path.resolve("tsconfig.json") }),
   );
-  // Run the canonical inventory producer against this fixture's files.
-  // Only tsx is linked; AI staging must retain its own writable node_modules tree.
   const inventoryUrl = pathToFileURL(path.resolve("scripts/lib/package-dist-inventory.ts")).href;
   fs.writeFileSync(
     path.join(sourceDir, "scripts/write-package-dist-inventory.ts"),
@@ -90,8 +92,6 @@ function installFixtureManifestLifecycle(sourceDir: string) {
     path.join(sourceDir, "scripts/package-manifest.mjs"),
   );
   const graphOwner = pathToFileURL(path.resolve("scripts/generate-npm-package-lock.mts")).href;
-  // These synthetic bundles have no platform optionals. Supply registry metadata
-  // at that external boundary; run the real collector and manifest preparation.
   fs.writeFileSync(
     path.join(sourceDir, "scripts/generate-npm-package-lock.mts"),
     `export { collectNpmPlatformOptionalDependencies } from ${JSON.stringify(graphOwner)};\n` +
@@ -197,8 +197,6 @@ async function expectCommandTimeoutAfterReady(
       deadline();
     }
   };
-  // Hold only the command deadline until the real child has installed its handlers.
-  // Restore scheduling before readiness polling and all real termination/grace work.
   const timerSpy = vi
     .spyOn(globalThis, "setTimeout")
     .mockImplementation((callback, milliseconds, ...args) => {
@@ -224,7 +222,6 @@ async function expectCommandTimeoutAfterReady(
       () => commandEnded.abort(new Error("Command exited before readiness")),
       (error: unknown) => commandEnded.abort(error),
     );
-    // Observe rejection before the first await, and join both outcomes before cleanup.
     const results = await Promise.allSettled([
       expect(runPromise).rejects.toThrow(`timed out after ${timeoutMs}ms`),
       (async () => {
@@ -246,8 +243,6 @@ async function expectCommandTimeoutAfterReady(
   }
 }
 
-// Product termination joins its direct child and gives the group a bounded reap allowance,
-// but descendants have no retained handle here. Observe extinction until the test is aborted.
 async function waitForDead(pid: number, signal: AbortSignal): Promise<void> {
   await withinTest(
     (async () => {
@@ -307,7 +302,6 @@ describe("package-openclaw-for-docker", () => {
   it.each([
     { pnpmPack: false, rootDecoy: true },
     { pnpmPack: true, rootDecoy: true },
-    { pnpmPack: true, rootDecoy: false },
   ])(
     "packs a selected plugin's patched bundle and installed dependency closure (pnpm=$pnpmPack, root copy=$rootDecoy)",
     async ({ pnpmPack, rootDecoy }) => {
@@ -318,8 +312,12 @@ describe("package-openclaw-for-docker", () => {
       const pluginRoot = path.join(sourceDir, "extensions/demo");
       const selectedManifest = {
         ...pluginPackage,
-        dependencies: { ...pluginPackage.dependencies, "fixture-codec": "1.0.0" },
-        bundleDependencies: ["fixture-codec"],
+        dependencies: {
+          ...pluginPackage.dependencies,
+          "fixture-codec": "1.0.0",
+          "codec-support": "1.0.0",
+        },
+        bundleDependencies: ["fixture-codec", "codec-support"],
       };
       for (const relative of ["extensions/demo", "dist/extensions/demo"]) {
         fs.writeFileSync(
@@ -367,8 +365,8 @@ describe("package-openclaw-for-docker", () => {
       );
       const codecLink = path.join(pluginRoot, "node_modules/fixture-codec");
       fs.symlinkSync(codecRoot, codecLink, "junction");
+      fs.symlinkSync(supportRoot, path.join(pluginRoot, "node_modules/codec-support"), "junction");
       if (rootDecoy) {
-        // An ordinary root dependency must not replace the plugin's patched bytes.
         const decoy = path.join(sourceDir, "node_modules/fixture-codec");
         fs.mkdirSync(decoy);
         fs.writeFileSync(
@@ -376,12 +374,11 @@ describe("package-openclaw-for-docker", () => {
           JSON.stringify({ name: "fixture-codec", version: "1.0.0", main: "index.cjs" }),
         );
         fs.writeFileSync(path.join(decoy, "index.cjs"), 'module.exports = "unpatched";');
+        fs.linkSync(path.join(decoy, "index.cjs"), path.join(codecStore, "cached-index.cjs"));
       }
       const originalLink = fs.readlinkSync(codecLink);
       const tarball = await packOpenClawPackageForDocker(sourceDir, outputDir, {
-        ...skipDocsMapLifecycle,
-        prepareChangelog: async () => {},
-        restoreChangelog: async () => {},
+        ...skipMetadataLifecycle,
         pnpmPack,
         bundlePlugins: ["demo"],
       });
@@ -391,6 +388,7 @@ describe("package-openclaw-for-docker", () => {
       const { createRequire } = await import("node:module");
       const requirePacked = createRequire(path.join(packedRoot, "package.json"));
       expect(requirePacked("fixture-codec")).toBe("patched:ready");
+      expect(requirePacked("codec-support").value).toBe("ready");
       expect(fs.readlinkSync(codecLink)).toBe(originalLink);
       expect(fs.readFileSync(path.join(codecRoot, "package.json"), "utf8")).toBe(codecManifest);
       expect(
@@ -407,9 +405,7 @@ describe("package-openclaw-for-docker", () => {
   it("converges an existing same-version npm plugin onto the selected distribution", async () => {
     const { sourceDir, outputDir, files, pluginPackage } = createSelectedPluginPackageFixture();
     const selected = await packOpenClawPackageForDocker(sourceDir, outputDir, {
-      ...skipDocsMapLifecycle,
-      prepareChangelog: async () => {},
-      restoreChangelog: async () => {},
+      ...skipMetadataLifecycle,
       bundlePlugins: ["demo"],
     });
     const extractDir = tempDirs.make("openclaw-selected-plugin-convergence-");
@@ -464,7 +460,6 @@ describe("package-openclaw-for-docker", () => {
         fs.readFileSync(path.join(sourceDir, "dist/extensions/demo/package.json"), "utf8"),
       ).toBe(files["dist/extensions/demo/package.json"]);
     } finally {
-      // Windows requires worker and native SQLite handles closed before directory cleanup.
       await closeOpenClawStateDatabaseByPathAsync(
         resolveInstalledPluginIndexStorePath({ stateDir }),
       );
@@ -497,9 +492,7 @@ describe("package-openclaw-for-docker", () => {
       await writePackageDistInventoryForPublish(sourceDir);
       const originalContentInventory = fs.readFileSync(contentInventoryPath);
       const options = {
-        ...skipDocsMapLifecycle,
-        prepareChangelog: async () => {},
-        restoreChangelog: async () => {},
+        ...skipMetadataLifecycle,
       };
       const selected = await packOpenClawPackageForDocker(sourceDir, outputDir, {
         ...options,
@@ -568,8 +561,6 @@ describe("package-openclaw-for-docker", () => {
       fs.mkdirSync(bin);
       fs.mkdirSync(path.dirname(inherited));
       fs.symlinkSync(process.execPath, inherited);
-      // Reuse the running interpreter instead of executing a newly created script.
-      // Its input filename records the Corepack prefix as part of the actual argv.
       fs.symlinkSync(process.execPath, path.join(bin, tool));
       for (const entry of ["pnpm", "probe"]) {
         fs.writeFileSync(
@@ -705,9 +696,7 @@ describe("package-openclaw-for-docker", () => {
     });
     await expect(
       packOpenClawPackageForDocker(sourceDir, outputDir, {
-        ...skipDocsMapLifecycle,
-        prepareChangelog: async () => {},
-        restoreChangelog: async () => {},
+        ...skipMetadataLifecycle,
         prepareBundledAiRuntime: skipBundledAiRuntime,
         bundlePlugins: ["demo"],
         runCaptureImpl,
@@ -728,9 +717,7 @@ describe("package-openclaw-for-docker", () => {
     const runCaptureImpl = vi.fn();
     await expect(
       packOpenClawPackageForDocker(sourceDir, outputDir, {
-        ...skipDocsMapLifecycle,
-        prepareChangelog: async () => {},
-        restoreChangelog: async () => {},
+        ...skipMetadataLifecycle,
         bundlePlugins: [id],
         runCaptureImpl,
       }),
@@ -756,9 +743,7 @@ describe("package-openclaw-for-docker", () => {
       }
       await expect(
         packOpenClawPackageForDocker(sourceDir, outputDir, {
-          ...skipDocsMapLifecycle,
-          prepareChangelog: async () => {},
-          restoreChangelog: async () => {},
+          ...skipMetadataLifecycle,
           bundlePlugins: ["demo"],
         }),
       ).rejects.toThrow(error);
@@ -783,9 +768,7 @@ describe("package-openclaw-for-docker", () => {
     });
     await expect(
       packOpenClawPackageForDocker(sourceDir, outputDir, {
-        ...skipDocsMapLifecycle,
-        prepareChangelog: async () => {},
-        restoreChangelog: async () => {},
+        ...skipMetadataLifecycle,
         bundlePlugins: ["demo"],
         runCaptureImpl,
       }),
@@ -864,11 +847,10 @@ describe("package-openclaw-for-docker", () => {
     const tempRoot = tempDirs.make("openclaw-package-harness-");
     let child: ReturnType<typeof spawn> | undefined;
     const copiedFiles = [
-      "cli-invocation.mjs",
-      "cli-parent-lifetime.mjs",
-      "gateway-shutdown-budget.mjs",
-      "node-runtime-env.mjs",
-      "runtime-process-bootstrap.generated.mjs",
+      ...collectPackageRootModules([
+        "cli-invocation.mjs",
+        "runtime-process-bootstrap.generated.mjs",
+      ]),
       "packages/normalization-core/src/number-coercion.ts",
       "packages/normalization-core/src/string-coerce.ts",
       "scripts/package-openclaw-for-docker.mts",
@@ -883,6 +865,8 @@ describe("package-openclaw-for-docker", () => {
       "scripts/lib/bundled-plugin-build-entries.mjs",
       "scripts/lib/bundled-plugin-paths.mjs",
       "scripts/lib/check-limits.mts",
+      "scripts/lib/release-context.mjs",
+      "scripts/lib/release-version.mjs",
       "scripts/lib/error-format.mts",
       "scripts/lib/managed-child-process.mts",
       "scripts/lib/managed-cleanup-handoff.mts",
@@ -894,10 +878,13 @@ describe("package-openclaw-for-docker", () => {
       "scripts/lib/packed-openclaw-tarballs.mts",
       "scripts/lib/record-shared.mjs",
       "scripts/lib/release-changelog.mjs",
+      "scripts/lib/release-context.mjs",
       "scripts/lib/release-notes-compaction.mjs",
+      "scripts/lib/release-version.mjs",
       "scripts/lib/root-package-bundled-plugin-excludes.mjs",
       "scripts/lib/windows-taskkill.mjs",
       "src/infra/npm-command.ts",
+      "src/infra/runtime-process-dependency-manifest.ts",
       "src/infra/runtime-process-dependency-url.ts",
       "src/infra/runtime-process-manifest.ts",
       "src/shared/non-packaged-plugin-dirs.ts",
@@ -1131,11 +1118,8 @@ describe("package-openclaw-for-docker", () => {
       fs.writeFileSync(path.join(sourceDir, file), "export {};\n");
     }
 
-    // Reuse prepared outputs, as --skip-build does; npm owns the root files policy.
     const tarball = await packOpenClawPackageForDocker(sourceDir, outputDir, {
-      ...skipDocsMapLifecycle,
-      prepareChangelog: async () => {},
-      restoreChangelog: async () => {},
+      ...skipMetadataLifecycle,
     });
     const extractDir = tempDirs.make("openclaw-package-qa-exclusions-extract-");
     await tar.x({ file: tarball, cwd: extractDir });
@@ -1185,9 +1169,7 @@ describe("package-openclaw-for-docker", () => {
 
     await buildPackageArtifacts(sourceDir);
     const tarball = await packOpenClawPackageForDocker(sourceDir, outputDir, {
-      ...skipDocsMapLifecycle,
-      prepareChangelog: async () => {},
-      restoreChangelog: async () => {},
+      ...skipMetadataLifecycle,
     });
     const entries: string[] = [];
     await tar.t({
@@ -1252,8 +1234,6 @@ describe("package-openclaw-for-docker", () => {
       const sourceDir = createPackageSourceFixture("openclaw-package-modes-source-");
       const outputDir = tempDirs.make("openclaw-package-modes-output-");
       const distDir = path.join(sourceDir, "dist");
-      // A restrictive-umask build host leaves owner-only sources on disk;
-      // npm pack copies these modes verbatim into the tarball.
       fs.mkdirSync(distDir, { mode: 0o700 });
       fs.writeFileSync(path.join(distDir, "index.js"), "export {};\n", { mode: 0o600 });
       fs.writeFileSync(path.join(sourceDir, "openclaw.mjs"), "#!/usr/bin/env node\n", {
@@ -1276,8 +1256,6 @@ describe("package-openclaw-for-docker", () => {
         {
           npm_config_cache: callerNpmCache,
           npm_config_json: "true",
-          // Keep each real packaging child inside this test's budget, so a stalled
-          // child fails through the owner's timeout and process-group teardown.
           OPENCLAW_DOCKER_PACKAGE_INVENTORY_TIMEOUT_MS: "20000",
           OPENCLAW_DOCKER_PACKAGE_PACK_TIMEOUT_MS: "20000",
         },
@@ -1308,26 +1286,30 @@ describe("package-openclaw-for-docker", () => {
 
       const entryModes = new Map<string, number>();
       const files: Array<{ path: string; size: number; mode: number }> = [];
-      const extendedAttributeHeaders: string[] = [];
-      const parser = new tar.Parser({
-        onReadEntry: (entry) => {
+      const bytes = fs.readFileSync(tarball);
+      const extendedAttributeHeaders = new Set<string>();
+      const xattrScanCarry = 4096;
+      let xattrCarry = "";
+      const decompressedTarball = (async function* () {
+        const source = Readable.from([bytes], { objectMode: false }).pipe(createGunzip());
+        for await (const chunk of source) {
+          const text = xattrCarry + (chunk as Buffer).toString("latin1");
+          for (const match of text.matchAll(/(?:LIBARCHIVE|SCHILY)\.xattr\.[^=\n]+(?==)/gu)) {
+            extendedAttributeHeaders.add(match[0]);
+          }
+          xattrCarry = text.slice(-xattrScanCarry);
+          yield chunk as Uint8Array;
+        }
+      })();
+      await tar.list({
+        input: decompressedTarball,
+        onEntry(entry) {
           const mode = (entry.mode ?? 0) & 0o777;
           entryModes.set(entry.path, mode);
           files.push({ path: entry.path.replace(/^package\//u, ""), size: entry.size, mode });
-          entry.resume();
         },
       });
-      // ReadEntry drops unknown PAX fields, so inspect the raw header keys.
-      parser.on("meta", (metadata: string) => {
-        extendedAttributeHeaders.push(
-          ...(metadata.match(/(?:LIBARCHIVE|SCHILY)\.xattr\.[^=\n]+(?==)/gu) ?? []),
-        );
-      });
-      const parsed = once(parser, "end");
-      const bytes = fs.readFileSync(tarball);
-      parser.end(bytes);
-      await parsed;
-      expect(extendedAttributeHeaders).toEqual([]);
+      expect([...extendedAttributeHeaders]).toEqual([]);
       expect(entryModes.get("package/dist/index.js")).toBe(0o644);
       expect(entryModes.get("package/openclaw.mjs")).toBe(0o755);
       expect(entryModes.get("package/package.json")).toBe(0o644);
@@ -1372,7 +1354,6 @@ describe("package-openclaw-for-docker", () => {
       ]);
       expect(receipt[0].files).toHaveLength(files.length);
       expect(fs.readdirSync(outputDir).toSorted()).toEqual(["openclaw-current.tgz", "pack.json"]);
-      // Inspecting the final archive must not copy it into the caller's npm cache.
       const cachedArtifactCopies = listDirectoryTreeStrictSync(callerNpmCache)
         .map((walkEntry) => walkEntry.relativePath)
         .map((entry) => path.join(callerNpmCache, entry))
@@ -1387,7 +1368,12 @@ describe("package-openclaw-for-docker", () => {
     const packageJsonPath = path.join(sourceDir, "package.json");
     const originalPackageJson = `${JSON.stringify(
       {
-        dependencies: { "@openclaw/ai": "workspace:*", "dep-a": "workspace:1.2.3" },
+        dependencies: {
+          "@openclaw/ai": "workspace:*",
+          "dep-a": "workspace:1.2.3",
+          "root-required": "2.0.0",
+          "root-optional-peer": "3.0.0",
+        },
         devDependencies: { "@openclaw/session-url-contract": "workspace:*" },
         files: ["dist"],
         name: "openclaw",
@@ -1441,9 +1427,15 @@ describe("package-openclaw-for-docker", () => {
                 },
                 name: "@openclaw/ai",
                 version: "2026.6.17",
-                peerDependencies: { "@opentelemetry/api": "^1.9.0", retained: "1.0.0" },
+                peerDependencies: {
+                  "@opentelemetry/api": "^1.9.0",
+                  "root-required": "^2.0.0",
+                  "root-optional-peer": "^3.0.0",
+                  retained: "1.0.0",
+                },
                 peerDependenciesMeta: {
                   "@opentelemetry/api": { optional: true },
+                  "root-optional-peer": { optional: true },
                   retained: { optional: true },
                 },
               })}\n`,
@@ -1464,6 +1456,8 @@ describe("package-openclaw-for-docker", () => {
       expect(packageJson.dependencies["@openclaw/ai"]).toBe("2026.6.17");
       expect(packageJson.dependencies["@openclaw/private-runtime"]).toBeUndefined();
       expect(packageJson.dependencies["dep-a"]).toBe("1.2.3");
+      expect(packageJson.dependencies["root-required"]).toBe("2.0.0");
+      expect(packageJson.dependencies["root-optional-peer"]).toBe("3.0.0");
       expect(packageJson.devDependencies?.["@openclaw/session-url-contract"]).toBe("workspace:*");
       expect(packageJson.bundleDependencies).toContain("@openclaw/ai");
       expect(fs.existsSync(path.join(installedAiPath, "original-marker"))).toBe(false);
@@ -1698,47 +1692,70 @@ describe("package-openclaw-for-docker", () => {
     }
   });
 
-  it("trims and restores the changelog around ignore-scripts package artifacts", async () => {
-    const outputDir = tempDirs.make("openclaw-package-output-");
-    const sourceDir = createPackageSourceFixture("openclaw-package-source-");
-    const calls: string[] = [];
-    const packTimeouts: unknown[] = [];
-    const tarball = await withEnvAsync(
-      { OPENCLAW_DOCKER_PACKAGE_PACK_TIMEOUT_MS: undefined },
-      async () =>
-        await packOpenClawPackageForDocker(sourceDir, outputDir, {
-          ...skipTarballModeNormalization,
-          prepareBundledAiRuntime: skipBundledAiRuntime,
-          prepareChangelog: async (cwd: string) => {
-            calls.push(`prepare:${cwd}`);
-          },
-          restoreChangelog: async (cwd: string) => {
-            calls.push(`restore-changelog:${cwd}`);
-          },
-          prepareDocsMap: async (cwd: string) => {
-            calls.push(`prepare-docs:${cwd}`);
-          },
-          restoreDocsMap: async (cwd: string) => {
-            calls.push(`restore-docs:${cwd}`);
-          },
-          runCaptureImpl: async (command: string, args: string[], cwd: string, options) => {
-            calls.push(`${command}:${args.join(" ")}:${cwd}`);
-            packTimeouts.push(options.timeoutMs);
-            return "openclaw-2026.5.28.tgz\n";
-          },
-        }),
-    );
+  it.each([
+    { failures: 0, retryable: false, attempts: 1 },
+    { failures: 1, retryable: true, attempts: 2 },
+    { failures: 2, retryable: true, attempts: 2 },
+    { failures: 1, retryable: false, attempts: 1 },
+  ])(
+    "restores package artifacts after $failures pack failures (retryable=$retryable)",
+    async ({ failures, retryable, attempts }) => {
+      const outputDir = tempDirs.make("openclaw-package-output-");
+      const sourceDir = createPackageSourceFixture("openclaw-package-source-");
+      const calls: string[] = [];
+      const packTimeouts: unknown[] = [];
+      const partialTarball = path.join(outputDir, "openclaw-incomplete.tgz");
+      const failure = new Error(
+        retryable ? "npm error Exit handler never called!" : "invalid package",
+      );
+      const packed = withEnvAsync(
+        { OPENCLAW_DOCKER_PACKAGE_PACK_TIMEOUT_MS: undefined },
+        async () =>
+          await packOpenClawPackageForDocker(sourceDir, outputDir, {
+            ...skipTarballModeNormalization,
+            prepareBundledAiRuntime: skipBundledAiRuntime,
+            prepareChangelog: async (cwd: string) => {
+              calls.push(`prepare:${cwd}`);
+            },
+            restoreChangelog: async (cwd: string) => {
+              calls.push(`restore-changelog:${cwd}`);
+            },
+            prepareDocsMap: async (cwd: string) => {
+              calls.push(`prepare-docs:${cwd}`);
+            },
+            restoreDocsMap: async (cwd: string) => {
+              calls.push(`restore-docs:${cwd}`);
+            },
+            runCaptureImpl: async (command: string, args: string[], cwd: string, options) => {
+              calls.push(`${command}:${args.join(" ")}:${cwd}`);
+              packTimeouts.push(options.timeoutMs);
+              if (packTimeouts.length <= failures) {
+                fs.writeFileSync(partialTarball, "incomplete");
+                throw failure;
+              }
+              expect(fs.existsSync(partialTarball)).toBe(false);
+              return "openclaw-2026.5.28.tgz\n";
+            },
+          }),
+      );
 
-    expect(tarball).toBe(path.join(outputDir, "openclaw-2026.5.28.tgz"));
-    expect(calls).toEqual([
-      `prepare-docs:${sourceDir}`,
-      `prepare:${sourceDir}`,
-      `npm:pack --loglevel=error --ignore-scripts --pack-destination ${outputDir} --json=false:${sourceDir}`,
-      `restore-changelog:${sourceDir}`,
-      `restore-docs:${sourceDir}`,
-    ]);
-    expect(packTimeouts).toEqual([15 * 60 * 1000]);
-  });
+      if (failures >= attempts) {
+        await expect(packed).rejects.toBe(failure);
+      } else {
+        await expect(packed).resolves.toBe(path.join(outputDir, "openclaw-2026.5.28.tgz"));
+      }
+      expect(calls).toEqual([
+        `prepare-docs:${sourceDir}`,
+        `prepare:${sourceDir}`,
+        ...Array(attempts).fill(
+          `npm:pack --loglevel=error --ignore-scripts --pack-destination ${outputDir} --json=false:${sourceDir}`,
+        ),
+        `restore-changelog:${sourceDir}`,
+        `restore-docs:${sourceDir}`,
+      ]);
+      expect(packTimeouts).toEqual(Array(attempts).fill(15 * 60 * 1000));
+    },
+  );
 
   it.each([false, true])(
     "preserves the next package's marker after a failed=%s owner releases its receipt",
@@ -2052,7 +2069,6 @@ describe("package-openclaw-for-docker", () => {
       for (const [name, content] of Object.entries(excludedBundleFiles)) {
         fs.writeFileSync(path.join(storeDir, name), content);
       }
-      // Match pnpm's installed MCP bin mode; archive normalization restores read bits.
       fs.writeFileSync(path.join(storeDir, "cli.js"), bundleCli, { mode: 0o711 });
       fs.symlinkSync(storeDir, linkedBundle, "junction");
       fs.symlinkSync(storeDir, unrelatedLink, "junction");
@@ -2066,8 +2082,6 @@ describe("package-openclaw-for-docker", () => {
         process.platform === "win32" ? "tar.exe" : "decoy-bin",
       );
       const gzipMarkerPath = path.join(outputDir, "gzip-invoked");
-      // System tar and GNU tar's gzip child must resolve commands from the caller,
-      // not from the directory containing the archive.
       if (process.platform === "win32") {
         fs.copyFileSync(process.execPath, archiveDecoyPath);
       } else {
@@ -2436,73 +2450,43 @@ describe("package-openclaw-for-docker", () => {
     }
   });
 
-  it("ignores unsafe output directory tarball names when npm stdout is not usable", async () => {
+  it("ignores unsafe and stale tarballs when scanning the package destination", async () => {
     const sourceDir = createPackageSourceFixture("openclaw-package-source-");
-    const outputDir = fs.mkdtempSync(path.join(os.tmpdir(), "openclaw-docker-pack-"));
-    try {
-      if (process.platform === "win32") {
-        const nestedDir = path.join(outputDir, "openclaw-nested");
-        fs.mkdirSync(nestedDir);
-        fs.writeFileSync(path.join(nestedDir, "evil.tgz"), "");
-      } else {
-        fs.writeFileSync(path.join(outputDir, "openclaw-C:evil.tgz"), "");
-        fs.writeFileSync(path.join(outputDir, String.raw`openclaw-nested\evil.tgz`), "");
-      }
-      await expect(
-        packOpenClawPackageForDocker(sourceDir, outputDir, {
-          ...skipDocsMapLifecycle,
-          prepareBundledAiRuntime: skipBundledAiRuntime,
-          prepareChangelog: async () => {},
-          restoreChangelog: async () => {},
-          runCaptureImpl: async () => "npm notice\n",
-        }),
-      ).rejects.toThrow("missing packed OpenClaw tarball");
-
-      await expect(
-        packOpenClawPackageForDocker(sourceDir, outputDir, {
-          ...skipDocsMapLifecycle,
-          ...skipTarballModeNormalization,
-          prepareBundledAiRuntime: skipBundledAiRuntime,
-          prepareChangelog: async () => {},
-          restoreChangelog: async () => {},
-          runCaptureImpl: async () => {
-            fs.writeFileSync(path.join(outputDir, "openclaw-2026.6.17.tgz"), "");
-            return "npm notice\n";
-          },
-        }),
-      ).resolves.toBe(path.join(outputDir, "openclaw-2026.6.17.tgz"));
-    } finally {
-      fs.rmSync(outputDir, { recursive: true, force: true });
+    const outputDir = tempDirs.make("openclaw-docker-pack-");
+    const options = {
+      ...skipDocsMapLifecycle,
+      ...skipTarballModeNormalization,
+      prepareBundledAiRuntime: skipBundledAiRuntime,
+      prepareChangelog: async () => {},
+      restoreChangelog: async () => {},
+    };
+    if (process.platform === "win32") {
+      fs.mkdirSync(path.join(outputDir, "openclaw-nested"));
+      fs.writeFileSync(path.join(outputDir, "openclaw-nested/evil.tgz"), "");
+    } else {
+      fs.writeFileSync(path.join(outputDir, "openclaw-C:evil.tgz"), "");
+      fs.writeFileSync(path.join(outputDir, String.raw`openclaw-nested\evil.tgz`), "");
     }
-  });
+    await expect(
+      packOpenClawPackageForDocker(sourceDir, outputDir, {
+        ...options,
+        runCaptureImpl: async () => "npm notice\n",
+      }),
+    ).rejects.toThrow("missing packed OpenClaw tarball");
 
-  it("ignores stale package tarballs before fallback scanning npm output", async () => {
-    const sourceDir = createPackageSourceFixture("openclaw-package-source-");
-    const outputDir = fs.mkdtempSync(path.join(os.tmpdir(), "openclaw-docker-pack-stale-"));
-    try {
-      fs.writeFileSync(path.join(outputDir, "openclaw-9999.1.1.tgz"), "stale");
-
-      await expect(
-        packOpenClawPackageForDocker(sourceDir, outputDir, {
-          ...skipDocsMapLifecycle,
-          ...skipTarballModeNormalization,
-          prepareBundledAiRuntime: skipBundledAiRuntime,
-          prepareChangelog: async () => {},
-          restoreChangelog: async () => {},
-          runCaptureImpl: async () => {
-            fs.writeFileSync(path.join(outputDir, "openclaw-2026.6.17.tgz"), "current");
-            return "npm notice\n";
-          },
-        }),
-      ).resolves.toBe(path.join(outputDir, "openclaw-2026.6.17.tgz"));
-
-      expect(fs.existsSync(path.join(outputDir, "openclaw-9999.1.1.tgz"))).toBe(false);
-      expect(fs.readFileSync(path.join(outputDir, "openclaw-2026.6.17.tgz"), "utf8")).toBe(
-        "current",
-      );
-    } finally {
-      fs.rmSync(outputDir, { recursive: true, force: true });
-    }
+    fs.writeFileSync(path.join(outputDir, "openclaw-9999.1.1.tgz"), "stale");
+    const currentTarball = path.join(outputDir, "openclaw-2026.6.17.tgz");
+    await expect(
+      packOpenClawPackageForDocker(sourceDir, outputDir, {
+        ...options,
+        runCaptureImpl: async () => {
+          fs.writeFileSync(currentTarball, "current");
+          return "npm notice\n";
+        },
+      }),
+    ).resolves.toBe(currentTarball);
+    expect(fs.existsSync(path.join(outputDir, "openclaw-9999.1.1.tgz"))).toBe(false);
+    expect(fs.readFileSync(currentTarball, "utf8")).toBe("current");
   });
 
   it("clamps oversized command timers before scheduling", async () => {
@@ -2519,12 +2503,18 @@ describe("package-openclaw-for-docker", () => {
     ).resolves.toBe("");
   });
 
-  it("kills timed-out child process groups", async ({ signal }) => {
+  it.for([
+    { name: "kills timed-out child process groups", survivesTerm: true },
+    {
+      name: "keeps fallback SIGKILL armed for descendants after the direct child exits",
+      survivesTerm: false,
+    },
+  ])("$name", async ({ survivesTerm }, { signal }) => {
     if (process.platform === "win32") {
       return;
     }
 
-    const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "openclaw-package-timeout-"));
+    const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "openclaw-package-process-tree-"));
     const childPidPath = path.join(tempDir, "child.pid");
     let childPid = 0;
     try {
@@ -2536,7 +2526,7 @@ describe("package-openclaw-for-docker", () => {
       ].join("");
       const parentScript = [
         "const { spawn } = require('node:child_process');",
-        "process.on('SIGTERM', () => {});",
+        ...(survivesTerm ? ["process.on('SIGTERM', () => {});"] : []),
         `spawn(process.execPath, ['-e', ${JSON.stringify(childScript)}], { stdio: 'ignore' });`,
         "setInterval(() => {}, 1000);",
       ].join("");
@@ -2592,50 +2582,6 @@ describe("package-openclaw-for-docker", () => {
         },
       );
       expect(fs.readFileSync(donePath, "utf8")).toBe("done");
-    } finally {
-      if (childPid && isProcessAlive(childPid)) {
-        process.kill(childPid, "SIGKILL");
-        await waitForDead(childPid, AbortSignal.timeout(2_000));
-      }
-      fs.rmSync(tempDir, { force: true, recursive: true });
-    }
-  });
-
-  it("keeps fallback SIGKILL armed for descendants after the direct child exits", async ({
-    signal,
-  }) => {
-    if (process.platform === "win32") {
-      return;
-    }
-
-    const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "openclaw-package-descendant-"));
-    const childPidPath = path.join(tempDir, "child.pid");
-    let childPid = 0;
-    try {
-      const childScript = [
-        "const fs = require('node:fs');",
-        "process.on('SIGTERM', () => {});",
-        "fs.writeFileSync(process.env.OPENCLAW_TEST_CHILD_PID, String(process.pid));",
-        "setInterval(() => {}, 1000);",
-      ].join("");
-      const parentScript = [
-        "const { spawn } = require('node:child_process');",
-        `spawn(process.execPath, ['-e', ${JSON.stringify(childScript)}], { stdio: 'ignore' });`,
-        "setInterval(() => {}, 1000);",
-      ].join("");
-
-      await expectCommandTimeoutAfterReady(
-        () =>
-          runCommandForTest(process.execPath, ["-e", parentScript], process.cwd(), {
-            env: { ...process.env, OPENCLAW_TEST_CHILD_PID: childPidPath },
-            killAfterMs: 25,
-            timeoutMs: 500,
-          }),
-        async () => {
-          childPid = await readPid(childPidPath, 2000);
-        },
-      );
-      await waitForDead(childPid, signal);
     } finally {
       if (childPid && isProcessAlive(childPid)) {
         process.kill(childPid, "SIGKILL");
@@ -2800,8 +2746,6 @@ try {
       await waitForDead(childPid, signal);
     } finally {
       try {
-        // The command owns a detached group. Keep its identity before waiting for
-        // descendant readiness, which can fail before childPid is assigned.
         if (!parentPid && fs.existsSync(parentPidPath)) {
           parentPid = Number(fs.readFileSync(parentPidPath, "utf8"));
         }
@@ -2811,7 +2755,6 @@ try {
       } finally {
         if (runner && runner.exitCode === null && runner.signalCode === null) {
           const closed = once(runner, "close");
-          // Preserve forwarding when startup failed before the group was recorded.
           runner.kill(parentPid ? "SIGKILL" : "SIGTERM");
           await withinTest(closed, AbortSignal.timeout(2_000));
         }

@@ -1,16 +1,8 @@
-/**
- * Public facade for before_tool_call policy and execution handling.
- *
- * Implementation is split by ownership: approval transport, ordered policy
- * orchestration, diagnostics/telemetry, and wrapped execution/finalization.
- */
 export type {
   BeforeToolCallFailureDisposition,
   BeforeToolCallPolicyDiagnosticState,
   DeferredPluginToolApproval,
   HookContext,
-  ToolOutcomeObservation,
-  ToolOutcomeObserver,
 } from "./agent-tools.before-tool-call.types.js";
 export {
   consumeAdjustedParamsForToolCall,

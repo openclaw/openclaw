@@ -142,6 +142,7 @@ it.each(["pointerdown", "pointermove", "focusin"] as const)(
       },
     });
     await open(current.owner);
+    received.length = 0;
     current.action.addEventListener(type, (event) => {
       received.push(["control", event.target]);
     });

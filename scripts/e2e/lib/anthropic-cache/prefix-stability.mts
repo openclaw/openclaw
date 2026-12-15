@@ -66,7 +66,6 @@ function firstDifference(before: unknown, after: unknown, path = "$"): string {
         return firstDifference(previous?.[0], next?.[0], `${path}.keys[${index}]`);
       }
       if (previous && next && JSON.stringify(previous[1]) !== JSON.stringify(next[1])) {
-        // Arbitrary schema keys can contain user data; only protocol field names are safe.
         const field = protocolFields.has(previous[0]) ? previous[0] : `fields[${index}]`;
         return firstDifference(previous[1], next[1], `${path}.${field}`);
       }
@@ -77,7 +76,24 @@ function firstDifference(before: unknown, after: unknown, path = "$"): string {
   return `path=${path} leafPrevious=${digest(left)} leafNext=${digest(right)} leafBytes=${left === undefined ? 0 : Buffer.byteLength(left)}:${right === undefined ? 0 : Buffer.byteLength(right)}`;
 }
 
-/** Preserve history order and content bytes; normalize text shorthand and separate cache markers. */
+export function omitResponsesReplayEnvelopes(input: readonly unknown[]): unknown[] {
+  return input.map((raw) => {
+    if (raw === null || typeof raw !== "object" || Array.isArray(raw)) {
+      return raw;
+    }
+    const item = raw as Record<string, unknown>;
+    const envelope =
+      item.type === "function_call" ||
+      item.type === "reasoning" ||
+      (item.type === "message" && item.role === "assistant");
+    if (!envelope) {
+      return item;
+    }
+    const { id: _id, status: _status, ...rest } = item;
+    return rest;
+  });
+}
+
 export function snapshotProviderPrefix(
   api: CacheRequestApi,
   payload: unknown,
@@ -101,8 +117,6 @@ export function snapshotProviderPrefix(
         if (cache_control !== undefined) {
           breakpoints.push({ index: history.length, policy: bytes(cache_control) });
         }
-        // Anthropic accepts a string as shorthand for one text block. Its synthetic
-        // envelope must not acquire a different key order from sorted captured JSON.
         const { type, text, ...fields } = block;
         history.push(
           bytes({ ...envelope, block: type === "text" ? { type, text, ...fields } : block }),
@@ -112,8 +126,16 @@ export function snapshotProviderPrefix(
       history.push(bytes(message));
     }
   }
+  const system = api === "openai-responses" ? request.instructions : request.system;
+  const stableSystem =
+    api === "anthropic-messages" && Array.isArray(system)
+      ? system.map((rawBlock) => {
+          const { cache_control: _cacheControl, ...block } = object(rawBlock);
+          return block;
+        })
+      : system;
   return {
-    system: bytes(api === "openai-responses" ? request.instructions : request.system),
+    system: bytes(stableSystem),
     tools: bytes(request.tools),
     cacheKey: bytes({
       model: request.model,
@@ -127,7 +149,6 @@ export function snapshotProviderPrefix(
   };
 }
 
-/** Failure output must never disclose prompts, tool results, or images. */
 export function assertStableProviderPrefix(
   previous: ProviderPrefixSnapshot,
   next: ProviderPrefixSnapshot,
@@ -170,8 +191,6 @@ export function assertStableProviderPrefix(
   for (let index = 0; index < history.length; index++) {
     same(`history[${index}]`, history[index], next.history[index]);
   }
-  // Anthropic moves the last breakpoint as history grows; its retention policy
-  // and coverage of the old marked prefix must survive that movement.
   if (previous.breakpoints.length || next.breakpoints.length) {
     const policies = (snapshot: ProviderPrefixSnapshot) =>
       bytes([...new Set(snapshot.breakpoints.map((marker) => marker.policy))].toSorted());

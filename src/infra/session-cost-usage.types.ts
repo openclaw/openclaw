@@ -9,7 +9,6 @@ export type CostBreakdown = Partial<Usage["cost"]>;
 
 export type UsageCostTranscriptFile = {
   filePath: string;
-  /** Durable identity when filePath is a transient archive materialization. */
   sourcePath: string;
   kind: "jsonl" | "sqlite";
   size: number;
@@ -37,22 +36,24 @@ export type ParsedTranscriptEntry = {
   toolResultCounts: { total: number; errors: number };
 };
 
+export type UsageRollupTiming = {
+  userTimestamps: WeakMap<ParsedTranscriptEntry, number>;
+  activeUserTimestamp?: number;
+};
+
 export type CostUsageTotals = {
-  /** Unavailable means numeric fields are known subtotals, not complete usage. */
-  usageReport?: Usage["usageReport"];
   input: number;
   output: number;
   cacheRead: number;
   cacheWrite: number;
   totalTokens: number;
   totalCost: number;
-  // Cost breakdown by token type (from actual API data when available)
   inputCost: number;
   outputCost: number;
   cacheReadCost: number;
   cacheWriteCost: number;
   missingCostEntries: number;
-  /** Missing-cost entry counts keyed by the raw `provider/model` attribution. */
+  cacheUnmeasuredInput: number;
   missingCostByModel?: Record<string, number>;
 };
 
@@ -77,35 +78,34 @@ export type CostUsageSummary = {
 
 export type UsageCacheStatus = NonNullable<CostUsageSummary["cacheStatus"]>;
 
+export type UsageCivilDays = { from: string; through: string };
+
 export type UsageDailyBucket =
-  | { mode: "utc-offset"; utcOffsetMinutes: number }
-  | { mode: "time-zone"; timeZone: string };
+  | { mode: "utc-offset"; utcOffsetMinutes: number; civilDays?: never }
+  | { mode: "time-zone"; timeZone: string; civilDays?: UsageCivilDays };
 
 type SessionDailyUsage = CostUsageTotals & {
-  date: string; // YYYY-MM-DD
+  date: string;
   tokens: number;
   cost: number;
 };
 
 export type SessionDailyMessageCounts = SessionMessageCounts & {
-  date: string; // YYYY-MM-DD
+  date: string;
 };
 
 export type SessionUtcQuarterHourMessageCounts = SessionMessageCounts & {
-  date: string; // YYYY-MM-DD (UTC)
-  quarterIndex: number; // 0-95, UTC quarter-hour bucket (index = floor((utcH * 60 + utcM) / 15))
+  date: string;
+  quarterIndex: number;
 };
 
 export type SessionUtcQuarterHourTokenUsage = {
-  usageReport?: Usage["usageReport"];
-  date: string; // YYYY-MM-DD (UTC)
-  quarterIndex: number; // 0-95, UTC quarter-hour bucket (index = floor((utcH * 60 + utcM) / 15))
+  date: string;
+  quarterIndex: number;
   input: number;
   output: number;
   cacheRead: number;
   cacheWrite: number;
-  // Uses the same token total basis as CostUsageTotals: usage.total when present,
-  // otherwise input + output + cacheRead + cacheWrite.
   totalTokens: number;
   totalCost: number;
 };
@@ -116,15 +116,18 @@ export type SessionLatencyStats = {
   p95Ms: number;
   minMs: number;
   maxMs: number;
+  timedMs?: number;
+  timedTokens?: number;
+  timedCost?: number;
 };
 
-export type SessionDailyLatency = SessionLatencyStats & {
-  date: string; // YYYY-MM-DD
+export type SessionDailyLatency = Omit<SessionLatencyStats, "p95Ms"> & {
+  date: string;
+  p95Ms?: number;
 };
 
 export type SessionDailyModelUsage = {
-  usageReport?: Usage["usageReport"];
-  date: string; // YYYY-MM-DD
+  date: string;
   provider?: string;
   model?: string;
   tokens: number;
@@ -163,11 +166,11 @@ export type SessionCostSummary = CostUsageTotals & {
   firstActivity?: number;
   lastActivity?: number;
   durationMs?: number;
-  activityDates?: string[]; // YYYY-MM-DD dates when session had activity
-  dailyBreakdown?: SessionDailyUsage[]; // Per-day token/cost breakdown
+  activityDates?: string[];
+  dailyBreakdown?: SessionDailyUsage[];
   dailyMessageCounts?: SessionDailyMessageCounts[];
-  utcQuarterHourMessageCounts?: SessionUtcQuarterHourMessageCounts[]; // UTC quarter-hour buckets for precise hourly stats
-  utcQuarterHourTokenUsage?: SessionUtcQuarterHourTokenUsage[]; // UTC quarter-hour buckets for precise token mosaic stats
+  utcQuarterHourMessageCounts?: SessionUtcQuarterHourMessageCounts[];
+  utcQuarterHourTokenUsage?: SessionUtcQuarterHourTokenUsage[];
   dailyLatency?: SessionDailyLatency[];
   dailyModelUsage?: SessionDailyModelUsage[];
   messageCounts?: SessionMessageCounts;
@@ -180,7 +183,6 @@ export type DiscoveredSession = {
   sessionId: string;
   sessionFile: string;
   mtime: number;
-  transcriptFile?: UsageCostTranscriptFile;
 };
 
 export type SessionLogEntry = {

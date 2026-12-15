@@ -2,19 +2,17 @@ import { setImmediate as yieldToScheduler } from "node:timers/promises";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { codeModeGcAttribution, logCodeModeFailure } from "../logging/code-mode-diagnostic.js";
 import type { AgentRunApprovalWait } from "./agent-run-approval-wait.js";
-import { raceWithAbortSignal } from "./agent-tools.abort.js";
+import { readToolTurnHandoff, runWithToolTurnHandoffContext } from "./agent-tools.abort.js";
 import {
   codeModeReplayIdForToolCall,
   isCodeModeSwarmAvailable,
   requiresCodeModeCompletion,
 } from "./code-mode-bridge.js";
-import {
-  createCodeModeCatalogProjection,
-  type CodeModeCatalogProjection,
-} from "./code-mode-catalog.js";
+import type { CodeModeCatalogProjection } from "./code-mode-catalog.js";
 import {
   usableResumeBudgetMs,
   waitForCodeModePending,
+  waitForRequiredCodeModePending,
   isCodeModePendingReady,
   type CodeModeCallBudget,
 } from "./code-mode-execution-budget.js";
@@ -23,12 +21,14 @@ import type {
   CodeModeExecutorInlineHost,
 } from "./code-mode-executor-types.js";
 import { runCodeModeExecutor } from "./code-mode-executor.js";
-import { CodeModeOutputState } from "./code-mode-json.js";
 import {
-  createCodeModeNamespaceRuntime,
-  type CodeModeNamespaceRuntime,
-} from "./code-mode-namespaces.js";
+  captureCodeModeValue,
+  CodeModeOutputState,
+  EMPTY_CODE_MODE_OUTPUT,
+} from "./code-mode-json.js";
+import type { CodeModeNamespaceRuntime } from "./code-mode-namespaces.js";
 import { prepareCodeModeNodeCatalog } from "./code-mode-node-input.js";
+import { getPreparedCodeModeCatalog } from "./code-mode-prepared-catalog.js";
 import {
   CODE_MODE_WORKER_WATCHDOG_GRACE_MS,
   codeModeFailureCode,
@@ -39,10 +39,7 @@ import {
   type CodeModeWorkerResult,
   type PendingBridgeRequest,
 } from "./code-mode-runtime.js";
-import {
-  commitCodeModeSessionStore,
-  isCodeModeSessionStoreRequest,
-} from "./code-mode-session-store.js";
+import { commitCodeModeSessionStore } from "./code-mode-session-store.js";
 import {
   activeRuns,
   cancelPendingBridgeStates,
@@ -50,38 +47,25 @@ import {
   codeModeAbortedResult,
   createCodeModeRunOwner,
   createPendingBridgeStates,
-  pendingBridgeRequestsReplaySafe,
+  hasAvailableCodeModeRunSlot,
   pendingBridgeStatesForSettlement,
   removeExpiredRuns,
   reserveActiveRunSlot,
   resumingRunIds,
   takeSettledBridgeRequests,
   storeSuspendedRun,
-  telemetry,
-  waitForPendingBridgeSettlement,
   type PendingBridgeState,
   type CodeModeBridgeDispatchState,
   type CodeModeRunOwner,
 } from "./code-mode-state.js";
-import { recordCodeModeToolOutcome } from "./code-mode-tool-outcome.js";
 import { resolveCodeModeWaitRun } from "./code-mode-wait-errors.js";
+import { isErrorFromAgentRunStop } from "./run-termination.js";
 import type { AgentToolUpdateCallback } from "./runtime/index.js";
 import type { ToolResultBudget } from "./tool-result-limits.js";
 import { resolveCatalog } from "./tool-search-catalog.js";
 import { ToolSearchRuntime } from "./tool-search-runtime.js";
-import type { ToolSearchCatalogEntry, ToolSearchToolContext } from "./tool-search-types.js";
+import type { ToolSearchToolContext } from "./tool-search-types.js";
 import { ToolInputError } from "./tools/common.js";
-
-// Catalog registration/restriction publishes a new entries array. Keep only
-// metadata here; bridge execution still resolves the current catalog authority.
-const preparedCatalogs = new WeakMap<
-  ToolSearchCatalogEntry[],
-  {
-    namespaceRuntime: CodeModeNamespaceRuntime;
-    catalogProjection: CodeModeCatalogProjection;
-    workerCatalogs: ReturnType<typeof prepareCodeModeNodeCatalog>[];
-  }
->();
 
 export async function runCodeModeExec(params: {
   toolCallId: string;
@@ -90,11 +74,11 @@ export async function runCodeModeExec(params: {
   resultBudget?: ToolResultBudget;
   code: string;
   assistantTurnId?: string;
-  restartSafe: boolean;
   awaitResults?: boolean;
   signal?: AbortSignal;
   onUpdate?: AgentToolUpdateCallback;
   onRuntime?: (runtime: ToolSearchRuntime) => void;
+  onCatalogOnlyCompletion?: (count: number) => void;
 }) {
   removeExpiredRuns();
   const { config } = params;
@@ -110,22 +94,10 @@ export async function runCodeModeExec(params: {
     callIdScope: codeModeReplayId.replace(/^cm_replay_/, ""),
   });
   params.onRuntime?.(runtime);
-  const bridgeDispatch: CodeModeBridgeDispatchState = { started: false };
+  const bridgeDispatch: CodeModeBridgeDispatchState = { started: false, catalogCalls: 0 };
   const budget: CodeModeCallBudget = { deadlineMs: performance.now() + config.timeoutMs };
   const entries = resolveCatalog(params.ctx).entries;
-  let prepared = preparedCatalogs.get(entries);
-  if (!prepared) {
-    const namespaceRuntime = createCodeModeNamespaceRuntime(runtime.namespaceEntries());
-    prepared = {
-      namespaceRuntime,
-      catalogProjection: createCodeModeCatalogProjection(runtime.all({ includeMcp: false }), {
-        reservedNames: namespaceRuntime.descriptors.map((descriptor) => descriptor.globalName),
-        mcpIds: namespaceRuntime.mcpBindings.keys(),
-      }),
-      workerCatalogs: [],
-    };
-    preparedCatalogs.set(entries, prepared);
-  }
+  const prepared = getPreparedCodeModeCatalog(entries);
   const { namespaceRuntime, catalogProjection } = prepared;
   const swarmEnabled = isCodeModeSwarmAvailable(params.ctx, entries);
   const workerCatalog = (prepared.workerCatalogs[Number(swarmEnabled)] ??=
@@ -135,12 +107,8 @@ export async function runCodeModeExec(params: {
       apiFiles: createCodeModeApiFilesForRun(namespaceRuntime, swarmEnabled),
       swarmEnabled,
     }));
-  const owner = createCodeModeRunOwner(
-    params.ctx,
-    config,
-    params.awaitResults,
-    !params.restartSafe,
-  );
+  const owner = createCodeModeRunOwner(params.ctx, config, params.awaitResults, true);
+  owner.handoffRow.toolCallId = params.toolCallId;
   const { approvalWait } = owner;
   const signal = owner.bindCall(params.signal);
   const output = new CodeModeOutputState(config.maxOutputBytes, params.resultBudget);
@@ -149,9 +117,10 @@ export async function runCodeModeExec(params: {
   const context = {
     owner,
     output,
-    replaySafe: params.restartSafe,
     budget,
     parentToolCallId: params.toolCallId,
+    onCatalogOnlyCompletion: params.onCatalogOnlyCompletion,
+    toolCallId: params.toolCallId,
     codeModeReplayId,
     ctx: params.ctx,
     config,
@@ -164,7 +133,9 @@ export async function runCodeModeExec(params: {
     onUpdate: params.onUpdate,
   };
   const inlineHost = createInlineHost(context, pending, () => {
-    releaseReservation ??= reserveActiveRunSlot();
+    if (!owner.completionRequired) {
+      releaseReservation ??= reserveActiveRunSlot();
+    }
   });
   try {
     const remainingMs = budget.deadlineMs - performance.now();
@@ -175,7 +146,7 @@ export async function runCodeModeExec(params: {
       runCodeModeExecutor(
         {
           kind: "exec",
-          retainFinalValue: !params.restartSafe,
+          retainFinalValue: true,
           source: params.code,
           config: { ...config, timeoutMs: remainingMs },
           ...workerCatalog,
@@ -197,6 +168,10 @@ export async function runCodeModeExec(params: {
       result,
     });
   } catch (error) {
+    const handoff = takeToolTurnHandoffResult(context);
+    if (handoff) {
+      return handoff;
+    }
     const code = signal.aborted ? ("aborted" as const) : codeModeFailureCode(error);
     const failurePhase = code === "invalid_input" ? "input" : "host";
     inlineHost.onFailure?.(error, failurePhase);
@@ -206,8 +181,6 @@ export async function runCodeModeExec(params: {
         code,
         failurePhase,
         bridgeDispatchStarted: bridgeDispatch.started,
-        replaySafe: params.restartSafe,
-        telemetry: telemetry(runtime),
       },
       { error: signal.aborted ? "code mode execution aborted" : codeModeFailureMessage(error) },
       runtime.hasNetworkContent(),
@@ -222,11 +195,12 @@ export async function runCodeModeExec(params: {
 }
 
 type CodeModeSettlementContext = {
+  onCatalogOnlyCompletion?: (count: number) => void;
   owner: CodeModeRunOwner;
   result: CodeModeWorkerResult;
   output: CodeModeOutputState;
-  replaySafe: boolean;
   parentToolCallId: string;
+  toolCallId: string;
   codeModeReplayId: string;
   ctx: ToolSearchToolContext;
   config: CodeModeConfig;
@@ -242,6 +216,27 @@ type CodeModeSettlementContext = {
   onUpdate?: AgentToolUpdateCallback;
 };
 
+function takeToolTurnHandoffResult(
+  params: Pick<
+    CodeModeSettlementContext,
+    "output" | "runtime" | "signal" | "parentToolCallId" | "toolCallId" | "config"
+  >,
+) {
+  const handoff = readToolTurnHandoff(params.signal.reason);
+  if (
+    !handoff ||
+    (handoff.toolCallId !== params.parentToolCallId && handoff.toolCallId !== params.toolCallId)
+  ) {
+    return undefined;
+  }
+  handoff.toolCallId = params.toolCallId;
+  return params.output.takeResult(
+    { status: "completed" as const },
+    { value: captureCodeModeValue(handoff.receipt, params.config.maxOutputBytes) },
+    params.runtime.hasNetworkContent(),
+  );
+}
+
 function dispatchCodeModeRequests(
   params: Omit<CodeModeSettlementContext, "result">,
   pending: PendingBridgeState[],
@@ -252,28 +247,29 @@ function dispatchCodeModeRequests(
   }
   const pendingIds = new Set(pending.map((entry) => entry.id));
   const newPendingRequests = requests.filter((request) => !pendingIds.has(request.id));
-  // Watchdog grace permits checkpoint/cleanup, never admission of new effects.
   if (newPendingRequests.length > 0 && params.budget.deadlineMs <= performance.now()) {
     throw new Error("interrupted");
   }
   pending.push(
-    ...createPendingBridgeStates(newPendingRequests, {
-      inbox: params.owner.inbox,
-      results: params.owner.results,
-      sessionStore: params.owner.sessionStore,
-      runtime: params.runtime,
-      catalogProjection: params.catalogProjection,
-      namespaceRuntime: params.namespaceRuntime,
-      parentToolCallId: params.parentToolCallId,
-      codeModeRunId: params.codeModeReplayId,
-      remainingMs: params.budget.deadlineMs - performance.now(),
-      completionRequired: params.owner.completionRequired,
-      activeRunId: params.owner.runId,
-      ctx: params.ctx,
-      signal: params.signal,
-      onUpdate: params.onUpdate,
-      bridgeDispatch: params.bridgeDispatch,
-    }),
+    ...runWithToolTurnHandoffContext(params.owner.handoffRow, () =>
+      createPendingBridgeStates(newPendingRequests, {
+        inbox: params.owner.inbox,
+        results: params.owner.results,
+        sessionStore: params.owner.sessionStore,
+        runtime: params.runtime,
+        catalogProjection: params.catalogProjection,
+        namespaceRuntime: params.namespaceRuntime,
+        parentToolCallId: params.parentToolCallId,
+        codeModeRunId: params.codeModeReplayId,
+        remainingMs: params.budget.deadlineMs - performance.now(),
+        completionRequired: params.owner.completionRequired,
+        activeRunId: params.owner.runId,
+        ctx: params.ctx,
+        signal: params.signal,
+        onUpdate: params.onUpdate,
+        bridgeDispatch: params.bridgeDispatch,
+      }),
+    ),
   );
 }
 
@@ -281,7 +277,6 @@ function codeModeDiagnosticError(error: unknown): Error {
   if (error instanceof Error) {
     return error;
   }
-  // Worker notifications serialize Errors. Only native names may select a diagnostic category.
   const name = isRecord(error) ? error.name : undefined;
   const Constructor =
     [EvalError, RangeError, ReferenceError, SyntaxError, TypeError, URIError].find(
@@ -302,11 +297,11 @@ function createInlineHost(
       params.bridgeDispatch.workerId = workerId;
     },
     onFailure: (error, failurePhase, workerId = params.bridgeDispatch.workerId) => {
-      // The bridge already recorded the original cause before guest projection.
       if (failurePhase === "bridge") {
         return;
       }
       logCodeModeFailure(codeModeDiagnosticError(error), {
+        stoppedByOwner: failurePhase === "host" && isErrorFromAgentRunStop(error, params.signal),
         sessionId: params.ctx.sessionId,
         sessionKey: params.ctx.sessionKey,
         runId: params.ctx.runId,
@@ -322,23 +317,11 @@ function createInlineHost(
     onBoundary: async (boundary, context) => {
       params.output.append(boundary.output);
       cancelPendingBridgeStatesById(pending, boundary.canceledRequestIds);
-      if (
-        boundary.pendingRequests.some((request) => request.method === "yield") ||
-        (params.replaySafe &&
-          !pendingBridgeRequestsReplaySafe(
-            boundary.pendingRequests,
-            params.runtime,
-            params.catalogProjection,
-          ))
-      ) {
+      if (boundary.pendingRequests.some((request) => request.method === "yield")) {
         return { kind: "checkpoint" };
       }
-      // Own an existing run slot before any host effect, through internal parking.
       reserve();
       dispatchCodeModeRequests(params, pending, boundary.pendingRequests);
-      // A ready required reply needs no checkpoint. Give immediate bridge promise
-      // chains one turn to settle, charged to the original allowance. Actual waits
-      // still park to pause guest time and release compute; pressure always wins.
       const signal = AbortSignal.any([params.signal, context.signal, context.yieldSignal]);
       if (params.owner.completionRequired) {
         if (signal.aborted || params.budget.deadlineMs <= performance.now()) {
@@ -349,15 +332,14 @@ function createInlineHost(
           return { kind: "checkpoint" };
         }
       }
-      // Pressure parks the VM, never the cell-owned host operations.
       const ready = await waitForCodeModePending(
         pending,
         boundary.settlementMode,
         params.budget,
         params.approvalWait,
         signal,
+        params.owner.registerAwaiting,
       );
-      // The host timer owns exhaustion; do not open a second wait after checkpointing.
       if (!ready && !signal.aborted) {
         params.budget.deadlineMs = performance.now();
       }
@@ -386,13 +368,12 @@ async function resumeCodeModeExecution(
   delivery: ReturnType<typeof takeSettledBridgeRequests>,
   timeoutMs: number,
 ): Promise<CodeModeWorkerResult> {
-  // Delivery remains owned until the worker consumes it or the resume fails.
   try {
     return await params.owner.runExecution(() =>
       runCodeModeExecutor(
         {
           kind: "resume",
-          retainFinalValue: !params.replaySafe,
+          retainFinalValue: true,
           continuation,
           config: { ...params.config, timeoutMs },
           settledRequests: delivery.requests,
@@ -413,60 +394,40 @@ async function resumeCodeModeExecution(
 
 async function settleCodeModeResult(params: CodeModeSettlementContext) {
   let result = params.result;
-  let pending = params.pending ?? [];
+  const pending = params.pending ?? [];
   if (result.status === "waiting") {
     cancelPendingBridgeStatesById(pending, result.canceledRequestIds);
   }
   const output = params.output;
-  // One exec/wait call shares a single monotonic deadline across its initial
-  // worker run and this inline settle phase, so auto-draining bridge calls
-  // cannot stack a second full `timeoutMs` budget on top of the run that
-  // produced them. The deadline is also the only bound on sequential drain
-  // rounds; maxPendingToolCalls stays a per-batch concurrency cap enforced in
-  // the worker.
-  const abortedResult = () => codeModeAbortedResult(params);
+  const abortedResult = () => takeToolTurnHandoffResult(params) ?? codeModeAbortedResult(params);
   const parkSnapshot = (
     waiting: Extract<CodeModeWorkerResult, { status: "waiting" }>,
-    replaySafe: boolean,
+    remainingRequiredBudgetMs?: number,
   ) =>
-    storeSuspendedRun({
-      owner: params.owner,
-      replayId: params.codeModeReplayId,
-      pending,
-      replaySafe,
-      settlementMode: waiting.settlementMode,
-      continuation: waiting.continuation,
-      parentToolCallId: params.parentToolCallId,
-      ctx: params.ctx,
-      config: params.config,
-      runtime: params.runtime,
-      catalogProjection: params.catalogProjection,
-      namespaceRuntime: params.namespaceRuntime,
-      output,
-      bridgeDispatch: params.bridgeDispatch,
-    });
-  // Bridge tool calls (search/describe/call/namespace) run through the same
-  // policy-checked executor whether the model awaits them one at a time or in a
-  // batch, so resolve them inline within the exec deadline and resume the VM
-  // instead of forcing a `wait` round-trip per await. Only explicit
-  // yield_control hands control back to the model; a call that outlives the
-  // deadline still falls back to a suspended snapshot below.
+    storeSuspendedRun(
+      {
+        owner: params.owner,
+        replayId: params.codeModeReplayId,
+        pending,
+        settlementMode: waiting.settlementMode,
+        continuation: waiting.continuation,
+        parentToolCallId: params.parentToolCallId,
+        ctx: params.ctx,
+        config: params.config,
+        runtime: params.runtime,
+        catalogProjection: params.catalogProjection,
+        namespaceRuntime: params.namespaceRuntime,
+        output,
+        bridgeDispatch: params.bridgeDispatch,
+      },
+      remainingRequiredBudgetMs,
+    );
   while (
     result.status === "waiting" &&
     (result.pendingRequests.length > 0 ||
       (params.owner.completionRequired && pending.length > 0)) &&
     result.pendingRequests.every((request) => request.method !== "yield")
   ) {
-    if (
-      params.replaySafe &&
-      !pendingBridgeRequestsReplaySafe(
-        result.pendingRequests,
-        params.runtime,
-        params.catalogProjection,
-      )
-    ) {
-      break;
-    }
     const remainingMs = params.budget.deadlineMs - performance.now();
     if (remainingMs <= 0) {
       if (params.owner.completionRequired) {
@@ -480,7 +441,7 @@ async function settleCodeModeResult(params: CodeModeSettlementContext) {
     }
     let releaseReservation: (() => void) | undefined;
     try {
-      if (!params.reservedActiveRunSlot) {
+      if (!params.reservedActiveRunSlot && !params.owner.completionRequired) {
         releaseReservation = reserveActiveRunSlot();
       }
       dispatchCodeModeRequests(params, pending, result.pendingRequests);
@@ -490,17 +451,27 @@ async function settleCodeModeResult(params: CodeModeSettlementContext) {
         result.settlementMode,
       ).some((entry) => entry.method === "sleep" && !entry.settled);
       if (params.owner.completionRequired && !hasPendingGuestTimer) {
-        // Preserve the unused execution allowance across the off-VM wait. Never
-        // grant a fresh slice: guest work, admission, checkpoint and restore still
-        // spend the original budget. Run and tool deadlines keep their own clocks.
         const remainingBudgetMs = params.budget.deadlineMs - performance.now();
         if (remainingBudgetMs <= 0) {
           throw new Error("interrupted");
         }
-        await raceWithAbortSignal(
-          waitForPendingBridgeSettlement(pending, result.settlementMode, params.signal),
-          params.signal,
+        const yielded = await waitForRequiredCodeModePending(
+          pending,
+          result.settlementMode,
+          params,
+          () => {
+            if (!params.reservedActiveRunSlot && !releaseReservation) {
+              if (!hasAvailableCodeModeRunSlot()) {
+                return false;
+              }
+              releaseReservation = reserveActiveRunSlot();
+            }
+            return true;
+          },
         );
+        if (yielded) {
+          return parkSnapshot(result, remainingBudgetMs);
+        }
         params.budget.deadlineMs = performance.now() + remainingBudgetMs;
         ready = true;
       } else {
@@ -510,31 +481,24 @@ async function settleCodeModeResult(params: CodeModeSettlementContext) {
           params.budget,
           params.approvalWait,
           params.signal,
+          params.owner.registerAwaiting,
         );
       }
       const resumeBudgetMs = ready
         ? usableResumeBudgetMs(params.budget.deadlineMs, params.config)
         : undefined;
       if (!ready || resumeBudgetMs === undefined) {
-        // Abort drops the run instead of parking it: a suspended snapshot for a
-        // cancelled call could never be waited on and would pin one of the
-        // process-global active-run slots until TTL expiry.
         if (params.signal?.aborted) {
           cancelPendingBridgeStates(pending);
           return abortedResult();
         }
-        // Parked rather than resumed: without a usable budget the restore alone
-        // would burn the remaining deadline and fail a recoverable run.
         if (params.owner.completionRequired) {
           throw new Error("interrupted");
         }
-        return parkSnapshot(result, params.replaySafe);
+        return parkSnapshot(result);
       }
-      // Deliver the settled frontier only. Unresolved sibling promises remain
-      // attached to their original bridge ids across the restored snapshot.
       const delivery = takeSettledBridgeRequests(pending);
-      pending = pending.filter((entry) => !entry.settled);
-      // Resuming inherits the remaining guest budget; host watchdog grace adds no guest time.
+      pending.splice(0, pending.length, ...pending.filter((entry) => !entry.settled));
       result = await resumeCodeModeExecution(
         params,
         result.continuation,
@@ -563,41 +527,13 @@ async function settleCodeModeResult(params: CodeModeSettlementContext) {
         "Required Code Mode work cannot yield an unfinished program. Finish the program or cancel the run; do not replay completed actions.",
       );
     }
-    const pendingReplaySafe = pendingBridgeRequestsReplaySafe(
-      result.pendingRequests,
-      params.runtime,
-      params.catalogProjection,
-    );
-    if (params.replaySafe && !pendingReplaySafe) {
-      cancelPendingBridgeStates(pending);
-      return output.takeResult(
-        {
-          status: "failed" as const,
-          code: "invalid_input" as const,
-          failurePhase: params.bridgeDispatch.started ? ("bridge" as const) : ("input" as const),
-          bridgeDispatchStarted: params.bridgeDispatch.started,
-          replaySafe: true,
-          telemetry: telemetry(params.runtime),
-        },
-        {
-          error: result.pendingRequests.some(isCodeModeSessionStoreRequest)
-            ? "Code Mode store/load is unavailable in restart-safe cells; start a new interactive cell."
-            : result.pendingRequests.every((request) => request.method === "namespace")
-              ? "restart-safe code mode cannot call namespace tools."
-              : "restart-safe code mode cannot call tool surfaces that are not proven replay-safe; use audited read, grep, or find tools.",
-        },
-        params.runtime.hasNetworkContent(),
-      );
-    }
     let releaseReservation: (() => void) | undefined;
     try {
-      // Reserve before launching fresh work; transferred snapshots must
-      // obey the same process-wide active-run cap as initial suspensions.
       if (!params.reservedActiveRunSlot) {
         releaseReservation = reserveActiveRunSlot();
       }
       dispatchCodeModeRequests(params, pending, result.pendingRequests);
-      return parkSnapshot(result, params.replaySafe && pendingReplaySafe);
+      return parkSnapshot(result);
     } catch (error) {
       cancelPendingBridgeStates(pending);
       throw error;
@@ -605,9 +541,11 @@ async function settleCodeModeResult(params: CodeModeSettlementContext) {
       releaseReservation?.();
     }
   }
-  // Defensive cleanup covers aborts or terminal failures; successful runs have
-  // already drained every dispatched call before releasing their snapshot.
   cancelPendingBridgeStates(pending);
+  const handoff = takeToolTurnHandoffResult(params);
+  if (handoff) {
+    return handoff;
+  }
   const storeWarning =
     result.status === "completed"
       ? await commitCodeModeSessionStore(params.owner.sessionStore)
@@ -625,21 +563,17 @@ async function settleCodeModeResult(params: CodeModeSettlementContext) {
           bridgeDispatchStarted: params.bridgeDispatch.started,
         }
       : { status: result.status }),
-    replaySafe: params.replaySafe,
-    telemetry: telemetry(params.runtime),
     ...(storeWarning ? { warnings: [storeWarning] } : {}),
   };
   const networkContent = params.runtime.hasNetworkContent();
-  const delivered = output.takeResult(metadata, channels, networkContent, (source) =>
-    params.replaySafe
-      ? { reason: "Not retained in restart-safe mode. Return less data." }
-      : params.owner.results.retain(source, networkContent),
-  );
-  // Automatic retention changes the receipt, not the value the guest returned.
-  return recordCodeModeToolOutcome(delivered, {
-    ...delivered,
-    ...(result.status === "completed" ? { value: result.value } : {}),
+  const delivered = output.takeResult(metadata, channels, networkContent, (source) => {
+    params.bridgeDispatch.catalogCalls = undefined;
+    return params.owner.results.retain(source, networkContent);
   });
+  if (result.status === "completed" && !pending.length && params.bridgeDispatch.catalogCalls) {
+    params.onCatalogOnlyCompletion?.(params.bridgeDispatch.catalogCalls);
+  }
+  return delivered;
 }
 
 export async function runWait(params: {
@@ -652,11 +586,21 @@ export async function runWait(params: {
 }) {
   removeExpiredRuns();
   const state = resolveCodeModeWaitRun(params.runId, params.ctx);
+  state.owner.handoffRow.toolCallId = params.toolCallId;
   params.onRuntime?.(state.runtime);
+  const retainedHandoff = state.owner.takeHandoff(params.toolCallId);
+  if (retainedHandoff) {
+    await state.owner.close();
+    return state.output.takeResult(
+      { status: "completed" as const },
+      { value: captureCodeModeValue(retainedHandoff.receipt, state.config.maxOutputBytes) },
+      state.runtime.hasNetworkContent(),
+    );
+  }
   resumingRunIds.add(state.runId);
-  // One wait call shares a single monotonic deadline across draining the prior
-  // pending calls, the resume worker, and the inline settle phase.
-  const budget: CodeModeCallBudget = { deadlineMs: performance.now() + state.config.timeoutMs };
+  const budget: CodeModeCallBudget = {
+    deadlineMs: performance.now() + (state.remainingRequiredBudgetMs ?? state.config.timeoutMs),
+  };
   const { approvalWait } = state.owner;
   const signal = state.owner.bindCall(
     params.ctx.abortSignal && params.signal
@@ -666,9 +610,9 @@ export async function runWait(params: {
   const context = {
     owner: state.owner,
     output: state.output,
-    replaySafe: state.replaySafe,
     budget,
     parentToolCallId: state.parentToolCallId,
+    toolCallId: params.toolCallId,
     codeModeReplayId: state.replayId,
     ctx: state.ctx,
     config: state.config,
@@ -682,29 +626,48 @@ export async function runWait(params: {
   };
   let releaseActiveRunSlot: (() => void) | undefined;
   try {
-    // Active waits own their slot and call deadline; idle expiry applies only after parking.
     releaseActiveRunSlot = reserveActiveRunSlot(state.runId);
+    if (state.owner.completionRequired) {
+      return await settleCodeModeResult({
+        ...context,
+        pending: state.pending,
+        reservedActiveRunSlot: true,
+        result: {
+          status: "waiting",
+          continuation: state.continuation,
+          settlementMode: state.settlementMode,
+          pendingRequests: [],
+          canceledRequestIds: [],
+          output: EMPTY_CODE_MODE_OUTPUT,
+        },
+      });
+    }
     const ready = await waitForCodeModePending(
       state.pending,
       state.settlementMode,
       budget,
       approvalWait,
       signal,
+      state.owner.registerAwaiting,
     );
     const resumeBudgetMs = ready
       ? usableResumeBudgetMs(budget.deadlineMs, state.config)
       : undefined;
     if (!ready || resumeBudgetMs === undefined) {
       if (signal.aborted) {
-        return { ...codeModeAbortedResult(state), failurePhase: "bridge" as const };
+        return (
+          takeToolTurnHandoffResult(context) ?? {
+            ...codeModeAbortedResult(state),
+            failurePhase: "bridge" as const,
+          }
+        );
       }
       return storeSuspendedRun(state);
     }
 
-    const pending = state.pending.filter((entry) => !entry.settled);
     const delivery = takeSettledBridgeRequests(state.pending);
-    // The resumed guest inherits only the remaining shared execution budget;
-    // the extra host margin is watchdog grace only.
+    const pending = state.pending;
+    pending.splice(0, pending.length, ...pending.filter((entry) => !entry.settled));
     const result = await resumeCodeModeExecution(
       context,
       state.continuation,
@@ -720,10 +683,15 @@ export async function runWait(params: {
       reservedActiveRunSlot: true,
     });
   } catch (error) {
+    const handoff = takeToolTurnHandoffResult(context);
+    if (handoff) {
+      return handoff;
+    }
     const aborted = signal.aborted;
     const code = aborted ? ("aborted" as const) : codeModeFailureCode(error);
     const failurePhase = code === "invalid_input" ? "input" : "host";
     logCodeModeFailure(error, {
+      stoppedByOwner: isErrorFromAgentRunStop(error, signal),
       sessionId: state.ctx.sessionId,
       sessionKey: state.ctx.sessionKey,
       runId: state.ctx.runId,
@@ -741,8 +709,6 @@ export async function runWait(params: {
         code,
         failurePhase,
         bridgeDispatchStarted: state.bridgeDispatch.started,
-        replaySafe: state.replaySafe,
-        telemetry: telemetry(state.runtime),
       },
       { error: aborted ? "code mode execution aborted" : codeModeFailureMessage(error) },
       state.runtime.hasNetworkContent(),

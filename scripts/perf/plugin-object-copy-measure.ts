@@ -1,12 +1,3 @@
-/**
- * Channel object-copy owner benchmark (synthetic inputs, no network or Gateway).
- * Run unchanged on base/candidate, alternating order, five samples per mode:
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/plugin-object-copy-measure.ts timing 3000
- * Repeat with allocation; traced CPU is diagnostic, not a timing result.
- * One operation merges 64 physical message receipts or prepares 64 topic replies.
- * Compare output digests first. Acceptance: fewer copies and lower sampled
- * allocation, with untraced CPU non-adverse; this does not measure Gateway load.
- */
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import type { HeapProfiler } from "node:inspector";
@@ -14,6 +5,7 @@ import { Session } from "node:inspector/promises";
 import { loadavg } from "node:os";
 import { mergeSlackSendResults } from "../../extensions/slack/src/send-results.js";
 import { buildTelegramThreadReplyParams } from "../../extensions/telegram/src/reply-parameters.js";
+import { startCollectedHeapSampling } from "../lib/heap-sampling.ts";
 
 const mode = process.argv[2] ?? "timing";
 const iterations = Number(process.argv[3] ?? 3000);
@@ -56,12 +48,7 @@ for (const workload of workloads) {
   global.gc?.();
   const inspector = new Session();
   if (mode === "allocation") {
-    inspector.connect();
-    await inspector.post("HeapProfiler.startSampling", {
-      samplingInterval: 4096,
-      includeObjectsCollectedByMajorGC: true,
-      includeObjectsCollectedByMinorGC: true,
-    });
+    await startCollectedHeapSampling(inspector, 4096);
   }
   const hostLoad = loadavg();
   const start = process.threadCpuUsage();

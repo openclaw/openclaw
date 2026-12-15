@@ -1,19 +1,3 @@
-/**
- * Public sessions.delete on a synthetic 10,800-session fixture, 40 bundled plugins,
- * archived dashboards with live worktrees. No production target or models.
- * node --import ./scripts/tsx.mjs scripts/perf/session-delete-measure.ts --state-dir .local/delete-base --seed --samples 7 --worktree-files 60000
- * node --import ./scripts/tsx.mjs scripts/perf/session-delete-measure.ts --state-dir .local/delete-base --samples 7 --phases
- * Each target adds 300 tool calls over ten minutes, 32 KiB incompressible results,
- * and matching trajectory events (~10 MiB of each). --tool-calls and --tool-result-bytes
- * change that shape. --removed-worktrees models prior cleanup instead of live removal.
- * Repeat with fresh state and the other built revision; keep first cold request separate.
- * --phases instruments built owner functions and records worker fsyncs: diagnostic only.
- * Phase durations nest; do not sum them. This is a deletion workload, not the canonical
- * ten-minute Team stress campaign. Reply and registry cleanup completion are timed separately.
- * Add --crash-after-delete --samples 1 on fresh state to kill after the committed reply,
- * before snapshotting, then restart and prove lossless GC recovery. This mode is not timing data.
- * Transcript exports and dirty worktree snapshot bytes are verified exactly.
- */
 import assert from "node:assert/strict";
 import { spawn, execFileSync } from "node:child_process";
 import { createCipheriv, createHash } from "node:crypto";
@@ -335,8 +319,7 @@ Object.assign(process.env, {
 });
 const { loadTranscriptEvents, loadSessionEntry } =
   await import("../../src/config/sessions/session-accessor.ts");
-const { readSessionArchiveContentSync } =
-  await import("../../src/config/sessions/archive-compression.ts");
+const { readSessionArchiveText } = await import("../../test/helpers/session-archive.ts");
 const { closeOpenClawAgentDatabasesAsync } = await import("../../src/state/openclaw-agent-db.ts");
 const { loadSqliteTrajectoryRuntimeEventRowsSync } =
   await import("../../src/trajectory/runtime-store.sqlite.ts");
@@ -496,7 +479,7 @@ try {
     const archived: string[] = response.archived;
     assert(
       archived.length === 1 &&
-        createHash("sha256").update(readSessionArchiveContentSync(archived[0]!)).digest("hex") ===
+        createHash("sha256").update(readSessionArchiveText(archived[0]!)).digest("hex") ===
           target.sha256,
       "archive must preserve exact transcript bytes",
     );
@@ -531,7 +514,6 @@ try {
       const recoveryDeadline = Date.now() + 180000;
       while (receipt.state === "queued" || receipt.state === "running") {
         assert(Date.now() < recoveryDeadline, "restart cleanup did not settle");
-        // This mutation RPC permits 30 calls/minute, including receipt reads.
         await delay(2500);
         receipt = (await rpc("worktrees.gc", { jobId: job.jobId })) as WorktreesGcResult;
       }

@@ -1,5 +1,3 @@
-// Dispatches Vitest project shards for explicit targets, changed files, or the
-// full local suite.
 import type { SpawnOptions } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
@@ -9,6 +7,7 @@ import { loadPatternListFromEnv } from "../test/vitest/vitest.pattern-file.ts";
 import { formatMs } from "./lib/check-timing-summary.mts";
 import { isExclusiveCiTestConfig } from "./lib/local-check-runtime.mts";
 import { signalExitCode } from "./lib/managed-child-process.mts";
+import { findRepoRoot, resolveRepoRoot } from "./lib/repo-root.mjs";
 import {
   prepareE2eVitestRuntime,
   prepareVitestRuntime,
@@ -23,13 +22,14 @@ import {
   resolveLocalFullSuiteProfile,
   shouldContinueVitestFailures,
 } from "./lib/vitest-local-scheduling.mts";
+import { resolveVitestNodeArgs } from "./lib/vitest-node-args.mts";
 import {
   VITEST_INFRASTRUCTURE_EXIT_CODE,
   mergeVitestExitCodes,
   vitestInfrastructureExitCode,
 } from "./lib/vitest-outcome.mts";
 import { resolveCiVitestPlanConcurrency, runVitestPlans } from "./lib/vitest-plan-scheduling.mts";
-import { resolveVitestNodeArgs, resolveVitestProcessEnv } from "./lib/vitest-process-env.mts";
+import { resolveVitestProcessEnv } from "./lib/vitest-process-env.mts";
 import type { exitVitestBySignal } from "./lib/vitest-process.mts";
 import {
   createVitestReportOwner,
@@ -39,6 +39,9 @@ import {
 import {
   resolveVitestRuntimeCliSelections,
   shouldPrepareVitestCoreWorkers,
+  selectVitestWorkerPreset,
+  shouldUseRuntimeOnlyVitestWorkers,
+  shouldUseToolingOnlyVitestWorkers,
 } from "./lib/vitest-runtime-selection.mts";
 import {
   createShardTimingSample,
@@ -54,6 +57,7 @@ import {
   applyFullExtensionsHeapBudget,
   applyParallelVitestCachePaths,
   buildFullSuiteVitestRunPlans,
+  createVitestArgs,
   createVitestPreflightPnpmArgs,
   createVitestRunSpecs,
   findUnmatchedExplicitTestTargets,
@@ -106,9 +110,7 @@ function cleanupVitestRunSpec(spec: VitestRunSpec) {
   }
   try {
     fs.rmSync(spec.includeFilePath, { force: true });
-  } catch {
-    // Best-effort cleanup for temp include lists.
-  }
+  } catch {}
 }
 
 async function runPnpmSpecCommand(
@@ -174,7 +176,6 @@ async function runVitestSpec(
     const attempt = reports?.attempt(spec.reportIndex!, spec.pnpmArgs);
     try {
       const result = await runPnpmSpecCommand(spec, attempt?.args ?? spec.pnpmArgs, spec.workerRun);
-      // Report persistence must not erase an already settled child outcome.
       observe(result);
       attempt?.complete(result);
       return { ...result, groupJoined: preflightJoined && result.groupJoined };
@@ -200,7 +201,6 @@ function applyDefaultParallelVitestWorkerBudget(
     ...spec,
     env: {
       ...spec.env,
-      // Exclusive plans run alone, so they can spend the otherwise idle shard budget.
       OPENCLAW_VITEST_MAX_WORKERS: String(
         isExclusiveCiTestConfig(spec.config) ? concurrency : vitestMaxWorkers,
       ),
@@ -289,7 +289,6 @@ async function runVitestSpecs(
         throw error;
       }
       if (result.signal) {
-        // A forwarded termination signal must not admit replacement shards during shutdown.
         termination.signal ??= result.signal;
         stopScheduling = true;
       }
@@ -302,7 +301,6 @@ async function runVitestSpecs(
         const continueOrdinaryFailure =
           continueOnFailure &&
           result.exitedNormally &&
-          // Windows retains each namespace and never recycles scheduler cache slots.
           (result.groupJoined || process.platform === "win32") &&
           !result.noOutputTimedOut;
         if (
@@ -354,8 +352,6 @@ export async function runTestProjects(
     process.exitCode = 1;
     return;
   }
-  // Selection belongs to this invocation; specs and empty-run diagnostics must
-  // reuse it instead of rescanning Git and rebuilding the dependency plan.
   const changedTargetPlan =
     targetArgs.length === 0
       ? resolveChangedTestTargetPlanForArgs(args, process.cwd(), undefined, { env: baseEnv })
@@ -371,16 +367,7 @@ export async function runTestProjects(
           env: baseEnv,
           includeFilePath: null,
           includePatterns: null,
-          pnpmArgs: [
-            "exec",
-            "node",
-            ...resolveVitestNodeArgs(baseEnv),
-            resolveVitestCliEntry(),
-            ...(plan.watchMode ? [] : ["run"]),
-            "--config",
-            plan.config,
-            ...plan.forwardedArgs,
-          ],
+          pnpmArgs: createVitestArgs({ ...plan, env: baseEnv }),
           preflightPnpmArgs: createVitestPreflightPnpmArgs(plan.config),
           watchMode: plan.watchMode,
         }))
@@ -393,8 +380,6 @@ export async function runTestProjects(
     ? loadPatternListFromEnv("OPENCLAW_VITEST_INCLUDE_FILE", baseEnv)
     : null;
   for (const spec of rawRunSpecs) {
-    // An owned include file replaces the inherited filter. Otherwise retain its
-    // identity beside CLI chunk targets without changing execution or cleanup.
     if (!spec.includeFilePath && inheritedIncludePatterns !== null) {
       spec.timingIncludePatterns = inheritedIncludePatterns;
     }
@@ -415,6 +400,11 @@ export async function runTestProjects(
     return;
   }
 
+  const { prepareProtocolValidators } = await import("./prepare-protocol-validators.mjs");
+  prepareProtocolValidators(
+    "available",
+    findRepoRoot(process.cwd()) ?? resolveRepoRoot(import.meta.url),
+  );
   const { parseCLI } = await import("vitest/node");
   let exactTargetRun = false;
   const selectedTargets = changedTargetArgs ?? targetArgs;
@@ -423,8 +413,6 @@ export async function runTestProjects(
     !runSpecs.some((spec) => spec.watchMode) &&
     !hasNonRunVitestSubcommand(forwardedArgs)
   ) {
-    // Changed selection already resolved its targets. Broad/config selections
-    // keep their existing policy even when lowered to literal include files.
     const execution = parseVitestExecutionArgs(["run", ...forwardedArgs], parseCLI);
     const filters = changedTargetArgs ?? execution?.filter ?? [];
     if (
@@ -456,7 +444,6 @@ export async function runTestProjects(
   const homeMode = combineTestHomeSelections(
     runSpecs.map((spec) => resolveVitestHomeSelection(spec.pnpmArgs, { env: spec.env })),
   );
-  // Refuse a mixed real-home run before report setup or runtime preparation imports code.
   assertTestHomeSelection(baseEnv, homeMode);
   const reports = await createVitestReportOwner(
     runSpecs.map((spec) => ({
@@ -475,10 +462,8 @@ export async function runTestProjects(
   let workers: VitestWorkerRun | undefined;
   const onSignal = (signal: NodeJS.Signals) => {
     termination.signal ??= signal;
-    // Retain cancellation between managed build children and async source imports.
     preparationAbort.abort();
     if (preparingWorkers) {
-      // An upstream preparation request must also settle before this group exits.
       void workers?.dispose().catch(() => {});
     }
   };
@@ -490,7 +475,6 @@ export async function runTestProjects(
     const admitted = runSpecs.map((spec) => {
       const cliArgs = spec.pnpmArgs.slice(spec.pnpmArgs.indexOf(resolveVitestCliEntry()) + 1);
       const execution = parseVitestExecutionArgs(cliArgs, parseCLI);
-      // Metadata and invalid input must not install browser prerequisites either.
       if (!execution) {
         spec.preflightPnpmArgs = null;
       }
@@ -506,10 +490,18 @@ export async function runTestProjects(
         spec.env = { ...spec.env, ...preparedEnv };
       }
     }
+    const compiled = runnable.filter(
+      ({ spec, execution }) => !spec.watchMode && !execution?.options.watch,
+    );
     const code = await prepareVitestRuntime(
-      runnable.flatMap(({ spec, cliArgs }) => {
-        const selections = resolveVitestRuntimeCliSelections(spec.config, cliArgs, spec.env);
-        // These selections are invocation-owned; their include files are not written yet.
+      runnable.flatMap((entry) => {
+        const { spec, cliArgs } = entry;
+        const selections = resolveVitestRuntimeCliSelections(
+          spec.config,
+          cliArgs,
+          spec.env,
+          !compiled.includes(entry),
+        );
         for (const selection of selections) {
           selection.includePatterns = spec.includePatterns;
         }
@@ -527,11 +519,32 @@ export async function runTestProjects(
     if (termination.signal) {
       return;
     }
-    const compiled = runnable.filter(
-      ({ spec, execution }) => !spec.watchMode && !execution?.options.watch,
-    );
     if (compiled.length) {
-      workers = createVitestWorkerRun(baseEnv, getVitestWorkerDescriptor());
+      const supportsPreset = (selection: typeof shouldUseRuntimeOnlyVitestWorkers) =>
+        compiled.every(
+          ({ spec, cliArgs, execution }) =>
+            execution &&
+            execution.options.root === undefined &&
+            execution.options.dir === undefined &&
+            execution.options.project === undefined &&
+            execution.options.run !== false &&
+            selection(
+              spec.config,
+              cliArgs,
+              spec.env,
+              execution.options.testNamePattern,
+              spec.includePatterns ?? undefined,
+            ),
+        );
+      workers = createVitestWorkerRun(
+        baseEnv,
+        getVitestWorkerDescriptor(),
+        selectVitestWorkerPreset(
+          supportsPreset(shouldUseRuntimeOnlyVitestWorkers),
+          supportsPreset(shouldUseToolingOnlyVitestWorkers),
+          getVitestWorkerDescriptor()?.preset,
+        ),
+      );
       for (const { spec } of compiled) {
         spec.workerRun = workers;
       }
@@ -571,8 +584,6 @@ export async function runTestProjects(
       !runSpecs.some((spec) => spec.watchMode);
     const isParallelShardRun =
       isFullSuiteRun || isFullExtensionsProjectRun(runSpecs) || isExplicitParallelMultiConfigRun;
-    // Explicit selectors keep their ordering; CI drains ordinary failures.
-    // Automatic overlap requires joined groups and scheduler-owned cache leaves.
     const automatic =
       exactTargetRun &&
       runSpecs.length > 1 &&
@@ -669,8 +680,6 @@ export async function runTestProjects(
       if (reports) {
         const reportCode = await reports.finish(
           async (mergeArgs) => {
-            // Replay is source-only: selected configs load after all compiled
-            // borrowers close; report blobs own the exact executed selection.
             const outcome = await runPnpmSpecCommand(
               { ...runSpecs[0]!, env: baseEnv },
               [

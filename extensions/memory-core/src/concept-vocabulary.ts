@@ -143,6 +143,7 @@ const CONCEPT_STOP_WORDS = new Set([
   "einen",
   "einer",
   "für",
+  "ich",
   "im",
   "in",
   "mit",
@@ -322,7 +323,6 @@ export function normalizeConceptToken(rawToken: string): string | null {
     return null;
   }
   const script = classifyConceptTagScript(normalized);
-  // Recognize the glossary here so extraction and stored REM tags share the same short-token policy.
   if (
     normalized.length < minimumTokenLengthForScript(script) &&
     !PROTECTED_GLOSSARY.includes(normalized)
@@ -338,13 +338,8 @@ export function normalizeConceptToken(rawToken: string): string | null {
   return normalized;
 }
 
-// Only entries shorter than their script's minimum token length rely on the glossary bypass, and
-// only those need whole-word matching so they don't fire inside longer words ("kv" in "mkv"). Longer
-// entries keep substring containment (the shipped behavior, e.g. "backup" tagging inside "backups").
-// Precomputed so derive() does not reclassify on every call.
 const GLOSSARY_ENTRIES = PROTECTED_GLOSSARY.map((entry) => ({
   entry,
-  // Unicode boundaries must inspect code points, not half of an astral letter or number.
   wholeWord:
     entry.length < minimumTokenLengthForScript(classifyConceptTagScript(entry))
       ? new RegExp(`(?<![\\p{L}\\p{N}])${escapeRegExp(entry)}(?![\\p{L}\\p{N}])`, "u")
@@ -365,8 +360,6 @@ function collectSegmentTokens(source: string): string[] {
 }
 
 export function deriveConceptTags(params: { path: string; snippet: string }): string[] {
-  // Recall annotations are control metadata; deriving tags from them can turn
-  // project identities into promoted triggers instead of user-visible concepts.
   const visibleSnippet = params.snippet.replace(/<!--[\s\S]*?-->/gu, " ");
   const source = `${path.basename(params.path)} ${visibleSnippet}`;
 
