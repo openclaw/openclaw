@@ -375,6 +375,13 @@ describe("resolveClaudeNativeLoginFile", () => {
       () => fs.writeFileSync(path.join(managedSettingsDir, "managed-settings.json"), "{", "utf8"),
     ],
     [
+      "a managed policy helper, which can supply another credential at launch",
+      () =>
+        writeJson(path.join(managedSettingsDir, "managed-settings.json"), {
+          policyHelper: { path: "/usr/local/bin/claude-policy" },
+        }),
+    ],
+    [
       "a malformed user settings file",
       (configDir) => fs.writeFileSync(path.join(configDir, "settings.json"), "{", "utf8"),
     ],

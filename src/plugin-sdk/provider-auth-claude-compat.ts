@@ -451,6 +451,9 @@ function managedSettingsSelectNonNativeAuth(platform: NodeJS.Platform, strict = 
     const helper = settings.apiKeyHelper;
     return (
       (typeof helper === "string" && helper.trim() !== "") ||
+      // A policy helper computes managed settings, possibly a credential, when Claude Code starts.
+      // Its output is unknown without running it, which OpenClaw must not do.
+      (strict && settings.policyHelper != null) ||
       settingsEnvSelectsNonNativeAuth(settings)
     );
   });
