@@ -990,6 +990,7 @@ export function renderMatrixReport(fixtures) {
 function configureMatrix(p) {
   const lane = matrixLane(),
     m = matrixPaths(p);
+  fs.mkdirSync(path.dirname(p.config), { recursive: true, mode: 0o700 });
   const secrets = {
     password: crypto.randomBytes(24).toString("hex"),
     hookToken: crypto.randomBytes(24).toString("hex"),
