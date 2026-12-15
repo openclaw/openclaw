@@ -6,7 +6,7 @@ import { formatUiExternalText } from "../../lib/format-error.ts";
 import { isGatewayMethodAdvertised } from "../../lib/gateway-methods.ts";
 import type { GatewayPageBinding } from "../../lib/gateway-page-binding.ts";
 import { canonicalModelAuthProviderId } from "../../lib/model-auth.ts";
-import { activateAddedKey, startAddedChat } from "./add-provider-activation.ts";
+import { activateAddedKey } from "./add-provider-activation.ts";
 import type { createModelProviderMutationPresentation } from "./config-mutation-presentation.ts";
 import {
   modelProviderErrorMessage,
@@ -15,6 +15,7 @@ import {
   type ModelDefaultsSaveField,
   type ModelProviderRowMessage,
 } from "./config-mutation.ts";
+import { openModelProviderChat } from "./login-start-chat.ts";
 import type { ModelProvidersState } from "./page-state.ts";
 import { profileIdentity } from "./profiles-view.tsx";
 
@@ -24,6 +25,7 @@ export function createModelProviderConfigActions(deps: {
   state: ModelProvidersState;
   mutations: ReturnType<typeof createModelProviderMutationPresentation>;
   getAgentEpoch: () => number;
+  isFirstRun: () => boolean;
   canMutate: () => boolean;
   clearProbe: (provider: string) => () => boolean;
   setProbeResult: (provider: string, result: ModelsProbeResult) => void;
@@ -343,12 +345,25 @@ export function createModelProviderConfigActions(deps: {
     },
     onAddStartChat: async () => {
       const model = state.addStartChat;
-      if (!model || state.busy.add) {
+      const connection = gateway.capture();
+      if (!model || !connection || state.busy.add) {
         return;
       }
       setBusy("add", true);
       try {
-        const error = await startAddedChat(context, state.selectedAgentId, model);
+        const agentEpoch = getAgentEpoch();
+        const isCurrent = () => gateway.isCurrent(connection) && agentEpoch === getAgentEpoch();
+        const error = await openModelProviderChat({
+          context,
+          agentId: state.selectedAgentId,
+          model: `${model.provider}/${model.id}`,
+          ...(model.agentRuntime ? { agentRuntime: model.agentRuntime } : {}),
+          firstRun: deps.isFirstRun(),
+          isCurrent,
+        });
+        if (!isCurrent()) {
+          return;
+        }
         if (error) {
           setMessage("add", { kind: "error", text: error });
           return;

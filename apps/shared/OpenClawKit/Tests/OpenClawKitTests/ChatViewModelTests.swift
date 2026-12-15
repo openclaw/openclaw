@@ -9838,6 +9838,46 @@ struct ChatViewModelTests {
         }
     }
 
+    @Test @MainActor func `no connected model only when every model is missing its sign-in`() async throws {
+        let missing = modelChoice(
+            id: "claude-opus-4-6",
+            name: "Claude Opus 4.6",
+            available: false,
+            unavailableReason: "missing-auth")
+        let missingOther = modelChoice(
+            id: "gpt-5.4",
+            name: "GPT-5.4",
+            provider: "openai",
+            available: false,
+            unavailableReason: "missing-auth")
+        let ready = modelChoice(id: "gpt-5.4", name: "GPT-5.4", provider: "openai")
+        let failed = modelChoice(
+            id: "gpt-5.4",
+            name: "GPT-5.4",
+            provider: "openai",
+            available: false,
+            unavailableReason: "auth-failed")
+        for (catalog, expected) in [
+            ([missing, missingOther], true),
+            ([missing, ready], false),
+            ([missing, failed], false),
+        ] {
+            let (_, vm) = await makeViewModel(
+                historyResponses: [historyPayload()],
+                sessionsResponses: [sessionsResponse(sessionEntry(
+                    key: "main",
+                    updatedAt: 1,
+                    model: missing.modelID,
+                    modelProvider: missing.provider))],
+                modelResponses: [catalog],
+                modelAvailabilityIsSessionScoped: true)
+            try await loadAndWaitBootstrap(vm: vm)
+
+            #expect(vm.hasNoConnectedModel == expected)
+            #expect(vm.selectedModelUnavailableReason == .missingAuth)
+        }
+    }
+
     @Test @MainActor func `cooldown unknown and unscoped availability do not block send`() async throws {
         for (reason, sessionScoped) in [
             ("cooldown", true),
@@ -16021,6 +16061,41 @@ struct ChatHistoryCoalescingTests {
             #expect(model.messages.isEmpty)
             #expect(model.errorText == "Couldn’t load this chat.")
         }
+    }
+
+    @Test(arguments: [
+        (NSError(domain: "OpenClawGateway", code: 0, userInfo: [
+            NSLocalizedDescriptionKey: "chat.history timed out after 15000ms",
+        ]), ChatLoadFailure.Reason.timedOut),
+        (URLError(.timedOut) as NSError, .timedOut),
+        (NSError(domain: "OpenClawGateway", code: 0, userInfo: [
+            NSLocalizedDescriptionKey: "INVALID_REQUEST: session store returned 500",
+        ]), .unrecognized),
+    ])
+    @MainActor func `a failed history read keeps its reason for the empty chat`(
+        error: NSError,
+        reason: ChatLoadFailure.Reason) async
+    {
+        let transport = TestChatTransport(historyResponses: [], requestHistoryHook: { _ in throw error })
+        let model = OpenClawChatViewModel(sessionKey: "main", transport: transport)
+        defer { model.detachTransport() }
+
+        model.load()
+        await model.bootstrapTask?.value
+        #expect(model.errorText == "Couldn’t load this chat.")
+        #expect(model.chatLoadFailure?.errorText == model.errorText)
+        #expect(model.chatLoadFailure?.reason == reason)
+
+        // A lost socket keeps the connection's own wording and is not a failed read the card describes.
+        let lost = TestChatTransport(historyResponses: [], requestHistoryHook: { _ in
+            throw URLError(.networkConnectionLost)
+        })
+        let disconnected = OpenClawChatViewModel(sessionKey: "main", transport: lost)
+        defer { disconnected.detachTransport() }
+        disconnected.load()
+        await disconnected.bootstrapTask?.value
+        #expect(disconnected.errorText == "not connected")
+        #expect(disconnected.chatLoadFailure == nil)
     }
 
     @Test @MainActor func `bootstrap shares the history owner and reports read failures`() async {
