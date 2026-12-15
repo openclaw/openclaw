@@ -424,9 +424,15 @@ async function resolveReplyFromConfig(
       extractedFileImages = mediaResult?.extractedFileImages;
       enableLocalPathSelfServe = mediaResult?.enableLocalPathSelfServe;
     }
+    let selectPreparedLinks: ((edited: string) => string) | undefined;
     if (linkUnderstandingRequested && !utilityModelSelectionLocked) {
       await traceGetReplyPhase("reply.apply_link_understanding", () =>
         applyLinkUnderstandingIfNeeded({
+          onPreparedLinks: optsWithSkillFilter?.turnAdoptionLifecycle?.readQueuedEdit
+            ? (select) => {
+                selectPreparedLinks = select;
+              }
+            : undefined,
           ctx: finalized,
           cfg,
           signal: optsWithSkillFilter?.abortSignal,
@@ -954,6 +960,7 @@ async function resolveReplyFromConfig(
     const replyResult = await traceGetReplyPhase("reply.run_prepared_reply", () =>
       runPreparedReply({
         ...directiveResult.result,
+        ...(selectPreparedLinks ? { selectPreparedLinks } : {}),
         ...(unavailableMediaIndexes ? { unavailableMediaIndexes } : {}),
         ctx,
         sessionCtx,

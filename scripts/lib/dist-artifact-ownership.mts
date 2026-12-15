@@ -13,7 +13,11 @@ import {
   runManagedCommand,
   type RunManagedCommandOptions,
 } from "./managed-child-process.mts";
-export { withDistArtifactOwnership, resolveDistArtifactLockPath } from "./dist-artifact-lock.mts";
+export {
+  assertDistArtifactWorkJoined,
+  withDistArtifactOwnership,
+  resolveDistArtifactLockPath,
+} from "./dist-artifact-lock.mts";
 
 export function distArtifactEntryArgs(
   script: string,

@@ -242,15 +242,18 @@ export function createSessionRowSelection(
       }
     }
   };
-  function* peopleEntries(matches: (profileId: string) => boolean): Iterable<SessionEntryPair> {
+  function indexedPeople() {
     if (!peopleIndex) {
       peopleIndex = new Map();
       for (const [key, target] of winners) {
         updatePeopleIndex(key, undefined, target.row.entry);
       }
     }
+    return peopleIndex;
+  }
+  function* peopleEntries(matches: (profileId: string) => boolean): Iterable<SessionEntryPair> {
     const seen = new Set<string>();
-    for (const [profile, keys] of peopleIndex) {
+    for (const [profile, keys] of indexedPeople()) {
       if (matches(profile)) {
         for (const key of keys) {
           if (!seen.has(key)) {
@@ -561,9 +564,27 @@ export function createSessionRowSelection(
           ? undefined
           : {
               activityFacetRevision,
-              references(reference: string) {
+              *references(reference: string, visible: (pair: SessionEntryPair) => boolean) {
                 const prefix = sessionProfileReferencePrefix(reference);
-                return peopleEntries((id) => id === reference || prefix?.test(id) === true);
+                for (const [id, keys] of indexedPeople()) {
+                  if (id !== reference && !prefix?.test(id)) {
+                    continue;
+                  }
+                  for (const key of keys) {
+                    const pair = winners.get(key)!.pair;
+                    const entry = pair[1];
+                    if (
+                      (sessionCreatorProfileId(entry.createdActor) === id ||
+                        entry.participants?.some(
+                          ({ identity }) => identity.type === "profile" && identity.id === id,
+                        )) &&
+                      visible(pair)
+                    ) {
+                      yield pair;
+                      break;
+                    }
+                  }
+                }
               },
               entries(profileId: string) {
                 const identities = getContext().userProfileIdentityById;
