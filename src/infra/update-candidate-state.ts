@@ -16,6 +16,8 @@ import { resolveClientCredentialStorePath } from "./client-credential-paths.js";
 import type { ClientCredentialRehearsalBinding } from "./client-credential-restore-contract.js";
 import { resolveDatabaseFamilyEngines } from "./database-engine/registry.js";
 import { resolveStatePortRoots } from "./database-engine/state-port.js";
+import { ignoreMissingPath } from "./errno.js";
+import { sameFileMutationFingerprint, type FileMutationFingerprint } from "./file-descriptor.js";
 import { resolveUserPath } from "./home-dir.js";
 import { executeSqliteQuerySync, getNodeSqliteKysely } from "./kysely-sync.js";
 import { openNodeSqliteDatabase } from "./node-sqlite.js";
@@ -24,6 +26,7 @@ import { resolvePrivateSqliteSnapshotStagingRoot } from "./sqlite-private-direct
 import { tryInspectSqliteReadOnlyInProcess } from "./sqlite-readonly-inspection.js";
 import { retainSnapshotWork } from "./sqlite-readonly-location-cleanup.js";
 import { createSqliteSnapshotStagingDirectory } from "./sqlite-snapshot-staging.js";
+import { databaseFileIdentityKey } from "./sqlite-worker-identity.js";
 import {
   StateDatabaseDiscoverySchema,
   UPDATE_CANDIDATE_PLUGIN_PLAN_FILENAME,
@@ -537,6 +540,14 @@ export async function snapshotUpdateCandidateState(
       files.set(identity, discovery);
     }
   }
+  const published = new Map<
+    string,
+    {
+      source: FileMutationFingerprint;
+      target: FileMutationFingerprint;
+      version: Omit<UpdateStateSchemaVersion, "path">;
+    }
+  >();
   for (const [identity, discovery] of files) {
     if (!admittedDatabases.has(identity)) {
       throw new Error(
@@ -544,11 +555,26 @@ export async function snapshotUpdateCandidateState(
       );
     }
     const file = discovery.spellings[0];
-    if (!(await updateStateDatabaseExists(file))) {
+    const sourceStat = await fs.stat(file, { bigint: true }).catch(ignoreMissingPath);
+    if (!sourceStat) {
       inspected.set(identity, { userVersion: null });
       continue;
     }
     const target = targetPath(file);
+    // Directory discovery and registration can differ only in case. Reuse a
+    // published copy only if both files match, keeping every raw rollback key.
+    const existing = await fs.lstat(target, { bigint: true }).catch(ignoreMissingPath);
+    if (existing?.isFile()) {
+      const prior = published.get(databaseFileIdentityKey(existing));
+      if (
+        prior &&
+        sameFileMutationFingerprint(existing, prior.target) &&
+        sameFileMutationFingerprint(sourceStat, prior.source)
+      ) {
+        inspected.set(identity, prior.version);
+        continue;
+      }
+    }
     const sourceSharedFile = file === shared ? readClientCredentialFileIdentity(file) : null;
     let contentVersion: number | undefined;
     await fs.mkdir(path.dirname(target), { recursive: true, mode: 0o700 });
@@ -655,11 +681,27 @@ export async function snapshotUpdateCandidateState(
         }
       },
     });
-    progress.complete((await fs.stat(target)).size);
-    inspected.set(identity, {
+    const copied = await fs.lstat(target, { bigint: true });
+    progress.complete(Number(copied.size));
+    const version = {
       userVersion: snapshot.userVersion,
       ...(contentVersion === undefined ? {} : { contentVersion }),
-    });
+    };
+    inspected.set(identity, version);
+    if (
+      sourceStat.isFile() &&
+      sourceStat.ino !== 0n &&
+      sourceStat.nlink === 1n &&
+      copied.isFile() &&
+      copied.ino !== 0n &&
+      copied.nlink === 1n
+    ) {
+      published.set(databaseFileIdentityKey(copied), {
+        source: sourceStat,
+        target: copied,
+        version,
+      });
+    }
     if (sourceSharedFile) {
       copiedShared = {
         sourceSharedFile,

@@ -168,6 +168,74 @@ function readEvidence(file: string) {
   return database.prepare("SELECT value FROM evidence").get();
 }
 
+it.for(["alias", "distinct"] as const)(
+  "snapshots case-equivalent agent directories with %s files",
+  async (layout, { skip }) => {
+    const source = path.join(root, "source");
+    const target = path.join(root, "copy");
+    const relative = (id: string) => path.join("agents", id, "agent", "openclaw-agent.sqlite");
+    const original = path.join(source, relative("Demo"));
+    const configured = path.join(source, relative("demo"));
+    await createDatabase(original);
+    const folded = await fs.realpath(configured).catch((error: unknown) => {
+      if (!hasNodeErrorCode(error, "ENOENT")) {
+        throw error;
+      }
+    });
+    if (layout === "distinct") {
+      if (folded) {
+        skip("Requires a case-sensitive volume");
+      }
+      await createDatabase(
+        configured,
+        "PRAGMA user_version = 4; UPDATE evidence SET value = 'second';",
+      );
+    } else {
+      // Mirror sorts between Demo and demo, but needs its own published copy.
+      await link(path.join(source, "agents", "Demo"), path.join(source, "agents", "Mirror"));
+      if (!folded) {
+        for (const directory of [source, target]) {
+          const actual = path.join(directory, "agents", "Demo");
+          await fs.mkdir(actual, { recursive: true });
+          await link(actual, path.join(directory, "agents", "demo"));
+        }
+      }
+    }
+    const registry = openOpenClawStateDatabase({ env: { OPENCLAW_STATE_DIR: source } }).db;
+    registry
+      .prepare(
+        "INSERT INTO agent_databases (agent_id, path, schema_version, last_seen_at) VALUES (?, ?, 3, 0)",
+      )
+      .run("demo", configured);
+    await closeOpenClawStateDatabaseByPathAsync(path.join(source, "state", "openclaw.sqlite"));
+    const config = { agents: { entries: { demo: {} } } };
+    const versions = await runUpdateCandidateSnapshotWorker({
+      stateDir: source,
+      targetStateDir: target,
+      config,
+      candidateRoot: root,
+    });
+    expect(versions).toEqual(await readUpdateStateSchemaVersions({ stateDir: source, config }));
+    expect(versions).toEqual(
+      expect.arrayContaining([
+        { path: original, userVersion: 3 },
+        { path: configured, userVersion: layout === "alias" ? 3 : 4 },
+      ]),
+    );
+    using copied = openNodeSqliteDatabase(path.join(target, "state", "openclaw.sqlite"));
+    expect(
+      copied.prepare("SELECT path FROM agent_databases WHERE agent_id = 'demo'").get(),
+    ).toEqual({ path: relative("demo") });
+    if (layout === "alias") {
+      expect(readEvidence(path.join(target, relative("Mirror")))).toEqual({ value: "preserved" });
+    }
+    expect(readEvidence(path.join(target, relative("Demo")))).toEqual({ value: "preserved" });
+    expect(readEvidence(path.join(target, relative("demo")))).toEqual({
+      value: layout === "alias" ? "preserved" : "second",
+    });
+  },
+);
+
 it.each(["DELETE"])(
   "copies registered databases in %s mode without source process leases or source artifact changes",
   async (journalMode) => {
