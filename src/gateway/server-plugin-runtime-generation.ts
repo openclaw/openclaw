@@ -1,3 +1,4 @@
+import type { PluginHostCleanupFailure } from "../plugins/host-hook-cleanup.types.js";
 import { getPluginInstance } from "../plugins/plugin-instance-scope.js";
 import type { PluginRegistry } from "../plugins/registry-types.js";
 import type { PluginServicesHandle } from "../plugins/services.js";
@@ -8,7 +9,27 @@ export function createGatewayPluginRuntimeGeneration(params: {
   setServices: (services: PluginServicesHandle | null) => void;
 }) {
   let reloadStatus: GatewayPluginReloadStatus | undefined;
+  const failedBuilds = new Map<string, string>();
   return {
+    recordBuildFailures(failures: readonly PluginHostCleanupFailure[]): unknown[] {
+      const errors: unknown[] = [];
+      for (const { pluginId, failedBuildVersion, error } of failures) {
+        if (failedBuildVersion) {
+          failedBuilds.set(pluginId, failedBuildVersion);
+          errors.push(error);
+        }
+      }
+      return errors;
+    },
+    assertBuildsRetired(pluginIds: ReadonlySet<string>) {
+      for (const [id, version] of failedBuilds) {
+        if (pluginIds.has(id)) {
+          throw new Error(
+            `Plugin ${id} ${version} did not finish retiring. Restart the Gateway before reloading this plugin.`,
+          );
+        }
+      }
+    },
     getReloadStatus: () => reloadStatus,
     currentServices: params.getServices,
     setServices: params.setServices,
@@ -54,12 +75,16 @@ export function createGatewayPluginRuntimeGeneration(params: {
           failedIds.add(id);
         }
       }
+      for (const id of failedBuilds.keys()) {
+        failedIds.add(id);
+      }
       reloadStatus = failedIds.size
         ? {
             phase: "failed",
             pluginIds: [...failedIds].toSorted(),
-            reason:
-              "Plugin activation or recovery failed. Retry openclaw plugins reload <id> after admitted work settles, or restart the Gateway. Inspect the Gateway log for the failure.",
+            reason: failedBuilds.size
+              ? "A plugin build did not finish retiring. Restart the Gateway to clear the failed retirement."
+              : "Plugin activation or recovery failed. Retry openclaw plugins reload <id> after admitted work settles, or restart the Gateway. Inspect the Gateway log for the failure.",
           }
         : undefined;
       if (outcome === "failed" && reloadStatus?.reason) {

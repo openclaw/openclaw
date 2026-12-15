@@ -75,6 +75,7 @@ import {
 } from "./server-plugin-reload.memory.test-support.js";
 import {
   createRecoveryChannelManager,
+  observeRetainedWork,
   waitForChannelAbort,
   createPluginReloadRecoveryFixture,
   verifyChannelReplacementContracts,
@@ -223,6 +224,8 @@ it.each([
   "disable",
   "other plugin",
   "other package",
+  "unnamed package",
+  "blank package",
   "disable failure",
 ] as const)(
   "settles a shared plugin singleton only on committed build retirement: %s",
@@ -250,6 +253,9 @@ it.each([
         record.origin = "global";
         record.packageName =
           scenario === "other package" && registrations > 0 ? "other" : `@fixture/${pluginId}`;
+        if (scenario === "unnamed package" || scenario === "blank package") {
+          record.packageName = scenario === "blank package" ? "  " : undefined;
+        }
         record.packageVersion =
           ++registrations === 1 || scenario === "same build" ? "1.0.0" : "2.0.0";
         if (registrations !== 1 || scenario !== "upgrade") {
@@ -257,15 +263,30 @@ it.each([
         }
       },
       beforePublish: async () => {
-        expect(retireBuild).not.toHaveBeenCalled();
+        if (registrations === 2) {
+          expect(retireBuild).not.toHaveBeenCalled();
+        }
         if (scenario === "refused publication") {
           throw new Error("publication refused");
         }
       },
     });
+    const held = scenario === "disable failure" ? fixture.instance().retainConsumer() : undefined;
+    const drain = held && observeRetainedWork(fixture.instance());
     const reload = fixture.reload(
       disable ? { plugins: { entries: { [pluginId]: { enabled: false } } } } : undefined,
     );
+    if (held && drain) {
+      const operation = observeSettlement(reload);
+      try {
+        await Promise.race([drain.entered, operation.result]);
+        expect(operation.state.settled).toBe(false);
+        expect(retireBuild).not.toHaveBeenCalled();
+      } finally {
+        held.release();
+        drain.restore();
+      }
+    }
     if (scenario === "refused publication") {
       await expect(reload).rejects.toMatchObject({ details: { committed: false } });
     } else if (fails) {
@@ -274,13 +295,25 @@ it.each([
         message: expect.stringContaining("Restart the Gateway"),
       });
       expect(fixture.firstStart).toHaveBeenCalledOnce();
+      if (scenario === "still live") {
+        await expect(fixture.reload()).rejects.toMatchObject({
+          details: { committed: false },
+          message: expect.stringContaining("1.0.0"),
+        });
+        expect(fixture.owner.getReloadStatus()).toMatchObject({
+          phase: "failed",
+          pluginIds: [pluginId],
+        });
+      }
     } else {
       await expect(reload).resolves.toMatchObject({ runtime: { pluginIds: [pluginId] } });
     }
     const retained =
       scenario === "same build" ||
       scenario === "refused publication" ||
-      scenario === "other package";
+      scenario === "other package" ||
+      scenario === "unnamed package" ||
+      scenario === "blank package";
     expect(retireBuild).toHaveBeenCalledTimes(retained ? 0 : 1);
     expect(pool.closed).toBe(!retained && !fails);
     expectSiblingRetained(fixture);

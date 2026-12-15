@@ -166,6 +166,7 @@ export async function retirePluginBuilds(params: {
       );
       if (
         !next?.packageVersion ||
+        !previous.packageName?.trim() ||
         next.packageName !== previous.packageName ||
         next.packageVersion === packageVersion
       ) {
@@ -184,7 +185,7 @@ export async function retirePluginBuilds(params: {
         `Could not retire plugin ${pluginId} ${packageVersion}. Restart the Gateway before using this plugin. ${formatErrorMessage(cause)}`,
         { cause },
       );
-      failures.push({ pluginId, hookId, error, blocksActivation: true });
+      failures.push({ pluginId, hookId, error, failedBuildVersion: packageVersion });
     }
   }
   return { cleanupCount, failures };

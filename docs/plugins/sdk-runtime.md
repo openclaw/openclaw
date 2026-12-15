@@ -669,12 +669,17 @@ For a process-local resource shared across instances of one package version,
 register `retireBuild({ packageVersion })` with `api.lifecycle.registerRuntimeLifecycle`.
 After a serialized replacement commits, the new registration receives the old
 package version. Close only that version's resources and wait for shutdown.
-The package name must match and both versions must be known. Same-version
+Both builds must have the same nonempty package name and known versions. Same-version
 reloads and failed publication leave the resource open. On disable, the outgoing
 registration handles its own version after admitted work settles. A failure or
 timeout reports that cleanup failed without rolling back the published version.
+After a failed retirement, restart the Gateway before reloading that plugin.
 Do not combine this callback with `generationOverlap`. Keep normal shutdown
 cleanup separate.
+
+This requires a Gateway that supports `retireBuild`. Older hosts ignore the
+callback. A downgrade to a build without this callback cannot release the
+previous build's resources through this path. Restart the Gateway in either case.
 
 Diagnostic subscriptions made while a managed plugin is loading, registering,
 or running belong to that instance. OpenClaw automatically unsubscribes them
