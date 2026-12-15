@@ -509,7 +509,7 @@ describe("Codex marketplace-qualified plugin inventory", () => {
     expect(skipped.records).toEqual([]);
     expect(skipped.diagnostics).toEqual([
       expect.objectContaining({
-        code: "plugin_missing",
+        code: "plugin_search_failed",
         message: expect.stringContaining("calendar"),
       }),
     ]);

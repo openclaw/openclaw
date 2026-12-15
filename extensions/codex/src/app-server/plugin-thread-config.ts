@@ -265,6 +265,7 @@ export async function buildCodexPluginThreadConfig(
             (diagnostic) =>
               diagnostic.plugin?.configKey === pluginPolicy.configKey &&
               (diagnostic.code === "plugin_disabled" ||
+                diagnostic.code === "plugin_search_failed" ||
                 diagnostic.code === "plugin_missing" ||
                 diagnostic.code === "marketplace_missing"),
           );

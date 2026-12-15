@@ -1279,41 +1279,43 @@ describe("Codex plugin thread config", () => {
     {
       name: "an enterprise plugin unavailable before installation",
       marketplaceName: "company-tools",
-      listedPlugins: [
-        pluginSummary("security-review", {
-          installed: false,
-          enabled: false,
-          availability: "DISABLED_BY_ADMIN",
-        }),
-      ],
     },
     {
       name: "a curated plugin unavailable before installation",
       marketplaceName: CODEX_PLUGINS_MARKETPLACE_NAME,
-      listedPlugins: [
-        pluginSummary("security-review", {
-          installed: false,
-          enabled: false,
-          availability: "DISABLED_BY_ADMIN",
-        }),
-      ],
     },
-  ])("fails closed when $name", async ({ listedPlugins, marketplaceName }) => {
-    const request = vi.fn(async (method: string) => {
+    {
+      name: "a search fails after returning an unavailable plugin",
+      marketplaceName: CODEX_PLUGINS_MARKETPLACE_NAME,
+      failNextPage: true,
+    },
+  ])("fails closed when $name", async ({ marketplaceName, failNextPage }) => {
+    const request = vi.fn(async (method: string, params?: unknown) => {
       if (method === "app/installed" || method === "app/read") {
         return codexAppInventoryResponse(method, [
           appInfo("admin-denied-app", true),
           appInfo("unrelated-slack-app", true),
         ]);
       }
+      const marketplace = { name: marketplaceName, path: "/company/marketplace.json" };
       if (method === "plugin/installed") {
-        return pluginInstalled([], { name: marketplaceName, path: "/company/marketplace.json" });
+        return pluginInstalled([], marketplace);
       }
       if (method === "plugin/search") {
-        return pluginSearch(listedPlugins, {
-          name: marketplaceName,
-          path: "/company/marketplace.json",
-        });
+        if ((params as v2.PluginSearchParams).cursor) {
+          throw new Error("Search page unavailable");
+        }
+        return pluginSearch(
+          [
+            pluginSummary("security-review", {
+              installed: false,
+              enabled: false,
+              availability: "DISABLED_BY_ADMIN",
+            }),
+          ],
+          marketplace,
+          failNextPage ? "next" : null,
+        );
       }
       if (method === "config/read") {
         return { config: {}, layers: [] };

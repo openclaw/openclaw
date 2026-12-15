@@ -48,6 +48,7 @@ export type CodexPluginMarketplaceRef = {
 type CodexPluginInventoryDiagnosticCode =
   | "marketplace_missing"
   | "plugin_missing"
+  | "plugin_search_failed"
   | "plugin_disabled"
   | "plugin_detail_unavailable"
   | "app_inventory_missing"
@@ -144,7 +145,7 @@ export async function readCodexPluginInventory(
       params.startupSearches?.set(pluginPolicy, search);
       if (search.failure) {
         diagnostics.push({
-          code: "plugin_missing",
+          code: "plugin_search_failed",
           plugin: pluginPolicy,
           message: `Codex plugin search for ${pluginName} in ${marketplaceName} was ${search.failure}. OpenClaw skipped this plugin.`,
         });
@@ -319,21 +320,29 @@ export async function listCodexPluginMetadata(
   });
 }
 
+export async function requestInstalledCodexPlugins(
+  request: CodexPluginRuntimeRequest,
+  params: v2.PluginInstalledParams,
+): Promise<v2.PluginInstalledResponse> {
+  // SAFETY: Codex pairs each plugin/installed request ID with the corresponding inventory response.
+  return (await request("plugin/installed", params)) as v2.PluginInstalledResponse;
+}
+
 async function readInstalledCodexPluginMetadata(
   params: ReadCodexPluginInventoryParams,
 ): Promise<v2.PluginInstalledResponse> {
   const requestParams = (
     params.configCwd ? { cwds: [params.configCwd] } : {}
   ) satisfies v2.PluginInstalledParams;
+  const request = () => requestInstalledCodexPlugins(params.request, requestParams);
   if (!params.metadataCache || !params.appCacheKey) {
-    return (await params.request("plugin/installed", requestParams)) as v2.PluginInstalledResponse;
+    return request();
   }
   return await params.metadataCache.load({
     appCacheKey: params.appCacheKey,
     queryKind: "installed",
     requestParams,
-    request: async (method, installedParams) =>
-      (await params.request(method, installedParams)) as v2.PluginInstalledResponse,
+    request,
     cacheable: (response) =>
       params.policy.pluginPolicies.every((pluginPolicy) => {
         if (!pluginPolicy.enabled && !params.policy.allowAllPlugins) {
@@ -404,10 +413,12 @@ async function searchCodexPluginMetadata(
     for (let page = 0; page < PLUGIN_SEARCH_MAX_PAGES; page++) {
       let response: v2.PluginSearchResponse;
       try {
-        response = (await params.request("plugin/search", {
+        const result = await params.request("plugin/search", {
           ...requestParams,
           ...(cursor ? { cursor } : {}),
-        })) as v2.PluginSearchResponse;
+        });
+        // SAFETY: The search RPC returns a page. Check its rows, identity fields and cursor before use.
+        response = result as v2.PluginSearchResponse;
       } catch {
         return { hasMarketplace, failure: "unavailable" };
       }

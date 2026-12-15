@@ -11,6 +11,7 @@ import {
   isOpenAiCuratedMarketplaceName,
   listCodexPluginMetadata,
   pluginReadParams,
+  requestInstalledCodexPlugins,
   type CodexPluginInventory,
   type CodexPluginRuntimeRequest,
 } from "./plugin-inventory.js";
@@ -86,10 +87,10 @@ export async function ensureCodexPluginActivation(
       : undefined;
   if (!resolved) {
     const listed = inventoryPlugin
-      ? ((await params.request(
-          "plugin/installed",
+      ? await requestInstalledCodexPlugins(
+          params.request,
           params.configCwd ? { cwds: [params.configCwd] } : {},
-        )) as v2.PluginInstalledResponse)
+        )
       : await listCodexPluginMetadata(params);
     resolved = findCodexMarketplacePluginSummary(
       listed,
