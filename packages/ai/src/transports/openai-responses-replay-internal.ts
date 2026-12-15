@@ -20,6 +20,7 @@ import {
 } from "./openai-responses-item-recovery.js";
 import {
   readOpenAIRequestServiceTier,
+  normalizeOpenAIWireServiceTier,
   type OpenAIWireServiceTier,
 } from "./openai-responses-payload-policy.js";
 import type { createResponsesPromptEgressObserver } from "./openai-responses-prompt-observer-internal.js";
@@ -345,7 +346,9 @@ export async function createResponsesStreamWithRecovery(params: {
     }
   }
 
-  const encodeBody = params.encodeBody ?? prepareModelRequestBody(undefined);
+  const encodeBody =
+    params.encodeBody ??
+    prepareModelRequestBody(undefined, undefined, readOpenAIRequestServiceTier);
   let tierCeiling: "priority" | "default" | undefined;
   const limitTier = (request: OpenAIResponsesRequestParams) =>
     tierCeiling &&
@@ -394,8 +397,12 @@ export async function createResponsesStreamWithRecovery(params: {
         egress: "responses-sdk",
         payloadVariant: attempt.kind,
       });
-      const bodyOptions = await encodeBody(attempt.request);
-      const requestServiceTier = readOpenAIRequestServiceTier(bodyOptions.body);
+      const encoded = await encodeBody(attempt.request);
+      const { serializedValue, ...bodyOptions } = encoded;
+      const requestServiceTier =
+        "serializedValue" in encoded
+          ? normalizeOpenAIWireServiceTier(serializedValue)
+          : readOpenAIRequestServiceTier(bodyOptions.body);
       let responseAccepted = false;
       try {
         const { data, response } = await params.client.responses

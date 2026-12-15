@@ -12,6 +12,7 @@ import {
   readSerializedModelRequestProperty,
 } from "../../../packages/ai/src/transports/model-request-body.js";
 import { createOpenAICompletionsTransportStreamFn } from "../../../packages/ai/src/transports/openai-completions-transport.js";
+import { readOpenAIRequestServiceTier } from "../../../packages/ai/src/transports/openai-responses-payload-policy.js";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import {
   onInternalDiagnosticEvent,
@@ -93,6 +94,33 @@ it.each([0, 2])("rejects an encoder that applies its finalizer %i times", async 
   expect(finalize).toHaveBeenCalledTimes(count === 0 ? 0 : 1);
   expect(onBytes).not.toHaveBeenCalled();
 });
+
+it.each([false, true])(
+  "selects serialized metadata without decoding standard request bytes (custom=%s)",
+  async (custom) => {
+    const options = {};
+    if (custom) {
+      modelRequestBodyState(options).encode = async (payload) => serializeModelRequestBody(payload);
+    }
+    const decode = vi.spyOn(TextDecoder.prototype, "decode");
+    const encoded = await prepareModelRequestBody(
+      options,
+      undefined,
+      readOpenAIRequestServiceTier,
+    )({
+      input: "synthetic prompt",
+      service_tier: "fast",
+      stream: true,
+    });
+    expect(encoded.serializedValue).toBe("fast");
+    expect(decode).toHaveBeenCalledTimes(custom ? 1 : 0);
+    expect(JSON.parse(Buffer.from(encoded.body).toString("utf8"))).toEqual({
+      input: "synthetic prompt",
+      service_tier: "fast",
+      stream: true,
+    });
+  },
+);
 
 it.each([undefined, Object.freeze({ failure: "synthetic-finalizer" })])(
   "rejects an encoder swallowing finalizer failure %s",

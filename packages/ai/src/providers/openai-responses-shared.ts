@@ -19,7 +19,10 @@ import {
 } from "../transports/openai-responses-contracts.js";
 import { ResponsesStreamFailure } from "../transports/openai-responses-debug.js";
 import type { OpenAIResponsesReplayMode } from "../transports/openai-responses-item-recovery.js";
-import type { OpenAIWireServiceTier } from "../transports/openai-responses-payload-policy.js";
+import {
+  readOpenAIRequestServiceTier,
+  type OpenAIWireServiceTier,
+} from "../transports/openai-responses-payload-policy.js";
 import {
   createResponsesStreamWithRecovery,
   createResponsesItemConflictRecovery,
@@ -250,7 +253,7 @@ export async function runResponsesStreamLifecycle<TApi extends Api>(params: {
     itemRecovery = createResponsesItemConflictRecovery(output, model, options);
     const recovery = itemRecovery;
     const client = await params.createClient(model);
-    const encodeBody = prepareModelRequestBody(options);
+    const encodeBody = prepareModelRequestBody(options, undefined, readOpenAIRequestServiceTier);
     const buildRequest = async (replayMode?: OpenAIResponsesReplayMode) => {
       let request = params.buildParams(model, replayMode);
       const nextRequest = await awaitProviderLifecycleCallback(

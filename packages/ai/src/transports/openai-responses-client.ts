@@ -47,6 +47,7 @@ import {
 } from "./openai-responses-params-internal.js";
 import {
   readCompatPayloadBoolean,
+  readOpenAIRequestServiceTier,
   resolveOpenAIResponsesPayloadPolicy,
   type OpenAIWireServiceTier,
 } from "./openai-responses-payload-policy.js";
@@ -147,7 +148,11 @@ function createResponsesTransportExecutor(config: {
           model,
           persistent ? "sse" : responsesOptions?.transport,
         );
-        const encodeBody = prepareModelRequestBody(websocketMode ? undefined : options);
+        const encodeBody = prepareModelRequestBody(
+          websocketMode ? undefined : options,
+          undefined,
+          readOpenAIRequestServiceTier,
+        );
         const turnState = resolveProviderTransportTurnState(model, {
           sessionId: options?.sessionId,
           turnId: randomUUID(),
@@ -401,7 +406,11 @@ function createResponsesTransportExecutor(config: {
             missingDeadline &&
             options &&
             modelRequestBodyState(options).hasFinalPolicy
-              ? prepareModelRequestBody(options, preserveCompactedTransition(request, "wire"))
+              ? prepareModelRequestBody(
+                  options,
+                  preserveCompactedTransition(request, "wire"),
+                  readOpenAIRequestServiceTier,
+                )
               : undefined;
           const { stream: responseStream } = await createResponsesStreamWithRecovery({
             client,

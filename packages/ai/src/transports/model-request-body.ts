@@ -207,6 +207,7 @@ export function prepareFinalModelRequestJson(
 export function prepareModelRequestBody(
   options: object | undefined,
   finalizePayload?: FinalizeModelRequestPayload,
+  selectSerializedValue?: (body: string | Uint8Array) => unknown,
 ) {
   const state = options ? modelRequestBodyState(options) : {};
   state.enabled = true;
@@ -230,22 +231,34 @@ export function prepareModelRequestBody(
         }
       : undefined;
     let encoded: EncodedModelRequestBody;
+    let serializedValue: unknown;
     try {
-      encoded = state.encode
-        ? await state.encode(payload, finalize)
-        : serializeModelRequestBody(finalize ? finalize(payload) : payload);
+      let serializedBody: string | Uint8Array;
+      if (state.encode) {
+        encoded = await state.encode(payload, finalize);
+        serializedBody = encoded.body;
+      } else {
+        const serialized = serializeModelRequestBody(finalize ? finalize(payload) : payload);
+        encoded = serialized;
+        serializedBody = serialized.json?.json ?? "";
+      }
       if (failed) {
         throw failure;
       }
       if (finalize && calls !== 1) {
         throw new Error("Model request encoder did not apply its finalizer");
       }
+      serializedValue = selectSerializedValue?.(serializedBody);
     } finally {
       active = false;
     }
     const body = encoded.body;
     state.onBytes?.(body.byteLength);
     markEncodedModelRequestBody(body, encoded.stream);
-    return { body, headers: { "content-type": "application/json" } };
+    return {
+      body,
+      headers: { "content-type": "application/json" },
+      ...(selectSerializedValue ? { serializedValue } : {}),
+    };
   };
 }
