@@ -1094,7 +1094,8 @@ nor the retired path. If verification fails, the cleanup receipt identifies the
 preserved directory and what to inspect before retrying, such as the repository
 origin or Git worktree registrations. Cleanup preserves the directory while a restore is pending
 or the repository is unavailable. Automatic sweeps also respect a stored cleanup
-hold. After repairing the original checkout path, `--retry-deferred` rechecks
+hold. If a retired sibling remains, the receipt includes both paths and the saved
+reason. After repairing the original checkout path, `--retry-deferred` rechecks
 the retirement and lets snapshot expiry verify the repair. If the record already
 expired, GC reports the preserved path in `retiredCheckoutPaths` for inspection,
 even on an explicit retry. Ordinary snapshot expiry waits while the matching

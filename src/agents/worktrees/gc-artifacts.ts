@@ -297,16 +297,21 @@ export async function collectRetiredWorktreeArtifacts({
               }
               const leftover = siblings.get(record.id);
               if (leftover) {
-                if (reportedPaths.has(leftover)) {
-                  continue;
+                const alreadyReported = reportedPaths.has(leftover);
+                if (!alreadyReported) {
+                  progress.result.retiredCheckoutPaths.push(leftover);
                 }
-                progress.result.retiredCheckoutPaths.push(leftover);
-                progress.record(
-                  "snapshots",
-                  "deferred",
-                  "Retired checkout still present; retrying expiry after cleanup",
-                  record.id,
-                );
+                if (record.gcProtection) {
+                  progress.result.retiredCheckoutPaths.push(record.path);
+                  progress.record("snapshots", "deferred", record.gcProtection, record.id);
+                } else if (!alreadyReported) {
+                  progress.record(
+                    "snapshots",
+                    "deferred",
+                    "Retired checkout still present; retrying expiry after cleanup",
+                    record.id,
+                  );
+                }
                 continue;
               }
             }

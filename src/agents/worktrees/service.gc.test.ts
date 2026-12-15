@@ -1547,11 +1547,20 @@ describe("ManagedWorktreeService garbage collection", () => {
         );
         await fs.mkdir(retired);
         await fs.writeFile(path.join(retired, "captured"), "pending deletion");
-        expect(await service.gc({ automatic: true })).toMatchObject({
+        const held = await service.gc({ automatic: true });
+        expect(held).toMatchObject({
           orphansDeleted: 0,
           snapshotsPruned: 0,
-          retiredCheckoutPaths: [retired],
+          retiredCheckoutPaths: [retired, created.path],
         });
+        expect(held.issues).toContainEqual(
+          expect.objectContaining({
+            id: created.id,
+            stage: "snapshots",
+            outcome: "deferred",
+            reason: getRegistryWorktree(env, created.id)?.gcProtection,
+          }),
+        );
         expect(await fs.readFile(path.join(retired, "captured"), "utf8")).toBe("pending deletion");
         expect(await service.gc({ retryDeferred: true })).toMatchObject({
           orphansDeleted: 1,
