@@ -97,9 +97,10 @@ export async function deliverOwedDelegateNotice(
     let currentEntry: { sessionId?: string; lifecycleRevision?: string } | undefined;
     try {
       const agentId = options.ownerAgentId ?? parseAgentSessionKey(record.ownerSessionKey)?.agentId;
-      const storePath = resolveSessionStorePathCore(getRuntimeConfig().session?.store, {
-        ...(agentId ? { agentId } : {}),
-      });
+      const storePath = resolveSessionStorePathCore(
+        getRuntimeConfig().session?.store,
+        agentId ? { agentId } : {},
+      );
       currentEntry = loadSessionEntry({
         hydrateSkillPromptRefs: false,
         readConsistency: "latest",
