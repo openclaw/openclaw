@@ -284,16 +284,16 @@ export async function classifyWindowsRecoveryTask(
 export function detectWindowsServiceExecutionMarker(
   args: string[],
   cwd?: string,
-  npmShim?: string,
+  npmCommands?: Set<string>,
 ): Marker | null {
   const executable = args[0]?.toLowerCase() === "call" ? args[1] : args[0];
   if (
-    npmShim &&
+    npmCommands &&
     executable &&
     path.win32.isAbsolute(executable) &&
-    !path.win32.relative(npmShim, executable)
+    path.win32.basename(executable).toLowerCase() === "openclaw.cmd"
   ) {
-    return "openclaw";
+    npmCommands.add(executable);
   }
   if (
     classifyOpenClawArgv(args, { command: "gateway", cwd }).kind === "openclaw" ||
@@ -311,10 +311,13 @@ export function detectWindowsServiceExecutionMarker(
     : null;
 }
 
-export function detectLauncherGatewayMarker(contents: string, npmShim?: string): Marker | null {
+export function detectLauncherGatewayMarker(
+  contents: string,
+  npmCommands?: Set<string>,
+): Marker | null {
   const environment: Record<string, string> = {};
   for (const line of contents.split(/\r?\n/)) {
-    const text = npmShim ? line.trimStart().replace(/^@+\s*/u, "") : line.trimStart();
+    const text = npmCommands ? line.trimStart().replace(/^@+\s*/u, "") : line.trimStart();
     const command = normalizeLowercaseStringOrEmpty(text);
     if (command.startsWith("set ")) {
       const assignment = parseCmdSetAssignment(text.slice(4), true);
@@ -323,12 +326,12 @@ export function detectLauncherGatewayMarker(contents: string, npmShim?: string):
       }
       continue;
     }
-    if (/^(?:#|;|'|rem\s)/.test(command) || (npmShim && /^(?:::|echo\s)/.test(command))) {
+    if (/^(?:#|;|'|rem\s)/.test(command) || (npmCommands && /^(?:::|echo\s)/.test(command))) {
       continue;
     }
-    if (npmShim && (command.includes("node") || command.includes("openclaw.cmd"))) {
+    if (npmCommands && (command.includes("node") || command.includes("openclaw.cmd"))) {
       const args = splitArgsPreservingQuotes(text, { escapeMode: "backslash-quote-only" });
-      const marker = detectWindowsServiceExecutionMarker(args, undefined, npmShim);
+      const marker = detectWindowsServiceExecutionMarker(args, undefined, npmCommands);
       if (marker) {
         return marker;
       }

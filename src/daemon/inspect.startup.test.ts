@@ -731,6 +731,25 @@ describe("inventory projections", () => {
     await expect(fs.readFile(file, "utf8")).resolves.toBe(command);
   });
 
+  it("retains npm for a Startup command through a directory junction", async () => {
+    const env = environment();
+    const directory = path.dirname(resolveStartupEntryPath(env));
+    const prefix = path.resolve(root, "npm");
+    const alias = path.resolve(root, "alias");
+    const pkg = path.join(prefix, "node_modules", "openclaw");
+    await fs.mkdir(pkg, { recursive: true });
+    await fs.mkdir(directory, { recursive: true });
+    await fs.writeFile(path.join(prefix, "openclaw.cmd"), "@echo off");
+    await fs.symlink(prefix, alias, "junction");
+    await fs.writeFile(
+      path.join(directory, "check.bat"),
+      `call "${path.join(alias, "openclaw.cmd")}" status`,
+    );
+    await expect(
+      hasOtherWindowsServiceBindings(env, "OpenClaw Gateway", await fs.realpath(pkg)),
+    ).resolves.toBe(true);
+  });
+
   it("checks the npm command behind a Startup wrapper", async () => {
     const { scriptPath } = await startup("cmd", "Worker");
     await fs.writeFile(scriptPath, 'call "C:/npm/openclaw.cmd" status');
