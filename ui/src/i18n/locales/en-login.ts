@@ -199,6 +199,7 @@ const enLogin = {
       },
       insecure: {
         title: "Secure access requirements",
+        pluginTitle: "This plugin needs a secure page",
         summary: "Couldn’t connect because the Gateway requires this browser to identify itself.",
         stepHttps:
           "If this page isn’t secure, use the Control UI’s HTTPS address (for example, through Tailscale Serve) or, on the computer running OpenClaw, this Gateway’s loopback address (localhost).",

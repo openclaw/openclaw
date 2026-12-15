@@ -205,7 +205,7 @@ it.each(["cookie", "grant", "insecure"] as const)(
     await vi.advanceTimersByTimeAsync(5_000);
     await settle();
     expect(page.textContent).toContain(
-      reason === "insecure" ? "Secure access requirements" : "Plugin panel unavailable",
+      reason === "insecure" ? "This plugin needs a secure page" : "Plugin panel unavailable",
     );
     if (reason === "insecure") {
       expect(page.querySelector(".card-sub")?.textContent).toBe(
