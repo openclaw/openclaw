@@ -1,3 +1,4 @@
+import type { Static } from "typebox";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { ToolInterruptedByUser } from "../../packages/agent-core/src/tool-interruption.js";
 import { withExecRequestTurn } from "../infra/exec-request-context.js";
@@ -10,6 +11,7 @@ import { getFinishedSession, getSession, waitForExecScope } from "./bash-process
 import { resetProcessRegistryForTests } from "./bash-process-registry.test-support.js";
 import { createRunExit } from "./bash-tools.exec-runtime.test-support.js";
 import { createProcessTool } from "./bash-tools.process.js";
+import type { execSchema } from "./bash-tools.schemas.js";
 import { waitForPendingBridgeSettlement } from "./code-mode-state.js";
 import { applyCodeModeCatalog } from "./code-mode.js";
 import {
@@ -126,7 +128,7 @@ function runningSession(details: ReturnType<typeof resultDetails>) {
 async function yieldExec(
   tool: ReturnType<typeof createLazyExecTool>,
   runId: string,
-  args: Parameters<typeof tool.execute>[1],
+  args: Static<typeof execSchema>,
   signal: AbortSignal,
   codeMode = false,
   scopeKey?: string,
@@ -153,7 +155,7 @@ async function yieldExec(
       throw new Error(`Exec did not start: ${JSON.stringify(resultDetails(result))}`);
     }),
   ]);
-  await vi.advanceTimersByTimeAsync(10);
+  await vi.advanceTimersByTimeAsync(args.awaitResults ? 120_000 : 10);
   const details = resultDetails(await pending);
   if (harness) {
     expect(details.status).toBe("completed");
@@ -267,9 +269,16 @@ test.each([
 
 test.each([
   { owned: false, reason: "unowned", abort: () => createAgentRunDirectAbortError("rpc") },
+  {
+    owned: true,
+    reason: "Stop after required handoff",
+    required: true,
+    abort: () => createAgentRunDirectAbortError("rpc"),
+  },
   { owned: true, reason: "Stop", abort: () => createAgentRunDirectAbortError("rpc") },
   { owned: true, reason: "restart", abort: createAgentRunRestartAbortError },
-])("invocation disposal preserves yielded exec until request $reason", async ({ owned, abort }) => {
+])("yielded exec survives disposal until $reason", async (scenario) => {
+  const { owned, abort } = scenario;
   vi.useFakeTimers();
   const returned = createDeferredCore<string>();
   const finishTurn = createDeferredCore();
@@ -278,7 +287,10 @@ test.each([
   const invocation = new AbortController();
   const execute = async () => {
     const tool = makeTool(owned ? owner : {}, owner.sessionKey);
-    const args = { ...command, yieldMs: 10 };
+    const args =
+      "required" in scenario && scenario.required
+        ? { ...command, timeoutSeconds: 0, awaitResults: true }
+        : { ...command, yieldMs: 10 };
     returned.resolve(await yieldExec(tool, "ordinary-command", args, invocation.signal));
     await finishTurn.promise;
   };

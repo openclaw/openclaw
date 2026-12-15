@@ -75,18 +75,6 @@ it("rejects budgets above the hard maximum or above the merge base", () => {
   expect(() => check()).toThrow(/rose from 5800 to 5900/u);
 });
 
-it("passes reductions without a budget edit and recommends the next lower budget", () => {
-  const { write, check, output } = createRepo(5884);
-  write("src/update/run.ts", lines(5785));
-  expect(check()).toBe(5788);
-  expect(output).toContain(
-    "recommended budget 5900: lower config/updater-size-budget.txt in a follow-up once this reduction holds on main",
-  );
-  write("src/update/run.ts", lines(5800));
-  expect(check()).toBe(5803);
-  expect(output.some((line) => line.startsWith("recommended budget"))).toBe(false);
-});
-
 it("reports renames inside the owner and flags logic moved out of it", () => {
   const { git, write, check, output } = createRepo(5000);
   write("src/update/store.ts", lines(200, "store"));

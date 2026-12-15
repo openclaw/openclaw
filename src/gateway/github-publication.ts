@@ -37,7 +37,7 @@ import {
   type GitHubPublicationSessionRequest,
 } from "./github-publication-coordinator-methods.js";
 import {
-  GitHubPublicationBranchChangedError,
+  GitHubPublicationBranchCheckError,
   GitHubPublicationRecoveryPendingError,
   GitHubPublicationRequesterUnavailableError,
   GitHubPublicationSessionChangedError,
@@ -322,16 +322,18 @@ export function createGitHubPublicationCoordinator(params: {
                 throw new GitHubPublicationRequesterUnavailableError();
               });
               const remoteHead = inspected.result.head?.commit;
-              if (
-                remoteHead &&
-                (
-                  await runPublicationCommand(
-                    ["git", "merge-base", "--is-ancestor", remoteHead, "HEAD"],
-                    { cwd: owner.worktree.path },
-                  )
-                ).code !== 0
-              ) {
-                throw new GitHubPublicationBranchChangedError();
+              if (remoteHead) {
+                const ancestry = await runPublicationCommand(
+                  ["git", "merge-base", "--is-ancestor", remoteHead, "HEAD"],
+                  { cwd: owner.worktree.path },
+                );
+                if (ancestry.code !== 0) {
+                  // Exit 1 does not distinguish a PR ahead of the session from diverged histories.
+                  throw new GitHubPublicationBranchCheckError(
+                    inspected.result.url,
+                    ancestry.code === 1 && !ancestry.error ? "not_included" : "inconclusive",
+                  );
+                }
               }
               if (
                 pullRequest.origin === "session-publication" &&

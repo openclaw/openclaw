@@ -46,6 +46,7 @@ import {
   insertRegistryWorktree,
   updateRegistryWorktree,
 } from "./registry.js";
+import { readRetiredCheckoutBacklog } from "./removal-git.js";
 import {
   claimManagedRemoval,
   removeManagedWorktreeWithAllocation,
@@ -89,6 +90,7 @@ import {
 import { exactStateRetirementSchema } from "./snapshot-exact-state-contract.js";
 import { retireManagedWorktreeSnapshotById } from "./snapshot-host.js";
 import { restoreManagedWorktreeSnapshot, type WorktreeRestoreRequest } from "./snapshot-restore.js";
+import { resolveManagedWorktreeRoot } from "./storage-root.js";
 import { collectWorktreeTemplates } from "./template-cache.js";
 import { hasTemplatesAsync } from "./template-registry-async.js";
 import type { WorktreeWarmPoolRequest } from "./template-registry.js";
@@ -473,23 +475,30 @@ export class ManagedWorktreeService {
       createdAt,
       lastActiveAt: createdAt,
     };
+    return () =>
+      this.createRepositoryWorktree(params, repository, destination, pending, publication);
+  }
+
+  private async reserveRepositorySlot(
+    params: WorktreeAllocationGuard,
+    pending: ManagedWorktreeRecord,
+    publication: WorktreeCreationPublication,
+  ): Promise<void> {
     await this.capacity.withAllocation(
-      { ...params, env: this.env, id: `branches:${repository.repoRoot}` },
+      { ...params, env: this.env, id: `branches:${pending.repoRoot}` },
       async (admission) => {
         const currentSlots = await readPendingWorktrees(this.env);
         const currentRecords = await readRegistryWorktrees(this.env, { liveOnly: true });
         const currentCollision =
           currentRecords.find(
             (record) =>
-              (params.ownerId && worktreeOwnerMatches(record, params)) ||
-              (record.repoFingerprint === repository.fingerprint &&
-                record.name === destination.name),
+              (pending.ownerId && worktreeOwnerMatches(record, pending)) ||
+              (record.repoFingerprint === pending.repoFingerprint && record.name === pending.name),
           ) ??
           currentSlots.find(
             ({ record, state }) =>
-              (state === "pending" && params.ownerId && worktreeOwnerMatches(record, params)) ||
-              (record.repoFingerprint === repository.fingerprint &&
-                record.name === destination.name),
+              (state === "pending" && pending.ownerId && worktreeOwnerMatches(record, pending)) ||
+              (record.repoFingerprint === pending.repoFingerprint && record.name === pending.name),
           )?.record;
         if (currentCollision) {
           throw new WorktreePendingContentionError(currentCollision.id);
@@ -499,11 +508,9 @@ export class ManagedWorktreeService {
         await reservePendingWorktree(this.env, pending, admission.workerAuthority);
       },
     );
-    return () =>
-      this.createReservedRepository(params, repository, destination, pending, publication);
   }
 
-  private async createReservedRepository(
+  private async createRepositoryWorktree(
     params: RepositoryCreationParams,
     repository: ResolvedRepository,
     destination: Awaited<ReturnType<typeof prepareWorktreeDestination>>,
@@ -519,6 +526,7 @@ export class ManagedWorktreeService {
           repository,
           destination,
           publication.id,
+          () => this.reserveRepositorySlot(current, pending, publication),
           () => this.getConfig?.().worktreeAcceleration !== false,
         );
         prepared = true;
@@ -823,6 +831,18 @@ export class ManagedWorktreeService {
       const now = Date.now();
       const prefilter = createWorktreeGcPrefilter();
       const progress = new WorktreeGcProgress();
+      const backlog = await readRetiredCheckoutBacklog(
+        resolveManagedWorktreeRoot(this.env),
+        params.signal,
+      );
+      assertCurrent();
+      if (backlog) {
+        progress.result.retiredCheckoutBacklog = backlog;
+        if (backlog.directories > 0 || !backlog.directoriesComplete) {
+          await params.checkpoint?.(progress.result);
+          assertCurrent();
+        }
+      }
       for (const error of await retryWorktreeCapacityReleases(this.env)) {
         progress.error("limits", error);
       }

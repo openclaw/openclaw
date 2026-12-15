@@ -3,10 +3,8 @@ import { sessionManagerReadTranscriptBranch } from "../../sessions/session-manag
 import { TOOL_SEARCH_CONTROL_TOOL_NAMES } from "../../tool-search-protocol.js";
 import { resolvePromptHistoryId } from "../session-prompt-history-id.js";
 import { parseSystemPromptRouteKey } from "../session-prompt-state.js";
-import {
-  readToolSurfaceCheckpoint,
-  resolveSessionToolPolicyDigest,
-} from "../session-tool-checkpoint.js";
+import { readToolSurfaceCheckpoint } from "../session-tool-checkpoint.js";
+import { selectSessionToolPolicyDigest } from "./participation-tool-series.js";
 import type { EmbeddedRunAttemptParams } from "./types.js";
 
 export function prepareMemoryFlushPrefix(attempt: EmbeddedRunAttemptParams, agentId: string) {
@@ -35,11 +33,11 @@ export function prepareMemoryFlushPrefix(attempt: EmbeddedRunAttemptParams, agen
         historyBoundaryCount: manager.getBoundaryCount(),
       }) ||
     pin.toolPolicy !==
-      resolveSessionToolPolicyDigest(
-        attempt.config,
+      selectSessionToolPolicyDigest(
+        attempt,
         agentId,
         readRunOperatorAuthority(attempt)?.participationCeiling,
-        attempt.toolBindings,
+        (toolPolicy) => toolPolicy === pin.toolPolicy,
       )
   ) {
     return undefined;
@@ -59,7 +57,13 @@ export function prepareMemoryFlushPrefix(attempt: EmbeddedRunAttemptParams, agen
   const target = attempt.memoryFlushWritePath;
   const instructions = [attempt.extraSystemPrompt, attempt.prompt].filter(Boolean).join("\n\n");
   return {
-    memoryFlushPin: { prefix: pin.prefix, tools: pin.tools, dispatcher },
+    memoryFlushPin: {
+      prefix: pin.prefix,
+      tools: pin.tools,
+      unresolvedToolNames: pin.unresolvedToolNames,
+      reservedNodeNames: pin.reservedNodeNames,
+      dispatcher,
+    },
     prompt:
       target && !instructions.includes(target)
         ? `${instructions}\n\nAppend to ${target}.`

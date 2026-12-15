@@ -8,7 +8,8 @@ import { captureSessionModelContextView } from "../../config/sessions/session-mo
 import { SqliteTranscriptMutationConflictError } from "../../config/sessions/session-mutation-conflict-error.js";
 import { sameSessionTranscriptTargetBinding } from "../../config/sessions/transcript-target-binding.js";
 import { withSessionTranscriptWriteAssertion } from "../../config/sessions/transcript-write-context.js";
-import type { ModelRequestHeaders } from "../../llm/types.js";
+import { formatErrorMessage } from "../../infra/errors.js";
+import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { buildCoreCompactionInstructions } from "../agent-hooks/compaction-instructions.js";
 import { sanitizeCompactionReplayMessages } from "../compaction-replay.js";
 import {
@@ -26,6 +27,7 @@ import {
   type PromptCacheIdleCompaction,
 } from "../prompt-cache-keep-warm-candidates.js";
 import { estimateContextTokens, type CompactionResult } from "../runtime/index.js";
+import { COMPACTION_ATTEMPT_CUSTOM_TYPE } from "../usage.js";
 import { AgentSessionInspection } from "./agent-session-inspection.js";
 import {
   agentSessionRecoverPreparedCompaction,
@@ -35,6 +37,7 @@ import {
 import { compactionErrorMessage } from "./agent-session-utils.js";
 import { formatNoModelSelectedMessage } from "./auth-guidance.js";
 import {
+  CheckpointSummaryError,
   collectCheckpointMessages,
   createColdCheckpointRequest,
   readCheckpointReplyText,
@@ -59,6 +62,8 @@ import type { SettingsManager } from "./settings-manager.js";
 
 export type WarmCheckpointSummary = CheckpointRequest;
 
+const log = createSubsystemLogger("agents/session");
+
 const unselectedCheckpoint = {
   status: "skipped",
   reason: "The stored checkpoint is outside the selected branch view",
@@ -74,6 +79,22 @@ type CompactionWorkOutcome =
   | { status: "aborted" }
   | { status: "skipped"; reason: string };
 type SettledCompactionWorkOutcome = Exclude<CompactionWorkOutcome, { status: "aborted" }>;
+type CompactionWorkOptions = {
+  itemId: string;
+  settings: ReturnType<SettingsManager["getCompactionSettings"]>;
+  signal: AbortSignal;
+  customInstructions?: string;
+  mode: "manual" | "auto";
+  requestState?: "unresolved";
+  requestBudget?: CompactionRequestBudget;
+  requestFromEntryId?: string;
+  pendingUserEntryId?: string;
+  minimumTail?: true;
+  onSummaryReady?: () => void;
+  warmSummary?: WarmCheckpointSummary;
+  precomputed?: PromptCacheIdleCompaction;
+  summaryTimeoutMs?: number;
+};
 
 /** @internal */
 export const agentSessionAutomaticCompaction: unique symbol = Symbol.for(
@@ -113,7 +134,12 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
 
   async [agentSessionRunWarmCompaction](
     summary: WarmCheckpointSummary | undefined,
-    options: { timeoutMs: number; hooksHandled?: boolean; precomputed?: PromptCacheIdleCompaction },
+    options: {
+      timeoutMs: number;
+      hooksHandled?: boolean;
+      precomputed?: PromptCacheIdleCompaction;
+      onError?: (error: unknown) => void;
+    },
   ): Promise<{ result: CompactionResult; tokensAfter: number } | undefined> {
     return await this.completeAutoCompaction({ summary, ...options });
   }
@@ -322,22 +348,25 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
     this.autoCompactionAbortController?.abort();
   }
 
-  private async runCompactionWork(options: {
-    itemId: string;
-    settings: ReturnType<SettingsManager["getCompactionSettings"]>;
-    signal: AbortSignal;
-    customInstructions?: string;
-    mode: "manual" | "auto";
-    requestState?: "unresolved";
-    requestBudget?: CompactionRequestBudget;
-    requestFromEntryId?: string;
-    pendingUserEntryId?: string;
-    minimumTail?: true;
-    onSummaryReady?: () => void;
-    warmSummary?: WarmCheckpointSummary;
-    precomputed?: PromptCacheIdleCompaction;
-    summaryTimeoutMs?: number;
-  }): Promise<CompactionWorkOutcome> {
+  private async runCompactionWork(options: CompactionWorkOptions): Promise<CompactionWorkOutcome> {
+    const billed: Record<string, unknown>[] = [];
+    try {
+      return await this.summarizeAndCommit(options, billed);
+    } finally {
+      for (const data of billed) {
+        await this.sessionManager
+          .appendCustomEntryAsync(COMPACTION_ATTEMPT_CUSTOM_TYPE, data)
+          .catch((error: unknown) =>
+            log.warn(`Compaction summary usage was not recorded: ${formatErrorMessage(error)}`),
+          );
+      }
+    }
+  }
+
+  private async summarizeAndCommit(
+    options: CompactionWorkOptions,
+    billed: Record<string, unknown>[],
+  ): Promise<CompactionWorkOutcome> {
     const isManual = options.mode === "manual";
     const assertContextReplacementActive = this.assertContextReplacementActive;
     const onContextReplaced = this.onContextReplaced;
@@ -351,18 +380,7 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
     const compactionThinkingLevel =
       this.resolveCompactionThinkingLevel?.(model) ?? this.thinkingLevel;
 
-    let auth: { apiKey?: string; headers?: ModelRequestHeaders };
-    try {
-      auth = await this.getCompactionRequestAuth(model);
-    } catch (error) {
-      if (isManual) {
-        throw error;
-      }
-      return {
-        status: "skipped",
-        reason: compactionErrorMessage(error, "Compaction authentication failed"),
-      };
-    }
+    const auth = await this.getCompactionRequestAuth(model);
 
     const pathEntries = this.sessionManager.getBranch();
     const entryByMessage = new Map<AgentMessage, { id: string }>();
@@ -518,6 +536,8 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
           }),
         ),
         signal: options.signal,
+        recordUsage: (usage) =>
+          billed.push({ usage, provider: model.provider, model: model.id, timestamp: Date.now() }),
       });
     }
     options.onSummaryReady?.();
@@ -688,6 +708,7 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
     timeoutMs: number;
     hooksHandled?: boolean;
     precomputed?: PromptCacheIdleCompaction;
+    onError?: (error: unknown) => void;
   }): Promise<{ result: CompactionResult; tokensAfter: number } | undefined> {
     const settings = this.settingsManager.getCompactionSettings();
     const hooksHandled: { hooksHandled?: true } = warm.hooksHandled ? { hooksHandled: true } : {};
@@ -742,6 +763,9 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
         ...hooksHandled,
         outcome: { status: "failed", reason: `Auto-compaction failed: ${errorMessage}` },
       });
+      if (!(error instanceof CheckpointSummaryError) || error.hasRequestFailure) {
+        warm.onError?.(error);
+      }
       return undefined;
     } finally {
       if (this.autoCompactionAbortController === abortController) {
