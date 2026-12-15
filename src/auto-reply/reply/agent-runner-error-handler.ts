@@ -10,8 +10,7 @@ import { renderUserFacingText } from "../../agents/embedded-agent-helpers/user-f
 import type { EmbeddedAgentExecutionPhase } from "../../agents/embedded-agent-runner/execution-phase.js";
 import { findCliTimeoutError, isFailoverError } from "../../agents/failover-error.js";
 import {
-  CONTEXT_OVERFLOW_REPLY_CAUSE,
-  CONTEXT_OVERFLOW_SHORTER_MESSAGE_TIP,
+  renderContextOverflowReplyCopy,
   renderSpecificProviderAccessFailureCopy,
   SESSION_REPLAY_ADMISSION_CONFLICT_NOTICE,
 } from "../../agents/failover/assistant-request-failure-copy.js";
@@ -435,11 +434,8 @@ export async function handleAgentExecutionError(params: {
   if (!providerRequestError) {
     defaultRuntime.error(`Embedded agent failed before reply: ${message}`);
     if (isContextOverflow) {
-      const tip = params.toolExecutionStarted ? "" : ` ${CONTEXT_OVERFLOW_SHORTER_MESSAGE_TIP}`;
       return await settleFailure(
-        {
-          text: `⚠️ ${CONTEXT_OVERFLOW_REPLY_CAUSE}${tip}`,
-        },
+        { text: renderContextOverflowReplyCopy({ checkWork: params.toolExecutionStarted }) },
         terminalMetadata,
       );
     }

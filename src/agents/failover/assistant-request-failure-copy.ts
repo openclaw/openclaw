@@ -89,10 +89,6 @@ const RUNTIME_COORDINATION_FAILURE_CODE_COPY: Readonly<Record<string, string>> =
 export const SESSION_REPLAY_ADMISSION_CONFLICT_NOTICE =
   "I couldn't start your request because the conversation changed. Please send your message again.";
 
-export const CONTEXT_OVERFLOW_REPLY_CAUSE =
-  "This chat has more information than the model can accept at once.";
-export const CONTEXT_OVERFLOW_SHORTER_MESSAGE_TIP =
-  "If your message is long, try a shorter version.";
 const MODEL_MEMORY_FAILURE_COPY =
   "The model could not be loaded because the model server ran out of memory. Choose a smaller model or free up memory on the server, then try again.";
 export const MODEL_MEMORY_FAILURE_NOTICE = `⚠️ ${MODEL_MEMORY_FAILURE_COPY}`;
@@ -137,6 +133,20 @@ export function renderSpecificProviderAccessFailureCopy(
     return `⚠️ ${API_KEY_EXPIRED_USER_TEXT}`;
   }
   return failure && renderClassifiedAssistantRequestFailureCopy({ code: failure });
+}
+
+function renderCompletedWorkGuidance(retryAt?: string): string {
+  return `Check the conversation for completed work before trying again${retryAt ? ` after ${retryAt}` : ""}.`;
+}
+
+export function renderContextOverflowReplyCopy(params: {
+  checkWork?: boolean;
+  retryAt?: string;
+}): string {
+  const guidance = params.checkWork
+    ? renderCompletedWorkGuidance(params.retryAt)
+    : "If your message is long, try a shorter version.";
+  return `⚠️ This chat has more information than the model can accept at once. ${guidance}`;
 }
 
 export function renderSharedProviderFailureCopy(params: {
@@ -197,9 +207,7 @@ export function renderSharedProviderFailureCopy(params: {
         : "Someone with permission to reset this chat can start a new conversation with /new.";
       break;
     case "context_overflow":
-      cause = CONTEXT_OVERFLOW_REPLY_CAUSE;
-      action = checkWork ? undefined : CONTEXT_OVERFLOW_SHORTER_MESSAGE_TIP;
-      break;
+      return renderContextOverflowReplyCopy({ checkWork, retryAt });
     case "timeout":
       if (!checkWork) {
         return undefined;
@@ -227,9 +235,7 @@ export function renderSharedProviderFailureCopy(params: {
     default:
       return undefined;
   }
-  const status = checkWork
-    ? ` Check the conversation for completed work before trying again${retryAt ? ` after ${retryAt}` : ""}.`
-    : "";
+  const status = checkWork ? ` ${renderCompletedWorkGuidance(retryAt)}` : "";
   return `⚠️ ${cause}${status}${action ? ` ${action}` : ""}`;
 }
 

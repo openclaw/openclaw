@@ -65,16 +65,13 @@ it.each([
 });
 
 const shorterMessage = " If your message is long, try a shorter version.";
+const checkConversation = " Check the conversation for completed work before trying again.";
 
 it.each([
   { chatType: "direct", toolStarted: false, suffix: shorterMessage },
   { chatType: "group", toolStarted: false, suffix: shorterMessage },
-  { chatType: "direct", toolStarted: true, suffix: "" },
-  {
-    chatType: "group",
-    toolStarted: true,
-    suffix: " Check the conversation for completed work before trying again.",
-  },
+  { chatType: "direct", toolStarted: true, suffix: checkConversation },
+  { chatType: "group", toolStarted: true, suffix: checkConversation },
 ] as const)(
   "explains structured overflow in a $chatType chat (tool started: $toolStarted)",
   async ({ chatType, toolStarted, suffix }) => {
