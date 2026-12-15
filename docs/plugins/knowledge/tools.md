@@ -408,8 +408,11 @@ Before authoring:
    ontology `fingerprint`. Resolve existing pages.
 2. Retain source bytes with `knowledge_attach`, or reuse evidence from an
    authorized record. Use only locators and quotes verified against the source.
-3. Publish with a new UUID per genuinely new write. Replay the exact request
-   and payload after an uncertain outcome.
+3. For `knowledge_create_claim`, omit `requestId` to get a generated UUID in the
+   receipt. Redelivery of the same tool call reuses it. A new call gets a new
+   ID even with identical content. For relationships or retries across calls
+   where the receipt could be lost, supply a fresh lowercase UUID on the first
+   call. Retry with the original ID and identical input.
 
 ```json
 {

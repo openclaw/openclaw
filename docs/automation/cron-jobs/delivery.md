@@ -9,7 +9,24 @@ title: "Automation delivery"
 sidebarTitle: "Delivery"
 ---
 
-Where a finished run sends its output, what happens when a run or a delivery fails, and how to pin the reply language. Part of the [Automations](/automation/cron-jobs) guide.
+An automation can finish its work without delivering the result to you. Check where it was supposed to go before running it again.
+
+## Check a report
+
+If your morning briefing didn’t arrive, open **Automations** and select the job. Check when it last ran and whether it finished. If it didn’t run, start with [automation troubleshooting](/automation/cron-jobs/troubleshooting).
+
+Check the destination in the job’s settings. For a chat report, confirm the account, chat and topic. A blank destination doesn’t turn delivery off. OpenClaw can use a default destination, the original conversation or a previously used channel.
+
+Compare the latest delivery status with the destination:
+
+- **Delivered** means OpenClaw received confirmation, not that you read the message. Check the selected chat or thread.
+- **Not delivered** can mean the automation intentionally stayed silent or the send failed. Check the suppression reason or delivery error before retrying.
+- **Unknown** means OpenClaw can’t tell whether the message arrived. Look in the destination first. Running the job again can repeat the work or send a second report.
+- **No delivery requested** means the run has no recorded delivery request. Check the job’s delivery settings if you expected a message.
+
+If delivery succeeds after a delay, the latest status can update even when the original history entry still shows an error.
+
+To set up your first reminder, follow the [Automations quick start](/automation/cron-jobs#quick-start). For a reply you requested directly in chat, see [Find a missing reply](/concepts/messages#find-a-missing-reply).
 
 ## Delivery and output
 
@@ -211,6 +228,8 @@ A model-backed run can finish successfully even when its final reply says the re
 Execution failures use one scheduler-owned threshold and cooldown policy. A job with an existing failure route is covered by default from its first failure, with a 1-hour cooldown between different failures. The same unresolved failure is raised again at most once a day, so a failed fix is noticed on the next run of a daily or weekly job. The route can be a resolved failure destination or the job's primary announce target. A job created from a conversation always has that conversation to notify. Other jobs with no such route stay quiet unless a per-job or global `failureAlert` object explicitly activates the policy.
 
 When delivery was requested, an execution-failure alert in chat also says whether a message from the run reached its destination. It names the run's primary channel when known, even if the alert goes to a different channel. A progress update counts as a message; it does not mean the final report arrived. If delivery cannot be confirmed, the alert says so. Webhook messages are unchanged.
+
+When a permission check refuses the run, the alert names the refusal as its cause, with the refusal's reason and next step. An alert's "times in a row" count covers only consecutive failures with the same cause; a different failure starts a new count. The `failureAlert.after` threshold still counts every consecutive failure.
 
 A timed one-shot job that ends after a permanent failure or exhausted retries notifies on that final failure without waiting for the consecutive-failure threshold or the cooldown. A watcher-fired `on-exit` job ends on any execution error, including a transient one: retrying would rerun the watched command. Eligible owned jobs receive a repair request in their owner conversation; other jobs use the enabled failure-alert route. Operator cancellations and runs retired by a Gateway restart send no repair or alert. Removing a job also stops its pending or running repair notice. Editing the job does not stop the notice.
 

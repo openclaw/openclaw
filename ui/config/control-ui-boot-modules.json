@@ -1921,6 +1921,7 @@
   "ui/src/pages/chat/creation-composer-recovery.ts",
   "ui/src/pages/chat/history-merge.ts",
   "ui/src/pages/chat/initial-turn-handoff-admission.ts",
+  "ui/src/pages/chat/input-history-request.ts",
   "ui/src/pages/chat/input-history.ts",
   "ui/src/pages/chat/link-favicon-cache.ts",
   "ui/src/pages/chat/link-favicon-loader.ts",

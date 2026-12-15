@@ -15,6 +15,9 @@ export function prepareMemoryFlushPrefix(attempt: EmbeddedRunAttemptParams, agen
   const entries = manager[sessionManagerReadTranscriptBranch]();
   const pin = readToolSurfaceCheckpoint(entries);
   const route = parseSystemPromptRouteKey(pin?.routeKey);
+  // A detached flush reuses the saved surface, even if a fresh turn would select Code Mode.
+  const codeModeSurface =
+    typeof route?.surface === "string" && route.surface.startsWith("code-mode");
   if (
     !pin ||
     typeof pin.prefix !== "string" ||
@@ -38,6 +41,7 @@ export function prepareMemoryFlushPrefix(attempt: EmbeddedRunAttemptParams, agen
         agentId,
         readRunOperatorAuthority(attempt)?.participationCeiling,
         (toolPolicy) => toolPolicy === pin.toolPolicy,
+        { codeModeControlsEnabled: codeModeSurface },
       )
   ) {
     return undefined;
@@ -49,7 +53,7 @@ export function prepareMemoryFlushPrefix(attempt: EmbeddedRunAttemptParams, agen
   const listed = new Set(pin.tools.map((t) => t.name));
   const dispatcher = !names.some((name) => !listed.has(name))
     ? undefined
-    : typeof route.surface === "string" && route.surface.startsWith("code-mode")
+    : codeModeSurface
       ? ("code-mode" as const)
       : plan !== undefined && [...TOOL_SEARCH_CONTROL_TOOL_NAMES].every((name) => listed.has(name))
         ? ("tool-search" as const)
