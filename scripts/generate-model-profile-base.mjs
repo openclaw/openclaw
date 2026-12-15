@@ -67,6 +67,11 @@ const profileSources = /** @type {const} */ ([
     { provider: "elevenlabs", task: "speech-synthesis" },
   ],
   ["ANTHROPIC_SONNET_55", "extensions/anthropic/model-profiles/sonnet-5-5.yml"],
+  [
+    "XAI_SPEECH",
+    "extensions/xai/model-profiles/speech.yml",
+    { provider: "xai", task: "speech-synthesis" },
+  ],
   ["ANTHROPIC_HAIKU_55", "extensions/anthropic/model-profiles/haiku-5-5.yml"],
   ["MINIMAX_M31_FLASH", "extensions/minimax/model-profiles/m31-flash.yml"],
   [
