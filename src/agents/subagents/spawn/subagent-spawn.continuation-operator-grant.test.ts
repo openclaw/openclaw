@@ -153,6 +153,30 @@ function gatewayInstance(config: OpenClawConfig) {
         (error: unknown) => (error instanceof Error ? error.message : String(error)),
       );
       launches.push({ sessionKey: expectDefined(request.sessionKey, "child key"), client, admin });
+      const childSessionKey = expectDefined(request.sessionKey, "child key");
+      const childRunId = request.idempotencyKey;
+      if (childRunId) {
+        const { SessionManager } = await import("../../sessions/session-manager.js");
+        const { resolveSessionStorePathCore } = await import("../../../config/sessions.js");
+        const { loadSessionEntry } = await import("../../../config/sessions/session-accessor.js");
+        const storePath = resolveSessionStorePathCore(undefined, { agentId: "main" });
+        const sessionId =
+          loadSessionEntry({ agentId: "main", storePath, sessionKey: childSessionKey })
+            ?.sessionId ?? `session-${childRunId}`;
+        const manager = await SessionManager.openAsync({
+          agentId: "main",
+          sessionKey: childSessionKey,
+          sessionId,
+          storePath,
+        });
+        await manager.appendMessageAsync({
+          role: "assistant",
+          content: [{ type: "text", text: CHILD_RESULT }],
+          stopReason: "stop",
+          timestamp: Date.now(),
+          __openclaw: { runId: childRunId, runTerminal: true },
+        } as never);
+      }
       return { runId: request.idempotencyKey, status: "accepted" } as T;
     },
     dispatchRaw: async () => {
@@ -340,7 +364,7 @@ describe("continuation delegate dispatch under the elector's bounded grant", () 
     await hydrateContinuationCustody();
     await upsertSessionEntryCore(
       { agentId: "main", sessionKey: OWNER },
-      { sessionId: "owner-session", updatedAt: Date.now() },
+      { sessionId: "owner-session", lifecycleRevision: "owner-rev", updatedAt: Date.now() },
     );
   });
 
@@ -417,7 +441,17 @@ describe("continuation delegate dispatch under the elector's bounded grant", () 
           continuationWorkReason: undefined,
           internalBracketTraceparent: undefined,
           continuation: {
-            persistContinuationChainState: async () => ({ chainId: undefined, entry: undefined }),
+            persistContinuationChainState: async (state) => {
+              if (state?.chainId) {
+                const { patchSessionEntryCore } =
+                  await import("../../../config/sessions/session-accessor.js");
+                await patchSessionEntryCore({ agentId: "main", sessionKey: OWNER }, (entry) => ({
+                  ...entry,
+                  continuationChainId: state.chainId,
+                }));
+              }
+              return { chainId: state?.chainId, entry: undefined };
+            },
             resetContinuationChainForFreshTurn: async () => {},
             postCompactionDelegatesToPreserve: [],
           },
@@ -554,7 +588,7 @@ describe("continuation delegate dispatch under the elector's bounded grant", () 
     const [source] = await listContinuationRecords({ recordIds: [elected] });
     await upsertSessionEntryCore(
       { agentId: "main", sessionKey: OTHER },
-      { sessionId: "other-session", updatedAt: Date.now() },
+      { sessionId: "other-session", lifecycleRevision: "other-rev", updatedAt: Date.now() },
     );
     const copiedId = newContinuationRecordId();
     const copied = await createContinuationRecord({

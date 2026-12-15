@@ -46,11 +46,31 @@ vi.mock("../../agents/embedded-agent.js", async (importOriginal) => {
     ...(await importOriginal<typeof import("../../agents/embedded-agent.js")>()),
     runEmbeddedAgent: async (params: {
       runId: string;
+      sessionKey?: string;
+      sessionId?: string;
       onAgentEvent?: (event: { stream: string; data: Record<string, unknown> }) => unknown;
     }) => {
       await params.onAgentEvent?.({ stream: "lifecycle", data: { phase: "start" } });
       world.runIds.push(params.runId);
       const { terminalReply } = prepareAgentRunTerminalReply({ rawText: "the attic is clear" });
+      if (params.sessionKey && params.sessionId) {
+        const { SessionManager } = await import("../../agents/sessions/session-manager.js");
+        const { resolveSessionStorePathCore } = await import("../../config/sessions.js");
+        const storePath = resolveSessionStorePathCore(undefined, { agentId: "main" });
+        const manager = await SessionManager.openAsync({
+          agentId: "main",
+          sessionKey: params.sessionKey,
+          sessionId: params.sessionId,
+          storePath,
+        });
+        await manager.appendMessageAsync({
+          role: "assistant",
+          content: [{ type: "text", text: "the attic is clear" }],
+          stopReason: "stop",
+          timestamp: Date.now(),
+          __openclaw: { runId: params.runId, runTerminal: true },
+        } as never);
+      }
       return {
         payloads: [{ text: "the attic is clear" }],
         meta: { durationMs: 1, terminalReply },
@@ -171,7 +191,10 @@ async function withChainState(run: (cfg: OpenClawConfig) => Promise<void>) {
 /** The room's guard chain has run one hop, whose completion the room already received. */
 async function chainWithOneHop(cfg: OpenClawConfig) {
   const scope = { cfg, agentId: "main" };
-  await upsertSessionEntryCore({ ...scope, sessionKey: ROOM }, { sessionId: "room", updatedAt: 1 });
+  await upsertSessionEntryCore(
+    { ...scope, sessionKey: ROOM },
+    { sessionId: "room", lifecycleRevision: "room-rev", updatedAt: 1 },
+  );
   await upsertSessionEntryCore(
     { ...scope, sessionKey: CHAIN },
     { ...CHAIN_SESSION, updatedAt: 1, spawnedBy: ROOM, spawnDepth: 1 },
@@ -183,6 +206,9 @@ async function chainWithOneHop(cfg: OpenClawConfig) {
     sessionEntry: CHAIN_SESSION,
     requesterSessionKey: ROOM,
     requesterDisplayKey: "room",
+    completionRequesterSessionId: "room",
+    completionRequesterLifecycleRevision: "room-rev",
+    completionRequesterContinuationChainId: "__unnamed_root_requester__",
     task: "guard the attic",
     cleanup: "keep",
     expectsCompletionMessage: true,

@@ -169,6 +169,7 @@ function storePath(): string {
 async function seedSession(sessionKey: string, fields: Partial<SessionEntry> = {}): Promise<void> {
   await replaceSessionEntry({ storePath: storePath(), sessionKey }, {
     sessionId: `${sessionKey.replaceAll(":", "-")}-session`,
+    lifecycleRevision: `${sessionKey.replaceAll(":", "-")}-rev`,
     updatedAt: Date.now(),
     ...fields,
   } as SessionEntry);
