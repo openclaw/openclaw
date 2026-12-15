@@ -308,7 +308,7 @@ const catalog = {
       "Keep or clear the draft and pending messages in this session first, or open another non-Incognito session. Your saved copy is unchanged.",
     outboxRecoveryStorageFailed:
       "Couldn’t access your saved messages. Reload to try again. Do not clear browser site data if you want to keep them.",
-    outboxRecoveryFull: "More messages are saved in this browser. Restore or delete a copy.",
+    outboxRecoveryFull: "Restore or delete copies to see more saved messages.",
     outboxRecoveryDraft: "Draft",
     outboxRecoveryQueued: "Unsent",
     outboxRecoverySource: "from {chat}",
