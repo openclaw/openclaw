@@ -32,13 +32,14 @@ import {
   runSessionNavigationAction,
 } from "../lib/sessions/session-menu-navigation.ts";
 import { showToast } from "../lib/toast.ts";
+import { PendingSessionCreate } from "../pages/chat/pending-session-create-lazy.ts";
 import { shareAgentAsTemplate } from "../pages/templates/creator-owner.ts";
 import { canCreateTemplateDraft } from "../pages/templates/draft-navigation.ts";
 import {
   pluginSessionMenuActions,
   runControlUiPluginAction,
 } from "../plugins/control-ui-actions.ts";
-import { renderSidebarAgentMenu as SidebarAgentMenu } from "./app-sidebar-agent-menu.tsx";
+import { renderSidebarAgentMenu } from "./app-sidebar-agent-menu.tsx";
 import { renderSidebarAutomationsFilterMenuForMenus } from "./app-sidebar-automations-filter.tsx";
 import { SidebarDropdown, renderSidebarMenuAction } from "./app-sidebar-dropdown.tsx";
 import { renderSidebarIdentityMenu as SidebarIdentityMenu } from "./app-sidebar-identity-menu.tsx";
@@ -74,6 +75,11 @@ export { createSessionMenuWork } from "./session-menu-work.ts";
 
 const OpenClawIdIdentityMenu = lazy(() => import("./openclaw-id/identity-menu.tsx"), {
   export: "OpenClawIdIdentityMenu",
+});
+
+export const SidebarAgentMenu = lazy(async () => {
+  await retryControlUiImport(PendingSessionCreate.preload);
+  return { default: renderSidebarAgentMenu };
 });
 
 const AgentCreateDialog = lazy(() => import("./agent-create-dialog.tsx"), {
