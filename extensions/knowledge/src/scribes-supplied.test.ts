@@ -970,7 +970,18 @@ it.each([{ slug: "other" }, { registry: "https://other.example" }])(
       jobs: [job, replacement],
       skills: [{ ...workspaceNotes, clawhub: current }],
     });
-    await w.render();
-    expect(writes(w.calls)).toEqual([["cron.update", { id: job.id, patch: { enabled: false } }]]);
+    failRequest(w, "cron.update");
+    expect((await w.render()).textContent).toContain("An older schedule is still on");
+    w.ui.s.scribe = "knowledge:s-notes";
+    expect((await w.render()).textContent).toContain("An older schedule is still on");
+    const active = fixture({
+      jobs: [job, replacement],
+      skills: [{ ...workspaceNotes, clawhub: current }],
+    });
+    await active.render();
+    expect(active.ui.announce).not.toHaveBeenCalled();
+    expect(writes(active.calls)).toEqual([
+      ["cron.update", { id: job.id, patch: { enabled: false } }],
+    ]);
   },
 );

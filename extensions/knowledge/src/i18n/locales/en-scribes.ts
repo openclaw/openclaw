@@ -159,6 +159,8 @@ export default {
       unavailable:
         "What this scribe read was removed or now comes with its own scribe, so Knowledge paused it. Its past runs stay here until you turn it off.",
       unavailableShort: "Paused because its source changed",
+      oldScheduleActive:
+        "An older schedule is still on. An administrator can pause it in Automations.",
       stillEnabled:
         "The source changed, but this scribe is still on. An administrator can pause it.",
     },

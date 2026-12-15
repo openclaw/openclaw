@@ -131,9 +131,12 @@ function scheduleText(schedule: ScribeJob["schedule"], startingDraft = false) {
 }
 
 function pendingPause(snapshot: ScribeSnapshot) {
-  return snapshot.scribe.unavailable?.retired && snapshot.jobs.some((job) => job.enabled)
-    ? t("knowledge.scribes.suggested.stillEnabled")
-    : undefined;
+  if (snapshot.jobsToPause?.length) {
+    return snapshot.scribe.unavailable?.retired
+      ? t("knowledge.scribes.suggested.stillEnabled")
+      : t("knowledge.scribes.suggested.oldScheduleActive");
+  }
+  return undefined;
 }
 
 function activeMeta(snapshot: ScribeSnapshot) {
@@ -152,12 +155,14 @@ function activeMeta(snapshot: ScribeSnapshot) {
   }
   meta.append(dot);
   const parts: string[] = [];
-  if (snapshot.scribe.unavailable) {
+  const pending = pendingPause(snapshot);
+  if (pending) {
+    parts.push(pending);
+  } else if (snapshot.scribe.unavailable) {
     parts.push(
-      pendingPause(snapshot) ??
-        t(
-          `knowledge.scribes.${snapshot.scribe.unavailable.retired ? "suggested" : "supplied"}.unavailableShort`,
-        ),
+      t(
+        `knowledge.scribes.${snapshot.scribe.unavailable.retired ? "suggested" : "supplied"}.unavailableShort`,
+      ),
     );
   }
   if (status === "starting") {

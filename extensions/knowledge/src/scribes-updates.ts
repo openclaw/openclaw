@@ -18,7 +18,9 @@ export async function update(ui: Page, snapshot: ScribeSnapshot, agentId: string
   if (running?.length) {
     try {
       await Promise.all(running.map((entry) => setScribePaused(ui.s.context.host, entry, true)));
-      ui.announce(t("knowledge.scribes.paused", { scribe: scribe.title }));
+      if (scribe.unavailable?.retired) {
+        ui.announce(t("knowledge.scribes.paused", { scribe: scribe.title }));
+      }
       return true;
     } catch (error) {
       ui.announce(`${scribe.title}: ${ui.errorText(error)}`);
