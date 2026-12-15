@@ -6,6 +6,7 @@ import {
 } from "../../packages/gateway-protocol/src/index.js";
 import { trackSqliteStatementExecutions } from "../../test/helpers/sqlite-statement-execution-counter.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import { isPostgresSqlConnection } from "../infra/sql-connection.js";
 import { tableExists } from "../state/openclaw-state-db-schema-helpers.js";
 import {
   closeOpenClawStateDatabaseForTest,
@@ -927,6 +928,9 @@ describe("execution decision facts", () => {
     const database = databaseOptions();
     seedExecutionContext(database);
     const opened = openOpenClawStateDatabase(database);
+    if (isPostgresSqlConnection(opened.db)) {
+      throw new Error("expected SQLite state database");
+    }
     const work = trackSqliteStatementExecutions(opened.db, ["count", "delete"], (sql) => {
       if (sql.includes('from "execution_decision_facts"') && sql.includes("count(*)")) {
         return "count";

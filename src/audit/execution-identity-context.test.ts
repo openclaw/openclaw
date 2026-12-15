@@ -4,7 +4,7 @@ import type { ExecutionIdentityContextV1 } from "../../packages/gateway-protocol
 import { trackSqliteStatementExecutions } from "../../test/helpers/sqlite-statement-execution-counter.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { openNodeSqliteDatabase } from "../infra/node-sqlite.js";
-import type { EngineConnection } from "../infra/sql-connection.js";
+import { isPostgresSqlConnection, type EngineConnection } from "../infra/sql-connection.js";
 import { tableExists } from "../state/openclaw-state-db-schema-helpers.js";
 import {
   closeOpenClawStateDatabaseAsync,
@@ -355,6 +355,45 @@ describe("execution identity context storage", () => {
       ...(runId === "corrupt" ? { coverage: { state: "unknown" } } : {}),
     });
   });
+
+  it("caches retention bounds per connection to skip redundant counts and deletes on inserts", () => {
+    const opened = store.open();
+    if (isPostgresSqlConnection(opened.db)) {
+      throw new Error("expected SQLite state database");
+    }
+    const work = trackSqliteStatementExecutions(opened.db, ["count", "delete"], (sql) => {
+      if (sql.includes('from "execution_identity_contexts"') && sql.includes("count(*)")) {
+        return "count";
+      }
+      if (sql.startsWith('delete from "execution_identity_contexts"')) {
+        return "delete";
+      }
+      return null;
+    });
+    try {
+      for (let i = 0; i < 5; i++) {
+        store.prepare(`run-cached-${i}`, {
+          now: 200 + i,
+          contextId: `ctx-cached-${i}`,
+        });
+      }
+      expect(work.counts.count).toBe(1);
+      expect(work.counts.delete).toBe(0);
+
+      store.prepare("run-after-expiry", {
+        now: RETENTION_MS + 1000,
+        contextId: "ctx-after-expiry",
+      });
+      expect(work.counts.delete).toBe(1);
+      expect(
+        rows(opened.db, "SELECT context_id FROM execution_identity_contexts").map(
+          (row) => row.context_id,
+        ),
+      ).toEqual(["ctx-after-expiry"]);
+    } finally {
+      work.restore();
+    }
+  });
 });
 
 function addCron(
@@ -532,41 +571,5 @@ describe("owner-native execution lifecycle receipts", () => {
     expect(() => present(db, cronPage.nextDecisionCursor)).toThrow(
       "decision cursor is no longer retained; restart inspection without --cursor",
     );
-  });
-
-  it("caches retention bounds per connection to skip redundant counts and deletes on inserts", () => {
-    const opened = store.open();
-    const work = trackSqliteStatementExecutions(opened.db, ["count", "delete"], (sql) => {
-      if (sql.includes('from "execution_identity_contexts"') && sql.includes("count(*)")) {
-        return "count";
-      }
-      if (sql.startsWith('delete from "execution_identity_contexts"')) {
-        return "delete";
-      }
-      return null;
-    });
-    try {
-      for (let i = 0; i < 5; i++) {
-        store.prepare(`run-cached-${i}`, {
-          now: 200 + i,
-          contextId: `ctx-cached-${i}`,
-        });
-      }
-      expect(work.counts.count).toBe(1);
-      expect(work.counts.delete).toBe(0);
-
-      store.prepare("run-after-expiry", {
-        now: RETENTION_MS + 1000,
-        contextId: "ctx-after-expiry",
-      });
-      expect(work.counts.delete).toBe(1);
-      expect(
-        rows(opened.db, "SELECT context_id FROM execution_identity_contexts").map(
-          (row) => row.context_id,
-        ),
-      ).toEqual(["ctx-after-expiry"]);
-    } finally {
-      work.restore();
-    }
   });
 });
