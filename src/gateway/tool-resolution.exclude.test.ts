@@ -1,12 +1,12 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { prepareSystemAgentRunAdmission } from "../agents/admitted-run-context.js";
-import type { createOpenClawCodingTools } from "../agents/agent-tools.js";
+import type { createOpenClawCodingToolsInternalAsync } from "../agents/agent-tools.async.js";
 import type { createLazyExecTool } from "../agents/lazy-exec-tool.js";
 import type { createOpenClawTools } from "../agents/openclaw-tools.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 
 type CreateOpenClawToolsArg = Parameters<typeof createOpenClawTools>[0];
-type CreateOpenClawCodingToolsArg = Parameters<typeof createOpenClawCodingTools>[0];
+type CreateOpenClawCodingToolsArg = Parameters<typeof createOpenClawCodingToolsInternalAsync>[0];
 type LazyExecToolDefaults = Parameters<typeof createLazyExecTool>[0];
 type LazyExecToolPresentation = Parameters<typeof createLazyExecTool>[1];
 
@@ -169,6 +169,38 @@ describe("resolveGatewayScopedTools excludeToolNames", () => {
 
     expect(toolNames(result)).toEqual(["automations"]);
   });
+
+  it.each([true, undefined] as const)(
+    "hands the MCP grant's wake steering eligibility (%s) to mediated exec construction",
+    async (sessionEventSteerEligible) => {
+      await resolveTools({
+        senderIsOwner: true,
+        mediatedToolNames: ["exec"],
+        ...(sessionEventSteerEligible ? { sessionEventSteerEligible } : {}),
+      });
+
+      expect(codingTools).toHaveBeenCalled();
+      for (const [options] of codingTools.mock.calls) {
+        expect(options?.sessionEventSteerEligible).toBe(sessionEventSteerEligible);
+      }
+    },
+  );
+
+  it.each([true, undefined] as const)(
+    "hands the MCP grant's prompt narrowing (%s) to mediated exec construction",
+    async (sessionEventSteerNarrowed) => {
+      await resolveTools({
+        senderIsOwner: true,
+        mediatedToolNames: ["exec"],
+        ...(sessionEventSteerNarrowed ? { sessionEventSteerNarrowed } : {}),
+      });
+
+      expect(codingTools).toHaveBeenCalled();
+      for (const [options] of codingTools.mock.calls) {
+        expect(options?.sessionEventSteerNarrowed?.()).toBe(sessionEventSteerNarrowed);
+      }
+    },
+  );
 
   it("keeps owner-only core tools visible only for owner loopback callers", async () => {
     const names = ["read", "sessions_spawn", "automations", "gateway", "plugins", "nodes"];

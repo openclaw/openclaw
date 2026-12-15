@@ -162,6 +162,37 @@ describe("mcp-grant-store", () => {
     });
   });
 
+  it.each([true, undefined] as const)(
+    "keeps the host-owned wake steering eligibility (%s) on the resolved grant",
+    async (sessionEventSteerEligible) => {
+      const grant = mintClient({
+        admittedRunContext: await admitted(`run-steer-${String(sessionEventSteerEligible)}`),
+        ...(sessionEventSteerEligible ? { sessionEventSteerEligible } : {}),
+      });
+      expect(activateCapture(grantParams(grant.token, "capture-steer"))).toBeTruthy();
+
+      const resolved = resolveClient(grantParams(grant.token, "capture-steer"));
+      expect(resolved).toBeDefined();
+      expect(resolved?.sessionEventSteerEligible).toBe(sessionEventSteerEligible);
+      expect(grant.context).not.toHaveProperty("sessionEventSteerEligible");
+    },
+  );
+
+  it.each([true, undefined] as const)(
+    "keeps the turn's prompt narrowing (%s) on the resolved grant for chained wakes",
+    async (sessionEventSteerNarrowed) => {
+      const grant = mintClient({
+        admittedRunContext: await admitted(`run-narrowed-${String(sessionEventSteerNarrowed)}`),
+        ...(sessionEventSteerNarrowed ? { sessionEventSteerNarrowed } : {}),
+      });
+      expect(activateCapture(grantParams(grant.token, "capture-narrowed"))).toBeTruthy();
+
+      const resolved = resolveClient(grantParams(grant.token, "capture-narrowed"));
+      expect(resolved?.sessionEventSteerNarrowed).toBe(sessionEventSteerNarrowed);
+      expect(grant.context).not.toHaveProperty("sessionEventSteerNarrowed");
+    },
+  );
+
   it("admits only the active capture on the grant's Gateway runtime", async () => {
     const grant = mintClient({ admittedRunContext: await admitted("run-active-capture") });
     const resolve = (runtimeOwnerToken: string, captureKey: string) =>
