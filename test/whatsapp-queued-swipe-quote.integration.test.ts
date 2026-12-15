@@ -4,8 +4,10 @@ import { expect, it, vi } from "vitest";
 import {
   buildWhatsAppInboundTransportContext,
   createTestWebInboundMessage,
+  createWebOnMessageHandler,
   createWhatsAppReplyPlan,
 } from "../extensions/whatsapp/test-api.js";
+import { buildCurrentInboundPrompt } from "../src/agents/embedded-agent-runner/run/runtime-context-prompt.js";
 import { accountFollowupTurn } from "../src/auto-reply/reply/agent-runner-result-accounting.js";
 import {
   resolveFollowupDeliveryDecision,
@@ -16,15 +18,20 @@ import {
   createTurn,
 } from "../src/auto-reply/reply/followup-delivery.test-helpers.js";
 import { prepareQueuedOriginDelivery } from "../src/auto-reply/reply/get-reply-run-queue.js";
+import { buildInboundUserContext } from "../src/auto-reply/reply/inbound-meta.js";
 import { enqueueFollowupRun, scheduleFollowupDrain } from "../src/auto-reply/reply/queue.js";
 import {
   createQueueTestRun,
   createQueueSettings,
 } from "../src/auto-reply/reply/queue.test-helpers.js";
+import { consumePendingGroupHistory } from "../src/auto-reply/reply/queue/ambient-context.js";
+import { clearFollowupQueue } from "../src/auto-reply/reply/queue/state.js";
+import { bindQueuedGroupHistory } from "../src/auto-reply/reply/queue/types.js";
 import { createMockTypingController } from "../src/auto-reply/reply/test-helpers.js";
 import type { ReplyPayload } from "../src/auto-reply/types.js";
 import type { OpenClawConfig } from "../src/config/types.openclaw.js";
 import { getChildLogger } from "../src/logging.js";
+import { buildChannelInboundEventContext } from "../src/plugin-sdk/channel-inbound.js";
 import {
   captureActivePluginRegistrySnapshot,
   rollbackStagedPluginRegistry,
@@ -33,6 +40,118 @@ import {
 import { resolveAgentRoute } from "../src/routing/resolve-route.js";
 import { createOutboundTestPlugin, createTestRegistry } from "../src/test-utils/channel-plugins.js";
 import { withOpenClawTestState } from "../src/test-utils/openclaw-test-state.js";
+
+it.each([false, true])(
+  "refreshes a queued WhatsApp reply to edited group history (batched=%s)",
+  async (batched) => {
+    await withOpenClawTestState({ label: "wa-edited-quote" }, async () => {
+      const group = "123@g.us";
+      const cfg: OpenClawConfig = {
+        channels: {
+          whatsapp: {
+            groupPolicy: "allowlist",
+            groupAllowFrom: ["+111", "+222"],
+            groups: { [group]: { requireMention: true } },
+          },
+        },
+      };
+      const backgroundTasks = new Set<Promise<unknown>>();
+      const queued: ReturnType<typeof createQueueTestRun>[] = [];
+      const handler = createWebOnMessageHandler({
+        cfg,
+        buildContext: buildChannelInboundEventContext,
+        replyLogger: getChildLogger(),
+        verbose: false,
+        connectionId: "edited-quote",
+        maxMediaBytes: 1024,
+        groupHistoryLimit: 10,
+        groupHistories: new Map(),
+        groupMemberNames: new Map(),
+        backgroundTasks,
+        replyResolver: async () => undefined,
+        dispatchReplyFromConfig: async ({ ctx, replyOptions }) => {
+          const { text, pendingGroupHistory } = buildInboundUserContext(
+            ctx,
+            undefined,
+            undefined,
+            replyOptions?.pendingGroupHistory,
+          );
+          const run = createQueueTestRun(
+            { prompt: ctx.RawBody!, currentInboundContext: { text } },
+            { sessionKey: ctx.SessionKey! },
+          );
+          bindQueuedGroupHistory(run, pendingGroupHistory);
+          expect(
+            enqueueFollowupRun(
+              run.run.sessionKey!,
+              run,
+              { mode: "followup", debounceMs: 0 },
+              "none",
+              undefined,
+              false,
+            ),
+          ).toBe(true);
+          queued.push(run);
+          return { queuedFinal: false, counts: { final: 0, block: 0, tool: 0 } };
+        },
+      });
+      const inbound = (id: string, body: string, sender: string) =>
+        createTestWebInboundMessage({
+          event: { id },
+          payload: { body },
+          platform: {
+            chatJid: group,
+            senderJid: sender + "@s.whatsapp.net",
+            selfJid: "123@s.whatsapp.net",
+          },
+          group: { mentions: { jids: body.includes("@123") ? ["123@s.whatsapp.net"] : [] } },
+          admission: { conversation: { kind: "group", id: group }, sender: { id: "+" + sender } },
+        });
+      try {
+        const note = inbound("note", "Delivery is Thursday", "111");
+        if (batched) {
+          note.event.id = "dock";
+          note.payload.body += "\nDock 7";
+          note.group!.batchedMessages = [
+            { id: "note", body: "Delivery is Thursday" },
+            { id: "dock", body: "Dock 7" },
+          ];
+        }
+        await handler(note);
+        const question = inbound("ask", "@123 Which day is delivery?", "222");
+        question.quote = {
+          context: {
+            id: "note",
+            body: "Delivery is Thursday",
+            sender: { jid: "111@s.whatsapp.net", label: "Alice" },
+          },
+        };
+        await handler(question);
+        const edit = inbound("note", "Delivery is Friday", "111");
+        edit.event.revision = "edit";
+        await handler(edit);
+        expect(queued).toHaveLength(1);
+        const run = queued[0]!;
+        const prompt = buildCurrentInboundPrompt({
+          context: consumePendingGroupHistory(run),
+          prompt: run.prompt,
+        });
+        expect(prompt).toContain("Which day is delivery?");
+        expect(prompt).toContain('"message_id":"note","sender_label":"Alice"');
+        expect(prompt).not.toContain("Thursday");
+        expect(prompt.match(/Friday/g)).toHaveLength(1);
+        if (batched) {
+          expect(prompt).toContain("Dock 7");
+        }
+      } finally {
+        for (const run of queued) {
+          clearFollowupQueue(run.run.sessionKey!, "reset");
+        }
+        await Promise.allSettled(backgroundTasks);
+      }
+    });
+  },
+);
 
 it("applies the source quote mode to queued WhatsApp answers, never to a separate usage footer", async () => {
   await withOpenClawTestState({ label: "wa-queued-swipe" }, async (state) => {

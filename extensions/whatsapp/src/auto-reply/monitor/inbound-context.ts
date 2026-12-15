@@ -46,6 +46,7 @@ export function groupHistoryScope(
   authDir: string | undefined,
   entries: HistoryEntry[],
   visible: ReturnType<typeof resolveVisibleWhatsAppGroupHistory>,
+  replyTarget?: WhatsAppReplyContext | null,
 ) {
   const scope = JSON.stringify([key, authDir]);
   let owner = historyOwners.get(histories);
@@ -60,10 +61,45 @@ export function groupHistoryScope(
       return [entry, visible[i]!.senderIds] as const;
     }),
   );
+  const replyId = replyTarget?.id;
+  const targetIndex = replyId
+    ? visible.findIndex(({ entry }) =>
+        matchesGroupHistoryEdit(entry, {
+          messageId: replyId,
+          sender: replyTarget?.sender,
+          authDir,
+        }),
+      )
+    : -1;
+  const target = visible[targetIndex]?.entry;
+  const readCaption = () =>
+    target?.batchedMessages
+      ? target.batchedMessages.find((part) => part.id === replyId)?.body
+      : target?.id === replyId
+        ? target?.body
+        : undefined;
+  const originalCaption = readCaption();
   return {
     owner: id,
     key: scope,
     senders,
+    replyTarget:
+      target && entries[targetIndex] && originalCaption !== undefined
+        ? {
+            entry: entries[targetIndex],
+            readNewerCaption() {
+              const body = readCaption();
+              return body === originalCaption
+                ? undefined
+                : {
+                    body: body ?? "",
+                    historyWithoutCaption: joinGroupText(
+                      target.batchedMessages?.filter((part) => part.id !== replyId) ?? [],
+                    ).body,
+                  };
+            },
+          }
+        : undefined,
     parts: (entry: HistoryEntry) => sources.get(entry)?.batchedMessages,
     retainQueuedRows(pending: PendingWindow, until: AbortSignal, onEdit?: SaveHistory) {
       const active = windows.get(scope) ?? new Map<PendingWindow, SaveHistory | undefined>();

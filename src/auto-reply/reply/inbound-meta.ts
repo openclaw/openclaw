@@ -523,7 +523,14 @@ export function buildInboundUserContext(
     const original = formatReply(replyToBody);
     blocks.push(original);
     const target = pending?.replyTarget;
-    if (replyToSender && replyToId && target?.entry.messageId === replyToId && !metadata.is_quote) {
+    if (
+      replyToSender &&
+      replyToId &&
+      target &&
+      (target.entry.messageId === replyToId ||
+        pending?.parts?.(target.entry)?.some((part) => part.id === replyToId)) &&
+      !metadata.is_quote
+    ) {
       replyTarget = {
         entry: target.entry,
         original,
