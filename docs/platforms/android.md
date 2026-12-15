@@ -692,19 +692,40 @@ Default apps → Digital assistant app** (the path varies by device). Invoking t
 standard assistant gesture or a hardware/headset assistant button with no prompt
 opens OpenClaw's current Chat.
 
-To also start **Talk** from that invocation, turn on **Settings → Voice →
-Assistant gesture starts Talk** in OpenClaw. It is off by default. When it is on,
-the invocation uses the same microphone, Gateway, and voice-provider flow as the
-Talk button, and invoking it again leaves an active Talk conversation running.
+To also start **Talk** from the assistant gesture, turn on **Settings → Voice →
+Assistant gesture starts Talk** in OpenClaw. It is off by default. When it is on
+and OpenClaw is the selected digital assistant, the gesture uses the same
+microphone, Gateway, and voice-provider flow as the Talk button, and invoking it
+again leaves an active Talk conversation running.
+
+Only Android's own assistant invocation starts Talk. Android delivers it to
+OpenClaw's voice interaction service, which only the system can bind and only
+while OpenClaw is the selected digital assistant. Apps cannot start that path
+with an intent: `ACTION_ASSIST` or `ACTION_VOICE_COMMAND` sent to OpenClaw,
+`Activity.showAssist()` called by another app, and reopening OpenClaw from
+Recents open Chat without starting Talk. The service does not read screen
+content or screenshots and provides no hotword or speech recognition.
+
+Android does not tell an assistant what triggered a system invocation. An
+installed app that drives the platform's own assist trigger through non-SDK
+system interfaces looks the same as the gesture to OpenClaw, as it does to any
+assistant app. Leave the setting off if that matters on your device.
+
+If the setting is on while another assistant is selected, Settings → Voice says
+so and links to Android's assistant settings. If OpenClaw was already your
+digital assistant before you installed a version with this service, Android
+keeps using the earlier entry, which only opens Chat, until you select another
+assistant and then OpenClaw again, or restart the device.
 
 Prompt-bearing App Actions such as "Hey Google, ask OpenClaw `<prompt>`" continue
 to place the prompt in the chat composer without auto-sending it. An ordinary
 app launch does not start Talk.
 
-OpenClaw handles both Android `ACTION_ASSIST` (system assist) and
-`ACTION_VOICE_COMMAND` (native voice commands, including compatible Bluetooth
-headset assistant buttons). Both open the same current Chat and, with the
-setting above, start Talk.
+OpenClaw also accepts Android `ACTION_ASSIST` and `ACTION_VOICE_COMMAND`
+(native voice commands, including compatible Bluetooth headset assistant
+buttons) as ordinary launches. Android does not identify the sender of those
+intents, so they open the current Chat and never start Talk, whatever the
+setting above says.
 Headset voice-command resolution is separate from the phone's assistant gesture;
 if Android offers a voice-command chooser, select OpenClaw there as well. OEM
 button settings can still determine which assistant receives the invocation.
@@ -719,10 +740,10 @@ Talk still requires completed app setup, a reachable paired Gateway, a configure
 Talk provider, and microphone permission. Android's foreground requirement
 applies, and the device must be unlocked. An invocation from the lock screen
 does not start Talk after unlocking; the app explains why when it next appears,
-and invoking the assistant again starts Talk.
+and using the assistant gesture again starts Talk.
 Setup or connection failures consume the launch request. The message names the
-blocker and the way back: finish setup or reconnect the Gateway, then invoke the
-assistant again.
+blocker and the way back: finish setup or reconnect the Gateway, then use the
+assistant gesture again.
 Leaving the foreground cancels an unfinished launch, and a cold launch waits
 briefly for the Gateway rather than keeping a microphone request queued
 indefinitely. Time spent in the microphone permission prompt does not count
