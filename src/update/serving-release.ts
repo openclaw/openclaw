@@ -23,6 +23,9 @@ import {
 } from "./installation-identity.js";
 import type { Trial } from "./store.js";
 
+const SELECTION_RECOVERY =
+  "See https://docs.openclaw.ai/install/updating/rollback-and-recovery#missing-or-inconsistent-release-selection for read-only checks and support steps.";
+
 export type ServingRelease = {
   root: string;
   version: string;
@@ -73,14 +76,13 @@ export async function captureServingRelease(params: {
   const trialRoot = selectedTarget
     ? await fs.realpath(path.resolve(params.prefix, selectedTarget)).catch(ignoreMissingPath)
     : undefined;
-  const rollbackRoot = selectsPrevious ? trialRoot : undefined;
   const slot = path.join(params.prefix, "openclaw");
   const selected = readPackageReleaseSlotSync(slot);
-  if (!selected && !rollbackRoot) {
+  if (!selected && !(selectsPrevious && trialRoot)) {
     if (trial !== null) {
       throw new UpdatePreMutationError(
         "release-selection-mismatch",
-        "The release trial has no valid selected release. Repair its selection before updating.",
+        `The release trial has no valid selected release. ${SELECTION_RECOVERY}`,
       );
     }
     return {
@@ -95,12 +97,12 @@ export async function captureServingRelease(params: {
     capture?.kind !== "link" ||
     (selected
       ? capture.target !== selected.target || capture.release.path !== selected.releaseRoot
-      : capture.release.path !== rollbackRoot) ||
+      : capture.release.path !== trialRoot) ||
     !capture.release.version
   ) {
     throw new UpdatePreMutationError(
       "release-selection-mismatch",
-      "The selected release changed while the update was starting. Repair its selection before updating.",
+      `The selected release changed while the update was starting. ${SELECTION_RECOVERY}`,
     );
   }
   const mismatch = await updateInstallationMismatch(
@@ -114,7 +116,7 @@ export async function captureServingRelease(params: {
   if (trial && trialRoot !== capture.release.path) {
     throw new UpdatePreMutationError(
       "release-selection-mismatch",
-      "The selected release disagrees with the trial. Repair the release selection before updating.",
+      `The selected release disagrees with the trial. ${SELECTION_RECOVERY}`,
     );
   }
   return {

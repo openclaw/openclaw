@@ -151,7 +151,7 @@ export async function previewUpdateCommand(params: {
     }
     let currentGitVersion: string | undefined;
     try {
-      if (!target.packageAlreadyCurrent && preflight.preflightFailures.length === 0) {
+      if (preflight.preflightFailures.length === 0) {
         const previewEnv = preflight.service?.serviceEnv ?? opts.run?.env ?? process.env;
         const prefix = resolvePrefix(previewEnv);
         if (await hasReleaseUpdateOwner(previewEnv)) {
@@ -190,7 +190,11 @@ export async function previewUpdateCommand(params: {
             ) {
               currentGitVersion = serving.version;
             }
-            if (serving.selection && currentGitVersion === undefined) {
+            if (
+              !target.packageAlreadyCurrent &&
+              serving.selection &&
+              currentGitVersion === undefined
+            ) {
               await assertNoLiveSlotSibling(serving.selection.slot, previewEnv);
             }
           }

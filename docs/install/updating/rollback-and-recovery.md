@@ -23,6 +23,35 @@ runtime, and the service installation when inspected. An unresolved service path
 means it could not be verified, not that no Gateway is running. Older installed
 updaters keep their original messages for the first upgrade hop.
 
+## Missing or inconsistent release selection
+
+A `release-selection-mismatch` refusal means the updater cannot verify the release
+selected by the resident launcher against its saved trial. A missing release or a
+link that disagrees with that trial is not an instruction to delete the trial,
+retarget a junction, reinstall over the release, or restart a healthy Gateway.
+Preserve the release directories, links, trial receipt, state, and update report.
+
+Using the same service account, profile, and state/configuration paths, collect
+these read-only status reports from an existing reachable CLI:
+
+```bash
+openclaw update status --json
+openclaw gateway status --deep --json
+```
+
+Compare the reported CLI and service installation paths with the intended
+installation, as described in [Before you upgrade](#before-you-upgrade). If that
+CLI cannot start, keep the exact launch error; do not replace the broken entry
+point just to obtain a status report. Keep any stopped, unverified Gateway stopped.
+
+Ask [OpenClaw support](https://community.openclaw.ai/) to review the refusal,
+installed version, redacted status reports, and relevant update logs before
+changing the selection. Review diagnostics for credentials and private paths
+before sharing them. These commands diagnose the mismatch; they do not repair it.
+Neither a generic Doctor pass nor `openclaw update repair` is established recovery
+for an inconsistent v2 release trial. The legacy interrupted-prefix link-rename
+recipe below addresses a different installation layout and does not apply here.
+
 ## Protected release rollback
 
 Prepared-release updates of Git, npm, pnpm, and Bun installs migrate private

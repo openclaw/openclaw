@@ -390,6 +390,8 @@ it.each([
     if (retry) {
       expect(preview.actions).toContain(`Select Git commit ${servingSha}`);
     }
+    const selectionRecovery =
+      "See https://docs.openclaw.ai/install/updating/rollback-and-recovery#missing-or-inconsistent-release-selection for read-only checks and support steps.";
     if (selectionFault) {
       if (ioFailure) {
         expect(output).not.toHaveBeenCalled();
@@ -401,8 +403,8 @@ it.each([
               reason: "release-selection-mismatch",
               message:
                 selectionFault === "missing-both"
-                  ? "The release trial has no valid selected release. Repair its selection before updating."
-                  : "The selected release changed while the update was starting. Repair its selection before updating.",
+                  ? `The release trial has no valid selected release. ${selectionRecovery}`
+                  : `The selected release changed while the update was starting. ${selectionRecovery}`,
             },
           ],
         });
@@ -416,7 +418,7 @@ it.each([
             reason: refusal,
             message:
               refusal === "release-selection-mismatch"
-                ? "The selected release disagrees with the trial. Repair the release selection before updating."
+                ? `The selected release disagrees with the trial. ${selectionRecovery}`
                 : expect.stringContaining("not the invoking installation. Nothing changed."),
           },
         ],

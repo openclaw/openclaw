@@ -17,6 +17,7 @@ import { writePackageRoot } from "../../infra/package-update-steps.test-support.
 import { CONTROL_PLANE_UPDATE_SENTINEL_META_ENV } from "../../infra/update-control-plane-sentinel.js";
 import { defaultRuntime } from "../../runtime.js";
 import { mockProcessPlatform } from "../../test-utils/vitest-spies.js";
+import { writeLauncher } from "../../update/launcher.js";
 import * as updateStore from "../../update/store.js";
 import { resolvePrefix, switchLink } from "../../update/store.js";
 import * as shared from "./shared.js";
@@ -229,6 +230,19 @@ it.each(cases)(
 );
 
 it.each([
+  {
+    label: "already-current package during trial",
+    target: "current-trial",
+    running: true,
+    blocked: false,
+  },
+  {
+    label: "already-current package during restoring",
+    target: "current-restoring",
+    running: true,
+    blocked: false,
+  },
+  { label: "already-current idle package", target: "current-idle", running: true, blocked: false },
   { label: "live sibling via slot junction", target: "slot", running: true, blocked: true },
   { label: "live sibling via resolved release", target: "resolved", running: true, blocked: true },
   { label: "stopped sibling via slot junction", target: "slot", running: false, blocked: false },
@@ -269,6 +283,17 @@ it.each([
       mockProcessPlatform("win32");
       const prefix = resolvePrefix();
       const nodeOnly = target === "node-only";
+      const current = target.startsWith("current-");
+      const phase =
+        target === "current-trial"
+          ? "trial"
+          : target === "current-restoring"
+            ? "restoring"
+            : undefined;
+      const native = createMockGatewayService();
+      if (current) {
+        vi.spyOn(service, "resolveGatewayService").mockReturnValue(native);
+      }
       const servingRoot = nodeOnly
         ? path.join(home, "node-only-package")
         : path.join(prefix, "releases", "serving", "openclaw");
@@ -300,7 +325,30 @@ it.each([
       } else {
         await switchLink(path.relative(prefix, servingRoot), prefix);
       }
+      if (phase) {
+        const otherRoot = path.join(prefix, "releases", "other", "openclaw");
+        await writePackageRoot(otherRoot, phase === "trial" ? "2026.11.19" : "2026.11.21");
+        await updateStore.writeTrial(
+          {
+            v: 2,
+            runId: "active-package",
+            phase,
+            attempts: 1,
+            createdAt: 0,
+            previous: path.relative(prefix, phase === "trial" ? otherRoot : servingRoot),
+            target: path.relative(prefix, phase === "trial" ? servingRoot : otherRoot),
+            version: phase === "trial" ? "2026.11.20" : "2026.11.21",
+          },
+          prefix,
+        );
+      }
+      const launcher = current ? await writeLauncher(prefix) : undefined;
+      const launcherBefore = launcher ? await fs.readFile(launcher, "utf8") : undefined;
+      const trialBytes = phase
+        ? await fs.readFile(path.join(prefix, "releases", ".trial"), "utf8")
+        : undefined;
       const trialBefore = await updateStore.readTrial(prefix);
+      const slotBefore = nodeOnly ? undefined : await fs.readlink(slot);
       const resolvedServing = await fs.realpath(servingRoot);
 
       const selectedBinding = {
@@ -378,8 +426,8 @@ it.each([
           tag: artifact ? "./candidate.tgz" : "beta",
           explicitTag: artifact ? "./candidate.tgz" : null,
           currentVersion: "2026.11.20",
-          targetVersion: artifact ? null : "2026.11.21",
-          packageAlreadyCurrent: false,
+          targetVersion: artifact ? null : current ? "2026.11.20" : "2026.11.21",
+          packageAlreadyCurrent: current,
           downgradeRisk: false,
           previewFrontend: nodeOnly ? undefined : path.join(home, "npm", "openclaw"),
         } as unknown as Parameters<typeof previewUpdateCommand>[0]["target"],
@@ -408,14 +456,44 @@ it.each([
         expect(await fs.lstat(slot).catch(() => null)).toBeNull();
         expect(await updateStore.readTrial(prefix)).toEqual(trialBefore);
       }
+      if (current) {
+        expect(discover).not.toHaveBeenCalled();
+        expect(await fs.readlink(slot)).toBe(slotBefore);
+        expect(await updateStore.readTrial(prefix)).toEqual(trialBefore);
+        expect(await fs.readFile(launcher!, "utf8")).toBe(launcherBefore);
+        if (phase) {
+          expect(await fs.readFile(path.join(prefix, "releases", ".trial"), "utf8")).toBe(
+            trialBytes,
+          );
+        }
+        for (const method of [
+          "stage",
+          "install",
+          "uninstall",
+          "start",
+          "stop",
+          "restart",
+        ] as const) {
+          expect(native[method]).not.toHaveBeenCalled();
+        }
+      }
       const preview = writeJson.mock.calls[0]?.[0] as {
+        actions: string[];
         failures?: Array<{ reason: string; message: string; failureFacts?: unknown[] }>;
         notes: string[];
       };
       const description = startupCase
         ? `Startup entry ${JSON.stringify(startup)}`
         : 'Scheduled Task "OpenClaw Gateway (sibling)"';
-      if (blocked) {
+      if (phase) {
+        expect(preview.failures).toEqual([
+          expect.objectContaining({
+            reason: "update-running",
+            message:
+              "Another update is switching releases. Wait for the Gateway to finish starting, then update again.",
+          }),
+        ]);
+      } else if (blocked) {
         expect(preview.failures).toEqual([
           expect.objectContaining({
             reason: "runtime-artifact-publication",
@@ -436,6 +514,11 @@ it.each([
         );
       } else {
         expect(preview.failures).toBeUndefined();
+        if (current) {
+          expect(preview.actions).toContain(
+            "Core 2026.11.20 is already current; check for plugin updates on the serving release",
+          );
+        }
         if (artifact) {
           expect(preview.notes).toContainEqual(expect.stringContaining(description));
           expect(preview.notes).toContainEqual(
