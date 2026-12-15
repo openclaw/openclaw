@@ -12,7 +12,6 @@ import type { VaultAccess } from "./access.js";
 import { ATTACHMENT_CHUNK_BYTES, type AttachOutput } from "./attachment-contract.js";
 import { CLAIM_GROUP_ORIGINAL_BYTES } from "./git-history.js";
 import { TEXT_PAGE_DEFAULT_CHARS } from "./limits.js";
-import type { VerifiedLines } from "./memory-import-dates.js";
 import {
   LanceDbImportPage,
   LanceDbImportRecovery,
@@ -39,6 +38,93 @@ export function assertMemoryImportPathsSelected(scope: unknown, paths: readonly 
       throw new Error("This source was not selected for the Memory import.");
     }
   }
+}
+
+function statesNoteDay(text: string, day: string) {
+  const [year, month, date] = day.split("-");
+  const m = "0?" + Number(month);
+  const d = "0?" + Number(date);
+  const numeric = `${year}[-./]${m}[-./]${d}|${d}[-./]${m}[-./]${year}|${m}[-./]${d}[-./]${year}`;
+  if (new RegExp(`(?<![\\p{L}\\d_/])(?:${numeric})(?![\\d_]|\\.md)`, "iu").test(text)) {
+    return true;
+  }
+  if (!year || !text.includes(year)) {
+    return false;
+  }
+  const instant = new Date(day);
+  if (!Number.isFinite(instant.getTime())) {
+    return false;
+  }
+  const normalize = (value: string) =>
+    value
+      .toLowerCase()
+      .replace(/(\d)(?:st|nd|rd|th)\b/gu, "$1")
+      .replace(/(\d), (?=\d{4}\b)/gu, "$1 ")
+      .replace(/[.\s-]+/gu, " ")
+      .trim();
+  const statement = normalize(text);
+  for (const locale of ["en", "en-GB", "es", "fr", "de", "it", "pt", "ja", "zh"]) {
+    for (const dateStyle of ["long", "medium"] as const) {
+      const value = new Intl.DateTimeFormat(locale, { dateStyle, timeZone: "UTC" }).format(instant);
+      const needle = normalize(value);
+      const offset = statement.indexOf(needle);
+      if (
+        offset >= 0 &&
+        !/\d/u.test(statement[offset - 1] ?? "") &&
+        !/\d/u.test(statement[offset + needle.length] ?? "")
+      ) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+export function dailyNoteDates(
+  sourcePath: string,
+  learning: Pick<RememberInput, "excerpt" | "items">,
+) {
+  if (memoryImportSourceForPath(sourcePath) !== "daily-notes") {
+    return { learning, unresolved: false, pendingValidity: false };
+  }
+  const day = path.basename(sourcePath).slice(0, 10);
+  const excerpt = learning.excerpt.replace(/\s+/gu, " ");
+  let unresolved = false;
+  let pendingValidity = false;
+  const items = learning.items.map((item) => {
+    const fields = (["occurred_at", "due_at", "valid_from", "expires_at"] as const).filter(
+      (field) => item[field]?.slice(0, 10) === day,
+    );
+    if (!fields.length) {
+      return item;
+    }
+    const text = item.text.trim().replace(/\s+/gu, " ");
+    if (excerpt.includes(text) && statesNoteDay(text, day)) {
+      return item;
+    }
+    const result = { ...item };
+    for (const field of fields) {
+      if (
+        field === "occurred_at" &&
+        learning.excerpt.split(/\r?\n/u).some((line) => {
+          const entry = line.trim().replace(/\s+/gu, " ");
+          return (
+            entry.endsWith(text) &&
+            entry.slice(0, -text.length).replace(/^[\s\p{P}]+|[\s\p{P}]+$/gu, "") === day
+          );
+        })
+      ) {
+        continue;
+      }
+      if (field === "valid_from" || field === "expires_at") {
+        pendingValidity = true;
+      }
+      delete result[field];
+      unresolved = true;
+    }
+    return result;
+  });
+  return { learning: { ...learning, items }, unresolved, pendingValidity };
 }
 
 export async function listDailyMemoryPaths(
@@ -107,7 +193,7 @@ export async function resolveMemoryImportFile(
   tool: OpenClawPluginToolContext,
   signal?: AbortSignal,
   excerpt?: string,
-): Promise<{ path: string; sha256?: string; lines?: VerifiedLines } | undefined> {
+) {
   const workspace = tool.fsPolicy?.root ?? tool.workspaceDir;
   if (tool.sandbox) {
     const result = await tool.sandbox.run({
@@ -120,28 +206,16 @@ case "$1" in memory/*) [ ! -L memory ] || exit 1 ;; esac
 [ -e "$1" ] || exit 3
 [ -f "$1" ] || exit 1
 sha256sum < "$1"
-[ "$2" = hash ] || LC_ALL=C awk -v bytes="$(wc -c < "$1")" '
+[ "$2" = hash ] || LC_ALL=C awk '
   FILENAME == "-" { quote = quote sep $0; sep = "\\n"; next }
-  { window = tail $0 "\\n"
-    consumed += length($0) + 1
-    if (index(consumed > bytes ? substr(window, 1, length(window) - 1) : window, quote)) {
-      lines = (length(window) == consumed ? "\\n" : "") window
-      found = 1
-      if (index(lines, "\\n" quote "\\n") || (consumed <= bytes && index(lines, "\\n" quote "\\r\\n"))) {
-        first = last = 1; exit
-      }
-      if (!first && !last && index(quote, "\\n")) {
-        if (index(lines, "\\n" quote)) first = 1
-        else if (index(window, quote "\\n") || (consumed <= bytes && index(window, quote "\\r\\n"))) last = 1
-      }
-    }
-    tail = substr(window, length(window) - length(quote)) }
-  END { if (found) print first + 0, last + 0; exit !found }' - "$1"`,
+  { window = tail $0 "\\n"; if (index(window, quote)) { found = 1; exit }
+    tail = substr(window, length(window) - length(quote) + 2) }
+  END { exit !found }' - "$1"`,
         "memory-import",
         file.path,
         excerpt === undefined ? "hash" : "quote",
       ],
-      input: excerpt === undefined ? undefined : excerpt + "\n",
+      input: excerpt,
       signal,
     });
     if (result.code === 3) {
@@ -152,12 +226,7 @@ sha256sum < "$1"
         `Could not verify the selected source or excerpt in the sandbox: ${file.path}`,
       );
     }
-    const [sha256, , start, end] = result.stdout.trim().split(/\s+/u);
-    return {
-      path: file.path,
-      sha256,
-      ...(excerpt !== undefined && { lines: { start: start === "1", end: end === "1" } }),
-    };
+    return { path: file.path, sha256: result.stdout.trim().split(/\s+/, 1)[0] };
   }
   if (!workspace || tool.sandboxed) {
     return file;
@@ -186,50 +255,20 @@ sha256sum < "$1"
   const needle = excerpt === undefined ? undefined : Buffer.from(excerpt);
   let tail: Buffer = Buffer.alloc(0);
   let matched = !needle;
-  let lines = { start: false, end: false };
-  const multiline = excerpt?.includes("\n");
-  let atEnd: VerifiedLines | undefined;
   for await (const bytes of createReadStream(absolutePath, { fd: opened.fd, signal })) {
     hash.update(bytes);
-    if (!needle || (lines.start && lines.end)) {
-      continue;
+    if (needle && !matched) {
+      const window = tail.length ? Buffer.concat([tail, bytes]) : bytes;
+      matched = window.includes(needle);
+      tail = window.subarray(Math.max(0, window.length - needle.length + 1));
     }
-    const window = tail.length ? Buffer.concat([tail, bytes]) : bytes;
-    atEnd = undefined;
-    for (let i = window.indexOf(needle); i >= 0; i = window.indexOf(needle, i + 1)) {
-      matched = true;
-      const start = i === 0 ? !tail.length : window[i - 1] === 10;
-      const after = i + needle.length;
-      const end =
-        needle.at(-1) === 10 ||
-        window[after] === 10 ||
-        (window[after] === 13 && window[after + 1] === 10);
-      if (start && end) {
-        lines = { start, end };
-        break;
-      }
-      if (multiline && !lines.start && !lines.end) {
-        lines = { start, end };
-      }
-      if (after === window.length && (start || multiline)) {
-        atEnd = { start, end: true };
-      }
-    }
-    tail = window.subarray(-needle.length - 2);
-  }
-  if (atEnd && (atEnd.start || !lines.start)) {
-    lines = atEnd;
   }
   if (!matched) {
     throw new Error(
       `The excerpt does not occur in ${file.path}. Read that source and quote its own text.`,
     );
   }
-  return {
-    path: file.path,
-    sha256: hash.digest("hex"),
-    ...(excerpt !== undefined && { lines }),
-  };
+  return { path: file.path, sha256: hash.digest("hex") };
 }
 
 export async function verifyMemoryImportSource(
@@ -258,7 +297,7 @@ export async function verifyMemoryImportSource(
         "This workspace cannot verify the source bytes. Use save without a hash to retain the facts without a checkpoint, or quote the complete file matching its observed hash.",
       );
     }
-    return file.sha256 ? { start: true, end: true } : undefined;
+    return;
   }
   const found = await resolveMemoryImportFile(file, tool, signal, excerpt);
   if (!found) {
@@ -268,7 +307,6 @@ export async function verifyMemoryImportSource(
   if (file.sha256 !== undefined && file.sha256 !== hash) {
     throw new Error(`The selected source has changed. Check ${file.path} again before saving.`);
   }
-  return found.lines;
 }
 
 type SavedRow = Static<typeof LanceDbImportPage>["entries"][number];

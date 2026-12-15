@@ -21,9 +21,9 @@ import {
 } from "./limits.js";
 import { Maintenance } from "./maintenance.js";
 import { buildKnowledgeMemoryFlushPlan } from "./memory-flush.js";
-import type { VerifiedLines } from "./memory-import-dates.js";
 import {
   assertMemoryImportPathsSelected,
+  dailyNoteDates,
   hasMemorySourceSelection,
   importLanceDbMemories,
   listDailyMemoryPaths,
@@ -422,7 +422,6 @@ export function createKnowledgeService(
               requestedFiles = selected.paths.map((path) => ({ path }));
               workspaceCursor = selected.nextCursor;
             }
-            let verified: VerifiedLines | undefined;
             if (finishing && decision) {
               if (
                 !hasMemorySourceSelection(selection) ||
@@ -432,7 +431,7 @@ export function createKnowledgeService(
                   "Use the existing file-only or Dreaming diary workflow for this source.",
                 );
               }
-              verified = await verifyMemoryImportSource(
+              await verifyMemoryImportSource(
                 tool,
                 finishing.file,
                 learning?.excerpt,
@@ -483,14 +482,20 @@ export function createKnowledgeService(
                 }
                 let counts;
                 if (learning) {
+                  const checked = dailyNoteDates(path, learning);
+                  if (checked.pendingValidity) {
+                    return {
+                      completed: [],
+                      unresolvedDate: true as const,
+                      nextAction:
+                        "Check the validity dates in the note before saving this batch. Leave the file pending.",
+                    };
+                  }
                   const requestId = publicationRequestId(
-                    canonical(["memory-import", sourceKey, sha256, learning]),
+                    canonical(["memory-import", sourceKey, sha256, checked.learning]),
                   );
                   const saved = await runtime.client.call("remember", access, {
-                    value: {
-                      memoryImport: { ...learning, attribution: path, requestId },
-                      verified,
-                    },
+                    value: { ...checked.learning, attribution: path, requestId },
                   });
                   if (
                     saved.items.length !== learning.items.length ||
@@ -501,11 +506,16 @@ export function createKnowledgeService(
                     );
                   }
                   const inserted = saved.items.filter((item) => item.status === "inserted").length;
-                  counts = {
-                    saved: inserted,
-                    alreadyKnown: saved.items.length - inserted,
-                    ...(saved.unresolvedDate ? { unresolvedDate: true as const } : {}),
-                  };
+                  counts = { saved: inserted, alreadyKnown: saved.items.length - inserted };
+                  if (checked.unresolved) {
+                    return {
+                      completed: [],
+                      ...counts,
+                      unresolvedDate: true as const,
+                      nextAction:
+                        "The note's filename is not evidence of an event date. Read the file again and submit only dates stated for each item.",
+                    };
+                  }
                 }
                 if (finishing.operation === "save") {
                   return { completed: [], ...counts };
@@ -552,7 +562,9 @@ export function createKnowledgeService(
         if (typeof observe === "function") {
           const nextAction: unknown = await observe(
             { ...result, sourceRoot, expectsLanceDb: savedMemories },
-            input.operation === "complete" ? input.file : undefined,
+            input.operation === "complete" || "unresolvedDate" in result
+              ? finishing?.file
+              : undefined,
             requestedFiles?.map((file) => file.path),
             listDaily,
           );

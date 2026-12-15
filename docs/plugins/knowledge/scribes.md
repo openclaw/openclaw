@@ -102,22 +102,9 @@ checks.
   Your original Memory files stay intact.
   The import checks private write access before reading the workspace. It saves facts cited
   from a selected file before marking that file complete.
-  Knowledge can keep one date from a quoted sentence or a dated event entry
-  like `- 2025-04-01 — The gallery opened.`. If the entry date conflicts with
-  the sentence, the date stays unresolved. A filename dates the note only.
-  For a validity window, Knowledge keeps the start and expiry together so
-  expired claims stay out of current results. A year in a name does not
-  override an explicit start or expiry. A full date at the end of the sentence
-  can verify a proposed midnight UTC boundary. If more words follow the date
-  or the sentence contains other numbers, the boundary stays pending.
-  A timestamp in an ordinary fact does not create a validity period.
-  If the same passage was saved without dates, review the old claim before
-  applying a new validity period, even if other lines in the file changed.
-  Import leaves the old claim intact.
-  Other unmatched dates are left off the saved claim.
-  Check dates in sentences about several events. A date can be assigned to
-  the wrong event within a sentence.
-  Importing a note leaves existing memories intact.
+  The date in a daily note’s filename dates the note. It applies to a fact
+  only when the text says so. A month without a day stays a month.
+  If a proposed date is unresolved, the file stays pending for the next import.
   **This agent’s saved memories and MEMORY.md** also works when the file is missing.
   If prompted, install or update the [Memory LanceDB plugin](/plugins/memory-lancedb). The import copies
   the original text into private Knowledge without sending it to the Scribe.

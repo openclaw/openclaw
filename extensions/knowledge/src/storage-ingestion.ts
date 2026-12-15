@@ -15,17 +15,7 @@ import { AttachmentReplayMismatch, verifyRetainedChunk } from "./attachments.js"
 import { isOccurrencePeriod } from "./claim-occurrence.js";
 import { contradictsCitedPassage } from "./claim-polarity.js";
 import { BatchInput, batchInputErrors } from "./ingestion-contract.js";
-import {
-  importQuoteLabel,
-  memoryImportDates,
-  memoryImportEntries,
-  memoryImportQuote,
-  unverifiedValidityWindow,
-  type VerifiedLines,
-} from "./memory-import-dates.js";
-import type { MemoryImportLearning } from "./memory-import-progress-contract.js";
 import { referenceIds } from "./merge.js";
-import { Evidence } from "./model.js";
 import {
   SavePage,
   ClaimInput,
@@ -632,35 +622,13 @@ export class StorageIngestion extends StorageLifecycle {
     });
   }
   async remember(
-    submission:
-      | RememberInput
-      | {
-          memoryImport: MemoryImportLearning & { attribution: string; requestId: string };
-          verified?: VerifiedLines;
-        },
+    input: RememberInput,
     access: VaultAccess,
     actor: string,
     legacyFlushRequestId?: string,
     authoredExcerpt?: string | null,
     workspace?: string,
-  ): Promise<RememberOutput & { unresolvedDate?: true }> {
-    const verified = "memoryImport" in submission ? submission.verified : undefined;
-    const submitted = "memoryImport" in submission ? submission.memoryImport : submission;
-    const importEntries = verified ? memoryImportEntries(submitted.excerpt, verified) : undefined;
-    const quoteLines =
-      "memoryImport" in submission
-        ? (importEntries ?? submitted.excerpt.split(/\r?\n/u))
-        : undefined;
-    const importQuotes = quoteLines
-      ? submitted.items.map((item) => memoryImportQuote(item, quoteLines))
-      : undefined;
-    const input: RememberInput =
-      "memoryImport" in submission
-        ? {
-            ...submission.memoryImport,
-            items: memoryImportDates(submission.memoryImport, importEntries),
-          }
-        : submission;
+  ): Promise<RememberOutput> {
     if (
       !Check(RememberInput, input) ||
       !input.requestId ||
@@ -684,7 +652,7 @@ export class StorageIngestion extends StorageLifecycle {
     await this.initialize(access);
     const requestId = input.requestId;
     const scope = scopeKey(access.scope);
-    const intent = digest(canonical({ operation: "remember", input: submitted }));
+    const intent = digest(canonical({ operation: "remember", input }));
     const prior = this.store.withDatabase(
       (db) =>
         this.row(db, scope, requestId) ??
@@ -752,16 +720,6 @@ export class StorageIngestion extends StorageLifecycle {
         };
       }
     }
-    if (
-      "memoryImport" in submission &&
-      submission.memoryImport.items.some((proposal, index) =>
-        unverifiedValidityWindow(proposal, input.items[index]!),
-      )
-    ) {
-      throw new Error(
-        `${NOTHING_SAVED} Quote the full sentence in the excerpt and supply the stated UTC start or expiry. If the sentence is too long for the claim, copy the exact part with all dates and times. For a validity window, include both. Leave the file pending if uncertain.`,
-      );
-    }
     if (authoredExcerpt === null) {
       throw new Error(UNVERIFIED_USER_EXCERPT);
     }
@@ -814,18 +772,6 @@ export class StorageIngestion extends StorageLifecycle {
             eligible(data, withdrawn, false),
             {
               items: input.items,
-              submittedImportItems: "memoryImport" in submission ? submitted.items : undefined,
-              importSource:
-                "memoryImport" in submission
-                  ? {
-                      root: path.join(this.config.root, scope),
-                      verified: verified !== undefined,
-                      lines: importEntries ?? [],
-                      quotes: importQuotes,
-                      hash: digest(sourceExcerpt),
-                      clipped: verified !== undefined && (!verified.start || !verified.end),
-                    }
-                  : undefined,
               attribution: sourceLabel,
               excerpt: document ? document.passage : sourceExcerpt,
             },
@@ -898,21 +844,11 @@ export class StorageIngestion extends StorageLifecycle {
           requestId,
           expectedVaultId: this.config.vaultId,
           expectedOntologyFingerprint: fingerprint,
-          items: inserts.map((n) => {
-            const entry = importQuotes?.[n];
-            const quote =
-              entry && !Check(Evidence.properties.quote, entry) ? importQuoteLabel(entry) : entry;
-            return {
-              key: `i${n}`,
-              kind: "claim" as const,
-              input: claimPayload(
-                input.items[n]!,
-                plan[n]!,
-                quote ? { ...evidence, quote } : evidence,
-                attribution,
-              ),
-            };
-          }),
+          items: inserts.map((n) => ({
+            key: `i${n}`,
+            kind: "claim" as const,
+            input: claimPayload(input.items[n]!, plan[n]!, evidence, attribution),
+          })),
         },
         access,
         actor,

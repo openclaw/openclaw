@@ -125,17 +125,10 @@ completed path with the same hash is already covered. Leave all originals intact
    If the workspace cannot be listed here, use `ls` and supply the selected
    paths in `files` in batches of up to 100. A sandbox can supply observed hashes.
 2. Read each pending file through its final page with `read`, following each
-   continuation. A filename dates the note only. Quote complete lines. For a
-   dated claim, copy the complete sentence into `text`. If a validity statement
-   is too long, keep the sentence in `excerpt` and copy the exact clause with
-   the subject and all dates and times into `text`. Propose a date only when the
-   sentence states it for that claim. Use `occurred_at` for an event,
-   `due_at` for a commitment deadline, or `valid_from` or `expires_at` for a
-   stated UTC validity boundary. If the sentence states a validity window,
-   submit both `valid_from` and `expires_at` together. Leave the file pending
-   if either bound is uncertain. Preserve year, month or day precision. For
-   `- 2025-04-01 — The gallery opened.`, use the text after the dash and
-   `occurred_at: "2025-04-01"`. Omit uncertain dates.
+   continuation. A daily note’s filename dates the note only.
+   Keep dates stated in the text at their original precision. When a date
+   matches the filename, quote it with the claim it describes. Omit unstated
+   dates. If a date is unresolved, reread the file before completing it.
 3. Finish one source at a time. Call `knowledge_memory_import_progress` with
    `operation: "complete"`, the returned `file: {path, sha256}`, the final page’s
    `readReceipt`, and `result: {excerpt, items}`. Quote a verbatim passage from

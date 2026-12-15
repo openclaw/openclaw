@@ -263,6 +263,56 @@ it("resumes a partial transfer without duplicating rows or touching workspace pr
   expect((await f.tool(progress, { operation: "check" })).nextAction).toContain("read");
 });
 
+it("keeps submitted dates but leaves a filename-only date pending on re-import", async () => {
+  const { f, workspace } = await openImport("");
+  const sources = ["daily-notes"] as const;
+  const note = "memory/2026-11-09-handover.md";
+  const items = [
+    { kind: "event", text: "The courier came on 27/04/2025.", occurred_at: "2025-04-27" },
+    { kind: "event", text: "The studio opened in Sept 2025.", occurred_at: "2025-09" },
+    { kind: "event", text: "The handover took place.", occurred_at: "2026-11-09" },
+    { kind: "fact", text: "The studio has a side entrance.", occurred_at: "2026-11-09" },
+  ];
+  const excerpt = items
+    .map((item, i) => (i === 2 ? "2026-11-09: " + item.text : item.text))
+    .join("\n");
+  await mkdir(path.join(workspace, "memory"), { recursive: true });
+  await writeFile(path.join(workspace, note), excerpt);
+  const check = { operation: "check", files: [{ path: note }] };
+  const start = () => {
+    const work = new MemoryScribeWork(sources);
+    Object.assign(f.context.toolBindings, {
+      knowledge_scribe: { kind: "memory", sources },
+      knowledge_memory_import_progress: work.observe,
+    });
+    return wrapReadSourceCapture(createReadTool(workspace), workspace, (page) =>
+      work.observe({ completed: [], readPage: page }),
+    );
+  };
+  const read = start();
+  const [file] = (await f.tool(progress, check)).files;
+  const page = await read.execute("read-note", { path: note });
+  const readReceipt = expectDefined(
+    page.content.find((c) => c.type === "text")?.text.match(/"readReceipt":"([^"]+)"/)?.[1],
+    "daily note receipt",
+  );
+  const result = { excerpt, items };
+  const complete = { operation: "complete", file, readReceipt, result };
+  expect(await f.tool(progress, complete)).toMatchObject({ completed: [], unresolvedDate: true });
+  const hits = (await f.tool("knowledge_records", { kind: "claim" })).records;
+  const details = await Promise.all(hits.map(({ id }: { id: string }) => f.detail(id)));
+  expect(
+    Object.fromEntries(details.map(({ body, occurredAt }) => [body.trim(), occurredAt])),
+  ).toEqual({
+    [items[0]!.text]: "2025-04-27",
+    [items[1]!.text]: "2025-09",
+    [items[2]!.text]: "2026-11-09",
+    [items[3]!.text]: undefined,
+  });
+  start();
+  expect((await f.tool(progress, check)).completed).toEqual([]);
+});
+
 it("keeps a completion authored alongside the last page pending until a later response uses its receipt", async () => {
   const { f, workspace, work, file } = await openImport(
     "Routine check.\nRoutine check finished.\n",
@@ -320,429 +370,6 @@ it("keeps a completion authored alongside the last page pending until a later re
   });
   expect(await f.tool(progress, { ...complete, readReceipt })).toMatchObject({
     completed: [file.path],
-  });
-});
-
-it("keeps a verified Memory validity window out of current retrieval after expiry", async () => {
-  const start = "2025-04-01T00:00:00Z";
-  const end = "2025-05-01T00:00:00Z";
-  const text = "The gallery pass is valid from " + start + " until it expires on " + end;
-  const annual = "The 2025 pass expires on " + end + " (2025-05-01T00:00:00.000Z).";
-  const day = "The gallery pass expires on May 1, 2025.";
-  const permit = "The permit was issued on 2025-04-01 and expires on " + end + ".";
-  const timed = "The pass expires on 2025-05-01 17:00 UTC.";
-  const noon = "The gallery pass expires on May 1, 2025 at noon.";
-  const old = "The permit expires on May 1, 2025.";
-  const original = old + " Keep the receipt.\nAnother note.";
-  const clock = "The pass expires at 5pm UTC on May 1, 2025.";
-  const long = "Admission terms for visitors, ".repeat(20) + permit;
-  const longDay = "Admission terms for visitors, ".repeat(20) + day;
-  const note = [text, annual, longDay, long, timed, noon, clock, original].join("\n\n");
-  const { f, file, workspace } = await openImport(note);
-  type Bounds = { valid_from?: string; expires_at?: string };
-  const save = (bounds: Bounds, claim = text, excerpt = claim) =>
-    f.tool(progress, {
-      operation: "save",
-      file: { path: file.path },
-      result: { excerpt, items: [{ kind: "fact", text: claim, ...bounds }] },
-    });
-  const saved = await save({ valid_from: start, expires_at: end });
-  const [pass] = (await f.tool("knowledge_records", { kind: "claim", lifecycle: "all" })).records;
-  expect((await f.detail(pass.id)).metadata).toMatchObject({ valid_from: start, expires_at: end });
-  expect(saved.unresolvedDate).toBeUndefined();
-  for (const [claim, source] of [
-    [annual, annual],
-    [day, longDay],
-    [permit, long],
-  ] as const) {
-    expect((await save({ expires_at: end }, claim, source)).saved).toBe(1);
-  }
-  expect((await f.tool("knowledge_records", { kind: "claim" })).records).toHaveLength(0);
-  await expect(save({ expires_at: end }, "2025.", longDay)).rejects.toThrow(/validity window/);
-  await expect(save({ valid_from: start })).rejects.toThrow(/validity window/);
-  const wrong = { valid_from: start, expires_at: "2025-06-01T00:00:00Z" };
-  await expect(save(wrong)).rejects.toThrow(/validity window/);
-  for (const qualified of [timed, noon, clock]) {
-    await expect(save({ expires_at: end }, qualified)).rejects.toThrow(/validity window/);
-  }
-  await save({}, old, original);
-  await expect(save({ expires_at: end }, old, original)).rejects.toThrow(/undated claim/);
-  const edited = original.replace("Another note.", "Edited note.");
-  await writeFile(path.join(workspace, file.path), edited);
-  await expect(save({ expires_at: end }, old, edited)).rejects.toThrow(/undated claim/);
-});
-
-it("keeps a proposed date on its own Memory sentence and preserves its precision", async () => {
-  const year = "The museum opened in 2025.";
-  const events = [
-    ["The gallery closed.", "2025-04-01", undefined],
-    ["Alice and Bob opened the gallery on 2025-04-01.", "2025-04-01", "2025-04-01"],
-    ["Gallery2025 reopened in Building 2, Apr 2025.", "2025-04", "2025-04"],
-    ["The café opened on\n2025-04-01.", "2025-04-01", "2025-04-01"],
-    [year, "2025", "2025"],
-    ["Opened on 2025-04-01T00:00:00Z.", "2025-04-01T00:00:00.000Z", "2025-04-01T00:00:00.000Z"],
-    ["The library opened in Mar 2025.", "2025", undefined],
-    ["The store opened on April 1, 2025.", "2025-04-01", "2025-04-01"],
-    ["The pier opened on 1 April 2025.", "2025-04", undefined],
-    ["Repairs ended on 31/12/2025.", "2025", undefined],
-    ["The gallery opened on 2025.04.01.", "2025", undefined],
-    ["The studio opened on April 1st, 2025.", "2025", undefined],
-    ["The committee meets at noon.", "12:00", undefined],
-    ["The gallery opened on April 1st, 2025.", "2025-04-01", "2025-04-01"],
-  ] as const;
-  const due = "The annual report is due on 2026-12-16.";
-  const start = "The permit has been valid since 2025-01-01T00:00:00Z.";
-  const expiry = "The pass expires on 2035-01-01T00:00:00Z.";
-  const pass = { kind: "fact", text: expiry, expires_at: "2035-01-01T00:00:00.000Z" };
-  const reference = "The audit fixture uses 2025-05-01T00:00:00Z as its reference value.";
-  const filename = "The audit filename is 2025-05-01T00:00:00Z.json.";
-  const items = [
-    ...events.map(([text, occurred_at]) => ({ kind: "event", text, occurred_at })),
-    { kind: "commitment", text: due, due_at: "2026-12-16" },
-    { kind: "fact", text: start, valid_from: "2025-01-01T00:00:00Z" },
-    pass,
-    { ...pass, occurred_at: "2025-05-01" },
-    { kind: "fact", text: reference },
-    { kind: "fact", text: filename },
-  ];
-  const passage = [...new Set(items.map((item) => item.text))].join(" ");
-  const excerpt = passage
-    .replace(year, "\n# Year\n" + year)
-    .replace(
-      "The gallery opened on April 1st, 2025.",
-      "\n- 2025-04-01 — The gallery" + " ".repeat(4100) + "opened on April 1st, 2025.\n",
-    );
-  const { f, file } = await openImport(excerpt);
-  const batch = await f.tool(progress, { operation: "save", file, result: { excerpt, items } });
-  expect(batch).toMatchObject({ saved: items.length - 1, alreadyKnown: 1, unresolvedDate: true });
-  const result = { excerpt, items: [{ ...pass, occurred_at: "2025-05-01" }] };
-  const repeat = await f.tool(progress, { operation: "save", file, result });
-  expect(repeat).toMatchObject({ alreadyKnown: 1, unresolvedDate: true });
-  const hits = (await f.tool("knowledge_records", { kind: "claim", limit: 20 })).records;
-  const details = await Promise.all(hits.map(({ id }: { id: string }) => f.detail(id)));
-  const dates = Object.fromEntries(
-    details.map(({ body, occurredAt, metadata }) => {
-      const { due_at, valid_from, expires_at } = metadata;
-      return [
-        body.trim(),
-        { event: occurredAt, due: due_at, start: valid_from, expiry: expires_at },
-      ];
-    }),
-  );
-  expect(dates).toEqual({
-    ...Object.fromEntries(events.map(([text, , expected]) => [text, { event: expected }])),
-    [due]: { due: "2026-12-16" },
-    [start]: { start: "2025-01-01T00:00:00Z" },
-    [expiry]: { expiry: "2035-01-01T00:00:00.000Z" },
-    [reference]: {},
-    [filename]: {},
-  });
-});
-
-it.each(["event", "commitment", "mixed", "dashes"])(
-  "distinguishes %s dates across saves and retries",
-  async (scenario) => {
-    const kind = scenario === "event" || scenario === "mixed" ? "event" : "commitment";
-    const text = kind === "event" ? "The gallery opened." : "File the report.";
-    const field = kind === "event" ? "occurred_at" : "due_at";
-    const first = { kind, text, [field]: "2025-04-01" };
-    const second = { kind, text, [field]: "2025-04-02" };
-    const extra = { kind: "fact", text: "A new fact." };
-    const left = scenario === "dashes" ? "- 2025-04-01 — " : "2025-04-01: ";
-    const dash = scenario === "mixed" || scenario === "dashes";
-    const right = dash ? "- 2025-04-02 — " : "2025-04-02: ";
-    const entry = scenario === "mixed" ? "The gallery\nopened." : text;
-    const firstLine = scenario === "dashes" ? "File the" + " ".repeat(4100) + "report." : text;
-    let excerpt = [left + firstLine, right + entry, extra.text].join("\n");
-    const { f, file, workspace } = await openImport(excerpt);
-    const save = (items: { kind: string; text: string }[]) =>
-      f.tool(progress, {
-        operation: "save",
-        file: { path: file.path },
-        result: { excerpt, items },
-      });
-    if (kind === "event") {
-      if (scenario === "event") {
-        f.context.workspaceDir = undefined;
-      }
-      expect(await save([first])).toMatchObject({ saved: 1, unresolvedDate: true });
-      f.context.workspaceDir = workspace;
-      const saved = await save([second]);
-      expect(saved.saved).toBe(1);
-      expect(saved.unresolvedDate).toBe(scenario === "mixed" ? undefined : true);
-    } else {
-      expect(await save([first, second])).toMatchObject({ saved: 2, unresolvedDate: true });
-    }
-    if (scenario === "dashes") {
-      excerpt = excerpt.replace(firstLine, "File the\n  report.");
-      await writeFile(path.join(workspace, file.path), excerpt);
-    }
-    expect(await save([first, second, extra])).toMatchObject({ saved: 1, alreadyKnown: 2 });
-    expect((await f.tool("knowledge_records", { kind: "claim" })).records).toHaveLength(3);
-  },
-);
-
-it("reuses an unchanged commitment when a rejected deadline is omitted", async () => {
-  const item = { kind: "commitment", text: "File the report." };
-  const line = "- 2025-04-01 — " + item.text;
-  const { f, file, workspace } = await openImport(line);
-  const save = (excerpt: string, entry: typeof item & { due_at?: string }) =>
-    f.tool(progress, {
-      operation: "save",
-      file: { path: file.path },
-      result: { excerpt, items: [entry] },
-    });
-  expect(await save(line, { ...item, due_at: "2025-04-01" })).toMatchObject({
-    saved: 1,
-    unresolvedDate: true,
-  });
-  const edited = line + "\nNew note.";
-  await writeFile(path.join(workspace, file.path), edited);
-  expect(await save(edited, item)).toMatchObject({ saved: 0, alreadyKnown: 1 });
-});
-
-it("keeps the date on the exact gallery entry only", async () => {
-  const text = "Alice and Bob opened the gallery.";
-  const conflict = "The gallery opened on 2025-05-03.";
-  const excerpt = `text
-${text} Alice smiled.
-- 2025-04-01 — ${text}
-- 2025-04-02 — ${text}
-- 2025-04-01 — ${conflict}
-Closing`;
-  const { f, file } = await openImport("Preface " + excerpt + " words");
-  const save = (items: { kind: string; text: string; occurred_at?: string }[]) =>
-    f.tool(progress, { operation: "save", file, result: { excerpt, items } });
-  const item = { kind: "event", text };
-  await save([item]);
-  for (const occurred_at of ["2025-04-01", "2025-04-02"]) {
-    const saved = await save([{ ...item, occurred_at }]);
-    expect(saved.saved).toBe(1);
-    expect(saved.unresolvedDate).toBeUndefined();
-  }
-  const hits = (await f.tool("knowledge_records", { kind: "claim" })).records;
-  const dates = await Promise.all(
-    hits.map(async ({ id }: { id: string }) => (await f.detail(id)).occurredAt),
-  );
-  expect(dates).toHaveLength(3);
-  expect(dates).toEqual(expect.arrayContaining([undefined, "2025-04-01", "2025-04-02"]));
-  const ambiguous = await save([{ ...item, text: conflict, occurred_at: "2025-04-01" }]);
-  expect(ambiguous.unresolvedDate).toBe(true);
-});
-
-const opening = "The gallery opened.";
-const april = "The gallery opened on 2025-04-01.";
-const may = "The gallery opened again in May; the permit was filed on 2025-04-01.";
-const amendedApril = "# April\r\n" + april + "\r\nNotes: B.";
-
-const datedOpening = "- 2025-04-01 — " + opening;
-const labeled = "Paris — " + opening;
-const shared = labeled + " Keep the receipt.";
-const repeated = datedOpening + "\n" + opening + " It rained.";
-it.each([
-  ["undated", shared + "\nOld", shared + "\nNew", false],
-  ["wrapped", "- The gallery\n  opened.\n\nOld", "- " + opening + "\n\nNew", false],
-  ["identical quote", april, april, false],
-  ["unchanged entry", opening + "\r\nNotes: A.", "# April\r\n" + opening + "\r\nNotes: B.", false],
-  ["explicit date", datedOpening + "\nOld", "New\n" + datedOpening, false],
-  ["two dates", datedOpening, datedOpening + "\n- 2025-04-02 — " + opening, true],
-  ["shortened claim", april + "\r\nNotes: A.", amendedApril, true],
-  ["another opening", april + "\nNotes: A.", opening + "\nThe gallery opened on 2025-05-01.", true],
-  ["ambiguous", opening + "\nNotes: A.", opening + "\nAnother entry\n" + opening, true],
-  [
-    "unrelated permit date",
-    "April 1: We welcomed our first visitors at the gallery.\n" + may,
-    may,
-    true,
-  ],
-  ["repeated text", repeated, repeated, true],
-  ["removed dated entry", datedOpening + " It rained.\n" + opening, opening, true],
-  [
-    "quoted elsewhere",
-    datedOpening,
-    datedOpening + "\nThe newsletter quotes “The gallery opened.” in its headline.",
-    false,
-  ],
-  ["clipped", april, april, true],
-] as const)(
-  "compares the retained Memory passage on re-import (%s)",
-  async (scenario, source, excerpt, different) => {
-    const { f, file, workspace } = await openImport(source);
-    const occurred = scenario === "undated" || scenario === "wrapped" ? undefined : "2025-04-01";
-    const text = scenario === "undated" ? labeled : opening;
-    const item = { kind: "event", text, ...(occurred && { occurred_at: occurred }) };
-    const bindings = f.context.toolBindings;
-    f.context.toolBindings = undefined;
-    f.context.resolveUserMessageExcerpt = (quote: string) => (quote === source ? quote : undefined);
-    const original = await f.write("knowledge_remember", {
-      excerpt: source,
-      items: [scenario === "wrapped" ? { ...item, text: "The gallery\n  opened." } : item],
-      attribution: file.path,
-    });
-    f.context.toolBindings = bindings;
-    const changed = scenario === "clipped" ? "Correction: " + excerpt : excerpt + "\nAnother note.";
-    await writeFile(path.join(workspace, file.path), changed);
-    const save = await f.tool(progress, {
-      operation: "save",
-      file: { path: file.path, sha256: createHash("sha256").update(changed).digest("hex") },
-      result: {
-        excerpt,
-        items: [scenario === "identical quote" ? item : { kind: "event", text }],
-      },
-    });
-    expect(save).toMatchObject(
-      different ? { saved: 1, alreadyKnown: 0 } : { saved: 0, alreadyKnown: 1 },
-    );
-    expect(save.unresolvedDate).toBe(scenario === "identical quote" ? true : undefined);
-    const hits = (await f.tool("knowledge_records", { kind: "claim" })).records;
-    expect(hits).toHaveLength(different ? 2 : 1);
-    const id = original.items[0].id;
-    expect((await f.detail(id)).occurredAt).toBe(occurred);
-    if (different) {
-      const added = hits.find((hit: { id: string }) => hit.id !== id);
-      expect((await f.detail(added.id)).occurredAt).toBeUndefined();
-    }
-  },
-);
-
-it("keeps undated events separate across notes and reuses confirmed dates", async () => {
-  const text = "The water meter was inspected.";
-  const dated = "The gallery opened on 2025-04-01.";
-  const excerpt = text + "\n- " + dated;
-  const { f, workspace } = await openImport(excerpt);
-  f.context.toolBindings.knowledge_scribe = { kind: "memory", sources: ["daily-notes"] };
-  await mkdir(path.join(workspace, "memory"), { recursive: true });
-  for (const day of ["01", "02"]) {
-    const note = "memory/2025-04-" + day + ".md";
-    await writeFile(path.join(workspace, note), excerpt);
-    const saved = await f.tool(progress, {
-      operation: "save",
-      file: { path: note },
-      result: {
-        excerpt,
-        items: [
-          { kind: "event", text },
-          { kind: "event", text: dated, occurred_at: "2025-04-01" },
-        ],
-      },
-    });
-    expect(saved.saved).toBe(day === "01" ? 2 : 1);
-    expect(saved.unresolvedDate).toBeUndefined();
-  }
-  const hits = (await f.tool("knowledge_records", { kind: "claim" })).records;
-  const dates = await Promise.all(
-    hits.map(async ({ id }: { id: string }) => (await f.detail(id)).occurredAt),
-  );
-  expect(dates).toHaveLength(3);
-  expect(dates.filter(Boolean)).toEqual(["2025-04-01"]);
-});
-
-it.each(["readable", "unavailable", "lost", "caption"] as const)(
-  "recognizes a hashless event in a different batch (workspace: %s)",
-  async (access) => {
-    const text = "The water meter was inspected.";
-    const partial = access === "unavailable" || access === "readable";
-    const full =
-      access === "lost" ? "2025-04-01: " + text : text + "\n\nThe caption reads “" + text + "”";
-    const excerpt = partial ? "the water meter was inspected" : full;
-    const { f, file } = await openImport(
-      partial ? "At noon, the water meter was inspected and resealed." : excerpt,
-    );
-    if (access === "unavailable") {
-      f.context.workspaceDir = undefined;
-    }
-    const save = (items: { kind: string; text: string }[]) =>
-      f.tool(progress, {
-        operation: "save",
-        file: { path: file.path },
-        result: { excerpt, items },
-      });
-    const event = {
-      kind: "event",
-      text,
-      infer_subject: false,
-      ...(!partial && { occurred_at: "2025-04-01" }),
-    };
-    expect(await save([event])).toMatchObject({ saved: 1 });
-    if (access === "lost") {
-      f.context.workspaceDir = undefined;
-    }
-    const extra = { kind: "fact", text: "There is a water meter." };
-    const retry = partial ? { ...event, text: text.toLowerCase() } : event;
-    expect(await save([retry, extra])).toMatchObject({ saved: 1, alreadyKnown: 1 });
-  },
-);
-
-const combined = "The gallery opened. The museum opened on 2025-04-02.";
-it.each([
-  ["The museum opened.", "- 2025-04-01 — The gallery opened.\n- 2025-04-02 — The museum opened."],
-  [combined, "- 2025-04-01 — " + combined],
-])("keeps dates from crossing between two verified entries (%#)", async (text, excerpt) => {
-  const { f, file } = await openImport(excerpt);
-  const result = { excerpt, items: [{ kind: "event", text, occurred_at: "2025-04-01" }] };
-  expect(await f.tool(progress, { operation: "save", file, result })).toMatchObject({
-    saved: 1,
-    unresolvedDate: true,
-  });
-  const [hit] = (await f.tool("knowledge_records", { kind: "claim" })).records;
-  expect((await f.detail(hit.id)).occurredAt).toBeUndefined();
-});
-
-it.each([true, false])(
-  "recovers a partial Memory save across a change in workspace access (initially available: %s)",
-  async (available) => {
-    const text = "The gallery opened.";
-    const report = "The report is due on 2026-12-16.";
-    const excerpt = "- 2025-04-01 — " + text + "\n- " + report;
-    const { f, file, workspace } = await openImport("Summary: " + excerpt + "\n" + excerpt);
-    const items = [
-      { kind: "event", text, occurred_at: "2025-04-01" },
-      { kind: "commitment", text: report, due_at: "2026-12-16" },
-    ];
-    const save = () =>
-      f.tool(progress, {
-        operation: "save",
-        file: { path: file.path },
-        result: { excerpt, items },
-      });
-    const claims = async () => (await f.tool("knowledge_records", { kind: "claim" })).records;
-    f.context.workspaceDir = available ? workspace : undefined;
-    const initial = await save();
-    expect(initial.unresolvedDate).toBe(available ? undefined : true);
-    const original = await claims();
-    expect(original).toHaveLength(2);
-    f.context.workspaceDir = available ? undefined : workspace;
-    const replay = await save();
-    expect(replay.unresolvedDate).toBe(initial.unresolvedDate);
-    expect(await claims()).toEqual(original);
-    if (!available) {
-      const batch = await f.tool(progress, {
-        operation: "save",
-        file: { path: file.path },
-        result: {
-          excerpt,
-          items: [...items, { kind: "fact", text: "There is a gallery." }],
-        },
-      });
-      expect(batch).toMatchObject({ saved: 1, alreadyKnown: 2, unresolvedDate: true });
-      expect(await claims()).toHaveLength(3);
-    }
-  },
-);
-
-const clippedEntry = "- 2025-04-01 — The gallery opened.";
-const wrappedQuote = "The gallery opened on\n2025-04-01";
-const mixedEdges = wrappedQuote + "T09:00:00Z.\nCorrection: " + wrappedQuote;
-it.each([
-  [clippedEntry, "Correction: " + clippedEntry, "The gallery opened."],
-  [clippedEntry, clippedEntry + "\rCorrection follows.", "The gallery opened."],
-  [wrappedQuote, mixedEdges, wrappedQuote],
-])("does not accept a clipped dated entry (%#)", async (excerpt, source, text) => {
-  const { f, file } = await openImport(source);
-  const result = { excerpt, items: [{ kind: "event", text, occurred_at: "2025-04-01" }] };
-  expect(await f.tool(progress, { operation: "save", file, result })).toMatchObject({
-    saved: 1,
-    unresolvedDate: true,
   });
 });
 
@@ -835,11 +462,8 @@ it.each([false, true])(
     const sessionKey = "agent:main:main";
     const guest = path.join(workspace, "admitted");
     const note = "memory/2026-12-11.md";
-    const fact = "The gallery opened.";
-    const line = "- 2025-04-01 — " + fact;
-    const first = "The museum opened.";
-    const excerpt = `- 2025-04-02 — ${first}\nThe café reopened.`;
-    const source = `${excerpt}\nSummary: ${line}\r\n${line}\r\n${mixedEdges}\n`;
+    const fact = "The reference kit is called Copper Wren.";
+    const source = `Daily bench check.\n${fact}\n`;
     const file = { path: note, sha256: createHash("sha256").update(source).digest("hex") };
     await mkdir(path.join(guest, "memory"), { recursive: true });
     await writeFile(path.join(guest, note), source);
@@ -970,38 +594,12 @@ it.each([false, true])(
         : JSON.parse(expectDefined(value, "Memory import result"));
     };
     const inventory = await progressCall({ operation: "check" });
-    const clipped = await progressCall({
-      operation: "save",
-      file,
-      result: {
-        excerpt: "- 2025-04-02 — The museum opened\n",
-        items: [{ kind: "event", text: "The museum opened", occurred_at: "2025-04-02" }],
-      },
-    });
-    expect(clipped.error).toBeDefined();
-    const mixed = await progressCall({
-      operation: "save",
-      file,
-      result: {
-        excerpt: wrappedQuote,
-        items: [{ kind: "event", text: wrappedQuote, occurred_at: "2025-04-01" }],
-      },
-    });
-    expect(mixed.unresolvedDate).toBe(true);
-    const partial = await progressCall({
-      operation: "save",
-      file,
-      result: { excerpt, items: [{ kind: "event", text: first, occurred_at: "2025-04-02" }] },
-    });
-    expect(partial.saved).toBe(1);
-    expect(partial.unresolvedDate).toBeUndefined();
     const complete = await progressCall({
       operation: "complete",
       file,
       readReceipt,
-      result: { excerpt: line, items: [{ kind: "event", text: fact, occurred_at: "2025-04-01" }] },
+      result: { excerpt: fact, items: [{ kind: "fact", text: fact }] },
     });
-    expect(complete.unresolvedDate).toBeUndefined();
     expect({ inventory, complete }).toMatchObject({
       inventory: { files: [file], completed: [] },
       complete: { saved: 1, completed: [note] },

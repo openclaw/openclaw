@@ -7,14 +7,6 @@ import {
   recordOccurrence,
 } from "./claim-occurrence.js";
 import { inspectEvidence } from "./evidence-files.js";
-import {
-  hasUnresolvedImportDate,
-  importQuoteLabel,
-  importSentenceText,
-  matchingImportEntries,
-  memoryImportSentences,
-} from "./memory-import-dates.js";
-import type { MemoryImportLearning } from "./memory-import-progress-contract.js";
 import { id as recordId, type Envelope, type Evidence, type LoadedRecord } from "./model.js";
 import type { ClaimInput, Receipt } from "./mutation-contract.js";
 import {
@@ -24,7 +16,6 @@ import {
   occurrenceSource,
 } from "./occurrence-evidence.js";
 import {
-  NOTHING_SAVED,
   REMEMBER_EXCERPT_MAX_BYTES,
   type RememberItem,
   type RememberOutput,
@@ -36,11 +27,7 @@ import type { SampleVault } from "./vault.js";
 
 type Snapshot = Awaited<ReturnType<SampleVault["scan"]>>;
 type Resolution = Pick<RememberResult, "subject" | "subjectId" | "candidates">;
-export type PlannedItem = Resolution & {
-  duplicateOf?: string;
-  sameAs?: number;
-  unresolvedDate?: true;
-};
+export type PlannedItem = Resolution & { duplicateOf?: string; sameAs?: number };
 export type ClaimPayload = Omit<
   ClaimInput,
   "requestId" | "expectedVaultId" | "expectedOntologyFingerprint"
@@ -271,63 +258,11 @@ function resolveRememberSubject(
   return { subject: "missing" };
 }
 
-type ImportSource = {
-  root: string;
-  verified: boolean;
-  lines: readonly string[];
-  quotes?: readonly (string | undefined)[];
-  hash: string;
-  clipped: boolean;
-};
-
-function sameImportPassage(
-  source: ImportSource,
-  original: Evidence | undefined,
-  text: string,
-  date: string | undefined,
-  verifiedSentence = false,
-) {
-  if (!original) {
-    return false;
-  }
-  const current = matchingImportEntries(source.lines, text);
-  if (date && current.length > 1) {
-    return false;
-  }
-  if (original.sha256 === source.hash && (!date || !source.clipped)) {
-    return true;
-  }
-  if (!original.size || original.size > REMEMBER_EXCERPT_MAX_BYTES) {
-    return false;
-  }
-  const passage = inspectEvidence(source.root, original, REMEMBER_EXCERPT_MAX_BYTES);
-  if (passage.excerptTruncated) {
-    return false;
-  }
-  const lines = passage.excerpt.split(/\r?\n/u);
-  const previous = matchingImportEntries(lines, text);
-  const sentence = importSentenceText(text);
-  if (verifiedSentence || (!date && current.length < 2 && previous.length < 2)) {
-    const claim = normalize(sentence);
-    const unique = (entries: readonly string[]) =>
-      memoryImportSentences(entries).filter((entry) => normalize(entry) === claim).length === 1;
-    if (verifiedSentence || unique(source.lines)) {
-      return unique(lines);
-    }
-  }
-  if (previous.length !== 1 || current.length !== 1 || previous[0] !== current[0]) {
-    return false;
-  }
-  return date === undefined || previous[0] === sentence || previous[0] === date + " — " + sentence;
-}
-
 export function planRemember(
   data: Snapshot,
   active: LoadedRecord[],
   input: {
     items: readonly (RememberItem & { excerpt?: string })[];
-    submittedImportItems?: MemoryImportLearning["items"];
-    importSource?: ImportSource;
     attribution: string;
     excerpt?: string;
   },
@@ -341,29 +276,8 @@ export function planRemember(
     const entities = resolution.subjectId ? [resolution.subjectId] : [];
     const text = normalize(item.text);
     const assertion = itemAssertionKey(item);
-    const submitted = input.submittedImportItems?.[planned.length];
-    const omitted = submitted && hasUnresolvedImportDate(submitted, item);
-    const undated = assertionKey({ assertion_origin: item.origin });
-    const datedImport = submitted && assertion !== undated;
-    const proposedAssertion =
-      omitted && submitted && !datedImport
-        ? assertionKey({
-            assertion_origin: submitted.origin,
-            occurred_at: submitted.occurred_at ?? undefined,
-            due_at: submitted.due_at ?? undefined,
-            valid_from: submitted.valid_from ?? undefined,
-            expires_at: submitted.expires_at ?? undefined,
-          })
-        : undefined;
-    let retained: LoadedRecord | null | undefined;
     const partialDate = isOccurrencePeriod(item.occurred_at);
     const excerpt = item.excerpt ?? input.excerpt;
-    const quote = input.importSource?.quotes?.[planned.length];
-    const ambiguousOccurrence =
-      omitted &&
-      (item.kind === "event" || item.kind === "commitment") &&
-      input.importSource &&
-      matchingImportEntries(input.importSource.lines, item.text).length > 1;
     let current: LoadedRecord | undefined;
     let otherAttribution: LoadedRecord | undefined;
     const submittedDigest =
@@ -376,86 +290,7 @@ export function planRemember(
       const stored = readClaimOccurrence(r.metadata);
       const occurrence =
         stored || partialDate ? recordOccurrence(r.metadata, stored) : r.metadata.occurred_at;
-      const recorded = assertionKey(r.metadata, occurrence);
-      const sameSource = r.metadata.attribution === input.attribution;
-      const prior = submitted ? occurrenceEvidence(r.metadata, stored?.citation) : undefined;
-      const sameQuote =
-        quote !== undefined &&
-        prior?.quote !== undefined &&
-        (prior.quote === importQuoteLabel(quote) ||
-          importSentenceText(quote) === importSentenceText(prior.quote));
-      if (submitted && recorded === undated && !datedImport) {
-        if (quote || prior?.quote) {
-          const same =
-            quote && prior?.quote
-              ? sameQuote
-              : !ambiguousOccurrence &&
-                input.importSource &&
-                sameImportPassage(input.importSource, prior, item.text, undefined);
-          if (!sameSource || !same) {
-            continue;
-          }
-          current = r;
-          break;
-        }
-        if (ambiguousOccurrence) {
-          continue;
-        }
-      }
-      if (
-        datedImport &&
-        recorded === undated &&
-        input.importSource &&
-        sameSource &&
-        (prior?.quote
-          ? sameQuote
-          : sameImportPassage(
-              input.importSource,
-              prior,
-              item.text,
-              item.valid_from ?? item.expires_at ?? item.occurred_at ?? item.due_at,
-              Boolean(item.valid_from || item.expires_at || !quote),
-            ))
-      ) {
-        retained = retained === undefined ? r : null;
-        continue;
-      }
-      if (
-        submitted &&
-        !datedImport &&
-        (item.kind === "event" || (item.kind === "commitment" && omitted) || recorded !== assertion)
-      ) {
-        if (!sameSource) {
-          continue;
-        }
-        const sameAssertion =
-          recorded === assertion ||
-          (proposedAssertion !== undefined
-            ? recorded === proposedAssertion
-            : assertionKey({
-                assertion_origin: r.metadata.assertion_origin,
-                owner: r.metadata.owner,
-                valid_until: r.metadata.valid_until,
-              }) === assertion);
-        if (
-          !sameAssertion ||
-          !input.importSource ||
-          (!sameQuote &&
-            !sameImportPassage(
-              input.importSource,
-              prior,
-              item.text,
-              occurrence ?? r.metadata.due_at ?? r.metadata.valid_from ?? r.metadata.expires_at,
-            ))
-        ) {
-          continue;
-        }
-        if (recorded !== assertion) {
-          retained = retained === undefined ? r : null;
-          continue;
-        }
-      }
-      if (recorded === assertion) {
+      if (assertionKey(r.metadata, occurrence) === assertion) {
         if (!partialDate) {
           current = r;
           break;
@@ -493,25 +328,14 @@ export function planRemember(
         correction = correction === undefined ? r : null;
       }
     }
-    const existing = current ?? correction ?? otherAttribution ?? retained;
-    const unresolved =
-      retained && retained === existing
-        ? datedImport || (omitted && input.importSource?.verified)
-        : omitted;
-    if (retained && retained === existing && (item.valid_from || item.expires_at)) {
-      throw new Error(
-        `${NOTHING_SAVED} Review the undated claim ${retained.id} before importing this validity window. Leave the file pending.`,
-      );
-    }
+    const existing = current ?? correction ?? otherAttribution;
     const passage =
       partialDate && !submittedDigest && excerpt !== undefined ? { excerpt } : submittedDigest;
-    const batchAssertion = proposedAssertion ?? assertion;
-    const key = JSON.stringify([item.kind, text, entities, batchAssertion, passage]),
+    const key = JSON.stringify([item.kind, text, entities, assertion, passage]),
       earlier = keys.indexOf(key);
     keys.push(existing || (partialDate && passage === undefined) ? undefined : key);
     planned.push({
       ...resolution,
-      ...(unresolved ? { unresolvedDate: true as const } : {}),
       ...(existing ? { duplicateOf: existing.id } : earlier >= 0 ? { sameAs: earlier } : {}),
     });
   }
@@ -554,7 +378,7 @@ export function rememberOutput(
   plan: PlannedItem[],
   receipt: Receipt | null,
   duplicateOnly = false,
-): RememberOutput & { unresolvedDate?: true } {
+): RememberOutput {
   if (receipt && receipt.state !== "published") {
     return { items: [], receipt, message: receipt.message };
   }
@@ -562,7 +386,7 @@ export function rememberOutput(
   const items = plan.map((p, n) => {
     const first = p.sameAs ?? n,
       saved = inserted.get(first);
-    const { duplicateOf, sameAs: _sameAs, unresolvedDate: _unresolvedDate, ...subject } = p;
+    const { duplicateOf, sameAs: _sameAs, ...subject } = p;
     return Object.assign(
       {
         status: saved && first === n ? ("inserted" as const) : ("duplicate" as const),
@@ -576,7 +400,6 @@ export function rememberOutput(
   return {
     items,
     receipt: duplicateOnly ? null : receipt,
-    ...(plan.some((item) => item.unresolvedDate) ? { unresolvedDate: true as const } : {}),
     ...(duplicateOnly && receipt ? { requestId: receipt.requestId } : {}),
     message: `${items.filter((i) => i.status === "inserted").length} saved, ${items.filter((i) => i.status === "duplicate").length} already saved${inferred ? `, ${inferred} linked by inference from the text` : ""}${unlinked ? `, ${unlinked} unlinked because the subject did not match exactly one page` : ""}. A published receipt is a completed save.`,
   };
