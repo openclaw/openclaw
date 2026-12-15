@@ -90,9 +90,7 @@ async function writeCandidate(packageRoot: string, version = VERSION): Promise<v
   await writePackageDistInventory(packageRoot);
 }
 
-beforeEach(async () => {
-  const { runCommandWithTimeout } =
-    await vi.importActual<typeof import("../process/exec.js")>("../process/exec.js");
+beforeEach(() => {
   vi.clearAllMocks();
   mocks.nodeRuntime.mockResolvedValue({ env: {} });
   mocks.resolve.mockResolvedValue({ ok: true, metadata });
@@ -102,7 +100,7 @@ beforeEach(async () => {
     await promisify(execFile)("tar", ["-czf", "openclaw.tgz", "package"], { cwd });
     return { ok: true, archivePath, metadata };
   });
-  mocks.command.mockImplementation(runCommandWithTimeout);
+  mocks.command.mockRejectedValue(new Error("Unexpected external command"));
 });
 describe("candidate node runtime and database compatibility", () => {
   useNodeUpdateRuntime();
@@ -380,7 +378,10 @@ afterEach(() => vi.unstubAllEnvs());
 describe("private node runtime installation", () => {
   useNodeUpdateRuntime("node");
   const node = requireNodeTool("node");
-  beforeEach(() => {
+  beforeEach(async () => {
+    const { runCommandWithTimeout } =
+      await vi.importActual<typeof import("../process/exec.js")>("../process/exec.js");
+    mocks.command.mockImplementation(runCommandWithTimeout);
     Object.defineProperty(process, "execPath", { value: node });
   });
 
@@ -481,8 +482,9 @@ describe("private node runtime installation", () => {
         ? commandResult("", 1, "refused")
         : await run?.(argv, options),
     );
-    const { packageRoot } = await prepare(tempDirs.make("openclaw-node-fallback-"));
-    expect(await readPackage(packageRoot)).toMatchObject({ version: VERSION });
+    const candidate = await prepare(tempDirs.make("openclaw-node-fallback-"));
+    expect(await readPackage(candidate.packageRoot)).toMatchObject({ version: VERSION });
+    expect(candidate.warnings?.[0]).toContain("refused");
   });
 
   it("leaves the current selection and old runtime intact when npm fails", async () => {

@@ -138,7 +138,12 @@ export async function prepareNodeRuntimeUpdate(params: {
   ): Promise<PreparedNodeRuntimeUpdate | { invalidRuntime: string }> => {
     const layout = resolveNpmGlobalPrefixLayoutFromPrefix(generationRoot);
     const packageRoot = path.join(layout.globalRoot, "openclaw");
-    const prepared = { runtimeRoot: generationRoot, packageRoot, version, integrity };
+    const prepared: PreparedNodeRuntimeUpdate = {
+      runtimeRoot: generationRoot,
+      packageRoot,
+      version,
+      integrity,
+    };
 
     return await withUpdateCommandExecutor(randomUUID(), async (executor) => {
       const fence = await executor.enter(generationRoot);
@@ -283,6 +288,9 @@ export async function prepareNodeRuntimeUpdate(params: {
               assertCurrent();
               return prepared;
             }
+            prepared.warnings = [
+              `Fast node update preparation failed; using the global install: ${candidate.stderrTail}`,
+            ];
           } finally {
             await fs.rm(staging, { recursive: true, force: true }).catch(() => undefined);
           }
@@ -385,7 +393,7 @@ export async function prepareNodeRuntimeUpdate(params: {
     if ("invalidRuntime" in replacement) {
       throw new Error(replacement.invalidRuntime);
     }
-    return { ...replacement, warnings: [initial.invalidRuntime] };
+    return { ...replacement, warnings: [initial.invalidRuntime, ...(replacement.warnings ?? [])] };
   } catch (cause) {
     throw new Error(
       `${initial.invalidRuntime}; fresh installation failed: ${formatErrorMessage(cause)}`,
