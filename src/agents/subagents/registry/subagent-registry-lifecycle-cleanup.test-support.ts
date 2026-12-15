@@ -68,7 +68,6 @@ export function registerCleanupBurstAuthorityTest({
     using preparation = vi.spyOn(controller, "runBackgroundWork");
     preparation.mockImplementation((entry, run) =>
       runBackgroundWork(entry, (release) => {
-        // The first callback starts preparation; later callbacks settle the same run.
         if (!started.includes(entry.childSessionKey)) {
           started.push(entry.childSessionKey);
         }
@@ -323,7 +322,6 @@ export function registerDeliveryRetryOwnerTests({
   helperMocks: { safeRemoveAttachmentsDir: Mock<() => Promise<void>> };
 }) {
   async function useRetryTimers() {
-    // Retire real-read maintenance before faking the delivery retry clock.
     await getOpenClawStateWorkerOwner().close();
     vi.useFakeTimers();
   }
@@ -489,7 +487,6 @@ export function registerDeliveryRetryOwnerTests({
     "keeps a required final scheduled after detached cleanup failures (%s)",
     async (outcome) => {
       await useRetryTimers();
-      // Prevent worker maintenance from advancing this proof to an unrelated deadline.
       const maintenance = setTimeout(() => {}, 30_000);
       const countPendingDescendantRuns = vi.fn<
         SubagentLifecycleOptions["countPendingDescendantRuns"]

@@ -42,7 +42,6 @@ const capturedRunSchema = timingRunSchema.extend({
 export type CapturedTimingRun = z.infer<typeof capturedRunSchema>;
 export type TimingSource = CapturedTimingRun["source"];
 
-// This is a same-job transport for raw observations, never a publication receipt.
 const captureSchema = z.object({
   version: z.literal(1),
   complete: z.literal(true),
@@ -102,7 +101,6 @@ const timingCaptureSchema = captureSchema.superRefine((capture, context) => {
 
 export type TimingCapture = z.infer<typeof timingCaptureSchema>;
 
-// V2 frames carry the same observations; the logical v1 schema still owns cohort validation.
 const headerSchema = captureSchema
   .omit({ version: true, complete: true, runs: true })
   .extend({ type: z.literal("header"), version: z.literal(2) });
@@ -126,7 +124,6 @@ export function writeTimingCapture(file: string, value: unknown): void {
   try {
     const descriptor = openSync(temporaryFile, "wx");
     try {
-      // Each record contains at most one bounded GitHub log, never the combined capture.
       const write = (record: unknown) => writeFileSync(descriptor, `${JSON.stringify(record)}\n`);
       write({
         type: "header",
@@ -162,7 +159,6 @@ async function* captureLines(input: ReadStream): AsyncGenerator<string> {
     const text = String(chunk);
     let start = 0;
     let end = text.indexOf("\n");
-    // JSON permits U+2028/U+2029 inside strings; only LF separates capture records.
     while (end !== -1) {
       yield pending + text.slice(start, end);
       pending = "";
@@ -199,7 +195,6 @@ export async function readTimingCapture(file: string): Promise<TimingCapture> {
         if (header) {
           throw error;
         }
-        // An older collector can hand a v1 JSON capture to a freshly checked-out replay.
         input.destroy();
         return timingCaptureSchema.parse(JSON.parse(readFileSync(file, "utf8")));
       }

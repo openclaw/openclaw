@@ -16,7 +16,6 @@ import {
 } from "./session-companion-state.js";
 import { onGatewaySessionReset } from "./session-reset-notifications.js";
 
-/** `ownerId` names the requester whose private thread is addressed. */
 type SessionCompanionTarget = { sessionKey: string; agentId: string; ownerId: string };
 
 export type SessionCompanionService = {
@@ -50,7 +49,6 @@ export function createSessionCompanion(deps: SessionCompanionDeps): SessionCompa
     askRuntime.cancel(key, cancellation);
     threads.delete(key);
   };
-  // Session lifecycle changes retire every requester's thread for that session.
   const revokeSession = (
     sessionKey: string,
     agentId: string,
@@ -95,7 +93,6 @@ export function createSessionCompanion(deps: SessionCompanionDeps): SessionCompa
       return;
     }
     for (const sessionKey of mutation.previous.sessionKeys) {
-      // Replayed deletions must not retire a newer generation under the same scoped key.
       revokeSession(
         sessionKey,
         mutation.agentId,
@@ -104,7 +101,6 @@ export function createSessionCompanion(deps: SessionCompanionDeps): SessionCompa
     }
   });
 
-  // Names the utility route an unpinned question uses, in the picker's provider/model form.
   const resolveDefaultModel = (agentId: string, entry?: SessionEntry) => {
     const cfg = deps.getConfig();
     const { modelRef } = resolveSessionCompanionRoute(cfg, agentId, entry);

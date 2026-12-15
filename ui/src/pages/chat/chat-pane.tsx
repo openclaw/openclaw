@@ -41,7 +41,6 @@ const runtimes = new WeakMap<HTMLElement, ChatPaneRuntime>();
 const pendingInputs = new WeakSet<ChatPaneRuntime>();
 
 function synchronizeInputs(runtime: ChatPaneRuntime, host: ChatPaneProps) {
-  // Publish a queued stream before the input change admits its next pane frame.
   runtime.chatState.publishPendingRunState();
   const changes: ChatPaneInputChanges = {
     catalogProfileRelation:
@@ -97,9 +96,7 @@ export const ChatPaneView = defineSolidBridge<ChatPaneProps, PaneMethods>(
       },
       headerElement: { configurable: true, get: () => runtime.headerElement },
     });
-    // The bridge owns input publication, including while this pane's frame is parked.
     synchronizeInputs(runtime, element);
-    // Parent commit work discovers pane membership before child settled callbacks run.
     const unregister = registerChatPane(element);
     onCleanup(() => {
       unregister();

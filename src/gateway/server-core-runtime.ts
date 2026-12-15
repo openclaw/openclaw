@@ -240,8 +240,6 @@ export async function startGatewayCoreRuntime(input: {
 
   const { createOperatorApprovalSessionEventRuntime } =
     await import("./operator-approval-session-events.js");
-  // Managers publish through this runtime, while replay routes durable
-  // expiry back through the owning manager to release its parked waiter once.
   const approvalManagersForReplay = new Map<
     string,
     Pick<
@@ -262,7 +260,6 @@ export async function startGatewayCoreRuntime(input: {
     getLiveManager: (kind) => approvalManagersForReplay.get(kind),
     isCurrent: () => !runtime.connectionWork.signal.aborted,
   });
-  // Request and manager checks retain the placement owner's prepared claim authority.
   const validateAgentRuntimeApprovalAuthority = createAgentRuntimeApprovalAuthorityValidator(
     workerEnvironmentStartup?.placementStore,
   );
@@ -284,8 +281,6 @@ export async function startGatewayCoreRuntime(input: {
       getNativeApprovalRouteCoordinator: () =>
         runtime.gatewayInstanceRuntimeRef.current?.nativeApprovals.routeCoordinator,
       isSessionViewedByProfile: runtime.isSessionViewedByProfile,
-      // Grant terms freeze at mint. This reads the live config so a policy
-      // change applies to grants minted after it, never retroactively.
       resolveGrantDefaultExpiresAtMs: (nowMs) => {
         const days = resolveGrantExpiryDaysConfig(getRuntimeConfig());
         return days !== null ? nowMs + days * 86_400_000 : null;
@@ -342,10 +337,6 @@ export async function startGatewayCoreRuntime(input: {
     for (const sessionKey of keys) {
       revokeAttachGrantsForSession(sessionKey);
     }
-    // Dispatch fencing closes approval authority deliberately: record it as a
-    // run-aborted cancellation, not a timeout, so ask-fallback replay cannot
-    // re-admit through the fenced record (consumeAskFallback admits only
-    // expired/no-route terminals).
     const fenceResolver = { kind: "system", id: "worker-dispatch" } as const;
     for (const manager of [execApprovalManager, pluginApprovalManager]) {
       for (const record of manager.listLocalPendingRecords()) {
@@ -439,8 +430,6 @@ export async function startGatewayCoreRuntime(input: {
     return {
       publish: (retirePrevious?: () => Promise<void>) => {
         adoptPluginHttpRouteHandoffs(pluginRuntime.registry, loaded.pluginRegistry);
-        // Startup and reload share one synchronous handoff, so another Gateway cannot
-        // select and retire this candidate between activation and owner publication.
         activatePluginRegistry(
           loaded.pluginRegistry,
           null,

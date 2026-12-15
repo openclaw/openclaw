@@ -107,7 +107,6 @@ it.each([
     expect(result.content).toMatchObject([{ text: expect.stringContaining("done") }]);
     const key = shellCallResultKey(result, runId, callId);
     expect(shellCallResultKey(result, runId, "outer-controller")).toBeUndefined();
-    // Successful execution alone cannot acknowledge an effect. A stale whole-row save cannot erase it.
     writeSessionEntry(db, target.sessionKey, { ...seed, label: "renamed" });
     const pending = (await pendingShellCalls())?.calls;
     expect(pending).toHaveLength(1);
@@ -138,7 +137,6 @@ it.each([
     expect(running.details).toMatchObject({ status: "running" });
     expect(shellCallResultKey(running, runId, "background")).toBeUndefined();
     const sessionId = (running.details as { sessionId: string }).sessionId;
-    // Poll can wake on fresh output before exit. Join the actual process owner before testing terminal observations.
     const processSession = getSession(sessionId);
     if (processSession) {
       await waitForExecSession(processSession);
@@ -158,10 +156,8 @@ it.each([
     expect(observation).not.toBe(shellCallResultKey(result1, runId, "poll-one"));
     expect(shellCallResultKey(result2, "another-run", "poll-two")).toBeUndefined();
     expect((await pendingShellCalls())?.calls).toHaveLength(1);
-    // The second poll can settle an earlier command even if the first result never attached.
     await saveResult("process", "poll-two", result2);
     expect(await pendingShellCalls()).toBeUndefined();
-    // Unacknowledged effects are bounded. Refuse before starting the next command.
     for (let index = 0; index < 64; index++) {
       const call = { callId: `pending-${index}`, key: `receipt-${index}` };
       await applySessionEntryOperation(
@@ -191,7 +187,6 @@ it("keeps pending approvals uncertain and records a deferred outcome only for it
     const denied = await admit("denied");
     await denied.recordDeferredOutcome({ kind: "not-dispatched" });
     await denied.recordDeferredOutcome({ kind: "not-dispatched" });
-    // A settled approval releases its slot for the next command even while a sibling is pending.
     for (let index = 0; index < 65; index++) {
       const completed = await admit(`completed-${index}`);
       await completed.recordDeferredOutcome({ kind: "exited", exitCode: index === 0 ? 3 : 0 });
@@ -206,7 +201,6 @@ it("keeps pending approvals uncertain and records a deferred outcome only for it
     expect(outcomes).toHaveLength(66);
     expect(outcomes).toContainEqual({ kind: "not-dispatched", toolCallId: "denied" });
     expect(outcomes).toContainEqual({ kind: "exited", exitCode: 3, toolCallId: "completed-0" });
-    // A late callback must not append a result after another turn takes custody.
     writeSessionEntry(db, target.sessionKey, { ...seed, activeWriterRunId: "replacement" });
     await applySessionEntryOperation(target, {
       kind: "shell-call",

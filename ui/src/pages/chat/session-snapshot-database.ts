@@ -36,8 +36,6 @@ function indexedDbFactory(): IDBFactory | null {
   }
 }
 
-// Upgrade listeners retire on request completion; database listeners end when callers close it.
-// Persistence stays independent of any Solid view's lifetime.
 function openIndexedDb(factory: IDBFactory): Promise<IDBDatabase> {
   return new Promise((resolve, reject) => {
     const request = factory.open(CHAT_SNAPSHOT_DB_NAME, CHAT_SNAPSHOT_DB_VERSION);
@@ -45,7 +43,6 @@ function openIndexedDb(factory: IDBFactory): Promise<IDBDatabase> {
     const options = { once: true };
     const upgrade = (event: IDBVersionChangeEvent) => {
       const database = request.result;
-      // Unscoped derived transcripts have no provable account owner. Never adopt them.
       if (event.oldVersion < 4) {
         for (const name of Array.from(database.objectStoreNames)) {
           database.deleteObjectStore(name);
@@ -59,11 +56,9 @@ function openIndexedDb(factory: IDBFactory): Promise<IDBDatabase> {
         request.transaction?.objectStore(SIDEBAR_SNAPSHOT_STORE_NAME).clear();
       }
       if (event.oldVersion >= 4 && event.oldVersion < 8) {
-        // Retire unbounded transcripts without reading them onto the main thread.
         request.transaction?.objectStore(CHAT_SNAPSHOT_STORE_NAME).clear();
         request.transaction?.objectStore(CHAT_SNAPSHOT_METADATA_STORE_NAME).clear();
       }
-      // The unified projection replaces this disposable cache; retirement never gates startup.
       try {
         listen(
           factory.deleteDatabase("openclaw-session-roster"),
@@ -79,7 +74,6 @@ function openIndexedDb(factory: IDBFactory): Promise<IDBDatabase> {
       "success",
       () => {
         request.removeEventListener("upgradeneeded", upgrade);
-        // Blocked opens can still finish after their callers receive the rejection.
         if (blocked) {
           request.result.close();
         } else {
@@ -183,7 +177,6 @@ export async function deleteSessionSnapshotEntries(
     return;
   }
   try {
-    // Load the deletion-only model before opening the transaction.
     let pruneSidebar: ((cursor: IDBCursorWithValue, sessionKey: string) => void) | undefined;
     if (!byPrefix && reason !== "cache-eviction") {
       const { parseSidebarSnapshot, removeSidebarSnapshotSession } =
@@ -256,7 +249,6 @@ export async function deleteSessionSnapshotEntries(
       }
     });
   } catch (error) {
-    // Scope clearing reports failures; single-record invalidation is best effort.
     if (byPrefix) {
       throw error;
     }

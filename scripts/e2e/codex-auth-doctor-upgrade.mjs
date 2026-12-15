@@ -34,7 +34,6 @@ try {
   run("npm", ["install", "-g", "--no-audit", "--no-fund", "openclaw@" + baseline]);
   run(cli, ["config", "set", "gateway.mode", "local"]);
   const packageRoot = path.join(prefix, "lib/node_modules/openclaw");
-  // These releases already required SQLite credentials. Seed with the installed writer, not JSON.
   execFileSync(
     process.execPath,
     [
@@ -66,7 +65,6 @@ try {
   const codexEnabled = () =>
     JSON.parse(readConfig().toString("utf8")).plugins?.entries?.codex?.enabled;
   assert.equal(codexEnabled(), true, "Updater left Codex repair pending");
-  // Updates preserve optional skills; the first standalone repair may disable unavailable ones.
   const doctor = () => run(cli, ["doctor", "--fix", "--yes", "--non-interactive"]);
   doctor();
   const afterRepair = readConfig();

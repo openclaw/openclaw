@@ -1,8 +1,5 @@
 import { flush } from "../../../test-helpers/solid-settle.ts";
 
-/** Settle a new transcript's mount frames and tasks without draining the caller's work.
- * Already queued frames and timers belong to the caller's clock.
- */
 export function settleChatMount<T>(mount: () => T): T {
   const request = globalThis.requestAnimationFrame;
   const cancel = globalThis.cancelAnimationFrame;

@@ -31,7 +31,6 @@ describe("WorkboardView", () => {
       renderView({ client });
       const loading = loadWorkboard({ host, client });
       renderView({ client });
-      // Unknown and zero are different even when the user actually opens the menus.
       openTestPopover(requireButton(container, "Filters"));
       openTestPopover(requireButton(container, "Status: All work"));
       const resultContent =
@@ -160,7 +159,6 @@ describe("WorkboardView", () => {
     const visibleRects = Object.assign([visibleRect], {
       item: (index: number) => (index === 0 ? visibleRect : null),
     });
-    // This DOM harness has no layout; model the chips visible in the desktop toolbar.
     for (const chip of container.querySelectorAll<HTMLButtonElement>(
       ".workboard-filter-chip__remove",
     )) {
@@ -401,7 +399,6 @@ describe("WorkboardView", () => {
 
   it.each([0, 9, 14, 23])("shows board totals at every page boundary (order seed %i)", (seed) => {
     const { state, container, renderView } = createWorkboardView();
-    // The last board summary predates a local archive. Only a complete card list supersedes it.
     state.boards = [
       { id: "default", total: 2, active: 2, archived: 0, byStatus: { todo: 2 } },
       { id: "empty", total: 0, active: 0, archived: 0, byStatus: {} },
@@ -414,7 +411,6 @@ describe("WorkboardView", () => {
     ];
     const seen: typeof remaining = [];
     let order = seed;
-    // Every prefix of the generated order is a possible page boundary.
     while (remaining.length) {
       const index = order % remaining.length;
       order = Math.floor(order / remaining.length);

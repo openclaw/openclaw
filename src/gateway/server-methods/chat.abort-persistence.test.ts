@@ -56,11 +56,9 @@ function createActiveRun(...[sessionKey, options]: Parameters<typeof createUnsco
   });
 }
 
-// Every visible run here stands for a started producer, which saves its own stopped partial.
 const armedRuns = new WeakMap<object, RpcSourceRef[]>();
 function createChatAbortContext(overrides: Parameters<typeof createUnarmedContext>[0] = {}) {
   const context = createUnarmedContext(overrides);
-  // Queued input never started, so it has no producer.
   const started = [...(overrides.sources ?? [])].filter(([, entry]) => entry.input.claim);
   for (const [runId, entry] of started) {
     armTestProducer(context, runId, entry);
@@ -641,7 +639,6 @@ describe("chat abort transcript persistence", () => {
             ...(exact && !legacy ? { runId: "run-work-global" } : {}),
           },
           respond,
-          // Owner routing is under test; these runs record no owner, which only an admin may stop.
           { connect: { scopes: ["operator.admin"] } } as never,
         );
       } finally {

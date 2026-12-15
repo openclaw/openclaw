@@ -27,7 +27,6 @@ const tempDirs = useSessionStoreTempDirs(
         await cleanup();
         const observe = observeHostDataSql();
         try {
-          // A removed fixture must not checkpoint during the next test's SQL-idle window.
           await clock.advanceBy(10_000);
           expect(observe.queries).toEqual([]);
         } finally {

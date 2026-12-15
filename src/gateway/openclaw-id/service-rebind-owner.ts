@@ -6,7 +6,6 @@ import type {
   ServiceRebind,
 } from "./service-rebind.js";
 
-/** Owns lazy re-bind loading and its Labs lifetime, independent of remote-runtime restarts. */
 export function createServiceRebindOwner(
   deps: Parameters<typeof createServiceRebind>[0] & { enabled: () => boolean },
 ) {

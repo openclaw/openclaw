@@ -38,14 +38,9 @@ export type SlashCommandDef = {
   args?: string;
   icon?: IconName;
   category?: SlashCommandCategory;
-  /** When true, the command is executed client-side via RPC instead of sent to the agent. */
   executeLocal?: boolean;
   modelIndependent?: ChatCommandDefinition["modelIndependent"];
-  /** Fixed argument choices for inline hints. */
   argOptions?: string[];
-  /** Whether a multi-word argument may execute from an inline prose position. */
-  allowsInlineMultiWordArgs?: boolean;
-  /** Progressive disclosure tier. Defaults to "standard" when omitted. */
   tier?: SlashCommandTier;
   source?: "native" | "plugin" | "skill";
   skillDisplayName?: string;
@@ -146,8 +141,6 @@ const COMMAND_PRESENTATION: Partial<Record<string, Pick<SlashCommandDef, "icon" 
   elevated: { category: "model" },
   queue: { category: "model" },
 };
-
-const INLINE_MULTI_WORD_COMMANDS = new Set(["dashboard"]);
 
 const LOCAL_COMMANDS = new Set([
   "btw",
@@ -272,7 +265,6 @@ function toSlashCommand(command: CommandLike, source: "local" | "remote"): Slash
     executeLocal: source === "local" && LOCAL_COMMANDS.has(command.key),
     modelIndependent: command.modelIndependent,
     argOptions: getArgOptions(command),
-    allowsInlineMultiWordArgs: INLINE_MULTI_WORD_COMMANDS.has(command.key),
     tier: source === "local" ? mapTier(command) : "standard",
     ...(resolvedSource ? { source: resolvedSource } : {}),
     ...(command.skillDisplayName ? { skillDisplayName: command.skillDisplayName } : {}),
@@ -458,11 +450,6 @@ export type InlineSlashCompletion = {
   argumentStart?: number;
 };
 
-/**
- * Finds the slash token being edited at the caret, including inside normal prose.
- * A leading token is the draft's own command even when prose follows it; only
- * tokens after other text (or an explicit `:` skill reference) are inline.
- */
 export function findInlineSlashCompletion(
   text: string,
   caret = text.length,
@@ -483,8 +470,6 @@ export function findInlineSlashCompletion(
     end += 1;
   }
   const query = match[1] ?? "";
-  // Text typed in front of existing prose (`/loo|Apply`) stays: the token only
-  // extends past the caret while the whole word can still name a command.
   if (end > boundedCaret) {
     const word = normalizeLowercaseStringOrEmpty(text.slice(start + 1, end).replace(/:$/u, ""));
     if (!SLASH_COMMANDS.some((command) => getSlashCommandRelevance(command, word) <= 1)) {
@@ -574,7 +559,6 @@ export function parseSlashCommand(text: string): ParsedSlashCommand | null {
   return { command, args };
 }
 
-/** Stop and approval controls must remain usable while transcript admission is held. */
 export function isChatControlCommand(text: string): boolean {
   const key = parseSlashCommand(text)?.command.key;
   return normalizeLowercaseStringOrEmpty(text.trim()) === "/stop" || key === "approve";

@@ -133,7 +133,6 @@ it("preserves exact scores for nonadjacent repeated terms and sparse document po
     document("beta-heavy", "beta alpha beta"),
   ]);
   expect(index.averageLength).toBe(1.5);
-  // Four documents, two matches per term, average length 1.5, matching length 3.
   const single = (Math.log(2) * 2.2) / (1 + 1.2 * 1.75);
   const repeated = (Math.log(2) * (2 * 2.2)) / (2 + 1.2 * 1.75);
   expect(scoreLexical(index, [{ term: "alpha", weight: 1 }])).toEqual([
@@ -249,7 +248,6 @@ it("preserves tool visibility and text across rebuilt search indexes", async () 
   allowedIds.add(catalog[2]!.id);
   expect(await names(runtime(catalog), "repository", { allowedIds })).toEqual(["issue_create"]);
 
-  // A revised description only affects its own catalog.
   const revised = catalog.map((item, index) =>
     index === 2 ? entry({ ...item, description: "Track asteroids" }) : item,
   );
@@ -310,7 +308,6 @@ it.each([
         description: `Retention ${padding.repeat(4 * 1024 * 1024)}${suffix}`,
       }),
     ];
-    // The spy retains built indexes, as another active catalog view would.
     const build = vi.spyOn(ranking, "buildLexicalIndex");
     expect(await names(runtime(catalog), "retention")).toEqual(["oversized_revision"]);
     const builds = build.mock.calls.length;
@@ -407,8 +404,6 @@ it("returns a tool named exactly like a stopword", async () => {
     { id: "other", name: "other", description: "Unrelated" },
   ]);
 
-  // "do" tokenizes to nothing; exact matches still retain catalog order,
-  // with visibility applied before the result limit.
   expect(await ids(search, " DO ")).toEqual(["z-local", "a-remote", "m-local"]);
   expect(await ids(search, "do", { limit: 2 })).toEqual(["z-local", "a-remote"]);
   expect(await ids(search, "do", { includeMcp: false, limit: 1 })).toEqual(["z-local"]);

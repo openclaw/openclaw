@@ -479,8 +479,6 @@ describe("executeSlashCommand directives", () => {
       "all",
       "30d",
     ]);
-    // The aggregates-only window read must use the overview projection: detail reports
-    // reject ranges over 20,000 session instances regardless of the row limit.
     expect((usageCalls[1]?.[1] as { projection?: string })?.projection).toBe("overview");
   });
 

@@ -9,8 +9,6 @@ import {
 } from "openclaw/plugin-sdk/channel-policy";
 import type { IrcChannelConfig } from "./types.js";
 
-// Zod infers optional sender entries; the shared sender matcher needs defined policies.
-// Cache by identity so the core compiled-policy cache keeps hitting across turns.
 const definedToolsBySenderCache = new WeakMap<object, GroupToolPolicyBySenderConfig>();
 
 function definedToolsBySender(
@@ -37,8 +35,6 @@ function resolveIrcGroupScope(params: {
   target: string;
 }) {
   const { "*": wildcard, ...groups } = params.groups ?? {};
-  // toolsBySender must be projected: the plugin policy outranks the core fallback,
-  // so omitting it here would silently drop the documented per-sender rules.
   const project = (entry: IrcChannelConfig) => ({
     requireMention: entry.requireMention,
     tools: entry.tools,
@@ -48,8 +44,6 @@ function resolveIrcGroupScope(params: {
     defaults: wildcard ? project(wildcard) : undefined,
     scopes: Object.fromEntries(Object.entries(groups).map(([key, entry]) => [key, project(entry)])),
   };
-  // Legacy IRC matching checks exact keys before case-insensitive keys;
-  // the canonical helper preserves that order.
   const key = resolveScopeKeyCaseInsensitive(tree, params.target);
   return { tree, path: key ? [key] : [] };
 }
@@ -91,7 +85,6 @@ export function resolveIrcGroupToolPolicy(
   return resolveScopeToolsPolicy({
     tree,
     path,
-    // Channel-prefixed sender keys (channel:irc:<id>) matched through the core resolver before.
     messageProvider: "irc",
     senderPolicyMode: params.senderPolicyMode,
     senderId: params.senderId,

@@ -2,7 +2,6 @@ import { mergeCatalog } from "../lib/merge-catalog.ts";
 import type { TranslationMap } from "../lib/types.ts";
 import { en } from "./en.ts";
 
-// Analysis copy loads with Usage; shared labels and Settings search stay eager.
 const enUsage = {
   usage: {
     common: {

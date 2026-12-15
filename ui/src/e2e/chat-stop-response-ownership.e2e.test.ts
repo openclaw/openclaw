@@ -63,7 +63,6 @@ async function verifyStopResponse(page: Page, scenario: (typeof scenarios)[numbe
     : "The original Stop acknowledgement failed.";
   if (saveWarning) {
     await gateway.resolveDeferred("sessions.abort", { status: "aborted", abortedRunId: runId });
-    // The stopped run's producer reports a failed partial save as a chat error event.
     await gateway.emitGatewayEvent("chat", {
       sessionKey,
       runId,
@@ -74,7 +73,6 @@ async function verifyStopResponse(page: Page, scenario: (typeof scenarios)[numbe
   } else {
     await gateway.rejectDeferred("sessions.abort", { code: "UNAVAILABLE", message: notice });
   }
-  // A replacement must remain unchanged after the old response's promise handlers.
   await page.evaluate(
     () =>
       new Promise<void>((resolve) => {

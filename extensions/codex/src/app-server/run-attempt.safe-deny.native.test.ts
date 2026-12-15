@@ -32,8 +32,6 @@ const upstream = vi.hoisted(() => ({
 }));
 
 vi.unmock("node:child_process");
-// The Responses endpoint is the only synthetic hop: the first reply calls the
-// denied tool and an allowed control tool in one batch.
 vi.mock("openclaw/plugin-sdk/ssrf-runtime", async (importOriginal) => {
   const actual = await importOriginal<typeof import("openclaw/plugin-sdk/ssrf-runtime")>();
   return {
@@ -115,9 +113,6 @@ function callOutput(body: JsonObject | undefined, callId: string): string {
     : JSON.stringify(output);
 }
 
-// Real OpenClaw tool construction, real Codex app-server binary. Core policy
-// preparation is covered by src/agents/harness/codex-subagent-tool-policy.test.ts;
-// this proves what an exact safe deny leaves on the native Codex surface.
 describe("native Codex exact tool denies", () => {
   it.each<{ denied: ToolCall; control: ToolCall }>([
     {
@@ -221,7 +216,6 @@ describe("native Codex exact tool denies", () => {
         params.permissionMode = "full";
         assert(params.config);
         params.config = { ...params.config, tools: { ...params.config.tools, deny: [denied] } };
-        // Core admits an exact deny on the native surface only when the harness audits it.
         const restricted = !(CODEX_TOOL_POLICY_SAFE_DENY_NAMES as readonly string[]).includes(
           denied,
         );
@@ -237,7 +231,6 @@ describe("native Codex exact tool denies", () => {
         });
         expect(result.assistantTexts.join("\n").trim()).toBe("DONE");
 
-        // Native code mode stays declared with shell, exec and image viewing nested in it.
         const additionalTools = (
           Array.isArray(upstream.bodies[0]?.input) ? upstream.bodies[0].input : []
         ).filter((entry) => isJsonObject(entry) && entry.type === "additional_tools");
@@ -249,8 +242,6 @@ describe("native Codex exact tool denies", () => {
           isJsonObject(entry) ? toolNames(entry.tools) : [],
         );
         expect(declared).toContain("functions.exec");
-        // The denied tool is neither declared nor handed to Codex for discovery;
-        // the allowed control tool is.
         const qualified = (call: ToolCall) =>
           call.namespace ? `${call.namespace}.${call.name}` : call.name;
         expect(threadStarts).toHaveLength(1);
@@ -259,7 +250,6 @@ describe("native Codex exact tool denies", () => {
         expect(dynamicTools).not.toContain(qualified(deniedCall));
         expect(declared).not.toContain(qualified(deniedCall));
         expect(nativeExec).not.toContain(`### \`${denied}\``);
-        // A model call to the denied tool is rejected; the control call is dispatched.
         expect(callOutput(upstream.bodies[1], "call-0")).toMatch(/^unsupported call/);
         expect(callOutput(upstream.bodies[1], "call-1")).not.toMatch(/^unsupported call/);
       } finally {
@@ -276,8 +266,6 @@ describe("native Codex exact tool denies", () => {
     120_000,
   );
 
-  // Search and questions have native Codex counterparts; their denies turn those off
-  // in the thread config the real app-server accepts, while the coding surface stays.
   it("disables native web search and user questions without restricting the turn", async () => {
     const native = await createCodexNativeTestState(path.join(tempDir, "native"));
     const childEnv = Object.fromEntries(

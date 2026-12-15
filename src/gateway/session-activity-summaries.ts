@@ -304,7 +304,6 @@ export function createSessionActivitySummaries(deps: {
     if (!readSessionActivitySummary(state.entry) || state.readyAt > now()) {
       publish(state, "updating");
     }
-    // The tracked-session bound also bounds the queue, with at most one entry per session.
     if (!queue.includes(state)) {
       queue.push(state);
     }
@@ -353,6 +352,7 @@ export function createSessionActivitySummaries(deps: {
       });
       authority = recapAuthority;
       const source = await readActivitySummarySource({
+        cfg: deps.getConfig(),
         scope: { ...scope(state), sessionId: state.sessionId },
         previous: readSessionActivitySummary(state.entry),
         assertCurrent,
@@ -380,11 +380,8 @@ export function createSessionActivitySummaries(deps: {
         text = text.slice(0, -OMISSION_NOTICE.length).trimEnd();
       }
       const work = notes.length > 0 || Boolean(restyle && text);
-      // The owner's authority gates model work before "updating" or a timer; execution's
-      // fallback runner still picks the allowed model from this run's chain.
       const admission = await recapAuthority.prepare(work ? entry : undefined);
       if (admission.refused) {
-        // A refusal is published, never retried; the next activity asks again.
         publish(state, "unavailable");
         return;
       }
@@ -516,8 +513,6 @@ export function createSessionActivitySummaries(deps: {
         modelBackoffs.delete(ref);
       }
       partial = summary.coveredMessages < summary.totalMessages;
-      // A concurrent terminal event or rewrite can leave a stale
-      // optional recap until refresh. Readers compare its saved source watermark.
       publish(state, partial || state.dirty ? "updating" : "current", true);
     } catch (error) {
       if (current(state)) {
@@ -552,7 +547,6 @@ export function createSessionActivitySummaries(deps: {
                 ? Math.max(direct, parsed ?? 0)
                 : parsed;
             }) ?? 0;
-          // Long provider retry floors cannot become repeated billable attempts or overflow timers.
           state.retryPending &&= Number.isFinite(retryAfter) && retryAfter <= HOUR_MS;
           delay = Math.max(computeBackoff(RETRY_BACKOFF, failures), retryAfter);
           modelBackoffs.set(ref, { until: now() + delay, failures });
@@ -567,8 +561,6 @@ export function createSessionActivitySummaries(deps: {
         });
       }
     } finally {
-      // Logical results can precede tracked cleanup. Retain this recap's slot
-      // through descendant settlement without draining its caller's scope.
       await AsyncWorkScope.runWhenAllIdle(
         () => [ownedWork],
         () => ownedWork.drain(),
@@ -622,8 +614,6 @@ export function createSessionActivitySummaries(deps: {
         continue;
       }
       const selected = route;
-      // Recaps outlive requesting runs, but still owe cleanup to inherited connection work.
-      // They select the current plugin generation, never the finished run's retiring one.
       const work = trackAsyncWork(() => inPublishedSessionUtilityScope(() => run(state, selected)))
         .catch((error: unknown) => {
           log.debug("Activity recap background work failed", { error: formatErrorMessage(error) });
@@ -711,7 +701,6 @@ export function createSessionActivitySummaries(deps: {
         const { active } = state;
         if (active?.operator && startedBy(active.target, active.operator)) {
           active.controller.abort(new ActivitySummaryCancelledError("unavailable"));
-          // Turn accounting can still be holding the cancelled recap for settlement.
           publish(state, "unavailable");
         }
       }

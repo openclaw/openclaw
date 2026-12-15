@@ -56,7 +56,6 @@ type ProgressCardEntry = {
 type SessionProgressCardLoadError = "access-denied" | "unavailable";
 
 type ProgressCardWatchOptions = {
-  /** Gates automatic reads only; inactive watches still retain and invalidate their cache. */
   admitAutomaticRead?: () => boolean;
 };
 
@@ -100,7 +99,6 @@ export function readSessionProgressCard(
 
 const stores = new WeakMap<ApplicationGateway, SessionProgressCardStore>();
 
-// Gateway and persisted snapshot owners validate the card's content.
 function parseProgressCard(value: ProgressCardGetResult, sessionKey: string): ProgressCard | null {
   const card = value.card;
   if (card === null) {
@@ -113,8 +111,6 @@ function parseProgressCard(value: ProgressCardGetResult, sessionKey: string): Pr
   return card;
 }
 
-// Progress follows store routing: sentinels stay bare; other keys use the captured
-// owner, which generic UI identity otherwise drops for ordinary bare keys.
 export function resolveSessionProgressCardTarget(
   host: UiSessionDefaultsHost,
   target: ProgressCardGetParams,
@@ -135,8 +131,6 @@ export function resolveSessionProgressCardTarget(
 }
 
 function progressCardRequestTarget(target: ProgressCardGetParams): ProgressCardGetParams {
-  // Qualified keys already own their session. Explicit agentId additionally requires
-  // a configured agent, so retain the current key-only request contract for those rows.
   return parseAgentSessionKey(target.sessionKey) ? { sessionKey: target.sessionKey } : target;
 }
 
@@ -152,8 +146,6 @@ export function sessionProgressCardsForGateway(
     ProgressCardWatchOptions & { targets: readonly ProgressCardGetParams[] }
   >();
   const entries = new Map<string, ProgressCardEntry>();
-  // Presentation outlives evictable snapshots and idle watches. Only confirmed
-  // absence ends a card; revisions and temporary loss of access do not.
   const lifetimes = new Map<string, { target: ProgressCardGetParams; token: object }>();
   let presentationScope = gatewayPresentationScope(gateway);
   const syncLifetimeScope = () => {
@@ -370,7 +362,6 @@ export function sessionProgressCardsForGateway(
     const nextAvailable = available();
     const becameAvailable = nextAvailable && !knownAvailable;
     if (!nextAvailable && knownAvailable) {
-      // Automatic reconnect reuses the client. Retire its reads, but retain presentation.
       for (const entry of entries.values()) {
         entry.readRetry?.cancel();
         entry.dirty = true;
@@ -415,14 +406,12 @@ export function sessionProgressCardsForGateway(
           changed.agentId,
         );
       if (reason === "sharing") {
-        // A coalesced row change may leave only the keyless sharing notice.
         for (const [key, target] of watchedTargets(true)) {
           if (!matchesTarget(target)) {
             continue;
           }
           const entry = entries.get(key);
           if (entry?.load) {
-            // A later keyed notice can name this session even if an earlier catalog notice did not.
             if (changed || !entry.loadingAfterSharing) {
               entry.refreshPending ??= "sharing";
             }
@@ -462,12 +451,8 @@ export function sessionProgressCardsForGateway(
       return;
     }
     const watched = watchedTargets(true);
-    // Loading rewrites LRU order, so capture the matching entries before starting requests.
     const matching = [...entries].filter(([, entry]) => entry.wireKey === sessionKey);
     for (const [key, entry] of matching) {
-      // Distinct canonical rows can share a wire key. A numbered event that is
-      // already represented by the cache is redundant; a null revision remains
-      // an unconditional refresh hint.
       if (
         !entry.load &&
         !entry.dirty &&
@@ -498,7 +483,6 @@ export function sessionProgressCardsForGateway(
       retireClientEntries();
     }
     knownAvailable = available();
-    // Active card consumers keep cached snapshots fresh through Gateway connection and event receipts.
     stopGatewaySnapshots = gateway.subscribe(handleGatewaySnapshot);
     stopGatewayEvents = gateway.subscribeEvents(handleGatewayEvent);
   };
@@ -514,7 +498,6 @@ export function sessionProgressCardsForGateway(
     entries.clear();
   };
   const watch: SessionProgressCardStore["watch"] = (owner, targets, options) => {
-    // Retain aliases so a replacement Gateway can resolve its new routing facts.
     const retained = targets
       .filter((target) => target.sessionKey.trim())
       .map(({ sessionKey, agentId }) => ({ sessionKey, agentId }));
@@ -578,8 +561,6 @@ export function sessionProgressCardsForGateway(
         return;
       }
       const retry = entry.refresh?.state === "failed" || entry.refresh?.state === "timeout";
-      // A timed-out request may still be running. Retry the same intent rather
-      // than starting duplicate agent work after an uncertain outcome.
       const retained =
         entry.refresh && entry.refresh.state !== "updated" && !entry.refresh.retryNewIntent
           ? entry.refresh
@@ -615,7 +596,6 @@ export function sessionProgressCardsForGateway(
           }
           refresh.baseline = Math.max(refresh.baseline, result.revision);
           refresh.accepted = true;
-          // The changed event and its authoritative read may beat acceptance.
           reconcileRefresh(entry);
           notify();
         })
@@ -631,8 +611,6 @@ export function sessionProgressCardsForGateway(
           }
         });
       if (retry && current()) {
-        // Replayed admission does not replay a missed event or its failed read.
-        // Use the shared loader to coalesce reads and retain its ownership guards.
         entry.dirty = true;
         void load(entry.target).catch(() => undefined);
       }
@@ -690,7 +668,6 @@ export function sessionProgressCardsForGateway(
     get: (target, view = "visible") => {
       syncLifetimeScope();
       const entry = entries.get(resolveTarget(target).key);
-      // Only the clicked revision is projected away; snapshots and card lifetime stay authoritative.
       return view === "visible" && entry?.card && entry.clearingRevision === entry.card.revision
         ? null
         : entry?.card;

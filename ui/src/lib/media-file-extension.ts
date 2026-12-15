@@ -5,7 +5,6 @@ const SAME_ORIGIN_MEDIA_ROUTE_MARKERS = [
   "/media/inbound/",
 ];
 
-/** Same-origin Gateway media routes, including those under a configured base path. */
 export function isSameOriginMediaRoute(value: string): boolean {
   return (
     value.startsWith("/") &&
@@ -13,7 +12,6 @@ export function isSameOriginMediaRoute(value: string): boolean {
   );
 }
 
-/** Returns the final filename after decoding one URL path-segment layer. */
 function getMediaFileName(value: string, decodeInbound = false): string | undefined {
   const trimmed = value.trim();
   if (!trimmed) {
@@ -30,17 +28,12 @@ function getMediaFileName(value: string, decodeInbound = false): string | undefi
   }
   let filename = url.pathname.slice(url.pathname.lastIndexOf("/") + 1);
   try {
-    // Match media-core: decode only the filename and keep encoded path
-    // separators as filename data instead of turning them into boundaries.
     const decodable = filename.replace(/%2f/gi, "%252F").replace(/%5c/gi, "%255C");
     filename = decodeURIComponent(decodable);
-  } catch {
-    // Preserve the raw filename when its own percent encoding is malformed.
-  }
+  } catch {}
   return filename || undefined;
 }
 
-/** Returns a lowercase extension without the leading dot. */
 export function getMediaFileExtension(value: string): string | undefined {
   const filename = getMediaFileName(value);
   if (!filename) {
@@ -120,11 +113,6 @@ export function isVideoTranscriptMediaPath(path: string, mediaType: unknown): bo
   return normalizeMediaType(mediaType).startsWith("video/") || hasVideoMediaFileExtension(path);
 }
 
-// Collision-safe managed inbound URIs store the original filename plus a
-// terminal "---<uuid>" storage suffix in the basename
-// (e.g. media://inbound/report---<uuid>.pdf). Restore the original filename by
-// removing only that final generated segment, so an original name that itself
-// contains a "---<uuid>"-shaped part is preserved; the stored URI is unchanged.
 const MANAGED_INBOUND_MEDIA_PREFIX = "media://inbound/";
 const MANAGED_INBOUND_UUID_SUFFIX_PATTERN =
   /---[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}(?=\.[^./]*$|$)/i;

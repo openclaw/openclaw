@@ -21,7 +21,7 @@ it.runIf(process.platform === "linux")(
       "-c",
       [
         "import ctypes, socket, sys",
-        "assert ctypes.CDLL(None).prctl(4, 0, 0, 0, 0) == 0", // PR_SET_DUMPABLE
+        "assert ctypes.CDLL(None).prctl(4, 0, 0, 0, 0) == 0",
         "print('ready')",
         "input()",
         "listener = socket.socket()",

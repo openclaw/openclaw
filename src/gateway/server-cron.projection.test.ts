@@ -210,7 +210,6 @@ describe("Gateway legacy heartbeat projection lifecycle", () => {
       const primary = projectionJob("projection-primary", Date.now());
       const converted = projectionJob("projection-converted", primary.createdAtMs);
       const reads = vi.spyOn(stateReads, "executeExistingOpenClawStateRead");
-      // Both jobs exist before start; only receipt membership changes across restart.
       await saveCronJobsStore(service.storePath, { version: 1, jobs: [primary, converted] });
       recordDefaults(service, [primary], primary.createdAtMs);
       reads.mockClear();

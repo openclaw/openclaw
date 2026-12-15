@@ -28,9 +28,6 @@ function allocatedBlobBytes(size: string): number {
   return Math.max(4096, Math.ceil(value / 4096) * 4096);
 }
 
-// This projection belongs to the Git worker and disappears when that worker
-// idles out or the Gateway closes it. Default bases reuse hydration by immutable commit;
-// explicit refs without a preparation key still recheck object availability.
 type CheckoutSize = {
   bytes: number;
   transition?: { base: string; changedBytes: number; requiresFullCheckout: boolean };
@@ -90,8 +87,6 @@ async function commitObjectBytes(
     return refreshed;
   }
 
-  // A complete size scan already proves local object availability. Only missing
-  // objects justify one hydration retry; cached and incremental totals need the census.
   for (;;) {
     try {
       let size = previous ? await advanceCheckoutSize(repoRoot, previous, commit) : undefined;
@@ -150,8 +145,6 @@ export async function estimateCheckoutTransitionBytes(
 ): Promise<GitWorktreeOperations["worktree.checkout-transition-size"]["output"]> {
   const base = await resolveCommit(repoRoot, baseRef);
   const target = await resolveCommit(repoRoot, targetRef);
-  // Template validation can need blobs that the target deletes. Hydrate both
-  // histories, while sharing identical commits within this admitted operation.
   if (target !== base) {
     await hydrateCommitObjects(repoRoot, base);
   }
@@ -170,15 +163,12 @@ export async function estimateCheckoutTransitionBytes(
   }
   const diff = await readCheckoutDiff(repoRoot, base, target);
   if (diff.termination === "output-limit") {
-    // A large diff cannot justify a partial allocation estimate or rule out
-    // attribute changes. Keep the buffer bounded and materialize the full target.
     return { targetBytes, changedBytes: targetBytes, requiresFullCheckout: true };
   }
   if (diff.termination !== "exit" || diff.code !== 0) {
     throw createGitCommandError("git diff-tree", diff);
   }
   const { after, checkoutAttributesChanged } = parseCheckoutDiff(diff.stdout);
-  // read-tree does not rewrite unchanged paths when attributes change.
   if (checkoutAttributesChanged) {
     return { targetBytes, changedBytes: targetBytes, requiresFullCheckout: true };
   }
@@ -225,7 +215,6 @@ function parseCheckoutDiff(output: Buffer) {
   const after: string[] = [];
   let checkoutAttributesChanged = false;
   for (let offset = 0; offset < changes.length - 1; offset += 2) {
-    // Count every changed path, even when multiple paths share a blob.
     const metadata = /^:([0-7]{6}) ([0-7]{6}) ([a-f0-9]+) ([a-f0-9]+) [AMDT]$/u.exec(
       changes[offset]!,
     );
@@ -283,8 +272,6 @@ async function advanceCheckoutSize(
   previous: CheckoutSizeFact,
   commit: string,
 ): Promise<CheckoutSize | undefined> {
-  // The worker retains totals, not old objects. Collected history falls back to
-  // sizing the hydrated target; it must never fetch history just to reuse a total.
   const diff = await readCheckoutDiff(repoRoot, previous.commit, commit);
   if (unavailableCheckoutSize(diff)) {
     return undefined;

@@ -66,8 +66,8 @@ export function createAgentDatabaseStartupObservation(
             ).then(async () => {
               const resume = sessionKey ? recovery.deferred?.get(sessionKey) : undefined;
               if (resume) {
-                await racePromiseWithAbortSignal(resume(), signal);
-                retireWhenComplete(key, recovery);
+                const replay = resume().then(() => retireWhenComplete(key, recovery));
+                await racePromiseWithAbortSignal(replay, signal);
               }
             })
           : undefined;

@@ -576,11 +576,6 @@ function resolveModelRefWithAliasIndex(
 export function resolveConfiguredRouteModelLabel(params: {
   configuredRef: string | undefined;
   resolved: ModelRef;
-  /**
-   * The auth profile the selection already separated. Only a suffix matching
-   * this exact profile is dropped, so a literal catalog `@` suffix (e.g.
-   * `local-utility/tiny@experimental`) is preserved.
-   */
   profileId?: string;
 }): string {
   const configuredRef = params.configuredRef?.trim();

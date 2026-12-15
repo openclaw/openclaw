@@ -97,8 +97,6 @@ async function recoverStartup(
     moduleRequest("ui/src/app/session-placement-startup.runtime.ts"),
   );
   let documentProbes = 0;
-  // Automatic recovery outlives the first failed probe. Keep the outage
-  // until the scenario has established the owner that must block reloads.
   let documentReachable = false;
   await page.route("**/*", async (route) => {
     if (route.request().headers()["x-openclaw-reachability-probe"] === "1") {
@@ -167,10 +165,8 @@ async function recoverStartup(
       expect(await button(blockedAlert, "Retry").count()).toBe(0);
       expect(await blockedAlert.locator("details").count()).toBe(0);
     }
-    // Restored connectivity must not bypass the live unsaved-start owner.
     documentReachable = true;
     await page.setViewportSize({ width: 390, height: 844 });
-    // The resize event schedules the shell's mobile layout after the viewport RPC.
     await expect
       .poll(() =>
         blockedAlert.evaluate((element) => {
@@ -222,11 +218,8 @@ async function recoverStartup(
     await navigateInApp(page, "appearance");
     const reload = button(page.locator(".lazy-view-error"), "Reload");
     await reload.waitFor();
-    // Route imports may probe to retry in place even when private work
-    // blocks document replacement. Manual reload must still stop at the guard.
     const probesBeforeManualReload = documentProbes;
     await reload.click();
-    // Two-sentence copy renders as a title plus description; read both.
     const warning = "Page not reloaded. Reloading would discard an unsaved session start.";
     const toast = page.locator(".app-toast-lane .app-toast__body");
     await expect.poll(() => toast.textContent()).toContain(warning);
@@ -234,7 +227,6 @@ async function recoverStartup(
     expect(await page.evaluate(() => performance.timeOrigin)).toBe(timeOrigin);
     expect(documentProbes).toBe(probesBeforeManualReload);
     await page.unroute(configRuntime);
-    // Only these explicit actions authorize discarding the unsaved Incognito start.
     if (escape === "toast") {
       const automaticReload = page.waitForEvent("domcontentloaded");
       await button(page.locator("openclaw-toast-host"), discardStarts).click();
@@ -258,7 +250,6 @@ async function recoverStartup(
       await button(blockedAlert, discardStarts).click();
     }
   } else {
-    // Keep automatic recovery from replacing the document before Retry receives the click.
     await button(alert, "Retry").click();
     documentReachable = true;
   }
@@ -283,7 +274,6 @@ async function recoverStartup(
     },
   });
   if (escape === "toast") {
-    // Retained requests do not establish readiness in the reloaded document.
     await waitForControlUiGatewayReady(page);
     await navigateToControlUiSession(page, sessionKey);
   }

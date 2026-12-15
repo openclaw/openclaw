@@ -42,7 +42,6 @@ describe("ModelSetupWizardRunner", () => {
         runner.prepareSignIn(source === "secret" ? "secret" : "oauth", "Docs");
         request.mockResolvedValueOnce({ done: false, status: "running" });
       }
-      // WebKit's click activation expires before the Gateway supplies its URL.
       activation.isActive = false;
       const url = "https://issuer.example.test/authorize";
       const urls =

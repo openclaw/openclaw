@@ -1,4 +1,5 @@
 import type { AgentToolSurfacePresentation } from "../../../packages/gateway-protocol/src/schema/worker-gateway-tool.js";
+import { getPluginToolMeta } from "../../plugins/tool-metadata.js";
 import type { AdmittedRunOperatorAuthority } from "../admitted-run-context.js";
 import { finalizeAgentToolAvailability } from "../agent-tool-availability.js";
 import type { HookContext } from "../agent-tools.before-tool-call.js";
@@ -9,6 +10,7 @@ import {
 } from "../code-mode.js";
 import { mergeForcedEmbeddedAttemptToolsAllow } from "../embedded-agent-runner/run/attempt-tool-construction-plan.js";
 import { filterLocalModelLeanTools } from "../local-model-lean.js";
+import { createParticipationToolGate } from "../participation-ceiling.js";
 import type { ScheduledToolPolicyContext } from "../scheduled-tool-policy.js";
 import { filterRuntimeCompatibleTools } from "../tool-schema-projection.js";
 import { boundPreparedToolSearchConfig, copyToolSearchConfig } from "../tool-search-config.js";
@@ -43,12 +45,10 @@ export type AgentHarnessToolSurfaceRuntimeParams = Omit<
   model?: { contextWindow?: number };
   contextTokenBudget?: number;
   modelToolsEnabled: boolean;
-  /** False when the harness cannot dispatch an unregistered catalog name directly. */
   supportsDeferredToolCalls?: boolean;
   prompt?: string;
   runId?: string;
   runtimeToolAllowlist?: readonly string[];
-  /** Owner-prepared policy projection for async tool-surface construction. */
   preparedToolOverrideAllowlist?: readonly string[];
   sessionId?: string;
   scheduledToolPolicy?: ScheduledToolPolicyContext;
@@ -69,7 +69,6 @@ type PreparedPlan = Pick<
     | undefined;
 };
 
-/** Placement consumes the Gateway's exact presentation without resolving model profiles again. */
 export function prepareAgentHarnessToolSurface(
   input: AgentHarnessToolSurfaceRuntimeParams,
   presentation: AgentToolSurfacePresentation,
@@ -158,8 +157,6 @@ export function createAgentHarnessToolSurfaceRuntimeFromPlan(
     const preserveToolNames =
       prepared?.preserveToolNames ??
       (options.localModelLeanApplied ? undefined : preserveRuntimeTools());
-    // Core already projected bundle/client tools. Its newly added controls still
-    // need the final lean pass; native constructors may have applied both passes.
     const projectedUncompactedTools =
       prepared || options.localModelLeanApplied
         ? tools
@@ -178,7 +175,10 @@ export function createAgentHarnessToolSurfaceRuntimeFromPlan(
           !effectiveTools.some((tool) => TOOL_SEARCH_CONTROL_TOOL_NAMES.has(tool.name))
         ? createToolSearchTools
         : undefined;
-    const controls = createControls
+    const participationCeiling = pluginExecutionAuthority?.participationCeiling;
+    const gateParticipation =
+      participationCeiling && createParticipationToolGate(participationCeiling, getPluginToolMeta);
+    const createdControls = createControls
       ? createControls({
           ...params,
           pluginExecutionAuthority,
@@ -192,6 +192,9 @@ export function createAgentHarnessToolSurfaceRuntimeFromPlan(
           codeModeSkills,
         })
       : [];
+    const controls = gateParticipation
+      ? createdControls.map((tool) => gateParticipation(tool) ?? tool)
+      : createdControls;
     const compacted = applyAgentToolSurfaceCatalog({
       ...params,
       tools: [...controls, ...effectiveTools],

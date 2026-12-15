@@ -263,7 +263,6 @@ describe.skipIf(process.platform === "win32")("POSIX temp directory admission an
       vi.spyOn(fs, "mkdirSync").mockImplementation((candidate, options) => {
         const created = mkdirSync(candidate, options);
         if (candidate === f.candidate) {
-          // A concurrent actor broadens the new directory before final admission.
           broaden();
         }
         return created;

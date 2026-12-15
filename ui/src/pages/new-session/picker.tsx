@@ -184,7 +184,6 @@ export function createPickerScrollRef(presented: () => boolean, content: () => u
   );
 }
 
-/** Shared geometry for pending controls and pending panel rows. */
 export function PickerSkeleton(props: { tray?: boolean; checkout?: boolean; section?: string }) {
   return (
     <div

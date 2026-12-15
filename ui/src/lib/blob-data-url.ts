@@ -7,7 +7,6 @@ export function readBlobAsDataUrl(blob: Blob, errorMessage?: ReadErrorMessage): 
     new Error(typeof errorMessage === "function" ? errorMessage() : (errorMessage ?? fallback));
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
-    // The private reader owns these one-shot handlers for its single read.
     listen(reader, "error", () => reject(reader.error ?? error("Blob read failed")), {
       once: true,
     });

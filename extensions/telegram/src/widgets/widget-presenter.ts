@@ -56,7 +56,6 @@ const presentationError = (message: string) => ({
   error: { code: "presentation_error" as const, message },
 });
 
-// Production Telegram delivers widgets only in private chats with the bot.
 function resolveTelegramWidgetRoute(
   context: WidgetPresenterContext,
   cfg: OpenClawConfig,
@@ -72,7 +71,6 @@ function resolveTelegramWidgetRoute(
     return undefined;
   }
   const target = parseTelegramTarget(to);
-  // Private-chat topics are supported: taps return to the topic recorded with the sent widget.
   const deliveryThread = context.deliveryContext?.threadId;
   const deliveryThreadId =
     deliveryThread == null || String(deliveryThread) === ""
@@ -93,7 +91,6 @@ function resolveTelegramWidgetRoute(
     cfg,
     accountId: context.accountId ?? context.deliveryContext?.accountId,
   });
-  // Opt-in: older Telegram clients cannot render Bot API 10.4 widgets.
   if (!account.enabled || account.tokenStatus !== "available" || account.config.widgets !== true) {
     return undefined;
   }
@@ -140,17 +137,13 @@ async function presentTelegramWidget(
           messageId: tap.messageId,
         })
       : undefined;
-  // A tap turn updates the tapped widget while its code is unchanged; anything else is a new message.
-  // The tap names its widget; models often re-derive a different name, so only the code must match.
   const updatesTapped =
     tap && tapped && (!source || tapped.sourceHash === hashTelegramWidgetSource(source));
   if (updatesTapped) {
-    // Replay the widget's own code with its old state, then deliver the new one.
     const code = source || tapped.source;
     const check = code
       ? await checkTelegramWidget({
           source: code,
-          // Telegram exposes an empty or missing state to widget code as null.
           state: tapped.state || null,
           nextState: params.state || null,
           tapAll: false,
@@ -215,7 +208,6 @@ async function presentTelegramWidget(
     name: params.name,
     ...(params.state !== undefined ? { state: params.state } : {}),
   });
-  // The widget is already visible here; a missing receipt must not invite a duplicate send.
   return {
     ok: true,
     value: {
@@ -256,7 +248,6 @@ export function registerTelegramWidgetPresenter(api: OpenClawPluginApi): void {
         return await presentTelegramWidget(route, params);
       } catch (error) {
         const detail = formatErrorMessage(error);
-        // Production Bot API refuses widgets for some bots even in private chats; the card cannot be fixed.
         return presentationError(
           WIDGET_NOT_ALLOWED_PATTERN.test(detail)
             ? `Telegram widget delivery failed: ${detail}. Telegram refused widgets for this bot or chat, so editing the card or sending it again will not help. Answer the current request in plain text instead.`

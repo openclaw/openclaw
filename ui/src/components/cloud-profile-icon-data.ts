@@ -1,7 +1,5 @@
 export type CloudProfileIdentity = { providerId: string; providerDisplayId?: string };
 
-// Cloud backends are a separate identity domain: Google Cloud is not Gemini,
-// and AWS is not Bedrock. Map lookup also keeps prototype keys on the fallback.
 const CLOUD_PROVIDERS = new Map<string, { label: string; brand?: string }>([
   ["aws", { label: "AWS", brand: "aws" }],
   ["azure", { label: "Azure", brand: "azure" }],
@@ -24,19 +22,16 @@ function cloudProfileBackendId(profile?: CloudProfileIdentity): string {
   return CLOUD_ALIASES.get(raw) ?? raw;
 }
 
-/** Known cloud services precede local/custom infrastructure, alphabetically within each group. */
 export function compareCloudProfiles(
   left: CloudProfileIdentity & { id: string },
   right: CloudProfileIdentity & { id: string },
 ): number {
-  // Backend identity, not an editable profile name or the availability of a logo.
   return (
     Number(CLOUD_PROVIDERS.has(cloudProfileBackendId(right))) -
       Number(CLOUD_PROVIDERS.has(cloudProfileBackendId(left))) || left.id.localeCompare(right.id)
   );
 }
 
-/** Cloud identity is distinct from model-provider identity (Google Cloud versus Gemini). */
 type CloudProfileIconData = {
   label: string;
 } & (

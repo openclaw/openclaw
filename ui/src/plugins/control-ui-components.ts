@@ -68,7 +68,6 @@ export function createControlUiComponents(options: {
       const unlistenAbort = listenTo(options.signal, "abort", dispose, { once: true });
       void load()
         .then(() => {
-          // Late imports must not reconnect retired dialogs, leases, or callbacks.
           if (!active || options.signal.aborted) {
             return;
           }
@@ -189,7 +188,6 @@ export function createControlUiComponents(options: {
           style: next.style ?? "",
         }),
         (element, getProps) => {
-          // Plugin content is a foreign DOM island with native autofocus semantics.
           element.initialFocus = () =>
             content?.matches("[autofocus]")
               ? content
@@ -202,7 +200,6 @@ export function createControlUiComponents(options: {
         },
         undefined,
         (element, next) => {
-          // SDK updates settle content custody and focus targets synchronously.
           if (next.returnFocusTarget !== undefined) {
             element.setReturnFocusTarget(next.returnFocusTarget);
           }

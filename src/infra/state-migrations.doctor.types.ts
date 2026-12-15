@@ -17,7 +17,6 @@ export type AutoMigrateLegacyStateParams = {
   inspectedSessionEntryPaths?: readonly string[];
   agentDatabaseMigrationDiscovery?: PreparedAgentDatabaseMigrationDiscovery;
   pluginDoctorConfig?: OpenClawConfig;
-  /** Include inputs captured by the config snapshot that produced cfg. */
   configIncludedPaths?: readonly string[];
   env?: NodeJS.ProcessEnv;
   homedir?: () => string;

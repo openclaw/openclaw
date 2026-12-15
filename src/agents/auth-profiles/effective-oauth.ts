@@ -10,7 +10,6 @@ type OAuthBootstrapCredentialReader = (params: {
   credential: OAuthCredential;
 }) => OAuthCredential | null;
 
-/** Select local OAuth unless a safe external bootstrap credential should win. */
 export function resolveEffectiveOAuthCredentialCore(params: {
   profileId: string;
   credential: OAuthCredential;
