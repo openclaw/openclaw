@@ -127,7 +127,7 @@ describe("session lifecycle state", () => {
       const event = lifecycleEvent({ phase: "error", error });
       const saved = await persistLifecycle(runningEntry, event);
       expect(saved.lastRunError).toBe(history ? error.replace(/\s+/gu, " ") : generic);
-      expect(event.data.error).toBe(error);
+      expect(event.data?.error).toBe(error);
     },
   );
 
