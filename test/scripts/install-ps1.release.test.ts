@@ -409,15 +409,15 @@ function Invoke-NpmCommand {
     }
 }
 try {
-    foreach ($layout in @('legacy', 'nested', 'late-error', 'broken', 'empty', 'edited-batch', 'shared', 'separate', 'shared-alias', 'coexisting')) {
+    foreach ($layout in @('linked-package', 'legacy', 'nested', 'late-error', 'broken', 'empty', 'edited-batch', 'shared', 'separate', 'shared-alias', 'coexisting')) {
         $env:Path = $oldPath
         $env:USERPROFILE = Join-Path $root $layout
         $gitBin = Join-Path $env:USERPROFILE '.local/bin'
         $gitWrapper = Join-Path $gitBin 'openclaw.cmd'
         $script:NpmPrefix = if ($layout -eq 'shared') { $gitBin } else { Join-Path $env:USERPROFILE 'npm' }
+        $linkType = if ($env:OS -eq 'Windows_NT') { 'Junction' } else { 'SymbolicLink' }
         if ($layout -eq 'shared-alias') {
             New-Item -ItemType Directory -Force -Path $gitBin | Out-Null
-            $linkType = if ($env:OS -eq 'Windows_NT') { 'Junction' } else { 'SymbolicLink' }
             New-Item -ItemType $linkType -Path $script:NpmPrefix -Target $gitBin | Out-Null
         }
         $packagePrefix = if ($layout -eq 'shared-alias') { $gitBin } else { $script:NpmPrefix }
@@ -446,6 +446,18 @@ try {
         $env:Path = $script:NpmPrefix
         $script:SavedPath = "$script:NpmPrefix;$gitBin"
         $script:RefreshReached = $script:DoctorRan = $script:VersionFails = $script:SavedNodeFails = $false
+        if ($layout -eq 'linked-package') {
+            $script:NpmPrefix = Join-Path $env:USERPROFILE 'other'
+            New-Item -ItemType Directory -Path $script:NpmPrefix | Out-Null
+            New-Item -ItemType $linkType -Path (Join-Path $script:NpmPrefix 'node_modules') -Target (Split-Path $script:PackageRoot) | Out-Null
+            $script:PublicationFails = $true
+            $output = Main 6>&1 | Out-String
+            if ($script:RefreshReached) { throw 'Distinct prefixes sharing node_modules reached service migration' }
+            if ($script:InstallExitCode -ne 1 -or $output -notmatch 'npm prefix changed' -or [IO.File]::ReadAllText($npmShim) -cne $npmBytes) { throw 'Wrong prefix did not preserve npm' }
+            $script:PublicationFails = $false
+            $script:InstallExitCode = 0
+            continue
+        }
         if ($layout -eq 'legacy') {
             $script:SavedPath = "$gitBin;$script:NpmPrefix"
             $script:OlderCheckout = $true

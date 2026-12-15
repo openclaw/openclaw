@@ -2512,24 +2512,24 @@ function Assert-GitCheckoutOutsideNpm {
     }
 }
 
-function Resolve-PreviousNpmShim {
-    param([string]$NpmCommand, [string]$PackageRoot)
+function Resolve-PreviousNpmPrefix {
+    param([string]$NpmCommand, [string]$PackageRoot, [string]$ExpectedPrefix)
     Assert-GitCheckoutOutsideNpm -PackageRoot $PackageRoot -Checkout (Resolve-PhysicalDirectoryPath -Path $GitDir)
     $packageJson = Join-Path $packageRoot "package.json"
     $package = Get-Content -LiteralPath $packageJson -Raw | ConvertFrom-Json
     if ($package.name -ne "openclaw") { throw "Refusing to retire a package whose identity is not openclaw." }
     $prefix = Get-OpenClawNpmPrefix -NpmCommand $NpmCommand
-    if (-not $prefix -or (Resolve-PhysicalDirectoryPath -Path (Join-Path $prefix "node_modules/openclaw")) -ine $PackageRoot) {
+    if (-not $prefix -or (Resolve-PhysicalDirectoryPath -Path $prefix) -ine $ExpectedPrefix -or
+        (Resolve-PhysicalDirectoryPath -Path (Join-Path $prefix "node_modules/openclaw")) -ine $PackageRoot) {
         throw "The npm prefix changed before retirement; keeping the previous package."
     }
-    return Join-Path $prefix "openclaw.cmd"
+    return $prefix
 }
 
 function Remove-PreviousNpmOwner {
-    param([string]$GitWrapper, [string]$PackageRoot, [System.Collections.Generic.List[object]]$Backups)
+    param([string]$GitWrapper, [string]$PackageRoot, [string]$ExpectedPrefix, [System.Collections.Generic.List[object]]$Backups)
     $npmCommand = Get-NpmCommandPath
-    $npmShim = Resolve-PreviousNpmShim -NpmCommand $npmCommand -PackageRoot $PackageRoot
-    $prefix = Split-Path -Parent $npmShim
+    $prefix = Resolve-PreviousNpmPrefix -NpmCommand $npmCommand -PackageRoot $PackageRoot -ExpectedPrefix $ExpectedPrefix
     $gitShimBackup = $null
     if ((Resolve-PhysicalDirectoryPath -Path $prefix) -ieq (Resolve-PhysicalDirectoryPath -Path (Split-Path -Parent $GitWrapper))) {
         $gitShimBackup = Start-NpmShimBackup -Path $GitWrapper -ExpectedLauncher (Join-Path $PackageRoot "openclaw.mjs")
@@ -2685,6 +2685,7 @@ function Switch-OpenClawToGit {
                 }
                 if ($switchingFromNpm) {
                     $previousNpmRoot = $packageRoot
+                    $expectedPrefix = Resolve-PhysicalDirectoryPath -Path $bin
                     $expectedLauncher = Join-Path $bin "node_modules/openclaw/openclaw.mjs"
                 }
             } catch {
@@ -2746,7 +2747,7 @@ function Switch-OpenClawToGit {
                 }
             }
             if ($previousNpmRoot) {
-                $null = Resolve-PreviousNpmShim -NpmCommand (Get-NpmCommandPath) -PackageRoot $previousNpmRoot
+                $null = Resolve-PreviousNpmPrefix -NpmCommand (Get-NpmCommandPath) -PackageRoot $previousNpmRoot -ExpectedPrefix $expectedPrefix
             }
             Refresh-GatewayServiceIfLoaded -PreviousNpmRoot $previousNpmRoot
             if ($packageRoot -and (Test-Path -LiteralPath $packageRoot -PathType Container)) {
@@ -2779,7 +2780,7 @@ function Switch-OpenClawToGit {
                 if (-not $shared -and $npmSelected) {
                     $npmShimBackup = Start-NpmShimBackup -Path $previousCommand -ExpectedLauncher $expectedLauncher
                 }
-                Remove-PreviousNpmOwner -PackageRoot $previousNpmRoot -GitWrapper $gitWrapper -Backups $backups
+                Remove-PreviousNpmOwner -PackageRoot $previousNpmRoot -ExpectedPrefix $expectedPrefix -GitWrapper $gitWrapper -Backups $backups
                 $restoreNpm = $false
             } catch {
                 Write-Host "[!] Could not retire the previous npm install: $($_.Exception.Message)" -ForegroundColor Red
