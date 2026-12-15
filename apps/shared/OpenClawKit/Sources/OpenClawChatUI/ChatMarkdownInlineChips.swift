@@ -51,6 +51,43 @@ enum ChatInlineCodeInsetAttribute: AttributedStringKey {
     static let name = "OpenClawChatInlineCodeInset"
 }
 
+#if os(iOS)
+/// Color sample drawn ahead of a hex value in inline code; the text itself is left as written.
+struct ChatInlineCodeSwatch: Hashable, Sendable {
+    /// Sample side as a share of the prose size, scaled with Dynamic Type like the code inset.
+    static let scale: CGFloat = 0.65
+    let color: Color
+    let size: CGFloat
+
+    var cornerRadius: CGFloat {
+        self.size * 0.27
+    }
+
+    /// Room the sample takes ahead of the value: the sample and the gap after it.
+    var advance: CGFloat {
+        self.size * 1.45
+    }
+}
+
+enum ChatInlineCodeSwatchAttribute: AttributedStringKey {
+    typealias Value = ChatInlineCodeSwatch
+    static let name = "OpenClawChatInlineCodeSwatch"
+
+    /// Six-digit hex only, the same rule as the Control UI; anything else stays plain code.
+    static func color(for code: AttributedSubstring) -> Color? {
+        let text = String(code.characters)
+        guard text.utf8.count == 7, text.first == "#" else { return nil }
+        let digits = text.dropFirst()
+        guard digits.allSatisfy(\.isHexDigit), let rgb = UInt32(digits, radix: 16) else { return nil }
+        return Color(
+            .sRGB,
+            red: Double(rgb >> 16) / 255,
+            green: Double((rgb >> 8) & 0xFF) / 255,
+            blue: Double(rgb & 0xFF) / 255)
+    }
+}
+#endif
+
 extension EnvironmentValues {
     #if os(iOS)
     @Entry public var openClawChatSessionLinkAvailable: (@MainActor (URL) -> Bool?)?
@@ -524,6 +561,8 @@ enum ChatMarkdownInlineChips {
         let reading = OpenClawChatTypography.Reading.self
         let codeInset = UIFontMetrics(forTextStyle: textStyle.uiTextStyle)
             .scaledValue(for: size * reading.inlineCodeInset)
+        let swatchSize = UIFontMetrics(forTextStyle: textStyle.uiTextStyle)
+            .scaledValue(for: size * ChatInlineCodeSwatch.scale)
         var output = source
         for run in source.runs {
             if let ink, run.link != nil, run[ChatInlineChipAttribute.self] == nil {
@@ -544,8 +583,12 @@ enum ChatMarkdownInlineChips {
             output[run.range].inlinePresentationIntent = intent.subtracting([.code, .stronglyEmphasized, .emphasized])
             guard ink != nil, isCode, run.link == nil, !run.range.isEmpty else { continue }
             output[run.range][ChatInlineCodeInsetAttribute.self] = codeInset
+            let swatch = ChatInlineCodeSwatchAttribute.color(for: source[run.range]).map {
+                ChatInlineCodeSwatch(color: $0, size: swatchSize)
+            }
+            if let swatch { output[run.range][ChatInlineCodeSwatchAttribute.self] = swatch }
             let last = output.characters.index(before: run.range.upperBound)
-            output[last..<run.range.upperBound].kern = codeInset
+            output[last..<run.range.upperBound].kern = codeInset + (swatch?.advance ?? 0)
             if run.range.lowerBound > output.startIndex {
                 let before = output.characters.index(before: run.range.lowerBound)
                 output[before..<run.range.lowerBound].kern = codeInset
@@ -768,7 +811,8 @@ enum ChatMarkdownInlineChips {
         return runs.reduce(SwiftUI.Text(verbatim: "")) { text, run in
             let piece = SwiftUI.Text(AttributedString(attributed[run.1]))
             guard let inset = run.0 else { return text + piece }
-            return text + piece.customAttribute(ChatInlineCodeMark(inset: inset))
+            let swatch = attributed[run.1].runs.first?[ChatInlineCodeSwatchAttribute.self]
+            return text + piece.customAttribute(ChatInlineCodeMark(inset: inset, swatch: swatch))
         }
         #else
         SwiftUI.Text(attributed)
