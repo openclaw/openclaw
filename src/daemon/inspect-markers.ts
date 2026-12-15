@@ -297,9 +297,10 @@ export function detectWindowsServiceExecutionMarker(
   npmCommands?: Set<string>,
   rawCommand?: string,
 ): Marker | null {
+  let commandArgs = args;
   if (npmCommands) {
-    const argv = args[0]?.toLowerCase() === "call" ? args.slice(1) : args;
-    let file = argv[0];
+    let argv = args[0]?.toLowerCase() === "call" ? args.slice(1) : args;
+    const file = argv[0];
     const cmd = file && /^cmd(?:\.exe)?$/iu.test(path.win32.basename(file));
     const inline = extractShellWrapperInlineCommand(
       cmd && file && rawCommand ? [file, ...rawCommand.trim().split(/[ \t]/u)] : argv,
@@ -320,16 +321,37 @@ export function detectWindowsServiceExecutionMarker(
         }
       }
       command = command.replace(invocation, "");
-      file =
+      argv =
         path.win32.isAbsolute(command) && isOpenClawWindowsShim(command)
-          ? command
-          : splitArgsPreservingQuotes(command, { quoteChars: ['"', "'"] })[0];
+          ? [command]
+          : splitArgsPreservingQuotes(command, { quoteChars: ['"', "'"] });
     }
-    if (file && isOpenClawWindowsShim(file)) {
-      if (!path.win32.isAbsolute(file) && /[\\/]/u.test(file) && cwd && isLocalAbsolutePath(cwd)) {
-        file = path.win32.resolve(cwd, file);
+    const { position, runtimeCwd } = resolveRuntimeScriptPosition(argv);
+    const script = typeof position === "number";
+    if (script) {
+      commandArgs = argv.slice(position + 1);
+    }
+    let entry = argv[script ? position : 0];
+    if (
+      entry &&
+      (script ? inline || !hasGatewaySubcommandArg(argv) : isOpenClawWindowsShim(entry))
+    ) {
+      const directory = runtimeCwd === undefined ? cwd : runtimeCwd;
+      if (
+        !path.win32.isAbsolute(entry) &&
+        (script || /[\\/]/u.test(entry)) &&
+        directory &&
+        isLocalAbsolutePath(directory)
+      ) {
+        entry = path.win32.resolve(directory, entry);
       }
-      npmCommands.add(file);
+      if (isLocalAbsolutePath(entry)) {
+        npmCommands.add(
+          script ? entry : path.join(path.win32.dirname(entry), "node_modules", "openclaw"),
+        );
+      } else if (!script || /openclaw/iu.test(entry)) {
+        npmCommands.add(entry);
+      }
     }
   }
   if (
@@ -343,7 +365,7 @@ export function detectWindowsServiceExecutionMarker(
     return "clawdbot";
   }
   return command.includes("openclaw") &&
-    args.some((arg) => /^(?:gateway|node)$/.test(normalizeLowercaseStringOrEmpty(arg)))
+    commandArgs.some((arg) => /^(?:gateway|node)$/.test(normalizeLowercaseStringOrEmpty(arg)))
     ? "openclaw"
     : null;
 }

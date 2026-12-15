@@ -714,6 +714,7 @@ describe("inventory projections", () => {
     'call "C:/npm/openclaw.cmd" status',
     'call "%APPDATA%/npm/openclaw.cmd" status',
     "@call openclaw status",
+    'node.exe "C:/npm/node_modules/openclaw/openclaw.mjs" status',
     'powershell.exe -NoProfile -File "C:/npm/openclaw.ps1" status',
   ])("checks a Startup command without managing its batch file: %s", async (command) => {
     const env = environment();
@@ -787,6 +788,16 @@ describe("inventory projections", () => {
     task("CMD relative call", [
       { ...action("cmd.exe", '/d /c "call .\\npm\\openclaw.cmd"'), workingDirectory: "C:/" },
     ]),
+    task(
+      "Nightly status",
+      "C:/Node/node.exe",
+      '"C:/npm/node_modules/openclaw/openclaw.mjs" status',
+    ),
+    task(
+      "CMD runtime",
+      "cmd.exe",
+      '/d /c node.exe --no-warnings "C:/npm/node_modules/openclaw/dist/entry.js" status',
+    ),
     task("PowerShell check", "powershell.exe", '-NoProfile -File "C:/npm/openclaw.ps1" status'),
     task("Custom Service", [
       action("C:/tools/prepare.cmd", ""),
@@ -801,6 +812,36 @@ describe("inventory projections", () => {
     await expect(
       discoverManagedGatewayBindings(environment(), { requireComplete: true }),
     ).resolves.toEqual([]);
+  });
+
+  it.each(["node", "node.exe"])(
+    "resolves %s scripts in the Startup working directory",
+    async (runtime) => {
+      const { scriptPath } = await startup("cmd", "Worker");
+      const blocked = async (directory: string) => {
+        await fs.writeFile(
+          scriptPath,
+          'cd /d "' + directory + '"\r\n' + runtime + " .\\openclaw.mjs status",
+        );
+        return hasOtherWindowsServiceBindings(environment(), "OpenClaw Gateway", npmRoot);
+      };
+      await expect(blocked("C:/other")).resolves.toBe(false);
+      await expect(blocked(npmRoot)).resolves.toBe(true);
+    },
+  );
+
+  it("allows the selected Gateway and a separate Node installation", async () => {
+    vi.mocked(taskProbe.listScheduledTasks).mockReturnValue([
+      task(
+        "OpenClaw Gateway",
+        "node.exe",
+        '"C:/npm/node_modules/openclaw/openclaw.mjs" gateway run',
+      ),
+      task("Other", "node.exe", '"C:/npm/node_modules/openclaw-other/openclaw.mjs" status'),
+    ]);
+    await expect(
+      hasOtherWindowsServiceBindings(environment(), "OpenClaw Gateway", npmRoot),
+    ).resolves.toBe(false);
   });
 
   it("resolves PowerShell file actions from the registered task directory", async () => {
