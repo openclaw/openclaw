@@ -328,7 +328,8 @@ unchanged, even when the paths match. Supported imports and synchronization
 continue to record local changes through their existing rules.
 
 A configured canonical remote workspace has its own durable provenance records.
-Its first use inherits the Gateway workspace's existing records, preserving
+Its first provenance operation inherits the Gateway workspace's existing records
+before a local mutation can replace them, preserving
 quarantine during an upgrade or workspace move. Each remote resource has its own
 bounded ledger, so inheritance does not consume the local ledger's remaining
 capacity. Subsequent remote writes,

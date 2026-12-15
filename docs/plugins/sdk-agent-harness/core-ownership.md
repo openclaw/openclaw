@@ -141,15 +141,25 @@ files. Other Memory plugins must declare `supportsWorkspaceMemoryReadSources`
 and consume the classifier's `readSources` input; otherwise automatic remote
 Memory context is excluded. Missing source metadata cannot select a local copy.
 
-Supply `memoryResource: { version: 1, id }` when registering a remote workspace.
+Pass the same `{ version: 1, id }` to `declareAgentWorkspaceAccess` and as
+`memoryResource` when registering a remote workspace.
 The ID is an opaque, provider-qualified identity for the actual remote root. It
 must survive reconnects and Gateway restarts, and must change when the binding
 selects a different resource. File Transfer uses the paired node ID and normalized
 remote root. Older adapters may omit it; their compatibility identity follows
 the configured Gateway workspace path and cannot distinguish later remote-root
 rebindings. Memory provenance remains Gateway-owned. A new resource inherits the
-workspace's existing provenance once, then its writes and deletions are tracked
-independently of Gateway-local files.
+workspace's existing provenance before local mutation can replace it, then its
+writes and deletions are tracked independently of Gateway-local files.
+
+A sandbox that can mutate that canonical resource implements
+`SandboxFsBridge.resolveMemoryResource`. It returns the same version and ID plus
+the canonical workspace-relative path. The remote-shell bridge delegates this to
+its runtime's `resolveMemoryResource(remotePath, signal)` callback after resolving
+the actual remote path. Disposable sandbox copies omit the callback. OpenShell
+verifies the configured canonical workspace against the node identity inside the
+selected sandbox before returning the File Transfer resource ID. Equal paths on
+different transports do not establish that they are the same resource.
 
 Async Skill preparation can use the binding's optional `loadSkills` callback.
 It reads workspace-owned Skill roots on the Harness, while bundled and

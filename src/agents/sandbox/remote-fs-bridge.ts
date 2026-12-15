@@ -53,6 +53,10 @@ type ResolvedRemotePath = SandboxResolvedPath & {
 export type RemoteShellSandboxHandle = {
   remoteWorkspaceDir: string;
   remoteAgentWorkspaceDir: string;
+  resolveMemoryResource?: (
+    remotePath: string,
+    signal?: AbortSignal,
+  ) => ReturnType<NonNullable<SandboxFsBridge["resolveMemoryResource"]>>;
   runRemoteShellScript(params: SandboxBackendCommandParams): Promise<SandboxBackendCommandResult>;
 };
 
@@ -103,6 +107,16 @@ class RemoteShellSandboxFsBridge implements SandboxFsBridge {
       signal: params.signal,
     });
     return canonicalPath;
+  }
+
+  async resolveMemoryResource(
+    params: Parameters<NonNullable<SandboxFsBridge["resolveMemoryResource"]>>[0],
+  ) {
+    if (!this.runtime.resolveMemoryResource) return undefined;
+    return await this.runtime.resolveMemoryResource(
+      await this[SANDBOX_FILE_IDENTITY](params),
+      params.signal,
+    );
   }
 
   async readFile(params: Parameters<SandboxFsBridge["readFile"]>[0]): Promise<Buffer> {

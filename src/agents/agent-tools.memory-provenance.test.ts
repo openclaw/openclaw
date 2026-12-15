@@ -14,10 +14,32 @@ import { registerAgentWorkspaceAccess } from "./workspace-access.js";
 
 afterEach(() => resetPluginStateStoreForTests());
 
-it.each([false, true])(
-  "keeps local memory writes available when the remote node is offline (sandbox=%s)",
-  async (boxed) => {
+it.each(["local", "shared", "separate-remote"] as const)(
+  "keeps %s memory writes available when the canonical node is offline",
+  async (mode) => {
     await withStateDirEnv("openclaw-local-memory-offline-", async ({ tempRoot }) => {
+      const hostBridge = createHostSandboxFsBridge(tempRoot);
+      const targetRoot = mode === "separate-remote" ? path.join(tempRoot, "remote") : tempRoot;
+      await fs.mkdir(targetRoot, { recursive: true });
+      const remoteBridge = createSandboxFsBridgeFromResolver((filePath, cwd) => {
+        const resolved = hostBridge.resolvePath({ filePath, cwd });
+        return { ...resolved, hostPath: path.join(targetRoot, resolved.relativePath) };
+      });
+      const selectedBridge =
+        mode === "separate-remote"
+          ? {
+              ...remoteBridge,
+              resolvePath: (params: Parameters<typeof hostBridge.resolvePath>[0]) => ({
+                ...hostBridge.resolvePath(params),
+                hostPath: undefined,
+              }),
+              resolveMemoryResource: ({ filePath, cwd }: { filePath: string; cwd?: string }) => ({
+                version: 1 as const,
+                id: "test-node:different-resource",
+                relativePath: hostBridge.resolvePath({ filePath, cwd }).relativePath,
+              }),
+            }
+          : hostBridge;
       const release = registerAgentWorkspaceAccess(tempRoot, {
         memoryResource: { version: 1, id: "test-node:offline" },
         bridge: {
@@ -44,16 +66,17 @@ it.each([false, true])(
           sessionKey: "agent:main:offline-memory",
           modelProvider: "openai",
           modelId: "gpt-4.1",
-          sandbox: boxed
-            ? createSandboxTestContext({
-                overrides: {
-                  workspaceDir: tempRoot,
-                  agentWorkspaceDir: tempRoot,
-                  containerWorkdir: "/workspace",
-                  fsBridge: createHostSandboxFsBridge(tempRoot),
-                },
-              })
-            : undefined,
+          sandbox:
+            mode !== "local"
+              ? createSandboxTestContext({
+                  overrides: {
+                    workspaceDir: tempRoot,
+                    agentWorkspaceDir: tempRoot,
+                    containerWorkdir: "/workspace",
+                    fsBridge: selectedBridge,
+                  },
+                })
+              : undefined,
           toolConstructionPlan: {
             includeBaseCodingTools: true,
             includeShellTools: true,
@@ -69,14 +92,16 @@ it.each([false, true])(
         };
         const address = { workspaceDir: tempRoot, relativePath: "MEMORY.md", resourceId: null };
         await call("write", { path: "MEMORY.md", content: "local quarantine\n" });
-        expect(await fs.readFile(path.join(tempRoot, "MEMORY.md"), "utf8")).toBe(
+        expect(await fs.readFile(path.join(targetRoot, "MEMORY.md"), "utf8")).toBe(
           "local quarantine\n",
         );
-        expect((await readMemoryArtifactProvenance(address))?.originClass).toBe("untrusted");
+        expect((await readMemoryArtifactProvenance(address))?.originClass).toBe(
+          mode === "separate-remote" ? undefined : "untrusted",
+        );
         await call("apply_patch", {
           input: "*** Begin Patch\n*** Delete File: MEMORY.md\n*** End Patch",
         });
-        await expect(fs.stat(path.join(tempRoot, "MEMORY.md"))).rejects.toMatchObject({
+        await expect(fs.stat(path.join(targetRoot, "MEMORY.md"))).rejects.toMatchObject({
           code: "ENOENT",
         });
         expect(await readMemoryArtifactProvenance(address)).toBeUndefined();

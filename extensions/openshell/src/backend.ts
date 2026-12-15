@@ -247,6 +247,7 @@ class OpenShellSandboxBackendImpl {
       workdirRoots: [this.params.remoteWorkspaceDir, this.params.remoteAgentWorkspaceDir],
       remoteWorkspaceDir: this.params.remoteWorkspaceDir,
       remoteAgentWorkspaceDir: this.params.remoteAgentWorkspaceDir,
+      resolveMemoryResource: (remotePath, signal) => this.resolveMemoryResource(remotePath, signal),
       buildExecSpec: async ({ command, workdir, env, usePty }) => {
         const pending = await this.prepareExec({ command, workdir, env, usePty });
         return {
@@ -271,6 +272,47 @@ class OpenShellSandboxBackendImpl {
     };
     this.handle = handle;
     return handle;
+  }
+
+  private async resolveMemoryResource(remotePath: string, signal?: AbortSignal) {
+    const worker = this.params.execContext.config.worker;
+    const workspace = worker?.agentWorkspace;
+    if (!worker || !workspace || !isOpenShellRemotePathInside(workspace.remoteRoot, remotePath)) {
+      return undefined;
+    }
+    const fileTransfer = asOptionalRecord(
+      this.params.config.plugins?.entries?.["file-transfer"]?.config,
+    );
+    const configured = asOptionalRecord(
+      asOptionalRecord(fileTransfer?.workspaces)?.[workspace.agentId],
+    );
+    if (configured?.remoteRoot !== workspace.remoteRoot || typeof configured.nodeId !== "string") {
+      return undefined;
+    }
+    const result = await this.runRemoteShellScript({
+      script: 'exec env "$1" "$2" "$3" node identity --json',
+      args: [
+        `OPENCLAW_STATE_DIR=${worker.stateDir}`,
+        `OPENCLAW_CONFIG_PATH=${path.posix.join(worker.stateDir, "openclaw.json")}`,
+        worker.nodeCommand,
+      ],
+      allowFailure: true,
+      signal,
+    });
+    const identity = asOptionalRecord(safeParseJson(result.stdout.toString("utf8")));
+    if (
+      result.code !== 0 ||
+      typeof identity?.deviceId !== "string" ||
+      !/^[a-f0-9]{64}$/.test(identity.deviceId)
+    ) {
+      throw new Error("Could not identify the OpenShell canonical workspace node");
+    }
+    if (identity.deviceId !== configured.nodeId) return undefined;
+    return {
+      version: 1 as const,
+      id: JSON.stringify(["node", identity.deviceId, workspace.remoteRoot]),
+      relativePath: path.posix.relative(workspace.remoteRoot, remotePath),
+    };
   }
 
   private createMirrorFsBridge(sandbox: OpenShellFsBridgeContext): SandboxFsBridge {

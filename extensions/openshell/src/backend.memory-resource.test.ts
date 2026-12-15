@@ -1,0 +1,86 @@
+import { afterAll, afterEach, beforeAll, beforeEach, expect, it } from "vitest";
+import type { OpenShellSandboxBackend } from "./backend.types.js";
+import { resolveOpenShellPluginConfig } from "./config.js";
+import {
+  cliMocks,
+  sandboxMocks,
+  createOpenShellSandboxBackendFactory,
+  installOpenShellBackendMocks,
+  resetOpenShellBackendMocks,
+  uninstallOpenShellBackendMocks,
+} from "./openshell-backend.test-support.js";
+import { createOpenShellTestWorkspace } from "./openshell-fs.test-support.js";
+import {
+  createOpenShellBackendSandboxConfig,
+  trustedOpenShellRuntimeOutput,
+} from "./openshell.test-support.js";
+import { createWorkerFixture } from "./worker.test-support.js";
+
+beforeAll(installOpenShellBackendMocks);
+afterAll(uninstallOpenShellBackendMocks);
+beforeEach(() => {
+  resetOpenShellBackendMocks();
+  cliMocks.runOpenShellCli.mockResolvedValue({
+    code: 0,
+    stdout: trustedOpenShellRuntimeOutput(),
+    stderr: "",
+  });
+});
+afterEach(() => {
+  sandboxMocks.remoteRoot = "";
+  sandboxMocks.remoteAgentRoot = "";
+});
+
+it("identifies only the configured canonical workspace on the selected node", async () => {
+  const workspace = await createOpenShellTestWorkspace("memory-resource");
+  const nodeId = "a".repeat(64);
+  let returnedId = nodeId;
+  let code = 0;
+  const run = sandboxMocks.runSshSandboxCommand.getMockImplementation()!;
+  sandboxMocks.runSshSandboxCommand.mockImplementation(async (params) =>
+    params.remoteCommand.includes("node identity --json")
+      ? {
+          code,
+          stdout: Buffer.from(JSON.stringify({ deviceId: returnedId })),
+          stderr: Buffer.alloc(0),
+        }
+      : run(params),
+  );
+  try {
+    const factory = createOpenShellSandboxBackendFactory({
+      config: {
+        plugins: {
+          entries: {
+            "file-transfer": {
+              config: { workspaces: { main: { nodeId, remoteRoot: "/agent/canonical" } } },
+            },
+          },
+        },
+      },
+      pluginConfig: resolveOpenShellPluginConfig({
+        mode: "remote",
+        worker: createWorkerFixture({ agentId: "main", remoteRoot: "/agent/canonical" }),
+      }),
+    });
+    const backend = (await factory({
+      sessionKey: "agent:main:memory-resource",
+      scopeKey: "agent:main",
+      workspaceDir: workspace.dir,
+      agentWorkspaceDir: workspace.dir,
+      cfg: createOpenShellBackendSandboxConfig(),
+    })) as OpenShellSandboxBackend;
+    const resolve = backend.resolveMemoryResource!;
+    expect(await resolve("/sandbox/MEMORY.md")).toBeUndefined();
+    expect(await resolve("/agent/canonical/MEMORY.md")).toEqual({
+      version: 1,
+      id: JSON.stringify(["node", nodeId, "/agent/canonical"]),
+      relativePath: "MEMORY.md",
+    });
+    returnedId = "b".repeat(64);
+    expect(await resolve("/agent/canonical/MEMORY.md")).toBeUndefined();
+    code = 1;
+    await expect(resolve("/agent/canonical/MEMORY.md")).rejects.toThrow("Could not identify");
+  } finally {
+    await workspace.cleanup();
+  }
+});

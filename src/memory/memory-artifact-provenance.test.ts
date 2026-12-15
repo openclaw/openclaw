@@ -2,7 +2,10 @@ import { mkdir, readFile, symlink, unlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, expect, it, vi } from "vitest";
-import { registerAgentWorkspaceAccess } from "../agents/workspace-access.js";
+import {
+  declareAgentWorkspaceAccess,
+  registerAgentWorkspaceAccess,
+} from "../agents/workspace-access.js";
 import { createWorkspaceMemoryFileClient } from "../agents/workspace-memory-client.js";
 import * as pluginState from "../plugin-state/plugin-state-store.js";
 import { resetPluginStateStoreForTests } from "../plugin-state/plugin-state-store.js";
@@ -31,6 +34,32 @@ const test = it.extend<{ tempRoot: string; address: Address }>({
 afterEach(() => {
   vi.restoreAllMocks();
   resetPluginStateStoreForTests();
+});
+
+test("inherits quarantine before a declared remote workspace loses its local copy", async ({
+  address,
+  tempRoot,
+}) => {
+  await write(address, "", "legacy quarantine", 1, "untrusted");
+  await writeFile(path.join(tempRoot, "MEMORY.md"), "legacy quarantine");
+  const memoryResource = { version: 1 as const, id: "test-node:declared-before-delete" };
+  declareAgentWorkspaceAccess(tempRoot, memoryResource);
+  await unlink(path.join(tempRoot, "MEMORY.md"));
+  await clear({ ...address, resourceId: null, contentBefore: "legacy quarantine" });
+  const release = registerAgentWorkspaceAccess(tempRoot, {
+    memoryResource,
+    bridge: {
+      readFile: async () => Buffer.from("legacy quarantine"),
+      writeFile: async () => {},
+      stat: async () => null,
+    },
+  });
+  try {
+    await expectOrigin(address, "untrusted", 1);
+    await expect(read({ ...address, resourceId: null })).resolves.toBeUndefined();
+  } finally {
+    release();
+  }
 });
 
 test("quarantines unexpected bytes from a restarted untrusted reservation", async ({

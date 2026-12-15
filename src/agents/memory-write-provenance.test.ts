@@ -47,7 +47,11 @@ it("allows trusted recreation after a remote deletion loses its confirmation", a
       mutationRoot: host,
       workspaceDir: host,
       resolveHostPath: () => undefined,
-      resolveMutationPath: (filePath) => filePath,
+      resolveMemoryResource: (filePath) => ({
+        version: 1,
+        id: "test-node:delete-reconnect",
+        relativePath: path.relative(host, filePath).split(path.sep).join("/"),
+      }),
       resolveOriginClass: () => originClass,
     });
     const absolutePath = path.join(host, relativePath);

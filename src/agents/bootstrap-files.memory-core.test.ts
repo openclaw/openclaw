@@ -81,6 +81,11 @@ it.runIf(process.platform !== "win32")(
           runtime: {
             remoteWorkspaceDir: remoteRoot,
             remoteAgentWorkspaceDir: remoteRoot,
+            resolveMemoryResource: (remotePath) => ({
+              version: 1,
+              id: remoteRoot === remote ? "test-node:remote" : "test-node:other",
+              relativePath: path.relative(remoteRoot, remotePath).split(path.sep).join("/"),
+            }),
             runRemoteShellScript: createLocalRemoteShellScriptRunner(),
           },
         });

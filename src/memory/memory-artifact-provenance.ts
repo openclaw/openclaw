@@ -5,6 +5,7 @@ import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
 import {
   getAgentWorkspaceAccess,
   prepareAgentWorkspaceMemoryResource,
+  prepareDeclaredAgentWorkspaceMemoryResource,
   WorkspaceAccessUnavailableError,
 } from "../agents/workspace-access.js";
 import { MAX_WORKSPACE_BOOTSTRAP_FILE_BYTES } from "../agents/workspace-bootstrap-read.js";
@@ -62,6 +63,7 @@ export function normalizeMemoryArtifactRelativePath(relativePath: string): strin
 
 async function resolveResourceId(params: { workspaceDir: string } & MemoryArtifactResource) {
   if (params.resourceId === null) {
+    await prepareDeclaredAgentWorkspaceMemoryResource(params.workspaceDir);
     return null;
   }
   const resource = await prepareAgentWorkspaceMemoryResource(params.workspaceDir);

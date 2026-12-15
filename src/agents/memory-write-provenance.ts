@@ -9,6 +9,7 @@ import {
   recordMemoryArtifactWriteProvenance,
   reserveMemoryArtifactWriteProvenance,
 } from "../memory/memory-artifact-provenance.js";
+import type { SandboxFsBridge } from "./sandbox/fs-bridge.types.js";
 import { prepareAgentWorkspaceMemoryResource } from "./workspace-access.js";
 
 export type MemoryWriteProvenanceObserver = {
@@ -111,7 +112,9 @@ export function createMemoryWriteProvenanceObserver(params: {
   mutationRoot: string;
   workspaceDir: string;
   resolveHostPath?: (filePath: string) => string | undefined | Promise<string | undefined>;
-  resolveMutationPath?: (filePath: string) => string | Promise<string>;
+  resolveMemoryResource?: (
+    filePath: string,
+  ) => ReturnType<NonNullable<SandboxFsBridge["resolveMemoryResource"]>>;
   resolveOriginClass: () => "agent" | "untrusted";
   sessionId?: string;
   sessionKey?: string;
@@ -151,21 +154,13 @@ export function createMemoryWriteProvenanceObserver(params: {
     const targets: MemoryArtifactMutationTarget[] = host
       ? [{ ...host, resourceId: null, readContent: () => readHostContent(host.hostPath) }]
       : [];
-    if (host || !params.resolveMutationPath) {
-      return targets;
-    }
-    const [root, target] = await Promise.all([
-      params.resolveMutationPath(params.mutationRoot),
-      params.resolveMutationPath(absolutePath),
-    ]);
-    const relativePath = resolveMemoryRelativePath(root, target);
-    if (!relativePath) {
-      return targets;
-    }
-    const resource = await prepareAgentWorkspaceMemoryResource(params.workspaceDir);
-    if (!resource) {
-      return targets;
-    }
+    if (host || !params.resolveMemoryResource) return targets;
+    const identified = await params.resolveMemoryResource(absolutePath);
+    if (!identified || identified.version !== 1) return targets;
+    const relativePath = normalizeMemoryArtifactRelativePath(identified.relativePath);
+    if (!relativePath) return targets;
+    const resource = await prepareAgentWorkspaceMemoryResource(params.workspaceDir, identified.id);
+    if (!resource || resource.resourceId !== identified.id) return targets;
     targets.push({
       relativePath,
       workspaceDir: params.workspaceDir,
