@@ -51,9 +51,13 @@ if (ledger && !globalThis[marker]) {
           const source = result.source;
           const bytes = typeof source === "string" ? Buffer.byteLength(source) : (source?.byteLength ?? 0);
           const relative = path.relative(process.cwd(), fileURLToPath(url));
+          const parts = relative.split(path.sep);
+          const depth = parts[0] === "node_modules"
+            ? (parts[1] === ".pnpm" || parts[1]?.startsWith("@") ? 3 : 2)
+            : Math.min(3, parts.length - 1);
           const owner = relative === ".." || relative.startsWith(".." + path.sep) || path.isAbsolute(relative)
             ? "external"
-            : relative.split(path.sep).slice(0, 3).join("/");
+            : parts.slice(0, depth).join("/") || ".";
           record("main-module " + bytes + " " + encodeURIComponent(owner));
         }
         return result;
