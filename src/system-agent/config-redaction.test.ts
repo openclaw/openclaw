@@ -12,6 +12,7 @@ import {
   isSystemAgentSensitiveConfigValue as isSystemAgentSensitiveConfigValueImpl,
   redactSystemAgentConfigPath as redactSystemAgentConfigPathImpl,
   redactSystemAgentConfig as redactSystemAgentConfigImpl,
+  resolveSystemAgentConfigSchema,
 } from "./config-redaction.js";
 import {
   createSystemAgentPluginMetadataTestSnapshot,
@@ -771,6 +772,9 @@ describe("configuration approval evidence", () => {
       () => {
         setRuntimeConfigSnapshot(config, config);
         expect(
+          resolveSystemAgentConfigSchema().uiHints["channels.proofchat.ordinary.id"]?.sensitive,
+        ).toBe(true);
+        expect(
           configSet("channels.proofchat.payload", {
             source: "env",
             id: "SYNTHETIC_TOKEN",
@@ -788,7 +792,7 @@ describe("configuration approval evidence", () => {
             'set config channels.proofchat.ordinary to {"source":"env","provider":"default","id":"<redacted>"}',
         });
       },
-      { config },
+      { config, trustConfigIdentity: true },
     );
   });
 
