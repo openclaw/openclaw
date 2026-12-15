@@ -148,20 +148,26 @@ export function declareAgentWorkspaceAccess(
   }
 }
 
+async function prepareMemoryResources(resourceIds: ReadonlySet<string>): Promise<void> {
+  await Promise.all(
+    [...bindings]
+      .filter(([, binding]) => resourceIds.has(binding.memoryResource.id))
+      .map(([key, binding]) => prepareMemoryBinding(key, binding)),
+  );
+}
+
 export async function prepareDeclaredAgentWorkspaceMemoryResource(
   workspaceDir: string,
 ): Promise<void> {
-  const key = path.resolve(workspaceDir);
-  for (;;) {
-    const binding = bindings.get(key);
-    if (!binding) return;
-    await Promise.all(
-      [...bindings]
-        .filter(([, candidate]) => candidate.memoryResource.id === binding.memoryResource.id)
-        .map(([candidateKey, candidate]) => prepareMemoryBinding(candidateKey, candidate)),
-    );
-    if (bindings.get(key) === binding) return;
-  }
+  if (bindings.size === 0) return;
+  const owner = await import("../memory/memory-artifact-provenance-store.js");
+  const workspaceKey = owner.resourceWorkspaceKey(workspaceDir, null);
+  const resourceIds = new Set(
+    [...bindings]
+      .filter(([key]) => owner.resourceWorkspaceKey(key, null) === workspaceKey)
+      .map(([, binding]) => binding.memoryResource.id),
+  );
+  await prepareMemoryResources(resourceIds);
 }
 
 export function registerAgentWorkspaceAccess(
@@ -448,7 +454,7 @@ export async function prepareAgentWorkspaceMemoryResource(
   if (!resourceId) {
     throw new WorkspaceAccessUnavailableError("Workspace memory resource is unavailable");
   }
-  await prepareDeclaredAgentWorkspaceMemoryResource(workspaceDir);
+  await prepareMemoryResources(new Set([resourceId]));
   if (getAgentWorkspaceAccess(workspaceDir) !== access) {
     throw new WorkspaceAccessUnavailableError("Workspace access changed during memory preparation");
   }

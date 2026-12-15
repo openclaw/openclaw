@@ -98,6 +98,41 @@ test("preserves distinct legacy quarantine hashes for a shared remote root", asy
   }
 });
 
+test.runIf(process.platform !== "win32")(
+  "preserves a declared workspace quarantine through a physical-path alias",
+  async ({ tempRoot }) => {
+    const real = path.join(tempRoot, "real");
+    const alias = path.join(tempRoot, "alias");
+    await mkdir(real);
+    await symlink(real, alias);
+    const address = { workspaceDir: alias, relativePath: "MEMORY.md" };
+    await write(address, "", "aliased quarantine", 1, "untrusted");
+    await writeFile(path.join(real, "MEMORY.md"), "aliased quarantine");
+    const memoryResource = { version: 1 as const, id: "test-node:workspace-alias" };
+    declareAgentWorkspaceAccess(alias, memoryResource);
+    await unlink(path.join(real, "MEMORY.md"));
+    await clear({
+      workspaceDir: real,
+      relativePath: "MEMORY.md",
+      resourceId: null,
+      contentBefore: "aliased quarantine",
+    });
+    const release = registerAgentWorkspaceAccess(alias, {
+      memoryResource,
+      bridge: {
+        readFile: async () => Buffer.from("aliased quarantine"),
+        writeFile: async () => {},
+        stat: async () => null,
+      },
+    });
+    try {
+      await expectOrigin(address, "untrusted", 1);
+    } finally {
+      release();
+    }
+  },
+);
+
 test("quarantines unexpected bytes from a restarted untrusted reservation", async ({
   address,
   tempRoot,
