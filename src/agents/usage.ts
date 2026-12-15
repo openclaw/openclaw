@@ -65,12 +65,11 @@ export type UsageLike = UsageTokenFields & {
     predicted_n?: number;
   };
   cost?: Partial<Usage["cost"]>;
-  costStatus?: "complete" | "unavailable";
 };
 
 export type NormalizedUsage = UsageTokenFields & {
   cost?: Pick<Usage["cost"], "total" | "totalOrigin"> &
-    Partial<Pick<Usage["cost"], "input" | "output" | "cacheRead" | "cacheWrite" | "status">>;
+    Partial<Pick<Usage["cost"], "input" | "output" | "cacheRead" | "cacheWrite">>;
   costStatus?: "complete" | "unavailable";
 };
 
@@ -122,26 +121,6 @@ export function hasRecordedUsageCost(value: unknown): boolean {
   );
 }
 
-export function resolveRecordedUsageCost(usage?: NormalizedUsage | null): number | undefined {
-  const total = asNonNegativeFiniteNumber(usage?.cost?.total);
-  if (
-    total === undefined ||
-    usage?.costStatus === "unavailable" ||
-    (usage?.cost?.status !== undefined && usage.cost.status !== "complete") ||
-    (usage?.usageReport?.state === "unavailable" &&
-      usage.costStatus !== "complete" &&
-      usage.cost?.status !== "complete" &&
-      usage.cost?.totalOrigin !== "provider-billed")
-  ) {
-    return undefined;
-  }
-  return usage?.costStatus === "complete" ||
-    usage?.cost?.status === "complete" ||
-    hasRecordedUsageCost(usage?.cost)
-    ? total
-    : undefined;
-}
-
 export function hasObservedModelUsage(usage?: NormalizedUsage | null): usage is NormalizedUsage {
   return (
     usage?.usageReport !== undefined || hasRecordedUsageCost(usage?.cost) || hasNonzeroUsage(usage)
@@ -171,46 +150,8 @@ export function normalizeUsage(raw?: UsageLike | null): NormalizedUsage | undefi
   if (!raw) {
     return undefined;
   }
-  const costTotal = asFiniteNumber(raw.cost?.total);
-  const cost: NormalizedUsage["cost"] =
-    costTotal !== undefined && costTotal >= 0
-      ? {
-          total: costTotal,
-          ...(raw.cost?.status === "complete" ||
-          raw.cost?.status === "partial" ||
-          raw.cost?.status === "unavailable"
-            ? { status: raw.cost.status }
-            : {}),
-          ...(raw.cost?.totalOrigin === "provider-billed"
-            ? { totalOrigin: "provider-billed" }
-            : {}),
-        }
-      : undefined;
-  if (cost?.total === 0) {
-    for (const key of USAGE_COST_COMPONENTS) {
-      const component = asFiniteNumber(raw.cost?.[key]);
-      if (component !== undefined && component !== 0) {
-        cost[key] = component;
-      }
-    }
-  }
-  const costStatus =
-    raw.costStatus === "unavailable" ||
-    raw.cost?.status === "partial" ||
-    raw.cost?.status === "unavailable"
-      ? "unavailable"
-      : raw.costStatus === "complete" || raw.cost?.status === "complete"
-        ? "complete"
-        : undefined;
   if (raw.usageReport?.state === "unavailable") {
-    return {
-      usageReport: { state: "unavailable" },
-      contextUsage: { state: "unavailable" },
-      ...(cost && (cost.status || costStatus || cost.totalOrigin === "provider-billed")
-        ? { cost }
-        : {}),
-      ...(costStatus ? { costStatus } : {}),
-    };
+    return { usageReport: { state: "unavailable" }, contextUsage: { state: "unavailable" } };
   }
   const cacheRead = normalizeTokenCount(
     raw.cacheRead ??
@@ -286,6 +227,24 @@ export function normalizeUsage(raw?: UsageLike | null): NormalizedUsage | undefi
       raw.output_tokens_details?.thinking_tokens,
   );
   const total = normalizeTokenCount(raw.total ?? raw.totalTokens ?? raw.total_tokens);
+  const costTotal = asFiniteNumber(raw.cost?.total);
+  const cost: NormalizedUsage["cost"] =
+    costTotal !== undefined && costTotal >= 0
+      ? {
+          total: costTotal,
+          ...(raw.cost?.totalOrigin === "provider-billed"
+            ? { totalOrigin: "provider-billed" }
+            : {}),
+        }
+      : undefined;
+  if (cost?.total === 0) {
+    for (const key of USAGE_COST_COMPONENTS) {
+      const component = asFiniteNumber(raw.cost?.[key]);
+      if (component !== undefined && component !== 0) {
+        cost[key] = component;
+      }
+    }
+  }
 
   if (
     [
@@ -299,7 +258,6 @@ export function normalizeUsage(raw?: UsageLike | null): NormalizedUsage | undefi
       reasoningTokens,
       total,
       cost,
-      costStatus,
     ].every((value) => value === undefined)
   ) {
     return undefined;
@@ -316,7 +274,6 @@ export function normalizeUsage(raw?: UsageLike | null): NormalizedUsage | undefi
       ? { cacheTelemetry: { state: raw.cacheTelemetry.state } }
       : {}),
     ...(cost ? { cost } : {}),
-    ...(costStatus ? { costStatus } : {}),
     ...(contextUsage ? { contextUsage } : {}),
     ...(raw.usageReport?.state === "available"
       ? { usageReport: { state: "available" } as const }

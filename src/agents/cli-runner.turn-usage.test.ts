@@ -15,6 +15,8 @@ import { parseCliOutput } from "./cli-output.js";
 import { createClaudeBackend, joinJsonlFrames } from "./cli-output.test-helpers.js";
 import { runPreparedCliAgent } from "./cli-runner.js";
 import { buildPreparedCliRunContext, requireRecord } from "./cli-runner.test-helpers.js";
+import { readClaudeChildUsage } from "./cli-runner/claude-child-usage.js";
+import { buildCliAssistantTranscriptUsage } from "./cli-runner/cli-run-transcript.js";
 import { resolveClaudeCliProjectDirForWorkspace } from "./command/claude-cli-project-dir.js";
 import {
   persistCliTurnTranscript,
@@ -78,38 +80,10 @@ const measured = {
   diagnosticUsage: { input: 6, output: 77, cacheRead: 54_631 },
 };
 
-it.each(["command", "runner"] as const)(
-  "persists the priced incomplete parent subtotal with the %s writer",
-  async (writer) => {
-    const { context, persistFallback, messages } = await createTurn();
-    context.params.persistAssistantTranscript = writer === "runner";
-    executePreparedCliRunMock.mockResolvedValue({
-      text: "done",
-      ...measured,
-      diagnosticUsage: { ...measured.diagnosticUsage, usageReport: { state: "unavailable" } },
-    });
-    const result = await runPreparedCliAgent(context);
-    expect(result.meta.agentMeta?.costUsd).toBeUndefined();
-    if (writer === "command") {
-      expect(await messages()).toEqual([]);
-      await persistFallback(result);
-    }
-    expect(await messages()).toMatchObject([
-      {
-        usage: {
-          totalTokens: 54714,
-          contextUsage: { state: "available", totalTokens: 27379 },
-          cost: { total: expect.closeTo(0.0062451, 12), status: "partial" },
-        },
-      },
-    ]);
-  },
-);
-
 it.each(["interim", "final"] as const)(
-  "prices known call buckets under a total-only query result: %s",
+  "settles only a complete total-only query result: %s",
   async (kind) => {
-    const { context, messages } = await createTurn();
+    const { context } = await createTurn();
     const output = parseCliOutput({
       backend: createClaudeBackend("claude"),
       providerId: "claude-cli",
@@ -139,22 +113,6 @@ it.each(["interim", "final"] as const)(
     expect(
       resolveSettledSessionGoalTokens(meta.agentMeta?.diagnosticUsage ?? meta.agentMeta?.usage),
     ).toBe(kind === "final" ? 12 : undefined);
-    expect(await messages()).toMatchObject([
-      {
-        usage: {
-          input: 10,
-          output: 2,
-          totalTokens: 12,
-          cost: {
-            total: expect.closeTo(0.00004, 12),
-            ...(kind === "interim" ? { status: "partial" } : {}),
-          },
-        },
-      },
-    ]);
-    if (kind === "interim") {
-      expect(meta.agentMeta?.costUsd).toBeUndefined();
-    }
   },
 );
 
@@ -361,9 +319,9 @@ it.each([
   ["missing parent", 24, undefined],
   ["measured zero", 0, 0],
 ] as const)(
-  "counts only the current child invocation and preserves token and cost availability: %s",
+  "counts only the current child invocation for Goal settlement: %s",
   async (scenario, subtotal, settledTokens) => {
-    const { context, messages } = await createTurn();
+    const { context } = await createTurn();
     const project = { workspaceDir: context.workspaceDir, configDir: context.workspaceDir };
     context.executionTarget = { kind: "plugin", execute: vi.fn() };
     context.preparedBackend.env = { CLAUDE_CONFIG_DIR: project.configDir };
@@ -429,40 +387,82 @@ it.each([
     const diagnostic = meta.agentMeta?.diagnosticUsage;
     expect(diagnostic?.total).toBe(subtotal);
     expect(resolveSettledSessionGoalTokens(diagnostic)).toBe(settledTokens);
-    if (scenario === "unpriced child") {
-      expect(meta.agentMeta?.costUsd).toBeUndefined();
-    }
     if (scenario === "aggregate without context") {
       expect(meta.agentMeta?.lastCallUsage).toBeUndefined();
-      expect(await messages()).toMatchObject([
-        {
-          usage: {
-            totalTokens: 36,
-            contextUsage: { state: "unavailable" },
-            cost: { status: "complete", total: expect.closeTo(0.0001, 12) },
-          },
-        },
-      ]);
-    }
-    if (scenario === "complete" || scenario === "missing child" || scenario === "partial parent") {
-      expect(await messages()).toMatchObject([
-        {
-          usage: {
-            input: 30,
-            output: 6,
-            contextUsage: { state: "available", promptTokens: 10, totalTokens: 12 },
-            cost: {
-              total: expect.closeTo(0.0001, 12),
-              status: scenario === "complete" ? "complete" : "partial",
-            },
-          },
-        },
-      ]);
-      if (scenario !== "complete") {
-        expect(meta.agentMeta?.costUsd).toBeUndefined();
-      } else {
-        expect(meta.agentMeta?.costUsd).toBeCloseTo(0.0001, 12);
-      }
     }
   },
 );
+
+it("prices only the current child invocation and retains the subtotal if another child is missing", async () => {
+  const homeDir = sessionDirs.make();
+  const project = { workspaceDir: homeDir, homeDir };
+  const dir = path.join(resolveClaudeCliProjectDirForWorkspace(project), "native", "subagents");
+  mkdirSync(dir, { recursive: true });
+  const call = (id: string, parentUuid: string) => ({
+    type: "assistant",
+    uuid: id,
+    parentUuid,
+    requestId: id,
+    message: {
+      id,
+      model: "child",
+      stop_reason: "end_turn",
+      usage: { input_tokens: 20, output_tokens: 4 },
+    },
+  });
+  const rows = [
+    { type: "user", uuid: "earlier", promptId: "old" },
+    call("old-call", "earlier"),
+    { type: "user", uuid: "now", promptId: "current" },
+    call("new-call", "now"),
+    call("new-call", "now"),
+    { ...call("foreign-call", "now"), sessionId: "other", promptId: "current" },
+  ];
+  writeFileSync(
+    path.join(dir, "agent-worker.jsonl"),
+    rows
+      .map((row) =>
+        JSON.stringify({ agentId: "worker", sessionId: "native", isSidechain: true, ...row }),
+      )
+      .join("\n"),
+  );
+  const models = ["parent", "child"].map((id, i) => ({
+    id,
+    name: id,
+    input: ["text" as const],
+    reasoning: false,
+    maxTokens: 64,
+    contextWindow: 200000,
+    cost: { input: i + 1, output: 5 * (i + 1), cacheRead: 0, cacheWrite: 0 },
+  }));
+  const runParams = {
+    provider: "claude-cli",
+    config: {
+      models: { providers: { "claude-cli": { baseUrl: "https://unused.invalid", models } } },
+    },
+  };
+  for (const missing of [false, true]) {
+    const childUsage = await readClaudeChildUsage(
+      { nativeSessionId: "native", runs: [["worker", "current"], ...(missing ? [null] : [])] },
+      project,
+    );
+    const { usage, costUsd } = await buildCliAssistantTranscriptUsage({
+      runParams,
+      modelId: "parent",
+      usage: { input: 10, output: 2 },
+      turnUsage: { input: 10, output: 2 },
+      childUsage,
+    });
+    expect(usage).toMatchObject({
+      input: 30,
+      output: 6,
+      contextUsage: { state: "available", promptTokens: 10, totalTokens: 12 },
+      cost: { total: expect.closeTo(0.0001, 12), status: missing ? "partial" : "complete" },
+    });
+    if (missing) {
+      expect(costUsd).toBeUndefined();
+    } else {
+      expect(costUsd).toBeCloseTo(0.0001, 12);
+    }
+  }
+});

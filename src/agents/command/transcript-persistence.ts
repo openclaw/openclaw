@@ -85,9 +85,6 @@ function resolveTranscriptUsage(usage: PersistTextTurnTranscriptParams["assistan
     cacheWrite: usage.cacheWrite,
     totalTokens: usage.total,
   });
-  if (usage.usageReport) {
-    resolved.usageReport = usage.usageReport;
-  }
   if (usage.cost) {
     Object.assign(resolved.cost, usage.cost);
   }
@@ -295,15 +292,6 @@ export async function persistCliTurnTranscript(
   const skipUserTurn = requestedSkipUserTurn === true;
   const agentMeta = result.meta.agentMeta;
   const usage = resolveCliTranscriptUsage(agentMeta?.lastCallUsage, agentMeta?.diagnosticUsage);
-  const reportedCost = agentMeta?.diagnosticUsage?.cost;
-  const cost: Partial<Usage["cost"]> | undefined =
-    agentMeta?.diagnosticUsage?.costStatus === "unavailable"
-      ? {
-          ...reportedCost,
-          status:
-            !reportedCost || reportedCost.status === "unavailable" ? "unavailable" : "partial",
-        }
-      : reportedCost;
   const assistantUsageOnly = !agentMeta?.cliUsageWrite && hasSourceReplyTranscriptMirrors(result);
 
   return await persistTextTurnTranscript({
@@ -323,7 +311,7 @@ export async function persistCliTurnTranscript(
       usage:
         agentMeta?.cliUsageWrite === "recorded"
           ? { contextUsage: usage.contextUsage }
-          : { ...usage, cost },
+          : { ...usage, cost: agentMeta?.diagnosticUsage?.cost },
     },
   });
 }

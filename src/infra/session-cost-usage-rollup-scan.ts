@@ -46,14 +46,14 @@ function hashUsageCostCheckpointEvent(event: unknown): string {
 }
 
 export function usageEntryTotals(entry: ParsedTranscriptEntry): CostUsageTotals | undefined {
-  if (!entry.usage && entry.costTotal === undefined) {
+  if (!entry.usage) {
     return undefined;
   }
   const usageTotals: CostUsageTotals = {
     ...emptyTotals(),
-    ...(entry.usage ? computeUsageTokenTotals(entry.usage) : {}),
+    ...computeUsageTokenTotals(entry.usage),
   };
-  if (entry.usage?.cacheTelemetry?.state === "unavailable") {
+  if (entry.usage.cacheTelemetry?.state === "unavailable") {
     usageTotals.cacheUnmeasuredInput = usageTotals.input + usageTotals.cacheWrite;
   }
   const cost = entry.costBreakdown;
@@ -115,7 +115,6 @@ export function createUsageRollupScan(params: UsageCostRollupScanInput & { appen
             toolNames: entry.toolNames,
             toolResultCounts: entry.toolResultCounts,
             usageTotals,
-            tokenUsageAvailable: entry.usage !== undefined,
             navigated: timing !== undefined,
             userTimestamp: timing?.userTimestamps.get(entry),
           };

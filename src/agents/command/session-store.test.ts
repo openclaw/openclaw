@@ -14,7 +14,6 @@ import {
 } from "../../config/sessions/goals-transitions.js";
 import * as sessionAccessor from "../../config/sessions/session-accessor.js";
 import { composeSessionSourceAssertion } from "../../config/sessions/session-source-authority.js";
-import { SESSION_TOTAL_TOKENS_VERSION } from "../../config/sessions/types.js";
 import { parseCliOutput } from "../cli-output.js";
 import { createGeminiBackend } from "../cli-output.test-helpers.js";
 import {
@@ -159,42 +158,6 @@ function accountingState(revision: number): SessionEntry {
 }
 
 describe("updateSessionStoreAfterAgentRun", () => {
-  it("persists billed dollars and fresh context while Goal usage remains unavailable", async ({
-    s,
-  }) => {
-    const initial = await s.seed({ activeWriterRunId: "priced-context-writer" });
-    const goal = buildCreatedSessionGoal(
-      initial,
-      { objective: "Keep billing and token facts independent", tokenBudget: 100 },
-      1,
-    );
-    await s.seed({ ...initial, goal });
-    await s.update({
-      result: runResult(
-        {
-          agentHarnessId: "openclaw",
-          usage: {
-            usageReport: { state: "unavailable" },
-            costStatus: "complete",
-            cost: { total: 0.65, totalOrigin: "provider-billed" },
-          },
-          lastCallUsage: { input: 40, output: 2, total: 42 },
-        },
-        { providerStarted: true },
-      ),
-      goalUsage: { admitted: captureSessionGoalBudget(goal)!, tokens: undefined },
-    });
-    for (const entry of [s.read(), s.sessionStore[sessionKey]]) {
-      expect(entry).toMatchObject({
-        estimatedCostUsd: expect.closeTo(0.65, 10),
-        totalTokens: 42,
-        totalTokensFresh: true,
-        usageReport: { state: "unavailable" },
-        goal: { id: goal.id, status: "usage_limited", tokensUsed: 0 },
-      });
-    }
-  });
-
   it("settles earlier private usage after a preflight winner", async ({ s }) => {
     const initial = await s.seed({ activeWriterRunId: "fallback" });
     const goal = buildCreatedSessionGoal(
@@ -212,102 +175,6 @@ describe("updateSessionStoreAfterAgentRun", () => {
     });
     for (const entry of [s.read(), s.sessionStore[sessionKey]]) {
       expect(entry?.goal).toMatchObject({ id: goal.id, tokensUsed: 12, status: "budget_limited" });
-    }
-  });
-
-  it.for([
-    {
-      name: "unknown aggregate, measured last call",
-      usage: { usageReport: { state: "unavailable" as const } },
-      lastCallUsage: { input: 40, output: 2, total: 42 },
-      context: 42,
-      fresh: true,
-      status: "usage_limited",
-      tokens: 0,
-    },
-    {
-      name: "unknown aggregate, measured empty last call",
-      usage: { usageReport: { state: "unavailable" as const } },
-      lastCallUsage: {
-        input: 0,
-        output: 0,
-        total: 0,
-        usageReport: { state: "available" as const },
-      },
-      context: 0,
-      fresh: true,
-      status: "usage_limited",
-      tokens: 0,
-    },
-    {
-      name: "missing aggregate, measured last call",
-      usage: undefined,
-      lastCallUsage: { input: 40, output: 2, total: 42 },
-      context: 42,
-      fresh: true,
-      status: "usage_limited",
-      tokens: 0,
-    },
-    {
-      name: "unknown aggregate and context",
-      usage: { usageReport: { state: "unavailable" as const } },
-      lastCallUsage: undefined,
-      context: undefined,
-      fresh: false,
-      status: "usage_limited",
-      tokens: 0,
-    },
-    {
-      name: "missing aggregate and context keeps the old count stale",
-      usage: undefined,
-      lastCallUsage: undefined,
-      context: 99,
-      fresh: false,
-      status: "usage_limited",
-      tokens: 0,
-    },
-    {
-      name: "aggregate is not context",
-      usage: { input: 100, output: 20, total: 120 },
-      lastCallUsage: undefined,
-      context: undefined,
-      fresh: false,
-      status: "budget_limited",
-      tokens: 120,
-    },
-  ])("preserves command context independently of $name", async (sample, { s }) => {
-    const initial = await s.seed({
-      activeWriterRunId: "context-writer",
-      totalTokens: 99,
-      totalTokensFresh: true,
-      totalTokensVersion: SESSION_TOTAL_TOKENS_VERSION,
-    });
-    const goal = buildCreatedSessionGoal(
-      initial,
-      { objective: "Keep usage and context separate", tokenBudget: 100 },
-      1,
-    );
-    await s.seed({ ...initial, goal });
-    await s.update({
-      result: runResult(
-        { agentHarnessId: "openclaw", usage: sample.usage, lastCallUsage: sample.lastCallUsage },
-        { providerStarted: true },
-      ),
-      goalUsage: candidateGoalUsage(
-        goal,
-        false,
-        "openclaw",
-        runResult({ usage: sample.usage }, { providerStarted: true }).meta,
-      ),
-    });
-    for (const entry of [s.read(), s.sessionStore[sessionKey]]) {
-      expect(entry?.totalTokens).toBe(sample.context);
-      expect(entry?.totalTokensFresh).toBe(sample.fresh);
-      expect(entry?.goal).toMatchObject({
-        id: goal.id,
-        status: sample.status,
-        tokensUsed: sample.tokens,
-      });
     }
   });
 

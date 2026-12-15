@@ -3,7 +3,7 @@ import {
   normalizeResolvedPricing,
   type ModelCostConfig,
 } from "@openclaw/llm-core";
-import { resolveRecordedUsageCost, type NormalizedUsage } from "../agents/usage.js";
+import { hasRecordedUsageCost, type NormalizedUsage } from "../agents/usage.js";
 import type { UsageCacheStatus } from "../infra/session-cost-usage.types.js";
 
 export type { ModelCostConfig } from "@openclaw/llm-core";
@@ -78,17 +78,14 @@ function resolveAggregateUsageCost<T>(
   usage: NormalizedUsage | null | undefined,
   estimate: (usage: NormalizedUsage) => T,
 ): number | undefined | T {
-  const recordedCost = resolveRecordedUsageCost(usage);
-  if (recordedCost !== undefined) {
-    return recordedCost;
-  }
-  if (
-    usage?.costStatus ||
-    usage?.cost?.status ||
-    usage?.cost?.totalOrigin === "provider-billed" ||
-    usage?.usageReport?.state === "unavailable"
-  ) {
+  if (usage?.usageReport?.state === "unavailable") {
     return undefined;
+  }
+  if (usage?.costStatus) {
+    return usage.costStatus === "complete" ? usage.cost?.total : undefined;
+  }
+  if (usage?.cost && hasRecordedUsageCost(usage.cost)) {
+    return usage.cost.total;
   }
   const hasBillableBuckets =
     usage &&
@@ -96,7 +93,7 @@ function resolveAggregateUsageCost<T>(
       (value) => value !== undefined,
     );
   if (!hasBillableBuckets) {
-    return undefined;
+    return usage?.cost?.total;
   }
   return estimate(usage);
 }

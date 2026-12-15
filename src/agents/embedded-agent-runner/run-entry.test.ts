@@ -2,13 +2,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { buildReplyUsageState } from "../../auto-reply/reply/reply-usage-state.js";
 import { prepareSessionUsageUpdate } from "../../auto-reply/reply/session-usage.js";
 import * as runtimeConfig from "../../config/runtime-snapshot.js";
-import { resolveSettledSessionGoalTokens } from "../../config/sessions/goals-transitions.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import * as runRegistry from "../../infra/agent-run-registry.js";
 import { resolveModelCostConfig } from "../../model-catalog/usage-pricing.js";
 import { estimateAggregateUsageCostAsync } from "../../utils/usage-format.js";
 import type { NormalizedUsage } from "../usage.js";
-import { buildCompletedAgentUsageMeta, mergeCompletedAgentUsage } from "./completed-usage.js";
 import { makeModel } from "./model.test-harness.js";
 import { registerRunEntryFailureTests } from "./run-entry.failures.test-support.js";
 import { runEmbeddedAgentEntry, setupRunEntryTestState } from "./run-entry.test-harness.js";
@@ -21,7 +19,6 @@ import {
   type FallbackRunnerParams,
 } from "./run-entry.test-support.js";
 import type { EmbeddedAgentMeta } from "./types.js";
-import { createUsageAccumulator, mergeUsageIntoAccumulator } from "./usage-accumulator.js";
 
 const state = setupRunEntryTestState();
 
@@ -719,8 +716,7 @@ describe("fallback usage accounting", () => {
   );
 
   async function accounted(primary: NormalizedUsage | Error, fallback: NormalizedUsage) {
-    const entry = await runEntry({
-      harness: createDirectHarness(undefined, "openclaw"),
+    const { result } = await runEntry({
       runCandidate: async (provider, model, options) => {
         const usage = options.isFallbackRetry ? fallback : primary;
         if (usage instanceof Error) {
@@ -741,7 +737,7 @@ describe("fallback usage accounting", () => {
         return candidate;
       },
     });
-    return { ...entry, meta: entry.result.meta.agentMeta! };
+    return result.meta.agentMeta!;
   }
   async function costs(meta: Partial<EmbeddedAgentMeta>) {
     const turnUsd = await estimateAggregateUsageCostAsync({
@@ -782,7 +778,7 @@ describe("fallback usage accounting", () => {
   ] as const)(
     "retains discarded work and %s across reply and session accounting",
     async (_name, primary, fallback, expected) => {
-      const { meta } = await accounted(
+      const meta = await accounted(
         { input: 100, output: 10, cost: primary },
         { input: 200, output: 20, cost: fallback },
       );
@@ -799,187 +795,6 @@ describe("fallback usage accounting", () => {
       expect([reply.turnUsd, session?.estimatedCostUsd]).toEqual([expected, expected]);
     },
   );
-  it.each([
-    {
-      name: "billed cost",
-      primary: { cost: { total: 0.4, totalOrigin: "provider-billed" as const } },
-      expected: 0.65,
-    },
-    {
-      name: "billed zero",
-      primary: { cost: { total: 0, totalOrigin: "provider-billed" as const } },
-      expected: 0.25,
-    },
-    {
-      name: "explicitly incomplete cost",
-      primary: {
-        cost: { total: 0.4, totalOrigin: "provider-billed" as const },
-        costStatus: "unavailable" as const,
-      },
-      expected: undefined,
-    },
-    { name: "unknown price", primary: {}, expected: undefined },
-  ])(
-    "retains $name independently of unknown fallback token counts",
-    async ({ primary, expected }) => {
-      const { meta, goalUsageUnavailable } = await accounted(primary, {
-        input: 7,
-        cost: { total: 0.25, totalOrigin: "provider-billed" },
-      });
-      expect(goalUsageUnavailable).toBe(true);
-      expect(meta.usage?.total).toBe(7);
-      expect(meta.costUsd).toEqual(
-        expected === undefined ? undefined : expect.closeTo(expected, 10),
-      );
-      const usage = createUsageAccumulator();
-      const diagnosticUsage = createUsageAccumulator();
-      await mergeCompletedAgentUsage({ usage, diagnosticUsage, agentMetas: [meta], config: {} });
-      const nested = { ...meta, ...buildCompletedAgentUsageMeta(usage, diagnosticUsage) };
-      expect(nested.usage?.total).toBe(7);
-      expect(nested.costUsd).toEqual(
-        expected === undefined ? undefined : expect.closeTo(expected, 10),
-      );
-      const { reply, session } = await costs(nested);
-      for (const cost of [reply.turnUsd, session?.estimatedCostUsd]) {
-        expect(cost).toEqual(expected === undefined ? undefined : expect.closeTo(expected, 10));
-      }
-    },
-  );
-
-  it("does not publish an incomplete raw subtotal as the completed run cost", () => {
-    const usage = createUsageAccumulator();
-    mergeUsageIntoAccumulator(usage, { input: 100, cost: { total: 0 }, costStatus: "complete" });
-    mergeUsageIntoAccumulator(usage, { input: 50, cost: { total: 0 } });
-    const meta = buildCompletedAgentUsageMeta(usage, usage);
-    expect(meta.usage?.cost).toEqual({ total: 0 });
-    expect(meta.usage?.costStatus).toBe("unavailable");
-    expect(meta.costUsd).toBeUndefined();
-  });
-
-  it.each([
-    { recorded: 0, missingTokens: false },
-    { recorded: 0.4, missingTokens: false },
-    { recorded: 0, missingTokens: true },
-    { recorded: 0.4, missingTokens: true },
-  ])(
-    "retains the raw subtotal through actual completed pricing: %j",
-    async ({ recorded, missingTokens }) => {
-      const attempt = createUsageAccumulator();
-      mergeUsageIntoAccumulator(attempt, {
-        input: 100,
-        cost: { total: recorded, totalOrigin: "provider-billed" },
-      });
-      mergeUsageIntoAccumulator(attempt, { input: 50, cost: { total: 0 } });
-      let meta = { ...primaryRoute, ...buildCompletedAgentUsageMeta(attempt, attempt) };
-      if (missingTokens) {
-        const partial = { ...meta.usage, usageReport: { state: "unavailable" as const } };
-        meta = { ...meta, usage: partial, diagnosticUsage: partial };
-      }
-      for (let round = 0; round < 3; round++) {
-        expect(meta.usage?.cost?.total).toEqual(expect.closeTo(recorded, 10));
-        expect(meta.usage?.costStatus).toBe("unavailable");
-        expect(meta.costUsd).toBeUndefined();
-        expect(resolveSettledSessionGoalTokens(meta.usage)).toBe(missingTokens ? undefined : 150);
-        const usage = createUsageAccumulator();
-        const diagnosticUsage = createUsageAccumulator();
-        await mergeCompletedAgentUsage({ usage, diagnosticUsage, agentMetas: [meta], config: {} });
-        meta = { ...primaryRoute, ...buildCompletedAgentUsageMeta(usage, diagnosticUsage) };
-      }
-      const usage = createUsageAccumulator();
-      const diagnosticUsage = createUsageAccumulator();
-      await mergeCompletedAgentUsage({
-        usage,
-        diagnosticUsage,
-        agentMetas: [
-          meta,
-          {
-            ...fallbackRoute,
-            usage: { input: 7, cost: { total: 0.25 }, costStatus: "complete" },
-          },
-        ],
-        config: {},
-      });
-      meta = { ...primaryRoute, ...buildCompletedAgentUsageMeta(usage, diagnosticUsage) };
-      expect(meta.usage?.cost?.total).toEqual(expect.closeTo(recorded + 0.25, 10));
-      expect(meta.costUsd).toBeUndefined();
-      expect(resolveSettledSessionGoalTokens(meta.usage)).toBe(missingTokens ? undefined : 157);
-    },
-  );
-
-  it.each([
-    {
-      name: "unavailable tokens and missing price",
-      report: { usageReport: { state: "unavailable" } },
-      subtotal: undefined,
-    },
-    {
-      name: "unpriced placeholder zero",
-      report: { input: 1, cost: { total: 0 } },
-      subtotal: undefined,
-    },
-    {
-      name: "explicitly unavailable cost",
-      report: { input: 1, cost: { total: 0, status: "unavailable" } },
-      subtotal: undefined,
-    },
-    {
-      name: "recorded partial zero",
-      report: { input: 1, cost: { total: 0, status: "partial" } },
-      subtotal: 0,
-    },
-  ] as const)(
-    "preserves the completed price distinction for $name",
-    async ({ report, subtotal }) => {
-      const usage = createUsageAccumulator();
-      const diagnosticUsage = createUsageAccumulator();
-      await mergeCompletedAgentUsage({
-        usage,
-        diagnosticUsage,
-        agentMetas: [{ ...primaryRoute, usage: report }],
-        config: {},
-      });
-      const completed = buildCompletedAgentUsageMeta(usage, diagnosticUsage);
-      expect(completed.diagnosticUsage?.costStatus).toBe("unavailable");
-      expect(completed.diagnosticUsage?.cost?.total).toBe(subtotal);
-      expect(completed.costUsd).toBeUndefined();
-    },
-  );
-
-  it("keeps a total-only placeholder out of complete fallback pricing", async () => {
-    const { meta } = await accounted(
-      { total: 12, cost: { total: 0 } },
-      { input: 7, cost: { total: 0.25, totalOrigin: "provider-billed" } },
-    );
-    expect(meta.usage?.total).toBe(19);
-    expect(meta.costUsd).toBeUndefined();
-    expect(meta.usage?.costStatus).toBe("unavailable");
-  });
-
-  it.each(["unavailable", "partial"] as const)(
-    "preserves a raw %s zero through completed pricing",
-    async (status) => {
-      const inner = createUsageAccumulator();
-      mergeUsageIntoAccumulator(inner, {
-        input: 1,
-        cost: { total: 0, status },
-        costStatus: "unavailable",
-      });
-      const normalized = buildCompletedAgentUsageMeta(inner, inner).usage;
-      const usage = createUsageAccumulator();
-      const diagnosticUsage = createUsageAccumulator();
-      await mergeCompletedAgentUsage({
-        usage,
-        diagnosticUsage,
-        agentMetas: [{ ...primaryRoute, usage: normalized }],
-        config: {},
-      });
-      const completed = buildCompletedAgentUsageMeta(usage, diagnosticUsage);
-      expect(completed.costUsd).toBeUndefined();
-      expect(completed.diagnosticUsage?.costStatus).toBe("unavailable");
-      expect(completed.diagnosticUsage?.cost?.total).toBe(status === "partial" ? 0 : undefined);
-    },
-  );
-
   it("does not invent usage for an attempt that throws before returning", async () => {
     state.runWithModelFallback.mockImplementationOnce(async (params) => {
       await expect(
@@ -990,7 +805,7 @@ describe("fallback usage accounting", () => {
       return { outcome: "completed", result, provider, model, attempts: [] };
     });
     expect(
-      (await accounted(new Error("before result"), { input: 7, cost: { total: 0.25 } })).meta.usage,
+      (await accounted(new Error("before result"), { input: 7, cost: { total: 0.25 } })).usage,
     ).toEqual({ input: 7, cost: { total: 0.25 } });
   });
 });

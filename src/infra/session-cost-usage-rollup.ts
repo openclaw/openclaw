@@ -72,7 +72,6 @@ export type SessionUsageRollupContribution = {
   toolNames: string[];
   toolResultCounts: { total: number; errors: number };
   usageTotals?: CostUsageTotals;
-  tokenUsageAvailable?: boolean;
   navigated?: boolean;
   userTimestamp?: number;
 };
@@ -263,11 +262,7 @@ export function appendSessionUsageRollupContribution(
         ? Math.max(0, timedBucket.timestampMs - userTimestamp)
         : undefined);
     if (latencyMs !== undefined && Number.isFinite(latencyMs) && latencyMs <= MAX_LATENCY_MS) {
-      addLatencyValue(
-        timedBucket.latency,
-        latencyMs,
-        contribution.tokenUsageAvailable === false ? undefined : contribution.usageTotals,
-      );
+      addLatencyValue(timedBucket.latency, latencyMs, contribution.usageTotals);
     }
   }
 }

@@ -2,14 +2,7 @@ import type { NormalizedUsage } from "./usage.js";
 
 export type CliTranscriptUsage = Pick<
   NormalizedUsage,
-  | "input"
-  | "output"
-  | "cacheRead"
-  | "cacheWrite"
-  | "cacheWrite1h"
-  | "total"
-  | "contextUsage"
-  | "usageReport"
+  "input" | "output" | "cacheRead" | "cacheWrite" | "cacheWrite1h" | "total" | "contextUsage"
 >;
 
 const CLI_TRANSCRIPT_UNAVAILABLE_USAGE = {
@@ -26,9 +19,7 @@ export function resolveCliTranscriptUsage(
   turnUsage: CliTranscriptUsage | undefined,
 ): CliTranscriptUsage {
   if (!lastCallUsage) {
-    return turnUsage
-      ? { ...turnUsage, contextUsage: { state: "unavailable" } }
-      : CLI_TRANSCRIPT_UNAVAILABLE_USAGE;
+    return CLI_TRANSCRIPT_UNAVAILABLE_USAGE;
   }
   const counters = turnUsage ?? lastCallUsage;
   if (lastCallUsage.contextUsage) {

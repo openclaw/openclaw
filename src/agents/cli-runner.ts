@@ -713,8 +713,18 @@ async function runPreparedCliAgentOwned(
           userTurnHandled,
         });
         if (childUsage && runResult.meta.agentMeta) {
-          const { totalTokens, ...buckets } = pricedUsage.usage;
+          const { totalTokens: _pricedTotal, ...buckets } = pricedUsage.usage;
           const parent = output.diagnosticUsage;
+          const totalTokens =
+            Math.max(
+              parent?.total ?? 0,
+              USAGE_COST_COMPONENTS.reduce((sum, key) => sum + (parent?.[key] ?? 0), 0),
+            ) +
+            childUsage.calls.reduce(
+              (sum, { usage }) =>
+                sum + USAGE_COST_COMPONENTS.reduce((count, key) => count + (usage[key] ?? 0), 0),
+              0,
+            );
           const parentReport = output.diagnosticUsage?.usageReport?.state;
           const tokensComplete =
             !childUsage.incomplete &&
@@ -727,14 +737,6 @@ async function runPreparedCliAgentOwned(
             ...buckets,
             total: totalTokens,
             usageReport: { state: tokensComplete ? "available" : "unavailable" },
-          };
-        } else if (
-          runResult.meta.agentMeta?.diagnosticUsage &&
-          pricedUsage.usage.cost.status === "partial"
-        ) {
-          runResult.meta.agentMeta.diagnosticUsage = {
-            ...runResult.meta.agentMeta.diagnosticUsage,
-            cost: pricedUsage.usage.cost,
           };
         }
         if (!terminalInterruption && !output.yielded && assistantTranscript.idempotencyKey) {

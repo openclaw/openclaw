@@ -41,11 +41,7 @@ import {
   sessionPlacementUsesWorkerInference,
   withRequiredSessionPlacement,
 } from "../session-placement-admission.js";
-import {
-  buildCompletedAgentUsageMeta,
-  mergeCompletedAgentUsage,
-  type CompletedAgentUsageMeta,
-} from "./completed-usage.js";
+import { buildCompletedAgentUsageMeta, mergeCompletedAgentUsage } from "./completed-usage.js";
 import {
   didEmbeddedCyberFailoverTargetCommitWork,
   EMBEDDED_CYBER_FAILOVER_TRIGGER_CODE,
@@ -254,7 +250,7 @@ async function runEmbeddedAgentEntryInternal<T extends EmbeddedAgentRunResult>(
   const assistantErrorTranscript = createAssistantErrorTranscript();
   let failed = true;
   let candidateIndex = 0;
-  const completedCandidates: (CompletedAgentUsageMeta | undefined)[] = [];
+  const completedCandidates: (EmbeddedAgentMeta | undefined)[] = [];
   const goalUsage = params.goalUsage ?? {};
   const committedSideEffect =
     params.behavior.kind === "command-rpc" ? params.behavior.hasCommittedSideEffect : undefined;
