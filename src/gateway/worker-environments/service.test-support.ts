@@ -97,13 +97,6 @@ export const NPM_ARTIFACT: WorkerInstallationArtifact = {
 };
 export const CREDENTIAL = ["worker", "credential", "fixture"].join("-");
 const LIVE_EVENT_ACK = { ok: true as const, result: { ackedSeq: 1 } };
-export const LIVE_EVENT = {
-  runEpoch: 1,
-  lastAckedSeq: 0,
-  seq: 1,
-  runId: "run-1",
-  event: { kind: "assistant" as const, payload: { text: "hi", delta: "hi" } },
-};
 
 export type WorkerLifecycleLease = Parameters<WorkerProvider["inspect"]>[0];
 type TranscriptRequest = Parameters<WorkerEnvironmentService["commitTranscript"]>[1];
