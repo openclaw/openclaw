@@ -25,22 +25,24 @@ node --import ./scripts/tsx.mjs scripts/bench-control-ui-history-depth.ts \
   --pairs 3 --output .artifacts/history-depth/compare
 ```
 
-| Flag                                   | Default                                      | Effect                                                                               |
-| -------------------------------------- | -------------------------------------------- | ------------------------------------------------------------------------------------ |
-| `--bundle-dir`, `--compare-bundle-dir` | `dist/control-ui`, none                      | Base and optional head bundle. With both, samples alternate order each pair.         |
-| `--pairs`                              | 1                                            | Samples per bundle. Each sample uses a fresh browser and handoff.                    |
-| `--messages`                           | 30000                                        | Seeded transcript rows in the measured session.                                      |
-| `--pages`                              | 0 (all)                                      | Stop after this many older pages.                                                    |
-| `--early-pages`                        | 5                                            | Width of the early and late windows in the summary.                                  |
-| `--skills`                             | 0                                            | Workspace `SKILL.md` files written before Gateway start.                             |
-| `--other-sessions`                     | 0                                            | Extra 200-message sessions that receive background `chat.inject` writes.             |
-| `--inject-interval-ms`                 | 1000                                         | Fixed interval of those writes (admin-scoped setup client).                          |
-| `--cpu-throttle`                       | 1                                            | `Emulation.setCPUThrottlingRate` for the paging phase.                               |
-| `--profile-pages`                      | none                                         | Comma-separated pages that also record a source-mapped CPU profile.                  |
-| `--settle-ms`                          | 250                                          | Quiet time before each page.                                                         |
-| `--gateway-start-timeout-ms`           | 180000                                       | Gateway readiness budget; a loaded host can exceed the test helper's default.        |
-| `--gateway-stop-timeout-ms`            | 60000                                        | Gateway teardown budget.                                                             |
-| `--output`                             | `.artifacts/control-ui-history-depth/<time>` | `results.json`, `summary.md`, and per-sample screenshots, profiles and browser logs. |
+| Flag                                   | Default                                      | Effect                                                                                |
+| -------------------------------------- | -------------------------------------------- | ------------------------------------------------------------------------------------- |
+| `--bundle-dir`, `--compare-bundle-dir` | `dist/control-ui`, none                      | Base and optional head bundle. With both, samples alternate order each pair.          |
+| `--pairs`                              | 1                                            | Samples per bundle. Each sample uses a fresh browser and handoff.                     |
+| `--messages`                           | 30000                                        | Seeded transcript rows in the measured session.                                       |
+| `--selected-stream`                    | off                                          | Keep a real Gateway turn open against a loopback text fixture throughout the samples. |
+| `--hold-page`                          | off                                          | Hold each older response until wheel input settles and sample a selected line.        |
+| `--pages`                              | 0 (all)                                      | Stop after this many older pages.                                                     |
+| `--early-pages`                        | 5                                            | Width of the early and late windows in the summary.                                   |
+| `--skills`                             | 0                                            | Workspace `SKILL.md` files written before Gateway start.                              |
+| `--other-sessions`                     | 0                                            | Extra 200-message sessions that receive background `chat.inject` writes.              |
+| `--inject-interval-ms`                 | 1000                                         | Fixed interval of those writes (admin-scoped setup client).                           |
+| `--cpu-throttle`                       | 1                                            | `Emulation.setCPUThrottlingRate` for the paging phase.                                |
+| `--profile-pages`                      | none                                         | Comma-separated pages that also record a source-mapped CPU profile.                   |
+| `--settle-ms`                          | 250                                          | Quiet time before each page.                                                          |
+| `--gateway-start-timeout-ms`           | 180000                                       | Gateway readiness budget; a loaded host can exceed the test helper's default.         |
+| `--gateway-stop-timeout-ms`            | 60000                                        | Gateway teardown budget.                                                              |
+| `--output`                             | `.artifacts/control-ui-history-depth/<time>` | `results.json`, `summary.md`, and per-sample screenshots, profiles and browser logs.  |
 
 The transcript cycles through user questions with markdown and links, assistant
 tool calls, tool results of 20 to 220 lines, and replies with headings, tables,
@@ -64,6 +66,22 @@ counts, long tasks, and every `chat.history` read sent with its latency, respons
 bytes and message count; it also records JS heap and rendered rows. After paging, the runner checks that loaded messages have
 unique ids and strictly ascending transcript sequence numbers; `complete` reports
 whether every seeded row loaded.
+
+For a matched live/idle comparison, run with `--hold-page --pairs 10` at each depth,
+then repeat with `--selected-stream`. Both runs end the seeded history with the same
+question. The live run submits it once through `chat.send` and checks for an active
+answer in each fresh browser. The synthetic provider sends a text fragment every
+250 ms. Earlier pages still come from the Gateway. The held fixture includes
+repeated notices and replies to the current prompt.
+
+In held mode the probe delays delivery to the pane, not the Gateway request. After
+the opening page it wheels back down 4,800 px to read outside the join. It selects
+text near the viewport center before releasing the response. `results.json` records
+`arrivalScriptMs` from release through settlement, `frameGapMs` (largest animation
+frame interval), `streamChars` (text growth), `selectionKept`, and `lineShiftPx`
+for the same row key and text. A missing line is null, not zero. Keep the opening
+page separate: it has too few turns to establish a stable middle and may load the
+incremental code. Wheel times include the intentional hold.
 
 The summary prints medians for the early and late windows, their late/early
 ratio, a per-page table, and host load. Profiled pages are excluded from the
