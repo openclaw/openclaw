@@ -60,15 +60,19 @@ function scriptedProvider(otherNodeId: () => string) {
         response.writeHead(400).end("unexpected request");
         return;
       }
-      toolNames.set(
-        side,
-        (body.tools ?? []).flatMap((tool) => tool.function?.name ?? []),
-      );
+      toolNames.set(side, [
+        ...new Set([
+          ...(toolNames.get(side) ?? []),
+          ...(body.tools ?? []).flatMap((tool) => tool.function?.name ?? []),
+        ]),
+      ]);
       const results = messages
         .slice(userIndex + 1)
         .filter((m) => m.role === "tool")
         .map((m) => text(m.content).trim());
-      toolResults.set(side, results);
+      if (results.length >= (toolResults.get(side)?.length ?? 0)) {
+        toolResults.set(side, results);
+      }
       const call = (name: string, args: Record<string, unknown>) =>
         writeNativeCompletion(
           response,
