@@ -463,8 +463,9 @@ publish and sync.
   </Accordion>
   <Accordion title="Secret injection scope">
     `skills.entries.*.env` and `skills.entries.*.apiKey` inject secrets into the
-    **host** process for that agent turn only — not into the sandbox. Keep
-    secrets out of prompts and logs.
+    commands and CLI backends that agent turn starts on the **host** only — not
+    into the sandbox and not into the Gateway process itself. Keep secrets out of
+    prompts and logs.
   </Accordion>
 </AccordionGroup>
 

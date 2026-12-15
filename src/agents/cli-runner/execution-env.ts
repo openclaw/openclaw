@@ -32,7 +32,7 @@ export function resolveCliChildEnv(
   );
   const backendEnv = { ...configuredBackendEnv, ...preparedBackendEnv };
   const env = sanitizeHostExecEnv({
-    baseEnv: { ...process.env, ...getActiveSkillEnvOverlay(), ...defaults },
+    baseEnv: { ...getActiveSkillEnvOverlay(), ...process.env, ...defaults },
     blockPathOverrides: true,
   });
   const preservedEnv = parseCliBackendPreserveEnv(process.env[CLI_BACKEND_PRESERVE_ENV]);

@@ -16,7 +16,10 @@ vi.mock("../secrets/provider-env-vars.js", async (importOriginal) => ({
   listKnownProviderAuthEnvVarNamesCore: () => ["ACP_FIXTURE_API_KEY"],
 }));
 
-import { applySkillEnvOverridesFromSnapshot } from "../skills/runtime/env-overrides.js";
+import {
+  applySkillEnvOverridesFromSnapshot,
+  getActiveSkillEnvOverlay,
+} from "../skills/runtime/env-overrides.js";
 import { runAcpClientInteractive } from "./client.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
@@ -87,6 +90,7 @@ it.each([
     config: { skills: { entries: { "acp-fixture": { env: { SKILL_SETTING: "skill-fixture" } } } } },
   });
   try {
+    expect(getActiveSkillEnvOverlay()).toMatchObject({ SKILL_SETTING: "skill-fixture" });
     await expectInvocation(
       {
         serverCommand:

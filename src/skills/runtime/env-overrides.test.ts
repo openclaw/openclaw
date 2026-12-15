@@ -53,3 +53,25 @@ it("keeps skill env out of process.env and hands it to CLI and exec children unt
     }
   });
 });
+
+it("lets a host value set during the run win over the active skill value", () => {
+  withEnv({ [TOKEN_KEY]: undefined, [URL_KEY]: undefined }, () => {
+    const restore = applySkillEnvOverridesFromSnapshot({
+      snapshot: { prompt: "", skills: [{ name: "overlay-fixture" }] },
+      config: {
+        skills: {
+          entries: { "overlay-fixture": { env: { [URL_KEY]: "https://skill.example.test" } } },
+        },
+      },
+    });
+    try {
+      process.env[URL_KEY] = "https://host.example.test";
+      for (const env of childEnvs()) {
+        expect(env[URL_KEY]).toBe("https://host.example.test");
+      }
+    } finally {
+      restore();
+    }
+    expect(process.env[URL_KEY]).toBe("https://host.example.test");
+  });
+});

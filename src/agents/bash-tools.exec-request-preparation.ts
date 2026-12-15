@@ -32,7 +32,7 @@ import { stripMalformedXmlArgValueSuffixFromKeys } from "./agent-tools.params.js
 import { DEFAULT_PATH, applyPathPrepend, applyShellPath } from "./bash-tools.exec-runtime.js";
 import type { ExecToolDefaults } from "./bash-tools.exec-types.js";
 import { type ExecWorkdirResolution, resolveExecWorkdir } from "./bash-tools.exec-workdir.js";
-import { buildSandboxEnv, coerceEnv } from "./bash-tools.shared.js";
+import { buildSandboxEnv } from "./bash-tools.shared.js";
 import type { BashSandboxConfig } from "./bash-tools.shared.js";
 import { EXEC_NODE_PATH_PREPEND_WARNING } from "./exec-node-path-prepend.js";
 import { prepareAgentExecScratch } from "./exec-scratch.js";
@@ -408,8 +408,8 @@ export function resolvePreparedExecEnvironment(params: {
   if (params.localProcessEnv && params.host !== "gateway") {
     throw new Error(LOCAL_INSTALLATION_TARGET_UNSUPPORTED);
   }
-  const hostEnv = { ...process.env, ...getActiveSkillEnvOverlay() };
-  const inheritedBaseEnv = omitGatewayIdentityEnv(coerceEnv(hostEnv));
+  const hostEnv = mergeProcessEnv([getActiveSkillEnvOverlay(), process.env]);
+  const inheritedBaseEnv = omitGatewayIdentityEnv({ ...hostEnv });
   const executionContext: SystemRunExecutionContext = {
     senderId: normalizeOptionalString(params.channelContext?.sender?.id),
     chatId: normalizeOptionalString(params.channelContext?.chat?.id),
@@ -535,7 +535,7 @@ export function resolvePreparedExecEnvironment(params: {
 
   if (params.host === "gateway" && params.managedLocalIdentity === false) {
     for (const name of ["GH_TOKEN", "GITHUB_TOKEN"] as const) {
-      const value = hostEnv[name];
+      const value = resolveEnvironmentValue(hostEnv, name);
       if (typeof value === "string") {
         env[name] = value;
       }
