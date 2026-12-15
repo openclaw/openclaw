@@ -644,6 +644,9 @@ describe("configuration approval evidence", () => {
     expect(configSet("gateway.auth.token", literal)).toEqual({
       description: `set config gateway.auth.token to ${JSON.stringify(literal)}`,
     });
+    expect(configSet("gateway.auth.token", ` ${literal} `)).toEqual({
+      description: `set config gateway.auth.token to ${JSON.stringify(` ${literal} `)}`,
+    });
     expect(configSet("mcp.servers.docs.headers.Authorization", "${EXAMPLE_PASSWORD}")).toEqual({
       description: 'set config mcp.servers.docs.headers.Authorization to "${EXAMPLE_PASSWORD}"',
     });

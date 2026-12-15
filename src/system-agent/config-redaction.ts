@@ -561,7 +561,7 @@ export function describeSystemAgentConfigApproval(
       !recordDestination &&
       typeof value === "string" &&
       (value.startsWith("${") ||
-        (value.startsWith("$") && resolveConfigSecretTargetByPath(parts))) &&
+        (value.trimStart().startsWith("$") && resolveConfigSecretTargetByPath(parts))) &&
       parseEnvTemplateSecretRef(value)
     ) {
       return value;
@@ -584,7 +584,7 @@ export function describeSystemAgentConfigApproval(
       return typeof value === "string"
         ? (describeConfigStringReferences(
             value,
-            value.startsWith("$") && resolveConfigSecretTargetByPath(parts) !== null,
+            value.trimStart().startsWith("$") && resolveConfigSecretTargetByPath(parts) !== null,
           ) ?? "<redacted>")
         : "<redacted>";
     }
