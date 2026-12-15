@@ -177,6 +177,8 @@ it.skipIf(!isLiveTestEnabled() || process.platform === "win32")(
           permissionMode: "full",
           cwd: instance.state.workspaceDir,
         });
+        // Pinning a widget does not set the session's preferred face. Let Sessions own navigation.
+        await client.request("sessions.patch", { key: SESSION_KEY, boardFace: "dashboard" });
         const prompt = [
           "WIDGET-RESTART-REQUEST: Build a pinned interactive dashboard. This is one task across a Gateway restart; never ask for a follow-up or browser reconnect.",
           `First call show_widget with title 'Restart chart', name '${WIDGET_NAME}', pin true, and widget_code '<p>Waiting for graceful restart</p>'.`,
@@ -228,6 +230,7 @@ it.skipIf(!isLiveTestEnabled() || process.platform === "win32")(
               agentId: "main",
             });
             expect(sessions.sessions.find((row) => row.key === SESSION_KEY)).toMatchObject({
+              boardFace: "dashboard",
               status: "done",
               hasActiveRun: false,
             });
@@ -299,9 +302,11 @@ it.skipIf(!isLiveTestEnabled() || process.platform === "win32")(
               state.route?.matches.some(({ routeId }) => routeId === "sessions")
             );
           });
-          await page.evaluate((pathname) => {
-            window.openclawControlUi!.navigate("dashboard", { pathname });
-          }, url.pathname);
+          const session = page.locator(
+            `.session-row[data-session-key="${SESSION_KEY}"] a.session-row__main`,
+          );
+          expect(await session.getAttribute("href")).toBe(url.pathname);
+          await session.click();
           await widget.getByRole("heading", { name: "Restart chart", exact: true }).waitFor();
           expect(
             await page.evaluate(() =>
@@ -324,6 +329,11 @@ it.skipIf(!isLiveTestEnabled() || process.platform === "win32")(
                   ready: state?.ready,
                   rosterReady: state?.rosterReady,
                   routeReady: state?.routeReady,
+                  routeStatus: state?.route?.status,
+                  pendingRoutes: state?.route?.pendingMatches.length,
+                  settlementFailed: Boolean(
+                    window.openclawControlUi?.diagnostics().settlementError,
+                  ),
                   sessions: state?.route?.matches.some(({ routeId }) => routeId === "sessions"),
                   dashboard: state?.route?.matches.some(({ routeId }) => routeId === "dashboard"),
                   requestedPath: location.pathname === pathname,
