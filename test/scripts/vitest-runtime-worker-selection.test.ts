@@ -62,6 +62,9 @@ const gatewayLifecycle = [
   "src/gateway/server.startup-fixture-lifetime.test.ts",
 ];
 const gatewayAcquisition = "src/gateway/test-helpers.acquisition.test.ts";
+const scopeMatrix = "src/gateway/server.operator-role-scope-matrix.test.ts";
+const stopFollowup = "src/gateway/server.subagent-stop-followup.product.test.ts";
+const gatewayRuntimeProofs = [scopeMatrix, stopFollowup];
 const commands = "test/vitest/vitest.commands.config.ts";
 const doctorCommandFiles = [
   "src/commands/doctor-config-preflight.container-upgrade.test.ts",
@@ -113,6 +116,20 @@ it.each([
     runtime: true,
   },
   { name: "Gateway lifecycle", config: gatewayServer, files: gatewayLifecycle, runtime: true },
+  { name: "Gateway scope matrix", config: gatewayServer, files: [scopeMatrix], runtime: true },
+  { name: "Gateway stop follow-up", config: gatewayServer, files: [stopFollowup], runtime: true },
+  {
+    name: "Gateway runtime proofs",
+    config: gatewayAggregate,
+    files: gatewayRuntimeProofs,
+    runtime: true,
+  },
+  {
+    name: "mixed Gateway runtime proofs",
+    config: gatewayAggregate,
+    files: [...gatewayRuntimeProofs, "src/gateway/unknown.test.ts"],
+    runtime: false,
+  },
   { name: "config RPC", files: [configPatch], config: gatewayServer, runtime: true },
   { name: "cron completion", config: gatewayServer, files: [cronCompletion], runtime: true },
   { name: "cron service", config: gatewayServer, files: [cronService], runtime: true },
@@ -253,6 +270,9 @@ it.each([
     preset: "tooling",
   },
   { name: "GitHub publication target", targets: [githubReadTarget], config: gatewayAggregate },
+  { name: "Gateway scope matrix", targets: [scopeMatrix], config: gatewayServer },
+  { name: "Gateway stop follow-up", targets: [stopFollowup], config: gatewayServer },
+  { name: "Gateway runtime proofs", targets: gatewayRuntimeProofs, config: gatewayServer },
 ])("uses narrow workers for the planned $name", ({ targets, config, preset = "runtime" }) => {
   const plans = buildVitestRunPlans(targets);
   expect(plans).toHaveLength(1);
@@ -283,6 +303,9 @@ it.each([
   { targets: [changedLanes], extraArgs: true, preset: "full" },
   { targets: [execApproval, delivery], extraArgs: false, preset: "runtime" },
   { targets: [execApproval, "unknown.test.ts"], extraArgs: false, preset: "full" },
+  { targets: gatewayRuntimeProofs, extraArgs: false, preset: "runtime" },
+  { targets: [...gatewayRuntimeProofs, "unknown.test.ts"], extraArgs: false, preset: "full" },
+  { targets: gatewayRuntimeProofs, extraArgs: true, preset: "full" },
 ])("keeps CI target workers $preset for $targets", ({ targets, extraArgs, preset }) => {
   expect(
     resolveCiVitestWorkerPreset(
@@ -305,6 +328,7 @@ it.each([
 
 it.each([
   { build: "runtime", files: [configPatch], preset: "runtime" },
+  { build: "runtime", files: gatewayRuntimeProofs, preset: "runtime" },
   { build: "private-qa", files: [configPatch], preset: "full" },
   { build: "runtime", files: [configPatch], requiresDist: true, preset: "full" },
   { build: "unknown", files: [configPatch], preset: "full" },
