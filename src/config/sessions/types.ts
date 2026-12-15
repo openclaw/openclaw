@@ -493,6 +493,7 @@ export type InternalSessionEntryCore = SessionEntryCore & {
     executionRunId?: string;
     skillName?: string;
     sourceId: string;
+    acceptsReply?: true;
     key: string;
     sessionId: string;
     lifecycleRevision?: string;

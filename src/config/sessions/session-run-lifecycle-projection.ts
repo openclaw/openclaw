@@ -1,4 +1,5 @@
 import { isDeepStrictEqual } from "node:util";
+import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString as normalizeLifecycleRunId } from "@openclaw/normalization-core/string-coerce";
 import { isAgentLifecycleYieldedWaiting } from "../../agents/agent-lifecycle-parent-state.js";
 import {
@@ -439,6 +440,13 @@ export function projectSessionLifecyclePatch(
       lastRunError: params.lastRunError,
     });
   if (patch.$backgroundTurn?.sourceId === entry.sessionId) {
+    const reply = params.event.data?.terminalReply;
+    if (
+      patch.status === "done" &&
+      (reply === undefined || asOptionalRecord(reply)?.disposition === "visible")
+    ) {
+      patch.$backgroundTurn.acceptsReply = true;
+    }
     effects.workflowDestination = patch.$backgroundTurn;
   }
   if (providerReview && Object.keys(patch).length > 0) {

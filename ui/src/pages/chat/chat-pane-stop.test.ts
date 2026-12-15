@@ -94,7 +94,7 @@ it("keeps background progress and Stop scoped to the moved run while the copy is
     key: source.sessionKey,
     sessionId: source.sessionId,
     kind: "direct",
-    activeRunIds: ["moved"],
+    status: "running",
     hasActiveRun: true,
   };
   const events: Record<string, unknown>[] = [];
@@ -137,6 +137,7 @@ it("keeps background progress and Stop scoped to the moved run while the copy is
     stream: "tool",
     data: { phase: "start", toolCallId: "missed", name: "read" },
   });
+  row.activeRunIds = ["moved"];
   observer.refresh();
   await vi.waitFor(() => expect(state.chatError).toBeNull());
   await vi.waitFor(() =>

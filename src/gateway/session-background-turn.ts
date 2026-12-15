@@ -215,7 +215,8 @@ export async function saveWorkflowResult(
     if (
       !stored ||
       stored.stopReason !== "stop" ||
-      stored.openclawModelPlacement === message.openclawModelPlacement
+      stored.openclawModelPlacement ===
+        ("openclawModelPlacement" in message ? message.openclawModelPlacement : undefined)
     ) {
       throw error;
     }

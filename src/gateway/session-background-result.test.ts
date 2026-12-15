@@ -13,6 +13,7 @@ import { isIndexedSessionEntry } from "../config/sessions/session-entry-codec.js
 import { derivePersistedSessionLifecyclePatch } from "../config/sessions/session-run-lifecycle-projection.js";
 import { clearAgentRunContext, registerAgentRunContext } from "../infra/agent-run-registry.js";
 import { withSessionTurn } from "../sessions/session-controller.admission.js";
+import { onInternalSessionTranscriptUpdate } from "../sessions/transcript-events.js";
 import { consumeRunSkillUsage, recordRunSkillUsage } from "../skills/runtime/run-usage.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import {
@@ -20,6 +21,7 @@ import {
   hasBackgroundTurnOwner,
   saveWorkflowResult,
 } from "./session-background-turn.js";
+import { createSessionLifecyclePersistenceOwner } from "./session-lifecycle-persistence-owner.js";
 import { persistGatewaySessionLifecycleEvent } from "./session-lifecycle-state.js";
 import { prepareProjectedSessionPresentation } from "./session-row-presentation.js";
 import { createTestProjection } from "./session-row-projection.read-fixture.test-support.js";
@@ -165,22 +167,40 @@ it.each(["done", "stopped", "transcript-only", "long"] as const)(
       if (late) {
         await settle(runId, answer, 150);
         expect(await messages()).toEqual([]);
-        await persistSessionTranscriptTurn(
-          { ...scope, sessionId: source.sessionId },
-          {
-            messages: [runId, "another-run"].map((id) => ({
-              message: {
-                role: "assistant",
-                stopReason: "stop",
-                content: id === runId ? answer : "other",
-                __openclaw: { runId: id },
-              },
-            })),
-            touchSessionEntry: false,
-          },
-        );
+        using projection = await createTestProjection({ cfg, modelCatalog: [] });
+        await projection.ensureMaterialized();
+        const owner = createSessionLifecyclePersistenceOwner();
+        const deliveries: Promise<void>[] = [];
+        const off = onInternalSessionTranscriptUpdate((event) => {
+          const delivery = owner.observeTranscript(event, projection);
+          if (delivery) {
+            deliveries.push(delivery);
+          }
+        });
+        try {
+          await persistSessionTranscriptTurn(
+            { ...scope, sessionId: source.sessionId },
+            {
+              messages: [runId, "another-run"].map((id) => ({
+                message: {
+                  role: "assistant",
+                  stopReason: "stop",
+                  content: id === runId ? answer : "other",
+                  __openclaw: { runId: id },
+                },
+              })),
+              touchSessionEntry: false,
+              updateMode: "inline",
+            },
+          );
+          await Promise.all(deliveries);
+        } finally {
+          off();
+          await owner.drain();
+        }
+      } else {
+        await settle(runId, answer);
       }
-      await settle(runId, answer);
       expect(read()?.$backgroundTurn?.endedAt).toBe(late ? 150 : 200);
       const expected = status === "stopped" ? "workflow" : answer;
       const result = await messages();

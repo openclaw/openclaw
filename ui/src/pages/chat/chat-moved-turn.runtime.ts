@@ -35,7 +35,7 @@ export function observeMovedTurn(
       row.sessionId === sessionId &&
       areUiSessionKeysEquivalent(row.key, sessionKey) &&
       isSessionRunStateActive(row) &&
-      row.activeRunIds?.includes(runId)
+      (!row.activeRunIds || row.activeRunIds.includes(runId))
       ? row
       : undefined;
   };
