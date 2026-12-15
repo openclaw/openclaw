@@ -13,7 +13,7 @@ import { CronAgentSelectionRequiredError } from "../agent-id.js";
 import { resolveCronJobConfigRevision } from "../config-revision.js";
 import type { CronServiceContract } from "../service-contract.js";
 import { resolveCronStaggerMs } from "../stagger.js";
-import type { CronJob } from "../types.js";
+import type { CronJob, CronStoredJob } from "../types.js";
 import type { DeferredHookAction } from "../wake-contract.js";
 import {
   computeJobNextRunAtMs,
@@ -98,6 +98,7 @@ export function resolveDeferredReceiver(
         return undefined;
       }
       runAt = resumed;
+      notBeforeRunAtMs = resumed;
     }
   }
   const occurrence = { runAtMs: runAt, notBeforeRunAtMs };
@@ -121,42 +122,9 @@ export function resolveDeferredReceiver(
               }),
         }
       : job.schedule;
-  const reachable = canCronScheduleReachActiveHours(
-    schedule,
-    activeHours,
-    Math.max(nowMs, runAt),
-    schedule.kind === "cron"
-      ? resolveStableCronOffsetMs(job.id, resolveCronStaggerMs(schedule))
-      : 0,
-    userTimezone,
-  );
-  if (reachable === true || (reachable === "unknown" && hookAction !== "wake")) {
-    return occurrence;
-  }
-  if (reachable === "unknown") {
-    if (schedule.kind === "every") {
-      const first = firstActiveIntervalRunAtMs(activeHours, runAt, schedule.everyMs, userTimezone);
-      if (first !== undefined) {
-        return { ...occurrence, runAtMs: first };
-      }
-    } else {
-      let through = runAt + ACTIVE_WINDOW_LOOKAHEAD_MS;
-      let cursor = runAt;
-      while (cursor <= through) {
-        const opening = firstCronActiveTimeInRange(activeHours, cursor, through, userTimezone);
-        const later = opening === undefined ? undefined : computeJobNextRunAtMs(job, opening - 1);
-        if (later === undefined) {
-          break;
-        }
-        if (isCronWithinActiveHours(activeHours, later, userTimezone)) {
-          return { ...occurrence, runAtMs: later };
-        }
-        if (cursor === runAt) {
-          through = Math.max(through, later + 86_400_000);
-        }
-        cursor = later + 1;
-      }
-    }
+  const pickup = resolveActivePickup(job, schedule, runAt, nowMs, userTimezone, hookAction);
+  if (pickup !== undefined) {
+    return pickup === runAt ? occurrence : { runAtMs: pickup, notBeforeRunAtMs: pickup };
   }
   if (
     hookAction === "wake" &&
@@ -168,6 +136,72 @@ export function resolveDeferredReceiver(
     return { ...occurrence, awaitingNextCheck: true };
   }
   return undefined;
+}
+
+function resolveActivePickup(
+  job: CronJob,
+  schedule: CronJob["schedule"],
+  runAt: number,
+  nowMs: number,
+  userTimezone?: string,
+  hookAction?: DeferredHookAction,
+): number | undefined {
+  const activeHours = job.activeHours;
+  if (!activeHours) {
+    return runAt;
+  }
+  const pending = Math.max(nowMs, runAt);
+  const reachable = canCronScheduleReachActiveHours(
+    schedule,
+    activeHours,
+    pending,
+    schedule.kind === "cron"
+      ? resolveStableCronOffsetMs(job.id, resolveCronStaggerMs(schedule))
+      : 0,
+    userTimezone,
+  );
+  if (reachable !== "unknown" || hookAction !== "wake") {
+    return reachable ? runAt : undefined;
+  }
+  if (schedule.kind === "every") {
+    const step = Math.floor(schedule.everyMs);
+    const first = runAt + Math.ceil((pending - runAt) / step) * step;
+    return firstActiveIntervalRunAtMs(activeHours, first, step, userTimezone);
+  }
+  let through = pending + ACTIVE_WINDOW_LOOKAHEAD_MS;
+  let cursor = pending;
+  while (cursor <= through) {
+    const opening = firstCronActiveTimeInRange(activeHours, cursor, through, userTimezone);
+    const later = opening === undefined ? undefined : computeJobNextRunAtMs(job, opening - 1);
+    if (later === undefined) {
+      break;
+    }
+    if (isCronWithinActiveHours(activeHours, later, userTimezone)) {
+      return later;
+    }
+    if (cursor === pending) {
+      through = Math.max(through, later + 86_400_000);
+    }
+    cursor = later + 1;
+  }
+  return undefined;
+}
+
+export async function rescheduleDeferredNotices(
+  state: CronServiceState,
+  job: CronJob,
+  from: number | ReadonlySet<string>,
+  toMs: number,
+  previousJob?: CronStoredJob,
+) {
+  const nowMs = state.deps.nowMs();
+  const zone = state.deps.resolveUserTimezone?.();
+  const hookTo = resolveActivePickup(job, job.schedule, toMs, nowMs, zone, "wake") ?? toMs;
+  await state.deps.rescheduleDeferredSessionEvents?.(
+    job.id,
+    from,
+    !previousJob?.activeHours && hookTo === toMs ? toMs : { toMs, previousJob, hookTo },
+  );
 }
 
 export async function enqueueCronNotification(

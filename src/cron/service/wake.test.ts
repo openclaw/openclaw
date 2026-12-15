@@ -226,7 +226,9 @@ describe("wake (cron timer)", () => {
     const { state, deferSessionEvent } = createState([other, weekly]);
     state.deps.nowMs = () => monday - 20 * 60_000;
     expect(await wake(state, webhook)).toEqual({ ok: true });
-    expect(deferSessionEvent.mock.calls[0]?.[1].id).toBe(weekly.id);
+    const [call] = deferSessionEvent.mock.calls;
+    expect(call?.[1].id).toBe(weekly.id);
+    expect(call?.[4]).toBe(Date.parse("2026-07-13T09:00:00Z"));
   });
 
   it.each([false, true])(

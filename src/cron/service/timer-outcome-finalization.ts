@@ -23,6 +23,7 @@ import {
   runPostPersistCronNotifications,
 } from "./store.js";
 import type { TimedCronRunOutcome } from "./timer-execution-timeout.js";
+import { rescheduleDeferredNotices } from "./wake.js";
 
 type CompletedCronRunOutcomeFinalizationOptions = {
   discardWhenStopped?: boolean;
@@ -181,7 +182,7 @@ export async function finalizeCompletedCronRunOutcomes(
         }
         if (toMs !== undefined && from !== undefined && !outcome.activeJobMarker?.scheduleMutated) {
           try {
-            await state.deps.rescheduleDeferredSessionEvents?.(plan.job.id, from, toMs);
+            await rescheduleDeferredNotices(state, plan.job, from, toMs);
           } catch (error) {
             state.deps.log.warn(
               { jobId: plan.job.id, err: String(error) },

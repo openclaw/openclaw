@@ -31,7 +31,7 @@ import {
   type CronAddOptions,
 } from "./state.js";
 import { persistCronJobMutation, type captureCronJobMutationSource } from "./store.js";
-import { resolveDeferredReceiver } from "./wake.js";
+import { rescheduleDeferredNotices, resolveDeferredReceiver } from "./wake.js";
 
 export async function persistUpdatedJob(params: {
   state: CronServiceState;
@@ -176,7 +176,7 @@ export async function persistUpdatedJob(params: {
   if (ownerChanged || !isJobEnabled(committedJob)) {
     await discardCommittedJobNotices(state, committedJob.id, keepOverflowForJobCreatedAtMs);
   } else if (recovered?.size && toMs !== undefined) {
-    await state.deps.rescheduleDeferredSessionEvents?.(committedJob.id, recovered, toMs);
+    await rescheduleDeferredNotices(state, committedJob, recovered, toMs);
   } else if (
     isTimeScheduledJob(previousJob) &&
     isTimeScheduledJob(committedJob) &&
@@ -192,7 +192,7 @@ export async function persistUpdatedJob(params: {
         params.jobMutationSnapshot.scheduler?.config.userTimezone,
       )?.notBeforeRunAtMs ?? previousJob.state.nextRunAtMs;
     if (fromMs !== undefined && fromMs !== toMs) {
-      await state.deps.rescheduleDeferredSessionEvents?.(committedJob.id, fromMs, toMs);
+      await rescheduleDeferredNotices(state, committedJob, fromMs, toMs, previousJob);
     }
   }
   return committedJob;

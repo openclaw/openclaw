@@ -35,7 +35,7 @@ import { resolveCronJobEffectiveAgentId } from "../cron/agent-id.js";
 import type { ScheduledRequesterRef } from "../cron/execution-context.js";
 import { STARTUP_INTERRUPTED_ERROR } from "../cron/execution-error-constants.js";
 import { isJobEnabled, isRecurringTimeSchedule } from "../cron/service/jobs-scheduling.js";
-import type { CronServiceDeps } from "../cron/service/state.js";
+import type { CronServiceDeps, DeferredNoticePickup } from "../cron/service/state.js";
 import { preparesCronSessionEvents } from "../cron/service/timer-session-route.js";
 import { resolveCronSessionTargetSessionKey } from "../cron/session-target.js";
 import { resolveDefaultCronStorePath } from "../cron/store/paths.js";
@@ -1018,20 +1018,29 @@ export function createGatewayCronTargetResolver(
     rescheduleDeferredSessionEvents(
       jobId: string,
       from: number | ReadonlySet<string>,
-      toMs: number,
+      to: DeferredNoticePickup,
       overflowForJobCreatedAtMs?: number,
     ) {
       const key = jobKey(jobId);
       return turns.enqueue(key, async () => {
         const store = inbox(key);
         const cancelled = typeof from === "number" ? cancelDispatches(key) : undefined;
+        const { toMs, previousJob, hookTo } =
+          typeof to === "number" ? { toMs: to, previousJob: undefined, hookTo: to } : to;
         for (const { key: id, value } of await store.entries()) {
-          const matches = typeof from === "number" ? value.notBeforeRunAtMs === from : from.has(id);
+          const hook = value.revision !== undefined && value.custody?.kind === "scheduled";
+          const matches =
+            typeof from !== "number"
+              ? from.has(id)
+              : hook && previousJob?.activeHours
+                ? waitingForRun(previousJob, key, id, value) &&
+                  value.notBeforeRunAtMs > (previousJob.state.runningAtMs ?? -1)
+                : value.notBeforeRunAtMs === from;
           if (matches || cancelled?.has(id)) {
             const { overflowForJobCreatedAtMs: _previous, ...notice } = value;
             await store.register(id, {
               ...notice,
-              notBeforeRunAtMs: toMs,
+              notBeforeRunAtMs: hook ? hookTo : toMs,
               ...(overflowForJobCreatedAtMs !== undefined && { overflowForJobCreatedAtMs }),
             });
             withdrawAutomationSystemEvents("durableKey", id);
