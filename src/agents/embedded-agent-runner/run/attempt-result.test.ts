@@ -14,7 +14,9 @@ import { makeAssistantMessageFixture } from "../../test-helpers/assistant-messag
 import { makeProviderModelFixture } from "../../test-helpers/provider-model-fixture.js";
 import { textToolResult } from "../../test-helpers/sparse-transcript.test-support.js";
 import { getCoreTtsAttemptResultMediaUrls } from "../../tools/tts-tool-result-provenance.js";
+import { buildRunEntryTerminal, resolveRunEntryTerminalOutcome } from "../run-entry-terminal.js";
 import { recordEmbeddedToolReceipt } from "../tool-send-receipts.js";
+import type { EmbeddedAgentRunResult } from "../types.js";
 import { completeEmbeddedAttemptResult } from "./attempt-result.js";
 import { createSubscriptionMock } from "./attempt-spawn-workspace.subscription-mock.test-support.js";
 import { createSettledStreamResult } from "./attempt-stream.test-helpers.js";
@@ -157,6 +159,103 @@ function settledToolMessages(): EmbeddedRunAttemptResult["messagesSnapshot"] {
 }
 
 describe("attempt result projection", () => {
+  it.each(["missing", "delivered"] as const)(
+    "corrects a JSON text tool call once even when its text is %s",
+    async (replyDeliveryState) => {
+      const text = '[{"name": "memory_get", "arguments": {"path": "USER.md"}}]';
+      const assistant = textAssistant(text);
+      const attempt = completeResult({
+        currentAttemptCompletedAssistant: assistant,
+        allowedToolNames: ["memory_get"],
+        assistantTexts: [text],
+      });
+      expect(attempt).toMatchObject({
+        textToolCallAttempt: true,
+        textToolCallName: "memory_get",
+        toolMetas: [],
+      });
+      const input = makeTerminalInput({
+        attempt,
+        payloadsWithToolMedia: [{ text }],
+        replyDeliveryState,
+        runParams: {
+          messageChannel: "webchat",
+          terminalReplyExpectation: "required",
+        },
+        activeErrorContext: { provider: "ollama", model: "qwen2.5:3b" },
+        modelApi: "ollama",
+      });
+
+      await expect(resolveEmbeddedRunTerminal(input)).resolves.toEqual({ action: "retry" });
+      expect(input.retryState.textToolCallAttempts).toBe(1);
+      expect(input.sessionPromptState.activateInternalPrompt).toHaveBeenCalledWith(
+        expect.stringContaining("call the tool natively"),
+      );
+
+      const end = await resolveEmbeddedRunTerminal(input);
+      expectComplete(end);
+      expect(input.sessionPromptState.activateInternalPrompt).toHaveBeenCalledTimes(1);
+      expect(end.result.meta.error?.kind).toBe("incomplete_turn");
+      expect(end.result.payloads).toEqual([
+        {
+          isError: true,
+          text: "⚠️ The model wrote a tool call as text instead of calling the tool. No tool ran for that call. Please try again or use a model with native tool calling.",
+        },
+      ]);
+      const terminal = buildRunEntryTerminal({
+        result: end.result,
+        outcome: resolveRunEntryTerminalOutcome({ result: end.result, fallbackExhausted: false }),
+        behavior: { kind: "followup-delivery" },
+        runId: input.runParams.runId,
+        sessionId: input.runParams.sessionId,
+        requested: { provider: "ollama", model: "qwen2.5:3b" },
+      });
+      expect(terminal.metadata).toMatchObject({
+        errorNotice: end.result.payloads?.[0]?.text,
+        summaryAsTitle: true,
+      });
+      expect(assistant.content).toEqual([{ type: "text", text }]);
+    },
+  );
+
+  it("keeps unmarked error diagnostics out of the public host notice", () => {
+    const result: EmbeddedAgentRunResult = {
+      payloads: [{ text: "private diagnostic", isError: true }],
+      meta: { durationMs: 0, error: { kind: "incomplete_turn", message: "private diagnostic" } },
+    };
+    const terminal = buildRunEntryTerminal({
+      result,
+      outcome: resolveRunEntryTerminalOutcome({ result, fallbackExhausted: false }),
+      behavior: { kind: "followup-delivery" },
+      runId: "run-1",
+      sessionId: "session-1",
+      requested: { provider: "ollama", model: "qwen2.5:3b" },
+    });
+    expect(terminal.metadata).not.toHaveProperty("errorNotice");
+    expect(terminal.metadata).not.toHaveProperty("summaryAsTitle");
+  });
+
+  it("keeps a delivered real answer without starting text-call recovery", async () => {
+    const text = "Your name is Alex.";
+    const attempt = completeResult({
+      currentAttemptCompletedAssistant: textAssistant(text),
+      allowedToolNames: ["memory_get"],
+      assistantTexts: [text],
+    });
+    const input = makeTerminalInput({
+      attempt,
+      payloadsWithToolMedia: [{ text }],
+      replyDeliveryState: "delivered",
+      runParams: { terminalReplyExpectation: "required" },
+    });
+
+    const result = await resolveEmbeddedRunTerminal(input);
+    expectComplete(result);
+    expect(result.result.meta.error).toBeUndefined();
+    expect(result.result.payloads).toEqual([{ text }]);
+    expect(input.sessionPromptState.activateInternalPrompt).not.toHaveBeenCalled();
+  });
+
   it("reports the effective Access setting even when it came from model configuration", () => {
     const fixture = createResultFixture();
     fixture.input.prepared.sessionRuntime.transport.effectiveExtraParams = {
