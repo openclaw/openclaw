@@ -257,18 +257,51 @@ describe("agents bind/unbind commands", () => {
   );
 
   it.each([{ bind: ["telegram:default", "telegram"] }, { bind: ["telegram", "telegram:default"] }])(
-    "keeps both requested scopes when binding $bind over a bare route",
+    "keeps an explicit default when undoing $bind over a bare route",
     async ({ bind }) => {
-      const bare = route("telegram", undefined, "ops");
-      const config = { agents: explicitAgents, channels: workChannel, bindings: [bare] };
-      setConfig(config);
-      await update("bind", { agent: "ops", bind });
-      expect(writeConfigFileMock).toHaveBeenCalledExactlyOnceWith({
-        ...config,
-        bindings: [bare, route("telegram", "work", "ops")],
+      const config = { agents: explicitAgents, channels: workChannel };
+      const explicit = route("telegram", "default", "ops");
+      setConfig({ ...config, bindings: [route("telegram", undefined, "ops")] });
+      await update("bind", { agent: "ops", bind, json: true });
+      const bound = writeConfigFileMock.mock.lastCall?.[0];
+      assert.isDefined(bound);
+      expect(bound.bindings).toEqual([explicit, route("telegram", "work", "ops")]);
+      expect(json.mock.lastCall?.[0]).toMatchObject({
+        updated: ["telegram accountId=default"],
+        added: ["telegram accountId=work"],
       });
+      setConfig(bound);
+      await update("unbind", { agent: "ops", bind: ["telegram"] });
+      expect(writeConfigFileMock).toHaveBeenLastCalledWith({ ...config, bindings: [explicit] });
     },
   );
+
+  it("undoes a default-only bind without deleting a legacy wildcard", async () => {
+    const config = {
+      agents: explicitAgents,
+      channels: { telegram: { accounts: { default: {} } } },
+      bindings: [route("telegram", "old"), route("telegram", "*", "ops")],
+    };
+    setConfig(config);
+    await update("bind", { agent: "ops", bind: ["telegram"] });
+    const bound = writeConfigFileMock.mock.lastCall?.[0];
+    assert.isDefined(bound);
+    expect(bound.bindings).toEqual([...config.bindings, route("telegram", undefined, "ops")]);
+    setConfig(bound);
+    await update("unbind", { agent: "ops", bind: ["telegram"] });
+    expect(writeConfigFileMock).toHaveBeenLastCalledWith(config);
+  });
+
+  it("prefers a stored explicit default to a legacy wildcard on a default-only channel", async () => {
+    const keep = [route("telegram", "old"), route("telegram", "*", "ops")];
+    const config = {
+      agents: explicitAgents,
+      channels: { telegram: { accounts: { default: {} } } },
+    };
+    setConfig({ ...config, bindings: [...keep, route("telegram", "default", "ops")] });
+    await update("unbind", { agent: "ops", bind: ["telegram"] });
+    expect(writeConfigFileMock).toHaveBeenCalledExactlyOnceWith({ ...config, bindings: keep });
+  });
 
   it("matches channel case-insensitively for bind conflicts and unbind removal (gh-184636)", async () => {
     const config = {

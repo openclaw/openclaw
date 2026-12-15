@@ -65,24 +65,25 @@ export function applyAgentBindings(cfg: OpenClawConfig, bindings: AgentRouteBind
     const agentId = normalizeAgentId(binding.agentId);
     const key = bindingMatchKey(binding.match);
     const existingAgentId = existingMatchMap.get(key);
-    if (existingAgentId) {
-      if (existingAgentId === agentId) {
-        skipped.push(binding);
-      } else {
-        conflicts.push({ binding, existingAgentId });
-      }
+    if (existingAgentId && existingAgentId !== agentId) {
+      conflicts.push({ binding, existingAgentId });
       continue;
     }
 
-    const upgradeIndex = normalizeOptionalString(binding.match.accountId)
-      ? existingRoutes.findIndex(
-          (candidate) =>
-            !normalizeOptionalString(candidate.match.accountId) &&
-            normalizeAgentId(candidate.agentId) === agentId &&
-            bindingMatchIdentityKey(candidate.match) === bindingMatchIdentityKey(binding.match) &&
-            !requestedTargets.has(bindingTargetKey(candidate)),
-        )
-      : -1;
+    // An explicit :default has the same routing key as a bare rule, but must survive a later
+    // shorthand unbind of the named account. Record that intent on the existing rule.
+    const accountId = normalizeOptionalString(binding.match.accountId);
+    const explicitDefault = normalizeOptionalAccountId(accountId) === DEFAULT_ACCOUNT_ID;
+    const upgradeIndex =
+      accountId && (!existingAgentId || explicitDefault)
+        ? existingRoutes.findIndex(
+            (candidate) =>
+              !normalizeOptionalString(candidate.match.accountId) &&
+              normalizeAgentId(candidate.agentId) === agentId &&
+              bindingMatchIdentityKey(candidate.match) === bindingMatchIdentityKey(binding.match) &&
+              (explicitDefault || !requestedTargets.has(bindingTargetKey(candidate))),
+          )
+        : -1;
     if (upgradeIndex >= 0) {
       const current = existingRoutes[upgradeIndex];
       if (!current) {
@@ -94,7 +95,7 @@ export function applyAgentBindings(cfg: OpenClawConfig, bindings: AgentRouteBind
         agentId,
         match: {
           ...current.match,
-          accountId: binding.match.accountId?.trim(),
+          accountId,
         },
       };
       existingRoutes[upgradeIndex] = upgradedBinding;
@@ -104,6 +105,10 @@ export function applyAgentBindings(cfg: OpenClawConfig, bindings: AgentRouteBind
       continue;
     }
 
+    if (existingAgentId) {
+      skipped.push(binding);
+      continue;
+    }
     existingMatchMap.set(key, agentId);
     added.push({ ...binding, agentId });
   }
@@ -188,7 +193,7 @@ function buildChannelBinding(params: {
   config: OpenClawConfig;
   agentId: string;
   explicitAccountId?: string;
-  unbindTargets?: ReadonlySet<string>;
+  unbindTargets?: ReadonlyMap<string, AgentRouteBinding>;
 }): AgentRouteBinding {
   const match: AgentRouteBinding["match"] = { channel: params.channel };
   let accountId = params.explicitAccountId?.trim();
@@ -206,8 +211,8 @@ function buildChannelBinding(params: {
     } else if (plugin) {
       const accountConfig = { ...params.config, bindings: undefined };
       const accountIds = plugin.config.listAccountIds(accountConfig);
-      const ownsRoute = (id?: string) =>
-        params.unbindTargets?.has(
+      const ownedRoute = (id?: string) =>
+        params.unbindTargets?.get(
           bindingTargetKey({ agentId: params.agentId, match: { ...match, accountId: id } }),
         );
       const soleAccount = accountIds[0];
@@ -216,13 +221,16 @@ function buildChannelBinding(params: {
       } else if (plugin.meta.forceAccountBinding) {
         accountId = resolveChannelDefaultAccountId({ plugin, cfg: accountConfig, accountIds });
       } else if (
-        ownsRoute("*") &&
-        !(soleAccount && soleAccount !== DEFAULT_ACCOUNT_ID && ownsRoute(soleAccount)) &&
+        ownedRoute("*") &&
+        !ownedRoute(soleAccount) &&
         plugin.config.listAccountIds(params.config).length > 1
       ) {
         accountId = "*";
-      } else if (soleAccount !== DEFAULT_ACCOUNT_ID && !ownsRoute()) {
-        accountId = soleAccount;
+      } else if (soleAccount !== DEFAULT_ACCOUNT_ID) {
+        const defaultRoute = ownedRoute();
+        if (!defaultRoute || normalizeOptionalString(defaultRoute.match.accountId)) {
+          accountId = soleAccount;
+        }
       }
     }
   }
@@ -260,13 +268,7 @@ export function parseBindingSpecs(params: {
   const specs = params.specs ?? [];
   const unbindTargets =
     params.operation === "unbind"
-      ? new Set(
-          listRouteBindings(params.config)
-            .filter(
-              ({ match }) => normalizeOptionalAccountId(match.accountId) !== DEFAULT_ACCOUNT_ID,
-            )
-            .map(bindingTargetKey),
-        )
+      ? new Map(listRouteBindings(params.config).map((route) => [bindingTargetKey(route), route]))
       : undefined;
   const agentId = normalizeAgentId(params.agentId);
   let manifestChannelIds: Set<string> | undefined;
