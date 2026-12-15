@@ -7,6 +7,7 @@ import {
 import { resolveContextEngineOwnerPluginId } from "../../../context-engine/registry.js";
 import { resolveDiagnosticModelContentCapturePolicy } from "../../../infra/diagnostic-llm-content.js";
 import { registerTurnObject } from "../../../infra/turn-object-census.js";
+import { PluginInventoryRetiredError } from "../../../plugins/plugin-instance-error.js";
 import { markReplyRunStep } from "../../../sessions/session-controller.watchdog-step.js";
 import { runWithAsyncWorkResources } from "../../../shared/async-work-resources.js";
 import { getAsyncWorkSignal } from "../../../shared/async-work-scope.js";
@@ -646,7 +647,11 @@ async function runEmbeddedAttemptOwned(
     if (terminalOutcome.status === "timeout") {
       throw new AgentRunTerminalOutcomeError(error, terminalOutcome);
     }
-    if (!executionPhaseStarted && isPreparedModelRuntimePublicationSupersededError(error)) {
+    if (
+      !executionPhaseStarted &&
+      (isPreparedModelRuntimePublicationSupersededError(error) ||
+        error instanceof PluginInventoryRetiredError)
+    ) {
       throw new PreparedModelRuntimeSupersededBeforeRequestError(error);
     }
     throw error;
