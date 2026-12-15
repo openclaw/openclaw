@@ -493,7 +493,7 @@ async function invokeGatewayToolWithSignal(
       resolveGatewayScopedTools({
         cfg: params.cfg,
         sessionKey,
-        admittedReadAllowed: params.senderIsOwner === true,
+        admittedReadAllowed: false,
         sessionId: sessionEntry?.sessionId,
         sessionPermissionPolicy,
         preparedSessionWorkspaceDir: sessionWorkspace,

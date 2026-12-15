@@ -102,7 +102,7 @@ const postToolsInvoke = async (body: Record<string, unknown>, scopes = "operator
   });
 
 it.each([false, true])(
-  "derives tools.invoke media host read authority from sender ownership: %s",
+  "keeps direct tools.invoke media host read authority closed: owner=%s",
   async (senderIsOwner) => {
     await withToolsInvokeTestState({ label: "media-host-read-authority" }, async () => {
       runtime.cfg = {
@@ -118,7 +118,7 @@ it.each([false, true])(
         toolCallIdPrefix: "rpc",
       });
       expect(vi.mocked(runtime.createTools).mock.calls[0]?.[0]).toEqual(
-        expect.objectContaining({ mediaHostReadAllowed: senderIsOwner }),
+        expect.objectContaining({ mediaHostReadAllowed: false }),
       );
     });
   },

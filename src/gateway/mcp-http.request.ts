@@ -287,7 +287,7 @@ export function resolveMcpRequestContext(
   }
   return {
     sessionKey: resolveScopedSessionKey(cfg, getHeader(req, "x-session-key")),
-    admittedReadAllowed: auth.senderIsOwner,
+    admittedReadAllowed: false,
     sessionId: normalizeOptionalString(getHeader(req, "x-openclaw-session-id")),
     messageProvider:
       normalizeMessageChannel(getHeader(req, "x-openclaw-message-channel")) ?? undefined,

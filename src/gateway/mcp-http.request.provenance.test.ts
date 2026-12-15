@@ -20,7 +20,7 @@ describe("MCP current-conversation provenance", () => {
       currentChannelId: "room:caller-selected",
       currentThreadTs: "caller-thread",
       currentConversationOrigin: "caller-token",
-      admittedReadAllowed: true,
+      admittedReadAllowed: false,
     });
   });
 

@@ -416,9 +416,7 @@ export function activateMcpLoopbackClientGrantCapture(params: {
         context: {
           ...activeGrant.context,
           nativeCronCreatorToolAllowlist: toolNames === null ? null : [...toolNames],
-          ...(options?.admittedReadAllowed === undefined
-            ? {}
-            : { admittedReadAllowed: options.admittedReadAllowed }),
+          admittedReadAllowed: options?.admittedReadAllowed === true,
         },
       };
       replaceMcpLoopbackClientGrant(activeGrant);
