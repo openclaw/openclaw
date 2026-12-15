@@ -416,7 +416,7 @@ it.each([
       const notices = await prepareAutomationSystemEvents(SESSION, job, job.state.runningAtMs);
       if (handoff === "batch refused") {
         const db = openOpenClawStateDatabase().db;
-        db.exec(`CREATE TRIGGER refuse_second_notice BEFORE UPDATE ON plugin_state_entries
+        db.exec(`CREATE TRIGGER refuse_second_notice BEFORE DELETE ON plugin_state_entries
           WHEN OLD.plugin_id = 'core:cron-deferred-notices' AND json_extract(OLD.value_json, '$.text') = 'Report ready'
           BEGIN SELECT RAISE(ABORT, 'second notice refused'); END`);
         try {

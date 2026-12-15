@@ -442,7 +442,7 @@ it.for(noticeExposureCases)(
             return runCli(params);
           });
         }
-        using exposure = vi.spyOn(pluginState, "patchCorePluginStateEntries");
+        using exposure = vi.spyOn(pluginState, "deletePluginStateKeys");
         using drain = vi.spyOn(hostHookState, "drainPluginNextTurnInjectionContext");
         if (phase === "embedded queued context failure") {
           drain.mockRejectedValueOnce(new Error("Interrupted embedded preparation"));
@@ -740,10 +740,13 @@ it.for(noticeExposureCases)(
           if (phase === "embedded refresh hook read") {
             expect(drain).not.toHaveBeenCalled();
           }
-          expect(outcome.executionStarted).toBe(read);
+          expect.soft(outcome.executionStarted).toBe(read);
         } else {
           if (read) {
             expect(JSON.stringify(block.mock.calls)).toContain(text);
+            await adapter.restoreDeferredSessionEvents(edited);
+            const waiting = peekSystemEventEntries(scope.sessionKey);
+            expect(waiting.map((event) => event.text)).not.toContain(text);
           } else {
             expect(outcome.error).toContain("Interrupted snapshot");
             expect(block).not.toHaveBeenCalled();
@@ -804,7 +807,7 @@ it("keeps a one-shot eligible when its notice write hits a lock after runner adm
     });
     const adapter = createGatewayCronTargetResolver(state.env, { warn() {} });
     await adapter.deferSessionEvent("Import finished", job, undefined, () => {}, due);
-    using write = vi.spyOn(pluginState, "patchCorePluginStateEntries").mockRejectedValue(
+    using write = vi.spyOn(pluginState, "deletePluginStateKeys").mockRejectedValue(
       new PluginStateStoreError("Failed to write the inbox", {
         code: "PLUGIN_STATE_WRITE_FAILED",
         operation: "register",

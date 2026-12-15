@@ -424,15 +424,19 @@ describe("submitEmbeddedAttemptPrompt", () => {
           applyPromptBuildToolsAllow: () => [],
           setActiveSessionSystemPrompt: vi.fn(),
         });
+        const beforePrompt = vi.fn(async () => {
+          expect(getActiveEmbeddedRunPrompt(target.sessionKey)).toBeUndefined();
+        });
         await submitEmbeddedAttemptPrompt({
           ...input,
-          attempt,
+          attempt: { ...attempt, beforePrompt },
           registration: getEmbeddedRunAttachment(handle),
           activeSession,
           transcriptPrompt: currentUser.content,
           modelPrompt: currentUser.content,
           promptActiveSession: async () => undefined,
         });
+        expect(beforePrompt).toHaveBeenCalledOnce();
         expect(getActiveEmbeddedRunPrompt(target.sessionKey)).toBe(currentUser.content);
         expect(assembly.transcriptLeafId).toBe(
           excludeCurrentUser ? beforeCurrentUserLeaf : sessionManager.getLeafId(),

@@ -96,11 +96,7 @@ type AutomationNoticeOwner = {
   notBeforeRunAtMs?: number;
   durableKey?: string;
   restored?: boolean;
-  markExposure?: (
-    keys: readonly string[],
-    runAtMs: number,
-    assertCurrent: () => void,
-  ) => Promise<void>;
+  markExposure?: (keys: readonly string[], assertCurrent: () => void) => Promise<void>;
   onSettled?: (adopted: boolean) => void;
   assertCurrent: () => void;
   prepare?: () => Promise<PreparedAutomationNotice>;
@@ -637,7 +633,7 @@ export async function prepareAutomationSystemEvents(
   const pending = selected.flatMap((event) => {
     const owner = turnOwners.get(event)?.automation;
     return owner?.durableKey && owner.markExposure
-      ? [{ key: owner.durableKey, receiver: owner.receiverKey, write: owner.markExposure }]
+      ? [{ event, key: owner.durableKey, receiver: owner.receiverKey, write: owner.markExposure }]
       : [];
   });
   const first = pending[0];
@@ -662,9 +658,11 @@ export async function prepareAutomationSystemEvents(
             }
             await first.write(
               pending.map((notice) => notice.key),
-              runAtMs,
               assertOccurrenceCurrent,
             );
+            const exposed = pending.map((notice) => notice.event);
+            consumeSelectedSystemEventEntries(sessionKey, exposed);
+            selected = selected.filter((event) => !exposed.includes(event));
           }
         : undefined,
     assertCurrent,

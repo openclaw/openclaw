@@ -239,6 +239,21 @@ describe("worker turn execution", () => {
     }
   });
 
+  it("withholds the worker prompt when the scheduled notice handoff fails", async () => {
+    await seedActivePlacement();
+    const input = turn("notice-handoff");
+    const launchTurn = vi.fn();
+    const provider = credentialedProvider(unusedTunnel({ launchTurn }));
+    const refused = new Error("Notice inbox is busy");
+    const beforePrompt = vi.fn<() => Promise<void>>().mockRejectedValue(refused);
+    try {
+      await expect(execute(provider, { ...input, beforePrompt })).rejects.toBe(refused);
+      expect(launchTurn).not.toHaveBeenCalled();
+    } finally {
+      input.preparedRunAdmission.close();
+    }
+  });
+
   it.each([
     { throws: false, revokeAtCommit: false },
     { throws: true, revokeAtCommit: false },
@@ -254,7 +269,9 @@ describe("worker turn execution", () => {
           })
         : undefined;
     let sql: ReturnType<typeof observeHostDataSql> | undefined;
+    const beforePrompt = vi.fn(async () => {});
     const handler = async () => {
+      expect.soft(beforePrompt).toHaveBeenCalledOnce();
       expect((await openSessionManager()).getEntries()).toEqual([]);
       sql = observeHostDataSql();
       if (throws) {
@@ -308,6 +325,7 @@ describe("worker turn execution", () => {
         {
           ...input,
           pluginGeneration: runtime.pluginGeneration,
+          beforePrompt,
           userTurnTranscriptRecorder: recorder,
           onUserMessagePersisted,
         },

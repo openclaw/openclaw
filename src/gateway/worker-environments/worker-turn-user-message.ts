@@ -233,6 +233,10 @@ export async function gateWorkerTurnInput(
     return undefined;
   }
   assertCurrent();
+  if (turn.beforePrompt) {
+    await turn.beforePrompt();
+    assertCurrent();
+  }
   const channel = buildAgentHookContextChannelFields(turn);
   const block = await runBeforeAgentRunGate(
     runner,

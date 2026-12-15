@@ -275,15 +275,6 @@ export async function submitEmbeddedAttemptPrompt(input: {
     };
   };
 
-  input.onFinalPromptText(transcriptPrompt);
-  input.trajectoryRecorder?.recordEvent("prompt.submitted", {
-    prompt: input.modelPrompt,
-    systemPrompt: input.systemPrompt,
-    messages: activeSession.messages,
-    imagesCount: input.images.length,
-  });
-  recordActiveEmbeddedRunPrompt(input.registration, transcriptPrompt);
-
   const internalPrompt =
     continueFromTranscript ||
     attempt.skipPreparedUserTurnMessage === true ||
@@ -328,6 +319,14 @@ export async function submitEmbeddedAttemptPrompt(input: {
       await attempt.beforePrompt?.();
       attempt.abortSignal?.throwIfAborted();
       input.assertHostActive?.();
+      input.onFinalPromptText(transcriptPrompt);
+      input.trajectoryRecorder?.recordEvent("prompt.submitted", {
+        prompt: input.modelPrompt,
+        systemPrompt: input.systemPrompt,
+        messages: activeSession.messages,
+        imagesCount: input.images.length,
+      });
+      recordActiveEmbeddedRunPrompt(input.registration, transcriptPrompt);
       await input.promptActiveSession(submittedPrompt, promptOptions);
     } finally {
       for (const cleanup of cleanupPromptContext) {

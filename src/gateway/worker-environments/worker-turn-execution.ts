@@ -729,6 +729,10 @@ export async function executeWorkerTurn(
       if (!isAuthorized()) {
         throw new Error("Worker turn ended while preparing its launch. Start a new turn.");
       }
+      if (turn.beforePrompt) {
+        await turn.beforePrompt();
+        assertActive();
+      }
       if (!workerAdmission) {
         recorder?.markSentToProvider?.();
       }
