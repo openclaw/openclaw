@@ -6,6 +6,7 @@ import {
   noteActiveCronJobScheduleMutation,
   noteActiveCronJobTriggerMutation,
   requestActiveCronJobCancellation,
+  type WatcherMatch,
 } from "../active-jobs.js";
 import { resolveCronJobEffectiveAgentId } from "../agent-id.js";
 import { resolveCronJobConfigRevision } from "../config-revision.js";
@@ -78,13 +79,10 @@ function isIndependentOperator(source: WatcherSource) {
   return (
     source.kind === "gateway" &&
     snapshot.sourceIngress !== "principal" &&
-    !snapshot.grant &&
     !snapshot.openclawIdPrincipal &&
     !snapshot.participationCeiling
   );
 }
-
-type WatcherMatch = "same" | "retry-only" | "replacement";
 
 function resolveWatcherSourceMatch(
   previous: CronStoredJob,
@@ -106,7 +104,9 @@ function resolveWatcherSourceMatch(
   }
   const intervalEdit = cadenceEdit && previous.schedule.kind === "every";
   if (!before) {
-    const canAttach = intervalEdit || (after.directGatewayCapture && (cadenceEdit || metadataOnly));
+    const canAttach = after.source.snapshot.grant
+      ? intervalEdit && after.directGatewayCapture
+      : intervalEdit || (after.directGatewayCapture && (cadenceEdit || metadataOnly));
     return canAttach && isIndependentOperator(after.source) ? "same" : "replacement";
   }
   if (before.source.kind !== "gateway" || before.source.agentId !== after.source.agentId) {
@@ -130,6 +130,8 @@ function resolveWatcherSourceMatch(
     return "replacement";
   }
   return after.directGatewayCapture &&
+    !before.source.snapshot.grant &&
+    !after.source.snapshot.grant &&
     isIndependentOperator(before.source) &&
     isIndependentOperator(after.source) &&
     before.source.snapshot.profileId === after.source.snapshot.profileId &&
@@ -305,7 +307,7 @@ export async function persistUpdatedJob(params: {
         const committedJob = findJobOrThrow(state, nextJob.id);
         const deliveryChanged = !isDeepStrictEqual(previousJob.delivery, committedJob.delivery);
         const match = runningOnce ? resolveTaskMatch(committedJob, deliveryChanged) : "replacement";
-        if (scheduleChanged || match === "replacement") {
+        if (scheduleChanged || ownerChanged || replacesPendingCheck || triggerStateChanged) {
           noteActiveCronJobScheduleMutation(
             nextJob.id,
             match === "same" && !deliveryChanged
@@ -313,7 +315,7 @@ export async function persistUpdatedJob(params: {
               : undefined,
           );
         } else if (
-          match === "retry-only" ||
+          match !== "same" ||
           deliveryChanged ||
           (previousJob.schedule.kind === "cron" &&
             watcherGrantChanged(previousJob, committedJob)) ||

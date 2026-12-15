@@ -191,25 +191,18 @@ export function finalizeCronRunsInWorker(
                 )
               : undefined;
             const checkAt = job.state.nextRunAtMs;
-            const matchedSlot =
+            const expiredSlot =
               completed.activeJobMarker?.scheduleMutated === true &&
               completed.job.trigger?.once === true &&
               checkAt !== undefined &&
+              checkAt <= policy.nowMs &&
               checkAt === completed.job.state.nextRunAtMs &&
               cronSchedulingInputsEqual(completed.job, job);
-            const expiredSlot = matchedSlot && checkAt <= policy.nowMs;
-            const checkedCurrentTrigger =
-              quietTrigger &&
-              matchedSlot &&
-              checkAt <= completed.startedAt &&
-              !triggerStateRetired &&
-              !completed.activeJobMarker?.triggerMutated;
             const shouldDelete = applyOutcomeToAuthoritativeJob(
               state,
               job,
               {
                 ...completed,
-                activeJobMarker: checkedCurrentTrigger ? undefined : completed.activeJobMarker,
                 interruptedByRestart: retryAfterRestart,
               },
               {

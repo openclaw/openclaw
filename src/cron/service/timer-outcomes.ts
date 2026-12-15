@@ -83,7 +83,8 @@ function assignNextRunAtMs(
 export function applyJobResult(
   state: CronJobPolicyContext,
   job: CronStoredJob,
-  result: CronJobRunResult & Pick<CronRunFinalizationOutcome, "errorReason" | "hasNoticeOverflow">,
+  result: CronJobRunResult &
+    Pick<CronRunFinalizationOutcome, "errorReason" | "hasNoticeOverflow" | "onceDisarmBlocked">,
   opts: {
     primaryDelivery?: CronFailureNotificationDelivery;
     scheduleMode?: "advance" | "preserve";
@@ -553,6 +554,7 @@ export function applyJobResult(
     } else if (
       isJobEnabled(job) &&
       result.status === "ok" &&
+      !result.onceDisarmBlocked &&
       job.pacing !== undefined &&
       result.nextCheck !== undefined
     ) {

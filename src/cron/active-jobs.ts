@@ -82,6 +82,8 @@ export function bindCronSelfRemovalCommitGuard(
   return selfRemovalGuard;
 }
 
+export type WatcherMatch = "same" | "retry-only" | "replacement";
+
 export type CronActiveJobMarker = {
   jobId: string;
   agentId?: string;
@@ -95,7 +97,7 @@ export type CronActiveJobMarker = {
   scheduleMutated?: true;
   deferredNoticeIds?: Set<string>;
   onceIntervalChangeId?: string;
-  onceNonTimingEdit?: "same" | "retry-only";
+  onceNonTimingEdit?: WatcherMatch;
   triggerMutated?: true;
   messageSourceAuthorityRevoked?: true;
   jobRemoved?: true;
@@ -237,10 +239,14 @@ export function noteActiveCronJobScheduleMutation(
   }
 }
 
-export function noteActiveCronJobNonTimingEdit(jobId: string, match: "same" | "retry-only"): void {
+export function noteActiveCronJobNonTimingEdit(jobId: string, match: WatcherMatch): void {
   const marker = getCurrentCronActiveJobMarker(jobId);
   if (marker) {
-    if (marker.onceNonTimingEdit !== "retry-only") {
+    if (
+      match === "replacement" ||
+      !marker.onceNonTimingEdit ||
+      marker.onceNonTimingEdit === "same"
+    ) {
       marker.onceNonTimingEdit = match;
     }
     marker.onceIntervalChangeId = undefined;

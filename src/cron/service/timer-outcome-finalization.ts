@@ -87,7 +87,9 @@ export async function finalizeCompletedCronRunOutcomes(
             }) => ({
               ...completed,
               onceIntervalChangeId: activeJobMarker?.onceIntervalChangeId,
-              onceDisarmBlocked: activeJobMarker?.onceNonTimingEdit === "retry-only",
+              onceDisarmBlocked:
+                activeJobMarker?.onceNonTimingEdit === "retry-only" ||
+                activeJobMarker?.onceNonTimingEdit === "replacement",
               executionPending: executionSettlement !== undefined,
               errorReason: resolveCronRunErrorReason(
                 cronRunResultEvent(completed.job, completed).error,
@@ -96,7 +98,10 @@ export async function finalizeCompletedCronRunOutcomes(
               ),
               activeJobMarker: activeJobMarker && {
                 jobRemoved: activeJobMarker.jobRemoved,
-                scheduleMutated: activeJobMarker.scheduleMutated,
+                scheduleMutated:
+                  activeJobMarker.onceNonTimingEdit === "replacement" && completed.status !== "ok"
+                    ? (true as const)
+                    : activeJobMarker.scheduleMutated,
                 triggerMutated: activeJobMarker.triggerMutated,
               },
               request: request && {
@@ -179,7 +184,8 @@ export async function finalizeCompletedCronRunOutcomes(
           toMs !== undefined &&
           noticeIds &&
           !outcome.request?.preserveCadence &&
-          !outcome.activeJobMarker?.scheduleMutated
+          !outcome.activeJobMarker?.scheduleMutated &&
+          outcome.activeJobMarker?.onceNonTimingEdit !== "replacement"
         ) {
           try {
             await state.deps.rescheduleDeferredSessionEvents?.(plan.job.id, noticeIds, toMs);

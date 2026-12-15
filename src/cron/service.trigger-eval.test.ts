@@ -677,6 +677,7 @@ describe("cron trigger evaluation", () => {
     }),
   };
   const intervalCases = [
+    { label: "first direct grant", direct: undefined, armed: false },
     { label: "new device", direct: true, armed: false },
     { label: "reduced scopes", direct: true, armed: true },
     { label: "new generation", direct: true, armed: true },
@@ -688,7 +689,7 @@ describe("cron trigger evaluation", () => {
     const operatorSource = direct ? directSource : grantedSource;
     const pending = await pendingWatcher(
       { schedule: { kind: "every", everyMs: 30_000 } },
-      { operatorSource, directGatewayCapture: direct },
+      label === "first direct grant" ? undefined : { operatorSource, directGatewayCapture: direct },
     );
     const snapshot = direct
       ? operatorRecoverySnapshotFixture("owner", label === "new generation" ? "new" : "current", {
@@ -954,10 +955,11 @@ describe("cron trigger evaluation", () => {
     },
   );
 
+  const modelEdit = { payload: { kind: "agentTurn", model: "second/test" } } as const;
   it("advances a quiet check when only the payload is replaced", async () => {
     const h = await createHarness({
       evaluateCronTrigger: async ({ job }) => {
-        await h.cron.update(job.id, messageEdit);
+        await h.cron.update(job.id, modelEdit);
         return evaluated(false);
       },
     });
@@ -966,37 +968,46 @@ describe("cron trigger evaluation", () => {
     await onTimer(h.state);
     await onTimer(h.state);
     expect(h.cron.getJob(job.id)).toMatchObject({
-      ...messageEdit,
+      ...modelEdit,
       enabled: true,
       state: { triggerEvalCount: 1, nextRunAtMs: Date.now() + 30_000 },
     });
     expect(h.runIsolatedAgentJob).not.toHaveBeenCalled();
   });
 
-  it("advances the completed interval after an automatic task replacement", async () => {
-    const h = await createHarness({
-      evaluateCronTrigger: async () => evaluated(true),
-      runIsolatedAgentJob: async ({ job }) => {
-        await h.cron.update(job.id, messageEdit);
-        return { status: "ok" };
-      },
-    });
-    const job = await h.cron.add(
-      watcher({
-        trigger: { script: "fire", once: true },
-        schedule: { kind: "every", everyMs: 60_000 },
-        delivery: { mode: "none" },
-      }),
-    );
-    await onTimer(h.state);
-    expect(h.cron.getJob(job.id)).toMatchObject({
-      ...messageEdit,
-      enabled: true,
-      state: { lastRunStatus: "ok", nextRunAtMs: Date.now() + 60_000 },
-    });
-    await onTimer(h.state);
-    expect(h.events.filter((event) => event.action === "finished")).toHaveLength(1);
-  });
+  it.each([
+    { schedule: { kind: "every", everyMs: 60_000 }, edit: messageEdit, delay: 60_000 },
+    { schedule: originalCron, edit: modelEdit, delay: 30_000 },
+  ] as const)(
+    "advances the completed $schedule.kind check after an automatic task replacement",
+    async ({ schedule, edit, delay }) => {
+      const h = await createHarness({
+        evaluateCronTrigger: async () => evaluated(true),
+        runIsolatedAgentJob: async ({ job }) => {
+          await h.cron.update(job.id, edit);
+          return { status: "ok", nextCheck: { delayMs: 3_600_000 } };
+        },
+      });
+      const job = await h.cron.add(
+        watcher({
+          trigger: { script: "fire", once: true },
+          schedule,
+          pacing: { max: "2h" },
+          delivery: { mode: "none" },
+        }),
+      );
+      vi.setSystemTime(job.state.nextRunAtMs!);
+      await onTimer(h.state);
+      expect(h.cron.getJob(job.id)).toMatchObject({
+        ...edit,
+        enabled: true,
+        state: { lastRunStatus: "ok", nextRunAtMs: Date.now() + delay },
+      });
+      vi.setSystemTime(Date.now() + 1_000);
+      await onTimer(h.state);
+      expect(h.events.filter((event) => event.action === "finished")).toHaveLength(1);
+    },
+  );
 
   it("keeps the provider reset when another operator changes the description", async () => {
     const reset = Date.now() + 3_600_000;
@@ -1125,7 +1136,7 @@ describe("cron trigger evaluation", () => {
           return { status: "ok", delivered: true };
         }
         const saved = await h.cron.update(job.id, {
-          payload: promptOnly ? messageEdit.payload : { kind: "agentTurn", model: "second/test" },
+          payload: promptOnly ? messageEdit.payload : modelEdit.payload,
           ...(edit === "repeat" ? { trigger: { script: "fire", once: false } } : {}),
         });
         nextCheck = saved.state.nextRunAtMs;
