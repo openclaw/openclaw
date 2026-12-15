@@ -4,7 +4,7 @@ import { expect, it } from "vitest";
 import { createControlUiE2eArtifactDir } from "../test-helpers/control-ui-e2e-artifacts.ts";
 import { takeControlUiScreenshotFrame } from "../test-helpers/control-ui-e2e-screenshot.ts";
 import { controlUiSessionUrl, installMockGateway } from "../test-helpers/control-ui-e2e.ts";
-import { newChatPage } from "./chat-flow.test-support.ts";
+import { chatThreadDistanceFromBottom, newChatPage } from "./chat-flow.test-support.ts";
 import { expectHistoryBoundaryState } from "./chat-history-boundary.test-support.ts";
 import { twoFrames } from "./chat-presentation.test-support.ts";
 import { expectTranscriptLayoutCommitted } from "./claude-sessions.test-support.ts";
@@ -173,12 +173,13 @@ suite.define(() => {
     );
   });
 
-  it.each([false, true])(
-    "keeps late device warnings clear of chat and touch retry (capped: %s)",
-    (capped) =>
+  it.each(["short", "latest", "recall"])(
+    "keeps late device warnings clear of chat and touch retry (%s)",
+    (scenario) =>
       suite.withPage(
-        { viewport: { width: 390, height: capped ? 844 : 360 }, hasTouch: true },
+        { viewport: { width: 390, height: scenario === "short" ? 360 : 844 }, hasTouch: true },
         async ({ page }) => {
+          const capped = scenario === "recall";
           const now = Date.now();
           const sessionKey = "agent:main:main";
           const warning = cloudSession(
@@ -207,6 +208,10 @@ suite.define(() => {
             sessions: [{ key: sessionKey, kind: "direct", label: "Field trip", updatedAt: now }],
             methodResponses: { "chat.message.get": { ok: false, unavailableReason: "missing" } },
             historyMessages: [
+              ...Array.from({ length: scenario === "latest" ? 40 : 0 }, (_, i) => ({
+                role: "assistant",
+                content: `Earlier field note ${i}\n\nPlease include the bus times and lunch break.`,
+              })),
               {
                 role: "user",
                 content: capped ? "Field notes" : "First stop. Second stop.",
@@ -241,9 +246,14 @@ suite.define(() => {
           await notices.getByText("Preparing this device…").waitFor();
           const checkPosition = async () => {
             expect(await viewport.boundingBox()).toEqual(bounds);
-            expect(await bubble.boundingBox()).toEqual(before);
+            if (scenario === "latest") {
+              await expect.poll(() => chatThreadDistanceFromBottom(page)).toBeLessThanOrEqual(1);
+            } else {
+              expect(await bubble.boundingBox()).toEqual(before);
+            }
             const box = await notices.boundingBox();
-            expect(box!.y).toBeGreaterThanOrEqual(before!.y + before!.height);
+            const message = await bubble.boundingBox();
+            expect(box!.y).toBeGreaterThanOrEqual(message!.y + message!.height);
             expect(box!.y + box!.height).toBeLessThanOrEqual((await input.boundingBox())!.y);
           };
           await checkPosition();
