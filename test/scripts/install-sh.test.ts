@@ -3520,7 +3520,10 @@ JS
     expect(result.stdout).not.toContain("Unexpected checkout");
     expect(result.stdout).toContain("Run openclaw update from the active installation.");
     expect(result.stderr).toContain("Run openclaw update from the active installation.");
-    expect(result.stdout.trim().split("\n").slice(-2)).toEqual(["blocked-release", "blocked-release"]);
+    expect(result.stdout.trim().split("\n").slice(-2)).toEqual([
+      "blocked-release",
+      "blocked-release",
+    ]);
   });
 
   it.each([
