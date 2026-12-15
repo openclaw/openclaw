@@ -37,6 +37,7 @@ import { RetiredCheckoutInUseError } from "./removal-errors.js";
 import { deleteRetiredCheckout, isRetiredCheckoutDeletionPending } from "./removal-git.js";
 import { captureWorktreeRunEndContext } from "./run-end-lifecycle.js";
 import { retireExpiredManagedWorktreeSnapshot } from "./snapshot-host.js";
+import { resolveManagedWorktreeRoot } from "./storage-root.js";
 import { WORKTREE_TEMPLATE_DIRECTORY } from "./template-cache.js";
 import type { ManagedWorktreeRecord, WorktreeMutationGuard } from "./types.js";
 
@@ -336,12 +337,13 @@ async function reconcileOrphans(
   for (const parent of customRetirementParents(removedRecords.values(), defaultRoot)) {
     parents.add(parent);
   }
+  const defaultPath = worktreePathKey(resolveManagedWorktreeRoot(env));
   const customRoots = new Set<string>();
   for (const root of new Set([
     configuredRoot,
     ...records.map((record) => path.dirname(path.dirname(record.path))),
   ])) {
-    if (!root) {
+    if (!root || worktreePathKey(root) === defaultPath) {
       continue;
     }
     try {

@@ -343,10 +343,14 @@ describe("ManagedWorktreeService garbage collection", () => {
     await expect(fs.readdir(fingerprint)).resolves.toEqual([path.basename(rollback)]);
   });
 
-  it.each(["ancestor", "symlink"])("resumes retired checkouts with %s root", async (layout) => {
+  const layouts = ["ancestor", "symlink"];
+  if (process.platform !== "win32") {
+    layouts.push("unavailable");
+  }
+  it.each(layouts)("resumes retired checkouts with %s root", async (layout) => {
     const ancestor = path.join(root, "custom");
     let worktreeRoot: string | undefined;
-    if (layout === "ancestor") {
+    if (layout !== "symlink") {
       worktreeRoot = path.join(ancestor, "old");
     } else {
       await fs.mkdir(stateDir);
@@ -358,7 +362,7 @@ describe("ManagedWorktreeService garbage collection", () => {
     const initial = new ManagedWorktreeService({ env, getConfig });
     const record = await initial.create({ repoRoot: repo, name: "interrupted", baseRef: "HEAD" });
     const parent = path.dirname(record.path);
-    const brokenDefault = layout === "ancestor" && process.platform !== "win32";
+    const brokenDefault = layout === "unavailable";
     if (brokenDefault) {
       await fs.symlink("worktrees", path.join(stateDir, "worktrees"));
     }
@@ -388,8 +392,8 @@ describe("ManagedWorktreeService garbage collection", () => {
       parent,
       `.openclaw-removing-${record.id}.01234567-89ab-4def-8abc-0123456789ab`,
     );
-    if (layout === "ancestor") {
-      worktreeRoot = ancestor;
+    if (layout !== "symlink") {
+      worktreeRoot = brokenDefault ? path.join(stateDir, "worktrees") : ancestor;
       await fs.mkdir(unrelated);
       await fs.writeFile(path.join(unrelated, "keep"), "private");
     } else {
@@ -403,7 +407,7 @@ describe("ManagedWorktreeService garbage collection", () => {
         expect.objectContaining({ stage: "orphans", reason: expect.stringContaining("ELOOP") }),
       );
     }
-    if (layout === "ancestor") {
+    if (layout !== "symlink") {
       expect(await fs.readFile(path.join(unrelated, "keep"), "utf8")).toBe("private");
     }
     await expect(fs.stat(retired!)).rejects.toMatchObject({ code: "ENOENT" });
