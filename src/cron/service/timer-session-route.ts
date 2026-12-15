@@ -3,13 +3,10 @@ import { isPluginCommandCronJob } from "../plugin-command-schedule.js";
 import type { CronStoredJob } from "../types.js";
 import { isTimeScheduledJob } from "./jobs-scheduling.js";
 
-export function hasUnconfirmedNoticeDelivery(job: CronStoredJob): boolean {
-  return (
-    job.state.lastError === STARTUP_INTERRUPTED_ERROR ||
-    (job.schedule.kind === "at" &&
-      job.state.lastRunStatus === "error" &&
-      job.state.unreadNoticeThroughMs === undefined)
-  );
+export function noticeExposureThroughMs(job: CronStoredJob): number | undefined {
+  return job.state.lastError === STARTUP_INTERRUPTED_ERROR
+    ? job.state.lastRunAtMs
+    : job.state.exposedNoticeThroughMs;
 }
 
 export function canReceiveDeferredSessionEvents(job: CronStoredJob): boolean {

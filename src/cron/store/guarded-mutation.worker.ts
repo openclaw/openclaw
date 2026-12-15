@@ -127,7 +127,9 @@ function applyCronReceiptMutation(
     return;
   }
   if (mutation.deferredNotices) {
-    delete changes.nextById.get(mutation.jobId)?.state.unreadNoticeThroughMs;
+    const state = changes.nextById.get(mutation.jobId)?.state;
+    delete state?.unreadNoticeThroughMs;
+    delete state?.exposedNoticeThroughMs;
   }
   if (mutation.scheduleChanged) {
     const nextJob = changes.nextById.get(mutation.jobId);

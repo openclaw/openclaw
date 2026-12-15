@@ -36,7 +36,7 @@ import { isJobEnabled, isRecurringTimeSchedule } from "../cron/service/jobs-sche
 import type { CronServiceDeps } from "../cron/service/state.js";
 import {
   canReceiveDeferredSessionEvents,
-  hasUnconfirmedNoticeDelivery,
+  noticeExposureThroughMs,
 } from "../cron/service/timer-session-route.js";
 import { resolveCronSessionTargetSessionKey } from "../cron/session-target.js";
 import {
@@ -114,9 +114,8 @@ function isParkedOverflow(job: CronStoredJob, notice: Notice) {
 function interruptedNotice(job: CronStoredJob, notice: Notice) {
   return (
     notice.custody?.kind === "scheduled" &&
-    hasUnconfirmedNoticeDelivery(job) &&
     !isParkedOverflow(job, notice) &&
-    (job.state.lastRunAtMs ?? -1) >= notice.notBeforeRunAtMs
+    (noticeExposureThroughMs(job) ?? -1) >= notice.notBeforeRunAtMs
   );
 }
 

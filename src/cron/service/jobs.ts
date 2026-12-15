@@ -233,6 +233,7 @@ export function createJob(
   delete initialState.scheduleActivatedAtMs;
   delete initialState.oneShotEnded;
   delete initialState.unreadNoticeThroughMs;
+  delete initialState.exposedNoticeThroughMs;
   delete initialState.runningScheduleChangeId;
   delete initialState.autoDisabled;
   delete initialState.admissionDeferred;
@@ -482,6 +483,7 @@ export function applyJobPatch(
     delete statePatch.scheduleActivatedAtMs;
     delete statePatch.oneShotEnded;
     delete statePatch.unreadNoticeThroughMs;
+    delete statePatch.exposedNoticeThroughMs;
     delete statePatch.runningScheduleChangeId;
     delete statePatch.autoDisabled;
     delete statePatch.admissionDeferred;

@@ -196,11 +196,7 @@ export async function executeJobCore(
         settleSavedNotices = await state.deps.restoreDeferredSessionEvents?.(job, () => {
           hasNoticeOverflow = true;
         });
-        if (marker && settleSavedNotices && job.enabled && job.schedule.kind === "at") {
-          marker.unreadNoticeThroughMs = runningAtMs;
-        }
-        const { automationEndsAfterSuccess, prepareAutomationSystemEvents } =
-          await import("../../infra/system-events.js");
+        const { prepareAutomationSystemEvents } = await import("../../infra/system-events.js");
         sessionPreparation = {
           agentId: target.agentId,
           sessionKey: target.sessionKey,
@@ -210,21 +206,12 @@ export async function executeJobCore(
             runningAtMs,
             marker?.unreadNoticeThroughMs !== undefined
               ? () => {
+                  marker.exposedNoticeThroughMs = marker.unreadNoticeThroughMs;
                   delete marker.unreadNoticeThroughMs;
                 }
               : undefined,
           ),
         };
-        const { overflowIds } = sessionPreparation.notices;
-        if (overflowIds?.size && runningAtMs !== undefined) {
-          hasNoticeOverflow = true;
-          await state.deps.rescheduleDeferredSessionEvents?.(
-            job.id,
-            overflowIds,
-            runningAtMs + 1,
-            automationEndsAfterSuccess(job) ? job.createdAtMs : undefined,
-          );
-        }
         assertCurrent();
         sessionPreparation.notices.assertCurrent();
       }
@@ -419,6 +406,20 @@ export async function executeJobCore(
       };
     }
     if (runsCronMainSessionRoute(effectiveJob, job)) {
+      const overflowIds = sessionPreparation?.notices.overflowIds;
+      const { runningAtMs } = job.state;
+      if (overflowIds?.size && runningAtMs !== undefined) {
+        const { automationEndsAfterSuccess } = await import("../../infra/system-events.js");
+        hasNoticeOverflow = true;
+        await state.deps.rescheduleDeferredSessionEvents?.(
+          job.id,
+          overflowIds,
+          runningAtMs + 1,
+          automationEndsAfterSuccess(job) ? job.createdAtMs : undefined,
+        );
+        assertCurrent();
+        sessionPreparation?.notices.assertCurrent();
+      }
       const result = await executeMainSessionCronJob(
         state,
         effectiveJob,

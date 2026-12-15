@@ -50,13 +50,14 @@ async function occurrenceNotices(
   runAtMs: number,
   starts = true,
   adapter = gateway(),
+  fire = true,
 ) {
   const texts: string[] = [];
   const state = createCronServiceState(
     cronTestDeps({
       storePath: "unused",
       ...adapter,
-      evaluateCronTrigger: async () => ({ kind: "evaluated", fire: true }),
+      evaluateCronTrigger: async () => ({ kind: "evaluated", fire }),
       resolveSessionEventTarget: adapter.resolveCronTarget,
       runSessionEvent: async ({ sessionPreparation }) => {
         const notices = sessionPreparation!.notices;
@@ -665,7 +666,18 @@ it("keeps overflow ahead of later notices still in the live queue", async () => 
   expect(await occurrenceNotices(job, 400, true, adapter)).toEqual([c]);
 });
 
-it("does not replay adopted input after the restart retry fails to read the inbox", async () => {
+it("keeps FIFO order until a run-once condition fires", async () => {
+  const adapter = gateway();
+  const job = cronTestJob({ ...receiver, id: "watcher", trigger: { script: "watch", once: true } });
+  const a = "a".repeat(1200);
+  await adapter.deferSessionEvent(a, job, undefined, () => {}, 100);
+  await adapter.deferSessionEvent("b".repeat(1200), job, undefined, () => {}, 200);
+  expect(await occurrenceNotices(job, 250, true, adapter, false)).toEqual([]);
+  await adapter.deferSessionEvent("C", job, undefined, () => {}, 300);
+  expect(await occurrenceNotices(job, 300, true, adapter)).toEqual([a]);
+});
+
+it("recovers only later input after the restart retry fails to read the inbox", async () => {
   let now = Date.parse("2030-01-02T09:00:00Z");
   const turns: string[][] = [];
   const create = (adapter: ReturnType<typeof gateway>) =>
@@ -698,12 +710,13 @@ it("does not replay adopted input after the restart retry fails to read the inbo
     );
     now += 1000;
     await adapter.deferSessionEvent("A", job, undefined, () => {}, now);
+    await adapter.deferSessionEvent("B", job, undefined, () => {}, now + 1);
     {
       const ops = await import("../plugin-state/plugin-state-operation.js");
       using _ = vi.spyOn(ops, "deletePluginStateKeys").mockRejectedValue(new Error("busy"));
       await onTimer(owner.state);
     }
-    expect(await noticeStore(job.id).count()).toBe(1);
+    expect(await noticeStore(job.id).count()).toBe(2);
     const retry = owner.cron.getJob(job.id)!.state.nextRunAtMs;
     expect(retry).toBeGreaterThan(now);
     owner.cron.stop();
@@ -723,9 +736,10 @@ it("does not replay adopted input after the restart retry fails to read the inbo
       enabled: false,
       state: { lastError: expect.stringContaining("Invalid input") },
     });
-    expect(await noticeStore(job.id).count()).toBe(1);
+    expect(await noticeStore(job.id).count()).toBe(2);
     await owner.cron.run(job.id, "force");
-    expect(turns).toEqual([["A"], []]);
+    expect(turns).toEqual([["A"], ["B"]]);
+    expect(await noticeStore(job.id).count()).toBe(0);
   } finally {
     owner.cron.stop();
   }

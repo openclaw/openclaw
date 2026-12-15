@@ -753,6 +753,8 @@ export function applyOutcomeToAuthoritativeJob(
     deferredNotifications: opts.deferredNotifications,
   });
   if (scheduleOwnership === "current" && job.schedule.kind === "at") {
+    job.state.exposedNoticeThroughMs =
+      result.status === "error" ? result.exposedNoticeThroughMs : undefined;
     job.state.unreadNoticeThroughMs =
       result.status === "error" && !result.interruptedByRestart
         ? result.unreadNoticeThroughMs

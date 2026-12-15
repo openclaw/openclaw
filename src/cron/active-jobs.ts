@@ -95,6 +95,7 @@ export type CronActiveJobMarker = {
   scheduleMutated?: true;
   deferredNoticeIds?: Set<string>;
   unreadNoticeThroughMs?: number;
+  exposedNoticeThroughMs?: number;
   onceIntervalChangeId?: string;
   triggerMutated?: true;
   messageSourceAuthorityRevoked?: true;
