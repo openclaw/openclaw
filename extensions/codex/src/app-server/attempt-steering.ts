@@ -301,6 +301,12 @@ export function createCodexSteeringQueue(params: {
           continue;
         }
         try {
+          if (item.userTurnTranscriptRecorder?.refreshQueuedMessage) {
+            const edit = await item.userTurnTranscriptRecorder.refreshQueuedMessage(item.text);
+            if (edit) {
+              item.text = edit.prompt;
+            }
+          }
           prepared.push(
             Object.assign(item, {
               prepared: await params.prepareMessage(item.text, item, () => {

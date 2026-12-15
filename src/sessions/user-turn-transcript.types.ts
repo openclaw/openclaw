@@ -180,6 +180,11 @@ export type UserTurnTranscriptRecorder = {
   relinquishPendingInput?: () => void;
   waitForPendingInputSettlement?: () => Promise<void>;
   replaceTextBeforePersistence?: (text: string) => void;
+  refreshQueuedMessage?: (
+    prompt: string,
+  ) => Promise<
+    { prompt: string; transcriptPrompt: string; message: PersistedUserTurnMessage } | undefined
+  >;
   confirmSteerTargetRunIdForPersistence?: (
     targetRunId: string,
     nativeInputIdentity?: NativeSteerInputIdentity,

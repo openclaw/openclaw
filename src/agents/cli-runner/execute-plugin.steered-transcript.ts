@@ -49,6 +49,9 @@ export function createSteeredCliMessageInjection(params: {
     let result: ReplyBackendQueueMessageResult | undefined;
     const recorder = options?.userTurnTranscriptRecorder;
     try {
+      if (recorder?.refreshQueuedMessage) {
+        text = (await recorder.refreshQueuedMessage(text))?.prompt ?? text;
+      }
       const message = await recorder?.resolveMessage();
       const images = hasPromptImageInput(options)
         ? await loadCliPromptImages({

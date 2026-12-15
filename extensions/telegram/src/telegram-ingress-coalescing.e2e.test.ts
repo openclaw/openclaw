@@ -406,6 +406,35 @@ describe("Telegram durable ingress coalescing", () => {
     }
   });
 
+  it("reads the latest same-second DM edit while the original is deferred", async ({ signal }) => {
+    const { monitor } = await createMonitor();
+    const { headDispatched, releaseHead } = holdFirstDownstreamTurn();
+    const original = textUpdate({ updateId: 801, messageId: 1, text: "Old" });
+    const edit = (update_id: number, text: string) => ({
+      update_id,
+      edited_message: { ...original.message, edit_date: original.message.date, text },
+    });
+    monitor.start();
+    try {
+      await monitor.admit(original);
+      await withinTest(headDispatched.promise, signal);
+      await monitor.admit(edit(803, "Latest"));
+      await monitor.waitForIdle();
+      await monitor.admit(edit(802, "Earlier"));
+      await monitor.waitForIdle();
+      expect(downstreamTurns).toHaveBeenCalledOnce();
+      const [turn, , lifecycle] = downstreamTurns.mock.calls[0]!;
+      expect(turn.RawBody).toBe("Old");
+      expect(await lifecycle?.readQueuedEdit?.()).toBe("Latest");
+      releaseHead.resolve();
+      await withinTest(monitor.waitForDeferredClaims(), signal);
+      await tombstones(801, 802, 803);
+    } finally {
+      releaseHead.resolve();
+      await monitor.stop();
+    }
+  });
+
   it("keeps a later album alive and ordered behind a slowly adopting album", async ({ signal }) => {
     const { monitor } = await createMonitor({ adoptionStallTimeoutMs: 1_000 });
     const { headDispatched, releaseHead } = holdFirstDownstreamTurn();

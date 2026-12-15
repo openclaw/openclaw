@@ -325,6 +325,7 @@ export const createTelegramMessageProcessor = (
             : AbortSignal.any(turnAbortSignals);
         const result = await runTelegramDispatch({
           admission: "exclusive",
+          readQueuedEdit: context.ctxPayload.CommandSource ? undefined : turnContext.readQueuedEdit,
           abortSignal: turnAbortSignal,
           ...bindReplyInputLane(
             turnContext.onTurnDeferred,

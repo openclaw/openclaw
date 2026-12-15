@@ -37,9 +37,11 @@ import {
 import { resolveMedia } from "./bot/delivery.resolve-media.js";
 import {
   describeReplyTarget,
+  getTelegramTextParts,
   resolveTelegramMessageThreadSpec,
   resolveTelegramPrimaryMedia,
 } from "./bot/helpers.js";
+import { renderTelegramTextEntities } from "./bot/inbound-text-entities.js";
 import type { TelegramContext } from "./bot/types.js";
 import { resolveTelegramScopedGroupConfig } from "./group-config-helpers.js";
 import { selectTelegramSenderMediaMessageIds } from "./group-history-window.js";
@@ -617,6 +619,23 @@ export function createTelegramMessagePipeline({
         }
         return media.length > 0 ? { media, promptContext: await buildPromptContext() } : undefined;
       };
+      const { msg } = params;
+      const readQueuedEdit =
+        params.ctx.update?.message &&
+        msg.chat.type === "private" &&
+        msg.from &&
+        (msg.text || msg.caption) &&
+        !msg.media_group_id &&
+        !params.options.bufferedMessages
+          ? async () => {
+              const node = await getCachedMessage(msg.chat.id, String(msg.message_id));
+              if (node?.editUpdateId === undefined || node.senderId !== String(msg.from?.id)) {
+                return undefined;
+              }
+              const { text, entities } = getTelegramTextParts(node.sourceMessage);
+              return renderTelegramTextEntities(text, entities).trim();
+            }
+          : undefined;
       const result = await processMessage({
         ctx: params.ctx,
         allMedia: params.allMedia,
@@ -629,6 +648,7 @@ export function createTelegramMessagePipeline({
             dispatchDedupeCommitted = true;
           },
           onTurnDeferred: params.onTurnDeferred,
+          readQueuedEdit,
           callbackReplayClaimed,
           spooledReplayAbortSignal: params.spooledReplayAbortSignal,
           spooledReplayParticipant: processingParticipant,

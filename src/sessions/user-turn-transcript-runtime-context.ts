@@ -70,6 +70,20 @@ export function attachRuntimeUserTurnTranscriptContext(
   return runtimeMessage;
 }
 
+export function refreshSteeringMessage(message: Extract<RuntimeUserTurnMessage, { role: "user" }>) {
+  const context = message[RUNTIME_USER_TURN_TRANSCRIPT_CONTEXT];
+  const first = Array.isArray(message.content) ? message.content[0] : undefined;
+  if (!context?.recorder.refreshQueuedMessage || first?.type !== "text") {
+    return;
+  }
+  return context.recorder.refreshQueuedMessage(first.text).then((edit) => {
+    if (edit) {
+      context.message = edit.message;
+      first.text = edit.prompt;
+    }
+  });
+}
+
 export function takeRuntimeUserTurnTranscriptContext(
   runtimeMessage: RuntimeUserTurnMessage,
 ): RuntimeUserTurnTranscriptContext | undefined {

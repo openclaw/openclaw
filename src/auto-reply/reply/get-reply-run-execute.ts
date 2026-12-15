@@ -61,7 +61,7 @@ import {
   suppressUnresolvedPromptMedia,
   updateRoomEventAmbientTranscriptWatermark,
 } from "./get-reply-run-helpers.js";
-import { prepareQueuedOriginDelivery } from "./get-reply-run-queue.js";
+import { bindQueuedMessageEdit, prepareQueuedOriginDelivery } from "./get-reply-run-queue.js";
 import {
   bindQueuedPersonalCronEditor,
   createReplyCronAuthorityFactory,
@@ -730,6 +730,9 @@ export async function executePreparedReplyRun(
         : {}),
     },
   };
+  if (opts?.turnAdoptionLifecycle?.readQueuedEdit) {
+    bindQueuedMessageEdit(followupRun, sessionCtx);
+  }
   if (!groupTurn || groupTurn.round === 1) {
     bindQueuedGroupHistory(followupRun, state.promptBodies.pendingGroupHistory);
   }

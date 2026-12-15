@@ -392,7 +392,9 @@ export async function runActiveReplySteer(
     const context = followupRun.currentInboundContext;
     const injectionAttempt = await beginReplyMessageInjectionTarget(injectionTarget, text, {
       currentInboundContext:
-        followupRun.pendingGroupHistory?.active && context
+        context &&
+        (followupRun.pendingGroupHistory?.active ||
+          followupRun.userTurnTranscriptRecorder?.refreshQueuedMessage)
           ? {
               ...context,
               consumeForSubmission: () => consumePendingGroupHistory(followupRun) ?? context,
