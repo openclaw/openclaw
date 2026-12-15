@@ -508,252 +508,251 @@ it.for(cases)("preserves approval and completion ownership: $name", async (scena
               ?.configContracts?.argvPaths,
           ).toContain("appServer.args");
         }
-        await withPluginMetadataSnapshotScope(
-          metadataSnapshot,
-          async () => {
-            const snapshot = await readConfigFileSnapshot();
-            const inference = await createSystemAgentVerifiedInferenceTestFixture(config, snapshot);
-            const engine = new SystemAgentChatEngine({
-              surface: "gateway",
-              operatorApprovalOnly: true,
-              verifiedInference: inference.binding,
-            });
-            const context = createContext(
+        await metadata.run(async () => {
+          const snapshot = await readConfigFileSnapshot();
+          const inference = await createSystemAgentVerifiedInferenceTestFixture(config, snapshot);
+          const engine = new SystemAgentChatEngine({
+            surface: "gateway",
+            operatorApprovalOnly: true,
+            verifiedInference: inference.binding,
+          });
+          const context = createContext(
+            [
               [
-                [
-                  "openclaw.chat",
-                  "operator.admin",
-                  "system-agent",
-                  systemAgentHandlers["openclaw.chat"]!,
-                ],
+                "openclaw.chat",
+                "operator.admin",
+                "system-agent",
+                (options) =>
+                  withPluginMetadataSnapshotScope(
+                    metadataSnapshot,
+                    () => systemAgentHandlers["openclaw.chat"]!(options),
+                    { config, trustConfigIdentity: true },
+                  ),
               ],
-              () => config,
-            );
-            context.resolveGatewayContext = () => context;
-            context.systemAgentSessions = new Map([
-              [
-                "approved-result",
-                {
-                  engine,
-                  welcome: "Welcome",
-                  lastUsedAt: 1,
-                  ownerKey: JSON.stringify(["main", sessionKey]),
-                },
-              ],
-            ]);
-            context.systemAgentApprovalManager = manager;
-            context.hasExecApprovalClients = () => true;
-            const requested = createDeferred();
-            const resolved = vi.fn();
-            let applied = false;
-            context.broadcast = (event, payload) => {
-              if (event === "openclaw.approval.requested") {
-                requested.resolve();
-              }
-              if (event === "openclaw.approval.resolved") {
-                resolved(payload);
-              }
-              if (
-                event === "openclaw.approval.resolved" &&
-                expect.objectContaining({ applicationStatus: "applied" }).asymmetricMatch(payload)
-              ) {
-                applied = true;
-                admission.close();
-              }
-            };
-            try {
-              await withPluginRuntimeGatewayContextResolver(
-                () => context,
-                async () => {
-                  const caller = createAdmittedGatewayToolCallerIdentity({
-                    admittedRunContext: await admission.admit("embedded"),
+            ],
+            () => config,
+          );
+          context.resolveGatewayContext = () => context;
+          context.systemAgentSessions = new Map([
+            [
+              "approved-result",
+              {
+                engine,
+                welcome: "Welcome",
+                lastUsedAt: 1,
+                ownerKey: JSON.stringify(["main", sessionKey]),
+              },
+            ],
+          ]);
+          context.systemAgentApprovalManager = manager;
+          context.hasExecApprovalClients = () => true;
+          const requested = createDeferred();
+          const resolved = vi.fn();
+          let applied = false;
+          context.broadcast = (event, payload) => {
+            if (event === "openclaw.approval.requested") {
+              requested.resolve();
+            }
+            if (event === "openclaw.approval.resolved") {
+              resolved(payload);
+            }
+            if (
+              event === "openclaw.approval.resolved" &&
+              expect.objectContaining({ applicationStatus: "applied" }).asymmetricMatch(payload)
+            ) {
+              applied = true;
+              admission.close();
+            }
+          };
+          try {
+            await withPluginRuntimeGatewayContextResolver(
+              () => context,
+              async () => {
+                const caller = createAdmittedGatewayToolCallerIdentity({
+                  admittedRunContext: await admission.admit("embedded"),
+                  agentId: "main",
+                  sessionKey,
+                });
+                await withGatewayToolCallerIdentity(caller, async () => {
+                  const tools = await createOpenClawCodingToolsInternalAsync({
+                    config,
                     agentId: "main",
                     sessionKey,
+                    sessionId,
+                    workspaceDir: fixture.workspaceDir,
+                    senderIsOwner: true,
+                    pluginExecutionAuthority: operator,
+                    toolConstructionPlan: {
+                      includeBaseCodingTools: false,
+                      includeShellTools: false,
+                      includeChannelTools: false,
+                      includeOpenClawTools: true,
+                      includePluginTools: false,
+                    },
                   });
-                  await withGatewayToolCallerIdentity(caller, async () => {
-                    const tools = await createOpenClawCodingToolsInternalAsync({
-                      config,
-                      agentId: "main",
-                      sessionKey,
-                      sessionId,
-                      workspaceDir: fixture.workspaceDir,
-                      senderIsOwner: true,
-                      pluginExecutionAuthority: operator,
-                      toolConstructionPlan: {
-                        includeBaseCodingTools: false,
-                        includeShellTools: false,
-                        includeChannelTools: false,
-                        includeOpenClawTools: true,
-                        includePluginTools: false,
-                      },
-                    });
-                    const tool = tools.find((entry) => entry.name === "openclaw");
-                    assert(tool);
-                    const readValue = async () =>
-                      getAtPath(
-                        JSON.parse(await fs.readFile(fixture.configPath, "utf8")),
-                        parseConfigSetPath(change.path),
-                      ).value;
-                    const original = await readValue();
-                    const operation = parseSystemAgentOperation(change.command);
-                    const proposalHash = hashSystemAgentOperation(operation);
-                    const pending = tool.execute("approve-config-change", {
-                      message: change.command,
-                      sessionId: "approved-result",
-                    });
-                    try {
-                      if (change.outcome === "refuse") {
-                        const result = await withinTest(
-                          awaitGateBeforeSettlement(
-                            pending,
-                            requested.promise,
-                            "unreviewable change published an approval",
-                          ),
-                          test.signal,
-                        );
-                        expect(result.details).toMatchObject({
-                          reply: expect.stringContaining(change.guidance ?? "No change was made"),
-                        });
-                        for (const secret of change.hidden ?? []) {
-                          expect(JSON.stringify(result)).not.toContain(secret);
-                          expect(JSON.stringify(engine.historySince(0))).not.toContain(secret);
-                        }
-                        expect(await manager.listPendingRecords()).toEqual([]);
-                        expect(applied).toBe(false);
-                        expect(await readValue()).toEqual(original);
-                        return;
-                      }
-                      await withinTest(
+                  const tool = tools.find((entry) => entry.name === "openclaw");
+                  assert(tool);
+                  const readValue = async () =>
+                    getAtPath(
+                      JSON.parse(await fs.readFile(fixture.configPath, "utf8")),
+                      parseConfigSetPath(change.path),
+                    ).value;
+                  const original = await readValue();
+                  const operation = parseSystemAgentOperation(change.command);
+                  const proposalHash = hashSystemAgentOperation(operation);
+                  const pending = tool.execute("approve-config-change", {
+                    message: change.command,
+                    sessionId: "approved-result",
+                  });
+                  try {
+                    if (change.outcome === "refuse") {
+                      const result = await withinTest(
                         awaitGateBeforeSettlement(
-                          requested.promise,
                           pending,
-                          "human approval was not requested",
+                          requested.promise,
+                          "unreviewable change published an approval",
                         ),
                         test.signal,
                       );
-                      const [record] = await manager.listPendingRecords();
-                      assert(record);
-                      expect(record.request.proposalHash).toBe(proposalHash);
-                      for (const text of change.visible ?? []) {
-                        expect(record.request.description).toContain(text);
-                      }
+                      expect(result.details).toMatchObject({
+                        reply: expect.stringContaining(change.guidance ?? "No change was made"),
+                      });
                       for (const secret of change.hidden ?? []) {
-                        expect(record.request.description).not.toContain(secret);
+                        expect(JSON.stringify(result)).not.toContain(secret);
                         expect(JSON.stringify(engine.historySince(0))).not.toContain(secret);
                       }
-                      const respond = vi.fn();
-                      await systemAgentApprovalHandlers["openclaw.approval.list"]!({
-                        req: { type: "req", id: "review", method: "openclaw.approval.list" },
-                        params: {},
-                        respond,
-                        client: createOperatorClient({
-                          profileId: GATEWAY_OWNER_PROFILE_ID,
-                          scopes: ["operator.admin"],
-                        }),
-                        context,
-                        isWebchatConnect: () => false,
-                      });
-                      expect(respond.mock.calls[0]?.[1]).toEqual(
-                        expect.arrayContaining([
-                          expect.objectContaining({
-                            id: record.id,
-                            request: expect.objectContaining({
-                              proposalHash,
-                              description: record.request.description,
-                            }),
-                          }),
-                        ]),
-                      );
-                      const requestEvent = {
-                        approvalKind: "system-agent" as const,
-                        id: record.id,
-                        request: record.request,
-                        createdAtMs: record.createdAtMs,
-                        expiresAtMs: record.expiresAtMs,
-                      };
-                      expect(buildPendingApprovalView(requestEvent)).toMatchObject({
-                        operationSummary: record.request.description,
-                        actions: [
-                          expect.objectContaining({ decision: "allow-once" }),
-                          expect.objectContaining({ decision: "deny" }),
-                        ],
-                      });
-                      expect(
-                        buildForwardedSystemAgentPendingPayload({
-                          cfg: config,
-                          request: requestEvent,
-                          target: { channel: "telegram", to: "synthetic-reviewer" },
-                          nowMs: record.createdAtMs,
-                        }).text,
-                      ).toContain(record.request.description);
-                      if (change.compactPreview) {
-                        expect(
-                          prepareExecApprovalPresentation(
-                            "system-agent",
-                            record.request,
-                            record.request.allowedDecisions,
-                          ),
-                        ).toMatchObject({
-                          kind: "system-agent",
-                          proposalHash,
-                          description: expect.stringMatching(
-                            /… \[truncated; review full request\]$/u,
-                          ),
-                        });
-                      }
+                      expect(await manager.listPendingRecords()).toEqual([]);
+                      expect(applied).toBe(false);
                       expect(await readValue()).toEqual(original);
-                      await manager.resolve(
-                        record.id,
-                        change.outcome === "deny" ? "deny" : "allow-once",
-                        "human-operator",
-                      );
-                      const result = await withinTest(pending, test.signal);
-                      expect(applied, JSON.stringify(result)).toBe(change.outcome === "apply");
-                      expect(await readValue()).toEqual(
-                        change.outcome === "apply" ? change.expected : original,
-                      );
-                      if (change.outcome === "writer-reject") {
-                        expect(result.details).toMatchObject({
-                          reply: expect.stringContaining("Config validation failed"),
-                        });
-                        expect(resolved).toHaveBeenCalledWith(
-                          expect.objectContaining({
-                            decision: "allow-once",
-                            applicationStatus: "not-applied",
-                          }),
-                        );
-                      }
-                      if (change.outcome === "apply") {
-                        expect(result.details).toMatchObject({
-                          reply: expect.stringContaining(
-                            `done: ${operation.kind === "config-unset" ? "config.unset" : "config.set"}`,
-                          ),
-                        });
-                      }
-                    } finally {
-                      for (const record of await manager.listPendingRecords()) {
-                        await manager.resolve(record.id, "deny", "test-cleanup");
-                      }
-                      await manager.drain();
-                      await Promise.allSettled([pending]);
-                      if (change.forbiddenExecutionMarker) {
-                        await expect(
-                          fs.stat(change.forbiddenExecutionMarker),
-                        ).rejects.toMatchObject({
-                          code: "ENOENT",
-                        });
-                      }
+                      return;
                     }
-                  });
-                },
-              );
-            } finally {
-              admission.close();
-              await engine.dispose();
-            }
-          },
-          { config, trustConfigIdentity: true },
-        );
+                    await withinTest(
+                      awaitGateBeforeSettlement(
+                        requested.promise,
+                        pending,
+                        "human approval was not requested",
+                      ),
+                      test.signal,
+                    );
+                    const [record] = await manager.listPendingRecords();
+                    assert(record);
+                    expect(record.request.proposalHash).toBe(proposalHash);
+                    for (const text of change.visible ?? []) {
+                      expect(record.request.description).toContain(text);
+                    }
+                    for (const secret of change.hidden ?? []) {
+                      expect(record.request.description).not.toContain(secret);
+                      expect(JSON.stringify(engine.historySince(0))).not.toContain(secret);
+                    }
+                    const respond = vi.fn();
+                    await systemAgentApprovalHandlers["openclaw.approval.list"]!({
+                      req: { type: "req", id: "review", method: "openclaw.approval.list" },
+                      params: {},
+                      respond,
+                      client: createOperatorClient({
+                        profileId: GATEWAY_OWNER_PROFILE_ID,
+                        scopes: ["operator.admin"],
+                      }),
+                      context,
+                      isWebchatConnect: () => false,
+                    });
+                    expect(respond.mock.calls[0]?.[1]).toEqual(
+                      expect.arrayContaining([
+                        expect.objectContaining({
+                          id: record.id,
+                          request: expect.objectContaining({
+                            proposalHash,
+                            description: record.request.description,
+                          }),
+                        }),
+                      ]),
+                    );
+                    const requestEvent = {
+                      approvalKind: "system-agent" as const,
+                      id: record.id,
+                      request: record.request,
+                      createdAtMs: record.createdAtMs,
+                      expiresAtMs: record.expiresAtMs,
+                    };
+                    expect(buildPendingApprovalView(requestEvent)).toMatchObject({
+                      operationSummary: record.request.description,
+                      actions: [
+                        expect.objectContaining({ decision: "allow-once" }),
+                        expect.objectContaining({ decision: "deny" }),
+                      ],
+                    });
+                    expect(
+                      buildForwardedSystemAgentPendingPayload({
+                        cfg: config,
+                        request: requestEvent,
+                        target: { channel: "telegram", to: "synthetic-reviewer" },
+                        nowMs: record.createdAtMs,
+                      }).text,
+                    ).toContain(record.request.description);
+                    if (change.compactPreview) {
+                      expect(
+                        prepareExecApprovalPresentation(
+                          "system-agent",
+                          record.request,
+                          record.request.allowedDecisions,
+                        ),
+                      ).toMatchObject({
+                        kind: "system-agent",
+                        proposalHash,
+                        description: expect.stringMatching(
+                          /… \[truncated; review full request\]$/u,
+                        ),
+                      });
+                    }
+                    expect(await readValue()).toEqual(original);
+                    await manager.resolve(
+                      record.id,
+                      change.outcome === "deny" ? "deny" : "allow-once",
+                      "human-operator",
+                    );
+                    const result = await withinTest(pending, test.signal);
+                    expect(applied, JSON.stringify(result)).toBe(change.outcome === "apply");
+                    expect(await readValue()).toEqual(
+                      change.outcome === "apply" ? change.expected : original,
+                    );
+                    if (change.outcome === "writer-reject") {
+                      expect(result.details).toMatchObject({
+                        reply: expect.stringContaining("Config validation failed"),
+                      });
+                      expect(resolved).toHaveBeenCalledWith(
+                        expect.objectContaining({
+                          decision: "allow-once",
+                          applicationStatus: "not-applied",
+                        }),
+                      );
+                    }
+                    if (change.outcome === "apply") {
+                      expect(result.details).toMatchObject({
+                        reply: expect.stringContaining(
+                          `done: ${operation.kind === "config-unset" ? "config.unset" : "config.set"}`,
+                        ),
+                      });
+                    }
+                  } finally {
+                    for (const record of await manager.listPendingRecords()) {
+                      await manager.resolve(record.id, "deny", "test-cleanup");
+                    }
+                    await manager.drain();
+                    await Promise.allSettled([pending]);
+                    if (change.forbiddenExecutionMarker) {
+                      await expect(fs.stat(change.forbiddenExecutionMarker)).rejects.toMatchObject({
+                        code: "ENOENT",
+                      });
+                    }
+                  }
+                });
+              },
+            );
+          } finally {
+            admission.close();
+            await engine.dispose();
+          }
+        }, config);
       }),
   );
 });
