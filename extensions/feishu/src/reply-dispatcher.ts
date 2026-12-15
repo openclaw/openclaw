@@ -1452,11 +1452,11 @@ export function createFeishuReplyDispatcher(params: CreateFeishuReplyDispatcherP
               return updateStreamingStatusLine(statusLine, payload.phase !== "end");
             }
             const { kind: itemKind, ...item } = payload;
-            const statusLineLocal = formatChannelProgressDraftLineForEntry(account.config, {
-              event: "item",
-              itemKind,
-              ...item,
-            });
+            const statusLineLocal = formatChannelProgressDraftLineForEntry(
+              account.config,
+              { event: "item", itemKind, ...item },
+              { toolIcons: true },
+            );
             if (statusLineLocal) {
               return updateStreamingStatusLine(statusLineLocal);
             }

@@ -26,7 +26,7 @@ export async function prepareInProcessSessionRead(
       assertCurrent();
       const selected = read.describe(query);
       if (!selected?.entry.sessionId) {
-        throw new Error(`Session "${key}" was not found.`);
+        return null;
       }
       const assertReadCurrent = () => {
         assertCurrent();

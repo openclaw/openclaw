@@ -161,11 +161,11 @@ async function bindingsFor(owner: string): Promise<SchemaBinding[]> {
         origin = imported.get(identifier(argument.object) ?? "");
         name = identifier(argument.property);
       }
-      if (!name) {
-        throw new Error(`${owner}: validator schema must be a named canonical export`);
+      if (!name || !origin) {
+        throw new Error(`${owner}: import the validator schema from its canonical schema module`);
       }
-      name = origin?.name ?? name;
-      const module = origin ? sourceModule(owner, origin.source) : owner;
+      name = origin.name ?? name;
+      const module = sourceModule(owner, origin.source);
       bindings.set(name, { name, module, schema: await schemaExport(module, name) });
     }
   }

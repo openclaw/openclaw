@@ -13,6 +13,7 @@ import type { SubagentRunReadRecord } from "./subagent-registry-read.types.js";
 import type { SubagentRunRecord } from "./subagent-registry.types.js";
 import {
   isSameSubagentRun,
+  isSameSubagentTask,
   latestSubagentRun,
   recordLatestSubagentRun,
 } from "./subagent-run-generation.js";
@@ -75,7 +76,6 @@ export function listRunsForRequesterFromRuns(
   const requesterRun = requesterRunId ? runs.get(requesterRunId) : undefined;
   const requesterRunMatchesScope =
     requesterRun && requesterRun.childSessionKey === key ? requesterRun : undefined;
-  // When a requester run is provided, only include children created while that run was active.
   const lowerBound =
     requesterRunMatchesScope?.execution.startedAt ?? requesterRunMatchesScope?.createdAt;
   const upperBound = requesterRunMatchesScope?.execution.endedAt;
@@ -87,8 +87,8 @@ export function listRunsForRequesterFromRuns(
         resolveRecordedRequester(entry) === options.requesterAgentId) &&
       (options?.requesterStorePath === undefined ||
         (entry.requesterStorePath ?? null) === options.requesterStorePath) &&
-      (typeof lowerBound !== "number" || entry.createdAt >= lowerBound) &&
-      (typeof upperBound !== "number" || entry.createdAt <= upperBound),
+      (typeof lowerBound !== "number" || (entry.taskCreatedAt ?? entry.createdAt) >= lowerBound) &&
+      (typeof upperBound !== "number" || (entry.taskCreatedAt ?? entry.createdAt) <= upperBound),
   );
 }
 
@@ -201,7 +201,11 @@ export type SubagentRunReadIndex<T extends SubagentRunReadRecord = SubagentRunRe
 export type LatestSubagentRunReadIndex<T extends SubagentRunReadRecord = SubagentRunRecord> = {
   runsByChildSessionKey: ReadonlyMap<string, readonly T[]>;
   latestRunsByChildSessionKey: ReadonlyMap<string, T>;
-  getLatestSubagentRun: (childSessionKey: string, childAgentId?: string) => T | null;
+  getLatestSubagentRun: (
+    childSessionKey: string,
+    childAgentId?: string,
+    task?: Pick<T, "runId" | "taskRunId">,
+  ) => T | null;
 };
 
 export function buildLatestSubagentRunReadIndexFromRuns<T extends SubagentRunReadRecord>(
@@ -222,15 +226,18 @@ export function buildLatestSubagentRunReadIndexFromRuns<T extends SubagentRunRea
   return {
     runsByChildSessionKey,
     latestRunsByChildSessionKey,
-    getLatestSubagentRun: (childSessionKey, childAgentId) => {
+    getLatestSubagentRun: (childSessionKey, childAgentId, task) => {
       const key = childSessionKey.trim();
       return (
-        latestSubagentRun(runsByChildSessionKey.get(key) ?? [], (entry) =>
-          matchesSubagentChildSessionOwner(
-            { childSessionKey: key, childAgentId: entry.childAgentId },
-            key,
-            childAgentId,
-          ),
+        latestSubagentRun(
+          runsByChildSessionKey.get(key) ?? [],
+          (entry) =>
+            (!task || isSameSubagentTask(entry, task)) &&
+            matchesSubagentChildSessionOwner(
+              { childSessionKey: key, childAgentId: entry.childAgentId },
+              key,
+              childAgentId,
+            ),
         ) ?? null
       );
     },

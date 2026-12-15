@@ -17,6 +17,7 @@ import { resolveIncognitoSessionStoreKey } from "./session-store-key.js";
 
 type MaterializationOwner = Parameters<typeof createSessionRowMaterializer>[0];
 type ExactRowPreparation = { completion: Deferred; store: string; bytes: number };
+type SelectionScope = { agentId?: string; paths: ReadonlyMap<string, number> };
 // Independent archived pages may retain their read scopes concurrently.
 const MAX_CONCURRENT_EXACT_ROW_READS = 2;
 const MAX_PENDING_EXACT_ROWS = DEFAULT_WORKER_PENDING_TASKS * MAX_SESSION_ROW_FACTS_KEYS;
@@ -40,9 +41,21 @@ export function createSessionRowRefresh(
     lookup: (query: records.Lookup) => records.Row | undefined;
     prepareRegistryFacts: () => Promise<void> | undefined;
     topology: () => Promise<void>;
+    byKey: ReadonlyMap<string, ReadonlySet<string>>;
+    selectScope: (
+      options: NonNullable<SessionRowSelectionPreparationOptions["scope"]>,
+    ) => SelectionScope;
     catalog: { needsInitialRead: boolean; isRefreshing: boolean; refresh: () => Promise<unknown> };
     placementFacts: { prepare: () => Promise<void>; needsPreparation: boolean };
-    membership: { prepare: () => Promise<void>; needsPreparation: boolean };
+    membership: {
+      prepare: () => Promise<void>;
+      needsPreparation: boolean;
+      needsPreparationIn: (paths: Iterable<string>) => boolean;
+      needsPreparationFor: (
+        ids: Iterable<string>,
+        resolve: (id: string) => records.Row | undefined,
+      ) => boolean;
+    };
     metadataReady: () => boolean;
   },
 ) {
@@ -148,13 +161,16 @@ export function createSessionRowRefresh(
       void readExactBatch(batch);
     }
   }
-  function pendingExactRows(
+  function prepareExactRows(
     queries: readonly records.Lookup[],
-    fromSelection: boolean,
+    fromSelection = false,
     selectedRows?: readonly (records.Row | undefined)[],
-    prepared?: ReadonlyMap<string, number>,
-  ) {
-    const { cfg } = owner.state();
+    prepared?: Map<string, number>,
+  ): Promise<void> | undefined {
+    const { cfg, disposed } = owner.state();
+    if (disposed) {
+      return undefined;
+    }
     const selected = new Set<string>();
     let inputBytes = 0;
     for (let index = 0; index < queries.length; index++) {
@@ -195,34 +211,30 @@ export function createSessionRowRefresh(
       selected.add(id);
       inputBytes += bytes;
     }
-    return selected;
-  }
-  /**
-   * `prepared` holds one request's read rows by facts revision. Unfinished reads continue;
-   * a row republished since its read is served as published.
-   */
-  function prepareExactRows(
-    queries: readonly records.Lookup[],
-    fromSelection = false,
-    selectedRows?: readonly (records.Row | undefined)[],
-    prepared?: Map<string, number>,
-  ): Promise<void> | undefined {
-    if (owner.state().disposed) {
+    if (!selected.size) {
       return undefined;
     }
-    const selected = pendingExactRows(queries, fromSelection, selectedRows, prepared);
-    if (selected.size === 0) {
-      return undefined;
-    }
-    const joined = new Set([...selected].flatMap((id) => bulkReads.get(id) ?? []));
-    // A joined bulk read skips materialization; its rows get their one exact read after it.
+    const reads = new Set<Promise<void>>();
+    let joinedBulk = false;
+    const missing: string[] = [];
+    let bytes = 0;
     for (const id of selected) {
-      if (!bulkReads.has(id)) {
+      const bulk = bulkReads.get(id);
+      const exact = exactReads.get(id);
+      if (exact) {
+        reads.add(exact.completion.promise);
+      }
+      if (bulk) {
+        reads.add(bulk);
+        joinedBulk = true;
+      } else {
         prepared?.set(id, owner.rows.get(id)!.databaseFactsRevision);
+        if (!exact) {
+          missing.push(id);
+          bytes += exactRowInputBytes(id);
+        }
       }
     }
-    const missing = [...selected].filter((id) => !exactReads.has(id) && !bulkReads.has(id));
-    const bytes = missing.reduce((total, id) => total + exactRowInputBytes(id), 0);
     if (
       exactReads.size + missing.length > MAX_PENDING_EXACT_ROWS ||
       exactReadBytes + bytes > DEFAULT_WORKER_PENDING_BYTES
@@ -241,6 +253,7 @@ export function createSessionRowRefresh(
       };
       exactReads.set(id, read);
       queuedExactReads.set(id, read);
+      reads.add(read.completion.promise);
       exactReadBytes += read.bytes;
     }
     for (const id of selected) {
@@ -249,15 +262,10 @@ export function createSessionRowRefresh(
       }
     }
     queueMicrotask(dispatchExactReads);
-    const exact = Promise.all(
-      [...selected].flatMap((id) => exactReads.get(id)?.completion.promise ?? []),
-    );
-    if (joined.size === 0) {
-      return exact.then(() => undefined);
-    }
-    // A list reselects after this wait. Exact callers still need to recheck a bulk read's facts.
-    return Promise.all([exact, ...joined]).then(() =>
-      fromSelection ? undefined : prepareExactRows(queries, false, undefined, prepared),
+    return Promise.all(reads).then(() =>
+      joinedBulk && !fromSelection
+        ? prepareExactRows(queries, false, undefined, prepared)
+        : undefined,
     );
   }
   function readRows(
@@ -283,10 +291,67 @@ export function createSessionRowRefresh(
       },
     );
   }
-  function selectionNeedsPreparation(
-    options: SessionRowSelectionPreparationOptions = {},
+  async function readSelectionBatch(selected: ReadonlySet<string>, materialize = true) {
+    const read = createDeferredCore();
+    for (const id of selected) {
+      bulkReads.set(id, read.promise);
+    }
+    try {
+      await readRows(selected, { materialize });
+    } finally {
+      for (const id of selected) {
+        if (bulkReads.get(id) === read.promise) {
+          bulkReads.delete(id);
+        }
+      }
+      read.resolve();
+    }
+  }
+  function* logicalIds(keys: NonNullable<SessionRowSelectionPreparationOptions["keys"]>) {
+    for (const [agentId, agentKeys] of keys) {
+      for (const key of agentKeys) {
+        yield* owner.byKey.get(records.logicalSessionRowIdentity(agentId, key)) ?? [];
+      }
+    }
+  }
+  function selectCandidates(
+    keys: SessionRowSelectionPreparationOptions["keys"],
+    exactIds?: () => Iterable<string>,
+  ) {
+    return keys ? () => logicalIds(keys) : exactIds;
+  }
+  function needsSelectionMembership(
+    scope: ReturnType<typeof owner.selectScope> | undefined,
     candidateIds?: () => Iterable<string>,
   ) {
+    if (scope) {
+      return owner.membership.needsPreparationIn(scope.paths.keys());
+    }
+    return candidateIds
+      ? owner.membership.needsPreparationFor(candidateIds(), (id) => owner.rows.get(id))
+      : owner.membership.needsPreparation;
+  }
+  function* selectionDirtyIds(
+    scope: ReturnType<typeof owner.selectScope> | undefined,
+    candidateIds?: () => Iterable<string>,
+  ) {
+    for (const id of candidateIds?.() ?? owner.dirty) {
+      const row = scope && owner.rows.get(id);
+      if (
+        !scope ||
+        (row &&
+          scope.paths.has(row.storeTarget.storePath) &&
+          (!scope.agentId || row.agentId === scope.agentId))
+      ) {
+        yield id;
+      }
+    }
+  }
+  function selectionNeedsPreparation(
+    options: SessionRowSelectionPreparationOptions = {},
+    exactIds?: () => Iterable<string>,
+  ) {
+    const candidateIds = selectCandidates(options.keys, exactIds);
     const metadataOnly = options.metadataOnly === true;
     const includeCatalog = !metadataOnly || options.includeCatalog === true;
     const state = owner.state();
@@ -296,13 +361,16 @@ export function createSessionRowRefresh(
     if (
       state.topologyDirty ||
       !state.registryPrepared ||
-      (includeCatalog && owner.catalog.needsInitialRead) ||
-      owner.membership.needsPreparation
+      (includeCatalog && owner.catalog.needsInitialRead)
     ) {
       return true;
     }
+    const scope = options.scope && owner.selectScope(options.scope);
+    if (needsSelectionMembership(scope, candidateIds)) {
+      return true;
+    }
     // Accepted database facts already own selection metadata, even while display is dirty.
-    for (const id of candidateIds?.() ?? owner.dirty) {
+    for (const id of selectionDirtyIds(scope, candidateIds)) {
       if (rowNeedsDatabaseRead(id, metadataOnly)) {
         return true;
       }
@@ -313,13 +381,7 @@ export function createSessionRowRefresh(
   function rowNeedsDatabaseRead(id: string, metadataOnly = false) {
     const row = owner.rows.get(id);
     if (metadataOnly) {
-      return Boolean(
-        row &&
-        (!row.storedEntry ||
-          row.sharingEntry !== row.storedEntry ||
-          row.entryAcquisitionPending ||
-          row.unresolvedDatabaseFacts),
-      );
+      return row && (!row.storedEntry || records.hasPendingSessionRowMetadata(row));
     }
     const facts = row?.retainedDatabaseFacts;
     return (
@@ -345,8 +407,9 @@ export function createSessionRowRefresh(
   }
   function prepareSelection(
     options: SessionRowSelectionPreparationOptions & { yieldForCatalog?: boolean } = {},
-    candidateIds?: () => Iterable<string>,
+    exactIds?: () => Iterable<string>,
   ): Promise<void> | undefined {
+    const candidateIds = selectCandidates(options.keys, exactIds);
     const metadataOnly = options.metadataOnly === true;
     const includeCatalog = !metadataOnly || options.includeCatalog === true;
     if (includeCatalog && !owner.state().disposed && !owner.catalog.needsInitialRead) {
@@ -355,21 +418,20 @@ export function createSessionRowRefresh(
     if (options.yieldForCatalog && owner.catalog.isRefreshing) {
       // Adopt completed catalog publications without waiting for a pending renewal.
       return yieldSessionListWork().then(() =>
-        prepareSelection({ ...options, yieldForCatalog: false }, candidateIds),
+        prepareSelection({ ...options, yieldForCatalog: false }, exactIds),
       );
     }
     // Committed metadata can serve a picker while full-row readiness is still pending.
-    if (!selectionNeedsPreparation(options, candidateIds)) {
+    if (!selectionNeedsPreparation(options, exactIds)) {
       if (!owner.state().disposed) {
         owner.prepare();
       }
       return undefined;
     }
-    const preparationKey = metadataOnly
-      ? includeCatalog
-        ? "metadata-catalog"
-        : "metadata"
-      : "full";
+    const mode = metadataOnly ? (includeCatalog ? "metadata-catalog" : "metadata") : "full";
+    const preparationKey = options.scope
+      ? JSON.stringify([mode, options.scope.agentId, options.scope.configuredAgentsOnly])
+      : mode;
     const selectionPending = !candidateIds && selectionPreparations.get(preparationKey);
     if (selectionPending) {
       return selectionPending;
@@ -397,15 +459,16 @@ export function createSessionRowRefresh(
           if (owner.state().disposed || owner.state().topologyDirty) {
             continue;
           }
-          if (owner.membership.needsPreparation) {
+          const scope = options.scope && owner.selectScope(options.scope);
+          if (needsSelectionMembership(scope, candidateIds)) {
             candidates = undefined;
+            await owner.membership.prepare();
           }
-          await owner.membership.prepare();
           if (!candidates) {
             // Acquire lineage before any batch; keep the dirty cursor across accepted batches.
             // Restart only when another preparation owner or a joined read changes readiness.
             if (owner.state().registryPrepared) {
-              for (const id of candidateIds?.() ?? owner.dirty) {
+              for (const id of selectionDirtyIds(scope, candidateIds)) {
                 const row = owner.rows.get(id);
                 if (
                   row?.entryAcquisitionPending &&
@@ -417,7 +480,7 @@ export function createSessionRowRefresh(
                 }
               }
             }
-            candidates = (candidateIds?.() ?? owner.dirty)[Symbol.iterator]();
+            candidates = selectionDirtyIds(scope, candidateIds);
           }
           if (includeCatalog && owner.catalog.needsInitialRead) {
             await owner.catalog.refresh();
@@ -435,30 +498,17 @@ export function createSessionRowRefresh(
               break;
             }
           }
-          // Nothing left to read or await: stop rather than spin in microtasks.
-          if (selected.size === 0 && held.size === 0) {
-            break;
-          }
-          for (const id of selected) {
-            attempted.add(id);
-          }
-          if (selected.size > 0) {
-            const read = createDeferredCore();
+          if (selected.size) {
             for (const id of selected) {
-              bulkReads.set(id, read.promise);
+              attempted.add(id);
             }
-            try {
-              await readRows(selected, { materialize: false });
-            } finally {
-              for (const id of selected) {
-                bulkReads.delete(id);
-              }
-              read.resolve();
-            }
-          } else {
+            await readSelectionBatch(selected, false);
+          } else if (held.size) {
             await Promise.all(held);
             held.clear();
             candidates = undefined;
+          } else {
+            break;
           }
         }
         if (!owner.state().disposed) {
@@ -531,20 +581,7 @@ export function createSessionRowRefresh(
         break;
       }
     }
-    const read = createDeferredCore();
-    for (const id of selected) {
-      bulkReads.set(id, read.promise);
-    }
-    try {
-      await readRows(selected);
-    } finally {
-      for (const id of selected) {
-        if (bulkReads.get(id) === read.promise) {
-          bulkReads.delete(id);
-        }
-      }
-      read.resolve();
-    }
+    await readSelectionBatch(selected);
     if (selected.size === 0) {
       // Only exact-owned rows remain dirty; wait for them instead of spinning the drain.
       await Promise.allSettled(held);

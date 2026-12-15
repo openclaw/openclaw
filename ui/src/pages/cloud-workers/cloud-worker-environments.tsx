@@ -317,7 +317,7 @@ export function CloudWorkerEnvironments(props: { machines: () => JSX.Element }) 
 
   function prepare(profileId: string, projectPath: string) {
     const scope = gateway.capture();
-    if (!scope || operations.preparing || !canCallNow("environments.prepare")) {
+    if (!scope || activeLoad || operations.preparing || !canCallNow("environments.prepare")) {
       return;
     }
     const eligible = view.result?.profiles.some(
@@ -667,9 +667,8 @@ export function CloudWorkerEnvironments(props: { machines: () => JSX.Element }) 
                     environment={environment()}
                     profiles={view.result?.profiles ?? []}
                     snapshotsKnown={snapshotsKnown()}
-                    busy={
-                      presentation().image.read() || presentation().preparing.read() || loading()
-                    }
+                    busy={presentation().image.read() || presentation().preparing.read()}
+                    refreshing={loading()}
                     canCall={canCall}
                     deleteReason={deleteReason}
                     onRebuild={prepare}

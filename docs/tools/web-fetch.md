@@ -70,6 +70,10 @@ Truncate output to this many characters. Clamped to `tools.web.fetch.maxCharsCap
 `length` is the wrapped `text` length. `rawLength` is the extracted content length
 before external-content wrapping.
 
+The model reads the same result without the bookkeeping fields `extractor`,
+`length`, `rawLength`, `fetchedAt`, and `tookMs`; tool details, hooks, and Code
+Mode values keep the complete result.
+
 `text`, `title`, and `warning` share `maxChars`, including their content wrappers.
 Titles and warnings retain at most 256 characters each, with a combined wrapped
 allowance of at most 512 characters and half of `maxChars`. Warnings take priority

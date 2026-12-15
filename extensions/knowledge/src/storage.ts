@@ -27,6 +27,8 @@ import {
   withdrawnIds,
   eligible,
 } from "./retrieval.js";
+import { ScribeCheckpointInput } from "./scribe-checkpoint-contract.js";
+import { scribeCheckpoint } from "./scribe-checkpoints.worker.js";
 import {
   appendActivity,
   sessionActivity,
@@ -97,6 +99,17 @@ export class KnowledgeStorage extends StorageConversations {
           eligible(data, withdrawnIds(db, this.retrievalBinding(access)), false),
           input,
         ),
+      );
+    });
+  }
+  async scribeCheckpoint(input: Static<typeof ScribeCheckpointInput>, access: VaultAccess) {
+    if (!Check(ScribeCheckpointInput, input) || access.scope.visibility !== "private") {
+      throw new Error("Scribe progress is kept only in the agent's private store.");
+    }
+    return this.run(access, async () => {
+      access.assertCurrent();
+      return this.store.withDatabase((db) =>
+        scribeCheckpoint(db, { scope: scopeKey(access.scope), agentId: access.agentId }, input),
       );
     });
   }

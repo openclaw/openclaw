@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { asOptionalRecord, isRecord } from "@openclaw/normalization-core/record-coerce";
 import { readStringValue } from "@openclaw/normalization-core/string-coerce";
 import {
@@ -327,15 +328,80 @@ export class ToolSearchRuntime {
   callExactId = async (id: string, input?: unknown, options?: ToolSearchExactCallOptions) =>
     await this.callEntry(id, input, options, "direct", "exact-id");
 
-  callValue = async (id: string, input?: unknown, options?: ToolSearchCallOptions) => {
-    return projectToolResultValue((await this.callEntry(id, input, options, "value")).result);
-  };
+  callValue = async (id: string, input?: unknown, options?: ToolSearchCallOptions) =>
+    this.projectValue((await this.callEntry(id, input, options, "value")).result);
 
-  callExactValue = async (id: string, input?: unknown, options?: ToolSearchExactCallOptions) => {
-    return projectToolResultValue(
-      (await this.callEntry(id, input, options, "value", "exact-id")).result,
-    );
-  };
+  callExactValue = async (id: string, input?: unknown, options?: ToolSearchExactCallOptions) =>
+    this.projectValue((await this.callEntry(id, input, options, "value", "exact-id")).result);
+
+  /** Fingerprints of values this cell's guest received, with their own tool text; null when unusable or disagreeing. */
+  private readonly toolResultText = new Map<string, string | null>();
+  private toolResultTextBytes = 0;
+
+  private projectValue(result: AgentToolResult<unknown>) {
+    const value = projectToolResultValue(result);
+    const json = JSON.stringify(value);
+    if (typeof json !== "string") {
+      return value;
+    }
+    const text = collectTextContentBlocks(result.content).join("\n");
+    const bytes = Buffer.byteLength(text);
+    const aggregated = isRecord(value) ? value.aggregated : undefined;
+    // A process poll's text shows only output no earlier poll returned; its value keeps all of it.
+    const own =
+      text &&
+      bytes < Buffer.byteLength(json) &&
+      this.toolResultTextBytes + bytes <= TOOL_RESULT_TEXT_MAX_BYTES &&
+      (typeof aggregated !== "string" || text.includes(aggregated.trim()))
+        ? text
+        : null;
+    const key = fingerprintToolValue(json);
+    const known = this.toolResultText.get(key);
+    const next = known === undefined || known === own ? own : null;
+    if (next !== null && known === undefined) {
+      this.toolResultTextBytes += bytes;
+    }
+    this.toolResultText.set(key, next);
+    return value;
+  }
+
+  /** The tool's own text for a value this cell received unchanged, when every observation agreed; also inside returned arrays and objects. */
+  ownToolText(json: string): string | undefined {
+    const own = this.toolResultText.get(fingerprintToolValue(json));
+    if (own !== undefined || this.toolResultText.size === 0) {
+      return own ?? undefined;
+    }
+    const root = parseJsonContainer(json);
+    if (root === undefined) {
+      return undefined;
+    }
+    let replaced = false;
+    const render = (value: unknown): string => {
+      if (typeof value !== "object" || value === null) {
+        return JSON.stringify(value);
+      }
+      const text =
+        value === root
+          ? undefined
+          : this.toolResultText.get(fingerprintToolValue(JSON.stringify(value)));
+      if (text) {
+        replaced = true;
+        return parseJsonContainer(text) === undefined ? JSON.stringify(text) : text;
+      }
+      return Array.isArray(value)
+        ? `[${value.map(render).join(",")}]`
+        : `{${Object.entries(value)
+            .map(([key, entry]) => `${JSON.stringify(key)}:${render(entry)}`)
+            .join(",")}}`;
+    };
+    const rendered = render(root);
+    return replaced ? rendered : undefined;
+  }
+
+  clearToolText(): void {
+    this.toolResultText.clear();
+    this.toolResultTextBytes = 0;
+  }
 
   /** A suspended cell keeps its runtime; each exec/wait row takes only new accepted images. */
   drainValueDeliveryImages(toolCallId: string): AgentToolResult<unknown>["content"] | undefined {
@@ -766,6 +832,23 @@ export function formatToolSearchControlError(
     return error;
   }
   return protectNetworkToolExecutionError(error, "Tool Search call failed.", signal);
+}
+
+const TOOL_RESULT_TEXT_MAX_BYTES = 1024 * 1024;
+
+function fingerprintToolValue(json: string): string {
+  return createHash("sha256").update(json).digest("base64url");
+}
+
+function parseJsonContainer(text: string): unknown {
+  if (!/^[[{]/.test(text)) {
+    return undefined;
+  }
+  try {
+    return JSON.parse(text) as unknown;
+  } catch {
+    return undefined;
+  }
 }
 
 function unwrapToolResultValue(result: AgentToolResult<unknown>): unknown {

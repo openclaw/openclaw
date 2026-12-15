@@ -187,6 +187,7 @@ export async function runMemoryFlushIfNeeded(
 
   const shouldFlushMemory =
     params.recoveryContextTokenBudget !== undefined ||
+    params.compactionPending === true ||
     shouldRunPreflightCompaction({
       entry,
       tokenCount: tokenCountForFlush,
@@ -417,7 +418,9 @@ export async function runMemoryFlushIfNeeded(
     ) {
       throw new Error("no persistence tool call succeeded");
     }
-    return await recordMemoryFlushSuccess(params, flushedCompactionCount, entry);
+    return params.compactionPending
+      ? { sessionEntry: entry, outcome: "completed" }
+      : await recordMemoryFlushSuccess(params, flushedCompactionCount, entry);
   } catch (error) {
     if (error instanceof MemoryFlushToolsUnavailableError) {
       memoryFlushLog.debug(error.message);

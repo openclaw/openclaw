@@ -59,6 +59,15 @@ export type StorageTables = {
     record_id: string;
     revision: number;
   };
+  scribe_checkpoints_v1: {
+    scope: string;
+    agent_id: string;
+    scribe: string;
+    key: string;
+    state: string;
+    updated_at: number;
+    expires_at: number | null;
+  };
   recent_requests_v1: {
     scope: string;
     request: string;

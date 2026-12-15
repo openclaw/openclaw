@@ -10,7 +10,6 @@ import {
 } from "solid-js";
 import type { SessionsDiffResult } from "../../../../../packages/gateway-protocol/src/index.js";
 import { nativeGatewaysCapability } from "../../../app/native-gateways.runtime.ts";
-import { Icon } from "../../../components/solid/icon.tsx";
 import { InlineAlert } from "../../../components/solid/inline-alert.tsx";
 import "../../../styles/chat/session-diff-mobile.css";
 import "../../../styles/session-panel-rail.css";
@@ -642,8 +641,14 @@ export function SessionDiffPanel(props: SessionDiffProps) {
   const raiseReadFailure = (error: unknown): never => {
     throw error;
   };
+  let panel!: HTMLElement;
   return (
-    <openclaw-session-diff>
+    <openclaw-session-diff
+      ref={(element) => (panel = element)}
+      role="region"
+      aria-label={t("chat.sessionDiff.title")}
+      tabindex={-1}
+    >
       <Show when={!desktop()}>
         <SessionDiffNativeGaps
           value={value}
@@ -655,22 +660,24 @@ export function SessionDiffPanel(props: SessionDiffProps) {
           {(failed) => (
             <Errored
               fallback={(error, reset) => (
-                <InlineAlert tone="danger">
-                  {formatUiError(error())}
-                  <Show when={mobile()}>
+                <InlineAlert
+                  tone="danger"
+                  action={
                     <button
-                      class="btn btn--ghost"
+                      class="btn btn--sm"
                       type="button"
                       disabled={!props.loader}
                       onClick={() => {
+                        panel.focus({ preventScroll: true });
                         loadDiff();
                         reset();
                       }}
                     >
-                      <Icon name="refresh" />
                       {t("common.retry")}
                     </button>
-                  </Show>
+                  }
+                >
+                  {formatUiError(error())}
                 </InlineAlert>
               )}
             >

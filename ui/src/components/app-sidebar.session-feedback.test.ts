@@ -333,7 +333,7 @@ describe("sidebar session feedback", () => {
     expect(button().textContent).toContain("Loading");
     pending.reject(new Error("Fixture page failed"));
     await vi.waitFor(() => expect(button().disabled).toBe(false));
-    expect(button().textContent).toContain("Show more");
+    expect(button().textContent).toContain("Load more sessions");
     expect(button().getAttribute("aria-busy")).toBe("false");
     expect(sidebar.textContent).toContain("Fixture page failed");
     pending = createDeferred<typeof first>();

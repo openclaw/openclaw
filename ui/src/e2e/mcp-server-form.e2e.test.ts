@@ -1,4 +1,5 @@
 import { expect, it } from "vitest";
+import { buildConfigSchemaCore } from "../../../src/config/schema.ts";
 import {
   controlUiSessionUrl,
   defaultControlUiFeatureMethods,
@@ -54,6 +55,37 @@ suite.define(() => {
       expect(await card.getByRole("alert").count()).toBe(0);
     });
   });
+  it("keeps keyboard focus in an existing stdio editor when the command changes", async () => {
+    await suite.withPage({}, async ({ page }) => {
+      const command = "/nonexistent-test/stdio-placeholder";
+      const replacement = "/nonexistent-test/stdio-placeholder-edited";
+      const gateway = await installMockGateway(page, {
+        methodResponses: {
+          "config.get": configSnapshot(
+            { mcp: { servers: { archive: { command, args: ["literal spaced value"] } } } },
+            "stdio-base",
+            true,
+          ),
+          "config.schema": buildConfigSchemaCore(),
+        },
+      });
+      await page.goto(suite.server.baseUrl + "settings/mcp");
+      const card = page.locator("openclaw-mcp-servers-card");
+      await card.getByRole("button", { name: /^archive /u }).press("Enter");
+      const editor = card.locator(".mcp-server-editor");
+      const commandInput = editor.getByRole("textbox", { name: "Command", exact: true });
+      const argsInput = editor.getByRole("textbox", { name: "Arguments", exact: true });
+      await gateway.deferNext("config.set");
+      await commandInput.fill(replacement);
+      await page.keyboard.press("Tab");
+      expect(await commandInput.inputValue()).toBe(replacement);
+      expect(await argsInput.evaluate((input) => input === document.activeElement)).toBe(true);
+      expect(await argsInput.inputValue()).toBe("literal spaced value");
+      await gateway.waitForRequest("config.set");
+      await gateway.resolveDeferred("config.set");
+    });
+  });
+
   it.each(["settings", "composer"] as const)(
     "keeps a long duplicate name and both dialog actions inside the phone form from %s",
     async (entry) => {

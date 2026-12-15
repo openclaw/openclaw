@@ -622,6 +622,8 @@ On desktop, hover a model row to reveal its favorite star in the trailing column
 
 Drag provider icons to reorder the rail, or focus an icon and press **Alt+Arrow**. The order is saved in this browser and survives reloading. While the picker is open and search is not focused, **/** focuses search and **1–9** selects the corresponding available option. The number labels stay hidden; context-window values remain visible.
 
+Inside a provider, drag a model row or focus it and press **Alt+Up Arrow** or **Alt+Down Arrow**. Expand **All models** to move a model into the initial list. The order is saved in this browser for that provider, separately from **Favorites**. **Default** stays at the top, and reordering is unavailable while searching.
+
 While composing text with an input method in model search, Enter, Escape, and arrow keys stay with the input method. They do not select a model, clear the search, or move the highlighted model until composition finishes. Open tooltips also leave Escape to the input method.
 
 When authentication status is available, each provider heading in the chat model picker says how that provider is signed in: **API** for an API key (or an explicitly selected API-key account), the plan name for a provider with one subscription, and **Subscription** for a provider with several. With several subscriptions, the heading adds the email of an explicitly selected account when the Gateway supplies it, and the **Account** rows show each account's email; automatic selection shows no account identity. Hover a truncated heading to read the full text.
@@ -928,6 +930,8 @@ horizontal scrolling and back. Passive previews have no interactive controls.
 ## Chat behavior
 
 Press Ctrl+F (Cmd+F on Mac) in the chat composer to find text in the conversation.
+Search matches displayed session titles together with the words around them.
+The original session reference remains searchable too.
 If a match is inside a closed Markdown section, Find opens it to show the matching
 line. A match in the section heading alone leaves the section closed. If the
 first match is out of view inside a wide table, an unwrapped code block, or a JSON
@@ -1160,6 +1164,8 @@ When a reply fails and its thread notice is unavailable, the card above the comp
     On mobile, tap the microphone to dictate, even when a reply is running. With an empty composer, **Stop generating** is at the end of the row, separate from the microphone. While you dictate, the microphone becomes **Stop and keep text**. Choose **+ → Microphone options** to select an input. If Talk is available, the same menu offers **Tap to talk**.
 
     The microphone stays active while the page is in the background. Closing or reloading the page, changing the conversation or draft, and microphone or connection failures can still end capture. Browsers and operating systems may suspend background capture, especially on mobile or when the device locks; OpenClaw does not keep the device awake or restart recording automatically.
+
+    If the connection drops or you close the browser while dictating in an existing chat, the Gateway can finish transcribing audio it already received. Reopen the same conversation in the same browser and account to recover the text into the composer. If the draft has changed, you can insert the recovered text without replacing your edits. Recovery never sends a message. The browser remembers the recording locally; if browser draft storage is unavailable or cleared, reopening cannot recover it. The Gateway can hold the finished text in memory for up to 30 minutes after transcription; it does not survive a Gateway restart. Cancelled and Incognito dictation are not restored this way.
 
   </Accordion>
   <Accordion title="Talk mode (browser realtime)">

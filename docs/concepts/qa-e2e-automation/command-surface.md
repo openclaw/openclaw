@@ -42,33 +42,6 @@ Invalid option values are reported by the argument parser before a run starts.
 | `qa whatsapp`                                       | Live transport lane against real WhatsApp Web accounts.                                                                                                                                                                                                             |
 | `qa mantis`                                         | Before/after verification runner for live transport bugs, with Discord status-reactions evidence, Crabbox desktop/browser smoke, and Slack-in-VNC smoke. See [Mantis](/concepts/mantis) and [Mantis Slack Desktop Runbook](/concepts/mantis-slack-desktop-runbook). |
 
-### Check a published beta installation and upgrade
-
-On a disposable Linux x64 test machine with a supported Node runtime and Python 3.11 or newer, run:
-
-```bash
-pnpm openclaw qa installed-beta
-```
-
-The check resolves npm’s `beta` tag once, verifies the public archive’s integrity,
-then tests that exact package in a fresh home and through the published
-`2026.11.13` updater with retained config, a workspace file, a disabled cron job,
-and its run history. Both Gateways must serve the same version and build.
-The existing managed SecretRef, Bonjour import, and background cron child probes
-run against the installed package. No live provider or vault credentials are used.
-
-Use `--version <exact-version>` to replay a published package and
-`--output-dir <empty-directory>` to choose the evidence directory. The
-`installed-beta.json` verdict and command logs remain after temporary installs
-and Gateways are removed. Native service restart, real vault/provider access,
-and multicast discovery are not covered.
-
-`QA Lab Installed Beta` runs this same check after each successful beta npm
-publication, using the publisher’s exact version rather than a moving dist-tag.
-It runs independently of publication, so a failed QA result does not change the
-publisher’s receipt or republish anything. It has read-only repository access and
-can also be dispatched manually. There is no polling schedule.
-
 ### Compare a candidate with the last release
 
 From the trusted harness checkout on a disposable test machine with Docker, run:

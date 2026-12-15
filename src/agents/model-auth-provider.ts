@@ -32,6 +32,7 @@ import { OAuthRefreshFailureError } from "./auth-profiles/oauth-refresh-failure.
 import { isFailedOAuthRefreshFence } from "./auth-profiles/oauth-refresh-marker.js";
 import { isStoredCredentialCompatibleWithAuthProvider } from "./auth-profiles/order.js";
 import { resolveAuthStorePathForDisplayAsync } from "./auth-profiles/paths.js";
+import { recordObservedProviderAuthResolution } from "./model-auth-failure-provenance.js";
 import { isNonSecretApiKeyMarker, resolveExplicitProviderNoAuth } from "./model-auth-markers.js";
 import { assertAuthModeAllowedForModel, isAuthModeAllowedForModel } from "./model-auth-policy.js";
 import { assertProviderAuthReady } from "./model-auth-provider-admission.js";
@@ -209,6 +210,46 @@ export async function resolveApiKeyForProviderCore(input: {
   /** Keep SecretRef-backed model credentials opaque until a sentinel-aware transport boundary. */
   secretSentinels?: boolean;
 }): Promise<ResolvedProviderAuth> {
+  const resolved = await resolveApiKeyForProviderCoreInner(input);
+  recordObservedProviderAuthResolution({
+    provider: input.provider,
+    source: resolved.source,
+    profileId: resolved.profileId,
+  });
+  return resolved;
+}
+
+async function resolveApiKeyForProviderCoreInner(input: {
+  provider: string;
+  cfg?: OpenClawConfig;
+  profileId?: string;
+  preferredProfile?: string;
+  store?: AuthProfileStore;
+  agentDir?: string;
+  workspaceDir?: string;
+  /** Cancels this credential lookup, not an independently owned OAuth refresh. */
+  signal?: AbortSignal;
+  /** When true, treat profileId as a user-locked selection that must not be
+   *  silently replaced by another profile or env/config credentials. */
+  lockedProfile?: boolean;
+  forceRefresh?: boolean;
+  /** Gates a new native refresh claim, not independently owned settlement. */
+  assertRefreshAdmission?: () => void;
+  validateOAuthCredential?: Parameters<
+    typeof resolveApiKeyForProfile
+  >[0]["validateOAuthCredential"];
+  credentialPrecedence?: ProviderCredentialPrecedence;
+  /** Skip implicit profile discovery for a prepared env/config fallback attempt. */
+  allowAuthProfileFallback?: boolean;
+  /** Skip plugin setup fallback when the prepared route already excludes it. */
+  skipSetupProviderFallback?: boolean;
+  modelId?: string;
+  modelApi?: string;
+  modelBaseUrl?: string;
+  capability?: string;
+  /** Keep SecretRef-backed model credentials opaque until a sentinel-aware transport boundary. */
+  secretSentinels?: boolean;
+}): Promise<ResolvedProviderAuth> {
   if (resolveMergedModelProviderConfig(input.cfg, input.provider)?.auth === "native-command") {
     throw new Error(
       "Native command auth requires the Codex runtime; host credentials cannot be used.",
@@ -298,6 +339,7 @@ export async function resolveApiKeyForProviderCore(input: {
       store,
       mode: mode ? authConfig.profileTypeToAuthMode(mode) : "api-key",
       authFlow: credential?.type === "oauth" ? credential.authFlow : undefined,
+      accountId: credential?.type === "oauth" ? credential.accountId : undefined,
     });
   };
 

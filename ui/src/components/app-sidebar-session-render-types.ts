@@ -43,7 +43,7 @@ export interface SessionListHost {
     pathname: string,
     profileRelation?: SessionCatalogProfileRelation,
   ): void;
-  loadMoreSidebarSessions(section?: RenderableSessionSection): Promise<void>;
+  loadMoreSidebarSessions(): Promise<void>;
   readonly presencePeople?: Map<string, HTMLElement>;
   readonly sidebarSnapshot?: import("./sidebar-snapshot-model.ts").SidebarSnapshotModel | null;
   readonly sidebarAgentsMode?: "chip" | "roster";

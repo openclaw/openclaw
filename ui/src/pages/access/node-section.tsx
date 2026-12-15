@@ -148,7 +148,7 @@ export function NodeSection(props: {
         >
           {(invite) => (
             <li class="ocid-access__row">
-              <div>
+              <div class="ocid-access__node-invite-info">
                 <strong>{invite().label}</strong>
                 <p class="ocid-access__hint">
                   {invite().status === "pending"

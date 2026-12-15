@@ -282,14 +282,11 @@ export function createProcessTool(
 
   const describeRunningSession = (session: ProcessSession) => {
     const lastOutputAt = session.processActivity?.lastOutputAtMs ?? session.startedAt;
-    const idleMs = Math.max(0, Date.now() - lastOutputAt);
     const stdinWritable = isWritableStdin(session.stdin);
     return {
       ...(hasExitWake(session) ? {} : { followUp: EXEC_MANUAL_COLLECTION_FOLLOW_UP }),
       stdinWritable,
-      waitingForInput: stdinWritable && idleMs >= inputWaitIdleMs,
-      idleMs,
-      lastOutputAt,
+      waitingForInput: stdinWritable && Date.now() - lastOutputAt >= inputWaitIdleMs,
     };
   };
 
@@ -507,7 +504,8 @@ export function createProcessTool(
               output: text,
               aggregated: scopedSession.aggregated,
               name: deriveSessionName(scopedSession.command),
-              ...runtime,
+              stdinWritable: runtime.stdinWritable,
+              waitingForInput: runtime.waitingForInput,
               ...(typeof retryInMs === "number" ? { retryInMs } : {}),
             }),
             () => delivery.acknowledge(),
@@ -548,7 +546,8 @@ export function createProcessTool(
                   status: record.exited ? "completed" : "running",
                   sessionId,
                   name: deriveSessionName(record.command),
-                  ...runtime,
+                  stdinWritable: runtime.stdinWritable,
+                  waitingForInput: runtime.waitingForInput,
                 }
               : finishedSessionDetails(sessionId, record)),
             // Code Mode reads details, so preserve the requested page and its recovery hints.

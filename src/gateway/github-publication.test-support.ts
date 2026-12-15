@@ -62,6 +62,7 @@ const mocks = vi.hoisted(() => ({
   resolveRepository: vi.fn(),
   loadSession: vi.fn(),
   persistedSessionKeys: new Set<string>(),
+  syntheticWorktreeLocks: new Set<string>(),
   getConfigSnapshot: vi.fn(),
   attribution: vi.fn(),
   prepareAttribution: vi.fn(),
@@ -89,8 +90,19 @@ vi.mock("./github-oauth-lifecycle.js", () => ({
 // Git transport is synthetic in this harness; keep real SQLite lease exclusion.
 vi.mock("../agents/worktrees/git-lock.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../agents/worktrees/git-lock.js")>()),
-  lockWorktreeForProcess: vi.fn(async () => undefined),
-  unlockWorktree: vi.fn(async () => undefined),
+  lockWorktreeForProcess: vi.fn(async (record: { repoRoot: string; path: string }) => {
+    if (record.repoRoot === "/repo") {
+      const alreadyLocked = mocks.syntheticWorktreeLocks.has(record.path);
+      mocks.syntheticWorktreeLocks.add(record.path);
+      return !alreadyLocked;
+    }
+    return true;
+  }),
+  unlockWorktree: vi.fn(async (record: { repoRoot: string; path: string }) => {
+    if (record.repoRoot === "/repo") {
+      mocks.syntheticWorktreeLocks.delete(record.path);
+    }
+  }),
 }));
 
 vi.mock("../agents/git-coauthor-attribution.js", () => ({
@@ -131,24 +143,29 @@ vi.mock("../process/exec.js", async (importOriginal) => {
   const runCommandWithTimeout: typeof actual.runCommandWithTimeout = async (argv, options) => {
     const directory = argv.indexOf("-C");
     const args = argv.slice(directory + 2);
-    if (
-      argv[0] !== "git" ||
-      directory < 1 ||
-      argv[directory + 1] !== "/repo" ||
-      args.length !== 4 ||
-      args[0] !== "show-ref" ||
-      args[1] !== "--verify" ||
-      args[2] !== "--quiet" ||
-      !args[3]?.startsWith("refs/openclaw/removals/")
-    ) {
+    const syntheticGit = argv[0] === "git" && directory >= 1 && argv[directory + 1] === "/repo";
+    const list = syntheticGit && args.join(" ") === "worktree list --porcelain -z";
+    const pendingRemoval =
+      syntheticGit &&
+      args.length === 4 &&
+      args[0] === "show-ref" &&
+      args[1] === "--verify" &&
+      args[2] === "--quiet" &&
+      args[3]?.startsWith("refs/openclaw/removals/");
+    if (!list && !pendingRemoval) {
       return await actual.runCommandWithTimeout(argv, options);
     }
     if (typeof options !== "number") {
       options.signal?.throwIfAborted();
     }
     return {
-      code: 1,
-      stdout: "",
+      code: list ? 0 : 1,
+      stdout: list
+        ? Array.from(
+            mocks.syntheticWorktreeLocks,
+            (checkout) => `worktree ${checkout}\0locked openclaw pid=${process.pid}\0\0`,
+          ).join("")
+        : "",
       stderr: "",
       signal: null,
       killed: false,
@@ -535,6 +552,7 @@ export function installGitHubPublicationTestHarness(
   );
   beforeEach(async () => {
     mocks.persistedSessionKeys.clear();
+    mocks.syntheticWorktreeLocks.clear();
     for (const mock of Object.values(mocks)) {
       if (vi.isMockFunction(mock)) {
         mock.mockReset();

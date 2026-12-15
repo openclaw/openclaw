@@ -1,4 +1,5 @@
 import { withAgentRosterFactsBatch } from "../agents/agent-scope-config.js";
+import { captureOAuthRefreshConfigured } from "../agents/auth-health.js";
 import { resolvePublishedModelCatalogOwner } from "../agents/prepared-model-catalog-owner.js";
 import type { LoadPreparedModelCatalogParams } from "../agents/prepared-model-catalog.js";
 import type {
@@ -14,6 +15,7 @@ import {
 import { isPreparedModelCatalogFull } from "../agents/prepared-model-runtime.full-catalog.js";
 // Gateway catalog reads use the atomic prepared runtime generation.
 import { getRuntimeConfig } from "../config/io.js";
+import { findProviderRuntimeRegistrationInRegistry } from "../plugins/provider-registry-selection.js";
 import type { PreparedGatewayModelCatalogSnapshot } from "./server-model-catalog-auth.js";
 import { createPreparedGatewayModelCatalog } from "./server-model-catalog-view.js";
 import type {
@@ -93,6 +95,8 @@ function projectPreparedGatewayModelCatalogSnapshot(
   authMaterializations: PreparedGatewayModelCatalogSnapshot["authMaterializations"],
   refreshedAuth?: Awaited<ReturnType<typeof loadPreparedModelRuntimeAuth>>,
 ): PreparedGatewayModelCatalogSnapshot {
+  const authStore = refreshedAuth?.authStore ?? owner.authStore;
+  const registry = owner.pluginRegistry;
   const snapshot: PreparedGatewayModelCatalogSnapshot = {
     ...owner.modelCatalog,
     agentId: owner.agentId,
@@ -101,7 +105,19 @@ function projectPreparedGatewayModelCatalogSnapshot(
     workspaceDir: owner.workspaceDir,
     config: owner.config,
     authModes: refreshedAuth?.authModes ?? owner.authModes,
-    authStore: refreshedAuth?.authStore ?? owner.authStore,
+    authStore,
+    oauthRefreshConfigured: registry
+      ? captureOAuthRefreshConfigured(
+          Object.entries(authStore.profiles),
+          owner.config,
+          (provider) =>
+            findProviderRuntimeRegistrationInRegistry({
+              registry,
+              provider,
+              ownerRefs: [],
+            })?.provider.isOAuthRefreshConfigured,
+        )
+      : undefined,
     metadataSnapshot: owner.metadataSnapshot,
     authMaterializations,
     pluginRegistry: owner.pluginRegistry,
@@ -138,6 +154,7 @@ export async function loadGatewayModelCatalogSnapshot(
   const {
     authModes: _authModes,
     authStore: _authStore,
+    oauthRefreshConfigured: _oauthRefreshConfigured,
     metadataSnapshot: _metadataSnapshot,
     authMaterializations: _authMaterializations,
     pluginRegistry: _pluginRegistry,

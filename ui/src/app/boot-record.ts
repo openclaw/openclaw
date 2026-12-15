@@ -337,7 +337,7 @@ if (
     const next = parseBootRecord(event.newValue, scope);
     const replacement =
       next && Date.now() - next.savedAt <= BOOT_RECORD_MAX_AGE ? bootRecordOwner(next) : undefined;
-    const previous = event.newValue === null ? parseBootRecord(event.oldValue, scope) : null;
+    const previous = parseBootRecord(event.oldValue, scope);
     const retiredOwner = previous ? bootRecordOwner(previous) : undefined;
     // Replacement data never admits an account. Each consumer compares its own
     // owner; same-account tabs keep their live connection and pending publication.

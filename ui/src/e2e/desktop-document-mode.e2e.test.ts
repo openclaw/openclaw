@@ -631,6 +631,65 @@ suite.define(() => {
     });
   });
 
+  it("keeps keyboard focus in the Desktop picker through a view-only retry and return", async () => {
+    await suite.withPage(
+      { ...desktopContextOptions, viewport: { width: 1440, height: 900 } },
+      async ({ page }) => {
+        const gateway = await installMockGateway(page, {
+          featureMethods: desktopMethods,
+          deferredMethods: ["desktop.observe"],
+          methodResponses: {
+            "environments.list": {
+              environments: [
+                makeEnvironment("node:calibration-amber"),
+                makeEnvironment("node:calibration-violet"),
+              ],
+            },
+          },
+        });
+        await page.goto(suite.server.baseUrl + "dashboards");
+        await waitForControlUiGatewayReady(page);
+        await page.keyboard.press("ControlOrMeta+K");
+        await exactText(page.locator("openclaw-command-palette"), "Desktop").click();
+
+        const panel = page.locator("openclaw-desktop-panel");
+        const content = panel.getByRole("group", { name: "Desktop", exact: true });
+        const focused = (element: Locator) =>
+          element.evaluate((node) => node.ownerDocument.activeElement === node);
+        const violet = "node:calibration-violet";
+        await button(
+          panel.locator(".desktop-environment").filter({ hasText: violet }),
+          "Connect",
+        ).press("Enter");
+        await expectObserve(gateway, violet);
+        expect(
+          await panel.evaluate((node) => node.contains(node.ownerDocument.activeElement)),
+        ).toBe(true);
+        await gateway.rejectDeferred("desktop.observe", {
+          code: "UNAVAILABLE",
+          message: "Calibration display temporarily unavailable",
+          retryable: true,
+        });
+        const reconnect = button(panel, "Reconnect");
+        await reconnect.waitFor();
+        await page.keyboard.press("Tab");
+        expect(await focused(reconnect)).toBe(true);
+
+        const after = await gateway.deferNext("desktop.observe");
+        await page.keyboard.press("Enter");
+        await expectObserve(gateway, violet, false, after);
+        expect(await focused(content)).toBe(true);
+        await button(panel, "Disconnect").press("Enter");
+        const refresh = button(panel, "Refresh");
+        await refresh.waitFor();
+        expect(await focused(content)).toBe(true);
+        await page.keyboard.press("Tab");
+        expect(await focused(refresh)).toBe(true);
+        await expectRequests(gateway, { "desktop.observe": 2 });
+      },
+    );
+  });
+
   it("reserves the full label in the focused Desktop size control", async () => {
     await suite.withPage(
       { ...desktopContextOptions, isMobile: true, hasTouch: true },
@@ -818,6 +877,37 @@ suite.define(() => {
       });
     },
   );
+
+  it("does not hand off focus when retrying Desktop source inventory", async () => {
+    await suite.withPage(desktopContextOptions, async ({ page }) => {
+      const target = "node:calibration-violet";
+      const { gateway, panel } = await startDesktopDocument(
+        page,
+        "focus/desktop/source/" + encodeURIComponent(target),
+      );
+      expect((await gateway.waitForRequest("environments.status")).params).toEqual({
+        environmentId: target,
+      });
+      await gateway.rejectDeferred("environments.status", {
+        code: "UNAVAILABLE",
+        message: "Calibration inventory temporarily unavailable",
+      });
+      const retry = button(panel, "Retry");
+      await retry.waitFor();
+      const after = await gateway.deferNext("environments.status");
+      await retry.press("Enter");
+      expect((await gateway.waitForRequest("environments.status", { after })).params).toEqual({
+        environmentId: target,
+      });
+      await retry.waitFor({ state: "hidden" });
+      expect(
+        await panel.evaluate((element) =>
+          element.ownerDocument.activeElement?.matches(".desktop-content"),
+        ),
+      ).toBe(false);
+      await expectRequests(gateway, { "desktop.observe": 0 });
+    });
+  });
 
   it("keeps all six touch controls reachable at 320px, phone, and desktop widths", async () => {
     await suite.withPage(desktopContextOptions, async ({ page }) => {

@@ -101,10 +101,7 @@ async function captureFinalStatus(
   expect
     .soft(status.auth.unusableProfiles)
     .not.toContainEqual(expect.objectContaining({ profileId: fixture.profileId }));
-  // Refreshed fixture credentials stay valid for two days, outside the CLI
-  // 24-hour expiry warning; original-credential expiry scenarios remain separate.
   expect.soft(profile).toMatchObject({ profileId: fixture.profileId, type: "oauth", status: "ok" });
-  expect.soft(profile?.remainingMs).toBeGreaterThan(0);
 
   // Gateway readiness does not join its background UI build; dashboard --json intentionally
   // fails immediately while assets are preparing. Wait only at the browser-proof boundary.

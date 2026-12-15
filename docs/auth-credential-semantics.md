@@ -85,6 +85,40 @@ bindings through the same profile classification used by chat requests, includin
 provider and base-URL compatibility checks. Values that do not name a stored
 profile remain literal keys. Saving a key does not change the stored binding format.
 
+## Which credential a request uses
+
+By default, model, image, video, and other provider requests use the first
+available credential in this order:
+
+1. A profile selected for the session or request, such as `model@profile`.
+2. A saved profile named by `models.providers.<id>.apiKey` (a profile binding).
+3. `models.providers.<id>.apiKey` when that provider also sets `auth: "api-key"`.
+4. Saved auth profiles for the provider, in its auth order: the stored
+   `models auth order` override, then `auth.order.<provider>`, then the default order.
+5. The provider's environment variable, such as `OPENROUTER_API_KEY`, from the
+   Gateway process environment or `env.vars`.
+6. `models.providers.<id>.apiKey` without `auth: "api-key"`.
+
+Some provider paths check the environment variable first. OpenAI image generation
+with an explicit `models.providers.openai.apiKey` uses `OPENAI_API_KEY` before
+profile bindings and the configured key when that variable is set, so update or
+unset it when rotating that key.
+
+A saved profile therefore wins over an environment variable for the same
+provider. Putting a new key in an environment variable or `env.vars` does not
+replace an old saved key: requests still try the saved key first, so a stale
+saved key keeps failing. To rotate a key,
+update the saved profile as described in
+[Replace an API key](/cli/models#replace-an-api-key). To use the environment key
+instead, remove the saved profile with `openclaw models auth logout <profileId>`.
+
+With the Gateway running, `openclaw models auth list --provider <id>` notes when a
+saved profile hides an environment key. Media generation failures with HTTP 401
+or 403 name the credential source they used, such as
+`auth source: profile openrouter:default`.
+Plugin tools with their own key settings, such as web search, document their own
+key lookup.
+
 ## Setup replacements
 
 Setup replacement credentials are saved under separate profile IDs with an

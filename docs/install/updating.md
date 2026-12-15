@@ -1223,6 +1223,13 @@ shadows, and record a `plugin-operator-managed` warning in the outcome and updat
 history. Verify that copy against the updated OpenClaw version, or remove its
 path from `plugins.load.paths` to use the managed installation again. This does
 not grant the local copy trusted plugin privileges.
+An official plugin whose install record still points at `extensions/<id>` in an
+OpenClaw git checkout that the running install does not bundle (for example, after
+moving from a git install to npm) is replaced once no `plugins.load.paths` entry
+selects it: `openclaw update repair`, `openclaw doctor --fix`, and post-update
+convergence install the official package beside the old copy and leave the checkout
+untouched. If that install fails, the record keeps the checkout copy and Doctor warns
+with the `openclaw plugins install <package> --force` command to retry.
 An explicit package artifact (for example, a tarball path or URL) is validated
 and installed even when its version matches; matching versions do not prove
 that two artifacts contain the same code.

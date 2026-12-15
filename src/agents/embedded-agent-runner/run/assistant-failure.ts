@@ -180,7 +180,10 @@ export async function handleEmbeddedAssistantFailure(input: {
       providerStarted: assistantProviderStarted,
       transientRateLimit:
         assistantProfileFailoverReason === "rate_limit" &&
-        classifyRateLimitWindow(failedAssistant?.errorMessage).kind === "short",
+        classifyRateLimitWindow({
+          message: failedAssistant?.errorMessage,
+          errorType: failedAssistant?.errorType,
+        }).kind === "short",
     },
   );
   const terminalAssistantError = isTerminalAssistantError(attemptAssistant);
@@ -307,7 +310,7 @@ export async function handleEmbeddedAssistantFailure(input: {
   if (
     !continuationFallback &&
     !signalOwnedInterruption &&
-    authFailure &&
+    assistantFailoverReason === "auth" &&
     !listedModelRejection &&
     (await preparedRuntime.maybeRefreshRuntimeAuthForAuthError(
       failedAssistant?.errorMessage ?? "",

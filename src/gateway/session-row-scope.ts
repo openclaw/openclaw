@@ -347,6 +347,15 @@ export function prepareSessionRowScopes(
   const agents = new Map(
     [...new Set([...ownerAgentIds, ...agentIds])].map((agentId) => [agentId, capture({ agentId })]),
   );
+  const sharingStores = new Map<string, string | null>();
+  for (const owners of aliases.values()) {
+    for (const [agentId, store] of owners) {
+      const previous = sharingStores.get(agentId);
+      if (previous !== store) {
+        sharingStores.set(agentId, previous === undefined ? store : null);
+      }
+    }
+  }
   // These lists belong to this topology, not to individual row publications or readers.
   const preparedPaths = new Map(
     [...new Set([...filenames.keys(), ...aliases.keys()])].map((locator) => {
@@ -387,6 +396,13 @@ export function prepareSessionRowScopes(
   };
   return {
     select,
+    singleAgentStore(agentId: string) {
+      const store = sharingStores.get(agentId);
+      const scope = agents.get(agentId);
+      return store && scope && !(scope instanceof Error) && scope.paths.has(store)
+        ? store
+        : undefined;
+    },
     physicalPaths(this: void, locator: string, agentId?: string) {
       // Resident physical locators were normalized when the topology was prepared.
       let normalized = preparedPaths.has(locator) ? locator : residentPath(path.resolve(locator));

@@ -10,18 +10,12 @@ import { hasOperatorReadAccess } from "../app/operator-access.ts";
 import { authReads, type ModelAuthRequest } from "./model-auth-request-state.ts";
 import { subscribeToSharedRequest } from "./shared-request-subscription.ts";
 
-/** The auth owner supplies a reason for unusable grants, not for routine access expiry. */
-export function isAccessTokenExpiry(profile: ModelAuthStatusProfile): boolean {
+export function isOAuthRefreshPending(profile: ModelAuthStatusProfile): boolean {
   return (
     profile.type === "oauth" &&
-    (profile.status === "expiring" || profile.status === "expired") &&
-    profile.reasonCode === undefined
+    profile.reasonCode === "expired" &&
+    (profile.refreshExpiresAt === undefined || profile.refreshExpiresAt > Date.now())
   );
-}
-
-/** For OAuth, the auth owner reports `expired` only while a refresh claim may still settle. */
-export function isOAuthRefreshPending(profile: ModelAuthStatusProfile): boolean {
-  return profile.type === "oauth" && profile.reasonCode === "expired";
 }
 
 /** Routine renewal is quiet only when no actionable missing credential also needs attention. */
@@ -35,7 +29,7 @@ export function hasRoutineOAuthExpiry(
     !profiles.some(
       (profile) => profile.status === "missing" && profile.reasonCode !== "setup_inactive",
     ) &&
-    expiring.every((profile) => isAccessTokenExpiry(profile) || isOAuthRefreshPending(profile))
+    expiring.every(isOAuthRefreshPending)
   );
 }
 

@@ -1,5 +1,6 @@
 import { expect, it, vi } from "vitest";
 import type { SessionsListParams } from "../../packages/gateway-protocol/src/index.js";
+import * as pinPolicy from "../config/sessions/session-pin-policy.js";
 import type { InternalSessionEntry as SessionEntry } from "../config/sessions/types.js";
 import * as sessionKeys from "../routing/session-key.js";
 import { createSessionIdentityProjection } from "./session-identity-projection.js";
@@ -141,6 +142,23 @@ function fixture() {
     },
   };
 }
+
+it("orders a cold projected page without rechecking pin eligibility", () => {
+  const state = fixture();
+  const rows = Array.from({ length: 3_000 }, (_, index) => {
+    const key = `agent:main:dashboard:fixture-${index}`;
+    const pin = index % 11 === 0 ? index + 1 : 0;
+    const updatedAt = now + ((index * 617) % 3_007);
+    state.put(key, { sessionId: key, updatedAt, pinnedAt: pin || undefined });
+    return { key, pin, updatedAt };
+  });
+  const expected = rows.toSorted((a, b) => b.pin - a.pin || b.updatedAt - a.updatedAt);
+  using eligibility = vi.spyOn(pinPolicy, "isPinnableSessionEntry");
+  const page = state.select(state.selection, { limit: 100 });
+  expect(page.entries.map(([key]) => key)).toEqual(expected.slice(0, 100).map(({ key }) => key));
+  expect(page.totalCount).toBe(rows.length);
+  expect(eligibility.mock.calls.length).toBe(0);
+});
 
 it("retains filtered partitions while publishing current usage and bookkeeping metadata", () => {
   const state = fixture();

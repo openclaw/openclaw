@@ -61,6 +61,7 @@ export async function requestPluginApproval(params: {
   signal?: AbortSignal;
   title: string;
   description: string;
+  reviewEvidence?: string;
   severity: "info" | "warning";
   toolName: string;
   toolCallId?: string;
@@ -77,6 +78,7 @@ export async function requestPluginApproval(params: {
       MAX_PLUGIN_APPROVAL_DESCRIPTION_LENGTH,
     ),
     severity: params.severity,
+    ...(params.reviewEvidence !== undefined ? { reviewEvidence: params.reviewEvidence } : {}),
     toolName: params.toolName,
     toolCallId: params.toolCallId,
     ...(params.mcpTool

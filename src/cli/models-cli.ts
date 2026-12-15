@@ -112,33 +112,65 @@ export function runAuthModelCommand<T extends object>(
       return;
     }
     const pasteApiKey = command.name() === "paste-api-key";
-    const { provider, profileId } = command.opts<{ provider?: string; profileId?: string }>();
+    const listProfiles = command.name() === "list";
+    const orderGet = command.name() === "get" && command.parent?.name() === "order";
+    const { provider, profileId, json } = command.opts<{
+      provider?: string;
+      profileId?: string;
+      json?: boolean;
+    }>();
+    const requestedProfileId = profileId?.trim() || undefined;
     const result = await runWithLocalStateOwner<ModelsAuthSetApiKeyResult | void>({
-      method: pasteApiKey ? "models.authSetApiKey" : "models.auth",
+      method: pasteApiKey
+        ? "models.authSetApiKey"
+        : listProfiles || orderGet
+          ? "models.authStatus"
+          : "models.auth",
       params: pasteApiKey
         ? async (signal) => {
             // Read-only input collection stays behind Gateway owner selection.
             const { readGatewayApiKeyParams } = await import("../commands/models/auth-gateway.js");
-            return readGatewayApiKeyParams({ provider, agent }, signal);
+            return readGatewayApiKeyParams(
+              { provider, agent, profileId: requestedProfileId },
+              signal,
+            );
           }
         : {},
       target:
         command.name() === "paste-token"
           ? "token credentials (models.authSetApiKey cannot store token types or --expires-in)"
           : "system/agent credentials",
-      requireLocalBackendSharedAuth: pasteApiKey,
+      requireLocalBackendSharedAuth: pasteApiKey || listProfiles || orderGet,
       requiredCapabilities: pasteApiKey
-        ? [GATEWAY_SERVER_CAPS.MODELS_AUTH_SET_API_KEY_OWNER]
+        ? [
+            GATEWAY_SERVER_CAPS.MODELS_AUTH_SET_API_KEY_OWNER,
+            ...(requestedProfileId ? [GATEWAY_SERVER_CAPS.MODELS_AUTH_SET_API_KEY_PROFILE_ID] : []),
+          ]
         : undefined,
-      onForeignOwner: !pasteApiKey
-        ? "refuse"
-        : profileId?.trim()
-          ? async () => {
-              throw new Error(
-                "--profile-id is not supported by models.authSetApiKey. Omit --profile-id to use the Gateway's API-key profile, or stop the Gateway through its service owner and rerun this command.",
+      onForeignOwner: listProfiles
+        ? async ({ requestOwner }) => {
+            const status = await requestOwner<
+              import("../gateway/server-methods/models-auth-status.types.js").ModelAuthStatusResult
+            >("models.authStatus", agent ? { agentId: agent } : {});
+            const { renderGatewayModelsAuthList } = await import("../commands/models/auth-list.js");
+            renderGatewayModelsAuthList(status, { provider, agent, json }, defaultRuntime);
+          }
+        : orderGet
+          ? async ({ requestOwner }) => {
+              const status = await requestOwner<
+                import("../gateway/server-methods/models-auth-status.types.js").ModelAuthStatusResult
+              >("models.authStatus", agent ? { agentId: agent } : {});
+              const { renderGatewayModelsAuthOrderGet } =
+                await import("../commands/models/auth-order.js");
+              renderGatewayModelsAuthOrderGet(
+                status,
+                { provider: provider ?? "", agent, json },
+                defaultRuntime,
               );
             }
-          : undefined,
+          : !pasteApiKey
+            ? "refuse"
+            : undefined,
       runLocal: async () => {
         const run = await load();
         await run(opts, defaultRuntime);

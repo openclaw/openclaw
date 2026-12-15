@@ -5,6 +5,7 @@ import {
   resolveTimerTimeoutMs,
 } from "@openclaw/normalization-core/number-coercion";
 import { omitNullRequestHeaders } from "../../packages/llm-core/src/utils/request-headers.js";
+import { recordObservedProviderAuthResolution } from "../agents/model-auth-failure-provenance.js";
 import type {
   ProviderRequestCapability,
   ProviderRequestTransport,
@@ -443,6 +444,17 @@ export function resolveProviderHttpRequestConfigWithOriginTrust(params: {
   const headers = new Headers(omitNullRequestHeaders(requestConfig.headers));
   if (!requestConfig.baseUrl) {
     throw new Error("Missing baseUrl: provide baseUrl or defaultBaseUrl");
+  }
+  const transportAuth = params.request?.auth;
+  if (
+    params.provider?.trim() &&
+    transportAuth &&
+    (transportAuth.mode === "authorization-bearer" || transportAuth.mode === "header")
+  ) {
+    recordObservedProviderAuthResolution({
+      provider: params.provider,
+      source: `models.providers.${params.provider.trim()}.request.auth`,
+    });
   }
 
   return {

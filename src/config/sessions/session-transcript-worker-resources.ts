@@ -279,11 +279,17 @@ async function closeDatabaseWorkerResource(
   }
 }
 
-/** Usage replies are accepted before the singleton lane can dispatch its successor. */
+/**
+ * Usage replies are accepted before a single-worker lane can dispatch its successor. Another
+ * worker of a wider lane may still hold the database, so it keeps custody until rotation.
+ */
 function clearClosedDatabaseCustody(
   lane: SessionCostWorkerLane,
   databases: readonly UsageCostWorkerDatabase[],
 ): void {
+  if (lane.pool.getSnapshot().maxWorkers > 1) {
+    return;
+  }
   for (const database of databases) {
     historyDatabases.get(JSON.stringify(database))?.nativeLanes.delete(lane);
   }

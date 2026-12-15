@@ -43,6 +43,7 @@ const SHARED_TPM_FALLBACK_RETRY_TIME_MS = 15_000;
 function resolveTransientRetryDelayMs(params: {
   retryNumber: number;
   retryAfterMs?: number;
+  retryDelaysMs?: readonly number[];
   elapsedMs?: number;
   maxElapsedMs?: number;
   rateLimit: boolean;
@@ -52,8 +53,15 @@ function resolveTransientRetryDelayMs(params: {
       ? Infinity
       : (params.maxElapsedMs ?? MAX_TRANSIENT_RETRY_TIME_MS) - Math.max(0, params.elapsedMs);
   // The header parser uses Infinity for a floor too large to represent safely.
-  if (remainingMs <= 0 || params.retryAfterMs === Infinity) {
+  if (
+    remainingMs <= 0 ||
+    (params.retryDelaysMs === undefined && params.retryAfterMs === Infinity)
+  ) {
     return undefined;
+  }
+  const scheduledDelay = params.retryDelaysMs?.[params.retryNumber - 1];
+  if (scheduledDelay !== undefined) {
+    return scheduledDelay <= remainingMs ? scheduledDelay : undefined;
   }
   const maxDelayMs = params.rateLimit
     ? RATE_LIMIT_RETRY_MAX_DELAY_MS
@@ -123,9 +131,12 @@ export function createEmbeddedRunFailoverRetryController(input: {
   let transientRetryBudget: number | undefined;
   let providerRequestTimeoutExplicit = false;
   let rateLimitRetriesExhausted: number | undefined;
-  // Consecutive outages count failed-request time as well as backoff. A completed
-  // successful model response ends the outage and replenishes its retry budget.
+  // Consecutive outages count failed-request time as well as backoff while a fallback
+  // can take over. A completed successful model response ends the outage and
+  // replenishes its retry budget.
   let transientRetryWindowStartMs: number | null = null;
+  // When the last retry wait ended; the attempt since then has its own timeout.
+  let transientRetryResumedAtMs: number | null = null;
 
   const resolveProfileFailureReason = (
     failoverReason: FailoverReason | null,
@@ -254,6 +265,7 @@ export function createEmbeddedRunFailoverRetryController(input: {
         rateLimitSeen = false;
         sharedTpmFallback = false;
         transientRetryWindowStartMs = null;
+        transientRetryResumedAtMs = null;
       }
     },
     advanceAuthProfile: (reason: FailoverReason | null, context: RateLimitAuthProfileContext) => {
@@ -309,6 +321,7 @@ export function createEmbeddedRunFailoverRetryController(input: {
     maybeRetryTransient: async (retry: {
       reason: TransientRetryReason;
       sameModelRetry?: boolean;
+      retryDelaysMs?: readonly number[];
       message?: string;
       code?: string;
       retryAfterMs?: number;
@@ -393,15 +406,16 @@ export function createEmbeddedRunFailoverRetryController(input: {
         retry.maxRetryDelayMs > 0
           ? retry.maxRetryDelayMs
           : undefined;
+      const retryWaitMs = retry.retryDelaysMs?.[transientRetryCount] ?? retry.retryAfterMs;
       if (
         rateLimit &&
         retryDelayCapMs !== undefined &&
-        retry.retryAfterMs !== undefined &&
-        retry.retryAfterMs > retryDelayCapMs
+        retryWaitMs !== undefined &&
+        retryWaitMs > retryDelayCapMs
       ) {
         recordDecision("rejected", "retry_delay_exceeds_cap");
         log.warn(
-          `rate-limit retry floor ${retry.retryAfterMs === Infinity ? "exceeds representable time" : `${retry.retryAfterMs}ms`} exceeds retry.provider.maxRetryDelayMs=${retryDelayCapMs} for ${sanitizeForLog(provider)}/${sanitizeForLog(modelId)}; ${retry.failoverEligible === false ? "ending replay-unsafe attempt" : "failing over"}`,
+          `rate-limit retry wait ${retryWaitMs === Infinity ? "exceeds representable time" : `${retryWaitMs}ms`} exceeds retry.provider.maxRetryDelayMs=${retryDelayCapMs} for ${sanitizeForLog(provider)}/${sanitizeForLog(modelId)}; ${retry.failoverEligible === false ? "ending replay-unsafe attempt" : "failing over"}`,
         );
         return false;
       }
@@ -411,6 +425,7 @@ export function createEmbeddedRunFailoverRetryController(input: {
         transientRetryBudget ?? (rateLimit ? MAX_RATE_LIMIT_ATTEMPTS - 1 : MAX_TRANSIENT_RETRIES),
         rateLimitSeen ? MAX_RATE_LIMIT_ATTEMPTS - 1 : Infinity,
         sharedTpmFallback ? SHARED_TPM_FALLBACK_MAX_RETRIES : Infinity,
+        retry.retryDelaysMs?.length ?? Infinity,
       );
       if (
         retryCount >= retryBudget ||
@@ -430,16 +445,28 @@ export function createEmbeddedRunFailoverRetryController(input: {
         return false;
       }
       const nowMs = monotonicNow();
+      const noFallbackAvailable =
+        !fallbackConfigured ||
+        params.isFinalFallbackAttempt === true ||
+        retry.failoverEligible === false;
+      if (
+        noFallbackAvailable &&
+        transientRetryWindowStartMs !== null &&
+        transientRetryResumedAtMs !== null
+      ) {
+        // The window bounds time-to-failover. With nothing to fail over to, a stalled
+        // attempt already spent its own timeout and must cost one retry, not the window.
+        transientRetryWindowStartMs += nowMs - transientRetryResumedAtMs;
+      }
+      transientRetryResumedAtMs = nowMs;
       // The window opens with the failing request that starts the outage; a refused call
       // leaves none behind (it is committed below only when this retry proceeds).
       const retryWindowStartMs = transientRetryWindowStartMs ?? nowMs;
       // Reaching an output ceiling can take minutes of useful generation.
       // Keep its count budget and timeout controls without the outage time window.
-      const windowed = !((rateLimit && !sharedTpmFallback) || retry.reason === "output_limit");
-      const noFallbackAvailable =
-        !fallbackConfigured ||
-        params.isFinalFallbackAttempt === true ||
-        retry.failoverEligible === false;
+      const windowed =
+        retry.retryDelaysMs !== undefined ||
+        !((rateLimit && !sharedTpmFallback) || retry.reason === "output_limit");
       const statedWaitWithinCap =
         retry.retryAfterMs !== undefined &&
         Number.isFinite(retry.retryAfterMs) &&
@@ -449,10 +476,12 @@ export function createEmbeddedRunFailoverRetryController(input: {
       // When no other model can take over, honor provider-stated waits within
       // retry.provider.maxRetryDelayMs (or uncapped when set to 0) across the retry
       // count budget instead of aborting on the 90s unstated-outage window.
-      const honorStatedWait = windowed && noFallbackAvailable && statedWaitWithinCap;
+      const honorStatedWait =
+        retry.retryDelaysMs === undefined && windowed && noFallbackAvailable && statedWaitWithinCap;
       const delayMs = resolveTransientRetryDelayMs({
         retryNumber: retryCount + 1,
         retryAfterMs: retry.retryAfterMs,
+        retryDelaysMs: retry.retryDelaysMs,
         rateLimit,
         maxElapsedMs: sharedTpmFallback ? SHARED_TPM_FALLBACK_RETRY_TIME_MS : undefined,
         elapsedMs: windowed && !honorStatedWait ? nowMs - retryWindowStartMs : undefined,
@@ -570,6 +599,7 @@ export function createEmbeddedRunFailoverRetryController(input: {
         // Exclude honored provider-stated sleep time from the 90s unstated-outage window.
         transientRetryWindowStartMs += Math.max(0, monotonicNow() - sleepStartMs);
       }
+      transientRetryResumedAtMs = monotonicNow();
       recordDecision("accepted", "backoff_completed");
       transientRetryCount += 1;
       if (retry.reason === "output_limit") {

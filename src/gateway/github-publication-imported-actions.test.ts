@@ -120,7 +120,7 @@ async function fixture(previousPublication = false, prepared = true, bound = tru
   const writes: { endpoint: string; input: Record<string, unknown> }[] = [];
   const previous = mocks.runCommand.getMockImplementation()!;
   let onRead: ((endpoint: string) => Promise<void>) | undefined;
-  let permission = "write";
+  let permission = "read";
   let protectedHead = false;
   let loseEditResponse = false;
   let loseReviewResponse = false;
@@ -474,7 +474,7 @@ describe("actions on the imported original PR", () => {
           title: "Guest change",
           expectedTitle: "Maintainer clarification",
         }),
-      ).rejects.toThrow(privateRepository ? /could not be verified/ : /not authored/);
+      ).rejects.toThrow(/not authored/);
       expect(f.writes).toEqual([
         {
           endpoint: "repos/example/repository/pulls/7",

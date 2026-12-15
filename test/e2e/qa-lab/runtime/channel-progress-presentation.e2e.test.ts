@@ -207,7 +207,13 @@ async function injectProviderMessage(
 ) {
   const inbound = adapter.createInbound({
     input: {
-      conversation: { id: conversationId, kind: "group" },
+      conversation: {
+        id: conversationId,
+        kind:
+          adapter.manifest.provider === "slack" && conversationId.startsWith("D")
+            ? "direct"
+            : "group",
+      },
       senderId: adapter.manifest.provider === "slack" ? "U12345678" : "123456789012345679",
       text,
       ...(threadId ? { threadId } : {}),
@@ -748,170 +754,378 @@ describe("channel progress presentation through an isolated Gateway", () => {
     await runQaGatewayFixture(async () => {}, ...cleanups.splice(0).toReversed());
   });
 
-  it("proves first-reply tool acknowledgement routing through signed Slack events", async () => {
-    const directory = await createDirectory("slack-first-", cleanups);
-    const { writes, adapter, api } = await createPresentationTransport(
-      "slack",
-      cleanups,
-      directory,
-    );
-    const requests: Array<Record<string, unknown>> = [];
-    let currentCase = "control";
-    const providerBaseUrl = await startProviderProxy(cleanups, async (request, response, raw) => {
-      const body = parseBody(raw);
-      if (!request.url?.endsWith("/chat/completions")) {
-        response
-          .writeHead(200, { "content-type": "application/json" })
-          .end(JSON.stringify({ data: [] }));
-        return;
-      }
-      const messages = Array.isArray(body.messages) ? body.messages.map(asRecord) : [];
-      const toolResults = messages.filter((message) => message.role === "tool");
-      const toolNames = Array.isArray(body.tools)
-        ? body.tools.map((tool) => asRecord(asRecord(tool).function).name)
-        : [];
-      requests.push({ case: currentCase, toolNames, toolResults });
-      const sendTool = currentCase !== "control" && toolResults.length === 0;
-      if (sendTool && !toolNames.includes("message")) {
-        throw new Error("message tool is not exposed: " + JSON.stringify(toolNames));
-      }
-      const id = "chatcmpl-slack-first-" + requests.length;
-      const chunk = (delta: Record<string, unknown>, finish_reason: string | null = null) => ({
-        id,
-        object: "chat.completion.chunk",
-        model: "progress-fixture",
-        choices: [{ index: 0, delta, finish_reason }],
-      });
-      const delta = sendTool
-        ? {
-            role: "assistant",
-            tool_calls: [
-              {
-                index: 0,
-                id: "slack-first-ack",
-                type: "function",
-                function: {
-                  name: "message",
-                  arguments: JSON.stringify({
-                    action: "send",
-                    channel: "slack",
-                    target: "channel:C12345678",
-                    message: "FIRST-ACK",
-                    final: false,
-                  }),
-                },
-              },
-            ],
-          }
-        : { role: "assistant", content: "FIRST-FINAL-" + currentCase };
-      response.writeHead(200, { "content-type": "text/event-stream" });
-      response.end(
-        [chunk(delta), chunk({}, sendTool ? "tool_calls" : "stop")]
-          .map((event) => "data: " + JSON.stringify(event) + "\n\n")
-          .join("") + "data: [DONE]\n\n",
+  it.each([
+    { name: "channel control", queued: false, compact: false, dm: false },
+    { name: "DM control", queued: false, compact: false, dm: true },
+    { name: "queued DM", queued: true, compact: false, dm: true },
+    { name: "compact DM", queued: false, compact: true, dm: true },
+  ])(
+    "proves first-reply routing: $name",
+    async ({ queued, compact, dm }) => {
+      const directory = await createDirectory("slack-first-", cleanups);
+      const { writes, adapter, api } = await createPresentationTransport(
+        "slack",
+        cleanups,
+        directory,
       );
-    });
-    const owner = createQaGatewayChild();
-    cleanups.push(() => stopQaGatewayFixture(owner));
-    const gateway = await owner.start({
-      ...presentationGatewayOptions(adapter, api, providerBaseUrl),
-      mutateConfig: (config) => {
-        const configured = progressConfig(config, "slack", false, false);
-        configured.channels!.slack!.replyToMode = "first";
-        configured.channels!.slack!.streaming = { mode: "off", nativeTransport: false };
-        configured.channels!.slack!.joinIntro = false;
-        const qa = configured.agents!.entries!.qa!;
-        qa.tools = { ...qa.tools, alsoAllow: [...(qa.tools?.alsoAllow ?? []), "message"] };
-        const modelProvider = configured.models!.providers!["mock-openai"]!;
-        modelProvider.api = "openai-completions";
-        for (const model of modelProvider.models) {
-          model.api = "openai-completions";
-          model.reasoning = false;
+      const requests: Array<Record<string, unknown>> = [];
+      let currentCase = "control";
+      let leading = false;
+      let previewOffset = 0;
+      let nextControlTs: string | undefined;
+      let releaseLeading: (() => void) | undefined;
+      const channelId = dm ? "D12345678" : "C12345678";
+      const providerBaseUrl = await startProviderProxy(cleanups, async (request, response, raw) => {
+        const body = parseBody(raw);
+        if (request.url?.endsWith("/wait-preview")) {
+          await waitForFact(
+            () =>
+              writes
+                .slice(previewOffset)
+                .some(
+                  (write) =>
+                    write.route.endsWith("chat.postMessage") &&
+                    typeof write.body.text === "string" &&
+                    !write.body.text.startsWith("FIRST-"),
+                ),
+            "compact preview before acknowledgement",
+          );
+          response.writeHead(200).end("preview-ready");
+          return;
         }
-        return configured;
-      },
-    });
-    await waitForChannel(gateway, "slack", ["running"]);
-    const observations: Array<Record<string, unknown>> = [];
-    for (const label of ["control", "ack", "thread"]) {
-      currentCase = label;
-      const offset = writes.length;
-      const controlRoot = asRecord(
-        asRecord(observations.find((row) => row.case === "control")?.inbound).event,
-      ).ts;
-      const injected = await injectProviderMessage(
-        adapter,
-        label === "control"
-          ? "FIRST-CONTROL: give a final answer without tools."
-          : "FIRST-ACK-CASE: send a progress acknowledgement using message final false, then give the final answer.",
-        "C12345678",
-        label === "thread" ? String(controlRoot) : undefined,
-      );
-      const event = asRecord(await injected.json()).event;
-      if (label === "control") {
-        const rejected = await fetch(gateway.baseUrl + "/slack/events", {
-          method: "POST",
-          headers: {
-            "content-type": "application/json",
-            "x-slack-request-timestamp": String(Math.floor(Date.now() / 1000)),
-            "x-slack-signature": "v0=" + "0".repeat(64),
-          },
-          body: JSON.stringify(event),
-        });
-        expect(rejected.status).toBeGreaterThanOrEqual(400);
-        observations.push({ invalidSignatureStatus: rejected.status });
-      }
-      await deliverSlackEvent(adapter, gateway, event);
-      await waitForFact(
-        () =>
-          writes
-            .slice(offset)
-            .some(
-              (write) =>
-                write.route.endsWith("chat.postMessage") &&
-                write.body.text === "FIRST-FINAL-" + label &&
-                Boolean(write.accepted),
-            ),
-        "final wire write for " + label,
-      );
-      await waitForFact(async () => {
-        const sessions = (await listSessions(gateway)).filter((session) =>
-          String(session.key).includes(":slack:"),
+        if (!request.url?.endsWith("/chat/completions")) {
+          response
+            .writeHead(200, { "content-type": "application/json" })
+            .end(JSON.stringify({ data: [] }));
+          return;
+        }
+        const messages = Array.isArray(body.messages) ? body.messages.map(asRecord) : [];
+        const toolResults = messages
+          .slice(messages.findLastIndex((message) => message.role === "user") + 1)
+          .filter((message) => message.role === "tool");
+        const latestInput = JSON.stringify(
+          messages.findLast((message) => message.role === "user")?.content,
         );
-        return sessions.length > 0 && sessions.every((session) => session.hasActiveRun === false);
-      }, "turn settlement for " + label);
-      const posts = writes
-        .slice(offset)
-        .filter((write) => write.route.endsWith("chat.postMessage"));
-      observations.push({ case: label, inbound: event, posts });
-    }
-    const output = {
-      source: "real isolated Gateway and signed HTTP events; synthetic Slack and model endpoints",
-      observations,
-      requests,
-    };
-    console.log("SLACK-FIRST-PROOF " + JSON.stringify(output));
-    const control = observations.find((row) => row.case === "control")!;
-    const ack = observations.find((row) => row.case === "ack")!;
-    const controlPosts = control.posts as WireWrite[];
-    const ackPosts = ack.posts as WireWrite[];
-    expect(controlPosts).toHaveLength(1);
-    expect(controlPosts[0]?.body.thread_ts).toBeTruthy();
-    expect(ackPosts.map((post) => post.body.text)).toEqual(["FIRST-ACK", "FIRST-FINAL-ack"]);
-    expect(ackPosts[0]?.body.thread_ts).toBeTruthy();
-    expect(
-      requests.some(
-        (request) => request.case === "ack" && (request.toolResults as unknown[]).length > 0,
-      ),
-    ).toBe(true);
-    const thread = observations.find((row) => row.case === "thread")!;
-    const threadPosts = thread.posts as WireWrite[];
-    expect(threadPosts.map((post) => post.body.text)).toEqual(["FIRST-ACK", "FIRST-FINAL-thread"]);
-    expect(
-      threadPosts.every((post) => post.body.thread_ts === controlPosts[0]?.body.thread_ts),
-    ).toBe(true);
-    expect(ackPosts[1]?.body.thread_ts).toBeUndefined();
-  }, 180_000);
+        const label = leading
+          ? "leading"
+          : latestInput?.includes("FIRST-NEXT-CONTROL")
+            ? "next-control"
+            : currentCase;
+        const toolNames = Array.isArray(body.tools)
+          ? body.tools.map((tool) => asRecord(asRecord(tool).function).name)
+          : [];
+        requests.push({ case: label, toolNames, toolResults });
+        if (leading) {
+          await new Promise<void>((resolve) => {
+            releaseLeading = resolve;
+          });
+        }
+        const needsAck = label !== "control" && label !== "next-control" && label !== "leading";
+        const sendProgressTool = compact && needsAck && toolResults.length === 0;
+        const sendTool =
+          needsAck &&
+          (toolResults.length === (compact ? 1 : 0) ||
+            (label === "duplicate-top" && toolResults.length === 1));
+        if (sendTool && !toolNames.includes("message")) {
+          throw new Error("message tool is not exposed: " + JSON.stringify(toolNames));
+        }
+        const id = "chatcmpl-slack-first-" + requests.length;
+        const chunk = (delta: Record<string, unknown>, finish_reason: string | null = null) => ({
+          id,
+          object: "chat.completion.chunk",
+          model: "progress-fixture",
+          choices: [{ index: 0, delta, finish_reason }],
+        });
+        const delta =
+          sendTool || sendProgressTool
+            ? {
+                role: "assistant",
+                tool_calls: [
+                  {
+                    index: 0,
+                    id: sendProgressTool
+                      ? "slack-first-progress"
+                      : toolResults.length === 1 && label === "duplicate-top"
+                        ? "slack-first-answer"
+                        : "slack-first-ack",
+                    type: "function",
+                    function: {
+                      name: sendProgressTool ? "exec" : "message",
+                      arguments: JSON.stringify(
+                        sendProgressTool
+                          ? {
+                              command:
+                                process.execPath +
+                                " -e " +
+                                JSON.stringify(
+                                  "fetch(" +
+                                    JSON.stringify(providerBaseUrl + "/wait-preview") +
+                                    ").then(r => r.text()).then(console.log)",
+                                ),
+                            }
+                          : {
+                              action: "send",
+                              channel: "slack",
+                              target: "channel:" + channelId,
+                              message:
+                                label === "duplicate" ||
+                                (label === "duplicate-top" && toolResults.length === 1)
+                                  ? "FIRST-FINAL-" + label
+                                  : "FIRST-ACK",
+                              final: false,
+                            },
+                      ),
+                    },
+                  },
+                ],
+              }
+            : { role: "assistant", content: "FIRST-FINAL-" + label };
+        response.writeHead(200, { "content-type": "text/event-stream" });
+        response.end(
+          [chunk(delta), chunk({}, sendTool || sendProgressTool ? "tool_calls" : "stop")]
+            .map((event) => "data: " + JSON.stringify(event) + "\n\n")
+            .join("") + "data: [DONE]\n\n",
+        );
+      });
+      const owner = createQaGatewayChild();
+      cleanups.push(() => stopQaGatewayFixture(owner));
+      const gateway = await owner.start({
+        ...presentationGatewayOptions(adapter, api, providerBaseUrl),
+        mutateConfig: (config) => {
+          const configured = progressConfig(config, "slack", false, compact, compact);
+          configured.channels!.slack!.replyToMode = "first";
+          if (!compact) {
+            configured.channels!.slack!.streaming = { mode: "off", nativeTransport: false };
+          }
+          configured.channels!.slack!.replyToModeByChatType = { direct: "first" };
+          if (dm) {
+            configured.channels!.slack!.dmPolicy = "open";
+            configured.channels!.slack!.allowFrom = ["*"];
+          }
+          configured.messages!.queue = { byChannel: { slack: "followup" } };
+          configured.channels!.slack!.joinIntro = false;
+          const qa = configured.agents!.entries!.qa!;
+          qa.tools = { ...qa.tools, alsoAllow: [...(qa.tools?.alsoAllow ?? []), "message"] };
+          const modelProvider = configured.models!.providers!["mock-openai"]!;
+          modelProvider.api = "openai-completions";
+          for (const model of modelProvider.models) {
+            model.api = "openai-completions";
+            model.reasoning = false;
+          }
+          return configured;
+        },
+      });
+      await waitForChannel(gateway, "slack", ["running"]);
+      const observations: Array<Record<string, unknown>> = [];
+      for (const label of [
+        "ack",
+        "control",
+        "thread",
+        ...(queued ? ["duplicate", "duplicate-top"] : []),
+      ]) {
+        currentCase = label;
+        previewOffset = writes.length;
+        if (queued) {
+          leading = true;
+          const first = await injectProviderMessage(
+            adapter,
+            "FIRST-SLOW: wait for the next request.",
+            channelId,
+          );
+          const firstEvent = asRecord(await first.json()).event;
+          asRecord(asRecord(firstEvent).event).channel_type = "im";
+          await deliverSlackEvent(adapter, gateway, firstEvent);
+          await waitForFact(() => Boolean(releaseLeading), "slow turn awaiting provider response");
+          leading = false;
+        }
+        const offset = writes.length;
+        const controlRoot = asRecord(
+          asRecord(observations.find((row) => row.case === "control" && row.posts)?.inbound).event,
+        ).ts;
+        const injected = await injectProviderMessage(
+          adapter,
+          label === "control"
+            ? "FIRST-CONTROL: give a final answer without tools."
+            : "FIRST-ACK-CASE: send a progress acknowledgement using message final false, then give the final answer.",
+          channelId,
+          label === "thread" ? String(controlRoot) : undefined,
+        );
+        const event = asRecord(await injected.json()).event;
+        if (dm) {
+          asRecord(asRecord(event).event).channel_type = "im";
+        }
+        if (label === "control") {
+          const rejected = await fetch(gateway.baseUrl + "/slack/events", {
+            method: "POST",
+            headers: {
+              "content-type": "application/json",
+              "x-slack-request-timestamp": String(Math.floor(Date.now() / 1000)),
+              "x-slack-signature": "v0=" + "0".repeat(64),
+            },
+            body: JSON.stringify(event),
+          });
+          expect(rejected.status).toBeGreaterThanOrEqual(400);
+          observations.push({ invalidSignatureStatus: rejected.status });
+        }
+        await deliverSlackEvent(adapter, gateway, event);
+        if (queued) {
+          try {
+            await waitForFact(
+              () =>
+                writes
+                  .slice(offset)
+                  .some(
+                    (write) =>
+                      write.route.endsWith("reactions.add") &&
+                      write.body.timestamp === asRecord(asRecord(event).event).ts,
+                  ),
+              "second signed Slack input acknowledged while first response held",
+            );
+            if (label === "ack") {
+              const next = await injectProviderMessage(
+                adapter,
+                "FIRST-NEXT-CONTROL: give a final answer without tools.",
+                channelId,
+              );
+              const nextEvent = asRecord(await next.json()).event;
+              asRecord(asRecord(nextEvent).event).channel_type = "im";
+              nextControlTs = String(asRecord(asRecord(nextEvent).event).ts);
+              await deliverSlackEvent(adapter, gateway, nextEvent);
+              await waitForFact(
+                () =>
+                  writes
+                    .slice(offset)
+                    .some(
+                      (write) =>
+                        write.route.endsWith("reactions.add") &&
+                        write.body.timestamp === nextControlTs,
+                    ),
+                "third signed input acknowledged while the first response is held",
+              );
+            }
+            expect(requests.at(-1)?.case).toBe("leading");
+            observations.push({ queuedWhileProviderHeld: label, inbound: event });
+          } finally {
+            releaseLeading?.();
+            releaseLeading = undefined;
+          }
+        }
+        await waitForFact(
+          () =>
+            writes
+              .slice(offset)
+              .some(
+                (write) =>
+                  write.route.endsWith("chat.postMessage") &&
+                  write.body.text === "FIRST-FINAL-" + label &&
+                  Boolean(write.accepted),
+              ),
+          "final wire write for " + label,
+        );
+        if (queued && label === "ack") {
+          await waitForFact(
+            () =>
+              writes
+                .slice(offset)
+                .some(
+                  (write) =>
+                    write.route.endsWith("chat.postMessage") &&
+                    write.body.text === "FIRST-FINAL-next-control",
+                ),
+            "second queued input final",
+          );
+        }
+        if (label === "duplicate" || label === "duplicate-top") {
+          await waitForFact(
+            () =>
+              requests.some(
+                (request) =>
+                  request.case === label &&
+                  (request.toolResults as unknown[]).length === (label === "duplicate-top" ? 2 : 1),
+              ),
+            "ordinary final provider execution after the equal-text tool send",
+          );
+        }
+        await waitForFact(async () => {
+          const sessions = (await listSessions(gateway)).filter(
+            (session) => dm || String(session.key).includes(":slack:"),
+          );
+          return sessions.length > 0 && sessions.every((session) => session.hasActiveRun === false);
+        }, "turn settlement for " + label);
+        const posts = writes
+          .slice(offset)
+          .filter(
+            (write) =>
+              write.route.endsWith("chat.postMessage") &&
+              (write.body.text === "FIRST-ACK" || write.body.text === "FIRST-FINAL-" + label),
+          );
+        observations.push({ case: label, inbound: event, posts, wire: writes.slice(offset) });
+      }
+      const output = {
+        queued,
+        compact,
+        dm,
+        source: "real isolated Gateway and signed HTTP events; synthetic Slack and model endpoints",
+        observations,
+        requests,
+      };
+      console.log("SLACK-FIRST-PROOF " + JSON.stringify(output));
+      const control = observations.find((row) => row.case === "control" && row.posts)!;
+      const ack = observations.find((row) => row.case === "ack" && row.posts)!;
+      const controlPosts = control.posts as WireWrite[];
+      const ackPosts = ack.posts as WireWrite[];
+      expect(controlPosts).toHaveLength(1);
+      expect(controlPosts[0]?.body.thread_ts).toBeTruthy();
+      expect(ackPosts.map((post) => post.body.text)).toEqual(["FIRST-ACK", "FIRST-FINAL-ack"]);
+      expect(ackPosts[0]?.body.thread_ts).toBeTruthy();
+      expect(
+        requests.some(
+          (request) => request.case === "ack" && (request.toolResults as unknown[]).length > 0,
+        ),
+      ).toBe(true);
+      const thread = observations.find((row) => row.case === "thread" && row.posts)!;
+      const threadPosts = thread.posts as WireWrite[];
+      expect(threadPosts.map((post) => post.body.text)).toEqual([
+        "FIRST-ACK",
+        "FIRST-FINAL-thread",
+      ]);
+      expect(
+        threadPosts.every((post) => post.body.thread_ts === controlPosts[0]?.body.thread_ts),
+      ).toBe(true);
+      if (compact) {
+        expect(
+          (ack.wire as WireWrite[]).some(
+            (write) =>
+              write.route.endsWith("chat.postMessage") && String(write.body.text).includes("Exec"),
+          ),
+        ).toBe(true);
+      }
+      if (queued) {
+        const nextFinal = (ack.wire as WireWrite[]).find(
+          (write) =>
+            write.route.endsWith("chat.postMessage") &&
+            write.body.text === "FIRST-FINAL-next-control",
+        );
+        expect(nextFinal?.body.thread_ts).toBe(nextControlTs);
+        const duplicate = observations.find((row) => row.case === "duplicate" && row.posts)!;
+        const duplicatePosts = (duplicate.posts as WireWrite[]).filter((post) => post.accepted);
+        expect(duplicatePosts.map((post) => post.body.text)).toEqual(["FIRST-FINAL-duplicate"]);
+        expect(duplicatePosts[0]?.body.thread_ts).toBe(
+          asRecord(asRecord(duplicate.inbound).event).ts,
+        );
+        const duplicateTop = observations.find((row) => row.case === "duplicate-top" && row.posts)!;
+        const topPosts = (duplicateTop.posts as WireWrite[]).filter((post) => post.accepted);
+        expect(topPosts.map((post) => post.body.text)).toEqual([
+          "FIRST-ACK",
+          "FIRST-FINAL-duplicate-top",
+        ]);
+        expect(topPosts[0]?.body.thread_ts).toBeTruthy();
+        expect(topPosts[1]?.body.thread_ts).toBeUndefined();
+      }
+      expect(ackPosts[1]?.body.thread_ts).toBeUndefined();
+    },
+    180_000,
+  );
 
   it("retires unphased Slack previews across tool-only assistant messages", async () => {
     const directory = await createDirectory("slack-preview-", cleanups);

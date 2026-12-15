@@ -11,6 +11,43 @@ function findAddButton(container: Element): HTMLButtonElement | undefined {
 }
 
 describe("config form array integrity", () => {
+  it("names Binding JSON rows and their actions without exposing arbitrary config fields", () => {
+    const onPatch = vi.fn();
+    const container = document.createElement("div");
+    const rule = { type: "route", agentId: "main", comment: "private-duplicate-comment" };
+    const one = { ...rule, match: { channel: "discord", accountId: "private-account-one" } };
+    const two = { ...rule, match: { channel: "discord", accountId: "private-account-two" } };
+    const three = { ...rule, match: { channel: "private-unknown-channel" } };
+    renderArrayFixture(container, {
+      schema: {
+        type: "array",
+        items: { anyOf: [{ type: "object" }, { type: "object" }] },
+      },
+      value: [one, two, three],
+      path: ["bindings"],
+      onPatch,
+    });
+    const fields = [...container.querySelectorAll("textarea")];
+    expect(fields).toHaveLength(3);
+    expect(new Set(fields.map((field) => field.getAttribute("aria-labelledby"))).size).toBe(3);
+    expect(
+      fields.map((field) => {
+        const row = field.closest(".cfg-array__item");
+        const label = row?.querySelector(".cfg-binding-row__identity");
+        expect(label?.id).toBe(field.getAttribute("aria-labelledby"));
+        expect(row?.querySelector("button")?.getAttribute("aria-label")).toBe(
+          `Remove entry: ${label?.textContent}`,
+        );
+        return label?.textContent;
+      }),
+    ).toEqual([
+      "Discord · Route binding (row 1)",
+      "Discord · Route binding (row 2)",
+      "Route binding",
+    ]);
+    expect(fields.map((field) => JSON.parse(field.value))).toEqual([one, two, three]);
+    expect(onPatch).not.toHaveBeenCalled();
+  });
   it("applies safe whole-array composition candidates atomically", () => {
     const onPatch = vi.fn();
     const container = document.createElement("div");

@@ -221,7 +221,7 @@ extension SettingsProTab {
     func applyGatewaySetupLink(_ link: GatewayConnectDeepLink) {
         // Only the root-selected Gateway destination may destructively claim a
         // setup link; other Settings views can remain mounted behind onboarding.
-        self.showQRScanner = false
+        self.showGatewayPairing = false
         self.scannerResultHandoff.cancel()
         let lease = self.gatewayController.cancelPendingConnectionAttempts()
         self.pendingTargetSuppression.replace(owner: .setupLink, lease: lease)
@@ -310,14 +310,12 @@ extension SettingsProTab {
         scannerScanID = scannerResultHandoff.beginScan()
         connectingGateway = nil
         setupStatusText = String(localized: "Opening QR scanner…")
-        pairUsingCode = false
-        showQRScanner = true
     }
 
     func queueScannedResult(_ result: QRScannerResult, scanID: UInt64) {
         guard self.scannerResultHandoff.queue(result, scanID: scanID) else { return }
         self.setupStatusText = String(localized: "QR loaded. Closing scanner…")
-        self.showQRScanner = false
+        self.showGatewayPairing = false
     }
 
     func processQueuedScannerResult() {
@@ -337,7 +335,7 @@ extension SettingsProTab {
     }
 
     func handleScannedGatewayLink(_ link: GatewayConnectDeepLink) {
-        self.showQRScanner = false
+        self.showGatewayPairing = false
         guard let attemptID = self.beginGatewaySetupAttempt() else { return }
         self.setupCode = ""
         Task { await self.connectAfterScannedGatewayLink(link, attemptID: attemptID) }
@@ -345,7 +343,7 @@ extension SettingsProTab {
 
     func handleScannedSetupCode(_ code: String) {
         guard AppleReviewDemoMode.isSetupCode(code) else { return }
-        self.showQRScanner = false
+        self.showGatewayPairing = false
         self.setupCode = ""
         self.stagedGatewaySetupLink = nil
         self.setupStatusText = String(localized: "Apple Review demo mode enabled.")

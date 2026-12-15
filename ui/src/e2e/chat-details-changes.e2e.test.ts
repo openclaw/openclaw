@@ -21,6 +21,129 @@ const suite = createControlUiE2eSuite({ name: "Details Environment changes" });
 const captureUiProof = process.env.OPENCLAW_CAPTURE_UI_PROOF === "1";
 
 suite.define(() => {
+  it.each([
+    { width: 390, height: 844, back: true, fallback: false },
+    { width: 1180, height: 820, back: false, fallback: true },
+    { width: 1440, height: 900, back: false, fallback: false },
+    { width: 1440, height: 900, back: false, fallback: false, sibling: true },
+  ])(
+    "returns focus after leaving Changes at $width px (sibling tab: $sibling)",
+    async ({ width, height, back, fallback, sibling }) => {
+      await suite.withPage(
+        { viewport: { width, height }, hasTouch: back || fallback, reducedMotion: "reduce" },
+        async ({ page }) => {
+          const key = "agent:main:main";
+          const branch = "observatory-review";
+          const gateway = await installMockGateway(page, {
+            featureMethods: ["chat.metadata", "chat.startup", "sessions.diff"],
+            workspace: "/workspace/observatory",
+            workspaceGit: true,
+            sessions: [
+              createControlUiSessionRow(key, "Observatory review", 1, {
+                repository: { url: "https://github.com/example/observatory", branch },
+              }),
+            ],
+            methodResponses: {
+              "artifacts.list": {
+                artifacts: [
+                  {
+                    id: "calibration-summary",
+                    title: "Calibration summary.md",
+                    type: "document",
+                    mimeType: "text/markdown",
+                    sizeBytes: 185,
+                    download: { mode: "bytes" },
+                  },
+                ],
+              },
+              "sessions.diff": {
+                sessionKey: key,
+                branch,
+                files: [{ path: "calibration.md", status: "modified", additions: 1, deletions: 0 }],
+                additions: 1,
+                deletions: 0,
+              },
+            },
+          });
+          await page.goto(suite.server.baseUrl + "chat");
+          if (sibling) {
+            await openChatSidePanelType(page, "Files");
+            await page.getByRole("tab", { name: "Files", exact: true }).waitFor();
+          }
+          const details = await openChatDetails(page);
+          const changes = back
+            ? details.locator(".chat-environment-mobile").getByRole("button", { name: /^Changes/ })
+            : details.getByRole("button", { name: "Show session changes", exact: true });
+          const opener = await changes.elementHandle();
+          const activate = async (control: typeof changes) => {
+            if (back || fallback) {
+              await control.tap();
+            } else {
+              await control.press("Enter");
+            }
+          };
+          await activate(changes);
+          const review = page.locator(".session-diff:visible");
+          await review
+            .getByRole("button", { name: "calibration.md — Modified", exact: true })
+            .waitFor();
+          await gateway.waitForRequest("sessions.diff", {
+            match: { sessionKey: key, scope: "uncommitted", poll: true },
+          });
+          await activate(
+            back
+              ? page
+                  .locator(".chat-mobile-host__local-back:visible")
+                  .getByRole("button", { name: "Back", exact: true })
+              : page
+                  .getByRole("button", { name: "Close Review", exact: true })
+                  .filter({ visible: true })
+                  .first(),
+          );
+          await review.waitFor({ state: "hidden" });
+          if (sibling) {
+            const files = page.getByRole("tab", { name: "Files", exact: true });
+            await expect
+              .poll(() => files.evaluate((node) => document.activeElement === node))
+              .toBe(true);
+            await page.keyboard.press("Tab");
+            const closeFiles = page.getByRole("button", { name: "Close Files", exact: true });
+            await expect
+              .poll(() => closeFiles.evaluate((node) => document.activeElement === node))
+              .toBe(true);
+          } else if (fallback) {
+            await expect
+              .poll(() =>
+                page
+                  .locator(".chat-details-toggle:visible")
+                  .evaluate((node) => document.activeElement === node),
+              )
+              .toBe(true);
+            await page.keyboard.press("Tab");
+            await expect
+              .poll(() =>
+                page
+                  .locator(".chat-pane__panels-toggle:visible")
+                  .evaluate((node) => document.activeElement === node),
+              )
+              .toBe(true);
+          } else {
+            await expect
+              .poll(() => opener!.evaluate((node) => document.activeElement === node))
+              .toBe(true);
+            await page.keyboard.press("Tab");
+            const next = back
+              ? details.getByRole("button", { name: /^Outputs/ })
+              : details.locator('[data-details-group="outputs"] > summary');
+            await expect
+              .poll(() => next.evaluate((node) => document.activeElement === node))
+              .toBe(true);
+          }
+        },
+      );
+    },
+  );
+
   it("waits for a removed checkout to be restored before reading its changes", async () => {
     await suite.withPage({ viewport: { width: 1180, height: 800 } }, async ({ page }) => {
       const removed = createControlUiSessionRow("agent:main:main", "Workspace", 1, {

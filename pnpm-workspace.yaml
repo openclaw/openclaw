@@ -37,10 +37,14 @@ verifyDepsBeforeRun: false
 blockExoticSubdeps: true
 
 overrides:
+  # Azure Identity already resolves MSAL 7.1.2; move only the remaining Teams credential edge.
+  "@microsoft/teams.apps@2.1.1>@azure/msal-node": 7.1.2
   # Memory LanceDB supplies vectors; WhatsApp prepares thumbnails with Rastermill.
   "@lancedb/lancedb>@huggingface/transformers": "-"
   "baileys>sharp": "-"
   "baileys>audio-decode": 3.12.0
+  # Keep mail authentication on the corrected address parser; mailparser is already newer.
+  "mailauth@7.3.1>nodemailer": 10.1.4
   "mailauth@7.3.1>undici": 8.14.1
   "chevrotain>lodash-es": 4.18.1
   "@chevrotain/cst-dts-gen>lodash-es": 4.18.1

@@ -1,4 +1,5 @@
 import type { StreamFn } from "openclaw/plugin-sdk/agent-core";
+import { captureSessionModelContextView } from "../../../config/sessions/session-model-context-view.js";
 import {
   runWithSessionSourceScope,
   type SessionSourceAssertion,
@@ -39,6 +40,7 @@ import { TRANSCRIPT_CONTINUATION_PROMPT } from "./transcript-continuation-prompt
 import type { EmbeddedRunAttemptParams } from "./types.js";
 
 type PromptSubmissionSession = {
+  sessionManager?: AgentSession["sessionManager"];
   messages: AgentMessage[];
   readonly isCompacting: boolean;
   [agentSessionQueuePromptContext]: AgentSession[typeof agentSessionQueuePromptContext];
@@ -145,8 +147,15 @@ export async function submitEmbeddedAttemptPrompt(input: {
   const installProviderPromptHistoryTransform = (): (() => void) => {
     const baseStreamFn = activeSession.agent.streamFn;
     let attemptDispatched = false;
-    const persistThenStream: StreamFn = async (model, context, options) =>
-      runWithSessionSourceScope(
+    const persistThenStream: StreamFn = async (model, context, options) => {
+      const assembledView =
+        captureCurrentPromptForModel &&
+        input.compactBeforeRequest &&
+        !activeSession.isCompacting &&
+        activeSession.sessionManager
+          ? captureSessionModelContextView(activeSession.sessionManager)
+          : undefined;
+      return runWithSessionSourceScope(
         input.assertHostActive,
         async () => {
           const assertRequestCurrent = () => {
@@ -192,6 +201,7 @@ export async function submitEmbeddedAttemptPrompt(input: {
               options,
               requestAnchor,
               fixedTokenPressure,
+              assembledView,
             );
             assertRequestCurrent();
           }
@@ -223,6 +233,7 @@ export async function submitEmbeddedAttemptPrompt(input: {
         },
         { checkAfter: false },
       );
+    };
     const providerPromptStreamFn = wrapStreamFnWithMessageTransform(
       persistThenStream,
       (messages, model) => {

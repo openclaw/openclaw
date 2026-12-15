@@ -324,10 +324,12 @@ export async function maybeSpawnVisibleSession(
     };
   }
 
+  const thinkingOverrideRaw = readToolStringParam(params.raw, "thinking");
   const modelPlan = await resolveSubagentModelAndThinkingPlan({
     cfg,
     targetAgentId,
     modelOverride,
+    thinkingOverrideRaw,
     workspaceDir: spawnedWorkspaceDir,
     inheritedModel:
       targetAgentId === requesterAgentId
@@ -474,6 +476,7 @@ export async function maybeSpawnVisibleSession(
         // sessions.create persists the group under the legacy wire field `category`.
         ...(group ? { category: group } : {}),
         model: resolvedModelRef,
+        ...(thinkingOverrideRaw ? { thinkingLevel: initialSessionPatch.thinkingLevel } : {}),
         ...(cyberAccessProgram !== undefined ? { cyberAccessProgram } : {}),
         ...(placement ? { titleSource } : taskMessage ? { task: taskMessage } : {}),
         timeoutMs:

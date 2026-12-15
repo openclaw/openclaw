@@ -128,7 +128,8 @@ function createProjectsPage(
     preload: vi.fn(async () => undefined),
     runtimeConfig,
     config: { current: { readOnlyConfig: options.readOnly ? { message: "" } : undefined } },
-    agents: { state: { agentsList: null } },
+    agents: { state: { agentsList: null }, subscribe: () => () => undefined },
+    agentIdentity: { get: () => null, subscribe: () => () => undefined },
   } as unknown as ApplicationContext;
   let publish: (() => void) | undefined;
   const model = new ProjectsModel(
@@ -163,10 +164,16 @@ function createProjectsPage(
     },
     button: (label: string, root: ParentNode = document) =>
       [...root.querySelectorAll("button")].find((button) => button.textContent?.trim() === label),
-    rowText: (id: string) =>
-      [...element.querySelectorAll("tbody tr")]
-        .find((row) => row.querySelector("td > div")?.textContent === id)
+    row: (name: string) =>
+      [...element.querySelectorAll<HTMLElement>(".session-row")].find(
+        (row) => row.querySelector(".session-row__title")?.textContent === name,
+      ),
+    rowText: (name: string) =>
+      [...element.querySelectorAll(".session-row")]
+        .find((row) => row.querySelector(".session-row__title")?.textContent === name)
         ?.textContent?.replace(/\s+/g, " "),
+    names: () =>
+      [...element.querySelectorAll(".session-row__title")].map((title) => title.textContent),
     dialog: () => document.querySelector<HTMLElement>(".projects-detail"),
     switchFor: (role: string) =>
       document.querySelector<HTMLInputElement>(
@@ -180,9 +187,7 @@ function createProjectsPage(
 }
 
 async function openDetails(page: ReturnType<typeof createProjectsPage>, name: string) {
-  [...page.element.querySelectorAll<HTMLElement>("tbody td > div")]
-    .find((cell) => cell.textContent === name)!
-    .click();
+  page.row(name)!.querySelector<HTMLButtonElement>(".session-row__main")!.click();
   await waitForSolid(() => expect(page.dialog()).not.toBeNull());
 }
 
@@ -211,41 +216,36 @@ describe("ProjectsPage", () => {
   it("shows a reconnect message before the first project list is available offline", async () => {
     const page = createProjectsPage(null);
     await waitForSolid(() =>
-      expect(page.element.querySelector(".settings-empty")?.textContent).toBe(
+      expect(page.element.querySelector(".sessions-empty")?.textContent).toBe(
         "Projects will load when the Gateway reconnects.",
       ),
     );
   });
 
-  it("lists projects with their type, location and roles that can use them", async () => {
+  it("groups repositories before agent workspaces with their facts and the roles that can use them", async () => {
     const page = createProjectsPage(listRequest());
     await page.ready();
-    await waitForSolid(() => expect(page.element.querySelectorAll("tbody tr")).toHaveLength(3));
-    expect(page.rowText("site")).toBe(
-      "siteopenclaw/siteGit checkout/srv/siteadmincontractoroperator",
-    );
-    expect(page.rowText("docs")).toBe(
-      "docsGit checkout · cloned/srv/openclaw/projects/docsadminoperator",
-    );
+    await waitForSolid(() => expect(page.names()).toEqual(["docs", "site", "main"]));
+    expect(
+      [...page.element.querySelectorAll(".session-list__heading")].map(
+        (heading) => heading.textContent,
+      ),
+    ).toEqual(["Repositories2", "Agent workspaces1"]);
+    expect(page.rowText("site")).toBe("siteopenclaw/site/srv/siteadmin, contractor, operator");
+    expect(page.rowText("docs")).toBe("docsCloned/srv/openclaw/projects/docsadmin, operator");
     expect(page.rowText("main")).toBe(
-      "mainAgent workspace/home/openclaw/.openclaw/workspaceadmincontractorguestoperator",
+      "mainmain~/.openclaw/workspaceadmin, contractor, guest, operator",
     );
     const search = page.element.querySelector<HTMLInputElement>('input[type="search"]')!;
     for (const [query, expectedNames] of [
       ["openclaw/site", ["site"]],
       ["/srv/openclaw", ["docs"]],
       ["missing", []],
-      [" ", ["docs", "main", "site"]],
+      [" ", ["docs", "site", "main"]],
     ] as const) {
       search.value = query;
       search.dispatchEvent(new Event("input", { bubbles: true }));
-      await waitForSolid(() =>
-        expect(
-          [...page.element.querySelectorAll("tbody td:first-child > div:first-child")].map(
-            (name) => name.textContent,
-          ),
-        ).toEqual(expectedNames),
-      );
+      await waitForSolid(() => expect(page.names()).toEqual(expectedNames));
     }
   });
 
@@ -256,7 +256,7 @@ describe("ProjectsPage", () => {
     for (const query of ["σ", "Σ", "ς"]) {
       search.value = query;
       search.dispatchEvent(new Event("input", { bubbles: true }));
-      await waitForSolid(() => expect(page.element.querySelectorAll("tbody tr")).toHaveLength(1));
+      await waitForSolid(() => expect(page.names()).toHaveLength(1));
     }
   });
 
@@ -514,6 +514,47 @@ describe("ProjectsPage", () => {
     refreshed.resolve({ projects: [DOCS] });
     await waitForSolid(() => expect(page.rowText(SITE.displayName)).toBeUndefined());
     expect(title()).toBe(expectedTitle);
+  });
+
+  it("renames and removes a repository from its row menu; agent workspaces have none", async () => {
+    const request = vi.fn(async (method: string) =>
+      method === "projects.list" ? { projects: [SITE, WORKSPACE] } : {},
+    );
+    vi.mocked(showInputDialog).mockResolvedValueOnce(null);
+    vi.mocked(showConfirmDialog).mockResolvedValueOnce(false);
+    const page = createProjectsPage(request);
+    await page.ready();
+    await waitForSolid(() => expect(page.row("site")).toBeDefined());
+    expect(page.row("main")!.querySelector('[aria-haspopup="menu"]')).toBeNull();
+    const trigger = page.row("site")!.querySelector<HTMLButtonElement>('[aria-haspopup="menu"]')!;
+    expect(trigger.getAttribute("aria-label")).toBe("Project actions: site");
+    const choose = async (label: string) => {
+      const item = () =>
+        [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find(
+          (entry) => entry.textContent?.trim() === label,
+        );
+      await vi.waitFor(() => {
+        if (trigger.getAttribute("aria-expanded") !== "true") {
+          trigger.click();
+        }
+        expect(item()).toBeTruthy();
+      });
+      item()!.click();
+    };
+    await choose("Rename");
+    await waitForSolid(() =>
+      expect(showInputDialog).toHaveBeenLastCalledWith(
+        expect.objectContaining({ defaultValue: SITE.displayName }),
+      ),
+    );
+    await waitForSolid(() => expect(page.model.operation).toBeNull());
+    await choose("Remove");
+    await waitForSolid(() =>
+      expect(showConfirmDialog).toHaveBeenLastCalledWith(
+        expect.objectContaining({ title: "Remove site?" }),
+      ),
+    );
+    expect(page.dialog()).toBeNull();
   });
 
   it("surfaces the Gateway refusal to delete a referenced clone", async () => {

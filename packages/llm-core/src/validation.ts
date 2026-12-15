@@ -451,7 +451,5 @@ export function validateToolArguments(tool: Tool, toolCall: ToolCall): unknown {
 
   const errors = formatToolArgumentErrors(validator.Errors(args), args, tool.parameters);
 
-  throw new Error(
-    `Validation failed for tool "${toolCall.name}":\n${errors}\n\nReceived arguments:\n${JSON.stringify(toolCall.arguments, null, 2)}`,
-  );
+  throw new Error(`Validation failed for tool "${toolCall.name}":\n${errors}`);
 }

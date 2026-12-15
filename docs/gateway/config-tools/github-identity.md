@@ -163,7 +163,9 @@ Use `github_publish` with `action: "inspect_pr"` and `pullRequestUrl` to inspect
 an existing PR authored by a currently verified GitHub account linked to the
 requesting person. A linked account can also continue a PR authored by the currently
 selected shared publisher when GitHub identifies that account as an author,
-coauthor or committer on a commit in the PR. This works across conversations.
+coauthor or committer on a commit in the PR. Any other PR is available when a
+linked account has write access to its source branch. These rules apply to
+every PR action, including rebase. This works across conversations.
 Contribution is checked against numeric GitHub account IDs on the current PR head,
 not names, PR-body credit or unpublished local commit trailers.
 The URL must name a PR on the configured GitHub host. Copied
@@ -527,9 +529,12 @@ Before creating a publication commit or changing the local branch and index, the
 
 To rebase an open PR onto its current base on GitHub, use `github_publish` with
 `action: "rebase"` and `pullRequestUrl` to inspect its source branch. Repeat
-with the returned `headCommit` as `expectedHeadCommit` to request the update. A contributor needs write access to the source branch
-through their linked account, not just the publisher's credentials. The branch
-may belong to a fork or a shared repository. Existing session participation and
+with the returned `headCommit` as `expectedHeadCommit` to request the update. The
+same PR access rules as `inspect_pr` apply: a PR this conversation published, or
+one authored by or credited to a linked account, needs only the publisher's write
+access to the source branch. For another person's PR, a linked account needs write
+access to the source branch. The branch may belong to a fork or a shared
+repository. Existing session participation and
 branch protections still apply. GitHub rejects a stale head or conflicts; this
 action does not upload local changes or merge the PR. A requested rebase is not
 proof of completion: read back the PR before reporting the new head.

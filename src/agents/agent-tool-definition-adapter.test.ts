@@ -118,23 +118,26 @@ describe("agent tool definition adapter", () => {
     });
   });
 
-  it("carries a structured denial code from a thrown exec refusal into details", async () => {
-    const result = await executeTool(
-      toolFixture("exec", async () => {
-        throw Object.assign(new Error("exec denied: allowlist miss"), {
-          code: "SYSTEM_RUN_DENIED",
-        });
-      }),
-      "denial-call",
-    );
+  it.each(["exec", "node_exec", "gateway_exec", "sandbox_exec"])(
+    "carries a structured denial code from a thrown %s refusal into details",
+    async (toolName) => {
+      const result = await executeTool(
+        toolFixture(toolName, async () => {
+          throw Object.assign(new Error("exec denied: allowlist miss"), {
+            code: "SYSTEM_RUN_DENIED",
+          });
+        }),
+        "denial-call",
+      );
 
-    expect(result.details).toMatchObject({
-      status: "error",
-      tool: "exec",
-      error: "exec denied: allowlist miss",
-      code: "SYSTEM_RUN_DENIED",
-    });
-  });
+      expect(result.details).toMatchObject({
+        status: "error",
+        tool: toolName,
+        error: "exec denied: allowlist miss",
+        code: "SYSTEM_RUN_DENIED",
+      });
+    },
+  );
 
   it.each([
     ["exec", "FORBIDDEN"],

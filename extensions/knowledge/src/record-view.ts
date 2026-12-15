@@ -65,7 +65,19 @@ export async function showDetail(
   pages = 1,
   waitForPanels = false,
 ) {
-  const { s, feature, live, failure, empty, agentName, askLabel, open, load, renderToolbar } = ui;
+  const {
+    s,
+    feature,
+    live,
+    failure,
+    empty,
+    agentName,
+    askLabel,
+    open,
+    load,
+    renderToolbar,
+    content,
+  } = ui;
   const pending: Promise<unknown>[] = [];
   const result = await feature.invoke("record_detail", {
     id,
@@ -161,6 +173,7 @@ export async function showDetail(
       s.selectedId = "";
       renderToolbar();
       void load();
+      content.focus();
     },
     "knowledge-back",
   );

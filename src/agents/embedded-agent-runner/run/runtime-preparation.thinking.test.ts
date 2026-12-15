@@ -69,9 +69,12 @@ vi.mock("openclaw/plugin-sdk/provider-catalog-live-runtime", async (importOrigin
 vi.mock("../../harness/runtime-plugin.js", () => ({
   ensureSelectedAgentHarnessPlugin: async () => undefined,
 }));
+const selectedHarness = vi.hoisted(() => ({ id: "codex" }));
 vi.mock("../../harness/selection.js", async (importOriginal) => {
   const harness = {
-    id: "codex",
+    get id() {
+      return selectedHarness.id;
+    },
     label: "Codex fixture",
     authBootstrap: "harness",
     supports: () => ({ supported: true }),
@@ -144,6 +147,59 @@ describe("selected route thinking metadata at runtime preparation", () => {
     clearRuntimeAuthProfileStoreSnapshots();
     await state.cleanup();
   });
+
+  it.each([
+    ["platform", "off"],
+    ["subscription", "low"],
+  ] as const)(
+    "sends the embedded %s route its supported level for off",
+    async (route, expected) => {
+      selectedHarness.id = "openclaw";
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(() => {
+          throw new Error("unexpected network request");
+        }),
+      );
+      const runId = `embedded-${route}`;
+      const runtime = await withPluginRuntimeGenerationScope(preparedModelRuntime, () =>
+        prepareEmbeddedRunRuntime({
+          assertCurrent: () => {},
+          runParams: {
+            runId,
+            admittedRunContext: createTestAdmittedRunContext(runId),
+            sessionId: "effort-session",
+            sessionKey: "agent:main:effort-session",
+            agentId: "main",
+            prompt: "Reply briefly.",
+            workspaceDir: root,
+            timeoutMs: 5_000,
+            config: preparedModelRuntime.config,
+            authProfileId: `openai:${route}`,
+            authProfileIdSource: "user",
+            thinkLevel: "off",
+          },
+          provider: "openai",
+          modelId: MODEL_ID,
+          agentDir: preparedModelRuntime.agentDir,
+          workspaceDir: root,
+          globalLane: "test",
+          hookRunner: undefined,
+          hookContext: { sessionId: "effort-session", workspaceDir: root },
+          markStartupStage: () => {},
+          notifyExecutionPhase: () => {},
+          fallbackConfigured: false,
+          preparedModelRuntime,
+        }),
+      );
+      try {
+        expect(runtime.snapshot().thinkLevel).toBe(expected);
+      } finally {
+        runtime.stopRuntimeAuthRefreshTimer();
+        selectedHarness.id = "codex";
+      }
+    },
+  );
 
   it.each([
     ["platform", "absent", "same"],

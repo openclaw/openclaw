@@ -102,7 +102,11 @@ function discoveryInputSchema(entry: ToolSearchCatalogDescriptor) {
 }
 
 export function describeToolSearchCatalogEntry(entry: ToolSearchCatalogDescriptor) {
-  const { mcp, ...descriptor } = compactToolSearchCatalogEntry(entry, {
+  const {
+    mcp,
+    input: _input,
+    ...descriptor
+  } = compactToolSearchCatalogEntry(entry, {
     fullInstructions: true,
   });
   return {

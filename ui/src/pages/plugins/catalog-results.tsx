@@ -1,5 +1,15 @@
 import type { JSX } from "@solidjs/web";
-import { createMemo, Errored, For, latest, Loading, Repeat, Reveal, Show } from "solid-js";
+import {
+  createMemo,
+  Errored,
+  For,
+  latest,
+  Loading,
+  onSettled,
+  Repeat,
+  Reveal,
+  Show,
+} from "solid-js";
 import { comparePluginCatalogEntries } from "../../../../packages/plugin-package-contract/src/catalog-order.js";
 import {
   CatalogDiscoveryChip,
@@ -20,6 +30,7 @@ import type {
   PluginInstallRequest,
 } from "../../lib/plugins/index.ts";
 import { t } from "../../lib/reactive/i18n.ts";
+import { observeIntersection } from "../../lib/reactive/observers.ts";
 import { categoryIcon } from "./catalog-category-icon.tsx";
 import { PluginCatalogGrid } from "./catalog-grid.tsx";
 import {
@@ -114,7 +125,6 @@ function CatalogIcon(props: {
     <PluginArtTile
       class="plugin-catalog-card__art"
       neutralFallback
-      registerIcon={props.state.registerIcon}
       slug={props.plugin.local.pluginId ?? props.plugin.id}
       name={props.plugin.catalog.name}
       iconUrl={iconUrl() ?? undefined}
@@ -143,6 +153,30 @@ function CatalogCard(props: {
   state: CatalogResultsState;
   contentRef?: (element: HTMLDivElement) => void;
 }): JSX.Element {
+  let card!: HTMLElement;
+  onSettled(() => {
+    const register = props.state.registerIcon;
+    if (!register) {
+      return undefined;
+    }
+    // Shelves stay in the document for search and keyboard navigation. Only nearby
+    // artwork should compete for the Gateway proxy; retain it once admitted.
+    let unregister: (() => void) | undefined;
+    const stop = observeIntersection(
+      [card],
+      ([entry]) => {
+        if (entry?.isIntersecting) {
+          unregister = register(() => props.plugin.local.pluginId ?? props.plugin.id);
+          stop();
+        }
+      },
+      { root: card.closest(".content"), rootMargin: "400px 0px" },
+    );
+    return () => {
+      stop();
+      unregister?.();
+    };
+  });
   const state = createMemo(() => installedState(props.plugin, props.state.installedByCatalogId));
   const progress = () => props.state.installProgress?.get(`install:${props.plugin.id}`);
   const installing = () => Boolean(progress() && progress()?.finishedAt === undefined);
@@ -171,6 +205,7 @@ function CatalogCard(props: {
   });
   return (
     <article
+      ref={(element) => (card = element)}
       class="plugin-catalog-card plugin-catalog-row plugin-catalog-entry"
       data-plugin-id={props.plugin.id}
     >

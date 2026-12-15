@@ -37,7 +37,7 @@ const FAILURES = {
   ],
   secure_origin_unavailable: [
     "open-settings",
-    "Browser sign-in needs OpenClaw open on an HTTPS address or on this computer's local address.",
+    "Browser sign-in can't return to this address. Open OpenClaw at its own HTTPS address or on this computer, then sign in.",
   ],
   relay_denied: ["open-settings", "The paired device did not accept the sign-in."],
   grant_rejected: ["restart", "The provider rejected this sign-in."],

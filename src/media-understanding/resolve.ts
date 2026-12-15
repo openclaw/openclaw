@@ -269,7 +269,7 @@ export function resolveModelEntries(params: {
   config?: MediaUnderstandingConfig;
   providerRegistry: Map<string, { capabilities?: MediaUnderstandingCapability[] }>;
   modelOverride?: ProviderModelRef;
-  defaultAudioModel?: string;
+  defaultModel?: string;
 }): ResolvedMediaModelEntry[] {
   const { cfg, capability, config } = params;
   const sharedModels = cfg.tools?.media?.models ?? [];
@@ -317,7 +317,7 @@ export function resolveModelEntries(params: {
     if (exact) {
       return [exact];
     }
-    if (capability === "audio" && params.defaultAudioModel === model) {
+    if (params.defaultModel === model) {
       const implicit = candidates.find(({ entry }) => !entry.model?.trim());
       if (implicit) {
         return [{ ...implicit, entry: { ...implicit.entry, model } }];

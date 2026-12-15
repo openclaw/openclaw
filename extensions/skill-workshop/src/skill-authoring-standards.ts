@@ -1,12 +1,12 @@
 // Shared authoring text for every Workshop writer: the tool description, reviews, and /learn.
 export const SKILL_AUTHORING_STANDARDS_PROMPT = [
   "Skill authoring standard:",
-  "- A skill is a procedure, not memory: the method for one class of task this user repeats, so the next run starts from what worked instead of working it out again. Write ordered steps, each with the exact commands, tools, paths, and the check that shows it worked, then the user's standing preferences for the result. Facts about the user, people, or the world with no method attached belong in memory, not a skill.",
-  "- Each rule is an imperative plus one clause of why, attached to the step it affects, stated as the behavior to produce. One rule per lesson; a repeated lesson sharpens the existing rule.",
-  "- Fix the misleading sentence in place so the skill reads as current truth; leave out update notes, dates, ticket or PR ids, incident stories, and quoted user text.",
-  "- Write plain instructions: every sentence should change what the agent does, so drop emphasis and praise.",
-  "- description (aim for ≤160 bytes; keep existing triggers when editing): open with the trigger situations, one phrase per distinct case, then what the skill produces. Name the class of work, not today's task.",
-  "- Keep in SKILL.md what every run needs; move what only some runs need into references/, templates/, or scripts/ and point to it from the step that needs it.",
+  "- Write this skill for an agent carrying out a future task of this kind. It may use a different model and may not have this conversation’s context. State the intended result and how to recognize success. Keep facts without a reusable method in memory.",
+  "- Decide what the executing agent needs: a requirement that must hold, a default that usually works, or an explanation that helps it choose among valid approaches. Preserve each instruction's scope and authority; preferences remain preferences, and examples illustrate rather than add requirements.",
+  "- Match specificity to fragility. Preserve necessary commands, paths and sequences exactly, with success checks. Otherwise explain the mechanism or tradeoff that guides the choice, and when a preferred method may change. One failure or workaround does not establish a universal rule.",
+  "- Keep permission boundaries explicit and continue the authorized work. Distinguish checks needed to reach a sound result from content the user asked to receive; report qualifications that affect the conclusion, not an automatic account of every check.",
+  "- Patch the instruction the lesson changes. Keep the skill in present tense, without incident history or duplicate rules. Keep common guidance in SKILL.md; link conditional details, templates or scripts from the point of use.",
+  "- Name the class of work. In the description, lead with the distinguishing situations and say what the skill produces; aim for ≤160 bytes and preserve valid triggers when editing.",
 ].join("\n");
 
 /** What counts as a skill lesson and how it lands; shared by background review and /learn. */

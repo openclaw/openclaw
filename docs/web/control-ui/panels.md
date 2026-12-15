@@ -52,6 +52,8 @@ Use the **Home** button in the sidebar footer, or in the toolbar when the sideba
 
 The Home dock uses the same session read permissions as the full page. If you can read the selected Home conversation but cannot write to it, you can open it in view-only mode; sending and session actions remain unavailable. Opening Home does not change its sharing permissions or create a missing conversation for a reader.
 
+The Home transcript leaves out participant avatars and their columns. Sender names and reply links still identify the conversation. Opening Home as a full page keeps the usual avatar layout.
+
 Your Home draft and attachments follow the conversation between the page and dock. Files still being prepared keep their progress and Remove action, and Send waits until preparation finishes.
 
 To see pull requests or saved task progress, open Home full page and select **Details**. Neither appears above the dock composer.

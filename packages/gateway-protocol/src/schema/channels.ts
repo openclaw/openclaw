@@ -214,6 +214,7 @@ export const TalkAgentControlResultSchema = closedObject({
 
 export const TalkSessionCreateParamsSchema = closedObject({
   sessionKey: Type.Optional(Type.String()),
+  recoverDraft: Type.Optional(Type.Literal(true)),
   voiceChangeId: Type.Optional(NonEmptyString),
   capabilities: Type.Optional(Type.Array(Type.Literal("voice-selection"), { uniqueItems: true })),
   spawnedBy: Type.Optional(NonEmptyString),
@@ -385,6 +386,7 @@ export const TalkSessionCreateResultSchema = closedObject({
   brain: TalkBrainSchema,
   relaySessionId: Type.Optional(NonEmptyString),
   transcriptionSessionId: Type.Optional(NonEmptyString),
+  recoverDraft: Type.Optional(Type.Literal(true)),
   handoffId: Type.Optional(NonEmptyString),
   roomId: Type.Optional(NonEmptyString),
   roomUrl: Type.Optional(NonEmptyString),
@@ -394,6 +396,17 @@ export const TalkSessionCreateResultSchema = closedObject({
   voice: Type.Optional(Type.String()),
   expiresAt: Type.Optional(Type.Number()),
 });
+
+export const TalkDictationRecoveryParamsSchema = closedObject({
+  sessionKey: NonEmptyString,
+  recordingId: Type.String({ minLength: 1, maxLength: 128, pattern: "^\\S+$" }),
+});
+
+export const TalkDictationRecoveryResultSchema = Type.Union([
+  closedObject({ status: Type.Literal("pending") }),
+  closedObject({ status: Type.Literal("ready"), text: NonEmptyString }),
+  closedObject({ status: Type.Literal("unavailable") }),
+]);
 
 /** Generic success result for Talk session lifecycle calls. */
 export const TalkSessionOkResultSchema = closedObject({
@@ -690,6 +703,7 @@ export type TalkClientCloseParams = Static<typeof TalkClientCloseParamsSchema>;
 export type TalkClientMutationResult = Static<typeof TalkClientMutationResultSchema>;
 export type TalkSessionCreateParams = Static<typeof TalkSessionCreateParamsSchema>;
 export type TalkSessionCreateResult = Static<typeof TalkSessionCreateResultSchema>;
+export type TalkDictationRecoveryResult = Static<typeof TalkDictationRecoveryResultSchema>;
 export type TalkSessionAppendAudioParams = Static<typeof TalkSessionAppendAudioParamsSchema>;
 export type TalkSessionCancelOutputParams = Static<typeof TalkSessionCancelOutputParamsSchema>;
 export type TalkSessionCancelOutputResult = Static<typeof TalkSessionCancelOutputResultSchema>;

@@ -29,6 +29,8 @@ export function installDistArtifactScripts(
   }
   for (const file of [
     "scripts/lib",
+    "scripts/prepare-protocol-validators.mjs",
+    "scripts/runtime-postbuild-shared.mjs",
     "scripts/windows-cmd-helpers.mjs",
     "packages/normalization-core/src",
     "packages/normalization-core/package.json",

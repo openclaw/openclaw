@@ -63,6 +63,7 @@ export function DashboardSearch(props: { query: string; onQueryChange: (query: s
           placeholder={t("dashboardsPage.searchPlaceholder")}
           query={props.query}
           focus={open()}
+          inputProps={{ onFocus: () => setOpen(true) }}
           onQueryChange={props.onQueryChange}
           onClose={close}
         />

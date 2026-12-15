@@ -307,7 +307,7 @@ export const channelPairingOperations = {
                     requestMatchesAccountId(request, mutation.accountId),
                   ).length >= CHANNEL_PAIRING_PENDING_MAX
                 ) {
-                  result = { action: "upsert", code: "", created: false };
+                  result = { action: "upsert", code: "", created: false, refused: "queue-full" };
                 } else {
                   const code = generateUniqueCode(existingCodes);
                   state.requests.push({
