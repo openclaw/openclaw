@@ -294,14 +294,21 @@ export function resolveManagedCompletionsOutput(
   model: OpenAIModeModel,
   requested?: number,
   extraBody?: Readonly<Record<string, unknown>>,
+  hasTools = false,
 ) {
   const { maxTokens } = resolveCompletionsMaxTokens(model, requested, "managed");
   const budget = resolveProxyContextBudget(model, detectOpenAICompletionsCompat(model));
-  if (budget && maxTokens !== undefined) {
-    return { maxTokens, contextWindow: budget.usable };
+  const override = budget ? undefined : extraBody?.[getCompat(model).maxTokensField];
+  const limit = typeof override === "number" ? override : maxTokens;
+  const omitsResponseFormat = shouldOmitOllamaCompatResponseFormat({
+    provider: model.provider,
+    baseUrl: model.baseUrl,
+    hasTools: () => hasTools,
+  });
+  if (omitsResponseFormat) {
+    return { maxTokens: limit, contextWindow: budget?.usable, omitsResponseFormat };
   }
-  const override = extraBody?.[getCompat(model).maxTokensField];
-  return typeof override === "number" ? override : maxTokens;
+  return budget && limit !== undefined ? { maxTokens: limit, contextWindow: budget.usable } : limit;
 }
 
 function resolveCompletionsMaxTokens(

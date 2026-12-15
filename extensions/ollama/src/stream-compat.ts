@@ -316,11 +316,15 @@ export function createConfiguredOllamaCompatStreamWrapper(
       if (!contextWindow) {
         return null;
       }
-      const maxTokens =
+      const budget =
         transportLimit && typeof transportLimit === "object"
-          ? transportLimit.maxTokens
-          : transportLimit;
-      return { maxTokens: params?.num_predict === undefined ? maxTokens : null, contextWindow };
+          ? transportLimit
+          : { maxTokens: transportLimit };
+      return {
+        ...budget,
+        maxTokens: params?.num_predict === undefined ? budget.maxTokens : null,
+        contextWindow,
+      };
     };
     return wrapped;
   }

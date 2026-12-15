@@ -103,14 +103,13 @@ export function createOpenAICompletionsPayloadPolicyWrapper(
   const format = resolveAliasedParamValue(sources, ["response_format", "responseFormat"]);
   const structured = format !== null && typeof format === "object";
   const replacesInput =
-    structured ||
-    (extraBody &&
-      ["model", "messages", "tools", "functions", "response_format"].some((key) =>
-        Object.hasOwn(extraBody, key),
-      ));
+    extraBody &&
+    ["model", "messages", "tools", "functions", "response_format"].some((key) =>
+      Object.hasOwn(extraBody, key),
+    );
   const overridesLimit =
     extraBody && ("max_tokens" in extraBody || "max_completion_tokens" in extraBody);
-  if (replacesInput || overridesLimit || extraBody?.options !== undefined) {
+  if (structured || replacesInput || overridesLimit || extraBody?.options !== undefined) {
     const override = extraBody?.max_tokens ?? extraBody?.max_completion_tokens;
     const bounded =
       !replacesInput &&
@@ -126,16 +125,14 @@ export function createOpenAICompletionsPayloadPolicyWrapper(
         applies && extraBody ? { ...options, extraBody } : options,
       );
       const omitsFormat = base && typeof base === "object" && base.omitsResponseFormat;
-      if (applies ? !replacesInput && !overridesLimit : !structured || omitsFormat) {
+      const unpricedFormat = structured && !omitsFormat;
+      if (!unpricedFormat && (!applies || (!replacesInput && !overridesLimit))) {
         return base;
       }
-      if (base && typeof base === "object") {
-        return {
-          ...base,
-          maxTokens: bounded && base.maxTokens != null ? Math.max(base.maxTokens, override) : null,
-        };
-      }
-      return bounded && base != null ? Math.max(base, override) : null;
+      const prior = base && typeof base === "object" ? base.maxTokens : base;
+      const maxTokens =
+        !unpricedFormat && bounded && prior != null ? Math.max(prior, override) : null;
+      return base && typeof base === "object" ? { ...base, maxTokens } : maxTokens;
     };
   } else {
     wrapped.resolveOutputTokens = resolveOutputTokens;

@@ -133,7 +133,12 @@ const TRANSPORT_STREAM_FACTORIES = new Map<Api, TransportDispatch>([
     {
       create: createOpenAICompletionsTransportStreamFn,
       reserveOutput: (model, options) =>
-        resolveManagedCompletionsOutput(model, options.maxTokens, options.extraBody),
+        resolveManagedCompletionsOutput(
+          model,
+          options.maxTokens,
+          options.extraBody,
+          options.hasTools,
+        ),
     },
   ],
   [

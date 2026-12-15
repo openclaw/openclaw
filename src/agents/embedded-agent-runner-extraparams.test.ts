@@ -526,19 +526,29 @@ describe("applyExtraParamsToAgent", () => {
         [{ extraBody }],
         limit,
       ).resolveOutputTokens?.(model, {});
-    const structured = createOpenAICompletionsPayloadPolicyWrapper(
-      () => createAssistantMessageEventStream(),
-      [
-        {
-          response_format: {
-            type: "json_schema",
-            json_schema: { name: "reply", schema: { type: "object" } },
-          },
-        },
-      ],
-      () => 1_200,
-    );
-    expect(await structured.resolveOutputTokens?.(model, {})).toBeNull();
+    const response_format = {
+      type: "json_schema",
+      json_schema: { name: "reply", schema: { type: "object" } },
+    };
+    const local = {
+      ...model,
+      provider: "ollama",
+      id: "local",
+      baseUrl: "http://127.0.0.1:11434/v1",
+      contextWindow: 32_000,
+      maxTokens: 1_200,
+    };
+    const formatBudget = async (hasTools: boolean, extraBody?: Record<string, unknown>) => {
+      const limit = await createOpenAICompletionsPayloadPolicyWrapper(
+        () => createAssistantMessageEventStream(),
+        [{ response_format, extraBody }],
+        createBoundaryAwareStreamFnForModel(local)?.resolveOutputTokens,
+      ).resolveOutputTokens?.(local, { hasTools });
+      return limit && typeof limit === "object" ? limit.maxTokens : limit;
+    };
+    expect(await formatBudget(true)).toBe(1_200);
+    expect(await formatBudget(false)).toBeNull();
+    expect(await formatBudget(true, { response_format })).toBeNull();
     expect(await wrap({ messages: [] }, () => 1_200)).toBeNull();
     const options = { num_ctx: 28_000 };
     const resolveLimit = vi.fn(() => 1_200);
