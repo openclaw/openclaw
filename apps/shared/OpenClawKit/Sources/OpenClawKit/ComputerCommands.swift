@@ -45,6 +45,7 @@ public enum OpenClawComputerAction: String, Codable, CaseIterable, Sendable {
     case stopRecording = "stop_recording"
     case replayTrajectory = "replay_trajectory"
     case invokeMenu = "invoke_menu"
+    case highlight
 
     private var isNativeWireAction: Bool {
         switch self {

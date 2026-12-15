@@ -35,7 +35,7 @@ extension OpenClawComputerAction {
     var isWindowScopedOnly: Bool {
         switch self {
         case .leftClick, .rightClick, .middleClick, .doubleClick, .tripleClick, .mouseMove,
-             .leftClickDrag, .leftMouseDown, .leftMouseUp, .scroll, .type, .key, .holdKey:
+             .leftClickDrag, .leftMouseDown, .leftMouseUp, .scroll, .type, .key, .holdKey, .highlight:
             false
         default:
             true
@@ -180,7 +180,7 @@ final class ComputerWindowActionExecutor {
                 return try await self.keyboardInput(params)
             case .scroll:
                 return try await self.scroll(params)
-            case .mouseMove, .leftClickDrag, .leftMouseDown, .leftMouseUp, .holdKey:
+            case .mouseMove, .leftClickDrag, .leftMouseDown, .leftMouseUp, .holdKey, .highlight:
                 throw ComputerActionService.ComputerActionError.unsupportedAction(params.action)
             case .screenshot, .wait, .zoom, .getBrowserState, .browserPrepare, .browserNavigate,
                  .browserClick, .browserType, .browserDialog, .browserSetInputFiles, .browserDownload,

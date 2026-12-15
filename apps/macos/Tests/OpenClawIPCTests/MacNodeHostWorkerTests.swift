@@ -481,7 +481,7 @@ struct MacNodeHostWorkerTests {
         #expect(!actions.contains("start_recording"))
         let features = try #require(peekabooObject["features"] as? [String: Any])
         #expect(features["recording"] as? Bool == false)
-        #expect(features["agentCursor"] as? Bool == false)
+        #expect(features["agentCursor"] as? Bool == AppLaunchRuntimePlan.current.allowsActivation)
         #expect(features["multiDisplay"] as? Bool == true)
 
         let cua = try #require(MacNodeModeCoordinator.workerManifest(manifest, for: .cua))

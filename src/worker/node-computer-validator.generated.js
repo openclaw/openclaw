@@ -105,6 +105,8 @@ var isNodeWorkerComputerInput = (() => {
       /(^action$|^executionId$|^resourceHandle$|^delayMs$|^stopOnError$)/u,
       /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u,
       /^openclaw:computer-resource:v1:[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u,
+      /(^action$|^executionId$|^screenIndex$|^refWidth$|^displayFrameId$|^x$|^y$|^fromX$|^fromY$|^text$)/u,
+      /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u,
       /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u,
       /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u,
     ],
@@ -1393,13 +1395,61 @@ var isNodeWorkerComputerInput = (() => {
                   (value.params.delayMs >= 0 && value.params.delayMs <= 1e4)))) &&
             (value.params.stopOnError === void 0 ||
               !("stopOnError" in value.params) ||
-              typeof value.params.stopOnError == "boolean"))) &&
+              typeof value.params.stopOnError == "boolean")) ||
+          (typeof value.params == "object" &&
+            value.params !== null &&
+            !Array.isArray(value.params) &&
+            "action" in value.params &&
+            "displayFrameId" in value.params &&
+            "x" in value.params &&
+            "y" in value.params &&
+            Object.getOwnPropertyNames(value.params).every(
+              (unique_66, unique_67) => External[68].test(unique_66) || !1,
+            ) &&
+            typeof value.params.action == "string" &&
+            value.params.action === "highlight" &&
+            (value.params.executionId === void 0 ||
+              !("executionId" in value.params) ||
+              (typeof value.params.executionId == "string" &&
+                External[69].test(value.params.executionId))) &&
+            (value.params.screenIndex === void 0 ||
+              !("screenIndex" in value.params) ||
+              (Number.isInteger(value.params.screenIndex) &&
+                (!(
+                  Number.isFinite(value.params.screenIndex) ||
+                  typeof value.params.screenIndex == "bigint"
+                ) ||
+                  value.params.screenIndex >= 0))) &&
+            (value.params.refWidth === void 0 ||
+              !("refWidth" in value.params) ||
+              (Number.isInteger(value.params.refWidth) &&
+                (!(
+                  Number.isFinite(value.params.refWidth) || typeof value.params.refWidth == "bigint"
+                ) ||
+                  value.params.refWidth >= 1))) &&
+            typeof value.params.displayFrameId == "string" &&
+            (value.params.displayFrameId.length >= 2 ||
+              (value.params.displayFrameId.length >= 1 &&
+                CodePointCount(value.params.displayFrameId) >= 1)) &&
+            Number.isFinite(value.params.x) &&
+            value.params.x >= 0 &&
+            Number.isFinite(value.params.y) &&
+            value.params.y >= 0 &&
+            (value.params.fromX === void 0 ||
+              !("fromX" in value.params) ||
+              (Number.isFinite(value.params.fromX) && value.params.fromX >= 0)) &&
+            (value.params.fromY === void 0 ||
+              !("fromY" in value.params) ||
+              (Number.isFinite(value.params.fromY) && value.params.fromY >= 0)) &&
+            (value.params.text === void 0 ||
+              !("text" in value.params) ||
+              typeof value.params.text == "string"))) &&
         typeof value.params == "object" &&
         value.params !== null &&
         !Array.isArray(value.params) &&
         "executionId" in value.params &&
         typeof value.params.executionId == "string" &&
-        External[68].test(value.params.executionId)) ||
+        External[70].test(value.params.executionId)) ||
       (typeof value == "object" &&
         value !== null &&
         !Array.isArray(value) &&
@@ -1410,7 +1460,7 @@ var isNodeWorkerComputerInput = (() => {
         typeof value.operation == "string" &&
         value.operation === "close" &&
         typeof value.executionId == "string" &&
-        External[69].test(value.executionId) &&
+        External[71].test(value.executionId) &&
         typeof value.reason == "string" &&
         (value.reason.length >= 2 ||
           (value.reason.length >= 1 && CodePointCount(value.reason) >= 1)) &&

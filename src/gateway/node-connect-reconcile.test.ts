@@ -195,6 +195,12 @@ it("requests pairing when a macOS node first declares computer.act", async () =>
     requestPairing: vi.fn(),
   });
   expect(effectiveDesktop(approved)).toEqual(computerUseDescriptor());
+  const cursor = computerUseDescriptor();
+  cursor.provider.id = "peekaboo";
+  cursor.features.agentCursor = true;
+  expect(effectiveDesktop({ ...approved, declaredComputerUse: cursor })?.actions).toContain(
+    "highlight",
+  );
 });
 
 it.each([

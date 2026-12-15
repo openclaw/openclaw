@@ -45,6 +45,7 @@ export const COMPUTER_USE_V2_ACTION_NAMES = [
   "stop_recording",
   "replay_trajectory",
   "invoke_menu",
+  "highlight",
 ] as const;
 
 export type ComputerUseV2ActionName = (typeof COMPUTER_USE_V2_ACTION_NAMES)[number];
@@ -298,6 +299,15 @@ export const ComputerActParamsSchema = Type.Union([
     resourceHandle: Type.String({ pattern: COMPUTER_RESOURCE_HANDLE_PATTERN }),
     delayMs: Type.Optional(Type.Integer({ minimum: 0, maximum: 10_000 })),
     stopOnError: Type.Optional(Type.Boolean()),
+  }),
+  actionObject(["highlight"], {
+    ...optionalScreenFields,
+    displayFrameId: Type.String({ minLength: 1 }),
+    x: Type.Number({ minimum: 0 }),
+    y: Type.Number({ minimum: 0 }),
+    fromX: Type.Optional(Type.Number({ minimum: 0 })),
+    fromY: Type.Optional(Type.Number({ minimum: 0 })),
+    text: Type.Optional(Type.String()),
   }),
 ]);
 

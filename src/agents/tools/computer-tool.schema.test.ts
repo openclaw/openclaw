@@ -4,7 +4,10 @@ import { Value } from "typebox/value";
 import { beforeEach, describe, expect, it } from "vitest";
 import { getImageMetadata } from "../../media/image-ops.js";
 import { createSolidPngBuffer } from "../../plugin-sdk/test-helpers/image-fixtures.js";
-import type { ComputerUseV2ActionName } from "../../plugins/computer-use-contract.js";
+import {
+  parseComputerActParamsJSON,
+  type ComputerUseV2ActionName,
+} from "../../plugins/computer-use-contract.js";
 import type { AgentMessage, AgentToolResult } from "../runtime/index.js";
 import { readToolExecutionRefusal } from "../tool-effect-receipt.js";
 import {
@@ -124,6 +127,38 @@ describe("createComputerTool v2 execution", () => {
       expect(sleepMock).not.toHaveBeenCalled();
     },
   );
+
+  it("binds a labeled highlight and its arrow to the current desktop frame", async () => {
+    useActions(["screenshot", "highlight"]);
+    const availability = await loadPairedComputerUseAvailabilityForSurface({
+      computerAllowed: true,
+    });
+    const tool = createComputerTool({ pairedNodeComputerUse: availability?.prepared });
+    expect(readActionEnum(tool)).toContain("highlight");
+    const frameId = readFrameId(await tool.execute("shot", { action: "screenshot" }));
+    const mark = {
+      action: "highlight",
+      coordinate: [250, 60],
+      startCoordinate: [100, 200],
+      text: "Open the sidebar",
+    };
+    await expect(tool.execute("stale", { ...mark, frameId: "stale" })).rejects.toThrow(/frameId/);
+    await expect(tool.execute("window", { ...mark, windowRef: "w" })).rejects.toThrow(
+      /COMPUTER_INVALID_REQUEST/,
+    );
+    await tool.execute("mark", { ...mark, frameId });
+    expect(parseComputerActParamsJSON(JSON.stringify(readLastComputerActParams()))).toEqual({
+      action: "highlight",
+      displayFrameId: "display-0-frame",
+      screenIndex: 0,
+      refWidth: EFFECTIVE_REF_WIDTH,
+      x: 250,
+      y: 60,
+      fromX: 100,
+      fromY: 200,
+      text: "Open the sidebar",
+    });
+  });
 
   it("derives local wait from the selected node screenshot capability", async () => {
     const actions: ComputerUseV2ActionName[] = ["screenshot", "list_apps", "get_window_state"];

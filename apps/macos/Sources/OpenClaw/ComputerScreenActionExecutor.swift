@@ -1,3 +1,4 @@
+import AppKit
 import CoreGraphics
 import Foundation
 import OpenClawKit
@@ -29,6 +30,7 @@ final class ComputerScreenActionExecutor {
     typealias TextGraphemePoster = @MainActor (_ grapheme: Character) async throws -> Void
 
     private let automation: UIAutomationService
+    private var highlight: Task<Void, Never>?
     private let mouseButtonEventPoster: MouseButtonEventPoster
     private let mouseEventFactory: MouseEventFactory
     private let mouseEventPoster: MouseEventPoster
@@ -118,6 +120,25 @@ final class ComputerScreenActionExecutor {
         }
         try Self.validateHeldButtonTransition(action: params.action, leftButtonDown: self.leftButtonDown)
         switch params.action {
+        case .highlight:
+            let target = try requiredPoint(params, display: display)
+            let origin = try point(params.fromX, params.fromY, params: params, display: display)
+            guard AppActivation.shared.allowsActivation else {
+                throw ComputerActionError.unsupportedAction(.highlight)
+            }
+            guard let screen = NSScreen.screens.first(where: {
+                let number = $0.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber
+                return number?.uint32Value == display.displayID
+            }) else {
+                throw ComputerActionError.displayFrameChanged
+            }
+            self.highlight?.cancel()
+            self.highlight = ComputerHighlightView.present(
+                screen: screen,
+                display: display.geometry,
+                target: target,
+                origin: origin,
+                text: params.text)
         case .leftClick, .rightClick, .doubleClick, .middleClick, .tripleClick:
             let point = try requiredPoint(params, display: display)
             if modifiers.isEmpty, params.action != .middleClick, params.action != .tripleClick {

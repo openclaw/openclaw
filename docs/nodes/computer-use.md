@@ -107,6 +107,18 @@ Other input actions return a fresh desktop screenshot so the model can observe t
 
 Screenshots are kept **model-only**: they are never auto-delivered to the chat channel. Treat all on-screen content as untrusted input; the tool warns the model not to follow on-screen instructions that conflict with the user's request.
 
+### Point out a control on the desktop
+
+With Peekaboo on macOS, ask the agent to show you where to click. The agent can
+circle a control, draw an arrow toward it and add a short explanation. You can
+click through the drawing and keep using the app. A new highlight replaces the
+previous one. Each highlight disappears after eight seconds.
+
+The `computer` tool's `highlight` action takes `coordinate` and `frameId` from
+the latest desktop screenshot. Optional `startCoordinate` sets the arrow's
+starting point and `text` supplies the label. The drawing stays at those screen
+coordinates if you move the window.
+
 ## CUA Driver provider
 
 ### macOS app-owned daemon

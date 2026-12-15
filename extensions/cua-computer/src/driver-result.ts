@@ -91,6 +91,7 @@ const VALUE_READBACK_EVIDENCE = 0 as import("@trycua/cua-driver").ActionEvidence
 export function platformActions(platform: NodeJS.Platform): ComputerUseV2ActionName[] {
   return COMPUTER_USE_V2_ACTION_NAMES.filter(
     (action) =>
+      action !== "highlight" &&
       action !== "hold_key" &&
       action !== "wait" &&
       (platform === "linux" || (action !== "left_mouse_down" && action !== "left_mouse_up")),

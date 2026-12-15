@@ -147,6 +147,7 @@ describe("cua-computer provider", () => {
           "invoke_menu",
         ]),
       );
+      expect(actions).not.toContain("highlight");
       expect(actions).not.toContain("hold_key");
       expect(actions).not.toContain("wait");
       expect(actions.includes("left_mouse_down")).toBe(platform === "linux");

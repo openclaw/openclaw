@@ -33,6 +33,7 @@ const ELEMENT_TARGETABLE_CLICK_ACTIONS = new Set<ComputerToolAction>([
 const COORDINATE_REQUIRED_ACTIONS = new Set<ComputerToolAction>([
   ...ELEMENT_TARGETABLE_CLICK_ACTIONS,
   "mouse_move",
+  "highlight",
   "left_click_drag",
 ]);
 
@@ -169,7 +170,7 @@ export function buildComputerActParams(params: {
 }): ComputerActParams {
   const { action, input } = params;
   const wire: Record<string, unknown> = { action, executionId: params.executionId };
-  if (POINTER_OR_KEYBOARD_ACTIONS.has(action)) {
+  if (POINTER_OR_KEYBOARD_ACTIONS.has(action) || action === "highlight") {
     wire.screenIndex = params.screenIndex;
     wire.refWidth = params.refWidth;
   }
@@ -199,13 +200,18 @@ export function buildComputerActParams(params: {
     wire[key] = readToolStringParam(input, key, { required: true });
   }
   switch (action) {
+    case "highlight":
     case "left_click_drag": {
       const start = readCoordinate(input, "startCoordinate");
-      if (!start) {
+      if (action === "highlight") {
+        copyOptionalStringParams(wire, input, "text");
+      } else if (!start) {
         throw new Error("startCoordinate [x, y] required for left_click_drag");
       }
-      wire.fromX = start[0];
-      wire.fromY = start[1];
+      if (start) {
+        wire.fromX = start[0];
+        wire.fromY = start[1];
+      }
       break;
     }
     case "scroll": {
@@ -425,14 +431,14 @@ export function validateCapabilityBoundInput(params: {
   const observationId = readToolStringParam(input, "observationId");
   const deliveryMode = normalizeOptionalLowercaseString(input.deliveryMode);
   if (
-    LOCAL_ACTIONS.has(params.action) &&
+    (LOCAL_ACTIONS.has(params.action) || params.action === "highlight") &&
     (windowRef || browserRef || pageRef || elementRef || observationId)
   ) {
     const observations = ["get_window_state", "get_browser_state"].filter((action) =>
       capabilities?.actions.some((available) => available === action),
     );
     throw new Error(
-      `COMPUTER_INVALID_REQUEST: ${params.action} captures a desktop screen; remove target and observation references.` +
+      `COMPUTER_INVALID_REQUEST: ${params.action} uses the desktop screen; remove target and observation references.` +
         (observations.length
           ? ` Use ${observations.join(" or ")} for a targeted observation.`
           : ""),

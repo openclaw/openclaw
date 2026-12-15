@@ -16,8 +16,11 @@ struct ComputerCommandsWireDecodeTests {
         var maxElements: Int?
         var value: String?
         var path: [String]?
+        var displayFrameId: String?
         var x: Double?
         var y: Double?
+        var fromX: Double?
+        var fromY: Double?
         var text: String?
         var keys: String?
     }
@@ -38,8 +41,11 @@ struct ComputerCommandsWireDecodeTests {
         #expect(params.maxElements == testCase.maxElements)
         #expect(params.value == testCase.value)
         #expect(params.path == testCase.path)
+        #expect(params.displayFrameId == testCase.displayFrameId)
         #expect(params.x == testCase.x)
         #expect(params.y == testCase.y)
+        #expect(params.fromX == testCase.fromX)
+        #expect(params.fromY == testCase.fromY)
         #expect(params.text == testCase.text)
         #expect(params.keys == testCase.keys)
     }
@@ -55,6 +61,18 @@ struct ComputerCommandsWireDecodeTests {
 
     @Test func `decodes every implemented v2 action family and delivery mode`() throws {
         let cases = [
+            DecodeCase(
+                json: #"""
+                {"action":"highlight","displayFrameId":"display-0-frame","screenIndex":0,"refWidth":1280,
+                 "x":250,"y":60,"fromX":100,"fromY":200,"text":"Open the sidebar"}
+                """#,
+                action: .highlight,
+                displayFrameId: "display-0-frame",
+                x: 250,
+                y: 60,
+                fromX: 100,
+                fromY: 200,
+                text: "Open the sidebar"),
             DecodeCase(
                 json: #"""
                 {"action":"get_accessibility_tree","windowRef":"window-1","query":"Save",
@@ -144,7 +162,7 @@ struct ComputerCommandsWireDecodeTests {
             "browser_prepare", "browser_navigate", "browser_click", "browser_type",
             "browser_dialog", "browser_set_input_files", "browser_download", "browser_pointer",
             "escalate_scope", "get_recording_state", "start_recording", "stop_recording",
-            "replay_trajectory", "invoke_menu",
+            "replay_trajectory", "invoke_menu", "highlight",
         ]
 
         #expect(OpenClawComputerAction.allCases.map(\.rawValue) == frozenActionNames)

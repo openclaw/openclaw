@@ -620,6 +620,8 @@ var validateComputerActParams = (() => {
         /(^action$|^executionId$|^resourceHandle$|^delayMs$|^stopOnError$)/u,
         /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u,
         /^openclaw:computer-resource:v1:[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u,
+        /(^action$|^executionId$|^screenIndex$|^refWidth$|^displayFrameId$|^x$|^y$|^fromX$|^fromY$|^text$)/u,
+        /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u,
       ],
       check_0 = (value) =>
         (typeof value == "object" &&
@@ -1629,7 +1631,46 @@ var validateComputerActParams = (() => {
                 (value.delayMs >= 0 && value.delayMs <= 1e4)))) &&
           (value.stopOnError === void 0 ||
             !("stopOnError" in value) ||
-            typeof value.stopOnError == "boolean"));
+            typeof value.stopOnError == "boolean")) ||
+        (typeof value == "object" &&
+          value !== null &&
+          !Array.isArray(value) &&
+          "action" in value &&
+          "displayFrameId" in value &&
+          "x" in value &&
+          "y" in value &&
+          Object.getOwnPropertyNames(value).every(
+            (unique_64, unique_65) => External[65].test(unique_64) || !1,
+          ) &&
+          typeof value.action == "string" &&
+          value.action === "highlight" &&
+          (value.executionId === void 0 ||
+            !("executionId" in value) ||
+            (typeof value.executionId == "string" && External[66].test(value.executionId))) &&
+          (value.screenIndex === void 0 ||
+            !("screenIndex" in value) ||
+            (Number.isInteger(value.screenIndex) &&
+              (!(Number.isFinite(value.screenIndex) || typeof value.screenIndex == "bigint") ||
+                value.screenIndex >= 0))) &&
+          (value.refWidth === void 0 ||
+            !("refWidth" in value) ||
+            (Number.isInteger(value.refWidth) &&
+              (!(Number.isFinite(value.refWidth) || typeof value.refWidth == "bigint") ||
+                value.refWidth >= 1))) &&
+          typeof value.displayFrameId == "string" &&
+          (value.displayFrameId.length >= 2 ||
+            (value.displayFrameId.length >= 1 && CodePointCount(value.displayFrameId) >= 1)) &&
+          Number.isFinite(value.x) &&
+          value.x >= 0 &&
+          Number.isFinite(value.y) &&
+          value.y >= 0 &&
+          (value.fromX === void 0 ||
+            !("fromX" in value) ||
+            (Number.isFinite(value.fromX) && value.fromX >= 0)) &&
+          (value.fromY === void 0 ||
+            !("fromY" in value) ||
+            (Number.isFinite(value.fromY) && value.fromY >= 0)) &&
+          (value.text === void 0 || !("text" in value) || typeof value.text == "string"));
     return (value) => check_0(value);
   })(),
   validateComputerActResult = (() => {
@@ -1851,9 +1892,10 @@ var validateComputerActParams = (() => {
               unique_0 === "start_recording" ||
               unique_0 === "stop_recording" ||
               unique_0 === "replay_trajectory" ||
-              unique_0 === "invoke_menu"),
+              unique_0 === "invoke_menu" ||
+              unique_0 === "highlight"),
         ) &&
-        value.actions.length <= 40 &&
+        value.actions.length <= 41 &&
         new Set(value.actions.map(Hash)).size === value.actions.length &&
         Array.isArray(value.targets) &&
         value.targets.every(
