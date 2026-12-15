@@ -31,6 +31,7 @@ import {
 import { readPendingWorktrees } from "./pending-slots.js";
 import { captureWorktreeRegistryReadGuard, readRegistryWorktrees } from "./registry-read.js";
 import { worktreeGcRevision } from "./registry-read.kernel.js";
+import { RetiredCheckoutInUseError } from "./removal-errors.js";
 import { deleteRetiredCheckout, isRetiredCheckoutDeletionPending } from "./removal-git.js";
 import { captureWorktreeRunEndContext } from "./run-end-lifecycle.js";
 import { retireExpiredManagedWorktreeSnapshot } from "./snapshot-host.js";
@@ -436,6 +437,10 @@ async function reconcileOrphans(
         deleted += 1;
       } catch (error) {
         assertCurrent();
+        if (error instanceof RetiredCheckoutInUseError) {
+          progress.record("orphans", "deferred", error.message, candidate);
+          continue;
+        }
         progress.error("orphans", error, candidate);
         if (hasErrnoCode(error, "ERR_SPAWN_BROKER_UNAVAILABLE")) {
           log.warn(

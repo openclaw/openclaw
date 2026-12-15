@@ -655,6 +655,50 @@ it.each(
   },
 );
 
+it.each(["succeeded", "refused", "failed", "local-failed", "rolled-back"] as const)(
+  "leaves openclaw.json untouched after %s when --channel already matches storedChannel",
+  async (outcome) => {
+    install.kind = "package";
+    await fs.rm(path.join(root, ".git"), { recursive: true });
+    const configPath = path.join(home.home, "openclaw.json");
+    vi.stubEnv("OPENCLAW_CONFIG_PATH", configPath);
+    const initialRaw = JSON.stringify({ update: { channel: "beta", checkOnStart: false } });
+    await fs.writeFile(configPath, initialRaw);
+    const actual = await vi.importActual<typeof ConfigMutate>("../config/mutate.js");
+    mutateConfig.mockImplementation(actual.mutateConfigFileWithRetry);
+    vi.spyOn(defaultRuntime, "log").mockImplementation(() => {});
+    vi.spyOn(defaultRuntime, "error").mockImplementation(() => {});
+    vi.spyOn(defaultRuntime, "writeJson").mockImplementation(() => {});
+    if (outcome === "local-failed") {
+      const reason = "database-schema-preflight";
+      prepareReply.mockResolvedValueOnce({
+        status: "failed",
+        reason,
+        message: "Target schema is older",
+        record: createUpdateRunRecordFixture(gatewayRunId, { status: "failed", reason }),
+      });
+      vi.spyOn(updateRunReader, "getUpdateRunAsync").mockResolvedValueOnce(undefined);
+    } else if (outcome !== "refused") {
+      runsGet.push(() => ({ run: { status: outcome, phase: "staging" } }));
+    }
+    const update = runReleaseUpdateCli({
+      json: true,
+      restart: outcome !== "local-failed",
+      runningRoot: root,
+      channel: "beta",
+      storedChannel: "beta",
+      timeoutMs: 5_000,
+    });
+    if (outcome === "refused") {
+      await expect(update).rejects.toThrow("refused for the test");
+    } else {
+      await update;
+    }
+    expect(mutateConfig).not.toHaveBeenCalled();
+    expect(await fs.readFile(configPath, "utf8")).toBe(initialRaw);
+  },
+);
+
 it.each(["refused", "failed"] as const)(
   "surfaces a config restore write failure after a known %s update",
   async (outcome) => {
