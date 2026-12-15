@@ -807,7 +807,6 @@ it.each([
 );
 
 function createGatewayRefusedError() {
-  // Dual-stack localhost reports a refusal as an AggregateError with an empty message.
   return createGatewayUnreachableTransportError({
     cause: Object.assign(new AggregateError([], ""), { code: "ECONNREFUSED" }),
     connectionDetails: {
@@ -827,11 +826,7 @@ it("retries a restarting Gateway that refuses or rejects the upgrade before the 
         code: "UNAVAILABLE",
         message: "gateway rejected websocket upgrade (HTTP 503)",
         retryable: true,
-        details: {
-          reason: "websocket-upgrade-rejected",
-          httpStatus: 503,
-          gatewayErrorType: "service_unavailable",
-        },
+        details: { reason: "websocket-upgrade-rejected", httpStatus: 503 },
       }),
     )
     .mockResolvedValueOnce(gatewaySuccessReply("hello"));
@@ -848,16 +843,18 @@ it("retries a restarting Gateway that refuses or rejects the upgrade before the 
   expect(runtime.log).toHaveBeenCalledWith("hello");
 });
 
-it.each([false, true])(
-  "fails a refused Gateway with the start hint and never resends an accepted turn (accepted=%s)",
-  async (accepted) => {
+it.each(["unsent", "dispatched", "accepted"] as const)(
+  "fails a refused Gateway with the start hint and never resends a %s turn",
+  async (earlier) => {
     vi.useFakeTimers();
     const error = createGatewayRefusedError();
-    if (accepted) {
+    if (earlier !== "unsent") {
       callGateway.mockImplementationOnce(
         async (request: { onAccepted?: (payload: unknown) => void }) => {
-          request.onAccepted?.({ status: "accepted", runId: "gateway-run" });
-          throw createGatewayNormalCloseError();
+          if (earlier === "accepted") {
+            request.onAccepted?.({ status: "accepted", runId: "gateway-run" });
+          }
+          throw Object.assign(createGatewayNormalCloseError(), { requestDispatched: true });
         },
       );
     }
@@ -867,9 +864,11 @@ it.each([false, true])(
     await vi.advanceTimersByTimeAsync(8_000);
     await rejection;
 
-    expect(callGateway).toHaveBeenCalledTimes(accepted ? 2 : 4);
+    expect(callGateway).toHaveBeenCalledTimes(earlier === "unsent" ? 4 : 2);
     expect(error.message).toContain("Start it with `openclaw gateway run`");
-    expect(mockMessages(runtime.error).join("\n").includes("may still be running")).toBe(accepted);
+    expect(mockMessages(runtime.error).join("\n").includes("may still be running")).toBe(
+      earlier !== "unsent",
+    );
   },
 );
 

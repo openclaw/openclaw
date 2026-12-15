@@ -66,9 +66,6 @@ import { markAgentRunExitCode, runLocalAgentCliTurn } from "./agent-local-turn.j
 import { readAgentMessageFile } from "./agent-message-input.js";
 
 const GATEWAY_TRANSIENT_CONNECT_RETRY_DELAYS_MS = [1_000, 2_000, 5_000, 10_000, 15_000] as const;
-// A refused connect or a restart 503 fails before the agent request is sent. Retry it through
-// the first three delays (~8 s): long enough for a Gateway restart, short enough that a stopped
-// Gateway still fails promptly.
 const GATEWAY_UNAVAILABLE_CONNECT_RETRIES = 3;
 
 type AgentCliOpts = {
@@ -237,11 +234,7 @@ function isRefusedGatewayAgentConnect(err: unknown): boolean {
 function isRestartingGatewayAgentUpgrade(err: unknown): boolean {
   const details =
     err instanceof GatewayProtocolRequestError ? asOptionalRecord(err.details) : undefined;
-  return (
-    details?.reason === "websocket-upgrade-rejected" &&
-    details.httpStatus === 503 &&
-    details.gatewayErrorType === "service_unavailable"
-  );
+  return details?.reason === "websocket-upgrade-rejected" && details.httpStatus === 503;
 }
 
 function validateExplicitSessionKeyForDispatch(
@@ -726,6 +719,7 @@ async function agentViaGatewayCommandWithTransientRetries(
   signalBridge: ReturnType<typeof createProcessSignalBridge>,
 ) {
   const runContext: { accepted?: ReturnType<typeof readAcceptedRunContext> } = {};
+  let requestSent = false;
   for (const [attempt, retryDelayMs] of [
     ...GATEWAY_TRANSIENT_CONNECT_RETRY_DELAYS_MS,
     0,
@@ -736,9 +730,10 @@ async function agentViaGatewayCommandWithTransientRetries(
       if (isAbortError(err)) {
         throw err;
       }
-      // Once a run was accepted, only the existing idempotent handshake retry may resend it.
-      const unavailableRetry =
-        attempt < GATEWAY_UNAVAILABLE_CONNECT_RETRIES && !runContext.accepted;
+      requestSent ||=
+        Boolean(runContext.accepted) ||
+        (isGatewayTransportError(err) && err.requestDispatched === true);
+      const unavailableRetry = attempt < GATEWAY_UNAVAILABLE_CONNECT_RETRIES && !requestSent;
       const failure = isTransientGatewayAgentConnectClose(err)
         ? "Gateway agent connection closed during handshake"
         : unavailableRetry && isRefusedGatewayAgentConnect(err)
@@ -747,6 +742,15 @@ async function agentViaGatewayCommandWithTransientRetries(
             ? "Gateway is restarting"
             : undefined;
       if (attempt === GATEWAY_TRANSIENT_CONNECT_RETRY_DELAYS_MS.length || !failure) {
+        if (isGatewayTransportError(err) && (requestSent || !isRefusedGatewayAgentConnect(err))) {
+          const failureHint = err.kind === "timeout" ? "timed out" : "connection closed";
+          const acceptedRun = readCliGatewayRunFailure(err);
+          const acceptedNote = acceptedRun ? ` (accepted run ${acceptedRun.runId})` : "";
+          runtime.error?.(
+            `Gateway agent call ${failureHint}; the Gateway may still be running this turn${acceptedNote}. ` +
+              "Check `openclaw gateway status` and the session transcript before retrying or rerunning with --local, so the turn does not execute twice.",
+          );
+        }
         throw err;
       }
       runtime.error?.(`${failure}; retrying in ${retryDelayMs}ms before failing.`);
@@ -828,29 +832,12 @@ export async function agentCliCommand(opts: AgentCliOpts, runtime: RuntimeEnv) {
       return returnAfterSignalExit(result, signalBridge.getReceivedSignal(), runtime);
     }
 
-    try {
-      const result = await agentViaGatewayCommandWithTransientRetries(
-        gatewayDispatchOpts,
-        runtime,
-        signalBridge,
-      );
-      return returnAfterSignalExit(result, signalBridge.getReceivedSignal(), runtime);
-    } catch (err) {
-      const acceptedRun = readCliGatewayRunFailure(err);
-      if (
-        !isAbortError(err) &&
-        isGatewayTransportError(err) &&
-        (acceptedRun || !isRefusedGatewayAgentConnect(err))
-      ) {
-        const failureHint = err.kind === "timeout" ? "timed out" : "connection closed";
-        const acceptedNote = acceptedRun ? ` (accepted run ${acceptedRun.runId})` : "";
-        const diagnosticMessage =
-          `Gateway agent call ${failureHint}; the Gateway may still be running this turn${acceptedNote}. ` +
-          "Check `openclaw gateway status` and the session transcript before retrying or rerunning with --local, so the turn does not execute twice.";
-        runtime.error?.(diagnosticMessage);
-      }
-      throw err;
-    }
+    const result = await agentViaGatewayCommandWithTransientRetries(
+      gatewayDispatchOpts,
+      runtime,
+      signalBridge,
+    );
+    return returnAfterSignalExit(result, signalBridge.getReceivedSignal(), runtime);
   } catch (err) {
     if (isAbortError(err) && exitForReceivedSignal(signalBridge.getReceivedSignal(), runtime)) {
       return undefined;
