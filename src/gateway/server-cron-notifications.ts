@@ -533,7 +533,16 @@ async function sendGatewayCronFailureAlertUnderAdmission(
               presentation: payload.presentation,
             },
             idempotencyKey,
-            deliver: resolved.ok ? {} : undefined,
+            resolvedDelivery: resolved.ok
+              ? {
+                  target: resolved,
+                  onFailure(error) {
+                    if (isProvenDeliveryNotSentError(error)) {
+                      onDeliveryState("not-delivered");
+                    }
+                  },
+                }
+              : undefined,
           });
           if (notice.status === "skipped") {
             onDeliveryState("not-delivered");

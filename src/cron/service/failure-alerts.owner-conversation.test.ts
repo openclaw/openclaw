@@ -213,8 +213,8 @@ it("delivers a routeless named-session alert to its creating conversation", asyn
   });
 });
 
-it.each(["send off", "unavailable channel"] as const)(
-  "posts a bound sign-in notice locally without an external send: %s",
+it.each(["send off", "unavailable channel", "bound account", "rejected", "uncertain"] as const)(
+  "settles a bound session notice with its approved route: %s",
   async (scenario) => {
     await withOwnerConversation(async ({ cfg, transcript }) => {
       await replaceSessionEntry(
@@ -225,7 +225,7 @@ it.each(["send off", "unavailable channel"] as const)(
           sendPolicy: scenario === "send off" ? "deny" : undefined,
           delivery: normalizeSessionDeliveryState({
             context: {
-              channel: scenario === "send off" ? "telegram" : "no-such-channel",
+              channel: scenario === "unavailable channel" ? "no-such-channel" : "telegram",
               to: "12345",
             },
           }),
@@ -233,10 +233,21 @@ it.each(["send off", "unavailable channel"] as const)(
       );
       const registry = captureActivePluginRegistrySnapshot();
       try {
-        const sendText = vi.fn(async () => ({ channel: "telegram", messageId: "unexpected" }));
+        const sendText = vi.fn(async () => {
+          if (scenario === "rejected") {
+            throw new PlatformMessageNotDispatchedError("recipient unavailable", {
+              cause: new Error("refused"),
+              retryable: false,
+            });
+          }
+          if (scenario === "uncertain") {
+            throw Object.assign(new Error("response lost"), { code: "ECONNRESET" });
+          }
+          return { channel: "telegram", messageId: "ack" };
+        });
         installCompletionChannel("telegram", { deliveryMode: "direct", sendText });
         const onDeliverySettled = vi.fn<FailureAlert["onDeliverySettled"]>(async () => {});
-        await sendGatewayCronFailureAlert({
+        const sent = sendGatewayCronFailureAlert({
           job: {
             ...cronNotificationJob(
               makeCronJob({
@@ -255,9 +266,33 @@ it.each(["send off", "unavailable channel"] as const)(
           onDeliverySettled,
           deps: createCliDeps(),
           logger: createNoopLogger(),
-          resolveCronAgent: () => ({ agentId: "main", cfg }),
+          resolveCronAgent: () => ({
+            agentId: "main",
+            cfg: {
+              ...cfg,
+              bindings: [
+                { agentId: "main", match: { channel: "telegram", accountId: "bound-bot" } },
+              ],
+            },
+          }),
         });
-        expect(sendText).not.toHaveBeenCalled();
+        if (scenario === "rejected" || scenario === "uncertain") {
+          await expect(sent).rejects.toThrow();
+          expect(onDeliverySettled).toHaveBeenCalledExactlyOnceWith(
+            expect.objectContaining({
+              status: scenario === "rejected" ? "not-delivered" : "unknown",
+            }),
+          );
+          return;
+        }
+        await sent;
+        if (scenario === "bound account") {
+          expect(sendText).toHaveBeenCalledExactlyOnceWith(
+            expect.objectContaining({ to: "12345", accountId: "bound-bot" }),
+          );
+        } else {
+          expect(sendText).not.toHaveBeenCalled();
+        }
         expect(await transcript()).toContain("Sign in again. Check what changed.");
         expect(onDeliverySettled).toHaveBeenCalledExactlyOnceWith({
           status: "delivered",
