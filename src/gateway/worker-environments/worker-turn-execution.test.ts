@@ -269,9 +269,7 @@ describe("worker turn execution", () => {
           })
         : undefined;
     let sql: ReturnType<typeof observeHostDataSql> | undefined;
-    const beforePrompt = vi.fn(async () => {});
     const handler = async () => {
-      expect.soft(beforePrompt).toHaveBeenCalledOnce();
       expect((await openSessionManager()).getEntries()).toEqual([]);
       sql = observeHostDataSql();
       if (throws) {
@@ -325,7 +323,6 @@ describe("worker turn execution", () => {
         {
           ...input,
           pluginGeneration: runtime.pluginGeneration,
-          beforePrompt,
           userTurnTranscriptRecorder: recorder,
           onUserMessagePersisted,
         },

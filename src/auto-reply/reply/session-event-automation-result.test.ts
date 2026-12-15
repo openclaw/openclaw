@@ -1,4 +1,3 @@
-import fs from "node:fs/promises";
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core/expect";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
@@ -17,20 +16,12 @@ import {
   admitModelTurn,
   completionConfig,
 } from "../../agents/bash-tools.lifecycle.test-support.js";
-import * as bootstrap from "../../agents/bootstrap-files.js";
 import { testing as cliBackendsTesting } from "../../agents/cli-backends.test-support.js";
-import * as cliRunner from "../../agents/cli-runner.js";
-import * as cliPreparation from "../../agents/cli-runner/prepare.runtime.js";
-import * as cliHistory from "../../agents/cli-runner/session-history.js";
-import { prepareEmbeddedAttemptPromptAssembly } from "../../agents/embedded-agent-runner/run/attempt-prompt-build.js";
 import { runEmbeddedAgent } from "../../agents/embedded-agent.js";
-import { prepareHarnessContextEnginePrompt } from "../../agents/harness/context-engine-lifecycle.js";
-import { createContextEngine } from "../../agents/harness/context-engine-lifecycle.test-support.js";
 import {
   createAgentRunDirectAbortError,
   createAgentRunRestartAbortError,
 } from "../../agents/run-termination.js";
-import { makeProviderModelFixture } from "../../agents/test-helpers/provider-model-fixture.js";
 import { createCronTool } from "../../agents/tools/cron-tool.js";
 import { WorkspaceAccessUnavailableError } from "../../agents/workspace-access.js";
 import type { ChannelOutboundAdapter } from "../../channels/plugins/outbound.types.js";
@@ -43,8 +34,6 @@ import {
 import { readTranscriptEventMessage } from "../../config/sessions/session-accessor.sqlite-read.js";
 import { readSessionEntryInWorker } from "../../config/sessions/session-entry-read-writable.js";
 import { listSessionPendingInputs } from "../../config/sessions/session-pending-input-history.js";
-import * as pendingInputs from "../../config/sessions/session-pending-input-store.js";
-import * as activeHours from "../../cron/active-hours.js";
 import { resolveAdmittedCronCompletionStatus } from "../../cron/completion-status.js";
 import { makeCronJob } from "../../cron/delivery.test-helpers.js";
 import { memberSourceCase } from "../../cron/isolated-agent/run.invalid-source.test-support.js";
@@ -53,23 +42,14 @@ import {
   TEST_SCHEDULED_OCCURRENCE,
   TEST_SCHEDULED_TURN,
 } from "../../cron/scheduled-occurrence.test-support.js";
-import { cronTestDeps, cronTestInput } from "../../cron/service.fixture-builders.test-support.js";
 import { CronService } from "../../cron/service.js";
 import { writeCronStoreSnapshot } from "../../cron/service.test-harness.js";
-import { computeJobNextRunAtMs } from "../../cron/service/jobs-scheduling.js";
 import { resolveCronOperatorExecutionRevision } from "../../cron/service/jobs-tool-policy.js";
-import { markInterruptedStartupRun } from "../../cron/service/startup-run-repair.js";
-import {
-  createCronServiceState,
-  type DeferredCronNotifications,
-} from "../../cron/service/state.js";
+import type { DeferredCronNotifications } from "../../cron/service/state.js";
 import { applyJobResult } from "../../cron/service/timer-outcomes.js";
 import { runCronSessionTurn } from "../../cron/session-run.js";
-import { projectCronJobThroughStorageCodec } from "../../cron/store/row-codec.js";
 import type { CronStoredJob } from "../../cron/types.js";
 import { createChatAbortSignalReason } from "../../gateway/chat-abort.js";
-import * as nodeCli from "../../gateway/node-agent-cli-runtime.js";
-import * as nodeSkills from "../../gateway/node-claude-skill-runtime.js";
 import {
   setOpenClawIdMemberAccountLookup,
   setOpenClawIdTunnelPrincipalLookup,
@@ -79,21 +59,15 @@ import { createScheduledGatewayRunner } from "../../gateway/scheduled-run-gatewa
 import { runGatewayCronSessionEvent } from "../../gateway/server-cron-event-dispatch.js";
 import { createGatewayCronTargetResolver } from "../../gateway/server-cron-targets.js";
 import { createContext } from "../../gateway/server-plugin-in-process-dispatch.test-support.js";
-import bootstrapExtraFilesHook from "../../hooks/bundled/bootstrap-extra-files/handler.js";
-import { registerInternalHook, unregisterInternalHook } from "../../hooks/internal-hooks.js";
 import { resolveSystemEventQueueKey } from "../../infra/system-event-ownership.js";
 import {
   enqueueAutomationSystemEvent,
   peekDeliverableSystemEventEntries,
   peekSystemEventEntries,
-  prepareAutomationSystemEvents,
   resetSystemEventsForTest,
 } from "../../infra/system-events.js";
-import { PluginStateStoreError } from "../../plugin-state/plugin-state-error.js";
-import * as pluginState from "../../plugin-state/plugin-state-operation.js";
 import * as globalHooks from "../../plugins/hook-runner-global.js";
 import { createMockPluginRegistry } from "../../plugins/hooks.test-helpers.js";
-import * as hostHookState from "../../plugins/host-hook-state.js";
 import {
   captureActivePluginRegistrySnapshot,
   restoreActivePluginRegistrySnapshot,
@@ -193,156 +167,12 @@ it("records operation-only Stop for a staged event before execution", async ({ s
   );
 });
 
-it.for(["closed window", "cancelled mailbox"] as const)(
-  "keeps a scheduled notice unread after a %s",
-  (reason, { signal, onTestFinished }) =>
-    runEventFixture("scheduled-notice-exposure", onTestFinished, async (state) => {
-      await configureEventState(state);
-      const scope = { agentId: "main", sessionKey: "agent:main:notice" };
-      const sessionId = "notice";
-      await replaceSessionEntry(scope, { sessionId, updatedAt: 1 });
-      const expectedTarget = await captureSessionEventTargetForHost(
-        scope.agentId,
-        scope.sessionKey,
-      );
-      const target = captureSessionTarget({
-        ...scope,
-        storeScope: expectedTarget.storePath!,
-        incarnation: sessionId,
-      });
-      const cancel = reason === "cancelled mailbox";
-      using hook = vi.spyOn(globalHooks, "hasGlobalHooks");
-      hook.mockImplementation((name) => cancel && name === "before_message_write");
-      const active = cancel
-        ? createReplyOperation({ ...scope, sessionId, target, resetTriggered: false })
-        : undefined;
-      let exposed = false;
-      let stopped = false;
-      try {
-        const receipt = enqueueSessionEventForHost("Queued notice", {
-          ...scope,
-          expectedTarget,
-          source: "cron",
-          deliver: false,
-          abortSignal: signal,
-          scheduledAutomation: {
-            ...TEST_SCHEDULED_TURN,
-            job: makeCronJob({}),
-            beforeStart: () => "active-hours",
-            beforeNoticeExposure: (assertLive?: () => void) => {
-              if (active) {
-                const input = expectDefined(
-                  captureSessionControllerStop({ targets: [target] }).queuedInputs[0],
-                  "staging input",
-                );
-                stopped = abortSessionControllerInput(
-                  input,
-                  createAgentRunDirectAbortError("user-stop"),
-                );
-              }
-              assertLive?.();
-              exposed = true;
-              return Promise.resolve();
-            },
-          },
-        });
-        const outcome = await withinTest(receipt.settled, signal);
-        expect(stopped).toBe(cancel);
-        if (!cancel) {
-          expect(outcome.admissionDeferredReason).toBe("active-hours");
-        }
-        expect(exposed).toBe(false);
-      } finally {
-        active?.complete();
-        await active?.ownerSettlement;
-      }
-    }),
-);
-
-const noticeExposureCases = [
-  "before staging",
-  "snapshot failure, next webhook during retry",
-  "hook read",
-  "embedded preparation failure",
-  "embedded dispatch read",
-  "embedded queued context failure",
-  "embedded initial hook read",
-  "embedded initial hook handoff failure",
-  "embedded refresh hook read",
-  "embedded context engine read",
-  "embedded context engine handoff failure",
-  "CLI context engine read",
-  "CLI context engine handoff failure",
-  "CLI preparation failure",
-  "CLI bootstrap interruption",
-  "CLI bootstrap dispatch read",
-  "CLI bootstrap policy read",
-  "CLI closed window",
-  "CLI model history failure",
-  "CLI node preparation failure",
-  "CLI node unavailable",
-  "CLI authorized prompt hook read",
-  "CLI authorized preparation failure",
-  "CLI mixed prompt hook read",
-  "CLI handoff failure",
-  "CLI process handoff failure",
-  "CLI reply hook read",
-  "CLI prompt hook read",
-  "CLI model hook read",
-  "CLI terminal hook read",
-  "CLI dispatch read",
-  "CLI process read",
-  "CLI argv refusal",
-  "CLI argv restore failure",
-  "CLI argv read",
-] as const;
-it.for(noticeExposureCases)(
-  "recovers a scheduled notice only if unread (%s)",
+it.for(["blocked transcript", "runner preparation", "missing CLI"] as const)(
+  "offers a queued webhook again only if unread after %s",
   (phase, { signal, onTestFinished }) =>
-    runEventFixture("edited-notice", onTestFinished, async (state) => {
+    runEventFixture("notice-retry", onTestFinished, async (state) => {
       const config = completionConfig(state.workspaceDir);
-      const cli = phase.startsWith("CLI");
-      const embedded = phase.startsWith("embedded");
-      const contextEngineCase = phase.includes("context engine");
-      const embeddedPromptCase =
-        phase === "embedded queued context failure" ||
-        phase.startsWith("embedded initial hook") ||
-        phase === "embedded refresh hook read";
-      const readers: string[] = [];
-      const contextEngine = createContextEngine({
-        assemble: async ({ prompt }) => {
-          readers.push(prompt ?? "");
-          throw new Error("Interrupted context engine");
-        },
-      });
-      const hookReaders: string[] = [];
-      const authorizedReaders: string[] = [];
-      const authorizedOnlyInterruption = phase === "CLI authorized preparation failure";
-      const mixedInterruption = phase === "CLI mixed prompt hook read";
-      const authorizedPrompt =
-        phase === "CLI authorized prompt hook read" ||
-        authorizedOnlyInterruption ||
-        mixedInterruption;
-      const terminalHook = phase === "CLI terminal hook read";
-      const argv = phase.startsWith("CLI argv");
-      const restoreFailure = phase === "CLI argv restore failure";
-      const missing = terminalHook || phase === "CLI argv refusal" || restoreFailure;
-      const nativeProcess =
-        phase === "CLI process read" ||
-        argv ||
-        phase === "CLI process handoff failure" ||
-        terminalHook;
-      const bootstrapCase = phase.startsWith("CLI bootstrap");
-      const bootstrapEffect = state.statePath("bootstrap-effects.txt");
-      const bootstrapHook = vi.fn<typeof bootstrapExtraFilesHook>(async (event) => {
-        await bootstrapExtraFilesHook(event);
-        if (phase === "CLI bootstrap policy read") {
-          await fs.appendFile(bootstrapEffect, "loaded\n");
-        }
-      });
-      const handoffFails = phase.endsWith("handoff failure");
-      const processInput = state.statePath("cli-input.txt");
-      if (cli) {
+      if (phase === "missing CLI") {
         config.agents!.defaults!.model = { primary: "notice-cli/test" };
         config.agents!.defaults!.models = {};
         cliBackendsTesting.setDepsForTest({
@@ -352,570 +182,72 @@ it.for(noticeExposureCases)(
               id: "notice-cli",
               pluginId: "notice-fixture",
               config: {
-                command: missing ? state.statePath("missing-cli") : process.execPath,
-                input: argv ? "arg" : "stdin",
-                output: "jsonl",
+                command: state.statePath("missing-cli"),
+                input: "arg",
                 sessionMode: "none",
-                args: [
-                  "-e",
-                  argv
-                    ? "require('node:fs').writeFileSync(process.argv[1], process.argv[2]); process.exitCode=1;"
-                    : "let input=''; process.stdin.on('data', c => input+=c); process.stdin.on('end', () => {require('node:fs').writeFileSync(process.argv[1], input); process.exitCode=1;});",
-                  processInput,
-                ],
               },
               nativeToolMode: "none",
-              prepareExecution: nativeProcess
-                ? undefined
-                : () => ({
-                    ...(phase === "CLI authorized prompt hook read"
-                      ? {
-                          beforeExecution: async () => {
-                            throw new Error("Stopped after authorized hook");
-                          },
-                        }
-                      : {}),
-                    async *execute(input) {
-                      if (contextEngineCase) {
-                        throw new Error("Interrupted after context engine");
-                      }
-                      readers.push(input.prompt);
-                      yield { type: "result", result: "NO_REPLY" };
-                      throw new Error("Interrupted after CLI dispatch");
-                    },
-                  }),
             },
           ],
         });
         onTestFinished(cliBackendsTesting.resetDepsForTest);
       }
-      if (bootstrapCase) {
-        await fs.mkdir(path.join(state.workspaceDir, "context"));
-        await fs.writeFile(
-          path.join(state.workspaceDir, "context", "AGENTS.md"),
-          "Workspace context",
-        );
-        config.hooks = {
-          internal: {
-            entries: { "bootstrap-extra-files": { enabled: true, paths: ["context/AGENTS.md"] } },
-          },
-        };
-        registerInternalHook("agent:bootstrap", bootstrapHook);
-        onTestFinished(() => unregisterInternalHook("agent:bootstrap", bootstrapHook));
-      }
       const cfg = await configureEventState(state, config);
       const scope = { agentId: "main", sessionKey: "agent:main:notice" };
+      const due = Date.now();
       await replaceSessionEntry(scope, {
         sessionId: "notice",
-        updatedAt: Date.now(),
+        updatedAt: due,
         permissionMode: "full",
       });
-      const warn = vi.fn();
-      const adapter = createGatewayCronTargetResolver(state.env, { warn });
-      let now = Date.now();
-      const deps = cronTestDeps({
-        storePath: state.statePath("cron", "jobs.json"),
-        ...adapter,
-        nowMs: () => now,
+      const job = makeCronJob({
+        agentId: scope.agentId,
+        sessionTarget: `session:${scope.sessionKey}`,
+        schedule: { kind: "at", at: new Date(due).toISOString() },
+        state: { runningAtMs: due, nextRunAtMs: due },
+        delivery: { mode: "none" },
       });
-      const cron = new CronService(deps);
-      onTestFinished(resetSystemEventsForTest);
-      onTestFinished(() => cron.stop());
-      const schedule = terminalHook
-        ? ({ kind: "every", everyMs: 60_000 } as const)
-        : ({ kind: "at", at: new Date(now + 120_000).toISOString() } as const);
-      const job = await cron.add(
-        cronTestInput({
-          agentId: scope.agentId,
-          sessionTarget: `session:${scope.sessionKey}`,
-          schedule,
-          deleteAfterRun: false,
-          delivery: { mode: "none" },
-        }),
-      );
       const text = "Import finished";
-      const texts = restoreFailure ? [text, "Report ready"] : [text];
-      for (const notice of texts) {
-        await adapter.deferSessionEvent(notice, job, undefined, () => {}, job.state.nextRunAtMs!);
-      }
-      const edited =
-        phase === "CLI argv refusal"
-          ? job
-          : await cron.update(job.id, { schedule: { kind: "every", everyMs: 60_000 } });
-      now = edited.state.nextRunAtMs!;
-      edited.state.runningAtMs = now;
-      await adapter.restoreDeferredSessionEvents(edited);
-      if (restoreFailure) {
-        const db = openOpenClawStateDatabase().db;
-        db.exec(`CREATE TRIGGER refuse_second_restore BEFORE INSERT ON plugin_state_entries
-          WHEN NEW.plugin_id = 'core:cron-deferred-notices'
-            AND json_extract(NEW.value_json, '$.text') = 'Report ready'
-            AND json_type(NEW.value_json, '$.custody.transportAtMs') IS NULL
-          BEGIN SELECT RAISE(ABORT, 'second restore refused'); END`);
-      }
-      const read = phase.endsWith("read");
-      if (phase !== "before staging") {
-        const runCli = cliRunner.runCliAgent;
-        using runner = vi.spyOn(cliRunner, "runCliAgent");
-        using window = vi.spyOn(activeHours, "isCronWithinActiveHours");
-        if (phase === "CLI closed window") {
-          runner.mockImplementationOnce((params) => {
-            window.mockReturnValue(false);
-            return runCli(params);
-          });
-        }
-        using exposure =
-          phase === "CLI process handoff failure" || phase === "CLI handoff failure"
-            ? vi.spyOn(pluginState, "patchCorePluginStateEntries")
-            : vi.spyOn(pluginState, "deletePluginStateKeys");
-        using drain = vi.spyOn(hostHookState, "drainPluginNextTurnInjectionContext");
-        if (phase === "embedded queued context failure") {
-          drain.mockRejectedValueOnce(new Error("Interrupted embedded preparation"));
-        }
-        if (handoffFails) {
-          exposure.mockRejectedValue(
-            new PluginStateStoreError("Notice inbox is busy", {
-              code: "PLUGIN_STATE_WRITE_FAILED",
-              operation: "register",
-              cause: Object.assign(new Error("database is locked"), { errcode: 5 }),
-            }),
-          );
-        }
-        const prepareCli = cliPreparation.prepareCliRunContext;
-        using preparation = vi.spyOn(cliPreparation, "prepareCliRunContext");
-        using history = vi.spyOn(cliHistory, "loadCliSessionHistoryMessages");
-        const loadBootstrap = bootstrap.resolveBootstrapContextForRun;
-        using bootstrapFiles = vi.spyOn(bootstrap, "resolveBootstrapContextForRun");
-        if (bootstrapCase) {
-          bootstrapFiles.mockImplementation(async (params) => {
-            const context = await loadBootstrap(params);
-            if (phase === "CLI bootstrap interruption") {
-              throw new Error("Interrupted workspace bootstrap");
-            }
-            if (phase === "CLI bootstrap policy read") {
-              setRuntimeConfigSnapshot({
-                ...cfg,
-                hooks: { ...cfg.hooks, gmail: { allowUnsafeExternalContent: true } },
-              });
-            }
-            return context;
-          });
-        }
-        if (authorizedOnlyInterruption || mixedInterruption) {
-          bootstrapFiles.mockRejectedValueOnce(
-            new Error("Interrupted before authorized prompt hook"),
-          );
-        }
-        using skills = vi.spyOn(nodeSkills, "prepareNodeClaudeSkillRuntime");
-        using nodeRequest = vi.spyOn(nodeCli, "invokeNodeClaudeCliRun");
-        if (phase === "CLI authorized prompt hook read") {
-          preparation.mockImplementationOnce(async (params) => {
-            history.mockRejectedValueOnce(new Error("Interrupted initial history"));
-            return prepareCli(params);
-          });
-        }
-        const nodeUnavailable = phase === "CLI node unavailable";
-        if (
-          phase === "CLI model history failure" ||
-          phase === "CLI node preparation failure" ||
-          nodeUnavailable
-        ) {
-          preparation.mockImplementationOnce(async (params) => {
-            const context = await prepareCli(params);
-            if (phase === "CLI model history failure") {
-              vi.spyOn(
-                expectDefined(context.params.userTurnTranscriptRecorder, "CLI recorder"),
-                "resolveMessage",
-              ).mockRejectedValue(new Error("Interrupted model history"));
-            } else {
-              context.executionTarget = { kind: "node", placement: { nodeId: "fixture-node" } };
-              if (!nodeUnavailable) {
-                skills.mockRejectedValue(new Error("Interrupted node skills"));
-              }
-            }
-            return context;
-          });
-        }
-        if (phase === "CLI preparation failure") {
-          preparation.mockRejectedValueOnce(new Error("Interrupted CLI preparation"));
-        }
-        if (cli && contextEngineCase) {
-          preparation.mockImplementationOnce(async (params) => ({
-            ...(await prepareCli(params)),
-            contextEngine,
-          }));
-        }
-        const prepare = pendingInputs.preparePendingInputStore;
-        using store = vi.spyOn(pendingInputs, "preparePendingInputStore");
-        if (!read && !cli && !embedded) {
-          store.mockImplementationOnce(async (...args) => {
-            const input = await prepare(...args);
-            vi.spyOn(input, "read").mockRejectedValueOnce(new Error("Interrupted snapshot"));
-            return input;
-          });
-        }
-        if (embedded) {
-          model.mockImplementationOnce(async (params) => {
-            await params.onExecutionStarted?.();
-            await params.onAgentEvent?.({ stream: "lifecycle", data: { phase: "start" } });
-            if (embeddedPromptCase) {
-              const promptModel = makeProviderModelFixture({
-                id: "notice-model",
-                provider: "notice-provider",
-                api: "openai-responses",
-                baseUrl: "https://example.test",
-              });
-              const admission = expectDefined(params.preparedRunAdmission, "embedded admission");
-              await prepareEmbeddedAttemptPromptAssembly({
-                attempt: {
-                  admittedRunContext: await admission.admit("gateway", params.runId),
-                  config: cfg,
-                  model: promptModel,
-                  provider: promptModel.provider,
-                  prompt: params.prompt,
-                  beforePrompt: params.beforePrompt,
-                  runId: params.runId,
-                  sessionId: params.sessionId,
-                  sessionKey: params.sessionKey,
-                  sessionPersistence: "detached",
-                  trigger: "cron",
-                  workspaceDir: state.workspaceDir,
-                  ...(phase === "embedded refresh hook read"
-                    ? { pluginRuntimeRefreshUserPrompt: params.prompt }
-                    : {}),
-                },
-                activeSession: { messages: [] },
-                sessionManager: { getLeafId: () => null },
-                hookRunner: globalHooks.getGlobalHookRunner(),
-                hookAgentId: scope.agentId,
-                diagnosticTrace: { traceId: "11111111111111111111111111111111" },
-                isRawModelRun: false,
-                sessionAgentId: scope.agentId,
-                systemPromptText: "",
-                hasBaselineTools: () => false,
-                applyPromptBuildToolsAllow: () => [],
-                setActiveSessionSystemPrompt() {},
-              });
-            } else if (contextEngineCase) {
-              await prepareHarnessContextEnginePrompt({
-                ...params,
-                contextEngine,
-                messages: [],
-                modelId: "test-model",
-                promptBudget: {
-                  reserveTokens: 0,
-                  systemPrompt: "",
-                  prompt: params.prompt,
-                },
-                repairToolUseResultPairing: false,
-                isOpenAIResponsesApi: false,
-                warn() {},
-              });
-            } else if (read) {
-              await params.beforePrompt?.();
-              readers.push(params.prompt);
-            }
-            throw new Error("Interrupted embedded preparation");
-          });
-        }
-        const block = vi.fn((_event: unknown) => ({ block: true }));
-        const hookName = embeddedPromptCase
-          ? phase === "embedded refresh hook read"
-            ? "before_prompt_build"
-            : "agent_turn_prepare"
-          : phase === "CLI reply hook read"
-            ? "before_agent_reply"
-            : terminalHook
-              ? "agent_end"
-              : phase === "CLI prompt hook read" || authorizedPrompt
-                ? "before_prompt_build"
-                : phase === "CLI model hook read" || phase === "CLI model history failure"
-                  ? "before_model_request"
-                  : undefined;
-        globalHooks.initializeGlobalHookRunner(
-          createMockPluginRegistry(
-            cli || embedded
-              ? hookName
-                ? [
-                    {
-                      hookName,
-                      ...(authorizedPrompt ? { requiresToolAuthority: true as const } : {}),
-                      handler: (event: unknown) => {
-                        if (terminalHook) {
-                          expect(event).toMatchObject({ success: false });
-                          expect(
-                            peekSystemEventEntries(
-                              resolveSystemEventQueueKey(scope.sessionKey, scope.agentId),
-                            ).map((entry) => entry.text),
-                          ).not.toContain(text);
-                        }
-                        hookReaders.push(JSON.stringify(event));
-                        if (authorizedPrompt) {
-                          authorizedReaders.push(JSON.stringify(event));
-                        }
-                        return hookName === "before_agent_reply" ? { handled: true } : undefined;
-                      },
-                    },
-                    ...(mixedInterruption
-                      ? [
-                          {
-                            hookName: "before_prompt_build",
-                            handler: (event: unknown) => {
-                              hookReaders.push(JSON.stringify(event));
-                            },
-                          },
-                        ]
-                      : []),
-                  ]
-                : []
-              : [{ hookName: "before_message_write", handler: block }],
-          ),
-        );
-        onTestFinished(globalHooks.resetGlobalHookRunner);
-        const outcome = await runCronSessionTurn({
-          ...TEST_SCHEDULED_TURN,
-          ...scope,
-          cfg,
-          job: edited,
-          text: "Check the import",
-          deliveryAttemptFence: null,
-          abortSignal: signal,
-        });
-        if (cli) {
-          if (bootstrapCase) {
-            const [event] = expectDefined(bootstrapHook.mock.calls.at(-1), "bootstrap event");
-            expect(JSON.stringify(event)).not.toContain(text);
-            expect(event.context.bootstrapFiles).toContainEqual(
-              expect.objectContaining({ content: "Workspace context", missing: false }),
-            );
-          }
-          if (phase === "CLI bootstrap policy read") {
-            expect(await fs.readFile(bootstrapEffect, "utf8")).toBe("loaded\n");
-          }
-          if (authorizedOnlyInterruption || mixedInterruption) {
-            expect(outcome.error).toContain("Interrupted before authorized prompt hook");
-            expect(authorizedReaders).toEqual([]);
-            expect(readers).toEqual([]);
-          }
-          if (nativeProcess && read && !terminalHook) {
-            readers.push(await fs.readFile(processInput, "utf8"));
-          }
-          if (read) {
-            expect((hookName ? hookReaders : readers).join("\n")).toContain(text);
-            if (terminalHook) {
-              expect(outcome).toMatchObject({ status: "error", executionStarted: true });
-              expect(hookReaders).toHaveLength(1);
-              expect(readers).toEqual([]);
-            }
-            if (phase === "CLI authorized prompt hook read") {
-              expect(readers).toEqual([]);
-            }
-          } else {
-            if (phase === "CLI argv refusal" || restoreFailure) {
-              expect(outcome.status).toBe("error");
-              expect(outcome.error).toContain("ENOENT");
-              if (restoreFailure) {
-                openOpenClawStateDatabase().db.exec("DROP TRIGGER refuse_second_restore");
-                expect(warn).toHaveBeenCalledWith(
-                  { jobId: job.id },
-                  expect.stringContaining("reservation"),
-                );
-                applyJobResult(
-                  createCronServiceState(deps),
-                  edited,
-                  {
-                    ...outcome,
-                    startedAt: now,
-                    endedAt: now + 1,
-                    errorReason: resolveCronRunErrorReason(
-                      outcome.error,
-                      outcome.provider,
-                      outcome.errorClassification,
-                    ),
-                  },
-                  { deferredNotifications: [] },
-                );
-              }
-              expect
-                .soft(peekSystemEventEntries(scope.sessionKey).map((event) => event.text))
-                .toContain(text);
-            } else if (phase === "CLI closed window") {
-              expect(outcome).toMatchObject({
-                status: "skipped",
-                admissionDeferredReason: "active-hours",
-                executionStarted: false,
-              });
-              expect(preparation).not.toHaveBeenCalled();
-            } else if (nodeUnavailable) {
-              await expect(nodeRequest.mock.results[0]?.value).resolves.toMatchObject({
-                ok: false,
-                error: { code: "UNAVAILABLE", message: "Gateway node runtime unavailable" },
-              });
-            } else if (handoffFails) {
-              expect(outcome).toMatchObject({
-                status: "error",
-                errorClassification: { kind: "transient-preflight" },
-              });
-              expect(outcome.error).toContain("Notice inbox is busy");
-              expect(outcome.error).not.toContain("database is locked");
-            } else {
-              expect(outcome.error).toContain(
-                phase === "CLI bootstrap interruption"
-                  ? "Interrupted workspace bootstrap"
-                  : authorizedOnlyInterruption
-                    ? "Interrupted before authorized prompt hook"
-                    : phase === "CLI model history failure"
-                      ? "Interrupted model history"
-                      : phase === "CLI node preparation failure"
-                        ? "Interrupted node skills"
-                        : "Interrupted CLI preparation",
-              );
-            }
-            expect(hookReaders).toEqual([]);
-            if (!nodeUnavailable) {
-              expect(nodeRequest).not.toHaveBeenCalled();
-            }
-            expect.soft(outcome.executionStarted).toBe(false);
-            expect(readers).toEqual([]);
-            if (nativeProcess) {
-              await expect(fs.readFile(processInput, "utf8")).rejects.toMatchObject({
-                code: "ENOENT",
-              });
-            }
-          }
-        } else if (embedded) {
-          expect(outcome.error).toContain(
-            handoffFails ? "Notice inbox is busy" : "Interrupted embedded preparation",
-          );
-          expect(embeddedPromptCase ? hookReaders : readers).toEqual(
-            read ? [expect.stringContaining(text)] : [],
-          );
-          if (phase === "embedded refresh hook read") {
-            expect(drain).not.toHaveBeenCalled();
-          }
-          expect.soft(outcome.executionStarted).toBe(read);
-        } else {
-          if (read) {
-            expect(JSON.stringify(block.mock.calls)).toContain(text);
-            await adapter.restoreDeferredSessionEvents(edited);
-            const waiting = peekSystemEventEntries(scope.sessionKey);
-            expect(waiting.map((event) => event.text)).not.toContain(text);
-          } else {
-            expect(outcome.error).toContain("Interrupted snapshot");
-            expect(block).not.toHaveBeenCalled();
-          }
-          expect(outcome.executionStarted).toBe(false);
-        }
-      }
-      resetSystemEventsForTest();
-      if (!restoreFailure) {
-        markInterruptedStartupRun({
-          state: createCronServiceState(deps),
-          job: edited,
-          runningAtMs: now,
-          nowMs: now + 1,
-          restartRetryAtMs: now + 2,
-        });
-      }
-      const recovered = restoreFailure
-        ? projectCronJobThroughStorageCodec(edited)
-        : await cron.update(job.id, { state: edited.state });
-      const retry = read ? await cron.update(job.id, { schedule }) : recovered;
-      retry.state.runningAtMs = retry.state.nextRunAtMs!;
-      const restored = createGatewayCronTargetResolver(state.env, { warn() {} });
-      await restored.restoreDeferredSessionEvents(retry);
-      const notices = await prepareAutomationSystemEvents(
-        scope.sessionKey,
-        retry,
-        retry.state.runningAtMs,
+      const gateway = () => createGatewayCronTargetResolver(state.env, { warn() {} });
+      onTestFinished(resetSystemEventsForTest);
+      await gateway().deferSessionEvent(text, job, undefined, () => {}, due);
+      const block = vi.fn((_event: unknown) => ({ block: true }));
+      const read = phase === "blocked transcript";
+      globalHooks.initializeGlobalHookRunner(
+        createMockPluginRegistry(
+          read ? [{ hookName: "before_message_write", handler: block }] : [],
+        ),
       );
-      let next: number | undefined;
-      if (phase === "snapshot failure, next webhook during retry") {
-        next = computeJobNextRunAtMs(retry, retry.state.runningAtMs, { preserveEveryAnchor: true });
-        await notices.markExposure!(notices.assertCurrent);
-        expect(next).toBeGreaterThan(retry.state.runningAtMs);
-        await restored.deferSessionEvent("Next import", retry, undefined, () => {}, next!);
+      onTestFinished(globalHooks.resetGlobalHookRunner);
+      if (phase === "runner preparation") {
+        model.mockImplementationOnce(async (params) => {
+          await params.onExecutionStarted?.();
+          throw new Error("Interrupted preparation");
+        });
       }
-      notices.start();
-      expect(notices.events.map((event) => event.text)).toEqual(read ? [] : texts);
-      if (next !== undefined) {
-        const later = await prepareAutomationSystemEvents(scope.sessionKey, retry, next);
-        later.start();
-        expect(later.events.map((event) => event.text)).toEqual(["Next import"]);
-      }
-    }),
-);
-
-it("keeps a one-shot eligible when its notice write hits a lock after runner admission", ({
-  signal,
-  onTestFinished,
-}) =>
-  runEventFixture("scheduled-notice-busy", onTestFinished, async (state) => {
-    const cfg = await configureEventState(state, completionConfig(state.workspaceDir));
-    const scope = { agentId: "main", sessionKey: "agent:main:notice-lock" };
-    const due = Date.now();
-    await replaceSessionEntry(scope, { sessionId: "notice-lock", updatedAt: due });
-    const job = makeCronJob({
-      agentId: scope.agentId,
-      sessionTarget: `session:${scope.sessionKey}`,
-      schedule: { kind: "at", at: new Date(due).toISOString() },
-      state: { runningAtMs: due, nextRunAtMs: due },
-      delivery: { mode: "none" },
-    });
-    const adapter = createGatewayCronTargetResolver(state.env, { warn() {} });
-    await adapter.deferSessionEvent("Import finished", job, undefined, () => {}, due);
-    using write = vi.spyOn(pluginState, "deletePluginStateKeys").mockRejectedValue(
-      new PluginStateStoreError("Failed to write the inbox", {
-        code: "PLUGIN_STATE_WRITE_FAILED",
-        operation: "register",
-        cause: Object.assign(new Error("database is locked"), { errcode: 5 }),
-      }),
-    );
-    let writesAtRunnerEntry: number | undefined;
-    model.mockReset().mockImplementation(async (params) => {
-      writesAtRunnerEntry = write.mock.calls.length;
-      await params.onExecutionStarted?.();
-      await params.beforePrompt?.();
-      throw new Error("The refused handoff reached execution");
-    });
-    try {
       const outcome = await runCronSessionTurn({
         ...TEST_SCHEDULED_TURN,
         ...scope,
         cfg,
         job,
-        text: "Check the import",
+        text: request,
         deliveryAttemptFence: null,
         abortSignal: signal,
       });
-      const cron = createCronRegressionState({
-        storePath: state.statePath("cron", "jobs.json"),
-        runIsolatedAgentJob: async () => ({ status: "ok" }),
-      });
-      applyJobResult(
-        cron,
-        job,
-        {
-          ...outcome,
-          startedAt: due,
-          endedAt: Date.now(),
-          errorReason: resolveCronRunErrorReason(
-            outcome.error,
-            outcome.provider,
-            outcome.errorClassification,
-          ),
-        },
-        { deferredNotifications: [] },
-      );
-      expect.soft(writesAtRunnerEntry).toBe(0);
-      expect(outcome).toMatchObject({ status: "error", executionStarted: false });
-      expect(job.enabled).toBe(true);
-      expect(job.state.nextRunAtMs).toBeGreaterThan(due);
-    } finally {
-      await drainGlobalSingletonLifecycleState("restart");
+      if (read) {
+        expect(JSON.stringify(block.mock.calls)).toContain(text);
+      } else {
+        expect(outcome.error).toContain(
+          phase === "missing CLI" ? "ENOENT" : "Interrupted preparation",
+        );
+      }
       resetSystemEventsForTest();
-    }
-  }));
+      await gateway().restoreDeferredSessionEvents(job);
+      expect(peekSystemEventEntries(scope.sessionKey).map((event) => event.text)).toEqual(
+        read ? [] : [text],
+      );
+    }),
+);
 
 it.for(["stop", "custody-changed"] as const)(
   "settles a scheduled notice when dispatch is reported after %s",

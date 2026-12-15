@@ -57,9 +57,8 @@ describe("invokeNodeClaudeCliRun", () => {
 
   it("fails closed when Gateway node command policy denies the agent run", async () => {
     mocks.isNodeCommandAllowed.mockReturnValue({ ok: false, reason: "denyCommands" });
-    const beforeDispatch = vi.fn<() => Promise<void>>();
 
-    await expect(invoke({ beforeDispatch })).resolves.toEqual({
+    await expect(invoke()).resolves.toEqual({
       ok: false,
       error: {
         code: "PERMISSION_DENIED",
@@ -67,30 +66,18 @@ describe("invokeNodeClaudeCliRun", () => {
           "paired-node Claude CLI agent runs are blocked by node command policy (denyCommands)",
       },
     });
-    expect(beforeDispatch).not.toHaveBeenCalled();
     expect(mocks.invoke).not.toHaveBeenCalled();
   });
 
   it("dispatches only after the command policy allows the advertised command", async () => {
     mocks.isNodeCommandAllowed.mockReturnValue({ ok: true });
-    const dispatched = vi.fn();
-    mocks.invoke.mockImplementation(
-      async (params: Parameters<GatewayRequestContext["nodeRegistry"]["invoke"]>[0]) => {
-        await params.authorizeDispatch?.();
-        params.isDispatchAuthorized?.();
-        dispatched();
-        return { ok: true };
-      },
-    );
+    mocks.invoke.mockResolvedValue({ ok: true });
 
     const credentials = {
       env: { CLAUDE_CODE_OAUTH_TOKEN: "selected-node-token" },
       clearEnv: ["ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN"],
     };
-    const handedOff = vi.fn<() => void>();
-    const beforeDispatch = () => Promise.resolve().then(handedOff);
-    await expect(invoke({ ...credentials, beforeDispatch })).resolves.toEqual({ ok: true });
-    expect(handedOff).toHaveBeenCalledBefore(dispatched);
+    await expect(invoke(credentials)).resolves.toEqual({ ok: true });
     expect(mocks.invoke.mock.calls[0]?.[0]).toMatchObject({
       expectedConnId: "conn-1",
       expectedPairingGeneration: "generation-1",

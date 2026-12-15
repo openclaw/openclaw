@@ -678,9 +678,8 @@ describe("embedded attempt phase lifecycle state", () => {
     }
   });
 
-  it("preserves cron identity without exposing unsubmitted input in agent_end", async () => {
-    const promptError = new Error("explicit tool allowlist is empty");
-    const beforePrompt = vi.fn(async () => {});
+  it("preserves cron job identity in agent_end after failure", async () => {
+    const promptError = new Error("provider failed");
     const runAgentEnd = vi.fn<
       NonNullable<Parameters<typeof awaitAgentHarnessAgentEndHook>[0]["hookRunner"]>["runAgentEnd"]
     >(async () => {});
@@ -703,8 +702,6 @@ describe("embedded attempt phase lifecycle state", () => {
             sessionKey,
             jobId,
             trigger: jobId ? "cron" : "user",
-            prompt: "Fresh automation notice",
-            beforePrompt,
             contextTokenBudget: 180_000,
             sessionFile: "/tmp/session.jsonl",
           } as never,
@@ -715,9 +712,8 @@ describe("embedded attempt phase lifecycle state", () => {
 
       expect(hoisted.runAgentEndSideEffects).toHaveBeenCalledTimes(1);
       expect(hoisted.runAgentEndSideEffects.mock.calls[0]?.[0]?.event).toMatchObject({
-        messages: [],
         success: false,
-        error: promptError.message,
+        error: "provider failed",
       });
       expect(runAgentEnd).toHaveBeenCalledExactlyOnceWith(
         expect.objectContaining({ success: false }),
@@ -733,7 +729,6 @@ describe("embedded attempt phase lifecycle state", () => {
       } else {
         expect(runAgentEnd.mock.calls[0]?.[1]).not.toHaveProperty("jobId");
       }
-      expect(beforePrompt).not.toHaveBeenCalled();
     }
   });
 

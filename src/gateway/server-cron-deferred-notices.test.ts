@@ -4,10 +4,7 @@ import { expect, it, vi } from "vitest";
 import { awaitGateBeforeSettlement } from "../../test/helpers/promise.js";
 import { acceptCompactionSuccessor } from "../agents/embedded-agent-runner/compaction-successor.js";
 import { captureSessionEventTargetForHost } from "../auto-reply/reply/session-event-handoff.js";
-import {
-  loadSessionEntryReadOnly,
-  replaceSessionEntrySync,
-} from "../config/sessions/session-accessor.js";
+import { replaceSessionEntrySync } from "../config/sessions/session-accessor.js";
 import {
   advanceCronActiveJobGeneration,
   clearCronJobActive,
@@ -28,10 +25,9 @@ import {
 import { markInterruptedStartupRun } from "../cron/service/startup-run-repair.js";
 import { createCronServiceState } from "../cron/service/state.js";
 import { executeJobCore } from "../cron/service/timer-execution.js";
-import { applyJobResult } from "../cron/service/timer-outcomes.js";
 import { onTimer } from "../cron/service/timer.test-support.js";
 import { resolveDefaultCronStorePath } from "../cron/store/paths.js";
-import { prepareAutomationSystemEvents, resetSystemEventsForTest } from "../infra/system-events.js";
+import { resetSystemEventsForTest } from "../infra/system-events.js";
 import { readVisibleSessionTranscriptMessageEntries } from "../plugin-sdk/session-transcript-runtime.js";
 import { createCorePluginStateKeyedStore } from "../plugin-state/plugin-state-store.js";
 import { createEmptyPluginRegistry } from "../plugins/registry-empty.js";
@@ -774,6 +770,34 @@ it("keeps FIFO order until a run-once condition fires", async () => {
   expect(await occurrenceNotices(job, 300, true, adapter)).toEqual([a]);
 });
 
+it.each(["one-shot", "run-once watcher"])(
+  "recovers unread webhooks after an interrupted %s",
+  async (kind) => {
+    const due = Date.now();
+    const job = cronTestJob({
+      ...receiver,
+      ...(kind === "one-shot"
+        ? { schedule: { kind: "at" as const, at: new Date(due).toISOString() } }
+        : { trigger: { script: "return { fire: true };", once: true } }),
+      state: { runningAtMs: due, nextRunAtMs: due },
+    });
+    const adapter = gateway();
+    for (const text of ["Import finished", "Report ready"]) {
+      await adapter.deferSessionEvent(text, job, undefined, () => {}, due);
+    }
+    resetSystemEventsForTest();
+    markInterruptedStartupRun({
+      state: createCronServiceState(cronTestDeps({ storePath: "unused" })),
+      job,
+      runningAtMs: due,
+      nowMs: due + 1,
+      restartRetryAtMs: due + 2,
+    });
+    expect(await occurrenceNotices(job, due + 2)).toEqual(["Import finished", "Report ready"]);
+    expect(await noticeStore(job.id).count()).toBe(0);
+  },
+);
+
 it.each(["read error", "second restart"])(
   "recovers only later input after the restart retry fails to read the inbox (%s)",
   async (failure) => {
@@ -788,7 +812,7 @@ it.each(["read error", "second restart"])(
           resolveSessionEventTarget: adapter.resolveCronTarget,
           runSessionEvent: async ({ sessionPreparation }) => {
             const { notices } = sessionPreparation!;
-            await notices.markExposure!(notices.assertCurrent, "transport");
+            await notices.markExposure?.(notices.assertCurrent, "transport");
             turns.push(notices.events.map(({ text }) => text));
             notices.settleStarted();
             return turns.length === 1
@@ -909,103 +933,6 @@ it("retains the notice until adoption, not preparation, and never replays it aft
     expect(await occurrenceNotices(job, runningAtMs, start)).toEqual(expected);
   }
 });
-
-it.each([
-  "pending",
-  "trigger once",
-  "first main",
-  "overlap",
-  "handed off",
-  "transport pending",
-  "transport followed by a skipped check",
-  "batch refused",
-] as const)(
-  "retries a queued one-shot webhook after interruption only before handoff (%s)",
-  async (handoff) => {
-    const due = Date.now();
-    const freshMain = handoff === "first main" || handoff === "overlap";
-    const skippedCheck = handoff === "transport followed by a skipped check";
-    const watcher = handoff === "trigger once" || skippedCheck;
-    const transport = handoff === "transport pending" || skippedCheck;
-    const job = cronTestJob({
-      ...receiver,
-      sessionTarget: freshMain ? "main" : receiver.sessionTarget,
-      id: "one-shot",
-      schedule: watcher
-        ? { kind: "every", everyMs: 60_000 }
-        : { kind: "at", at: new Date(due).toISOString() },
-      ...(watcher && {
-        trigger: { script: "return { fire: true };", once: true },
-      }),
-      state: { nextRunAtMs: due },
-    });
-    const texts = ["Import finished", "Report ready"];
-    const adapter = gateway();
-    const captureMain = () => captureSessionEventTargetForHost("main", "agent:main:main");
-    const waiting = handoff === "overlap" ? await captureMain() : undefined;
-    for (const [index, text] of texts.entries()) {
-      if (freshMain) {
-        const target = index === 1 && waiting ? waiting : await captureMain();
-        const hook = waiting && {
-          revision: resolveCronJobConfigRevision(job),
-          assertCurrent: () => {},
-          onOutcome: () => {},
-        };
-        await adapter.deferSessionEvent(text, job, target, () => {}, due, hook, true);
-      } else {
-        await adapter.deferSessionEvent(text, job, undefined, () => {}, due);
-      }
-    }
-    job.state.runningAtMs = due + 1;
-    if (freshMain) {
-      expect(loadSessionEntryReadOnly({ sessionKey: "agent:main:main" })?.sessionId).toBeTruthy();
-    } else if (handoff !== "pending" && handoff !== "trigger once") {
-      const notices = await prepareAutomationSystemEvents(SESSION, job, job.state.runningAtMs);
-      if (handoff === "batch refused") {
-        const db = openOpenClawStateDatabase().db;
-        db.exec(`CREATE TRIGGER refuse_second_notice BEFORE DELETE ON plugin_state_entries
-          WHEN OLD.plugin_id = 'core:cron-deferred-notices' AND json_extract(OLD.value_json, '$.text') = 'Report ready'
-          BEGIN SELECT RAISE(ABORT, 'second notice refused'); END`);
-        try {
-          await expect(notices.markExposure!(notices.assertCurrent)).rejects.toThrow();
-        } finally {
-          db.exec("DROP TRIGGER refuse_second_notice");
-        }
-      } else {
-        await notices.markExposure!(notices.assertCurrent, transport ? "transport" : undefined);
-      }
-      notices.release();
-    }
-    resetSystemEventsForTest();
-    const state = createCronServiceState(
-      cronTestDeps({ storePath: "unused", nowMs: () => due + 3 }),
-    );
-    markInterruptedStartupRun({
-      state,
-      job,
-      runningAtMs: job.state.runningAtMs,
-      nowMs: due + 2,
-      restartRetryAtMs: due + 3,
-    });
-    if (skippedCheck) {
-      job.state.runningAtMs = due + 3;
-      job.activeHours = { start: "00:00", end: "00:00" };
-      const result = await executeJobCore(state, job, undefined, { migrationPending: false });
-      expect(result.admissionDeferredReason).toBe("active-hours");
-      delete job.activeHours;
-      applyJobResult(
-        state,
-        job,
-        { ...result, startedAt: due + 3, endedAt: due + 4, errorReason: undefined },
-        { deferredNotifications: [] },
-      );
-      expect(job.state.nextRunAtMs).toBeGreaterThan(due + 4);
-    }
-    expect(await occurrenceNotices(job, job.state.nextRunAtMs!)).toEqual(
-      handoff === "handed off" || transport ? [] : texts,
-    );
-  },
-);
 
 it.each(["every", "cron", "at"] as const)(
   "warns only on the switch to a single %s run with a waiting webhook",

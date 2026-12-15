@@ -388,13 +388,7 @@ describe("ordinary session event execution", () => {
     },
   );
 
-  it.each([
-    "spawn",
-    "assistant_output_started",
-    "beforePrompt",
-    "transport-preflight",
-    "before_agent_reply",
-  ] as const)(
+  it.each(["spawn", "assistant_output_started", "beforePrompt", "before_agent_reply"] as const)(
     "keeps a scheduled notice pending on refusal before CLI launch (%s)",
     async (phase) => {
       const followupRun = createFollowupRun();
@@ -408,9 +402,7 @@ describe("ordinary session event execution", () => {
       useCliFallback(followupRun);
       state.runCliAgentMock.mockImplementationOnce(async (params: RunCliAgentParams) => {
         await params.onExecutionStarted?.();
-        if (phase === "transport-preflight") {
-          await params.beforePrompt?.("transport");
-        } else if (phase === "beforePrompt") {
+        if (phase === "beforePrompt") {
           await params.beforePrompt?.();
         } else if (phase !== "spawn") {
           params.onExecutionPhase?.({ phase });

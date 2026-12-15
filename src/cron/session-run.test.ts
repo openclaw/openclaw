@@ -12,11 +12,7 @@ import { withTestChannelRegistry } from "../channels/message-access/host-ingress
 import type { ChannelPlugin } from "../channels/plugins/types.public.js";
 import type { RestoredGatewayOperatorAuthority } from "../gateway/operator-run-recovery.js";
 import { operatorRecoverySnapshotFixture } from "../gateway/server/client-fixtures.test-support.js";
-import {
-  enqueueAutomationSystemEvent,
-  prepareAutomationSystemEvents,
-  withdrawAutomationSystemEvents,
-} from "../infra/system-events.js";
+import { prepareAutomationSystemEvents } from "../infra/system-events.js";
 import { writeConfigMachineStateAsync } from "../state/config-machine-state-async.js";
 import { loadBundledPluginFacade } from "../test-utils/bundled-plugin-public-surface.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
@@ -424,51 +420,6 @@ describe("scheduled session prompts", () => {
 });
 
 describe("scheduled session execution custody", () => {
-  it("restores an undispatched notice when the node times out before reservation is acknowledged", async ({
-    onTestFinished,
-  }) => {
-    const params = input();
-    params.job.state.runningAtMs = Date.now();
-    const { terminal, enqueued } = captureSession();
-    const durableKey = "node-timeout";
-    const inbox = new Set([durableKey]);
-    onTestFinished(() => withdrawAutomationSystemEvents("durableKey", durableKey));
-    enqueueAutomationSystemEvent(
-      "Import finished",
-      { sessionKey: params.sessionKey },
-      {
-        jobId: params.job.id,
-        durableKey,
-        assertCurrent: params.assertCurrent,
-        handoff: {
-          async prepare(keys) {
-            for (const key of keys) {
-              inbox.delete(key);
-            }
-            await terminal.promise;
-          },
-          async restore(_keys, assertCurrent) {
-            assertCurrent();
-            inbox.add(durableKey);
-          },
-        },
-      },
-    );
-    const run = runCronSessionTurn(params);
-    const options = await awaitGateBeforeSettlement(
-      enqueued.promise,
-      run,
-      "settled before enqueue",
-    );
-    const handoff = options.scheduledAutomation?.beforeNoticeExposure;
-    assert(handoff);
-    const write = handoff(params.assertCurrent, "transport");
-    expect(inbox.size).toBe(0);
-    terminal.resolve({ status: "failed", executionStarted: false, delivered: false });
-    await Promise.all([write, run]);
-    expect(inbox.has(durableKey)).toBe(true);
-  });
-
   it.each([
     {
       reason: "failed",

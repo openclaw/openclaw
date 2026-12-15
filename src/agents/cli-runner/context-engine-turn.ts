@@ -10,8 +10,9 @@ import { formatErrorMessage } from "../../infra/errors.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { captureAsyncWorkTracker } from "../../shared/async-work-scope.js";
 import {
-  assembleHarnessContextEngineForRun,
+  assembleHarnessContextEngine,
   bootstrapHarnessContextEngine,
+  isActiveHarnessContextEngine,
 } from "../harness/context-engine-lifecycle.js";
 import { beginContextEngineLogicalTurn } from "../harness/context-engine-turn-begin.js";
 import { runCliCleanup } from "./cleanup.js";
@@ -103,8 +104,14 @@ export async function startCliContextEngineTurn(context: PreparedCliRunContext) 
     return [];
   }
   const historyMessages = await loadCliSessionContextEngineMessages(params);
-  const assembled = await assembleHarnessContextEngineForRun(
-    {
+  let handingOff = false;
+  const beforePrompt = async () => {
+    handingOff = true;
+    await params.beforePrompt?.();
+    handingOff = false;
+  };
+  try {
+    const assembled = await assembleHarnessContextEngine({
       contextEngine,
       admittedRunContext: params.admittedRunContext,
       preparedRunAdmission: params.preparedRunAdmission,
@@ -117,14 +124,17 @@ export async function startCliContextEngineTurn(context: PreparedCliRunContext) 
       contextEngineHostSupport,
       transcriptReadFence,
       prompt: context.contextEngineTurnPrompt,
-      beforePrompt: params.beforePrompt,
-    },
-    (error) => log.warn(`context engine assemble failed: ${formatErrorMessage(error)}`),
-  );
-  try {
+      beforePrompt:
+        params.beforePrompt && isActiveHarnessContextEngine(contextEngine)
+          ? beforePrompt
+          : undefined,
+    });
     context.contextEngineSystemPromptAddition =
       assembled?.systemPromptAddition?.trim() || undefined;
   } catch (error) {
+    if (handingOff) {
+      throw error;
+    }
     log.warn(`context engine assemble failed: ${formatErrorMessage(error)}`);
   }
   return historyMessages;
