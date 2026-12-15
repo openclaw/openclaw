@@ -4787,6 +4787,10 @@ class NodeRuntime internal constructor(
       options,
       tls,
       bootstrapHandoff = auth.bootstrapHandoff,
+      onReady =
+        tls?.takeIf { it.expectedFromSetupCode }?.expectedFingerprint?.let { fingerprint ->
+          { scope.launch(Dispatchers.IO) { prefs.promoteGatewaySetupTlsFingerprint(endpoint.stableId, fingerprint) } }
+        },
     )
   }
 
@@ -4858,7 +4862,7 @@ class NodeRuntime internal constructor(
       connectAfterTlsCheckLocked(endpoint = endpoint, auth = auth, connectAttemptId = connectAttemptId)
       return
     }
-    if (tls != null) {
+    if (tls != null && !tls.expectedFromSetupCode) {
       val storedFingerprint = tls.expectedFingerprint
       intent.handedOff = true
       if (intent.manualTlsTrust && storedFingerprint == null) {

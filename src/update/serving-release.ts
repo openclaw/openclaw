@@ -7,7 +7,7 @@ import {
   gatewayServiceCommandOverlapsPhysicalInstallation,
   summarizeGatewayServiceLayout,
 } from "../daemon/service-layout.js";
-import { hasErrnoCode } from "../infra/errno.js";
+import { ignoreMissingPath } from "../infra/errno.js";
 import { resolveLoadedCommitHash } from "../infra/git-commit.js";
 import { readPackageReleaseSlotSync } from "../infra/package-release-slot-path.js";
 import {
@@ -83,12 +83,7 @@ export async function captureServingRelease(params: {
       ? trial.target
       : undefined;
   const trialRoot = selectedTarget
-    ? await fs.realpath(path.resolve(params.prefix, selectedTarget)).catch((error: unknown) => {
-        if (!hasErrnoCode(error, "ENOENT")) {
-          throw error;
-        }
-        return undefined;
-      })
+    ? await fs.realpath(path.resolve(params.prefix, selectedTarget)).catch(ignoreMissingPath)
     : undefined;
   const rollbackRoot = selectsPrevious ? trialRoot : undefined;
   const slot = path.join(params.prefix, "openclaw");

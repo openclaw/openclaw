@@ -165,7 +165,7 @@ it.each(["sharing", "configuration"])(
   },
 );
 
-it("recomputes usage when its session store changes during the read", async () => {
+it("answers from the admitted config when its session store changes during the read", async () => {
   await withOpenClawTestState({ label: "usage-store-reload" }, async (state) => {
     const initialConfig = TEST_RUNTIME_CONFIG;
     summaryLoader.mockImplementationOnce(async () => {
@@ -177,8 +177,8 @@ it("recomputes usage when its session store changes during the read", async () =
     });
     try {
       const result = await readSessionsUsage({});
-      expect(summaryLoader).toHaveBeenCalledTimes(2);
-      expect(result.totals.totalTokens).toBe(0);
+      expect(summaryLoader).toHaveBeenCalledOnce();
+      expect(result.totals.totalTokens).toBe(123);
     } finally {
       TEST_RUNTIME_CONFIG = initialConfig;
     }
