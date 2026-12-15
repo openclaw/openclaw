@@ -126,19 +126,23 @@ describe("gateway method authorization", () => {
     expect(loadHandlers).toHaveBeenCalledTimes(1);
   });
 
-  it("dispatches plugin methods registered after the startup method registry snapshot", async () => {
+  it("dispatches late plugin methods that share a disabled core method prefix", async () => {
+    const method = "environments.session.snapshot";
     const handler = vi.fn<GatewayRequestHandler>(({ respond }) =>
       respond(true, { ok: true, ts: 42 }),
     );
-    const activeRegistry = pluginRegistry("demo.ping", handler, "demo");
-    activeRegistry.gatewayHandlers["demo.ping"] = handler;
+    const activeRegistry = pluginRegistry(method, handler, "demo");
+    activeRegistry.gatewayHandlers[method] = handler;
     setActivePluginRegistry(activeRegistry);
 
     const respond = await send(
-      "demo.ping",
+      method,
       { hello: "world" },
       {
-        methodRegistry: createGatewayMethodRegistry([]),
+        methodRegistry: createGatewayMethodRegistry([], undefined, {
+          workerEnvironmentService: false,
+          workerPlacementDispatchService: false,
+        }),
       },
     );
 

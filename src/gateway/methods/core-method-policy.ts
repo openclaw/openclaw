@@ -76,8 +76,11 @@ export function isCoreGatewayMethodClassified(method: string): boolean {
 }
 
 export function isGatewayMethodAvailable(name: string, services: GatewayMethodServices): boolean {
-  const family = CORE_GATEWAY_METHOD_SPEC_BY_NAME.get(name)?.family;
-  if (family === "sessions-dispatch") {
+  const spec = CORE_GATEWAY_METHOD_SPEC_BY_NAME.get(name);
+  if (!spec) {
+    return true;
+  }
+  if (spec.family === "sessions-dispatch") {
     return services.workerPlacementDispatchService;
   }
   if (
