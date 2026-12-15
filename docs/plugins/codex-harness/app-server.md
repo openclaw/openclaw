@@ -26,6 +26,15 @@ their native target is unknown; select the native executable or official npm
 launcher instead. An `app-server proxy` also cannot supply verified setup because
 its local executable only forwards requests to a separate daemon.
 
+When OpenClaw forwards an agent's OAuth profile through an `app-server proxy`
+for an isolated completion, the daemon must confirm the selected workspace and
+current member (`userId`) in `account/read`. Stock Codex 0.160.0 reports the
+workspace but not the member. A shared daemon can switch accounts after login,
+so OpenClaw stops before starting a thread, even for a call with no sampling
+limits. Upgrade the **daemon behind the proxy** to one that reports the
+matching member and workspace. Upgrading only the proxy launcher does not
+change what the daemon reports.
+
 On POSIX, the official npm launcher uses the Node selected by the app-server's
 `PATH`; OpenClaw does not replace it with the Gateway's Node. If both resolve to
 the same Node executable, an isolated subscription call can continue after Codex
