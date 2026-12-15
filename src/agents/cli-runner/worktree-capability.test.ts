@@ -295,27 +295,40 @@ it("keeps explicit and run-end cleanup inside the admitted repository after repa
   expect(await fs.readFile(path.join(created.path, "README.md"), "utf8")).toBe("base\n");
 });
 
-it.each(["same repository", "parent symlink"])(
+it.each(["same repository", "parent symlink", "backlink repair"])(
   "refuses a checkout replaced by the %s before binding or cleanup",
   async (replacement) => {
     const { repo, makeCapability } = await fixture();
     const owner = makeCapability();
     const created = await owner.capability.create({ repository: repo, name: "replaced" });
-    const { managedWorktrees } = await import("../worktrees/service.js");
-    const original = (await managedWorktrees.list()).find((item) => item.path === created.path)!;
-    await git(repo, "worktree", "remove", "--force", "--force", created.path);
-    if (replacement === "same repository") {
-      await git(repo, "worktree", "add", created.path, original.branch);
-    } else {
-      await fs.symlink(repo, created.path, "dir");
+    try {
+      const { managedWorktrees } = await import("../worktrees/service.js");
+      const original = (await managedWorktrees.list()).find((item) => item.path === created.path)!;
+      if (replacement === "backlink repair") {
+        const adminDir = await git(created.path, "rev-parse", "--absolute-git-dir");
+        const forwardLink = await fs.readFile(path.join(created.path, ".git"), "utf8");
+        const commonLink = await fs.readFile(path.join(adminDir, "commondir"), "utf8");
+        await fs.unlink(path.join(adminDir, "gitdir"));
+        await git(repo, "worktree", "repair", created.path);
+        expect(await fs.readFile(path.join(created.path, ".git"), "utf8")).toBe(forwardLink);
+        expect(await fs.readFile(path.join(adminDir, "commondir"), "utf8")).toBe(commonLink);
+      } else {
+        await git(repo, "worktree", "remove", "--force", "--force", created.path);
+        if (replacement === "same repository") {
+          await git(repo, "worktree", "add", created.path, original.branch);
+        } else {
+          await fs.symlink(repo, created.path, "dir");
+        }
+      }
+      await expect(
+        owner.capability.bindMcpToolCall({ cwd: created.path, input: { path: "README.md" } }),
+      ).rejects.toThrow("worktree’s repository changed");
+      await expect(owner.capability.remove({ path: created.path })).rejects.toThrow(
+        "worktree’s repository changed",
+      );
+    } finally {
+      await owner.settle();
     }
-    await expect(
-      owner.capability.bindMcpToolCall({ cwd: created.path, input: { path: "README.md" } }),
-    ).rejects.toThrow("worktree’s repository changed");
-    await expect(owner.capability.remove({ path: created.path })).rejects.toThrow(
-      "worktree’s repository changed",
-    );
-    await owner.settle();
     expect(await fs.readFile(path.join(created.path, "README.md"), "utf8")).toBe("base\n");
   },
 );

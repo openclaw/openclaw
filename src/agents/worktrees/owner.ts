@@ -1,4 +1,5 @@
 import fs from "node:fs";
+import path from "node:path";
 import { readGitMetadataDirectories } from "../../infra/git-root.js";
 import { withLocalOnlyGit } from "../../infra/git-transport-policy.js";
 import type {
@@ -18,7 +19,13 @@ export function captureNativeWorktreeCheckoutIdentity(
     throw new Error("The worktree’s repository changed. Start a new child task.");
   }
   const paths = [metadata.physicalRoot, metadata.gitDir, metadata.commonDir];
-  const identities = paths.map((target) => fs.statSync(target));
+  const identities = paths.map((target) => fs.statSync(target, { bigint: true }));
+  const links = [
+    path.join(checkout, ".git"),
+    path.join(metadata.gitDir, "commondir"),
+    path.join(metadata.gitDir, "gitdir"),
+  ];
+  const linkIdentities = links.map((target) => fs.lstatSync(target, { bigint: true }));
   let current = true;
   return () => {
     if (!current) {
@@ -31,11 +38,28 @@ export function captureNativeWorktreeCheckoutIdentity(
       actual.commonDir === metadata.commonDir &&
       paths.every((target, index) => {
         try {
-          const stat = fs.statSync(target);
+          const stat = fs.statSync(target, { bigint: true });
           return (
             stat.isDirectory() &&
             stat.dev === identities[index]!.dev &&
             stat.ino === identities[index]!.ino
+          );
+        } catch {
+          return false;
+        }
+      }) &&
+      links.every((target, index) => {
+        try {
+          const stat = fs.lstatSync(target, { bigint: true });
+          const original = linkIdentities[index]!;
+          return (
+            stat.isFile() &&
+            stat.dev === original.dev &&
+            stat.ino === original.ino &&
+            stat.birthtimeNs === original.birthtimeNs &&
+            stat.ctimeNs === original.ctimeNs &&
+            stat.mtimeNs === original.mtimeNs &&
+            stat.size === original.size
           );
         } catch {
           return false;

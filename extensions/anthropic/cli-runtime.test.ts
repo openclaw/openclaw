@@ -735,7 +735,16 @@ describe("Claude native stdio boundary", () => {
   });
 
   it.each([
-    ["mcp-hook", "hookDecision", { continue: true }],
+    [
+      "mcp-hook",
+      "hookDecision",
+      {
+        hookSpecificOutput: {
+          hookEventName: "PreToolUse",
+          updatedInput: { file_path: "fixture.txt" },
+        },
+      },
+    ],
     ["mcp-elicitation", "elicitation", { action: "decline" }],
   ] as const)("leaves %s controls outside host permissions", async (scenario, field, expected) => {
     const context = await createContext(scenario);

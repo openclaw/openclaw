@@ -406,7 +406,7 @@ export function activateMcpLoopbackClientGrantCapture(params: {
   const authority = admission && getAdmittedRunDelegatedAuthority(admission);
   const assertWorkspaceEligible = () => {
     if (!authority || !isMcpLoopbackClientGrantCurrent(activeGrant, authority)) {
-      throw new Error("The OpenClaw run is no longer active. Start a new turn.");
+      throw new Error("This task cannot bind another workspace. Start a new turn.");
     }
     if (activeGrant.preparedSandbox) {
       throw new Error(

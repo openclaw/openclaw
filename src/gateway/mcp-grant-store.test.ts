@@ -120,7 +120,7 @@ describe("mcp-grant-store", () => {
         cwd: "/late",
         isCurrent: () => true,
       }),
-    ).toThrow("no longer active");
+    ).toThrow("cannot bind another workspace");
   });
 
   it("resolves a live grant and drops it once expired (TTL)", () => {

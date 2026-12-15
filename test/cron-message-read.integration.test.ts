@@ -162,15 +162,17 @@ const callTool = async (name, args) => {
   const response = once(input, "line");
   send({ type: "control_request", request_id: id, request: {
     subtype: "hook_callback", callback_id: preToolUse, tool_use_id: "tool-" + sequence,
-    input: { hook_event_name: "PreToolUse", tool_name: "mcp__openclaw__" + name, tool_input: args },
+    input: { hook_event_name: "PreToolUse", cwd: process.cwd(), tool_name: "mcp__openclaw__" + name, tool_input: args },
   } });
   const [line] = await response;
   const frame = JSON.parse(line);
+  const hook = frame.response?.response?.hookSpecificOutput;
   if (frame.type !== "control_response" || frame.response?.request_id !== id ||
-      frame.response.subtype !== "success" || frame.response.response?.continue !== true) {
+      frame.response.subtype !== "success" || hook?.hookEventName !== "PreToolUse" ||
+      hook.permissionDecision === "deny" || !hook.updatedInput) {
     throw new Error("Claude PreToolUse did not allow the MCP tool call.");
   }
-  return rpc("tools/call", { name, arguments: args });
+  return rpc("tools/call", { name, arguments: hook.updatedInput });
 };
 input.on("line", (line) => {
   const message = JSON.parse(line);

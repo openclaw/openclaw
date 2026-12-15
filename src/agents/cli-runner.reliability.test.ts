@@ -1973,7 +1973,7 @@ describe("runCliAgent reliability", () => {
       },
     ];
 
-    async function* warmRefusal(execution: Parameters<CliBackendExecute>[0], before?: unknown) {
+    async function* warmRefusal(execution: Parameters<CliBackendExecuteV2>[0], before?: unknown) {
       const capability = execution.liveSession;
       const warm = capability?.current();
       if (!capability || !warm) {
@@ -1988,7 +1988,7 @@ describe("runCliAgent reliability", () => {
     }
 
     async function* freshProcess(
-      execution: Parameters<CliBackendExecute>[0],
+      execution: Parameters<CliBackendExecuteV2>[0],
       fail: boolean,
       fork = true,
     ) {
@@ -2036,7 +2036,7 @@ describe("runCliAgent reliability", () => {
     async function warmAuthFixture(
       name: string,
       attempt: (
-        execution: Parameters<CliBackendExecute>[0],
+        execution: Parameters<CliBackendExecuteV2>[0],
         attempt: number,
       ) => AsyncIterable<unknown>,
     ) {
