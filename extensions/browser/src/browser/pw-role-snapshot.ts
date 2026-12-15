@@ -434,43 +434,42 @@ export async function redactAiSnapshotFieldValues(
     if (ordinaryValueRows.has(index)) {
       continue;
     }
-    const { role, tail } = parsed;
+    const { role, tail, nameToken } = parsed;
+    const name = decodeSnapshotName(nameToken);
+    if (name && nameToken) {
+      const token = line.startsWith("'", parsed.prefix.length)
+        ? nameToken.replaceAll("'", "''")
+        : nameToken;
+      const maskName = () => {
+        lines[index] = lines[index]!.replace(token, JSON.stringify(REDACTED_FIELD_VALUE));
+      };
+      if (!independent) {
+        fragments.add(name, maskName);
+      }
+      if (
+        sensitive.redact(name) !== name ||
+        localNames.get(index)?.redact(name) === REDACTED_FIELD_VALUE
+      ) {
+        maskName();
+      }
+    }
     if (tail.startsWith(": ") && line.endsWith(tail)) {
       const text = decodeSnapshotScalar(tail.slice(2));
-      const head = line.slice(0, line.length - tail.length + 2);
+      const maskValue = () => {
+        const current = lines[index]!;
+        if (current.endsWith(tail)) {
+          lines[index] = current.slice(0, current.length - tail.length + 2) + REDACTED_FIELD_VALUE;
+        }
+      };
       if (!independent) {
-        fragments.add(text, () => {
-          lines[index] = head + REDACTED_FIELD_VALUE;
-        });
+        fragments.add(text, maskValue);
       }
       const masked = VALUE_FIELD_ROLES.has(role)
         ? sensitive.redactSelection(role, text)
         : sensitive.redact(text);
       if (masked !== text) {
-        lines[index] = head + REDACTED_FIELD_VALUE;
+        maskValue();
       }
-    }
-    if (!parsed.nameToken) {
-      continue;
-    }
-    const name = decodeSnapshotName(parsed.nameToken);
-    if (!name) {
-      continue;
-    }
-    const token = line.startsWith("'", parsed.prefix.length)
-      ? parsed.nameToken.replaceAll("'", "''")
-      : parsed.nameToken;
-    const mask = () => {
-      lines[index] = lines[index]!.replace(token, JSON.stringify(REDACTED_FIELD_VALUE));
-    };
-    if (!independent) {
-      fragments.add(name, mask);
-    }
-    if (
-      sensitive.redact(name) !== name ||
-      localNames.get(index)?.redact(name) === REDACTED_FIELD_VALUE
-    ) {
-      mask();
     }
   }
   fragments.flush();

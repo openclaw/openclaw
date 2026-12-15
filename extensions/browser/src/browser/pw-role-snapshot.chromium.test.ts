@@ -393,6 +393,8 @@ describe.runIf(process.env.OPENCLAW_BROWSER_SNAPSHOT_E2E === "1")(
           <a href="/help"><img alt="Alpha"><img alt="BetaGamma"></a>
           <section aria-label="Account 123456"><p>Region content</p></section>
           <h2>Unrelated heading</h2>
+          <h2 aria-label="Account"><span role="group" aria-label="Alpha">Alpha</span><span role="group" aria-label="BetaGamma">BetaGamma</span></h2>
+          <h2 aria-label="Records"><span role="group" aria-label="Alpha">Beta</span><img alt="Gamma"></h2>
           <h2><img alt="Alpha"><img alt="BetaGamma"></h2>
           <h2 aria-label="Account"><a href="/help">Help</a><img alt="Alpha"><img alt="BetaGamma"></h2>
           <h2 aria-label="Alpha BetaGamma"><img alt="Alpha"><a href="/help">Help</a><img alt="BetaGamma"></h2>

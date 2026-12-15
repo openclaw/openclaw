@@ -501,11 +501,22 @@ export class SnapshotLabelFragments {
   flush(depth = -1) {
     while (this.scopes.length && this.scopes.at(-1)!.depth >= depth) {
       const { fragments } = this.scopes.pop()!;
-      if (fragments.length > 1) {
-        this.sensitive.matchText(
-          fragments.map(({ text }) => text),
-          (part) => fragments[part]!.mask(),
-        );
+      if (fragments.length < 2) {
+        continue;
+      }
+      const parts = fragments.map(({ text }) => text);
+      const collapsed = parts.filter((text, i) => text !== parts[i - 1]);
+      if (collapsed.length === parts.length) {
+        this.sensitive.matchText(parts, (part) => fragments[part]!.mask());
+        continue;
+      }
+      const matched = new Set<string>();
+      this.sensitive.matchText(parts, (part) => matched.add(parts[part]!));
+      this.sensitive.matchText(collapsed, (part) => matched.add(collapsed[part]!));
+      for (const fragment of fragments) {
+        if (matched.has(fragment.text)) {
+          fragment.mask();
+        }
       }
     }
   }
