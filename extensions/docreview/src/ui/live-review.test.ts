@@ -599,6 +599,47 @@ it("holds a remark's later speech behind a failed save so a retry keeps the spok
   expect(ui.query('[data-slot="live-error"]').hidden).toBe(true);
 });
 
+it("keeps the spoken order when the same passage is selected again after a failed save", async () => {
+  const ui = await setup();
+  await ui.ready();
+  ui.select(FIRST);
+  ui.click("#live-toggle");
+  await vi.waitFor(async () => expect(await annotationAt(ui, FIRST.start)).toBeDefined());
+  const mark = (await annotationAt(ui, FIRST.start))!;
+  ui.relay.heard.push("First thought.", "Second thought.", "Overall fine.");
+  ui.failNext("docreview.annotations.dictate");
+  ui.speak();
+  ui.pause();
+  await vi.waitFor(() => expect(ui.query("#live-retry").hidden).toBe(false));
+  ui.click("#live-general");
+  expect(ui.query('[data-slot="live-target-label"]').textContent).toBe("To general notes");
+  ui.select(FIRST);
+  await vi.waitFor(() => expect(ui.query("mark[data-target]").dataset.annotationId).toBe(mark.id));
+  ui.speak();
+  ui.pause();
+  // Another place is not held behind the failed remark; its save also shows the earlier one went through.
+  ui.click("#live-general");
+  ui.speak();
+  ui.pause();
+  await vi.waitFor(() => expect(ui.cards()).toContainEqual(["General note", "Overall fine."]));
+  expect(ui.dictated().map((call) => call.text)).toEqual(["First thought.", "Overall fine."]);
+  expect(ui.query(`mark[data-annotation-id="${mark.id}"]`).dataset.live).toBe("Second thought.");
+  ui.click("#live-toggle");
+  ui.click("#live-retry");
+  await vi.waitFor(async () =>
+    expect((await annotationAt(ui, FIRST.start))?.body).toBe("First thought. Second thought."),
+  );
+  expect(ui.dictated().filter((call) => call.annotationId === mark.id)).toMatchObject([
+    { text: "First thought.", via: "session-audio" },
+    { text: "First thought.", via: "session-audio" },
+    { text: "Second thought.", via: "session-audio" },
+  ]);
+  await vi.waitFor(() =>
+    expect(ui.query(`mark[data-annotation-id="${mark.id}"]`).dataset.live).toBeUndefined(),
+  );
+  expect(ui.query("#live-retry").hidden).toBe(true);
+});
+
 it("releases the microphone on a failed audio graph or an ended device, but not for an earlier recording's late failure", async () => {
   const ui = await setup();
   await ui.ready();

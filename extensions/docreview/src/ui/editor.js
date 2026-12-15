@@ -82,6 +82,8 @@ export function mountReviewEditor(
     error: "",
     // Targets whose save failed; their later segments wait behind it until Retry.
     blocked: new Set(),
+    // Targets with segments still to save, blocked or not; emptied as they save.
+    open: new Set(),
   };
   const speech = createSpeech
     ? createSpeech({
@@ -1123,22 +1125,36 @@ export function mountReviewEditor(
   // Segments arrive in the order they were spoken. Each target saves its own segments one
   // after another; a failed save holds the later segments of that remark until Retry, so
   // a retry never lands after speech that followed it. Segment ids make a retry idempotent.
+  // A passage selected again gets a new target; its speech joins the remark's open queue.
   function saveSpoken(target, text, segment) {
-    target.queue.push({ text, segment });
-    target.saving = target.saving.then(() => drainSpoken(target));
-    return target.saving;
+    const owner =
+      (target.annotationId &&
+        [...live.open].find((open) => open.annotationId === target.annotationId)) ||
+      target;
+    if (owner !== target && live.captions.delete(target)) {
+      owner.interim = target.interim;
+      target.interim = "";
+      live.captions.add(owner);
+      if (active() && owner.documentId === state.documentId) {
+        decorateLive();
+      }
+    }
+    owner.queue.push({ text, segment, via: target.via });
+    live.open.add(owner);
+    owner.saving = owner.saving.then(() => drainSpoken(owner));
+    return owner.saving;
   }
 
   async function drainSpoken(target) {
     while (target.queue.length && !live.blocked.has(target)) {
-      const { text, segment } = target.queue[0];
+      const { text, segment, via } = target.queue[0];
       const annotationId = target.annotationId || (await target.ready);
       const input = {
         documentId: target.documentId,
         segmentId: segment.id,
         capturedAt: segment.capturedAt,
         text,
-        via: target.via,
+        via,
       };
       if (annotationId) {
         input.annotationId = annotationId;
@@ -1160,6 +1176,9 @@ export function mountReviewEditor(
         live.blocked.add(target);
         live.error = "Couldn't save what you said: " + message(error);
       }
+    }
+    if (!target.queue.length) {
+      live.open.delete(target);
     }
     if (active()) {
       renderLive();
