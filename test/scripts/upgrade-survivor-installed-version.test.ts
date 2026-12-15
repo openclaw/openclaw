@@ -189,6 +189,10 @@ if (args[0] === 'update') {
           15_000,
         );
         expect(result.status, result.stderr).toBe(exitCode);
+        expect(result.stdout.includes("package-update-command started")).toBe(!beforeUpdate);
+        if (!beforeUpdate) {
+          expect(result.stdout).toContain(`package-update-command exit=${exitCode} elapsed=`);
+        }
         const summary = readJson(paths.summaryJson);
         expect(summary).toMatchObject({
           status: "failed",
