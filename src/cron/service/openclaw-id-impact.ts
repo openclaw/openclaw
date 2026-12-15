@@ -1,11 +1,15 @@
 import {
+  sameScheduleLineage,
+  type ScheduleLineage,
+} from "../../gateway/openclaw-id/schedule-lineage.js";
+import {
   decodeGatewayOperatorRecoverySource,
   type OperatorRunRecoverySnapshot,
 } from "../../gateway/operator-run-recovery-source.codec.js";
 import type { CronStoredJob } from "../types.js";
 import { isJobEnabled } from "./jobs-scheduling.js";
 
-export type OpenClawIdScheduleLineage = { clawId: string; rootPub: string };
+export type OpenClawIdScheduleLineage = ScheduleLineage;
 export type ScheduledWorkImpact = (
   lineage: OpenClawIdScheduleLineage,
 ) => { enabled: number; disabled: number } | null;
@@ -22,7 +26,7 @@ export function matchesOpenClawIdJob(job: CronStoredJob, lineage: OpenClawIdSche
   function matches(snapshot: OperatorRunRecoverySnapshot) {
     const authority = snapshot.openclawIdPrincipal?.authority;
     if (authority) {
-      return authority.clawId === lineage.clawId && authority.rootPub === lineage.rootPub;
+      return sameScheduleLineage(authority, lineage);
     }
     return snapshot.authPolicy?.browserOrigin?.openclawIdTunnel ? null : false;
   }

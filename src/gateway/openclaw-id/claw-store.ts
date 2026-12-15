@@ -8,6 +8,7 @@ import type { ClientTrust } from "./client-recovery-operations.js";
 import type { DeviceTokenBinding } from "./device-token-binding.js";
 import type { PreparedMemberRole } from "./member-profile-role-contract.js";
 import type { MemberRecoveryUse } from "./member-recovery-use-contract.js";
+import { generationLineageSchema } from "./tunnel-principal-schema.js";
 
 export type OpenClawIdAccount = {
   sub: string;
@@ -248,6 +249,18 @@ export async function readStoredClaw(): Promise<StoredClaw | undefined> {
   let client_trust: ClientTrust | undefined;
   if (clientTrust) {
     const { subjectCount, ...header } = clientTrust;
+    if (header.pendingReset) {
+      const { lineage, predecessor } = header.pendingReset;
+      if (
+        !generationLineageSchema.safeParse(lineage).success ||
+        lineage.clawId !== record.claw_id ||
+        lineage.clawId !== predecessor.clawId ||
+        lineage.generation !== predecessor.generation ||
+        lineage.generation === header.binding.generation
+      ) {
+        throw new Error("Invalid retiring OpenClaw ID generation; reconcile the pending reset");
+      }
+    }
     if (
       record.authority ||
       record.binding ||

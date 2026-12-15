@@ -2,6 +2,9 @@ import path from "node:path";
 import { expect, vi } from "vitest";
 import {
   bytesToBase64url,
+  formatEd25519PublicKey,
+  sha256,
+  utf8,
   clientRecoveryEnrollmentForRequest,
   clientRecoveryPublicKey,
   createBrowserDevice,
@@ -25,22 +28,33 @@ import { sqliteWorkerOwnerProbe } from "../../infra/sqlite-worker-owner-probe.te
 import { stateTest } from "../../plugin-state/plugin-state-fixtures.test-support.js";
 import { closeOpenClawStateDatabaseAsync } from "../../state/openclaw-state-db-cache.js";
 import * as stateWriter from "../../state/openclaw-state-worker-store.js";
+import { ensureCanonicalGatewayOwnerProfile } from "../../state/user-profile-writes.js";
 import { createTestGatewayScheduler } from "../../test-utils/gateway-scheduler-clock.js";
+import { restoreCronOperatorSource } from "../cron-operator-source.js";
+import { recoveryFixture } from "../operator-run-recovery.test-support.js";
 import { createLazyGatewayCronState } from "../server-cron-lazy.js";
 import { createContext } from "../server-plugin-in-process-dispatch.test-support.js";
 import { createOpenClawIdAuthority } from "./authority.js";
 import { readStoredClaw, writeStoredClaw } from "./claw-store.js";
-import type { ClientRecoveryTrustSource } from "./client-recovery-operations.js";
+import {
+  scheduleLineageOfBinding,
+  type ClientRecoveryTrustSource,
+} from "./client-recovery-operations.js";
 import { createOpenClawIdService } from "./service.js";
+import { setOpenClawIdTunnelPrincipalLookup } from "./tunnel-principal.js";
 
 const it = stateTest("openclaw-id-client-recovery");
 const digest = (n: number) => bytesToBase64url(new Uint8Array(32).fill(n));
-async function provision(role: ClientRecoveryContext["role"], generation = 1) {
+async function provision(
+  role: ClientRecoveryContext["role"],
+  generation = 1,
+  rootPin = digest(generation),
+) {
   const identity = {
     role,
     accountId: role,
     generation: `g${generation}`,
-    rootPin: digest(generation),
+    rootPin,
     clawId: "claw",
   };
   const kit = await issueClientRecoveryKit(identity);
@@ -54,8 +68,11 @@ async function provision(role: ClientRecoveryContext["role"], generation = 1) {
   return { kit, registration, grant };
 }
 
-async function setup(scheduler?: () => CronService | undefined) {
-  const owner = await provision("owner");
+async function setup(
+  scheduler?: () => CronService | undefined,
+  approvedOwner?: Awaited<ReturnType<typeof provision>>,
+) {
+  const owner = approvedOwner ?? (await provision("owner"));
   const member = await provision("member");
   const connection = {};
   let account = owner;
@@ -66,7 +83,6 @@ async function setup(scheduler?: () => CronService | undefined) {
       id === account.registration.accountId ? account.registration : null,
     liveGrant: () => account.grant,
     approvedReset: () => null,
-    verifiedScheduleRoot: () => "verified-public-root",
     publishedReset: () => false,
     notifyOwners: async () => false,
   };
@@ -229,9 +245,6 @@ it("keeps a committed reset closed across restart until exact successor publicat
     source.approvedReset = () => reset;
     await expect(recovery.commitReset()).rejects.toThrow(/current automation inventory/);
     await cron.status();
-    source.verifiedScheduleRoot = () => trust.binding.rootPin;
-    await expect(recovery.commitReset()).rejects.toThrow(/scheduler root unavailable/);
-    source.verifiedScheduleRoot = () => "verified-public-root";
     expect(await recovery.commitReset()).toBe(true);
     expect(recovery.status()?.suspension).toEqual({ enabled: 0, disabled: 0, stopRequested: 0 });
     cron.stop();
@@ -351,7 +364,7 @@ const timer: CronJobCreate = {
 
 function addRemote(
   cron: CronService,
-  lineage: { clawId: string; rootPub: string },
+  lineage: import("./schedule-lineage.js").GenerationLineage,
   enabled = true,
 ) {
   return cron.add(
@@ -366,7 +379,7 @@ function addRemote(
           openclawIdPrincipal: {
             kind: "owner",
             peerKey: `iroh:${"12".repeat(32)}`,
-            authority: { ...lineage, listedSeq: 1 },
+            authority: { ...lineage, grantId: "owner-1" },
           },
         }),
       },
@@ -393,7 +406,11 @@ it("recovers a reset interrupted at scheduler commit before starting timers, wit
     );
     const trust = authority.current()!.client_trust!;
     const next = await provision("owner", 2);
-    const lineage = { clawId: trust.binding.clawId, rootPub: "verified-public-root" };
+    const lineage = {
+      v: 2,
+      clawId: trust.binding.clawId,
+      generation: trust.binding.generation,
+    } as const;
     const local = await cron.add(timer);
     const remote = await addRemote(cron, lineage);
     await cron.start();
@@ -432,7 +449,6 @@ it("recovers a reset interrupted at scheduler commit before starting timers, wit
     await closeOpenClawStateDatabaseAsync();
     const reopened = (await open()).clientRecovery;
     source.approvedReset = () => null;
-    source.verifiedScheduleRoot = () => null;
     cron = resetCron(state.stateDir, scheduler, reopened.resumeSuspension);
     await expect(cron.start()).rejects.toThrow(/suspension pending/);
     await expect(cron.run(remote.id, "force")).rejects.toThrow(/suspension pending/);
@@ -522,11 +538,7 @@ it("reports active stop requests until the retiring run has actually settled", a
     const { source, recovery, authority } = await setup(() => cron);
     const trust = authority.current()!.client_trust!;
     const next = await provision("owner", 2);
-    const remote = await addRemote(
-      cron,
-      { clawId: "claw", rootPub: "verified-public-root" },
-      false,
-    );
+    const remote = await addRemote(cron, { v: 2, clawId: "claw", generation: "g1" }, false);
     const run = cron.run(remote.id, "force");
     const signal = await Promise.race([
       entered.promise,
@@ -602,8 +614,8 @@ it("previews a v2-only claw without treating recovery registrations as the compl
       });
     }
     expect(inventory).not.toHaveBeenCalled();
-    await addRemote(cron, { clawId: binding.clawId, rootPub: "verified-public-root" });
-    await addRemote(cron, { clawId: binding.clawId, rootPub: binding.rootPin }, false);
+    await addRemote(cron, { v: 2, clawId: binding.clawId, generation: binding.generation });
+    await addRemote(cron, { v: 2, clawId: binding.clawId, generation: "other" }, false);
     const result = await preview();
     expect(inventory).toHaveBeenCalledWith(binding, expect.any(Number));
     expect(result).toEqual({
@@ -638,9 +650,12 @@ it("previews a v2-only claw without treating recovery registrations as the compl
     expect(await preview()).toMatchObject({
       recovery: { ownerKits: 1, ownerDevices: 1, memberKits: 0, memberDevices: 0 },
     });
-    source.verifiedScheduleRoot = () => binding.rootPin;
     source.resetInventory = () => null;
-    expect(await preview()).toMatchObject({ members: null, nodes: null, scheduledWork: null });
+    expect(await preview()).toMatchObject({
+      members: null,
+      nodes: null,
+      scheduledWork: { enabled: 1, disabled: 0 },
+    });
     expect(authority.current()).toEqual(before);
     expect(await readStoredClaw()).toMatchObject(before!);
   } finally {
@@ -674,5 +689,166 @@ it("distinguishes an unavailable v2 trust owner from an empty inventory after re
     });
   } finally {
     await service.stop();
+  }
+});
+
+it("retains a scheduled grant across a jointly signed key change but not a new generation", async ({
+  state,
+}) => {
+  state.applyEnv();
+  const config = {
+    gateway: { openclawId: { enabled: true } },
+    agents: { defaults: { workspace: path.join(state.stateDir, "workspace") } },
+  };
+  setRuntimeConfigSnapshot(config);
+  const scheduler = createTestGatewayScheduler();
+  let cron = resetCron(state.stateDir, scheduler);
+  const originalKey = await nativeMlDsa87.generate();
+  const replacementKey = await nativeMlDsa87.generate();
+  const pin = bytesToBase64url(await sha256(originalKey.publicKey));
+  const owner = await provision("owner", 1, pin);
+  const original = {
+    clawId: owner.registration.clawId,
+    generation: owner.registration.generation,
+    rootPin: pin,
+    bindingDigest: owner.registration.bindingDigest,
+  };
+  const peerKey = `iroh:${"7c".repeat(32)}`;
+  let verified = original;
+  let grantId = owner.grant.grantId;
+  const principal = () => ({
+    kind: "owner" as const,
+    peerKey,
+    authority: { ...scheduleLineageOfBinding(verified), grantId },
+  });
+  setOpenClawIdTunnelPrincipalLookup((key) => (key === peerKey ? principal() : undefined));
+  const context = createContext([], () => config);
+  context.resolveGatewayContext = () => context;
+  context.cron = cron;
+  try {
+    const profile = await ensureCanonicalGatewayOwnerProfile("Synthetic owner");
+    const fixture = await recoveryFixture(state.stateDir, profile.id, {
+      config,
+      context,
+      openclawIdPrincipal: principal(),
+    });
+    const job = await cron.add(timer, {
+      operatorSource: {
+        kind: "gateway",
+        version: 1,
+        agentId: "main",
+        sourceRunId: "captured",
+        snapshot: fixture.snapshot,
+      },
+    });
+    const stream = await cron.add(
+      { ...timer, enabled: false, schedule: { kind: "stream", command: ["echo"] } },
+      { streamOperatorSource: fixture.snapshot },
+    );
+    const local = await cron.add(timer);
+    const unrelated = await addRemote(cron, {
+      v: 2,
+      clawId: original.clawId,
+      generation: "different",
+    });
+    const legacyRoot = await crypto.subtle.generateKey("Ed25519", false, ["sign", "verify"]);
+    const rootPub = formatEd25519PublicKey(
+      new Uint8Array(await crypto.subtle.exportKey("raw", legacyRoot.publicKey)),
+    );
+    const legacy = await cron.add(timer, {
+      operatorSource: {
+        kind: "gateway",
+        version: 1,
+        agentId: "main",
+        sourceRunId: "v1",
+        snapshot: makeCronStreamOperatorSnapshot({
+          openclawIdPrincipal: {
+            kind: "owner",
+            peerKey,
+            authority: { clawId: original.clawId, rootPub, listedSeq: 1 },
+          },
+        }),
+      },
+    });
+    const nextPub = bytesToBase64url(replacementKey.publicKey);
+    expect(nextPub).toHaveLength(3456);
+    const change = utf8(JSON.stringify({ previous: original, nextPub }));
+    for (const signer of [originalKey, replacementKey]) {
+      const signature = await nativeMlDsa87.sign(signer.handle, change);
+      expect(await nativeMlDsa87.verify(signer.publicKey, change, signature)).toBe(true);
+    }
+    const upgraded = await provision(
+      "owner",
+      1,
+      bytesToBase64url(await sha256(replacementKey.publicKey)),
+    );
+    upgraded.registration.bindingDigest = bytesToBase64url(await sha256(change));
+    const { source, authority, open } = await setup(() => cron, upgraded);
+    verified = authority.current()!.client_trust!.binding;
+    expect(verified.rootPin).not.toBe(original.rootPin);
+    expect(verified.generation).toBe(original.generation);
+    expect(upgraded.grant.grantId).toBe(grantId);
+    cron.stop();
+    await cron.waitForIdle();
+    await closeOpenClawStateDatabaseAsync();
+    cron = resetCron(state.stateDir, scheduler);
+    context.cron = cron;
+    const restored = await open();
+    expect(restored.current()?.client_trust?.binding).toEqual(verified);
+    const saved = await cron.readJob(job.id);
+    if (!saved) {
+      throw new Error("job disappeared");
+    }
+    expect(saved.operatorSource?.source.snapshot.openclawIdPrincipal).toEqual(principal());
+    expect(JSON.stringify(saved)).not.toContain(pin);
+    expect(JSON.stringify(saved)).not.toContain(bytesToBase64url(originalKey.publicKey));
+    const restore = () =>
+      restoreCronOperatorSource({
+        job: saved,
+        context,
+        deliveryAttemptFence: null,
+        sourceGuard() {},
+      });
+    const admitted = await restore();
+    expect(admitted).toBeDefined();
+    admitted?.release();
+    grantId = "replacement-grant";
+    await expect(restore()).rejects.toThrow();
+    grantId = owner.grant.grantId;
+    const service = previewService(restored, state.stateDir);
+    try {
+      expect(await service.resetImpact("local_operator")).toMatchObject({
+        scheduledWork: { enabled: 1, disabled: 1 },
+      });
+    } finally {
+      await service.stop();
+    }
+    const trust = restored.current()!.client_trust!;
+    const successor = await provision("owner", 2);
+    source.approvedReset = () => ({
+      operationId: "reset-keys",
+      predecessor: trust.binding,
+      predecessorRevision: trust.revision,
+      predecessorDigest: trust.digest,
+      successor: successor.registration,
+    });
+    expect(await restored.clientRecovery.commitReset()).toBe(true);
+    verified = restored.current()!.client_trust!.binding;
+    setOpenClawIdTunnelPrincipalLookup((key) => (key === peerKey ? principal() : undefined));
+    await expect(fixture.restore()).rejects.toThrow();
+    for (const id of [job.id, stream.id]) {
+      expect(await cron.readJob(id)).toMatchObject({
+        enabled: false,
+        openClawIdSuspension: { v: 2, clawId: original.clawId, generation: original.generation },
+      });
+    }
+    for (const id of [local.id, unrelated.id, legacy.id]) {
+      expect(await cron.readJob(id)).toMatchObject({ enabled: true });
+    }
+  } finally {
+    setOpenClawIdTunnelPrincipalLookup(undefined);
+    cron.stop();
+    await scheduler.stop();
+    clearRuntimeConfigSnapshot();
   }
 });
