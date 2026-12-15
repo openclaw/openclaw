@@ -125,7 +125,7 @@ const catalog = {
       microphoneAppliesNextSession: "Changes apply when you start your next Talk session.",
       microphoneInsecureContext:
         "Microphone access needs HTTPS or localhost. Open this dashboard over HTTPS, or at localhost on the computer running OpenClaw.",
-      microphoneListUnsupported: "This browser cannot list microphone inputs.",
+      microphoneListUnsupported: "This browser can’t list microphones.",
       noCameras: "No additional cameras found",
       noMicrophones: "No additional microphones found",
       microphoneNoneFound: "No microphone found. Plug one in and it appears here.",
@@ -255,14 +255,13 @@ const catalog = {
     voice: {
       asking: "Asking the agent…",
       replyFailed: "The voice reply was interrupted. Start Talk again to retry.",
-      replyTimedOut:
-        "Talk stopped waiting. The agent’s reply will appear in Chat when it finishes.",
+      replyTimedOut: "Talk stopped waiting for the reply. Check Chat for a response.",
       preparing: "Preparing voice session…",
       connecting: "Connecting voice input…",
       listening: "Listening…",
       selectionFailed: "Couldn’t change the voice. Restart the call.",
       selectionTimedOut: "Voice change timed out. Restart the call.",
-      selectionConfirmationFailed: "Voice change unconfirmed.",
+      selectionConfirmationFailed: "OpenClaw couldn’t confirm the voice change. Restart the call.",
     },
     sendErrors: {
       disconnected: "Reconnect to continue.",

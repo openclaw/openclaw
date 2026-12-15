@@ -29,7 +29,7 @@ const system: ToolsGitHubStatusResult["effective"] = {
 };
 const disconnected = disconnectedGitHub.personal;
 const personalStatus = { personal: disconnected, system };
-const unavailable = "Couldn’t load account status. Try again.";
+const unavailable = "Couldn’t load GitHub account status.";
 type Scope = "system" | "agent";
 type StatusParams = { agentId?: string; selectedScope?: Scope };
 const statusParams = (agentId: string, selectedScope: Scope = "system") => ({
@@ -297,7 +297,7 @@ it("shows one status failure during setup and retries without reconnecting the a
 });
 
 it.each(["available", "unavailable"] as const)("loads native %s", async (credentialState) => {
-  const label = credentialState === "available" ? "Verified" : "No account";
+  const label = credentialState === "available" ? "Verified" : "Status unknown";
   const pending = createDeferredCore<typeof personalStatus>();
   const request = vi.fn(() => pending.promise);
   const { text, waitText, context, row } = mount(["operator.read"], "profile-a", request);
@@ -318,7 +318,7 @@ it.each(["available", "unavailable"] as const)("loads native %s", async (credent
   await waitForFast(() => expectText(row("system"), [label]));
   expectText(row("system"), [], ["OS account running the Gateway"]);
   if (credentialState !== "unavailable") {
-    expectText(row("system"), [], ["No account"]);
+    expectText(row("system"), [], ["Status unknown"]);
   }
   text(
     ["Connect My GitHub", "Managed by admins"],

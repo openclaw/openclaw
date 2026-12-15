@@ -31,7 +31,7 @@ const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 async function requestDraft(
   operation: "create" | "save" | "review" | "publish" | "signIn",
   workspace: string,
-  params: Record<string, unknown> = {},
+  params: Record<string, unknown>,
   condition?: string,
   connections?: ReadonlySet<string>,
 ) {

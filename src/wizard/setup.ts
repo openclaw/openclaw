@@ -7,6 +7,7 @@ import { formatCliCommand } from "../cli/command-format.js";
 import { resolveOnboardingSetupTarget } from "../commands/onboard-agent-target.js";
 import * as firstAgentOnboarding from "../commands/onboard-first-agent.js";
 import type { OnboardMode, OnboardOptions } from "../commands/onboard-types.js";
+import type { requestOnboardingWelcome } from "../commands/onboard-welcome.js";
 import { hasResolvedRosterBeforeMigrations } from "../config/agent-roster-provenance.js";
 import { ConfigMutationConflictError } from "../config/config.js";
 import { resolveAgentModelPrimaryValue } from "../config/model-input.js";
@@ -58,10 +59,12 @@ export async function runSetupWizard(
   opts: OnboardOptions,
   runtimeInput: RuntimeEnv | undefined,
   prompter: WizardPrompter,
+  requestWelcome?: typeof requestOnboardingWelcome,
 ) {
   await runWizardWithPromptNavigation(
     prompter,
-    async (navigationPrompter) => await runSetupWizardOnce(opts, runtimeInput, navigationPrompter),
+    async (navigationPrompter) =>
+      await runSetupWizardOnce(opts, runtimeInput, navigationPrompter, requestWelcome),
   );
 }
 
@@ -69,6 +72,7 @@ async function runSetupWizardOnce(
   initialOpts: OnboardOptions,
   runtimeInput: RuntimeEnv | undefined,
   prompter: WizardPrompter,
+  requestWelcome?: typeof requestOnboardingWelcome,
 ) {
   let opts = initialOpts;
   const runtime = runtimeInput ?? defaultRuntime;
@@ -540,6 +544,7 @@ async function runSetupWizardOnce(
     opts.agentName,
     prompter,
     opts.nonInteractive,
+    { skipUi: opts.skipUi },
   );
   let nextConfig: OpenClawConfig = applyLocalSetupWorkspaceConfig(
     baseConfig,
@@ -555,7 +560,9 @@ async function runSetupWizardOnce(
       opts,
       prompter,
       runtime,
-      pendingAgent: firstAgent && { ...firstAgent, workspaceDir },
+      pendingAgent: hasAuthoredRoster
+        ? undefined
+        : { name: firstAgent?.name ?? "main", workspaceDir },
       preserveExistingModelSelection: keepExistingModelConfig,
       assertCurrent: assertConfigCurrent,
     });
@@ -753,6 +760,7 @@ async function runSetupWizardOnce(
     opts,
     baseConfig,
     hadExistingConfig: snapshot.exists,
+    requestWelcome,
     nextConfig,
     workspaceDir: onboardingTarget.workspaceDir,
     settings: gateway.settings,

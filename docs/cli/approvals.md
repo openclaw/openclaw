@@ -95,6 +95,28 @@ default:
 openclaw approvals resolve <id> allow-always --expires-in-days 30
 ```
 
+### Disable new permanent approvals
+
+For a file-backed host, set `allowAlways` to `false` in `defaults` or in one
+agent’s entry. Existing grants and allowlists stay in place. Update both the
+Gateway and the execution host before enabling this setting. An older Gateway
+can omit the setting when forwarding an approval, so the node may reject even
+**Allow once**. After updating, request the command again.
+
+For example, to change the Gateway default with `jq`, extract the `.file`
+object from the JSON snapshot. Review the resulting file before applying it.
+
+```bash
+openclaw approvals get --gateway --json | jq -e '.file | objects | .defaults.allowAlways = false' > approvals.json
+openclaw approvals set --gateway --file approvals.json
+openclaw approvals get --gateway --json | jq '.file.defaults.allowAlways'
+```
+
+The last command should print `false`. Check any agent-specific overrides as
+well. For a file-backed node, replace `--gateway` with `--node <id>` in all
+three commands. See [permanent exec grants](/tools/exec-approvals#permanent-exec-grants-allowalways)
+for precedence and pending approvals.
+
 ## Standing grants
 
 Standing grants minted by allow-always on automation approvals are listed and
