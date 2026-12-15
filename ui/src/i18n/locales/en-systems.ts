@@ -44,7 +44,8 @@ const enSystems = {
     desktopSetupApplyHint: "Applies without restarting the Gateway.",
     desktopSetupAdminHint: "A Gateway administrator must enable desktop access.",
     desktopSetupCheckAgain: "Check again",
-    desktopSetupFailed: "Couldn’t enable desktop access. Refresh devices and try again.",
+    desktopSetupFailed:
+      "Couldn’t confirm desktop access was enabled. If OpenClaw is updating, wait for it to finish. If the Enable desktop access in OpenClaw button is still available, select it to try again.",
     accessTitle: "Desktop access unavailable",
     accessHint: "Desktop access isn’t available on this device.",
     missingTitle: "This device is no longer listed",
