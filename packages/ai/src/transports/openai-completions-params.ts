@@ -290,6 +290,14 @@ function resolveProxyContextBudget(
   return window === undefined ? undefined : { window, usable: Math.max(0, window - 1) };
 }
 
+function omitsResponseFormat(model: OpenAIModeModel, hasTools: () => boolean) {
+  return shouldOmitOllamaCompatResponseFormat({
+    provider: model.provider,
+    baseUrl: model.baseUrl,
+    hasTools,
+  });
+}
+
 export function resolveManagedCompletionsOutput(
   model: OpenAIModeModel,
   requested?: number,
@@ -300,13 +308,8 @@ export function resolveManagedCompletionsOutput(
   const budget = resolveProxyContextBudget(model, detectOpenAICompletionsCompat(model));
   const override = budget ? undefined : extraBody?.[getCompat(model).maxTokensField];
   const limit = typeof override === "number" ? override : maxTokens;
-  const omitsResponseFormat = shouldOmitOllamaCompatResponseFormat({
-    provider: model.provider,
-    baseUrl: model.baseUrl,
-    hasTools: () => hasTools,
-  });
-  if (omitsResponseFormat) {
-    return { maxTokens: limit, contextWindow: budget?.usable, omitsResponseFormat };
+  if (omitsResponseFormat(model, () => hasTools)) {
+    return { maxTokens: limit, contextWindow: budget?.usable, omitsResponseFormat: true };
   }
   return budget && limit !== undefined ? { maxTokens: limit, contextWindow: budget.usable } : limit;
 }
@@ -435,11 +438,7 @@ export function buildOpenAICompletionsRequest(
     policy.mode === "direct" && requestedResponseFormat === undefined
       ? undefined
       : resolveOpenAICompletionsResponseFormat(
-          shouldOmitOllamaCompatResponseFormat({
-            provider: model.provider,
-            baseUrl: model.baseUrl,
-            hasTools: () => Boolean(context.tools?.length),
-          })
+          omitsResponseFormat(model, () => Boolean(context.tools?.length))
             ? undefined
             : requestedResponseFormat,
           compat.supportsJsonSchemaResponseFormat,
