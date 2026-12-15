@@ -51,6 +51,38 @@ describe("session navigation intent prefetch", () => {
   });
   afterEach(async () => fixture.dispose());
 
+  it("does not warm history from a row control or a withdrawn link intent", async () => {
+    const key = "agent:main:sidebar-row-controls";
+    const request = historyRequest();
+    updatePrefetch(prefetchState(request, [row(key, NOW - 1)]));
+    const rowElement = document.createElement("div");
+    rowElement.dataset.sessionKey = key;
+    const link = document.createElement("a");
+    link.href = "#";
+    const pin = document.createElement("button");
+    pin.type = "button";
+    rowElement.append(link, pin);
+    fixture.shell.append(rowElement);
+
+    try {
+      pin.dispatchEvent(new Event("focusin", { bubbles: true }));
+      await advancePrefetch();
+      expect(request).not.toHaveBeenCalled();
+
+      link.dispatchEvent(new Event("pointerover", { bubbles: true }));
+      await advancePrefetch(50);
+      pin.dispatchEvent(new Event("pointerover", { bubbles: true }));
+      await advancePrefetch(300);
+      expect(request).not.toHaveBeenCalled();
+
+      link.dispatchEvent(new Event("pointerover", { bubbles: true }));
+      await advancePrefetch();
+      expect(request).toHaveBeenCalledOnce();
+    } finally {
+      rowElement.remove();
+    }
+  });
+
   it("preserves prepared quiet activity in the prefetched snapshot", async () => {
     const sessionKey = "agent:main:quiet-activity";
     const result = {

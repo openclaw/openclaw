@@ -422,16 +422,21 @@ export function createSessionPrefetch(
   }
 
   function handleNavigationIntent(event: Event): void {
-    const row = event
-      .composedPath()
-      .find(
-        (target): target is HTMLElement =>
-          target instanceof HTMLElement && target.hasAttribute("data-session-key"),
-      );
+    const path = event.composedPath();
+    const rowIndex = path.findIndex(
+      (target): target is HTMLElement =>
+        target instanceof HTMLElement && target.hasAttribute("data-session-key"),
+    );
+    const row = rowIndex >= 0 ? (path[rowIndex] as HTMLElement) : undefined;
     if (row && row.closest("openclaw-app-shell") !== paneRoot.closest("openclaw-app-shell")) {
       return;
     }
-    const sessionKey = row?.dataset.sessionKey ?? null;
+    // Only a link inside the keyed row is a navigation intent. Controls sharing the row
+    // (pin, archive, touch menu, child toggle) must not warm the transcript.
+    const onLink = path
+      .slice(0, rowIndex < 0 ? path.length : rowIndex + 1)
+      .some((target) => target instanceof HTMLAnchorElement);
+    const sessionKey = row && onLink ? (row.dataset.sessionKey ?? null) : null;
     if (sessionKey !== intentSessionKey) {
       intentSessionKey = sessionKey;
       syncSnapshot();
