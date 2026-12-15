@@ -4,7 +4,10 @@ import {
   resolveChannelDmAllowFrom,
   resolveChannelDmPolicy,
 } from "../channels/plugins/dm-access.js";
-import { validateJsonSchemaValue } from "../plugins/schema-validator.js";
+import {
+  type JsonSchemaValidationError,
+  validateJsonSchemaValue,
+} from "../plugins/schema-validator.js";
 import { isRecord } from "../utils.js";
 import { GENERATED_BUNDLED_CHANNEL_CONFIG_METADATA } from "./bundled-channel-config-metadata.generated.js";
 import type { ChannelDmPolicyMetadata } from "./channel-config-metadata.js";
@@ -73,7 +76,10 @@ export function collectChannelDmPolicyDependencyWarnings(
     const openDmRequiresAllowFromWildcard = metadata?.openDmRequiresAllowFromWildcard !== false;
     const nested = mode === "nestedOnly";
     const policyKey = nested ? "dm.policy" : "dmPolicy";
-    const allowFromKey = nested ? "dm.allowFrom" : "allowFrom";
+    const customAllowFromKey = !nested ? metadata?.dmAllowFromKey : undefined;
+    const allowFromKey = customAllowFromKey ?? (nested ? "dm.allowFrom" : "allowFrom");
+    const policyAlternatives =
+      metadata?.dmSupportsPairing === false ? '"allowlist"' : '"pairing"/"allowlist"';
     const appendWarning = (account: Record<string, unknown>, accountId?: string) => {
       const parent = accountId === undefined ? undefined : channelValue;
       const accountDm = isRecord(account.dm) ? account.dm : undefined;
@@ -86,9 +92,17 @@ export function collectChannelDmPolicyDependencyWarnings(
         parent: nested ? { dm: parentDm } : parent,
         mode,
       };
+      const configured = customAllowFromKey ? account[customAllowFromKey] : undefined;
+      const allowFrom = resolveChannelDmAllowFrom({
+        ...access,
+        dmAllowFromKey: customAllowFromKey,
+      });
+      if (customAllowFromKey && allowFrom === undefined) {
+        return;
+      }
       const violation = evaluateDmPolicyAllowFromDependency({
         policy: resolveChannelDmPolicy(access),
-        allowFrom: resolveChannelDmAllowFrom(access),
+        allowFrom,
       });
       if (
         violation &&
@@ -99,7 +113,9 @@ export function collectChannelDmPolicyDependencyWarnings(
         const allowFromPath = `${scope}.${allowFromKey}`;
         const channelAllowFromPath = `${channelBase}.${allowFromKey}`;
         const policyPath = `${scope}.${policyKey}`;
-        const inherited = Boolean(accountId) && !hasConfiguredDmAllowFrom(access.account);
+        const inherited =
+          Boolean(accountId) &&
+          !(customAllowFromKey ? configured != null : hasConfiguredDmAllowFrom(access.account));
         const allowFromSubject = inherited
           ? `${allowFromPath} is unset and ${channelAllowFromPath}`
           : allowFromPath;
@@ -110,7 +126,7 @@ export function collectChannelDmPolicyDependencyWarnings(
             : "";
         const message =
           violation === "open_requires_wildcard"
-            ? `${policyPath}="open" but ${allowFromSubject} does not include "*"; DMs from unlisted senders will be dropped. Add "*" to ${allowFromPath}${accountInheritedTarget}${accountOverrideFix} or set ${policyPath} to "pairing"/"allowlist".`
+            ? `${policyPath}="open" but ${allowFromSubject} does not include "*"; DMs from unlisted senders will be dropped. Add "*" to ${allowFromPath}${accountInheritedTarget}${accountOverrideFix} or set ${policyPath} to ${policyAlternatives}.`
             : `${policyPath}="allowlist" but ${allowFromSubject} is empty; all DMs will be dropped. Add at least one sender ID to ${allowFromPath}${accountInheritedTarget}${accountOverrideFix} or change ${policyPath}.`;
         warnings.push({ path: allowFromPath, message });
       }
@@ -127,6 +143,24 @@ export function collectChannelDmPolicyDependencyWarnings(
     }
   }
   return warnings;
+}
+
+export function appendChannelSchemaEnumHint(
+  message: string,
+  error: JsonSchemaValidationError,
+  hints: Readonly<Record<string, unknown>> | undefined,
+): string {
+  if (!hints || !error.allowedValues || !error.valuePath) {
+    return message;
+  }
+  const path = error.valuePath;
+  const hintPath =
+    path[0] === "accounts" && path.length > 2
+      ? [path[0], "*", ...path.slice(2)].join(".")
+      : path.join(".");
+  const hint = hints[hintPath];
+  const help = isRecord(hint) && typeof hint.help === "string" ? hint.help : undefined;
+  return help ? message + ". " + help : message;
 }
 
 export function collectRawBundledChannelConfigIssues(
@@ -157,7 +191,7 @@ export function collectRawBundledChannelConfigIssues(
         error.path === "<root>" ? `channels.${channelId}` : `channels.${channelId}.${error.path}`;
       issues.push({
         path,
-        message: `invalid config: ${message}`,
+        message: appendChannelSchemaEnumHint("invalid config: " + message, error, entry.uiHints),
         allowedValues: error.allowedValues,
         allowedValuesHiddenCount: error.allowedValuesHiddenCount,
       });

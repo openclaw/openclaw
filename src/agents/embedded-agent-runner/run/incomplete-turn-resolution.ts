@@ -58,6 +58,9 @@ type TerminalFailureContext = {
   prepared: { payloadsForVisibleCompletion: EmbeddedAgentRunResult["payloads"] };
 };
 
+export const OUTPUT_LIMIT_WITHOUT_ANSWER_TEXT =
+  "⚠️ The model reached its output token limit before generating an answer. Please try again.";
+
 export function resolveIncompleteTurnPayloadText(params: {
   payloadCount: number;
   rawPayloadCount?: number;
@@ -67,6 +70,11 @@ export function resolveIncompleteTurnPayloadText(params: {
   hadPotentialSideEffects?: boolean;
   hasIntentionalTerminalCompletion?: boolean;
   terminalFailure?: TerminalFailureContext;
+  /**
+   * The host has no separate publisher for tool-failure warnings, so an unanswered
+   * tool failure needs this turn's missing-reply notice instead of deferring to one.
+   */
+  withoutToolFailureWarning?: true;
   attempt: IncompleteTurnAttempt;
 }): string | null {
   const payloads = params.terminalFailure?.prepared.payloadsForVisibleCompletion;
@@ -121,7 +129,7 @@ export function resolveIncompleteTurnPayloadText(params: {
     params.attempt.didSendDeterministicApprovalPrompt ||
     assistantState.silent ||
     (toolFailurePayload && hasTerminalOutput) ||
-    (params.attempt.lastToolError && !toolFailurePayload) ||
+    (params.attempt.lastToolError && !toolFailurePayload && !params.withoutToolFailureWarning) ||
     params.hasIntentionalTerminalCompletion ||
     params.attempt.hasToolMediaBlockReply ||
     resolveSourceReplyDelivery(completionAttempt) !== "missing" ||
@@ -245,9 +253,7 @@ export function resolveIncompleteTurnPayloadText(params: {
   return (
     promptFailureText ??
     suppressedReasoningText ??
-    (stopReason === "length"
-      ? "⚠️ The model reached its output token limit before generating an answer. Please try again."
-      : MISSING_REPLY_NOTICE_TEXT)
+    (stopReason === "length" ? OUTPUT_LIMIT_WITHOUT_ANSWER_TEXT : MISSING_REPLY_NOTICE_TEXT)
   );
 }
 

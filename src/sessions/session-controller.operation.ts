@@ -22,6 +22,7 @@ import {
   type ReplyOperationEvent,
   type ReplyOperationResult,
 } from "./reply-operation-state.js";
+import { noteReplyOperationSourceReply } from "./reply-operation-steered-input.js";
 import {
   flushReplyOperationAfterClear,
   registerFollowupAdmissionBarrier,
@@ -519,6 +520,7 @@ export function createReplyOperation(params: CreateReplyOperationParams): ReplyO
       sourceReply = startReplyInput(sourceReply);
     },
     markSourceReplyDelivered() {
+      noteReplyOperationSourceReply(operation);
       if (!sourceReply.delivered) {
         sourceReply.delivered = true;
         sourceReplyListeners.forEach((listener) => listener());

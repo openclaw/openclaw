@@ -88,6 +88,54 @@ it("keeps pending recovery scoped when a successor reverts the agent edit", () =
   expect(successor).toMatchObject({ required: true, agentIds: new Set() });
 });
 
+it.each(["installedAt", "resolvedAt", "acceptedSurfaceAt"] as const)(
+  "does not refresh model runtime for verboseDefault and an install %s update",
+  (timestamp) => {
+    const previous: OpenClawConfig = {
+      agents: { defaults: { verboseDefault: "off" } },
+      plugins: {
+        installs: { "example.plugin": { source: "npm", [timestamp]: "2026-12-10T00:00:00Z" } },
+      },
+    };
+    const next = structuredClone(previous);
+    next.agents!.defaults!.verboseDefault = "on";
+    next.plugins!.installs!["example.plugin"]![timestamp] = "2026-12-11T00:00:00Z";
+    const plan = buildGatewayReloadPlan(diffConfigPaths(previous, next));
+
+    expect(plan.noopPaths).toContain(`plugins.installs.example.plugin.${timestamp}`);
+    expect(doesReloadAffectProviderAuth(plan, previous, next)).toBe(false);
+    expect(createGatewayModelRuntimeReload().prepare(plan, previous, next)).toMatchObject({
+      required: false,
+      agentIds: new Set(),
+    });
+  },
+);
+
+it("keeps a model edit scoped when plugin install timestamps change alongside it", () => {
+  const previous: OpenClawConfig = {
+    ...agentConfig(),
+    plugins: { installs: { example: { source: "npm", resolvedAt: "2026-12-10T00:00:00Z" } } },
+  };
+  const next = structuredClone(previous);
+  next.agents!.entries!.other!.model = "openai/gpt-5.5";
+  next.plugins!.installs!.example!.resolvedAt = "2026-12-11T00:00:00Z";
+  const plan = buildGatewayReloadPlan(diffConfigPaths(previous, next));
+
+  expect(createGatewayModelRuntimeReload().prepare(plan, previous, next)).toMatchObject({
+    required: true,
+    agentIds: new Set(["other"]),
+  });
+});
+
+it("still refreshes model runtime for auth changes classified as reload no-ops", () => {
+  const previous: OpenClawConfig = { auth: { order: { openai: ["openai:first"] } } };
+  const next: OpenClawConfig = { auth: { order: { openai: ["openai:second"] } } };
+  const plan = buildGatewayReloadPlan(diffConfigPaths(previous, next));
+  plan.noopPaths.push(...plan.changedPaths);
+
+  expect(doesReloadAffectProviderAuth(plan, previous, next)).toBe(true);
+});
+
 it.each(["plugin replacement", "channel activation"] as const)(
   "retains a full scope for %s alongside an agent edit",
   (change) => {

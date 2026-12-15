@@ -2,7 +2,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { z } from "zod";
-import { resolveDaemonRuntimePinStorePath } from "../daemon/runtime-pin-store.js";
+import { resolveDaemonRuntimePinStorePath } from "../daemon/runtime-pin-paths.js";
 import { listDefaultAgentDatabasePaths } from "../state/agent-database-path-discovery.js";
 import {
   migrateCronDefaultStoreIdentity,

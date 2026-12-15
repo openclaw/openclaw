@@ -7,7 +7,7 @@ import { createSessionIdentityProjection } from "./session-identity-projection.j
 import { getSessionListBaseMiss } from "./session-list-diagnostics.js";
 import * as listFilters from "./session-list-filters.js";
 import type { SessionListFilteredEntries } from "./session-list-filters.js";
-import { SessionListViewCache } from "./session-list-view-cache.js";
+import { SessionListViewCache, type SessionListPartitionStore } from "./session-list-view-cache.js";
 import { shareSidebarSessionRows } from "./session-row-presentation.js";
 import {
   create as createRow,
@@ -104,7 +104,7 @@ function fixture() {
   const select = (
     owner: ReturnType<typeof create>,
     opts: SessionsListParams,
-    retained?: Map<object, SessionListFilteredEntries>,
+    retained?: SessionListPartitionStore,
   ) => {
     const selected = owner.read(opts.sortBy ?? "updatedAt");
     return selectSessionEntries({
@@ -603,5 +603,53 @@ it.for([0x12e7, 0x4b91])("matches fresh selection after seeded write sequences (
       state.put(key, { ...entry, ...patches[operation - 1] });
     }
     check();
+  }
+});
+
+it("reuses retained partitions for includePeople without involvingProfileId", () => {
+  const state = fixture();
+  for (let index = 0; index < 1024; index++) {
+    state.put(`agent:main:people-${index}`, {
+      sessionId: `people-${index}`,
+      updatedAt: now + index,
+      createdActor: { type: "human", source: "profile", id: index % 3 === 0 ? "bob" : "ada" },
+      participants: index % 5 === 0 ? [{ identity: { type: "profile", id: "bob" } }] : undefined,
+    });
+  }
+  const opts: SessionsListParams = { limit: 10, includePeople: true };
+  const retained = new Map<object, SessionListFilteredEntries>();
+  const filterSpy = vi.spyOn(listFilters, "filterSessionEntries");
+  try {
+    const first = state.select(state.selection, opts, retained);
+    const baseline = state.select(state.fresh(), opts);
+    expect(first).toEqual(baseline);
+    expect(retained.size).toBeGreaterThan(1);
+
+    filterSpy.mockClear();
+    const second = state.select(state.selection, opts, retained);
+    expect(filterSpy).toHaveBeenCalledTimes(0);
+    expect(second).toEqual(baseline);
+
+    state.put("agent:main:people-7", {
+      sessionId: "people-7",
+      updatedAt: now + 5_000,
+      createdActor: { type: "human", source: "profile", id: "bob" },
+      participants: [
+        { identity: { type: "legacy", actorType: "human", source: null, id: "legacy-1" } },
+      ],
+    });
+    filterSpy.mockClear();
+    const afterMutation = state.select(state.selection, opts, retained);
+    expect(filterSpy).toHaveBeenCalledTimes(1);
+    expect(afterMutation.peopleIncomplete).toBe(true);
+    expect(afterMutation).toEqual(state.select(state.fresh(), opts));
+
+    const emptyRetained = new Map<object, SessionListFilteredEntries>();
+    const emptyOpts: SessionsListParams = { archived: true, limit: 10, includePeople: true };
+    expect(state.select(state.selection, emptyOpts, emptyRetained)).toEqual(
+      state.select(state.fresh(), emptyOpts),
+    );
+  } finally {
+    filterSpy.mockRestore();
   }
 });

@@ -1,3 +1,4 @@
+import type { OpenClawConfig } from "../../../config/types.openclaw.js";
 import type { ProviderModelRouteSource } from "../../../plugin-sdk/provider-model-types.js";
 import {
   providerOwnsDynamicModelPreparation,
@@ -31,6 +32,88 @@ import type { RunEmbeddedAgentParams } from "./params.js";
 type ModelResolution = Awaited<ReturnType<typeof resolveModelAsync>>;
 type RuntimeModel = NonNullable<ModelResolution["model"]>;
 
+export async function loadRunAuthProfileStore(params: {
+  provider: string;
+  modelId: string;
+  modelApi: RuntimeModel["api"];
+  config: OpenClawConfig | undefined;
+  agentId?: string;
+  agentDir: string;
+  workspaceDir?: string;
+  authProfileId?: string;
+  authProfileIdSource?: "auto" | "user";
+  inheritedAuthDir?: string;
+  pluginHarnessOwnsTransport: boolean;
+}): Promise<{
+  store: AuthProfileStore;
+  lockedProfileId?: string;
+  preferredProfileId?: string;
+}> {
+  const usesOpenAIAuthRouting = params.provider === OPENAI_PROVIDER_ID;
+  const openClawNativeCodexResponsesNeedsAuthBootstrap =
+    !params.pluginHarnessOwnsTransport &&
+    usesOpenAIAuthRouting &&
+    params.modelApi === "openai-chatgpt-responses";
+  const resolveExternalCliAuthScope = (store?: AuthProfileStore) =>
+    resolveExternalCliAuthOverlayScopeFromSelection({
+      provider: params.provider,
+      modelId: params.modelId,
+      workspaceDir: params.workspaceDir,
+      cfg: params.config,
+      agentId: params.agentId,
+      ...(store ? { store } : {}),
+      userPinnedAuthProfileId:
+        params.authProfileIdSource === "user" ? params.authProfileId : undefined,
+    });
+  let externalCliAuthScope = params.pluginHarnessOwnsTransport
+    ? { ignoreAutoPreferredProfile: false }
+    : openClawNativeCodexResponsesNeedsAuthBootstrap
+      ? {
+          providerIds: [OPENAI_PROVIDER_ID],
+          ignoreAutoPreferredProfile: false,
+        }
+      : resolveExternalCliAuthScope();
+  const authStoreOptions = {
+    migrationProvider: params.provider,
+    config: params.config,
+    inheritedAuthDir: params.inheritedAuthDir,
+    profileId: params.authProfileId,
+    allowKeychainPrompt: false,
+  };
+  let noExternalAuthStore: AuthProfileStore | undefined;
+  if (!params.pluginHarnessOwnsTransport && !externalCliAuthScope.providerIds) {
+    noExternalAuthStore = await ensureAuthProfileStoreWithoutExternalProfilesAsync(
+      params.agentDir,
+      authStoreOptions,
+    );
+    externalCliAuthScope = resolveExternalCliAuthScope(noExternalAuthStore);
+  }
+
+  const externalCliProviderIds = usesOpenAIAuthRouting
+    ? [OPENAI_PROVIDER_ID]
+    : params.pluginHarnessOwnsTransport
+      ? undefined
+      : externalCliAuthScope.providerIds;
+  const store = externalCliProviderIds
+    ? await ensureAuthProfileStoreAsync(params.agentDir, {
+        ...authStoreOptions,
+        externalCliProviderIds,
+      })
+    : (noExternalAuthStore ??
+      (await ensureAuthProfileStoreWithoutExternalProfilesAsync(
+        params.agentDir,
+        authStoreOptions,
+      )));
+
+  const requestedProfileId = params.authProfileId?.trim() || undefined;
+  const lockedProfileId = params.authProfileIdSource === "user" ? requestedProfileId : undefined;
+  const preferredProfileId =
+    externalCliAuthScope.ignoreAutoPreferredProfile && !lockedProfileId
+      ? undefined
+      : requestedProfileId;
+  return { store, lockedProfileId, preferredProfileId };
+}
+
 export async function prepareEmbeddedRunAuthPlan(params: {
   assertCurrent: () => void;
   runParams: RunEmbeddedAgentParams;
@@ -58,68 +141,23 @@ export async function prepareEmbeddedRunAuthPlan(params: {
   ) => AgentHarnessImplementation;
 }) {
   const runParams = params.runParams;
-  const usesOpenAIAuthRouting = params.provider === OPENAI_PROVIDER_ID;
-  const initialHarness = params.getAgentHarness();
-  const initialPluginHarnessOwnsTransport = initialHarness.id !== "openclaw";
-  const openClawNativeCodexResponsesNeedsAuthBootstrap =
-    !initialPluginHarnessOwnsTransport &&
-    usesOpenAIAuthRouting &&
-    params.getEffectiveModel().api === "openai-chatgpt-responses";
-  const resolveExternalCliAuthScope = (store?: AuthProfileStore) =>
-    resolveExternalCliAuthOverlayScopeFromSelection({
-      ...params,
-      cfg: runParams.config,
-      agentId: runParams.agentId,
-      ...(store ? { store } : {}),
-      userPinnedAuthProfileId:
-        runParams.authProfileIdSource === "user" ? runParams.authProfileId : undefined,
-    });
-  let externalCliAuthScope = initialPluginHarnessOwnsTransport
-    ? { ignoreAutoPreferredProfile: false }
-    : openClawNativeCodexResponsesNeedsAuthBootstrap
-      ? {
-          providerIds: [OPENAI_PROVIDER_ID],
-          ignoreAutoPreferredProfile: false,
-        }
-      : resolveExternalCliAuthScope();
-  const authStoreOptions = {
-    migrationProvider: params.provider,
+  const {
+    store: attemptAuthProfileStore,
+    lockedProfileId,
+    preferredProfileId,
+  } = await loadRunAuthProfileStore({
+    provider: params.provider,
+    modelId: params.modelId,
+    modelApi: params.getEffectiveModel().api,
     config: runParams.config,
+    agentId: runParams.agentId,
+    agentDir: params.agentDir,
+    workspaceDir: params.workspaceDir,
+    authProfileId: runParams.authProfileId,
+    authProfileIdSource: runParams.authProfileIdSource,
     inheritedAuthDir: params.preparedModelRuntime?.inheritedAuthDir,
-    profileId: runParams.authProfileId,
-    allowKeychainPrompt: false,
-  };
-  let noExternalAuthStore: AuthProfileStore | undefined;
-  if (!initialPluginHarnessOwnsTransport && !externalCliAuthScope.providerIds) {
-    noExternalAuthStore = await ensureAuthProfileStoreWithoutExternalProfilesAsync(
-      params.agentDir,
-      authStoreOptions,
-    );
-    externalCliAuthScope = resolveExternalCliAuthScope(noExternalAuthStore);
-  }
-
-  const externalCliProviderIds = usesOpenAIAuthRouting
-    ? [OPENAI_PROVIDER_ID]
-    : initialPluginHarnessOwnsTransport
-      ? undefined
-      : externalCliAuthScope.providerIds;
-  const attemptAuthProfileStore = externalCliProviderIds
-    ? await ensureAuthProfileStoreAsync(params.agentDir, {
-        ...authStoreOptions,
-        externalCliProviderIds,
-      })
-    : (noExternalAuthStore ??
-      (await ensureAuthProfileStoreWithoutExternalProfilesAsync(
-        params.agentDir,
-        authStoreOptions,
-      )));
-
-  const requestedProfileId = runParams.authProfileId?.trim() || undefined;
-  const lockedProfileId = runParams.authProfileIdSource === "user" ? requestedProfileId : undefined;
-  const preferredProfileId =
-    externalCliAuthScope.ignoreAutoPreferredProfile && !lockedProfileId
-      ? undefined
-      : requestedProfileId;
+    pluginHarnessOwnsTransport: params.getAgentHarness().id !== "openclaw",
+  });
   const createAuthPreparation = (): PreparedAgentRuntimeAuth => {
     const harness = params.getAgentHarness();
     if (params.nativeSessionRuntime?.auth === "native") {

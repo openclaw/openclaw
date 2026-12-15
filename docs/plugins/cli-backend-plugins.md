@@ -259,7 +259,7 @@ only for behavior that really belongs to the backend.
 | `nativeToolMode`                   | Declare whether native tools are absent, always on, or host-selectable            |
 | `toolAvailabilityEnforcement`      | Declare whether exact tool caps are enforced in argv or execution staging         |
 | `projectNativeToolAuthority`       | Map the observed native tool list to standard OpenClaw capabilities for cron caps |
-| `sideQuestionToolMode`             | Declare disabled native tools for `/btw` side questions                           |
+| `sideQuestionToolMode`             | Declare disabled native tools for Side chat calls                                 |
 | `bundleMcp` / `bundleMcpMode`      | Opt into OpenClaw's loopback MCP tool bridge                                      |
 | `ownsNativeCompaction`             | Backend owns its own automatic compaction - OpenClaw defers                       |
 | `manualCompaction`                 | Atomic command, transport, and positive-acknowledgement contract                  |
@@ -392,12 +392,12 @@ standard basenames in `nativeExecutableNames`. Other native commands remain
 unverified.
 
 `ctx.executionMode` is `"agent"` for normal turns and `"side-question"` for
-ephemeral `/btw` calls. Use it when the CLI needs different one-shot flags,
+ephemeral Side chat calls. Use it when the CLI needs different one-shot flags,
 such as disabling native tools, session persistence, or resume behavior for
-BTW. If a backend normally has `nativeToolMode: "always-on"` but its
+Side chat. If a backend normally has `nativeToolMode: "always-on"` but its
 side-question argv reliably disables those tools, also set
-`sideQuestionToolMode: "disabled"`; otherwise OpenClaw refuses to run when BTW
-requires a no-tools CLI run.
+`sideQuestionToolMode: "disabled"`; otherwise OpenClaw refuses to run when Side
+chat requires a no-tools CLI run.
 
 Set `nativeToolMode: "selectable"` only when the backend can disable every
 backend-native tool for an individual run. Restricted runs receive a shared

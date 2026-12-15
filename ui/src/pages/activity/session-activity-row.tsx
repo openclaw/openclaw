@@ -11,6 +11,7 @@ import { registerSessionOrganizationEnglish } from "../../i18n/locales/en-sessio
 import { formatRelativeTimestamp } from "../../lib/format.ts";
 import { shouldHandleNavigationClick } from "../../lib/navigation-click.ts";
 import { useApplication } from "../../lib/reactive/context.ts";
+import { elementRef } from "../../lib/reactive/element-ref.ts";
 import { registerEnglishCatalog, getLocale, t } from "../../lib/reactive/i18n.ts";
 import {
   sharedAgentIdentityProjection,
@@ -38,11 +39,11 @@ import {
   sessionFacts,
   SessionStateSlot,
 } from "../sessions/session-row.tsx";
-import { activityRunInspectorHref } from "./run-inspector-model.ts";
+import { openActivityChat, presentActivityLink } from "./chat-return.ts";
 import { ActivitySessionGit } from "./session-activity-git.tsx";
 import { ActivitySessionImages } from "./session-activity-images.tsx";
 import { isUnresolvedPerson, UnknownPersonAvatar } from "./session-activity-people.tsx";
-import { activityRowIdentity, sessionActivityOwner } from "./session-activity.ts";
+import { activityRowIdentity, sessionActivityCreator } from "./session-activity.ts";
 
 registerEnglishCatalog(registerActivityEnglish);
 registerEnglishCatalog(registerSessionOrganizationEnglish);
@@ -99,20 +100,21 @@ export function SessionLinkView(props: {
         })
       : null,
   );
+  function openSession(origin: Element) {
+    const destination = target();
+    if (!destination) {
+      return;
+    }
+    if (face() === "chat") {
+      openActivityChat(context, activityRowIdentity(props.row), origin, destination.options);
+    } else {
+      context.navigate("dashboard", destination.options);
+    }
+  }
   const SessionLink = dynamic(() => (target() ? "a" : "span"));
   const agents = sharedAgentsProjection(context.agents);
   const agentIdentity = sharedAgentIdentityProjection(context.agentIdentity);
-  const owner = createMemo(() =>
-    sessionActivityOwner(
-      props.row,
-      agents.read().agentsList,
-      agentIdentity.read().get(props.row.agentId),
-    ),
-  );
-  const creator = createMemo(() => {
-    const actor = props.row.createdActor ?? props.row.owner?.actor;
-    return actor?.type === "human" && actor.id ? actor : null;
-  });
+  const creator = createMemo(() => sessionActivityCreator(props.row));
   const agentIdentityById = createMemo(() => {
     const identity = agentIdentity.read().get(agentId());
     return identity ? { [agentId()]: identity } : {};
@@ -162,13 +164,14 @@ export function SessionLinkView(props: {
     const activityAt = sessionActivityTimestamp(props.row);
     return activityAt > 0 ? formatRelativeTimestamp(activityAt, { suffix: false }) : "";
   };
-  const activeObserverRunId = createMemo(() => {
-    const runId = props.row.observerDigest?.runId;
-    return props.row.hasActiveRun === true && runId && props.row.activeRunIds?.includes(runId)
-      ? runId
-      : undefined;
+  const headline = createMemo(() => {
+    const { hasActiveRun, activeRunIds, observerDigest } = props.row;
+    return hasActiveRun === true &&
+      observerDigest?.runId &&
+      activeRunIds?.includes(observerDigest.runId)
+      ? observerDigest.headline.trim()
+      : "";
   });
-  const headline = () => (activeObserverRunId() ? props.row.observerDigest?.headline.trim() : "");
   const summary = () => props.row.activitySummary;
   const state = () =>
     summary()?.state === "current" && !summary()?.text
@@ -220,34 +223,56 @@ export function SessionLinkView(props: {
         ) {
           return;
         }
-        context.navigate(face(), destination.options);
+        if (origin) {
+          openSession(origin);
+        }
       }}
     >
       <div class="activity-feed__session" data-activity-session={props.row.key}>
-        <span class="activity-feed__lead">
+        <span
+          class={[
+            "activity-feed__lead",
+            "session-row__lead",
+            { "session-row__lead--creator": creator() !== null },
+          ]}
+        >
+          <Show when={creator()}>
+            {(actor) => (
+              <Show
+                when={
+                  actor().avatarUrl?.trim() ||
+                  !isUnresolvedPerson({ id: actor().id, name: actor().label })
+                }
+                fallback={<UnknownPersonAvatar />}
+              >
+                <SessionOwnerChip owner={actor()} attribution="created" />
+              </Show>
+            )}
+          </Show>
           <SessionAgentAvatar
             agentId={agentId()}
             agents={agents.read().agentsList?.agents ?? []}
             agentIdentityById={agentIdentityById()}
           />
-          <Show
-            when={!isUnresolvedPerson(owner()) || owner().avatarUrl}
-            fallback={<UnknownPersonAvatar />}
-          >
-            <Show when={creator()}>
-              {(actor) => <SessionOwnerChip owner={actor()} attribution="created" />}
-            </Show>
-          </Show>
         </span>
         <span class="activity-feed__session-main">
           <SessionLink
             class="session-row__title activity-feed__session-title"
+            ref={[
+              elementRef((link: HTMLElement) =>
+                presentActivityLink(context, activityRowIdentity(props.row), link),
+              ),
+            ]}
             href={target()?.href ?? undefined}
             onClick={(event: MouseEvent) => {
               const destination = target();
-              if (destination && shouldHandleNavigationClick(event)) {
+              if (
+                destination &&
+                event.currentTarget instanceof Element &&
+                shouldHandleNavigationClick(event)
+              ) {
                 event.preventDefault();
-                context.navigate(face(), destination.options);
+                openSession(event.currentTarget);
               }
             }}
           >
@@ -330,16 +355,6 @@ export function SessionLinkView(props: {
           sessionKey={props.row.key}
           agentId={props.row.agentId ?? undefined}
         />
-      </Show>
-      <Show when={activeObserverRunId()}>
-        {(runId) => (
-          <a
-            class="activity-feed__inspect-run"
-            href={activityRunInspectorHref(runId(), context.basePath)}
-          >
-            {t("activityFeed.inspectRun")}
-          </a>
-        )}
       </Show>
     </div>
   );

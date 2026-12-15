@@ -590,7 +590,7 @@ records created before an update. Enable **Show system sessions** to inspect the
 Publication results and pull requests remain attached to the original conversation;
 this display filter does not change permissions or publication authority.
 
-Choose **Show all** in the agent switcher to open the **Sessions** page across all agents and expand the compact agent roster. This clears any agent filter, even when the roster is already selected. The browser remembers the roster mode. Selecting an agent row opens its main conversation; use **Sessions** in that agent's options menu to browse only its conversations.
+Choose **Show all** in the agent switcher to open the Sessions sidebar without leaving the current page. Session rows are grouped by agent, with sessions that list another agent as a participant in **Multi-agent**. This clears the agent scope, even when **Show all** is already selected. The browser remembers this mode. The full **Sessions** page is still available separately.
 
 Session-row owner avatars appear automatically when the signed-in user and session roster identify more than one human. With only one human, owner avatars stay hidden even when agents own or participate in sessions. Agent participants and undisplayed participant counts do not enable attribution. Session icons, channel avatars, and activity indicators keep their usual behavior.
 
@@ -609,11 +609,11 @@ Choosing **Show all** defaults the shared page scope to **All agents**. Choosing
 Personal session pins stay in the Pinned section in both sidebar modes. Explicit
 rail shortcuts stay mixed with page, dashboard, and person shortcuts in your saved order. Agent pins are
 separate, larger avatar tiles above the agent roster; pinning an agent does not
-move or duplicate its conversations. In **Show all agents**, each roster row
-represents one agent rather than an expandable session tree. Its latest
-available assistant reply appears beneath the name, and an activity ring
-surrounds the avatar while the agent or one of its sessions is working. Select
-an agent to open its main chat. The agent menu offers **Pin/Unpin**, **Sessions**,
+move or duplicate its conversations. In **Show all**, each populated agent group
+can be collapsed without leaving the page. The agent's latest available assistant
+reply appears beneath its name, and an activity ring surrounds the avatar while
+the agent or one of its sessions is working. Select an agent to open its main
+chat. The agent menu offers **Pin/Unpin**, **Sessions**,
 **Settings**, and a confirmed **Delete** action when permitted. **Sessions**
 opens the Sessions page filtered to that agent, where you can browse and create
 conversations. Select the separate **Users** view in the rail to see who is
@@ -721,6 +721,8 @@ child list incomplete. If the Gateway cannot return a complete child list after
 bounded retries, the sidebar still shows the list error and offers **Retry**.
 
 On the Sessions page, a row shows the person who created the session, with the agent in a smaller badge. If no creator is recorded, the row uses the human owner when available. Without an identified person, it shows just the agent.
+
+Expand a conversation on the Sessions page to open its loaded subagents. Subagents never appear as separate conversations, even when a search, filter, or page leaves out their parent. **Select all** selects conversations only.
 
 On the Sessions page, checkbox selections survive paging through the loaded list.
 When the list refreshes, sessions that have disappeared, left the current filter,

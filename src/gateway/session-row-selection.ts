@@ -1,7 +1,9 @@
+import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import type { SessionsListParams } from "../../packages/gateway-protocol/src/index.js";
 import { isConfiguredGatewaySessionEntry } from "../config/sessions/combined-store-gateway.js";
 import { canonicalSessionKeyMigrationRequiredError } from "../config/sessions/session-canonical-key.js";
 import { sessionCreatorProfileId } from "../config/sessions/session-entry-provenance.js";
+import type { SessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { recordSessionRowPartitionRevision } from "../infra/gateway-work-metrics.js";
 import {
@@ -9,6 +11,8 @@ import {
   projectSessionPersonalProfileIds,
   projectSessionRelatedProfileIds,
   projectSessionProfileInvolvements,
+  resolveSessionProfileId,
+  sessionProfileReferencePrefix,
 } from "./session-identity-projection.js";
 import {
   compareSessionEntryPairs,
@@ -20,7 +24,7 @@ import {
   type SelectionRow as SelectionTarget,
   type SelectionChange,
 } from "./session-row-projection-record.js";
-import { sameSelectionFacts } from "./session-row-selection-facts.js";
+import { sameActivityFacetFacts, sameSelectionFacts } from "./session-row-selection-facts.js";
 import type { SessionListRowContext } from "./session-utils-contracts.js";
 import { matchesSessionArchiveFilter } from "./session-utils-core.js";
 
@@ -38,6 +42,29 @@ type SessionRowSelectionSource = {
   onSelectionChange(listener: (change: SelectionChange) => void): void;
   onMembershipChange(listener: (sessionKey?: string) => void): void;
 };
+
+function rawSessionPeople(entry: SessionEntry): Set<string> {
+  const profiles = new Set<string>();
+  const creator = sessionCreatorProfileId(entry.createdActor);
+  const owner = entry.owner?.actor;
+  const ownerId = owner?.type === "human" ? normalizeOptionalString(owner.id) : undefined;
+  if (creator) {
+    profiles.add(creator);
+    const normalized = normalizeOptionalString(creator);
+    if (normalized) {
+      profiles.add(normalized);
+    }
+  }
+  if (ownerId) {
+    profiles.add(ownerId);
+  }
+  for (const { identity } of entry.participants ?? []) {
+    if (identity.type === "profile") {
+      profiles.add(identity.id);
+    }
+  }
+  return profiles;
+}
 
 export function isSelectionRowInScope(
   cfg: OpenClawConfig,
@@ -135,6 +162,8 @@ export function createSessionRowSelection(
         archived: boolean;
         revision: object;
         invitedRevision?: object;
+        activityFacetRevision: object;
+        invitedActivityFacetRevision?: object;
         entries: Map<string, SessionEntryPair>;
       }>
     | undefined;
@@ -188,6 +217,50 @@ export function createSessionRowSelection(
   };
   const configuredAgentIds = scope.ownerAgentIds;
   let involvementRevision: object | undefined;
+  let activityFacetRevision = {};
+  let peopleIndex: Map<string, Set<string>> | undefined;
+  const updatePeopleIndex = (key: string, before?: SessionEntry, after?: SessionEntry) => {
+    if (!peopleIndex) {
+      return;
+    }
+    const previous = before && rawSessionPeople(before);
+    const next = after && rawSessionPeople(after);
+    for (const profile of previous ?? EMPTY_KEYS) {
+      if (!next?.has(profile)) {
+        const keys = peopleIndex.get(profile)!;
+        keys.delete(key);
+        if (!keys.size) {
+          peopleIndex.delete(profile);
+        }
+      }
+    }
+    for (const profile of next ?? EMPTY_KEYS) {
+      if (!previous?.has(profile)) {
+        const keys = peopleIndex.get(profile) ?? new Set<string>();
+        keys.add(key);
+        peopleIndex.set(profile, keys);
+      }
+    }
+  };
+  function* peopleEntries(matches: (profileId: string) => boolean): Iterable<SessionEntryPair> {
+    if (!peopleIndex) {
+      peopleIndex = new Map();
+      for (const [key, target] of winners) {
+        updatePeopleIndex(key, undefined, target.row.entry);
+      }
+    }
+    const seen = new Set<string>();
+    for (const [profile, keys] of peopleIndex) {
+      if (matches(profile)) {
+        for (const key of keys) {
+          if (!seen.has(key)) {
+            seen.add(key);
+            yield winners.get(key)!.pair;
+          }
+        }
+      }
+    }
+  }
   const removeInvolvement = (key: string) => {
     const previous = rowInvolvements.get(key);
     if (!previous) {
@@ -315,17 +388,30 @@ export function createSessionRowSelection(
     }
     updateCreator(oldWinner, true);
     updateCreator(winner);
+    updatePeopleIndex(key, oldWinner?.row.entry, winner?.row.entry);
     const partition = winner && partitionFor(key, winner);
     const previousPartition = oldWinner && partitionFor(key, oldWinner);
+    const activityFacetChanged =
+      previousPartition !== partition ||
+      (partition !== undefined && !sameActivityFacetFacts(oldWinner!.row, winner!.row));
+    if (activityFacetChanged) {
+      activityFacetRevision = {};
+    }
     if (previousPartition && previousPartition !== partition) {
       previousPartition.entries.delete(key);
       previousPartition.revision = {};
       previousPartition.invitedRevision = undefined;
+      previousPartition.activityFacetRevision = {};
+      previousPartition.invitedActivityFacetRevision = undefined;
       recordSessionRowPartitionRevision(changeScope);
     }
     if (partition) {
       partition.revision = {};
       partition.invitedRevision = undefined;
+      if (activityFacetChanged) {
+        partition.activityFacetRevision = {};
+        partition.invitedActivityFacetRevision = undefined;
+      }
       recordSessionRowPartitionRevision(changeScope);
       partition.entries.set(key, winner!.pair);
     }
@@ -370,12 +456,14 @@ export function createSessionRowSelection(
       if (key === undefined) {
         partitions?.forEach((part) => {
           part.invitedRevision = {};
+          part.invitedActivityFacetRevision = {};
         });
       } else {
         const target = winners.get(key);
         const part = target && partitionFor(key, target);
         if (part) {
           part.invitedRevision = {};
+          part.invitedActivityFacetRevision = {};
         }
       }
     },
@@ -419,6 +507,7 @@ export function createSessionRowSelection(
         partitions = Array.from({ length: 128 }, (_, index) => ({
           archived: index >= 64,
           revision: {},
+          activityFacetRevision: {},
           entries: new Map<string, SessionEntryPair>(),
         }));
         for (const [key, target] of winners) {
@@ -468,6 +557,19 @@ export function createSessionRowSelection(
           return entries;
         },
         get: (key: string) => winners.get(key)?.row,
+        profileIndex: candidates
+          ? undefined
+          : {
+              activityFacetRevision,
+              references(reference: string) {
+                const prefix = sessionProfileReferencePrefix(reference);
+                return peopleEntries((id) => id === reference || prefix?.test(id) === true);
+              },
+              entries(profileId: string) {
+                const identities = getContext().userProfileIdentityById;
+                return peopleEntries((id) => resolveSessionProfileId(id, identities) === profileId);
+              },
+            },
         involvementKeys(this: void, profileId: string, personal: boolean): ReadonlySet<string> {
           prepareInvolvements();
           return (

@@ -16,6 +16,7 @@ const DAY = 86_400_000;
 const isoDay = (ms: number) => new Date(ms).toISOString().slice(0, 10);
 
 export type UsageTruth = {
+  profiles?: string[];
   startDate: string;
   endDate: string;
   families: number;
@@ -34,6 +35,7 @@ export async function seedUsageTeam(
   count: number,
   endDate: string,
   project: boolean,
+  activity = false,
 ) {
   const end = Date.parse(endDate);
   assert.match(endDate, /^\d{4}-\d{2}-\d{2}$/u);
@@ -92,6 +94,19 @@ export async function seedUsageTeam(
     cents: number;
   }> = [];
   try {
+    if (activity) {
+      const { ensureProfileForEmail } = await import("../../src/state/user-profiles.js");
+      const { prepareUserProfileCatalog } = await import("../../src/state/user-profile-list.js");
+      const catalog = await prepareUserProfileCatalog();
+      try {
+        truth.profiles = Array.from(
+          { length: 28 },
+          (_, i) => ensureProfileForEmail(`tester${i}@example.test`).id,
+        );
+      } finally {
+        catalog.release();
+      }
+    }
     for (const [agentIndex, agentId] of agents.entries()) {
       const options = { agentId, env };
       for (let first = agentIndex; first < count; first += 40 * agents.length) {
@@ -99,7 +114,7 @@ export async function seedUsageTeam(
           for (let i = first; i < Math.min(count, first + 40 * agents.length); i += agents.length) {
             const sessionKey = `agent:${agentId}:dashboard:usage-proof-${i}`;
             const label = `${USAGE_AGENTS[agentId as keyof typeof USAGE_AGENTS]} ${["investigation", "implementation", "review", "planning"][Math.floor(i / 4) % 4]} #${i}`;
-            const retained = i % 7 === 0;
+            const retained = !activity && i % 7 === 0;
             const archived = i % 5 === 0;
             truth.archived += Number(archived);
             for (let generation = Number(retained); generation >= 0; generation--) {
@@ -122,7 +137,17 @@ export async function seedUsageTeam(
                       usageFamilySessionIds: ["usage-proof-" + i + "-1", sessionId],
                     }
                   : {}),
-                ...(i % 4 !== 1 ? { createdActor: { type: "agent", id: agentId } } : {}),
+                ...(truth.profiles
+                  ? {
+                      createdActor: {
+                        type: "human",
+                        source: "profile",
+                        id: truth.profiles[i % truth.profiles.length]!,
+                      },
+                    }
+                  : i % 4 !== 1
+                    ? { createdActor: { type: "agent", id: agentId } }
+                    : {}),
               });
               const events: TranscriptEvent[] = [
                 {

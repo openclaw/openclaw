@@ -26,7 +26,7 @@ type PeopleView = {
   result?: Pick<SessionsListResult, "peopleIncomplete">;
 };
 
-export function isUnresolvedPerson(person: PresenceViewer): boolean {
+export function isUnresolvedPerson(person: Pick<PresenceViewer, "id" | "name">): boolean {
   return !presenceUserLabel(person).isSharedOwner && !person.name?.trim();
 }
 

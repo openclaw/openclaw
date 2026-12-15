@@ -256,12 +256,17 @@ export function isTelegramRateLimitError(err: unknown): boolean {
 
 const MESSAGE_NOT_MODIFIED_RE =
   /400:\s*Bad Request:\s*message is not modified|MESSAGE_NOT_MODIFIED/i;
+const TOPIC_NOT_MODIFIED_RE = /\bTOPIC_NOT_MODIFIED\b/i;
 const MESSAGE_HAS_NO_TEXT_RE = /400:\s*Bad Request:\s*there is no text in the message to edit/i;
 const EDIT_TARGET_MISSING_RE =
   /400:\s*Bad Request:\s*message to edit not found|400:\s*Bad Request:\s*message can't be edited|MESSAGE_ID_INVALID/i;
 
 export function isTelegramMessageNotModifiedError(err: unknown): boolean {
   return MESSAGE_NOT_MODIFIED_RE.test(formatErrorMessage(err));
+}
+
+export function isTelegramTopicNotModifiedError(err: unknown): boolean {
+  return TOPIC_NOT_MODIFIED_RE.test(formatErrorMessage(err));
 }
 
 export function isTelegramMessageHasNoTextError(err: unknown): boolean {

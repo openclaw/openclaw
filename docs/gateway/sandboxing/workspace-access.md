@@ -227,11 +227,21 @@ pnpm can select `.openclaw/.pnpm-store/` when installing beneath a protected
 `.openclaw` mount and its home store cannot hard-link into that project.
 Managed binary installers use `.openclaw/tools/` for re-downloadable tools such as Crabbox.
 
-Changed user files remain limited to 64 MiB each. If one exceeds the limit, reduce
-it or move it outside synchronization before retrying; repeated messages cannot
-resolve the size violation. For a newly created local sandbox file,
-[`openclaw sandbox recover`](/cli/sandbox#openclaw-sandbox-recover) preserves the
-file outside synchronization so the next turn can settle the remaining edits.
+In local managed sandboxes, a changed regular file larger than 64 MiB stays in its
+original folder and is left out of the copied result. Other eligible changes are
+saved, the session continues, and a notice lists every skipped path. Open Files,
+browse to each path, and choose Download to save the current sandbox bytes,
+including edits to existing files. Earlier saved copies stay unchanged. Reducing
+a file to 64 MiB or less makes it eligible again. Concurrent edits still require
+conflict resolution.
+The 768 MiB aggregate result limit and inventory limits still apply. Remote-worker
+results, host-to-sandbox imports, and GitHub publication retain their existing
+per-file rejection behavior.
+
+Archive and expiry checks refuse to remove a workspace with uncopied changes. For a newly
+created local sandbox file, a Gateway administrator can use
+[`openclaw sandbox recover`](/cli/sandbox#openclaw-sandbox-recover) to preserve it
+outside synchronization. No file is moved automatically.
 
 Local managed guest workspaces also exclude disposable `.artifacts/build-all-cache/`
 build snapshots and `.artifacts/build-cache-inputs/` temporary receipts. Original

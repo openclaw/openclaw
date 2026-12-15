@@ -78,7 +78,7 @@ export async function runCronSessionTurn(
   }
   const notices =
     params.sessionPreparation?.notices ??
-    (await prepareAutomationSystemEvents(queueKey, job.id, job.state.runningAtMs));
+    (await prepareAutomationSystemEvents(queueKey, job, job.state.runningAtMs));
   let noticesStarted = false;
   let operator: Awaited<
     ReturnType<typeof import("../gateway/cron-operator-source.js").restoreCronOperatorSource>
@@ -307,8 +307,12 @@ export async function runCronSessionTurn(
             ? "busy"
             : true;
         },
-        onStarted: () => {
-          notices.start();
+        onStarted: (source) => {
+          if (source === "cli") {
+            notices.settleStarted();
+          } else {
+            notices.start();
+          }
           noticesStarted = true;
         },
         sourceDelivery: delivery?.sourceDelivery,

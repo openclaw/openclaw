@@ -55,7 +55,6 @@ export class AsyncWorkScope {
     return this.phase !== "open";
   }
 
-  /** Drained by its owner finishing, not closed with a cancellation reason. */
   get isRetired(): boolean {
     return this.isClosing && !this.closedWithReason;
   }
@@ -291,10 +290,6 @@ export function runOutsideAsyncWorkScope<T>(run: () => T): T {
   });
 }
 
-/**
- * Work admitted under a scope that has since retired (its owner finished and drained it)
- * must not inherit that scope's unlabeled abort. Explicit closes keep their reason.
- */
 export function runOutsideRetiredAsyncWorkScope<T>(run: () => T): T {
   return currentWorkScope.getStore()?.isRetired ? runOutsideAsyncWorkScope(run) : run();
 }

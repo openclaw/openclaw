@@ -14,6 +14,9 @@ const NO_PENDING_CHILD_COMPLETION_MESSAGE =
 const WAIT_FOR_NOT_APPLIED_NOTE =
   'waitFor: "message" was not applied: this turn yielded for its own pending child completions or background commands, which resume this session. Omit waitFor when yielding for them.';
 
+const ACKNOWLEDGMENT_REQUIRED_NOTE =
+  "A user message arrived during this turn and has no visible reply yet. This call did not end your turn. Send the user a short reply with the message tool, or call sessions_yield again with a brief acknowledgment.";
+
 const EXEC_EXITED_MESSAGE =
   "Your background command already exited, so nothing is left to wait for and this call did not end your turn. Its result is in results; use it and continue.";
 
@@ -124,6 +127,7 @@ export function createSessionsYieldTool(opts?: {
   claimYield?: (
     intent?: SessionsYieldIntent,
   ) => SessionsYieldClaimResult | Promise<SessionsYieldClaimResult>;
+  claimAcknowledgmentGate?: () => "required" | "already_requested" | undefined;
   onYield?: SessionsYieldCallback;
 }): AnyAgentTool {
   const tool: AnyAgentTool = {
@@ -158,21 +162,6 @@ export function createSessionsYieldTool(opts?: {
       const claim = await opts.claimYield?.(
         waitFor ? { waitFor, ...(acknowledgment ? { acknowledgment } : {}) } : undefined,
       );
-      if (typeof claim === "object" && "pendingChildren" in claim) {
-        if (acknowledgment && hasResumingPendingChild(claim.pendingChildren)) {
-          await opts.onYield(message, acknowledgment, undefined);
-          return jsonResult({
-            status: "yielded",
-            acknowledgment,
-            pendingChildren: claim.pendingChildren,
-          });
-        }
-        return jsonResult({
-          status: "already_pending",
-          message: formatPendingChildrenMessage(claim.pendingChildren),
-          pendingChildren: claim.pendingChildren,
-        });
-      }
       if (typeof claim === "object" && "exitedExecs" in claim) {
         return attachInternalToolResultAcknowledgement(
           jsonResult({
@@ -197,6 +186,37 @@ export function createSessionsYieldTool(opts?: {
             waitFor === "message"
               ? `No active native task registered this message wait. ${NO_PENDING_CHILD_COMPLETION_MESSAGE}`
               : NO_PENDING_CHILD_COMPLETION_MESSAGE,
+        });
+      }
+      const pendingChildren =
+        typeof claim === "object" && "pendingChildren" in claim ? claim.pendingChildren : undefined;
+      const resumingPendingChild = pendingChildren && hasResumingPendingChild(pendingChildren);
+      const acknowledgmentGate =
+        !acknowledgment && (!pendingChildren || resumingPendingChild)
+          ? opts.claimAcknowledgmentGate?.()
+          : undefined;
+      if (acknowledgmentGate === "required") {
+        return jsonResult({
+          status: "acknowledgment_required",
+          note: ACKNOWLEDGMENT_REQUIRED_NOTE,
+        });
+      }
+      if (pendingChildren) {
+        if (
+          (acknowledgment || acknowledgmentGate === "already_requested") &&
+          resumingPendingChild
+        ) {
+          await opts.onYield(message, acknowledgment, undefined);
+          return jsonResult({
+            status: "yielded",
+            ...(acknowledgment ? { acknowledgment } : {}),
+            pendingChildren,
+          });
+        }
+        return jsonResult({
+          status: "already_pending",
+          message: formatPendingChildrenMessage(pendingChildren),
+          pendingChildren,
         });
       }
       const messageWaitRegistered =

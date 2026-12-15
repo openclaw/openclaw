@@ -18,6 +18,10 @@ extension OpenClawChatViewModel {
         !self.usesWebConversation && self.historyOlderCursor != nil
     }
 
+    func isProvisionalHistoryRow(_ id: UUID) -> Bool {
+        self.provisionalOlderHistoryIDs.contains(id) && self.olderHistoryMessageIDs.contains(id)
+    }
+
     /// Loads rows before the oldest loaded row. Callers for the same boundary share one read.
     /// Returns true when rows were prepended.
     @discardableResult
@@ -59,20 +63,11 @@ extension OpenClawChatViewModel {
         let pageCache = self.transcriptCache as? OpenClawChatSQLiteTranscriptCache
         let agentID = Self.transcriptCacheAgentID(sessionKey: session.key, agentID: session.deliveryAgentID)
         do {
-            async let request = self.transport.requestHistory(sessionKey: session.key, cursor: cursor)
-            if self.provisionalOlderHistoryIDs.isEmpty,
-               let cached = await pageCache?.loadHistoryPage(sessionKey: session.key, agentID: agentID, cursor: cursor),
-               !cached.isEmpty,
-               try await self.waitToPublishOlderHistory(cursor: cursor, session: session)
-            {
-                let unique = self.unloadedOlderHistory(cached)
-                self.provisionalOlderHistoryIDs = Set(unique.map(\.id))
-                _ = self.prependOlderHistory(unique, reconcilingLocalSends: false)
-            }
-            let payload = try await request
+            let payload = try await self.requestOlderHistoryPage(
+                cursor: cursor, session: session, cache: pageCache, agentID: agentID)
             guard !Task.isCancelled, self.ownsOlderHistoryBoundary(cursor, session: session) else { return .stopped }
             let next = payload.hasMore == false ? nil : payload.olderCursor
-            if !self.provisionalOlderHistoryIDs.isEmpty, payload.windowReset == true || next == cursor {
+            if payload.windowReset == true || next == cursor {
                 guard try await self.waitToPublishOlderHistory(cursor: cursor, session: session)
                 else { return .stopped }
             }
@@ -103,7 +98,9 @@ extension OpenClawChatViewModel {
             let older = await Self.decodeMessages(payload.messages ?? [], activity: payload.activity)
             guard !Task.isCancelled, self.ownsOlderHistoryBoundary(cursor, session: session) else { return .stopped }
             var unique = self.provisionalOlderHistoryIDs.isEmpty ? self.unloadedOlderHistory(older) : []
-            if !self.provisionalOlderHistoryIDs.isEmpty || !unique.isEmpty, self.olderHistoryCanPublish?() == false {
+            if next == nil || !self.provisionalOlderHistoryIDs.isEmpty || !unique.isEmpty,
+               self.olderHistoryCanPublish?() == false
+            {
                 guard try await self.waitToPublishOlderHistory(cursor: cursor, session: session)
                 else { return .stopped }
                 if self.provisionalOlderHistoryIDs.isEmpty { unique = self.unloadedOlderHistory(older) }
@@ -135,6 +132,31 @@ extension OpenClawChatViewModel {
             chatUILogger.error("older history failed \(error.localizedDescription, privacy: .public)")
             self.olderHistoryLoadFailed = true
             return self.provisionalOlderHistoryIDs.isEmpty ? .stopped : .prepended
+        }
+    }
+
+    private func requestOlderHistoryPage(
+        cursor: String,
+        session: SessionSnapshot,
+        cache: OpenClawChatSQLiteTranscriptCache?,
+        agentID: String?) async throws -> OpenClawChatHistoryPayload
+    {
+        let showCachedPage = { @MainActor @Sendable in
+            guard !Task.isCancelled, self.provisionalOlderHistoryIDs.isEmpty,
+                  let cached = await cache?.loadHistoryPage(sessionKey: session.key, agentID: agentID, cursor: cursor),
+                  !cached.isEmpty,
+                  try await self.waitToPublishOlderHistory(cursor: cursor, session: session) else { return }
+            let unique = self.unloadedOlderHistory(cached)
+            self.provisionalOlderHistoryIDs = Set(unique.map(\.id))
+            _ = self.prependOlderHistory(unique, reconcilingLocalSends: false)
+        }
+
+        async let preview: Void = showCachedPage()
+        do {
+            return try await self.transport.requestHistory(sessionKey: session.key, cursor: cursor)
+        } catch {
+            if !Task.isCancelled { try await preview }
+            throw error
         }
     }
 
@@ -175,6 +197,8 @@ extension OpenClawChatViewModel {
             if !finishing { self.olderHistoryWillPrepend?() }
             if !ids.isSubset(of: canonicalIDs) { self.readerHistoryDeletionRevision &+= 1 }
             self.replaceMessages(updated)
+        } else {
+            self.seedInputHistory(from: updated)
         }
         return finishing || !canonical.isEmpty
     }

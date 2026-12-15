@@ -92,9 +92,6 @@ describe("suggest-recommended-models ranking", () => {
     vi.stubEnv("OPENROUTER_API_KEY", "test-key");
     stubSources();
 
-    // The middle generation has usage but no Arena score. The newest must
-    // inherit the older Arena-ranked generation before both older rows leave.
-    // kimi-k3 still outranks the equal-scored glm-6 on usage alone.
     const { order, report } = await suggestedReport();
     expect(order).toEqual(["gpt-5.6", "kimi-k3", "glm-6"]);
     expect(report).toContain("gpt-5.4: superseded by gpt-5.6");

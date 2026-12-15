@@ -44,11 +44,11 @@ export function markInterruptedStartupRun(params: {
     job.enabled && isRecurringTimeSchedule(job.schedule) && job.state.runningScheduleChangeId
       ? asDateTimestampMs(job.state.nextRunAtMs)
       : undefined;
-  const replacementAtMs =
+  const preservedAtMs =
     editedSlotAtMs ??
     (job.enabled ? params.preservedOccurrenceAtMs : undefined) ??
-    resolveOneShotReplacementAtMs(job, runningAtMs) ??
-    params.restartRetryAtMs;
+    resolveOneShotReplacementAtMs(job, runningAtMs);
+  const replacementAtMs = preservedAtMs ?? params.restartRetryAtMs;
   params.state.deps.log.warn(
     { jobId: job.id, runningAtMs },
     "cron: marking interrupted running job failed on startup",
@@ -75,8 +75,14 @@ export function markInterruptedStartupRun(params: {
   job.state.lastFailureNotificationDeliveryStatus = "not-requested";
   job.state.lastFailureNotificationDeliveryError = undefined;
   job.state.nextRunAtMs = replacementAtMs;
-  job.state.startupCatchupAtMs =
-    params.restartRetryAtMs === replacementAtMs ? replacementAtMs : undefined;
+  if (preservedAtMs === undefined) {
+    job.state.startupCatchupAtMs = params.restartRetryAtMs;
+    if (params.restartRetryAtMs !== undefined) {
+      job.state.restartRetryConsumed = true;
+    } else {
+      delete job.state.restartRetryConsumed;
+    }
+  }
   job.updatedAtMs = nowMs;
 
   if (job.schedule.kind === "at" && replacementAtMs === undefined) {

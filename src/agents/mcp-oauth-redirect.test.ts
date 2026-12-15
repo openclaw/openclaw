@@ -14,7 +14,9 @@ const homeOptions = {
   env: { OPENCLAW_CONFIG_PATH: undefined, OPENCLAW_STATE_DIR: undefined },
 };
 
-const TestDispatcher = vi.fn();
+class TestDispatcher {
+  dispatch = vi.fn();
+}
 
 vi.mock("node:dns/promises", async (importOriginal) => {
   const actual = await importOriginal<

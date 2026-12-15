@@ -54,15 +54,24 @@ export function decodeSessionNodeUsageFacts(
 }
 
 export function sessionNodeUsageFactsQuery(sessionIds: "history" | readonly string[]) {
-  const where =
+  const [sessionId, rows, where] =
     sessionIds === "history"
-      ? sql`json_type(facts, ${`$[${SESSION_NODE_USAGE_FACT_FIELDS.indexOf("usageFamilySessionIds")}]`}) = 'array'`
-      : sql`facts ->> ${`$[${SESSION_NODE_USAGE_FACT_FIELDS.indexOf("sessionId")}]`} IN ${sqliteStringSet(sessionIds)}`;
+      ? [
+          sql`NULL`,
+          sql`session_nodes`,
+          sql`json_type(facts, ${`$[${SESSION_NODE_USAGE_FACT_FIELDS.indexOf("usageFamilySessionIds")}]`}) = 'array'`,
+        ]
+      : [
+          sql`current_session_id`,
+          sql`session_nodes WHERE current_session_id IN ${sqliteStringSet(sessionIds)}`,
+          sql`facts IS NOT NULL`,
+        ];
   return /* kysely-allow-raw: the indexed facts expression is a schema constant. */ sql<{
     session_key: string;
+    session_id: string | null;
     facts: string;
-  }>`SELECT session_key, facts
-    FROM (SELECT session_key, ${SESSION_NODE_USAGE_FACTS} AS facts FROM session_nodes)
+  }>`SELECT session_key, session_id, facts
+    FROM (SELECT session_key, ${sessionId} AS session_id, ${SESSION_NODE_USAGE_FACTS} AS facts FROM ${rows})
     WHERE ${where}`;
 }
 
@@ -168,11 +177,20 @@ CREATE TABLE IF NOT EXISTS session_usage_tools (
 CREATE INDEX IF NOT EXISTS session_nodes_usage_creator ON session_nodes (
   session_key, (${SESSION_NODE_USAGE_FACTS_SQL})
 );
+
+-- The overview finds a range's session windows by transcript time from this index alone.
+CREATE INDEX IF NOT EXISTS idx_agent_session_windows_transcript_updated_at ON session_windows (
+  transcript_updated_at, session_id, session_key
+);
 `;
 
 const ensureNativeSessionUsageSchema = createSqliteSchemaEnsurer(() => SESSION_USAGE_TABLES_SQL, {
   tables: SESSION_USAGE_TABLES,
-  indexes: ["session_usage_quarters_by_time", "session_nodes_usage_creator"],
+  indexes: [
+    "session_usage_quarters_by_time",
+    "session_nodes_usage_creator",
+    "idx_agent_session_windows_transcript_updated_at",
+  ],
 });
 
 const warmedStores = new WeakSet<object>();
@@ -182,16 +200,22 @@ export function readSessionUsageIndexInputs(db: EngineConnection): void {
     return;
   }
   warmedStores.add(db);
-  if (
-    readSqliteSchemaObjects(db).some(
-      (row) => row.type === "index" && row.name === "session_nodes_usage_creator",
-    )
-  ) {
-    return;
-  }
+  const indexes = new Set(
+    readSqliteSchemaObjects(db).flatMap((row) => (row.type === "index" ? [row.name] : [])),
+  );
   const kysely = getNodeSqliteKysely<DB>(db);
-  const facts = sql`(SELECT count(${SESSION_NODE_USAGE_FACTS}) FROM session_nodes)`;
-  executeSqliteQuerySync(db, kysely.selectFrom(facts.as("q")).selectAll());
+  if (!indexes.has("session_nodes_usage_creator")) {
+    const facts = sql`(SELECT count(${SESSION_NODE_USAGE_FACTS}) FROM session_nodes)`;
+    executeSqliteQuerySync(db, kysely.selectFrom(facts.as("q")).selectAll());
+  }
+  if (!indexes.has("idx_agent_session_windows_transcript_updated_at")) {
+    executeSqliteQuerySync(
+      db,
+      kysely
+        .selectFrom("session_windows")
+        .select((eb) => eb.fn.count("transcript_updated_at").as("n")),
+    );
+  }
 }
 
 const SESSION_USAGE_SOURCE_FACT_COLUMNS = [

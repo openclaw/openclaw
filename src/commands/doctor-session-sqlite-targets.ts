@@ -71,7 +71,7 @@ export async function prepareDoctorSessionSqliteTargets(
       integrityCheck: params.mode === "import" ? params.integrityCheck : "full",
     });
   };
-  if (params.mode === "import") {
+  if (params.mode === "import" && params.invocationPurpose !== "startup") {
     await repairEntryStates(resolved.targets);
   }
   return { ...resolved, repairEntryStates };

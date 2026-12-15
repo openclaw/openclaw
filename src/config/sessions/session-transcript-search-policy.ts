@@ -8,6 +8,7 @@ import type {
 export const SESSION_SEARCH_SNIPPET_TOKENS = 48;
 export const SESSION_SEARCH_MATCH_MARKERS = { start: "\u0001", end: "A" } as const;
 export const SESSION_SEARCH_SNIPPET_MAX_CHARS = 500;
+export const SESSION_SEARCH_COLD_FILTER_BATCH_SIZE = 1_024;
 const SEARCH_LIMIT_MAX = 25;
 const SEARCH_QUERY_MAX_CHARS = 4096;
 

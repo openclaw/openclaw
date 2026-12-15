@@ -1,20 +1,13 @@
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import type { RouteLocation } from "@openclaw/uirouter";
 import { sessionActivityTimestamp } from "../../../../src/shared/session-activity-timestamp.js";
-import type {
-  AgentIdentityResult,
-  AgentsListResult,
-  GatewaySessionRow,
-  SessionsListResult,
-} from "../../api/types.ts";
+import type { GatewaySessionRow, SessionsListResult } from "../../api/types.ts";
 import {
   ACTIVITY_PERSON_PARAM,
   activityPersonFromPath,
   activityPersonLocation,
   pathForRoute,
 } from "../../app-route-paths.ts";
-import { resolveAgentAvatarUrl } from "../../lib/avatar.ts";
-import type { PresenceViewer } from "../../lib/presence-users.ts";
 import { reconcileSessionChanged } from "../../lib/sessions/reconcile.ts";
 import { normalizeAgentId, parseAgentSessionKey } from "../../lib/sessions/session-key.ts";
 import { canApplySessionListSnapshot } from "../../lib/sessions/session-list-query.ts";
@@ -224,24 +217,10 @@ export function reconcileSessionActivity(
   return { result: nextResult, requiresRefresh };
 }
 
-export function sessionActivityOwner(
-  row: GatewaySessionRow,
-  agentsList: AgentsListResult | null | undefined,
-  agentIdentity?: AgentIdentityResult | null,
-): PresenceViewer {
-  const actor = row.owner?.actor ?? row.createdActor;
-  const agentId = normalizeOptionalString(row.agentId);
-  return {
-    id: normalizeOptionalString(actor?.id) ?? agentId ?? "system",
-    name: actor ? normalizeOptionalString(actor.label) : agentId,
-    avatarUrl: actor
-      ? normalizeOptionalString(actor.avatarUrl)
-      : (resolveAgentAvatarUrl(
-          agentsList?.agents.find((agent) => agent.id === agentId) ?? {},
-          agentIdentity,
-        ) ?? undefined),
-    watchedSessions: [],
-  };
+export function sessionActivityCreator(row: GatewaySessionRow) {
+  const actor = row.createdActor ?? row.owner?.actor;
+  const id = normalizeOptionalString(actor?.id);
+  return actor?.type === "human" && id ? { ...actor, id } : null;
 }
 
 export function projectSessionActivity(result: SessionsListResult | undefined) {
