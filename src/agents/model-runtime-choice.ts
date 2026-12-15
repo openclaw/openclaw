@@ -1,3 +1,4 @@
+import { resolveCollapsedSessionAuthPinSource } from "../config/sessions/auth-profile-override-provenance.js";
 import type { SessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { formatErrorMessage } from "../infra/errors.js";
@@ -11,6 +12,7 @@ import { isUserModelAuthProfileId } from "../state/user-model-account-id.js";
 import type { AuthProfileStore } from "./auth-profiles/types.js";
 import { resolveNativeOwnedRuntimeModel, DEFAULT_PROVIDER } from "./defaults.js";
 import { FailoverError } from "./failover/error.js";
+import { resolveAgentHarnessAutoSelectionHint } from "./harness/auto-selection.js";
 import { resolveAgentHarnessPolicy } from "./harness/policy.js";
 import type { AgentHarnessImplementation } from "./harness/types.js";
 import type { ModelAuthAvailabilityEvaluation } from "./model-auth-availability.js";
@@ -345,7 +347,11 @@ export async function preparePublishedModelRuntimeChoice(params: {
   prepareNativeCatalog?: <T>(operation: () => Promise<T>) => Promise<T>;
   sessionEntry?: Pick<
     SessionEntry,
-    "authProfileOverride" | "authProfileOverrideSource" | "providerOverride" | "modelProvider"
+    | "authProfileOverride"
+    | "authProfileOverrideSource"
+    | "authProfileOverrideCompactionCount"
+    | "providerOverride"
+    | "modelProvider"
   >;
 }): Promise<
   | { kind: "unavailable"; message: string }
@@ -402,6 +408,7 @@ export async function preparePublishedModelRuntimeChoice(params: {
         createModelCatalogSnapshotView(
           published.config,
           published.modelCatalog,
+          published.pluginRegistry ?? undefined,
         ).implicitNativeRuntime(configuredEntry) ?? selectedRuntimeId;
     }
     const nativeRuntime = published.pluginRegistry?.agentHarnesses.some(
@@ -438,8 +445,8 @@ export async function preparePublishedModelRuntimeChoice(params: {
     isCurrent: candidate.isCurrent,
     preferredProfileId: params.sessionEntry?.authProfileOverride,
     pinnedProfileId:
-      params.sessionEntry?.authProfileOverrideSource === "user"
-        ? params.sessionEntry.authProfileOverride
+      resolveCollapsedSessionAuthPinSource(params.sessionEntry) === "user"
+        ? params.sessionEntry?.authProfileOverride
         : undefined,
     profileProvider: params.sessionEntry?.providerOverride ?? params.sessionEntry?.modelProvider,
   });
@@ -560,7 +567,19 @@ export async function preparePublishedModelRuntimeChoice(params: {
     (params.useConfiguredRuntime ? configuredRuntime(entry, entryVariants) : undefined) ??
     (params.preferredRuntimeId && choices?.includes(params.preferredRuntimeId)
       ? params.preferredRuntimeId
-      : choices?.[0]);
+      : choices?.find((candidate) => {
+          if (candidate === configuredRuntime(entry, entryVariants)) {
+            return true;
+          }
+          const harness = decisions.pluginRegistry?.agentHarnesses.find(
+            (registration) => registration.harness.id === candidate,
+          )?.harness;
+          return (
+            !harness ||
+            resolveAgentHarnessAutoSelectionHint({ harness, provider: entry.provider }) ===
+              undefined
+          );
+        }));
   if (!runtimeId || !choices?.includes(runtimeId)) {
     const requestedRuntimeId = params.runtimeId ?? params.preferredRuntimeId;
     const evaluation = decisions.evaluateNative(

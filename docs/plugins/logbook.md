@@ -201,8 +201,10 @@ explicit Logbook `visionModel` still applies.
   timeline ("when did I review the gateway PR?").
 - **Analyze now**: closes the current capture window immediately instead of
   waiting for the analysis interval. It works on queued activity regardless of
-  which date you are viewing. If the request fails, the reason stays visible
-  until a retry starts successfully or you leave and reopen Logbook.
+  which date you are viewing. If Logbook can’t confirm that analysis started,
+  it shows a temporary notification. If Logbook confirms that analysis didn’t
+  start, the reason stays on the page until a retry starts successfully or
+  you leave and reopen Logbook.
 
 ## Gateway methods
 
