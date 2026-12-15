@@ -415,7 +415,7 @@ async function runSequence(
   }
 }
 
-function sessionFixture(): Pick<EngineScenario, "fixtureOverrides"> {
+function sessionFixture(mixed = false): Pick<EngineScenario, "fixtureOverrides"> {
   return {
     fixtureOverrides: (_sandbox, base) => ({
       sessions: base.sessions.slice(0, 21),
@@ -427,7 +427,7 @@ function sessionFixture(): Pick<EngineScenario, "fixtureOverrides"> {
               { length: session % 5 === 0 && session > 0 ? 2_000 : 400 },
               (_message, index) => ({
                 role: index % 2 ? "assistant" : "user",
-                content: `Rapid session ${session} message ${index}.\n${"Synthetic transcript detail.\n".repeat(4)}`,
+                content: `Rapid session ${session} message ${index}.\n${"Synthetic transcript detail.\n".repeat(mixed ? 1 + (index % 4) : 4)}`,
                 timestamp: 1_800_000_000_000 + index * 1_000,
                 __openclaw: { id: `rapid-${session}-${index}`, seq: index + 1 },
               }),
@@ -448,6 +448,142 @@ async function prepareSessions(page: Page) {
     await more.click();
     await frames(page);
   }
+}
+
+function resizeReturnScenario(): EngineScenario {
+  const rows = `${pane} .chat-virtual-row:not([data-prepared-row])`;
+  const warmed = new WeakMap<Page, Record<string, number>>();
+  return {
+    id: "rapid-sessions-resize-return",
+    route: controlUiSessionPath(sessionKey(0)),
+    expected: "Return to the same draft and last message after eviction and a height-only resize.",
+    explicitOnly: true,
+    ...sessionFixture(true),
+    prepare: async (page) => {
+      await prepareSessions(page);
+      await frames(page);
+      const sizes = await page.evaluate(async (selector) => {
+        await new Promise<void>((resolve) => {
+          if (typeof window.requestIdleCallback === "function") {
+            window.requestIdleCallback(() => resolve());
+          } else {
+            requestAnimationFrame(() => resolve());
+          }
+        });
+        return Object.fromEntries(
+          [...document.querySelectorAll<HTMLElement>(selector)].map(
+            (row) => [row.dataset.virtualRowKey!, row.getBoundingClientRect().height] as const,
+          ),
+        );
+      }, rows);
+      warmed.set(page, sizes);
+      for (const index of [1, 2, 3]) {
+        if (index > 1) {
+          await navigation(page, "sessions");
+        }
+        await clickAtCurrentPosition(page, sessionLink(index));
+        await page
+          .locator(pane)
+          .getByText(`Rapid session ${index} message 399.`, { exact: false })
+          .waitFor();
+      }
+      assert.equal(
+        await page
+          .locator(".chat-pane-cache__pane")
+          .evaluateAll(
+            (panes, key) => panes.some((item) => Reflect.get(item, "sessionKey") === key),
+            sessionKey(0),
+          ),
+        false,
+      );
+      const { width, height } = page.viewportSize()!;
+      await page.setViewportSize({ width, height: height - 160 });
+      await navigation(page, "sessions");
+      await frames(page);
+    },
+    run: async (page) => {
+      const sizes = warmed.get(page);
+      assert(sizes);
+      const corrections = await page.evaluateHandle((initial) => {
+        const changed = new Set<string>();
+        const observer = new MutationObserver((records) => {
+          for (const { target, oldValue } of records) {
+            const key = target instanceof HTMLElement && target.dataset.virtualRowKey;
+            if (
+              key &&
+              key in initial &&
+              oldValue !== null &&
+              Math.abs(Number(oldValue) - initial[key]!) >= 1
+            ) {
+              changed.add(key);
+            }
+          }
+        });
+        observer.observe(document.body, {
+          subtree: true,
+          attributeFilter: ["data-row-size"],
+          attributeOldValue: true,
+        });
+        return () => {
+          observer.disconnect();
+          return [...changed];
+        };
+      }, sizes);
+      try {
+        const evidence = await runSequence(
+          page,
+          {
+            count: 1,
+            intervalMs: 0,
+            inputSelector: ".sidebar-recent-session__link",
+            event: "pointerdown",
+            outcome: {
+              selector: pane,
+              sessionKey: sessionKey(0),
+              marker: "Rapid session 0 message 399.",
+              value: "Synthetic origin draft — keep with session zero",
+            },
+          },
+          () => clickAtCurrentPosition(page, sessionLink(0)),
+        );
+        const revised = await corrections.evaluate((finish) => finish());
+        const geometry = await page.locator(`${pane} .chat-thread`).evaluate(
+          (thread, { selector, sizes: initial, revised: changed }) => {
+            const unchanged = [...document.querySelectorAll<HTMLElement>(selector)].filter(
+              (row) => {
+                const previous = initial[row.dataset.virtualRowKey ?? ""];
+                return (
+                  previous !== undefined &&
+                  Math.abs(row.getBoundingClientRect().height - previous) < 1
+                );
+              },
+            );
+            return {
+              paneWidthPx: thread.clientWidth,
+              paneHeightPx: thread.clientHeight,
+              unchangedRows: unchanged.length,
+              revisedRows: unchanged.filter((row) =>
+                changed.includes(row.dataset.virtualRowKey ?? ""),
+              ).length,
+              missingReservations: unchanged.filter(
+                (row) => Number.parseFloat(getComputedStyle(row).minHeight) === 0,
+              ).length,
+              bottomGapPx: thread.scrollHeight - thread.clientHeight - thread.scrollTop,
+            };
+          },
+          { selector: rows, sizes, revised },
+        );
+        assert(
+          geometry.unchangedRows > 0 && Math.abs(geometry.bottomGapPx) < 2,
+          JSON.stringify(geometry),
+        );
+        return { ...evidence, ...geometry };
+      } finally {
+        await corrections.evaluate((finish) => finish());
+        await corrections.dispose();
+      }
+    },
+  };
 }
 
 function sessionScenario(count: 5 | 20, intervalMs: number, direct = false): EngineScenario {
@@ -715,6 +851,7 @@ export function createEngineRapidNavigationScenarios(): EngineScenario[] {
         return evidence;
       },
     },
+    resizeReturnScenario(),
     {
       id: "rapid-sessions-draft-return-5-50ms",
       route: controlUiSessionPath(sessionKey(0)),

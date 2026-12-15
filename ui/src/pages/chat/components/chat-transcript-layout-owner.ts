@@ -2,7 +2,6 @@ import type { Virtualizer } from "@tanstack/virtual-core";
 import { fnv1aUtf16 } from "../../../../../src/shared/fnv1a.js";
 import { CONTROL_UI_BUILD_INFO } from "../../../build-info.ts";
 import { i18n } from "../../../i18n/index.ts";
-import { getExpandedToolCards, getExpandedUserMessages } from "../chat-thread.ts";
 import type { ChatWidgetLayout } from "../session-message-cache.ts";
 import type { ChatThreadProps } from "./chat-thread-interactions.ts";
 import { measureTranscriptRow } from "./chat-transcript-geometry.ts";
@@ -19,6 +18,10 @@ export type ComposerActivityLayout = {
 
 type TranscriptRowGeometry = { key: string; revision?: string };
 const projectedRows = createTranscriptMemo<readonly TranscriptRowGeometry[]>();
+
+function viewportRowKey(key: string) {
+  return `row:v1:vh:${window.innerHeight}:${key}`;
+}
 
 export function unscaledBorderBox(element: HTMLElement, style = getComputedStyle(element)) {
   const borderBox = style.boxSizing === "border-box";
@@ -87,8 +90,6 @@ export class TranscriptLayoutOwner {
       props.inlineCommands,
       props.persistCommentary,
       typeof window === "undefined" ? 1 : window.devicePixelRatio,
-      ...getExpandedToolCards(props.sessionKey),
-      ...getExpandedUserMessages(props.sessionKey),
     ]);
     this.rowPresentation = `${presentation.length}:${fnv1aUtf16(presentation)}`;
   }
@@ -96,13 +97,13 @@ export class TranscriptLayoutOwner {
   private rowLayoutKey(index: number): string | undefined {
     const row = this.rows[index];
     return this.rowWidth > 0 && this.paneWidth > 0 && row?.revision
-      ? `row:v1:${this.rowWidth}:${this.paneWidth}:${window.innerHeight}:${this.rowGutter}:${this.rowPresentation}:${row.revision}:${JSON.stringify(row.key)}`
+      ? `row:v1:${this.rowWidth}:${this.paneWidth}:${this.rowGutter}:${this.rowPresentation}:${row.revision}:${JSON.stringify(row.key)}`
       : undefined;
   }
 
   readonly rowMinimum = (index: number, heights = this.rowLayout?.readRows()): number => {
     const key = heights && this.rowLayoutKey(index);
-    return key ? (heights[key] ?? 0) : 0;
+    return key ? (heights[key] ?? heights[viewportRowKey(key)] ?? 0) : 0;
   };
 
   restoreRows(
@@ -161,10 +162,13 @@ export class TranscriptLayoutOwner {
         if (
           key &&
           !element.matches(
-            ":has(details[open], .chat-tool-card__raw-toggle[aria-expanded='true'], .code-block-wrapper:is(.is-expanded, .is-wrapped, .is-json-raw))",
+            ":has(details[open], [aria-expanded='true'], .code-block-wrapper:is(.is-expanded, .is-wrapped, .is-json-raw))",
           )
         ) {
-          heights[key] = size;
+          const viewportDependent = element.matches(
+            ":has(.chat-tool-msg-body, .chat-tool-card__block-content, .chat-tool-term__out, .chat-diff, .chat-text img, video, iframe)",
+          );
+          heights[viewportDependent ? viewportRowKey(key) : key] = size;
         }
       }
       this.rowLayout.writeRows(heights);

@@ -1,6 +1,11 @@
 // @vitest-environment jsdom
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { MessageGroup } from "../../../lib/chat/chat-types.ts";
+import {
+  getExpandedToolCards,
+  getExpandedUserMessages,
+  toggleExpansionState,
+} from "../chat-thread.ts";
 import {
   footprintLayout,
   mountedVirtualizer,
@@ -11,10 +16,42 @@ import { projectTranscriptIndex, projectTranscriptRows } from "./chat-transcript
 import {
   installTranscriptDomMocks,
   resetTranscriptTestDom,
+  threadProps,
 } from "./chat-transcript.test-support.ts";
 
 beforeEach(installTranscriptDomMocks);
 afterEach(resetTranscriptTestDom);
+
+it("reuses measured text after a vertical resize and unrelated disclosures, even after prepend", () => {
+  const scheduled = scheduledCallbacks(true);
+  const { layout, writeRows } = footprintLayout();
+  const heights: Record<string, number> = {};
+  const sessionKey = "agent:main:row-disclosures";
+  const props = threadProps("footprints", sessionKey, [], {
+    widgetLayout: { ...layout.rowLayout!, readRows: () => heights },
+  });
+  layout.configureRows(props, "gutter", false);
+  const mounted = mountedVirtualizer(layout, 135);
+  try {
+    layout.persistRows(mounted.instance, false);
+    scheduled.takeFrame()();
+    scheduled.takeIdle()();
+    Object.assign(heights, writeRows.mock.calls[0]![0]);
+    expect(layout.rowMinimum(0)).toBe(135);
+    for (const state of [getExpandedToolCards(sessionKey), getExpandedUserMessages(sessionKey)]) {
+      toggleExpansionState(state, "other");
+      layout.configureRows(props, "gutter", false);
+      expect(layout.rowMinimum(0)).toBe(135);
+    }
+    vi.stubGlobal("innerHeight", window.innerHeight - 200);
+    layout.rows = [{ key: "earlier", revision: "revision" }, ...layout.rows];
+    expect(layout.rowMinimum(0)).toBe(0);
+    expect(layout.rowMinimum(1)).toBe(135);
+  } finally {
+    layout.disconnect();
+    mounted.dispose();
+  }
+});
 
 it("invalidates a warmed tool row height while retaining its identity", () => {
   const activity = { kind: "activity-run" as const, key: "tool", groups: [] };

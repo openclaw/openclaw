@@ -1,6 +1,7 @@
 import { expectDefined } from "@openclaw/normalization-core";
 import { action } from "solid-js";
 import { afterEach, expect, it, onTestFinished, vi } from "vitest";
+import { page } from "vitest/browser";
 import type { ApplicationContext } from "../../../app/context.ts";
 import { flush } from "../../../test-helpers/solid-settle.ts";
 import { projectChatFields } from "../chat-field-projection.ts";
@@ -1113,6 +1114,44 @@ it("synchronizes padding changes even when the viewport's outer rect stays the s
   expect(virtualizer.scrollRect).toEqual(rect);
   expect(virtualizer.options.scrollMargin).toBe(24);
   expect(virtualizer.getVirtualItems()[0]?.start).toBe(24);
+});
+
+it("lets viewport-capped tool content shrink without losing adjacent text measurements", async () => {
+  const original = { width: innerWidth, height: innerHeight };
+  onTestFinished(() => page.viewport(original.width, original.height));
+  await page.viewport(1100, 800);
+  let saved: Record<string, number> = {};
+  const admitted: Record<string, number> = {};
+  const { host, session, virtualizer } = await mountPane(false, 135, {
+    read: (key) => admitted[key],
+    readRows: () => admitted,
+    write: () => undefined,
+    writeRows: (rows) => {
+      saved = rows;
+    },
+    invalidateRow: () => {},
+  });
+  const row = requireElement(host, '.chat-virtual-row[data-index="1"]');
+  const tool = document.createElement("div");
+  tool.className = "chat-tool-msg-body";
+  tool.style.height = "1000px";
+  row.style.height = "auto";
+  row.append(tool);
+  await settleLayout();
+  session.layout.persistRows(virtualizer, false);
+  await expect.poll(() => Math.max(...Object.values(saved))).toBeGreaterThan(400);
+  Object.assign(admitted, saved);
+  expect(session.layout.rowMinimum(1)).toBeGreaterThan(400);
+  const before = tool.getBoundingClientRect().height;
+  const reader = requireElement(host, '.chat-virtual-row[data-index="0"]');
+  const top = reader.getBoundingClientRect().top;
+  await page.viewport(1100, 400);
+  await settleLayout();
+  expect(tool.getBoundingClientRect().height).toBeLessThan(before);
+  expect(session.layout.rowMinimum(1)).toBe(0);
+  expect(row.getBoundingClientRect().height).toBeLessThan(400);
+  expect(session.layout.rowMinimum(0)).toBe(135);
+  expect(reader.getBoundingClientRect().top).toBe(top);
 });
 
 it("retains measured viewport geometry while its slot is hidden", async () => {

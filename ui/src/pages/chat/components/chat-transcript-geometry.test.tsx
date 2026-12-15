@@ -141,7 +141,7 @@ it("reserves only the matching width and appearance, including text scale, width
   expect(reserve()).toBe(300);
   const viewportHeight = window.innerHeight;
   vi.stubGlobal("innerHeight", viewportHeight - 200);
-  expect(reserve()).toBe(0);
+  expect(reserve()).toBe(300);
   vi.stubGlobal("innerHeight", viewportHeight);
   expect(reserve()).toBe(300);
   cachedKey = undefined;
@@ -181,7 +181,7 @@ it("does not read viewport geometry without admitted row footprints", () => {
   }
 });
 
-it.each(["chat-bubble-activity", "", "code-block-expand", "code-block-wrap", "raw-output"])(
+it.each(["chat-bubble-activity", "", "code-block-expand", "code-block-wrap", "raw-output", "user"])(
   "batches restorable footprints without persisting local disclosures (%s)",
   (control) => {
     const frames: FrameRequestCallback[] = [];
@@ -220,6 +220,8 @@ it.each(["chat-bubble-activity", "", "code-block-expand", "code-block-wrap", "ra
     if (control === "raw-output") {
       render(<RawOutputToggle text={"Synthetic raw output\n".repeat(40)} />, row);
       flush();
+    } else if (control === "user") {
+      row.innerHTML = '<button aria-expanded="false">Show more</button>';
     }
     const host = { assistantAgentId: "main" };
     const target = { sessionKey: "agent:main:footprints" };
@@ -275,13 +277,17 @@ it.each(["chat-bubble-activity", "", "code-block-expand", "code-block-wrap", "ra
       expect(Object.values(write.mock.calls[0]![1].widgetHeights)).toEqual([100]);
       const disclosure = requireElement(
         row,
-        control === "raw-output"
-          ? ".chat-tool-card__raw-toggle"
-          : code
-            ? ".code-block-wrapper"
-            : "details",
+        control === "user"
+          ? "button"
+          : control === "raw-output"
+            ? ".chat-tool-card__raw-toggle"
+            : code
+              ? ".code-block-wrapper"
+              : "details",
       );
-      if (control === "raw-output") {
+      if (control === "user") {
+        disclosure.setAttribute("aria-expanded", "true");
+      } else if (control === "raw-output") {
         disclosure.click();
         flush();
         expect(disclosure.getAttribute("aria-expanded")).toBe("true");
@@ -296,7 +302,9 @@ it.each(["chat-bubble-activity", "", "code-block-expand", "code-block-wrap", "ra
       frames.shift()!(0);
       takeIdle()();
       expect(write).toHaveBeenCalledTimes(1);
-      if (control === "raw-output") {
+      if (control === "user") {
+        disclosure.setAttribute("aria-expanded", "false");
+      } else if (control === "raw-output") {
         disclosure.click();
         flush();
       } else if (disclosure instanceof HTMLDetailsElement) {

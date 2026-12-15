@@ -113,15 +113,18 @@ describe("transcript layout lifetime", () => {
     const admitAndDispose = () => {
       const cache: ChatMessageCache = new Map();
       const message = { role: "assistant", content: "retired cached transcript" };
+      const widgetHeights = { 'row:v1:768:appearance:revision:"row"': 300 };
       const target = { sessionKey: "agent:main:layout-lifetime" };
-      cacheChatSessionSnapshot(cache, {}, target, {
+      const scope = {};
+      cacheChatSessionSnapshot(cache, scope, target, {
         messages: [message],
+        widgetHeights,
         pagination: { hasMore: false },
         sessionId: "session-1",
       });
       host.layout.configureRows(
         threadProps("layout-disposal", target.sessionKey, [], {
-          widgetLayout: createChatWidgetLayout()(cache, {}, target),
+          widgetLayout: createChatWidgetLayout()(cache, scope, target),
         }),
         "gutter",
         false,
@@ -132,15 +135,16 @@ describe("transcript layout lifetime", () => {
         null,
         false,
       );
+      expect(host.layout.rowLayout?.readRows()).toBe(widgetHeights);
       host.dispose();
-      return new WeakRef(message);
+      return [new WeakRef(message), new WeakRef(widgetHeights)];
     };
     const obsolete = admitAndDispose();
     const control = new WeakRef({ unowned: true });
 
     await collectGarbageForTest();
     expect(hasLiveTarget(control)).toBe(false);
-    expect(hasLiveTarget(obsolete)).toBe(false);
+    expect(obsolete.map(hasLiveTarget)).toEqual([false, false]);
     expect(host.layout.rows).toEqual([]);
     expect(host.layout.rowLayout).toBeUndefined();
   });
