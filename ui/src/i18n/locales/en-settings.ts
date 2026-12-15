@@ -1370,7 +1370,8 @@ const enSettings = {
       outsideOrderHelp: "Learn more about including this key in Account priority",
       verified: "API key saved and verified.",
       checking: "Checking…",
-      checkFailed: "The provider didn’t accept this key. Enter a different one.",
+      checkFailed:
+        "OpenClaw couldn’t verify access with this key. Check the key and its permissions.",
       checkBillingFailed:
         "API key saved, but the account couldn’t be used. {reason} Check the provider’s billing or quota, then use Test access to try again.",
       checkInconclusive:
