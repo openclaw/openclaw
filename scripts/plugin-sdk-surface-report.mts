@@ -327,7 +327,8 @@ export function readPluginSdkSurfaceBudgets(env: NodeJS.ProcessEnv = process.env
       // +1: hasReplyRestartResume lets channels identify a restart-owned reply (#206839).
       // +1: createAudioInputBudgetReader admits live audio without delaying the first packet.
       // +2: resolveVendorModelRow and VendorModelRow on vendor-model-row-runtime.
-      3892,
+      // +1: construct-only ProviderAuthFailure on provider-auth (#204474).
+      3893,
       env,
     ),
     publicFunctionExports: readPluginSdkSurfaceBudgetEnv(
