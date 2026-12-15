@@ -96,6 +96,8 @@ it("lists Gateway-side processes for an OpenClaw session placed on a remote host
     const context = await createHistoryReadContext({
       getRuntimeConfig: () => cfg,
       workerSessionPlacementService: {
+        getMany: (ids: readonly string[]) =>
+          new Map(ids.filter((id) => id === sessionId).map((id) => [id, placement])),
         prepareRuntimeRefresh: async () => ({
           placement,
           assertCurrent: () => {},
