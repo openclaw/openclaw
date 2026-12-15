@@ -15,6 +15,7 @@ import type { getGlobalHookRunner } from "../../../plugins/hook-runner-global.js
 import { ProjectMemoryBudget } from "../../../plugins/project-memory-budget.js";
 import {
   buildInterSessionPromptContext,
+  needsInterSessionPrompt,
   readInterSessionPromptEnvelope,
 } from "../../../sessions/input-provenance.js";
 import { isDispatchedUserTurnFallback } from "../../../sessions/user-turn-transcript-admission.js";
@@ -133,7 +134,7 @@ export async function prepareEmbeddedAttemptPromptAssembly(input: {
         attempt.internalEvents,
         attempt.inputProvenance,
       );
-  const interSession = attempt.inputProvenance?.kind === "inter_session";
+  const interSession = needsInterSessionPrompt(attempt.inputProvenance);
   const envelope = interSession ? readInterSessionPromptEnvelope(effectivePrompt) : undefined;
   const relayedPrompt = effectivePrompt.slice(envelope?.length ?? 0);
   const originContext =

@@ -3,6 +3,7 @@ import type { TextContent } from "../llm/types.js";
 import {
   annotateInterSessionPromptText,
   normalizeInputProvenance,
+  needsInterSessionPrompt,
 } from "../sessions/input-provenance.js";
 import {
   isOpenClawAutomationResultMessage,
@@ -61,7 +62,7 @@ export function annotateCrossSessionMessage(message: AgentMessage): AgentMessage
   }
   // SAFETY: Persisted user messages may carry provenance outside AgentMessage; the normalizer validates unknown input.
   const provenance = normalizeInputProvenance((message as { provenance?: unknown }).provenance);
-  if (provenance?.kind !== "inter_session") {
+  if (!needsInterSessionPrompt(provenance)) {
     return message;
   }
   if (typeof message.content === "string") {

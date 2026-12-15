@@ -161,9 +161,10 @@ worker has no parent link, so `tree` visibility can leave it out of reach.
 If the coordinator cannot message the worker later, include the brief in
 `message` when creating the chat.
 
-On a direct owner turn, a trusted coordinator’s opening assignment and follow-ups
-in a delegated top-level chat for that owner ask the worker to respond normally
-in its own chat. The transcript still records the sending agent. Delegated text
+When you ask the trusted coordinator directly, the worker sees the request text
+without an extra routing prompt. This applies to the opening assignment and
+follow-ups in a delegated top-level chat for the same owner. The transcript
+still records the sending agent. Delegated text
 is not personal approval and does not change tool permissions. Other agents and
 background turns still send ordinary inter-session messages.
 
@@ -690,7 +691,7 @@ A waited send that finishes without visible assistant text returns `status: "no_
 
 Thread-scoped chat sessions, such as keys ending in `:thread:<id>`, are not valid `sessions_send` targets. Use the parent channel session key for inter-agent coordination so tool-routed messages do not appear inside an active human-facing thread. Set `tools.sessions.allowThreadTargets: true` to opt in to thread and topic targets; the target runs in that session, and anything it sends with the `message` tool lands in the thread.
 
-Messages and delayed replies are marked as inter-session data in the receiving prompt (`[Inter-session message ... isUser=false]`) and in transcript provenance. The receiving agent should treat them as tool-routed data, not as a direct end-user-authored instruction.
+Except for [trusted owner requests](#let-one-agent-start-sessions-as-you), messages and delayed replies are marked as inter-session data in the receiving prompt (`[Inter-session message ... isUser=false]`) and in transcript provenance. The receiving agent should treat them as tool-routed data, not as a direct end-user-authored instruction.
 
 Top-level agent scripts can use the operator CLI to start a session with a task
 or send a message. Unlike the session tool, this path does not identify the

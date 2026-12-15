@@ -82,7 +82,6 @@ export async function prepareSessionsSendCommunication(params: {
   callGateway: AgentToolGatewayRequestCaller;
 }) {
   const message = params.message;
-  const dispatchMessage = params.dispatchMessage ?? message;
   const inputProvenance = params.inputProvenance;
   const targetAgentId = params.target.agentId;
   const targetSessionKey = params.target.sessionKey;
@@ -511,6 +510,7 @@ export async function prepareSessionsSendCommunication(params: {
         (worker.owner.actor.type === "human" && worker.owner.actor.id === grant.profileId))
         ? grant.commitGuard(run.runId, params.signal)
         : undefined;
+    const dispatchMessage = ownerRequest ? message : (params.dispatchMessage ?? message);
     const assertCurrent: SessionSourceAssertion = () => {
       ownerRequest?.();
       assertSource();
@@ -665,6 +665,7 @@ export async function prepareSessionsSendCommunication(params: {
       callGateway,
       ownedTask,
       sourceSandboxed: sandboxed,
+      dispatchMessage,
       ownerRequest: Boolean(ownerRequest),
       close,
     };

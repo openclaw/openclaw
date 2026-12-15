@@ -292,10 +292,28 @@ it("lets only a direct owner turn create a top-level worker as the user and exch
   expect(prompts.get("UNRELATED")).toContain("[Inter-session message]");
   expect(results.get("EMPTY")?.sessionKey).toMatch(/^agent:research:dashboard:/);
   for (const step of ["OPEN", "CHECK", "BRIEF", "GUIDANCE"]) {
-    expect.soft(prompts.get(step), step).toContain("[Owner-delegated request]");
+    expect.soft(prompts.get(step), step).toContain(`${marker}_${step}`);
+    expect.soft(prompts.get(step), step).not.toContain("[Owner-delegated request]");
+    expect.soft(prompts.get(step), step).not.toContain("Handle this request on behalf of");
     expect.soft(prompts.get(step), step).not.toContain("[Inter-session message]");
   }
   expect(prompts.get("PEER")).toContain("[Inter-session message]");
+  const history = await gateway.client.request<{ messages: unknown[] }>("chat.history", {
+    sessionKey,
+  });
+  for (const [step, sourceTool] of [
+    ["OPEN", "sessions_create"],
+    ["CHECK", "sessions_send"],
+    ["GUIDANCE", "sessions_send"],
+  ]) {
+    const entry = history.messages.find(
+      (message) =>
+        isRecord(message) && JSON.stringify(message.content)?.includes(`${marker}_${step}`),
+    );
+    expect(entry, step).toMatchObject({
+      provenance: { kind: "inter_session", sourceSessionKey: orchestrator, sourceTool },
+    });
+  }
   await recordAgentProvenance("research", { createdVia: "agent", creatorAgentId: "deployment" });
   await start(orchestrator, `${marker}_REPLACED`);
   for (const step of ["RESTRICTED", "PEER", "REPLACED"]) {

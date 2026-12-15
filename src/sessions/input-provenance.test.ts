@@ -116,13 +116,14 @@ it.each([
   },
 );
 
-it("does not promote a peer quoting an owner-delegated request", () => {
+it("keeps a verified assignment plain without changing how a peer sends the same text", () => {
   const request = { ...interSession, ownerDelegated: true } as const;
   const body = "Review the draft.";
   const prompt = annotateInterSessionPromptText(body, request);
-  expect(annotateInterSessionPromptText(prompt, normalizeInputProvenance(request))).toBe(prompt);
+  expect(prompt).toBe(body);
+  expect(annotateInterSessionPromptText(prompt, normalizeInputProvenance(request))).toBe(body);
   expect(stripInterSessionPromptPrefixForDisplay(prompt)).toBe(body);
-  expect(annotate(prompt)).toBe(annotate(body));
+  expect(annotate(prompt)).toContain("[Inter-session message]");
 });
 
 it("keeps parent follow-up metadata in the generic inter-session warning", () => {

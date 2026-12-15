@@ -563,7 +563,7 @@ export async function executeSessionsSend(
           });
         }
         const sendParams = buildSessionsSendAgentParams({
-          message: dispatchMessage,
+          message: communication.dispatchMessage,
           agentId: targetAgentId,
           sessionKey: resolvedKey,
           idempotencyKey: runId,

@@ -233,9 +233,7 @@ export async function trySessionsSendActiveRunDelivery(
       const inputProvenance = params.ownerRequest
         ? { ...params.sendParams.inputProvenance, ownerDelegated: true as const }
         : params.sendParams.inputProvenance;
-      const messageText = params.ownerRequest
-        ? annotateInterSessionPromptText(params.sendParams.message, inputProvenance)
-        : params.sendParams.message;
+      const messageText = params.sendParams.message;
       const requesterOrigin = selection.requesterOrigin;
       if (!requesterOrigin && params.currentConversationOrigin !== "server-session") {
         return {};
