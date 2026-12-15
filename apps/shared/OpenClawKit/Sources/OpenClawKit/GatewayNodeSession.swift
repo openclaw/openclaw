@@ -221,7 +221,15 @@ public actor GatewayNodeSession {
         }
 
         let expectedAdmissionGeneration = self.admissionGeneration
-        try await channel.connect()
+        do {
+            try await channel.connect(observingSessionDenial: true)
+        } catch let error as GatewayConnectAuthError where error.isTerminalOperatorAccessDenial {
+            try Task.checkCancellation()
+            guard self.channelGeneration == channelGeneration, self.channel === channel else {
+                throw CancellationError()
+            }
+            throw error
+        }
         guard self.channelGeneration == channelGeneration,
               self.admissionGeneration == expectedAdmissionGeneration,
               self.channel === channel

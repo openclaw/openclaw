@@ -383,6 +383,48 @@ struct GatewayAccessDeviceAuthBindingTests {
         }
     }
 
+    @Test func `explicit operator retry does not replay a denial already delivered to the session`() async throws {
+        let refusal = NativeGatewayWebSocketFixture.ConnectFailure(
+            message: "Operator refused",
+            detailCode: "OPERATOR_ACCESS_DENIED",
+            requestId: UUID().uuidString,
+            code: "FORBIDDEN",
+            retryable: false)
+        let server = try await NativeGatewayWebSocketFixture.start(
+            issuedDeviceTokens: [],
+            connectFailures: [0: refusal])
+        defer { server.stop() }
+        server.acceptedOperatorScopes = []
+        let session = GatewayNodeSession()
+        @MainActor func connect() async throws {
+            try await session.connect(
+                url: server.url(),
+                credentials: .init(),
+                connectOptions: GatewayWebSocketTestSupport.identityFreeOperatorConnectOptions,
+                sessionBox: nil,
+                onConnected: {},
+                onDisconnected: { _ in },
+                onInvoke: { .init(id: $0.id, ok: true) })
+        }
+        do {
+            do {
+                try await connect()
+                Issue.record("Expected the first operator connection to be refused")
+            } catch let error as GatewayConnectAuthError {
+                let problem = try #require(GatewayConnectionProblemMapper.map(error: error))
+                #expect(problem.kind == .operatorAccessDenied && problem.requestId == refusal.requestId)
+            }
+            try #require(server.roles == ["operator"])
+            try await connect()
+            #expect(await session.currentRoute() != nil)
+            #expect(server.roles == ["operator", "operator"])
+        } catch {
+            await session.disconnect()
+            throw error
+        }
+        await session.disconnect()
+    }
+
     @Test(arguments: [false, true])
     func `fresh node without an ingress principal waits before its upgrade`(tls: Bool) async throws {
         let isolation = await GatewayRegistryTestIsolation()

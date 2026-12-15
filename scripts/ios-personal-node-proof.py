@@ -99,6 +99,32 @@ def verify_source(source):
                   "Native proof requires clean source inputs at the recorded revision")
 
 
+def stop_child(child):
+    if child.poll() is None:
+        child.terminate()
+        try:
+            child.wait(timeout=30)
+        except subprocess.TimeoutExpired:
+            child.kill()
+            child.wait()
+
+
+def prepare_gateway_workers(environment, log):
+    start = time.monotonic()
+    print("[ios-personal-node] preparing compiled Gateway test workers", file=log, flush=True)
+    child = subprocess.Popen(["node", "scripts/prepare-vitest-worker-cache.mts"],
+                             env=environment, stdout=log, stderr=subprocess.STDOUT)
+    try:
+        code = child.wait(timeout=300)
+        apple.require(code == 0, f"Gateway worker preparation exited {code}; inspect {log.name}")
+    except subprocess.TimeoutExpired as error:
+        raise RuntimeError(f"Gateway worker preparation deadline expired; inspect {log.name}") from error
+    finally:
+        stop_child(child)
+    print(f"[ios-personal-node] workers prepared in {time.monotonic() - start:.1f}s; starting Gateway",
+          file=log, flush=True)
+
+
 def main(simulator):
     apple.require(sys.platform == "darwin", "iOS proof requires a permitted Mac simulator runner")
     source = apple.run(["git", "rev-parse", "HEAD"], capture=True).strip()
@@ -134,18 +160,22 @@ def main(simulator):
                        OPENCLAW_NATIVE_PERSONAL_PLATFORM="ios",
                        OPENCLAW_NATIVE_PERSONAL_PROOF_NONCE=nonce)
     with (directory / "gateway.log").open("w") as log:
+        gateway_environment = dict(environment, OPENCLAW_VITEST_WORKER_CACHE="1")
+        prepare_gateway_workers(gateway_environment, log)
         gateway = subprocess.Popen([
             "node", "scripts/run-vitest.mjs",
             "src/gateway/server.auth.trusted-proxy-device-autoapprove.test.ts",
             "-t", "proves personal enrollment through a real native app", "--maxWorkers=1",
-        ], env=environment, stdout=log, stderr=subprocess.STDOUT)
+        ], env=gateway_environment, stdout=log, stderr=subprocess.STDOUT)
         try:
-            deadline = time.monotonic() + 120
+            start = time.monotonic()
+            deadline = start + 120
             manifest_file = directory / "gateway.json"
             while not manifest_file.exists() and time.monotonic() < deadline:
                 apple.require(gateway.poll() is None, f"Gateway exited; inspect {log.name}")
                 time.sleep(0.2)
             apple.require(manifest_file.exists(), "Gateway readiness deadline expired")
+            print(f"[ios-personal-node] Gateway ready after {time.monotonic() - start:.1f}s", file=log, flush=True)
             manifest = json.loads(manifest_file.read_text())
             manifest_file.unlink()
             identity = "apps/ios/build/TestTLS/GatewayIngressIdentity.p12"
@@ -221,13 +251,7 @@ def main(simulator):
             }))
             print(f"PERSONAL_NODE passed source={source} evidence={directory}")
         finally:
-            if gateway.poll() is None:
-                gateway.terminate()
-                try:
-                    gateway.wait(timeout=30)
-                except subprocess.TimeoutExpired:
-                    gateway.kill()
-                    gateway.wait()
+            stop_child(gateway)
 
 
 if __name__ == "__main__":
