@@ -180,33 +180,29 @@ export function placeChatInputs(
     if (!message) {
       continue;
     }
+    const key = queued.sendRunId
+      ? buildMessageItems([message])[0]!.key
+      : `pending-send:${queued.id}`;
     const block: InputBlock = {
-      items: [
-        {
-          kind: "message",
-          key: queued.sendRunId
-            ? buildMessageItems([message])[0]!.key
-            : `pending-send:${queued.id}`,
-          message,
-        },
-      ],
+      items: [{ kind: "message", key, message }],
       runId: queued.sendRunId,
+      targetRunId: queued.queueMode === "steer" ? rememberTarget(key, queued.sendRunId) : undefined,
       initial: queued.id === props.initialTurnId,
       local: true,
       bypassesQueue: queued.queueMode === "steer" || queued.queueMode === "interrupt",
     };
-    hideSearchMiss(message, block.items[0]!.key);
+    hideSearchMiss(message, key);
     if (!activeInputKey && !isQueuedSendInlineState(queued)) {
-      activeInputKey = block.items[0]!.key;
+      activeInputKey = key;
     }
     const position = orderedQueue.indexOf(queued);
-    const previousPosition = orderState.keys.indexOf(block.items[0]!.key);
+    const previousPosition = orderState.keys.indexOf(key);
     const previousSuccessor =
       previousPosition < 0 || block.initial
         ? undefined
         : orderState.keys
             .slice(previousPosition + 1)
-            .find((key) => acceptedKeys.has(key) || historyItems.has(key));
+            .find((candidate) => acceptedKeys.has(candidate) || historyItems.has(candidate));
     if (previousSuccessor && historyItems.has(previousSuccessor)) {
       block.beforeKey = previousSuccessor;
     }
