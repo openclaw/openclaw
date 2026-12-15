@@ -10,11 +10,10 @@ import { createMessageGroupHarness } from "./chat-message-native.test-support.ts
 import { createReplyPreviewResolver } from "./chat-reply-preview.ts";
 
 const alice = { id: "alice", name: "Alice" };
-const prompt = {
-  role: "user",
-  content: "Original question",
-  __openclaw: { id: "prompt", senderId: "alice", senderName: "Alice" },
-};
+function userPrompt(id: string, content: string, senderId: string, senderName: string) {
+  return { role: "user", content, __openclaw: { id, senderId, senderName } };
+}
+const prompt = userPrompt("prompt", "Original question", "alice", "Alice");
 const turnSource = { replyTurnSource: { key: "prompt-render-key", message: prompt } };
 let container: HTMLDivElement;
 afterEach(() => {
@@ -426,16 +425,8 @@ it.each([
 ])(
   "attributes a frame only through the final answer's target ($finalTarget)",
   ({ finalTarget, recipient }) => {
-    const currentPrompt = {
-      role: "user",
-      content: "Bob's current question",
-      __openclaw: { id: "current-prompt", senderId: "bob", senderName: "Bob" },
-    };
-    const older = {
-      role: "user",
-      content: "Earlier question",
-      __openclaw: { id: "older", senderId: "jordan", senderName: "Jordan" },
-    };
+    const currentPrompt = userPrompt("current-prompt", "Bob's current question", "bob", "Bob");
+    const older = userPrompt("older", "Earlier question", "jordan", "Jordan");
     const current = {
       role: "assistant",
       content: "Answer",
@@ -507,6 +498,28 @@ it.each([
   },
 );
 
+function followUpGroup(
+  key: string,
+  target: { replyToId: string; replyToPreview?: Snapshot },
+): MessageGroup {
+  return {
+    kind: "group",
+    key,
+    role: "user",
+    timestamp: 1,
+    isStreaming: false,
+    visibleContent: "text",
+    sender: { id: "alice", name: "Alice", identity: { type: "profile", id: "alice" } },
+    messages: [
+      {
+        key,
+        hasVisibleContent: true,
+        message: { role: "user", content: "Follow up", __openclaw: { id: key, ...target } },
+      },
+    ],
+  };
+}
+
 it.each([
   {
     role: "assistant",
@@ -538,26 +551,7 @@ it.each([
     );
     const onOpenReply = vi.fn();
     createMessageGroupHarness(container).render(
-      {
-        kind: "group",
-        key: "inline-user",
-        role: "user",
-        timestamp: 1,
-        isStreaming: false,
-        visibleContent: "text",
-        sender: { id: "alice", name: "Alice", identity: { type: "profile", id: "alice" } },
-        messages: [
-          {
-            key: "inline-user",
-            hasVisibleContent: true,
-            message: {
-              role: "user",
-              content: "Follow up",
-              __openclaw: { id: "inline-user", replyToId: "inline-source" },
-            },
-          },
-        ],
-      },
+      followUpGroup("inline-user", { replyToId: "inline-source" }),
       {
         showReasoning: false,
         showToolCalls: false,
@@ -598,29 +592,11 @@ function drawOwnReply(
   });
   createMessageGroupHarness(container).render(
     {
-      kind: "group",
-      key: "own-reply",
-      role: "user",
-      timestamp: 1,
-      isStreaming: false,
-      visibleContent: "text",
-      sender: { id: "alice", name: "Alice", identity: { type: "profile", id: "alice" } },
+      ...followUpGroup("own-reply", {
+        replyToId: "older",
+        ...(snapshot ? { replyToPreview: snapshot } : {}),
+      }),
       ...(shared ? { replyShared: true } : {}),
-      messages: [
-        {
-          key: "own-reply",
-          hasVisibleContent: true,
-          message: {
-            role: "user",
-            content: "Follow up",
-            __openclaw: {
-              id: "own-reply",
-              replyToId: "older",
-              ...(snapshot ? { replyToPreview: snapshot } : {}),
-            },
-          },
-        },
-      ],
     },
     { showReasoning: false, showToolCalls: false, userId: "alice", resolveReplyPreview },
   );

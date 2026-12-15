@@ -205,8 +205,8 @@ export async function readStateDatabaseCheckProgress(
   } catch {
     return undefined;
   }
-  const { readConfiguredParsedLogTail } = await import("../logging/log-tail.js");
-  const tail = await readConfiguredParsedLogTail({
+  const { readExistingConfiguredParsedLogTail } = await import("../logging/log-tail.js");
+  const tail = await readExistingConfiguredParsedLogTail({
     limit: 32,
     maxBytes: 128_000,
     filter: (line) => line.subsystem === log.subsystem,

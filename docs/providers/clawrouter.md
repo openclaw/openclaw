@@ -415,6 +415,12 @@ describes protocol support only. A catalog model is advertised for chat when:
   route); and
 - the provider exposes a matching route for one of the transports below.
 
+Discovery reports audio input only when the selected Responses endpoint lists
+`"audio"` in `nativeCapabilities.endpoints.responses.input` (version
+`clawrouter.native-capabilities.v1`). A model-wide declaration does not grant
+that capability, and Chat Completions does not inherit it. This catalog entry
+does not enable audio attachments in chat.
+
 A model can declare optional `input` modalities (`["text"]` or `["text", "image"]`).
 A valid declaration takes precedence over built-in modality inference: explicit
 text-only models never gain image support from their names. Malformed declarations

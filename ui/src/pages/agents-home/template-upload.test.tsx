@@ -98,12 +98,12 @@ async function submitReviewedUpload() {
   return view;
 }
 
-const consentDialog = async () =>
-  within(
-    await waitFor(() =>
-      within(document.body).getByRole("dialog", { name: "Import Example briefing?" }),
-    ),
+async function consentDialog() {
+  await vi.dynamicImportSettled();
+  return within(
+    await within(document.body).findByRole("dialog", { name: "Import Example briefing?" }),
   );
+}
 
 describe("TemplateUpload", () => {
   it("uses the mobile header, confirms reviewed consent, and opens the installed chat automatically", async ({
