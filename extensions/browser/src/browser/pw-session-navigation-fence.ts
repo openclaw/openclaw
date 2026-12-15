@@ -136,18 +136,20 @@ function reportBackstopIssue(error: unknown) {
   }
 }
 
-// The backstop is optional and shared by every tab on the Browser, so an unanswered startup
-// command must not hold up tab fencing: after the navigation timeout, tabs continue without it
-// and its session is detached. A connection whose Fetch.enable failed or timed out keeps
-// tab interception only, so later tabs do not wait again; a new connection tries again. A
-// browser-level session that could not be created is retried by the next fenced tab.
+// The backstop is optional and shared by every tab on the Browser, so its startup must never
+// make a tab action slower than tab interception alone: startup gets a short fixed deadline
+// (Fetch.enable normally answers in milliseconds), and a tab waits for it at most half of its
+// caller's timeout. On expiry the session is detached and the connection keeps tab interception
+// only, so later tabs do not wait again; a new connection tries again. Only an error while
+// creating the browser-level session is retried by the next fenced tab.
+const BACKSTOP_START_TIMEOUT_MS = 2_000;
 type BackstopAttempt = { expired: boolean; retry: boolean; session?: CDPSession };
 
 function startBackstop(browser: Browser): Promise<Backstop | undefined> {
   const attempt: BackstopAttempt = { expired: false, retry: false };
   const started: Promise<Backstop | undefined> = raceWithTimeout(
     openBackstop(browser, attempt),
-    resolveBrowserNavigationTimeoutMs(),
+    BACKSTOP_START_TIMEOUT_MS,
     () => {
       attempt.expired = true;
       void attempt.session?.detach().catch(() => {});
@@ -748,6 +750,7 @@ export async function installNavigationAuthorityFence(
   policy: BrowserNavigationPolicyOptions,
   onError: (error: unknown) => void,
   handleDocument?: NavigationDocumentHandler,
+  callerTimeoutMs?: number,
 ): Promise<(options?: NavigationAuthorityFenceDisposeOptions) => Promise<unknown>> {
   const assertCurrent = policy.assertNavigationCurrent ?? (() => {});
   let tab = tabFences.get(page);
@@ -761,7 +764,19 @@ export async function installNavigationAuthorityFence(
       backstop = startBackstop(browser);
       backstops.set(browser, backstop);
     }
-    const started = await backstop;
+    const waitMs = Math.min(BACKSTOP_START_TIMEOUT_MS, (callerTimeoutMs ?? Infinity) / 2);
+    const starting = backstop;
+    const started =
+      starting &&
+      (await raceWithTimeout(starting, waitMs, () => {
+        // A startup that finishes after this tab stopped waiting must not stay with no tab.
+        void starting.then((late) => {
+          if (late && late.tabs.size === 0 && !late.released) {
+            late.release();
+          }
+        });
+        return undefined;
+      }));
     tab = tabFences.get(page);
     if (tab) {
       void session.detach().catch(() => {});

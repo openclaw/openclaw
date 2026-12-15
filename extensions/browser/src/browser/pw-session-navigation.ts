@@ -389,6 +389,7 @@ export async function gotoPageWithNavigationGuard(
         blockedError ??= error;
       },
       handler,
+      opts.timeoutMs,
     );
     const assertion = opts.assertPageCurrent?.();
     if (assertion) {

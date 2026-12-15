@@ -530,6 +530,24 @@ describe("pw-session guarded browser navigation interception cleanup", () => {
     expect(f.pageGoto).not.toHaveBeenCalled();
     await expectClaimReleased();
   });
+  it("starts the navigation within its timeout when browser-level interception never answers", async () => {
+    vi.useFakeTimers();
+    const hung = Object.assign(new EventEmitter(), {
+      send: async (method: string) =>
+        method === "Fetch.enable" ? await new Promise(() => {}) : {},
+      detach: vi.fn(async () => {}),
+    });
+    const browser = f.page.context().browser();
+    if (!browser) {
+      throw new Error("expected a browser connection");
+    }
+    Object.assign(browser, { newBrowserCDPSession: async () => hung });
+    const task = navigate({ timeoutMs: 1000 });
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(f.pageGoto).toHaveBeenCalledWith(publicUrl, { timeout: 1000 });
+    vi.useRealTimers();
+    await expect(task).resolves.toBeNull();
+  });
   it("surfaces navigation interception cleanup failure while the page remains open", async () => {
     const error = cleanupFailure(false);
     await expect(navigate()).rejects.toBe(error);
