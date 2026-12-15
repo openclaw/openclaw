@@ -1,4 +1,4 @@
-import { globSync, readFileSync, writeFileSync } from "node:fs";
+import { globSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { posix } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import {
@@ -290,7 +290,10 @@ if (import.meta.main) {
     const target = new URL(path, root);
     if (!check) {
       writeFileSync(target, content);
-    } else if (readFileSync(target, "utf8") !== content) {
+    } else if (
+      !statSync(target, { throwIfNoEntry: false }) ||
+      readFileSync(target, "utf8") !== content
+    ) {
       console.error(`Regenerate ${path} with node scripts/generate-model-profile-base.mjs.`);
       process.exitCode = 1;
     }

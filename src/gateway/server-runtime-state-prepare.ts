@@ -62,6 +62,18 @@ type ChannelRuntime = ReturnType<
   (typeof import("../plugins/runtime/runtime-channel.js"))["createRuntimeChannel"]
 >;
 
+const runDefaultSetupWizard: GatewayRequestContext["wizardRunner"] = async (...args) => {
+  const { runSetupWizard } = await import("../wizard/setup.js");
+  return runSetupWizard(...args);
+};
+
+const runDefaultChannelSetupWizard: GatewayRequestContext["channelWizardRunner"] = async (
+  ...args
+) => {
+  const { runChannelsSetupWizard } = await import("../commands/channels/add-wizard.js");
+  return runChannelsSetupWizard(...args);
+};
+
 export async function prepareGatewayKernelState(params: {
   bootstrap: GatewayBootstrap;
   scheduler: GatewayScheduler;
@@ -405,12 +417,6 @@ export async function prepareGatewayKernelState(params: {
   );
   const terminalLaunchPolicy = createTerminalLaunchPolicy(cfgAtStart);
 
-  const { runDefaultChannelSetupWizard, runDefaultSetupWizard } = await startupTrace.measure(
-    "gateway.wizard-imports",
-    () => import("./server-methods/wizard.js"),
-  );
-  const wizardRunner = opts.wizardRunner ?? runDefaultSetupWizard;
-  const channelWizardRunner = opts.channelWizardRunner ?? runDefaultChannelSetupWizard;
   const { wizardSessions, findRunningWizard, purgeWizardSession } = createWizardSessionTracker();
   const systemAgentSessions: GatewayRequestContext["systemAgentSessions"] = new Map();
 
@@ -634,8 +640,8 @@ export async function prepareGatewayKernelState(params: {
     browserAuthRateLimiter,
     nodeReapprovalCoordinator,
     terminalLaunchPolicy,
-    wizardRunner,
-    channelWizardRunner,
+    wizardRunner: opts.wizardRunner ?? runDefaultSetupWizard,
+    channelWizardRunner: opts.channelWizardRunner ?? runDefaultChannelSetupWizard,
     wizardSessions,
     findRunningWizard,
     purgeWizardSession,

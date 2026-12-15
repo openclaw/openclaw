@@ -30,6 +30,7 @@ export type CiTimingRun = {
   id: number;
   createdAt: string;
   completeInventory: boolean;
+  selectedInventory: boolean;
   pullRequestMergeRef?: boolean;
   changedUiFiles?: string[];
   logs: (
@@ -1405,6 +1406,7 @@ export function refitTestTimings(
     if (retained) {
       retained.logs.push(...run.logs);
       retained.completeInventory = retained.completeInventory && run.completeInventory;
+      retained.selectedInventory ||= run.selectedInventory;
       retained.pullRequestMergeRef ||= run.pullRequestMergeRef;
       retained.changedUiFiles = [
         ...new Set([...(retained.changedUiFiles ?? []), ...(run.changedUiFiles ?? [])]),
@@ -1466,7 +1468,7 @@ export function refitTestTimings(
               runtime,
               descriptors,
               ceilings,
-              run.pullRequestMergeRef === true,
+              run.selectedInventory,
             );
             for (const [key, values] of compact[profile]) {
               for (const value of values) {
@@ -1548,7 +1550,7 @@ export function refitTestTimings(
       const generations = recordCompleteParentSamples(
         current[profile],
         observedParents[profile],
-        !run.pullRequestMergeRef && !run.logs.some((log) => log.kind === "release-packed"),
+        !run.selectedInventory && !run.logs.some((log) => log.kind === "release-packed"),
       );
       for (const sample of generations) {
         parentSamples.push(Object.assign(sample, { runId: run.id, profile }));
