@@ -29,7 +29,7 @@ const WebSearchSchema = {
     objective: {
       type: "string",
       description:
-        "Search goal, preferred sources, and facts to find (Exa Search and Parallel providers).",
+        "Search goal, sources, and facts for Exa Search and Parallel. Other providers may ignore this field.",
     },
     count: {
       type: "number",

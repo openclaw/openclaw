@@ -393,6 +393,7 @@ Not all parameters work with all providers:
 - **Perplexity** also returns one synthesized answer on the Sonar/OpenRouter path (`plugins.entries.perplexity.config.webSearch.baseUrl` / `model` or `OPENROUTER_API_KEY`), without `max_tokens` and `max_tokens_per_page`.
 - **SearXNG** accepts `http://` only for trusted private-network or loopback hosts; public endpoints must use `https://`.
 - **Firecrawl and Tavily** support only `query` and `count`; use their own tools for more.
+- Providers that don't support `objective` may ignore it. Write a query that works on its own.
 
 ## x_search
 
