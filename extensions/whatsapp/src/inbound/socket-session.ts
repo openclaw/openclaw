@@ -103,6 +103,22 @@ function isRetryableSendDisconnectError(error: unknown): boolean {
   return /closed|reset|timed\s*out|disconnect|no active socket/i.test(formatError(error));
 }
 
+// Baileys uploads media inside generateWAMessage, before relayMessage, and throws this when every
+// media host rejects the upload, so that attempt reached nobody. An earlier attempt that failed
+// after reaching sendMessage may still have been relayed, so the rejection counts as not
+// dispatched only when no earlier attempt of this send got that far.
+const BAILEYS_MEDIA_UPLOAD_FAILED = "Media upload failed on all hosts";
+
+function markMediaUploadNotDispatched(error: unknown, earlierSendMayHaveRelayed: boolean): unknown {
+  return !earlierSendMayHaveRelayed &&
+    error instanceof Error &&
+    error.message === BAILEYS_MEDIA_UPLOAD_FAILED
+    ? new PlatformMessageNotDispatchedError(`WhatsApp ${BAILEYS_MEDIA_UPLOAD_FAILED}`, {
+        cause: error,
+      })
+    : error;
+}
+
 function shouldClearSocketRefAfterSendFailure(error: unknown): boolean {
   return /closed|reset|disconnect|no active socket/i.test(formatError(error));
 }
@@ -307,11 +323,14 @@ export async function createWhatsAppAttachedSocketSession(options: SocketSession
       messageId: sendOptions?.messageId || generateMessageIDV2(getCurrentSock()?.user?.id),
     };
     let lastError: unknown = new Error(RECONNECT_IN_PROGRESS_ERROR);
+    let earlierSendMayHaveRelayed = false;
     for (let attempt = 1; ; attempt += 1) {
       const currentSock = getCurrentSock();
       if (currentSock) {
+        let sendStarted = false;
         try {
           await assertCanSendToJid(jid, currentSock, { useVerifiedReady: true });
+          sendStarted = true;
           const result = await currentSocketOperations(currentSock).sendMessage(
             jid,
             content,
@@ -321,8 +340,9 @@ export async function createWhatsAppAttachedSocketSession(options: SocketSession
           return result;
         } catch (error) {
           if (!shouldRetryDisconnect() || !isRetryableSendDisconnectError(error)) {
-            throw error;
+            throw markMediaUploadNotDispatched(error, earlierSendMayHaveRelayed);
           }
+          earlierSendMayHaveRelayed ||= sendStarted;
           lastError = error;
           if (
             shouldClearSocketRefAfterSendFailure(error) &&

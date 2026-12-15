@@ -115,6 +115,52 @@ describe("web monitor inbox socket lifecycle", () => {
     }
   });
 
+  it("socket session marks a failed media upload as retryable no-send", async () => {
+    const { listener, sock } = await startInboxMonitor(vi.fn(async () => {}) as InboxOnMessage);
+    const uploadFailure = Object.assign(new Error("Media upload failed on all hosts"), {
+      isBoom: true,
+      output: { statusCode: 500 },
+    });
+    sock.sendMessage.mockRejectedValueOnce(uploadFailure);
+    sock.sendMessage.mockRejectedValueOnce(new Error("bad-request"));
+    try {
+      await expect(
+        listener.sendMessage("+1555", "report", Buffer.from("png"), "image/png"),
+      ).rejects.toMatchObject({
+        name: "PlatformMessageNotDispatchedError",
+        retryable: true,
+        cause: uploadFailure,
+      });
+      await expect(
+        listener.sendMessage("+1555", "report", Buffer.from("png"), "image/png"),
+      ).rejects.not.toBeInstanceOf(PlatformMessageNotDispatchedError);
+    } finally {
+      await listener.close();
+    }
+  });
+
+  it("socket session keeps a media upload failure ambiguous after an earlier interrupted send", async () => {
+    const { listener, sock } = await startInboxMonitor(vi.fn(async () => {}) as InboxOnMessage, {
+      shouldRetryDisconnect: () => true,
+      disconnectRetryPolicy: fastReconnectPolicy(2),
+    });
+    const uploadFailure = Object.assign(new Error("Media upload failed on all hosts"), {
+      isBoom: true,
+      output: { statusCode: 500 },
+    });
+    sock.sendMessage.mockRejectedValueOnce(new Error("operation timed out"));
+    sock.sendMessage.mockRejectedValueOnce(uploadFailure);
+    try {
+      const failure = await listener
+        .sendMessage("+1555", "report", Buffer.from("png"), "image/png")
+        .catch((error: unknown) => error);
+      expect(sock.sendMessage).toHaveBeenCalledTimes(2);
+      expect(failure).toBe(uploadFailure);
+    } finally {
+      await listener.close();
+    }
+  });
+
   it("socket session stays unavailable on connect in self-chat mode", async () => {
     const { listener, sock } = await startInboxMonitor(vi.fn(async () => {}) as InboxOnMessage, {
       selfChatMode: true,
