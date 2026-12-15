@@ -924,6 +924,15 @@ describe("configuration approval evidence", () => {
         expect(configSet("channels.proofchat.env", { "Room One": "occupied" })).toEqual({
           description: 'set config channels.proofchat.env to {"Room One":"occupied"}',
         });
+        for (const path of [
+          'channels.proofchat.headers["section=title"]',
+          'channels.proofchat.env["Room=One"]',
+        ]) {
+          expect(isSystemAgentSensitiveConfigPathEmbeddingImpl(path)).toBe(false);
+          expect(configSet(path, "visible-value")).toEqual({
+            description: `set config ${path} to "visible-value"`,
+          });
+        }
       },
       { config, trustConfigIdentity: true },
     );
@@ -1079,12 +1088,14 @@ describe("isSystemAgentSensitiveConfigPathEmbedding", () => {
     expect(isSystemAgentSensitiveConfigPathEmbedding(path)).toBe(false);
   });
 
-  it.each(['env.vars["EXAMPLE_NAME=secret"]', "env.vars[EXAMPLE_NAME=ACTUAL_SECRET_VALUE]"])(
-    "rejects assignment embedded in an env record key %s",
-    (path) => {
-      expect(isSystemAgentSensitiveConfigPathEmbedding(path)).toBe(true);
-    },
-  );
+  it.each([
+    'env.vars["EXAMPLE_NAME=secret"]',
+    "env.vars[EXAMPLE_NAME=ACTUAL_SECRET_VALUE]",
+    'plugins.entries.codex.config.appServer.headers["Authorization=Bearer-abc"]',
+    "plugins.entries.codex.config.appServer.headers.Authorization=Bearer-abc",
+  ])("rejects assignment embedded in a sensitive record key %s", (path) => {
+    expect(isSystemAgentSensitiveConfigPathEmbedding(path)).toBe(true);
+  });
 
   it.each([
     "channels.missing.opaque.abcDEF123",

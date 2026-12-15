@@ -774,14 +774,26 @@ function isSensitiveConfigContainerKey(path: readonly string[], index: number): 
   );
 }
 
-function hasSensitiveContainerAssignment(path: readonly string[], index: number): boolean {
+function hasSensitiveContainerAssignment(
+  path: readonly string[],
+  index: number,
+  metadata: SystemAgentConfigRedactionMetadata,
+): boolean {
   const environmentKey =
     isCoreConfigContainerKey(path, index, "env") ||
     (index === 2 && path[0] === "env" && path[1] === "vars");
   const headerKey = isHeaderConfigContainerKey(path, index);
   return (
     ((environmentKey || headerKey) && /[=\s]|:\s/.test(path[index] ?? "")) ||
-    (headerKey && !isValidHttpHeaderName(path[index] ?? ""))
+    (headerKey && !isValidHttpHeaderName(path[index] ?? "")) ||
+    (isSensitiveConfigContainerKey(path, index) &&
+      path[index]?.includes("=") === true &&
+      resolveConfigUiHint(
+        path.slice(0, index),
+        metadata.uiHints,
+        true,
+        (hint) => hint.sensitive !== undefined,
+      )?.sensitive === true)
   );
 }
 
@@ -793,7 +805,7 @@ function hasSensitiveConfigPathData(
     isUnknownDynamicOwnerPath(parsedPath, metadata) ||
     parsedPath.some(
       (segment, index) =>
-        hasSensitiveContainerAssignment(parsedPath, index) ||
+        hasSensitiveContainerAssignment(parsedPath, index, metadata) ||
         (!isDynamicOwnerIdSegment(parsedPath, index) &&
           !isSchemaDynamicSegment(parsedPath, index, metadata) &&
           (segment.includes("=") ||
@@ -828,7 +840,7 @@ function hasSensitiveConfigPathEmbedding(
     if (unknownOwner && segment.includes("=")) {
       return true;
     }
-    if (hasSensitiveContainerAssignment(parsedPath, index)) {
+    if (hasSensitiveContainerAssignment(parsedPath, index, metadata)) {
       return true;
     }
     if (
