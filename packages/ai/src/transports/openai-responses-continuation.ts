@@ -463,9 +463,11 @@ function hasUserRole(item: ContinuationInput[number] | undefined): item is UserI
   return item !== undefined && "role" in item && item.role === "user";
 }
 
+const expandedUserText = Symbol("expandedUserText");
+
 function userContent(item: UserInput) {
   return typeof item.content === "string"
-    ? [{ type: "input_text" as const, text: item.content }]
+    ? [{ type: "input_text" as const, text: item.content, [expandedUserText]: true }]
     : item.content;
 }
 
@@ -493,10 +495,16 @@ export function responsesTranscriptInput(input: ContinuationInput): Continuation
     const facts = runtimeFacts(item);
     if (facts) {
       transcript ??= [...input];
-      transcript[i] = { ...item, content: userContent(item).slice(0, -1) };
+      const content = userContent(item).slice(0, -1);
+      const part = content[0];
+      transcript[i] = {
+        ...item,
+        content:
+          content.length === 1 && part?.type === "input_text" && expandedUserText in part
+            ? part.text
+            : content,
+      };
       transcript[first] = { ...user, content: [...userContent(user).slice(0, -1), facts] };
-    } else if (typeof item.content === "string") {
-      (transcript ??= [...input])[i] = { ...item, content: userContent(item) };
     }
   }
   return transcript ?? input;
@@ -558,7 +566,8 @@ function replayResponsesHistory(
   if (
     !Array.isArray(current) ||
     !Array.isArray(previous.input) ||
-    current.length < baselineLength
+    current.length < baselineLength ||
+    (request === rebuilt && previous.input.some(isConfigurationUpdate))
   ) {
     return request;
   }

@@ -2,10 +2,13 @@ import { afterEach, assert, expect, it, vi } from "vitest";
 import { claimConversationProviderState, cleanupSessionResources } from "../session-resources.js";
 import {
   claimOpenAIResponsesHttpContinuation,
+  recoverResponsesHistory,
+  responsesTranscriptInput,
   resolveResponsesContinuationRequest,
   type ResponsesContinuationRequest,
   type ResponsesContinuationState as Continuation,
 } from "./openai-responses-continuation.js";
+import { RESPONSES_RUNTIME_FACTS } from "./openai-responses-params-internal.js";
 import { inputMessage as user } from "./openai-responses-prompt-observer.test-support.js";
 import { wireMessage } from "./openai-stream-cases.test-support.js";
 
@@ -39,6 +42,51 @@ function expectUnchanged(request: ResponsesContinuationRequest, previous = initi
 afterEach(() => {
   cleanupSessionResources();
   vi.useRealTimers();
+});
+
+function runtimeUser(text: string, host: string) {
+  const facts = `Runtime: host=${host}`;
+  return {
+    type: "message" as const,
+    role: "user" as const,
+    content: [
+      { type: "input_text" as const, text },
+      { type: "input_text" as const, text: facts, [RESPONSES_RUNTIME_FACTS]: facts },
+    ],
+  };
+}
+
+it("keeps the original short-form transcript when no runtime update was appended", () => {
+  const input: Input = [runtimeUser("first", "alpha"), answer, { role: "user", content: "next" }];
+  expect(responsesTranscriptInput(input)).toEqual(input);
+});
+
+it("does not move marked runtime facts to a later user when a retry drops controls", () => {
+  const input: Input = [
+    runtimeUser("first", "beta"),
+    answer,
+    user("second"),
+    answer,
+    user("third"),
+    answer,
+    user("fourth"),
+    user("fifth"),
+  ];
+  const previous: ResponsesContinuationRequest = {
+    ...initial().lastRequest,
+    input: [
+      runtimeUser("first", "alpha"),
+      answer,
+      { type: "configuration_update", reasoning: { effort: "high" } },
+      user("second"),
+      answer,
+      { type: "configuration_update", reasoning: { effort: "medium" } },
+      runtimeUser("third", "beta"),
+      answer,
+    ],
+  };
+  const rebuilt = { ...next("high", {}, "pro"), input };
+  expect(recoverResponsesHistory(previous, input, rebuilt, false, 8)).toEqual(rebuilt);
 });
 
 it.each(["high", "max", "xhigh"])(
