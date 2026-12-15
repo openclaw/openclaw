@@ -2,7 +2,6 @@ import Foundation
 import OpenClawNativeState
 import Synchronization
 
-/// Selects one owner for each operation; remote failures never acquire offline custody.
 public enum DeviceCredentialAccess {
     public typealias Executor = @Sendable (URL, ClientCredentialOperation) throws -> ClientCredentialResult
     private struct Configuration {
@@ -54,7 +53,6 @@ public enum DeviceCredentialAccess {
         }
     }
 
-    /// App IPC never falls through to offline ownership after shutdown begins.
     public static func executeForApp(root: URL, operation: ClientCredentialOperation) throws -> ClientCredentialResult {
         guard let custody = self.configuration.withLock({ $0.appCustody }) else {
             throw OpenClawNativeStateError("The app credential owner is closed")
@@ -277,7 +275,6 @@ public enum DeviceCredentialAccess {
     }
 }
 
-/// Retains the app's root-bound route, while every operation releases physical custody.
 final class AppClientCredentialCustody: @unchecked Sendable {
     private let roots: Set<String>
     private let independentRoots: Set<String>
