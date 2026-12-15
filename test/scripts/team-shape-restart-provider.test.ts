@@ -69,7 +69,7 @@ it.skipIf(process.platform === "win32")(
   async () => {
     const root = temporary.make("restart-stress-provider-");
     const fileA = path.join(root, "managed-0.effects");
-    const fileB = path.join(root, "managed-1.effects");
+    const fileB = path.join(root, "managed 1's.effects");
     await writeFile(fileA, "EFFECT_managed-0-suffix\n");
     await writeFile(fileB, "");
     const user = (text: string) => ({
@@ -139,10 +139,10 @@ it.skipIf(process.platform === "win32")(
         output: "The command completed.",
       };
     };
-    const done = (id: string) => ({
+    const done = (...ids: string[]) => ({
       type: "message",
       role: "assistant",
-      content: [{ type: "output_text", text: `DONE_${id}` }],
+      content: [{ type: "output_text", text: ids.map((id) => `DONE_${id}`).join("\n") }],
     });
     vi.mocked(delay).mockResolvedValue(undefined);
     try {
@@ -162,10 +162,23 @@ it.skipIf(process.platform === "win32")(
         (await post([...pending, outputB, user("OpenClaw runtime context: current time")])).item,
       ).toMatchObject(done("managed-1"));
 
-      expect((await post([taskA, a.item, outputA, steer])).item).toMatchObject(
+      const steered = done("managed-steer", "managed-0");
+      expect((await post([taskA, a.item, outputA, steer])).item).toMatchObject(steered);
+      expect((await post([outputA, steer], a.id)).item).toMatchObject(steered);
+      const interrupted = await post([steer], a.id);
+      const resumed = await runEffect(interrupted.item, "managed-0", fileA);
+      expect((await post([resumed], interrupted.id)).item).toMatchObject(steered);
+      expect(await readFile(fileA, "utf8")).toBe("EFFECT_managed-0-suffix\nEFFECT_managed-0\n");
+
+      const finalA = (await post([outputA], a.id)).item;
+      expect((await post([taskA, a.item, outputA, finalA, steer])).item).toMatchObject(
         done("managed-steer"),
       );
-      expect((await post([steer], a.id)).item).toMatchObject(done("managed-steer"));
+
+      const queued = user(
+        "INPUT_managed-queued\nReply DONE_managed-queued after completing the existing task.",
+      );
+      expect((await post([queued], a.id)).item).toMatchObject(done("managed-queued"));
     } finally {
       vi.mocked(delay).mockRestore();
       await provider.close();

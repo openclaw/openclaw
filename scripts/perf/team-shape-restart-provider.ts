@@ -12,7 +12,20 @@ import {
 } from "../../test/gateway-restart.test-support.ts";
 import { writeOpenAiResponsesText } from "../../test/helpers/openai-responses-sse.ts";
 
-type DryTask = { id: string; effect?: string };
+type DryTask = { id: string; effect?: string; steer?: string };
+
+function messageText(content: unknown, type: "input_text" | "output_text"): string {
+  if (typeof content === "string") {
+    return content;
+  }
+  return Array.isArray(content)
+    ? content
+        .flatMap((part) =>
+          isRecord(part) && part.type === type && typeof part.text === "string" ? [part.text] : [],
+        )
+        .join("\n")
+    : "";
+}
 
 function readDryTurn(input: unknown, previous: DryTask | undefined, calls: Map<string, DryTask>) {
   let task = previous;
@@ -29,29 +42,39 @@ function readDryTurn(input: unknown, previous: DryTask | undefined, calls: Map<s
       }
       continue;
     }
-    const content = isRecord(item) && item.role === "user" ? item.content : item;
-    const text =
-      typeof content === "string"
-        ? content
-        : Array.isArray(content)
-          ? content
-              .flatMap((part) =>
-                isRecord(part) && part.type === "input_text" && typeof part.text === "string"
-                  ? [part.text]
-                  : [],
-              )
-              .join("\n")
-          : "";
+    if (isRecord(item) && item.role === "assistant") {
+      // A steer delivered after the original final is a new turn, not another completion of it.
+      if (
+        task &&
+        messageText(item.content, "output_text").trimEnd().split("\n").at(-1) === `DONE_${task.id}`
+      ) {
+        task = undefined;
+        hasOutput = false;
+      }
+      continue;
+    }
+    const text = messageText(
+      isRecord(item) && item.role === "user" ? item.content : item,
+      "input_text",
+    );
     if (text.includes(GATEWAY_RESTART_RESUME_TEXT)) {
       hasOutput = false;
     }
-    const marker = [...text.matchAll(/\bINPUT_([a-z0-9-]+)/g)].at(-1);
-    if (marker?.[1]) {
-      task = {
-        id: marker[1],
-        effect: /\bEFFECT_PATH=([^\s"\\]+)/.exec(text.slice(marker.index))?.[1],
-      };
-      hasOutput = false;
+    const markers = [...text.matchAll(/\bINPUT_([a-z0-9-]+)/g)];
+    for (const [index, marker] of markers.entries()) {
+      const id = marker[1]!;
+      const request = text.slice(marker.index, markers[index + 1]?.index);
+      if (
+        task &&
+        request.includes(
+          `Continue your current work; also include DONE_${id} in your final answer.`,
+        )
+      ) {
+        task = { ...task, steer: id };
+      } else {
+        task = { id, effect: /^EFFECT_PATH=([^\r\n]+)/m.exec(request)?.[1] };
+        hasOutput = false;
+      }
     }
   }
   return { task, hasOutput };
@@ -102,7 +125,7 @@ export async function startRestartStressProvider(options: {
           )
         : undefined;
       const id = dry
-        ? dry.task?.id
+        ? (dry.task?.steer ?? dry.task?.id)
         : [...JSON.stringify(input ?? "").matchAll(/INPUT_([a-z0-9-]+)/g)].at(-1)?.[1];
       const primary = body.model === "stress-primary";
       const entry: (typeof requests)[number] = {
@@ -158,7 +181,7 @@ export async function startRestartStressProvider(options: {
             key,
             "exec",
             {
-              command: `if ! grep -Fxq -- 'EFFECT_${id}' ${file} 2>/dev/null; then printf '%s\\n' 'EFFECT_${id}' >> ${file}; fi; sleep 12`,
+              command: `if ! grep -Fxq -- 'EFFECT_${dry.task.id}' ${file} 2>/dev/null; then printf '%s\\n' 'EFFECT_${dry.task.id}' >> ${file}; fi; sleep 12`,
               yieldMs: 1000,
             },
             counters.requests,
@@ -168,7 +191,12 @@ export async function startRestartStressProvider(options: {
             await delay(15_000, undefined, { signal: controller.signal });
           }
           writeOpenAiResponsesText(response, {
-            text: id ? `DONE_${id}` : "Synthetic stress title",
+            text: dry.task
+              ? [dry.task.steer, dry.task.id]
+                  .filter(Boolean)
+                  .map((id) => `DONE_${id}`)
+                  .join("\n")
+              : "Synthetic stress title",
             messageId: `msg_${randomUUID()}`,
             responseId: `resp_${randomUUID()}`,
           });
