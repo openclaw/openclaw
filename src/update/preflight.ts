@@ -27,13 +27,12 @@ export type PreflightResult = { ok: true } | { ok: false; reason: string; messag
 
 async function existingAncestor(file: string): Promise<string> {
   for (let current = file; ; current = path.dirname(current)) {
-    try {
-      await fs.access(current);
+    // The filesystem root is returned unchecked; a missing root fails at the caller's realpath.
+    if (
+      path.dirname(current) === current ||
+      (await fs.access(current).then(() => true, ignoreMissingPath))
+    ) {
       return current;
-    } catch (error) {
-      if (!hasErrnoCode(error, "ENOENT") || path.dirname(current) === current) {
-        throw error;
-      }
     }
   }
 }
@@ -215,9 +214,7 @@ export async function preflight(params: {
   } catch (error) {
     if (
       (reason === "prefix-not-writable" || reason === "disk-space-unavailable") &&
-      (hasErrnoCode(error, "EACCES") ||
-        hasErrnoCode(error, "EPERM") ||
-        hasErrnoCode(error, "EROFS"))
+      ["EACCES", "EPERM", "EROFS"].some((code) => hasErrnoCode(error, code))
     ) {
       try {
         const ancestor = await fs.realpath(await existingAncestor(params.prefix));
