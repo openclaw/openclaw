@@ -15,6 +15,7 @@ import {
 import {
   parseTestGroupReportArgs,
   resolveFullSuiteVitestEnv,
+  resolveReportArtifactDirs,
   resolveReportRunSpecs,
   resolveReportVitestArgs,
   resolveRunPlanConcurrency,
@@ -438,16 +439,32 @@ describe("scripts/test-group-report", () => {
     expectCliFailure(["--report", input], output, `[test-group-report] ${headline}`, ...details);
   });
 
-  it("fails when every allow-failures run produces no JSON report", () => {
+  it.each([false, true])("rejects missing JSON with a prior report: %s", async (priorReport) => {
     const { input, output } = reportPaths();
+    const cliArgs = ["--config", input, "--allow-failures", "--no-rss", "--timeout-ms", "5000"];
+    if (priorReport) {
+      const priorArgs = parseTestGroupReportArgs(cliArgs);
+      await runReportPlans({
+        args: priorArgs,
+        runPlans: resolveRunPlans(priorArgs),
+        ...resolveReportArtifactDirs(output),
+        async runVitestJsonReport(params) {
+          writeJson(params.reportPath, {
+            testResults: [testResult("src/prior.test.ts", [0, 123], [["prior run", 123]])],
+          });
+          return reportRun(params, 0);
+        },
+      });
+    }
     expectCliFailure(
-      ["--config", input, "--allow-failures", "--no-rss", "--timeout-ms", "5000"],
+      cliArgs,
       output,
       "[test-group-report] missing JSON report for failed config",
+      "[test-group-report] no valid JSON reports were available",
     );
   });
 
-  it.each(["missing", "empty"])(
+  it.each(["missing", "empty", "partial"])(
     "continues allow-failures profiling after a %s report",
     async (failedReport) => {
       const tempDir = makeTempDir(tempDirs, "openclaw-test-group-report-");
@@ -458,9 +475,10 @@ describe("scripts/test-group-report", () => {
         ["--allow-failures"],
         async (params) => {
           calls.push(params.label);
-          if (params.label === "passed" || failedReport === "empty") {
+          if (params.label === "passed" || failedReport !== "missing") {
+            const hasResults = params.label === "passed" || failedReport === "partial";
             writeJson(params.reportPath, {
-              testResults: params.label === "passed" ? [{ name: "passed.test.ts" }] : [],
+              testResults: hasResults ? [{ name: `${params.label}.test.ts` }] : [],
             });
           }
           return reportRun(params, params.label === "failed" ? 1 : 0);
@@ -472,7 +490,9 @@ describe("scripts/test-group-report", () => {
         ["failed", 1],
         ["passed", 0],
       ]);
-      expect(result.runEntries.map((entry) => entry.config)).toStrictEqual(["passed"]);
+      expect(result.runEntries.map((entry) => entry.config)).toStrictEqual(
+        failedReport === "partial" ? ["failed", "passed"] : ["passed"],
+      );
     },
   );
 

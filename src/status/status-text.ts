@@ -624,6 +624,7 @@ export async function buildStatusReplyParts(
         provider: selectedLookupProvider,
         modelId: selectedLookupModel,
         wireModelId: selectedCatalogEntry?.id,
+        selectedModel: selectedCatalogEntry,
         modelParams: selectedCatalogEntry?.params,
         runtime: effectiveHarness,
         policy:

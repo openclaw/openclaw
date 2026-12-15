@@ -32,6 +32,23 @@ import type {
 
 type Handlers = WorkerOperationHandlers<AgentWorkerOperationContext>;
 
+async function loadTemplateScriptOperations() {
+  const scripts = await import("../templates/script-review.kernel.js");
+  return {
+    "templateScripts.read": (workspace: string, { open }) =>
+      scripts.readTemplateScriptsInDatabase(open().db, workspace),
+    "templateScripts.save": (
+      input: Parameters<typeof scripts.saveTemplateScriptsInDatabase>[1],
+      { writeTransaction, admit },
+    ) =>
+      writeTransaction("templateScripts.save", "Template scripts", ({ db }) => {
+        scripts.saveTemplateScriptsInDatabase(db, input);
+        admit("commit");
+        return true;
+      }),
+  } satisfies Handlers;
+}
+
 async function loadAgentReplacementOperations() {
   const [
     kernel,
@@ -621,6 +638,8 @@ export function createAgentWorkerOperationLoaders(
     "session.archivePruning.reclaimPages": loadAgentArchivePruningOperations,
     "session.maintenance.prepare": loadMaintenanceOperations,
     "session.maintenance.metadata": loadMaintenanceOperations,
+    "templateScripts.read": loadTemplateScriptOperations,
+    "templateScripts.save": loadTemplateScriptOperations,
     "toolUsage.prune": loadAgentToolUsageOperations,
     "toolUsage.flush": loadAgentToolUsageOperations,
     "toolUsage.firstSeen": loadAgentToolUsageOperations,

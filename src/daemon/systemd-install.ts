@@ -35,6 +35,7 @@ import {
   type GatewayServiceEnv,
   type GatewayServiceInstallArgs,
   type GatewayServiceManageArgs,
+  type GatewayServiceUninstallResult,
 } from "./service-types.js";
 import {
   isUpdateOwnedGatewayServiceCommand,
@@ -654,7 +655,7 @@ export async function uninstallSystemdService({
   env,
   stdout,
   warn = (message: string) => stdout.write(`${message}\n`),
-}: GatewayServiceManageArgs): Promise<void> {
+}: GatewayServiceManageArgs): Promise<GatewayServiceUninstallResult> {
   await assertSystemdAvailable(env);
   const installed = await findSystemdGatewayScope(env, "user");
   const unitName = installed?.unitName ?? `${resolveSystemdServiceName(env)}.service`;
@@ -711,6 +712,9 @@ export async function uninstallSystemdService({
             ? "The old service is still running."
             : "The old service was left unchanged.";
         warn(`${message} To check it, run systemctl --user status ${legacyName}`);
+        if (target === "running") {
+          return "legacy-running";
+        }
       } else if (target) {
         await uninstallUserSystemdGatewayUnit({
           env: {

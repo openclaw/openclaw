@@ -1,8 +1,9 @@
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { PassThrough } from "node:stream";
+import { CliBackendWorktreeRefusalError } from "openclaw/plugin-sdk/cli-backend";
 import type {
-  CliBackendExecuteContext,
+  CliBackendExecuteContextV2,
   CliBackendInputImage,
   CliBackendLiveSessionCapability,
   CliBackendLiveSessionHandle,
@@ -25,7 +26,7 @@ import { createClaudeCliUserInputAuthorizer } from "./cli-user-input.js";
 
 const IDLE_TIMEOUT_MS = 10 * 60 * 1_000;
 
-export type ClaudeCliExecuteContext = CliBackendExecuteContext & {
+export type ClaudeCliExecuteContext = CliBackendExecuteContextV2 & {
   prepareCredentialUse?: () => Promise<void>;
 };
 type ClaudeCliTurn = {
@@ -51,7 +52,7 @@ type ClaudeCliTurn = {
     string,
     {
       text: string;
-      promptContext?: CliBackendExecuteContext["promptContext"];
+      promptContext?: CliBackendExecuteContextV2["promptContext"];
       started: ReturnType<typeof createDeferred<void>>;
     }
   >;
@@ -163,6 +164,36 @@ async function handleRequest(
   }
   const input = request.input;
   const turn = activeTurn(session);
+  if (request.callback_id === "WorktreeCreate" && input.hook_event_name === "WorktreeCreate") {
+    if (
+      !turn ||
+      signal.aborted ||
+      typeof input.name !== "string" ||
+      typeof input.cwd !== "string"
+    ) {
+      throw new CliBackendWorktreeRefusalError(
+        !turn || signal.aborted ? "inactive-run" : "invalid-request",
+      );
+    }
+    const created = await turn.context.worktrees.create({
+      name: input.name,
+      repository: input.cwd,
+      signal: AbortSignal.any([signal, turn.controller.signal]),
+    });
+    return { hookSpecificOutput: { hookEventName: "WorktreeCreate", worktreePath: created.path } };
+  }
+  if (request.callback_id === "WorktreeRemove" && input.hook_event_name === "WorktreeRemove") {
+    if (!turn || signal.aborted || typeof input.worktree_path !== "string") {
+      throw new CliBackendWorktreeRefusalError(
+        !turn || signal.aborted ? "inactive-run" : "invalid-request",
+      );
+    }
+    await turn.context.worktrees.remove({
+      path: input.worktree_path,
+      signal: AbortSignal.any([signal, turn.controller.signal]),
+    });
+    return {};
+  }
   const slot = promptHooks.promptContextHookSlot(request.callback_id);
   if (slot >= 0 && input.hook_event_name === "UserPromptSubmit") {
     if (!turn || signal.aborted) {
@@ -192,7 +223,31 @@ async function handleRequest(
       typeof input.tool_name === "string" &&
       input.tool_name.startsWith("mcp__openclaw__")
     ) {
-      return { continue: true };
+      try {
+        if (typeof input.cwd !== "string" || !isRecord(input.tool_input)) {
+          throw new Error("MCP tool call needs its native working directory and input.");
+        }
+        return {
+          hookSpecificOutput: {
+            hookEventName: "PreToolUse",
+            updatedInput: await turn.context.worktrees.bindMcpToolCall({
+              cwd: input.cwd,
+              input: input.tool_input,
+            }),
+          },
+        };
+      } catch (error) {
+        return {
+          hookSpecificOutput: {
+            hookEventName: "PreToolUse",
+            permissionDecision: "deny",
+            permissionDecisionReason:
+              error instanceof CliBackendWorktreeRefusalError
+                ? error.message
+                : "OpenClaw couldn’t bind this tool call to the task’s workspace. Start a new turn.",
+          },
+        };
+      }
     }
     const decision = await authorizeTool(
       session,
@@ -244,7 +299,7 @@ async function injectInput(
   turn: ClaudeCliTurn,
   text: string,
   withCurrent: (submit: () => void) => Promise<void>,
-  options?: Pick<CliBackendExecuteContext, "promptOrigin" | "promptContext"> & {
+  options?: Pick<CliBackendExecuteContextV2, "promptOrigin" | "promptContext"> & {
     images?: readonly CliBackendInputImage[];
   },
 ) {
@@ -609,6 +664,9 @@ function sessionTransportHandlers(
           return response;
         }
         const message = "The OpenClaw run is no longer active.";
+        if (request.callback_id === "WorktreeCreate" || request.callback_id === "WorktreeRemove") {
+          throw new CliBackendWorktreeRefusalError("inactive-run");
+        }
         if (request.subtype === "can_use_tool") {
           return { behavior: "deny", message, toolUseID: request.tool_use_id };
         }
@@ -647,6 +705,8 @@ function startSessionTransport(
         hooks: {
           UserPromptSubmit: [{ hookCallbackIds: promptHooks.PROMPT_CONTEXT_HOOK_IDS }],
           PreToolUse: [{ hookCallbackIds: ["PreToolUse"] }],
+          WorktreeCreate: [{ hookCallbackIds: ["WorktreeCreate"] }],
+          WorktreeRemove: [{ hookCallbackIds: ["WorktreeRemove"] }],
         },
       },
     }),

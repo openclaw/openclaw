@@ -231,9 +231,10 @@ it.skipIf(process.platform === "win32").each(["checkout", "release"] as const)(
     vi.stubEnv("PATH", servicePath);
     const run = await writes.createUpdateRunAsync({ trigger: "cli" });
     const prefix = resolvePrefix();
-    await fs.mkdir(prefix, { recursive: true });
+    // Committed readiness writes the real launcher, which runs the selected release's entry.
+    await fs.mkdir(path.join(prefix, "openclaw", "dist"), { recursive: true });
     await fs.writeFile(
-      path.join(prefix, "openclaw-launcher.mjs"),
+      path.join(prefix, "openclaw", "dist", "entry.js"),
       'console.log("selected release", ...process.argv.slice(2));\n',
     );
     await writeTrial({

@@ -1,6 +1,7 @@
 import { normalizeModelCatalogProviderRows } from "@openclaw/model-catalog-core/model-catalog-normalize";
 import type { ModelCatalogProvider } from "@openclaw/model-catalog-core/model-catalog-types";
-import { describe, expect, it } from "vitest";
+import { assert, describe, expect, it } from "vitest";
+import { resolveCatalogOwnedModelCompat } from "../agents/model-thinking-compat.js";
 import type { ModelProviderConfig } from "../config/types.models.js";
 import {
   buildEffectiveManifestProviderConfig,
@@ -9,6 +10,11 @@ import {
   buildSingleProviderApiKeyCatalog,
   findCatalogTemplate,
 } from "./provider-catalog.js";
+import {
+  captureProfileDefaultSources,
+  hasProfileDefaultOrigin,
+  prepareProviderManifestModelDefaults,
+} from "./provider-manifest-defaults.js";
 
 describe("manifest model projection", () => {
   const providerId = "family-host";
@@ -33,6 +39,56 @@ describe("manifest model projection", () => {
       buildManifestModelProviderConfig({ providerId, catalog: { ...catalog, models } }),
     ).toThrow("unsupported runtime input document");
   });
+
+  it.each(["bundled", "global"])(
+    "projects only exact admitted defaults for a custom %s manifest builder",
+    (origin) => {
+      const id = "deepseek-v4-flash";
+      const seed: ModelCatalogProvider = {
+        ...catalog,
+        models: [id, `${id}-preview`, id.toUpperCase(), "sibling"].map((modelId) => ({
+          id: modelId,
+          contextWindow: 32_768,
+          maxTokens: 8192,
+          compat: { defaultThinkingLevel: "off", supportsTools: true },
+        })),
+      };
+      const before = structuredClone(seed);
+      const { defaults } = prepareProviderManifestModelDefaults({
+        pluginId: "deepseek",
+        origin,
+        providerCatalogEntry: "./provider-discovery.ts",
+        providerDiscoverySource: "/plugins/deepseek/provider-discovery.ts",
+        modelCatalog: { providers: { deepseek: seed } },
+      });
+      const provider = buildManifestModelProviderConfig({
+        providerId: "deepseek",
+        catalog: seed,
+        manifestModelDefaults: defaults?.deepseek,
+      });
+      const [exact, ...unadmitted] = provider.models;
+      assert(exact);
+      expect(exact.compat?.defaultThinkingLevel).toBe(origin === "bundled" ? "high" : "off");
+      expect(hasProfileDefaultOrigin(exact.compat)).toBe(origin === "bundled");
+      expect(captureProfileDefaultSources([exact.compat])[0]).toBe(
+        captureProfileDefaultSources(defaults?.deepseek?.models.map((row) => row.compat) ?? [])[0],
+      );
+      for (const row of unadmitted) {
+        expect(row.compat).toStrictEqual({ defaultThinkingLevel: "off", supportsTools: true });
+        expect(hasProfileDefaultOrigin(row.compat)).toBe(false);
+      }
+      const route = { provider: "deepseek", api: provider.api, baseUrl: provider.baseUrl };
+      const configured = resolveCatalogOwnedModelCompat({
+        catalogRoute: route,
+        catalogCompat: exact.compat,
+        configuredRoute: route,
+        configuredCompat: { defaultThinkingLevel: "low" },
+      });
+      expect(configured).toStrictEqual({ defaultThinkingLevel: "low", supportsTools: true });
+      expect(hasProfileDefaultOrigin(configured)).toBe(false);
+      expect(seed).toStrictEqual(before);
+    },
+  );
 
   it.each([
     ["raw manifest", () => buildManifestModelProviderConfig({ providerId, catalog }).models],
