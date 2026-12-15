@@ -1,6 +1,7 @@
-#if os(iOS)
 import SwiftUI
+#if os(iOS)
 import UIKit
+#endif
 
 /// Each activity pill opens its own sheet.
 enum ChatActivitySheet: Identifiable, Hashable {
@@ -16,6 +17,7 @@ enum ChatActivitySheet: Identifiable, Hashable {
     }
 }
 
+#if os(iOS)
 /// The row of activity pills directly above the phone composer (ui/src/pages/chat/components/chat-activity-pills.tsx).
 /// It exists only while there is activity; it never wraps, and scrolls sideways when the pills outgrow it.
 struct ChatActivityPillRow<ProgressMenu: View>: View {

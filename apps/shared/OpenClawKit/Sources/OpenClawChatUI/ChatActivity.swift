@@ -59,7 +59,7 @@ struct ChatActivityChild: Equatable, Identifiable {
         }
     }
 
-    private static func name(for row: OpenClawChatSessionEntry) -> String {
+    static func name(for row: OpenClawChatSessionEntry) -> String {
         let key = row.key
         let route = key.split(separator: ":", maxSplits: 2)
         let shortKey = route.count == 3 && route[0].lowercased() == "agent" ? String(route[2]) : key
@@ -113,6 +113,7 @@ struct ChatActivityChild: Equatable, Identifiable {
 struct ChatActivityChildren {
     enum Load { case pending, complete, failed }
     var load: Load = .pending
+    var completedRequest: OpenClawChatViewModel.ActivityChildrenRequest?
     var revision = 0
     private(set) var rows: [String: OpenClawChatSessionEntry] = [:]
 
