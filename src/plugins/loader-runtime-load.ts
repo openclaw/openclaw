@@ -209,19 +209,11 @@ export async function loadOpenClawPluginsAsync(
   options: PluginLoadOptions = {},
   retainCachedRegistry?: (registry: PluginRegistry) => void,
 ): Promise<PluginRegistry> {
-  const load = () => runPluginLoadStepsAsync(loadOpenClawPluginsSteps(options, loaderBindings));
+  const steps = loadOpenClawPluginsSteps(options, loaderBindings);
   if (!canShareAsyncPluginLoad(options)) {
-    return load();
+    return runPluginLoadStepsAsync(steps);
   }
-  const { cacheState, cacheKey } = resolvePluginLoadCacheContext(options);
-  if (retainCachedRegistry && !getPluginCache().retirement) {
-    const cached = cacheState.get(cacheKey);
-    if (cached) {
-      maybeThrowOnPluginLoadError(cached, options.throwOnLoadError);
-      retainCachedRegistry(cached);
-      return cached;
-    }
-  }
+  const { cacheState, cacheKey, onlyPluginIds } = resolvePluginLoadCacheContext(options);
   let pending = pendingCachedLoads.get(cacheState);
   if (!pending) {
     pending = new Map();
@@ -245,7 +237,12 @@ export async function loadOpenClawPluginsAsync(
       }
     }
   }
-  const entry: PendingCachedLoad = { promise: load(), strict };
+  const first = steps.next();
+  if (first.done && onlyPluginIds?.length !== 0) {
+    retainCachedRegistry?.(first.value);
+    return first.value;
+  }
+  const entry: PendingCachedLoad = { promise: runPluginLoadStepsAsync(steps, first), strict };
   pending.set(cacheKey, entry);
   try {
     return await entry.promise;
@@ -258,8 +255,9 @@ export async function loadOpenClawPluginsAsync(
 
 async function runPluginLoadStepsAsync(
   steps: ReturnType<typeof loadOpenClawPluginsSteps>,
+  first = steps.next(),
 ): Promise<PluginRegistry> {
-  let step = steps.next();
+  let step = first;
   while (!step.done) {
     await nextTurn();
     try {
