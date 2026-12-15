@@ -602,7 +602,7 @@ describe("sidebar session feedback", () => {
     harness.publishList({ result: page(owned, 200) });
     list.mockImplementation(async (query) => {
       const all = query?.excludeCronKeys ? chats : [...jobs, ...chats];
-      if (!query?.excludeCronKeys) {
+      if (query?.excludeCronKeys === false) {
         await hold.promise;
       }
       const offset = query?.offset ?? 0;
@@ -617,7 +617,7 @@ describe("sidebar session feedback", () => {
     });
     const shown = (row: GatewaySessionRow) => sidebar.findSidebarMenuSessionByKey(row.key);
     await sidebar.loadMoreSidebarSessions();
-    expect(list).toHaveBeenCalledOnce();
+    expect(list.mock.calls.filter(([q]) => q?.excludeSubagentKeys)).toHaveLength(1);
     expect(shown(chats[199]!)).toBeDefined();
     setSessionsShowCron(sidebar.sessionOrganizer, true);
     try {

@@ -320,10 +320,11 @@ describe("filtered sidebar session event refresh", () => {
     const replacement = "agent:main:replacement";
     rows[pageSize] = { ...rows[pageSize]!, key: replacement };
     selectAgent("main");
-    await context.sessions.refresh({ agentId: "main", force: true });
-    await vi.waitFor(() => expect(keys()).toContain(replacement));
     old.resolve(previous);
+    await context.sessions.refresh({ agentId: "main", force: true });
+    expect(keys() ?? []).not.toContain(stale);
     await pending;
+    await vi.waitFor(() => expect(keys()).toContain(replacement));
     expect(keys()).not.toContain(stale);
   });
 
