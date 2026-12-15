@@ -60,6 +60,9 @@ function metadataEntryFor(
         delayMs = 0,
       }: ChatMetadataInvalidation = {},
     ) => {
+      if (cache && !sessionOnly && commandsChanged) {
+        delete cache.startupCommands;
+      }
       const invalidated = Array.from(entries.values()).filter(
         (entry) =>
           (!matchesCatalog || matchesCatalog(entry.scope)) &&

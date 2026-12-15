@@ -1,5 +1,19 @@
 # Control UI RPC payload census
 
+## Opening another active chat
+
+Build the two production Control UI bundles separately. Use the same compiled Gateway when only the browser code differs:
+
+```sh
+node --import ./scripts/tsx.mjs scripts/bench-control-ui-rpc-payloads.ts \
+  --cold-chat --skills 4 --samples 10 --compare-bundle-dir /path/to/base/control-ui \
+  --output /path/to/fresh-results
+```
+
+Each worker holds 20 synthetic turns open on a loopback provider, queues one follow-up per chat and prepares the agent's command catalog. Each Chromium sample opens a fresh context, clicks one sidebar row to prime the client, then visits four other chats without reconnecting. The order of the four profiles rotates. Only history-bearing subscription, startup and history replies incur the selected delay: none, 115 ms, 150 ms plus uncompressed bytes at 32 KiB/s, or 250 ms plus bytes at 8 KiB/s. Sidebar-only subscriptions are recorded separately and pass through unchanged.
+
+Compare `base`, the unchanged `control` and `head` by profile in their `report.json` observations. Each row includes click-to-text and click-to-queue times in milliseconds, opening frame sizes and revision hints, counts, and a digest of the ordered picker options. The load time measures navigation to a ready New Session page. Heap is the browser's used JavaScript heap after collection following the fifth chat. This is a transfer experiment, not a model speed or CPU benchmark.
+
 ## First visit and onboarding
 
 `--first-run` measures the real first-run path with no model, sessions, authored

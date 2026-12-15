@@ -47,6 +47,7 @@ import {
   waitForInitialProbe,
   writePluginFixtures,
 } from "./lib/gateway-bench-runtime.ts";
+import { measureColdChats, seedColdChats } from "./perf/control-ui-cold-chat.ts";
 
 const { values } = parseArgs({
   options: {
@@ -61,6 +62,7 @@ const { values } = parseArgs({
     "fresh-browser": { type: "boolean", default: false },
     "fixture-now": { type: "string" },
     "cold-only": { type: "boolean", default: false },
+    "cold-chat": { type: "boolean", default: false },
     controlled: { type: "boolean", default: false },
     "routes-only": { type: "boolean", default: false },
     "boot-route": { type: "string", default: "new-session" },
@@ -94,6 +96,16 @@ const { values } = parseArgs({
   },
 });
 assert(values.output, "--output is required (a fresh directory on the external disk)");
+if (values["cold-chat"]) {
+  assert(
+    values.profile === "local" && !values["first-run"] && !values["restart-gateway-per-sample"],
+  );
+  values.engines = "chromium";
+  values.sessions = "1";
+  values.agents = "1";
+  values.cron = values.plugins = "0";
+  values["no-rpc-observer"] = true;
+}
 assert(["local", "remote"].includes(values.profile));
 assert(["desktop", "mobile"].includes(values.viewport));
 assert(
@@ -169,7 +181,11 @@ const fixtureSource = {
   },
 };
 await mkdir(output, { recursive: false });
-const port = await getFreePort();
+let port = await getFreePort();
+for (let attempt = 0; port < 40_000 && attempt < 32; attempt++) {
+  port = await getFreePort();
+}
+assert(port >= 40_000, "No free team fixture port in the ephemeral range");
 const proxyPort = await getFreePort();
 const providerPort = await getFreePort();
 const root = path.join(output, "state");
@@ -274,6 +290,16 @@ if (!values["first-run"]) {
     ),
   };
   config.agents.entries.main.model = { primary: "rpc-bench-0/synthetic-0" };
+  if (values["cold-chat"]) {
+    config.agents.defaults = {
+      ...config.agents.defaults,
+      maxConcurrent: 20,
+      timeoutSeconds: 1800,
+      skipBootstrap: true,
+    };
+    config.session.maintenance.maxEntries = 100;
+    config.plugins.allow.push("openai");
+  }
   for (let index = 0; index < Number(values.skills); index++) {
     const name = `rpc-skill-${index}`;
     const directory = path.join(root, "workspace", "skills", name);
@@ -619,6 +645,7 @@ async function ready(page: Page, route?: RouteId) {
   return readyAt;
 }
 const providerRequests: Array<{ path: string; startedAt: number; endedAt?: number }> = [];
+let heldChats = 0;
 const provider = createHttpServer((request, response) => {
   if (values["first-run"]) {
     const record = {
@@ -641,6 +668,18 @@ const provider = createHttpServer((request, response) => {
     created: 0,
     model: "synthetic-0",
   };
+  if (values["cold-chat"]) {
+    heldChats++;
+    response.write(
+      `data: ${JSON.stringify({ ...chunk, choices: [{ index: 0, delta: { role: "assistant", content: "Working" }, finish_reason: null }] })}\n\n`,
+    );
+    const heartbeat = setInterval(() => response.write(": waiting\n\n"), 10000);
+    response.on("close", () => {
+      clearInterval(heartbeat);
+      heldChats--;
+    });
+    return;
+  }
   let index = 0;
   const timer = setInterval(() => {
     if (index++ < 80) {
@@ -836,6 +875,7 @@ try {
   await new Promise<void>((resolve) => {
     proxy.listen(proxyPort, "127.0.0.1", resolve);
   });
+  let coldChats: string[] | undefined;
   for (const engine of values.engines.split(",")) {
     if (interrupted) {
       break;
@@ -1181,7 +1221,33 @@ try {
           });
         }
         try {
-          if (values["first-run"]) {
+          if (values["cold-chat"]) {
+            const open = async (target: Page) => {
+              await target.goto(`${url}${pathForRoute("new-session")}`);
+              await ready(target, "new-session");
+            };
+            if (!coldChats) {
+              const setup = await context.newPage();
+              await open(setup);
+              const {
+                appendTranscriptMessages,
+              }: typeof import("../src/config/sessions/session-accessor.js") = await import(
+                fixtureModule("src/config/sessions/session-accessor.ts")
+              );
+              coldChats = await seedColdChats(
+                setup,
+                env,
+                config,
+                () => heldChats,
+                appendTranscriptMessages,
+              );
+              await setup.close();
+            }
+            const result = await measureColdChats(page, open, coldChats, sample);
+            assert.equal(heldChats, 20);
+            report.observations.push({ sample, ...result, load: loadavg() });
+            await writeFile(path.join(output, "report.json"), JSON.stringify(report, null, 2));
+          } else if (values["first-run"]) {
             await installControlUiPageObserver(page);
             await installFirstRunReadiness(page);
             const journey = await runControlUiFirstRunFlow(page, {
@@ -1459,6 +1525,7 @@ async function compare() {
         ...(values.stream ? ["--stream"] : []),
         ...(values["routes-only"] ? ["--routes-only"] : []),
         ...(values["cold-only"] ? ["--cold-only"] : []),
+        ...(values["cold-chat"] ? ["--cold-chat"] : []),
         ...(values["no-rpc-observer"] ? ["--no-rpc-observer"] : []),
         "--observe-ms",
         values["observe-ms"],

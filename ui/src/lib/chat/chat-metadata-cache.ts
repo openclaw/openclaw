@@ -88,6 +88,7 @@ export const chatMetadataCache = new WeakMap<
   GatewayBrowserClient,
   {
     entries: Map<string, ChatMetadataEntry>;
+    startupCommands?: { scope: string; revision: string; commands: ChatMetadataResult["commands"] };
     invalidate: (
       scope?: ChatMetadataParams,
       sessionDefaults?: UiSessionDefaultsHost,
