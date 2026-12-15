@@ -2,6 +2,7 @@ import {
   readSessionEntryReadOnlyInWorker,
   readSessionEntrySummariesInWorker,
 } from "../config/sessions/session-entry-read-runtime.js";
+import { resolveOpenClawAgentSqlitePath } from "../state/openclaw-agent-db.paths.js";
 import type { OperatorRunRecoverySnapshot } from "./operator-run-recovery-source.codec.js";
 
 async function readProfileSource(
@@ -36,7 +37,12 @@ export async function findRecordedProfileSource(params: {
       return source;
     }
   }
-  const recent = (await readSessionEntrySummariesInWorker({ agentId: params.agentId }))
+  const recent = (
+    await readSessionEntrySummariesInWorker({
+      agentId: params.agentId,
+      storePath: resolveOpenClawAgentSqlitePath({ agentId: params.agentId }),
+    })
+  )
     .filter(({ sessionKey }) => !checked.has(sessionKey))
     .toSorted((a, b) => (b.entry.updatedAt ?? 0) - (a.entry.updatedAt ?? 0));
   for (const { sessionKey } of recent) {
