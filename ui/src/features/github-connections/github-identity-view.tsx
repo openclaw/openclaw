@@ -60,9 +60,13 @@ export function GitHubUnloadedStatus(props: { request: RequestStatus }) {
         <SettingsStatus
           kind={isPending(() => completed()) ? "muted" : "warn"}
           label={
-            isPending(() => completed())
-              ? t("githubConnections.checking")
-              : t("githubConnections.statusUnavailable")
+            isPending(() => completed()) ? (
+              t("githubConnections.checking")
+            ) : (
+              <span class="github-connection__status-failure">
+                {t("githubConnections.statusUnavailable")}
+              </span>
+            )
           }
         />
       )}

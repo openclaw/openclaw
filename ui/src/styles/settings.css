@@ -1333,6 +1333,11 @@ textarea.settings-input {
   color: var(--text-strong);
 }
 
+[data-github-connection="agent"] .github-connection__status-failure {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
 .shell--embed-settings {
   --settings-control-height: 44px;
 
