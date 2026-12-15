@@ -38,6 +38,7 @@ import {
   renderChatThread,
   renderTranscriptSearch,
 } from "../test-helpers/chat-transcript-native.tsx";
+import { publishedToolMessage } from "../tool-stream.test-helpers.ts";
 import { createAsyncQuestionPresentation } from "./chat-async-question.ts";
 import * as chatMessage from "./chat-message-group-frame.ts";
 import { releaseChatMediaResourceOwner } from "./chat-message-media.ts";
@@ -454,9 +455,27 @@ describe("chat transcript invalidation", () => {
       expect(find(container, ".chat-bubble.streaming")?.textContent).toContain(props.stream);
       expect(prepareFrame.mock.calls.some(([group]) => group.runId === completedRunId)).toBe(true);
       prepareFrame.mockClear();
+      const text = required(finalBubble, ".chat-text");
+      const selection = document.getSelection()!;
+      selection.selectAllChildren(text);
+      const selected = selection.toString();
+      expect(selected).toContain("Workspace checked");
+      const call = { runId: activeRunId, startedAt: 5_100, receivedAt: 5_100 };
+      props.toolMessages = [publishedToolMessage(call)];
+      rerender();
       props.stream = "Advanced next reply";
       rerender();
-
+      props.toolMessages = [
+        publishedToolMessage({
+          ...call,
+          resultReceived: true,
+          resultTimestamp: 5_200,
+          output: "Done",
+        }),
+      ];
+      rerender();
+      expect(selection.toString()).toBe(selected);
+      expect(required(finalBubble, ".chat-text")).toBe(text);
       expect(find(container, ".chat-bubble.streaming")?.textContent).toContain(props.stream);
       expect(find(container, '[data-entry-id="settled-final"]')).toBe(finalBubble);
       expect(finalBubble.textContent).toContain("Workspace checked");

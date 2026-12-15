@@ -924,5 +924,20 @@ export function buildChatItems(
       runId: subagentWait.runId,
     });
   }
-  return group(reconcileLiveCanvasPreviews(items, hiddenKeys), streamOnset);
+  const source = reconcileLiveCanvasPreviews(items, hiddenKeys);
+  if (
+    facts &&
+    tools.length &&
+    props.runId &&
+    props.showToolCalls &&
+    !searchFiltering &&
+    !automation &&
+    historyTurnBounds?.afterKey
+  ) {
+    const from = source.findLastIndex((item) => item.key === historyTurnBounds.afterKey);
+    if (from > 0) {
+      facts.toolTurn = source.slice(from);
+    }
+  }
+  return group(source, streamOnset);
 }
