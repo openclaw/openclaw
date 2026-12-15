@@ -75,7 +75,11 @@ export const handlePrivateCommand: CommandHandler = defineAuthorizedTextCommand(
     if (
       !conversation ||
       (mode === "on" &&
-        !(capabilities?.bindSupported && capabilities.placements.includes("current")))
+        !(
+          capabilities?.bindSupported &&
+          capabilities.unbindSupported &&
+          capabilities.placements.includes("current")
+        ))
     ) {
       return commandReply(UNAVAILABLE_REPLY);
     }
@@ -140,12 +144,16 @@ async function closePrivateSession(
   const returnBinding = readReturnBinding(bound?.metadata?.[RETURN_BINDING]);
   const returnSessionKey = bound?.metadata?.[RETURN_SESSION_KEY];
   const removeRoute = async () => {
-    if (bound) {
-      await bindings.unbind({
-        bindingId: bound.bindingId,
-        scope: bound.conversation,
-        reason: "private-off",
-      });
+    if (!bound) {
+      return;
+    }
+    const removed = await bindings.unbind({
+      bindingId: bound.bindingId,
+      scope: bound.conversation,
+      reason: "private-off",
+    });
+    if (!removed.some((record) => record.bindingId === bound.bindingId)) {
+      throw new Error("the private route could not be removed");
     }
   };
   if (bound && !returnBinding && typeof returnSessionKey === "string") {
@@ -214,6 +222,7 @@ async function resetAndLeave(
 
 type ReturnBinding = Pick<SessionBindingRecord, "targetSessionKey" | "targetKind" | "metadata"> & {
   boundAt?: number;
+  builtIn?: true;
   expiresAt?: number;
   ttlMs?: number;
 };
@@ -229,8 +238,11 @@ function returnBindingOf(record: SessionBindingRecord): ReturnBinding {
     targetSessionKey: record.targetSessionKey,
     targetKind: record.targetKind,
     boundAt: record.boundAt,
-    ...(record.expiresAt !== undefined && isGenericCurrentConversationBindingRecord(record)
-      ? { expiresAt: record.expiresAt }
+    ...(isGenericCurrentConversationBindingRecord(record)
+      ? {
+          builtIn: true as const,
+          ...(record.expiresAt !== undefined ? { expiresAt: record.expiresAt } : {}),
+        }
       : {}),
     metadata,
   };
@@ -240,13 +252,14 @@ function readReturnBinding(value: unknown): ReturnBinding | undefined {
   if (!isRecord(value)) {
     return undefined;
   }
-  const { targetSessionKey, targetKind, metadata, boundAt, expiresAt } = value;
+  const { targetSessionKey, targetKind, metadata, boundAt, builtIn, expiresAt } = value;
   return typeof targetSessionKey === "string" &&
     (targetKind === "session" || targetKind === "subagent")
     ? {
         targetSessionKey,
         targetKind,
         ...(typeof boundAt === "number" ? { boundAt } : {}),
+        ...(builtIn === true ? { builtIn: true as const } : {}),
         ...(typeof expiresAt === "number" ? { expiresAt } : {}),
         ...(isRecord(metadata) ? { metadata } : {}),
       }
@@ -254,7 +267,10 @@ function readReturnBinding(value: unknown): ReturnBinding | undefined {
 }
 
 function withRemainingLifetime(binding: ReturnBinding, now: number): ReturnBinding | undefined {
-  if (binding.expiresAt !== undefined) {
+  if (binding.builtIn) {
+    if (binding.expiresAt === undefined) {
+      return binding;
+    }
     const remainingMs = binding.expiresAt - now;
     return remainingMs > 0 ? { ...binding, ttlMs: remainingMs } : undefined;
   }
@@ -269,7 +285,7 @@ function withRemainingLifetime(binding: ReturnBinding, now: number): ReturnBindi
 }
 
 async function restoreBinding(conversation: ConversationRef, binding: ReturnBinding) {
-  const { boundAt: _boundAt, expiresAt: _expiresAt, ...input } = binding;
+  const { boundAt: _boundAt, builtIn: _builtIn, expiresAt: _expiresAt, ...input } = binding;
   await getSessionBindingService().bind({ ...input, placement: "current", conversation });
 }
 

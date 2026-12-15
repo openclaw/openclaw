@@ -52,6 +52,8 @@ const isolatedDms = { session: { dmScope: "per-channel-peer" } } as OpenClawConf
 const records: SessionBindingRecord[] = [];
 let bindFailure: string | undefined;
 let unbindFailure: string | undefined;
+let unbindRemovesNothing = false;
+let unbindSupported = true;
 let bindingsDurable = true;
 let previousRegistry: ReturnType<typeof captureActivePluginRegistrySnapshot>;
 
@@ -60,6 +62,8 @@ beforeEach(() => {
   records.length = 0;
   bindFailure = undefined;
   unbindFailure = undefined;
+  unbindRemovesNothing = false;
+  unbindSupported = true;
   resetCommit.failure = undefined;
   resetCommit.count = 0;
   bindingsDurable = true;
@@ -89,6 +93,9 @@ beforeEach(() => {
       placements: ["current"],
       get durable() {
         return bindingsDurable ? (true as const) : undefined;
+      },
+      get unbindSupported() {
+        return unbindSupported;
       },
     },
     assertCurrent() {},
@@ -129,6 +136,9 @@ beforeEach(() => {
     unbind: async (input) => {
       if (unbindFailure) {
         throw new Error(unbindFailure);
+      }
+      if (unbindRemovesNothing) {
+        return [];
       }
       const removed = records.filter((r) => r.bindingId === input.bindingId);
       records.splice(0, records.length, ...records.filter((r) => r.bindingId !== input.bindingId));
@@ -443,6 +453,64 @@ it("returns a channel binding whose idle deadline passed while the DM was privat
         metadata: { idleTimeoutMs: 60 * 60_000, maxAgeMs: 0 },
       }),
     ]);
+  });
+});
+
+it("refuses /private on where the private route could not be removed again", async () => {
+  unbindSupported = false;
+  const result = await handlePrivateCommand(params("/private on", isolatedDms), true);
+  expect(result?.reply?.text).toContain("/private isn't available here");
+  expect(records).toEqual([]);
+});
+
+it("stays private when the binding store reports nothing removed on /private off", async () => {
+  await withOpenClawTestState({ label: "private-command-off-noop" }, async (state) => {
+    const cfg = configWithWorkspace(state.workspaceDir);
+    await state.writeConfig(cfg);
+    setRuntimeConfigSnapshot(cfg);
+    await handlePrivateCommand(params("/private on", cfg), true);
+    const privateKey = records[0]!.targetSessionKey;
+    unbindRemovesNothing = true;
+    const off = params("/private off", cfg, { SessionKey: privateKey });
+    off.sessionEntry = { sessionId: "private", updatedAt: 1, privateSession: true };
+    expect((await handlePrivateCommand(off, true))?.reply?.text).toBe(
+      "Could not complete /private off: the private route could not be removed. This session is still private.",
+    );
+    expect(resetMock).not.toHaveBeenCalled();
+    expect(records.map((record) => record.targetSessionKey)).toEqual([privateKey]);
+  });
+});
+
+it("restores a built-in binding without an expiry unchanged on /private off", async () => {
+  await withOpenClawTestState({ label: "private-command-return-indefinite" }, async (state) => {
+    const cfg = configWithWorkspace(state.workspaceDir);
+    await state.writeConfig(cfg);
+    setRuntimeConfigSnapshot(cfg);
+    records.push({
+      bindingId: `generic:${channel}:default::user-1`,
+      targetSessionKey: "agent:main:plugin",
+      targetKind: "session",
+      conversation: { channel, accountId: "default", conversationId: "user-1" },
+      status: "active",
+      boundAt: Date.now() - 2 * 60 * 60_000,
+      metadata: { label: "plugin", maxAgeMs: 60 * 60_000 },
+    });
+    await handlePrivateCommand(
+      params("/private on", cfg, { SessionKey: "agent:main:plugin" }),
+      true,
+    );
+    const off = params("/private off", cfg, { SessionKey: records[0]!.targetSessionKey });
+    off.sessionEntry = { sessionId: "private", updatedAt: 1, privateSession: true };
+    expect((await handlePrivateCommand(off, true))?.reply?.text).toBe(
+      "Private session closed and sealed. This conversation is back on the session it used before /private on.",
+    );
+    expect(records).toEqual([
+      expect.objectContaining({
+        targetSessionKey: "agent:main:plugin",
+        metadata: { label: "plugin", maxAgeMs: 60 * 60_000 },
+      }),
+    ]);
+    expect(records[0]!.expiresAt).toBeUndefined();
   });
 });
 
