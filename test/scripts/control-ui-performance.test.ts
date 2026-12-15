@@ -1006,7 +1006,7 @@ const packageVersion = JSON.parse(fs.readFileSync(path.join(root, "package.json"
 const output = path.join(root, "dist/extensions/fixture/dist/control-ui");
 fs.mkdirSync(output, { recursive: true });
 fs.writeFileSync(path.join(output, "runtime.js"), "globalThis.nativeDistribution = " + JSON.stringify({ packageVersion, workspace: message }) + ";");
-fs.appendFileSync(process.env.OPENCLAW_TEST_BUILD_IDENTITY_CAPTURE, JSON.stringify({ phase: "prepare", packageVersion, workspace: message, sourceRootMatches: process.env.OPENCLAW_DEV_SOURCE_ROOT === root }) + "\\n");
+fs.appendFileSync(process.env.OPENCLAW_TEST_BUILD_IDENTITY_CAPTURE, JSON.stringify({ phase: "prepare", packageVersion, workspace: message, sourceRootMatches: process.env.OPENCLAW_DEV_SOURCE_ROOT === root, workerDeployBundle: process.env.OPENCLAW_BUILD_WORKER_DEPLOY_BUNDLE }) + "\\n");
 }
 `,
       "packages/styles/main.js":
@@ -1168,7 +1168,12 @@ fs.writeFileSync(path.join(output, "dist/control-ui/index.js"), "native presente
     const { output } = await repo.runComparison(repo.base, 1, {
       PNPM_CONFIG_MODULES_DIR: externalModules,
       PNPM_CONFIG_VIRTUAL_STORE_DIR: path.join(externalModules, ".pnpm"),
+      OPENCLAW_BUILD_WORKER_DEPLOY_BUNDLE: "1",
     });
+    expect(repo.readIdentityEvents().filter((entry) => entry.phase === "prepare")).toMatchObject([
+      { packageVersion: "1.0.1", workerDeployBundle: "0" },
+      { packageVersion: "1.0.0", workerDeployBundle: "0" },
+    ]);
     expect(fs.existsSync(externalModules)).toBe(false);
     expect(output.match(/candidate Vite launcher/gu)).toHaveLength(1);
     expect(output).toContain(`head ${head}; base ${repo.base}; Node ${process.version}; Vite `);

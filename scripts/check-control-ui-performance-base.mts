@@ -95,6 +95,8 @@ async function main(): Promise<void> {
       ...process.env,
       ...COMPARISON_BUILD_ENV,
       OPENCLAW_CONTROL_UI_REQUIRE_PLUGIN_DISTRIBUTIONS: "1",
+      // The UI consumes plugin distributions, not sealed deployment workers.
+      OPENCLAW_BUILD_WORKER_DEPLOY_BUNDLE: "0",
       GIT_DIR: path.join(temporaryRoot, "git-disabled"),
     };
     fs.mkdirSync(baseRoot);
