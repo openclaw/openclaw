@@ -2598,7 +2598,7 @@
     "tsx": "4.23.15",
     "typescript": "7.1.0-dev.20261028.1",
     "unrun": "0.3.1",
-    "vite": "8.3.5",
+    "vite": "8.3.7",
     "vitest": "5.0.5"
   },
   "optionalDependencies": {
