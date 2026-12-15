@@ -15,7 +15,7 @@ export const IOS_RELEASE_TESTS = [
 ] as const;
 export const MODEL_REF = "openai/ios-e2e";
 const IOS_RELEASE_CHAT_FAILURE =
-  /IOS_RELEASE_CHAT_FAILURE (first|second|relaunch) (submission|reply) draft=(true|false) keyboard=(true|false) reply=(true|false) writing=(true|false) jump=(true|false) foreground=(true|false) input=(true|false) transcript=(true|false) send=(true|false)/u;
+  /IOS_RELEASE_CHAT_FAILURE (first|second|relaunch) (submission|reply) draft=(true|false) keyboard=(true|false) reply=(true|false) (?:working|writing)=(true|false) jump=(true|false) foreground=(true|false) input=(true|false) transcript=(true|false) send=(true|false)/u;
 export const IOS_RELEASE_TEST_FAILURE_LOCATION =
   /(?:^|\/)(OpenClawSnapshotUITests(?:\+(?:Chat|Helpers))?\.swift):([1-9][0-9]{0,4})(?::[0-9]+)?: error:/gmu;
 const SAMPLE_INTERVAL_MS = 1_000;
