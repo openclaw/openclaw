@@ -204,8 +204,12 @@ it("preserves the original update options in retry guidance", async () => {
     }),
   ).resolves.toBeUndefined();
   const instruction = refuse.mock.calls[0][3][0].instruction;
+  const expectedValueOptions =
+    process.platform === "win32"
+      ? "--channel 'beta' --tag '2026.12.15-beta.1' --sha 'abc123' --timeout '120' --drain-timeout '30'"
+      : "--channel beta --tag 2026.12.15-beta.1 --sha abc123 --timeout 120 --drain-timeout 30";
   expect(instruction).toContain(
-    "openclaw update --channel beta --tag 2026.12.15-beta.1 --sha abc123 --timeout 120 --drain-timeout 30 --no-restart --yes --admission installed --full-integrity-check --reapply-local-overrides --accept-capabilities --json",
+    `openclaw update ${expectedValueOptions} --no-restart --yes --admission installed --full-integrity-check --reapply-local-overrides --accept-capabilities --json`,
   );
   expect(instruction).toMatch(/same options/u);
 });
