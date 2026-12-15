@@ -30,6 +30,7 @@ import {
 import type { ResolvedSessionTranscriptRuntimeTarget } from "./session-accessor.types.js";
 import type { SessionActorStoredState } from "./session-actor-hydration.types.js";
 import { transferSessionEntryWorkerCandidate } from "./session-entry-patch.worker.js";
+import { discardSessionEntryPublicationSource } from "./session-entry-publication-source.js";
 import { SqliteTranscriptMutationConflictError } from "./session-mutation-conflict-error.js";
 import { readSessionPendingInputAuthorityFacts } from "./session-pending-input-authority.kernel.js";
 import { readSessionSourceValidation } from "./session-source-predicate.worker.js";
@@ -343,6 +344,9 @@ export function applySessionTurn<T>(
                     { captureFullFacts: true, postimages: committed.postimages },
                   )
                 : undefined;
+              if (input.postgresSessionAppend && publication?.source) {
+                discardSessionEntryPublicationSource(publication.source);
+              }
               const custodyEntry =
                 input.custody &&
                 revision &&
@@ -383,6 +387,8 @@ export function applySessionTurn<T>(
             },
           ),
         { messages: input.options.messages.length },
+        false,
+        input.postgresSessionAppend ? input.options.expectedSessionId : undefined,
       ),
     () => selectedPostimage,
   );

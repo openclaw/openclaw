@@ -115,6 +115,7 @@ export function createSqliteWorkerLifecycle({
     options: PreparedSqliteWorkerOpen,
     limits: { maxWorkers: number; maxStores: number },
     createReplyOwner: (slot: Slot) => SqliteWorkerReplyOwner,
+    excluded?: Slot,
   ): Promise<Slot> {
     options.signal?.throwIfAborted();
     options.assertCurrent?.();
@@ -124,9 +125,13 @@ export function createSqliteWorkerLifecycle({
     const maxWorkers =
       options.carrierClass && options.carrierClass !== "agent" ? 1 : limits.maxWorkers;
     const available = pool.filter(
-      (slot) => !slot.custody.retired && slot.runtimeGeneration === options.runtimeGeneration,
+      (slot) =>
+        slot !== excluded &&
+        !slot.custody.retired &&
+        slot.runtimeGeneration === options.runtimeGeneration,
     );
     const borrowedGenerationSlot =
+      !excluded &&
       shareWorkers &&
       options.runtimeGeneration !== undefined &&
       available.length === 0 &&
@@ -144,7 +149,7 @@ export function createSqliteWorkerLifecycle({
             options.signal,
             (signal) => signal.reason,
           );
-          return acquireSlot(options, limits, createReplyOwner);
+          return acquireSlot(options, limits, createReplyOwner, excluded);
         }
         throw new SqliteWorkerError(
           `SQLite worker ${shareWorkers ? "runtime" : "store"} capacity reached`,
@@ -178,7 +183,7 @@ export function createSqliteWorkerLifecycle({
         options.assertCurrent?.();
         options.signal?.throwIfAborted();
         if (selected.custody.retired) {
-          return acquireSlot(options, limits, createReplyOwner);
+          return acquireSlot(options, limits, createReplyOwner, excluded);
         }
       } else {
         selected = idle.reduce((left, right) =>
@@ -484,8 +489,9 @@ export function createSqliteWorkerLifecycle({
   }
 
   function forget(actor: Actor): void {
-    if (actors.get(actor.key) === actor) {
-      actors.delete(actor.key);
+    const key = actor.sessionPeerKey ?? actor.key;
+    if (actors.get(key) === actor) {
+      actors.delete(key);
     }
     actor.slot.actors.delete(actor);
     actor.cleanupState = "complete";

@@ -629,6 +629,12 @@ export function createAgentDatabaseExecution(
         },
         assertCurrent: assertBorrowed,
         captureGenerationClaim,
+        reserveSessionLane() {
+          assertBorrowed();
+          return !nativeClosing && !cleanupOwner && !creationClaim && generation?.isPrepared()
+            ? generation.reserveSessionLane?.()
+            : undefined;
+        },
         capturePreparedGenerationClaim() {
           if (
             agentDatabaseLifecycle.pending.has(pathname) ||

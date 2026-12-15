@@ -147,9 +147,10 @@ export class SqliteWorkerBroker {
       this.clients.delete(client);
       return Promise.reject(toErrorObject(error, "SQLite worker input could not be serialized"));
     }
-    const reusable = reserved
-      ? findReusableSqliteWorkerClient(this.stores.values(), snapshot.databasePath)
-      : undefined;
+    const reusable =
+      reserved && !custody.sessionPeerOf
+        ? findReusableSqliteWorkerClient(this.stores.values(), snapshot.databasePath)
+        : undefined;
     let preparation: Awaited<ReturnType<typeof prepareSqliteWorkerDatabaseAdmission>> | undefined;
     return this.inputAdmission
       .open(
@@ -201,6 +202,25 @@ export class SqliteWorkerBroker {
       ? preparation
       : await prepareSqliteWorkerDatabaseAdmission(options);
     options.assertCurrent?.();
+    const parent = options.sessionPeerOf && this.stores.get(options.sessionPeerOf);
+    const assertParent = () => {
+      if (
+        options.sessionPeerOf &&
+        (!parent ||
+          parent.sealed ||
+          !parent.isAvailable() ||
+          !options.existingOnly ||
+          parent.actor.sessionPeerKey ||
+          this.actors.get(key) !== parent.actor ||
+          parent.actor.identity.key !== identity.key ||
+          parent.actor.identity.birthtime !== identity.birthtime ||
+          !parent.actor.pathReferences.has(databasePath))
+      ) {
+        throw new SqliteWorkerError("Session writer peer lost its primary store", "closed");
+      }
+    };
+    assertParent();
+    const mapKey = parent ? `session-peer:${parent.actor.id}:${key}` : key;
     if (reusable && this.actors.get(key) !== reusable.actor) {
       return undefined;
     }
@@ -227,7 +247,7 @@ export class SqliteWorkerBroker {
     const { modulePath, moduleUrl } = await resolveSqliteWorkerModuleUrl(options.moduleUrl);
     options.signal?.throwIfAborted();
     options.assertCurrent?.();
-    let actor = this.actors.get(key);
+    let actor = this.actors.get(mapKey);
     if (reusable && (actor !== reusable.actor || reusable.sealed || !reusable.isAvailable())) {
       return undefined;
     }
@@ -261,11 +281,13 @@ export class SqliteWorkerBroker {
         options,
         { maxWorkers: this.maxWorkers, maxStores: MAX_STORES },
         (replySlot) => this.createReplyOwner(replySlot),
+        parent?.actor.slot,
       );
       try {
         options.assertCurrent?.();
         options.signal?.throwIfAborted();
-        if (this.actors.has(key)) {
+        assertParent();
+        if (this.actors.has(mapKey)) {
           throw new SqliteWorkerError(
             "SQLite database owner was admitted while acquiring a worker; retry open",
             "overloaded",
@@ -281,6 +303,7 @@ export class SqliteWorkerBroker {
         nativeStopped: nativeStopped.promise,
         markNativeStopped: nativeStopped.resolve,
         id: ++this.nextActor,
+        sessionPeerKey: parent ? mapKey : undefined,
         key,
         identity,
         pathReferences: new Map([...admittedPaths].map((pathname) => [pathname, 1])),
@@ -297,7 +320,7 @@ export class SqliteWorkerBroker {
         stateContext: options.stateContext,
         stateDatabasePath: options.stateDatabasePath,
       };
-      this.actors.set(key, actor);
+      this.actors.set(mapKey, actor);
       resumeScheduledMaintenance = suspendSqliteWorkerScheduledMaintenance(actor, maintenanceScope);
       slot.actors.add(actor);
       slot.pendingOpens -= 1;
@@ -338,10 +361,13 @@ export class SqliteWorkerBroker {
           opening.createdIdentity ?? identity,
           (id) => {
             const existing = this.actors.get(id);
-            return existing !== undefined && existing !== opening;
+            return parent
+              ? existing !== parent.actor || this.actors.get(mapKey) !== opening
+              : existing !== undefined && existing !== opening;
           },
         );
         opening.identity = opening.createdIdentity ?? physical;
+        assertParent();
         if (physical.key !== key) {
           this.actors.delete(key);
           opening.key = physical.key;
@@ -427,6 +453,32 @@ export class SqliteWorkerBroker {
       },
       assertCurrent,
       createAdmission,
+    );
+  }
+
+  canOpenSessionPeer(store: object): boolean {
+    const primary = this.stores.get(store);
+    if (
+      this.draining ||
+      !primary?.isAvailable() ||
+      primary.sealed ||
+      this.clients.size >= MAX_STORES
+    ) {
+      return false;
+    }
+    if (!this.explicitSqliteCloseReleasesNativeResources) {
+      return this.slots.size < MAX_STORES;
+    }
+    const pool = [...this.slots].filter((slot) => slot.carrierClass === undefined);
+    return (
+      pool.length < this.maxWorkers ||
+      pool.some(
+        (slot) =>
+          slot !== primary.actor.slot &&
+          !slot.custody.retired &&
+          !slot.failed &&
+          slot.runtimeGeneration === primary.actor.slot.runtimeGeneration,
+      )
     );
   }
 

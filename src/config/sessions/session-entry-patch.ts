@@ -398,6 +398,7 @@ export async function runSessionEntryWorkerOperation<
   decodeCandidate?: (candidate: Candidate) => void;
   releaseSource?: () => void | Promise<void>;
   candidateKind: Candidate["kind"];
+  sessionAppend?: AgentDatabaseRequestExecutionSource["sessionAppend"];
   retainedExecution?: OpenClawAgentDatabaseExecution;
   prepareWorker?: SessionEntryWorkerPreparation;
   nativeSettlement?: {
@@ -649,5 +650,6 @@ export async function runSessionEntryWorkerOperation<
     undefined,
     params.workspaceEvidence,
     params.readCustody,
+    params.sessionAppend,
   );
 }

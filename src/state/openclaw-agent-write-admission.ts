@@ -3,6 +3,7 @@ import { stat } from "node:fs/promises";
 import { performance } from "node:perf_hooks";
 import { isMainThread, threadId } from "node:worker_threads";
 import { racePromiseWithAbortSignal } from "../../packages/retry/src/index.js";
+import { getDatabaseEngineInput } from "../infra/database-engine/context.js";
 import { runWithSqliteDatabaseAdmissionTurn } from "../infra/sqlite-database-admission-turn.js";
 import {
   canShareSqliteDatabaseAdmissions,
@@ -31,6 +32,7 @@ import { isActiveStoreWriter, runQueuedStoreWrite } from "../shared/store-writer
 import { shortenHomePath } from "../utils.js";
 import type { OpenClawAgentDatabaseOptions } from "./openclaw-agent-db-contract.js";
 import { resolveOpenClawAgentSqlitePath } from "./openclaw-agent-db.paths.js";
+import type { AgentDatabaseRequestExecutionSource } from "./openclaw-agent-execution-admission-contract.js";
 import {
   agentDatabaseWriteAdmissionState as admission,
   type AgentDatabaseWriteTiming,
@@ -264,6 +266,7 @@ async function runAgentDatabasePathWriteAdmission<T>(
   concurrentBoardReads?: "transcript-only",
   worker = false,
   preparedIdentity?: DatabasePathIdentity,
+  sessionAppend?: AgentDatabaseRequestExecutionSource["sessionAppend"],
 ): Promise<T> {
   const sharedWorker = worker && canShareSqliteDatabaseAdmissions();
   const admitted = getSqliteDatabaseAdmissionIdentityForPath(pathname);
@@ -295,6 +298,19 @@ async function runAgentDatabasePathWriteAdmission<T>(
         throw new Error("Agent database target changed before write admission");
       }
     };
+    const lane = sessionAppend?.lane;
+    const keys =
+      lane && sessionAppend
+        ? [
+            `pg-session-lane:${lane.index}`,
+            `pg-session-id:${sessionAppend.sessionId}`,
+            `pg-session-key:${sessionAppend.sessionKey.toLowerCase()}`,
+          ]
+        : concurrentBoardReads
+          ? getDatabaseEngineInput("agent")
+            ? ["transcript", "pg-session-lane:0", "pg-session-lane:1"]
+            : ["transcript"]
+          : undefined;
     observeBlockingWriter(storePath, observed);
     return runWithSqliteDatabaseAdmissionTurn(
       [pathname],
@@ -303,12 +319,13 @@ async function runAgentDatabasePathWriteAdmission<T>(
           queues: admission.queues,
           storePath,
           label: "agent database write admission",
-          keys: concurrentBoardReads ? ["transcript"] : undefined,
+          keys,
           reentrant: reentrant && !admission.queues.get(storePath)?.holder?.worker,
           fn: async () => {
             const queue = admission.queues.get(storePath)!;
-            const previousHolder = queue.holder;
-            queue.holder = observed;
+            const holders = (queue.holders ??= new Set());
+            holders.add(observed);
+            queue.holder = [...holders].find((holder) => holder.worker) ?? observed;
             try {
               if (worker && !retained) {
                 if (identity.key.startsWith("file:")) {
@@ -355,7 +372,8 @@ async function runAgentDatabasePathWriteAdmission<T>(
               }
               return await run(currentIdentity, assertCurrent);
             } finally {
-              queue.holder = previousHolder;
+              holders.delete(observed);
+              queue.holder = [...holders].find((holder) => holder.worker) ?? [...holders].at(-1);
             }
           },
           timing: observed,
@@ -416,6 +434,7 @@ export async function runOpenClawAgentWorkerWrite<T>(
   priority?: "background",
   caller?: WorkerReservationCaller,
   concurrentBoardReads?: "transcript-only",
+  sessionAppend?: AgentDatabaseRequestExecutionSource["sessionAppend"],
 ): Promise<T> {
   if (priority === "background") {
     const storePath = await resolveDatabasePathKeyAsync(resolveOpenClawAgentSqlitePath(options));
@@ -444,6 +463,8 @@ export async function runOpenClawAgentWorkerWrite<T>(
         undefined,
         concurrentBoardReads,
         true,
+        undefined,
+        sessionAppend,
       ),
     caller,
     worker,

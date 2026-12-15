@@ -17,6 +17,7 @@ import {
   type SqliteWorkerAdmissionRequest,
 } from "../infra/sqlite-worker-operation-admission.js";
 import {
+  canOpenPostgresSessionPeer,
   isSqliteWorkerStoreAvailable,
   openAgentDatabaseSqliteWorkerStore,
   runSqliteWorkerStoreOperation,
@@ -83,6 +84,7 @@ export function createAgentDatabaseNativeGeneration(
   purpose?: "startup" | "shutdown-checkpoint",
   observePreparedIntegrity?: () => void,
   initialIdentity?: DatabasePathIdentity,
+  sessionPeerOf?: Store,
 ): AgentDatabaseNativeGeneration {
   const inPreparation = AsyncLocalStorage.snapshot();
   const startupPreparation = purpose === "startup";
@@ -110,6 +112,10 @@ export function createAgentDatabaseNativeGeneration(
     ...(creationClaim ? { creationClaim } : {}),
   };
   const lifetime = new AgentDatabaseExecutionLifetime();
+  let sessionPeer: AgentDatabaseNativeGeneration | undefined;
+  let preparingPeer: Promise<void> | undefined;
+  const laneUse = [0, 0];
+  const pendingTurns = new Set<Promise<unknown>>();
   let opening: Promise<Store | undefined> | undefined;
   let openedStore: Store | undefined;
   let openingFailure: "open-refused" | "native" | undefined;
@@ -466,6 +472,7 @@ export function createAgentDatabaseNativeGeneration(
             },
             {
               startupPreparation,
+              sessionPeerOf,
               stateContext: context,
               stateDatabasePath: context.admission.databasePath,
               assertCurrent: preparingShared ? assertCurrent : assertOpening,
@@ -628,17 +635,109 @@ export function createAgentDatabaseNativeGeneration(
       publication?.release();
       finishPreparation?.();
     }
-    return runSqliteWorkerStoreOperation(
+    if (
+      !sessionPeerOf &&
+      source.sessionAppend &&
+      createIfMissing &&
+      nativeIdentity &&
+      !purpose &&
+      !creatingIdentity &&
+      !creationClaim &&
+      (sessionPeer || canOpenPostgresSessionPeer(preparedStore))
+    ) {
+      if (!sessionPeer) {
+        sessionPeer = createAgentDatabaseNativeGeneration(
+          agentId,
+          pathname,
+          context,
+          processOwner,
+          logicalLifetime,
+          assertCurrent,
+          assertCleanupOwned,
+          nativeIdentity,
+          acceptFileIdentity,
+          onNativeLost,
+          undefined,
+          undefined,
+          undefined,
+          observePreparedIntegrity,
+          initialIdentity,
+          preparedStore,
+        );
+      }
+      if (!sessionPeer.isPrepared()) {
+        const prepare = (preparingPeer ??= sessionPeer
+          .run(source, async () => undefined, assertCallerCurrent, false, signal)
+          .then(() => {}));
+        try {
+          await prepare;
+        } finally {
+          if (preparingPeer === prepare) {
+            preparingPeer = undefined;
+          }
+        }
+      }
+    }
+    const lane = source.sessionAppend?.lane;
+    lane?.assertCurrent();
+    if (lane?.index === 1 && !sessionPeerOf && !createIfMissing) {
+      const peer = sessionPeer;
+      if (!peer?.isPrepared()) {
+        throw new Error("Prepared session writer peer is unavailable");
+      }
+      const task = peer.run(source, operation, assertCallerCurrent, false, signal);
+      pendingTurns.add(task);
+      try {
+        return await task;
+      } finally {
+        pendingTurns.delete(task);
+      }
+    }
+    const task = runSqliteWorkerStoreOperation(
       preparedStore,
       operation,
       undefined,
       assertOperationCurrent,
       admission(source, undefined, assertCallerCurrent),
     );
+    if (!lane) {
+      return task;
+    }
+    pendingTurns.add(task);
+    try {
+      return await task;
+    } finally {
+      pendingTurns.delete(task);
+    }
   }
   return {
+    reserveSessionLane() {
+      assertCurrent();
+      if (!sessionPeer?.isPrepared() || closing || preparingPeer) {
+        return undefined;
+      }
+      const index = laneUse[0]! <= laneUse[1]! ? 0 : 1;
+      laneUse[index]!++;
+      let held = true;
+      return {
+        index,
+        assertCurrent() {
+          if (!held) {
+            throw new Error("Session writer lane is no longer held");
+          }
+          assertCurrent();
+        },
+        release() {
+          if (held) {
+            laneUse[index]!--;
+          }
+          held = false;
+        },
+      };
+    },
     failure: () =>
       openingFailure ??
+      sessionPeer?.failure() ??
       (openedStore && !isSqliteWorkerStoreAvailable(openedStore)
         ? preparationPublished
           ? "lost"
@@ -677,20 +776,50 @@ export function createAgentDatabaseNativeGeneration(
       lifetime.retire();
       cancelStartup();
       startupAbort?.[Symbol.dispose]();
-      closing ??= closeAgentDatabaseNativeGeneration({
-        pathname,
-        context,
-        processOwner,
-        opening,
-        readOpenedStore: () => openedStore,
-        assertCleanupOwned,
-        readRetirement: () => ({
-          stopped: nativeStopped,
-          lease,
-          readOpenRefused,
-          closed: readAgentDatabaseClosedReceipt(readCloseReceipt?.(), nativeIdentity, lease),
-        }),
-      })
+      const closePrimary = () =>
+        closeAgentDatabaseNativeGeneration({
+          pathname,
+          context,
+          processOwner,
+          opening,
+          readOpenedStore: () => openedStore,
+          assertCleanupOwned,
+          readRetirement: () => ({
+            stopped: nativeStopped,
+            lease,
+            readOpenRefused,
+            closed: readAgentDatabaseClosedReceipt(readCloseReceipt?.(), nativeIdentity, lease),
+          }),
+        });
+      const closeLanes = async (peer: AgentDatabaseNativeGeneration) => {
+        await Promise.allSettled([...pendingTurns, ...(preparingPeer ? [preparingPeer] : [])]);
+        let peerIncomplete: AgentDatabaseExecutionFileIdentity | undefined;
+        const peerClose = await peer
+          .close((identity) => {
+            peerIncomplete = identity;
+          })
+          .then(
+            () => ({ ok: true as const }),
+            (error: unknown) => ({ ok: false as const, error }),
+          );
+        try {
+          const primaryIncomplete = await closePrimary();
+          if (!peerClose.ok) {
+            throw peerClose.error;
+          }
+          return primaryIncomplete ?? peerIncomplete;
+        } catch (error) {
+          if (!peerClose.ok && error !== peerClose.error) {
+            throw new AggregateError(
+              [peerClose.error, error],
+              "Agent writer generation did not retire",
+              { cause: error },
+            );
+          }
+          throw error;
+        }
+      };
+      closing ??= (sessionPeer ? closeLanes(sessionPeer) : closePrimary())
         .then((incomplete) => onClose?.(incomplete))
         .catch((error: unknown) => {
           onClose?.();

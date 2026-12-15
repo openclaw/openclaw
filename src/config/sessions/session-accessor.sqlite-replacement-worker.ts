@@ -87,6 +87,7 @@ export async function withSessionEntryWorker<T>(
   concurrentBoardReads?: "transcript-only",
   workspaceEvidence?: AgentDatabaseRequestExecutionSource["workspaceEvidence"],
   readCustody?: AgentDatabaseRequestExecutionSource["readCustody"],
+  sessionAppend?: AgentDatabaseRequestExecutionSource["sessionAppend"],
 ): Promise<T> {
   let execution: OpenClawAgentDatabaseExecution;
   let captured: Promise<Result<OpenClawAgentDatabaseExecution, unknown>>;
@@ -148,6 +149,7 @@ export async function withSessionEntryWorker<T>(
     if (operationMode === "write") {
       assertAgentSessionWriteAdmission(options);
     }
+    sessionAppend?.lane?.assertCurrent();
     execution.assertCurrent();
     assertCurrent();
     preparedReadClaim?.assertCurrent();
@@ -156,6 +158,7 @@ export async function withSessionEntryWorker<T>(
   const source: AgentDatabaseRequestExecutionSource = {
     workspaceEvidence,
     readCustody,
+    sessionAppend,
     assertCurrent: assertHeld,
     createAdmission(binding) {
       assertNativeCurrent = () => binding.assertCurrent();
@@ -262,6 +265,9 @@ export async function withSessionEntryWorker<T>(
       preparation = opened.prepared;
       await preparation.prepare();
     }
+    if (sessionAppend) {
+      sessionAppend.lane = retainedExecution?.reserveSessionLane?.();
+    }
     const value =
       operationMode === "prepared-read"
         ? await runPreparedRead()
@@ -294,10 +300,13 @@ export async function withSessionEntryWorker<T>(
             undefined,
             undefined,
             concurrentBoardReads,
+            sessionAppend,
           );
     outcome = { ok: true, value };
   } catch (error) {
     outcome = { ok: false, error };
+  } finally {
+    sessionAppend?.lane?.release();
   }
   const cleanupErrors: unknown[] = [];
   const acquired = await captured;

@@ -14,7 +14,14 @@ export type AgentDatabaseGenerationClaim = {
   assertCurrent(): void;
 };
 
+export type PostgresSessionLane = {
+  index: 0 | 1;
+  assertCurrent(): void;
+  release(): void;
+};
+
 export type AgentDatabaseRequestExecutionSource = {
+  sessionAppend?: { sessionKey: string; sessionId: string; lane?: PostgresSessionLane };
   readCustody?: readonly SessionStoreReadCustody[];
   workspaceEvidence?: readonly WorkspaceFilesystemEvidence[];
   assertCurrent(): void;
