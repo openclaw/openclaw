@@ -279,6 +279,10 @@ SQLite ranking equivalence.
 
 ### Owned stdio processes
 
+For an embedded runtime that already owns child cleanup, `spawnProcess(command, args, options)`
+from `openclaw/plugin-sdk/process-runtime` uses the Gateway spawn broker when available for
+the requested stdio. Attach error handlers immediately; read the PID and pipes at `spawn`.
+
 Bundled and official plugins with a bidirectional CLI protocol can use
 `createOwnedStdioProcess(options)` and `closeOwnedStdioProcess(child, options?)`
 from `openclaw/plugin-sdk/process-runtime`. The `OwnedStdioProcessOptions` and

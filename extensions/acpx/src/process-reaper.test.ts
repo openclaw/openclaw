@@ -8,6 +8,7 @@ import {
   cleanupOpenClawOwnedAcpxPendingLease,
   cleanupOpenClawOwnedAcpxProcessTree,
   reapStaleOpenClawOwnedAcpxOrphans,
+  terminateChildAcpxProcessTree,
 } from "./process-reaper.js";
 const { mockAcpxProcessSystem } = await import("./process-reaper.test-support.js");
 type AcpxProcessSystemFixture = import("./process-reaper.test-support.js").AcpxProcessSystemFixture;
@@ -114,6 +115,25 @@ function skippedResult(skippedReason: string) {
 }
 
 describe("process reaper", () => {
+  it("finishes descendant cleanup after the brokered worker exits on SIGTERM", async () => {
+    let owned = true;
+    const { kill } = mockAcpxProcessSystem({
+      listProcesses: async () => [
+        { pid: 101, ppid: 99, command: "worker" },
+        { pid: 102, ppid: 101, command: "descendant" },
+      ],
+      sleep: async () => {
+        owned = false;
+      },
+    });
+    await terminateChildAcpxProcessTree(101, () => owned);
+    expect(kill.mock.calls).toEqual([
+      [102, "SIGTERM"],
+      [101, "SIGTERM"],
+      [102, "SIGKILL"],
+    ]);
+  });
+
   afterEach(() => {
     vi.restoreAllMocks();
     runExecMock.mockReset();

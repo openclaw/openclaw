@@ -191,6 +191,20 @@ agent()
         .join(""),
     );
     await save(sessionId);
+    if (state.history.at(-1) === "terminal-parent") {
+      const { terminalId } = await client.request(methods.client.terminal.create, {
+        sessionId,
+        command: process.execPath,
+        args: ["-p", "process.ppid"],
+      });
+      await client.request(methods.client.terminal.waitForExit, { sessionId, terminalId });
+      const { output } = await client.request(methods.client.terminal.output, {
+        sessionId,
+        terminalId,
+      });
+      await client.request(methods.client.terminal.release, { sessionId, terminalId });
+      state.parents = [process.ppid, Number(output.trim())];
+    }
     if (modelControls) {
       const effectsDirectory = path.join(directory, "effects");
       await fs.mkdir(effectsDirectory, { recursive: true });
