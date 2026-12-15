@@ -7,6 +7,7 @@ import { warnMissingProviderGroupPolicyFallbackOnce } from "openclaw/plugin-sdk/
 import { logWhatsAppVerbose, whatsappInboundLog } from "../auto-reply/loggers.js";
 import { resolveComparableIdentity } from "../identity.js";
 import { resolveWhatsAppInboundPolicy, resolveWhatsAppIngressAccess } from "../inbound-policy.js";
+import { isLidJid } from "../phone-identity.js";
 import { buildWhatsAppInboundAdmission } from "./admission.js";
 import { isRecentOutboundMessage } from "./dedupe.js";
 import { hasInboundUserContent } from "./extract.js";
@@ -101,6 +102,20 @@ export function createWhatsAppInboundMessageNormalizer(options: {
         ? await socketSession.resolveInboundJid(participantJid)
         : null
       : from;
+    // The sender's addresses with the provider's alternate (phone JID or LID): the participant in
+    // groups, never the room; the chat in direct messages. Admission and tool policy both use it.
+    const senderAddresses = group
+      ? [participantJid, msg.key?.participantAlt]
+      : [remoteJid, msg.key?.remoteJidAlt];
+    const sender = resolveComparableIdentity(
+      {
+        jid: senderAddresses.find((jid) => jid && !isLidJid(jid)),
+        lid: senderAddresses.find((jid) => isLidJid(jid)),
+        e164: senderE164,
+      },
+      undefined,
+      false,
+    );
 
     let groupSubject: string | undefined;
     let groupParticipants: string[] | undefined;
@@ -132,9 +147,7 @@ export function createWhatsAppInboundMessageNormalizer(options: {
       log: (message) => logWhatsAppVerbose(options.verbose, message),
     });
     const conversationId = group ? remoteJid : from;
-    const accessSenderId = group
-      ? (senderE164 ?? resolveComparableIdentity({ jid: participantJid }, undefined, false).lid)
-      : from;
+    const accessSenderId = group ? (sender.e164 ?? sender.lid) : from;
     const admissionSenderId = group ? (senderE164 ?? participantJid ?? from) : from;
     const resolveChannelIngress = async (
       contextBinding?: import("openclaw/plugin-sdk/channel-ingress-runtime").ChannelIngressContextBinding,
@@ -244,8 +257,7 @@ export function createWhatsAppInboundMessageNormalizer(options: {
       remoteJid,
       group,
       participantJid,
-      // The provider's other address for the sender (phone JID or LID), when it sends one.
-      senderAlternateJid: (group ? msg.key?.participantAlt : msg.key?.remoteJidAlt) ?? undefined,
+      sender,
       from,
       senderE164,
       groupSubject,

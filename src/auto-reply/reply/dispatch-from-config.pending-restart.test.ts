@@ -434,6 +434,28 @@ it("continues an input queued before sender aliases existed when it is redeliver
   });
 });
 
+it("matches tool policy for an input queued without sender aliases on the main sender id only", async () => {
+  await withOpenClawTestState({ label: "sender-alias-legacy-row" }, async (state) => {
+    const { cfg, saved, origin } = await redeliverSignalInputAfterRestart(
+      state,
+      signalOrigin,
+      signalOrigin,
+    );
+
+    expect(JSON.stringify(saved?.message)).not.toContain("senderAliases");
+    expect(origin).toMatchObject(signalOrigin);
+    expect(origin?.senderAliases).toBeUndefined();
+    const execDenied = (toolsBySender: Record<string, { deny: string[] }>) =>
+      resolveRequesterToolPolicies({
+        config: { ...cfg, tools: { toolsBySender } },
+        agentId: "main",
+        requesterOrigin: origin,
+      }).senderPolicy?.deny?.includes("exec") ?? false;
+    expect(execDenied({ [`id:${signalOrigin.senderId}`]: { deny: ["exec"] } })).toBe(true);
+    expect(execDenied({ [`id:uuid:${deniedUuid}`]: { deny: ["exec"] } })).toBe(false);
+  });
+});
+
 it("keeps a UUID deny for an aliased input redelivered after a restart", async () => {
   await withOpenClawTestState({ label: "sender-alias-restart" }, async (state) => {
     const { cfg, origin } = await redeliverSignalInputAfterRestart(

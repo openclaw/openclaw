@@ -182,11 +182,25 @@ describe("web monitor inbox reply context", () => {
       remoteJid: "123@g.us",
       key: { participant: "999@s.whatsapp.net", participantAlt: "777:3@lid" },
     },
+    {
+      kind: "LID DM",
+      remoteJid: "777@lid",
+      key: { remoteJidAlt: "999@s.whatsapp.net" },
+      mapped: "999:0@s.whatsapp.net",
+    },
+    {
+      kind: "LID group",
+      remoteJid: "123@g.us",
+      key: { participant: "777:3@lid", participantAlt: "999@s.whatsapp.net" },
+    },
   ])(
-    "keeps LID and phone-JID toolsBySender denies for a $kind sender addressed by phone JID",
+    "keeps LID and phone-JID toolsBySender denies for a $kind sender with an alternate address",
     async (row) => {
       const onMessage = vi.fn(async () => {});
       const { listener, sock } = await startInboxMonitor(onMessage as InboxOnMessage);
+      if (row.mapped) {
+        sock.signalRepository.lidMapping.getPNForLID.mockResolvedValue(row.mapped);
+      }
       const upsert = buildNotifyMessageUpsert({
         id: nextMessageId("lid-alt"),
         remoteJid: row.remoteJid,
@@ -213,6 +227,39 @@ describe("web monitor inbox reply context", () => {
       await listener.close();
     },
   );
+
+  it("never treats a group's remoteJidAlt as the sender", async () => {
+    const onMessage = vi.fn(async () => {});
+    const { listener, sock } = await startInboxMonitor(onMessage as InboxOnMessage);
+    const upsert = buildNotifyMessageUpsert({
+      id: nextMessageId("room-alt"),
+      remoteJid: "123@g.us",
+      text: "ping",
+      timestamp: 1_700_000_000,
+      pushName: "Tester",
+    });
+    Object.assign(upsert.messages[0]!.key, {
+      participant: "777@lid",
+      remoteJidAlt: "555@s.whatsapp.net",
+    });
+    sock.ev.emit("messages.upsert", upsert);
+    await waitForMessageCalls(onMessage, 1);
+
+    const sender = getSenderIdentity(inboundMessage(onMessage));
+    expect(getPrimaryIdentityId(sender)).toBe("777@lid");
+    expect(getIdentityAliasIds(sender)).toBeUndefined();
+    for (const key of ["id:+555", "id:555@s.whatsapp.net"]) {
+      expect(
+        resolveToolsBySender({
+          toolsBySender: { [key]: { deny: ["exec"] } },
+          messageProvider: "whatsapp",
+          senderId: getPrimaryIdentityId(sender),
+          senderAliases: getIdentityAliasIds(sender),
+        }),
+      ).toBeUndefined();
+    }
+    await listener.close();
+  });
 
   it("captures reply context from quoted messages", async () => {
     await expectQuotedReplyContext({ conversation: "original" });
