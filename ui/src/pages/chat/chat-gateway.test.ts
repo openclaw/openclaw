@@ -2,6 +2,7 @@ import { reduceSessionProjection } from "@openclaw/gateway-client/browser";
 // @vitest-environment node
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { missingScopeErrorShape } from "../../../../packages/gateway-protocol/src/schema/error-codes.js";
+import { buildChatAbortMessage } from "../../../../src/gateway/chat-abort-message.js";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import { createRequireRecord } from "../../../../test/helpers/record.js";
 import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
@@ -28,7 +29,12 @@ import {
   type ChatRunUiStatus,
 } from "./run-lifecycle.ts";
 import { applySessionMessagePayload } from "./session-message-apply.ts";
-import { cacheChatSessionSnapshot, readChatMessagesFromCache } from "./session-message-cache.ts";
+import {
+  applyChatCacheSnapshot,
+  cacheChatSessionSnapshot,
+  readChatMessagesFromCache,
+} from "./session-message-cache.ts";
+import { createSnapshotRecord, parseSnapshotRecord } from "./session-snapshot-record.ts";
 import {
   visibleAssistantStreamParts,
   visibleCurrentAssistantStreamTail,
@@ -140,6 +146,54 @@ it.each([true, false])(
     ]);
   },
 );
+
+it("replaces only the stopped reply when its saved row arrives after a browser reload", async () => {
+  const runId = "stopped";
+  const text = "The first section is ready.";
+  const earlier = replyText(text, { id: "earlier", seq: 1, runId: "other" });
+  const user = userText("Continue", { id: "prompt", seq: 2, runId });
+  const live = createState({ chatRunId: runId, chatMessages: [earlier, user] });
+  receive(live, "delta", { runId, seq: 1, message: replyText(text) });
+  receive(live, "aborted", {
+    runId,
+    seq: 2,
+    message: { ...buildChatAbortMessage(runId, text), timestamp: 123 },
+  });
+  expect(live.chatMessages).toHaveLength(3);
+  const prepared = await createSnapshotRecord(live.sessionKey, {
+    savedAt: 1,
+    snapshot: {
+      messages: live.chatMessages,
+      sessionId: "s1",
+      pagination: { hasMore: false },
+      deltaCursor: "before-stop",
+    },
+  });
+  const record = await parseSnapshotRecord(prepared?.record, live.sessionKey);
+  if (!record) {
+    throw new Error("Expected a restorable interrupted transcript");
+  }
+  const restored = createState();
+  applyChatCacheSnapshot(restored, record.snapshot);
+  const saved = {
+    ...replyText(text, { id: "saved-partial", seq: 3, runId, idempotencyKey: "stopped:assistant" }),
+    idempotencyKey: "stopped:assistant",
+    openclawAbort: { aborted: true, origin: "rpc", runId },
+  };
+  expect(restored.chatMessages).toEqual(live.chatMessages);
+  const other = replyText(text, { id: "later", seq: 4, runId, idempotencyKey: "other-key" });
+  for (let replay = 0; replay < 2; replay++) {
+    for (const message of [saved, other]) {
+      applySessionMessagePayload(
+        restored,
+        { message, messageId: message["__openclaw"]?.id, messageSeq: message["__openclaw"]?.seq },
+        false,
+        { kind: "history-delta" },
+      );
+    }
+    expect(restored.chatMessages).toEqual([earlier, user, saved, other]);
+  }
+});
 
 it("settles a saved transformed interrupted partial once with both error emitters", () => {
   const runId = "interrupted-run";
