@@ -423,6 +423,17 @@ describeControlUiE2e("Control UI Plugins mocked Gateway E2E", () => {
       expect(await role(availableCard, "button", "Install Matrix").count()).toBe(1);
       expect(await availableCard.getByText(/downloads/u).count()).toBe(0);
 
+      await role(catalog, "button", "Documents & files").click();
+      const categoryRequest = await gateway.waitForRequest("plugins.catalog.browse", {
+        match: { category: "documents-files" },
+      });
+      expect(categoryRequest.params).toEqual({
+        intent: "all",
+        category: "documents-files",
+        pageSize: 100,
+      });
+      await expect.poll(() => catalog.locator(".plugin-catalog-section").count()).toBe(0);
+
       await search.fill("memory");
       await gateway.waitForRequest("plugins.catalog.browse", { match: { query: "memory" } });
       await installedCard.waitFor();
