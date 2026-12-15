@@ -50,6 +50,39 @@ describe("vydra speech provider", () => {
   });
 
   it.each([
+    ["omitted", undefined, undefined, undefined, "21m00Tcm4TlvDq8ikWAM"],
+    ["blank", " \t ", " \n ", " \t ", "21m00Tcm4TlvDq8ikWAM"],
+    ["environment", undefined, " environment-voice ", undefined, "environment-voice"],
+    ["configured", " configured-voice ", "environment-voice", undefined, "configured-voice"],
+    ["request", "configured-voice", "environment-voice", " request-voice ", "request-voice"],
+    ["blank request", "configured-voice", "environment-voice", " \t ", "configured-voice"],
+  ] as const)(
+    "preserves %s voice selection through config resolution and HTTP",
+    async (_name, voiceId, envVoice, requestVoice, expectedVoice) => {
+      vi.stubEnv("VYDRA_BASE_URL", undefined);
+      vi.stubEnv("VYDRA_TTS_MODEL", undefined);
+      vi.stubEnv("VYDRA_TTS_VOICE_ID", envVoice);
+      const providerConfig = provider.resolveConfig!({
+        cfg: {},
+        rawConfig: { providers: { vydra: { apiKey: "vydra-test-key", voiceId } } },
+        timeoutMs: 30_000,
+      });
+      const fetchMock = stubFetch(
+        jsonResponse({ audioUrl: "https://www.vydra.ai/generated/test.mp3" }),
+        binaryResponse("mp3-data", "audio/mpeg"),
+      );
+
+      await synthesize({ providerConfig, providerOverrides: { voiceId: requestVoice } });
+
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+      expect(JSON.parse(fetchMock.mock.calls[0][1].body as string)).toEqual({
+        text: "OpenClaw test",
+        voice_id: expectedVoice,
+      });
+    },
+  );
+
+  it.each([
     ["configured key", "  configured-key  ", undefined, true],
     ["configured and environment keys", "configured-key", "environment-key", true],
     ["environment key", undefined, "  environment-key  ", true],
