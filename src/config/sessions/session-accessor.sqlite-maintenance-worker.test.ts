@@ -775,9 +775,9 @@ it("preserves committed statistics and Worker reuse after a retired predicate", 
     seed("agent:main:statistics-second", "second");
     database.db
       .prepare(
-        "INSERT INTO transcript_events (session_id, seq, event_type, event_json, created_at) VALUES (?, ?, ?, ?, ?)",
+        "INSERT INTO transcript_events (session_id, seq, event_json, created_at) VALUES (?, ?, ?, ?)",
       )
-      .run("second", 0, "session", '{"type":"session","id":"second"}', Date.now());
+      .run("second", 0, '{"type":"session","id":"second"}', Date.now());
     let current = true;
     const fault = new Error("synthetic post-commit retired predicate");
     const reload = vi.spyOn(database.db, "exec");
