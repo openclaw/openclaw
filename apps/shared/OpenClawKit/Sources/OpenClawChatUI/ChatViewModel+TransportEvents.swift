@@ -780,10 +780,11 @@ extension OpenClawChatViewModel {
 
     private func appendInterruptedReply(run: String, event: OpenClawChatEventPayload? = nil) {
         let received = event?.message.flatMap { try? GatewayPayloadDecoding.decode($0, as: OpenClawChatMessage.self) }
-        let words = event.flatMap(OpenClawChatEventText.assistantText(from:)) ??
+        let eventWords = event.flatMap(OpenClawChatEventText.assistantText(from:))
+        let words = eventWords ??
             (self.streamingAssistantRunID == run ? self.liveText(self.streamingAssistantText) : nil)
-        let content = received.flatMap { Self.isAssistantMessage($0) && !$0.content.isEmpty ? $0.content : nil } ??
-            words.map { [OpenClawChatMessageContent(type: "text", text: $0)] } ?? []
+        let receivedContent = received.flatMap { Self.isAssistantMessage($0) && !$0.content.isEmpty ? $0.content : nil }
+        let content = receivedContent ?? words.map { [OpenClawChatMessageContent(type: "text", text: $0)] } ?? []
         var message = OpenClawChatMessage(
             role: "assistant",
             content: content,
@@ -791,6 +792,7 @@ extension OpenClawChatViewModel {
             transcriptRunID: run,
             stopReason: "aborted")
         message.isOwnerAborted = true
+        message.isDisplayTail = receivedContent == nil && eventWords == nil
         if let index = self.messages.lastIndex(where: { $0.isInterruptedReply && $0.workRunID == run }) {
             let existing = self.messages[index]
             if self.provisionalFinalMessagesByID[existing.id] != nil, !content.isEmpty,
@@ -798,6 +800,7 @@ extension OpenClawChatViewModel {
             {
                 var updated = self.messages
                 updated[index].content = content
+                updated[index].isDisplayTail = message.isDisplayTail
                 self.replaceMessages(updated)
                 self.provisionalFinalMessagesByID[existing.id]?.reconciliationKey =
                     Self.finalMessageReconciliationKey(for: updated[index]) ?? "interrupted:\(run)"
@@ -821,7 +824,7 @@ extension OpenClawChatViewModel {
     static func projectingStoppedReplies(_ messages: [OpenClawChatMessage]) -> [OpenClawChatMessage] {
         guard messages.contains(where: \.isOwnerAborted) else { return messages }
         var result = messages
-        for index in messages.indices where messages[index].isInterruptedReply {
+        for index in messages.indices where messages[index].isInterruptedReply && !messages[index].isDisplayTail {
             guard let run = messages[index].workRunID,
                   let text = ChatPayloadDecoding.trimmedNonEmptyString(messages[index].rawText)
             else { continue }

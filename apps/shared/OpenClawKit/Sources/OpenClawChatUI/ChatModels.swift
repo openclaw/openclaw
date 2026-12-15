@@ -766,6 +766,8 @@ public struct OpenClawChatMessage: Codable, Hashable, Identifiable, Sendable {
     var presentationOwnsFooter = true
     var presentationCompletedReply: Bool?
     var presentationRecordedToolResults: [OpenClawChatMessageContent] = []
+    /// A stopped reply built from live words, which are already the run's display tail.
+    var isDisplayTail = false
     public var id: UUID = .init()
     public var transcriptMessageID: String?
     public var activity: [OpenClawAgentActivityItem]?
