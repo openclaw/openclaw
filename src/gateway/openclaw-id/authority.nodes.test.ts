@@ -1,5 +1,5 @@
 import http from "node:http";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, assert, describe, expect, it, vi } from "vitest";
 import {
   bytesToHex,
   bytesToBase64url,
@@ -264,10 +264,12 @@ it("reconciles after late effect binding even with Labs off, without retiring cu
   await claw.authority.registerNodeInvite({ cap, proofKey }, "tunnel");
   await claw.authority.redeemNode(redemption);
   await claw.authority.submit(await approve(), "tunnel");
+  const principal = claw.authority.currentPeer(peerKey);
+  assert(principal?.kind === "node" && principal.authority);
   const source = {
     approvedVia: "openclaw-id-node" as const,
     peerKey,
-    authority: claw.authority.currentPeer(peerKey)!.authority!,
+    authority: principal.authority,
   };
   const service = createOpenClawIdService({
     getConfig: () => ({ enabled: false }),
