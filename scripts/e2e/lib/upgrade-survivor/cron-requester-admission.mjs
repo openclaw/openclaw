@@ -197,7 +197,13 @@ async function openSocket(packageRoot, options) {
       return result.payload;
     },
     async attempt(method, params) {
-      return await call(method, params);
+      const end = Date.now() + 120_000;
+      let result = await call(method, params);
+      while (!result.ok && result.error?.retryable && Date.now() < end) {
+        await delay(Math.min(Math.max(Number(result.error.retryAfterMs) || 500, 250), 5000));
+        result = await call(method, params);
+      }
+      return result;
     },
     async close() {
       socket.close();
@@ -1316,8 +1322,23 @@ async function matrixClient(packageRoot, who, secrets) {
     },
   });
 }
+async function matrixCall(client, method, params) {
+  const result = await client.attempt(method, params);
+  assert.equal(result.ok, true, `${method}: ${JSON.stringify(result.error)}`);
+  return result.payload;
+}
+async function waitStarted() {
+  await until(
+    async () => {
+      const response = await fetch("http://127.0.0.1:18789/startupz").catch(() => undefined);
+      return response?.ok && (await response.text()).includes("started");
+    },
+    "Gateway startup did not finish",
+    300_000,
+  );
+}
 async function sessionKeys(client) {
-  const listed = await client.call("sessions.list", {});
+  const listed = await matrixCall(client, "sessions.list", {});
   return (listed.sessions ?? []).map((session) => session.key).filter(Boolean);
 }
 async function telegramInject(text) {
@@ -1416,7 +1437,7 @@ async function createCell(ctx, cell) {
       toolLine("automations", { action: "add", job }),
     ].join("\n");
     if (cell.surface === "control-ui-chat-tool") {
-      await ctx.clients[cell.requester].call("chat.send", {
+      await matrixCall(ctx.clients[cell.requester], "chat.send", {
         sessionKey: ctx.sessions[cell.requester],
         idempotencyKey: `create-${cell.id}`,
         message,
@@ -1468,7 +1489,7 @@ async function fireCell(ctx, cell) {
       observed.state = (
         await until(
           async () => {
-            const job = await ctx.sentinel.call("cron.get", { id });
+            const job = await matrixCall(ctx.sentinel, "cron.get", { id });
             return job.state?.lastRunAtMs !== lastRunAtMs && !job.state?.runningAtMs && job;
           },
           "Occurrence did not settle",
@@ -1504,7 +1525,7 @@ async function fireCell(ctx, cell) {
   };
 }
 async function assignMatrixRoles(sentinel) {
-  const listed = await sentinel.call("users.list", {});
+  const listed = await matrixCall(sentinel, "users.list", {});
   const users = listed.users ?? listed.profiles ?? [];
   const assigned = {};
   for (const [who, role] of [
@@ -1516,7 +1537,7 @@ async function assignMatrixRoles(sentinel) {
     );
     assert(entry, `No profile for ${who}`);
     const profileId = entry.profileId ?? entry.id;
-    await sentinel.call("users.setRole", { profileId, role });
+    await matrixCall(sentinel, "users.setRole", { profileId, role });
     assigned[who] = { profileId, role };
   }
   return assigned;
@@ -1525,6 +1546,7 @@ async function seedMatrix(p, packageRoot) {
   const lane = matrixLane(),
     m = matrixPaths(p);
   const secrets = readJson(m.secrets);
+  await waitStarted();
   const ctx = { m, secrets, causes: loadRefusalCauses(), clients: {}, sessions: {} };
   const fixture = {
     lane,
@@ -1548,7 +1570,9 @@ async function seedMatrix(p, packageRoot) {
     for (const who of ["gateway-owner", "owner-profile", "member-profile"]) {
       ctx.clients[who] ??= await matrixClient(packageRoot, who, secrets);
       fixture.identities[who] = { scopes: ctx.clients[who].hello.payload.auth.scopes };
-      ctx.sessions[who] = (await ctx.clients[who].call("sessions.create", { agentId: "main" })).key;
+      ctx.sessions[who] = (
+        await matrixCall(ctx.clients[who], "sessions.create", { agentId: "main" })
+      ).key;
     }
     await telegramInject("CRM-HELLO:channel");
     await until(() => readJson(m.service).hello.channel, "Telegram DM did not reach the agent");
@@ -1564,10 +1588,14 @@ async function seedMatrix(p, packageRoot) {
     writeJson(m.fixture, fixture);
     for (const cell of matrixCells(lane)) {
       fixture.cells.push({ ...cell, created: await createCell(ctx, cell) });
+      process.stdout.write(
+        `create ${cell.id}: ${fixture.cells.at(-1).created.jobId ? "ok" : fixture.cells.at(-1).created.error}\n`,
+      );
       writeJson(m.fixture, fixture);
     }
     for (const cell of fixture.cells.filter((item) => item.created.jobId)) {
       cell.baseline = await fireCell(ctx, cell);
+      process.stdout.write(`12.11 ${cell.id}: ${cell.baseline.outcome} ${cell.baseline.cause}\n`);
       writeJson(m.fixture, fixture);
     }
     for (const cell of fixture.cells.filter((item) => item.created.jobId)) {
@@ -1612,7 +1640,7 @@ const securityJob = (fixture, requester, target = "isolated", payload = "agentTu
       cell.created?.jobId,
   );
 async function setEnabledAs(client, sentinel, id, enabled) {
-  const current = await sentinel.call("cron.get", { id });
+  const current = await matrixCall(sentinel, "cron.get", { id });
   return await client.attempt("cron.update", {
     id,
     expectedConfigRevision: current.configRevision,
@@ -1623,6 +1651,7 @@ async function proveMatrix(p, packageRoot) {
   const m = matrixPaths(p),
     fixture = readJson(m.fixture),
     secrets = readJson(m.secrets);
+  await waitStarted();
   const ctx = { m, secrets, causes: loadRefusalCauses() };
   ctx.sentinel = await matrixClient(packageRoot, "gateway-owner", secrets);
   const member = await matrixClient(packageRoot, "member-profile", secrets);
@@ -1631,6 +1660,7 @@ async function proveMatrix(p, packageRoot) {
     fixture.refusalCauses = ctx.causes.length;
     for (const cell of fixture.cells.filter((item) => item.created.jobId)) {
       cell.after = await fireCell(ctx, cell);
+      process.stdout.write(`head ${cell.id}: ${cell.after.outcome} ${cell.after.cause}\n`);
       writeJson(m.fixture, fixture);
     }
     fixture.security = [];
@@ -1653,7 +1683,7 @@ async function proveMatrix(p, packageRoot) {
     if (foreign) {
       const id = foreign.created.jobId;
       const before = stored(p, id);
-      const current = await ctx.sentinel.call("cron.get", { id });
+      const current = await matrixCall(ctx.sentinel, "cron.get", { id });
       const edit = await member.attempt("cron.update", {
         id,
         expectedConfigRevision: current.configRevision,
@@ -1726,6 +1756,7 @@ async function proveInvalidSource(p, packageRoot) {
     writeJson(m.fixture, fixture);
     return;
   }
+  await waitStarted();
   ctx.sentinel = await matrixClient(packageRoot, "gateway-owner", secrets);
   try {
     const fired = await fireCell(ctx, cell);
