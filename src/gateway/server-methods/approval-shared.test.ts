@@ -96,7 +96,7 @@ function waitForExecApprovalDecision({
   client,
   hasAbortMarker = () => false,
 }: {
-  manager: ExecApprovalManager<ExecApprovalRequestPayload>;
+  manager: ExecApprovalManager;
   id: string;
   respond: RespondFn;
   client: ReturnType<typeof createApprovalClient>;
