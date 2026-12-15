@@ -14,6 +14,7 @@ import { buildProviderLoginRecovery } from "../../auto-reply/provider-login-reco
 import type { ReplyPayload } from "../../auto-reply/reply-payload.js";
 import { findChatChannelLabel } from "../../channels/ids.js";
 import { normalizeAnyChannelId } from "../../channels/registry-normalize.js";
+import { readOperatorRefusalCause } from "../../gateway/operator-refusal.js";
 import { sha256Hex } from "../../infra/crypto-digest.js";
 import { formatZonedTimestamp } from "../../infra/format-time/format-datetime.js";
 import { resolveTargetPrefixedChannel } from "../../infra/outbound/channel-target-prefix.js";
@@ -318,12 +319,14 @@ function buildFailureAlertPayload(params: {
 }) {
   const safeJobName = params.job.name || params.job.id;
   const errorReason = params.status === "error" ? params.errorReason : undefined;
+  const refusal =
+    params.status === "error" && !errorReason ? readOperatorRefusalCause(params.error) : undefined;
   const statusVerb = params.status === "skipped" ? "skipped" : "failed";
   const detailLabel = params.status === "skipped" ? "Skip reason" : "Last error";
   const detailLines =
     params.route.mode === "webhook"
       ? [
-          ...(errorReason ? [`Cause: ${errorReason}`] : []),
+          ...(errorReason || refusal ? [`Cause: ${errorReason ?? refusal}`] : []),
           `${detailLabel}: ${truncateUtf16Safe(params.error?.trim() || "unknown reason", 200)}`,
         ]
       : params.localProviderUnavailable
@@ -334,7 +337,9 @@ function buildFailureAlertPayload(params: {
               ? "OpenClaw will check again on a later scheduled run."
               : "After restoring the provider, use Run Now or reschedule this automation.",
           ]
-        : cronFailureDetailLines(errorReason, params.failureNotificationDetail);
+        : refusal && params.error
+          ? [`Cause: ${refusal}`, truncateUtf16Safe(params.error.trim(), 400)]
+          : cronFailureDetailLines(errorReason, params.failureNotificationDetail);
   const nextRunAtMs = params.job.state.nextRunAtMs;
   const nextRunTimestamp =
     errorReason === "rate_limit" && isJobEnabled(params.job) && nextRunAtMs !== undefined

@@ -7,6 +7,7 @@ import {
   noopLogger,
   setupCronRegressionFixtures,
 } from "../../../test/helpers/cron/service-regression-fixtures.js";
+import { operatorRefusalText } from "../../gateway/operator-refusal.js";
 import type { RestartRecoveryOperatorSource } from "../../gateway/operator-run-recovery-source.codec.js";
 import { openOpenClawStateDatabase } from "../../state/openclaw-state-db.js";
 import { runCronCommandJob } from "../command-runner.js";
@@ -620,6 +621,44 @@ it("records failure diagnostics and keeps the job scheduled on its tenth consecu
     'Automation "outcome" failed 10 times in a row',
   );
   expect(enqueueSessionEvent).not.toHaveBeenCalled();
+});
+
+it("alerts an operator refusal as its own cause, not as the next failure of an unrelated error", async () => {
+  const sendCronFailureAlert = vi.fn<NonNullable<CronServiceDeps["sendCronFailureAlert"]>>(
+    async () => undefined,
+  );
+  const { state, job, apply, deferredNotifications } = outcomeFixture(
+    startedAt,
+    { failureAlert: { after: 1, cooldownMs: 0 } },
+    { sendCronFailureAlert },
+  );
+  apply({
+    status: "error",
+    error: "Selected account catalog changed",
+    provider: "openai",
+    errorClassification: { kind: "reason", reason: "unknown" },
+  });
+  const refusal = operatorRefusalText(
+    "automation-requester-source-required",
+    "run this automation",
+  );
+  apply({
+    status: "error",
+    error: refusal,
+    provider: "openai",
+    errorClassification: { kind: "reason", reason: "unknown" },
+    startedAt: startedAt + 60_000,
+    endedAt: startedAt + 60_010,
+  });
+  expect(job.state.consecutiveErrors).toBe(1);
+  expect(job.state.lastErrorReason).toBeUndefined();
+  await runPostPersistCronNotifications(state, structuredClone(deferredNotifications));
+  const text = sendCronFailureAlert.mock.calls.at(-1)?.[0].payload.text;
+  console.log(`ALERT_ROW ${JSON.stringify(text)}`);
+  expect(text).toContain("Cause: automation-requester-source-required");
+  expect(text).toContain(refusal);
+  expect(text).not.toContain("Cause: unknown");
+  expect(text).not.toContain("in a row");
 });
 
 it("replaces the retained end when a manual failure schedules a retry", () => {

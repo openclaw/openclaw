@@ -169,6 +169,23 @@ export function operatorRefusalText(cause: OperatorRefusalCause, action = "start
   return `I did not ${action}. ${why} ${nextStep}`;
 }
 
+/** The refusal a stored run error reports, when it is one of these texts. */
+export function readOperatorRefusalCause(error: unknown): OperatorRefusalCause | undefined {
+  const text = error instanceof Error ? error.message : typeof error === "string" ? error : "";
+  if (!text.includes("I did not ")) {
+    return undefined;
+  }
+  return Object.keys(refusalCauses).find(
+    (cause): cause is OperatorRefusalCause =>
+      isOperatorRefusalCause(cause) &&
+      text.includes(`. ${refusalCauses[cause].why} ${refusalCauses[cause].nextStep}`),
+  );
+}
+
+function isOperatorRefusalCause(cause: string): cause is OperatorRefusalCause {
+  return Object.hasOwn(refusalCauses, cause);
+}
+
 export function accessLossStopText(runs: number, name: string): string {
   return `Stopped ${runs} ${runs === 1 ? "run" : "runs"} started by ${name}: their access to this session changed.`;
 }
