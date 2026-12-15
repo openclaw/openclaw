@@ -5,10 +5,11 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
+import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
 import { afterEach, describe, expect, it } from "vitest";
 import { createQaLiveLaneGateway } from "../../../../extensions/qa-lab/runtime-api.js";
 import { localWorkspaceProjectionPath } from "../../../../src/gateway/worker-environments/local-workspace-checkout.js";
-import { readLocalWorkspaceProjection } from "../../../../src/gateway/worker-environments/local-workspace-store.test-support.js";
+import { WORKER_RESULT_REF_PREFIX } from "../../../../src/gateway/worker-environments/workspace-result-inventory.js";
 import { stopQaGatewayFixture } from "../../../helpers/qa-gateway-cleanup.js";
 import { useAutoCleanupTempDirTracker } from "../../../helpers/temp-dir.js";
 
@@ -142,10 +143,12 @@ describe("managed workspace conflict recovery product proof", () => {
         key: string;
         worktree: { id: string; path: string };
       };
-      const stateDir = path.join(await fs.realpath(harness.gateway.tempRoot), "state");
-      const env = { ...process.env, OPENCLAW_STATE_DIR: stateDir };
-      const projectionDir = await localWorkspaceProjectionPath({ worktree: created.worktree, env });
-      const projection = () => readLocalWorkspaceProjection(created.worktree.id, env);
+      const projectionDir = await localWorkspaceProjectionPath({
+        worktree: created.worktree,
+        env: harness.gateway.runtimeEnv,
+      });
+      const stagedResult = () =>
+        git(created.worktree.path, "for-each-ref", "--format=%(refname)", WORKER_RESULT_REF_PREFIX);
       const canonicalFile = path.join(created.worktree.path, "preview.html");
       const guestFile = path.join(projectionDir, "preview.html");
 
@@ -175,20 +178,14 @@ describe("managed workspace conflict recovery product proof", () => {
       await fs.writeFile(guestFile, "guest draft\n");
       await fs.writeFile(canonicalFile, "administrator draft\n");
 
-      // agent.wait returns a public failure summary. The retained checkpoint
-      // identifies exactly which file blocked this turn.
+      // The public error omits conflict details. Check the retained result and
+      // the version exposed by Files in the running Gateway.
       await expect(turn("Reply exactly CONFLICT.")).resolves.toMatchObject({
         status: "error",
         error: expect.stringMatching(/\S/u),
       });
-      const pending = await projection();
-      expect(pending).toMatchObject({
-        pending_target: "canonical",
-        pending_ref: expect.any(String),
-      });
-      expect(JSON.parse(pending?.checkpoint_json ?? "null")).toMatchObject({
-        fileConflicts: ["preview.html"],
-      });
+      const pending = await stagedResult();
+      expect(pending).toMatch(/^\S+$/u);
       const sessionKey = created.key;
       const listing = await harness.gateway.call("sessions.files.list", { sessionKey, path: "" });
       expect(listing).toMatchObject({
@@ -208,20 +205,34 @@ describe("managed workspace conflict recovery product proof", () => {
           }),
         ]),
       });
-      const preview = (await harness.gateway.call("sessions.files.get", {
-        sessionKey,
-        path: "preview.html",
-      })) as { file: { hash: string }; source: { workspaceId: string } };
+      const getPreview = () =>
+        harness.gateway.call("sessions.files.get", { sessionKey, path: "preview.html" });
+      const preview = (await getPreview()) as {
+        file: { hash: string };
+        source: { workspaceId: string };
+      };
       expect(preview).toMatchObject({
-        file: { content: "guest draft\n", hash: expect.stringMatching(/^[a-f0-9]{64}$/u) },
+        file: {
+          content: "guest draft\n",
+          hash: sha256Hex(
+            JSON.stringify([
+              pending,
+              "preview.html",
+              0o644,
+              sha256Hex("administrator draft\n"),
+              sha256Hex("guest draft\n"),
+            ]),
+          ),
+        },
         source: { workspaceId: created.worktree.id },
       });
+      const merged = "merged administrator and guest draft\n";
       const saved = await harness.gateway.call(
         "sessions.files.set",
         {
           sessionKey: created.key,
           path: "preview.html",
-          content: "merged administrator and guest draft\n",
+          content: merged,
           expectedHash: preview.file.hash,
           expectedSource: preview.source,
         },
@@ -229,20 +240,17 @@ describe("managed workspace conflict recovery product proof", () => {
       );
       expect(saved).toMatchObject({ file: { path: "preview.html" } });
 
-      await expect(projection()).resolves.toMatchObject({
-        pending_ref: null,
-        pending_target: null,
-        checkpoint_json: null,
+      await expect(stagedResult()).resolves.toBe("");
+      await expect(getPreview()).resolves.toMatchObject({
+        file: { content: merged, hash: sha256Hex(merged) },
       });
-
-      // The original task continues through the running Gateway.
+      const expectMerged = async () => {
+        await expect(fs.readFile(canonicalFile, "utf8")).resolves.toBe(merged);
+        await expect(fs.readFile(guestFile, "utf8")).resolves.toBe(merged);
+      };
+      await expectMerged();
       await expect(turn("Reply exactly CONTINUED.")).resolves.toMatchObject({ status: "ok" });
-      await expect(fs.readFile(canonicalFile, "utf8")).resolves.toBe(
-        "merged administrator and guest draft\n",
-      );
-      await expect(fs.readFile(guestFile, "utf8")).resolves.toBe(
-        "merged administrator and guest draft\n",
-      );
+      await expectMerged();
     },
   );
 });

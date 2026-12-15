@@ -13655,13 +13655,17 @@ describe("ci workflow guards", () => {
         { targets: [target] },
         { groups: [{ shard_name: "workspace", includePatterns: [target] }] },
         { targets: ["src/agents/run-wait.test.ts"] },
-      ].map((selection, index) => ({
-        checkName: `workspace-${index}`,
-        configs: ["test/vitest/vitest.e2e.config.ts"],
-        requiresDist: false,
-        shardName: "changed",
-        ...selection,
-      })),
+      ].map((selection, index) =>
+        Object.assign(
+          {
+            checkName: `workspace-${index}`,
+            configs: ["test/vitest/vitest.e2e.config.ts"],
+            requiresDist: false,
+            shardName: "changed",
+          },
+          selection,
+        ),
+      ),
     });
     expect(result.status, result.output).toBe(0);
     const rows = readJsonOutput(result.outputs, "checks_node_core_nondist_matrix").include;
