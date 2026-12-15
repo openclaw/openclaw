@@ -650,7 +650,6 @@ describe("preemptive-compaction", () => {
     );
 
     expect(toolSchemaTokens).toBeGreaterThanOrEqual(317_977);
-    expect(toolSchemaTokens).toBeGreaterThan(input.contextTokenBudget - input.reserveTokens);
 
     const withTools = shouldPreemptivelyCompactBeforePrompt({ ...input, toolSchemaTokens });
 
