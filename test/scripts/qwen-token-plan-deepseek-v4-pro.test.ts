@@ -221,16 +221,18 @@ describe.each(hooks)("%s registered DeepSeek V4 Pro profile", (hook) => {
   it.each(["off", "max", "xhigh"] as const)(
     "preserves explicit %s over the profile",
     async (level) => {
-      const candidate = upperEffortModel();
-      const selected = select(candidate, prepare(candidate), level);
-      expect(selected).toEqual({ requestedLevel: level, level, supported: true });
-      expect(clampThinkingLevel(candidate, level)).toBe(level);
-      const payload = await request(hook, candidate, selected.level);
-      expect(payload).toMatchObject({ enable_thinking: level !== "off" });
-      if (level === "off") {
-        expect(payload).not.toHaveProperty("reasoning_effort");
-      } else {
-        expect(payload).toHaveProperty("reasoning_effort", "max");
+      const supported = upperEffortModel();
+      expect(clampThinkingLevel(supported, level)).toBe(level);
+      for (const candidate of [model(), supported]) {
+        const selected = select(candidate, prepare(candidate), level);
+        expect(selected).toEqual({ requestedLevel: level, level, supported: true });
+        const payload = await request(hook, candidate, selected.level);
+        expect(payload).toMatchObject({ enable_thinking: level !== "off" });
+        if (level === "off") {
+          expect(payload).not.toHaveProperty("reasoning_effort");
+        } else {
+          expect(payload).toHaveProperty("reasoning_effort", "max");
+        }
       }
     },
   );
@@ -253,28 +255,33 @@ describe.each(hooks)("%s registered DeepSeek V4 Pro profile", (hook) => {
     },
   );
 
-  it("consumes alternate profile intent and rejects stale physical facts", async () => {
-    const candidate = upperEffortModel();
-    const alternate = prepareThinkingProfileFixture({
-      provider,
-      modelId,
-      wireModelId: candidate.id,
-      level: "max",
-    });
-    expect(select(candidate, alternate)).toEqual({
-      requestedLevel: "max",
-      level: "max",
-      supported: true,
-      requestedProfileDefault: true,
-    });
-    const level = initial(candidate, alternate);
-    expect(level).toBe("max");
-    expect(await request(hook, candidate, level)).toMatchObject({
-      enable_thinking: true,
-      reasoning_effort: "max",
-    });
-    expect(select(model({ id: "changed-wire-id" }), alternate)).toEqual(nativeHigh);
-  });
+  it.each([
+    { kind: "unmapped", candidate: model() },
+    { kind: "mapped", candidate: upperEffortModel() },
+  ])(
+    "consumes alternate profile intent and rejects stale physical facts on a $kind row",
+    async ({ candidate }) => {
+      const alternate = prepareThinkingProfileFixture({
+        provider,
+        modelId,
+        wireModelId: candidate.id,
+        level: "max",
+      });
+      expect(select(candidate, alternate)).toEqual({
+        requestedLevel: "max",
+        level: "max",
+        supported: true,
+        requestedProfileDefault: true,
+      });
+      const level = initial(candidate, alternate);
+      expect(level).toBe("max");
+      expect(await request(hook, candidate, level)).toMatchObject({
+        enable_thinking: true,
+        reasoning_effort: "max",
+      });
+      expect(select(model({ id: "changed-wire-id" }), alternate)).toEqual(nativeHigh);
+    },
+  );
 
   it("retains explicit catalog authority over a matching prepared profile", async () => {
     const candidate = model();
