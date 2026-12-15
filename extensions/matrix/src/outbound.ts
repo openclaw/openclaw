@@ -2,10 +2,12 @@ import type {
   ChannelOutboundAdapter,
   ChannelOutboundContext,
 } from "openclaw/plugin-sdk/channel-contract";
-import { createChannelPartialDeliveryError } from "openclaw/plugin-sdk/channel-inbound";
+import {
+  createChannelPartialDeliveryError,
+  isChannelPartialDeliveryError,
+} from "openclaw/plugin-sdk/channel-inbound";
 import {
   createMessageReceiptFromOutboundResults,
-  createReplyToFanout,
   resolveOutboundSendDep,
 } from "openclaw/plugin-sdk/channel-outbound";
 import { attachChannelToResult } from "openclaw/plugin-sdk/channel-send-result";
@@ -19,7 +21,11 @@ import { resolveSendableOutboundReplyParts } from "openclaw/plugin-sdk/reply-pay
 import type { ReplyPayload } from "openclaw/plugin-sdk/reply-runtime";
 import { asOptionalRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { sendMessageMatrix, sendPollMatrix } from "./matrix/send.js";
-import { sendMatrixAttachmentSequence } from "./matrix/send/missing-attachment.js";
+import {
+  listMatrixConcreteMessageIds,
+  sendMatrixAttachmentSequence,
+} from "./matrix/send/missing-attachment.js";
+import { normalizeMatrixReceiptParts } from "./matrix/send/receipt.js";
 import type { MatrixExtraContentFields } from "./matrix/send/types.js";
 import { matrixPresentationCapabilities } from "./presentation-capabilities.js";
 
@@ -140,7 +146,7 @@ async function sendMatrixOutbound(
     accountId: ctx.accountId ?? undefined,
     audioAsVoice: ctx.audioAsVoice,
     deliveryQueueId: ctx.deliveryQueueId,
-    queuedDelivery: ctx.queuedDelivery,
+    queuedDelivery: ctx.queuedDelivery !== false,
     deliveryPartIndex: ctx.deliveryPartIndex,
     ...(ctx.deliveryQueueId !== undefined ? { deliveryPartCount: ctx.deliveryPartCount } : {}),
     signal: ctx.signal,
@@ -183,11 +189,9 @@ export const matrixOutbound: ChannelOutboundAdapter = {
       resolveOutboundSendDep<typeof sendMessageMatrix>(deps, "matrix") ?? sendMessageMatrix;
     const resolvedThreadId =
       threadId !== undefined && threadId !== null ? String(threadId) : undefined;
-    const resolveReplyToId = createReplyToFanout({
-      ...(replyToId != null ? { replyToId } : {}),
-      ...(replyToIdSource !== undefined ? { replyToIdSource } : {}),
-      ...(replyToMode !== undefined ? { replyToMode } : {}),
-    });
+    let pendingReplyToId = replyToId ?? undefined;
+    const singleUseReplyTo =
+      replyToIdSource !== "explicit" && (replyToMode === "first" || replyToMode === "batched");
     const urls = resolveSendableOutboundReplyParts(payload).mediaUrls;
     const payloadText = resolveMatrixPayloadText(payload);
     const sendOptions = {
@@ -198,38 +202,47 @@ export const matrixOutbound: ChannelOutboundAdapter = {
       threadId: resolvedThreadId,
       accountId: accountId ?? undefined,
       deliveryQueueId,
-      queuedDelivery,
+      queuedDelivery: queuedDelivery !== false,
       signal,
       assertDirectAdapterHandoff,
       onPlatformSendDispatch,
       audioAsVoice: payload.audioAsVoice ?? audioAsVoice,
       onDeliveryResult: resolveMatrixDeliveryProgress(onDeliveryResult),
     };
-    const replyToIdByPart = new Map<number, string | undefined>();
-    const replyToIdForPart = (index: number) => {
-      if (!replyToIdByPart.has(index)) {
-        replyToIdByPart.set(index, resolveReplyToId());
+    const sendPart = async (text: string, index: number, mediaUrl?: string) => {
+      try {
+        const result = await send(to, text, {
+          ...sendOptions,
+          ...(mediaUrl !== undefined ? { mediaUrl } : {}),
+          replyToId: pendingReplyToId,
+          deliveryPartIndex: index,
+          deliveryPartCount: urls.length || 1,
+          extraContent: index === 0 ? resolveMatrixExtraContent(payload) : undefined,
+        });
+        if (singleUseReplyTo && listMatrixConcreteMessageIds(result).length > 0) {
+          pendingReplyToId = undefined;
+        }
+        return result;
+      } catch (error) {
+        if (
+          singleUseReplyTo &&
+          isChannelPartialDeliveryError(error) &&
+          listMatrixConcreteMessageIds(error.deliveryResult).length > 0
+        ) {
+          pendingReplyToId = undefined;
+        }
+        throw error;
       }
-      return replyToIdByPart.get(index);
     };
-    const sendPart = (text: string, index: number, mediaUrl?: string) =>
-      send(to, text, {
-        ...sendOptions,
-        ...(mediaUrl !== undefined ? { mediaUrl } : {}),
-        replyToId: replyToIdForPart(index),
-        deliveryPartIndex: index,
-        deliveryPartCount: urls.length || 1,
-        extraContent: index === 0 ? resolveMatrixExtraContent(payload) : undefined,
-      });
     if (urls.length > 0) {
       const outcome = await sendMatrixAttachmentSequence({
         text: payloadText,
         mediaUrls: urls,
-        missingAttachmentFallback: deliveryQueueId === undefined && queuedDelivery !== true,
+        missingAttachmentFallback: deliveryQueueId === undefined && queuedDelivery === false,
         send: ({ index, text, mediaUrl }) => sendPart(text, index, mediaUrl),
       });
       const receipt = createMessageReceiptFromOutboundResults({ results: outcome.accepted });
-      receipt.parts = receipt.parts.map((part, index) => ({ ...part, index }));
+      receipt.parts = normalizeMatrixReceiptParts(receipt.parts);
       const content = outcome.accepted
         .map((result) => result.content)
         .filter(Boolean)

@@ -25,6 +25,7 @@ function sendPayload(
     to,
     text: payload.text ?? "",
     payload,
+    queuedDelivery: false,
     ...options,
   });
 }
@@ -335,7 +336,54 @@ describe("matrixOutbound cfg threading", () => {
       deliveryQueueId: undefined,
       queuedDelivery: true,
     });
+
+    mocks.sendMessageMatrix.mockRejectedValueOnce(failure);
+    await expect(
+      sendPayload(
+        {
+          text: "caption",
+          mediaUrls: ["https://example.org/missing.pdf", "https://example.org/b.png"],
+        },
+        { accountId: "default", queuedDelivery: undefined },
+      ),
+    ).rejects.toBe(failure);
+    expect(mockOptions(mocks.sendMessageMatrix, 2)).toMatchObject({ queuedDelivery: true });
   });
+
+  it.each(["first", "batched"] as const)(
+    "keeps the implicit reply target for the first accepted attachment (%s)",
+    async (replyToMode) => {
+      const failure = new MediaFetchError("http_error", "missing", { status: 404 });
+      mocks.sendMessageMatrix
+        .mockRejectedValueOnce(failure)
+        .mockResolvedValueOnce(senderResult("report.pdf", ["$file", "media", "$reply"]))
+        .mockRejectedValueOnce(
+          createChannelPartialDeliveryError(new MatrixMissingAttachmentError({ cause: failure }), {
+            messageIds: ["$notice"],
+            receipt: senderResult("notice", ["$notice", "text"]).receipt,
+            visibleReplySent: true,
+          }),
+        );
+
+      const error = await sendPayload(
+        {
+          text: "",
+          mediaUrls: ["https://example.org/missing.pdf", "https://example.org/report.pdf"],
+        },
+        { accountId: "default", replyToId: "$reply", replyToMode },
+      ).catch((caught: unknown) => caught);
+
+      expect(
+        mocks.sendMessageMatrix.mock.calls.map(
+          (call) => (call[2] as { replyToId?: string }).replyToId,
+        ),
+      ).toEqual(["$reply", "$reply", undefined]);
+      expect(error).toMatchObject({
+        code: "CHANNEL_PARTIAL_DELIVERY",
+        deliveryResult: { messageIds: ["$file", "$notice"] },
+      });
+    },
+  );
 
   it("does not notice a deferred missing attachment after an unknown-id result", async () => {
     const failure = new MediaFetchError("http_error", "missing", { status: 404 });

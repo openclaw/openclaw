@@ -184,6 +184,7 @@ export async function handleMatrixAction(
       replyToId,
       threadId,
       audioAsVoice,
+      queuedDelivery: false,
       ...clientOpts,
     });
     return jsonResult({ ok: true, result });

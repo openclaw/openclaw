@@ -400,7 +400,6 @@ const matrixDurableFinalCapabilities = {
 function setMatrixGroupedMediaAdapter(params: {
   sendPayload: OutboundPayloadSender;
   sendMedia: OutboundMediaSender;
-  groupsMediaWithoutDurablePayload?: boolean;
 }) {
   setMatrixMessageAdapter(
     {
@@ -420,8 +419,6 @@ function setMatrixGroupedMediaAdapter(params: {
       sendPayload: params.sendPayload,
       sendMedia: params.sendMedia,
       sendPayloadGroupsMedia: true,
-      sendPayloadGroupsMediaWithoutDurablePayload:
-        params.groupsMediaWithoutDurablePayload !== false,
       deliveryCapabilities: { durableFinal: matrixDurableFinalCapabilities },
     },
   );
@@ -1211,6 +1208,49 @@ describe("deliverOutboundPayloads", () => {
     );
   });
 
+  it("keeps baseline failure results for non-Matrix partial delivery", async () => {
+    const receiptFor = (messageIds: string[]) =>
+      createMessageReceiptFromOutboundResults({
+        results: messageIds.map((messageId) => ({ messageId })),
+        kind: "media",
+      });
+    const sendPayload = vi.fn(async (ctx: Parameters<OutboundPayloadSender>[0]) => {
+      await ctx.onDeliveryResult?.({
+        channel: "msteams" as const,
+        messageId: "7",
+        receipt: receiptFor(["7"]),
+      });
+      throw createChannelPartialDeliveryError(new Error("second failed"), {
+        messageIds: ["7", "8"],
+        receipt: receiptFor(["7", "8"]),
+        visibleReplySent: true,
+      });
+    });
+    setTestOutbound(
+      {
+        sendPayload,
+        sendMedia: vi.fn(async () => ({ channel: "msteams" as const, messageId: "single" })),
+        sendPayloadGroupsMedia: true,
+        deliveryCapabilities: { durableFinal: { text: true, media: true, payload: true } },
+      },
+      "msteams",
+    );
+    const results = await deliverOutboundPayloads({
+      cfg: {},
+      channel: "msteams",
+      to: "conversation:test",
+      payloads: [
+        {
+          text: "caption",
+          mediaUrls: ["https://example.com/first.png", "https://example.com/second.png"],
+        },
+      ],
+      skipQueue: true,
+      bestEffort: true,
+    });
+    expect(results.map((result) => result.receipt?.platformMessageIds)).toEqual([["7"]]);
+  });
+
   it.each([
     {
       label: "adds no ids",
@@ -1736,7 +1776,7 @@ describe("deliverOutboundPayloads", () => {
   it("groups mixed Matrix attachments only for non-durable delivery", async () => {
     const mediaUrls = ["https://example.com/missing.png", "https://example.com/good.png"];
     const missing = Object.assign(new Error("missing attachment"), { status: 404 });
-    const install = (groupsMediaWithoutDurablePayload = true) => {
+    const install = () => {
       const attemptedMedia: string[] = [];
       const sendMedia = vi.fn<OutboundMediaSender>(async ({ mediaUrl }) => {
         attemptedMedia.push(mediaUrl!);
@@ -1768,7 +1808,7 @@ describe("deliverOutboundPayloads", () => {
         receipt.parts = receipt.parts.map((part, index) => ({ ...part, index }));
         return { channel: "matrix", messageId: "good", receipt };
       });
-      setMatrixGroupedMediaAdapter({ sendPayload, sendMedia, groupsMediaWithoutDurablePayload });
+      setMatrixGroupedMediaAdapter({ sendPayload, sendMedia });
       return { attemptedMedia, sendMedia, sendPayload };
     };
 
@@ -1781,6 +1821,7 @@ describe("deliverOutboundPayloads", () => {
     expect(nonDurable.sendPayload).toHaveBeenCalledWith(
       expect.objectContaining({
         deliveryQueueId: undefined,
+        queuedDelivery: false,
         payload: expect.objectContaining({ mediaUrls }),
       }),
     );
@@ -1815,15 +1856,26 @@ describe("deliverOutboundPayloads", () => {
       expect.objectContaining({ deliveryQueueId: undefined, queuedDelivery: true }),
     );
 
-    const withoutOptIn = install(false);
+    const nonMatrix = install();
+    setTestOutbound(
+      {
+        sendPayload: nonMatrix.sendPayload,
+        sendMedia: nonMatrix.sendMedia,
+        sendPayloadGroupsMedia: true,
+      },
+      "msteams",
+    );
     await expect(
-      deliverMatrix({
+      deliverOutboundPayloads({
+        cfg: {},
+        channel: "msteams",
+        to: "conversation:test",
         payloads: [{ text: "caption", mediaUrls }],
         skipQueue: true,
       }),
     ).rejects.toThrow("missing attachment");
-    expect(withoutOptIn.sendPayload).not.toHaveBeenCalled();
-    expect(withoutOptIn.attemptedMedia).toEqual([mediaUrls[0]]);
+    expect(nonMatrix.sendPayload).not.toHaveBeenCalled();
+    expect(nonMatrix.attemptedMedia).toEqual([mediaUrls[0]]);
   });
 
   it.each(["cancellation", "owner loss"])(

@@ -506,12 +506,16 @@ describe("sendMessageMatrix missing attachment file", () => {
   }
 
   it("sends the text with a notice and reports partial delivery on attachment 404", async () => {
-    const { mediaUrl } = missingFile();
-    await expect(send("Answer", { mediaUrl, replyToId: "$reply" })).rejects.toMatchObject({
+    const { error: fetchError, mediaUrl } = missingFile();
+    const error = await send("Answer", { mediaUrl, replyToId: "$reply" }).catch(
+      (caught: unknown) => caught,
+    );
+    expect(error).toMatchObject({
       cause: expect.any(MatrixMissingAttachmentError),
       sentBeforeError: true,
       deliveryResult: { messageIds: ["evt1"] },
     });
+    expect((error as { cause: Error }).cause.cause).toBe(fetchError);
     expect(sendMessage).toHaveBeenCalledOnce();
     expect(sentContent()).toMatchObject({
       body: `Answer\n\n${notice}`,
@@ -537,6 +541,26 @@ describe("sendMessageMatrix missing attachment file", () => {
     expect(bodies.every((body) => body.length <= 80)).toBe(true);
     expect(bodies.join("")).toContain(notice);
     expect(bodies.at(-1)).toContain(notice);
+  });
+
+  it("reconstructs the answer and notice exactly across the chunk boundary", async () => {
+    resolveTextChunkLimitMock.mockReturnValue(160);
+    chunkMarkdownTextWithModeMock.mockImplementation(splitTextAtLimit);
+    const exact = missingFile();
+    await expect(send("a".repeat(92), { mediaUrl: exact.mediaUrl })).rejects.toMatchObject({
+      sentBeforeError: true,
+    });
+    expect(sendMessage).toHaveBeenCalledOnce();
+    expect(String(sentContent(0).body)).toBe(`${"a".repeat(92)}\n\n${notice}`);
+
+    sendMessage.mockClear();
+    const crossing = missingFile();
+    await expect(send("a".repeat(100), { mediaUrl: crossing.mediaUrl })).rejects.toMatchObject({
+      sentBeforeError: true,
+    });
+    const bodies = sendMessage.mock.calls.map((_, index) => String(sentContent(index).body));
+    expect(bodies.every((body) => body.length <= 160)).toBe(true);
+    expect(bodies.join("")).toBe(`${"a".repeat(100)}\n\n${notice}`);
   });
 
   it("keeps accepted fallback chunks in the receipt when a later chunk fails", async () => {

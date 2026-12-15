@@ -31,6 +31,7 @@ import type { CoreConfig, MatrixStreamingMode, ReplyToMode } from "../../types.j
 import type { MatrixClient } from "../sdk.js";
 import { sendMessageMatrix } from "../send.js";
 import { sendMatrixAttachmentSequence } from "../send/missing-attachment.js";
+import { normalizeMatrixReceiptParts } from "../send/receipt.js";
 import { MATRIX_OPENCLAW_FINALIZED_PREVIEW_KEY, type MatrixSendResult } from "../send/types.js";
 import type {
   createMatrixDraftController,
@@ -44,22 +45,6 @@ import {
 
 type MatrixDraftController = Awaited<ReturnType<typeof createMatrixDraftController>>;
 type MatrixReplyDeliveryResult = LivePreviewDeliveryResult;
-
-function normalizeMatrixReceiptParts(
-  parts: NonNullable<MatrixReplyDeliveryResult["receipt"]>["parts"],
-) {
-  const lastPartById = new Map(parts.map((part) => [part.platformMessageId, part]));
-  const seen = new Set<string>();
-  return parts
-    .filter((part) => {
-      if (seen.has(part.platformMessageId)) {
-        return false;
-      }
-      seen.add(part.platformMessageId);
-      return true;
-    })
-    .map((part, index) => Object.assign({}, lastPartById.get(part.platformMessageId)!, { index }));
-}
 
 export function mergeMatrixReplyDeliveryResults(
   results: readonly MatrixReplyDeliveryResult[],
