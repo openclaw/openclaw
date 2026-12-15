@@ -158,8 +158,8 @@ describe("mcp probe process exit", () => {
       );
       const firstAttempt = expectDefined(attempts[0], "first initialize request");
       if (scenario === "deadline") {
-        expect(completedAt - firstAttempt.elapsedMs).toBeGreaterThanOrEqual(2_000);
-        expect(completedAt - firstAttempt.elapsedMs).toBeLessThan(15_000);
+        expect(completedAt - firstAttempt.elapsedMs).toBeGreaterThanOrEqual(2_500);
+        expect(completedAt - firstAttempt.elapsedMs).toBeLessThan(6_000);
       } else {
         const secondAttempt = expectDefined(attempts[1], "second initialize request");
         expect(secondAttempt.elapsedMs - firstAttempt.elapsedMs).toBeGreaterThanOrEqual(1_900);
@@ -187,6 +187,9 @@ describe("mcp probe process exit", () => {
         expect(output.diagnostics[0]?.message).toMatch(
           scenario === "deadline" ? /timed out|timeout|deadline/i : /403|refused/i,
         );
+        if (scenario === "deadline") {
+          expect(output.diagnostics[0]?.message).toMatch(/3000ms|within 3s/);
+        }
         expect(requests.map(({ method }) => method)).not.toContain("tools/list");
       }
     },
