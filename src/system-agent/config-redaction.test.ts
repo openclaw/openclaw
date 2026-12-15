@@ -132,8 +132,15 @@ describe("configuration approval evidence", () => {
       args: ["--token", "synthetic-argv-secret", "visible-argument"],
       env: { API_TOKEN: "synthetic-env-secret" },
     };
-    expect(configSet("models.providers.local", { models: [], localService: service })).toEqual({
+    expect(
+      configSet("models.providers.local", {
+        baseUrl: "http://127.0.0.1:9/v1",
+        models: [],
+        localService: service,
+      }),
+    ).toEqual({
       description: `set config models.providers.local to ${JSON.stringify({
+        baseUrl: "http://127.0.0.1:9/v1",
         models: [],
         localService: {
           ...service,
@@ -161,7 +168,11 @@ describe("configuration approval evidence", () => {
       mcp: { servers: { docs: server } },
       nodeHost: { mcp: { servers: { docs: server } } },
       security: { installPolicy: { exec: { source: "exec", ...server } } },
-      models: { providers: { local: { models: [], localService: server } } },
+      models: {
+        providers: {
+          local: { baseUrl: "http://127.0.0.1:9/v1", models: [], localService: server },
+        },
+      },
       tools: {
         media: { models: [{ type: "cli", ...server }] },
         links: { models: [server] },

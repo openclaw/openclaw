@@ -212,7 +212,11 @@ const cases: ConfigApprovalCase[] = [
         args: ["--token", "synthetic-service-original"],
       };
       const initial: OpenClawConfig = {
-        models: { providers: { local: { models: [], localService: service } } },
+        models: {
+          providers: {
+            local: { baseUrl: "http://127.0.0.1:9/v1", models: [], localService: service },
+          },
+        },
       };
       const next = {
         ...service,
