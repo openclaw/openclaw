@@ -87,7 +87,8 @@ vi.mock("../session-utils-model-selection.js", () => ({
 vi.mock("../session-row-projection-access.js", () => ({
   getSessionRowProjection: mocks.projection,
 }));
-vi.mock("../session-resource-tool-policy.js", () => ({
+vi.mock("../session-resource-tool-policy.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../session-resource-tool-policy.js")>()),
   resolveSessionResourceToolPolicy: mocks.policy,
 }));
 vi.mock("./session-scoped-read.js", () => ({ retainSessionScopedRead: () => undefined }));

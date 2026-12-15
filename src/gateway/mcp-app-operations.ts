@@ -38,7 +38,7 @@ import { logWarn } from "../logger.js";
 import { getPluginToolMeta } from "../plugins/tool-metadata.js";
 import { parseAgentSessionKey } from "../routing/session-key.js";
 import { restoreMcpAppView } from "./mcp-app-reconstruction.js";
-import { OperatorRefusalError } from "./operator-refusal.js";
+import { operatorRefusalText } from "./operator-refusal.js";
 import { resolveGatewayOperatorRoleActor } from "./operator-role-policy.js";
 import type {
   GatewayRequestContext,
@@ -288,7 +288,7 @@ async function assertMcpAppResourcePolicy(
   const [
     { createMcpToolFilter, mcpCatalogToolFilterScope, normalizeMcpToolFilter },
     { getSessionRowProjection },
-    { resolveSessionResourceToolPolicy },
+    { refuseSessionResourceToolPolicy, resolveSessionResourceToolPolicy },
   ] = await Promise.all([
     import("../agents/mcp-tool-filter.js"),
     import("./session-row-projection-access.js"),
@@ -314,8 +314,6 @@ async function assertMcpAppResourcePolicy(
     getSessionRowProjection(context) !== projection ||
     !current ||
     sessionMcpRuntimeOwners.get(runtime)?.isCurrent() === false ||
-    current.entry.sessionId !== runtime.sessionId ||
-    view.sessionId !== runtime.sessionId ||
     (view.requesterId !== undefined && resolveMcpAppRequesterId(client) !== view.requesterId)
   ) {
     throw new Error("MCP App session changed. Reopen the App from its conversation.");
@@ -336,7 +334,9 @@ async function assertMcpAppResourcePolicy(
         mcpCatalogToolFilterScope(catalog, view.serverName),
       )(operation))
   ) {
-    throw new OperatorRefusalError("tool-policy-denies", { action: "access these App resources" });
+    return refuseSessionResourceToolPolicy(
+      operatorRefusalText("tool-policy-denies", "access these App resources"),
+    );
   }
   resolveSessionResourceToolPolicy({
     config: cfg,

@@ -24,7 +24,8 @@ vi.mock("../../agents/agent-bundle-mcp-runtime-config.js", () => ({
 vi.mock("../session-row-projection-access.js", () => ({
   getSessionRowProjection: mocks.getSessionRowProjection,
 }));
-vi.mock("../session-resource-tool-policy.js", () => ({
+vi.mock("../session-resource-tool-policy.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../session-resource-tool-policy.js")>()),
   resolveSessionResourceToolPolicy: mocks.resolveSessionResourceToolPolicy,
 }));
 vi.mock("../mcp-app-tool-approval.js", () => ({
