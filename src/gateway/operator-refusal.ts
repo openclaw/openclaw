@@ -143,10 +143,6 @@ const refusalCauses = {
     nextStep:
       "Run openclaw doctor --fix, or ask an administrator to select an owner on the Automations page.",
   },
-  "automation-requester-source-required": {
-    why: "The automation’s original Gateway access wasn’t saved, so it can’t be checked.",
-    nextStep: "Open it on the Automations page and enable it again while signed in.",
-  },
   "automation-edit-chat-unrecorded": {
     why: "This automation isn’t linked to a chat for editing.",
     nextStep:
@@ -173,9 +169,29 @@ const refusalCauses = {
 
 export type OperatorRefusalCause = keyof typeof refusalCauses;
 
-export function operatorRefusalText(cause: OperatorRefusalCause, action = "start this request") {
+export function operatorRefusalGuidance(cause: OperatorRefusalCause): string {
   const { why, nextStep } = refusalCauses[cause];
-  return `I did not ${action}. ${why} ${nextStep}`;
+  return `${why} ${nextStep}`;
+}
+
+export function operatorRefusalText(cause: OperatorRefusalCause, action = "start this request") {
+  return `I did not ${action}. ${operatorRefusalGuidance(cause)}`;
+}
+
+export function readOperatorRefusalCause(
+  error: string | undefined,
+): OperatorRefusalCause | undefined {
+  const text = error?.split(" | ")[0]?.trim();
+  return text?.startsWith("I did not ")
+    ? Object.keys(refusalCauses).find(
+        (cause): cause is OperatorRefusalCause =>
+          isOperatorRefusalCause(cause) && text.endsWith(`. ${operatorRefusalGuidance(cause)}`),
+      )
+    : undefined;
+}
+
+function isOperatorRefusalCause(cause: string): cause is OperatorRefusalCause {
+  return Object.hasOwn(refusalCauses, cause);
 }
 
 export function accessLossStopText(runs: number, name: string): string {
