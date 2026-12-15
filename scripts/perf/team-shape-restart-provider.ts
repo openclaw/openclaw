@@ -4,11 +4,58 @@ import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { setTimeout as delay } from "node:timers/promises";
 import { isRecord } from "../../packages/normalization-core/src/record-coerce.ts";
+import { GATEWAY_RESTART_RESUME_TEXT } from "../../src/gateway/session-restart-resume-prompt.ts";
+import { shellEscape } from "../../src/shared/shell-quote.ts";
 import {
   writeRestartJsonText,
   writeRestartToolCall,
 } from "../../test/gateway-restart.test-support.ts";
 import { writeOpenAiResponsesText } from "../../test/helpers/openai-responses-sse.ts";
+
+type DryTask = { id: string; effect?: string };
+
+function readDryTurn(input: unknown, previous: DryTask | undefined, calls: Map<string, DryTask>) {
+  let task = previous;
+  let hasOutput = false;
+  for (const item of Array.isArray(input) ? input : [input]) {
+    if (
+      isRecord(item) &&
+      item.type === "function_call_output" &&
+      typeof item.call_id === "string"
+    ) {
+      const owner = calls.get(item.call_id);
+      if (owner && owner.id === task?.id && owner.effect === task.effect) {
+        hasOutput = true;
+      }
+      continue;
+    }
+    const content = isRecord(item) && item.role === "user" ? item.content : item;
+    const text =
+      typeof content === "string"
+        ? content
+        : Array.isArray(content)
+          ? content
+              .flatMap((part) =>
+                isRecord(part) && part.type === "input_text" && typeof part.text === "string"
+                  ? [part.text]
+                  : [],
+              )
+              .join("\n")
+          : "";
+    if (text.includes(GATEWAY_RESTART_RESUME_TEXT)) {
+      hasOutput = false;
+    }
+    const marker = [...text.matchAll(/\bINPUT_([a-z0-9-]+)/g)].at(-1);
+    if (marker?.[1]) {
+      task = {
+        id: marker[1],
+        effect: /\bEFFECT_PATH=([^\s"\\]+)/.exec(text.slice(marker.index))?.[1],
+      };
+      hasOutput = false;
+    }
+  }
+  return { task, hasOutput };
+}
 
 export async function startRestartStressProvider(options: {
   dry: boolean;
@@ -26,7 +73,8 @@ export async function startRestartStressProvider(options: {
     status?: number;
   }> = [];
   const upstreamLimits: number[] = [];
-  const continuations = new Map<string, { id: string; effect?: string }>();
+  const continuations = new Map<string, DryTask>();
+  const calls = new Map<string, DryTask>();
   const controller = new AbortController();
   const server = createServer((request, response) => {
     void (async () => {
@@ -43,12 +91,19 @@ export async function startRestartStressProvider(options: {
       if (!isRecord(body)) {
         throw new Error("Invalid provider body");
       }
-      const text = JSON.stringify(body.input ?? body.messages ?? "");
-      const previous =
-        typeof body.previous_response_id === "string"
-          ? continuations.get(body.previous_response_id)
-          : undefined;
-      const id = [...text.matchAll(/INPUT_([a-z0-9-]+)/g)].at(-1)?.[1] ?? previous?.id;
+      const input = body.input ?? body.messages;
+      const dry = options.dry
+        ? readDryTurn(
+            input,
+            typeof body.previous_response_id === "string"
+              ? continuations.get(body.previous_response_id)
+              : undefined,
+            calls,
+          )
+        : undefined;
+      const id = dry
+        ? dry.task?.id
+        : [...JSON.stringify(input ?? "").matchAll(/INPUT_([a-z0-9-]+)/g)].at(-1)?.[1];
       const primary = body.model === "stress-primary";
       const entry: (typeof requests)[number] = {
         at: Date.now(),
@@ -83,30 +138,27 @@ export async function startRestartStressProvider(options: {
         );
         return;
       }
-      if (options.dry) {
-        const input = Array.isArray(body.input) ? body.input : [];
-        const lastUser = input.findLastIndex((item) => isRecord(item) && item.role === "user");
-        const hasOutput = input
-          .slice(lastUser + 1)
-          .some((item) => isRecord(item) && item.type === "function_call_output");
+      if (dry) {
+        const effect = dry.task?.effect;
         const tools = Array.isArray(body.tools) ? body.tools : [];
         const canExec = tools.some((tool) => isRecord(tool) && tool.name === "exec");
-        const effect = /EFFECT_PATH=([^\s"\\]+)/.exec(text)?.[1] ?? previous?.effect;
         entry.status = 200;
         if (body.stream === false) {
           writeRestartJsonText(response, "Synthetic stress title", randomUUID(), {
             object: true,
             completed: true,
           });
-        } else if (id && effect && canExec && !hasOutput) {
+        } else if (dry.task && effect && canExec && !dry.hasOutput) {
           const key = randomUUID();
-          continuations.set(`resp_${key}_${counters.requests}`, { id, effect });
+          continuations.set(`resp_${key}_${counters.requests}`, dry.task);
+          calls.set(`call_${key}_${counters.requests}`, dry.task);
+          const file = shellEscape(effect);
           writeRestartToolCall(
             response,
             key,
             "exec",
             {
-              command: `if ! grep -Fxq -- 'EFFECT_${id}' '${effect}' 2>/dev/null; then printf '%s\\n' 'EFFECT_${id}' >> '${effect}'; fi; sleep 12`,
+              command: `if ! grep -Fxq -- 'EFFECT_${id}' ${file} 2>/dev/null; then printf '%s\\n' 'EFFECT_${id}' >> ${file}; fi; sleep 12`,
               yieldMs: 1000,
             },
             counters.requests,
