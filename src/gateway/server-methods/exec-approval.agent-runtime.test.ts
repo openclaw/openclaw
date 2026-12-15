@@ -165,7 +165,6 @@ describe("exec approval signed agent runtime", () => {
         config: {},
         agentId: "main",
         signal: testContext.signal,
-        transcript: () => ({ entries: [], omittedEntries: 0, truncated: false }),
       });
       const authority: Parameters<typeof worker>[1] = {
         assertCurrent() {},
