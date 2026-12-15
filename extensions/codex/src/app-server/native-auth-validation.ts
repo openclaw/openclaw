@@ -29,6 +29,8 @@ export function assertCodexNativeCommandAuthConfig(params: {
 
 export type CodexNativeSubscriptionReceipt = {
   revision: number;
+  verifiedSocket?: string;
+  client?: CodexAppServerClient;
   account?: CodexGetAccountResponse;
 };
 
@@ -59,6 +61,7 @@ export async function assertNativeCodexAccountMatchesRoute(
       );
     }
     if (nativeSubscription) {
+      nativeSubscription.client = client;
       nativeSubscription.account = response;
     }
     return;

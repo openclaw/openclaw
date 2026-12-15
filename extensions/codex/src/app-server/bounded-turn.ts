@@ -169,7 +169,7 @@ export async function runBoundedCodexAppServerTurn(
     pluginConfig: params.options.pluginConfig,
     managedCommandOrder: params.isolation === "private-stdio" ? "package-first" : undefined,
   });
-  let verifiedNoLimitSocket: string | undefined;
+  let verifiedSocket: string | undefined;
   if (typeof params.inferenceRoute === "object" && appServer.start.transport === "unix") {
     const start = appServer.start;
     const home = resolveCodexAppServerUserHomeDir(start.env ?? process.env);
@@ -191,14 +191,12 @@ export async function runBoundedCodexAppServerTurn(
       throw new Error("Codex did not confirm the local user-home control socket.");
     }
     appServer.start = { ...start, codexHome: home, url: `unix://${endpoint}` };
-    if (verifiedNoLimits) {
-      verifiedNoLimitSocket = appServer.start.url;
-    }
+    verifiedSocket = appServer.start.url;
   }
   if (params.isolation === "configured-transport") {
     return await runBoundedCodexAppServerTurnInWorkspace(params, appServer, {
       cwd: params.agentDir?.trim() || process.cwd(),
-      verifiedNoLimitSocket,
+      verifiedSocket,
     });
   }
   if (appServer.start.transport !== "stdio") {
@@ -312,7 +310,7 @@ async function resolveUserOwnedCodexControlSocket(
 async function runBoundedCodexAppServerTurnInWorkspace(
   params: CodexBoundedTurnParams,
   appServer: ReturnType<typeof resolveCodexAppServerRuntimeOptions>,
-  workspace: { codexHome?: string; cwd: string; verifiedNoLimitSocket?: string },
+  workspace: { codexHome?: string; cwd: string; verifiedSocket?: string },
   timing?: { deadline: number; timeoutMs: number; retry?: CodexBoundedRetrySelection },
 ): Promise<CodexBoundedTurnResult> {
   const totalTimeoutMs = timing?.timeoutMs ?? resolveTimerTimeoutMs(params.timeoutMs, 100, 100);
@@ -361,11 +359,14 @@ async function runBoundedCodexAppServerTurnInWorkspace(
     params.requireNoExternalCapabilities &&
     subscription?.subscriptionBaseUrl === NATIVE_SUBSCRIPTION_ENDPOINT &&
     startOptions.homeScope === "user" &&
-    startOptions.transport === "stdio" &&
-    (startOptions.commandSource === "managed" || startOptions.commandSource === "config") &&
-    isDeepStrictEqual(startOptions.args, ["app-server", "--listen", "stdio://"]) &&
+    ((startOptions.transport === "stdio" &&
+      (startOptions.commandSource === "managed" || startOptions.commandSource === "config") &&
+      isDeepStrictEqual(startOptions.args, ["app-server", "--listen", "stdio://"])) ||
+      (startOptions.transport === "unix" &&
+        workspace.verifiedSocket &&
+        startOptions.url === workspace.verifiedSocket)) &&
     !appServer.remoteWorkspaceRoot
-      ? { revision: -1 }
+      ? { revision: -1, verifiedSocket: workspace.verifiedSocket }
       : undefined;
   let ready: { client: CodexAppServerClient; revision: number; plan: string } | undefined;
   const clientOptions = {
@@ -446,7 +447,7 @@ async function runBoundedCodexAppServerTurnInWorkspace(
   timeout.unref?.();
   let fallbackInput: CodexUserInput[];
   let revision = params.inferenceRoute && !prepared ? client.getModelCatalogRevision() : undefined;
-  const admitted = nativeSubscription?.account;
+  const admitted = nativeSubscription?.client === client ? nativeSubscription.account : undefined;
   const workspaceRoute = admitted?.workspaceRouting;
   const canConfirmReady =
     admitted?.account?.type === "chatgpt" &&
@@ -462,7 +463,7 @@ async function runBoundedCodexAppServerTurnInWorkspace(
       agentDir,
       client.getRuntimeIdentity()?.codexHome,
     );
-  if (nativeSubscription?.account) {
+  if (admitted && nativeSubscription) {
     revision = nativeSubscription.revision;
   }
   let account: CodexGetAccountResponse | undefined;
@@ -691,10 +692,10 @@ async function runBoundedCodexAppServerTurnInWorkspace(
       routing === null &&
       subscription?.preparedNoLimits &&
       (retained ||
-        (admitted && isDeepStrictEqual(account, admitted)) ||
+        (startOptions.transport === "stdio" && admitted && isDeepStrictEqual(account, admitted)) ||
         (assertUnrelayed &&
-          workspace.verifiedNoLimitSocket &&
-          startOptions.url === workspace.verifiedNoLimitSocket &&
+          workspace.verifiedSocket &&
+          startOptions.url === workspace.verifiedSocket &&
           revision === accountRead.revision &&
           revision === client.getModelCatalogRevision()));
     const nativeHome =

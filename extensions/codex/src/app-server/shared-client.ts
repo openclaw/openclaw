@@ -902,7 +902,11 @@ async function startInitializedCodexAppServerClientOnce(
           nativeSubscription:
             params.nativeSubscription &&
             client.getServerVersion() === CODEX_APP_SERVER_VERSION &&
-            (ownsInference || pinnedLauncher)
+            (ownsInference ||
+              pinnedLauncher ||
+              (startOptions.transport === "unix" &&
+                params.nativeSubscription.verifiedSocket &&
+                startOptions.url === params.nativeSubscription.verifiedSocket))
               ? params.nativeSubscription
               : undefined,
           startOptions,

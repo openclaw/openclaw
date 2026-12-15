@@ -1,8 +1,8 @@
 import { hash } from "node:crypto";
 import { once } from "node:events";
 import fs from "node:fs/promises";
+import { createServer } from "node:http";
 import { createServer as createSecureServer } from "node:https";
-import { createServer } from "node:net";
 import path from "node:path";
 import { text as readText } from "node:stream/consumers";
 import {
@@ -10,8 +10,10 @@ import {
   PROXY_FIXTURE_KEY,
   withTempDir,
 } from "openclaw/plugin-sdk/test-env";
+import { WebSocketServer } from "openclaw/plugin-sdk/websocket-runtime";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { codexModel, threadStartResult } from "./bounded-turn.test-harness.js";
+import { rawDataToText } from "./client-websocket.test-support.js";
 import { CodexAppServerClient } from "./client.js";
 import { turnStartResult } from "./codex-app-server.test-fixtures.js";
 import type { CodexAppServerStartOptions, CodexPluginConfig } from "./config.js";
@@ -449,6 +451,7 @@ function createNativeBoundary(
   });
   return {
     calls,
+    handleWireRequest: harnessOptions.onWrite,
     inferenceAccounts,
     start,
     notifyAccountChange() {
@@ -1016,6 +1019,11 @@ describe("isolated completion account and daemon ownership", () => {
       "wrong-target alias",
       "other socket",
       "custom private no-limit",
+      "protected readiness",
+      "protected readiness preferred",
+      "protected readiness changed member",
+      "protected readiness logout",
+      "protected readiness twice",
       "protected no-workspace retry",
       "protected no-workspace changed member",
       "native alias via linked parent",
@@ -1043,7 +1051,9 @@ describe("isolated completion account and daemon ownership", () => {
         await fs.symlink(actualDir, dir, "dir");
       }
       const noWorkspace = selection.startsWith("protected no-workspace");
+      const readiness = selection.startsWith("protected readiness");
       const customAlias =
+        readiness ||
         noWorkspace ||
         selection === "custom native alias" ||
         selection === "custom sticky alias" ||
@@ -1090,7 +1100,19 @@ describe("isolated completion account and daemon ownership", () => {
       vi.stubEnv("CODEX_HOME", home);
       let member = "native-member";
       const boundary = createNativeBoundary("chatgpt", false, undefined, {
-        reportedMember: () => member,
+        reportedMember: (_attempt, notified) =>
+          notified && selection === "protected readiness changed member" ? "other-member" : member,
+        ...(readiness
+          ? {
+              notification: {
+                at: "model/list" as const,
+                state:
+                  selection === "protected readiness logout"
+                    ? ("logout" as const)
+                    : ("ready" as const),
+              },
+            }
+          : {}),
         onSchemaRejection: () => {
           if (selection === "protected no-workspace changed member") {
             member = "other-member";
@@ -1101,11 +1123,33 @@ describe("isolated completion account and daemon ownership", () => {
           : {}),
         reportedHome: selection === "other home" ? path.join(home, "other") : home,
       });
+      const connections = vi.fn();
+      if (readiness) {
+        boundary.start.mockRestore();
+        const peer = new WebSocketServer({ server });
+        peer.on("connection", (client) => {
+          connections();
+          client.on("message", (data) =>
+            boundary.handleWireRequest(rawDataToText(data), (frame) => {
+              client.send(JSON.stringify(frame));
+              if (
+                selection === "protected readiness twice" &&
+                isJsonObject(frame) &&
+                frame.method === "account/updated"
+              ) {
+                client.send(JSON.stringify(frame));
+              }
+            }),
+          );
+        });
+      }
       const pending = runCodexIsolatedCompletion(
         {
           ...createParams(home),
           ...(noWorkspace ? { outputSchema: { type: "object" } } : {}),
-          ...(selection === "other socket" || selection === "default raw preferred"
+          ...(selection === "other socket" ||
+          selection === "default raw preferred" ||
+          selection === "protected readiness preferred"
             ? { streamParamsMode: "preferred" as const, streamParams: { maxTokens: 300 } }
             : {}),
         },
@@ -1120,7 +1164,21 @@ describe("isolated completion account and daemon ownership", () => {
           },
         },
       );
-      if (selection === "protected no-workspace changed member") {
+      if (readiness) {
+        if (selection === "protected readiness" || selection === "protected readiness preferred") {
+          await expect(pending).resolves.toMatchObject({
+            assistant: { content: [{ text: `Garden Planning (${nativeAccount})` }] },
+          });
+          expect(boundary.inferenceAccounts).toEqual([nativeAccount]);
+          expect(
+            boundary.calls.filter(({ method }) => method === "account/read").length,
+          ).toBeGreaterThanOrEqual(2);
+        } else {
+          await expect(pending).rejects.toThrow(/account or configuration changed/u);
+          expect(boundary.calls.some(({ method }) => method === "thread/start")).toBe(false);
+        }
+        expect(connections).toHaveBeenCalledTimes(1);
+      } else if (selection === "protected no-workspace changed member") {
         await expect(pending).rejects.toThrow("account changed");
         expect(readStart(boundary)).toMatchObject({ transport: "unix", url: `unix://${endpoint}` });
         expect(boundary.calls.filter(({ method }) => method === "turn/start")).toHaveLength(1);
