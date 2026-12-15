@@ -1,7 +1,5 @@
-import type { SessionSourceAssertion } from "../../config/sessions/session-source-authority.js";
 import { NODE_WORKER_CAPACITY_EXHAUSTED_ERROR_CODE } from "../../infra/node-commands.js";
 import type { SpawnResult } from "../../process/exec.js";
-import type { WorkerLaunchPlan } from "../../worker/launch-descriptor.js";
 import type {
   NodeWorkerWorkspaceSeedInput,
   NodeWorkerWorkspaceQuiescenceInput,
@@ -9,7 +7,6 @@ import type {
 } from "../../worker/node-workspace-protocol.js";
 import type { NodeWorkerWorkspaceTransferInput } from "../../worker/node-workspace-transfer-protocol.js";
 import type { WorkerNodeLostError } from "../../worker/worker-node-loss.js";
-import type { WorkerSessionTurnClaim } from "./placement-record.js";
 import type {
   WorkerWorkspaceApplyResult,
   WorkerWorkspaceReconciliationJournalAdapter,
@@ -225,22 +222,9 @@ export type WorkerWorkspaceQuiescence = {
   resume(): Promise<void>;
 };
 
-type WorkerTurnLaunchRequest = {
-  assertCurrent?: SessionSourceAssertion;
-  plan: WorkerLaunchPlan;
-  turnClaim: WorkerSessionTurnClaim;
-  timeoutMs?: number;
-  credentialExpiresAtMs?: number;
-  signal?: AbortSignal;
-  onDispatchReady?: () => void;
-};
-
 export type WorkerWorkspaceTunnelHandle = {
   environmentId: string;
   ownerEpoch: number;
-  launchTurn?: never;
-  measureLaunchTurn?: never;
-  readLaunchCapabilities?: never;
   runWorkspaceCommand(command: WorkerWorkspaceCommand): Promise<SpawnResult>;
   stageAttachments?(request: {
     localPath: string;
@@ -260,17 +244,4 @@ export type WorkerWorkspaceTunnelHandle = {
 
 export type WorkerTurnProcessResult = SpawnResult & { nodeLoss?: WorkerNodeLostError };
 
-export type WorkerTurnTunnelHandle = Omit<
-  WorkerWorkspaceTunnelHandle,
-  "launchTurn" | "measureLaunchTurn" | "readLaunchCapabilities"
-> & {
-  measureLaunchTurn(plan: WorkerLaunchPlan, claim: WorkerSessionTurnClaim): number;
-  readLaunchCapabilities(): Promise<{
-    toolNames: readonly string[];
-    localMcp: boolean;
-    requesterProcessStop: boolean;
-  }>;
-  launchTurn(request: WorkerTurnLaunchRequest): Promise<WorkerTurnProcessResult>;
-};
-
-export type WorkerTunnelHandle = WorkerWorkspaceTunnelHandle | WorkerTurnTunnelHandle;
+export type WorkerTunnelHandle = WorkerWorkspaceTunnelHandle;

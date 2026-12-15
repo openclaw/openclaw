@@ -35,7 +35,10 @@ import {
   createOpenClawTestState,
   type OpenClawTestState,
 } from "../../test-utils/openclaw-test-state.js";
-import type { WorkerComputerLaunchDescriptor } from "../../worker/launch-descriptor.js";
+import type {
+  WorkerComputerLaunchDescriptor,
+  WorkerLaunchPlan,
+} from "../../worker/launch-descriptor.js";
 import {
   publishNodeSessionPluginTools,
   removeConnectedNodePluginTools,
@@ -61,7 +64,17 @@ import {
   seedAttachedPlacementEnvironment,
 } from "./placement-test-fixtures.js";
 import { createWorkerSessionPlacementGate } from "./placement-worker-gate.js";
-import type { WorkerTurnTunnelHandle } from "./tunnel-contract.js";
+import type { WorkerTunnelHandle } from "./tunnel-contract.js";
+
+type WorkerTurnTunnelHandle = WorkerTunnelHandle & {
+  launchTurn?: unknown;
+  measureLaunchTurn?: (plan: WorkerLaunchPlan, claim: WorkerSessionTurnClaim) => number;
+  readLaunchCapabilities?: () => Promise<{
+    toolNames: readonly string[];
+    localMcp: boolean;
+    requesterProcessStop: boolean;
+  }>;
+};
 import { createWorkerSessionTurnPlacementProvider as createRawWorkerSessionTurnPlacementProvider } from "./worker-turn-launcher.js";
 import { createWorkerWorkspaceOperationCoordinator } from "./workspace-operation-coordinator.js";
 
@@ -146,14 +159,18 @@ export const workerTurnTerminalReplyCases: Array<{
   { name: "empty final answer", content: [] },
 ];
 
-export const readLaunchCapabilities: WorkerTurnTunnelHandle["readLaunchCapabilities"] =
-  async () => ({
-    toolNames: CORE_WORKER_LAUNCH_TOOL_NAMES,
-    localMcp: false,
-    requesterProcessStop: true,
-  });
+export const readLaunchCapabilities: NonNullable<
+  WorkerTurnTunnelHandle["readLaunchCapabilities"]
+> = async () => ({
+  toolNames: CORE_WORKER_LAUNCH_TOOL_NAMES,
+  localMcp: false,
+  requesterProcessStop: true,
+});
 
-export const measureLaunchTurn: WorkerTurnTunnelHandle["measureLaunchTurn"] = (plan, claim) =>
+export const measureLaunchTurn: NonNullable<WorkerTurnTunnelHandle["measureLaunchTurn"]> = (
+  plan,
+  claim,
+) =>
   measureNodeWorkerLaunchBytes("fixture-node", {
     environmentSession: 1,
     launchId: plan.assignment.turnId,
@@ -164,7 +181,7 @@ export const measureLaunchTurn: WorkerTurnTunnelHandle["measureLaunchTurn"] = (p
   });
 
 export function createWorkerTurnTunnel<
-  Overrides extends Pick<WorkerTurnTunnelHandle, "launchTurn" | "reconcileWorkspace"> &
+  Overrides extends Pick<WorkerTurnTunnelHandle, "reconcileWorkspace"> &
     Partial<WorkerTurnTunnelHandle>,
 >(overrides: Overrides): WorkerTurnTunnelHandle & Overrides {
   return {
@@ -428,7 +445,7 @@ export async function dispatchInitialWorkerPlacement(params: {
 }
 
 export async function seedActivePlacement(
-  executionMode: "worker-turn" | "remote-exec" = "worker-turn",
+  executionMode: "worker-turn" | "remote-exec" = "remote-exec",
   remoteWorkspaceDir = "/worker/workspace",
   workspaceBaseManifestRef = MANIFEST_REF,
 ): Promise<void> {

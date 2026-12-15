@@ -336,7 +336,6 @@ export const sessionDispatchHandlers: GatewayRequestHandlers = {
           environmentService: context.workerEnvironmentService,
           requirement: devicePlacement,
           runtimeId: sessionRuntime,
-          executionMode,
           config: cfg,
           getPendingDispatchCount: (deviceId) =>
             dispatchService.getPendingDeviceDispatchCount?.(deviceId, sessionId) ?? 0,

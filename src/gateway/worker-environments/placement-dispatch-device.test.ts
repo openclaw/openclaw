@@ -624,7 +624,6 @@ describe("device worker placement dispatch", () => {
       environmentService: service,
       deviceId: "device-1",
       requirement: OPENCLAW_DEVICE_REQUIREMENT,
-      executionMode: "worker-turn",
       config: {},
       currentNode: current && { nodeId: "device-1", ...current },
     });

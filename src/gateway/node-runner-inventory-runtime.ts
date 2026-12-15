@@ -222,8 +222,10 @@ export function collectNodeRunnerCatalogState(params: {
     }
     const issue =
       resolveNodeRunnerInventoryIssue(current, state.runnerInventoryByConn) ??
-      (params.requireWorkerExecution && proof
-        ? resolveNodeWorkerExecutionIssue(proof.workerHost)
+      (params.requireWorkerExecution &&
+      proof?.workerHost.enabled &&
+      proof.workerHost.sandboxExec !== NODE_WORKER_SANDBOX_EXEC_VERSION
+        ? NODE_RUNNER_UPDATE_REQUIRED_ISSUE
         : undefined);
     if (issue) {
       issuesByNodeId.set(node.nodeId, [issue]);

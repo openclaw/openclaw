@@ -70,7 +70,6 @@ describe("provider lease admission before a fresh turn claim", () => {
         identity,
         placement,
         runId: "fresh-input",
-        isCancellationRequested: () => false,
         signal,
         assertCurrent,
       });

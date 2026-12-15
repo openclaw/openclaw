@@ -81,7 +81,7 @@ export function createWorkerEnvironmentBuildPreparation(options: BuildPreparatio
     providerLifecycle.assertPreparedIntentCurrent(profileId, intent);
     const preparation =
       intent.profileSnapshot.runtimePreparation ?? intent.profileSnapshot.project?.preparation;
-    requireProviderExecutionMode(intent.providerId, executionMode);
+    requireProviderExecutionMode(intent.providerId, "remote-exec");
     const timeout = providerLifecycle
       .providerFor(intent.providerId)
       .resolvePreparedIdleTimeoutMs?.(requireWorkerProfile(intent.profileSnapshot.settings));

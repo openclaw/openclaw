@@ -46,11 +46,13 @@ function nodeEnvironment() {
 function sandboxFor(
   environments: Parameters<typeof createPlacementSandbox>[0]["environments"],
   placement = remoteExecPlacement(),
+  nativeTools?: true,
 ) {
   return createPlacementSandbox({
     environments,
     placement,
     workspaceDir: "/local/managed-worktree",
+    ...(nativeTools ? { nativeTools } : {}),
   });
 }
 
@@ -111,20 +113,32 @@ it.each([
   },
 );
 
-it("attaches the node sandbox backend and filesystem bridge to an OpenClaw device placement", async () => {
-  const placement = { ...remoteExecPlacement(), executionMode: "worker-turn" as const };
+it("keeps the identity-only device sandbox for plugin harnesses", async () => {
+  const sandbox = await sandboxFor({ get: () => nodeEnvironment() });
+
+  expect(sandbox).toMatchObject({
+    placementExecutionMode: "remote-exec",
+    backendId: "node",
+    placementNodeId: "paired-node-1",
+  });
+  expect(sandbox.backend).toBeUndefined();
+  expect(sandbox.fsBridge).toBeUndefined();
+});
+
+it("attaches the node sandbox backend and filesystem bridge for native OpenClaw tools", async () => {
   const openNodeSandboxProcess = vi.fn<WorkerEnvironmentService["openNodeSandboxProcess"]>();
 
   const sandbox = await sandboxFor(
     { get: () => nodeEnvironment(), openNodeSandboxProcess },
-    placement,
+    remoteExecPlacement(),
+    true,
   );
 
   expect(sandbox).toMatchObject({
-    placementExecutionMode: "worker-turn",
+    placementExecutionMode: "remote-exec",
     backendId: "node",
     placementNodeId: "paired-node-1",
-    runtimeId: "worker-turn:worker:environment-1:7:11",
+    runtimeId: "remote-exec:worker:environment-1:7:11",
     containerWorkdir: remoteWorkspaceDir,
     backend: { id: "node", configLabel: "paired-node-1", workdirRoots: [remoteWorkspaceDir] },
   });

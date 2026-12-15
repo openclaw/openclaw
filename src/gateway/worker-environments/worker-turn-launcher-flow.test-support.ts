@@ -10,7 +10,8 @@ import {
   parseWorkerLaunchDescriptor,
   type WorkerLaunchPlan,
 } from "../../worker/launch-descriptor.js";
-import type { WorkerTunnelHandle, WorkerTurnTunnelHandle } from "./tunnel-contract.js";
+import type { WorkerSessionTurnClaim } from "./placement-record.js";
+import type { WorkerTunnelHandle } from "./tunnel-contract.js";
 import {
   attachedEnvironment,
   credential,
@@ -58,7 +59,7 @@ export function expectUncalled(...mocks: unknown[]) {
 }
 
 export async function completeTurn(
-  request: Parameters<WorkerTurnTunnelHandle["launchTurn"]>[0],
+  request: { plan: WorkerLaunchPlan; turnClaim: WorkerSessionTurnClaim },
   text: string,
   timestamp: number,
 ) {

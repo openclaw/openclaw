@@ -293,8 +293,6 @@ export async function createGatewayWorkerEnvironmentRuntime(params: {
     getEnvironment: (environmentId) => params.startup.store.get(environmentId),
     listEnvironments: () => params.startup.store.list(),
     getTransport: () => deviceRuntime.getNodeTransport(),
-    launchNodeWorker: async (request) => await deviceRuntime.launchNodeWorker(request),
-    validateWorkerTurn: (binding) => placementGate.validateWorkerTurn(binding),
     workspaceTransfer: nodeWorkspaceTransfer,
   });
   const isEnvironmentOwnedNode = (nodeId: string) =>

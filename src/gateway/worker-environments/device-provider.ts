@@ -17,7 +17,6 @@ import type {
 } from "../node-registry-private.js";
 import { DEVICE_WORKER_PROVIDER_ID } from "./device-provider-identity.js";
 import { workerInferencePlacement } from "./inference-placement.js";
-import { createNodeWorkerLaunchAdapter } from "./node-launch-adapter.js";
 
 export { DEVICE_WORKER_PROVIDER_ID } from "./device-provider-identity.js";
 const DEVICE_WORKER_DORMANCY_MS = 14 * 24 * 60 * 60 * 1_000;
@@ -116,7 +115,6 @@ function deviceLeaseId(deviceId: string, operationId: string): string {
 export function createDeviceWorkerRuntime(options: DeviceWorkerRuntimeOptions) {
   const now = options.now ?? Date.now;
   let nodeTransport: NodeWorkerSupervisorTransport | undefined;
-  const launchAdapter = createNodeWorkerLaunchAdapter({ getTransport: () => nodeTransport });
   const resolveAvailability = async (deviceId: string): Promise<DeviceWorkerAvailability> => {
     const [paired, connected] = await Promise.all([
       options.getPairedDevice(deviceId),
@@ -188,7 +186,6 @@ export function createDeviceWorkerRuntime(options: DeviceWorkerRuntimeOptions) {
   return {
     provider,
     resolveAvailability,
-    launchNodeWorker: launchAdapter.launch,
     getNodeTransport: () => nodeTransport,
     bindNodeTransport: (transport: NodeWorkerSupervisorTransport) => {
       nodeTransport = transport;

@@ -22,7 +22,7 @@ import {
 } from "./repository-policy-node.test-support.js";
 import * as support from "./service.test-support.js";
 import { stageSessionRepositoryCheckpoint } from "./session-repository-checkpoints.js";
-import type { WorkerTurnTunnelHandle } from "./tunnel-contract.js";
+import type { WorkerTunnelHandle } from "./tunnel-contract.js";
 import { captureWorkspaceManifest } from "./workspace-manifest-worker.js";
 import { serializeWorkerWorkspaceManifest } from "./workspace-manifest.js";
 
@@ -172,7 +172,7 @@ export async function repositoryActivationFixture(
   if (options.unsupported) {
     delete provider.setRetainedState;
   }
-  let handle: WorkerTurnTunnelHandle | undefined;
+  let handle: WorkerTunnelHandle | undefined;
   const nodeTunnelManager: WorkerEnvironmentNodeTunnel = {
     status: () => (handle ? "connected" : "stopped"),
     beginClose() {},

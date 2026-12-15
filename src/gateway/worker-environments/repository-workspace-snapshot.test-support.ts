@@ -35,7 +35,7 @@ import { requireWorkspaceResultGit } from "./workspace-result-git.js";
 export async function openRepositoryCaptureTransport(
   wire: Awaited<ReturnType<typeof openDiskCleanupTransport>>,
   retained = false,
-  executionMode: "worker-turn" | "remote-exec" = "worker-turn",
+  executionMode: "worker-turn" | "remote-exec" = "remote-exec",
 ) {
   const assertCurrent = () => {};
   const records = await createWorkerEnvironmentStore({ database });
