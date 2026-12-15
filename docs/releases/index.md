@@ -15,7 +15,7 @@ who contributed, with links to the source changes.
 
 <CardGroup cols={2}>
   <Card title="v2026.12.12" href="/releases/2026.12.12">
-    Find chats by person or group, start a voice conversation without typing first and run or pause automations from the sidebar.
+    More reliable agent collaboration, better memory for long conversations and more dependable messaging and automations.
   </Card>
   <Card title="v2026.12.11" href="/releases/2026.12.11">
     Stability fixes for chats, updates, model selection, messaging, and automations, plus more reliable plugin and sandbox setup.
