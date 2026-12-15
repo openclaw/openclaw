@@ -701,7 +701,7 @@ async function scanGatewayServices(
     }
     if (includeNode && npmCommands) {
       for (const command of npmCommands) {
-        const root = path.join(path.dirname(command), "node_modules", "openclaw");
+        const root = path.join(path.win32.dirname(command), "node_modules", "openclaw");
         const resolved = await awaitWithinDeadline(
           () => realpathViaExistingPrefix(root),
           deadline,

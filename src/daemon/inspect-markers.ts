@@ -300,11 +300,13 @@ export function detectWindowsServiceExecutionMarker(
         file = argv[valueTokenIndex];
       }
     }
-    if (
-      file &&
-      path.win32.isAbsolute(file) &&
-      /^openclaw\.(?:cmd|ps1)$/iu.test(path.win32.basename(file))
-    ) {
+    if (file && /^openclaw\.(?:cmd|ps1)$/iu.test(path.win32.basename(file))) {
+      if (!path.win32.isAbsolute(file) && cwd && isLocalAbsolutePath(cwd)) {
+        file = path.win32.resolve(cwd, file);
+      }
+      if (!isLocalAbsolutePath(file)) {
+        return "openclaw";
+      }
       npmCommands.add(file);
     }
   }
