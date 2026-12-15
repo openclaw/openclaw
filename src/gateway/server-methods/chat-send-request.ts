@@ -306,6 +306,19 @@ export function normalizeChatSendRequest(params: {
   const systemInputProvenance = params.goalContinuation
     ? { kind: "internal_system" as const, sourceTool: "session_goal_resume" }
     : normalizeInputProvenance(p.systemInputProvenance);
+  const opening = client?.internal?.sessionCreation;
+  if (
+    params.trustedSystemInput &&
+    opening?.via === "operator" &&
+    opening.applyAgentPermissionDefault &&
+    opening.requesterSessionKey &&
+    opening.requesterSessionKey === client?.internal?.agentToolCaller?.sessionKey &&
+    systemInputProvenance?.kind === "inter_session" &&
+    systemInputProvenance.sourceTool === "sessions_create" &&
+    systemInputProvenance.sourceSessionKey === opening.requesterSessionKey
+  ) {
+    systemInputProvenance.ownerDelegated = true;
+  }
   if (!params.trustedSystemInput && isProgressCardRefreshInputProvenance(systemInputProvenance)) {
     return reject("Progress refresh input is reserved for progressCard.refresh.");
   }

@@ -3,6 +3,7 @@ import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { resolveSessionThreadInfo } from "../../channels/plugins/session-conversation.js";
 import { createRuntimeConfigReader } from "../../config/runtime-snapshot.js";
 import { resolveSessionFullAccessConsent } from "../../config/sessions/permission-selection.js";
+import { sessionIsolationProfileId } from "../../config/sessions/session-entry-provenance.js";
 import type { SessionSourceAssertion } from "../../config/sessions/session-source-authority.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { bindInProcessSessionRun } from "../../gateway/in-process-session-run.js";
@@ -39,6 +40,7 @@ import {
   getInProcessGatewayToolContext,
   type AgentToolGatewayRequestCaller,
 } from "./in-process-gateway.js";
+import { captureOrchestratorGrant } from "./session-orchestrator-grant.js";
 import {
   createAgentToAgentPolicy,
   formatSessionToolAccessDenial,
@@ -550,7 +552,49 @@ export async function prepareSessionsSendCommunication(params: {
         });
       }
       const expectedInput = structuredClone(input);
+      const sender = source[0]!;
+      const run = caller?.operationalRunInstance;
+      const worker = endpoint.entry;
+      const delegatedBy = worker.createdActor?.delegatedBy;
+      const grant =
+        context &&
+        run &&
+        !ownedTask &&
+        !resume &&
+        !sandboxed &&
+        inputProvenance?.sourceTool === "sessions_send" &&
+        sender.agentId !== endpoint.agentId &&
+        context.isSessionOrchestrator?.(sender.agentId) &&
+        worker.createdVia === "operator" &&
+        delegatedBy &&
+        (delegatedBy.type === "agent"
+          ? delegatedBy.id === sender.agentId
+          : delegatedBy.id === caller?.operatorAuthority?.profileId) &&
+        !worker.parentSessionKey &&
+        !worker.spawnedBy &&
+        !worker.incognito &&
+        !worker.sandbox
+          ? captureOrchestratorGrant(
+              {
+                requesterAgentIdOverride: sender.agentId,
+                agentSessionKey: sender.sessionKey,
+                requesterTurnRunId: run.runId,
+                expectedParentSessionId: sender.entry?.sessionId,
+              },
+              context,
+            )
+          : undefined;
+      const ownerRequest =
+        run &&
+        grant?.matchesCaller(caller) &&
+        grant.isOriginalInput() &&
+        sessionIsolationProfileId(worker.createdActor) === grant.profileId &&
+        (!worker.owner ||
+          (worker.owner.actor.type === "human" && worker.owner.actor.id === grant.profileId))
+          ? grant.commitGuard(run.runId, params.signal)
+          : undefined;
       const assertAdmission = () => {
+        ownerRequest?.();
         request.sessionMutationCommitGuard?.();
         assertCurrent();
         if (!isDeepStrictEqual(input, expectedInput)) {
@@ -575,7 +619,6 @@ export async function prepareSessionsSendCommunication(params: {
             resume,
           ),
         );
-      const sender = source[0]!;
       if (
         context &&
         !ownedTask &&
@@ -586,6 +629,7 @@ export async function prepareSessionsSendCommunication(params: {
       ) {
         return withSessionSendDelivery(
           {
+            ownerRequest: Boolean(ownerRequest),
             delivery: {
               version: 1,
               runId,

@@ -71,7 +71,7 @@ export function toolResult(body: Record<string, unknown>): Record<string, unknow
   }
 }
 
-export function lastUserText(body: Record<string, unknown>): string {
+export function lastUserText(body: Record<string, unknown>, includeRuntimeContext = false): string {
   const input = Array.isArray(body.input) ? body.input : [];
   for (let index = input.length - 1; index >= 0; index -= 1) {
     const item = input[index];
@@ -94,7 +94,7 @@ export function lastUserText(body: Record<string, unknown>): string {
         text,
       )
     ) {
-      return text;
+      return includeRuntimeContext ? content : text;
     }
   }
   return "";

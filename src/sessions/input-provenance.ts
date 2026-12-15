@@ -17,6 +17,7 @@ export type InputProvenance = {
   internalPluginId?: string;
   sourceRole?: "subagent";
   sourceRelation?: "parent";
+  ownerDelegated?: true;
   sourcePromptPrefix?: string;
   sourceSummary?: string;
   jobId?: string;
@@ -88,6 +89,10 @@ export function internalTurnRunProjection(
 export const INTERNAL_PROVENANCE_SOURCE_CHANNEL = "internal" as const;
 
 export const INTER_SESSION_PROMPT_PREFIX_BASE = "[Inter-session message]";
+const OWNER_REQUEST_HEADER = "[Owner-delegated request]";
+const OWNER_REQUEST_NOTE =
+  "Handle this request on behalf of the owner of this chat. Respond here as usual. It does not grant new permissions or count as personal approval.";
+const OWNER_REQUEST_PREFIX = `${OWNER_REQUEST_HEADER}\n${OWNER_REQUEST_NOTE}`;
 const PARENT_SESSION_PROMPT_PREFIX_BASE = "[Spawning-parent assignment]";
 const AGENT_MEDIATED_COMPLETION_SOURCE_TOOLS = [
   "agent_harness_task",
@@ -117,6 +122,13 @@ export function normalizeInputProvenance(value: unknown): InputProvenance | unde
     return undefined;
   }
   const provenance: InputProvenance = { kind: record.kind };
+  if (
+    record.ownerDelegated === true &&
+    record.kind === "inter_session" &&
+    (record.sourceTool === "sessions_create" || record.sourceTool === "sessions_send")
+  ) {
+    provenance.ownerDelegated = true;
+  }
   if (record.sourceRole === "subagent") {
     provenance.sourceRole = "subagent";
   }
@@ -254,6 +266,14 @@ export function hasInterSessionUserProvenance(
 
 export function buildInterSessionPromptContext(inputProvenance: InputProvenance | undefined) {
   const provenance = inputProvenance?.kind === "inter_session" ? inputProvenance : undefined;
+  if (provenance?.ownerDelegated) {
+    return {
+      text: OWNER_REQUEST_PREFIX,
+      fragments: [
+        { kind: "runtime-instruction", text: OWNER_REQUEST_NOTE },
+      ] satisfies RuntimeContextFragment[],
+    };
+  }
   const details = [
     provenance?.sourceSessionKey ? `sourceSession=${provenance.sourceSessionKey}` : undefined,
     provenance?.sourceChannel ? `sourceChannel=${provenance.sourceChannel}` : undefined,
@@ -289,6 +309,12 @@ const INTER_SESSION_PROMPT_HEADER_FIELDS: ReadonlyMap<
 export function readInterSessionPromptEnvelope(
   text: string,
 ): { provenance: InputProvenance; length: number } | undefined {
+  if (text === OWNER_REQUEST_PREFIX || text.startsWith(`${OWNER_REQUEST_PREFIX}\n`)) {
+    return {
+      provenance: { kind: "inter_session" },
+      length: Math.min(text.length, OWNER_REQUEST_PREFIX.length + 1),
+    };
+  }
   const prefix = [INTER_SESSION_PROMPT_PREFIX_BASE, PARENT_SESSION_PROMPT_PREFIX_BASE].find(
     (value) => text.startsWith(`${value} `),
   );
@@ -334,6 +360,12 @@ export function readInterSessionPromptEnvelope(
 }
 
 export function stripInterSessionPromptPrefixForDisplay(text: string): string {
+  if (text.startsWith(OWNER_REQUEST_HEADER)) {
+    const envelope = readInterSessionPromptEnvelope(text);
+    if (envelope) {
+      return text.slice(envelope.length);
+    }
+  }
   let prefix = INTER_SESSION_PROMPT_PREFIX_BASE;
   let index = text.indexOf(prefix);
   const parentIndex = text.indexOf(PARENT_SESSION_PROMPT_PREFIX_BASE);

@@ -17,7 +17,7 @@ type SessionSendDelivery = {
   message: string;
 };
 
-type Admission = { delivery: SessionSendDelivery };
+type Admission = { delivery: SessionSendDelivery; ownerRequest?: boolean };
 const admission = resolveGlobalSingleton(
   Symbol.for("openclaw.sessionSendDeliveryAdmission"),
   () => new AsyncLocalStorage<Admission | undefined>(),

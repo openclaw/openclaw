@@ -80,6 +80,7 @@ export type RunResult = { runId?: string; status?: string; error?: unknown };
 type ModelRequest = { tools: string[]; output: unknown };
 export type ProofModelRequest = ModelRequest & {
   sessionCreateParameters?: unknown;
+  modelInput: string;
   prompt: string;
   result?: Record<string, unknown>;
 };
@@ -294,6 +295,7 @@ async function startProviderAndSink() {
         const reply = await script.respond({
           ...modelRequest,
           sessionCreateParameters,
+          modelInput: lastUserText(body, true),
           prompt,
           result: toolResult(body),
         });

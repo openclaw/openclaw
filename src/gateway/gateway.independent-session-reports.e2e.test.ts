@@ -156,14 +156,16 @@ it("lets only a direct owner turn create a top-level worker as the user and exch
   const issued = new Set<string>();
   const results = new Map<string, Record<string, unknown> | undefined>();
   const tools = new Map<string, string[]>();
+  const prompts = new Map<string, string>();
   registerProofModelScript(
     marker,
-    ({ prompt, result, output, tools: available, sessionCreateParameters }) => {
+    ({ prompt, modelInput, result, output, tools: available, sessionCreateParameters }) => {
       if (!available.length) {
         return { text: "Worker session" };
       }
       const step = prompt.split(`${marker}_`)[1]?.split(/\W/)[0] ?? "";
       tools.set(step, available);
+      prompts.set(step, modelInput);
       if (step === "CREATE" || step === "PEER") {
         expect(sessionCreateParameters).toHaveProperty("properties.asUser");
       } else if (step === "RESTRICTED") {
@@ -172,7 +174,7 @@ it("lets only a direct owner turn create a top-level worker as the user and exch
       if (step === "OPEN" || step === "MANUAL") {
         return { text: "Worker started" };
       }
-      if (step === "CHECK") {
+      if (step === "CHECK" || step === "BRIEF" || step === "UNRELATED") {
         return { text: "Worker ready" };
       }
       if (issued.has(step)) {
@@ -180,6 +182,23 @@ it("lets only a direct owner turn create a top-level worker as the user and exch
         return { text: "Done" };
       }
       issued.add(step);
+      if (step === "EMPTY") {
+        return { tool: { name: "sessions_create", args: { agentId: "main" } } };
+      }
+      if (step === "ASSIGN" || step === "OTHER") {
+        const own = step === "ASSIGN";
+        return {
+          tool: {
+            name: "sessions_send",
+            args: {
+              sessionKey: own ? results.get("EMPTY")?.sessionKey : manual.key,
+              message: `${marker}_${own ? "BRIEF" : "UNRELATED"}`,
+              mode: "followup",
+              timeoutSeconds: 0,
+            },
+          },
+        };
+      }
       if (step === "SEND" || step === "RELAY") {
         const sessionKey = step === "SEND" ? results.get("CREATE")?.sessionKey : orchestrator;
         const message = step === "SEND" ? `${marker}_CHECK` : `${marker}_PEER`;
@@ -234,6 +253,19 @@ it("lets only a direct owner turn create a top-level worker as the user and exch
   expect(results.get("SEND")).toMatchObject({ status: "ok", sessionKey, reply: "Worker ready" });
   await start(restricted, `${marker}_RESTRICTED`);
   await start(restricted, `${marker}_RELAY`);
+  await start(orchestrator, `${marker}_EMPTY`);
+  await start(orchestrator, `${marker}_ASSIGN`);
+  expect(results.get("ASSIGN")).toMatchObject({
+    status: "accepted",
+    sessionKey: results.get("EMPTY")?.sessionKey,
+  });
+  await start(orchestrator, `${marker}_OTHER`);
+  expect(prompts.get("UNRELATED")).toContain("[Inter-session message]");
+  for (const step of ["OPEN", "CHECK", "BRIEF"]) {
+    expect(prompts.get(step), step).toContain("[Owner-delegated request]");
+    expect(prompts.get(step), step).not.toContain("[Inter-session message]");
+  }
+  expect(prompts.get("PEER")).toContain("[Inter-session message]");
   await recordAgentProvenance("research", { createdVia: "agent", creatorAgentId: "deployment" });
   await start(orchestrator, `${marker}_REPLACED`);
   for (const step of ["RESTRICTED", "PEER", "REPLACED"]) {

@@ -161,6 +161,12 @@ worker has no parent link, so `tree` visibility can leave it out of reach.
 If the coordinator cannot message the worker later, include the brief in
 `message` when creating the chat.
 
+On a direct owner turn, a trusted coordinator’s opening assignment and follow-ups
+in a delegated top-level chat for that owner ask the worker to respond normally
+in its own chat. The transcript still records the sending agent. Delegated text
+is not personal approval and does not change tool permissions. Other agents and
+background turns still send ordinary inter-session messages.
+
 For both top-level chats and child chats, stopping the coordinator cancels
 an opening message the worker hasn't accepted yet. A saved chat stays
 available even if it's empty. Once the worker accepts the message, stop

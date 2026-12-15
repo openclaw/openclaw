@@ -42,6 +42,7 @@ import {
   resolveRequestedSessionAgentId,
   tryResolveSessionCompatibilityOwnerAgentId,
 } from "../session-request-agent.js";
+import { readSessionSendDeliveryAdmission } from "../session-send-delivery.js";
 import { withGatewaySessionStoreTarget } from "../session-utils-store-lookup.js";
 import { readGatewayDedupeEntry, resolveAgentDedupeKeys } from "./agent-dedupe.js";
 import type { AgentTurnContext, AgentTurnIo, AgentTurnPrincipal } from "./types.js";
@@ -297,6 +298,24 @@ export async function prepareAgentRequestPreflight(params: {
           sourceEntry,
           sourceAcp,
         );
+      }
+      const sessionId = expectedSessionResult.constraint?.sessionId;
+      const admission =
+        canUseInternalRuntimeHandoff && selectedAgentId && sessionId
+          ? readSessionSendDeliveryAdmission({
+              runId,
+              sessionKey: requestSessionKey,
+              sessionId,
+              agentId: selectedAgentId,
+            })
+          : undefined;
+      if (
+        admission?.ownerRequest &&
+        admission.delivery.source.sessionKey === sourceSessionKey &&
+        admission.delivery.message === request.message &&
+        !sourceIsSubagent
+      ) {
+        inputProvenance.ownerDelegated = true;
       }
       if (sourceIsSubagent) {
         inputProvenance.sourceRole = "subagent";

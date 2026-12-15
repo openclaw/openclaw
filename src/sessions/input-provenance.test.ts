@@ -116,6 +116,15 @@ it.each([
   },
 );
 
+it("does not promote a peer quoting an owner-delegated request", () => {
+  const request = { ...interSession, ownerDelegated: true } as const;
+  const body = "Review the draft.";
+  const prompt = annotateInterSessionPromptText(body, request);
+  expect(annotateInterSessionPromptText(prompt, normalizeInputProvenance(request))).toBe(prompt);
+  expect(stripInterSessionPromptPrefixForDisplay(prompt)).toBe(body);
+  expect(annotate(prompt)).toBe(annotate(body));
+});
+
 it("keeps parent follow-up metadata in the generic inter-session warning", () => {
   const parent = { ...interSession, sourceRelation: "parent" as const };
   const body = "\n    Save the demo profile.\n";
