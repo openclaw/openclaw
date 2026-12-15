@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { projectProviderError } from "../../../packages/ai/src/utils/provider-error.js";
 import { AgentRunTerminalNoticeError } from "../../agents/agent-run-terminal-notice-error.js";
 import { createCliExitFailoverError } from "../../agents/cli-runner/exit-error.js";
 import { coerceToFailoverError, FailoverError } from "../../agents/failover-error.js";
@@ -314,17 +315,21 @@ describe.each(["openai", "fixture-proxy"])("%s channel failure diagnostics", (pr
     expect(detail).not.toMatch(/try again|retry|30 seconds|2 minutes|1 hour/iu);
   });
 
-  it("decodes a shipped Google Interactions envelope before bounding the reason", () => {
+  it.each([false, true])("decodes a Google Interactions envelope (projected=%s)", (projected) => {
     const reason = "Tokens per minute exhausted for the requested model.";
+    const upstream = `Google Interactions API error HTTP 429: ${JSON.stringify({
+      error: { code: 429, status: "RESOURCE_EXHAUSTED", message: reason },
+      request_id: "req_google",
+    })}`;
+    const rawError = projected
+      ? projectProviderError(Object.assign(new Error(upstream), { status: 429 })).errorMessage
+      : upstream;
     const text = knownReply(
       new FailoverError("Rate limited", {
         provider,
         model: "fixture",
         reason: "rate_limit",
-        rawError: `Google Interactions API error HTTP 429: ${JSON.stringify({
-          error: { code: 429, status: "RESOURCE_EXHAUSTED", message: reason },
-          request_id: "req_google",
-        })}`,
+        rawError,
       }),
     )?.text?.replaceAll("\\", "");
     const detail = text?.split("\n\nProvider detail: ")[1];
@@ -332,6 +337,28 @@ describe.each(["openai", "fixture-proxy"])("%s channel failure diagnostics", (pr
     expect(detail).toContain(reason);
     expect(detail).toContain("Request ID: req_google");
     expect(detail).not.toMatch(/\{|\}|Google Interactions API error/u);
+  });
+
+  it.each([
+    "Tue, 15 Dec 2026 10:00:00 GMT",
+    "Tuesday, 15-Dec-26 10:00:00 GMT",
+    "Tue Dec 15 10:00:00 2026",
+  ])("removes date-based advice without removing the reasons: %s", (date) => {
+    const text = knownReply(
+      new FailoverError("Rate-limit recovery is disabled", {
+        provider,
+        model: "fixture",
+        reason: "rate_limit",
+        status: 429,
+        rateLimitRetriesExhausted: 0,
+        rawError: `429 Retry-After: ${date}. Tokens per minute exhausted. Please try again after ${date}. Capacity remains limited.`,
+      }),
+    )?.text?.replaceAll("\\", "");
+    const detail = text?.split("\n\nProvider detail: ")[1];
+    expect(detail).toContain("Tokens per minute exhausted.");
+    expect(detail).toContain("Capacity remains limited.");
+    expect(detail).not.toContain(date);
+    expect(detail).not.toMatch(/retry|try again/iu);
   });
 
   it.each(["in", "after"])("keeps the reason after timed retry advice (%s)", (preposition) => {

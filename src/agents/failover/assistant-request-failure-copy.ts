@@ -1,4 +1,7 @@
-import { RETRY_AFTER_TEXT_RE, parseRetryAfterTextSeconds } from "@openclaw/ai/internal/retry-after";
+import {
+  RETRY_AFTER_INSTRUCTION_RE,
+  parseRetryAfterTextSeconds,
+} from "@openclaw/ai/internal/retry-after";
 import { UNSUPPORTED_SERVICE_TIER_ERROR_CODE } from "@openclaw/llm-core/types";
 import { redactSensitiveUrlLikeString } from "@openclaw/net-policy/redact-sensitive-url";
 import { safeParseJsonRecord } from "@openclaw/normalization-core/json-coercion";
@@ -88,15 +91,17 @@ export function appendProviderFailureDetail(
   const diagnostic = (
     suffixRequestId ? raw.slice(0, raw.lastIndexOf("; request ID: ")) : raw
   ).replace(/; Retry-After: (?:\d+(?:\.\d+)?(?:e[+-]?\d+)?|Infinity) seconds$/iu, "");
-  const response = extractErrorHttpStatus(
-    diagnostic.replace(/^Google Interactions API error (?=HTTP \d{3}:)/iu, ""),
-  );
+  let response = extractErrorHttpStatus(diagnostic);
+  const providerMessage = response?.rest || diagnostic;
+  const unwrapped = providerMessage.replace(/^Google Interactions API error (?=HTTP \d{3}:)/iu, "");
+  const providerResponse = unwrapped !== providerMessage ? extractErrorHttpStatus(unwrapped) : null;
+  response ??= providerResponse;
   const localValidation = facts.code === UNSUPPORTED_SERVICE_TIER_ERROR_CODE;
   const status =
     localValidation || (facts.reason === "timeout" && facts.status === 408 && !response)
       ? undefined
       : (response?.code ?? facts.status);
-  const rest = response?.rest || diagnostic;
+  const rest = providerResponse?.rest || response?.rest || diagnostic;
   const parsed = parseApiErrorInfo(rest);
   const requestId = suffixRequestId ?? parsed?.requestId;
   const plain =
@@ -125,11 +130,7 @@ export function appendProviderFailureDetail(
     ? "Provider reported a failure without error details."
     : plain
         .replace(/^Error Code [^:]+:\s*/iu, "")
-        .replace(
-          /\b(?:please\s+)?(?:retry[- ]after\b\s*:?\s*(?:in\b\s*)?|(?:try again|retry)\s+(?:in|after)\s+)((?:\d+(?:\.\d+)?|Infinity)\s*[a-z]*\b)[.!]?\s*/giu,
-          removeTimedInstruction,
-        )
-        .replace(new RegExp(RETRY_AFTER_TEXT_RE, "gi"), removeTimedInstruction)
+        .replace(RETRY_AFTER_INSTRUCTION_RE, removeTimedInstruction)
         .trim();
   const code =
     parsed?.code ??

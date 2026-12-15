@@ -226,6 +226,17 @@ export const RETRY_AFTER_TEXT_RE =
   /\b(?:retry[- ]after\b\s*:?\s*(?:in\b\s*)?|(?:please\s+)?(?:try again|retry) in\s+)([^\r\n;]+)/i;
 
 const RETRY_TEXT_NUMBER_RE = /^(\d+(?:\.\d+)?|Infinity)\s*([a-z]+)?\b/i;
+export const RETRY_AFTER_INSTRUCTION_RE = new RegExp(
+  String.raw`\b(?:please\s+)?(?:retry[- ]after\b\s*:?\s*(?:in\b\s*)?|(?:try again|retry)\s+(?:in|after)\s+)(${[
+    RETRY_TEXT_NUMBER_RE,
+    IMF_FIXDATE_RE,
+    OBSOLETE_RFC850_DATE_RE,
+    OBSOLETE_ASCTIME_DATE_RE,
+  ]
+    .map((pattern) => pattern.source.replace(/^\^|\$$/gu, ""))
+    .join("|")})[.!]?\s*`,
+  "gi",
+);
 const MS_PER_SECOND = 1000;
 const RETRY_TEXT_UNIT_MS = new Map<string, number>(
   (
