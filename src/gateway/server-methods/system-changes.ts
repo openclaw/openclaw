@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { parseDateStringTimestampMs } from "@openclaw/normalization-core/number-coercion";
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import {
   ErrorCodes,
   errorShape,
@@ -156,19 +157,21 @@ function decodeCursor(value: string): ChangeCursor {
   } catch {
     throw new Error("invalid change-history cursor");
   }
-  const profileBefore = (parsed as { profileBefore?: unknown } | null)?.profileBefore;
-  if (
-    !parsed ||
-    typeof parsed !== "object" ||
-    (parsed as { version?: unknown }).version !== 1 ||
-    !Number.isSafeInteger((parsed as { systemAgentBefore?: unknown }).systemAgentBefore) ||
-    !Number.isSafeInteger((parsed as { configBefore?: unknown }).configBefore) ||
-    (profileBefore !== undefined && !Number.isSafeInteger(profileBefore)) ||
-    !isValidPendingCollapses((parsed as { pendingCollapse?: unknown }).pendingCollapse)
-  ) {
+  if (!isChangeCursor(parsed)) {
     throw new Error("invalid change-history cursor");
   }
-  return parsed as ChangeCursor;
+  return parsed;
+}
+
+function isChangeCursor(value: unknown): value is ChangeCursor {
+  return (
+    isRecord(value) &&
+    value.version === 1 &&
+    Number.isSafeInteger(value.systemAgentBefore) &&
+    Number.isSafeInteger(value.configBefore) &&
+    (value.profileBefore === undefined || Number.isSafeInteger(value.profileBefore)) &&
+    isValidPendingCollapses(value.pendingCollapse)
+  );
 }
 
 function isValidPendingCollapses(value: unknown): value is PendingCollapse[] | undefined {
