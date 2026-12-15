@@ -238,7 +238,7 @@ function readMarkdownMathText(mathml: Element | null | undefined, following: str
     if (node.localName !== "mo" || isMathDelimiter(node) || /^[\p{Ps}\p{Pe}|‖]+$/u.test(text)) {
       return text;
     }
-    if (text === "−" || text === "+") {
+    if (/^[+−±∓]$/u.test(text)) {
       let previous = previousMathSibling(node);
       while (previous) {
         if (previous.localName === "mspace") {
