@@ -48,6 +48,7 @@ import {
   observeReleaseGitHubState,
   observeReleaseNpmState,
   readReleasePublicationPackages,
+  readNpmBetaFloorRoster,
 } from "./lib/release-publish-state.mts";
 import { validateRetiredLineReason } from "./lib/release-version.mjs";
 import { verifyReleasePreflightToolingIdentity } from "./npm-preflight-tooling-identity.mjs";
@@ -533,16 +534,7 @@ export async function runReleasePublishPreflight(
             if (workflow.state !== "active") {
               throw new Error("Release-ledger npm dist-tag sync is not active.");
             }
-            const sync = readReleasePublicationPackages({
-              rootDir: process.cwd(),
-              sourceSha: mainSha,
-              npmDistTag: "latest",
-              pluginPublishScope: "all-publishable",
-            });
-            return new Set([
-              "openclaw",
-              ...[...sync.corePackages, ...sync.npmPlugins].map((pkg) => pkg.packageName),
-            ]);
+            return readNpmBetaFloorRoster({ rootDir: process.cwd(), sourceSha: mainSha });
           },
         )
       : undefined;

@@ -4,6 +4,7 @@ import {
   observeReleaseGitHubState,
   observeReleaseNpmState,
   readReleasePublicationPackages,
+  readNpmBetaFloorRoster,
 } from "../../scripts/lib/release-publish-state.mts";
 import { writePublishablePluginFixture } from "../helpers/publishable-plugin-fixture.js";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
@@ -205,6 +206,71 @@ describe("release publication state", () => {
     });
     expect(() => readPackages(sourceSha)).toThrow(`git fetch --no-tags origin ${sourceSha}`);
   });
+
+  it("reads the sync owner's pinned policy without unrelated ClawHub metadata", () => {
+    const rootDir = temps.make("release-sync-roster-");
+    const git = fixtureGit(rootDir, "Fixture", "fixture@example.invalid", true);
+    git("init", "--quiet");
+    writeJsonFile(join(rootDir, "package.json"), {
+      dependencies: { "@openclaw/new-core": version },
+    });
+    writeJsonFile(join(rootDir, "scripts/lib/npm-core-release-packages.json"), [
+      { path: "packages/new-core", name: "@openclaw/new-core", dependency: "@openclaw/new-core" },
+    ]);
+    writeJsonFile(join(rootDir, "extensions/hub/package.json"), {
+      openclaw: { release: { publishToClawHub: true } },
+    });
+    writePublishablePluginFixture(rootDir, { version, publishTo: "both" });
+    git("add", ".");
+    git("commit", "--quiet", "-m", "test: sync inventory");
+    expect(readNpmBetaFloorRoster({ rootDir, sourceSha: git("rev-parse", "HEAD") })).toEqual(
+      new Set(["openclaw", "@openclaw/new-core", "@openclaw/demo-plugin"]),
+    );
+  });
+
+  it.each(["latest", "beta"] as const)(
+    "projects the %s route using npm SemVer",
+    async (publishTag) => {
+      const candidate = publishTag === "latest" ? version : "2026.9.6-beta.1";
+      vi.stubGlobal("fetch", async (input: string) =>
+        input.endsWith(`/${candidate}`)
+          ? new Response("{}", { status: 404 })
+          : registry(
+              "@openclaw/example",
+              ["2026.9.4"],
+              distTags("2026.9.4", publishTag === "latest" ? `${version}-1` : "2026.9.4"),
+            ),
+      );
+      const result = await observeReleaseNpmState({
+        ...pluginOptions,
+        plugins: pluginOptions.plugins.map((plugin) => ({
+          ...plugin,
+          version: candidate,
+          publishTag,
+        })),
+        betaFloorRoster: new Set(),
+        npmDecisions: [
+          {
+            packageName: "@openclaw/example",
+            packageVersion: candidate,
+            plan: {
+              channel: publishTag === "latest" ? "stable" : "beta",
+              publishTag,
+              mirrorDistTags: [],
+            },
+            decision: "plan",
+            route: null,
+            supersededBy: null,
+            bootstrap: false,
+          },
+        ],
+      });
+      expectGate(result.gates, {
+        id: "npm.package.@openclaw/example",
+        status: publishTag === "latest" ? "FAIL" : "PASS",
+      });
+    },
+  );
 
   it("checks the projected stable floor against the sync roster even for sealed plans", async () => {
     const packages = [pkg("openclaw"), ...corePackages, ...pluginOptions.plugins];

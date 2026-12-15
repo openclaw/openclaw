@@ -1,4 +1,5 @@
 import { execFileSync } from "node:child_process";
+import { lt as semverLt, parse as parseSemver } from "semver";
 import { runTasksWithConcurrency } from "../../src/utils/run-with-concurrency.js";
 import { validateNpmPublishBoundary } from "../openclaw-npm-extended-stable-release.mjs";
 import corePackagePolicy from "./npm-core-release-packages.json" with { type: "json" };
@@ -17,6 +18,7 @@ import {
   type PluginPackageJson,
   type PublishablePluginPackage,
 } from "./plugin-publication-collector.ts";
+import { isPluginPublicationEnabled } from "./plugin-publication-target.mjs";
 import { isRecord } from "./record-shared.mjs";
 import type { ReleasePublishGate } from "./release-publish-gates.mts";
 import type { ReleaseNpmDecision } from "./release-publish-inputs.mjs";
@@ -26,19 +28,10 @@ import {
   readPublishPreflightRelease,
   type PublishPreflightGh,
 } from "./release-publish-preflight-evidence.mts";
-import {
-  collectReleaseVersionFloorErrors,
-  compareReleaseVersions,
-  parseReleaseVersion,
-} from "./release-version.mjs";
+import { collectReleaseVersionFloorErrors } from "./release-version.mjs";
 
-export function readReleasePublicationPackages(input: {
-  rootDir: string;
-  sourceSha: string;
-  npmDistTag: string;
-  pluginPublishScope: "selected" | "all-publishable";
-  plugins?: string;
-}) {
+type InventorySource = { rootDir: string; sourceSha: string };
+function publicationTree(input: InventorySource) {
   if (!/^[a-f0-9]{40}$/u.test(input.sourceSha)) {
     throw new Error("Package inventory requires an exact lowercase 40-character source SHA.");
   }
@@ -71,6 +64,66 @@ export function readReleasePublicationPackages(input: {
     ]).split("\0"),
   );
   const read = (path: string) => git(["show", `${input.sourceSha}:${path}`]);
+  return { paths, read };
+}
+
+export function readNpmBetaFloorRoster(input: InventorySource) {
+  const { paths, read } = publicationTree(input);
+  const root = JSON.parse(read("package.json")) as PluginPackageJson;
+  const policy: unknown = JSON.parse(read("scripts/lib/npm-core-release-packages.json"));
+  if (!Array.isArray(policy) || !policy.length) {
+    throw new Error("Invalid core npm package policy.");
+  }
+  const roster = new Set(["openclaw"]);
+  for (const entry of policy) {
+    if (
+      !isRecord(entry) ||
+      typeof entry.path !== "string" ||
+      !/^packages\/[a-z0-9-]+$/u.test(entry.path) ||
+      typeof entry.name !== "string" ||
+      !/^@openclaw\/[a-z0-9-]+$/u.test(entry.name)
+    ) {
+      throw new Error("Invalid core npm package policy entry.");
+    }
+    const path = `${entry.path}/package.json`;
+    const included =
+      entry.dependency !== undefined
+        ? typeof entry.dependency === "string" &&
+          typeof root.dependencies?.[entry.dependency] === "string"
+        : paths.has(path) &&
+          (JSON.parse(read(path)) as PluginPackageJson).openclaw?.release?.publishToNpm === true;
+    if (included) {
+      roster.add(entry.name);
+    }
+  }
+  for (const path of paths) {
+    if (!/^extensions\/[^/]+\/package\.json$/u.test(path)) {
+      continue;
+    }
+    const plugin = JSON.parse(read(path)) as PluginPackageJson;
+    if (!isPluginPublicationEnabled(plugin, "npm")) {
+      continue;
+    }
+    if (
+      plugin.private === true ||
+      typeof plugin.name !== "string" ||
+      !/^@openclaw\/[a-z0-9][a-z0-9._-]*$/u.test(plugin.name)
+    ) {
+      throw new Error(`Invalid npm sync plugin: ${path}.`);
+    }
+    roster.add(plugin.name);
+  }
+  return roster;
+}
+
+export function readReleasePublicationPackages(input: {
+  rootDir: string;
+  sourceSha: string;
+  npmDistTag: string;
+  pluginPublishScope: "selected" | "all-publishable";
+  plugins?: string;
+}) {
+  const { paths, read } = publicationTree(input);
   const root: unknown = JSON.parse(read("package.json"));
   if (!isRecord(root) || typeof root.version !== "string") {
     throw new Error("Release source package.json is missing its version.");
@@ -277,20 +330,21 @@ export async function observeReleaseNpmState(input: {
             if (value === undefined) {
               return undefined;
             }
-            const parsed = typeof value === "string" ? parseReleaseVersion(value) : null;
+            const parsed = typeof value === "string" ? parseSemver(value) : null;
             if (!parsed || parsed.patch >= 33) {
               throw new Error(`Unsupported regular npm ${name} selector.`);
             }
             return parsed.version;
           };
-          const latest = selector("latest");
-          const beta = selector("beta");
-          const projected =
-            typeof latest === "string" && (compareReleaseVersions(latest, pkg.version) ?? -1) > 0
-              ? latest
-              : pkg.version;
-          if (typeof beta === "string" && (compareReleaseVersions(beta, projected) ?? -1) >= 0) {
-            gate.message += ` Projected latest=${projected}; preserve ${beta} on beta.`;
+          const writes = !published || route === "npm-tag-repair";
+          const currentLatest = selector("latest");
+          const currentBeta = selector("beta");
+          const projected = writes && plan.publishTag === "latest" ? pkg.version : currentLatest;
+          const beta = writes && plan.publishTag === "beta" ? pkg.version : currentBeta;
+          if (!projected) {
+            gate.message += " No projected latest selector.";
+          } else if (beta && !semverLt(beta, projected)) {
+            gate.message += ` Projected latest=${projected}; ${beta === currentBeta ? "preserve" : "publish"} ${beta} on beta.`;
           } else if (!input.betaFloorRoster.has(pkg.packageName)) {
             throw new Error(
               `beta=${beta ?? "missing"} below projected latest=${projected}; missing from the main sync_beta_to_stable roster.`,
