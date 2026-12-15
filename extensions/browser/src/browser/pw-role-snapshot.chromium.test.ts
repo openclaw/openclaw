@@ -394,6 +394,10 @@ describe.runIf(process.env.OPENCLAW_BROWSER_SNAPSHOT_E2E === "1")(
           <a href="/help"><img alt="Alpha"><img alt="BetaGamma"></a>
           <section aria-label="Account 123456"><p>Region content</p></section>
           <h2>Unrelated heading</h2>
+          <input type="password" value="RiverSpruce">
+          <h2 aria-label="Account"><strong>River</strong><span role="group" aria-label="Details"><em>Spruce</em></span></h2>
+          <input autocomplete="one-time-code" value="321321">
+          <button>321</button>
           <input type="password" value="AlphaBetaGammaDelta">
           <h2 aria-label="Records"><span role="group" aria-label="AlphaBeta"><strong>Alpha</strong><em>Beta</em></span><span role="group" aria-label="GammaDelta"><strong>Gamma</strong><em>Delta</em></span></h2>
           <input type="password" value="RedRedBlueSky">
@@ -468,6 +472,7 @@ describe.runIf(process.env.OPENCLAW_BROWSER_SNAPSHOT_E2E === "1")(
             expect(masked.aiFull.snapshot).toContain(`: "${part}"`);
             expect(masked.cdpRole.snapshot).toContain(`StaticText "${part}"`);
           }
+          expect(masked.cdpRole.snapshot).toContain('button "321"');
           expect(masked.aiFull.snapshot).toContain("Step 2");
           expect(masked.aiFull.snapshot).toContain("Maple");
           expect(masked.aiFull.snapshot).toContain("Ordinary");
@@ -490,7 +495,7 @@ describe.runIf(process.env.OPENCLAW_BROWSER_SNAPSHOT_E2E === "1")(
             for (const [format, snapshot] of Object.entries(snapshots)) {
               const output = JSON.stringify(snapshot);
               expect(output, `${state} ${format}`).not.toMatch(
-                /SECRET-|Alpha|Beta|Gamma|Delta|ShortKey|LongTail|123 456|Red|Blue|Sun|Sky/,
+                /SECRET-|Alpha|Beta|Gamma|Delta|ShortKey|LongTail|123 456|Red|Blue|Sun|Sky|River|Spruce/,
               );
               expect(output.replace(/[\u200b\u00ad]/g, ""), format).not.toContain("765432");
               expect(output, format).toContain("visible@example.test");

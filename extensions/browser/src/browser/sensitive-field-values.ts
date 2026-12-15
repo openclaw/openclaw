@@ -572,9 +572,12 @@ export class SnapshotLabelFragments {
           breaks,
         );
       };
-      compare(fragments);
-      if (distinct.length !== fragments.length) {
-        compare(distinct, boundaries);
+      compare(distinct, boundaries);
+      // A different accessible name can sit between adjacent pieces of rendered text.
+      // Compare those leaves separately, never concatenating a label with its own copy.
+      const leaves = fragments.filter((fragment) => !fragment.children);
+      if (leaves.length > 1 && leaves.length !== fragments.length) {
+        compare(leaves);
       }
       for (const fragment of fragments) {
         if (matched.has(fragment.first)) {
