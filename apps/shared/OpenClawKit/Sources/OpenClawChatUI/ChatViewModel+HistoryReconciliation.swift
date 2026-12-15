@@ -743,7 +743,13 @@ extension OpenClawChatViewModel {
         seen: inout Set<String>) -> Bool
     {
         guard let key = dedupeKey(for: message) else { return true }
-        return seen.insert(key).inserted
+        let first = seen.insert(key).inserted
+        if message.modelFallback != nil,
+           let id = ChatPayloadDecoding.trimmedNonEmptyString(message.transcriptMessageID)
+        {
+            return seen.insert("model-fallback|\(id)").inserted && first
+        }
+        return first
     }
 
     nonisolated static func dedupeKey(for message: OpenClawChatMessage) -> String? {
