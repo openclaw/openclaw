@@ -204,6 +204,7 @@ it("keeps tokens, keys, links and references outside tool results through connec
     requestId: "request",
   });
   expect(outputs[1]).not.toContain("appLink");
+  expect(JSON.parse(outputs[1]!).details.pluginInlineView.summary).toContain("OpenClaw Control UI");
   // The agent needs these lookup keys to check status and fill after approval.
   expect(card(sessionId, scope)).toEqual({ state: "connected" });
   const summary = JSON.parse(outputs[1]!).content[0].text as string;
@@ -895,4 +896,15 @@ it("keeps the first click deadline across interrupted admission", async () => {
   expect(await s.service.approval("request", "chat", authority)).toMatchObject({
     deadline: 120_000,
   });
+});
+
+it("does not restart an interrupted card window from chat", async () => {
+  const s = setup();
+  await s.connect();
+  await s.service.requestLogins(input, "chat", authority);
+  s.service.recordApprovalClick("request", authority);
+  s.advance(90000);
+  await s.service.checkStatus("request", "chat", true, authority);
+  expect((await s.requests.lookup("request"))?.openedAt).toBe(0);
+  expect(s.delays).toEqual([10000]);
 });

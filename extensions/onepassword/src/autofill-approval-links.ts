@@ -20,6 +20,10 @@ export class AutofillApprovalLinks {
     this.links.set(id, { appLink, expiresAt: this.clock.now() + 600_000 });
   }
 
+  openingTime(id: string): number | undefined {
+    return this.links.get(id)?.firstClick;
+  }
+
   firstClick(id: string): number {
     const link = this.links.get(id);
     if (!link) {

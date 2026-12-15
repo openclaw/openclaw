@@ -65,12 +65,18 @@ export function createAutofillTool(
 ): AnyAgentTool {
   const scope = JSON.stringify([context.sessionKey, context.sessionId]);
   function card(view: "connect" | "approval", payload: Record<string, string>, summary: string) {
-    const result = inlineView(view, payload, { version: 1, summary });
     const text =
       view === "connect"
         ? "Open this conversation in the OpenClaw Control UI to connect."
         : "Open this conversation in the OpenClaw Control UI to approve in 1Password.";
-    return { ...result, content: [...result.content, { type: "text" as const, text }] };
+    const result = inlineView(view, payload, { version: 1, summary: `${summary} ${text}` });
+    return {
+      ...result,
+      content: [
+        { type: "text" as const, text: summary },
+        { type: "text" as const, text },
+      ],
+    };
   }
   const authority: AutofillAuthority = {
     assertCurrent() {

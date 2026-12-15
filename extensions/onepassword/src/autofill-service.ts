@@ -650,7 +650,12 @@ export class AutofillService {
       if (current.status.state !== "pending" || current.pollingEnded) {
         return current;
       }
-      const started = { ...current, openedAt: current.openedAt ?? this.clock.now() };
+      const openedAt = current.openedAt ?? this.approvalLinks.openingTime(id) ?? this.clock.now();
+      const started = {
+        ...current,
+        openedAt,
+        pollingEnded: this.clock.now() >= openedAt + 120_000,
+      };
       await this.options.stores.requests.register(id, started, {
         assertCurrent: () => this.assertCurrent(authority),
       });
