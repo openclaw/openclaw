@@ -54,11 +54,16 @@ const EXCLUDE = [
   );
 
 export function countSessionIdentityPins(line: string, filePath?: string) {
-  const source =
-    filePath === "src/agents/cli-output-records.ts"
-      ? line.replace(/\brunId === task\.runId\b|\breceipt\.runId === originRunId\b/gu, " ")
-      : line;
-  const comparisons = source
+  if (
+    filePath === "src/agents/cli-output-records.ts" &&
+    [
+      "const sameRun = !runId || !task?.runId || runId === task.runId;",
+      "? receipt.runId === originRunId",
+    ].includes(line.trim())
+  ) {
+    return 0;
+  }
+  const comparisons = line
     .replace(TYPEOF_COMPARISON, "$1 $2")
     .replace(
       /(?<![\w$.])(?:undefined|null)\s*[!=]==|[!=]==\s*(?:undefined|null)(?=\s*(?:$|[),;:?]|&&|\|\|))/gu,

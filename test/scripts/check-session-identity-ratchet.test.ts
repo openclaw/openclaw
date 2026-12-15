@@ -80,7 +80,8 @@ it("exempts only the Claude SDK task receipt comparisons in their parser", () =>
   const { write } = fixtureFiles(root);
   const parser = "src/agents/cli-output-records.ts";
   const adjacent = "src/agents/cli-output-stream.ts";
-  const external = "runId === task.runId;\nreceipt.runId === originRunId;\n";
+  const external =
+    "const sameRun = !runId || !task?.runId || runId === task.runId;\n? receipt.runId === originRunId\n";
   write(parser, "export {};\n");
   write(adjacent, "export {};\n");
   write("config/session-identity-allowlist.txt", "");
@@ -102,6 +103,9 @@ it("exempts only the Claude SDK task receipt comparisons in their parser", () =>
   git("commit", "-m", "external protocol comparisons");
   expect(main(root, ["--base", "HEAD"])).toBe(0);
   write(parser, external + "entry.sessionId === previous.sessionId;\n");
+  expect(main(root, ["--base", "HEAD"])).toBe(1);
+  expect(errors).toHaveBeenCalledWith(expect.stringContaining(`${parser}: 2 > 0`));
+  write(parser, external + "activeRun.runId === task.runId;\n");
   expect(main(root, ["--base", "HEAD"])).toBe(1);
   expect(errors).toHaveBeenCalledWith(expect.stringContaining(`${parser}: 2 > 0`));
   write(parser, external);
