@@ -67,6 +67,37 @@ flow:
             - ref: env
             - 60000
         - call: reset
+        - set: waitForMessageToolDelivery
+          value:
+            lambda:
+              async: true
+              params: [marker, sinceIndex, conversation, threadId]
+              expr: >-
+                waitForCondition(async () => {
+                  const sessions = await readRawQaSessionStore(env);
+                  const activity = (await Promise.all(Object.keys(sessions).map(
+                    (sessionKey) => readSessionToolActivity(env, sessionKey, { allowEmpty: true })
+                  ))).flat();
+                  const visible = state.getSnapshot().messages.slice(sinceIndex).filter(
+                    (message) => message.direction === 'outbound' && !message.deleted &&
+                      message.accountId === transport.accountId &&
+                      message.conversation.id === conversation.id &&
+                      message.conversation.kind === conversation.kind &&
+                      message.threadId === threadId && message.text.includes(marker)
+                  );
+                  return activity.find((call) => {
+                    const payload = call.result?.details;
+                    const delivery = payload?.messageDelivery;
+                    return call.toolName === 'message' && call.input?.action === 'send' &&
+                      call.input?.message === marker && call.completed && call.successful &&
+                      payload?.channel === 'msteams' && delivery?.status === 'settled' &&
+                      delivery.partialDelivery === false &&
+                      typeof delivery.primaryPlatformMessageId === 'string' &&
+                      visible.some((message) =>
+                        msteamsNativeMessageId(message.id) === delivery.primaryPlatformMessageId
+                      );
+                  });
+                }, liveTurnTimeoutMs(env, 90000), 500)
 
         - sendInbound:
             conversation: { id: dedupe-same, kind: channel, title: Dedupe Same Thread }
@@ -82,9 +113,6 @@ flow:
         - set: sameStart
           value:
             expr: state.getSnapshot().messages.length
-        - set: requestCursorBeforeSame
-          value:
-            expr: "(await fetchJson(`${env.mock.baseUrl}/debug/request-cursor`)).cursor"
         - sendInbound:
             conversation: { id: dedupe-same, kind: channel, title: Dedupe Same Thread }
             senderId: driver
@@ -92,14 +120,12 @@ flow:
             threadId:
               ref: sameRoot.id
             text: "@openclaw qa msteams thread message-tool final dedupe. exact marker: `QA-MSTEAMS-SAME-OK`"
-        - call: waitForCondition
+        - call: waitForMessageToolDelivery
           args:
-            - lambda:
-                async: true
-                params: []
-                expr: "(await fetchJson(`${env.mock.baseUrl}/debug/requests?after=${requestCursorBeforeSame}`)).some((request) => request.plannedToolName === 'message' && request.plannedToolArgs?.message === 'QA-MSTEAMS-SAME-OK')"
-            - expr: liveTurnTimeoutMs(env, 90000)
-            - 500
+            - QA-MSTEAMS-SAME-OK
+            - ref: sameStart
+            - { id: dedupe-same, kind: channel }
+            - ref: sameRoot.id
         - call: sleep
           args:
             - expr: config.duplicateWindowMs
@@ -136,6 +162,12 @@ flow:
         - set: otherThreadStart
           value:
             expr: state.getSnapshot().messages.length
+        - set: nativeThreadBRoot
+          value:
+            expr: msteamsNativeMessageId(threadBRoot.id)
+        - assert:
+            expr: "typeof nativeThreadBRoot === 'string' && nativeThreadBRoot.length > 0"
+            message: expected the native Teams thread root before sending to another thread
         - sendInbound:
             conversation: { id: dedupe-other-thread, kind: channel, title: Dedupe Other Thread }
             senderId: driver
@@ -143,7 +175,13 @@ flow:
             threadId:
               ref: threadARoot.id
             text:
-              expr: "`@openclaw qa msteams thread message-tool final dedupe. msteams message target: \\`conversation:19:dedupe-other-thread@thread.tacv2;messageid=${threadBRoot.id}\\`. exact marker: \\`QA-MSTEAMS-OTHER-THREAD-OK\\``"
+              expr: "`@openclaw qa msteams thread message-tool final dedupe. msteams message target: \\`conversation:19:dedupe-other-thread@thread.tacv2;messageid=${nativeThreadBRoot}\\`. exact marker: \\`QA-MSTEAMS-OTHER-THREAD-OK\\``"
+        - call: waitForMessageToolDelivery
+          args:
+            - QA-MSTEAMS-OTHER-THREAD-OK
+            - ref: otherThreadStart
+            - { id: dedupe-other-thread, kind: channel }
+            - ref: threadBRoot.id
         - call: sleep
           args:
             - expr: config.duplicateWindowMs
@@ -190,6 +228,12 @@ flow:
             threadId:
               ref: sourceConversationRoot.id
             text: "@openclaw qa msteams thread message-tool final dedupe. msteams message target: `conversation:19:dedupe-target-conversation@thread.tacv2`. exact marker: `QA-MSTEAMS-OTHER-CONVERSATION-OK`"
+        - call: waitForMessageToolDelivery
+          args:
+            - QA-MSTEAMS-OTHER-CONVERSATION-OK
+            - ref: otherConversationStart
+            - { id: dedupe-target-conversation, kind: channel }
+            - ref: targetConversationRoot.id
         - call: sleep
           args:
             - expr: config.duplicateWindowMs
@@ -210,6 +254,11 @@ flow:
             senderName: Teams QA Driver
             replyToId: dm-quoted-parent
             text: "qa msteams thread message-tool final dedupe. exact marker: `QA-MSTEAMS-DM-OK`"
+        - call: waitForMessageToolDelivery
+          args:
+            - QA-MSTEAMS-DM-OK
+            - ref: dmStart
+            - { id: dedupe-dm, kind: direct }
         - call: sleep
           args:
             - expr: config.duplicateWindowMs
@@ -230,6 +279,11 @@ flow:
             senderName: Teams QA Driver
             replyToId: group-quoted-parent
             text: "@openclaw qa msteams thread message-tool final dedupe. exact marker: `QA-MSTEAMS-GROUP-OK`"
+        - call: waitForMessageToolDelivery
+          args:
+            - QA-MSTEAMS-GROUP-OK
+            - ref: groupStart
+            - { id: dedupe-group, kind: group }
         - call: sleep
           args:
             - expr: config.duplicateWindowMs

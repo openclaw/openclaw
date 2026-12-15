@@ -15,6 +15,7 @@ type RetiredSessionMetadata = {
 };
 
 export const SESSION_ENTRY_PRIVATE_CLEAR_PATCH = {
+  pendingFirstRunWelcome: undefined,
   forkRequesterUserEntryId: undefined,
   titleFallbackReady: undefined,
   localWorkspaceHandoff: undefined,
@@ -35,6 +36,7 @@ export const SESSION_ENTRY_PRIVATE_CLEAR_PATCH = {
 } satisfies Partial<SessionEntryWithForkRequesterInput>;
 
 const PRIVATE_SESSION_ENTRY_KEYS = [
+  "pendingFirstRunWelcome",
   "forkRequesterUserEntryId",
   "titleFallbackReady",
   "localWorkspaceHandoff",

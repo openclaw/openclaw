@@ -139,7 +139,8 @@ extension OpenClawChatViewModel {
             suggestions: self.sessionParticipation.suggestions.target == self.currentSessionTarget ? self
                 .sessionParticipation.suggestions
                 .pending : [],
-            canResolveSuggestions: self.sessionParticipation.suggestions.canResolve)
+            canResolveSuggestions: self.sessionParticipation.suggestions.canResolve,
+            viewerID: self.sessionPresence.viewerProfileID)
     }
 }
 

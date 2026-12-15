@@ -16063,6 +16063,41 @@ struct ChatHistoryCoalescingTests {
         }
     }
 
+    @Test(arguments: [
+        (NSError(domain: "OpenClawGateway", code: 0, userInfo: [
+            NSLocalizedDescriptionKey: "chat.history timed out after 15000ms",
+        ]), ChatLoadFailure.Reason.timedOut),
+        (URLError(.timedOut) as NSError, .timedOut),
+        (NSError(domain: "OpenClawGateway", code: 0, userInfo: [
+            NSLocalizedDescriptionKey: "INVALID_REQUEST: session store returned 500",
+        ]), .unrecognized),
+    ])
+    @MainActor func `a failed history read keeps its reason for the empty chat`(
+        error: NSError,
+        reason: ChatLoadFailure.Reason) async
+    {
+        let transport = TestChatTransport(historyResponses: [], requestHistoryHook: { _ in throw error })
+        let model = OpenClawChatViewModel(sessionKey: "main", transport: transport)
+        defer { model.detachTransport() }
+
+        model.load()
+        await model.bootstrapTask?.value
+        #expect(model.errorText == "Couldn’t load this chat.")
+        #expect(model.chatLoadFailure?.errorText == model.errorText)
+        #expect(model.chatLoadFailure?.reason == reason)
+
+        // A lost socket keeps the connection's own wording and is not a failed read the card describes.
+        let lost = TestChatTransport(historyResponses: [], requestHistoryHook: { _ in
+            throw URLError(.networkConnectionLost)
+        })
+        let disconnected = OpenClawChatViewModel(sessionKey: "main", transport: lost)
+        defer { disconnected.detachTransport() }
+        disconnected.load()
+        await disconnected.bootstrapTask?.value
+        #expect(disconnected.errorText == "not connected")
+        #expect(disconnected.chatLoadFailure == nil)
+    }
+
     @Test @MainActor func `bootstrap shares the history owner and reports read failures`() async {
         let gate = SessionSubscribeGate()
         let calls = AsyncCounter()

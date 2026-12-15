@@ -1,5 +1,6 @@
 import { resolveSessionStorePathCore } from "../../config/sessions.js";
 import { withSessionEntryReadOnlyInWorker } from "../../config/sessions/session-entry-read-runtime.js";
+import { sessionEntryMatchesScopedAccess } from "../../config/sessions/session-entry-view.js";
 import { isPerAgentSessionStoreConfig } from "../../config/sessions/session-store-config.js";
 import { resolvePersistedSessionStoreOwnerForKey } from "../../config/sessions/session-store-owner.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
@@ -60,7 +61,13 @@ export async function runWithScopedSessionAccess<T>(params: {
         if (!read.ok) {
           throw read.error;
         }
-        if (read.value?.sessionId !== expectedSessionId || read.value.archivedAt !== undefined) {
+        if (
+          !read.value ||
+          !sessionEntryMatchesScopedAccess(
+            { sessionId: read.value.sessionId, archived: read.value.archivedAt !== undefined },
+            { expectedSessionId },
+          )
+        ) {
           throw new Error(`Session "${params.targetSessionKey}" changed after access was granted.`);
         }
       },

@@ -32,7 +32,10 @@ import {
   isSubagentSessionKey,
   normalizeAgentId,
 } from "../../routing/session-key.js";
-import type { ReplyOperation } from "../../sessions/session-controller.contracts.js";
+import type {
+  ReplyOperation,
+  SessionStopChildrenResult,
+} from "../../sessions/session-controller.contracts.js";
 import { captureSessionTarget } from "../../sessions/session-controller.lifecycle.js";
 import { captureSessionControllerSourceStopAcknowledgment } from "../../sessions/session-controller.mailbox-source.js";
 import type { SessionControllerInput } from "../../sessions/session-controller.mailbox.js";
@@ -337,7 +340,7 @@ export async function stopSubagentsForRequester(params: {
   assertCurrent?: () => void;
   acceptsRequest?: (identity: ExecRequestIdentity) => boolean;
   beforeKill?: Parameters<typeof killAllControlledSubagentRuns>[0]["beforeKill"];
-}): Promise<{ stopped: number; failed: number; execAborted?: boolean }> {
+}): Promise<SessionStopChildrenResult> {
   const cleaned = normalizeOptionalString(params.requesterSessionKey);
   if (!cleaned) {
     params.assertCurrent?.();
@@ -431,6 +434,7 @@ export async function stopSubagentsForRequester(params: {
     stopped: result.killed,
     failed: result.status === "error" ? result.failed : 0,
     ...(result.execAborted ? { execAborted: true } : {}),
+    ...(result.continuationRetired ? { continuationRetired: true } : {}),
   };
 }
 
@@ -685,7 +689,7 @@ export async function executeFastAbortRequest(
     assertCurrent();
     setAbortMemory(abortKey, true);
   }
-  const { stopped, failed, execAborted } = await stopSubagentsForRequester({
+  const { stopped, failed, execAborted, continuationRetired } = await stopSubagentsForRequester({
     cfg,
     requesterSessionKey,
     notifyStoppedSubagents: true,
@@ -693,7 +697,7 @@ export async function executeFastAbortRequest(
   });
   return {
     handled: true,
-    aborted: execAborted === true,
+    aborted: execAborted === true || continuationRetired === true,
     stoppedSubagents: stopped,
     failedSubagents: failed,
   };

@@ -12,6 +12,7 @@ import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 import { isMainThread, parentPort, type MessagePort } from "node:worker_threads";
 import type { TranscriptEvent } from "../../src/config/sessions/session-accessor.sqlite-contract.js";
+import { summarizeBenchmarkTimings } from "../lib/benchmark-harness.mts";
 import { startCollectedHeapSampling } from "../lib/heap-sampling.ts";
 import { registerPerfOwnerReplacement } from "../lib/perf-owner-replacement.ts";
 
@@ -25,6 +26,8 @@ const { values } = parseArgs({
   options: {
     output: { type: "string" },
     "owner-file": { type: "string" },
+    "navigation-file": { type: "string" },
+    reader: { type: "string", default: "model" },
     mode: { type: "string", default: "timing" },
     iterations: { type: "string", default: "2000" },
     sessions: { type: "string", default: "16" },
@@ -37,10 +40,19 @@ const { values } = parseArgs({
 });
 assert(values.output, "--output is required and must be a new directory");
 assert(values.mode === "timing" || values.mode === "allocation", "Invalid --mode");
+const { reader } = values;
+assert(reader === "model" || reader === "messages" || reader === "seed", "Invalid --reader");
 const iterations = Number(values.iterations);
 const sessions = Number(values.sessions);
 const turns = Number(values.turns);
 const prefixTurns = Number(values["compacted-prefix-turns"]);
+if (reader !== "model" && prefixTurns > 0) {
+  assert.equal(
+    Boolean(values["owner-file"]),
+    Boolean(values["navigation-file"]),
+    "Compacted message and seed benchmarks require --owner-file and --navigation-file together",
+  );
+}
 const warmups = Number(values.warmups);
 const resultBytes =
   values["result-bytes"] === undefined ? undefined : Number(values["result-bytes"]);
@@ -73,9 +85,19 @@ const sourceUrl = values["owner-file"]
   ? pathToFileURL(path.resolve(values["owner-file"]))
   : ownerUrl;
 const wasOwnerReplaced = registerPerfOwnerReplacement(ownerUrl.href, values["owner-file"]);
-const { readSessionTranscriptModelContext: read } =
-  await import("../../src/config/sessions/session-accessor.sqlite-model-context.js");
+const navigationUrl = new URL("./session-accessor.sqlite-model-context-navigation.ts", ownerUrl);
+const navigationFile = values["navigation-file"];
+const wasNavigationReplaced = registerPerfOwnerReplacement(navigationUrl.href, navigationFile);
+const {
+  readSessionTranscriptModelContext,
+  readSessionTranscriptContextMessages,
+  readSessionTranscriptContextSeed,
+} = await import("../../src/config/sessions/session-accessor.sqlite-model-context.js");
 assert(!values["owner-file"] || wasOwnerReplaced(), "Baseline owner substitution was not loaded");
+assert(
+  !navigationFile || wasNavigationReplaced(),
+  "Baseline navigation substitution was not loaded",
+);
 const { importSqliteSessionRowsBatch } =
   await import("../../src/config/sessions/session-accessor.sqlite-import.js");
 const { resolveOpenClawAgentSqlitePath, closeOpenClawAgentDatabasesAsync } =
@@ -102,7 +124,12 @@ function events(sessionId: string): TranscriptEvent[] {
   for (let turn = 0; turn < turns + prefixTurns; turn++) {
     const firstTurnId = `entry-${result.length}`;
     const messages = [
-      { role: "user", content: `Question ${turn}: ${text}`, timestamp: turn },
+      {
+        role: "user",
+        content: `Question ${turn}: ${text}`,
+        timestamp: turn,
+        ...(reader === "seed" ? { idempotencyKey: `send-${turn}` } : {}),
+      },
       {
         role: "assistant",
         content: [
@@ -156,6 +183,21 @@ function events(sessionId: string): TranscriptEvent[] {
   return result;
 }
 const limits = { maxBytes: 1024 * 1024, maxEvents: 128 };
+const seed = {
+  maxBytes: limits.maxBytes,
+  tokenBudget: 32000,
+  admittedKey: `send-${turns + prefixTurns - 1}`,
+  beforeAdmittedUser: true,
+};
+function read(scope: (typeof scopes)[number]) {
+  if (reader === "messages") {
+    return readSessionTranscriptContextMessages(scope, (messages) => [...messages]);
+  }
+  if (reader === "seed") {
+    return readSessionTranscriptContextSeed(scope, seed).messages;
+  }
+  return readSessionTranscriptModelContext(scope, undefined, limits).events;
+}
 const inspector = new Session();
 let probe: DatabaseSync | undefined;
 let admissionPort: MessagePort | undefined;
@@ -209,10 +251,12 @@ try {
         probe.loadExtension(path.resolve(values["vfs-probe"]), "sqlite3_bufprobe_init");
         probe.prepare("SELECT buf696_target(?, 1)").get(storePath);
       }
-      let latest = read(scopes[0]!, undefined, limits);
-      const golden = JSON.stringify(latest.events);
+      const firstStart = performance.now();
+      let latest = read(scopes[0]!);
+      const firstReadMs = performance.now() - firstStart;
+      const golden = JSON.stringify(latest);
       for (let index = 0; index < warmups; index++) {
-        read(scopes[index % sessions]!, undefined, limits);
+        read(scopes[index % sessions]!);
       }
       await setImmediate();
       observer.observe({ entryTypes: ["gc"] });
@@ -220,6 +264,7 @@ try {
         await startCollectedHeapSampling(inspector, 32768);
       }
       const loadBefore = os.loadavg();
+      const latencies: number[] | undefined = values.mode === "timing" ? [] : undefined;
       statements.subscribe(observeStatement);
       const beforeCpu = process.threadCpuUsage();
       const started = performance.now();
@@ -236,14 +281,16 @@ try {
         }
         probe?.prepare("SELECT buf696_reset()").get();
         measuring = true;
-        latest = read(scopes[index % sessions]!, undefined, limits);
+        const readStart = latencies ? performance.now() : 0;
+        latest = read(scopes[index % sessions]!);
+        latencies?.push(performance.now() - readStart);
         measuring = false;
         if (probe) {
           sqliteReadSamples.push(
             JSON.parse(String(probe.prepare("SELECT buf696_io() AS io").get()!.io)),
           );
         }
-        eventCount += latest.events.length;
+        eventCount += latest.length;
       }
       const wallMs = performance.now() - started;
       const cpu = process.threadCpuUsage(beforeCpu);
@@ -254,9 +301,10 @@ try {
       await setImmediate();
       await setImmediate();
       observer.disconnect();
-      assert.equal(JSON.stringify(read(scopes[0]!, undefined, limits).events), golden);
+      assert.equal(JSON.stringify(read(scopes[0]!)), golden);
       const result = {
         mode: values.mode,
+        reader,
         node: process.version,
         iterations,
         sessions,
@@ -264,13 +312,16 @@ try {
         prefixTurns,
         resultBytes,
         sqliteReadSamples: probe ? sqliteReadSamples : undefined,
-        limits,
+        limits: reader === "model" ? limits : reader === "seed" ? seed : undefined,
         ownerSha256: hash("sha256", readFileSync(sourceUrl)),
+        navigationSha256: hash("sha256", readFileSync(navigationFile ?? navigationUrl)),
         eventCount,
         statementCount,
-        eventsPerRead: latest.events.length,
+        eventsPerRead: latest.length,
         firstSessionEventBytes: Buffer.byteLength(golden),
         firstSessionEventSha256: hash("sha256", golden),
+        firstReadMs: latencies ? firstReadMs : undefined,
+        readMs: latencies ? summarizeBenchmarkTimings(latencies) : undefined,
         wallMs: values.mode === "timing" ? wallMs : undefined,
         cpuMs: values.mode === "timing" ? (cpu.user + cpu.system) / 1000 : undefined,
         cpuUsPerRead: values.mode === "timing" ? (cpu.user + cpu.system) / iterations : undefined,
