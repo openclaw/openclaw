@@ -37,6 +37,7 @@ import {
   subagentLateExecCompletionRunId,
   subagentLateExecCompletionSourceId,
 } from "./subagent-controller-inputs.js";
+import { retryingLateExecLinks } from "./subagent-delivery-state.js";
 import { persistWatchdogDecision } from "./subagent-registry-completion-runtime.js";
 import { SESSION_DELIVERY_DEADLINE_MS } from "./subagent-registry-helpers.js";
 import { subagentRegistryLog } from "./subagent-registry-lifecycle-log.js";
@@ -50,7 +51,11 @@ import {
   mutateSubagentRuns,
 } from "./subagent-registry-persistence.js";
 import type { SubagentRunRecord } from "./subagent-registry.types.js";
-import { compareSubagentRunGeneration, isSameSubagentRunOwner } from "./subagent-run-generation.js";
+import {
+  compareSubagentRunGeneration,
+  getSubagentRunRuntimeKey,
+  isSameSubagentRunOwner,
+} from "./subagent-run-generation.js";
 
 function permitsLateExecCompletion(entry: SubagentRunRecord): boolean {
   return (
@@ -104,7 +109,9 @@ export async function bindLateExecCompletion(params: {
 }): Promise<(() => Promise<void>) | undefined> {
   const { child, continuationRunId, sourceRunId } = params;
   const sources = [...getSubagentRunsForChildSession(child.sessionKey, child.agentId)].filter(
-    (entry) => [entry.runId, ...continuationRunIds(entry.lateExecCompletion)].includes(sourceRunId),
+    (entry) =>
+      [entry.runId, ...continuationRunIds(entry.lateExecCompletion)].includes(sourceRunId) ||
+      retryingLateExecLinks.get(getSubagentRunRuntimeKey(entry))?.has(sourceRunId),
   );
   const source = sources.length === 1 ? sources[0] : undefined;
   const identity = source?.childSessionIdentity;
@@ -116,6 +123,7 @@ export async function bindLateExecCompletion(params: {
   const startedAt = Date.now();
   const current = () => getCurrentSubagentRunOwner(subagentRuns, source);
   const deadline = () => (current()?.execution.endedAt ?? startedAt) + SESSION_DELIVERY_DEADLINE_MS;
+  const owner = getSubagentRunRuntimeKey(source);
   const retrying = createDeferredCore<true>();
   let assertChild: (() => void) | undefined = params.assertCurrent;
   const isCurrent = () => {
@@ -198,6 +206,10 @@ export async function bindLateExecCompletion(params: {
             return undefined;
           }
           assertChild?.();
+          if (stage === "link" && assertChild) {
+            const links = retryingLateExecLinks.get(owner) ?? new Set<string>();
+            retryingLateExecLinks.set(owner, links.add(continuationRunId));
+          }
           assertChild = undefined;
           retrying.resolve(true);
           throw error;
@@ -208,7 +220,10 @@ export async function bindLateExecCompletion(params: {
     });
 
   const linked = runWithGatewayDetachedWorkContinuation(
-    () => persist("link"),
+    () =>
+      persist("link").finally(() => {
+        retryingLateExecLinks.get(owner)?.delete(continuationRunId);
+      }),
     "subagents:late-link",
   );
   if (!(await Promise.race([linked, retrying.promise]))) {

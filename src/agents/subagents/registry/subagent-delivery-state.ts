@@ -17,6 +17,7 @@ import {
   hasPendingRequesterTurnResult,
   isSubagentPausedByYield,
 } from "./subagent-requester-turn-custody.js";
+import { getSubagentRunRuntimeKey } from "./subagent-run-generation.js";
 
 export function resetRequesterSettleWakeRetry(
   wake?: RequesterSettleWakeState,
@@ -242,15 +243,28 @@ export function recordRequesterDelivery(
   }
 }
 
-export function cancelLateExecCompletion(entry: SubagentRunRecord): boolean {
+export const retryingLateExecLinks = new WeakMap<object, Set<string>>();
+
+export function pendingLateExecRunId(entry: SubagentRunRecord): string | undefined {
   const correction = entry.lateExecCompletion;
-  if (!correction || correction.settled) {
+  if (correction) {
+    return correction.settled ? undefined : correction.runId;
+  }
+  return retryingLateExecLinks.get(getSubagentRunRuntimeKey(entry))?.values().next().value;
+}
+
+export function cancelLateExecCompletion(
+  entry: SubagentRunRecord,
+  owner: SubagentRunRecord,
+): boolean {
+  const runId = pendingLateExecRunId(owner);
+  if (!runId) {
     return false;
   }
-  if (correction.pendingMessage && hasConsumedRequesterInput(entry)) {
+  if (entry.lateExecCompletion?.pendingMessage && hasConsumedRequesterInput(entry)) {
     entry.suppressCompletionDelivery = true;
   } else {
-    entry.lateExecCompletion = { runId: correction.runId, settled: true };
+    entry.lateExecCompletion = { runId, settled: true };
   }
   return true;
 }

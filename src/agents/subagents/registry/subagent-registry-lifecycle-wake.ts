@@ -24,7 +24,11 @@ import { revokeRequesterCronAuthorityBatch } from "../requester-cron-authority.j
 import { revokeRequesterFinalAttachment } from "../requester-final-attachment.js";
 import { matchesSubagentChildSessionOwner } from "./subagent-child-owner-match.js";
 import { retireSubagentControllerInputs } from "./subagent-controller-inputs.js";
-import { cancelLateExecCompletion, hasConsumedRequesterInput } from "./subagent-delivery-state.js";
+import {
+  cancelLateExecCompletion,
+  hasConsumedRequesterInput,
+  pendingLateExecRunId,
+} from "./subagent-delivery-state.js";
 import { retireSubagentGatewayBinding } from "./subagent-registry-execution-cleanup.js";
 import type {
   RequesterSettleWakeEvaluation,
@@ -108,11 +112,7 @@ export async function retireSubagentObligationsInContext(
   assertCurrent();
   retireSubagentControllerInputs(entry);
   const detach = options.detachRequester === true;
-  if (
-    !detach &&
-    !entry.requesterSettleWake &&
-    (!entry.lateExecCompletion || entry.lateExecCompletion.settled)
-  ) {
+  if (!detach && !entry.requesterSettleWake && !pendingLateExecRunId(entry)) {
     return;
   }
   const requesterNotified =
@@ -131,7 +131,7 @@ export async function retireSubagentObligationsInContext(
         return { value: undefined };
       }
       const next = { ...current };
-      const cancelled = cancelLateExecCompletion(next);
+      const cancelled = cancelLateExecCompletion(next, current);
       if (!wake && !detach) {
         return {
           value: undefined,

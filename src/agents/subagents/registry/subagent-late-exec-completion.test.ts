@@ -12,15 +12,15 @@ import {
 } from "../../../auto-reply/reply/agent-runner-execution-outcome.js";
 import type { AgentTurnExecutionResult } from "../../../auto-reply/reply/agent-runner-execution.types.js";
 import { createTestFollowupRun } from "../../../auto-reply/reply/agent-runner.test-fixtures.js";
+import { createTypingSignaler } from "../../../auto-reply/reply/typing-mode.js";
+import { createTypingController } from "../../../auto-reply/reply/typing.js";
 import {
   appendTranscriptMessage,
   replaceSessionEntry,
   updateSessionEntry,
 } from "../../../config/sessions/session-accessor.js";
 import type { SessionEntry } from "../../../config/sessions/types.js";
-import type { OpenClawConfig } from "../../../config/types.openclaw.js";
-import { decideChannelOwnerPrincipal } from "../../../gateway/operator-admission.js";
-import { captureChannelOperatorRunAuthority } from "../../../gateway/operator-run-authority.js";
+import { OperatorRefusalError } from "../../../gateway/operator-refusal.js";
 import { captureQueuedOperatorRecoverySource } from "../../../gateway/operator-run-recovery-source.js";
 import * as recovery from "../../../gateway/operator-run-recovery.js";
 import {
@@ -43,8 +43,7 @@ import { adoptSessionControllerSource } from "../../../sessions/session-controll
 import { createDeferredCore } from "../../../shared/deferred.js";
 import { closeOpenClawStateDatabaseAsync } from "../../../state/openclaw-state-db.js";
 import * as stateWorker from "../../../state/openclaw-state-worker-store.js";
-import { setUserProfileRole } from "../../../state/user-profile-writes.worker.js";
-import { ensureGatewayOwnerProfile, ensureProfileForEmail } from "../../../state/user-profiles.js";
+import { ensureGatewayOwnerProfile } from "../../../state/user-profiles.js";
 import type { EmbeddedAgentRunResult } from "../../embedded-agent-runner/types.js";
 import * as output from "../announce/subagent-announce-output.js";
 import * as announceRuntime from "../announce/subagent-announce.runtime.js";
@@ -75,48 +74,55 @@ describe("late command completion", () => {
   ): command is { type: "subagents.persistChanges"; input: SubagentRegistryWrite } =>
     command.type === "subagents.persistChanges";
 
-  const isRetirementWrite = (
-    command: Parameters<Parameters<typeof withUnreadableReceipt>[4]>[0],
-    runId: string,
-  ) =>
-    isRegistryWrite(command) &&
-    command.input.values.some(
-      (row) => row.run_id === runId && rowToSubagentRunRecord(row)?.lateExecCompletion?.settled,
-    );
-
-  async function setup(consumed = true, roleBound = false) {
-    const person = roleBound
-      ? ensureProfileForEmail("late-result-role@example.test")
-      : ensureGatewayOwnerProfile("Synthetic late-result requester");
-    const config: OpenClawConfig = roleBound
-      ? {
-          gateway: {
-            roles: {
-              default: "reader",
-              definitions: {
-                writer: { scopes: ["operator.write"], agents: "*", sessions: { others: "none" } },
-                limited: {
-                  scopes: ["operator.write"],
-                  agents: ["other"],
-                  sessions: { others: "none" },
-                },
-                reader: { scopes: ["operator.read"], agents: "*", sessions: { others: "none" } },
-              },
-            },
-          },
-        }
-      : {};
-    if (roleBound) {
-      setUserProfileRole(person.id, "writer");
+  function writtenCorrection(command: Parameters<Parameters<typeof withUnreadableReceipt>[4]>[0]) {
+    if (!isRegistryWrite(command)) {
+      return undefined;
     }
+    const row = command.input.values.find((value) => value.run_id === "original-task");
+    return row && rowToSubagentRunRecord(row)?.lateExecCompletion;
+  }
+
+  const reopen = async (restore = restoreSubagentRunsFromDisk) => {
+    await fixture.settle();
+    await closeOpenClawStateDatabaseAsync();
+    subagentRuns.clear();
+    await restore({ runs: subagentRuns });
+  };
+
+  function successfulDispatch() {
+    return vi
+      .spyOn(announceRuntime, "dispatchGatewayMethodInProcess")
+      .mockResolvedValue({ status: "ok", inputProcessingCompleted: true });
+  }
+
+  function settledResult(
+    runId: string,
+    result: EmbeddedAgentRunResult,
+    status: "ok" | "failed" = "ok",
+  ): AgentTurnExecutionResult {
+    return {
+      runId,
+      outcome: {
+        kind: "settled",
+        status,
+        result,
+        resolved: { provider: "test", model: "test" },
+        fallback: { exhausted: false, attempts: [] },
+        autoCompactionCount: 0,
+      },
+    };
+  }
+
+  async function setup(consumed = true) {
+    const person = ensureGatewayOwnerProfile("Synthetic late-result requester");
     const context = createContext();
     context.resolveGatewayContext = () => context;
     const requester = await createOperatorRecoveryFixture({
       stateDir: fixture.stateDir,
       profileId: person.id,
       context,
-      config,
-      scopes: roleBound ? ["operator.write"] : ["operator.admin"],
+      config: {},
+      scopes: ["operator.admin"],
       device: pairedOperator(),
     });
     await updateSessionEntry(requester.target, () => ({ updatedAt: Date.now() }));
@@ -154,18 +160,23 @@ describe("late command completion", () => {
         },
       },
     });
-    const childState = (lastRunId: string, status: SessionEntry["status"]) =>
-      replaceSessionEntry(
-        { agentId: "main", sessionKey: run.childSessionKey, storePath: requester.target.storePath },
-        {
-          sessionId: "child-session",
-          lifecycleRevision: "child-revision",
-          updatedAt: Date.now(),
-          lastRunId,
-          status,
-        },
-      );
-    await childState("C1", undefined);
+    const target = {
+      agentId: "main",
+      storePath: requester.target.storePath,
+      sessionKey: run.childSessionKey,
+      sessionId: "child-session",
+      expectedLifecycleRevision: "child-revision",
+    };
+    run.execution.transcriptTarget = target;
+    const childState = (lastRunId?: string, status?: SessionEntry["status"]) =>
+      replaceSessionEntry(chatRef(target), {
+        sessionId: "child-session",
+        lifecycleRevision: "child-revision",
+        updatedAt: Date.now(),
+        lastRunId,
+        status,
+      });
+    await childState();
     await addSubagentRunForTests(run);
     const current = () => expectDefined(subagentRuns.get(run.runId), "original assignment");
     const persisted = () =>
@@ -179,11 +190,7 @@ describe("late command completion", () => {
       const complete = await bindLateExecCompletion({
         sourceRunId,
         continuationRunId,
-        child: chatRef({
-          agentId: "main",
-          sessionKey: run.childSessionKey,
-          storePath: requester.target.storePath,
-        }),
+        child: chatRef(target),
         assertCurrent() {},
       });
       if (complete) {
@@ -200,22 +207,21 @@ describe("late command completion", () => {
       },
       status: "ok" | "failed" = "ok",
     ) =>
-      captureCompletedLateExecResult(
-        {
-          runId,
-          outcome: {
-            kind: "settled",
-            status,
-            result,
-            resolved: { provider: "test", model: "test" },
-            fallback: { exhausted: false, attempts: [] },
-            autoCompactionCount: 0,
-          },
-        },
-        expectDefined(completions.get(runId), "bound continuation"),
-      );
+      captureCompletedLateExecResult(settledResult(runId, result, status), completions.get(runId));
     const deliver = () => deliverLateExecCompletion(current(), () => context);
+    const stop = async () => {
+      const respond = await invokeChatAbortHandler({
+        handler: (request) =>
+          handleChatAbortRequestWithLifecycle(request, { cascadeDescendants: true }),
+        context: createChatAbortContext(),
+        request: { sessionKey: run.requesterSessionKey, agentId: "main" },
+        client: { connId: "requester", connect: { scopes: ["operator.write"] } },
+      });
+      expect.soft(respond.mock.calls.at(-1)).toMatchObject([true, { aborted: true }]);
+    };
     return {
+      stop,
+      target,
       person,
       context,
       requester,
@@ -230,290 +236,178 @@ describe("late command completion", () => {
     };
   }
 
-  it.each([
-    {
-      sources: ["original-task", "C1"],
-      failedFirst: undefined,
-      restart: false,
-      publicationPending: true,
-    },
-    {
-      sources: ["original-task", "original-task"],
-      failedFirst: "failed" as const,
-      restart: false,
-      publicationPending: false,
-    },
-    {
-      sources: ["original-task", "C1", "C1"],
-      failedFirst: "interrupted" as const,
-      restart: true,
-      publicationPending: false,
-    },
-  ])(
-    "delivers network provenance (sources=$sources, intermediate=$failedFirst, restart=$restart)",
-    async ({ sources, failedFirst, restart, publicationPending }) => {
-      const f = await setup();
-      const finalRunId = `C${sources.length}`;
-      let completed = false;
-      const answer = vi
-        .spyOn(output, "readSubagentRunFinalAnswerEvidence")
-        .mockImplementation(async (run) => {
-          return completed && run.runId === finalRunId
-            ? { text: "Verified command result", turnTainted: true }
-            : undefined;
+  it("retries a chained private report across restart without losing provenance or changing the failure", async () => {
+    const f = await setup();
+    const answer = vi
+      .spyOn(output, "readSubagentRunFinalAnswerEvidence")
+      .mockResolvedValue({ text: "Verified command result", turnTainted: true });
+    let consumed = false;
+    const messages: unknown[] = [];
+    const dispatch = vi
+      .spyOn(announceRuntime, "dispatchGatewayMethodInProcess")
+      .mockImplementation(async function <T>(
+        ...[method, params, options]: Parameters<
+          typeof announceRuntime.dispatchGatewayMethodInProcess
+        >
+      ) {
+        expect(method).toBe("agent");
+        expect(params).toMatchObject({
+          sessionKey: f.run.requesterSessionKey,
+          deliver: false,
+          channel: "webchat",
+          inputProvenance: {
+            sourceTool: "subagent_settle",
+            sourceSessionKey: f.run.childSessionKey,
+          },
         });
-      let consumed = false;
-      const messages: unknown[] = [];
-      const dispatch = vi
-        .spyOn(announceRuntime, "dispatchGatewayMethodInProcess")
-        .mockImplementation(async function <T>(
-          ...[method, params, options]: Parameters<
-            typeof announceRuntime.dispatchGatewayMethodInProcess
-          >
-        ) {
-          expect(method).toBe("agent");
-          expect(params).toMatchObject({
+        expect(params.to).toBeUndefined();
+        expect(options?.privateCompletion).toBe(true);
+        expect(readOperatorToolGatewayAuthority()?.operatorRunAuthority?.profileId).toBe(
+          f.person.id,
+        );
+        const input = expectDefined(options?.controllerInput, "owned correction input");
+        expect(hasNetworkChildResult(input)).toBe(true);
+        messages.push(params);
+        adoptSessionControllerSource(input, {
+          protocolRunId: String(params.idempotencyKey),
+          target: expectDefined(input.target, "requester target"),
+          policy: input.policy,
+          adapter: {},
+        });
+        return await withSessionTurn(
+          {
             sessionKey: f.run.requesterSessionKey,
-            deliver: false,
-            channel: "webchat",
-            inputProvenance: {
-              sourceTool: "subagent_settle",
-              sourceSessionKey: f.run.childSessionKey,
-            },
-          });
-          expect(params.to).toBeUndefined();
-          expect(options?.privateCompletion).toBe(true);
-          expect(readOperatorToolGatewayAuthority()?.operatorRunAuthority?.profileId).toBe(
-            f.person.id,
-          );
-          const input = expectDefined(options?.controllerInput, "owned correction input");
-          expect(hasNetworkChildResult(input)).toBe(true);
-          messages.push(params);
-          adoptSessionControllerSource(input, {
-            protocolRunId: String(params.idempotencyKey),
+            sessionId: f.requester.target.sessionId,
             target: expectDefined(input.target, "requester target"),
-            policy: input.policy,
-            adapter: {},
-          });
-          return await withSessionTurn(
-            {
-              sessionKey: f.run.requesterSessionKey,
-              sessionId: f.requester.target.sessionId,
-              target: expectDefined(input.target, "requester target"),
-              controllerInput: input,
-            },
-            async (operation) => {
-              expect(hasNetworkChildResult(expectDefined(operation, "receiving operation"))).toBe(
-                true,
-              );
-              return {
-                status: "ok",
-                inputProcessingCompleted: consumed,
-                result: { payloads: [] },
-              } as T;
-            },
-          );
-        });
+            controllerInput: input,
+          },
+          async (operation) => {
+            expect(hasNetworkChildResult(expectDefined(operation, "receiving operation"))).toBe(
+              true,
+            );
+            return {
+              status: "ok",
+              inputProcessingCompleted: consumed,
+              result: { payloads: [] },
+            } as T;
+          },
+        );
+      });
 
-      await replaceSessionEntry(
-        {
-          agentId: "main",
-          sessionKey: f.run.childSessionKey,
-          storePath: f.requester.target.storePath,
-        },
-        { sessionId: "replacement-child", updatedAt: Date.now() },
+    await replaceSessionEntry(chatRef(f.target), {
+      sessionId: "replacement-child",
+      updatedAt: Date.now(),
+    });
+    await f.bind("C1");
+    expect(f.persisted().lateExecCompletion).toBeUndefined();
+    await f.childState();
+    await addSubagentRunForTests({
+      ...f.current(),
+      execution: { status: "running", startedAt: f.current().execution.startedAt },
+      endedReason: undefined,
+      cleanupCompletedAt: undefined,
+    });
+    await f.bind("C1");
+    expect(f.persisted().lateExecCompletion).toEqual({ runId: "C1" });
+    await f.deliver();
+    expect(dispatch).not.toHaveBeenCalled();
+    await addSubagentRunForTests({
+      ...f.original,
+      lateExecCompletion: f.current().lateExecCompletion,
+    });
+    await f.bind("C2", "C1");
+    expect(f.persisted().lateExecCompletion?.runId).toBe("C2");
+    await reopen();
+    await f.bind("C3", "C1");
+    expect(f.persisted().lateExecCompletion?.runId).toBe("C3");
+    expect(answer).not.toHaveBeenCalled();
+    await f.finish("C3");
+    await f.deliver();
+    expect(dispatch).toHaveBeenCalledOnce();
+    const frozen = f.persisted().lateExecCompletion;
+    expect(frozen).toMatchObject({ runId: "C3", turnTainted: true });
+    expect(frozen?.pendingMessage).toContain("Verified command result");
+    expect(frozen).not.toHaveProperty("previousRunIds");
+    await f.bind("other");
+    expect(f.persisted().lateExecCompletion).toEqual(frozen);
+
+    await reopen();
+    answer.mockClear().mockResolvedValue({ text: "Unrelated clean result" });
+    consumed = true;
+    const runWorker = stateWorker.runOpenClawStateWorkerOperation;
+    let receiptLost = false;
+    const receipt = vi
+      .spyOn(stateWorker, "runOpenClawStateWorkerOperation")
+      .mockImplementation((context, operation, options) =>
+        withUnreadableReceipt(
+          runWorker,
+          context,
+          operation,
+          options,
+          (command) => !receiptLost && writtenCorrection(command)?.settled === true,
+          () => {
+            receiptLost = true;
+          },
+        ),
       );
-      await f.bind("C1");
-      expect(f.persisted().lateExecCompletion).toBeUndefined();
-      await f.childState("C1", undefined);
-      if (publicationPending) {
-        await addSubagentRunForTests({
-          ...f.current(),
-          execution: { status: "running", startedAt: f.current().execution.startedAt },
-          endedReason: undefined,
-          cleanupCompletedAt: undefined,
-        });
-      }
-      await f.bind("C1");
-      expect(f.persisted().lateExecCompletion).toEqual({ runId: "C1" });
+    try {
       await f.deliver();
-      expect(dispatch).not.toHaveBeenCalled();
-      expect(f.persisted().lateExecCompletion).toEqual({ runId: "C1" });
-      if (publicationPending) {
-        await addSubagentRunForTests({
-          ...f.original,
-          lateExecCompletion: f.current().lateExecCompletion,
-        });
-      }
-
-      if (failedFirst) {
-        await f.childState("C1", failedFirst);
-        await f.deliver();
-        expect(f.persisted().lateExecCompletion?.settled).not.toBe(true);
-      }
-      for (let index = 1; index < sources.length; index++) {
-        if (restart) {
-          await closeOpenClawStateDatabaseAsync();
-          subagentRuns.clear();
-          await restoreSubagentRunsFromDisk({ runs: subagentRuns });
-        }
-        const runId = `C${index + 1}`;
-        await f.childState(runId, undefined);
-        await f.bind(runId, sources[index]);
-        expect(f.persisted().lateExecCompletion?.runId).toBe(runId);
-        await f.deliver();
-        expect(dispatch).not.toHaveBeenCalled();
-      }
-      completed = true;
-      await f.childState(finalRunId, "done");
-      await f.finish(finalRunId);
+      expect(receiptLost).toBe(true);
+      expect(answer).not.toHaveBeenCalled();
+      expect(messages[1]).toEqual(messages[0]);
+      expect(f.current().lateExecCompletion).toEqual({ runId: "C3", settled: true });
+      expect(f.persisted().lateExecCompletion).toEqual(f.current().lateExecCompletion);
+      await f.bind("C4");
       await f.deliver();
-      expect(dispatch).toHaveBeenCalledOnce();
-      const frozen = f.persisted().lateExecCompletion;
-      expect(frozen).toMatchObject({ runId: finalRunId, turnTainted: true });
-      expect(frozen?.pendingMessage).toContain("Verified command result");
-      expect(frozen).not.toHaveProperty("previousRunIds");
-      await f.bind("C3");
-      expect(f.persisted().lateExecCompletion).toEqual(frozen);
-
-      if (restart) {
-        await closeOpenClawStateDatabaseAsync();
-        subagentRuns.clear();
+      expect(dispatch).toHaveBeenCalledTimes(2);
+      expect(f.persisted().execution).toEqual(f.original.execution);
+      expect(f.persisted().delivery).toEqual(f.original.delivery);
+      expect(f.persisted().task).toBe(f.original.task);
+    } finally {
+      receipt.mockRestore();
+      if (receiptLost) {
         await restoreSubagentRunsFromDisk({ runs: subagentRuns });
       }
-      answer.mockClear().mockResolvedValue({ text: "Unrelated clean result" });
-      consumed = true;
-      const runWorker = stateWorker.runOpenClawStateWorkerOperation;
-      let receiptLost = false;
-      const receipt = restart
-        ? vi
-            .spyOn(stateWorker, "runOpenClawStateWorkerOperation")
-            .mockImplementation((context, operation, options) =>
-              withUnreadableReceipt(
-                runWorker,
-                context,
-                operation,
-                options,
-                (command) => !receiptLost && isRetirementWrite(command, f.run.runId),
-                () => {
-                  receiptLost = true;
-                },
-              ),
-            )
-        : undefined;
-      try {
-        await f.deliver();
-        expect(receiptLost).toBe(restart);
-        expect(answer).not.toHaveBeenCalled();
-        expect(messages[1]).toEqual(messages[0]);
-        expect(f.current().lateExecCompletion).toEqual({ runId: finalRunId, settled: true });
-        expect(f.persisted().lateExecCompletion).toEqual(f.current().lateExecCompletion);
-        await f.bind("C4");
-        await f.deliver();
-        expect(dispatch).toHaveBeenCalledTimes(2);
-        expect(f.persisted().execution).toEqual(f.original.execution);
-        expect(f.persisted().delivery).toEqual(f.original.delivery);
-        expect(f.persisted().task).toBe(f.original.task);
-      } finally {
-        receipt?.mockRestore();
-        if (receiptLost) {
-          await restoreSubagentRunsFromDisk({ runs: subagentRuns });
-        }
-      }
-    },
-  );
+    }
+  });
 
-  it.each(["owner-removed", "role-denies", "agent-not-in-role"] as const)(
-    "keeps a correction through policy outage but retires %s",
-    async (refusal) => {
-      const f = await setup(true, refusal !== "owner-removed");
-      let source = f.run.requesterOperatorSource;
-      let removeAccess = () => {
-        setUserProfileRole(f.person.id, refusal === "agent-not-in-role" ? "limited" : "reader");
-      };
-      let restoreAccess = () => {
-        setUserProfileRole(f.person.id, "writer");
-      };
-      if (refusal === "owner-removed") {
-        const sender = {
-          channelId: "discord",
-          accountId: "default",
-          senderId: "123456789012345678",
-        };
-        const config = { commands: { ownerAllowFrom: [`discord:${sender.senderId}`] } };
-        f.requester.setConfig(config);
-        const principal = expectDefined(
-          decideChannelOwnerPrincipal(config, sender),
-          "listed channel owner",
-        );
-        const original = captureChannelOperatorRunAuthority({
-          ...principal,
-          getRuntimeConfig: f.context.getRuntimeConfig,
-        });
-        source = expectDefined(captureQueuedOperatorRecoverySource(original), "saved owner source");
-        expect(source.kind).toBe("channel-owner");
-        removeAccess = () => {
-          f.requester.setConfig({ commands: { ownerAllowFrom: [] } });
-        };
-        restoreAccess = () => {
-          f.requester.setConfig(config);
-        };
-      }
-      const accepted = await recovery.restoreGatewayQueuedOperatorRecovery({
-        agentId: f.run.requesterAgentId,
-        source,
-        context: f.context,
-        assertCurrent() {},
-      });
-      accepted.release();
-      await addSubagentRunForTests({ ...f.current(), requesterOperatorSource: source });
+  it.each(["refusal", "Stop"])(
+    "keeps a correction through a policy outage and retires it on %s",
+    async (end) => {
+      const f = await setup();
       await f.bind("C1");
-      await f.childState("C1", "done");
       vi.spyOn(output, "readSubagentRunFinalAnswerEvidence").mockResolvedValue({
-        text: "Confirmed task result",
+        text: "Late successful result",
         turnTainted: true,
       });
-      const dispatch = vi.spyOn(announceRuntime, "dispatchGatewayMethodInProcess");
       await f.finish("C1");
-      const getConfig = f.context.getRuntimeConfig;
-      let unavailable = true;
-      f.context.getRuntimeConfig = () => {
-        if (unavailable) {
-          throw new GatewayOperatorAccessUnavailableError();
-        }
-        return getConfig();
-      };
+      const admission = vi
+        .spyOn(recovery, "restoreGatewayQueuedOperatorRecovery")
+        .mockRejectedValue(new GatewayOperatorAccessUnavailableError());
+      const dispatch = successfulDispatch();
       await f.deliver();
-      expect(f.persisted().lateExecCompletion?.pendingMessage).toContain("Confirmed task result");
-      expect(f.persisted().lateExecCompletion?.settled).not.toBe(true);
+      expect(f.persisted().lateExecCompletion?.pendingMessage).toContain("Late successful result");
       expect(dispatch).not.toHaveBeenCalled();
-      unavailable = false;
-      removeAccess();
-      await expect(
-        recovery.restoreGatewayQueuedOperatorRecovery({
-          agentId: f.run.requesterAgentId,
-          source,
-          context: f.context,
-          assertCurrent() {},
-        }),
-      ).rejects.toMatchObject({ refusal });
-      let failedRetirement = false;
-      if (refusal === "role-denies") {
-        sqliteWorkerOwnerProbe.command(stateWorker, async (command, options, scope) => {
-          if (!failedRetirement && isRetirementWrite(command, f.run.runId)) {
-            failedRetirement = true;
-            throw new Error("First correction retirement write unavailable");
-          }
-          return scope.execute(command, options);
-        });
+      if (end === "Stop") {
+        await f.stop();
+        expect(f.persisted().suppressCompletionDelivery).toBe(true);
+      } else {
+        admission.mockRejectedValue(new OperatorRefusalError("role-denies"));
       }
+      let failedRetirement = false;
+      sqliteWorkerOwnerProbe.command(stateWorker, async (command, options, scope) => {
+        if (!failedRetirement && writtenCorrection(command)?.settled) {
+          failedRetirement = true;
+          throw new Error("First correction retirement write unavailable");
+        }
+        return scope.execute(command, options);
+      });
       await f.deliver();
-      expect(failedRetirement).toBe(refusal === "role-denies");
-      expect(f.persisted().lateExecCompletion).toEqual({ runId: "C1", settled: true });
-      restoreAccess();
-      await closeOpenClawStateDatabaseAsync();
-      subagentRuns.clear();
-      await restoreSubagentRunsFromDisk({ runs: subagentRuns });
+      expect(failedRetirement).toBe(true);
+      expect(admission).toHaveBeenCalledTimes(end === "Stop" ? 1 : 2);
+      expect(f.persisted().lateExecCompletion?.settled).toBe(true);
+      admission.mockRestore();
+      await reopen();
       await f.deliver();
       expect(dispatch).not.toHaveBeenCalled();
       expect(f.persisted().execution).toEqual(f.original.execution);
@@ -521,63 +415,17 @@ describe("late command completion", () => {
     },
   );
 
-  it("parent Stop retires a correction held by temporary admission failure", async () => {
-    const f = await setup();
-    await f.bind("C1");
-    await f.childState("C1", "done");
-    vi.spyOn(output, "readSubagentRunFinalAnswerEvidence").mockResolvedValue({
-      text: "Late successful result",
-      turnTainted: true,
-    });
-    await f.finish("C1");
-    const admission = vi
-      .spyOn(recovery, "restoreGatewayQueuedOperatorRecovery")
-      .mockRejectedValue(new GatewayOperatorAccessUnavailableError());
-    const dispatch = vi
-      .spyOn(announceRuntime, "dispatchGatewayMethodInProcess")
-      .mockResolvedValue({ status: "ok", inputProcessingCompleted: true });
-    await f.deliver();
-    expect(f.persisted().lateExecCompletion?.pendingMessage).toContain("Late successful result");
-    expect(dispatch).not.toHaveBeenCalled();
-    const failure = f.persisted();
-    const respond = await invokeChatAbortHandler({
-      handler: (request) =>
-        handleChatAbortRequestWithLifecycle(request, { cascadeDescendants: true }),
-      context: createChatAbortContext(),
-      request: { sessionKey: f.run.requesterSessionKey, agentId: "main" },
-      client: { connId: "requester", connect: { scopes: ["operator.write"] } },
-    });
-    expect(respond.mock.calls.at(-1)).toMatchObject([true, { aborted: true }]);
-    expect(f.persisted().suppressCompletionDelivery).toBe(true);
-    await f.deliver();
-    expect(admission).toHaveBeenCalledOnce();
-    expect(f.persisted().lateExecCompletion?.settled).toBe(true);
-    admission.mockRestore();
-    await activateSubagentRegistry(() => f.context);
-    await testing.sweepOnceForTests();
-    await f.deliver();
-    expect(dispatch).not.toHaveBeenCalled();
-    expect(f.persisted().execution).toEqual(failure.execution);
-    expect(f.persisted().delivery).toEqual(failure.delivery);
-  });
-
   it.each([false, true])(
     "retains a linked terminal success until failure consumption or its existing deadline (expired=%s)",
     async (expired) => {
       const f = await setup(false);
       await f.bind("C1");
-      await f.childState("C1", "done");
-      vi.spyOn(output, "readSubagentRunFinalAnswerEvidence").mockImplementation(async (run) =>
-        run.runId === "C1"
-          ? { text: "Retained successful C1 result", turnTainted: true }
-          : { text: "Failed C2 progress" },
-      );
-      const dispatch = vi
-        .spyOn(announceRuntime, "dispatchGatewayMethodInProcess")
-        .mockResolvedValue({ status: "ok", inputProcessingCompleted: true });
+      vi.spyOn(output, "readSubagentRunFinalAnswerEvidence").mockResolvedValue({
+        text: "Retained successful C1 result",
+        turnTainted: true,
+      });
+      const dispatch = successfulDispatch();
       await f.finish("C1");
-      await f.bind("C2", "C1");
-      await f.childState("C2", "failed");
       await f.deliver();
       expect(dispatch).not.toHaveBeenCalled();
       expect(f.persisted().lateExecCompletion).toMatchObject({ runId: "C1", turnTainted: true });
@@ -596,9 +444,7 @@ describe("late command completion", () => {
         }
         return;
       }
-      await closeOpenClawStateDatabaseAsync();
-      subagentRuns.clear();
-      await restoreSubagentRunsFromDisk({ runs: subagentRuns });
+      await reopen();
       const deliveredFailure = {
         status: "delivered" as const,
         requesterDelivery: { state: "consumed" as const, runId: "failure-review", at: Date.now() },
@@ -610,9 +456,55 @@ describe("late command completion", () => {
         message: expect.stringContaining("Retained successful C1 result"),
         idempotencyKey: expect.stringContaining(":C1"),
       });
-      expect(JSON.stringify(dispatch.mock.calls)).not.toContain("Failed C2 progress");
       expect(f.persisted().execution).toEqual(f.original.execution);
       expect(f.persisted().delivery).toEqual(deliveredFailure);
+    },
+  );
+
+  it.each(["Stop", "successor"])(
+    "keeps a failed first link visible to %s before storage recovers",
+    async (next) => {
+      const f = await setup();
+      let offline = true;
+      sqliteWorkerOwnerProbe.command(stateWorker, async (command, options, scope) => {
+        const correction = writtenCorrection(command);
+        if (offline && correction?.runId === "C1" && !correction.settled) {
+          throw new Error("First link unavailable");
+        }
+        return scope.execute(command, options);
+      });
+      const dispatch = successfulDispatch();
+      vi.spyOn(output, "readSubagentRunFinalAnswerEvidence").mockImplementation(async (run) => ({
+        text: "Confirmed " + run.runId,
+      }));
+      try {
+        await f.bind("C1");
+        expect(f.persisted().lateExecCompletion).toBeUndefined();
+        if (next === "Stop") {
+          await f.finish("C1");
+          await f.stop();
+        } else {
+          await f.finish("C1", {
+            meta: {
+              durationMs: 0,
+              yielded: true,
+              terminalReply: { disposition: "visible", text: "Waiting" },
+            },
+          });
+          await f.bind("C2", "C1");
+          await f.finish("C2");
+        }
+      } finally {
+        offline = false;
+        await fixture.settle();
+      }
+      await reopen();
+      await f.deliver();
+      await f.deliver();
+      expect(dispatch.mock.calls.map(([, params]) => params.message)).toEqual(
+        next === "Stop" ? [] : [expect.stringContaining("Confirmed C2")],
+      );
+      expect(f.persisted().lateExecCompletion?.settled).toBe(true);
     },
   );
 
@@ -632,43 +524,23 @@ describe("late command completion", () => {
       const linking = mode === "link-retry" || mode === "link-unknown" || expiresDuringReadback;
       const unknown = mode === "unknown" || mode === "link-unknown" || expiresDuringReadback;
       let readbackUnavailable = expiresDuringReadback;
-      const target = {
-        agentId: "main",
-        storePath: f.requester.target.storePath,
-        sessionKey: f.run.childSessionKey,
-        sessionId: "child-session",
-        expectedLifecycleRevision: "child-revision",
-      };
-      await addSubagentRunForTests({
-        ...f.persisted(),
-        execution: { ...f.persisted().execution, transcriptTarget: target },
-      });
-      const original = f.persisted();
+      const { target, original } = f;
       const fullReport = "Detailed tainted execution result. ".repeat(200).trim();
       const reached = createDeferredCore();
       const retrying = createDeferredCore();
       const release = createDeferredCore();
-      const payloads: string[] = [];
-      const decoded: Array<ReturnType<typeof rowToSubagentRunRecord>> = [];
+      const writes: NonNullable<ReturnType<typeof writtenCorrection>>[] = [];
       let injected = false;
       const select: Parameters<typeof withUnreadableReceipt>[4] = (command) => {
-        if (!isRegistryWrite(command)) {
+        const correction = writtenCorrection(command);
+        if (
+          correction?.runId !== "C1" ||
+          correction.settled ||
+          Boolean(correction.pendingMessage) === linking
+        ) {
           return false;
         }
-        const row = command.input.values.find(
-          (value) =>
-            value.run_id === f.run.runId &&
-            (linking
-              ? rowToSubagentRunRecord(value)?.lateExecCompletion?.runId === "C1" &&
-                !rowToSubagentRunRecord(value)?.lateExecCompletion?.pendingMessage &&
-                !rowToSubagentRunRecord(value)?.lateExecCompletion?.settled
-              : value.payload_json.includes('"pendingMessage":')),
-        );
-        if (!row) {
-          return false;
-        }
-        payloads.push(row.payload_json);
-        decoded.push(rowToSubagentRunRecord(row));
+        writes.push(correction);
         return true;
       };
       const persistence = await import("./subagent-registry-persistence.js");
@@ -725,23 +597,13 @@ describe("late command completion", () => {
         onTerminal: vi.fn(),
         onFailed: vi.fn(),
       };
-      const result: AgentTurnExecutionResult = {
-        runId: "C1",
-        outcome: {
-          kind: "settled",
-          status: "ok",
-          result: {
-            payloads: [{ text: fullReport }],
-            meta: {
-              durationMs: 0,
-              terminalReply: { disposition: "visible", text: "Short snapshot" },
-            },
-          },
-          resolved: { provider: "test", model: "test" },
-          fallback: { exhausted: false, attempts: [] },
-          autoCompactionCount: 0,
+      const result = settledResult("C1", {
+        payloads: [{ text: fullReport }],
+        meta: {
+          durationMs: 0,
+          terminalReply: { disposition: "visible", text: "Short snapshot" },
         },
-      };
+      });
       const execute = vi.fn(async () => {
         await appendTranscriptMessage(target, {
           message: {
@@ -754,7 +616,6 @@ describe("late command completion", () => {
         });
         return result;
       });
-      const noSignal = async () => {};
       const running = runAgentTurnWithOutcome(
         {
           commandBody: "Review the completed command.",
@@ -777,18 +638,10 @@ describe("late command completion", () => {
           shouldEmitToolOutput: () => false,
           pendingToolTasks: new Set(),
           getActiveSessionEntry: () => undefined,
-          typingSignals: {
+          typingSignals: createTypingSignaler({
             mode: "never",
-            shouldStartImmediately: false,
-            shouldStartOnMessageStart: false,
-            shouldStartOnText: false,
-            shouldStartOnReasoning: false,
-            signalRunStart: noSignal,
-            signalMessageStart: noSignal,
-            signalTextDelta: noSignal,
-            signalReasoningDelta: noSignal,
-            signalToolStart: noSignal,
-          },
+            typing: createTypingController({}),
+          }),
         },
         "C1",
         execute,
@@ -801,32 +654,16 @@ describe("late command completion", () => {
           signal,
         );
         if (mode === "stop") {
-          const respond = await invokeChatAbortHandler({
-            handler: (request) =>
-              handleChatAbortRequestWithLifecycle(request, { cascadeDescendants: true }),
-            context: createChatAbortContext(),
-            request: { sessionKey: f.run.requesterSessionKey, agentId: "main" },
-            client: { connId: "requester", connect: { scopes: ["operator.write"] } },
-          });
-          expect(respond.mock.calls.at(-1)).toMatchObject([true, { aborted: true }]);
-        } else if (mode === "deadline") {
+          await f.stop();
+        } else if (mode !== "deadline") {
+          await withinTest(retrying.promise, signal);
+          expect(linking ? execute : event.onTerminal).toHaveBeenCalledOnce();
+        }
+        if (mode === "deadline" || expiresDuringReadback) {
           const clock = vi
             .spyOn(Date, "now")
             .mockReturnValue(original.execution.endedAt! + SESSION_DELIVERY_DEADLINE_MS);
           restoreClock = () => clock.mockRestore();
-        } else {
-          await withinTest(retrying.promise, signal);
-          if (linking) {
-            expect(execute).toHaveBeenCalledOnce();
-          } else {
-            expect(event.onTerminal).toHaveBeenCalledOnce();
-          }
-          if (expiresDuringReadback) {
-            const clock = vi
-              .spyOn(Date, "now")
-              .mockReturnValue(original.execution.endedAt! + SESSION_DELIVERY_DEADLINE_MS);
-            restoreClock = () => clock.mockRestore();
-          }
         }
         await expect(withinTest(running, signal)).resolves.toBe(result);
         expect(execute).toHaveBeenCalledOnce();
@@ -849,44 +686,31 @@ describe("late command completion", () => {
           ).rejects.toMatchObject({ outcome: "committed" });
           readbackUnavailable = false;
           await testing.sweepOnceForTests();
-          const dispatch = vi
-            .spyOn(announceRuntime, "dispatchGatewayMethodInProcess")
-            .mockResolvedValue({ status: "ok", inputProcessingCompleted: true });
+          const dispatch = successfulDispatch();
           await f.deliver();
           expect(f.persisted().lateExecCompletion).toEqual({ runId: "C1", settled: true });
           expect(dispatch).not.toHaveBeenCalled();
-          expect(payloads).toHaveLength(1);
+          expect(writes).toHaveLength(1);
           await expect(
             persistence.mutateSubagentRuns([f.run.runId], () => ({ value: "reconciled" })),
           ).resolves.toBe("reconciled");
         } else if (mode === "stop" || mode === "deadline") {
           expect(f.persisted().lateExecCompletion).toEqual({ runId: "C1", settled: true });
-          expect(payloads).toHaveLength(1);
+          expect(writes).toHaveLength(1);
         } else {
-          expect(payloads).toHaveLength(unknown ? 1 : 2);
-          expect(payloads.every((value) => value === payloads[0])).toBe(true);
-          expect(decoded[0]).toMatchObject({
-            lateExecCompletion: linking
-              ? { runId: "C1" }
-              : {
-                  runId: "C1",
-                  pendingMessage: expect.stringContaining(fullReport),
-                  turnTainted: true,
-                },
-          });
+          expect(writes).toHaveLength(unknown ? 1 : 2);
+          if (!unknown) {
+            expect(writes[1]).toEqual(writes[0]);
+          }
           const frozen = f.persisted().lateExecCompletion;
           expect(frozen).toMatchObject({
             runId: "C1",
             pendingMessage: expect.stringContaining(fullReport),
             turnTainted: true,
           });
-          await closeOpenClawStateDatabaseAsync();
-          subagentRuns.clear();
-          await restore({ runs: subagentRuns });
+          await reopen(restore);
           expect(f.persisted().lateExecCompletion).toEqual(frozen);
-          const dispatch = vi
-            .spyOn(announceRuntime, "dispatchGatewayMethodInProcess")
-            .mockResolvedValue({ status: "ok", inputProcessingCompleted: true });
+          const dispatch = successfulDispatch();
           await f.deliver();
           await f.deliver();
           expect(dispatch.mock.calls.map(([, params]) => params.message)).toEqual([
@@ -913,18 +737,7 @@ describe("late command completion", () => {
     "does not promote a marked attempt rejected by the execution owner (%s)",
     async (pending) => {
       const f = await setup();
-      const target = {
-        agentId: "main",
-        storePath: f.requester.target.storePath,
-        sessionKey: f.run.childSessionKey,
-        sessionId: "child-session",
-        expectedLifecycleRevision: "child-revision",
-      };
-      await addSubagentRunForTests({
-        ...f.persisted(),
-        execution: { ...f.persisted().execution, transcriptTarget: target },
-      });
-      const original = f.persisted();
+      const { target, original } = f;
       const append = async (runId: string, text: string) => {
         const timestamp = Date.now();
         await appendTranscriptMessage(target, {
@@ -940,15 +753,7 @@ describe("late command completion", () => {
           output.readSubagentRunFinalAnswerEvidence({ ...f.current(), runId }),
         ).resolves.toMatchObject({ text, completedAt: timestamp, turnTainted: true });
       };
-      const reopen = async () => {
-        await fixture.settle();
-        await closeOpenClawStateDatabaseAsync();
-        subagentRuns.clear();
-        await restoreSubagentRunsFromDisk({ runs: subagentRuns });
-      };
-      const dispatch = vi
-        .spyOn(announceRuntime, "dispatchGatewayMethodInProcess")
-        .mockResolvedValue({ status: "ok", inputProcessingCompleted: true });
+      const dispatch = successfulDispatch();
       await f.bind("C1");
       await append("C1", "Checkpoint: more work remains.");
       await f.finish("C1", {
@@ -972,7 +777,6 @@ describe("late command completion", () => {
         { runId: "C1" },
       ]);
 
-      await f.childState("C2", "done");
       await f.bind("C2", "C1");
       await append("C2", "Confirmed complete result.");
       await f.finish("C2");

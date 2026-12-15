@@ -27,6 +27,7 @@ import { assertRequiredCompletionCustody } from "./subagent-completion-batch-aut
 import { retireSubagentControllerInputs } from "./subagent-controller-inputs.js";
 import {
   cancelLateExecCompletion,
+  pendingLateExecRunId,
   clearDeliveryState,
   hasConsumedRequesterInput,
   normalizeSubagentRunState,
@@ -176,8 +177,7 @@ export class SubagentRecoveryManager extends SubagentWaitManager {
         !matchesSubagentChildSessionOwner(current, next.childSessionKey, next.childAgentId) ||
         current.runId === next.runId ||
         compareSubagentRunGeneration(current, next) >= 0 ||
-        (!current.killReconciliation &&
-          (!current.lateExecCompletion || current.lateExecCompletion.settled))
+        (!current.killReconciliation && !pendingLateExecRunId(current))
       ) {
         continue;
       }
@@ -191,7 +191,7 @@ export class SubagentRecoveryManager extends SubagentWaitManager {
           ),
         };
       }
-      cancelLateExecCompletion(previous);
+      cancelLateExecCompletion(previous, current);
       postimages.set(current.runId, previous);
     }
     return postimages;
