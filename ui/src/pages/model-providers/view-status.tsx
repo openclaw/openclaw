@@ -25,9 +25,14 @@ function profileAuthProblem(profile: ModelAuthStatusProfile): string | undefined
   if (!needsOAuthSignIn(profile) || profile.status === "expiring") {
     return undefined;
   }
-  return profile.reasonCode !== "missing_credential"
+  if (profile.reasonCode === "missing_credential") {
+    return "modelProviders.status.missing";
+  }
+  return profile.status === "expired" &&
+    profile.refreshExpiresAt !== undefined &&
+    profile.refreshExpiresAt <= Date.now()
     ? "modelProviders.status.signInExpired"
-    : "modelProviders.status.missing";
+    : "modelProviders.status.accessUnconfirmed";
 }
 
 export function profileStatus(

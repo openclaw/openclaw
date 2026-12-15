@@ -78,6 +78,7 @@ import {
   resolveUsageSessionSource,
 } from "../../infra/session-cost-usage.js";
 import { resolveGatewaySessionStoreTargetInWorker } from "../session-utils-store-worker.js";
+import * as usageResultCache from "./usage-result-cache.js";
 import {
   contextReport,
   createUsageSessionStoreFixture,
@@ -431,12 +432,11 @@ it("keeps completed agent overviews past 20,000 instances after exhausting time"
   }
 });
 
-it("keeps an identical cold usage request alive when the first client disconnects", async ({
+it("keeps a shared cold usage read alive when the first client disconnects", async ({
   signal: testSignal,
 }) => {
-  const firstStarted = createDeferred<AbortSignal>();
-  const secondStarted = createDeferred<AbortSignal>();
-  const started = [firstStarted, secondStarted];
+  const started = createDeferred<AbortSignal>();
+  const joined = createDeferred();
   const release = createDeferred();
   const firstClient = new AbortController();
   const secondClient = new AbortController();
@@ -445,19 +445,22 @@ it("keeps an identical cold usage request alive when the first client disconnect
   const load = summaryLoader;
   const originalLoad = expectDefined(load.getMockImplementation(), "usage summary fixture");
   load.mockImplementation(async ({ sessions }) => {
-    const signal = expectDefined(getAsyncWorkSignal(), "request-owned usage work signal");
-    const aborted = createDeferred<never>();
-    const abort = () => aborted.reject(signal.reason);
-    signal.addEventListener("abort", abort, { once: true });
-    started.shift()?.resolve(signal);
-    try {
-      await Promise.race([release.promise, aborted.promise]);
-      signal.throwIfAborted();
-      return tokenBatch(sessions.length, 123);
-    } finally {
-      signal.removeEventListener("abort", abort);
-    }
+    const signal = expectDefined(getAsyncWorkSignal(), "shared usage work signal");
+    started.resolve(signal);
+    await release.promise;
+    signal.throwIfAborted();
+    return tokenBatch(sessions.length, 123);
   });
+  const loadSnapshot = usageResultCache.loadSessionsUsageSnapshotCached;
+  const snapshots = vi
+    .spyOn(usageResultCache, "loadSessionsUsageSnapshotCached")
+    .mockImplementation((params) => {
+      const result = loadSnapshot(params);
+      if (snapshots.mock.calls.length === 2) {
+        joined.resolve();
+      }
+      return result;
+    });
   const first = runSessionsUsageMethod("sessions.usage", BASE_USAGE_RANGE, {
     signal: firstClient.signal,
     respond: firstRespond,
@@ -467,7 +470,7 @@ it("keeps an identical cold usage request alive when the first client disconnect
   );
   let second: Promise<unknown> | undefined;
   try {
-    const firstSignal = await withinTest(firstStarted.promise, testSignal);
+    const readSignal = await withinTest(started.promise, testSignal);
     second = runSessionsUsageMethod("sessions.usage", BASE_USAGE_RANGE, {
       signal: secondClient.signal,
       respond: secondRespond,
@@ -475,31 +478,20 @@ it("keeps an identical cold usage request alive when the first client disconnect
       () => undefined,
       (error: unknown) => error,
     );
-    firstClient.abort(new Error("first usage client disconnected"));
-    expect(await withinTest(first, testSignal)).toBe(firstSignal.reason);
-    expect(firstSignal.aborted).toBe(true);
+    await withinTest(joined.promise, testSignal);
+    const disconnected = new Error("first usage client disconnected");
+    firstClient.abort(disconnected);
+    expect(await withinTest(first, testSignal)).toBe(disconnected);
     expect(firstRespond).not.toHaveBeenCalled();
-    const secondSignal = await withinTest(
-      Promise.race([
-        secondStarted.promise,
-        second.then((error) => {
-          expect(
-            error,
-            "connected usage client must not inherit the first disconnect",
-          ).toBeUndefined();
-          throw new Error("The connected usage client completed before releasing its read");
-        }),
-      ]),
-      testSignal,
-    );
-    expect(secondSignal.aborted).toBe(false);
-    expect(secondRespond).not.toHaveBeenCalled();
+    expect(readSignal.aborted).toBe(false);
     release.resolve();
     expect(await withinTest(second, testSignal)).toBeUndefined();
     expect(readResult(secondRespond).totals.totalTokens).toBe(123);
+    expect(load).toHaveBeenCalledOnce();
   } finally {
     release.resolve();
     await Promise.allSettled([first, second]);
+    snapshots.mockRestore();
     load.mockImplementation(originalLoad);
   }
 });
