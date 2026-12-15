@@ -237,7 +237,7 @@ describe("configuration approval evidence", () => {
           description: `set config ${ordinary} to ${JSON.stringify(executable)}`,
         });
       },
-      { config },
+      { config, trustConfigIdentity: true },
     );
   });
 
@@ -302,7 +302,7 @@ describe("configuration approval evidence", () => {
             retry: "arguments",
           });
         },
-        { config },
+        { config, trustConfigIdentity: true },
       );
     },
   );
