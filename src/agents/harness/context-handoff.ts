@@ -28,6 +28,8 @@ export type ContextHandoffRecord = {
   previousModel?: string;
   /** History messages the view left out. */
   omitted: number;
+  /** The same model returned after its prompt cache expired, with no summary to apply. */
+  idle?: true;
 };
 
 function openclawMeta(message: object): Record<string, unknown> | undefined {
@@ -43,6 +45,11 @@ export function withContextHandoff<M extends object>(message: M, record: Context
 function recordsContextHandoff(message: AgentMessage): boolean {
   const handoff = openclawMeta(message)?.contextHandoff;
   return Boolean(handoff && typeof handoff === "object");
+}
+
+function recordsIdleHandoff(message: AgentMessage): boolean {
+  const handoff: unknown = openclawMeta(message)?.contextHandoff;
+  return Boolean(handoff && typeof handoff === "object" && Reflect.get(handoff, "idle") === true);
 }
 
 /**
@@ -169,15 +176,20 @@ function hasOtherRouteAnswer(
 
 /**
  * Whether a request on `route` can get a switch view of `messages`: a reply another route
- * recorded is in it. Without one (no replies, or only silent or failed replies replay drops) the
- * request is not a switch. `recorded` is the transcript `messages` was replayed from.
+ * recorded is in it, or a reply records an idle view. Without either (no replies, or only silent
+ * or failed replies replay drops) the request is not a switch. `recorded` is the transcript
+ * `messages` was replayed from.
  */
 export function mayUseSwitchView(
   messages: readonly AgentMessage[],
   route: string,
   recorded?: readonly AgentMessage[],
 ): boolean {
-  return hasOtherRouteAnswer(messages, route, createSwitchAnswerPredicate(messages, recorded), 0);
+  return (
+    hasOtherRouteAnswer(messages, route, createSwitchAnswerPredicate(messages, recorded), 0) ||
+    messages.some(recordsIdleHandoff) ||
+    recorded?.some(recordsIdleHandoff) === true
+  );
 }
 
 // An attachment that resolved after admission is recorded as its own user row; it continues the
@@ -534,6 +546,12 @@ type ReplayTurn = {
  * the decision. `cacheLifetimeMs` gives the lifetime; none, or a missing time, is cold.
  * History before the anchor that fits the cap is replayed whole; otherwise it becomes the
  * pointer plus `selectHandoff` over whole message groups, so tool pairs never split.
+ *
+ * With `idleReturn`, a request on the route that answered last opens a new run as a switch does
+ * when that route's prompt cache has expired and its last prompt was large: replaying the whole
+ * history would rewrite it at full price. Its replies record the view as `idle`, a recorded idle
+ * view always opens a run, and such a run never extends back past its start, so the run's later
+ * turns rebuild the same prefix from the record alone.
  */
 export function selectSwitchView(params: {
   /** Sanitized replay history, oldest first; may end with the pending turn. */
@@ -564,11 +582,18 @@ export function selectSwitchView(params: {
   checkpoint?: () =>
     | { summary: string; firstKeptEntryId: string; tokensBefore: number }
     | undefined;
+  /**
+   * Lets a cold return of the route that answered last open a view. `cacheExpiresAt` is the
+   * session's recorded cache expiry, which keep-warm prewarms extend past the last reply's.
+   */
+  idleReturn?: { minPromptTokens: number; cacheExpiresAt?: number };
 }):
   | {
       messages: AgentMessage[];
       omitted: number;
       switched: boolean;
+      /** The view opened a cold return of the same route rather than a switch. */
+      idle?: true;
       /** On a switch, what the request's replies record so the run's later turns keep the view. */
       record?: ContextHandoffRecord;
     }
@@ -581,8 +606,82 @@ export function selectSwitchView(params: {
   // Replay may keep a row that is no answer (a failed attempt's reasoning, even rewritten);
   // recorded replies and replayed rows count answers alike.
   const replayedAnswers = createSwitchAnswerPredicate(messages, params.recorded);
-  // Skip measuring when no other route answered, the admitted turn's tool work included.
-  if (!hasOtherRouteAnswer(messages, route, replayedAnswers, first)) {
+  // The history a cache lifetime is read from, back from a reply: the answers since the last
+  // other route's answer or summary, which ends that read.
+  const lifetimeHistory = ({
+    source,
+    answers,
+    last,
+  }: {
+    source: readonly AgentMessage[];
+    answers: (message: AgentMessage) => boolean;
+    last: number;
+  }) => {
+    const rows: AgentMessage[] = [];
+    for (let index = last; index >= 0; index--) {
+      const message = source[index]!;
+      if (message.role === "assistant" && !answers(message)) {
+        continue;
+      }
+      rows.push(message);
+      if (
+        message.role === "compactionSummary" ||
+        (message.role === "assistant" && `${message.provider}/${message.model}` !== route)
+      ) {
+        break;
+      }
+    }
+    return rows.toReversed();
+  };
+  // This route answered last, with a large prompt, and its cache has expired since.
+  const coldLargeReturn = () => {
+    const { idleReturn } = params;
+    const last = messages.findLastIndex(
+      (message, index) =>
+        index < pendingStart && messageRoute(message) !== undefined && replayedAnswers(message),
+    );
+    const reply = messages[last];
+    // Only after a finished turn: a turn handed off to subagents resumes on their results.
+    if (
+      !idleReturn ||
+      reply?.role !== "assistant" ||
+      messageRoute(reply) !== route ||
+      reply.stopReason !== "stop" ||
+      messages.slice(last + 1, pendingStart).some((message) => message.role !== "user")
+    ) {
+      return false;
+    }
+    const usage = reply.usage;
+    const promptTokens = (usage?.input ?? 0) + (usage?.cacheRead ?? 0) + (usage?.cacheWrite ?? 0);
+    if (promptTokens < idleReturn.minPromptTokens) {
+      return false;
+    }
+    const lifetimeMs = params.cacheLifetimeMs(
+      lifetimeHistory({ source: messages, answers: replayedAnswers, last }),
+    );
+    const expiresAt = Math.max(
+      idleReturn.cacheExpiresAt ?? -Infinity,
+      typeof reply.timestamp === "number" && lifetimeMs !== undefined
+        ? reply.timestamp + lifetimeMs
+        : -Infinity,
+    );
+    return Number.isFinite(expiresAt) && params.now > expiresAt;
+  };
+  // An earlier attempt at the admitted request decided already: its replies record the view.
+  const pendingReplies = messages
+    .slice(pendingStart)
+    .filter((message) => messageRoute(message) === route && replayedAnswers(message));
+  const pendingOpensIdle =
+    params.idleReturn !== undefined &&
+    (pendingReplies.length ? pendingReplies.some(recordsIdleHandoff) : coldLargeReturn());
+  // Skip measuring when no other route answered, the admitted turn's tool work included, and no
+  // cold return opens or opened a run.
+  if (
+    !pendingOpensIdle &&
+    !hasOtherRouteAnswer(messages, route, replayedAnswers, first) &&
+    !messages.some(recordsIdleHandoff) &&
+    !params.recorded?.some(recordsIdleHandoff)
+  ) {
     return undefined;
   }
   // Rows between a tool call and its result (even a displaced one) never start a turn or a
@@ -650,10 +749,17 @@ export function selectSwitchView(params: {
     turnBytesBefore[index + 1] = turnBytesBefore[index]! + turn.bytes;
   });
   const bytesBetween = (from: number, to: number) => turnBytesBefore[to]! - turnBytesBefore[from]!;
+  const turnReplies = (turn: ReplayTurn) =>
+    turn.recorded?.replies.map((index) => recorded[index]!) ?? messages.slice(turn.start, turn.end);
+  // A turn served an idle view begins a run of its route, as a switch would.
+  const opensIdleRun = (turn: ReplayTurn) =>
+    turnReplies(turn).some(
+      (message) => messageRoute(message) === turn.route && recordsIdleHandoff(message),
+    );
   const runs: { start: number; end: number; route?: string }[] = [];
   turns.forEach((turn, index) => {
     const run = runs.at(-1);
-    if (run && run.route === turn.route && !turn.mixed) {
+    if (run && run.route === turn.route && !turn.mixed && !opensIdleRun(turn)) {
       run.end = index + 1;
     } else {
       runs.push({ start: index, end: index + 1, route: turn.route });
@@ -685,29 +791,6 @@ export function selectSwitchView(params: {
     const value = Reflect.get(source[index]!, "timestamp");
     return typeof value === "number" ? value : undefined;
   };
-  // The history a cache lifetime is read from, back from a reply: the answers since the last
-  // other route's answer or summary, which ends that read.
-  const lifetimeHistory = ({
-    source,
-    answers,
-    last,
-  }: NonNullable<ReturnType<typeof routeReplies>>) => {
-    const rows: AgentMessage[] = [];
-    for (let index = last; index >= 0; index--) {
-      const message = source[index]!;
-      if (message.role === "assistant" && !answers(message)) {
-        continue;
-      }
-      rows.push(message);
-      if (
-        message.role === "compactionSummary" ||
-        (message.role === "assistant" && `${message.provider}/${message.model}` !== route)
-      ) {
-        break;
-      }
-    }
-    return rows.toReversed();
-  };
   // The last reply's cache writes, read through the history up to it, set the lifetime.
   const cacheAliveAt = (run: { start: number; end: number }, startedAt: number | undefined) => {
     let replies: ReturnType<typeof routeReplies>;
@@ -736,19 +819,22 @@ export function selectSwitchView(params: {
   };
   // Whether this route's replies in a run's first turn record a view. A run without one was
   // served the whole history, or began before views were recorded, and read it from the start.
-  const servedView = (runIndex: number) => {
-    const opening = turns[runs[runIndex]!.start]!;
-    const replies =
-      opening.recorded?.replies.map((index) => recorded[index]!) ??
-      messages.slice(opening.start, opening.end);
-    return replies.some(
+  const servedView = (runIndex: number) =>
+    turnReplies(turns[runs[runIndex]!.start]!).some(
       (message) => messageRoute(message) === route && recordsContextHandoff(message),
     );
+  const servedIdleView = (runIndex: number) => {
+    const run = runs[runIndex];
+    return run !== undefined && run.route === route && opensIdleRun(turns[run.start]!);
   };
   // Each earlier run of this route still warm when the next one began, with little missed in
-  // between, extends the history this route has read.
+  // between, extends the history this route has read. An idle view began on a cold cache, so
+  // nothing before it is extended into.
   const anchorOf = (runIndex: number, start: number): number => {
     let anchor = start;
+    if (servedIdleView(runIndex)) {
+      return anchor;
+    }
     for (let index = runIndex - 1; index >= 0; index--) {
       const run = runs[index]!;
       if (run.route !== route) {
@@ -761,19 +847,26 @@ export function selectSwitchView(params: {
         return 0;
       }
       anchor = run.start;
+      if (servedIdleView(index)) {
+        break;
+      }
     }
     return anchor;
   };
   // Another route's work in the admitted turn (a fallback back to this route) ends this route's
   // run, as a mixed turn does on later requests.
   const pendingForeign = hasOtherRouteAnswer(messages, route, replayedAnswers, pendingStart);
-  const current = !pendingForeign && runs.at(-1)?.route === route ? runs.length - 1 : runs.length;
-  const switched = current === runs.length;
+  const continuing = !pendingForeign && runs.at(-1)?.route === route;
+  // A cold return opens a run of the same route, a switch one of another.
+  const idle = continuing && pendingOpensIdle;
+  const current = continuing && !idle ? runs.length - 1 : runs.length;
+  const opened = current === runs.length;
+  const switched = opened && !idle;
   // A later turn keeps a view only when its run's first turn recorded one.
-  if (!switched && !servedView(current)) {
+  if (!opened && !servedView(current)) {
     return undefined;
   }
-  const anchor = anchorOf(current, runs[current]?.start ?? turns.length);
+  const anchor = idle ? turns.length : anchorOf(current, runs[current]?.start ?? turns.length);
   const historyEnd = turns[anchor]?.start ?? pendingStart;
   // A route that has read this context from its start, or a small history, replays it whole.
   if (
@@ -784,7 +877,8 @@ export function selectSwitchView(params: {
   }
   // A ready idle summary is newer than any compaction summary at the start of the history.
   const { historyTool, ...pointerFacts } = params.pointer();
-  const previousModel = previousHandoffModel(messages.slice(first, historyEnd), replayedAnswers);
+  const lastModel = previousHandoffModel(messages.slice(first, historyEnd), replayedAnswers);
+  const previousModel = lastModel === route ? undefined : lastModel;
   const timestamp = Reflect.get(messages[first] ?? {}, "timestamp");
   const pointerMessage = (text: string): AgentMessage => ({
     role: "user",
@@ -876,8 +970,15 @@ export function selectSwitchView(params: {
     ],
     omitted: selection.omitted,
     switched,
-    ...(switched
-      ? { record: { ...(previousModel ? { previousModel } : {}), omitted: selection.omitted } }
+    ...(idle ? { idle: true as const } : {}),
+    ...(opened
+      ? {
+          record: {
+            ...(previousModel ? { previousModel } : {}),
+            omitted: selection.omitted,
+            ...(idle ? { idle: true as const } : {}),
+          },
+        }
       : {}),
   };
 }

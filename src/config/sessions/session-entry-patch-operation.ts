@@ -136,6 +136,12 @@ type SessionEntryPatchStep = (
       kind: "compaction-accounting";
       accounting: Parameters<typeof projectCompactionAccountingPatch>[1];
     }
+  | {
+      /** Clears the stored idle summary made after this reply, leaving any other in place. */
+      kind: "idle-summary-clear";
+      sessionId: string;
+      entryId: string;
+    }
 ) & { expected?: ExpectedSession | null };
 
 export type SessionEntryPatchOperation =
@@ -437,6 +443,11 @@ export function reduceSessionEntryPatch(
       return projectAmbientTranscriptWatermark(entry, operation.watermark);
     case "compaction-accounting":
       return projectCompactionAccountingPatch(entry, operation.accounting);
+    case "idle-summary-clear":
+      return entry.idleSummary?.source.sessionId === operation.sessionId &&
+        entry.idleSummary.source.entryId === operation.entryId
+        ? { idleSummary: undefined }
+        : null;
     case "pending-final-clear": {
       const deliveries = entry.pendingFinalDelivery?.deliveries;
       return entry.sessionId === operation.sessionId &&

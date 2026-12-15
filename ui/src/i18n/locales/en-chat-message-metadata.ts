@@ -94,6 +94,7 @@ const enChatMessageMetadata = {
       contextHandoff: "Context handoff {from} → {to}",
       contextHandoffDetail: "Earlier messages omitted: {omitted} · Full history still saved",
       contextHandoffRestored: "Returned to selected model",
+      idleHandoff: "Context handoff after idle",
       movedToProject: "Moved to the {project} project",
       event: "{count} system event",
       events: "{count} system events",

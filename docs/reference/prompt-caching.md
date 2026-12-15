@@ -486,8 +486,10 @@ Right after the summary, while the cache is still warm, the session runs its
 the same cached prefix, so durable notes are saved before history is
 compacted. A message that arrives meanwhile takes priority over the flush.
 
-The Gateway keeps the summary in memory and sends no more prewarms. When the
-session's next request starts:
+The Gateway holds the summary and sends no more prewarms. It also stores the
+summary on the session row, so a Gateway restart or update keeps it; the stored
+copy is cleared when the summary is applied or discarded. When the session's
+next request starts:
 
 - **The cache has expired** (after the last confirmed cache touch plus its lifetime): OpenClaw commits the summary as an automatic compaction, then sends
   the request on the compacted history. The returning message and anything
@@ -507,9 +509,24 @@ model that took over the conversation reads it, read-only, as the prefix of its
 [switch view](/concepts/model-failover#history-after-a-switch), even after its
 own replies. Only the model that the summary was written for can commit it,
 under the checks above, so a reply or model change after the summary still
-means it is never committed. A Gateway restart loses it as usual, and
-turning off `compaction.idle`, `compaction.enabled` or `promptCacheKeepWarm`
+means it is never committed. Turning off `compaction.idle`, `compaction.enabled` or `promptCacheKeepWarm`
 discards it for every model.
+
+When no summary can be applied (for example, the session went idle before
+keep-warm could write one, or keep-warm is off), a cold return of a large
+session still does not resend its whole history. If the model that answered
+last finished its turn with a prompt of at least 150,000 tokens, and its cache
+expired (after the later of the session's recorded cache expiry and its last
+reply plus the cache lifetime), the request gets the same bounded
+[context handoff view](/concepts/model-failover#history-after-a-switch) a cold
+model switch gets: no model call, and nothing is compacted or rewritten. The
+Gateway logs `idle return view for`. The request's replies record the view as
+an idle handoff, and the session's later turns rebuild the same prefix from
+that record, so they read the cache again. The Control UI marks that turn
+**Context handoff after idle**. A warm return, a smaller prompt, a turn that
+ended waiting on tools or subagents, an operator fork, and sessions keep-warm
+never pings (such as cron runs) keep the full history. `compaction.idle: false`
+or `compaction.enabled: false` turn this off too.
 
 A session whose next request on its current model carries a bounded switch view
 (after a switch or a fallback) gets keep-warm pings but no idle summary: the

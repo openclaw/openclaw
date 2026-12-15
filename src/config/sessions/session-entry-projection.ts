@@ -88,6 +88,8 @@ function stripPrivateSessionEntryFields(
   }
   if (identity === "public") {
     delete projected.delegatedOperatorSource;
+    // Conversation content for the next request, not session metadata.
+    delete projected.idleSummary;
     delete projected.inheritedTelegramPostingRestrictions;
     if (projected.createdActor) {
       projected.createdActor = resolveSessionCreatorActor(projected.createdActor);
