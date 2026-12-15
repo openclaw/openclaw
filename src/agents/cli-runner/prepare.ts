@@ -106,6 +106,7 @@ import { resolveStableCliSkillAuthoring } from "../stable-skill-authoring.js";
 import { withSubagentStandingInstructions } from "../subagents/spawn/subagent-session-instructions.js";
 import { buildSystemPromptReport } from "../system-prompt-report.js";
 import { boundToolOperations, toolPolicyNames } from "../tool-operation-identity.js";
+import { isSessionEventSteerEligible } from "../tool-policy-scope.js";
 import { normalizeToolPolicyName } from "../tool-policy.js";
 import { assertNativeCronCreatorCapabilities } from "../tools/cron-tool-creator-cap.js";
 import {
@@ -962,12 +963,22 @@ async function prepareCliRunContextWithinReadFence(
     runtime: NonNullable<typeof mcpLoopbackRuntime>,
     projection: NonNullable<typeof mcpGrant>,
   ) => {
+    const sessionEventSteerEligible =
+      !promptBuildRestrictsTools &&
+      isSessionEventSteerEligible({
+        disableTools: params.disableTools,
+        toolsAllow: runtimeToolsAllowPolicy,
+        scheduled: params.scheduledToolPolicy !== undefined,
+        policy: (await resolveNativeMcpCapabilityProfile()).policy,
+      });
     const mcpClient = await mintCliMcpClientGrant(
       { ...params, config: runConfig },
       sessionAgentId,
       {
         ...projection,
         sessionEventSourcePolicy,
+        ...(sessionEventSteerEligible ? { sessionEventSteerEligible: true as const } : {}),
+        ...(promptBuildRestrictsTools ? { sessionEventSteerNarrowed: true as const } : {}),
         preparedSandbox: mcpProjection.preparedSandbox,
         runtimeOwnerToken: runtime.ownerToken,
         bindQuestionAnswerAuthority: (assertActive) =>
