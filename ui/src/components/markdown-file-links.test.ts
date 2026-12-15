@@ -213,7 +213,6 @@ it("scopes authored relative file links to document readers without changing mes
     "/chat/main/notes/readme.md",
   ]);
   expect(fileLinks(document).at(-1)?.dataset.fileDocumentRelative).toBeUndefined();
-  // The render cache must not let either context lend its link behavior to the other.
   expect(render(source, options).innerHTML).toBe(message.innerHTML);
   expect(message.querySelector("[data-file-document-relative]")).toBeNull();
   expect(message.querySelector('a[href="evidence/log.md#details"]')).not.toBeNull();
@@ -256,8 +255,20 @@ it.each<[string, ...Partial<ReturnType<typeof linkInfo>[number]>[]]>([
   expect(linkInfo(input)).toMatchObject(expected);
 });
 
+it("keeps empty file segments and renders even ambiguous full paths with their separator", () => {
+  const expected = new Map([
+    ["src/a.ts", "src/a.ts"],
+    ["/src/a.ts", "/src/a.ts"],
+    ["src//a.ts", "/a.ts"],
+    ["C:\\lib/b.ts", "C:\\lib\\b.ts"],
+    ["C:/lib/b.ts", "C:/lib/b.ts"],
+    ["\\\\server\\share\\c.ts", "share\\c.ts"],
+    ["other/c.ts", "other/c.ts"],
+  ]);
+  expect(shortestFileLabels([...expected.keys(), "other/c.ts"])).toEqual(expected);
+});
+
 it("keeps per-path lookup cost linear as path count grows (performance contract)", () => {
-  // Detect the former O(n²) rescan without wall-clock timing.
   const countMapLookups = (pathCount: number): number => {
     const paths = Array.from({ length: pathCount }, (_, i) => `s/p${i % 50}/m${i}/f${i}.ts`);
     const getSpy = vi.spyOn(Map.prototype, "get");
@@ -270,7 +281,7 @@ it("keeps per-path lookup cost linear as path count grows (performance contract)
   };
 
   const small = countMapLookups(500);
-  const large = countMapLookups(4000); // 8x the paths
+  const large = countMapLookups(4000);
 
   expect(large).toBeGreaterThan(small * 4);
   expect(large).toBeLessThan(small * 16);

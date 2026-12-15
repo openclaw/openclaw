@@ -8,12 +8,12 @@ import { projectConfigOntoRuntimeSourceSnapshot } from "../config/io.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { PluginMetadataSnapshot } from "../plugins/plugin-metadata-snapshot.types.js";
 import { normalizeAgentId } from "../routing/session-key.js";
-import { diffConfigPaths } from "./config-diff.js";
 import type { GatewayReloadPlan } from "./config-reload-plan.js";
 import {
   doesReloadAffectPluginCapabilities,
   doesReloadAffectProviderAuth,
   isProviderAuthRelevantReloadPath,
+  resolveModelRuntimeReloadPaths,
   shouldRefreshContextWindowCache,
 } from "./config-reload-recovery.js";
 
@@ -77,7 +77,7 @@ export function createGatewayModelRuntimeReload() {
         baseline.config,
         nextConfig,
       );
-      const changedPaths = [...plan.changedPaths, ...diffConfigPaths(baseline.config, nextConfig)];
+      const changedPaths = resolveModelRuntimeReloadPaths(plan, baseline.config, nextConfig);
       const retainNativeInventory =
         !pluginCapabilitiesChanged &&
         isModelAliasOnlyReload(changedPaths, baseline.config, nextConfig);

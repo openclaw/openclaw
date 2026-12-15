@@ -96,6 +96,8 @@ export function resolveFollowupReplyDeliveryKey(run: InternalFollowupRun): strin
     run.originatingDeliveryTo ?? "",
     resolveFollowupReplyAnchor(run) ?? "",
     run.originatingReplyToMode ?? "",
+    run.originatingReplyThreading?.implicitCurrentMessage ?? "default",
+    normalizeMessageChannel(run.messageIdChannel ?? undefined) ?? "",
     normalizeChatType(run.originatingChatType) ?? "",
   ]);
 }
@@ -141,6 +143,7 @@ export function resolveFollowupDeliveryStorageKey(run: FollowupRun): string {
     provenance?.sourceSessionKey ?? "",
     provenance?.sourceChannel ?? "",
     provenance?.sourceTool ?? "",
+    provenance?.internalPluginId ?? "",
     stableStringify(execution.trustedInternalHandoff ?? null),
     stableStringify(execution.scheduledToolPolicy ?? null),
     stableStringify(execution.runtimePluginToolGrant ?? null),

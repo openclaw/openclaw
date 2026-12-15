@@ -40,7 +40,6 @@ export function chatSubmitKey(
   ]);
 }
 
-/** Plugin references stay until a send carries them; annotations stay for run commands. */
 export type ChatComposerRetention = "none" | "references" | "annotations" | "all";
 
 function retainsAttachment(retention: ChatComposerRetention, attachment: ChatAttachment) {
@@ -82,8 +81,6 @@ export function clearSubmittedComposerState(
   host.chatMessage = "";
   host.chatMentions = [];
   host.chatReplyTarget = null;
-  // Submission always consumes pasted-text cards: their text is already in the message and
-  // no queued row owns their payload. Recovery snapshots carry their own data URLs.
   const consumed = host.chatAttachments.filter(isPastedTextAttachment);
   host.chatAttachments = host.chatAttachments.filter((attachment) =>
     retainsAttachment(retainAttachments, attachment),
@@ -329,8 +326,6 @@ export type PendingComposerSnapshot = {
 };
 
 function strictComposerRestore(host: ChatHost, snapshot: PendingComposerSnapshot) {
-  // Empty Goal mode is newer intent unless this same pending Goal owns the restore.
-  // Submitted annotations can remain in the otherwise empty composer.
   const composerBlank =
     !host.chatMessage.trim() &&
     !host.chatReplyTarget &&
@@ -387,8 +382,6 @@ export function restoreRejectedChatDelivery(
   snapshot: PendingComposerSnapshot = {},
 ): boolean {
   const plan = strictComposerRestore(host, snapshot);
-  // A detached or relinquished pane can finish delivery, but no longer owns its
-  // composer. Keep the outbox row until that owner can accept the whole draft.
   return (
     host.canRestoreComposer?.() === true &&
     visibleSessionMatches(host, item.sessionKey ?? host.sessionKey, item.agentId) &&

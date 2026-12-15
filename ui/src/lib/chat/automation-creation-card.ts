@@ -6,7 +6,6 @@ export type AutomationCreationCardPlan = {
   rows: readonly AutomationCreationRow[];
 };
 
-/** Only the local transcript projector can construct this display block. */
 export class AutomationCreationCardBlock {
   readonly type = "automation_creation_card";
   constructor(readonly plan: AutomationCreationCardPlan) {}

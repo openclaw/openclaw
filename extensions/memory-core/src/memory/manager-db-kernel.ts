@@ -35,14 +35,9 @@ export class MemoryIndexRevisionConflictError extends Error {
 function replaceMemoryVectorTable(db: DatabaseSync, createSql: string | null): void {
   const tableName = "memory_index_chunks_vec";
   if (!createSql) {
-    // A vector-disabled connection may not have sqlite-vec loaded and cannot
-    // drop an old virtual table. Missing vector metadata forces a strict
-    // rebuild before that table can be queried again.
     try {
       db.exec(`DROP TABLE IF EXISTS main.${tableName}`);
-    } catch {
-      // Without sqlite-vec, retaining the unused virtual table is intentional.
-    }
+    } catch {}
     return;
   }
   db.exec(`DROP TABLE IF EXISTS main.${tableName}`);
@@ -53,7 +48,6 @@ function replaceMemoryVectorTable(db: DatabaseSync, createSql: string | null): v
   );
 }
 
-/** The native publication owner receives prepared connection and source facts. */
 type MemoryDatabasePublication = {
   targetDb: DatabaseSync;
   sourcePath: string;
@@ -65,9 +59,7 @@ type MemoryDatabasePublication = {
   vectorIndexComplete?: boolean;
 };
 
-/** The admitted connection owns ATTACH, atomic replacement, COMMIT and DETACH. */
 export function publishMemoryDatabaseTables(params: MemoryDatabasePublication): void {
-  // Admission precedes ATTACH; no shadow attachment or transaction crosses an await.
   params.targetDb.prepare(`ATTACH DATABASE ? AS ${MEMORY_REINDEX_SCHEMA}`).run(params.sourcePath);
   try {
     runSqliteImmediateTransactionSync(
@@ -88,8 +80,6 @@ export function publishMemoryDatabaseTables(params: MemoryDatabasePublication): 
         stageMemoryIndexSchemaExtension(params.targetDb, {
           ftsAvailable: Boolean(params.sourceSchema.fts && params.sourceSchema.paths),
         });
-        // Bulk source replacement must not fire one FTS5 scan per old row.
-        // Restore the schema-owned triggers only after the derived table is replaced.
         dropMemoryPathFtsTriggers(params.targetDb);
         dropMemoryChunkFtsTriggers(params.targetDb);
         params.targetDb
@@ -131,7 +121,6 @@ export function publishMemoryDatabaseTables(params: MemoryDatabasePublication): 
             rebuildMemoryChunkFts(params.targetDb, table, { fresh: true });
             ensureMemoryChunkFtsTriggers(params.targetDb);
           } else {
-            // Rebuild from the copied stable source ids while row triggers are suspended.
             params.targetDb.exec(
               `INSERT INTO main.${MEMORY_INDEX_PATHS_FTS_TABLE} (rowid, path, source) ` +
                 `SELECT id, path, source FROM main.memory_index_sources`,

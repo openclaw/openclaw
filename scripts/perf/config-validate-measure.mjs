@@ -1,12 +1,3 @@
-// Synthetic CLI/config-read benchmark; never point --state-dir at operator state.
-// Prepare once (new directory only):
-//   node --import ./scripts/tsx.mjs scripts/perf/config-validate-measure.mjs --state-dir .local/config-bench --setup --payload-mib 1024
-// Then, from each built checkout, alternate fresh CLI runs against the same fixture:
-//   node --import ./scripts/tsx.mjs scripts/perf/config-validate-measure.mjs --state-dir .local/config-bench --samples 5
-// --profile adds separate Node CPU profiles; use unprofiled runs for timing decisions.
-// The temporary Gateway uses a separate config, disables channels/plugins, and owns port 41810.
-// Acceptance: identical valid results, fewer copied bytes, lower paired elapsed/CPU cost;
-// GC and event-loop tails include sample counts and are interpreted using campaign controls.
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { mkdir, readFile, readdir, writeFile } from "node:fs/promises";
@@ -18,7 +9,6 @@ import { parseArgs } from "node:util";
 
 const metricsDirectory = process.env.OPENCLAW_CONFIG_BENCH_METRICS;
 if (metricsDirectory) {
-  // V8 metrics cover processes inheriting this preload; time(1) measures aggregate CPU.
   const { writeFileSync } = await import("node:fs");
   const pauses = [];
   const observer = new PerformanceObserver((list) => pauses.push(...list.getEntries()));

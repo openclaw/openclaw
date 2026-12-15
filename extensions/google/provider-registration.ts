@@ -91,7 +91,6 @@ export function buildGoogleProvider(): ProviderPlugin {
         if (!auth.apiKey) {
           return null;
         }
-        // Plan tokens cannot call models.list; Google publishes the plan's fixed model list.
         if (auth.mode === "oauth") {
           const catalog = buildGoogleStaticCatalogProvider();
           return {
@@ -148,8 +147,6 @@ export function buildGoogleProvider(): ProviderPlugin {
         baseUrl: ctx.model.baseUrl,
         providerConfig: resolveMergedModelProviderConfig(ctx.config, ctx.provider),
       });
-      // Cold auth-route materialization can precede normalized catalog publication.
-      // Code Mode is a model preference, not transport compat to copy between APIs.
       const codeMode =
         ctx.model.compat?.codeMode === undefined &&
         ctx.provider === "google" &&
@@ -199,7 +196,6 @@ export function buildGoogleProvider(): ProviderPlugin {
       return undefined;
     },
     ...GOOGLE_GEMINI_PROVIDER_HOOKS,
-    // Google AI Ultra plan sign-in: an OAuth credential always runs on the plan route.
     formatApiKey: formatGoogleOauthApiKey,
     refreshOAuth: refreshGooglePlanCredential,
     resolveUsageAuth: async (ctx) => {
@@ -215,10 +211,6 @@ export function buildGoogleProvider(): ProviderPlugin {
       classifyGooglePlanError(ctx) ?? GOOGLE_GEMINI_PROVIDER_HOOKS.classifyFailoverReason(ctx),
     formatUserFacingError: formatGooglePlanError,
     resolveFastModeSupport: resolveGoogleFastModeSupport,
-    // Gemini 2.5+ delivers reasoning via native thinkingParts (thinkingConfig.includeThoughts).
-    // Tagged mode simultaneously injects <think>/<final> which the model opens before a tool
-    // call, never closes, leaving the post-tool turn empty (payloads=0). The CLI backend keeps
-    // tagged mode because it emits JSON text, not native thought parts.
     resolveReasoningOutputMode: (ctx): "native" | "tagged" => {
       if (
         ctx.provider === "google" ||

@@ -138,7 +138,6 @@ async function reclaimSessionPlacement(
   client: Pick<GatewayBrowserClient, "request">,
   params: { key: string; agentId: string },
 ): Promise<string | undefined> {
-  // Reclaim owns cancellation, terminal persistence, and draining before workspace teardown.
   try {
     await client.request("sessions.reclaim", { key: params.key, agentId: params.agentId });
     return undefined;
@@ -283,8 +282,6 @@ export async function startSessionPlacementInitialTurn(
         PENDING_PLACEMENT_STATES.has(result.placement.state);
       next = undefined;
       if (result.status === "missing") {
-        // A concurrent read can precede dispatch's session publication.
-        // Settle that write before treating its target as missing.
         if (dispatchCompletion) {
           await dispatchCompletion;
           dispatchCompletion = undefined;
@@ -297,7 +294,6 @@ export async function startSessionPlacementInitialTurn(
         return { status: "cleanup-rejected", error: result.error };
       }
       if (result.status === "unavailable" || result.status === "awaiting-gateway") {
-        // A planned Gateway interruption says nothing about the worker's health.
         lookupFailures = result.status === "awaiting-gateway" ? 0 : lookupFailures + 1;
         const submissionCancelled = !isCurrent();
         if (submissionCancelled) {
@@ -344,7 +340,6 @@ export async function startSessionPlacementInitialTurn(
           placement &&
           ["requested", "provisioning", "syncing", "starting"].includes(placement.state)
         ) {
-          // The Gateway stages chat.send durably and waits on this dispatch owner.
           return { status: "queued", placement, sessionId: result.sessionId };
         } else if (
           mode === "retry" &&
@@ -353,7 +348,6 @@ export async function startSessionPlacementInitialTurn(
             placement.state === "reclaimed" ||
             placement.state === "failed")
         ) {
-          // Explicit Retry may allocate again; the Gateway still owns failed-worker cleanup gates.
           return { status: "dispatch", sessionId: result.sessionId };
         } else if (placement && !PENDING_PLACEMENT_STATES.has(placement.state)) {
           if (placement.state === "failed") {
@@ -383,9 +377,7 @@ export async function startSessionPlacementInitialTurn(
   let initialPlacement: Promise<PlacementReadResult> | undefined;
   const requiredTarget =
     params.target.kind === "profile" && params.target.required ? params.target : undefined;
-  // An attempted send must reach duplicate admission even after its worker has settled.
   if (params.mode !== "resend" && requiredTarget) {
-    // A recovered draft carries intent, not authority. Policy still gates turn admission.
     try {
       const policyRequest = readSessionPlacementPolicy(client);
       initialPlacement = readPlacement(requests, params.key);
@@ -412,11 +404,7 @@ export async function startSessionPlacementInitialTurn(
       return cancelSessionPlacement(client, params, cleanupOnCancellation);
     }
   }
-  // Creation already starts mandatory placement. Explicit Retry of a stopped/failed
-  // required worker is admitted by chat.send, never by the admin dispatch API.
   if (params.mode !== "resend" && !requiredTarget && resolution.status === "dispatch") {
-    // Keep dispatch's completion contract; input custody need only wait for its
-    // recorded destination, never for the worker to become active.
     dispatchCompletion = (async () => {
       try {
         const dispatched = await client.request<SessionsDispatchResult>(
@@ -467,9 +455,6 @@ export async function startSessionPlacementInitialTurn(
       error: "Session identity is unavailable. Retry.",
     };
   }
-  // A device folder belongs to the session the Gateway created, not to a refused message.
-  // Reclaim addresses the key, so it runs only for this session confirmed without a folder;
-  // a replacement, a moved placement or an inconclusive read keeps the session.
   const keepsRefusedPlacement = async () => {
     if (params.target.kind !== "device") {
       return false;
@@ -535,14 +520,11 @@ export async function startSessionPlacementInitialTurn(
     };
   } catch (error) {
     if (isActiveLeafChangedError(error)) {
-      // A rejected physical binding cannot authorize reclaiming its replacement.
       return { status: "send-definitive-rejected", messageId, error: formatUiError(error) };
     }
     if (!isCurrent()) {
       return cancelSessionPlacement(client, params, cleanupOnCancellation, messageId);
     }
-    // protocol-client rejects this exact error before socket.send; payload
-    // limits likewise fail in the browser transport before any bytes are sent.
     if (
       error instanceof GatewayPayloadLimitError ||
       (error instanceof Error &&

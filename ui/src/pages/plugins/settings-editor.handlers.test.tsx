@@ -76,7 +76,6 @@ async function retireSettingsReadView(read: ConfigRead) {
       }}
     />
   ));
-  // Let the completed read leave Loading before retiring its rendering owner.
   await nextTask(0);
   flush();
   view.unmount();
@@ -177,7 +176,6 @@ it("shows a later write failure after a caught configuration read failure", asyn
       }}
     />
   ));
-  // Let the async read reach its error boundary before the later write completes.
   await nextTask(0);
   await waitForSolid(() => expect(container.textContent).toContain("Schema unavailable"));
   setError("Autosave failed");

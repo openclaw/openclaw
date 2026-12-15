@@ -27,7 +27,6 @@ export type PaneTestLifecycle = {
 
 const paneTestRuntimes = new WeakMap<HTMLElement, ChatPaneRuntime>();
 
-/** Keep the real owner behind legacy test access; browser DOM operations use .element. */
 export function createPaneTestHost<R extends ChatPaneRuntime>(
   tag: string,
   Runtime: PaneRuntimeConstructor<R>,
@@ -49,7 +48,6 @@ export function createPaneTestHost<R extends ChatPaneRuntime>(
           }
           this.runtime.isConnected = false;
           const runtime = this.runtime;
-          // The fixture forwards protected runtime fields; match the production bridge's context.
           const context = Reflect.get(runtime, "context") as ApplicationContext;
           this.dispose = renderSolid(
             () =>
@@ -166,7 +164,6 @@ export function getPaneTestRuntime(pane: { element: HTMLElement }): ChatPaneRunt
   return paneTestRuntimes.get(pane.element)!;
 }
 
-/** Render-cadence tests use the real view with only its base connection lifecycle. */
 export function connectPaneTestView(pane: { element: HTMLElement }) {
   const runtime = getPaneTestRuntime(pane);
   runtime.start = () => ChatPaneStateOwner.prototype.start.call(runtime);

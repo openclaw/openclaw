@@ -42,7 +42,6 @@
   outline-offset: 3px;
 }
 
-/* Box center reads high beside mostly lowercase text; sit on the text's optical center. */
 .chat-details-desktop-section__heading > svg {
   flex: none;
   width: 14px;
@@ -69,13 +68,11 @@
   font-variant-numeric: tabular-nums;
 }
 
-/* Count metadata belongs beside the title; other summaries keep their trailing slot. */
 .chat-details-desktop-section__heading:has(.chat-details-desktop-section__count)
   > .chat-details-desktop-section__metadata {
   margin-inline-start: 0;
 }
 
-/* Title and count differ in size, so they share a text baseline rather than a box center. */
 .chat-details-desktop-section__heading:has(.chat-details-desktop-section__count) {
   align-items: baseline;
   padding-block: 2px;
@@ -142,7 +139,6 @@
   padding: 0;
 }
 
-/* Composition tokens apply only under the native desktop body, never mobile leaves. */
 .chat-details
   .chat-details-desktop-body
   :is(
@@ -248,7 +244,6 @@
   gap: var(--details-row-gap);
 }
 
-/* Row content sits on the heading axis; only the hover surface reaches past it. */
 .chat-details
   .chat-details-desktop-body
   :is(.chat-details-processes__row, .chat-environment__row:has(> .chat-environment__action)) {
@@ -275,7 +270,6 @@
   padding-block: var(--details-section-padding);
 }
 
-/* The session and progress hosts can exist without rendering a section. */
 .chat-details-desktop-body__content
   > :is(
     openclaw-chat-details-session:has([data-details-group], .chat-details-processes__error),
@@ -317,7 +311,6 @@
   color: var(--muted);
 }
 
-/* Keep the checklist's native type and row height while sharing the list gap. */
 .chat-details
   .chat-details-desktop-body
   .task-progress-details--desktop
@@ -325,7 +318,6 @@
   --details-row-list-gap: inherit;
 }
 
-/* The approved task note keeps its prose rhythm; item rows use the shared 24px line. */
 .chat-details
   .chat-details-desktop-body
   .task-progress-details__plan
@@ -337,7 +329,6 @@
   letter-spacing: normal;
 }
 
-/* Rows retain their native renderers; only the desktop composition owns their metrics. */
 .chat-details .chat-details-desktop-body :is(.chat-details-people, .chat-outputs--desktop) {
   display: grid;
 }
@@ -351,7 +342,6 @@
   background: var(--surface-hover);
 }
 
-/* Row icons share the slot; stacked Subagents keep the native avatar that People matches. */
 .chat-details
   .chat-details-desktop-body
   :is(
@@ -394,7 +384,6 @@
   height: var(--details-row-icon-size);
 }
 
-/* Collapsed People matches the native Subagents avatar, not the expanded row icon. */
 .chat-details
   .chat-details-desktop-body
   :is(.chat-details-people__preview .viewer-avatar, .chat-details-people__overflow) {
@@ -426,7 +415,6 @@
   padding-inline-start: calc(var(--details-row-icon-slot) + var(--details-row-gap));
 }
 
-/* The clickable child fills its row, including the existing hover surface. */
 .chat-details .chat-details-desktop-body .chat-environment__row:has(> .chat-environment__action) {
   padding: 0;
 }
@@ -437,7 +425,6 @@
   gap: var(--details-row-gap);
 }
 
-/* File artwork supplies an inline intrinsic size; constrain it to the row slot. */
 .chat-details .chat-details-desktop-body .chat-outputs__icon > .chat-attachment-file-icon {
   max-width: var(--details-row-icon-size);
   max-height: var(--details-row-icon-size);
@@ -454,7 +441,6 @@
   border-top: 1px solid var(--details-separator);
 }
 
-/* Task progress uses the same row and type as every other list in the panel. */
 .chat-details .chat-details-desktop-body .task-progress-details__plan .session-progress-card__step {
   --details-row-height: 30px;
   min-height: var(--details-row-height);
@@ -494,7 +480,6 @@
   line-height: inherit;
 }
 
-/* Only the unboxed PR action hangs past the content edge; publication groups own their surface. */
 .chat-details .chat-details-desktop-body .chat-pr--summary .chat-pr__actions-trigger {
   margin-inline-end: -6px;
 }

@@ -31,7 +31,6 @@ const ATTRIBUTES = new Set(
 );
 const DROP_CONTENT = new Set(["script", "iframe", "object", "embed", "template", "noscript"]);
 
-/** Parse inertly: no generated markup is ever assigned to a main-origin DOM sink. */
 export function parseWidgetInputDocument(html: string): WidgetInputNode[] {
   let remainingNodes = 4096;
   const visit = (nodes: DefaultTreeAdapterMap["childNode"][], depth: number): WidgetInputNode[] => {
@@ -58,7 +57,6 @@ export function parseWidgetInputDocument(html: string): WidgetInputNode[] {
         result.push({
           tag: node.tagName,
           namespace: node.namespaceURI,
-          // No resource, navigation, event-handler, or host-capability attributes.
           attributes: node.attrs
             .filter(
               (attr) =>
@@ -75,7 +73,5 @@ export function parseWidgetInputDocument(html: string): WidgetInputNode[] {
 }
 
 export function buildWidgetInputShell(nonce: string, runtimeUrl: string): string {
-  // The external classic asset satisfies the parent page CSP inherited by srcdoc.
-  // The inner policy admits only this nonce; generated resources remain blocked.
   return `<!doctype html><html><head><meta charset="utf-8"><meta name="referrer" content="no-referrer"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'nonce-${nonce}'; style-src 'unsafe-inline'; form-action 'none'; base-uri 'none';"><style>${WIDGET_BASE_STYLES}html{overflow:hidden}body{pointer-events:none}</style></head><body><script nonce="${nonce}" src="${escapeHtml(runtimeUrl)}" data-theme-tokens="${WIDGET_THEME_TOKENS.join(" ")}"></script></body></html>`;
 }

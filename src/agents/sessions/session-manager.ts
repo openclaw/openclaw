@@ -33,6 +33,7 @@ import {
   readSqliteDatabaseScopedWriteTokenForPath as readScopedWriteToken,
   sqliteSessionIdWriteScope,
 } from "../../infra/sqlite-database-admission.js";
+import { registerTurnObject } from "../../infra/turn-object-census.js";
 import type { Message } from "../../llm/types.js";
 import type { UserTurnTranscriptAdmissionReceipt } from "../../sessions/user-turn-transcript.types.js";
 import type { BashExecutionMessage, CustomMessage } from "./messages.js";
@@ -647,9 +648,15 @@ export class SessionManager extends SessionManagerBranching {
       limits?: SessionModelContextLimits;
     } = {},
   ): Promise<SessionManager> {
-    return readSessionManagerModelContextAsync(target, options, (context) =>
-      SessionManager.fromSelectedEntries(context.events, options.cwd, context.version),
-    );
+    return readSessionManagerModelContextAsync(target, options, (context) => {
+      const manager = SessionManager.fromSelectedEntries(
+        context.events,
+        options.cwd,
+        context.version,
+      );
+      registerTurnObject("session_manager", manager);
+      return manager;
+    });
   }
 
   private static fromSelectedEntries(

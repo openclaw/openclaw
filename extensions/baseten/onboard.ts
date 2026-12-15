@@ -16,7 +16,6 @@ const { applyConfig } = createModelCatalogPresetAppliers<[ModelDefinitionConfig[
   }),
 });
 
-/** Applies Baseten's provider catalog and starter model without replacing an explicit primary. */
 export const applyBasetenConfig = (cfg: OpenClawConfig) =>
   applyConfig(cfg, buildStaticBasetenModels());
 

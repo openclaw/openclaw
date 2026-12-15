@@ -1,4 +1,3 @@
-// Real HTTP/SSRF/NDJSON coverage for streamed plain-text tool calls and the delta shape used by tool-call-repair.
 import { createServer, type Server } from "node:http";
 import type { Tool } from "openclaw/plugin-sdk/llm";
 import { afterEach, describe, expect, it } from "vitest";
@@ -8,7 +7,6 @@ import { createOllamaStreamFn } from "./stream-api.js";
 
 const FENCE = "```";
 
-// Split at each opening bracket to exercise protected-range resolution mid-token.
 function buildBracketDenseChunks(sections: number) {
   const chunks: string[] = ["Here is the configuration you asked for.\n\n", `${FENCE}toml\n`];
   for (let index = 0; index < sections; index += 1) {
@@ -126,7 +124,6 @@ describe("plain-text tool-call compat wrapper over the real Ollama NDJSON transp
     const fencedPortion = payload.text.slice(0, payload.text.indexOf(payload.trailingCall));
     expect(run.doneText.startsWith(fencedPortion)).toBe(true);
     expect(run.doneText).toContain(payload.fencedBody);
-    // Outside the fence the same call must be normalized (scrubbed or promoted).
     expect(run.doneText).not.toContain('"path":"real.txt"');
     expect(run.deltaText).toBe(run.doneText);
   });
@@ -171,7 +168,6 @@ const freeFormExecTool = {
   parameters: { type: "object", additionalProperties: true },
 };
 
-// Tool Search uses TypeBox's Type.Record(), which emits patternProperties for args.
 const toolCallDispatcherTool = {
   name: "dispatch_action",
   description: "Call an exact Tool Search result id or name through OpenClaw.",

@@ -20,6 +20,7 @@ import {
   rotateAgentRunRegistryLifecycleGeneration,
 } from "../../infra/agent-run-registry.js";
 import { sha256HexPrefixCore } from "../../infra/crypto-digest.js";
+import { enableTurnObjectCensus, readTurnObjectCensus } from "../../infra/turn-object-census.js";
 import { createOpenClawCodingTools } from "../../plugin-sdk/agent-harness.js";
 import { createPluginRecord } from "../../plugins/loader-records.js";
 import { getActivePluginRegistry } from "../../plugins/runtime.js";
@@ -725,6 +726,45 @@ describe("runAgentHarnessAttempt", () => {
       }
     },
   );
+
+  it("attributes a native ACP attempt using its registered owner", async () => {
+    registerAgentHarness(
+      {
+        id: "acp-opencode",
+        label: "Native ACP fixture",
+        supports: () => ({ supported: true, priority: 100 }),
+        runAttempt: async () => createAttemptResult("acp-opencode"),
+      },
+      { ownerPluginId: "acpx" },
+    );
+    enableTurnObjectCensus();
+    const registered = getRegisteredAgentHarness("acp-opencode");
+    if (!registered) {
+      throw new Error("Expected the registered ACP harness");
+    }
+    const attempts = () =>
+      readTurnObjectCensus()
+        .filter(
+          (row) => row.kind === "attempt_context" && row.harness === "acp" && row.outcome === "ok",
+        )
+        .reduce((count, row) => count + row.created, 0);
+    const before = attempts();
+    const result = await runAgentHarnessAttempt(createAttemptParams(), {
+      auth: "native",
+      harness: registered.harness,
+      assertCurrent: async () => {},
+    });
+    expect(result.terminal.kind).toBe("ok");
+    expect(result.agentHarnessId).toBe("acp-opencode");
+    expect(readTurnObjectCensus()).toContainEqual(
+      expect.objectContaining({
+        kind: "attempt_context",
+        harness: "acp",
+        outcome: "ok",
+        created: before + 1,
+      }),
+    );
+  });
 
   it("uses registry ownership rather than declared harness metadata for approvals", async () => {
     let observedApprovalOwner: string | undefined;

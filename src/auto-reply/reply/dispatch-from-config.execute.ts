@@ -194,6 +194,7 @@ export async function executeDispatch(state: PrepareDispatchExecutionReadyState)
               sessionPromptSourceReplyDeliveryMode: state.sessionStableSourceReplyDeliveryMode,
               ...state.sourceReplyDeliveryRuntimeOptions,
               mediaNormalizationOwner: state.isInternalWebchatTurn ? "gateway" : undefined,
+              providerNoticeDeliveryChannel: state.deliveryChannel,
               onPendingContinuation: (settlement) => {
                 pendingContinuation = true;
                 pendingContinuationSettlement ??= settlement;
@@ -570,19 +571,20 @@ export async function executeDispatch(state: PrepareDispatchExecutionReadyState)
     const finalDispatchAcquisition = resolvedCommandReply
       ? ({ status: "ready" } as const)
       : await state.ensureDispatchReplyOperation("dispatch");
-    if (finalDispatchAcquisition.status === "aborted") {
-      return { status: "complete" as const, result: state.finishReplyOperationAbortedDispatch() };
-    }
-    if (finalDispatchAcquisition.status === "busy") {
-      return {
-        status: "complete" as const,
-        result: state.finishReplyOperationBusyDispatch({
-          recordAgentDispatchCompleted: true,
-          ...(state.routeState.sessionMetadataChangesForResult
-            ? { sessionMetadataChanges: state.routeState.sessionMetadataChangesForResult }
-            : {}),
-        }),
-      };
+    if (finalDispatchAcquisition.status !== "ready") {
+      const result =
+        finalDispatchAcquisition.status === "aborted"
+          ? state.finishReplyOperationAbortedDispatch()
+          : state.finishReplyOperationBusyDispatch({
+              recordAgentDispatchCompleted: true,
+              ...(state.routeState.sessionMetadataChangesForResult
+                ? { sessionMetadataChanges: state.routeState.sessionMetadataChangesForResult }
+                : {}),
+            });
+      if (params.replyOptions?.internalEventExecution) {
+        result.sessionEventFinalDispatchRefusal = finalDispatchAcquisition.status;
+      }
+      return { status: "complete" as const, result };
     }
 
     if (state.ctx.AcpDispatchTailAfterReset === true) {

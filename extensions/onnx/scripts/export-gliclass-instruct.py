@@ -78,10 +78,8 @@ def parse_args():
 
 
 def publish(staged, output):
-    # POSIX directory rename can replace another writer's empty directory.
     output.mkdir(exist_ok=False)
     files = sorted(path for path in staged.iterdir() if path.name != "model.json")
-    # Manifest-last publication leaves failed exports visibly incomplete; choose a new output path.
     for source in [*files, staged / "model.json"]:
         os.link(source, output / source.name)
 
@@ -127,8 +125,6 @@ def export(args):
             separator = (input_ids == self.core.config.text_token_index).long().argmax(
                 dim=-1, keepdim=True
             )
-            # Upstream .item() indexing freezes the separator during tracing.
-            # Without example sections, segment 1 begins at the first separator.
             segments = (positions >= separator).long()
             embedded = self.core.encoder_model.get_input_embeddings()(input_ids)
             embedded = embedded + self.core.segment_embeddings(segments)

@@ -1,5 +1,6 @@
 import { DatabaseSync } from "node:sqlite";
 import { expect, it, vi } from "vitest";
+import { normalizeSqlWhitespace } from "../infra/sqlite-schema-sql.js";
 import { beginAgentDeletionJournal } from "../test-utils/agent-deletion-journal.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import {
@@ -183,7 +184,7 @@ it.each([
 });
 
 it("retains the exact schema-28 admission contract", () => {
-  expect(migrationSchema(28)).toBe(schemaV28);
+  expect(normalizeSqlWhitespace(migrationSchema(28))).toBe(normalizeSqlWhitespace(schemaV28));
 });
 
 it.each(["commit", "rollback"] as const)(

@@ -1,4 +1,3 @@
-// These consumers need the host-owned SQLite broker, which runs in forked processes.
 export const databaseWorkerCoreTestFiles = [
   "src/agents/embedded-agent-runner/run/request-boundary-compaction.test.ts",
   "src/agents/tools/agents-wait-tool.results.test.ts",
@@ -41,14 +40,11 @@ export const databaseWorkerCoreTestFiles = [
   "src/secrets/runtime-web-provider.postgres.test.ts",
   "src/agents/agent-bundle-mcp-webchat-requester.test.ts",
   "src/gateway/server-methods.workshop-contract.test.ts",
-  // A real channel plugin install acquires the host-owned lifecycle lease.
   "src/cli/channels-add-install.test.ts",
   "src/cli/skills-cli.workshop-contract.test.ts",
   "src/auto-reply/reply/commands.workshop-contract.test.ts",
-  // Real fork recap delivery uses the host-owned SQLite broker.
   "src/auto-reply/reply/commands-fork.test.ts",
   "src/auto-reply/reply/commands-fork.authorization.test.ts",
-  // Direct-message link codes write the canonical channel identity link.
   "src/auto-reply/reply/channel-link-code.test.ts",
   "src/agents/openclaw-tools.workshop-contract.test.ts",
   "src/agents/harness/context-media-runtime.test.ts",
@@ -106,6 +102,7 @@ export const databaseWorkerCoreTestFiles = [
   "src/agents/embedded-agent-runner.memory-flush-prefix.test.ts",
   "src/agents/embedded-agent-runner.responses-cold-prefix.test.ts",
   "src/agents/embedded-agent-runner.settled-recovery-prefix.test.ts",
+  "src/agents/embedded-agent-runner.superseded-preparation.test.ts",
   "src/agents/embedded-agent-subscribe.tool-lifecycle.committed.test.ts",
   "src/agents/workspace-sandbox.test.ts",
   "src/agents/workspace-sandbox.restore.test.ts",
@@ -121,7 +118,6 @@ export const databaseWorkerCoreTestFiles = [
   "src/agents/tools/message-tool.hosted-transport.test.ts",
   "src/agents/tools/sessions-tool.self-archive.test.ts",
   "src/agents/tools/terminal-tool.incognito.test.ts",
-  // Physical admission and descriptor custody belong to the application host, not an unhosted test Worker.
   "src/gateway/agent-list.test.ts",
   "src/infra/database-engine/cold-restoration.conformance.test.ts",
   "src/infra/database-engine/pending-input-source.conformance.test.ts",
@@ -306,7 +302,6 @@ export const databaseWorkerCoreTestFiles = [
   "src/gateway/server-methods/chat-send-reply-session.test.ts",
   "src/gateway/server-methods/chat-send-commentary-media.test.ts",
   "src/agents/model-auth.profiles.test.ts",
-  // Native credential fixtures need the host's exclusive offline writer custody.
   "test/decision-baseten-admission.integration.test.ts",
   "src/agents/agent-model-discovery.auth.test.ts",
   "src/agents/auth-profiles/session-override.model-endpoint.test.ts",
@@ -323,7 +318,6 @@ export const databaseWorkerCoreTestFiles = [
   "src/secrets/runtime.auth-migration-isolation.test.ts",
   "src/secrets/runtime.fast-path.test.ts",
   "src/sessions/auth-profile-preservation.test.ts",
-  "src/system-agent/approval-intent.resources.test.ts",
   "src/test-utils/openclaw-test-state.auth.test.ts",
   "src/test-utils/openclaw-test-state.test.ts",
   "test/test-env.test.ts",
@@ -670,7 +664,6 @@ export const databaseWorkerCoreTestFiles = [
   "src/agents/code-mode.source-reply.loop.test.ts",
   "src/agents/command/attempt-execution.shared.test.ts",
   "src/agents/command/session-store.test.ts",
-  // The run end reads the transcript's newest visible reply through the agent database worker.
   "src/shared/session-unread.test.ts",
   "src/agents/core-coding-tools.exec-workdir.test.ts",
   "src/agents/subagents/registry/subagent-registry-sweeper-recovery.test.ts",
@@ -742,7 +735,6 @@ export const databaseWorkerCoreTestFiles = [
   "src/auto-reply/reply/agent-runner-direct-runtime-config.test.ts",
   "src/auto-reply/reply/agent-runner-recovery-read.test.ts",
   "src/auto-reply/reply/agent-runner-execute.context-read.test.ts",
-  // The shared execution fixture binds real physical database admission before each turn.
   "src/auto-reply/reply/agent-runner-execution-auth-failures.test.ts",
   "src/auto-reply/reply/agent-runner-execution-cli-admission.test.ts",
   "src/auto-reply/reply/agent-runner-execution-cli-commentary.test.ts",
@@ -1341,6 +1333,7 @@ export const databaseWorkerCoreTestFiles = [
   "src/agents/prepared-model-catalog-worker.agent-database.integration.test.ts",
   "src/agents/prepared-model-catalog-worker.augment-scope.integration.test.ts",
   "src/agents/prepared-model-catalog-worker.custody.integration.test.ts",
+  "src/agents/prepared-model-catalog-worker.source-admission.integration.test.ts",
   "src/agents/prepared-model-catalog-worker.registration-facts.integration.test.ts",
   "src/agents/prepared-model-catalog-worker.restart.integration.test.ts",
   "src/agents/prepared-model-catalog-worker.heap.integration.test.ts",
@@ -1524,7 +1517,6 @@ export const databaseWorkerCoreTestFiles = [
 
 const databaseWorkerCoreTestFileSet = new Set(databaseWorkerCoreTestFiles);
 
-// Preserve watch admission for consumers previously inferred into fast lanes.
 export const databaseWorkerCoreFormerFastKinds = new Map([
   ["src/commands/doctor/shared/xai-auto-retirement.test.ts", "unitFast"],
   ["src/agents/auth-profiles/session-override.model-endpoint.test.ts", "unitFast"],

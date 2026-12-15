@@ -10,7 +10,6 @@ import {
   createTranscriptEventReader,
   readTranscriptFingerprint,
 } from "./session-sqlite-migration-readers.js";
-/** Shared read-only proof that retained transcript events exist in canonical SQLite. */
 import type { EngineConnection } from "./sql-connection.js";
 
 export function verifyTranscriptEvents(
@@ -36,7 +35,6 @@ export function verifyTranscriptEvents(
       ),
     );
     const repair = stage.repairLegacyTranscript(0);
-    // Ordered checks retain the historical provider/branch contract after label normalization.
     if (
       (mode === "ordered" && (repair.repaired || !repair.recognized)) ||
       (repair.branchRepaired && !repair.recognized)
@@ -88,7 +86,6 @@ export function verifyTranscriptEvents(
     for (const row of stage.rows(0)) {
       const entry: unknown = JSON.parse(row.eventJson);
       const id = isRecord(entry) && typeof entry.id === "string" ? entry.id : `row ${row.seq + 1}`;
-      // Exact payloads include identity and parent links; physical SQLite order may differ.
       if (stage.contains(row.eventJson)) {
         if (firstMissing !== undefined) {
           throw new Error(
@@ -106,7 +103,6 @@ export function verifyTranscriptEvents(
       firstMissing ??= id;
       missingEvents += 1;
     }
-    // Appending must not require reconstruction or discard unrecognized history.
     if (missingEvents > 0 && (repair.branchRepaired || !repair.recognized)) {
       return undefined;
     }
@@ -115,7 +111,6 @@ export function verifyTranscriptEvents(
   });
 }
 
-/** Read-only content proof for Doctor's informational missing-index finding. */
 export function verifyCanonicalSessionTranscriptSources(params: {
   target: { agentId: string; sqlitePath: string };
   sources: readonly { path: string; sessionId: string; originalPath?: string }[];

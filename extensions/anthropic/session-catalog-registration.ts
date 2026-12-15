@@ -41,8 +41,6 @@ function isClaudeSessionCatalogEnabled(pluginConfig: unknown): boolean {
   );
 }
 
-// Node declarations expose catalog commands only when this machine owns a
-// Claude session store; otherwise the gateway must skip the node capability.
 function claudeProjectsAvailable(env: NodeJS.ProcessEnv): boolean {
   const homeDir = resolveClaudeCatalogHomeDir(env);
   const configDir = env.CLAUDE_CONFIG_DIR?.trim();

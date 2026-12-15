@@ -5,6 +5,10 @@ import { withPluginLifecycleLease } from "../../plugins/plugin-lifecycle-lease.j
 import { defaultRuntime } from "../../runtime.js";
 import { resolveOpenClawStateSqlitePath } from "../../state/openclaw-state-db.paths.js";
 import { assertOpenClawStateWriteAllowedAtPath } from "../../state/openclaw-state-ownership-preflight.js";
+import {
+  admitNodeOnlyTrialRetirement,
+  retireNodeOnlyPendingTrial,
+} from "../../update/installation-identity.js";
 import { readPackageVersion, UpdatePreMutationError } from "./shared.js";
 import {
   maybeRepairLegacyConfigForUpdateChannel,
@@ -159,6 +163,10 @@ export async function finishAlreadyCurrentUpdate(
     for (const warning of pluginWarnings) {
       defaultRuntime[params.opts.json ? "error" : "log"](warning.message);
     }
+    const nodeOnlyTrial =
+      result.mode === "git"
+        ? undefined
+        : admitNodeOnlyTrialRetirement(params.opts.run?.nodeOnlyTrial, context.env);
     let stopState = admission.foreground
       ? undefined
       : admission.services.get(params.managedServiceRoot ?? params.root);
@@ -229,7 +237,7 @@ export async function finishAlreadyCurrentUpdate(
       result.reason = "already-current";
     }
     params.stop();
-    await finishUpdate({
+    const finished = await finishUpdate({
       ...completion(),
       packageUpdateNodeRunner,
       serviceRuntimeRefreshRequired: Boolean(
@@ -241,6 +249,9 @@ export async function finishAlreadyCurrentUpdate(
       configSnapshot,
       preUpdatePluginInstallRecords: owned?.pluginInstallRecords ?? {},
     });
+    if (nodeOnlyTrial && finished.status !== "error") {
+      await retireNodeOnlyPendingTrial(nodeOnlyTrial, env);
+    }
   }).catch(async (error: unknown) => {
     if (
       error instanceof UpdatePreMutationError ||

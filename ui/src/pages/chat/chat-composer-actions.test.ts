@@ -191,7 +191,6 @@ describe("renderChatComposer controls", () => {
     const locked = vi.spyOn(dictation, "locksComposer", "get").mockReturnValue(true);
     vi.spyOn(dictation, "finalizing", "get").mockReturnValue(finalizing);
     const finishForSend = vi.spyOn(dictation, "finishForSend").mockResolvedValue(true);
-    // Commits arrive only after the capture module, which places transcripts, has loaded.
     vi.spyOn(dictation, "placeTranscript").mockImplementation(placeComposerDictation);
     const update = vi.spyOn(dictation, "update");
     renderComposerInto(container, props);
@@ -326,8 +325,6 @@ describe("renderChatComposer controls", () => {
       onQueueSteer,
       queue: [
         queued("later", { createdAt: 30, sessionKey: "main" }),
-        // Pending rows may omit sessionKey; the Enter path matches the queue
-        // chip's visible surface, so this row stays eligible.
         queued("pending-unscoped", { createdAt: 10 }),
         queued("failed", { createdAt: 2, sessionKey: "main", sendState: "failed" }),
       ],

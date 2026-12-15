@@ -31,6 +31,7 @@ import {
   buildHandledBeforeAgentReplyPayloads,
   runBeforeAgentReplyForTurn,
 } from "../../plugins/before-agent-reply.js";
+import type { ReplyMessageInjectionOptions } from "../../sessions/session-controller.contracts.js";
 import {
   createReplyOperation,
   type ReplyOperation,
@@ -61,6 +62,7 @@ import { registerSteeringReceiptCases } from "./agent-runner.runreplyagent.steer
 import { registerWaitingStatusCases } from "./agent-runner.runreplyagent.waiting-status.cases.js";
 import { resolveActiveExplicitSteerSessionKey } from "./explicit-steer-routing.js";
 import type { InternalGetReplyOptions } from "./get-reply.types.js";
+import type { HistoryEntry } from "./history.types.js";
 import {
   enqueueFollowupRun,
   scheduleFollowupDrain,
@@ -70,6 +72,7 @@ import {
 import { createQueueSettings, createQueueTestRun } from "./queue.test-helpers.js";
 import { clearSessionQueues } from "./queue/cleanup.js";
 import { enqueueFollowupRun as enqueueQueuedFollowupRun } from "./queue/enqueue.js";
+import { bindQueuedGroupHistory } from "./queue/types.js";
 import { createReplyActorFixture } from "./reply-actor.test-support.js";
 import { createReplyInputAdmission } from "./reply-input-admission.js";
 import {
@@ -449,6 +452,7 @@ function createMinimalRun(params?: {
           supportsTranscriptCommitWait: true,
           messageInjectionV2: {
             version: 2,
+            supportsDeferredContext: true,
             isAvailable: () => true,
             claimPendingUserInputAnswer: async (prompt, options, assertCurrent) => {
               assertCurrent();
@@ -1474,7 +1478,7 @@ describe("runReplyAgent active steering", () => {
     }
   });
 
-  it("admits an ordinary rejected steering turn after its predecessor clears", async () => {
+  it("queues a rejected steer with the group edit made while awaiting rejection", async () => {
     const { sessionEntry, sessionStore, storePath } = await makeSessionFixture();
     const onAdopted = vi.fn();
     state.runEmbeddedAgentMock.mockImplementationOnce(async () => {
@@ -1497,11 +1501,41 @@ describe("runReplyAgent active steering", () => {
       sessionKey: "main",
       storePath,
     });
+    const entry = { sender: "Ada", body: "Thursday" };
+    let pending: () => readonly HistoryEntry[] = () => [];
+    followupRun.currentInboundContext = { text: entry.body };
+    bindQueuedGroupHistory(followupRun, {
+      owner: Symbol("group-history"),
+      key: "group",
+      includesSender: () => true,
+      ownBlock: entry.body,
+      own: [{ senderIds: ["ada"], line: entry.body, editable: { entry, format: (body) => body } }],
+      carried: [],
+      spare: 0,
+      retainQueuedRows: (rows) => {
+        pending = rows;
+        return (row) => row.body;
+      },
+    });
+    let submitted: string | undefined;
+    state.backendQueueMessageMock.mockImplementationOnce(
+      (_session, _prompt, options: ReplyMessageInjectionOptions) => {
+        for (const row of pending()) {
+          row.body = "Friday";
+        }
+        submitted = options.currentInboundContext?.consumeForSubmission?.().text;
+        for (const row of pending()) {
+          row.body = "Saturday";
+        }
+        return false;
+      },
+    );
 
     try {
       await expect(run()).resolves.toBeUndefined();
 
       expect(state.backendQueueMessageMock).toHaveBeenCalledOnce();
+      expect(submitted).toBe("Friday");
       expect(state.beforeAgentReplyRunMock).not.toHaveBeenCalled();
       expect(parkedSteer.fallback).toHaveBeenCalledOnce();
       expect(parkedSteer.consume).not.toHaveBeenCalled();
@@ -1509,6 +1543,9 @@ describe("runReplyAgent active steering", () => {
       await requireScheduledFollowupRunner()(followupRun);
       expect(onAdopted).toHaveBeenCalledOnce();
       expect(state.runEmbeddedAgentMock).toHaveBeenCalledOnce();
+      expect(state.runEmbeddedAgentMock.mock.calls[0]?.[0]).toMatchObject({
+        currentInboundContext: { text: expect.stringMatching(/^Saturday(?:\n|$)/) },
+      });
     } finally {
       active.complete();
     }

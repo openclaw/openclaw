@@ -122,14 +122,18 @@ export async function resolveSystemdUserTransport(
       return selected.transport;
 
       async function select(): Promise<Selection> {
+        const exists = (pathname: string) => {
+          check();
+          return fs.existsSync(pathname);
+        };
         const runtimeAddress = addressFor(path.posix.join(runtimeDir, "bus"));
         const socket = path.posix.join(runtimeDir, "systemd/private");
         const candidates: SystemdUserTransport[] = [
           ...(explicit ? [{ kind: "session-bus" as const, address: explicit, runtimeDir }] : []),
-          ...(explicit !== runtimeAddress && fs.existsSync(path.posix.join(runtimeDir, "bus"))
+          ...(explicit !== runtimeAddress && exists(path.posix.join(runtimeDir, "bus"))
             ? [{ kind: "runtime-bus" as const, address: runtimeAddress, runtimeDir }]
             : []),
-          ...(path.posix.isAbsolute(socket) && fs.existsSync(socket)
+          ...(path.posix.isAbsolute(socket) && exists(socket)
             ? [{ kind: "private" as const, address: addressFor(socket), runtimeDir }]
             : []),
           ...(machineUser ? [{ kind: "machine" as const, user: machineUser }] : []),
