@@ -127,10 +127,8 @@ export function prepareAssistantHistoryMessage(message: unknown): unknown {
 
 export function prepareTranscriptHistoryDisplay(message: Record<string, unknown>) {
   const projected = projectAssistantDisplayContent(message);
-  return (
-    readObjectRecord(stripEnvelopeFromMessage(prepareAssistantHistoryMessage(projected))) ??
-    projected
-  );
+  const withoutEnvelope = stripEnvelopeFromMessage(prepareAssistantHistoryMessage(projected));
+  return readObjectRecord(prepareAssistantHistoryMessage(withoutEnvelope)) ?? projected;
 }
 
 function hasAssistantHistoryDisplayMaterial(message: Record<string, unknown>): boolean {

@@ -270,11 +270,11 @@ it.each([
     advances: true,
   },
   {
-    label: "keeps a normalized ACP repost with a leading control line out of unread activity",
+    label: "keeps a timestamped ACP repost with a leading control line out of unread activity",
     boundary: "none",
     duplicate: true,
     advances: false,
-    message: "NO_REPLY\nReport received",
+    message: "[Tue 2026-12-15 10:00 UTC] NO_REPLY\nReport received",
     history: ["Report received"],
   },
   {
