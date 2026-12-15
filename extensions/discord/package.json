@@ -8,7 +8,6 @@
   },
   "type": "module",
   "dependencies": {
-    "@discord/embedded-app-sdk": "2.5.0",
     "@discordjs/voice": "0.19.2",
     "discord-api-types": "0.38.60",
     "libopus-wasm": "0.5.1",
@@ -19,6 +18,7 @@
     "zod": "4.6.7"
   },
   "devDependencies": {
+    "@discord/embedded-app-sdk": "2.5.0",
     "@openclaw/plugin-sdk": "workspace:*",
     "openclaw": "workspace:*"
   },
