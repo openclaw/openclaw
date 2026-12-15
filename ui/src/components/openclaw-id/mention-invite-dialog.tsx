@@ -165,6 +165,9 @@ export function showMentionInviteDialog(params: {
           return false;
         }
         if (phase !== "connected" || !selfUser || !client.recoveryScopeReady) {
+          if (document.activeElement === retryButton || document.activeElement === mentionButton) {
+            heading?.focus();
+          }
           setOwnerBrowser(null);
           return false;
         }
@@ -596,7 +599,8 @@ export function showMentionInviteDialog(params: {
                           elementRef(inviteLink.restoreOnRemoval),
                         ]}
                         aria-label={t("chat.mentions.inviteRetry", { email: made().invite.email })}
-                        disabled={!canManage() || busy()}
+                        disabled={busy()}
+                        aria-disabled={canManage() ? undefined : "true"}
                         aria-busy={latest(busy) ? "true" : undefined}
                         onClick={() => void retry(made().invite)}
                       >

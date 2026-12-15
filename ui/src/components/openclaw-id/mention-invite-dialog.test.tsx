@@ -511,6 +511,13 @@ it.each(recoveryCases)("same invite: %s", async (action) => {
   expect(requestPeople).not.toHaveBeenCalled();
   const message = () => document.querySelector(".chat-mention-invite [role=alert] p")?.textContent;
   expect(message()).toContain("same link");
+  const retry = button("Retry")!;
+  publishEvent({ type: "event", event: "openclawId.people.changed", payload: {} });
+  await vi.waitFor(() => expect(retry.getAttribute("aria-disabled")).toBe("true"));
+  retry.click();
+  await vi.waitFor(() => expect(retry.hasAttribute("aria-disabled")).toBe(false));
+  expect(authority).toHaveLength(1);
+  expect(document.activeElement).toBe(retry);
   request.mockRejectedValueOnce({ gatewayCode: "UNAVAILABLE" });
   button("Retry")!.click();
   await vi.waitFor(() => expect(message()).toMatch(/saved.*this page.*select Retry.*same link/i));
@@ -535,6 +542,7 @@ it.each(recoveryCases)("same invite: %s", async (action) => {
   publish({ ...connected, phase: "reconnecting", hello: null, selfUser: undefined });
   publish({ ...connected, selfUser: undefined });
   await vi.waitFor(() => expect(button("Retry")).toBeUndefined());
+  expect(document.activeElement?.closest(".chat-mention-invite__card")).not.toBeNull();
   publish(connected);
   await vi.waitFor(() => expect(button("Retry")?.disabled).toBe(false));
   clock.mockReturnValue(new Date(2026, 11, 7, 12).getTime());
