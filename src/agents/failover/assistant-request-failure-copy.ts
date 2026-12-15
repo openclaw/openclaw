@@ -282,6 +282,7 @@ export function renderRuntimeCoordinationFailureCopy(code: string | undefined): 
 
 type FailureCopyOptions = {
   includeRawFormatDetails?: boolean;
+  providerErrorDetails?: false;
 };
 
 function readProviderErrorMessage(raw: string, stripErrorPrefix = true): string {
@@ -618,7 +619,10 @@ export function renderRecordedAssistantFailureCopy(
     return formatCopy;
   }
   const withDetail = (copy: string | undefined, reason?: FailoverReason) =>
-    copy && !storageFailure && options?.includeRawFormatDetails !== false
+    copy &&
+    !storageFailure &&
+    options?.includeRawFormatDetails !== false &&
+    options?.providerErrorDetails !== false
       ? appendProviderErrorDetail(copy, raw, reason, code)
       : copy;
   const observed = message.observedFailure;

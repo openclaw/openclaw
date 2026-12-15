@@ -32,6 +32,7 @@ import {
   measureDiagnosticsTimelineSpanSync,
 } from "../../infra/diagnostics-timeline.js";
 import { formatErrorMessage } from "../../infra/errors.js";
+import { deriveSessionChatTypeFromKey } from "../../sessions/session-chat-type-shared.js";
 import { createChannelMentionProjector } from "../chat-display-projection.channel-mentions.js";
 import { resolveEffectiveChatHistoryMaxChars } from "../chat-display-projection.js";
 import {
@@ -228,6 +229,12 @@ export async function handleChatHistoryRequest({
           offset,
           messageId,
           ...(pageCursor ? { pageCursor } : {}),
+          ...(cfg.messages?.groupChat?.providerErrorDetails !== true &&
+          ["group", "channel"].includes(
+            entry?.chatType ?? deriveSessionChatTypeFromKey(canonicalKey),
+          )
+            ? { providerErrorDetails: false as const }
+            : {}),
         },
         { cfg, method, respond, signal, deltaCursor, projectMentions, pendingFailure },
       );

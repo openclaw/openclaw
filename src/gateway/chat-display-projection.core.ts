@@ -90,6 +90,7 @@ export type ChatDisplayProjectionOptions = {
   turnBoundaryPending?: PendingTurnBoundary;
   assistantErrorPending?: boolean;
   subagentCoordination?: SubagentCoordinationDisplayResolver;
+  providerErrorDetails?: false;
 };
 
 export function createCurrentUserProfileMessageProjector(
@@ -153,14 +154,17 @@ type ChatDisplayProjectionResult = {
   commentaryFallbacksObserved?: true;
 };
 
-function getAssistantErrorFallbackText(message: Record<string, unknown>): string {
+function getAssistantErrorFallbackText(
+  message: Record<string, unknown>,
+  providerErrorDetails?: false,
+): string {
   return (
     formatProviderRefusalText(message) ??
     renderAssistantRequestFailureCopy({
       storageFailure: classifyGatewayStorageFailure(message),
       code: typeof message.errorCode === "string" ? message.errorCode : undefined,
     }) ??
-    renderRecordedAssistantFailureCopy(message) ??
+    renderRecordedAssistantFailureCopy(message, { providerErrorDetails }) ??
     GATEWAY_ASSISTANT_ERROR_FALLBACK_TEXT
   );
 }
@@ -168,6 +172,7 @@ function getAssistantErrorFallbackText(message: Record<string, unknown>): string
 function sanitizeAssistantErrorDisplayMessage(
   message: Record<string, unknown>,
   includeFailureCopy = true,
+  providerErrorDetails?: false,
 ): Record<string, unknown> {
   const { content, ...envelope } = message;
   let next = sanitizeChatHistoryMessage(envelope, Number.MAX_SAFE_INTEGER).message as Record<
@@ -211,7 +216,7 @@ function sanitizeAssistantErrorDisplayMessage(
     renderAssistantRequestFailureCopy({
       code: typeof message.errorCode === "string" ? message.errorCode : undefined,
     }) ??
-    renderRecordedAssistantFailureCopy(message);
+    renderRecordedAssistantFailureCopy(message, { providerErrorDetails });
   if (includeFailureCopy && terminalCopy) {
     // SAFETY: Sanitizing a record only clones/filters its fields; its envelope remains a record.
     next = sanitizeChatHistoryMessage(next, Number.MAX_SAFE_INTEGER).message as Record<
@@ -258,7 +263,7 @@ function sanitizeAssistantErrorDisplayMessage(
     if (typeof next.text === "string") {
       prependText(next.text);
     }
-    prependText(getAssistantErrorFallbackText(message));
+    prependText(getAssistantErrorFallbackText(message, providerErrorDetails));
     next.content = displayContent;
     delete next.text;
   }
@@ -557,6 +562,7 @@ function projectRunFailureNotices(
 
 function projectEmptyAssistantErrorMessages(
   messages: Array<Record<string, unknown>>,
+  providerErrorDetails?: false,
 ): Array<Record<string, unknown>> {
   return mapChatDisplayMessages(messages, (message) => {
     if (message.role !== "assistant" || message.stopReason !== "error") {
@@ -565,16 +571,18 @@ function projectEmptyAssistantErrorMessages(
     const hasDisplayableStructuredContent =
       hasAssistantDisplayableNonTextContent(message) || hasTranscriptMediaFacts(message);
     if (hasDisplayableStructuredContent) {
-      return sanitizeAssistantErrorDisplayMessage(message);
+      return sanitizeAssistantErrorDisplayMessage(message, true, providerErrorDetails);
     }
     const sanitized = sanitizeChatHistoryMessage(message, Number.MAX_SAFE_INTEGER)
       .message as Record<string, unknown>;
     if (!shouldDropAssistantHistoryMessage(sanitized) && hasVisibleAssistantReplyText(sanitized)) {
-      return sanitizeAssistantErrorDisplayMessage(message);
+      return sanitizeAssistantErrorDisplayMessage(message, true, providerErrorDetails);
     }
     const next: Record<string, unknown> = {
       ...sanitized,
-      content: [{ type: "text", text: getAssistantErrorFallbackText(message) }],
+      content: [
+        { type: "text", text: getAssistantErrorFallbackText(message, providerErrorDetails) },
+      ],
     };
     delete next.diagnostics;
     delete next.errorBody;
@@ -684,7 +692,10 @@ export function projectRecoveredChatMessages(
   ChatDisplayProjectionResult,
   "messages" | "turnBoundaryPending" | "commentaryFallbacksObserved"
 > {
-  const projectedErrors = projectEmptyAssistantErrorMessages(messages);
+  const projectedErrors = projectEmptyAssistantErrorMessages(
+    messages,
+    options?.providerErrorDetails,
+  );
   const normalizationMaxChars = projectedErrors.some(
     (message) => message.openclawTtsSupplement || isTranscriptOnlyOpenClawAssistantMessage(message),
   )

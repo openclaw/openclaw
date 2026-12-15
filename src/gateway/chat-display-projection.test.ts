@@ -1094,3 +1094,18 @@ it("retains safe failure guidance alongside partial output", () => {
   expect(projected).not.toHaveProperty("errorBody");
   expect(projectChatDisplayMessage(projected)).toEqual(projected);
 });
+
+it("keeps reopened group failures generic unless provider details are enabled", () => {
+  const failed = {
+    role: "assistant",
+    content: [],
+    stopReason: "error",
+    errorMessage: '429 {"error":{"message":"Rate limit reached for requests"}}',
+    timestamp: 1,
+  };
+  const texts = (options?: { providerErrorDetails?: false }) =>
+    projectChatDisplayMessagesWithState([failed], options).messages.map(extractTextFromMessage);
+  const copy = "⚠️ The AI service needs a short break. Please try again in a few minutes.";
+  expect(texts({ providerErrorDetails: false })).toEqual([copy]);
+  expect(texts()).toEqual([`${copy}\n\nError details: Rate limit reached for requests`]);
+});

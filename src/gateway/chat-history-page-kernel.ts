@@ -163,6 +163,7 @@ export async function readChatHistoryPageKernel(
           ? {}
           : { resolveCurrentUserProfileDisplay: options.resolveCurrentUserProfileDisplay }),
         turnBoundaryPending: projectedHistoryTurnBoundary(overreadContextMessage),
+        providerErrorDetails: params.providerErrorDetails,
       });
     const projection = project(localMessages);
     let projected = projection.messages;
