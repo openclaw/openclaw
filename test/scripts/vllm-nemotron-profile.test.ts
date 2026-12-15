@@ -1,5 +1,6 @@
 import { createAssistantMessageEventStream } from "@openclaw/ai/event-stream";
 import { beforeAll, describe, expect, it } from "vitest";
+import { resolveInitialThinkLevel } from "../../src/agents/embedded-agent-runner/run/runtime-resolution.js";
 import { prepareCandidateModelProfile } from "../../src/agents/model-profile-selection.js";
 import { prepareThinkingProfileFixture } from "../../src/agents/model-profile-thinking.test-support.js";
 import type { PreparedCandidateModelProfile } from "../../src/agents/model-profile.types.js";
@@ -106,16 +107,40 @@ describe("vLLM Nemotron Super thinking", () => {
     const previous = select();
     const selected = select(model, prepared);
     expect(previous).toStrictEqual(off);
-    expect(selected).toStrictEqual(off);
+    expect(selected).toStrictEqual({ ...off, requestedProfileDefault: true });
     expect(payload(model, selected.level)).toStrictEqual(payload(model, previous.level));
     expect(payload(model, selected.level)).toStrictEqual({ chat_template_kwargs: disabled });
+  });
+
+  it("carries an admitted default through standalone embedded thinking to the request", () => {
+    const input = { provider: model.provider, modelId: model.id, model, agentRuntime: "openclaw" };
+    const alternate = {
+      ...input,
+      preparedModelProfile: prepareThinkingProfileFixture({ ...route(), level: "low" }),
+    };
+    const level = resolveInitialThinkLevel(alternate);
+    expect(level).toBe("low");
+    expect(payload(model, level)).toStrictEqual({});
+
+    const config = { agents: { defaults: { thinkingDefault: "off" } } } as const;
+    for (const disabledLevel of [
+      resolveInitialThinkLevel(input),
+      resolveInitialThinkLevel({ ...input, preparedModelProfile: prepare() }),
+      resolveInitialThinkLevel({ ...alternate, requested: "off" }),
+      resolveInitialThinkLevel({ ...alternate, config }),
+    ]) {
+      expect(disabledLevel).toBe("off");
+      expect(payload(model, disabledLevel)).toStrictEqual({ chat_template_kwargs: disabled });
+    }
   });
 
   it("applies alternate defaults without expanding the binary ladder", () => {
     for (const level of ["low", "high"] as const) {
       const alternate = prepareThinkingProfileFixture({ ...route(), level });
       const selected = select(model, alternate);
-      expect(selected).toStrictEqual(low);
+      expect(selected).toStrictEqual(
+        level === "low" ? { ...low, requestedProfileDefault: true } : low,
+      );
       expect(payload(model, selected.level)).toStrictEqual({});
     }
     for (const level of ["off", "low", "high"] as const) {

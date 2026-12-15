@@ -72,7 +72,22 @@ describe("vLLM provider thinking policy", () => {
   } as const;
 
   it("accepts a supplied default for the exact Nemotron Super completions route", () => {
-    expect(profile(supplied)).toStrictEqual({ ...binaryProfile, defaultLevel: "low" });
+    expect(profile(supplied)).toStrictEqual({
+      ...binaryProfile,
+      defaultLevel: "low",
+      requestedDefaultLevel: "low",
+    });
+  });
+
+  it("keeps disabled and unsupported levels subject to ordinary default normalization", () => {
+    expect(profile({ ...supplied, thinkingLevelMap: { low: null } })).toStrictEqual({
+      ...binaryProfile,
+      defaultLevel: "low",
+    });
+    expect(profile({ ...supplied, modelProfileDefaultThinkingLevel: "high" })).toStrictEqual({
+      ...binaryProfile,
+      defaultLevel: "high",
+    });
   });
 
   it.each([

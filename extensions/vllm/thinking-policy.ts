@@ -62,12 +62,23 @@ export function resolveThinkingProfile(
   if (ctx.reasoning === true && isVllmNemotronThinkingModel(ctx.modelId)) {
     // Only this exact route admits the authored default. Keep ordinary default
     // normalization so disabled or unsupported levels retain the existing fallback.
-    return ctx.modelId === "nemotron-3-super" &&
-      ctx.api === "openai-completions" &&
-      ctx.compat?.thinkingFormat === undefined &&
-      ctx.modelProfileDefaultThinkingLevel !== undefined
-      ? { ...VLLM_BINARY_THINKING_PROFILE, defaultLevel: ctx.modelProfileDefaultThinkingLevel }
-      : VLLM_BINARY_THINKING_PROFILE;
+    const defaultLevel = ctx.modelProfileDefaultThinkingLevel;
+    if (
+      ctx.modelId !== "nemotron-3-super" ||
+      ctx.api !== "openai-completions" ||
+      ctx.compat?.thinkingFormat !== undefined ||
+      defaultLevel === undefined
+    ) {
+      return VLLM_BINARY_THINKING_PROFILE;
+    }
+    const admitted = VLLM_BINARY_THINKING_PROFILE.levels.some(
+      ({ id }) => id === defaultLevel && ctx.thinkingLevelMap?.[id] !== null,
+    );
+    return {
+      ...VLLM_BINARY_THINKING_PROFILE,
+      defaultLevel,
+      ...(admitted ? { requestedDefaultLevel: defaultLevel } : {}),
+    };
   }
   return null;
 }
