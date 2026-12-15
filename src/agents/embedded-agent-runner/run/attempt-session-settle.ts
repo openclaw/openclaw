@@ -3,7 +3,6 @@ import { markReplyRunStep } from "../../../sessions/session-controller.watchdog-
 import { createPendingPromiseTracker } from "../../../shared/pending-promises.js";
 import type { createTrajectoryRuntimeRecorder } from "../../../trajectory/runtime.js";
 import { projectAgentRunAttemptTerminal } from "../../agent-run-terminal-outcome.js";
-import { buildExecAutoReviewTranscript } from "../../exec-auto-review-transcript.js";
 import { recordAgentCleanupFailure } from "../../run-cleanup-timeout.js";
 import { isAgentRunRestartAbortReason } from "../../run-termination.js";
 import type { guardSessionManager } from "../../session-tool-result-guard-wrapper.js";
@@ -99,19 +98,6 @@ export function createEmbeddedAttemptSessionResources(signal: AbortSignal) {
       return Array.from(
         resolveUserTranscriptMessages(inputs, committed, undefined)?.values() ?? [],
       );
-    },
-    reviewTranscript: () => {
-      if (!resources.session || signal.aborted) {
-        return undefined;
-      }
-      return buildExecAutoReviewTranscript({
-        messages: resources.session.messages,
-        userTurnOrigins: new Map(
-          resources
-            .getUserTranscriptContexts?.()
-            ?.map(({ runtimeMessage, transcriptMessage }) => [runtimeMessage, transcriptMessage]),
-        ),
-      });
     },
     takeForCleanup: () => {
       const released = resources;

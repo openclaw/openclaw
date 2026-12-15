@@ -159,6 +159,7 @@ const threadBindingSchema = z
     ringZeroClientInstanceId: optionalStringSchema,
     nativeToolPolicyRestricted: z.literal(true).optional().catch(undefined),
     restrictedThreadConfigFingerprint: optionalNonBlankStringSchema,
+    threadPolicyFingerprint: optionalNonBlankStringSchema,
     nativeHookRelayGeneration: optionalNonBlankStringSchema,
     appServerRuntimeFingerprint: optionalStringSchema,
     pluginAppsFingerprint: optionalStringSchema,
