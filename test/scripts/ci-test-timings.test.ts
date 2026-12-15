@@ -1706,11 +1706,11 @@ describe("CI timing sampler provenance", () => {
     );
   });
 
-  it("samples a 193-job attempt with two metadata reads and keeps its last timing job", () => {
+  it("samples a 214-job attempt with three metadata reads and keeps its last timing job", () => {
     const fixture = makeFixture({
       jobs: [1, 2].flatMap((runId) =>
-        Array.from({ length: 193 }, (_, index) =>
-          samplerJob(runId * 1000 + index, runId, index === 192 ? {} : { name: "check-lint" }),
+        Array.from({ length: 214 }, (_, index) =>
+          samplerJob(runId * 1000 + index, runId, index === 213 ? {} : { name: "check-lint" }),
         ),
       ),
     });
@@ -1723,12 +1723,12 @@ describe("CI timing sampler provenance", () => {
       const pages = requests
         .filter((url) => url.includes(`/runs/${runId}/attempts/1/jobs?`))
         .map((url) => new URL(url, "https://api.github.com").searchParams);
-      expect(pages.map((params) => params.get("per_page"))).toEqual(["100", "100"]);
-      expect(pages.map((params) => params.get("page"))).toEqual(["1", "2"]);
+      expect(pages.map((params) => params.get("per_page"))).toEqual(["100", "100", "100"]);
+      expect(pages.map((params) => params.get("page")).toSorted()).toEqual(["1", "2", "3"]);
     }
     expect(requests.filter((url) => url.endsWith("/logs"))).toEqual([
-      "repos/fixture/repo/actions/jobs/1192/logs",
-      "repos/fixture/repo/actions/jobs/2192/logs",
+      "repos/fixture/repo/actions/jobs/1213/logs",
+      "repos/fixture/repo/actions/jobs/2213/logs",
     ]);
   });
 
