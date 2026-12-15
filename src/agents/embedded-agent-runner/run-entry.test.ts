@@ -608,7 +608,8 @@ describe("fallback usage accounting", () => {
     if (sample.fallbackCli) {
       state.cliBackends.add(fallbackRoute.provider);
     }
-    const { result } = await runEntry({
+    const entry = await runEntry({
+      harness: createDirectHarness(undefined, "openclaw"),
       runCandidate: async (provider, model, options) => {
         const selected = options.isFallbackRetry
           ? { input: 10, output: 2, total: 12 }
@@ -629,14 +630,97 @@ describe("fallback usage accounting", () => {
         return candidate;
       },
     });
-    const meta = result.meta.agentMeta!;
-    expect(resolveSettledSessionGoalTokens(meta.usage)).toBe(sample.expected);
-    expect(resolveSettledSessionGoalTokens(meta.diagnosticUsage)).toBe(sample.expected);
+    const meta = entry.result.meta.agentMeta!;
+    expect(entry.goalTokens).toBe(sample.expected);
+    expect(entry.goalUsageUnavailable).toBe(sample.expected === undefined ? true : undefined);
+    expect(JSON.stringify(entry.result)).not.toMatch(/goalTokens|goalUsageUnavailable/);
+    const primaryTotal =
+      sample.primary && "total" in sample.primary ? (sample.primary.total ?? 0) : 0;
+    expect(meta.usage?.total).toBe(
+      (sample.primaryCli ? 4 : primaryTotal) + (sample.fallbackCli ? 4 : 12),
+    );
+    expect(meta.diagnosticUsage?.total).toBe(
+      (sample.primaryCli && !sample.primary ? 4 : primaryTotal) + 12,
+    );
     expect(meta.lastCallUsage).toEqual({ input: 3, output: 1, total: 4 });
   });
 
+  it.each(["openclaw", "codex"])(
+    "keeps earlier eligible work when the %s winner is preflight",
+    async (winner) => {
+      state.cliBackends.add(primaryRoute.provider);
+      const entry = await runEntry({
+        harness: createDirectHarness(undefined, winner),
+        runCandidate: async (provider, model, { isFallbackRetry }) => {
+          const candidate = makeResult({
+            provider,
+            model,
+            classification: isFallbackRetry ? undefined : "empty",
+          });
+          candidate.meta.providerStarted = !isFallbackRetry;
+          candidate.meta.agentMeta!.usage = isFallbackRetry ? undefined : { total: 4 };
+          candidate.meta.agentMeta!.diagnosticUsage = isFallbackRetry ? undefined : { total: 90 };
+          return candidate;
+        },
+      });
+      expect(entry.goalTokens).toBe(90);
+      expect(entry.goalUsageUnavailable).toBeUndefined();
+      expect(entry.result.meta.agentMeta?.usage?.total).toBe(4);
+      expect(entry.result.meta.agentMeta?.diagnosticUsage?.total).toBe(90);
+    },
+  );
+
+  it("does not meter an unsupported primary before a measured-zero CLI winner", async () => {
+    state.cliBackends.add(fallbackRoute.provider);
+    const entry = await runEntry({
+      harness: createDirectHarness(undefined, "codex"),
+      runCandidate: async (provider, model, { isFallbackRetry }) => {
+        const result = makeResult({
+          provider,
+          model,
+          classification: isFallbackRetry ? undefined : "empty",
+        });
+        result.meta.agentMeta!.usage = { total: 90 };
+        result.meta.agentMeta!.diagnosticUsage = isFallbackRetry
+          ? { total: 0, usageReport: { state: "available" } }
+          : undefined;
+        return result;
+      },
+    });
+    expect(entry.goalTokens).toBe(0);
+    expect(entry.goalUsageUnavailable).toBeUndefined();
+    expect(entry.result.meta.agentMeta?.usage?.total).toBe(180);
+  });
+
+  it.each([false, true])(
+    "distinguishes a failed result without a start verdict from concrete metered work (%s)",
+    async (started) => {
+      usePrimaryFallback(undefined, "exhausted");
+      const entry = await runEntry({
+        harness: createDirectHarness(undefined, "openclaw"),
+        runCandidate: async (provider, model, options) => {
+          if (started) {
+            options.observeMeteredPhase?.("model_call_started");
+          }
+          return makeResult({
+            provider,
+            model,
+            meta: {
+              providerStarted: undefined,
+              stopReason: "error",
+              error: { kind: "role_ordering", message: "Invalid history" },
+            },
+          });
+        },
+      });
+      expect(entry.goalUsageUnavailable).toBe(started ? true : undefined);
+      expect(entry.goalTokens).toBeUndefined();
+    },
+  );
+
   async function accounted(primary: NormalizedUsage | Error, fallback: NormalizedUsage) {
-    const { result } = await runEntry({
+    const entry = await runEntry({
+      harness: createDirectHarness(undefined, "openclaw"),
       runCandidate: async (provider, model, options) => {
         const usage = options.isFallbackRetry ? fallback : primary;
         if (usage instanceof Error) {
@@ -657,7 +741,7 @@ describe("fallback usage accounting", () => {
         return candidate;
       },
     });
-    return result.meta.agentMeta!;
+    return { ...entry, meta: entry.result.meta.agentMeta! };
   }
   async function costs(meta: Partial<EmbeddedAgentMeta>) {
     const turnUsd = await estimateAggregateUsageCostAsync({
@@ -698,7 +782,7 @@ describe("fallback usage accounting", () => {
   ] as const)(
     "retains discarded work and %s across reply and session accounting",
     async (_name, primary, fallback, expected) => {
-      const meta = await accounted(
+      const { meta } = await accounted(
         { input: 100, output: 10, cost: primary },
         { input: 200, output: 20, cost: fallback },
       );
@@ -738,12 +822,12 @@ describe("fallback usage accounting", () => {
   ])(
     "retains $name independently of unknown fallback token counts",
     async ({ primary, expected }) => {
-      const meta = await accounted(primary, {
+      const { meta, goalUsageUnavailable } = await accounted(primary, {
         input: 7,
         cost: { total: 0.25, totalOrigin: "provider-billed" },
       });
-      expect(resolveSettledSessionGoalTokens(meta.usage)).toBeUndefined();
-      expect(meta.usage?.usageReport?.state).toBe("unavailable");
+      expect(goalUsageUnavailable).toBe(true);
+      expect(meta.usage?.total).toBe(7);
       expect(meta.costUsd).toEqual(
         expected === undefined ? undefined : expect.closeTo(expected, 10),
       );
@@ -751,7 +835,7 @@ describe("fallback usage accounting", () => {
       const diagnosticUsage = createUsageAccumulator();
       await mergeCompletedAgentUsage({ usage, diagnosticUsage, agentMetas: [meta], config: {} });
       const nested = { ...meta, ...buildCompletedAgentUsageMeta(usage, diagnosticUsage) };
-      expect(resolveSettledSessionGoalTokens(nested.usage)).toBeUndefined();
+      expect(nested.usage?.total).toBe(7);
       expect(nested.costUsd).toEqual(
         expected === undefined ? undefined : expect.closeTo(expected, 10),
       );
@@ -822,6 +906,45 @@ describe("fallback usage accounting", () => {
     },
   );
 
+  it.each([
+    {
+      name: "unavailable tokens and missing price",
+      report: { usageReport: { state: "unavailable" } },
+      subtotal: undefined,
+    },
+    {
+      name: "unpriced placeholder zero",
+      report: { input: 1, cost: { total: 0 } },
+      subtotal: undefined,
+    },
+    {
+      name: "explicitly unavailable cost",
+      report: { input: 1, cost: { total: 0, status: "unavailable" } },
+      subtotal: undefined,
+    },
+    {
+      name: "recorded partial zero",
+      report: { input: 1, cost: { total: 0, status: "partial" } },
+      subtotal: 0,
+    },
+  ] as const)(
+    "preserves the completed price distinction for $name",
+    async ({ report, subtotal }) => {
+      const usage = createUsageAccumulator();
+      const diagnosticUsage = createUsageAccumulator();
+      await mergeCompletedAgentUsage({
+        usage,
+        diagnosticUsage,
+        agentMetas: [{ ...primaryRoute, usage: report }],
+        config: {},
+      });
+      const completed = buildCompletedAgentUsageMeta(usage, diagnosticUsage);
+      expect(completed.diagnosticUsage?.costStatus).toBe("unavailable");
+      expect(completed.diagnosticUsage?.cost?.total).toBe(subtotal);
+      expect(completed.costUsd).toBeUndefined();
+    },
+  );
+
   it("does not invent usage for an attempt that throws before returning", async () => {
     state.runWithModelFallback.mockImplementationOnce(async (params) => {
       await expect(
@@ -832,7 +955,7 @@ describe("fallback usage accounting", () => {
       return { outcome: "completed", result, provider, model, attempts: [] };
     });
     expect(
-      (await accounted(new Error("before result"), { input: 7, cost: { total: 0.25 } })).usage,
+      (await accounted(new Error("before result"), { input: 7, cost: { total: 0.25 } })).meta.usage,
     ).toEqual({ input: 7, cost: { total: 0.25 } });
   });
 });

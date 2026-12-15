@@ -448,7 +448,7 @@ describe("agentCommand", () => {
           agentMeta: {
             ...result.meta.agentMeta,
             agentHarnessId: kind === "cli" ? undefined : "openclaw",
-            usage: { input: 40, output: 5 },
+            usage: { input: kind === "cli" ? 2 : 40, output: 5 },
             ...(kind === "cli" ? { diagnosticUsage: { input: 40, output: 5 } } : {}),
           },
           ...(kind === "cli"
@@ -456,7 +456,9 @@ describe("agentCommand", () => {
             : {}),
         },
       };
-      vi.mocked(runEmbeddedAgent).mockImplementationOnce(async (params) => {
+      const returnCandidate = async (
+        params: Pick<Parameters<typeof runEmbeddedAgent>[0], "runId" | "onCompactionAccounting">,
+      ) => {
         if (kind !== "internal") {
           const current = loadSessionEntry({ storePath: store, sessionKey })!;
           const claimed = await applySessionEntryOperation(
@@ -487,7 +489,20 @@ describe("agentCommand", () => {
           });
         }
         return returned;
-      });
+      };
+      if (kind === "cli") {
+        vi.mocked(modelSelectionModule.isCliProvider).mockImplementation(
+          (provider) => provider === "anthropic",
+        );
+        vi.mocked(attemptExecutionRuntime.runAgentAttempt).mockImplementationOnce(
+          async (params) => {
+            expect(params.route).toEqual({ kind: "cli", backend: "anthropic" });
+            return returnCandidate(params);
+          },
+        );
+      } else {
+        vi.mocked(runEmbeddedAgent).mockImplementationOnce(returnCandidate);
+      }
       await runCommand({
         sessionKey,
         runId,
@@ -497,6 +512,38 @@ describe("agentCommand", () => {
         id: goal.id,
         tokensUsed: kind === "internal" ? 0 : kind === "queued" ? 60 : 45,
         status: kind === "internal" ? "active" : "budget_limited",
+      });
+    },
+  );
+
+  it.for(["model_call_started", "process_spawned", "stopped"] as const)(
+    "settles direct hard throws only after confirmed work: %s",
+    async (phase, { store, cfg: _cfg }) => {
+      await useRealCommandSessionPersistence();
+      attemptExecutionMocks.useRealRunAgentAttempt = true;
+      const sessionKey = "agent:main:main";
+      const entry = { sessionId: "direct-goal-failure", updatedAt: Date.now() };
+      const goal = buildCreatedSessionGoal(entry, { objective: "Index poems", tokenBudget: 40 }, 1);
+      await seedSession(store, sessionKey, { ...entry, goal });
+      const signal = new AbortController();
+      const error =
+        phase === "stopped"
+          ? createAgentRunDirectAbortError("rpc")
+          : new Error("unrecoverable private metering test");
+      vi.mocked(runEmbeddedAgent).mockImplementationOnce(async (params) => {
+        params.onExecutionPhase?.({ phase: phase === "stopped" ? "model_call_started" : phase });
+        if (phase === "stopped") {
+          signal.abort(error);
+        }
+        throw error;
+      });
+      await expect(
+        runCommand({ sessionKey, runId: "direct-goal-failure", abortSignal: signal.signal }),
+      ).rejects.toBe(error);
+      expect(loadSessionEntry({ storePath: store, sessionKey })?.goal).toMatchObject({
+        id: goal.id,
+        tokensUsed: 0,
+        status: phase === "model_call_started" ? "usage_limited" : "active",
       });
     },
   );

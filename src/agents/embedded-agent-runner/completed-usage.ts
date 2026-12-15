@@ -4,7 +4,6 @@ import { estimateAggregateUsageCostAsync } from "../../utils/usage-format.js";
 import { resolveRecordedUsageCost, type NormalizedUsage } from "../usage.js";
 import type { EmbeddedAgentMeta } from "./types.js";
 import {
-  createUsageAccumulator,
   mergeAttemptRunStatsIntoAccumulator,
   mergeUsageIntoAccumulator,
   toNormalizedUsage,
@@ -17,19 +16,22 @@ export type CompletedAgentUsageMeta = Pick<
 >;
 
 function mergePricedUsage(target: UsageAccumulator, usage: NormalizedUsage) {
-  const monetary = createUsageAccumulator();
-  monetary.cost = target.cost;
-  monetary.costStatus = target.costStatus;
-  mergeUsageIntoAccumulator(monetary, { cost: usage.cost, costStatus: usage.costStatus });
-  mergeUsageIntoAccumulator(target, usage);
-  target.cost = monetary.cost;
-  target.costStatus = monetary.costStatus;
+  if (usage.usageReport?.state === "unavailable") {
+    target.usageReport = usage.usageReport;
+    mergeUsageIntoAccumulator(target, { cost: usage.cost, costStatus: usage.costStatus });
+  } else {
+    mergeUsageIntoAccumulator(target, usage);
+  }
 }
 
 function normalizeCompletedUsage(target: UsageAccumulator): NormalizedUsage | undefined {
   const usage = toNormalizedUsage(target);
-  return usage?.usageReport?.state === "unavailable" && target.cost && target.cost !== "unavailable"
-    ? { ...usage, cost: { ...target.cost }, costStatus: target.costStatus ?? "unavailable" }
+  return usage?.usageReport?.state === "unavailable" && target.costStatus
+    ? {
+        ...usage,
+        ...(target.cost && target.cost !== "unavailable" ? { cost: { ...target.cost } } : {}),
+        costStatus: target.costStatus,
+      }
     : usage;
 }
 
@@ -51,9 +53,14 @@ export async function mergeCompletedAgentUsage(params: {
             candidate?.model,
           ),
       });
+      const partialCost =
+        usage?.cost?.status === "partial" ||
+        (usage?.costStatus === "unavailable" && usage.cost?.status !== "unavailable")
+          ? usage.cost
+          : undefined;
       return {
         ...usage,
-        cost: costUsd === undefined ? usage?.cost : { ...usage?.cost, total: costUsd },
+        cost: costUsd === undefined ? partialCost : { ...usage?.cost, total: costUsd },
         costStatus: costUsd === undefined ? "unavailable" : "complete",
       };
     };

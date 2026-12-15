@@ -4,7 +4,6 @@ import { runEmbeddedAgentEntry } from "../../agents/embedded-agent-runner/run-en
 import type { FastModeAutoProgressState } from "../../agents/fast-mode.js";
 import { resolveSessionSpeedModelRef } from "../../agents/session-model-ref.js";
 import { resolveSessionRuntimeOverrideForProvider } from "../../agents/session-runtime-compat.js";
-import { resolveSettledSessionGoalTokens } from "../../config/sessions/goals-transitions.js";
 import {
   assertCronCandidateSandboxPlacement,
   assertCronRuntimeAuthorityCandidate,
@@ -123,6 +122,7 @@ export async function runAgentFallbackCandidates(params: AgentFallbackCycleParam
   const runtimeSessionEntry = params.liveModelSwitchRuntimeEntry ?? speedEntry;
   return params.timing.measure("model_fallback", () =>
     runEmbeddedAgentEntry<EmbeddedAgentRunResult>({
+      goalUsage: params.state.goalUsage,
       preparedRunAdmission: params.preparedRunAdmission,
       implicitChildSettlement: turn.implicitChildSettlement,
       modelResolve: {
@@ -279,17 +279,9 @@ export async function runAgentFallbackCandidates(params: AgentFallbackCycleParam
         });
         const runStart = params.createAgentRunStartCallbacks();
         let announcedFallback = false;
-        let meteredWorkStarted = false;
         const signalExecutionPhaseForCandidate: AgentFallbackCandidateCommonParams["signalExecutionPhaseForTyping"] =
           (info) => {
-            if (
-              (useCliExecution || candidateAgentRuntime === "openclaw") &&
-              ["model_call_started", "tool_execution_started", "assistant_output_started"].includes(
-                info.phase,
-              )
-            ) {
-              meteredWorkStarted = true;
-            }
+            runOptions.observeMeteredPhase?.(info.phase);
             const route = runOptions.modelRoutingProvenance;
             const origin = fallbackOrigin ?? {
               provider: route.requestedProvider,
@@ -433,18 +425,6 @@ export async function runAgentFallbackCandidates(params: AgentFallbackCycleParam
             result = candidate.result;
           }
           if (
-            (useCliExecution || candidateAgentRuntime === "openclaw") &&
-            result.meta.providerStarted !== false &&
-            (meteredWorkStarted || result.meta.providerStarted === true) &&
-            resolveSettledSessionGoalTokens(
-              useCliExecution
-                ? result.meta.agentMeta?.diagnosticUsage
-                : result.meta.agentMeta?.usage,
-            ) === undefined
-          ) {
-            params.state.goalUsageUnavailable = true;
-          }
-          if (
             result.meta.agentMeta &&
             sameModelRoute({ provider, model }, result.meta.agentMeta) &&
             result.meta.providerStarted !== false &&
@@ -456,11 +436,6 @@ export async function runAgentFallbackCandidates(params: AgentFallbackCycleParam
             result.meta?.systemPromptReport,
           );
           return result;
-        } catch (error) {
-          if (meteredWorkStarted) {
-            params.state.goalUsageUnavailable = true;
-          }
-          throw error;
         } finally {
           runStart.close();
           if (!params.scheduledMessageActionTurnCapability) {

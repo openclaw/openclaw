@@ -17,6 +17,11 @@ import { composeSessionSourceAssertion } from "../../config/sessions/session-sou
 import { SESSION_TOTAL_TOKENS_VERSION } from "../../config/sessions/types.js";
 import { parseCliOutput } from "../cli-output.js";
 import { createGeminiBackend } from "../cli-output.test-helpers.js";
+import {
+  observeCandidateGoalUsage,
+  hasRunEntryGoalUsage,
+  type RunEntryGoalUsage,
+} from "../embedded-agent-runner/run-entry-goal-usage.js";
 import { publishEmbeddedRequestContext } from "../embedded-agent-runner/run/attempt-context-accounting.js";
 import { modelDefinition } from "../model-auth.fixtures.test-support.js";
 import { recordCliCompactionInStore } from "./session-store.js";
@@ -48,6 +53,19 @@ function runResult(
   meta: Parameters<typeof createRunResult>[1] = {},
 ) {
   return createRunResult({ sessionId, provider: "openai", model: "gpt-5.5", ...agentMeta }, meta);
+}
+
+function candidateGoalUsage(
+  goal: NonNullable<SessionEntry["goal"]>,
+  cli: boolean,
+  runtime: string,
+  meta: Update["result"]["meta"],
+): Update["goalUsage"] {
+  const usage: RunEntryGoalUsage = {};
+  observeCandidateGoalUsage(usage, { cli, runtime, meta });
+  return hasRunEntryGoalUsage(usage)
+    ? { admitted: captureSessionGoalBudget(goal)!, tokens: usage.goalTokens }
+    : undefined;
 }
 
 function accountingFact(
@@ -164,7 +182,7 @@ describe("updateSessionStoreAfterAgentRun", () => {
         },
         { providerStarted: true },
       ),
-      goalUsage: { admitted: captureSessionGoalBudget(goal)!, succeeded: true },
+      goalUsage: { admitted: captureSessionGoalBudget(goal)!, tokens: undefined },
     });
     for (const entry of [s.read(), s.sessionStore[sessionKey]]) {
       expect(entry).toMatchObject({
@@ -174,6 +192,26 @@ describe("updateSessionStoreAfterAgentRun", () => {
         usageReport: { state: "unavailable" },
         goal: { id: goal.id, status: "usage_limited", tokensUsed: 0 },
       });
+    }
+  });
+
+  it("settles earlier private usage after a preflight winner", async ({ s }) => {
+    const initial = await s.seed({ activeWriterRunId: "fallback" });
+    const goal = buildCreatedSessionGoal(
+      initial,
+      { objective: "Retain earlier work", tokenBudget: 10 },
+      1,
+    );
+    await s.seed({ ...initial, goal });
+    await s.update({
+      result: runResult(
+        { agentHarnessId: "codex", usage: { total: 4 } },
+        { providerStarted: false },
+      ),
+      goalUsage: { admitted: captureSessionGoalBudget(goal)!, tokens: 12 },
+    });
+    for (const entry of [s.read(), s.sessionStore[sessionKey]]) {
+      expect(entry?.goal).toMatchObject({ id: goal.id, tokensUsed: 12, status: "budget_limited" });
     }
   });
 
@@ -255,7 +293,12 @@ describe("updateSessionStoreAfterAgentRun", () => {
         { agentHarnessId: "openclaw", usage: sample.usage, lastCallUsage: sample.lastCallUsage },
         { providerStarted: true },
       ),
-      goalUsage: { admitted: captureSessionGoalBudget(goal)!, succeeded: true },
+      goalUsage: candidateGoalUsage(
+        goal,
+        false,
+        "openclaw",
+        runResult({ usage: sample.usage }, { providerStarted: true }).meta,
+      ),
     });
     for (const entry of [s.read(), s.sessionStore[sessionKey]]) {
       expect(entry?.totalTokens).toBe(sample.context);
@@ -361,10 +404,18 @@ describe("updateSessionStoreAfterAgentRun", () => {
             ...(scenario.cli ? { executionTrace: { runner: "cli", fallbackUsed: false } } : {}),
           },
         ),
-        goalUsage: {
-          admitted: captureSessionGoalBudget(goal)!,
-          succeeded: scenario.succeeded,
-        },
+        goalUsage: candidateGoalUsage(
+          goal,
+          scenario.cli,
+          scenario.harness ?? "cli",
+          runResult(
+            {
+              usage: scenario.usage,
+              diagnosticUsage: scenario.cli ? scenario.usage : undefined,
+            },
+            { providerStarted: scenario.started },
+          ).meta,
+        ),
       });
       for (const stored of [s.read(), s.sessionStore[sessionKey]]) {
         expect(stored?.goal).toMatchObject({
@@ -413,7 +464,12 @@ describe("updateSessionStoreAfterAgentRun", () => {
           },
           { providerStarted: true, executionTrace: { runner: "cli", fallbackUsed: false } },
         ),
-        goalUsage: { admitted: captureSessionGoalBudget(goal)!, succeeded: true },
+        goalUsage: candidateGoalUsage(
+          goal,
+          true,
+          "cli",
+          runResult({ diagnosticUsage: output.diagnosticUsage }, { providerStarted: true }).meta,
+        ),
       });
       for (const stored of [s.read(), s.sessionStore[sessionKey]]) {
         expect(stored?.goal).toMatchObject({

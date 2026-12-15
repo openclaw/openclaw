@@ -2,7 +2,6 @@ import type { FastMode } from "@openclaw/normalization-core/string-coerce";
 import { formatThinkingLevelClampNotice } from "../../auto-reply/thinking.shared.js";
 import { assertRequiredWorkerSelection } from "../../config/required-worker-profile.js";
 import { resolveCollapsedSessionAuthPinSource } from "../../config/sessions/auth-profile-override-provenance.js";
-import { resolveSettledSessionGoalTokens } from "../../config/sessions/goals-transitions.js";
 import { buildGenericCliContextEngineHostSupport } from "../../context-engine/host-compat.js";
 import {
   assertAgentRunLifecycleGenerationCurrent,
@@ -63,6 +62,7 @@ import {
   classifyEmbeddedAgentRunResultForModelFallback,
   mergeEmbeddedAgentRunResultForModelFallbackExhaustion,
 } from "./result-fallback-classifier.js";
+import { observeCandidateGoalUsage } from "./run-entry-goal-usage.js";
 import { resolveRunEntryModelSelection } from "./run-entry-model-selection.js";
 import {
   createRunEntryCandidatePlanner,
@@ -254,7 +254,8 @@ async function runEmbeddedAgentEntryInternal<T extends EmbeddedAgentRunResult>(
   const assistantErrorTranscript = createAssistantErrorTranscript();
   let failed = true;
   let candidateIndex = 0;
-  const completedCandidates: CompletedAgentUsageMeta[] = [];
+  const completedCandidates: (CompletedAgentUsageMeta | undefined)[] = [];
+  const goalUsage = params.goalUsage ?? {};
   const committedSideEffect =
     params.behavior.kind === "command-rpc" ? params.behavior.hasCommittedSideEffect : undefined;
   const readChannelDeliveryEvidence =
@@ -507,36 +508,57 @@ async function runEmbeddedAgentEntryInternal<T extends EmbeddedAgentRunResult>(
               agentHarnessRuntimeOverride,
               runOptions.forceFallbackRetry ? undefined : options.configuredFallbackProfileId,
             );
-            const result = await params.runCandidate(provider, model, {
-              resolvedModelSelection,
-              modelFallbacksOverride: selection.fallbacksOverride,
-              agentHarnessRuntimeOverride,
-              plan,
-              route,
-              assistantErrorTranscript,
-              ...(runOptions.forceFallbackRetry
-                ? {
-                    authProfileFailurePolicy: "local" as const,
-                    cyberAccessProgram: "daybreak_blue" as const,
-                    authProfileId: runOptions.authProfileId,
+            let meteredWorkStarted = false;
+            const candidate = { runtime: plan.runtime, cli: route.kind === "cli" };
+            const result = await params
+              .runCandidate(provider, model, {
+                observeMeteredPhase: (phase) => {
+                  if (
+                    phase === "model_call_started" ||
+                    phase === "assistant_output_started" ||
+                    phase === "tool_execution_started"
+                  ) {
+                    meteredWorkStarted = true;
                   }
-                : { authProfileId: options.configuredFallbackProfileId }),
-              classifyResult,
-              allowTransientCooldownProbe: options.allowTransientCooldownProbe,
-              releaseUnstartedProbe: options.releaseUnstartedProbe,
-              isFinalFallbackAttempt: options.isFinalFallbackAttempt,
-              isFallbackRetry,
-              modelRoutingProvenance: runOptions.forceFallbackRetry
-                ? {
-                    ...options.modelRoutingProvenance,
-                    stage: "fallback",
-                    fallbackReason: "unknown",
-                  }
-                : options.modelRoutingProvenance,
-              contextEngineLogicalTurnLease,
-              onContextEngineTurnCandidate: (facts) => {
-                contextEngineTurnCandidate = facts;
-              },
+                },
+                resolvedModelSelection,
+                modelFallbacksOverride: selection.fallbacksOverride,
+                agentHarnessRuntimeOverride,
+                plan,
+                route,
+                assistantErrorTranscript,
+                ...(runOptions.forceFallbackRetry
+                  ? {
+                      authProfileFailurePolicy: "local" as const,
+                      cyberAccessProgram: "daybreak_blue" as const,
+                      authProfileId: runOptions.authProfileId,
+                    }
+                  : { authProfileId: options.configuredFallbackProfileId }),
+                classifyResult,
+                allowTransientCooldownProbe: options.allowTransientCooldownProbe,
+                releaseUnstartedProbe: options.releaseUnstartedProbe,
+                isFinalFallbackAttempt: options.isFinalFallbackAttempt,
+                isFallbackRetry,
+                modelRoutingProvenance: runOptions.forceFallbackRetry
+                  ? {
+                      ...options.modelRoutingProvenance,
+                      stage: "fallback",
+                      fallbackReason: "unknown",
+                    }
+                  : options.modelRoutingProvenance,
+                contextEngineLogicalTurnLease,
+                onContextEngineTurnCandidate: (facts) => {
+                  contextEngineTurnCandidate = facts;
+                },
+              })
+              .catch((error: unknown) => {
+                observeCandidateGoalUsage(goalUsage, { ...candidate, meteredWorkStarted });
+                throw error;
+              });
+            observeCandidateGoalUsage(goalUsage, {
+              ...candidate,
+              meta: result.meta,
+              meteredWorkStarted,
             });
             if (params.thinking) {
               const thinking = result.meta.requestShaping?.thinking ?? plan.thinkLevel;
@@ -555,23 +577,7 @@ async function runEmbeddedAgentEntryInternal<T extends EmbeddedAgentRunResult>(
               }
             }
             attempted = result.meta.providerStarted === false ? undefined : result.meta.agentMeta;
-            const reportedUsage =
-              route.kind === "cli"
-                ? result.meta.agentMeta?.diagnosticUsage
-                : result.meta.agentMeta?.usage;
-            const settledUsage =
-              resolveSettledSessionGoalTokens(reportedUsage) !== undefined
-                ? reportedUsage
-                : result.meta.providerStarted === false
-                  ? { input: 0, output: 0, total: 0, usageReport: { state: "available" as const } }
-                  : { ...reportedUsage, usageReport: { state: "unavailable" as const } };
-            completedCandidates.push({
-              ...result.meta.agentMeta,
-              provider: result.meta.agentMeta?.provider ?? provider,
-              model: result.meta.agentMeta?.model ?? model,
-              usage: settledUsage,
-              diagnosticUsage: settledUsage,
-            });
+            completedCandidates.push(result.meta.agentMeta);
             return {
               result,
               classification: classifyResult(result),
@@ -870,7 +876,7 @@ async function runEmbeddedAgentEntryInternal<T extends EmbeddedAgentRunResult>(
         });
       }
     };
-    return { ...fallbackResult, result, terminal, settleSessionOverride };
+    return { ...fallbackResult, ...goalUsage, result, terminal, settleSessionOverride };
   } finally {
     releaseRunEntryTurnState(params.identity.runId);
     try {

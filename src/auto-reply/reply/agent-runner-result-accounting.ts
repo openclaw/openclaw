@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { buildModelCatalogRef } from "@openclaw/model-catalog-core/model-catalog-refs";
 import { resolveContextTokensForModel } from "../../agents/context.js";
 import { DEFAULT_CONTEXT_TOKENS } from "../../agents/defaults.js";
+import { hasRunEntryGoalUsage } from "../../agents/embedded-agent-runner/run-entry-goal-usage.js";
 import { resolveFastModeState } from "../../agents/fast-mode.js";
 import { prepareLiveModelSwitchAfterRun } from "../../agents/live-model-switch.js";
 import { areRuntimeModelRefsEquivalent } from "../../agents/model-runtime-aliases.js";
@@ -9,10 +10,7 @@ import { resolvePersistedOverrideModelRef } from "../../agents/model-selection-p
 import { prepareSessionAccessProgramRepair } from "../../agents/session-access-program.js";
 import { resolveSessionSpeedModelRef } from "../../agents/session-model-ref.js";
 import { resolveCollapsedSessionAuthPinSource } from "../../config/sessions/auth-profile-override-provenance.js";
-import {
-  resolveSettledSessionGoalTokens,
-  type SessionGoalBudgetAdmission,
-} from "../../config/sessions/goals-transitions.js";
+import type { SessionGoalBudgetAdmission } from "../../config/sessions/goals-transitions.js";
 import type { SessionActorReducer } from "../../config/sessions/session-actor-contract.js";
 import { reduceSessionActorEntry } from "../../config/sessions/session-actor-reducers.js";
 import type { InternalSessionEntry, SessionEntry } from "../../config/sessions/types.js";
@@ -106,7 +104,7 @@ export function prepareRejectedGoalUsage(params: {
 }): SessionActorReducer | undefined {
   if (
     params.outcome.kind !== "rejected" ||
-    (!params.outcome.goalUsageUnavailable && params.outcome.goalTokens === undefined) ||
+    !hasRunEntryGoalUsage(params.outcome) ||
     !params.admittedGoalBudget ||
     params.followupRun.run.scheduledAutomation ||
     shouldPreserveUserFacingSessionStateForInputProvenance(params.followupRun.run.inputProvenance)
@@ -472,31 +470,18 @@ export async function accountAgentTurn(context: AgentTurnAccountingContext) {
   } satisfies Parameters<typeof prepareSessionUsageUpdate>[0];
   if (completion) {
     const { admittedGoalBudget } = context;
-    const cliRun = runResult.meta.executionTrace?.runner === "cli";
     if (
       admittedGoalBudget &&
-      (usageParams.agentHarnessId === "openclaw" || cliRun || execution.goalUsageUnavailable) &&
+      hasRunEntryGoalUsage(execution) &&
       !preserveUserFacingSessionState &&
       !followupRun.run.scheduledAutomation
     ) {
-      const tokens = execution.goalUsageUnavailable
-        ? undefined
-        : resolveSettledSessionGoalTokens(
-            cliRun ? runResult.meta.agentMeta?.diagnosticUsage : usage,
-          );
-      if (
-        tokens !== undefined ||
-        execution.goalUsageUnavailable ||
-        runResult.meta.providerStarted === true ||
-        (execution.status === "ok" && runResult.meta.providerStarted !== false)
-      ) {
-        completion.patch({
-          kind: "goal-usage",
-          admitted: admittedGoalBudget,
-          tokens,
-          updatedAt: Date.now(),
-        });
-      }
+      completion.patch({
+        kind: "goal-usage",
+        admitted: admittedGoalBudget,
+        tokens: execution.goalUsageUnavailable ? undefined : execution.goalTokens,
+        updatedAt: Date.now(),
+      });
     }
     if (
       !usageParams.preserveRuntimeModel &&

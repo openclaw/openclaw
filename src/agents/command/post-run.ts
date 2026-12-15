@@ -27,6 +27,7 @@ import {
 } from "../agent-run-terminal-outcome.js";
 import { OPENCLAW_AGENT_RUNTIME_ID } from "../agent-runtime-id.js";
 import type { AcceptedCompactionSuccessor } from "../embedded-agent-runner/compaction-successor.js";
+import { hasRunEntryGoalUsage } from "../embedded-agent-runner/run-entry-goal-usage.js";
 import {
   advancePendingFinalDeliveryCompletion,
   persistPendingFinalDeliveryMarker,
@@ -176,12 +177,13 @@ export async function finalizeEmbeddedAgentCommand(params: {
       compactionFact?.target.sessionId ?? internalSessionTarget?.sessionId ?? sessionId;
     if (sessionStore && sessionKey && !params.suppressVisibleSessionEffects) {
       const admittedGoalBudget = params.admittedGoalBudget;
-      const goalUsage = admittedGoalBudget
-        ? {
-            admitted: admittedGoalBudget,
-            succeeded: classifyAgentRunTerminalOutcome(terminal.outcome) === "success",
-          }
-        : undefined;
+      const goalUsage =
+        admittedGoalBudget && hasRunEntryGoalUsage(params.attempt)
+          ? {
+              admitted: admittedGoalBudget,
+              tokens: params.attempt.goalUsageUnavailable ? undefined : params.attempt.goalTokens,
+            }
+          : undefined;
       const { updateSessionStoreAfterAgentRun } = await loadSessionStoreRuntime();
       await updateSessionStoreAfterAgentRun({
         agentId: sessionAgentId,

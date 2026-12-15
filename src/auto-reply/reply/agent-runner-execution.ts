@@ -377,6 +377,7 @@ async function executeAgentTurnInternalLoop(
   let liveModelSwitchRetries = 0;
   const threadBusyRetry: ThreadBusyRetryState = { attempts: 0 };
   const fallbackCycleState: AgentFallbackCycleState = {
+    goalUsage: params.goalUsage ?? {},
     deferredLifecycle,
     lifecycleGeneration,
     turnStartedAtMs: Date.now(),
@@ -485,7 +486,7 @@ async function executeAgentTurnInternalLoop(
     if (cycle.kind === "final") {
       return {
         ...cycle,
-        ...(fallbackCycleState.goalUsageUnavailable ? { goalUsageUnavailable: true as const } : {}),
+        ...fallbackCycleState.goalUsage,
         sessionWriter: fallbackCycleState.sessionWriter,
         resolved: {
           provider: fallbackCycleState.attemptedRuntimeProvider,
@@ -597,7 +598,8 @@ async function executeAgentTurnInternalLoop(
 
   return {
     kind: "settled",
-    ...(fallbackCycleState.goalUsageUnavailable ? { goalUsageUnavailable: true as const } : {}),
+    ...(cycle.goalUsageUnavailable ? { goalUsageUnavailable: true as const } : {}),
+    ...(cycle.goalTokens !== undefined ? { goalTokens: cycle.goalTokens } : {}),
     sessionWriter: fallbackCycleState.sessionWriter,
     maintenanceAuthProfile: fallbackCycleState.maintenanceAuthProfile,
     result: runResult,

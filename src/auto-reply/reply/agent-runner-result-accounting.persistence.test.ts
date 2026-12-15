@@ -4,6 +4,7 @@ import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js"
 import { prepareAgentRunTerminalReply } from "../../agents/agent-run-terminal-reply.js";
 import { parseCliOutput } from "../../agents/cli-output.js";
 import { createGeminiBackend } from "../../agents/cli-output.test-helpers.js";
+import { observeCandidateGoalUsage } from "../../agents/embedded-agent-runner/run-entry-goal-usage.js";
 import {
   clearRuntimeConfigSnapshot,
   setRuntimeConfigSnapshot,
@@ -101,6 +102,11 @@ it("charges a budgeted Goal once per settled turn even when context stays flat",
     usage: { input: 40_000, output: 5_000 },
     lastCallUsage: { input: 15_000, output: 5_000 },
   });
+  observeCandidateGoalUsage(context.execution, {
+    runtime: "openclaw",
+    cli: false,
+    meta: context.execution.result.meta,
+  });
   const settle = () => withAccountingProvider(() => finalizeReplyAgentRun(context));
 
   for (const [index, spent] of [45_000, 90_000, 135_000].entries()) {
@@ -159,6 +165,11 @@ it.each([
   });
   context.admittedGoalBudget = captureSessionGoalBudget(goal);
   fixture.setMeta({ agentHarnessId: "openclaw", usage, lastCallUsage: { input: 20_000 } });
+  observeCandidateGoalUsage(context.execution, {
+    runtime: "openclaw",
+    cli: false,
+    meta: context.execution.result.meta,
+  });
   await withAccountingProvider(() => finalizeReplyAgentRun(context));
   const row = fixture.read();
   expect(row?.goal).toMatchObject({ status, tokensUsed: 0 });
@@ -185,6 +196,11 @@ it.each([true, false])(
     fixture.setMeta({ agentHarnessId: "openclaw", usage: undefined });
     context.execution = { ...context.execution, status: "failed" };
     context.execution.result.meta.providerStarted = providerStarted;
+    observeCandidateGoalUsage(context.execution, {
+      runtime: "openclaw",
+      cli: false,
+      meta: context.execution.result.meta,
+    });
     await withAccountingProvider(() => finalizeReplyAgentRun(context));
     expect(fixture.read()?.goal).toMatchObject({
       status: providerStarted ? "usage_limited" : "active",
@@ -206,6 +222,11 @@ it("records why a budgeted Goal stops after an unmetered CLI fallback", async ()
   fixture.setMeta({ usage: undefined, lastCallUsage: { input: 40_000 } });
   context.execution.result.meta.executionTrace = { runner: "cli", fallbackUsed: true };
   context.execution.result.meta.stopReason = "end_turn";
+  observeCandidateGoalUsage(context.execution, {
+    runtime: "openclaw",
+    cli: true,
+    meta: context.execution.result.meta,
+  });
   setRuntimeConfigSnapshot(context.cfg);
   try {
     await withAccountingProvider(() => finalizeReplyAgentRun(context));
@@ -244,6 +265,11 @@ it("meters a budgeted Goal from usage a CLI backend reports", async () => {
     diagnosticUsage: { input: 40_000, output: 5_000, total: 0 },
   });
   context.execution.result.meta.executionTrace = { runner: "cli", fallbackUsed: false };
+  observeCandidateGoalUsage(context.execution, {
+    runtime: "openclaw",
+    cli: true,
+    meta: context.execution.result.meta,
+  });
   setRuntimeConfigSnapshot(context.cfg);
   try {
     for (const [index, spent] of [45_000, 90_000, 135_000].entries()) {
@@ -308,6 +334,11 @@ it.each([
   fixture.setMeta({ usage: output.usage, diagnosticUsage: output.diagnosticUsage });
   context.execution.result.meta.executionTrace = { runner: "cli", fallbackUsed: false };
   context.execution.result.meta.providerStarted = true;
+  observeCandidateGoalUsage(context.execution, {
+    runtime: "openclaw",
+    cli: true,
+    meta: context.execution.result.meta,
+  });
   setRuntimeConfigSnapshot(context.cfg);
   try {
     await withAccountingProvider(() => finalizeReplyAgentRun(context));
@@ -320,6 +351,56 @@ it.each([
     status: tokens === undefined ? "usage_limited" : tokens >= 10 ? "budget_limited" : "active",
   });
 });
+
+it.each(["foreground", "queued"] as const)(
+  "settles earlier private usage after a preflight winner: %s",
+  async (mode) => {
+    const fixture = await createFixture();
+    const { context, turn } = fixture;
+    const goal = await createSessionGoal({
+      storePath: context.storePath,
+      sessionKey: context.sessionKey!,
+      objective: "Retain earlier work",
+      tokenBudget: 10,
+    });
+    context.admittedGoalBudget = captureSessionGoalBudget(goal);
+    context.execution.goalTokens = 12;
+    fixture.setMeta({ agentHarnessId: "codex", usage: { total: 4 } });
+    context.execution.result.meta.providerStarted = false;
+    if (mode === "foreground") {
+      await withAccountingProvider(() => finalizeReplyAgentRun(context));
+    } else {
+      await fixture.patch({ goal });
+      turn.session.publish({ ...turn.session.current()!, goal });
+      const admission = vi
+        .spyOn(followupAdmission, "prepareReplyAgentTurn")
+        .mockResolvedValue({ kind: "admitted", configured: undefined, turn });
+      const execution = vi.spyOn(followupExecution, "executeFollowupTurn").mockResolvedValue({
+        commentaryPayloadsEnabled: false,
+        execution: { runId: turn.runId, outcome: context.execution },
+        runStartedAt: context.runStartedAt,
+        sessionCtx: {},
+        pendingToolTasks: new Set(),
+        progress: { drain: async () => {} },
+      });
+      try {
+        await withAccountingProvider(() =>
+          createFollowupRunner({ defaultModel: diagnostic.model, typingMode: "never" })(
+            turn.queued,
+          ),
+        );
+      } finally {
+        admission.mockRestore();
+        execution.mockRestore();
+      }
+    }
+    expect(fixture.read()?.goal).toMatchObject({
+      id: goal.id,
+      tokensUsed: 12,
+      status: "budget_limited",
+    });
+  },
+);
 
 async function finalizeWithMedia(fixture: Fixture, prepare: () => Promise<unknown>) {
   const { context } = fixture;
