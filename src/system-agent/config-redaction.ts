@@ -540,6 +540,9 @@ export function describeSystemAgentConfigApproval(
     if (isConfigSchemaStructuredValueMismatch(metadata.schema, parts, value)) {
       return "<redacted>";
     }
+    if (classifyConfigPath(parts, metadata) === "url" && typeof value !== "string") {
+      return "<redacted>";
+    }
     if (Array.isArray(value)) {
       return value.map((entry, index) => project([...parts, String(index)], entry, sensitive));
     }
