@@ -26,6 +26,7 @@ import {
   type VoiceModelProvider,
 } from "../../tts/voice-models.js";
 import { resolveTalkFileTranscriptionConfig } from "./file-transcription.js";
+import { talkTranscriptionAuth } from "./transcription-auth.js";
 
 export async function resolveTalkRealtimeProviderInstructions(params: {
   config: OpenClawConfig;
@@ -291,9 +292,8 @@ export async function resolveConfiguredRealtimeTranscriptionProvider(params: {
       await configuredOrFalseAsync(() =>
         provider.isConfiguredAsync
           ? provider.isConfiguredAsync({
-              cfg: params.config,
+              ...talkTranscriptionAuth(params.config, provider.id),
               providerConfig,
-              surface: "talk",
               selectedExplicitly: normalizedConfigured !== undefined,
             })
           : (provider.isConfigured?.({ cfg: params.config, providerConfig }) ?? false),

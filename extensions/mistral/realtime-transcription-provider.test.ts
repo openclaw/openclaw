@@ -10,11 +10,6 @@ import { WebSocketServer } from "ws";
 import { listenOnLoopback } from "../test-support/hanging-loopback-server.js";
 import { buildMistralRealtimeTranscriptionProvider } from "./realtime-transcription-provider-factory.js";
 
-vi.mock("openclaw/plugin-sdk/provider-auth-runtime", () => ({
-  resolveProviderAuthProfileMetadataAsync: async ({ profileId }: { profileId: string }) =>
-    profileId === "mistral:work" ? { profileId } : {},
-}));
-
 const savedKey = vi.fn<(lookup: object) => Promise<string | undefined>>();
 const provider = buildMistralRealtimeTranscriptionProvider({
   createRealtimeTranscriptionWebSocketSession,
@@ -119,15 +114,18 @@ it("uses the model provider key only for explicit hosted Mistral dictation", asy
   vi.stubEnv("MISTRAL_API_KEY", "");
   vi.stubEnv("MISTRAL_REALTIME_BASE_URL", "");
   const { cfg, mistral } = modelKeyConfig();
-  const request = { surface: "talk" as const, cfg, providerConfig: {}, selectedExplicitly: true };
+  const request = {
+    resolveModelApiKey: async () => "model-key",
+    cfg,
+    providerConfig: {},
+    selectedExplicitly: true,
+  };
   expect(await provider.isConfiguredAsync?.(request)).toBe(true);
   expect(
     await provider.isConfiguredAsync?.({ cfg, providerConfig: {}, selectedExplicitly: true }),
   ).toBe(false);
   expect(await provider.isConfiguredAsync?.({ ...request, selectedExplicitly: false })).toBe(false);
-  expect(await provider.isConfiguredAsync?.({ ...request, cfg: { models: cfg.models } })).toBe(
-    false,
-  );
+
   expect(
     await provider.isConfiguredAsync?.({
       ...request,
@@ -139,45 +137,6 @@ it("uses the model provider key only for explicit hosted Mistral dictation", asy
   vi.stubEnv("MISTRAL_REALTIME_BASE_URL", "");
   mistral.baseUrl = "https://proxy.example/v1";
   expect(await provider.isConfiguredAsync?.(request)).toBe(false);
-});
-
-it("does not report an unavailable Models profile binding as ready", async () => {
-  vi.stubEnv("MISTRAL_API_KEY", "");
-  vi.stubEnv("MISTRAL_REALTIME_BASE_URL", "");
-  const { cfg, mistral } = modelKeyConfig();
-  mistral.apiKey = "mistral:work";
-  expect(
-    await provider.isConfiguredAsync?.({
-      surface: "talk",
-      cfg,
-      providerConfig: {},
-      selectedExplicitly: true,
-    }),
-  ).toBe(false);
-});
-
-it("does not treat an unresolved Models SecretRef as a key", async () => {
-  vi.stubEnv("MISTRAL_API_KEY", "");
-  const cfg: OpenClawConfig = {
-    talk: { transcription: { provider: "mistral" } },
-    models: {
-      providers: {
-        mistral: {
-          baseUrl: "https://api.mistral.ai/v1",
-          models: [],
-          apiKey: { source: "file", provider: "default", id: "/mistral" },
-        },
-      },
-    },
-  };
-  expect(
-    await provider.isConfiguredAsync?.({
-      surface: "talk",
-      cfg,
-      providerConfig: {},
-      selectedExplicitly: true,
-    }),
-  ).toBe(false);
 });
 
 it("checks saved credentials before the Models key on each connection", async () => {
@@ -194,21 +153,22 @@ it("checks saved credentials before the Models key on each connection", async ()
       return createRealtimeTranscriptionWebSocketSession(options);
     },
   });
-  const { cfg, mistral } = modelKeyConfig();
-  client.createSession({ surface: "talk", cfg, providerConfig: {} });
+  const { cfg } = modelKeyConfig();
+  const resolveModelApiKey = vi.fn(async (): Promise<string | undefined> => "model-key");
+  client.createSession({ resolveModelApiKey, cfg, providerConfig: {} });
   const readHeaders = headers[0]!;
   await expect(readHeaders()).resolves.toEqual({ Authorization: "Bearer model-key" });
   savedKey.mockResolvedValueOnce("profile-key");
   await expect(readHeaders()).resolves.toEqual({ Authorization: "Bearer profile-key" });
   client.createSession({
-    surface: "talk",
+    resolveModelApiKey,
     cfg,
     providerConfig: { baseUrl: "wss://proxy.example" },
   });
   await expect(headers[1]!()).rejects.toThrow("Mistral API key missing");
   client.createSession({ cfg, providerConfig: {} });
   await expect(headers[2]!()).rejects.toThrow("Mistral API key missing");
-  mistral.apiKey = "mistral:work";
+  resolveModelApiKey.mockResolvedValueOnce(undefined);
   await expect(readHeaders()).rejects.toThrow("Mistral API key missing");
 });
 

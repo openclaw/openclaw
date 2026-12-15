@@ -1,4 +1,9 @@
 import { expect, it, vi } from "vitest";
+import {
+  resetConfigRuntimeState,
+  setRuntimeConfigSnapshot,
+} from "../../config/runtime-snapshot.js";
+import type { ModelProviderConfig, OpenClawConfig } from "../../config/types.js";
 import type { RealtimeTranscriptionProviderPlugin } from "../../plugins/types.js";
 import {
   buildTalkTranscriptionConfig,
@@ -15,8 +20,7 @@ const mocks = vi.hoisted(() => {
     label: id,
     autoSelectOrder,
     isConfigured: () => keyed,
-    isConfiguredAsync: async (ctx) =>
-      keyed || (ctx.surface === "talk" && ctx.selectedExplicitly === true),
+    isConfiguredAsync: async (ctx) => keyed || ctx.selectedExplicitly === true,
     createSession: () => {
       throw new Error("not used");
     },
@@ -41,6 +45,47 @@ it("tells a transcription provider it is named, and not during automatic selecti
     ).provider.id;
   expect(await select()).toBe("keyed");
   expect(await select("saved-only")).toBe("saved-only");
+});
+
+vi.mock("../../agents/auth-profiles/store-runtime.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../agents/auth-profiles/store-runtime.js")>()),
+  ensureAuthProfileStoreAsync: async () => ({
+    version: 1,
+    profiles: { "saved-only:work": { provider: "saved-only", type: "api_key" } },
+  }),
+}));
+
+it("distinguishes a resolved file key from an unavailable profile with the same name", async () => {
+  const provider = mocks.providers[0]!;
+  const lookup = vi
+    .spyOn(provider, "isConfiguredAsync")
+    .mockImplementation(async (ctx) => (await ctx.resolveModelApiKey?.()) === "saved-only:work");
+  const configFor = (apiKey: ModelProviderConfig["apiKey"]) => ({
+    talk: { transcription: { provider: provider.id } },
+    models: {
+      providers: { [provider.id]: { baseUrl: "https://provider.example", apiKey, models: [] } },
+    },
+  });
+  const config = configFor("saved-only:work");
+  const select = (input: OpenClawConfig = config) =>
+    resolveConfiguredRealtimeTranscriptionProvider({
+      config: input,
+      configuredProviderId: provider.id,
+      providerConfigs: {},
+    });
+  try {
+    setRuntimeConfigSnapshot(config, config);
+    await expect(select()).rejects.toThrow("not configured");
+    const source = configFor({ source: "file", provider: "default", id: "/key" });
+    setRuntimeConfigSnapshot(source, source);
+    await expect(select(source)).rejects.toThrow("not configured");
+    setRuntimeConfigSnapshot(config, source);
+    await expect(select({ models: config.models })).rejects.toThrow("not configured");
+    await expect(select()).resolves.toMatchObject({ provider: { id: provider.id } });
+  } finally {
+    resetConfigRuntimeState();
+    lookup.mockRestore();
+  }
 });
 
 const voiceCall = {

@@ -24,6 +24,7 @@ import {
   requireActiveTalkRelaySession,
 } from "./relay-session-lifecycle.js";
 import { forgetUnifiedTalkSession, registerTalkConnectionCleanup } from "./session-registry.js";
+import { talkTranscriptionAuth } from "./transcription-auth.js";
 
 const TRANSCRIPTION_SESSION_TTL_MS = 30 * 60 * 1000;
 const TRANSCRIPTION_PROVIDER_FINAL_DRAIN_MS = 5_000;
@@ -394,8 +395,11 @@ export function createTalkTranscriptionRelaySession(
     "file" in params
       ? createTalkFileTranscriptionSession(params.file, callbacks, assertCurrent)
       : params.provider.createSession({
-          surface: "talk",
-          cfg: params.context.getRuntimeConfig(),
+          ...talkTranscriptionAuth(
+            params.context.getRuntimeConfig(),
+            params.provider.id,
+            assertCurrent,
+          ),
           providerConfig: params.providerConfig,
           ...callbacks,
         });

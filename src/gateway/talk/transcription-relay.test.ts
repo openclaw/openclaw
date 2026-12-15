@@ -51,11 +51,11 @@ function createTranscriptionProvider(
   };
 }
 
-function createBroadcastContext() {
+function createBroadcastContext(config = {}) {
   const events: BroadcastEvent[] = [];
   const logGateway = { warn: vi.fn() };
   const context = {
-    getRuntimeConfig: () => ({}),
+    getRuntimeConfig: () => config,
     logGateway,
     broadcastToConnIds: (
       event: string,
@@ -153,6 +153,20 @@ describe("talk transcription gateway relay", () => {
     vi.useRealTimers();
   });
 
+  it("rejects a retained Models key lookup after dictation stops", async () => {
+    const { context } = createBroadcastContext({
+      talk: { transcription: { provider: "stt-test" } },
+      models: {
+        providers: {
+          "stt-test": { baseUrl: "https://provider.example", apiKey: "test-key", models: [] },
+        },
+      },
+    });
+    const { session, request } = createRelay(context, createSttSessionMock());
+    stop(session, { discard: true });
+    await expect(request.resolveModelApiKey?.()).rejects.toThrow("no longer active");
+  });
+
   it("bridges browser audio into a transcription-only Talk event stream", async () => {
     vi.useFakeTimers();
     let sttRequest: RealtimeTranscriptionSessionCreateRequest | undefined;
@@ -169,7 +183,6 @@ describe("talk transcription gateway relay", () => {
       },
     );
 
-    expect(sttRequest?.surface).toBe("talk");
     expectRecordFields(session, "session", {
       provider: "stt-test",
       mode: "transcription",

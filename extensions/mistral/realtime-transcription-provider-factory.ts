@@ -1,6 +1,5 @@
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import type { PluginCapabilityCatalogHostContext } from "openclaw/plugin-sdk/plugin-entry";
-import { isNonSecretApiKeyMarker } from "openclaw/plugin-sdk/provider-auth-markers";
 import {
   measureTranscriptDeltaBytes,
   type RealtimeTranscriptionProviderConfig,
@@ -10,7 +9,6 @@ import {
 import {
   normalizeResolvedSecretInputString,
   normalizeSecretInput,
-  resolveSecretInputString,
 } from "openclaw/plugin-sdk/secret-input";
 import {
   asOptionalRecord as readRecord,
@@ -117,40 +115,22 @@ function normalizeMistralApiKey(value: unknown): string | undefined {
   return normalizeSecretInput(resolved) || undefined;
 }
 
-async function resolveTalkModelKey(
-  { cfg, surface }: { cfg?: OpenClawConfig; surface?: "talk" },
+function resolveTalkModelKey(
+  {
+    cfg,
+    resolveModelApiKey,
+  }: { cfg?: OpenClawConfig; resolveModelApiKey?: () => Promise<string | undefined> },
   baseUrl: string,
 ) {
-  const mistral = cfg?.models?.providers?.mistral;
+  const modelBaseUrl = cfg?.models?.providers?.mistral?.baseUrl;
   if (
-    surface !== "talk" ||
-    cfg?.talk?.transcription?.provider?.trim().toLowerCase() !== "mistral" ||
-    baseUrl !== MISTRAL_REALTIME_DEFAULT_BASE_URL ||
-    !mistral ||
-    !/^https:\/\/api\.mistral\.ai(?:\/v1)?\/?$/.test(mistral.baseUrl)
+    baseUrl === MISTRAL_REALTIME_DEFAULT_BASE_URL &&
+    modelBaseUrl &&
+    /^https:\/\/api\.mistral\.ai(?:\/v1)?\/?$/.test(modelBaseUrl)
   ) {
-    return undefined;
+    return resolveModelApiKey?.();
   }
-  const key = normalizeSecretInput(
-    resolveSecretInputString({
-      value: mistral.apiKey,
-      path: "models.providers.mistral.apiKey",
-      mode: "inspect",
-    }).value,
-  );
-  if (!key || isNonSecretApiKeyMarker(key)) {
-    return undefined;
-  }
-  const { resolveDefaultAgentDir } = await import("openclaw/plugin-sdk/agent-harness-registration");
-  const { resolveProviderAuthProfileMetadataAsync } =
-    await import("openclaw/plugin-sdk/provider-auth-runtime");
-  const profile = await resolveProviderAuthProfileMetadataAsync({
-    cfg,
-    agentDir: resolveDefaultAgentDir(cfg),
-    provider: "mistral",
-    profileId: key,
-  });
-  return profile.profileId ? undefined : key;
+  return undefined;
 }
 
 function readErrorDetail(event: MistralRealtimeTranscriptionEvent): string {
