@@ -269,6 +269,44 @@ it("renders the exact complete pending system-agent evidence before canonical ap
   await waitForSolid(() => expect(page.querySelector("[data-system-agent-evidence]")).toBeNull());
 });
 
+it("does not repeat the bounded summary beside the complete system-agent request", async () => {
+  const full = "config set talk.transcription.provider mistral";
+  const evidence = Promise.withResolvers<unknown[]>();
+  const request = vi.fn<GatewayRequestHandler>((method) => {
+    if (method === "approval.get") {
+      return Promise.resolve(get(systemPending()));
+    }
+    if (method === "openclaw.approval.list") {
+      return evidence.promise as Promise<unknown>;
+    }
+    throw new Error(`Unexpected method: ${method}`);
+  });
+  const { page } = await createPage(request, operator(), systemId);
+  await settle(page, 4);
+  expect(page.querySelector(".approval-page__preview")).toBeNull();
+  evidence.resolve([fullSystemRecord(full)]);
+  await waitForSolid(() => expect(text(page, "[data-system-agent-evidence]")).toBe(full));
+  expect(page.textContent).not.toContain("Bounded summary");
+  expect(page.querySelectorAll(".approval-page__preview").length).toBe(1);
+  expect(page.textContent).toContain("Request details");
+});
+
+it("keeps the bounded summary when the complete system-agent request is unavailable", async () => {
+  const request = vi.fn<GatewayRequestHandler>(async (method) => {
+    if (method === "approval.get") {
+      return get(systemPending());
+    }
+    if (method === "openclaw.approval.list") {
+      return [];
+    }
+    throw new Error(`Unexpected method: ${method}`);
+  });
+  const { page } = await createPage(request, operator(), systemId);
+  await waitForSolid(() => expect(page.textContent).toContain("Complete request unavailable"));
+  expect(text(page, ".approval-page__preview")).toBe("Bounded summary");
+  expect(page.querySelector("[data-system-agent-evidence]")).toBeNull();
+});
+
 it.each(["missing", "id", "kind", "hash", "denied"] as const)(
   "keeps denial available when complete evidence is %s",
   async (problem) => {

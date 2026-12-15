@@ -329,7 +329,13 @@ function createApprovalPage(
         result.approval.status === "pending" &&
         result.approval.presentation.kind === "system-agent"
       ) {
-        notify();
+        // On the first paint keep the loading boundary up until the evidence is known, so the card
+        // renders once. Publishing here first would swap the fallback summary for the taller
+        // evidence block after paint and shift the card (ui/AGENTS.md#layout-stability). Later
+        // reads must still publish immediately so stale evidence is retired without waiting.
+        if (previousApproval !== null) {
+          notify();
+        }
         let evidence: string | null = null;
         try {
           evidence = await loadSystemAgentApprovalEvidence(
