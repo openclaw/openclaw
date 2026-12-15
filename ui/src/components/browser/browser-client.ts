@@ -419,6 +419,12 @@ export async function pressBrowserKey(
   await browserAction(client, { kind: "press", targetId: params.targetId, key: params.key }, true);
 }
 
+export class BrowserTextInsertionUnconfirmedError extends Error {
+  constructor() {
+    super(t("browser.errors.textInsertionUnconfirmed"));
+  }
+}
+
 export async function insertBrowserText(
   client: BrowserRequestClient,
   params: { targetId: string; text: string },
@@ -426,7 +432,7 @@ export async function insertBrowserText(
   try {
     await browserAction(client, { kind: "insertText", ...params }, true);
   } catch {
-    throw new Error(t("browser.errors.pasteFailed"));
+    throw new BrowserTextInsertionUnconfirmedError();
   }
 }
 
@@ -473,7 +479,7 @@ function redactOperatorInputError(
   return isBrowserOperatorInputUnsupportedError(error) ||
     !inputs.some((input) => input.kind === "insertText")
     ? error
-    : new Error(t("browser.errors.pasteFailed"));
+    : new BrowserTextInsertionUnconfirmedError();
 }
 
 export async function sendBrowserOperatorInput(

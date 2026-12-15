@@ -608,10 +608,14 @@ describe("Browser panel", () => {
     it.each([
       { outcome: "accepted", text: "  hello 🦞\n世界 <b>text</b>\t  " },
       { outcome: "failed", text: "synthetic password" },
+      { outcome: "fallback failed", text: "synthetic fallback password" },
     ])("consumes paste and redacts $outcome errors", async ({ outcome, text }) => {
       const { panel, request } = await mountForm({ evaluateDisabled: true });
       expect((await action(panel, "Inspect element")).getAttribute("aria-disabled")).toBe("true");
-      if (outcome === "failed") {
+      if (outcome === "fallback failed") {
+        request.mockRejectedValueOnce(unsupported());
+      }
+      if (outcome !== "accepted") {
         request.mockRejectedValueOnce(new Error(`Request failed: ${text}`));
       }
       const event = paste(text, ["text/plain", "text/html"]);
@@ -622,17 +626,39 @@ describe("Browser panel", () => {
 
       expect(event.defaultPrevented).toBe(true);
       expect(bubbled).not.toHaveBeenCalled();
-      expect(request).toHaveBeenCalledExactlyOnceWith("browser.request", {
+      const sent = {
         method: "POST",
         path: "/operator/input",
         target: "node",
         node: "browser-node",
         query: { operatorInput: true, profile: "work" },
         body: { targetId: "form-tab", inputs: [{ kind: "insertText", text }] },
-      });
-      if (outcome === "failed") {
-        await panel.updateComplete;
-        expect(panel.querySelector('[role="alert"]')?.textContent).toContain("Couldn’t paste");
+      };
+      expect(request).toHaveBeenNthCalledWith(1, "browser.request", sent);
+      if (outcome === "fallback failed") {
+        expect(request).toHaveBeenNthCalledWith(2, "browser.request", {
+          ...sent,
+          path: "/act",
+          body: { targetId: "form-tab", kind: "insertText", text },
+        });
+      }
+      expect(request).toHaveBeenCalledTimes(outcome === "fallback failed" ? 2 : 1);
+      await panel.updateComplete;
+      if (outcome === "accepted") {
+        expect(panel.querySelector('[role="alert"]')).toBeNull();
+      } else {
+        const alert = await waitForSolid(() => {
+          const notice = panel.querySelector('[role="alert"]');
+          expect(notice).not.toBeNull();
+          return notice;
+        });
+        expect(alert?.firstElementChild?.textContent).toBe(
+          "OpenClaw couldn’t confirm the text reached the page. Check the field before entering it again.",
+        );
+        expect(alert?.querySelector("details")?.open).toBe(false);
+        expect(alert?.querySelector("details code")?.textContent).toBe(
+          "The text may already be in the field, even if the preview looks empty.",
+        );
         expect(panel.textContent).not.toContain(text);
       }
     });
