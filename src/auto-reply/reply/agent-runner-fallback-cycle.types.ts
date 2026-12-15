@@ -66,6 +66,7 @@ export type AgentFallbackCandidateCommonParams = RunEntryCandidateOptions &
   };
 
 export type AgentFallbackCycleState = {
+  goalUsageUnavailable?: true;
   maintenanceAuthProfile?: CompletedAgentAuthSelection;
   sessionWriter?: Extract<AgentTurnInternalResult, { kind: "settled" }>["sessionWriter"];
   deferredLifecycle: DeferredEmbeddedRunLifecycleManager;

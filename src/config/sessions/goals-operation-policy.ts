@@ -6,11 +6,11 @@ import {
 } from "./goals-operations.types.js";
 import {
   SessionGoalTransitionError,
+  projectSessionGoal,
   buildCreatedSessionGoal,
   buildUpdatedSessionGoalObjective,
   buildUpdatedSessionGoalStatus,
 } from "./goals-transitions.js";
-import { projectSessionGoal } from "./goals.js";
 import type { InternalSessionEntry as SessionEntry, SessionGoal } from "./types.js";
 
 export function deriveSessionGoalStartId(sessionId: string, idempotencyKey: string): string {

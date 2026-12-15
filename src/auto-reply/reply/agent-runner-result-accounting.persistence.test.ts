@@ -355,6 +355,80 @@ it.each(["before-accounting", "during-payload-preparation"] as const)(
   },
 );
 
+it.each([false, true])(
+  "settles rejected queued Goal work before error delivery: started=%s",
+  async (started) => {
+    const fixture = await createFixture();
+    const { context, turn } = fixture;
+    const goal = await createSessionGoal({
+      storePath: context.storePath,
+      sessionKey: context.sessionKey!,
+      objective: "Preserve failed spend",
+      tokenBudget: 100,
+    });
+    await fixture.patch({ goal });
+    turn.session.publish({ ...turn.session.current()!, goal });
+    let deliveredGoal: SessionEntry["goal"];
+    turn.queued.queuedFollowupReplyDisposition = {
+      kind: "deliver",
+      deliver: async () => {
+        deliveredGoal = fixture.read()?.goal;
+      },
+    };
+    const admission = vi
+      .spyOn(followupAdmission, "prepareReplyAgentTurn")
+      .mockResolvedValue({ kind: "admitted", configured: undefined, turn });
+    const execution = vi.spyOn(followupExecution, "executeFollowupTurn").mockResolvedValue({
+      commentaryPayloadsEnabled: false,
+      execution: {
+        runId: turn.runId,
+        outcome: {
+          kind: "rejected",
+          payload: { text: "CLI failed", isError: true },
+          ...(started ? { goalUsageUnavailable: true as const } : {}),
+        },
+      },
+      runStartedAt: context.runStartedAt,
+      sessionCtx: {},
+      pendingToolTasks: new Set(),
+      progress: { drain: async () => {} },
+    });
+    try {
+      await withAccountingProvider(() =>
+        createFollowupRunner({ defaultModel: diagnostic.model, typingMode: "never" })(turn.queued),
+      );
+      expect(deliveredGoal).toMatchObject({
+        id: goal.id,
+        status: started ? "usage_limited" : "active",
+        tokensUsed: 0,
+      });
+    } finally {
+      admission.mockRestore();
+      execution.mockRestore();
+    }
+  },
+);
+
+it("retains a prior unmetered attempt even when a fallback returns complete usage", async () => {
+  const fixture = await createFixture();
+  const { context } = fixture;
+  const goal = await createSessionGoal({
+    storePath: context.storePath,
+    sessionKey: context.sessionKey!,
+    objective: "Preserve failed spend",
+    tokenBudget: 100,
+  });
+  context.admittedGoalBudget = captureSessionGoalBudget(goal);
+  context.execution.goalUsageUnavailable = true;
+  fixture.setMeta({ agentHarnessId: "openclaw", usage: { input: 10, output: 2 } });
+  await withAccountingProvider(() => finalizeReplyAgentRun(context));
+  expect(fixture.read()?.goal).toMatchObject({
+    id: goal.id,
+    status: "usage_limited",
+    tokensUsed: 0,
+  });
+});
+
 it("delivers an accepted rejected followup through its source", async () => {
   const fixture = await createFixture();
   const { context, turn } = fixture;

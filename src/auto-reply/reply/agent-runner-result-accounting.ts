@@ -28,7 +28,10 @@ import { setReplyPayloadMetadata } from "../reply-payload.js";
 import { normalizeVerboseLevel } from "../thinking.js";
 import type { AgentTurnCompletion } from "./agent-runner-completion.types.js";
 import { resolveFallbackOriginModel } from "./agent-runner-core.js";
-import type { AgentTurnCompaction } from "./agent-runner-execution.types.js";
+import type {
+  AgentTurnCompaction,
+  AgentTurnExecutionResult,
+} from "./agent-runner-execution.types.js";
 import { buildReplyDiagnosticsPayload } from "./agent-runner-result-diagnostics.js";
 import type { FinalizeReplyAgentRunInput } from "./agent-runner-result.types.js";
 import type { FollowupExecutionResult } from "./followup-turn-execution.js";
@@ -94,6 +97,28 @@ export async function accountAgentTurnCompaction(params: {
     }
   }
   return count;
+}
+
+export function prepareRejectedGoalUsage(params: {
+  outcome: AgentTurnExecutionResult["outcome"];
+  admittedGoalBudget?: SessionGoalBudgetAdmission;
+  followupRun: AgentTurnAccountingContext["followupRun"];
+}): SessionActorReducer | undefined {
+  if (
+    params.outcome.kind !== "rejected" ||
+    !params.outcome.goalUsageUnavailable ||
+    !params.admittedGoalBudget ||
+    params.followupRun.run.scheduledAutomation ||
+    shouldPreserveUserFacingSessionStateForInputProvenance(params.followupRun.run.inputProvenance)
+  ) {
+    return undefined;
+  }
+  return {
+    kind: "goal-usage",
+    admitted: params.admittedGoalBudget,
+    tokens: undefined,
+    updatedAt: Date.now(),
+  };
 }
 
 export async function accountAgentTurn(context: AgentTurnAccountingContext) {
@@ -450,15 +475,18 @@ export async function accountAgentTurn(context: AgentTurnAccountingContext) {
     const cliRun = runResult.meta.executionTrace?.runner === "cli";
     if (
       admittedGoalBudget &&
-      (usageParams.agentHarnessId === "openclaw" || cliRun) &&
+      (usageParams.agentHarnessId === "openclaw" || cliRun || execution.goalUsageUnavailable) &&
       !preserveUserFacingSessionState &&
       !followupRun.run.scheduledAutomation
     ) {
-      const tokens = resolveSettledSessionGoalTokens(
-        cliRun ? runResult.meta.agentMeta?.diagnosticUsage : usage,
-      );
+      const tokens = execution.goalUsageUnavailable
+        ? undefined
+        : resolveSettledSessionGoalTokens(
+            cliRun ? runResult.meta.agentMeta?.diagnosticUsage : usage,
+          );
       if (
         tokens !== undefined ||
+        execution.goalUsageUnavailable ||
         runResult.meta.providerStarted === true ||
         (execution.status === "ok" && runResult.meta.providerStarted !== false)
       ) {
@@ -578,6 +606,14 @@ export async function accountFollowupTurn(params: {
       sessionStore: turn.sessionStore,
       replyOperation: turn.operation,
     });
+    const goalUsage = prepareRejectedGoalUsage({
+      outcome: settled,
+      admittedGoalBudget: params.admittedGoalBudget,
+      followupRun: turn.queued,
+    });
+    if (goalUsage) {
+      completion?.patch(goalUsage);
+    }
     return undefined;
   }
   if (turn.queued.goalContinuation) {

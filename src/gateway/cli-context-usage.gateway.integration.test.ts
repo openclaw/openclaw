@@ -2,11 +2,14 @@ import { randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
 import { afterEach, expect, it } from "vitest";
+import { withinTest } from "../../test/helpers/promise.js";
 import { testing as cliBackends } from "../agents/cli-backends.test-support.js";
 import { claudeStreamEvent, claudeTextDelta } from "../agents/cli-output.test-helpers.js";
 import { createSessionGoal, updateSessionGoalStatus } from "../config/sessions/goals.js";
 import { loadSessionEntry } from "../config/sessions/session-accessor.js";
+import { waitForGatewayActiveWork } from "../infra/gateway-active-work.js";
 import type { CliBackendExecute } from "../plugins/cli-backend.types.js";
+import { createDeferredCore } from "../shared/deferred.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { resetGatewayTestState } from "./gateway.test-support.js";
 import type { SessionsListResult } from "./session-utils.types.js";
@@ -606,6 +609,138 @@ it.each(["gemini-json", "codex-jsonl", "codex-plugin"] as const)(
         } finally {
           await disconnectGatewayClient(gateway.client);
           await gateway.server.close({ reason: "Vendor stdout proof complete" });
+        }
+      },
+    );
+  },
+);
+
+it.for(["preflight", "started"] as const)(
+  "settles rejected CLI chat work without metering preflight: %s",
+  { timeout: 120_000 },
+  async (failure, { signal }) => {
+    await withOpenClawTestState(
+      { label: "rejected-cli-" + failure, env: createAuthorityGatewayTestEnv() },
+      async (state) => {
+        const key = "agent:main:rejected-cli";
+        const model = "google/gemini-2.5-pro";
+        const token = "synthetic-rejected-cli-token";
+        const storePath = state.path("agent", "openclaw-agent.sqlite");
+        const script = state.path("rejected-cli.cjs");
+        const marker = state.path("provider-started");
+        let firstTurn = true;
+        await fs.writeFile(
+          script,
+          'require("node:fs").writeFileSync(process.argv[2], "started"); process.stdin.resume(); process.stdin.on("end", () => { process.stdout.write(JSON.stringify({type:"message",role:"assistant",content:"Working."})+"\\n", () => process.exit(17)); });',
+        );
+        cliBackends.setDepsForTest({
+          resolvePluginSetupCliBackend: () => undefined,
+          resolveRuntimeCliBackends: () => [
+            {
+              id: "rejected-fixture-cli",
+              modelProvider: "google",
+              pluginId: "google",
+              config: {
+                command: process.execPath,
+                args: [script, marker],
+                input: "stdin",
+                sessionMode: "none",
+                output: "jsonl",
+                jsonlDialect: "gemini-stream-json",
+              },
+              prepareExecution: () => {
+                if (firstTurn && failure === "preflight") {
+                  throw new Error("Synthetic preflight refusal");
+                }
+                return { toolAvailabilityEnforced: true };
+              },
+              toolAvailabilityEnforcement: "prepare-execution",
+            },
+          ],
+        });
+        const terminals = new Map<string, ReturnType<typeof createDeferredCore<void>>>();
+        const gateway = await startGatewayWithClient({
+          token,
+          scopes: ["operator.admin"],
+          configPath: state.configPath,
+          onEvent({ event, payload }) {
+            const chat = asNullableRecord(payload);
+            if (event === "chat" && ["final", "error", "aborted"].includes(String(chat?.state))) {
+              terminals.get(String(chat?.runId))?.resolve();
+            }
+          },
+          cfg: {
+            gateway: { mode: "local", auth: { mode: "token", token } },
+            diagnostics: { enabled: false },
+            session: { store: storePath },
+            agents: {
+              entries: { main: {} },
+              defaults: {
+                workspace: state.workspaceDir,
+                skipBootstrap: true,
+                model,
+                models: { [model]: { agentRuntime: { id: "rejected-fixture-cli" } } },
+              },
+            },
+            plugins: { enabled: false },
+            cron: { enabled: false },
+            update: { checkOnStart: false },
+          },
+        });
+        try {
+          await gateway.server.startupSettled;
+          const goal = await createSessionGoal({
+            storePath,
+            sessionKey: key,
+            objective: "Track rejected work",
+            tokenBudget: 100,
+            fallbackEntry: { sessionId: randomUUID(), updatedAt: Date.now() },
+          });
+          const chat = async () => {
+            const runId = randomUUID();
+            const terminal = createDeferredCore();
+            terminals.set(runId, terminal);
+            const accepted = await gateway.client.request<{ status: string; runId: string }>(
+              "chat.send",
+              {
+                sessionKey: key,
+                message: "Run the scoped check.",
+                deliver: false,
+                idempotencyKey: runId,
+              },
+              { signal },
+            );
+            expect(accepted).toMatchObject({ status: "started", runId });
+            await withinTest(terminal.promise, signal);
+            const drain = await waitForGatewayActiveWork(30_000);
+            expect(drain.drained, JSON.stringify(drain)).toBe(true);
+          };
+          await chat();
+          expect(
+            await fs.access(marker).then(
+              () => true,
+              () => false,
+            ),
+          ).toBe(failure === "started");
+          expect(loadSessionEntry({ storePath, sessionKey: key })?.goal).toMatchObject({
+            id: goal.id,
+            status: failure === "started" ? "usage_limited" : "active",
+            tokensUsed: 0,
+          });
+          firstTurn = false;
+          await fs.writeFile(
+            script,
+            'process.stdin.resume(); process.stdin.on("end", () => { process.stdout.write(JSON.stringify({type:"message",role:"assistant",content:"Done."})+"\\n"+JSON.stringify({type:"result",status:"success",stats:{total_tokens:0}})+"\\n"); });',
+          );
+          await chat();
+          expect(loadSessionEntry({ storePath, sessionKey: key })?.goal).toMatchObject({
+            id: goal.id,
+            status: failure === "started" ? "usage_limited" : "active",
+            tokensUsed: 0,
+          });
+        } finally {
+          await disconnectGatewayClient(gateway.client);
+          await gateway.server.close({ reason: "Rejected CLI proof complete" });
         }
       },
     );

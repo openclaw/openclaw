@@ -1,7 +1,14 @@
 import crypto from "node:crypto";
+import type { SessionGoal as PublicSessionGoal } from "../../../packages/gateway-protocol/src/schema/sessions-goal.js";
 import type { NormalizedUsage } from "../../agents/usage.js";
 import { resolveFreshSessionTotalTokens } from "./types.js";
 import type { SessionEntry, SessionGoal, SessionGoalStatus } from "./types.js";
+
+export function projectSessionGoal(goal: SessionGoal): PublicSessionGoal {
+  const projected = { ...goal };
+  delete projected.budgetWindow;
+  return projected;
+}
 
 const GOAL_USAGE_UNAVAILABLE_NOTE =
   "Goal token usage was unavailable. Check the provider or CLI result, then resume the Goal.";

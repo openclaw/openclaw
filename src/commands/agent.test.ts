@@ -449,6 +449,7 @@ describe("agentCommand", () => {
             ...result.meta.agentMeta,
             agentHarnessId: kind === "cli" ? undefined : "openclaw",
             usage: { input: 40, output: 5 },
+            ...(kind === "cli" ? { diagnosticUsage: { input: 40, output: 5 } } : {}),
           },
           ...(kind === "cli"
             ? { executionTrace: { runner: "cli" as const, fallbackUsed: false } }

@@ -482,6 +482,7 @@ async function executeAgentTurnInternalLoop(
     if (cycle.kind === "final") {
       return {
         ...cycle,
+        ...(fallbackCycleState.goalUsageUnavailable ? { goalUsageUnavailable: true as const } : {}),
         sessionWriter: fallbackCycleState.sessionWriter,
         resolved: {
           provider: fallbackCycleState.attemptedRuntimeProvider,
@@ -593,6 +594,7 @@ async function executeAgentTurnInternalLoop(
 
   return {
     kind: "settled",
+    ...(fallbackCycleState.goalUsageUnavailable ? { goalUsageUnavailable: true as const } : {}),
     sessionWriter: fallbackCycleState.sessionWriter,
     maintenanceAuthProfile: fallbackCycleState.maintenanceAuthProfile,
     result: runResult,
@@ -714,6 +716,7 @@ async function executeAgentTurnOutcome(
       internal.kind === "final"
         ? {
             kind: "rejected",
+            ...(internal.goalUsageUnavailable ? { goalUsageUnavailable: true as const } : {}),
             sessionWriter: internal.sessionWriter,
             payload: internal.payload,
             resolved: internal.resolved,

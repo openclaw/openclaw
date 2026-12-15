@@ -1,11 +1,13 @@
 import { Type } from "typebox";
 import { recordGoalStarter } from "../../auto-reply/reply/goal-continuation.js";
-import { SessionGoalTransitionError } from "../../config/sessions/goals-transitions.js";
+import {
+  SessionGoalTransitionError,
+  projectSessionGoal,
+} from "../../config/sessions/goals-transitions.js";
 import {
   clearSessionGoal,
   createSessionGoal,
   getSessionGoal,
-  projectSessionGoal,
   updateSessionGoalStatus,
 } from "../../config/sessions/goals.js";
 import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";

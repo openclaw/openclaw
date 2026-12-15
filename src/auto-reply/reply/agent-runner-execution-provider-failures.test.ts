@@ -36,6 +36,7 @@ import {
   setupAgentRunnerExecutionTestState,
   GENERIC_RUN_FAILURE_TEXT,
   getExecuteAgentTurnForTest,
+  getRawExecuteAgentTurnForTest,
   initialFallbackAttemptOptions,
   runFallbackCandidate,
   createMockReplyOperation,
@@ -140,6 +141,77 @@ function createOpenAiServiceUnavailableError() {
 }
 
 describe("executeAgentTurn: provider failures", () => {
+  it.each([false, true])(
+    "carries only started-work gaps across a successful retry: %s",
+    async (started) => {
+      const followupRun = createFollowupRun();
+      state.runEmbeddedAgentMock.mockImplementationOnce(async (params: EmbeddedAgentParams) => {
+        if (started) {
+          params.onExecutionPhase?.({ phase: "model_call_started" });
+        }
+        throw new Error("Synthetic failed attempt");
+      });
+      state.runEmbeddedAgentMock.mockResolvedValueOnce({
+        payloads: [{ text: "Recovered reply" }],
+        meta: {
+          durationMs: 1,
+          providerStarted: true,
+          agentMeta: {
+            sessionId: followupRun.run.sessionId,
+            provider: followupRun.run.provider,
+            model: followupRun.run.model,
+            agentHarnessId: "openclaw",
+            usage: { input: 10, output: 2 },
+          },
+        },
+      });
+      state.runWithModelFallbackMock.mockImplementationOnce(
+        async (params: FallbackRunnerParams) => {
+          const options = initialFallbackAttemptOptions(params);
+          await expect(
+            params.run(followupRun.run.provider, followupRun.run.model, options),
+          ).rejects.toThrow("Synthetic failed attempt");
+          return runFallbackCandidate(
+            params,
+            followupRun.run.provider,
+            followupRun.run.model,
+            options,
+          );
+        },
+      );
+      const execute = await getRawExecuteAgentTurnForTest();
+      const result = await execute(createMinimalRunAgentTurnParams({ followupRun }));
+      expect(result.outcome.kind).toBe("settled");
+      expect(
+        "goalUsageUnavailable" in result.outcome ? result.outcome.goalUsageUnavailable : undefined,
+      ).toBe(started ? true : undefined);
+    },
+  );
+
+  it.each([
+    undefined,
+    "before_agent_reply",
+    "process_spawned",
+    "model_call_started",
+    "assistant_output_started",
+  ] as const)(
+    "retains metered failure evidence without treating preflight as work: %s",
+    async (phase) => {
+      state.runEmbeddedAgentMock.mockImplementationOnce(async (params: EmbeddedAgentParams) => {
+        if (phase) {
+          params.onExecutionPhase?.({ phase });
+        }
+        throw new Error("Synthetic provider execution failure");
+      });
+      const execute = await getRawExecuteAgentTurnForTest();
+      const result = await execute(createMinimalRunAgentTurnParams());
+      expect(result.outcome.kind).toBe("rejected");
+      expect(
+        "goalUsageUnavailable" in result.outcome ? result.outcome.goalUsageUnavailable : undefined,
+      ).toBe(phase && phase !== "before_agent_reply" ? true : undefined);
+    },
+  );
+
   it.each([undefined, "auto"])(
     "rechecks configured profile selection for actual fallback candidates (%s)",
     async (agentProfile) => {

@@ -10,7 +10,7 @@ import {
   resolveSessionGoalDisplayState,
   type InternalSessionEntry as SessionEntry,
 } from "../config/sessions.js";
-import { projectSessionGoal } from "../config/sessions/goals.js";
+import { projectSessionGoal } from "../config/sessions/goals-transitions.js";
 import { buildGroupDisplayName, buildGroupDisplayTitle } from "../config/sessions/group-display.js";
 import {
   type prepareProjectedAgentRunProgressState,

@@ -50,6 +50,7 @@ export type AgentTurnInternalResult =
   | SettledAgentTurn
   | {
       kind: "final";
+      goalUsageUnavailable?: true;
       sessionWriter?: CompactionAccountingTarget;
       payload: ReplyPayload;
       resolved?: { provider: string; model: string };
@@ -58,6 +59,7 @@ export type AgentTurnInternalResult =
 
 export type SettledAgentTurn = {
   kind: "settled";
+  goalUsageUnavailable?: true;
   automation?: { result?: AutomationResult; includeReasoning: boolean };
   sessionWriter?: CompactionAccountingTarget;
   maintenanceAuthProfile?: CompletedAgentAuthSelection;
@@ -88,6 +90,7 @@ export type AgentTurnExecutionResult = {
     | AbortedAgentTurn
     | {
         kind: "rejected";
+        goalUsageUnavailable?: true;
         sessionWriter?: CompactionAccountingTarget;
         compaction?: AgentTurnCompaction;
         payload: ReplyPayload;

@@ -1,4 +1,3 @@
-import type { SessionGoal as PublicSessionGoal } from "../../../packages/gateway-protocol/src/schema/sessions-goal.js";
 import {
   recordSessionGoalChanged,
   type SessionStateActorType,
@@ -79,12 +78,6 @@ function recordGoalChange(
     agentId: options.agentId,
     summary,
   });
-}
-
-export function projectSessionGoal(goal: SessionGoal): PublicSessionGoal {
-  const projected = { ...goal };
-  delete projected.budgetWindow;
-  return projected;
 }
 
 export function resolveSessionGoalDisplayState(

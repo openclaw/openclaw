@@ -278,8 +278,20 @@ export async function runAgentFallbackCandidates(params: AgentFallbackCycleParam
         });
         const runStart = params.createAgentRunStartCallbacks();
         let announcedFallback = false;
+        let meteredWorkStarted = false;
         const signalExecutionPhaseForCandidate: AgentFallbackCandidateCommonParams["signalExecutionPhaseForTyping"] =
           (info) => {
+            if (
+              (useCliExecution || candidateAgentRuntime === "openclaw") &&
+              [
+                "process_spawned",
+                "model_call_started",
+                "tool_execution_started",
+                "assistant_output_started",
+              ].includes(info.phase)
+            ) {
+              meteredWorkStarted = true;
+            }
             const route = runOptions.modelRoutingProvenance;
             const origin = fallbackOrigin ?? {
               provider: route.requestedProvider,
@@ -434,6 +446,11 @@ export async function runAgentFallbackCandidates(params: AgentFallbackCycleParam
             result.meta?.systemPromptReport,
           );
           return result;
+        } catch (error) {
+          if (meteredWorkStarted) {
+            params.state.goalUsageUnavailable = true;
+          }
+          throw error;
         } finally {
           runStart.close();
           if (!params.scheduledMessageActionTurnCapability) {
