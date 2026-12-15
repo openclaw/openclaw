@@ -358,7 +358,7 @@ function Invoke-OpenClawCommand {
         default { throw "unexpected CLI command: $args" }
     }
 }
-function Get-GatewayTaskEnabled { return $false }
+function Get-GatewayTaskEnabled { if ($layout -ne "legacy") { return $false } }
 function node {
     $input | Out-Null
     $global:LASTEXITCODE = 0
@@ -409,7 +409,7 @@ function Invoke-NpmCommand {
     }
 }
 try {
-    foreach ($layout in @('nested', 'late-error', 'broken', 'empty', 'edited-batch', 'shared', 'separate', 'shared-alias', 'coexisting')) {
+    foreach ($layout in @('legacy', 'nested', 'late-error', 'broken', 'empty', 'edited-batch', 'shared', 'separate', 'shared-alias', 'coexisting')) {
         $env:Path = $oldPath
         $env:USERPROFILE = Join-Path $root $layout
         $gitBin = Join-Path $env:USERPROFILE '.local/bin'
@@ -446,6 +446,20 @@ try {
         $env:Path = $script:NpmPrefix
         $script:SavedPath = "$script:NpmPrefix;$gitBin"
         $script:RefreshReached = $script:DoctorRan = $script:VersionFails = $script:SavedNodeFails = $false
+        if ($layout -eq 'legacy') {
+            $script:SavedPath = "$gitBin;$script:NpmPrefix"
+            $script:OlderCheckout = $true
+            $output = Main 6>&1 | Out-String -Width 4096
+            if (!$script:DoctorRan -or !(Test-Path $npmEntry) -or (Get-OpenClawCommandPath) -ne $gitWrapper) { throw 'Lost legacy Doctor fallback or coexisting command' }
+            if ($script:InstallExitCode -ne 1 -or $output -match 'installed successfully|Upgrade complete') { throw 'Legacy switch reported success with npm still installed' }
+            if ($output -notmatch 'Update the checkout and retry') { throw 'Missing legacy retry instructions' }
+            $script:OlderCheckout = $false
+            $script:InstallExitCode = 0
+            $env:Path = $script:NpmPrefix
+            $null = Main
+            if ($script:InstallExitCode -or !$script:RefreshReached -or (Test-Path $npmEntry)) { throw 'Retry with service inspection did not retire npm' }
+            continue
+        }
         if ($layout -eq 'shared') {
             [IO.File]::WriteAllText($npmShim, "REM customized$crlf$npmBytes")
             foreach ($bin in @($root, $script:NpmPrefix)) {

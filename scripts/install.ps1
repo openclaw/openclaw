@@ -2768,7 +2768,7 @@ function Switch-OpenClawToGit {
                 return
             }
             if ($previousNpmRoot) {
-                Write-Host "[!] This checkout cannot check Windows services. Keeping the npm installation." -ForegroundColor Yellow
+                Write-Host "[!] This checkout cannot check Windows services. Keeping npm. Update the checkout and retry with the same npm command selected." -ForegroundColor Yellow
                 $restoreNpm = $shared -or -not $npmSelected
             }
         }
@@ -2827,7 +2827,7 @@ function Switch-OpenClawToGit {
         $installedVersion = (Invoke-OpenClawCommand --version).Trim()
     } catch { }
     $selected = Get-OpenClawCommandPath
-    if (($previousNpmRoot -and $restoreNpm) -or $selected -ine $gitWrapper -or -not $installedVersion) {
+    if (($previousNpmRoot -and -not $mayRetireNpm) -or $selected -ine $gitWrapper -or -not $installedVersion) {
         Write-Host "Git switch incomplete. Selected command: $selected" -ForegroundColor Red
         Write-Host "Selected version: $installedVersion" -ForegroundColor Cyan
         Write-Host "Git checkout: $GitDir" -ForegroundColor Cyan
