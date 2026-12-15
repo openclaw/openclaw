@@ -11,7 +11,7 @@ import { isDisposableInstallPath } from "./durable-service-entrypoint.js";
 import { resolveGatewayStateDir } from "./paths.js";
 import { getMinimalServicePathPartsFromEnv } from "./service-env.js";
 import { hasNonRuntimeCli } from "./service-path-policy.js";
-import type { GatewayServiceCommandSnapshot } from "./service-types.js";
+import type { GatewayServiceCommandSnapshot, GatewayServiceEnv } from "./service-types.js";
 
 export function macosAppCliScripts(state: string, profile: string) {
   const current = path.join(state, "runtime/current");
@@ -136,22 +136,25 @@ export async function resolveMacosAppCliBinDir(params: {
 }
 
 export async function resolveMacosAppServicePath(
-  params: Parameters<typeof resolveMacosAppCliBinDir>[0] & {
-    command: GatewayServiceCommandSnapshot;
-  },
+  env: GatewayServiceEnv,
+  command: GatewayServiceCommandSnapshot,
 ): Promise<string | undefined> {
-  const bin = await resolveMacosAppCliBinDir(params);
-  const servicePath = params.command.environment?.PATH;
-  const runtime = params.command.programArguments[0];
+  const { resolveGatewayServicePackage } = await import("./service-layout.js");
+  const { mergeGatewayServiceEnv } = await import("./service-env-merge.js");
+  const { packageRootReal } = await resolveGatewayServicePackage(command);
+  const effectiveEnv = mergeGatewayServiceEnv(env, command);
+  const bin = await resolveMacosAppCliBinDir({ root: packageRootReal ?? null, env: effectiveEnv });
+  const servicePath = command.environment?.PATH;
+  const runtime = command.programArguments[0];
   const dirs = servicePath?.split(":").filter(Boolean) ?? [];
   if (!bin || !runtime || dirs.includes(bin)) {
     return servicePath;
   }
   if (!dirs.length) {
-    const defaults = getMinimalServicePathPartsFromEnv({ platform: "darwin", env: params.env });
+    const defaults = getMinimalServicePathPartsFromEnv({ platform: "darwin", env: effectiveEnv });
     return [...defaults, bin].join(":");
   }
-  return hasNonRuntimeCli(dirs, runtime, params.command.workingDirectory)
+  return hasNonRuntimeCli(dirs, runtime, command.workingDirectory)
     ? servicePath
     : [...dirs, bin].join(":");
 }
