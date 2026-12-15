@@ -64,8 +64,9 @@ export async function retainMemoryArtifactResourceIdentity(resourceId: string): 
   const store = openMemoryArtifactResourceIdentities();
   await store.registerIfAbsent(key, value);
   const stored = await store.lookup(key);
-  if (!stored || validateResourceIdentity(key, stored) !== resourceId)
+  if (!stored || validateResourceIdentity(key, stored) !== resourceId) {
     throw new Error("Workspace memory resource identity changed");
+  }
 }
 
 export async function hasMemoryArtifactResourceIdentity(resourceId: string): Promise<boolean> {
@@ -111,14 +112,18 @@ export async function prepareLegacyMemoryArtifactSnapshot(sourceKey: string) {
         maxEntries: MEMORY_ARTIFACT_PROVENANCE_MAX_ENTRIES,
         overflowPolicy: "reject-new",
       });
-      if (await initialized.lookup(sourceKey)) return;
+      if (await initialized.lookup(sourceKey)) {
+        return;
+      }
       const entries = await openMemoryArtifactProvenanceStore().entriesInKeyRange({
         keyStartInclusive: `${sourceKey}:`,
         keyEndExclusive: `${sourceKey};`,
         limit: Number.MAX_SAFE_INTEGER,
         order: "asc",
       });
-      if (await initialized.lookup(sourceKey)) return;
+      if (await initialized.lookup(sourceKey)) {
+        return;
+      }
       const snapshot = openLegacySnapshot(sourceKey);
       for (const entry of entries) {
         await snapshot.registerIfAbsent(entry.key, entry.value);
@@ -216,7 +221,9 @@ async function mergeResourceProvenance(params: {
           action: "set",
           value: { ...value, reservationId: randomUUID() },
         });
-        if (result.status !== "conflict") break;
+        if (result.status !== "conflict") {
+          break;
+        }
         observation = result.current;
       }
     }

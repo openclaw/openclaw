@@ -327,7 +327,7 @@ test("quarantines unexpected bytes from a restarted untrusted reservation", asyn
 test("inherits remote quarantine when the legacy ledger is full", async ({ address, tempRoot }) => {
   await writeLegacy(address, "", "legacy quarantine", 1, "untrusted");
   await writeFile(path.join(tempRoot, "MEMORY.md"), "legacy quarantine");
-  const replacement = await pluginState.prepareCorePluginStateReplacement({
+  const replacement = pluginState.prepareCorePluginStateReplacement({
     ownerId: "core:memory-artifact-provenance",
     namespace: "workspace-files",
     maxEntries: 50_000,

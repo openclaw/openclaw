@@ -149,9 +149,13 @@ it.each(["sandbox", "remote shared", "host", "disconnected host", "alternate hos
         await fs.writeFile(path.join(workspaceDir, "MEMORY.md"), "owner note");
         expect(await load()).toEqual(["owner note"]);
         expect(await load(siblingWorkspace)).toEqual(["owner note"]);
-        if (mode === "disconnected host") release();
+        if (mode === "disconnected host") {
+          release();
+        }
         await call(false, "write", { path: toolPath, content: "shared quarantine" });
-        if (mode === "disconnected host") release = bind();
+        if (mode === "disconnected host") {
+          release = bind();
+        }
         expect(await load()).toEqual([]);
         expect(await load(siblingWorkspace)).toEqual([]);
         expect((await readMemoryArtifactProvenance(address))?.originClass).toBe("untrusted");

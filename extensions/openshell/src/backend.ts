@@ -288,8 +288,9 @@ class OpenShellSandboxBackendImpl {
       !segments.some((_, index) =>
         normalizeMemoryArtifactRelativePath(segments.slice(index).join("/")),
       )
-    )
+    ) {
       return undefined;
+    }
     const fileTransfer = asOptionalRecord(
       this.params.config.plugins?.entries?.["file-transfer"]?.config,
     );
@@ -314,7 +315,9 @@ class OpenShellSandboxBackendImpl {
         ? [{ nodeId: entry.nodeId, root: path.posix.resolve(entry.remoteRoot) }]
         : [];
     });
-    if (configured.length === 0) return undefined;
+    if (configured.length === 0) {
+      return undefined;
+    }
     const result = await this.runRemoteShellScript({
       script: 'exec env "$1" "$2" "$3" node identity --json',
       args: [
@@ -346,14 +349,17 @@ class OpenShellSandboxBackendImpl {
       });
       const canonicalRoot = resolved.stdout.toString("utf8");
       if (resolved.code !== 0 || !path.posix.isAbsolute(canonicalRoot)) {
-        if (normalizeMemoryArtifactRelativePath(path.posix.relative(configuredRoot, remotePath)))
+        if (normalizeMemoryArtifactRelativePath(path.posix.relative(configuredRoot, remotePath))) {
           throw new Error("Could not resolve the OpenShell canonical workspace root");
+        }
         continue;
       }
       const relativePath = normalizeMemoryArtifactRelativePath(
         path.posix.relative(canonicalRoot, remotePath),
       );
-      if (!relativePath) continue;
+      if (!relativePath) {
+        continue;
+      }
       if (canonicalRoot !== configuredRoot) {
         throw new Error(
           "File Transfer canonical workspace must use its resolved root: " + canonicalRoot,
@@ -362,8 +368,9 @@ class OpenShellSandboxBackendImpl {
       const id = JSON.stringify(["node", identity.deviceId, canonicalRoot]);
       matches.set(id, { version: 1, id, relativePath });
     }
-    if (matches.size > 1)
+    if (matches.size > 1) {
       throw new Error("OpenShell memory mutation overlaps multiple canonical workspaces");
+    }
     return matches.values().next().value;
   }
 

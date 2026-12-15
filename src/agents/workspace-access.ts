@@ -169,8 +169,12 @@ function createMemoryBinding(
     legacyWorkspaceKeys: new Set<string>(),
     revision: 0,
   };
-  for (const source of keys) retained.legacyWorkspaceKeys.add(source);
-  if (resource.hostRoot !== undefined) retained.hostRoot = resource.hostRoot ?? undefined;
+  for (const source of keys) {
+    retained.legacyWorkspaceKeys.add(source);
+  }
+  if (resource.hostRoot !== undefined) {
+    retained.hostRoot = resource.hostRoot ?? undefined;
+  }
   retained.workspaceDir = key;
   retained.revision++;
   memoryResources.set(resource.id, retained);
@@ -178,7 +182,9 @@ function createMemoryBinding(
 }
 
 function prepareMemoryResource(resource: WorkspaceMemoryResource): Promise<void> {
-  if (resource.preparation?.revision === resource.revision) return resource.preparation.promise;
+  if (resource.preparation?.revision === resource.revision) {
+    return resource.preparation.promise;
+  }
   const revision = resource.revision;
   const sourceWorkspaceKeys = [...resource.legacyWorkspaceKeys];
   const hostRoot = resource.hostRoot;
@@ -201,7 +207,9 @@ function prepareMemoryResource(resource: WorkspaceMemoryResource): Promise<void>
   );
   resource.preparation = { revision, promise: preparation };
   void preparation.catch(() => {
-    if (resource.preparation?.promise === preparation) resource.preparation = undefined;
+    if (resource.preparation?.promise === preparation) {
+      resource.preparation = undefined;
+    }
   });
   return preparation;
 }
@@ -292,14 +300,22 @@ export async function prepareAgentWorkspaceMemoryHostTargets(hostPath: string) {
   }> = [];
   const seen = new Set<string>();
   for (const { id, hostRoot } of memoryResources.values()) {
-    if (!hostRoot) continue;
+    if (!hostRoot) {
+      continue;
+    }
     const relative = path.relative(hostRoot, hostPath);
-    if (path.isAbsolute(relative)) continue;
+    if (path.isAbsolute(relative)) {
+      continue;
+    }
     const relativePath = normalizeMemoryArtifactRelativePath(relative.split(path.sep).join("/"));
     const targetKey = JSON.stringify([id, relativePath]);
-    if (!relativePath || seen.has(targetKey)) continue;
+    if (!relativePath || seen.has(targetKey)) {
+      continue;
+    }
     const resource = await prepareAgentWorkspaceMemoryResourceById(id, hostRoot);
-    if (!resource) continue;
+    if (!resource) {
+      continue;
+    }
     seen.add(targetKey);
     targets.push({ workspaceDir: resource.workspaceDir, hostRoot, resourceId: id, relativePath });
   }
@@ -352,7 +368,9 @@ export function registerAgentWorkspaceAccess(
     assertActive = assertCurrent,
   ) =>
     guardCall(async (...args: Args) => {
-      if (memoryIdentityDeclared) await admitAgentWorkspaceMemoryResource(memoryResource.id);
+      if (memoryIdentityDeclared) {
+        await admitAgentWorkspaceMemoryResource(memoryResource.id);
+      }
       assertActive();
       return call(...args);
     }, assertActive);
@@ -408,8 +426,9 @@ export function registerAgentWorkspaceAccess(
               resolveWritePath: guardMemoryCall(maintenance.resolveWritePath.bind(maintenance)),
               async commitContent(params) {
                 assertMemoryCurrent();
-                if (memoryIdentityDeclared)
+                if (memoryIdentityDeclared) {
                   await admitAgentWorkspaceMemoryResource(memoryResource.id);
+                }
                 assertMemoryCurrent();
                 await maintenance.commitContent(params);
                 try {
@@ -439,7 +458,9 @@ export function registerAgentWorkspaceAccess(
       buildMultimodalChunk: guardMemoryCall((entry) => memoryFiles.buildMultimodalChunk(entry)),
       async watch(request, onChange, signal) {
         assertMemoryCurrent();
-        if (memoryIdentityDeclared) await admitAgentWorkspaceMemoryResource(memoryResource.id);
+        if (memoryIdentityDeclared) {
+          await admitAgentWorkspaceMemoryResource(memoryResource.id);
+        }
         assertMemoryCurrent();
         const active = AbortSignal.any([signal, lifetime.signal]);
         active.throwIfAborted();
@@ -605,8 +626,9 @@ export async function prepareAgentWorkspaceMemoryResource(
   if (
     expectedResourceId !== undefined &&
     bindings.get(path.resolve(workspaceDir))?.memoryResource.id !== expectedResourceId
-  )
+  ) {
     return undefined;
+  }
   const access = getAgentWorkspaceAccess(workspaceDir);
   if (!access) {
     return undefined;

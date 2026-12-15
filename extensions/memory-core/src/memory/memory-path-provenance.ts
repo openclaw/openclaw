@@ -72,6 +72,7 @@ export async function resolveMemoryPathClassification(params: {
     ? await readMemoryArtifactProvenance({
         workspaceDir: params.workspaceDir,
         relativePath,
+        ...(params.readSource === undefined ? { resourceId: null } : {}),
       })
     : undefined;
   if (recorded) {

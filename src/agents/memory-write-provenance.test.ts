@@ -55,7 +55,7 @@ it("refuses an identified canonical mutation until its provider admits the resou
 
 it("refuses a new canonical mutation when the resource inventory is full", async () => {
   await withStateDirEnv("openclaw-memory-resource-capacity-", async ({ tempRoot }) => {
-    const replacement = await prepareCorePluginStateReplacement({
+    const replacement = prepareCorePluginStateReplacement({
       ownerId: "core:memory-artifact-provenance",
       namespace: "workspace-resource-identities",
       maxEntries: 50_000,
@@ -355,7 +355,9 @@ it("allows trusted recreation after a remote deletion loses its confirmation", a
         memoryResource: { version: 1, id: "test-node:delete-reconnect" },
         bridge: {
           readFile: async ({ filePath }) => {
-            if (offline) throw new Error("Node offline");
+            if (offline) {
+              throw new Error("Node offline");
+            }
             return await fs.readFile(path.join(remote, filePath));
           },
           writeFile: async () => {},
@@ -373,7 +375,9 @@ it("allows trusted recreation after a remote deletion loses its confirmation", a
         relativePath: path.relative(host, filePath).split(path.sep).join("/"),
       }),
       readMutationContent: async (filePath) => {
-        if (offline) throw new Error("Sandbox offline");
+        if (offline) {
+          throw new Error("Sandbox offline");
+        }
         return await fs.readFile(path.join(remote, path.relative(host, filePath)));
       },
       resolveOriginClass: () => originClass,

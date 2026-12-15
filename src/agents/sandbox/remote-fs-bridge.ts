@@ -112,7 +112,9 @@ class RemoteShellSandboxFsBridge implements SandboxFsBridge {
   async resolveMemoryResource(
     params: Parameters<NonNullable<SandboxFsBridge["resolveMemoryResource"]>>[0],
   ) {
-    if (!this.runtime.resolveMemoryResource) return undefined;
+    if (!this.runtime.resolveMemoryResource) {
+      return undefined;
+    }
     return await this.runtime.resolveMemoryResource(
       await this[SANDBOX_FILE_IDENTITY](params),
       params.signal,

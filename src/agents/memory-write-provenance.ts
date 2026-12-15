@@ -193,12 +193,20 @@ export function createMemoryWriteProvenanceObserver(params: {
         }
       }
     };
-    if (host) await addHostTargets(host.hostPath);
-    if (!params.resolveMemoryResource) return targets;
+    if (host) {
+      await addHostTargets(host.hostPath);
+    }
+    if (!params.resolveMemoryResource) {
+      return targets;
+    }
     const identified = await params.resolveMemoryResource(absolutePath);
-    if (!identified || identified.version !== 1) return targets;
+    if (!identified || identified.version !== 1) {
+      return targets;
+    }
     const relativePath = normalizeMemoryArtifactRelativePath(identified.relativePath);
-    if (!relativePath) return targets;
+    if (!relativePath) {
+      return targets;
+    }
     const resource = await prepareAgentWorkspaceMemoryResourceById(
       identified.id,
       params.workspaceDir,
@@ -237,10 +245,13 @@ export function createMemoryWriteProvenanceObserver(params: {
       targets.some(
         (target) => target.resourceId === resourceId && target.relativePath === relativePath,
       )
-    )
+    ) {
       return targets;
+    }
     const readMutationContent = params.readMutationContent;
-    if (!readMutationContent) throw new Error("Memory resource mutation reader is unavailable");
+    if (!readMutationContent) {
+      throw new Error("Memory resource mutation reader is unavailable");
+    }
     targets.push({
       relativePath,
       workspaceDir,

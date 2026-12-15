@@ -68,8 +68,8 @@ it("identifies current and retained canonical workspaces on the selected node", 
                     ...Object.values(workspaces).map((entry) => entry.remoteRoot),
                     ...retainedRoots,
                   ]
-                    .sort((a, b) => b.length - a.length)
-                    .find((root) => params.remoteCommand.includes(root))!;
+                    .toSorted((a, b) => b.length - a.length)
+                    .find((candidateRoot) => params.remoteCommand.includes(candidateRoot))!;
                   return canonicalRoots.get(root) ?? root;
                 })(),
               ),

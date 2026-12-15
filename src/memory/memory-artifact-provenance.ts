@@ -53,8 +53,9 @@ async function resolveResourceId(params: { workspaceDir: string } & MemoryArtifa
     return resourceId;
   }
   const resource = await prepareAgentWorkspaceMemoryResource(params.workspaceDir);
-  if (!resource)
+  if (!resource) {
     await prepareLegacyMemoryArtifactSnapshot(resourceWorkspaceKey(params.workspaceDir, null));
+  }
   return resource?.resourceId ?? null;
 }
 
@@ -185,8 +186,9 @@ function provenanceForHash(
     return undefined;
   }
   for (const inherited of stored.inheritedQuarantines ?? []) {
-    if (inherited.pendingBeforeHash !== undefined && currentHash === inherited.pendingBeforeHash)
+    if (inherited.pendingBeforeHash !== undefined && currentHash === inherited.pendingBeforeHash) {
       continue;
+    }
     if (
       inherited.pendingBeforeHash !== undefined ||
       !isCuratedMemoryArtifactPath(stored.relativePath) ||
@@ -301,7 +303,9 @@ async function captureMemoryArtifactRemoval(
   allowCertified: boolean,
 ): Promise<(() => Promise<void>) | undefined> {
   const address = await resolveAddress(params);
-  if (!address) return undefined;
+  if (!address) {
+    return undefined;
+  }
   const expectedHash = sha256Hex(params.contentBefore);
   const store = openStore(address.resourceId);
   const captured = await store.observe(address.storeKey);
@@ -313,8 +317,9 @@ async function captureMemoryArtifactRemoval(
       stored.pendingWrite?.beforeHash === expectedHash ||
       (allowCertified && provenanceForHash(stored, expectedHash)?.originClass === "untrusted")
     )
-  )
+  ) {
     return undefined;
+  }
   return async () => {
     let observation = captured;
     while (observation.value?.reservationId === stored.reservationId) {
@@ -322,7 +327,9 @@ async function captureMemoryArtifactRemoval(
         operation: "delete",
         action: "delete",
       });
-      if (result.status !== "conflict") return;
+      if (result.status !== "conflict") {
+        return;
+      }
       observation = result.current;
     }
   };
