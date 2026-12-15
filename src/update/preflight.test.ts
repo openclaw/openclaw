@@ -4,6 +4,8 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import * as runtimePaths from "../daemon/runtime-paths.js";
+import * as service from "../daemon/service.js";
+import { createMockGatewayService } from "../daemon/service.test-helpers.js";
 import * as serviceAccounts from "../daemon/systemd-service-account-command.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { preflight } from "./preflight.js";
@@ -11,6 +13,29 @@ import { preflight } from "./preflight.js";
 afterEach(() => {
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
+});
+
+it("refuses a stopped task bound directly to a nested Git release", async () => {
+  await withOpenClawTestState({ label: "update-task" }, async ({ root }) => {
+    const checkout = path.join(root, "releases/old/lib/node_modules/openclaw");
+    const entry = path.join(checkout, "dist/index.js");
+    await fs.mkdir(path.dirname(entry), { recursive: true });
+    await fs.writeFile(entry, "");
+    vi.stubGlobal("process", { ...process, platform: "win32" });
+    const readCommand = async () => ({ programArguments: ["node.exe", entry, "gateway"] });
+    vi.spyOn(service, "resolveGatewayService").mockReturnValue(
+      createMockGatewayService({ readCommand }),
+    );
+    const result = await preflight({
+      prefix: root,
+      runningRoot: checkout,
+      target: { kind: "git", checkout, sha: "a".repeat(40), version: "2.0.0" },
+    });
+    expect(result).toMatchObject({
+      reason: "service-pins-release",
+      message: expect.stringContaining(path.join(root, "openclaw-launcher.mjs")),
+    });
+  });
 });
 
 it.each(["supported", "unsupported"] as const)(

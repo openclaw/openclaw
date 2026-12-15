@@ -193,6 +193,7 @@ export async function prepareUpdate(params: {
   let candidateRoot: string | undefined;
   let trialTarget: string | undefined;
   let rollbackRoot: string | undefined;
+  let layoutRebuilt = false;
   let gitCheckout: string | undefined;
   const discardBuild = async (root: string) => {
     if (gitCheckout) {
@@ -259,12 +260,9 @@ export async function prepareUpdate(params: {
         }
       }
       const firstSwitch = params.firstDevSwitch;
-      const gitPin =
-        sha &&
-        isFullGitObjectId(sha) &&
-        !firstSwitch &&
-        resolveTargetKind("git", requestedChannel) === "git";
-      const legacyPin = !trial && gitPin && (await readNestedGitSlot(prefix));
+      const gitPin = sha && isFullGitObjectId(sha) && !firstSwitch;
+      const gitTarget = resolveTargetKind("git", requestedChannel) === "git";
+      const legacyPin = !trial && gitPin && gitTarget && (await readNestedGitSlot(prefix));
       const serving = await captureServingRelease({
         runningRoot: owner?.root ?? params.runningRoot,
         runningVersion: owner?.version ?? params.runningVersion,
@@ -624,17 +622,16 @@ export async function prepareUpdate(params: {
           }
         }
       }
-      const fallback = rollbackRoot;
-      if (fallback) {
+      if (rollbackRoot) {
         await verifyServingRelease(serving, env);
-        await switchLink(fallback, prefix, serving.root);
-        rollbackRoot = undefined;
+        await switchLink(rollbackRoot, prefix, serving.root);
+        layoutRebuilt = true;
       }
       const warnings: string[] = [];
       const { launcher, previous } = await attachLauncher({
         prefix,
-        runningRoot: fallback ?? runningRoot,
-        selected: fallback ?? serving.selection?.capture.target,
+        runningRoot: rollbackRoot ?? runningRoot,
+        selected: rollbackRoot ?? serving.selection?.capture.target,
         convertService: globalPackage,
         env,
         warn: (message) => warnings.push(message),
@@ -667,7 +664,7 @@ export async function prepareUpdate(params: {
       const record = await recordPhase("activating", {
         after: {
           version,
-          ...(target.kind === "git" && (firstSwitch || fallback) ? { sha: target.sha } : {}),
+          ...(target.kind === "git" && (firstSwitch || rollbackRoot) ? { sha: target.sha } : {}),
           ...(buildId ? { buildId } : {}),
         },
       });
@@ -678,12 +675,7 @@ export async function prepareUpdate(params: {
         await createTrialPending({ ...pending, target: trialTarget }, prefix);
       } catch (error) {
         if ((await readTrial(prefix))?.target !== trialTarget) {
-          if (!fallback) {
-            throw error;
-          }
-          const message =
-            "The current commit is unchanged and its release layout was rebuilt. The requested commit was not queued. Run the update again to retry.";
-          return await fail("update-failed", message, formatUncaughtError(error));
+          throw error;
         }
         syncFailed =
           !firstSwitch &&
@@ -720,10 +712,11 @@ export async function prepareUpdate(params: {
       if (candidateRoot && !retained) {
         await discardBuild(candidateRoot);
       }
-      if (rollbackRoot) {
+      if (rollbackRoot && !layoutRebuilt) {
         const selected = await fs.realpath(gitReleaseSlot(prefix)).catch(() => null);
         const rebuilt = await fs.realpath(rollbackRoot).catch(() => undefined);
-        if (rebuilt !== selected) {
+        layoutRebuilt = rebuilt === selected;
+        if (!layoutRebuilt) {
           await discardBuild(rollbackRoot);
         }
       }
@@ -736,7 +729,9 @@ export async function prepareUpdate(params: {
   } catch (error) {
     return await fail(
       "update-failed",
-      "The update failed before anything changed. The current version is still running.",
+      layoutRebuilt
+        ? "The current commit is unchanged and its release layout was rebuilt. The requested commit was not queued. Run the update again to retry."
+        : "The update failed before anything changed. The current version is still running.",
       sliceUtf16Safe(formatUncaughtError(error), 0, UPDATE_RUN_TEXT_LIMIT),
     );
   }

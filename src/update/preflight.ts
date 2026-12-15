@@ -12,6 +12,7 @@ import {
 import { isBunRuntime } from "../daemon/runtime-binary.js";
 import { resolveBunRuntimeInfo } from "../daemon/runtime-paths.js";
 import { findPinnedGatewayReleaseEntry } from "../daemon/service-layout.js";
+import { resolveGatewayService } from "../daemon/service.js";
 import { resolveServiceAccountName } from "../daemon/systemd-service-account-command.js";
 import { readSystemdServiceCommandLocation } from "../daemon/systemd-service-files.js";
 import { hasErrnoCode, ignoreMissingPath } from "../infra/errno.js";
@@ -89,22 +90,25 @@ export async function preflight(params: {
         "This installation belongs to Homebrew. Run brew upgrade openclaw instead.",
       );
     }
-    if (process.platform === "linux") {
+    const systemd = process.platform === "linux";
+    if (systemd || params.target.kind === "git") {
       reason = "service-pins-release";
-      const location = await readSystemdServiceCommandLocation(env).catch(
-        ignoreNonCleanupCommandError,
-      );
-      if (location?.kind === "command") {
-        const pinned = await findPinnedGatewayReleaseEntry(
-          location.command,
-          path.join(params.prefix, "releases"),
+      const options = { requireEffective: true, requireLoaded: true };
+      const command = await (
+        systemd
+          ? readSystemdServiceCommandLocation(env).then((r) => ("command" in r ? r.command : null))
+          : resolveGatewayService().readCommand(env, options)
+      ).catch(ignoreNonCleanupCommandError);
+      const releases = path.join(params.prefix, "releases");
+      const pinned = command && (await findPinnedGatewayReleaseEntry(command, releases));
+      if (command && pinned) {
+        const launcher = path.join(params.prefix, "openclaw-launcher.mjs");
+        return refuse(
+          reason,
+          systemd
+            ? `The effective ExecStart of ${command.sourcePath ?? "the Gateway unit"} starts ${pinned} directly. In the unit or its drop-in, restore the absolute path to ${launcher} (expand ~ if shown). Keep the runtime and Gateway arguments. Reload the systemd manager and retry the update. Nothing was staged and no restart was requested.`
+            : `The service starts ${pinned} directly. Change it to start ${launcher} with the same arguments, then retry the update. Nothing was staged and no restart was requested.`,
         );
-        if (pinned) {
-          return refuse(
-            reason,
-            `The effective ExecStart of ${location.command.sourcePath ?? "the Gateway unit"} starts ${pinned} directly. In the unit or its drop-in, restore the absolute path to ${path.join(params.prefix, "openclaw-launcher.mjs")} (expand ~ if shown). Keep the runtime and Gateway arguments. Reload the systemd manager and retry the update. Nothing was staged and no restart was requested.`,
-          );
-        }
       }
     }
     reason = "prefix-not-writable";
