@@ -80,7 +80,7 @@ describe("built-in OpenAI profiles leave cache retention to the transport", () =
       );
       expect(resolved?.common?.behavior?.chat?.defaults).not.toHaveProperty("cache.retention");
       expect(resolved?.origins).not.toHaveProperty("/behavior/chat/defaults/cache/retention");
-      expect(plan.transport.resolveCachePreference).toBeTypeOf("function");
+      expect(plan.transport).toHaveProperty("resolveCachePreference", expect.any(Function));
       expect(plan.transport.resolveCachePreference?.({ ...route, model })).toBeUndefined();
 
       const { input } = await createFixture({ exerciseTerminalMerges: false });
