@@ -40,7 +40,7 @@ export async function requeueWhatsAppQuestion(
     initialLimit: number;
     limit: number;
     onlyBob: boolean;
-    blockRecovered?: "live" | "queued";
+    blockRecovered?: "live" | "queued" | "broadcast";
     mapping?: "unchanged" | "removed" | "changed";
   },
   editScenario?: "remapped" | "retry-checkpoint",
@@ -109,6 +109,8 @@ export async function requeueWhatsAppQuestion(
       ...context,
       buildContext: buildChannelInboundEventContext,
       cfg: {
+        broadcast:
+          restart && policy?.blockRecovered === "broadcast" ? { [group]: ["main"] } : undefined,
         channels: {
           whatsapp: {
             accounts: authDir ? { default: { authDir } } : undefined,
@@ -276,7 +278,7 @@ export async function requeueWhatsAppQuestion(
       expect(onError).not.toHaveBeenCalled();
       if (restart && policy?.blockRecovered) {
         expect(await queue.listClaims()).toEqual([]);
-        if (policy.blockRecovered === "live") {
+        if (policy.blockRecovered !== "queued") {
           await handler(inbound("ask-next", "Remind me @123?", "222"));
         }
         await handler(inbound("ask-again", "Anything else @123?", "222"));

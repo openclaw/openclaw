@@ -442,13 +442,8 @@ export async function processMessage(params: {
           dispatch.collaborativeSteeringRefused ||
           dispatch.beforeAgentRunBlocked
         ) {
-          if (admittedGroupHistory && visibleGroupHistory?.length && snapshot) {
-            const current = params.groupHistories.get(params.groupHistoryKey) ?? [];
-            const arrived = current.filter((entry) => !unread.includes(entry));
-            params.groupHistories.set(
-              params.groupHistoryKey,
-              [...visibleGroupHistory, ...arrived].slice(-historyLimit),
-            );
+          if (admittedGroupHistory && visibleGroupHistory?.length) {
+            historySnapshot?.keepUnread(visibleGroupHistory, historyLimit);
           }
           return;
         }

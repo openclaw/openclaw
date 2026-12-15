@@ -242,8 +242,12 @@ export function snapshotGroupHistory(
     }
   }
   let consumed = false;
+  let unread: { rows: GroupHistoryEntry[]; limit: number } | undefined;
   return {
     entries: contextEntries,
+    keepUnread(rows: GroupHistoryEntry[], limit: number) {
+      unread = { rows, limit };
+    },
     markConsumed: () => {
       consumed = true;
     },
@@ -254,11 +258,12 @@ export function snapshotGroupHistory(
         }
       }
       const current = histories.get(key);
-      if (consumed && current) {
+      if ((consumed && current) || unread) {
         const read = new Set(entries);
+        const remaining = current?.filter((entry) => !read.has(entry)) ?? [];
         histories.set(
           key,
-          current.filter((entry) => !read.has(entry)),
+          !consumed && unread ? [...unread.rows, ...remaining].slice(-unread.limit) : remaining,
         );
       }
     },

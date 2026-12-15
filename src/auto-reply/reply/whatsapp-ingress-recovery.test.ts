@@ -56,7 +56,7 @@ const { loadWhatsAppIngressRecoveryFixture } = await loadBundledPluginFacade<{
         initialLimit: number;
         limit: number;
         onlyBob: boolean;
-        blockRecovered?: "live" | "queued";
+        blockRecovered?: "live" | "queued" | "broadcast";
         mapping?: "unchanged" | "removed" | "changed";
       },
       editScenario?: "remapped" | "retry-checkpoint",
@@ -355,7 +355,7 @@ describe("WhatsApp ingress recovery into model input", () => {
     },
   );
 
-  it.each(["live", "queued"] as const)(
+  it.each(["live", "queued", "broadcast"] as const)(
     "keeps unread history for the next %s mention after before_agent_run blocks a recovered question",
     async (blockRecovered) => {
       const prompts: string[] = [];
