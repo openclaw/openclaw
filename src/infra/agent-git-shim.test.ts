@@ -373,7 +373,7 @@ it.skipIf(process.platform === "win32")(
   "keeps probes local, bounds projection fetches, and preserves shared worktree history",
   () =>
     withTempDir("agent-git-probes-", async (root) => {
-      const { env, git } = createGitFixture();
+      const { git } = createGitFixture();
       const origin = path.join(root, "origin");
       const clone = path.join(root, "partial");
       git(root, "init", "--initial-branch=main", origin);
