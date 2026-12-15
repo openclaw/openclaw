@@ -192,7 +192,7 @@ it("keeps scribe progress in the private store's database, not the vault", async
 });
 
 it("replays one claim call and gives an independent save its own receipt", async () => {
-  const { actions, attach, call, context, tool } = await registered();
+  const { actions, attach, call, context, registeredTools, tool } = await registered();
   const input = {
     ...sourcedEvent,
     expectedOntologyFingerprint: (await tool("knowledge_status")).ontologyFingerprint,
@@ -216,6 +216,8 @@ it("replays one claim call and gives an independent save its own receipt", async
   const request = { requestId: randomUUID() };
   const saved = await save("original", request);
   expect(await save("lost-receipt", request)).toEqual(saved);
+  const claim = registeredTools().find((t) => t.name === "knowledge_create_claim");
+  expect(Check(claim!.parameters, input)).toBe(true);
   const schema = actions.get("create_claim").schema;
   expect(Check(schema, { ...input, ...request })).toBe(true);
   expect(Check(schema, input)).toBe(false);

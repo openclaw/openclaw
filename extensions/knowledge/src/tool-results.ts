@@ -8,7 +8,6 @@ import { hashPrefix } from "./hash-fence.js";
 import type { SourceCheckOutput, VerifyOutput } from "./ingestion-contract.js";
 import type { OntologyOutput, RecordOutput } from "./inspection-contract.js";
 import type { Receipt } from "./mutation-contract.js";
-import { toolRequestId } from "./publication-request-id.js";
 import type { RememberOutput } from "./remember-contract.js";
 import type { FullHit, LookupOutput, SearchOutput } from "./retrieval-contract.js";
 import { splitsPair } from "./text-window.js";
@@ -525,16 +524,7 @@ export function leanToolResults(
     edit_body: receipt(h.edit_body),
     extract_section: receipt(h.extract_section),
     save_page: receipt(h.save_page),
-    create_claim: async (input, context) => {
-      const requestId =
-        input.requestId ??
-        (context.source === "tool" ? toolRequestId("create-claim", context) : undefined);
-      if (!requestId) {
-        throw new Error("Creating a claim outside a tool call requires requestId.");
-      }
-      const result = await h.create_claim({ ...input, requestId }, context);
-      return context.source === "tool" ? leanReceipt(result, !input.requestId) : result;
-    },
+    create_claim: receipt(h.create_claim),
     create_relationship: receipt(h.create_relationship),
     correct: receipt(h.correct),
     withdraw: receipt(h.withdraw),

@@ -177,16 +177,11 @@ export function defineFeaturePlugin<C extends FeatureContract>(
         if (typeof handler !== "function") {
           throw new Error(`Feature operation ${id} is missing its handler`);
         }
-        const directInput = operation.direct?.input ?? operation.input;
-        const invoke = async (
-          input: unknown,
-          context: FeatureInvocationContext,
-          schema = directInput,
-        ) => {
+        const invoke = async (input: unknown, context: FeatureInvocationContext) => {
           const signal = context.source === "tool" ? context.signal : undefined;
           signal?.throwIfAborted();
           const value = validateFeatureValue(
-            schema,
+            operation.direct?.input ?? operation.input,
             input,
             `feature:${contract.pluginId}:${id}:input`,
             "input",
@@ -207,7 +202,7 @@ export function defineFeaturePlugin<C extends FeatureContract>(
           id,
           description: operation.description,
           // SAFETY: registerSessionAction validates the schema as bounded JSON before retaining it.
-          schema: directInput as PluginJsonValue,
+          schema: (operation.direct?.input ?? operation.input) as PluginJsonValue,
           requiredScopes: [requiredScope],
           async handler(action) {
             try {
@@ -286,7 +281,7 @@ export function defineFeaturePlugin<C extends FeatureContract>(
                     api,
                   };
                   if (!routes.length) {
-                    return jsonResult(await invoke(input, context, registered.parameters));
+                    return jsonResult(await invoke(input, context));
                   }
                   const value = validateFeatureValue(
                     operation.input,
