@@ -23,10 +23,7 @@ export function getSessionReadInvocationPolicy() {
     : undefined;
 }
 
-export function withSessionReadInvocationPolicy<T>(
-  policy: SessionReadInvocationPolicy,
-  run: () => T,
-): T {
+function withSessionReadInvocationPolicy<T>(policy: SessionReadInvocationPolicy, run: () => T): T {
   const inherited = getSessionReadInvocationPolicy();
   return runWithAsyncStore(
     sessionReadInvocationStorage,

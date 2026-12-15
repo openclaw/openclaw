@@ -40,8 +40,6 @@ const catalog = {
       emojiSuggestions: "Emoji suggestions",
       placeholder: "Message {name}",
       emptyHint: "Type a message first.",
-      recallUnavailable:
-        "Couldn’t load the full prompt. Your draft is unchanged. Press ArrowUp to try again.",
       preparingModel: "Preparing model",
       responding: "{name} is responding",
       sendingMessage: "Sending message",
@@ -49,7 +47,6 @@ const catalog = {
       runDone: "Done",
       runInterrupted: "Interrupted",
       localCancellationCaveat: "Cancellation requested; the local model may still be finishing.",
-      fallbackActive: "Fallback active: {model}",
       modelFallbackEvent: "Model fallback: {from} → {to}",
       modelRestoredEvent: "Returned to selected model: {from} → {to}",
       fallbackCleared: "Fallback cleared: {model}",
@@ -148,7 +145,7 @@ const catalog = {
       microphoneAppliesNextSession: "Changes apply when you start your next Talk session.",
       microphoneInsecureContext:
         "Microphone access needs HTTPS or localhost. Open this dashboard over HTTPS, or at localhost on the computer running OpenClaw.",
-      microphoneListUnsupported: "This browser cannot list microphone inputs.",
+      microphoneListUnsupported: "This browser can’t list microphones.",
       noCameras: "No additional cameras found",
       noMicrophones: "No additional microphones found",
       microphoneNoneFound: "No microphone found. Plug one in and it appears here.",
@@ -263,7 +260,7 @@ const catalog = {
         "You don’t have access to search for people here. Sign in or ask an admin for help.",
       profileUnavailable:
         "OpenClaw couldn’t verify your profile. Reconnect or ask an admin for help.",
-      rejected: "Mention search rejected. Check access or use another session.",
+      rejected: "People search rejected. Remove the @.",
       limit: "You can mention up to 10 people per message.",
       selectedLabel: "Notify or invite",
       invite:
@@ -278,14 +275,13 @@ const catalog = {
     voice: {
       asking: "Asking the agent…",
       replyFailed: "The voice reply was interrupted. Start Talk again to retry.",
-      replyTimedOut:
-        "Talk stopped waiting. The agent’s reply will appear in Chat when it finishes.",
+      replyTimedOut: "Talk stopped waiting for the reply. Check Chat for a response.",
       preparing: "Preparing voice session…",
       connecting: "Connecting voice input…",
       listening: "Listening…",
       selectionFailed: "Couldn’t change the voice. Restart the call.",
       selectionTimedOut: "Voice change timed out. Restart the call.",
-      selectionConfirmationFailed: "Voice change unconfirmed.",
+      selectionConfirmationFailed: "OpenClaw couldn’t confirm the voice change. Restart the call.",
     },
     sendErrors: {
       disconnected: "Reconnect to continue.",
@@ -353,11 +349,13 @@ const catalog = {
       compressingVideo: "Compressing video…",
       compressToFit: "Compress to fit",
       retryCompression: "Retry compression",
+      retryCompressionForAttachment: "{action} for attachment {position} of {count}: {name}",
       compressionHint: "Compress a smaller copy on this device. The original is unchanged.",
       compressing: "Compressing · {progress}%",
-      compressionUnsupported: "This browser cannot compress this video.",
+      compressionUnsupported:
+        "This browser can’t compress this video. Attach a smaller video instead.",
       compressionTooLarge: "Video is still too large. Try a smaller file.",
-      compressionFailed: "Could not compress video. Try again.",
+      compressionFailed: "Couldn’t compress this video. Try again.",
       showInTextField: "Show in text field",
       pastedText: "Pasted text",
       outsideAllowedFolders: "Outside allowed folders",

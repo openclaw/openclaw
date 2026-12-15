@@ -66,7 +66,9 @@ export interface ProcessSession {
   readonly cleanupMs: number;
   agentId?: string;
   durable?: {
-    observe: () => Promise<void>;
+    restoredResult?: boolean;
+    observe: (resumeTaskCleanup?: () => Promise<void>) => Promise<void>;
+    setTaskRunId?: (taskRunId: string | undefined) => Promise<void>;
     setWakeRetired?: (retired: boolean) => Promise<void>;
     cancel: (assertCurrent?: () => void) => void;
     remove: () => void;
@@ -74,6 +76,13 @@ export interface ProcessSession {
     drain: () => Promise<void>;
   };
   startedByRunId?: string;
+  startedByTaskRunId?: string;
+  taskOwnershipChecked?: boolean;
+  pendingSubagentTask?: {
+    taskRunId: string;
+    runtimeKey: object;
+    binding: Promise<boolean | undefined>;
+  };
   eventRouting?: EventSessionRoutingPolicy;
   notifyDeliveryContext?: DeliveryContext;
   notifySessionTarget?: SessionEventTarget;
@@ -81,6 +90,8 @@ export interface ProcessSession {
   exitWakeAfterYield?: true;
   resumesYieldedRun?: boolean;
   yieldWaiterRunId?: string;
+  yieldWakeListeners?: Set<(adopted: boolean) => void>;
+  runWaitsForExit?: true;
   notifyOnExit?: boolean;
   notifyOnExitEmptySuccess?: boolean;
   exitNotified?: boolean;
@@ -150,7 +161,7 @@ export function createProcessSession(
 
 const pollWaiters = new WeakMap<ProcessSession, Set<() => void>>();
 const runningSessions = new Map<string, ProcessSession>();
-const yieldWaiters = new Map<string, Set<ProcessSession>>();
+const yieldWaiters = new Map<string, Map<ProcessSession, string | undefined>>();
 const pendingYieldWakes = new WeakSet<ProcessSession>();
 const finishedSessions = new Map<string, ProcessSession & { endedAt: number; expiresAt: number }>();
 let processSessionStartOrders = new WeakMap<object, number>();
@@ -266,7 +277,34 @@ function queueProcessChange(session: ProcessSession) {
   );
 }
 
+export function waitForExecYieldWake(runId: string, sessionKey: string) {
+  const sessions = yieldWaiters.get(runId);
+  if (!sessions || !Array.from(sessions.values()).every((target) => target === sessionKey)) {
+    return undefined;
+  }
+  const wake = createDeferredCore<boolean>();
+  let pending = sessions.size;
+  const settled = (adopted: boolean) => {
+    if (adopted || --pending === 0) {
+      wake.resolve(adopted);
+    }
+  };
+  for (const session of sessions.keys()) {
+    session.yieldWakeListeners ??= new Set();
+    session.yieldWakeListeners.add(settled);
+  }
+  return wake.promise;
+}
+
 function releaseYieldWaiter(session: ProcessSession) {
+  detachYieldWaiter(session);
+  if (session.yieldWakeListeners) {
+    notifyListeners(session.yieldWakeListeners, adoptedExitNotices.has(session));
+    delete session.yieldWakeListeners;
+  }
+}
+
+function detachYieldWaiter(session: ProcessSession) {
   const runId = session.yieldWaiterRunId;
   if (!runId) {
     return;
@@ -280,10 +318,10 @@ function releaseYieldWaiter(session: ProcessSession) {
 }
 
 export function markProcessAwaitedByYield(session: ProcessSession, runId?: string) {
-  releaseYieldWaiter(session);
+  detachYieldWaiter(session);
   if (runId) {
-    const waiters = yieldWaiters.get(runId) ?? new Set<ProcessSession>();
-    waiters.add(session);
+    const waiters = yieldWaiters.get(runId) ?? new Map<ProcessSession, string | undefined>();
+    waiters.set(session, session.notifySessionTarget?.sessionKey);
     yieldWaiters.set(runId, waiters);
     session.yieldWaiterRunId = runId;
   }
@@ -297,7 +335,7 @@ export function markProcessAwaitedByYield(session: ProcessSession, runId?: strin
 
 export function retireExecYieldWake(runId: string, sessionKey: string, agentId?: string) {
   const writes: Promise<void>[] = [];
-  for (const session of yieldWaiters.get(runId) ?? []) {
+  for (const session of yieldWaiters.get(runId)?.keys() ?? []) {
     if (!matchesProcessOwner(session, { agentId, sessionKey })) {
       continue;
     }
@@ -738,15 +776,22 @@ function moveToFinished(session: ProcessSession) {
     Object.assign(session, { endedAt, expiresAt: endedAt + session.cleanupMs }),
   );
   finishedSessionOutputChars += session.output.length;
-  while (
-    finishedSessions.size > MAX_FINISHED_SESSION_COUNT ||
-    (finishedSessions.size > 1 && finishedSessionOutputChars > MAX_FINISHED_SESSION_OUTPUT_CHARS)
-  ) {
-    const oldestSessionId = finishedSessions.keys().next().value;
-    if (oldestSessionId === undefined) {
+  pruneFinishedSessions();
+}
+
+function pruneFinishedSessions(): void {
+  const newest = [...finishedSessions.keys()].at(-1);
+  for (const [id, retained] of finishedSessions) {
+    if (
+      finishedSessions.size <= MAX_FINISHED_SESSION_COUNT &&
+      (finishedSessions.size <= 1 ||
+        finishedSessionOutputChars <= MAX_FINISHED_SESSION_OUTPUT_CHARS)
+    ) {
       break;
     }
-    deleteFinishedSession(oldestSessionId);
+    if (id !== newest && !awaitsRunDelivery(retained)) {
+      deleteFinishedSession(id);
+    }
   }
   scheduleSweeper();
 }
@@ -767,6 +812,27 @@ export function markExitNoticeAdopted(session: ProcessSession): void {
 
 export function hasDeliveredExit(session: ProcessSession): boolean {
   return session.terminalPollObserved === true || adoptedExitNotices.has(session);
+}
+
+function awaitsRunDelivery(session: ProcessSession): boolean {
+  return session.runWaitsForExit === true && !hasDeliveredExit(session);
+}
+
+export function releaseRunJob(session: ProcessSession): void {
+  if (session.runWaitsForExit) {
+    delete session.runWaitsForExit;
+    pruneFinishedSessions();
+  }
+}
+
+export function listRunJobs(scopeKey: string): ProcessSession[] {
+  return [...runningSessions.values(), ...finishedSessions.values()].filter(
+    (session) =>
+      session.backgrounded &&
+      session.runWaitsForExit &&
+      session.scopeKey === scopeKey &&
+      !hasDeliveredExit(session),
+  );
 }
 
 function resetProcessRegistryForTests() {
@@ -797,7 +863,9 @@ function scheduleSweeper() {
   let nextExpiration = Number.POSITIVE_INFINITY;
   for (const [id, session] of finishedSessions) {
     if (session.expiresAt <= now) {
-      deleteFinishedSession(id);
+      if (!awaitsRunDelivery(session)) {
+        deleteFinishedSession(id);
+      }
     } else {
       nextExpiration = Math.min(nextExpiration, session.expiresAt);
     }

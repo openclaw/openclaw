@@ -73,6 +73,26 @@ function joinTextParts(value: unknown): string {
     : "";
 }
 
+function readInteractionModelObservation(wireEvent: string) {
+  let interaction: Record<string, unknown> | undefined;
+  try {
+    interaction = asOptionalRecord(asOptionalRecord(JSON.parse(wireEvent))?.interaction);
+  } catch {
+    return undefined;
+  }
+  if (!interaction) {
+    return undefined;
+  }
+  const { id, model } = interaction;
+  if (
+    (id !== undefined && typeof id !== "string") ||
+    (model !== undefined && typeof model !== "string")
+  ) {
+    return undefined;
+  }
+  return { id: id?.trim() ? id : undefined, model: model?.trim() || undefined };
+}
+
 function isGoogleInteractionsRequestBody(value: unknown): value is GoogleInteractionsRequestBody {
   const record = asOptionalRecord(value);
   if (!record) {
@@ -508,7 +528,11 @@ export const streamGoogleInteractions: StreamFunction<
         return toolCall;
       };
 
+      let sawCreation = false;
       let sawCompletion = false;
+      let ambiguousInteraction = false;
+      let creationModel: ReturnType<typeof readInteractionModelObservation>;
+      let completionModel: ReturnType<typeof readInteractionModelObservation>;
       for await (const { frame, terminated } of iterateSseFrames(reader.read.bind(reader))) {
         if (!terminated && !/[\r\n]$/.test(frame)) {
           continue;
@@ -547,6 +571,10 @@ export const streamGoogleInteractions: StreamFunction<
             type: "google_interactions_stream_error",
           });
           throw error;
+        } else if (eventType === "interaction.created") {
+          ambiguousInteraction ||= sawCreation || sawCompletion;
+          sawCreation = true;
+          creationModel = readInteractionModelObservation(dataStr);
         } else if (eventType === "step.delta") {
           const delta = asOptionalRecord(event.delta);
           const deltaType = delta?.type;
@@ -635,7 +663,9 @@ export const streamGoogleInteractions: StreamFunction<
           latestUsage = asOptionalRecord(event.usage) ?? latestUsage;
           endCurrentBlock();
         } else if (eventType === "interaction.completed" || eventType === "interaction.complete") {
+          ambiguousInteraction ||= sawCompletion;
           sawCompletion = true;
+          completionModel = readInteractionModelObservation(dataStr);
           const interaction = asOptionalRecord(event.interaction) ?? event;
           const interactionUsage = asOptionalRecord(interaction.usage);
           const usage = interactionUsage ?? latestUsage ?? {};
@@ -702,6 +732,22 @@ export const streamGoogleInteractions: StreamFunction<
           code: "STREAM_INCOMPLETE",
           type: "google_incomplete_stream",
         });
+      }
+
+      if (
+        !ambiguousInteraction &&
+        completionModel &&
+        (!sawCreation || (creationModel && creationModel.id === completionModel.id))
+      ) {
+        const created = creationModel?.model;
+        const completed = completionModel.model;
+        const reported = completed ?? created;
+        if (
+          reported &&
+          (created === completed || (completionModel.id && (!created || !completed)))
+        ) {
+          output.responseModel = reported;
+        }
       }
 
       if (latestThoughtSignature) {

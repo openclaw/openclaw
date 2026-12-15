@@ -249,6 +249,17 @@ Managed turns also load no user or project settings, so `Agent` offers Claude
 Code's built-in subagent types only; custom subagents in `~/.claude/agents/` or
 a project's `.claude/agents/` are not loaded.
 
+When a native agent or workflow requests a worktree, OpenClaw uses the task's
+existing file-write and worktree permissions. An authorized task can create and
+reuse a source-only checkout in its repository without another prompt, including
+unattended runs. The child's inherited OpenClaw tools use its admitted checkout,
+and an active worktree lease protects it from automatic eviction. OpenClaw creates and cleans up the checkout through its
+[managed worktree owner](/concepts/managed-worktrees), retaining dirty or
+unpushed work. Native worktree creation does not run repository hooks, filters,
+setup scripts, or Git transports. If the clone lacks required objects, fetch them
+through an authorized Git action and retry. A request for another repository or
+execution environment needs a task admitted for that scope.
+
 - The same list applies to ordinary turns, verified child completions, and cron
   turns in a session, so the tool definitions and cached prefix stay stable.
   Changing the list keeps the native session; its next turn rebuilds the
@@ -855,7 +866,7 @@ Add the atomic `manualCompaction` capability only when its command compacts the 
 CLI backends do not receive OpenClaw tool calls directly, but a backend can opt into a generated MCP config overlay with `bundleMcp: true`. Current bundled behavior:
 
 - `claude-cli`: generated strict MCP config file.
-- `google-gemini-cli`: generated Gemini system settings file. Gemini CLI 0.60.0 and later ignore a system settings file that is not owned by root. So when a non-root run on macOS or Linux uses a Gemini home that OpenClaw staged for a saved profile, each attempt also gets its own home whose user settings carry the OpenClaw MCP servers and the search setting. Other administrator settings are not copied. The attempt home links every other entry to the staged home, so sessions and resume are shared, and it is removed when the attempt ends. Runs with an exact tool list, Windows, root, older Gemini CLI versions and a Gemini home you configure yourself keep the system settings file only.
+- `google-gemini-cli`: generated Gemini system settings file. Gemini CLI 0.60.0 and later ignore a system settings file that is not owned by root. So when a non-root run on macOS or Linux uses a Gemini home that OpenClaw staged for a saved profile, each attempt also gets its own home whose user settings carry the OpenClaw MCP servers and the search setting. Other administrator settings are not copied. The attempt home links every other entry to the staged home, so sessions and resume are shared, and it is removed when the attempt ends. Windows, root, older Gemini CLI versions and a Gemini home you configure yourself keep the system settings file only for unrestricted runs. A run with an exact tool list uses a Gemini home created for that run alone. On every Gemini CLI version and platform, its user settings carry the same restricted settings as its system settings file, and a per-run admin policy denies every tool except the allowed OpenClaw tools. The run trusts the workspace only through `--skip-trust` and ignores `GEMINI_CLI_TRUST_WORKSPACE`, so workspace `.gemini/settings.json` hooks and tool discovery do not run.
 
 If Claude Code reports the `openclaw` MCP server as not connected during startup,
 OpenClaw fails the current CLI turn and retires that process. A later turn starts

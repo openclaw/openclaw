@@ -22,7 +22,9 @@ Committed changes still travel in the verified bundle, so an older local `origin
 does not turn a small dirty change into a full upload. `check` and `check:changed`
 commands, bare runs, and `--sync-only` retain their captured comparison base.
 
-Ordinary Linux Boat runs use the same verified source capsule before the payload. The disposable transport checkout uses the captured base for native Git seeding, while the capsule retains the selected source commit and dirty bytes. This allows an origin that lacks the selected local commit to seed the base without changing the payload source. The receiver keeps the native transport Git directory aside while the selected source installs dependencies and runs the payload, then restores it after the payload process group stops. Source bytes, modes, caches, and artifacts remain in place. If child shutdown remains unverified, or the receiver is killed before cleanup, temporary Git state remains available for recovery. Native hydration supplies Node before the receiver runs; `--no-hydrate`, `--sync-only`, `--no-sync`, and `--fresh-pr` retain their native source behavior. Retained Boat claims are restored to the caller checkout after staged execution. If a claim carries a deletion receipt bound to the temporary checkout, the wrapper preserves both for a stop retry from that checkout.
+Ordinary Linux AWS and Boat runs use the same verified source capsule before the payload. The receiver keeps the native transport Git directory aside while the selected source installs dependencies and runs the payload, then restores it after the payload process group stops. This preserves the Git identity and native sync metadata required by a later `run --id`. Source bytes, modes, caches, and artifacts remain in place. If child shutdown remains unverified, or the receiver is killed before cleanup, temporary Git state remains available for recovery. Native hydration supplies Node before the receiver runs; `--no-hydrate`, `--sync-only`, `--no-sync`, and `--fresh-pr` retain their native source behavior.
+
+Boat's disposable transport checkout uses the captured base for native Git seeding, while the capsule retains the selected source commit and dirty bytes. This allows an origin that lacks the selected local commit to seed the base without changing the payload source. Retained Boat claims are restored to the caller checkout after staged execution. If a claim carries a deletion receipt bound to the temporary checkout, the wrapper preserves both for a stop retry from that checkout.
 
 ## Optional remote gate modes
 
@@ -34,6 +36,9 @@ setup. For example:
 ```sh
 CRABBOX_ACTIONS_JOB=hydrate-node node scripts/crabbox-wrapper.mjs run -- pnpm test test/scripts/crabbox-hydrate-dependencies.test.ts --maxWorkers=1
 ```
+
+The `changed` job preset selects `hydrate-node` for `pnpm check`, which runs
+static checks without launching browsers.
 
 The default `hydrate` job still installs both browsers. Use a fresh lease with
 default hydration for browser tests; keep the selected job unchanged when

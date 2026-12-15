@@ -41,8 +41,8 @@ import { setActiveNodeContexts } from "../../infra/active-node-context.js";
 import { labelRuntimeContextText } from "../../llm/types.js";
 import { CliBackendAuthProfilePreparationError } from "../../plugins/cli-backend-errors.js";
 import type {
-  CliBackendExecute,
-  CliBackendExecuteContext,
+  CliBackendExecuteV2,
+  CliBackendExecuteContextV2,
   CliBackendPlugin,
 } from "../../plugins/cli-backend.types.js";
 import { getGlobalHookRunner } from "../../plugins/hook-runner-global.js";
@@ -1676,12 +1676,12 @@ echo '{"loggedIn":true,"authMethod":"${authMethod}","subscriptionType":"max","em
     const engineId = "cli-custody-history-failure";
     const historyFailure = new Error("synthetic hook-history read failed");
     const backendCleanup = vi.fn(async () => {});
-    const execute = vi.fn<CliBackendExecute>(async function* () {
+    const execute = vi.fn<CliBackendExecuteV2>(async function* () {
       yield { type: "result", subtype: "success", result: "unexpected answer" };
     });
     setRawCliBackendForPrepareTest({
       ...buildDefaultTestCliBackend(),
-      prepareExecution: async () => ({ cleanup: backendCleanup, execute }),
+      prepareExecution: async () => ({ cleanup: backendCleanup, executeV2: execute }),
     });
     let engineAcquired = false;
     class Engine extends LegacyContextEngine {
@@ -2264,7 +2264,7 @@ echo '{"loggedIn":true,"authMethod":"${authMethod}","subscriptionType":"max","em
       id: "test-cli",
       bundleMcp: true,
       prepareExecution: () => ({
-        async *execute() {
+        async *executeV2() {
           yield { type: "result" };
         },
       }),
@@ -2343,6 +2343,9 @@ echo '{"loggedIn":true,"authMethod":"${authMethod}","subscriptionType":"max","em
     const createMcpLoopbackServerConfig = vi.fn(createTestMcpLoopbackServerConfig);
     const activateMcpLoopbackClientGrantCapture = vi.fn(() => ({
       captureNativeToolAuthority: vi.fn((_names: readonly string[] | null) => true),
+      prepareWorkspaceBinding: () => {
+        throw new Error("No child workspaces in this test.");
+      },
     }));
     const deactivateMcpLoopbackClientGrantCapture = vi.fn(() => true);
     const mintMcpLoopbackClientGrant = vi.fn(createTestMcpLoopbackClientGrant);
@@ -2710,9 +2713,11 @@ echo '{"loggedIn":true,"authMethod":"${authMethod}","subscriptionType":"max","em
         },
       ],
     };
-    let retainedRequest: CliBackendExecuteContext["requestUserInput"] | undefined;
-    let nativeAnswer: Awaited<ReturnType<CliBackendExecuteContext["requestUserInput"]>> | undefined;
-    const execute: CliBackendExecute = async function* (execution) {
+    let retainedRequest: CliBackendExecuteContextV2["requestUserInput"] | undefined;
+    let nativeAnswer:
+      | Awaited<ReturnType<CliBackendExecuteContextV2["requestUserInput"]>>
+      | undefined;
+    const execute: CliBackendExecuteV2 = async function* (execution) {
       retainedRequest = execution.requestUserInput;
       expect(execution.modelId).toBe("creator-model");
       if (mode !== "retained-after-exit") {
@@ -2733,7 +2738,7 @@ echo '{"loggedIn":true,"authMethod":"${authMethod}","subscriptionType":"max","em
       nativeToolMode: "selectable",
       toolAvailabilityEnforcement: "execution-args",
       resolveExecutionArgs: ({ baseArgs }) => [...baseArgs],
-      prepareExecution: async () => ({ execute }),
+      prepareExecution: async () => ({ executeV2: execute }),
       config: {
         command: "/bin/sh",
         args: [],
@@ -3593,7 +3598,7 @@ echo '{"loggedIn":true,"authMethod":"${authMethod}","subscriptionType":"max","em
     );
     const inputs: string[] = [];
     let turn = 0;
-    const execute: CliBackendExecute = async function* (execution) {
+    const execute: CliBackendExecuteV2 = async function* (execution) {
       inputs.push(execution.prompt);
       const sessionId = "native-" + ++turn;
       yield { type: "system", subtype: "init", session_id: sessionId };
@@ -3610,7 +3615,7 @@ echo '{"loggedIn":true,"authMethod":"${authMethod}","subscriptionType":"max","em
       pluginId: "test-plugin",
       authEpochMode: "profile-only",
       autoSelectAuthProfile: false,
-      prepareExecution: async () => ({ execute }),
+      prepareExecution: async () => ({ executeV2: execute }),
       parseJsonlEvent: (line) => {
         const event = JSON.parse(line);
         return event.type === "result"
@@ -4146,7 +4151,7 @@ echo '{"loggedIn":true,"authMethod":"${authMethod}","subscriptionType":"max","em
           sessionManager.appendMessage({ role: "user", content: "OWNED_TAIL", timestamp: 2 });
         }
         const memoryBefore = structuredClone(sessionManager.getEntries());
-        const outgoing: CliBackendExecuteContext[] = [];
+        const outgoing: CliBackendExecuteContextV2[] = [];
         const cleanup = vi.fn(async () => undefined);
         const abortController = new AbortController();
         const backend: CliBackendPlugin = {
@@ -4167,7 +4172,7 @@ echo '{"loggedIn":true,"authMethod":"${authMethod}","subscriptionType":"max","em
           },
           prepareExecution: async () => ({
             cleanup,
-            async *execute(input) {
+            async *executeV2(input) {
               outgoing.push(input);
               if (scenario === "cancelled") {
                 abortController.abort();

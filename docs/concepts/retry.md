@@ -48,6 +48,14 @@ An explicit allowance is at least the resolved minimum delay; a zero
 minimum exceeds that effective allowance, the runner stops retrying and returns
 the failure through its existing error path. Equality remains eligible.
 
+With numeric jitter, the runner samples inside the allowed range rather than
+moving out-of-range waits to the nearest limit. For example, Discord's first
+500 ms retry with 10% jitter spreads across 500–550 ms. An explicit delay is
+also a nominal delay: the wait can be shorter or longer, rounded to the nearest
+millisecond. A server minimum is different: jitter only adds time and rounds up.
+With a 29.5-second server minimum and a 30-second allowance, the wait spreads
+across 29.5–30 seconds; a minimum equal to the allowance leaves no room to vary.
+
 With `jitter: "full"`, exponential backoff samples between the resolved minimum
 and the capped exponential delay, then rounds to the nearest millisecond. The
 first retry waits exactly the minimum. An explicit `delayMs` or an eligible
@@ -174,8 +182,10 @@ waits until its last lease expires.
 
 Lease expiry does not erase evidence that a send already started. When the
 channel can reconcile such an entry, its answer decides: an already-sent message
-is settled and a proven unsent one is replayed. Without that proof, only an
-ordinary agent final text (no media, interactive controls, or tool-initiated
+is settled and a proven unsent one is replayed. A retryable reconciliation failure
+keeps the saved reply queued for another lookup within the existing recovery budget;
+it does not authorize a new send. Otherwise, only an ordinary agent final text
+(no media, interactive controls, or tool-initiated
 action) is resent, once per entry, accepting a rare duplicate over a lost reply.
 If that resend is also interrupted, recovery stops without another send. An
 unreplaced owner can record a late result without authorizing another send.

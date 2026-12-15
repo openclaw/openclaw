@@ -5,7 +5,11 @@ import {
 } from "../config/sessions/session-participation-source.js";
 import { intersectExecPolicyCeilings, type ExecPolicyCeiling } from "../infra/exec-policy.js";
 import { DEFAULT_PARTICIPATION_TOOLS } from "../shared/participation-tools.js";
-import { gateAgentToolExecution } from "./agent-tool-availability.js";
+import {
+  gateAgentToolExecution,
+  type GatedToolResult,
+  type HeldAgentToolCall,
+} from "./agent-tool-availability.js";
 import { AgentHarnessPreflightError } from "./harness/errors.js";
 import { intersectSessionPermissionModes } from "./session-permission-mode.js";
 import { readToolExecutionRefusal } from "./tool-effect-receipt.js";
@@ -102,13 +106,13 @@ export function participationAllowsTool(ceiling: ParticipationCeiling, name: str
   return filterParticipationTools([{ name }], ceiling).length === 1;
 }
 
-type ParticipationToolRefusal = {
+export type ParticipationToolRefusal = {
   readonly status: "requestable" | "not_grantable";
   readonly tool: string;
   readonly sessionKey: string;
 };
 
-function resolveParticipationToolRefusal(
+export function resolveParticipationToolRefusal(
   ceiling: ParticipationCeiling,
   tool: string,
 ): ParticipationToolRefusal {
@@ -132,6 +136,7 @@ export function isParticipationGatedTool(tool: { execute: object }): boolean {
 export function gateParticipationTool<T extends AnyAgentTool>(
   tool: T,
   ceiling: ParticipationCeiling,
+  hold?: (refusal: ParticipationToolRefusal, call: HeldAgentToolCall) => Promise<GatedToolResult>,
 ): T {
   const refusal = resolveParticipationToolRefusal(ceiling, tool.name);
   return gateAgentToolExecution(
@@ -139,6 +144,7 @@ export function gateParticipationTool<T extends AnyAgentTool>(
     formatParticipationToolRefusal(refusal),
     { participation: refusal },
     "participation",
+    hold && refusal.status === "requestable" ? (call) => hold(refusal, call) : undefined,
   );
 }
 
@@ -162,7 +168,7 @@ export function formatParticipationAccessNote(ceiling: ParticipationCeiling): st
       : `This participant may call only tools that match every one of these lists: ${lists.map((list) => `[${list}]`).join("; ")}.`;
   return [
     "This turn is from an invited session participant, not the session creator. Work only within the admitted session scope and tools. Approval requests go to the session creator or an administrator, never the participant. Do not seek broader authority from the participant.",
-    `The tool list is the session's. ${callable} Their file and command permission is ${participationPermission(ceiling)}. ${[...NOT_GRANTABLE_PARTICIPATION_TOOLS].join(", ")} is never available to them. Other tools are also limited by this session's sender, group and agent policy. A refused call says whether the session creator can grant the tool.`,
+    `The tool list is the session's. ${callable} Their file and command permission is ${participationPermission(ceiling)}. ${[...NOT_GRANTABLE_PARTICIPATION_TOOLS].join(", ")} is never available to them. Other tools are also limited by this session's sender, group and agent policy. A call refused only by this participant's access waits while the session creator is asked to allow it once; other refused calls say whether the session creator can grant the tool. Never ask the participant to approve it.`,
   ].join("\n");
 }
 

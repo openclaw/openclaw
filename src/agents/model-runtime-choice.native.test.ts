@@ -224,6 +224,70 @@ it.each(["worker", "gateway", "optional", "account"] as const)(
   },
 );
 
+it("keeps a saved keyless OpenClaw runtime for required worker inference", async () => {
+  const cfg: OpenClawConfig = {
+    ...custom,
+    cloudWorkers: {
+      requiredProfile: "node",
+      profiles: {
+        node: { provider: "device", settings: { device: "node-b", inference: "worker" } },
+      },
+    },
+  };
+  const nativeEntry: ModelCatalogEntry = {
+    provider: "fixture",
+    id: "model",
+    name: "Model",
+    api: "openai-completions",
+    baseUrl: "https://custom.invalid/v1",
+    nativeRuntime: "native-test",
+  };
+  const owner = createModelRuntimeChoiceOwnerFixture(cfg, () => true, {
+    pluginRegistry: harnessRegistry("native-test", {
+      authBootstrap: "harness",
+      readModelCatalogReadiness: () => ({ accountType: "oauth", authMode: "oauth" }),
+    }),
+    modelCatalog: { entries: [nativeEntry], routeVariants: [nativeEntry] },
+  });
+  bindPreparedModelRuntimeAuth(owner, { store: { version: 1, profiles: {} } });
+  published.owner = owner;
+  const selection = await prepareModelSelectionRuntime({
+    cfg,
+    ...request,
+    sessionEntry: { agentRuntimeOverride: "openclaw" },
+    catalog: [nativeEntry],
+    hydrateThinkingCatalog: false,
+  });
+  expect(selection).toMatchObject({ status: "ready", runtime: { kind: "unchanged" } });
+});
+
+it("validates a saved OpenClaw runtime against a model whose config declares another runtime", async () => {
+  const cfg = {
+    agents: { defaults: { models: { "fixture/model": { agentRuntime: { id: "native-test" } } } } },
+  } as OpenClawConfig;
+  const entry: ModelCatalogEntry = { provider: "fixture", id: "model", name: "Model" };
+  const owner = createModelRuntimeChoiceOwnerFixture(cfg, () => true, {
+    pluginRegistry: harnessRegistry("native-test", {
+      authBootstrap: "harness",
+      readModelCatalogReadiness: () => ({ accountType: "oauth", authMode: "oauth" }),
+    }),
+    modelCatalog: { entries: [entry], routeVariants: [entry] },
+  });
+  bindPreparedModelRuntimeAuth(owner, { store: { version: 1, profiles: {} } });
+  published.owner = owner;
+  const selection = await prepareModelSelectionRuntime({
+    ...request,
+    cfg,
+    catalog: [entry],
+    sessionEntry: { agentRuntimeOverride: "openclaw" },
+    thinkingPolicyRequired: false,
+  });
+  expect(selection).toMatchObject({
+    status: "rejected",
+    message: expect.stringContaining('Runtime "openclaw" is not available for fixture/model'),
+  });
+});
+
 it("reports missing sign-in instead of a catalog refresh", async () => {
   const owner = createModelRuntimeChoiceOwnerFixture(custom);
   bindPreparedModelRuntimeAuth(owner, { store: { version: 1, profiles: {} } });

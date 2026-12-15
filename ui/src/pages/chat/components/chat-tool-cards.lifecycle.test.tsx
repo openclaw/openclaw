@@ -226,16 +226,19 @@ it("keeps keyed bubble rows while forwarding replaced options and live disclosur
   rows[0]!.click();
   expect(initialToggle).toHaveBeenLastCalledWith("bubble-options:toolcard:0", false);
 
-  setState((current) => ({
-    ...current,
-    isStandaloneToolMessage: true,
-    toolRenderOptions: {
-      ...current.toolRenderOptions,
-      inlineCommands: undefined,
-      runActive: false,
-      onToggleToolExpanded: latestToggle,
-    },
-  }));
+  type ToolOptions = typeof prepared.toolRenderOptions;
+  function replaceOptions(standalone: boolean, overrides: Partial<ToolOptions>) {
+    setState((current) => ({
+      ...current,
+      isStandaloneToolMessage: standalone,
+      toolRenderOptions: { ...current.toolRenderOptions, ...overrides },
+    }));
+  }
+  replaceOptions(true, {
+    inlineCommands: undefined,
+    runActive: false,
+    onToggleToolExpanded: latestToggle,
+  });
   await waitForSolid(() =>
     expect(view.container.querySelectorAll(".chat-command-trail__preview")).toHaveLength(0),
   );
@@ -245,16 +248,7 @@ it("keeps keyed bubble rows while forwarding replaced options and live disclosur
   rows[1]!.click();
   expect(latestToggle).toHaveBeenLastCalledWith("bubble-options:toolcard:1", false);
 
-  setState((current) => ({
-    ...current,
-    isStandaloneToolMessage: false,
-    toolRenderOptions: {
-      ...current.toolRenderOptions,
-      inlineCommands,
-      runActive: true,
-      isToolExpanded: () => true,
-    },
-  }));
+  replaceOptions(false, { inlineCommands, runActive: true, isToolExpanded: () => true });
   await waitForSolid(() =>
     expect(view.container.querySelectorAll(".chat-tool-term__out code")).toHaveLength(2),
   );
