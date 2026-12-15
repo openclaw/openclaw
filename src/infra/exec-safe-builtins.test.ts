@@ -1,5 +1,5 @@
 import { execFileSync, spawnSync } from "node:child_process";
-import { realpathSync } from "node:fs";
+import { mkdirSync, realpathSync } from "node:fs";
 import { expectDefined } from "@openclaw/normalization-core";
 import { describe, expect, it, vi } from "vitest";
 import { resolveSystemRunExecArgv } from "../node-host/invoke-system-run-allowlist.js";
@@ -376,6 +376,43 @@ describe.skipIf(process.platform === "win32")(
             cwd,
           );
         }
+      },
+    );
+
+    it.each(["direct", "wrapper", "wrapped spaces"])(
+      "checks directory at launch for %s",
+      async (mode) => {
+        const cwd = makeExecApprovalsTempDir() + (mode === "wrapper" ? "/project" : "/Team Files");
+        mkdirSync(cwd);
+        const arg = mode === "direct" ? "/bin/pwd" : "pwd";
+        const command =
+          mode === "direct" ? `cd '${cwd}' && /bin/pwd` : `sh -c 'cd "${cwd}" && pwd'`;
+        const result = await evaluateShellAllowlistWithAuthorization({
+          command,
+          cwd,
+          safeBins: new Set(),
+          enforceDirectoryAtLaunch: true,
+          allowlist: [
+            {
+              pattern: "**/pwd",
+              source: "allow-always",
+              argPattern: buildCwdBoundHashedArgPattern([arg], cwd, process.platform),
+            },
+          ],
+        });
+        expect(result.segmentSatisfiedBy).toEqual(["safeBuiltins", "allowlist"]);
+        const rendered = buildAuthorizedShellCommandFromPlan({
+          plan: expectDefined(result.authorizationPlan, "expected plan"),
+          mode: "enforced",
+          segmentSatisfiedBy: result.segmentSatisfiedBy,
+        });
+        if (!rendered.ok) {
+          throw new Error(rendered.reason);
+        }
+        expect(rendered.command).toContain("command pwd -P");
+        expect(
+          execFileSync("/bin/sh", ["-c", rendered.command], { cwd, encoding: "utf8" }).trim(),
+        ).toBe(cwd);
       },
     );
 

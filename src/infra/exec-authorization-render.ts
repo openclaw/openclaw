@@ -139,6 +139,7 @@ function replacementForCandidate(params: {
   candidate: ExecAuthorizationCandidate;
   mode: AuthorizedShellRenderMode;
   satisfiedBy: ExecSegmentSatisfiedBy | undefined;
+  guardedPayload: boolean;
 }): AuthorizedShellRenderResult | SourceReplacement | null {
   if (params.mode === "enforced" && hasArgumentShellExpansionSource(params.candidate)) {
     return { ok: false, reason: "shell expansion in enforced arguments" };
@@ -157,7 +158,11 @@ function replacementForCandidate(params: {
   if (params.satisfiedBy === "safeBins" && hasArgumentShellExpansionSource(params.candidate)) {
     return { ok: false, reason: "shell expansion in safe-bin arguments" };
   }
-  if (params.mode === "enforced" && params.candidate.transport.kind === "shell-wrapper") {
+  if (
+    params.mode === "enforced" &&
+    params.candidate.transport.kind === "shell-wrapper" &&
+    (!params.guardedPayload || !params.candidate.transport.payloadSpan)
+  ) {
     return { ok: false, reason: "shell quoting required in wrapper payload" };
   }
   if (params.candidate.sourceSegment.resolution?.wrapperChain?.length) {
@@ -231,12 +236,14 @@ export function buildAuthorizedShellCommandFromPlan(params: {
   }
 
   const replacements: SourceReplacement[] = [];
+  const guardedPayload = candidates.some((candidate) => candidate.requiredCwd !== undefined);
   for (const [index, candidate] of candidates.entries()) {
     const replacement = replacementForCandidate({
       command: params.plan.originalCommand,
       candidate,
       mode: params.mode,
       satisfiedBy: segmentSatisfiedBy[index],
+      guardedPayload,
     });
     if (!replacement) {
       continue;
@@ -249,15 +256,14 @@ export function buildAuthorizedShellCommandFromPlan(params: {
       const step = candidate.sourceStep;
       if (
         params.mode !== "enforced" ||
-        candidate.transport.kind !== "direct" ||
         replacement.startIndex !== step.span.startIndex ||
-        !/^\/[a-zA-Z0-9_./-]*$/u.test(required)
+        !required.startsWith("/")
       ) {
         return { ok: false, reason: "cannot enforce working directory" };
       }
       // Preserve trailing newlines in physical paths using a sentinel. Keep the
       // check and command in the same shell group, including inside pipelines.
-      const guard = `command test "$(command pwd -P && command printf .)" = '${required}\n.' || exit 126`;
+      const guard = `command test "$(command pwd -P && command printf .)" = ${shellEscapeSingleArg(required + "\n.")} || exit 126`;
       const tail = params.plan.originalCommand.slice(replacement.endIndex, step.span.endIndex);
       const guarded = validatedReplacement(
         params.plan.originalCommand,
@@ -272,6 +278,44 @@ export function buildAuthorizedShellCommandFromPlan(params: {
     } else {
       replacements.push(replacement);
     }
+  }
+  const transport = candidates[0]?.transport;
+  if (transport?.kind === "shell-wrapper" && params.mode === "enforced" && replacements.length) {
+    const span = transport.payloadSpan;
+    const original = params.plan.originalCommand;
+    const payload = transport.inlineCommand;
+    if (!span || candidates.some((candidate) => candidate.transport !== transport)) {
+      return { ok: false, reason: "wrapper payload span unavailable" };
+    }
+    const raw = original.slice(span.startIndex, span.endIndex);
+    if (raw !== "'" + payload + "'" && raw !== '"' + payload + '"') {
+      return { ok: false, reason: "wrapper payload is not a static quoted argument" };
+    }
+    const offset = span.startIndex + 1;
+    if (replacements.some((r) => r.startIndex < offset || r.endIndex > offset + payload.length)) {
+      return { ok: false, reason: "replacement outside wrapper payload" };
+    }
+    const inner = applyReplacements({
+      command: payload,
+      replacements: replacements.map((r) => ({
+        ...r,
+        startIndex: r.startIndex - offset,
+        endIndex: r.endIndex - offset,
+      })),
+    });
+    if (!inner.ok) {
+      return inner;
+    }
+    return applyReplacements({
+      command: original,
+      replacements: [
+        {
+          startIndex: span.startIndex,
+          endIndex: span.endIndex,
+          text: shellEscapeSingleArg(inner.command),
+        },
+      ],
+    });
   }
   return applyReplacements({
     command: params.plan.originalCommand,

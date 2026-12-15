@@ -48,6 +48,7 @@ type ExecAuthorizationTransport =
       wrapperSegment: ExecCommandSegment;
       wrapperArgv: string[];
       inlineCommand: string;
+      payloadSpan?: CommandStep["span"];
     };
 
 type ExecAuthorizationTrustMode = "executable" | "exact-command" | "prompt-only";
@@ -424,8 +425,12 @@ async function wrapperPayloadPlan(params: {
   ) {
     return null;
   }
+  const payloadIndex = resolveInlineCommandMatch(wrapper.segment.argv, POSIX_INLINE_COMMAND_FLAGS, {
+    allowCombinedC: true,
+  }).valueTokenIndex;
   const transport: ExecAuthorizationTransport = {
     kind: "shell-wrapper",
+    payloadSpan: payloadIndex === null ? undefined : wrapper.step.argvSpans?.[payloadIndex],
     wrapperSegment: wrapper.segment,
     wrapperArgv: wrapper.segment.argv,
     inlineCommand: wrapperRisk.payload,
@@ -478,8 +483,7 @@ async function literalCd(step: CommandStep, context: PlanningContext): Promise<D
     !target ||
     step.argv.length !== 2 ||
     !path.posix.isAbsolute(target) ||
-    !/^\/[a-zA-Z0-9_./-]*$/u.test(target) ||
-    !/^cd[ \t]+[a-zA-Z0-9_./'"-]+$/u.test(step.text.trim()) ||
+    !/^cd[ \t]+(?:'[^']*'|"[^"$`\\]*"|[a-zA-Z0-9_./-]+)$/u.test(step.text.trim()) ||
     target.split("/").includes("..") ||
     target.startsWith("//")
   ) {
