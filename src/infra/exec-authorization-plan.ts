@@ -478,20 +478,41 @@ function unanalyzablePlan(params: {
 // undefined means the original request; null means multiple or unknown directories.
 type Directory = string | null | undefined;
 
-// Relative and home paths depend on live shell state, not just the request env.
-async function literalCd(step: CommandStep, context: PlanningContext): Promise<Directory> {
-  const target = step.argv[1];
+// Parse options once for both dot-only no-ops and absolute destinations.
+// Only accept static spellings; argv supplies the decoded operand.
+function parseLiteralCd(step: CommandStep): DirectoryEffect {
+  let index = 1;
+  while (/^-[LP]+$/u.test(step.argv[index] ?? "")) {
+    index++;
+  }
+  if (step.argv[index] === "--") {
+    index++;
+  }
+  const target = step.argv[index];
+  if (!target || index + 1 !== step.argv.length) {
+    return "unknown";
+  }
+  if (/^\.(?:\/+\.)*\/*$/u.test(target) && !/[$`]/u.test(step.text)) {
+    return "unchanged";
+  }
+  // Relative and home paths depend on live shell state.
   if (
-    !target ||
-    step.argv.length !== 2 ||
     !path.posix.isAbsolute(target) ||
-    !/^cd[ \t]+(?:'[^']*'|"[^"$`\\]*"|[a-zA-Z0-9_./-]+)$/u.test(step.text.trim()) ||
+    !/^cd(?:[ \t]+-[LP]+)*(?:[ \t]+--)?[ \t]+(?:'[^']*'|"[^"$`\\]*"|[a-zA-Z0-9_./-]+)$/u.test(
+      step.text.trim(),
+    ) ||
     target.split("/").includes("..") ||
     target.startsWith("//")
   ) {
-    return null;
+    return "unknown";
   }
-  const normalized = path.posix.resolve(target);
+  return { destination: path.posix.resolve(target) };
+}
+
+async function resolveCdDirectory(
+  normalized: string,
+  context: PlanningContext,
+): Promise<Directory> {
   // Node admission may only preserve the location established by preparation.
   // The remote evaluator never resolves a path against the Gateway filesystem.
   if (context.nodeDirectory && normalized !== context.cwd) {
@@ -506,7 +527,7 @@ async function literalCd(step: CommandStep, context: PlanningContext): Promise<D
   return physical === normalized || physical === context.cwd ? physical : null;
 }
 
-type DirectoryEffect = "unchanged" | "change" | "unknown";
+type DirectoryEffect = "unchanged" | { destination: string } | "unknown";
 
 function directoryEffect(
   candidate: ExecAuthorizationCandidate,
@@ -525,16 +546,12 @@ function directoryEffect(
       }
       return "unknown";
     }
-    const literalNoOp =
-      /^\.(?:\/+\.)*\/*$/u.test(step.argv.at(-1) ?? "") &&
-      (step.argv.length === 2 ||
-        (step.argv.length === 3 && (step.argv[1] === "-P" || step.argv[1] === "-L"))) &&
-      !/[$`]/u.test(step.text);
-    if (literalNoOp) {
-      return "unchanged";
+    const effect = parseLiteralCd(step);
+    if (effect === "unchanged") {
+      return effect;
     }
     candidate.allowAlways = false;
-    return step.indirectStatus ? "unknown" : "change";
+    return step.indirectStatus ? "unknown" : effect;
   }
   if (head !== "command") {
     return head === "pushd" || head === "popd" || head === "builtin" ? "unknown" : "unchanged";
@@ -584,7 +601,6 @@ export async function applyDirectoryContext(
     let passed: Directory = input;
     let failed: Directory = input;
     for (const candidate of group.candidates) {
-      const step = candidate.sourceStep;
       if (input !== undefined) {
         candidate.allowAlways = false;
         candidate.effectiveCwd = input;
@@ -598,8 +614,8 @@ export async function applyDirectoryContext(
       if (effect === "unchanged" || candidate !== group.candidates.at(-1)) {
         continue;
       }
-      if (effect === "change" && group.candidates.length === 1) {
-        passed = await literalCd(step, context);
+      if (typeof effect === "object" && group.candidates.length === 1) {
+        passed = await resolveCdDirectory(effect.destination, context);
       } else {
         passed = null;
         failed = null;

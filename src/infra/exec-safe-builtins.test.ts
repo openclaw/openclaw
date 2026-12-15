@@ -105,6 +105,10 @@ describe.skipIf(process.platform === "win32")(
       ["cd / && git status", "/", true],
       ["cd / && git status", "/tmp", false],
       ["cd ~/usr && git status", "/usr", false],
+      ["cd \\. && git status", "/tmp", true],
+      ["cd -P usr && git status", "/usr", false, "/"],
+      ["cd -P / && git status", "/tmp", false],
+      ["cd -L -- / && git status", "/", true],
       ["cd usr && git status", "/usr", false, "/"],
       ["cd /; git status", "/", true, "/"],
       ["cd / | true; git status", "/tmp", true],
@@ -601,11 +605,16 @@ describe.skipIf(process.platform === "win32")(
       },
     );
 
-    it("runs the enforced builtin in the directory used for the grant", async () => {
+    it.each([
+      ["cd /", "/tmp"],
+      ["cd -P /", "/"],
+      ["cd -L '/'", "/"],
+      ["cd -- /", "/"],
+    ])("runs %s in the directory used for the grant", async (cd, cwd) => {
       const result = await evaluateShellAllowlistWithAuthorization({
         enforceDirectoryAtLaunch: true,
-        command: "cd / && /bin/pwd",
-        cwd: "/tmp",
+        command: cd + " && /bin/pwd",
+        cwd,
         safeBins: new Set(),
         allowlist: [
           {
@@ -631,7 +640,7 @@ describe.skipIf(process.platform === "win32")(
       expect(mismatch.status).toBe(126);
       expect(mismatch.stdout).toBe("");
       expect(
-        execFileSync("/bin/sh", ["-c", rendered.command], { cwd: "/tmp", encoding: "utf8" }).trim(),
+        execFileSync("/bin/sh", ["-c", rendered.command], { cwd, encoding: "utf8" }).trim(),
       ).toBe("/");
     });
 
