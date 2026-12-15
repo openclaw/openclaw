@@ -53,6 +53,7 @@ import type {
   SystemdGatewayInstallation,
   SystemdServiceReadTarget,
 } from "./service-types.js";
+import { isUpdateOwnedGatewayServiceCommand } from "./service-update-authority.js";
 import { execSystemctl, isSystemdUnitActive } from "./systemd-exec.js";
 import { readLoadedSystemdServiceRuntime } from "./systemd-loaded-runtime.js";
 import {
@@ -227,7 +228,14 @@ export function resolveSystemdTemplateInstanceName(
   return `${template}@${instance}.service`;
 }
 
-export function systemdGatewayOwnershipUnits(env: GatewayServiceEnv, selected: string): string[] {
+export function systemdGatewayOwnershipUnits(
+  env: GatewayServiceEnv,
+  selected: string,
+  operation: "write" | "activate" = "write",
+): string[] {
+  if (operation === "activate" && !isUpdateOwnedGatewayServiceCommand()) {
+    return [selected];
+  }
   if (isNamedProfile(env) && env.OPENCLAW_SERVICE_KIND?.trim() !== NODE_SERVICE_KIND) {
     const [current, legacy] = resolveGatewaySystemdServiceNameCandidates(env.OPENCLAW_PROFILE);
     if (legacy && selected === `${legacy}.service`) {
@@ -293,6 +301,7 @@ export async function assertSystemdGatewayUnitUnowned(
 export async function assertNoSystemGatewayOwnership(
   env: GatewayServiceEnv,
   timeoutMs?: number,
+  operation: "write" | "activate" = "write",
 ): Promise<void> {
   if (env.OPENCLAW_SERVICE_KIND?.trim() === "node") {
     return;
@@ -300,7 +309,7 @@ export async function assertNoSystemGatewayOwnership(
   const now = getServiceInspectionClock();
   const deadline = timeoutMs && timeoutMs > 0 ? now() + timeoutMs : undefined;
   const selected = `${resolveSystemdServiceName(env)}.service`;
-  for (const unit of systemdGatewayOwnershipUnits(env, selected)) {
+  for (const unit of systemdGatewayOwnershipUnits(env, selected, operation)) {
     await assertSystemdGatewayUnitUnowned(
       env,
       selected,
@@ -322,6 +331,7 @@ export async function admitUserUnitActivationPastUnverifiableOwnership(
     await import("./systemd-definition-mutation.js");
   const capability = await readSystemdDefinitionMutationCapability(env, {
     requireLoaded: true,
+    operation: "activate",
     ...(timeoutMs !== undefined ? { timeoutMs } : {}),
   }).catch((inspectionError: unknown) => {
     if (hasCommandProcessCleanupError(inspectionError)) {
@@ -339,7 +349,7 @@ export async function assertNoSystemGatewayOwnershipForActivation(
   timeoutMs?: number,
 ): Promise<void> {
   try {
-    await assertNoSystemGatewayOwnership(env, timeoutMs);
+    await assertNoSystemGatewayOwnership(env, timeoutMs, "activate");
   } catch (error) {
     await admitUserUnitActivationPastUnverifiableOwnership(env, error, timeoutMs);
   }
@@ -827,12 +837,13 @@ async function findCompetingSystemGateway(
   seen = new Set<string>(),
 ): Promise<SystemdServiceReadTarget | null> {
   const candidates = resolveGatewaySystemdServiceNameCandidates(env.OPENCLAW_PROFILE);
-  const names = systemdInstalledNameProbes([
+  const account = os.userInfo().username;
+  const names = new Set([
     ...candidates,
-    ...candidates.map((name) => `${name}@gateway`),
+    ...candidates.flatMap((name) => [`${name}@gateway`, `${name}@${account}`]),
   ]);
   const { systemDirs } = resolveSystemdUnitLoadDirectories(env, resolveDaemonHomeDir(env));
-  for (const name of names) {
+  for (const name of systemdInstalledNameProbes([...names])) {
     for (const dir of systemDirs) {
       options.checkDeadline?.();
       const unitPath = path.posix.join(dir, `${name}.service`);
@@ -859,7 +870,7 @@ async function findCompetingSystemGateway(
   }
   const now = getServiceInspectionClock();
   for (const name of names) {
-    const unitName = resolveSystemdTemplateInstanceName(`${name}.service`, env);
+    const unitName = `${name}.service`;
     if (seen.has(unitName)) {
       continue;
     }

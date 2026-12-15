@@ -9,12 +9,14 @@ import {
   SystemdServiceAccountRefusalError,
   type SystemdServiceAccountMismatch,
 } from "./service-inspection-error.js";
+import { withGatewayServiceUpdateAuthority } from "./service-update-authority.js";
 import * as manager from "./systemd-command-query.js";
 import * as systemdExec from "./systemd-exec.js";
 import { nativeExit } from "./systemd-exec.test-support.js";
 import * as loadedRuntime from "./systemd-loaded-runtime.js";
 import {
   assertNoSystemGatewayOwnership,
+  assertNoSystemGatewayOwnershipForActivation,
   findSystemdGatewayInstallation,
   findSystemdGatewayScope,
 } from "./systemd-scope.js";
@@ -202,6 +204,24 @@ it("keeps a canonical user service independent of an inactive legacy system serv
   ).resolves.toMatchObject({ kind: "user", user: { unitName: "openclaw-gateway-work.service" } });
 });
 
+it("keeps ordinary activation on the selected name but checks peers for an update", async () => {
+  const env = { HOME, OPENCLAW_PROFILE: "work", OPENCLAW_SYSTEMD_UNIT: "openclaw-work.service" };
+  const check = vi
+    .spyOn(systemdSystem, "assertNoSystemSystemdOwnership")
+    .mockImplementation(async (unit) => {
+      if (unit !== env.OPENCLAW_SYSTEMD_UNIT) {
+        throw new ServiceOwnershipRefusalError("systemd-competing-managers");
+      }
+    });
+  const activate = () => assertNoSystemGatewayOwnershipForActivation(env);
+  await expect(activate()).resolves.toBeUndefined();
+  await expect(withGatewayServiceUpdateAuthority(undefined, activate)).rejects.toMatchObject({
+    reason: "systemd-competing-managers",
+  });
+  check.mockRejectedValueOnce(new Error("same-name owner"));
+  await expect(activate()).rejects.toThrow("same-name owner");
+});
+
 it("keeps the selected user unit but checks its current system name before writes", async () => {
   const legacy = "openclaw-work";
   const current = "openclaw-gateway-work";
@@ -329,15 +349,27 @@ it("keeps the selected user unit but checks its current system name before write
       system: { unitPath: systemPath(`${current}@gateway`) },
     });
   }
+  vi.spyOn(os, "userInfo").mockReturnValue({ ...os.userInfo(), username: "alice" });
+  const account = `${current}@alice`;
+  files = [userPath(legacy), systemPath(account)];
+  check.mockImplementation(async (unit) => {
+    if (unit === `${account}.service`) {
+      await assertUnowned(unit);
+    }
+  });
+  read.mockResolvedValueOnce({ ...separate, sourcePath: systemPath(account) });
+  await expect(findSystemdGatewayInstallation(env, ownership)).resolves.toMatchObject({
+    kind: "user",
+  });
   files = [userPath(legacy)];
+  await expect(findSystemdGatewayInstallation(env, ownership)).rejects.toThrow(
+    "couldn't find its service file",
+  );
   check.mockImplementation(async (unit) => {
     if (unit === `${current}@gateway.service`) {
       await assertUnowned(unit);
     }
   });
-  await expect(findSystemdGatewayInstallation(env, ownership)).rejects.toThrow(
-    "couldn't find its service file",
-  );
   await expect(assertNoSystemGatewayOwnership(env)).rejects.toThrow(
     "couldn't find its service file",
   );

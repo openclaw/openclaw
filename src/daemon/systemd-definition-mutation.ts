@@ -244,6 +244,7 @@ export async function readSystemdDefinitionMutationCapability(
   env: GatewayServiceEnv,
   options?: {
     environment?: GatewayServiceEnv;
+    operation?: "write" | "activate";
     timeoutMs?: number;
     requireLoaded?: boolean;
     systemdReadBinding?: SystemdServiceReadBinding;
@@ -257,11 +258,11 @@ export async function readSystemdDefinitionMutationCapability(
       }
       const selected =
         options?.systemdReadTarget?.unitName ?? path.basename(resolveSystemdUnitPath(env));
-      const { environment = env, ...readOptions } = options ?? {};
+      const { environment = env, operation, ...readOptions } = options ?? {};
       const names =
         selected === "openclaw-gateway.service"
           ? [selected, "openclaw.service"]
-          : systemdGatewayOwnershipUnits(env, selected);
+          : systemdGatewayOwnershipUnits(env, selected, operation);
       const budget =
         options?.timeoutMs && Number.isFinite(options.timeoutMs) && options.timeoutMs > 0
           ? options.timeoutMs
