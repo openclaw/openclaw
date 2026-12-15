@@ -312,7 +312,7 @@ it.each(linuxCleanupCases)(
     mockProcessPlatform("linux");
     const label =
       kind === "unsupported" ? "clawdbot-gateway-custom.service" : "clawdbot-gateway.service";
-    const mixed = kind === "mixed-prefix";
+    const mixed = kind === "mixed-prefix" || kind === "bind-mount";
     const service = fileService("linux", label, "user", !mixed);
     inventory([service]);
     const systemd = await import("../daemon/systemd-exec.js");
@@ -432,6 +432,11 @@ it.each(linuxCleanupCases)(
       { OPENCLAW_SERVICE_REPAIR_POLICY: kind === "external" ? "external" : undefined },
       () => scan(false, runtime, prompts),
     );
+    if (kind === "bind-mount") {
+      expect(prompts.confirmRuntimeRepair).not.toHaveBeenCalled();
+      expect(mocks.uninstallUserSystemdGatewayUnit).not.toHaveBeenCalled();
+      return;
+    }
     expectNoteContaining(label, "Other gateway-like services detected");
     if (kind === "offline" || kind === "manager-appeared" || kind === "offline-backup-changed") {
       expect(prompts.confirmRuntimeRepair).toHaveBeenCalledWith(
