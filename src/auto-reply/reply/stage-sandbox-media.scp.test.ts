@@ -25,6 +25,7 @@ import * as processExec from "../../process/exec.js";
 import { buildPersistedUserTurnMessage } from "../../sessions/user-turn-transcript.js";
 import { isPidAlive } from "../../shared/pid-alive.js";
 import { withEnvAsync } from "../../test-utils/env.js";
+import { observeMainThreadFs } from "../../test-utils/main-thread-fs-spies.test-support.js";
 import { createCommandResult } from "../../test-utils/npm-spec-install-test-helpers.js";
 import {
   withOpenClawTestState,
@@ -440,6 +441,8 @@ describe("stageSandboxMedia SCP", () => {
         const cwd = getMediaDir();
         const before = await fs.readdir(cwd);
         const pattern = "turn-input-*/media/inbound/openclaw-staged-*/";
+        let checkingFixture = false;
+        using observer = observeMainThreadFs(() => !checkingFixture);
         await expect(
           stageSandboxMedia({
             ctx,
@@ -449,12 +452,16 @@ describe("stageSandboxMedia SCP", () => {
             workspaceDir: state.workspaceDir,
             abortSignal: controller.signal,
             assertCurrent() {
-              if (globSync(pattern + stopAfter, { cwd }).length) {
+              checkingFixture = true;
+              const visible = globSync(pattern + stopAfter, { cwd }).length;
+              checkingFixture = false;
+              if (visible) {
                 controller.abort(reason);
               }
             },
           }),
         ).rejects.toBe(reason);
+        expect(observer.calls()).toEqual({});
         expect(ctx.media).toEqual([{ path: source }]);
         if (stopAfter === ".gitignore") {
           expect(await fs.readdir(cwd)).toEqual(before);
@@ -487,6 +494,7 @@ describe("stageSandboxMedia SCP", () => {
         });
       const log = vi.spyOn(globals, "logVerbose").mockImplementation(() => {});
 
+      using observer = observeMainThreadFs();
       await expect
         .soft(
           stageSandboxMedia({
@@ -500,6 +508,7 @@ describe("stageSandboxMedia SCP", () => {
         )
         .rejects.toBe(reason);
 
+      expect(observer.calls()).toEqual({});
       expect(resolver).toHaveBeenCalledWith(sourcePath);
       expect(log).toHaveBeenCalledWith(
         `Blocking attempt to stage media from outside media directory: ${sourcePath}`,

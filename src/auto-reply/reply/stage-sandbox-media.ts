@@ -21,12 +21,7 @@ import { captureWorkspaceFilesystemEvidence } from "../../agents/workspace-state
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { logVerbose } from "../../globals.js";
 import { isAbortError } from "../../infra/abort-signal.js";
-import {
-  FsSafeError,
-  root as fsRoot,
-  openLocalFileSafely,
-  readLocalFileSafely,
-} from "../../infra/fs-safe.js";
+import { FsSafeError, openLocalFileSafely, readLocalFileSafely } from "../../infra/fs-safe.js";
 import { retryAsync } from "../../infra/retry.js";
 import { normalizeScpRemoteHost, normalizeScpRemotePath } from "../../infra/scp-host.js";
 import { resolvePreferredOpenClawTmpDir } from "../../infra/tmp-openclaw-dir.js";
@@ -108,26 +103,6 @@ export async function stageSandboxMedia(
       );
     }
     throw error;
-  }
-}
-
-async function removeEmptyHostInputRoot(hostInputRoot: string, inputDirectory: string) {
-  const media = await fsRoot(path.dirname(hostInputRoot), { symlinks: "reject" });
-  const directory = path.posix.join(path.basename(hostInputRoot), inputDirectory);
-  const marker = `${directory}/.gitignore`;
-  // The worker can stop between creating its marker and publishing the first copy.
-  // A completed copy must keep its marker even if cancellation hid the result.
-  if (await media.exists(marker)) {
-    if (
-      (await media.list(directory)).length !== 1 ||
-      (await media.readText(marker, { maxBytes: 1024 })) !== STAGED_INPUT_GITIGNORE
-    ) {
-      return;
-    }
-    await media.remove(marker);
-  }
-  for (let dir = directory; dir !== "."; dir = path.posix.dirname(dir)) {
-    await media.remove(dir, { force: true });
   }
 }
 
@@ -237,7 +212,12 @@ async function stageSandboxMediaIntoWorkspace(
   await using _ = {
     async [Symbol.asyncDispose]() {
       if (hostInputRoot && staged.size === 0) {
-        await removeEmptyHostInputRoot(hostInputRoot, inputDirectory).catch(() => {});
+        // Cleanup runs after the copy settles, even if its signal was cancelled.
+        await runWorkspaceFilesystemOperation({
+          kind: "remove-empty-input",
+          dir: path.dirname(hostInputRoot),
+          directory: path.posix.join(path.basename(hostInputRoot), inputDirectory),
+        }).catch(() => {});
       }
     },
   };
