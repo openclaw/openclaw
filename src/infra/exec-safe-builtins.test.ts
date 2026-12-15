@@ -103,6 +103,8 @@ describe.skipIf(process.platform === "win32")(
       ['cd "." && git status', "/tmp", true],
       ["cd / && cd . && git status", "/", true],
       ["cd / && git status", "/", true],
+      ["'cd' / && git status", "/", true],
+      ['"cd" / && git status', "/tmp", false],
       ["cd / && git status", "/tmp", false],
       ["cd ~/usr && git status", "/usr", false],
       ["cd \\. && git status", "/tmp", true],
@@ -572,6 +574,8 @@ describe.skipIf(process.platform === "win32")(
     });
 
     it.each([
+      ["standalone", "command ls -d *.txt"],
+      ["standalone", "sh -c 'command -- ls -d *.txt'"],
       ["carrier", "command true && /bin/pwd"],
       ["glob", null],
       ["pinned glob", "command ls -d *.txt && /bin/pwd"],
@@ -594,7 +598,10 @@ describe.skipIf(process.platform === "win32")(
         enforceDirectoryAtLaunch: true,
         allowlist: [
           { pattern: realpathSync("/bin/true") },
-          { pattern: realpathSync("/bin/ls") },
+          {
+            pattern: realpathSync("/bin/ls"),
+            ...(kind === "standalone" ? { argPattern: ".*" } : {}),
+          },
           {
             pattern: "**/pwd",
             source: "allow-always",
@@ -617,6 +624,13 @@ describe.skipIf(process.platform === "win32")(
         }),
         "node argv",
       );
+      if (kind === "standalone") {
+        expect(args[2]).toBe(command);
+        expect(execFileSync("/bin/sh", args.slice(1), { cwd, encoding: "utf8" }).trim()).toBe(
+          "sample.txt",
+        );
+        return;
+      }
       if (kind === "pinned glob" || kind === "wrapped glob") {
         expect(args[2]).toContain(realpathSync("/bin/ls") + " -d *.txt && ");
         expect(execFileSync("/bin/sh", args.slice(1), { cwd, encoding: "utf8" }).trim()).toBe(

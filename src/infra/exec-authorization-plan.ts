@@ -498,9 +498,12 @@ function parseLiteralCd(step: CommandStep): DirectoryEffect {
   if (/^\.(?:\/+\.)*\/*$/u.test(target) && !/[$`]/u.test(step.text)) {
     return "unchanged";
   }
+  // Builtin dispatch already verified the decoded name, including quoted cd.
+  // Validate only the option and operand source after that token.
+  const args = step.text.slice(step.executableSpan.endIndex - step.span.startIndex);
   if (
-    !/^cd(?:[ \t]+-[LP]+)*(?:[ \t]+--)?[ \t]+(?:'[^']*'|"[^"$`\\]*"|[a-zA-Z0-9_./-]+)$/u.test(
-      step.text.trim(),
+    !/^(?:[ \t]+-[LP]+)*(?:[ \t]+--)?[ \t]+(?:'[^']*'|"[^"$`\\]*"|[a-zA-Z0-9_./-]+)$/u.test(
+      args.trimEnd(),
     )
   ) {
     return "unknown";
@@ -632,6 +635,11 @@ export async function applyDirectoryContext(
       const builtin = visit
         ? await visit(candidate)
         : isSafeBuiltinSegment({ segment: candidate.sourceSegment, platform: context.platform });
+      // A command carrier only needs a directory-tracking pin if another
+      // group can consume its result. Keep independent launch guards intact.
+      if (candidate.sourceStep.argv[0] === "command" && group === groups.at(-1)) {
+        continue;
+      }
       const effect = directoryEffect(candidate, builtin, context);
       // Non-final stages run outside the parent. A no-op preserves both
       // outcomes even when the shell runs the final stage in the parent.
