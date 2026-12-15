@@ -505,11 +505,10 @@ export function redactSnapshotLabels<T>(
     const { role, name, children } = read(node);
     const text = role === "statictext" || role === "inlinetextbox";
     const insideLabel = labelDepth >= 0 && depth > labelDepth;
-    const independent = !text && ((!insideLabel && name) || INTERACTIVE_ROLES.has(role));
-    const masked =
-      (maskText && !independent) ||
-      sensitive.redact(name) !== name ||
-      name === REDACTED_FIELD_VALUE;
+    const control = INTERACTIVE_ROLES.has(role) || role === "heading";
+    const independent = !text && ((!insideLabel && name) || control);
+    const inherited = maskText && !independent;
+    const masked = inherited || sensitive.redact(name) !== name || name === REDACTED_FIELD_VALUE;
     if (independent || depth <= labelDepth) {
       flush();
       labelDepth = independent ? depth : -1;
@@ -521,7 +520,11 @@ export function redactSnapshotLabels<T>(
       setName(node, REDACTED_FIELD_VALUE);
     }
     for (let i = children.length - 1; i >= 0; i--) {
-      pending.push({ node: children[i]!, maskText: masked, depth: depth + 1 });
+      pending.push({
+        node: children[i]!,
+        maskText: inherited || (masked && (control || text)),
+        depth: depth + 1,
+      });
     }
   }
   flush();

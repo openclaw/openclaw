@@ -390,6 +390,9 @@ describe.runIf(process.env.OPENCLAW_BROWSER_SNAPSHOT_E2E === "1")(
           <div onclick="void 0"><strong>SECRET-</strong><em>PIN</em></div>
           <input type="password" value="Alpha BetaGamma">
           <button><img alt="Alpha"><img alt="BetaGamma"></button>
+          <a href="/help"><img alt="Alpha"><img alt="BetaGamma"></a>
+          <section aria-label="Account 123456"><p>Region content</p></section>
+          <h2>Unrelated heading</h2>
           <button><strong>Alpha</strong> <em>Beta</em><strong>Gamma</strong></button>
           <input aria-label="SECRET-CODE" autocomplete="one-time-code" value="SECRET-CODE">
           <input autocomplete="one-time-code" aria-label="765&#8203;4&shy;32" value="765&#8203;4&shy;32">
@@ -403,6 +406,9 @@ describe.runIf(process.env.OPENCLAW_BROWSER_SNAPSHOT_E2E === "1")(
           <input aria-label="Card" autocomplete="billing cc-number" value="SECRET-CARD-4242">
         </form>`,
         async ({ page, target }) => {
+          await page.evaluate(() => {
+            document.title = "Account 123456";
+          });
           await page.getByLabel("Password").fill("SECRET-PASSWORD:  O'Brien\u0001xyz");
           const targets = (await fetch(`${target.cdpUrl}/json/list`).then((res) =>
             res.json(),
@@ -440,6 +446,9 @@ describe.runIf(process.env.OPENCLAW_BROWSER_SNAPSHOT_E2E === "1")(
           expect(masked.aiFull.snapshot).toContain("Step 2");
           expect(masked.aiFull.snapshot).toContain("Ordinary");
           expect(masked.aiFull.snapshot).toContain("Order 91234567");
+          for (const text of ["Unrelated heading", "Region content"]) {
+            expect(masked.cdpRole.snapshot).toContain(text);
+          }
           expect(masked.cdpRole.snapshot).toContain('StaticText "Words"');
           expect(masked.aiFull.snapshot).toContain("/placeholder: [redacted]");
           expect(masked.aiFull.snapshot).toContain("/placeholder: Your password");

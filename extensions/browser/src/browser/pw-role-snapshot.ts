@@ -428,7 +428,7 @@ export async function redactAiSnapshotFieldValues(
     const indent = getIndentLevel(line);
     const insideLabel = labelIndent >= 0 && indent > labelIndent;
     const independent =
-      !parsed || (!insideLabel && parsed.nameToken) || INTERACTIVE_ROLES.has(parsed.role);
+      parsed && ((!insideLabel && parsed.nameToken) || INTERACTIVE_ROLES.has(parsed.role));
     if (independent || indent <= labelIndent) {
       flushFragments();
       labelIndent = parsed?.tail === ":" ? indent : -1;
