@@ -332,6 +332,36 @@ describe("navigation authority fence lifecycle", () => {
       expect(await second.dispose()).toBeUndefined();
     });
 
+    it("detaches a browser-level session whose Fetch.enable hangs and does not wait again on that connection", async () => {
+      vi.useFakeTimers();
+      const detach = vi.fn(async () => {});
+      const hung = Object.assign(new EventEmitter(), {
+        send: async (method: string) =>
+          method === "Fetch.enable" ? await new Promise(() => {}) : {},
+        detach,
+      });
+      let opened = 0;
+      const browser = {
+        newBrowserCDPSession: async () => {
+          opened += 1;
+          return hung;
+        },
+      };
+      const first = fence({ browser });
+      await vi.advanceTimersByTimeAsync(20_000);
+      expect(await (await first).dispose()).toBeUndefined();
+      expect(detach).toHaveBeenCalled();
+      let secondReady = false;
+      const second = fence({ browser }).then((result) => {
+        secondReady = true;
+        return result;
+      });
+      await vi.advanceTimersByTimeAsync(10);
+      expect(secondReady).toBe(true);
+      expect(opened).toBe(1);
+      expect(await (await second).dispose()).toBeUndefined();
+    });
+
     it("fences the tab without the browser-level session when its startup never answers", async () => {
       vi.useFakeTimers();
       let answerEnable = () => {};
