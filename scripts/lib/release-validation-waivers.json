@@ -125,6 +125,102 @@
       "childRole": "normalCi",
       "jobName": "checks-node-compact-large-32 (node)",
       "reason": "Operator (Dallin Romney) waived Google live-provider failures for 2026.12.12-beta.2; this job failed only on decision-inference.google.integration (Google deadline), and the release owner verifies each FRV that no non-Google case failed."
+    },
+    {
+      "targetVersion": "2026.12.12",
+      "targetSha": "7ee53dbe2ecd10dd503a769da5d1395b4fa25e36",
+      "childRole": "normalCi",
+      "jobName": "checks-ui (2/3)",
+      "step": "Test Control UI",
+      "reason": "FRV 49469674935/1, child 49470282038/1, job 152288933963. Bun hovercard browser timing; exact-source Node comparison passed."
+    },
+    {
+      "targetVersion": "2026.12.12",
+      "targetSha": "7ee53dbe2ecd10dd503a769da5d1395b4fa25e36",
+      "childRole": "normalCi",
+      "jobName": "checks-ui-e2e-real-gateway (3/3)",
+      "step": "Test Control UI suites with a real Gateway",
+      "reason": "FRV 49469674935/1, child 49470282038/1, job 152288934170. Stale cron ownership assertion after #215545 revert; fresh authority required, authenticated enable and run passed."
+    },
+    {
+      "targetVersion": "2026.12.12",
+      "targetSha": "7ee53dbe2ecd10dd503a769da5d1395b4fa25e36",
+      "childRole": "normalCi",
+      "jobName": "checks-windows-node-test-1",
+      "step": "Run test (node)",
+      "reason": "FRV 49469674935/1, child 49470282038/1, job 152288934353. Windows cron process identity: pre-hello close 1000. Stopped before cron.add or receipt assertions, consistent with setup interruption. Same fixture prior C passed; exact C Windows release jobs 152298394043, 152298394108 and 152298394132 recorded 15 hello-ok handshakes. Exact cron receipt remains unexecuted."
+    },
+    {
+      "targetVersion": "2026.12.12",
+      "targetSha": "7ee53dbe2ecd10dd503a769da5d1395b4fa25e36",
+      "childRole": "normalCi",
+      "jobName": "openclaw/ci-gate",
+      "step": "Verify selected CI lanes",
+      "reason": "FRV 49469674935/1, child 49470282038/1, job 152314872486. CI aggregate only for 152288933963, 152288934170, 152288934353."
+    },
+    {
+      "targetVersion": "2026.12.12",
+      "targetSha": "7ee53dbe2ecd10dd503a769da5d1395b4fa25e36",
+      "childRole": "pluginPrereleaseIndependent",
+      "jobName": "checks-node-extensions-shard-2 (node)",
+      "step": "Run extension shard",
+      "reason": "FRV 49469674935/1, child 49470280770/1, job 152289283343. Hosted runner lost communication during extension shard; no test failure recorded by the step."
+    },
+    {
+      "targetVersion": "2026.12.12",
+      "targetSha": "7ee53dbe2ecd10dd503a769da5d1395b4fa25e36",
+      "childRole": "pluginPrereleaseIndependent",
+      "jobName": "plugin-prerelease-suite",
+      "step": "Verify plugin prerelease suite",
+      "reason": "FRV 49469674935/1, child 49470280770/1, job 152313834368. Plugin aggregate only for 152289283343."
+    },
+    {
+      "targetVersion": "2026.12.12",
+      "targetSha": "7ee53dbe2ecd10dd503a769da5d1395b4fa25e36",
+      "childRole": "releaseChecksIndependent",
+      "jobName": "Run repo/live E2E validation / Gateway E2E / Repo E2E (Gateway 2/4)",
+      "step": "Run repo E2E suite",
+      "reason": "FRV 49469674935/1, child 49470289478/1, job 152292601524. Home project routing fixture contention: active run prevented move."
+    },
+    {
+      "targetVersion": "2026.12.12",
+      "targetSha": "7ee53dbe2ecd10dd503a769da5d1395b4fa25e36",
+      "childRole": "releaseChecksIndependent",
+      "jobName": "Run repo/live E2E validation / Native live suites (Native live agents)",
+      "step": "Run Native live agents",
+      "reason": "FRV 49469674935/1, child 49470289478/1, job 152290150448. Retained child live test: model selected wrong child key; no side effects or approval bypass."
+    },
+    {
+      "targetVersion": "2026.12.12",
+      "targetSha": "7ee53dbe2ecd10dd503a769da5d1395b4fa25e36",
+      "childRole": "releaseChecksIndependent",
+      "jobName": "Run repo/live E2E validation / Native live suites (Native live test harnesses)",
+      "step": "Run Native live test harnesses",
+      "reason": "FRV 49469674935/1, child 49470289478/1, job 152290150702. Widget restart live test. Exact C reproduced the same pre-render failure in the on-demand Solid development build on Node 24.22.1; production build passed. Frozen release UI assets from artifact 16845679430 passed full local restart and interactive chart assertions with loopback provider; no evidence of persistence loss. Hosted lane remains failed."
+    },
+    {
+      "targetVersion": "2026.12.12",
+      "targetSha": "7ee53dbe2ecd10dd503a769da5d1395b4fa25e36",
+      "childRole": "releaseChecksIndependent",
+      "jobName": "Run repo/live E2E validation / UI and plugin E2E / Repo E2E (UI 2/4)",
+      "step": "Run repo E2E suite",
+      "reason": "FRV 49469674935/1, child 49470289478/1, job 152292960338. Duplicate stale cron assertion plus media layout and instant-thread timing; alternate exact-source UI comparison passed."
+    },
+    {
+      "targetVersion": "2026.12.12",
+      "targetSha": "7ee53dbe2ecd10dd503a769da5d1395b4fa25e36",
+      "childRole": "releaseChecksIndependent",
+      "jobName": "Verify release checks",
+      "step": "Verify release check results",
+      "reason": "FRV 49469674935/1, child 49470289478/1, job 152321380855. Release aggregate only for 152292601524, 152290150448, 152290150702 and 152292960338."
+    },
+    {
+      "targetVersion": "2026.12.12",
+      "targetSha": "7ee53dbe2ecd10dd503a769da5d1395b4fa25e36",
+      "childRole": "productPerformance",
+      "jobName": "Kova mock provider performance",
+      "step": "Run Kova",
+      "reason": "FRV 49469674935/1, child 49470277958/1, job 152289105965. Kova: 12 peak-RSS-only threshold failures, 15/15 selected; no mixed failure."
     }
   ]
 }
