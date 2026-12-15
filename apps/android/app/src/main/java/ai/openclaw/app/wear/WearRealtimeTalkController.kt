@@ -666,10 +666,7 @@ internal class WearRealtimeTalkController(
   ): Boolean =
     synchronized(lifecycleStateLock) {
       if (!isCurrent(owner, activeSessionId)) return true
-      val drained =
-        synchronized(outputQueueLock) {
-          (outputQueue?.retainedAudioBytes ?: 0) == 0 && SystemClock.elapsedRealtime() >= playbackEndsAtMillis
-        }
+      val drained = SystemClock.elapsedRealtime() >= playbackEndsAtMillis
       if (drained) updateProgress(WearRealtimeTalkProgress::outputDrained)
       drained
     }

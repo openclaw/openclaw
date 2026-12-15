@@ -1885,6 +1885,39 @@ class WearRealtimeTalkControllerTest {
     }
 
   @Test
+  fun `forwards Watch microphone audio once delivered playback ends while the next output write stalls`() =
+    runTest {
+      val releaseOutput = CompletableDeferred<Unit>()
+      var outputWrites = 0
+      val appendedFrames = mutableListOf<String>()
+      val controller =
+        testTalkController(
+          sendGatewayFrame = { method, _, _, _ -> appendedFrames += method },
+          sendWatchFrame = { _, type, _ ->
+            if (type == WearRealtimeAudioFrameType.OUTPUT_PCM && ++outputWrites > 1) releaseOutput.await()
+          },
+        )
+      assertTrue(controller.start("watch-a", "session-a", "attempt-a", "de"))
+
+      controller.handleGatewayEvent("talk.event", relayAudio())
+      runCurrent()
+      controller.handleGatewayEvent("talk.event", relayAudio())
+      runCurrent()
+      assertEquals(2, outputWrites)
+      assertEquals(WearRealtimeTalkStatus.SPEAKING, controller.snapshot.value.status)
+
+      finishWatchPlayback()
+      controller.appendAudio("watch-a", ByteArray(2))
+      runCurrent()
+
+      assertFalse(controller.snapshot.value.speaking)
+      assertEquals(listOf("talk.session.appendAudio"), appendedFrames)
+      releaseOutput.complete(Unit)
+      runCurrent()
+      assertTrue(controller.stop("watch-a"))
+    }
+
+  @Test
   fun `fails instead of dropping Watch audio when the input queue is full`() =
     runTest {
       val forcedChannelCloses = mutableListOf<String>()
