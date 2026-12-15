@@ -269,8 +269,9 @@ async function runPostCorePluginConvergenceWithLease(
     configChanges: recovered.changes,
     installedPluginIdRecovery: recovered.recovery,
     changes: [
-      ...(staleManagedNpmBundledPluginRepair?.removedPluginIds.map(
-        (pluginId) => `Removed stale managed install record for bundled plugin "${pluginId}".`,
+      ...(staleManagedNpmBundledPluginRepair?.removedPackages.map(
+        (plugin) =>
+          `Removed stale managed npm plugin package ${plugin.packageName}${plugin.version ? `@${plugin.version}` : ""} shadowing bundled plugin "${plugin.pluginId}".`,
       ) ?? []),
       ...repair.changes,
       ...peerLinkChanges,

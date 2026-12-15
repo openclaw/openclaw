@@ -13,6 +13,7 @@ import { isTrustedOfficialPluginInstallRecord } from "../plugins/official-extern
 import { cleanupTrackedTempDirs, makeTrackedTempDir } from "../plugins/test-helpers/fs-fixtures.js";
 import * as stateDbReadOnly from "../state/openclaw-state-db-readonly.js";
 import { runOpenClawStateWriteTransaction } from "../state/openclaw-state-db.js";
+import { withMockedPlatform } from "../test-utils/vitest-spies.js";
 import {
   checkPluginRegistryRepairPending,
   detectPluginRegistryHealthIssues,
@@ -909,6 +910,7 @@ describe("maybeRepairPluginRegistryState", () => {
     stateDir: string,
     respell: (packageDir: string) => string,
     context: { skip: (note?: string) => never },
+    platform = process.platform,
   ) {
     const { managed, params } = createBundledNpmFixture({ stateDir });
     const respelled = respell(managed.packageDir);
@@ -922,25 +924,60 @@ describe("maybeRepairPluginRegistryState", () => {
       installPath: otherDir,
       version: "1.0.0",
     };
-    const repair = maybeRepairStaleManagedNpmBundledPlugins({
-      ...params,
-      prompter: { shouldRepair: true },
-      installRecords: {
-        "bundled-demo": { source: "path", installPath: respelled },
-        "other-demo": otherRecord,
-      },
-    });
+    const repair = withMockedPlatform(platform, () =>
+      maybeRepairStaleManagedNpmBundledPlugins({
+        ...params,
+        prompter: { shouldRepair: true },
+        installRecords: {
+          "bundled-demo": { source: "path", installPath: respelled },
+          "other-demo": otherRecord,
+        },
+      }),
+    );
     expect(fs.existsSync(managed.packageDir)).toBe(false);
     expect(repair?.installRecords).toEqual({ "other-demo": otherRecord });
   }
 
-  it("retires a record that spells the removed shadow in another case", (context) => {
-    repairWithRespelledRecord(
-      makeTempDir(),
-      (packageDir) => path.join(path.dirname(packageDir), "BUNDLED-DEMO"),
-      context,
-    );
-  });
+  it.for([process.platform, "win32"] as const)(
+    "retires a record that spells the removed shadow in another case (%s path rules)",
+    (platform, context) => {
+      repairWithRespelledRecord(
+        makeTempDir(),
+        (packageDir) => path.join(path.dirname(packageDir), "BUNDLED-DEMO"),
+        context,
+        platform,
+      );
+    },
+  );
+
+  it.for([process.platform, "win32"] as const)(
+    "keeps the record of a separate directory whose name differs only in case (%s path rules)",
+    (platform, context) => {
+      const { managed, params } = createBundledNpmFixture();
+      const variantDir = path.join(path.dirname(managed.packageDir), "BUNDLED-DEMO");
+      fs.mkdirSync(variantDir, { recursive: true });
+      if (fs.statSync(variantDir).ino === fs.statSync(managed.packageDir).ino) {
+        context.skip("the temp volume folds case");
+      }
+      const variantRecord: PluginInstallRecord = {
+        source: "path",
+        installPath: variantDir,
+        version: "1.0.0",
+      };
+      const repair = withMockedPlatform(platform, () =>
+        maybeRepairStaleManagedNpmBundledPlugins({
+          ...params,
+          prompter: { shouldRepair: true },
+          installRecords: {
+            "bundled-demo": { source: "path", installPath: managed.packageDir },
+            "variant-demo": variantRecord,
+          },
+        }),
+      );
+      expect(fs.readdirSync(path.dirname(managed.packageDir))).toEqual(["BUNDLED-DEMO"]);
+      expect(repair?.installRecords).toEqual({ "variant-demo": variantRecord });
+    },
+  );
 
   it("retires a record that spells the removed shadow in another Unicode form", (context) => {
     const stateDir = path.join(makeTempDir(), "caf\u00e9");

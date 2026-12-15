@@ -14,7 +14,7 @@ import {
   tryReadJson5ObjectSync,
   tryReadJsonObjectSync as readJsonObject,
 } from "../infra/json-files.js";
-import { isPathInside, normalizeWindowsPathForComparison } from "../infra/path-guards.js";
+import { normalizeWindowsPathForComparison } from "../infra/path-guards.js";
 import type { BundledPluginSource } from "../plugins/bundled-sources.js";
 import { listRecoveredManagedNpmInstallCandidates } from "../plugins/installed-plugin-index-record-reader.js";
 import {
@@ -409,7 +409,7 @@ function traversesRemovedEntry(location: string, removed: RemovedEntries): boole
       continue;
     }
     const entry = path.join(current, segment);
-    if (removed.paths.some((removedPath) => isPathInside(removedPath, entry))) {
+    if (removed.paths.includes(entry)) {
       return true;
     }
     let target: string | undefined;
@@ -502,9 +502,6 @@ export function maybeRepairStaleManagedNpmBundledPlugins(
     stale.map((plugin) => plugin.packageDir),
     params.env,
   );
-  const removedPluginIds = [...new Set(stale.map((plugin) => plugin.pluginId))].toSorted(
-    (left, right) => left.localeCompare(right),
-  );
   for (const plugin of stale) {
     removeManagedNpmDependency(plugin);
   }
@@ -515,7 +512,7 @@ export function maybeRepairStaleManagedNpmBundledPlugins(
     ].join("\n"),
     "Plugin registry",
   );
-  return { installRecords, removedPluginIds };
+  return { installRecords, removedPackages: stale };
 }
 
 async function maybeRepairStaleLocalBundledPluginInstallRecords(
