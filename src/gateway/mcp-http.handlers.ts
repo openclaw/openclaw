@@ -5,6 +5,7 @@ import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { copyInternalToolResultState } from "../../packages/agent-core/src/internal-hooks.js";
 import { runWithSessionMcpToolCallAuthority } from "../agents/agent-bundle-mcp-request-context.js";
 import { runBeforeToolCallHook, type HookContext } from "../agents/agent-tools.before-tool-call.js";
+import { runLoopbackTool } from "../agents/cli-runner/loopback-tool-interruption.js";
 import { extractToolErrorMessage } from "../agents/embedded-agent-tool-results.js";
 import { createGatewayToolPolicyAssertion } from "../agents/gateway-tool-policy.js";
 import { runAgentHarnessAfterToolCallHook } from "../agents/harness/hook-helpers.js";
@@ -262,7 +263,14 @@ export async function executeMcpLoopbackToolCall<T>(params: {
               throw new Error("Tool call authorization expired");
             }
           }),
-        () => tool.execute(toolCallId, finalizedToolArgs, params.signal),
+        () =>
+          runLoopbackTool(
+            tool,
+            params.hookContext?.runId,
+            toolCallId,
+            finalizedToolArgs,
+            params.signal,
+          ),
       );
     } catch (error) {
       throw tool.resultContentSource === "network"

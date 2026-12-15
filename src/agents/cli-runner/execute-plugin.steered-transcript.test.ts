@@ -21,7 +21,7 @@ it.each([true, false])("keeps private steering context on admission (hook=%s)", 
     }),
     signal: new AbortController().signal,
     context: {
-      params: { cwd: process.cwd(), workspaceDir: process.cwd() },
+      params: { runId: "run", cwd: process.cwd(), workspaceDir: process.cwd() },
       backendResolved: { id: "claude-cli" },
       beforeModelRequest: hook
         ? async (request) => {

@@ -191,7 +191,7 @@ describe("before_model_request on CLI runtimes", () => {
       }),
       signal: new AbortController().signal,
       context: {
-        params: { workspaceDir: "/tmp" },
+        params: { runId: "run", workspaceDir: "/tmp" },
         backendResolved: { id: "claude-cli" },
         beforeModelRequest: createCliRunModelRequestGate({
           hookRunner,

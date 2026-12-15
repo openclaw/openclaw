@@ -328,6 +328,8 @@ runtime must not also write it there. If the runtime records its own transcript,
 `queueMessage` can return `{ cliSessionId, externalId }` to identify the
 acknowledged input in that transcript. OpenClaw uses those IDs to match a message
 with attachments to its native row without comparing text.
+Once a person's message is submitted, the host ends that run's interruptible
+OpenClaw tool waits; see [Queue steering](/concepts/queue-steering#runtime-boundary).
 `options.promptOrigin` and
 `options.promptContext` belong to that queued input, with the same contracts as the
 initial prompt: deliver its context through the native private context mechanism,

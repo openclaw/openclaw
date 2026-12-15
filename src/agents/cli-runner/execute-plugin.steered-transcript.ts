@@ -19,6 +19,7 @@ import type { UserTurnTranscriptRecorder } from "../../sessions/user-turn-transc
 import { projectRuntimeContextFragments } from "../internal-runtime-context.js";
 import { loadCliPromptImages } from "./helpers.js";
 import { cliBackendLog } from "./log.js";
+import { interruptLoopbackToolWaits } from "./loopback-tool-interruption.js";
 import { readCliPromptContext, toCliModelRequestPayload } from "./model-request-hook.js";
 import type { PreparedCliRunContext } from "./types.js";
 
@@ -26,7 +27,10 @@ export function createSteeredCliMessageInjection(params: {
   getInjection: () => CliBackendMessageInjection | undefined;
   signal: AbortSignal;
   context: {
-    params: Pick<PreparedCliRunContext["params"], "cwd" | "workspaceDir" | "config" | "agentId">;
+    params: Pick<
+      PreparedCliRunContext["params"],
+      "runId" | "cwd" | "workspaceDir" | "config" | "agentId"
+    >;
     backendResolved: Pick<PreparedCliRunContext["backendResolved"], "id">;
     beforeModelRequest?: PreparedCliRunContext["beforeModelRequest"];
   };
@@ -104,9 +108,11 @@ export function createSteeredCliMessageInjection(params: {
               readPromptContext();
               submit();
               submitted = true;
-              params.onInputSubmitted?.(
-                options?.isInboundUserMessage || options?.isInboundUserReply ? recorder : undefined,
-              );
+              const fromUser = options?.isInboundUserMessage || options?.isInboundUserReply;
+              if (fromUser) {
+                interruptLoopbackToolWaits(params.context.params.runId);
+              }
+              params.onInputSubmitted?.(fromUser ? recorder : undefined);
             });
           } catch (cause) {
             if (submitted) {
