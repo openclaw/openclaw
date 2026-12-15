@@ -434,6 +434,7 @@ async function resolveGeminiEmbeddingClient(
       ? requireApiKey(
           await resolveApiKeyForProvider({
             provider: "google",
+            capability: "embedding",
             cfg: options.config,
             agentDir: options.agentDir,
           }),
