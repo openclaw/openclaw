@@ -159,52 +159,59 @@ it.each([
 });
 
 describe("standalone plugin file startup intent", () => {
-  const warning = 'Plugin file "tool-policy" has a manifest without activation';
+  const warning = 'Plugin file "tool-policy" has a manifest without activation.onStartup';
   const enabled = { entries: { "tool-policy": { enabled: true } } };
 
   it.each([
-    { name: "enabled, manifest declares no activation", plugins: enabled, warns: true },
+    { name: "enabled, manifest declares no activation", plugins: enabled, reported: true },
     {
       name: "allowlisted, manifest declares no activation",
       plugins: { allow: ["tool-policy"] },
-      warns: true,
+      reported: true,
+    },
+    {
+      name: "allowlisted only by a legacy ID, which does not enable the plugin",
+      plugins: { allow: ["old-tool-policy"] },
+      legacyPluginIds: ["old-tool-policy"],
+      reported: false,
+    },
+    {
+      name: "enabled, activation declares only another trigger",
+      plugins: enabled,
+      activation: { onCommands: ["policy-check"] },
+      reported: true,
     },
     {
       name: "enabled, onStartup false",
       plugins: enabled,
       activation: { onStartup: false },
-      warns: false,
+      reported: false,
     },
     {
       name: "entry disabled",
       plugins: { entries: { "tool-policy": { enabled: false } } },
-      warns: false,
+      reported: false,
     },
-    { name: "listed in load.paths only", plugins: {}, warns: false },
+    { name: "listed in load.paths only", plugins: {}, reported: false },
     {
       name: "selected memory slot, manifest declares the memory kind",
       plugins: { ...enabled, slots: { memory: "tool-policy" } },
       kind: "memory",
-      warns: false,
+      reported: false,
     },
     {
       name: "selected memory slot, manifest declares no kind",
       plugins: { ...enabled, slots: { memory: "tool-policy" } },
-      warns: true,
+      reported: true,
     },
     {
       name: "owner of the selected context engine slot",
       plugins: { ...enabled, slots: { contextEngine: "policy-engine" } },
       kind: "context-engine",
       contextEngineIds: ["policy-engine"],
-      warns: false,
+      reported: false,
     },
-  ])("$name: warns $warns", ({ plugins, activation, kind, contextEngineIds, warns }) => {
-    const manifest = {
-      ...(activation ? { activation } : {}),
-      ...(kind ? { kind } : {}),
-      ...(contextEngineIds ? { contextEngineIds } : {}),
-    };
+  ])("$name: reported $reported", ({ plugins, reported, name: _name, ...manifest }) => {
     const file = candidate("config", manifest, "tool-policy");
     fs.writeFileSync(file.source, "export default { register() {} };", "utf-8");
 
@@ -217,9 +224,10 @@ describe("standalone plugin file startup intent", () => {
       registry.diagnostics.some(
         (diag) =>
           diag.level === "warn" &&
+          diag.code === "implicit-startup-lost" &&
           diag.pluginId === "tool-policy" &&
           diag.message.includes(warning),
       ),
-    ).toBe(warns);
+    ).toBe(reported);
   });
 });

@@ -288,7 +288,9 @@ export async function runPluginsDoctorCommand(opts: PluginDoctorOptions = {}): P
       const pluginConfigWarnings = new Set([
         ...formatConfigIssueLines(
           (configSnapshot?.warnings ?? []).filter(
-            ({ path }) => path === "plugins" || path.startsWith("plugins."),
+            ({ path, code }) =>
+              code !== "implicit-startup-lost" &&
+              (path === "plugins" || path.startsWith("plugins.")),
           ),
         ),
         ...collectStalePluginConfigWarnings({
@@ -350,8 +352,9 @@ export async function runPluginsDoctorCommand(opts: PluginDoctorOptions = {}): P
         pluginConfigWarnings.add(warning);
       }
       const hasInstallTreeIssues =
-        [errors, diags, shadowed].some(({ length }) => length > 0) ||
-        compatibility.some(({ severity }) => severity === "warn");
+        [errors, diags.filter(({ code }) => code !== "implicit-startup-lost"), shadowed].some(
+          ({ length }) => length > 0,
+        ) || compatibility.some(({ severity }) => severity === "warn");
       const doctorOk = !hasInstallTreeIssues && pluginConfigWarnings.size === 0;
       exitCode = doctorOk ? 0 : 1;
 
@@ -408,7 +411,7 @@ export async function runPluginsDoctorCommand(opts: PluginDoctorOptions = {}): P
       const healthyMessage =
         "Plugin discovery, module loading, compatibility, and configuration checks passed. " +
         'Run "openclaw health" to check the running Gateway, including runtime quarantines and fallbacks.';
-      if (!hasInstallTreeIssues && pluginConfigWarnings.size === 0 && compatibility.length === 0) {
+      if (doctorOk && diags.length === 0 && compatibility.length === 0) {
         return healthyMessage;
       }
 

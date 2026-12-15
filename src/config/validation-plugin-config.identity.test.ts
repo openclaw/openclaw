@@ -83,3 +83,31 @@ describe("mixed-case manifest settings", () => {
     },
   );
 });
+
+it("keeps the diagnostic code on plugin warnings", () => {
+  const { warnings } = validateConfigObjectRawWithPlugins(
+    { plugins: { slots: { memory: "none" }, entries: { "mixed-demo": { enabled: true } } } },
+    {
+      pluginMetadataSnapshot: {
+        manifestRegistry: {
+          ...manifestRegistry,
+          diagnostics: [
+            {
+              level: "warn",
+              code: "implicit-startup-lost",
+              pluginId: "MiXeD-demo",
+              message: "no startup activation",
+            },
+          ],
+        },
+      },
+    },
+  );
+  expect(warnings).toEqual([
+    {
+      path: "plugins.entries.mixed-demo",
+      message: "plugin MiXeD-demo: no startup activation",
+      code: "implicit-startup-lost",
+    },
+  ]);
+});

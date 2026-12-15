@@ -135,7 +135,7 @@ function pushStandaloneFileStartupDiagnostic(params: {
   const { record, normalized } = params;
   if (
     record.origin !== "config" ||
-    record.activation !== undefined ||
+    record.activation?.onStartup !== undefined ||
     !params.explicitConfiguredFileSources.has(path.resolve(record.source))
   ) {
     return;
@@ -160,9 +160,10 @@ function pushStandaloneFileStartupDiagnostic(params: {
   }
   params.diagnostics.push({
     level: "warn",
+    code: "implicit-startup-lost",
     pluginId: sanitizeForLog(record.id),
     source: sanitizeForLog(record.manifestPath),
-    message: `Plugin file "${sanitizeForLog(record.id)}" has a manifest without activation, so it does not get the implicit activation.onStartup: true that a plugin file without a manifest gets; other triggers can still start it. Set activation.onStartup to true to start it with the Gateway, or to false to rely on other triggers. See the activation reference: https://docs.openclaw.ai/plugins/manifest/capabilities#activation-reference`,
+    message: `Plugin file "${sanitizeForLog(record.id)}" has a manifest without activation.onStartup, so it does not get the implicit activation.onStartup: true that a plugin file without a manifest gets; other triggers can still start it. Set activation.onStartup to true to start it with the Gateway, or to false to rely on other triggers. See the activation reference: https://docs.openclaw.ai/plugins/manifest/capabilities#activation-reference`,
   });
 }
 
