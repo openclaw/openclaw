@@ -331,7 +331,7 @@ describe("scripts/test-group-report", () => {
         return { ...reportRun(params, 0), elapsedMs: duration };
       },
     });
-    const expected = configs.map((_, index) => (index + 1) * 100);
+    const expected = configs.map((_, runIndex) => (runIndex + 1) * 100);
     const report = buildGroupedTestReport({
       groupBy: "area",
       reports: result.runEntries.map((entry) => ({
