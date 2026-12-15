@@ -236,6 +236,7 @@ function prepareSecretsBackup(
   prefix: readonly string[],
   targets: ResolvedPlanTargetEntry[],
   plan: SecretsApplyPlan,
+  current: OpenClawConfig,
 ): string {
   const backup = { value: parseJsonWithJson5Fallback(raw) };
   let changed = false;
@@ -253,7 +254,11 @@ function prepareSecretsBackup(
     }
     changed = setPathExistingStrict(backup, field, target.ref) || changed;
     const provider = plan.providerUpserts?.[target.ref.provider];
-    if (provider && !prefix.length) {
+    if (
+      provider &&
+      !prefix.length &&
+      !isDeepStrictEqual(provider, current.secrets?.providers?.[target.ref.provider])
+    ) {
       changed =
         applyProviderPlanMutations({
           config: coerceConfig(backup.value),
@@ -349,7 +354,7 @@ async function projectPlanState(params: {
   if (configChanged) {
     changedFiles.add(configPath);
     writeOptions.prepareBackup = (raw, boundary) =>
-      prepareSecretsBackup(raw, boundary, resolvedTargets, params.plan);
+      prepareSecretsBackup(raw, boundary, resolvedTargets, params.plan, snapshot.config);
     if (!params.write) {
       const include = snapshot.includeProvenance?.length
         ? resolveIncludeOwnedWriteCandidate({ snapshot, nextConfig, writeOptions, io })
@@ -548,7 +553,6 @@ async function projectPlanState(params: {
     nextConfig,
     authStoreEnv,
     configSnapshot: snapshot,
-    configPath,
     configWriteOptions: writeOptions,
     authStores,
     envRawByPath,
@@ -741,15 +745,6 @@ export async function runSecretsApply(params: {
   const io = createSecretsConfigIO({ env });
   const snapshots = new Map<string, FileSnapshot>();
   const authStoreSnapshots: AuthStoreSnapshot[] = [];
-  const capture = (pathname: string) => {
-    if (!snapshots.has(pathname)) {
-      snapshots.set(pathname, captureFileSnapshot(pathname));
-    }
-  };
-  capture(projected.configPath);
-  for (const pathname of projected.envRawByPath.keys()) {
-    capture(pathname);
-  }
   for (const { target, store, credentialsRaw, stateRaw } of projected.authStores.values()) {
     const persistence = captureAuthProfileStorePersistenceSnapshot(
       target.kind === "agent" ? target.agentDir : undefined,
@@ -766,15 +761,9 @@ export async function runSecretsApply(params: {
     authStoreSnapshots.push({ target, store, persistence });
   }
 
-  try {
-    await replaceConfigFile({
-      nextConfig: projected.nextConfig,
-      snapshot: projected.configSnapshot,
-      writeOptions: projected.configWriteOptions,
-      io,
-      afterWrite: { mode: "auto" },
-    });
+  projected.configWriteOptions.beforeCommit = () => {
     for (const [pathname, raw] of projected.envRawByPath.entries()) {
+      snapshots.set(pathname, captureFileSnapshot(pathname));
       writeTextFileAtomic(pathname, raw, 0o600, env);
     }
     for (const snapshot of authStoreSnapshots) {
@@ -793,6 +782,16 @@ export async function runSecretsApply(params: {
         }
       }
     }
+  };
+
+  try {
+    await replaceConfigFile({
+      nextConfig: projected.nextConfig,
+      snapshot: projected.configSnapshot,
+      writeOptions: projected.configWriteOptions,
+      io,
+      afterWrite: { mode: "auto" },
+    });
   } catch (err) {
     for (const [pathname, snapshot] of snapshots.entries()) {
       try {

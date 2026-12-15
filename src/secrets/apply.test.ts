@@ -403,6 +403,21 @@ describe("secrets apply", () => {
     });
   });
 
+  it("keeps an unchanged reference provider in its include when restoring the root", async () => {
+    const saved = { source: "env" as const, allowlist: [OPENAI_API_KEY_ENV_REF.id] };
+    const secrets = { $include: "providers.json" };
+    await writeJsonFile(path.join(fixture.stateDir, "providers.json"), { providers: { saved } });
+    await writeConfig({ secrets, models: { providers: { openai: createOpenAiProviderConfig() } } });
+    const ref = { ...OPENAI_API_KEY_ENV_REF, provider: "saved" };
+    await apply({
+      ...targetPlan(createOpenAiProviderTarget({ ref })),
+      providerUpserts: { saved },
+    });
+    const backup = await readJsonFile(`${fixture.configPath}.bak`);
+    expect(backup.secrets).toEqual(secrets);
+    expect(backup).toHaveProperty("models.providers.openai.apiKey", ref);
+  });
+
   it("scrubs a selected header in the include recovery copy only", async () => {
     const file = path.join(fixture.stateDir, "models.json");
     const root = { models: { $include: "models.json" } };
@@ -937,10 +952,14 @@ describe("secrets apply", () => {
     });
   });
 
-  it("rolls back committed auth rows when runtime publication fails", async () => {
+  it("preserves the include and rolls back auth rows when runtime publication fails", async () => {
+    const file = path.join(fixture.stateDir, "models.json");
+    await writeConfig({ models: { $include: "models.json" } });
+    await writeJsonFile(file, { providers: { openai: createOpenAiProviderConfig() } });
+    const original = await readText(file);
     await writeProfiles({ "openai:default": apiKey("fake") });
     const before = persisted();
-    const plan = targetPlan(createAuthTarget("main", "openai:default", "openai"));
+    const plan = targetPlan(createOpenAiProviderTarget(), createAuthTarget());
     publishStore(fixture.agentDir);
     const publicationFailure = failNextRuntimeAuthSnapshotPublication();
 
@@ -948,6 +967,8 @@ describe("secrets apply", () => {
 
     expect(publicationFailure).toHaveBeenCalledOnce();
     expect(persisted()).toEqual(before);
+    expect(await readText(file)).toBe(original);
+    await expect(fs.stat(`${file}.bak`)).rejects.toMatchObject({ code: "ENOENT" });
   });
 
   it("atomically deletes a newly created auth store when a later auth write fails", async () => {
