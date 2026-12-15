@@ -647,9 +647,11 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
           panel.setState("login", { ...login, waitingForRelease: true });
           return;
         }
-        void panel.selectTab(current?.id ?? login.tab.targetId, current ? undefined : login.tab, {
-          focusBrowserTab: false,
-        });
+        if (!panel.pendingNewTab && !panel.urlDraftEditing) {
+          void panel.selectTab(current?.id ?? login.tab.targetId, current ? undefined : login.tab, {
+            focusBrowserTab: false,
+          });
+        }
       }
       panel.setState("login", login ?? null);
     },

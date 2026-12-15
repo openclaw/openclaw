@@ -282,6 +282,10 @@ describe("Browser panel", () => {
         expect(mounted.getByRole("textbox", { name: "Page address" })).toBe(document.activeElement),
       );
     }
+    if (mode === "embedded") {
+      const menu = await openBrowserActions(panel);
+      expect(menu.querySelector('[role="menuitem"][aria-label="New browser tab"]')).not.toBeNull();
+    }
     button("Release control").click();
     await waitForSolid(() => expect(held).toBe(false));
     await waitForSolid(() =>

@@ -745,6 +745,18 @@ describe("Browser panel streaming", () => {
     expect(controller.noticeText).toBeNull();
   });
 
+  it("keeps an address started while the sign-in status was pending", async () => {
+    const { controller, host } = setup();
+    host.sessionKey = "agent:main:chat";
+    await start(controller);
+    controller.beginNewTab();
+    controller.setState("urlDraft", "https://example.test/new");
+    await controller.showLogin({ id: "request", tab: otherRoute }, true);
+    expect(controller.login?.id).toBe("request");
+    expect(controller.pendingNewTab).toBe(true);
+    expect(controller.urlDraft).toBe("https://example.test/new");
+  });
+
   it("leaves inspect mode when sign-in reuses a live tab", async () => {
     const { controller, host } = setup();
     host.sessionKey = "agent:main:chat";
