@@ -107,12 +107,12 @@ function toolCallMessage(id: string, timestamp: number) {
 
 describe("harness context engine lifecycle", () => {
   it("stops before assembly when the scheduled notice cannot be handed off", async () => {
-    const contextEngine = createContextEngine();
+    const assemble = vi.fn<ContextEngine["assemble"]>();
     const failure = new Error("Notice inbox is busy");
     await expect(
       prepareHarnessContextEnginePrompt({
         ...promptDefaults,
-        contextEngine,
+        contextEngine: createContextEngine({ assemble }),
         messages: [],
         prompt: "Import finished",
         beforePrompt: async () => {
@@ -121,7 +121,7 @@ describe("harness context engine lifecycle", () => {
         warn() {},
       }),
     ).rejects.toBe(failure);
-    expect(contextEngine.assemble).not.toHaveBeenCalled();
+    expect(assemble).not.toHaveBeenCalled();
   });
 
   it.each(["assemble", "prompt", "fallback"] as const)(

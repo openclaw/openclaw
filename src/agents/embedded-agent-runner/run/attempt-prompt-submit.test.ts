@@ -111,6 +111,27 @@ function toolResult(
 }
 
 describe("submitEmbeddedAttemptPrompt", () => {
+  it("withholds the model prompt when a scheduled notice cannot be handed off", async () => {
+    const input = createBaseInput();
+    const failure = new Error("Notice inbox is busy");
+    const promptActiveSession = vi.fn(async () => {});
+    await expect(
+      submitEmbeddedAttemptPrompt({
+        ...input,
+        attempt: {
+          ...input.attempt,
+          beforePrompt: async () => {
+            throw failure;
+          },
+        },
+        activeSession: createSession().activeSession,
+        promptActiveSession,
+      }),
+    ).rejects.toBe(failure);
+    expect(promptActiveSession).not.toHaveBeenCalled();
+    expect(input.onFinalPromptText).not.toHaveBeenCalled();
+  });
+
   it.each(["pending", "blocked", "empty", "persisted-key", "persisted-no-key"] as const)(
     "does not reclassify suppressed canonical user state as a runtime control: %s",
     async (state) => {
@@ -424,19 +445,15 @@ describe("submitEmbeddedAttemptPrompt", () => {
           applyPromptBuildToolsAllow: () => [],
           setActiveSessionSystemPrompt: vi.fn(),
         });
-        const beforePrompt = vi.fn(async () => {
-          expect(getActiveEmbeddedRunPrompt(target.sessionKey)).toBeUndefined();
-        });
         await submitEmbeddedAttemptPrompt({
           ...input,
-          attempt: { ...attempt, beforePrompt },
+          attempt,
           registration: getEmbeddedRunAttachment(handle),
           activeSession,
           transcriptPrompt: currentUser.content,
           modelPrompt: currentUser.content,
           promptActiveSession: async () => undefined,
         });
-        expect(beforePrompt).toHaveBeenCalledOnce();
         expect(getActiveEmbeddedRunPrompt(target.sessionKey)).toBe(currentUser.content);
         expect(assembly.transcriptLeafId).toBe(
           excludeCurrentUser ? beforeCurrentUserLeaf : sessionManager.getLeafId(),

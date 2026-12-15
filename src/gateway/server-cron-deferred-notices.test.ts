@@ -776,6 +776,7 @@ it.each(["one-shot", "run-once watcher"])(
     const due = Date.now();
     const job = cronTestJob({
       ...receiver,
+      id: kind,
       ...(kind === "one-shot"
         ? { schedule: { kind: "at" as const, at: new Date(due).toISOString() } }
         : { trigger: { script: "return { fire: true };", once: true } }),

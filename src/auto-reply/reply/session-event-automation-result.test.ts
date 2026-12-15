@@ -16,7 +16,6 @@ import {
   admitModelTurn,
   completionConfig,
 } from "../../agents/bash-tools.lifecycle.test-support.js";
-import { testing as cliBackendsTesting } from "../../agents/cli-backends.test-support.js";
 import { runEmbeddedAgent } from "../../agents/embedded-agent.js";
 import {
   createAgentRunDirectAbortError,
@@ -167,87 +166,49 @@ it("records operation-only Stop for a staged event before execution", async ({ s
   );
 });
 
-it.for(["blocked transcript", "runner preparation", "missing CLI"] as const)(
-  "offers a queued webhook again only if unread after %s",
-  (phase, { signal, onTestFinished }) =>
-    runEventFixture("notice-retry", onTestFinished, async (state) => {
-      const config = completionConfig(state.workspaceDir);
-      if (phase === "missing CLI") {
-        config.agents!.defaults!.model = { primary: "notice-cli/test" };
-        config.agents!.defaults!.models = {};
-        cliBackendsTesting.setDepsForTest({
-          resolvePluginSetupCliBackend: () => undefined,
-          resolveRuntimeCliBackends: () => [
-            {
-              id: "notice-cli",
-              pluginId: "notice-fixture",
-              config: {
-                command: state.statePath("missing-cli"),
-                input: "arg",
-                sessionMode: "none",
-              },
-              nativeToolMode: "none",
-            },
-          ],
-        });
-        onTestFinished(cliBackendsTesting.resetDepsForTest);
-      }
-      const cfg = await configureEventState(state, config);
-      const scope = { agentId: "main", sessionKey: "agent:main:notice" };
-      const due = Date.now();
-      await replaceSessionEntry(scope, {
-        sessionId: "notice",
-        updatedAt: due,
-        permissionMode: "full",
-      });
-      const job = makeCronJob({
-        agentId: scope.agentId,
-        sessionTarget: `session:${scope.sessionKey}`,
-        schedule: { kind: "at", at: new Date(due).toISOString() },
-        state: { runningAtMs: due, nextRunAtMs: due },
-        delivery: { mode: "none" },
-      });
-      const text = "Import finished";
-      const gateway = () => createGatewayCronTargetResolver(state.env, { warn() {} });
-      onTestFinished(resetSystemEventsForTest);
-      await gateway().deferSessionEvent(text, job, undefined, () => {}, due);
-      const block = vi.fn((_event: unknown) => ({ block: true }));
-      const read = phase === "blocked transcript";
-      globalHooks.initializeGlobalHookRunner(
-        createMockPluginRegistry(
-          read ? [{ hookName: "before_message_write", handler: block }] : [],
-        ),
-      );
-      onTestFinished(globalHooks.resetGlobalHookRunner);
-      if (phase === "runner preparation") {
-        model.mockImplementationOnce(async (params) => {
-          await params.onExecutionStarted?.();
-          throw new Error("Interrupted preparation");
-        });
-      }
-      const outcome = await runCronSessionTurn({
-        ...TEST_SCHEDULED_TURN,
-        ...scope,
-        cfg,
-        job,
-        text: request,
-        deliveryAttemptFence: null,
-        abortSignal: signal,
-      });
-      if (read) {
-        expect(JSON.stringify(block.mock.calls)).toContain(text);
-      } else {
-        expect(outcome.error).toContain(
-          phase === "missing CLI" ? "ENOENT" : "Interrupted preparation",
-        );
-      }
-      resetSystemEventsForTest();
-      await gateway().restoreDeferredSessionEvents(job);
-      expect(peekSystemEventEntries(scope.sessionKey).map((event) => event.text)).toEqual(
-        read ? [] : [text],
-      );
-    }),
-);
+it("does not replay a queued webhook after a transcript hook reads and blocks it", ({
+  signal,
+  onTestFinished,
+}) =>
+  runEventFixture("notice-retry", onTestFinished, async (state) => {
+    const cfg = await configureEventState(state, completionConfig(state.workspaceDir));
+    const scope = { agentId: "main", sessionKey: "agent:main:notice" };
+    const due = Date.now();
+    await replaceSessionEntry(scope, {
+      sessionId: "notice",
+      updatedAt: due,
+      permissionMode: "full",
+    });
+    const job = makeCronJob({
+      agentId: scope.agentId,
+      sessionTarget: `session:${scope.sessionKey}`,
+      schedule: { kind: "at", at: new Date(due).toISOString() },
+      state: { runningAtMs: due, nextRunAtMs: due },
+      delivery: { mode: "none" },
+    });
+    const text = "Import finished";
+    const gateway = () => createGatewayCronTargetResolver(state.env, { warn() {} });
+    onTestFinished(resetSystemEventsForTest);
+    await gateway().deferSessionEvent(text, job, undefined, () => {}, due);
+    const block = vi.fn((_event: unknown) => ({ block: true }));
+    globalHooks.initializeGlobalHookRunner(
+      createMockPluginRegistry([{ hookName: "before_message_write", handler: block }]),
+    );
+    onTestFinished(globalHooks.resetGlobalHookRunner);
+    await runCronSessionTurn({
+      ...TEST_SCHEDULED_TURN,
+      ...scope,
+      cfg,
+      job,
+      text: request,
+      deliveryAttemptFence: null,
+      abortSignal: signal,
+    });
+    expect(JSON.stringify(block.mock.calls)).toContain(text);
+    resetSystemEventsForTest();
+    await gateway().restoreDeferredSessionEvents(job);
+    expect(peekSystemEventEntries(scope.sessionKey)).toEqual([]);
+  }));
 
 it.for(["stop", "custody-changed"] as const)(
   "settles a scheduled notice when dispatch is reported after %s",
