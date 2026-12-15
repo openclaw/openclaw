@@ -21,7 +21,7 @@ import { resetProcessRegistryForTests } from "./bash-process-registry.test-suppo
 import { createExecTool } from "./bash-tools.exec-run.js";
 import { runtimeManagedRun } from "./bash-tools.exec-runtime.test-support.js";
 import {
-  interruptLoopbackToolWaits,
+  captureLoopbackToolWaits,
   runLoopbackTool,
 } from "./cli-runner/loopback-tool-interruption.js";
 import { wrapToolDefinition } from "./sessions/tools/tool-definition-wrapper.js";
@@ -159,7 +159,7 @@ describe.skipIf(process.platform === "win32")("gateway dispatch executable bindi
         if (runtime === "built-in") {
           agent.steer(user("steer"));
         } else {
-          interruptLoopbackToolWaits("steered-run");
+          captureLoopbackToolWaits("steered-run")();
         }
         if (outcome === "permissions changed") {
           permissions.abort(new Error("permissions changed"));

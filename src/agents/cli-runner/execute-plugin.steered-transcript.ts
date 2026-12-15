@@ -19,7 +19,7 @@ import type { UserTurnTranscriptRecorder } from "../../sessions/user-turn-transc
 import { projectRuntimeContextFragments } from "../internal-runtime-context.js";
 import { loadCliPromptImages } from "./helpers.js";
 import { cliBackendLog } from "./log.js";
-import { interruptLoopbackToolWaits } from "./loopback-tool-interruption.js";
+import { captureLoopbackToolWaits } from "./loopback-tool-interruption.js";
 import { readCliPromptContext, toCliModelRequestPayload } from "./model-request-hook.js";
 import type { PreparedCliRunContext } from "./types.js";
 
@@ -99,6 +99,7 @@ export function createSteeredCliMessageInjection(params: {
       const readPromptContext = () =>
         deferred && !gate ? (promptContext ??= buildPromptContext()) : promptContext;
       const fromUser = options?.isInboundUserMessage || options?.isInboundUserReply;
+      let endRunningWaits: (() => void) | undefined;
       const nativeInput = await injection.queueMessage(
         steeredText,
         async (submit) => {
@@ -109,6 +110,7 @@ export function createSteeredCliMessageInjection(params: {
               readPromptContext();
               submit();
               submitted = true;
+              endRunningWaits = captureLoopbackToolWaits(params.context.params.runId);
               params.onInputSubmitted?.(fromUser ? recorder : undefined);
             });
           } catch (cause) {
@@ -126,9 +128,7 @@ export function createSteeredCliMessageInjection(params: {
             return readPromptContext();
           },
           ...(images.length > 0 ? { images } : {}),
-          ...(fromUser
-            ? { onInputWritten: () => interruptLoopbackToolWaits(params.context.params.runId) }
-            : {}),
+          ...(fromUser ? { onInputWritten: () => endRunningWaits?.() } : {}),
         },
       );
       accepted = true;

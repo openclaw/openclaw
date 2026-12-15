@@ -330,8 +330,9 @@ acknowledged input in that transcript. OpenClaw uses those IDs to match a messag
 with attachments to its native row without comparing text.
 For a person's message the host passes `options.onInputWritten`. Call it once the
 native write has succeeded, before waiting for consumption, if the runtime reads
-new input only between tool calls: the host then ends that run's interruptible
-OpenClaw tool waits, see [Queue steering](/concepts/queue-steering#runtime-boundary).
+new input only between tool calls: the host then ends the run's interruptible
+OpenClaw tool waits that were already running at `submit`, see
+[Queue steering](/concepts/queue-steering#runtime-boundary).
 A sink that never calls it leaves those waits alone.
 `options.promptOrigin` and
 `options.promptContext` belong to that queued input, with the same contracts as the

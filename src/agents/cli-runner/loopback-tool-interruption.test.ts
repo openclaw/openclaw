@@ -57,6 +57,7 @@ it("only a user message ends the current tool waits of a CLI run", async () => {
     return (response as { result: unknown }).result;
   };
   const acknowledged = createDeferredCore();
+  const written = createDeferredCore();
   let write: "succeeds" | "fails" | "is not reported" = "succeeds";
   const injection = createSteeredCliMessageInjection({
     getInjection: () => ({
@@ -67,6 +68,7 @@ it("only a user message ends the current tool waits of a CLI run", async () => {
           throw new Error("write EPIPE");
         }
         if (write === "succeeds") {
+          await written.promise;
           options?.onInputWritten?.();
         }
         await acknowledged.promise;
@@ -98,6 +100,10 @@ it("only a user message ends the current tool waits of a CLI run", async () => {
   expect(waits.filter(({ signal }) => signal?.aborted)).toEqual([]);
 
   const user = steer({ isInboundUserReply: true });
+  await new Promise(setImmediate);
+  untouched.push(call("poll"));
+  await expect.poll(() => waits.length).toBe(6);
+  written.resolve();
   await expect(poll).resolves.toEqual({
     content: [
       { type: "text", text: "Process still running." },
@@ -121,8 +127,6 @@ it("only a user message ends the current tool waits of a CLI run", async () => {
     isError: true,
   });
 
-  untouched.push(call("poll"));
-  await expect.poll(() => waits.length).toBe(6);
   acknowledged.resolve();
   await Promise.all([internal, unreported, user]);
   for (const { finish } of waits) {

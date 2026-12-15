@@ -38,10 +38,13 @@ export async function runLoopbackTool(
   }
 }
 
-export function interruptLoopbackToolWaits(runId: string): void {
-  for (const wait of waits) {
-    if (wait.runId === runId) {
-      wait.interruptions.interrupt();
+export function captureLoopbackToolWaits(runId: string): () => void {
+  const running = [...waits].filter((wait) => wait.runId === runId);
+  return () => {
+    for (const wait of running) {
+      if (waits.has(wait)) {
+        wait.interruptions.interrupt();
+      }
     }
-  }
+  };
 }
