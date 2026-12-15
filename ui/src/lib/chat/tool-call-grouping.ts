@@ -5,6 +5,7 @@ import {
   resolveExecTitle,
   unwrapToolCallForDisplay,
 } from "../../../../src/agents/tool-display-call.js";
+import { splitShellArgs } from "../../../../src/utils/shell-argv.js";
 import { t } from "../../i18n/index.ts";
 import { registerChatToolLabelsEnglish } from "../../i18n/locales/en-chat-tool-labels.ts";
 import type { ToolCard, ToolCardOutcome } from "./chat-types.ts";
@@ -84,10 +85,18 @@ export function projectCheck(call: { name?: string; args?: unknown }): ProjectCh
   if (!/^(?:npm|pnpm|yarn|bun)\s/u.test(command)) {
     return undefined;
   }
-  const words = command.split(/\s+/u);
+  const words = splitShellArgs(command, { rejectShellSyntax: true });
+  if (!words) {
+    return undefined;
+  }
   let index = 1;
-  while (/^(?:--filter|--dir|--prefix|--cwd|-F|-C)$/u.test(words[index] ?? "")) {
-    index += 2;
+  while (words[index]?.startsWith("-")) {
+    const option = words[index++]!;
+    if (/^(?:--filter|--dir|--prefix|--cwd|-F|-C)$/u.test(option)) {
+      index++;
+    } else if (!/^(?:--(?:filter|dir|prefix|cwd)=.+|--silent|--recursive|-r|-s)$/u.test(option)) {
+      return undefined;
+    }
   }
   const sub = words[index];
   const task = sub === "run" || sub === "exec" ? words[index + 1] : sub;
