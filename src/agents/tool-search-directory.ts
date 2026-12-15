@@ -100,7 +100,10 @@ export function buildToolSchemaDirectoryPrompt(
     : undefined;
   const cacheKey = `${config.mode}:${options?.includeMcp === false ? "without-mcp" : "all"}:${maxChars}:${usageRanking ? JSON.stringify(usageRanking) : ""}`;
   const { prompts: cachedPrompts } = getToolSearchCatalogDescriptors(catalog.entries);
-  const cachedPrompt = options?.allowedIds ? undefined : cachedPrompts?.get(cacheKey);
+  const restricted =
+    options?.allowedIds ||
+    catalog.entries.some((entry) => !isAgentToolExecutionAvailable(entry.tool));
+  const cachedPrompt = restricted ? undefined : cachedPrompts.get(cacheKey);
   if (cachedPrompt !== undefined) {
     return cachedPrompt;
   }
@@ -112,10 +115,12 @@ export function buildToolSchemaDirectoryPrompt(
   );
   const mcp =
     config.mode === "tools" && options?.includeMcp !== false && !options?.allowedIds
-      ? buildMcpToolSearchDirectory(catalog, usageRanking)
+      ? restricted
+        ? formatMcpToolDirectory(catalog.entries, usageRanking)
+        : buildMcpToolSearchDirectory(catalog, usageRanking)
       : "";
   const prompt = mcp ? `${native}\n\n${mcp}` : native;
-  if (options?.allowedIds) {
+  if (restricted) {
     return prompt;
   }
   cachedPrompts.set(cacheKey, prompt);
@@ -238,7 +243,10 @@ function formatToolSearchCatalogDirectory(
   usageRanking?: ToolUsageRankingSnapshot,
 ): string {
   const deferredEntries = entries.filter(
-    (entry) => !entry.directVisible && !isRunGrantedDirectoryEntry(entry),
+    (entry) =>
+      !entry.directVisible &&
+      !isRunGrantedDirectoryEntry(entry) &&
+      isAgentToolExecutionAvailable(entry.tool),
   );
   if (deferredEntries.length === 0) {
     return "Deferred tools: none.";
@@ -409,7 +417,11 @@ function formatMcpToolDirectory(
 ): string {
   const byServer = new Map<string, McpDirectoryServer>();
   for (const entry of entries) {
-    if (entry.source !== "mcp" || entry.directVisible) {
+    if (
+      entry.source !== "mcp" ||
+      entry.directVisible ||
+      !isAgentToolExecutionAvailable(entry.tool)
+    ) {
       continue;
     }
     const serverName = mcpDirectoryServerName(entry);

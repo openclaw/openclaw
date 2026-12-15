@@ -429,6 +429,7 @@ declare function log(message: string): void;
 
 export function describeCodeModeNamespacesForPrompt(
   catalog?: readonly CodeModeNamespaceCatalogEntry[],
+  refusedIds?: ReadonlySet<string>,
 ): string {
   if (!catalog) {
     return "";
@@ -437,12 +438,23 @@ export function describeCodeModeNamespacesForPrompt(
   if (!plan) {
     return "";
   }
+  const allowedServers = refusedIds?.size
+    ? new Set(
+        plan.entries.flatMap(({ id, mcp }) =>
+          id && mcp && !refusedIds.has(id) ? [mcpNamespaceServerKey(mcp)] : [],
+        ),
+      )
+    : undefined;
   const servers = [...plan.servers.values()]
+    .filter((server) => !allowedServers || allowedServers.has(server.key))
     .toSorted((a, b) => a.identifier.localeCompare(b.identifier))
     .map((server) => {
       const nodeLabel = server.node ? mcpNodeLabel(server.node) : undefined;
       return `${server.identifier}${nodeLabel ? ` (node: ${nodeLabel})` : ""}`;
     });
+  if (!servers.length) {
+    return "";
+  }
   return [
     "MCP namespace globals are available in code mode:",
     "- MCP: MCP server tools grouped by server.",

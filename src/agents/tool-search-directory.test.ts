@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { setPluginToolMeta } from "../plugins/tool-metadata.js";
+import { markAgentToolExecutionUnavailable } from "./agent-tool-availability.js";
 import { filterLocalModelLeanTools } from "./local-model-lean.js";
 import { createStubTool } from "./test-helpers/agent-tool-stubs.js";
 import {
@@ -42,6 +43,17 @@ function catalogRef(tools: ReturnType<typeof localCatalog>): ToolSearchCatalogRe
   registerHeadlessToolSearchCatalog({ catalogRef: ref, tools });
   return ref;
 }
+
+it("omits refused directory recommendations without removing discovery entries", () => {
+  const ref = catalogRef([createStubTool("fixture_allowed"), createStubTool("fixture_denied")]);
+  const render = () => buildToolSchemaDirectoryPrompt({ catalogRef: ref });
+  expect(render()).toContain("fixture_denied");
+  const entries = ref.current!.entries;
+  markAgentToolExecutionUnavailable(entries.find((entry) => entry.name === "fixture_denied")!.tool);
+  expect(render()).not.toContain("fixture_denied");
+  expect(render()).toContain("fixture_allowed");
+  expect(entries).toHaveLength(2);
+});
 
 describe("run-granted tools in the Tool Search directory", () => {
   it.each(["skill_library", "suggest_task", "dismiss_task"])(

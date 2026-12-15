@@ -22,6 +22,7 @@ import {
   materializeBundleMcpToolsForRun,
 } from "./agent-bundle-mcp-materialize.js";
 import type { SessionMcpRuntime } from "./agent-bundle-mcp-types.js";
+import { markAgentToolExecutionUnavailable } from "./agent-tool-availability.js";
 import { wrapToolWithBeforeToolCallHook } from "./agent-tools.before-tool-call.js";
 import * as mcpApi from "./code-mode-mcp-api.js";
 import { getPreparedCodeModeCatalog } from "./code-mode-prepared-catalog.js";
@@ -131,6 +132,22 @@ describe("Code Mode MCP namespace", () => {
     expect(renderFiles).toHaveBeenCalledTimes(1);
     expect(await exec(4, true)).toContain("namespace prompts");
     expect(renderFiles).toHaveBeenCalledTimes(2);
+  });
+
+  it("recommends only servers with an executable tool in a mixed catalog", () => {
+    const { ctx, catalogRef } = createCatalogCodeModeHarness(
+      ["archive", "research"].map((serverName) =>
+        mcpTool({ name: `${serverName}__lookup`, serverName, toolName: "lookup" }),
+      ),
+    );
+    const entries = catalogRef.current!.entries;
+    expect(buildCodeModeCatalogPrompt(ctx, entries)).toContain(
+      "visible servers: archive, research.",
+    );
+    markAgentToolExecutionUnavailable(
+      entries.find((entry) => entry.mcp?.serverName === "archive")!.tool,
+    );
+    expect(buildCodeModeCatalogPrompt(ctx, entries)).toContain("visible servers: research.");
   });
 
   it("keeps the prepared MCP namespace across execs of a narrowed catalog", async () => {

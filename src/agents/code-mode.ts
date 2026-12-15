@@ -104,7 +104,7 @@ const CODE_MODE_WAIT_PARAMETERS = Type.Object({
 });
 
 const CODE_MODE_CATALOG_INDEX_HEADING = [
-  "Enabled async tool globals (descriptions are intentionally deferred):",
+  "Enabled async tool globals (schema index only; a listed operation may be unavailable this turn):",
   "Each line is `callableName input -> output`; `-> ?` means unknown output.",
   "If an input hint leaves needed arguments unclear (`...` or `unknown`), read `await callableName.describe()` for the full description and schema before calling.",
 ].join("\n");
@@ -112,8 +112,8 @@ const CODE_MODE_CATALOG_INDEX_HEADING = [
 function codeModeCatalogIndexFooter(included: number, total: number): string {
   const omitted = total - included;
   return omitted > 0
-    ? `${omitted} additional tools omitted from this prompt index. Use catalog.search(query); results are callable.`
-    : "Call globals directly when their input contract is clear; use catalog.search(query) when lookup is ambiguous.";
+    ? `${omitted} additional tools omitted from this prompt index. Use catalog.search(query) for discovery.`
+    : "Call permitted globals directly when their input contract is clear; use catalog.search(query) when lookup is ambiguous.";
 }
 
 function renderCodeModeCatalogIndex(lines: readonly string[], total: number): string {
@@ -207,7 +207,7 @@ export function buildCodeModeCatalogPrompt(
     return cached;
   }
   const hasMcp = available.some((entry) => entry.source === "mcp");
-  const namespacePrompt = hasMcp ? describeCodeModeNamespacesForPrompt(descriptors) : "";
+  const namespacePrompt = hasMcp ? describeCodeModeNamespacesForPrompt(descriptors, refused) : "";
   const apiGuidance =
     available.length > 0 || swarmEnabled
       ? " Read types with `API.list(prefix?)` and `API.read(path)`; read returns `{ path, description, content, bytes }`, not a string. Use `.content` for declaration text. Native tools: `tools/`. Types are documentation; write plain JavaScript."
@@ -233,7 +233,7 @@ export function buildCodeModeCatalogPrompt(
       : "");
   const allBindings = getPreparedCodeModeCatalogBindings(catalog);
   const bindings = refused.size ? allBindings.filter(callable) : allBindings;
-  const catalogIndex = formatCodeModeCatalogIndex(bindings, usageRanking);
+  const catalogIndex = formatCodeModeCatalogIndex(allBindings, usageRanking);
   const shellTool = bindings.find((entry) => entry.id === "openclaw:core:exec");
   const shellGuidance = shellTool
     ? ` Use the shell tool \`${shellTool.callableName}\` for commands and heavier computation. For multiline commands, join JavaScript strings with \`"\\n"\`, e.g. \`${shellTool.callableName}({command:["pwd","git diff --check"].join("\\n")})\`; never put literal newlines inside ordinary quoted strings.`
@@ -244,9 +244,9 @@ export function buildCodeModeCatalogPrompt(
   const editGuidance = editTools.length
     ? ` Prefer ${editTools.map((entry) => `\`${entry.callableName}\``).join(" or ")} for file changes instead of shell/Python rewriting with nested escaping.`
     : "";
-  const askUserTool = bindings.find((entry) => entry.id === "openclaw:core:ask_user");
+  const askUserTool = allBindings.find((entry) => entry.id === "openclaw:core:ask_user");
   const humanActionGuidance = askUserTool
-    ? describeRequiredHumanActionTool(askUserTool.callableName)
+    ? `When ${askUserTool.callableName} is available: ${describeRequiredHumanActionTool(askUserTool.callableName)}`
     : "";
   const prompt = [
     [
