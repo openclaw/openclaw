@@ -36,7 +36,7 @@ export function ConnectMachineDialogContent(props: ReturnType<ConnectMachineSetu
         ) : undefined}
         {props.error ? (
           <InlineAlert tone="danger" role="alert">
-            <p>{t("newSession.connectMachineFailed")}</p>
+            {props.gatewayConnected ? <p>{t("newSession.connectMachineFailed")}</p> : undefined}
             <p>{props.error}</p>
           </InlineAlert>
         ) : undefined}
@@ -68,7 +68,7 @@ export function ConnectMachineDialogContent(props: ReturnType<ConnectMachineSetu
         </Show>
       </div>
       <openclaw-modal-actions class="oc-dialog__footer connect-machine-dialog__actions">
-        {props.setup?.command || props.error ? (
+        {props.gatewayConnected && (props.setup?.command || props.error) ? (
           <button class="btn" type="button" disabled={busy()} onClick={() => props.onRefresh()}>
             <Icon name="refresh" />
             {busy()

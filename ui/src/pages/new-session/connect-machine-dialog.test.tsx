@@ -94,6 +94,41 @@ describe("machine connection presentation", () => {
     await waitForSolid(() => expect(view.queryByText(code("retired").command)).toBeNull());
   });
 
+  it("explains a disconnected Gateway without offering an inert code action", async () => {
+    content.release();
+    const { gateway, view } = mountSetup();
+    gateway.connected = false;
+    const request = vi.spyOn(gateway.client, "request");
+    view.getByRole<HTMLButtonElement>("button", { name: "Connect" }).click();
+    await waitForSolid(() => expect(view.getByRole("alert")).toBeDefined());
+    expect.soft(view.queryByRole("button", { name: "Create new code" })).toBeNull();
+    expect
+      .soft(view.getByRole("alert").textContent)
+      .toBe("The Gateway is disconnected. Open Connect a device again once it reconnects.");
+    expect(view.getByRole<HTMLButtonElement>("button", { name: "Manage devices" }).disabled).toBe(
+      false,
+    );
+    expect(request).not.toHaveBeenCalled();
+
+    view.getByRole<HTMLButtonElement>("button", { name: "Close" }).click();
+    gateway.connected = true;
+    request.mockResolvedValueOnce({ setupCode: "SYNTHETIC" });
+    view.getByRole<HTMLButtonElement>("button", { name: "Connect" }).click();
+    await waitForSolid(() =>
+      expect(view.getByRole("alert").textContent).toContain(
+        "The Gateway didn’t return a connection link. Select Create new code to try again.",
+      ),
+    );
+    expect(view.getByRole<HTMLButtonElement>("button", { name: "Create new code" }).disabled).toBe(
+      false,
+    );
+    expect(request).toHaveBeenCalledExactlyOnceWith(
+      "device.pair.setupCode",
+      { includeQr: false, joinUrl: true },
+      expect.anything(),
+    );
+  });
+
   it("opens while minting and retains the command and dialog through refresh failure and retry", async () => {
     const { gateway, view } = mountSetup();
     const initial = createDeferred<DevicePairJoinSetup>();

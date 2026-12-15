@@ -62,8 +62,11 @@ export class ConnectMachineSetupState {
   }
 
   view(enabled: boolean, onManageDevices: () => void) {
+    const open = this.open && enabled;
+    const gateway = open ? this.gateway() : null;
     return {
-      open: this.open && enabled,
+      open,
+      gatewayConnected: Boolean(gateway?.connected && gateway.client),
       loading: this.loadingValue,
       error: this.errorValue,
       setup: this.setupValue,
