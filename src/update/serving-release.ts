@@ -61,6 +61,16 @@ export type ServingRelease = {
   };
 };
 
+export function hasKnownServingBuild(
+  serving: ServingRelease,
+  owner?: { root: string; version: string | null },
+): boolean {
+  return (
+    !owner ||
+    Boolean(serving.selection && owner.root === serving.root && owner.version === serving.version)
+  );
+}
+
 async function readSchemas(root: string): Promise<OpenClawSchemaVersions | undefined> {
   return parsePackageOpenClawSchemaVersions(
     JSON.parse(await fs.readFile(path.join(root, "package.json"), "utf8")),

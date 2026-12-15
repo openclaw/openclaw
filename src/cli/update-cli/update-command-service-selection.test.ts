@@ -16,6 +16,7 @@ import { writePackageRoot } from "../../infra/package-update-steps.test-support.
 import { CONTROL_PLANE_UPDATE_SENTINEL_META_ENV } from "../../infra/update-control-plane-sentinel.js";
 import { defaultRuntime } from "../../runtime.js";
 import { mockProcessPlatform } from "../../test-utils/vitest-spies.js";
+import * as updateStore from "../../update/store.js";
 import { resolvePrefix, switchLink } from "../../update/store.js";
 import * as shared from "./shared.js";
 import {
@@ -231,6 +232,12 @@ it.each([
   { label: "live sibling via resolved release", target: "resolved", running: true, blocked: true },
   { label: "stopped sibling via slot junction", target: "slot", running: false, blocked: false },
   {
+    label: "artifact identity requires private preparation",
+    target: "artifact",
+    running: true,
+    blocked: false,
+  },
+  {
     label: "distinct Startup consumer for selected profile",
     target: "startup-other",
     running: true,
@@ -303,12 +310,15 @@ it.each([
             },
             runtime: {
               status: isSibling ? (running ? "running" : "stopped") : "running",
-              pid: isSibling && target !== "startup-selected" ? 102 : 101,
+              ...(isSibling && !running
+                ? {}
+                : { pid: isSibling && target !== "startup-selected" ? 102 : 101 }),
             },
           };
         },
       );
       const writeJson = vi.spyOn(defaultRuntime, "writeJson").mockImplementation(() => {});
+      const staging = vi.spyOn(updateStore, "allocateStaging");
 
       await previewUpdateCommand({
         runId: "preview-sibling-test",
@@ -322,10 +332,10 @@ it.each([
           switchToPackage: false,
           channel: "beta",
           storedChannel: "beta",
-          tag: "beta",
-          explicitTag: false,
+          tag: target === "artifact" ? "./candidate.tgz" : "beta",
+          explicitTag: target === "artifact" ? "./candidate.tgz" : null,
           currentVersion: "2026.11.20",
-          targetVersion: "2026.11.21",
+          targetVersion: target === "artifact" ? null : "2026.11.21",
           packageAlreadyCurrent: false,
           downgradeRisk: false,
           previewFrontend: path.join(home, "npm", "openclaw"),
@@ -349,6 +359,7 @@ it.each([
       });
 
       expect(writeJson).toHaveBeenCalledOnce();
+      expect(staging).not.toHaveBeenCalled();
       const preview = writeJson.mock.calls[0]?.[0] as {
         failures?: Array<{ reason: string; message: string; failureFacts?: unknown[] }>;
         notes: string[];
@@ -375,6 +386,12 @@ it.each([
         );
       } else {
         expect(preview.failures).toBeUndefined();
+        if (target === "artifact") {
+          expect(preview.notes).toContainEqual(
+            expect.stringContaining("If the target changes the serving release"),
+          );
+          expect(preview.notes.some((note) => note.startsWith("Would refuse update:"))).toBe(false);
+        }
       }
     }),
 );

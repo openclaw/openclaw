@@ -108,6 +108,9 @@ at publication. For a prepared release, the final check runs before attaching th
 resident launcher or recording a new trial. An already-current registry version,
 Git revision, or identical package build does not require stopping a sibling;
 explicit package artifacts may need private preparation to establish their build identity.
+Dry-run leaves those artifacts and development replays unprepared, so a live sibling
+is a conditional blocker when the target identity is not yet known. An exact Git
+release already serving is reported as current rather than a sibling refusal.
 Stop the named sibling through its own service manager or exact Startup entry,
 then retry. The updater does not stop or restart sibling services. Package
 `--no-restart` still permits the selected service to keep running, but that

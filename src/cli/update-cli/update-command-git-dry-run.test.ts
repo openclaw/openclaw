@@ -3,18 +3,24 @@ import fs from "node:fs";
 import path from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
+import { createTestConfigSnapshot } from "../../commands/test-runtime-config-helpers.js";
+import * as managedGatewayBindings from "../../daemon/managed-gateway-bindings.js";
 import { createUpdatePreflightFailure } from "../../infra/update-preflight-details.js";
 import * as processExec from "../../process/exec.js";
+import { defaultRuntime } from "../../runtime.js";
 import { createCommandResult } from "../../test-utils/npm-spec-install-test-helpers.js";
+import * as installationIdentity from "../../update/installation-identity.js";
+import * as updateStore from "../../update/store.js";
 import { resolveTarget } from "../../update/target.js";
 import * as databaseContexts from "./update-command-database-context.js";
 import { inspectGitDryRunTargetSchemaVersions } from "./update-command-git.js";
-import { preflightUpdateCommandSchemas } from "./update-command-schema.js";
+import { preflightUpdateCommandSchemas, previewUpdateCommand } from "./update-command-schema.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 afterEach(() => {
   vi.useRealTimers();
   vi.restoreAllMocks();
+  vi.unstubAllEnvs();
 });
 
 function git(root: string, ...args: string[]): string {
@@ -91,7 +97,7 @@ it("previews and selects the published Git tag, even when main has advanced", as
       releaseTag: tag,
       timeoutMs: 5000,
     }),
-  ).resolves.toMatchObject({ nodeEngine: null });
+  ).resolves.toMatchObject({ sha, nodeEngine: null });
   await expect(resolveTarget(target)).resolves.toMatchObject({ sha, version: "2026.9.1" });
   expect(git(checkout, "rev-parse", `refs/tags/${tag}`)).toBe(localTag);
   git(checkout, "tag", "-d", tag);
@@ -100,6 +106,156 @@ it("previews and selects the published Git tag, even when main has advanced", as
   git(source, "push", "origin", `:refs/tags/${tag}`);
   await expect(resolveTarget(target)).rejects.toThrow(tag);
 });
+
+it.each([
+  { current: true, unknownServing: false },
+  { current: false, unknownServing: false },
+  { current: false, unknownServing: true },
+])(
+  "previews a managed Git tag with a live sibling (current=$current, unknown=$unknownServing)",
+  async ({ current, unknownServing }) => {
+    const home = tempDirs.make("git-sibling-preview-");
+    const { checkout, source } = createGitFixture(home);
+    const servingSha = git(checkout, "rev-parse", "HEAD");
+    git(source, "tag", "v2026.9.1");
+    commitFile(source, "package.json", JSON.stringify({ name: "openclaw", version: "2026.9.2" }));
+    git(source, "tag", "v2026.9.2");
+    git(source, "push", "origin", "main", "--tags");
+    git(checkout, "fetch", "origin", "--tags");
+    vi.stubEnv("OPENCLAW_HOME", home);
+    vi.stubEnv("OPENCLAW_STATE_DIR", path.join(home, "state"));
+    const prefix = updateStore.resolvePrefix();
+    const serving = path.join(prefix, "releases", "serving", "openclaw");
+    fs.mkdirSync(path.dirname(serving), { recursive: true });
+    git(checkout, "worktree", "add", "--detach", serving, servingSha);
+    fs.mkdirSync(path.join(serving, "dist"));
+    fs.writeFileSync(
+      path.join(serving, "dist", "build-info.json"),
+      JSON.stringify({ commit: servingSha }),
+    );
+    fs.writeFileSync(path.join(serving, "openclaw.mjs"), "");
+    await updateStore.switchLink(path.relative(prefix, serving), prefix);
+    const slot = path.join(prefix, "openclaw");
+    const selection = fs.readlinkSync(slot);
+    const refs = git(checkout, "show-ref");
+    vi.spyOn(databaseContexts, "inspectUpdateDatabaseContexts").mockResolvedValue({
+      service: undefined,
+      services: new Map(),
+      managedEnv: undefined,
+      contexts: [],
+    });
+    const sibling = {
+      env: {
+        HOME: home,
+        OPENCLAW_PROFILE: "sibling",
+        OPENCLAW_SYSTEMD_UNIT: "openclaw-gateway-sibling",
+      },
+    };
+    const discover = vi
+      .spyOn(managedGatewayBindings, "discoverManagedGatewayBindings")
+      .mockResolvedValue([sibling]);
+    vi.spyOn(managedGatewayBindings, "readManagedGatewayBindingState").mockImplementation(
+      async (binding) =>
+        binding.env.OPENCLAW_PROFILE === "sibling"
+          ? {
+              env: sibling.env,
+              installed: true,
+              loadState: { status: "loaded" },
+              running: true,
+              command: {
+                programArguments: [process.execPath, path.join(slot, "openclaw.mjs"), "gateway"],
+                environment: sibling.env,
+              },
+              runtime: { status: "running" },
+            }
+          : {
+              env: binding.env,
+              installed: false,
+              loadState: { status: "not-loaded" },
+              running: false,
+              command: null,
+            },
+    );
+    const staging = vi.spyOn(updateStore, "allocateStaging");
+    const output = vi.spyOn(defaultRuntime, "writeJson").mockImplementation(() => {});
+    const tag = current || unknownServing ? "v2026.9.1" : "v2026.9.2";
+    if (unknownServing) {
+      vi.spyOn(installationIdentity, "readGitPinInstallation").mockResolvedValue({
+        root: fs.realpathSync(serving),
+        version: null,
+      });
+    }
+    await previewUpdateCommand({
+      runId: "git-sibling-preview",
+      opts: { dryRun: true, json: true, tag },
+      updateStepTimeoutMs: 10_000,
+      target: {
+        root: slot,
+        mode: "git",
+        updateInstallKind: "git",
+        switchToGit: false,
+        switchToPackage: false,
+        channel: "dev",
+        storedChannel: "dev",
+        tag,
+        explicitTag: tag,
+        currentVersion: "2026.9.1",
+        targetVersion: null,
+        packageAlreadyCurrent: false,
+        downgradeRisk: false,
+        refuseUpdate: async () => {
+          throw new Error("Dry-run used execution refusal");
+        },
+        configSnapshot: createTestConfigSnapshot({}, {}, path.join(home, "openclaw.json")),
+        configReadFailure: undefined,
+        legacyConfigPlan: undefined,
+        requestedChannel: null,
+        fallbackToLatest: false,
+        packageInstallSpec: null,
+        packageInstallEnv: undefined,
+        packageInstallTarget: undefined,
+        packageTargetSchemaVersions: undefined,
+        packageRuntimeTarget: undefined,
+        managedServiceRootRedirect: null,
+        managedServiceRoot: undefined,
+        managedServiceNodeRunner: undefined,
+        packageUpdateNodeRunner: undefined,
+        devTarget: undefined,
+      },
+      prepared: {
+        shouldRestart: true,
+        installKind: "git",
+        requestedChannel: null,
+        controlPlaneUpdateSentinelMeta: null,
+        packageActivationNotes: [],
+        nodeSecurityWarning: undefined,
+      },
+    });
+    const preview = output.mock.calls[0]?.[0] as {
+      failures?: Array<{ reason: string }>;
+      actions: string[];
+      currentVersion: string | null;
+    };
+    if (current) {
+      expect(preview.failures).toBeUndefined();
+      expect(preview.currentVersion).toBe("2026.9.1");
+      expect(preview.actions).toContain(
+        "Core 2026.9.1 is already current; check for plugin updates on the serving release",
+      );
+      expect(preview.actions).toContain("Restart the running Gateway only if plugins change");
+      expect(discover).not.toHaveBeenCalled();
+    } else {
+      expect(preview).toMatchObject({ failures: [{ reason: "runtime-artifact-publication" }] });
+      if (unknownServing) {
+        expect(preview.currentVersion).toBeNull();
+      }
+    }
+    expect(staging).not.toHaveBeenCalled();
+    expect(fs.readlinkSync(slot)).toBe(selection);
+    expect(git(checkout, "show-ref")).toBe(refs);
+    expect(fs.readdirSync(path.join(prefix, "releases"))).toEqual(["serving"]);
+  },
+);
 
 it("distinguishes a stale cached ref from an unreachable remote during a dry-run", async () => {
   const { checkout, source } = createGitFixture(tempDirs.make("update-git-dry-run-"));

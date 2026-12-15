@@ -38,8 +38,13 @@ import {
 } from "../../state/openclaw-schema-versions.js";
 import { resolveOpenClawStateSqlitePath } from "../../state/openclaw-state-db.paths.js";
 import { gitPinDowngradeRisk, readGitPinInstallation } from "../../update/installation-identity.js";
-import { findLiveSiblingManagedGatewayForSlot } from "../../update/serving-release.js";
-import { resolvePrefix } from "../../update/store.js";
+import {
+  captureServingRelease,
+  findLiveSiblingManagedGatewayForSlot,
+  hasKnownServingBuild,
+} from "../../update/serving-release.js";
+import { readTrial, resolvePrefix } from "../../update/store.js";
+import { gitTargetIsCurrent } from "../../update/target.js";
 import { VERSION } from "../../version.js";
 import { formatCliCommand } from "../command-format.js";
 import { formatGatewayServiceRootRedirect } from "../daemon-cli/shared.js";
@@ -107,6 +112,9 @@ export async function previewUpdateCommand(params: {
         prepared.controlPlaneUpdateSentinelMeta?.completionOwner === "gateway-restart" || undefined,
     }));
   if (preflight) {
+    const pinnedServing = preflight.gitPin
+      ? await readGitPinInstallation(target.root, opts.run?.env)
+      : undefined;
     preflight.preflightNotes.push(...(prepared.packageActivationNotes ?? []));
     if (prepared.nodeSecurityWarning) {
       preflight.preflightNotes.push(`SECURITY WARNING: ${prepared.nodeSecurityWarning}`);
@@ -137,33 +145,76 @@ export async function previewUpdateCommand(params: {
         preflight.preflightNotes.push(`Would refuse update: ${admission.stderrTail}`);
       }
     }
+    let currentGitVersion: string | undefined;
     if (!target.packageAlreadyCurrent && preflight.preflightFailures.length === 0) {
       const previewEnv = preflight.service?.serviceEnv ?? opts.run?.env ?? process.env;
       const prefix = resolvePrefix(previewEnv);
       const slot = path.join(prefix, "openclaw");
       const selectedSlot = readPackageReleaseSlotSync(slot);
       if (selectedSlot) {
-        const conflict = await findLiveSiblingManagedGatewayForSlot({
-          slot,
-          resolvedRoot: selectedSlot.releaseRoot,
-          prefix,
-          env: previewEnv,
-          timeoutMs: Math.min(10_000, params.updateStepTimeoutMs),
-        });
-        if (conflict) {
-          const message = `${conflict.message} ${conflict.nextAction}`;
-          preflight.preflightFailures.push({
-            reason: "runtime-artifact-publication",
-            message,
-            failureFacts: conflict.failureFacts,
+        if (target.updateInstallKind === "git" && !target.switchToGit && preflight.gitTargetSha) {
+          const trial = await readTrial(prefix);
+          const serving = await captureServingRelease({
+            runningRoot: pinnedServing?.root ?? target.root,
+            runningVersion: pinnedServing?.version ?? target.currentVersion ?? VERSION,
+            prefix,
+            trial,
+            env: previewEnv,
           });
-          preflight.preflightNotes.push(`Would refuse update: ${message}`);
+          if (
+            await gitTargetIsCurrent(
+              { checkout: target.root, sha: preflight.gitTargetSha },
+              hasKnownServingBuild(serving, pinnedServing) ? serving.sha : null,
+              params.updateStepTimeoutMs,
+              {
+                explicitSha: Boolean(preflight.gitPin && opts.sha),
+                pendingTrial: trial?.phase === "pending",
+                sourceRollback: serving.selection?.sourceRollback === true,
+              },
+            )
+          ) {
+            currentGitVersion = serving.version;
+          }
+        }
+        if (currentGitVersion === undefined) {
+          const conflict = await findLiveSiblingManagedGatewayForSlot({
+            slot,
+            resolvedRoot: selectedSlot.releaseRoot,
+            prefix,
+            env: previewEnv,
+            timeoutMs: Math.min(10_000, params.updateStepTimeoutMs),
+          });
+          if (conflict) {
+            const conditional =
+              target.updateInstallKind === "git"
+                ? !preflight.gitTargetSha && !target.switchToGit
+                : !target.switchToPackage &&
+                  (!target.targetVersion ||
+                    !canResolveRegistryVersionForPackageTarget(
+                      target.packageInstallSpec ?? target.tag,
+                    ));
+            if (conditional) {
+              preflight.preflightNotes.push(
+                `${conflict.message} If the target changes the serving release, the update will refuse until that Gateway is stopped. Dry-run does not prepare the target to establish its identity.`,
+              );
+            } else {
+              const message = `${conflict.message} ${conflict.nextAction}`;
+              preflight.preflightFailures.push({
+                reason: "runtime-artifact-publication",
+                message,
+                failureFacts: conflict.failureFacts,
+              });
+              preflight.preflightNotes.push(`Would refuse update: ${message}`);
+            }
+          }
         }
       }
     }
     const mode = target.mode;
 
-    const currentRelease = target.previewFrontend && target.packageAlreadyCurrent;
+    const currentRelease =
+      currentGitVersion !== undefined ||
+      Boolean(target.previewFrontend && target.packageAlreadyCurrent);
     const actions: string[] = [];
     if (prepared.requestedChannel && prepared.requestedChannel !== target.storedChannel) {
       actions.push(`Persist update.channel=${prepared.requestedChannel} in config`);
@@ -174,15 +225,15 @@ export async function previewUpdateCommand(params: {
       actions.push(
         `Switch from Git to a separate package release (${target.packageInstallSpec ?? target.tag})`,
       );
+    } else if (currentRelease) {
+      actions.push(
+        `Core ${currentGitVersion ?? target.currentVersion} is already current; check for plugin updates on the serving release`,
+      );
     } else if (target.updateInstallKind === "git") {
       actions.push(
         preflight.gitPin
           ? `Select Git ${opts.sha ? "commit" : "release"} ${preflight.gitPin}`
           : `Run git update flow on channel ${target.channel} (fetch/rebase/build/doctor)`,
-      );
-    } else if (currentRelease) {
-      actions.push(
-        `Core ${target.currentVersion} is already current; check for plugin updates on the serving release`,
       );
     } else if (target.previewFrontend) {
       actions.push(
@@ -239,17 +290,16 @@ export async function previewUpdateCommand(params: {
 
     const canReadHistory = !params.malformedConfig && Boolean(getScopedDatabaseEngineSelection());
     const run = canReadHistory ? getUpdateRun(params.runId, { env: opts.run?.env }) : undefined;
-    const serving = preflight.gitPin
-      ? await readGitPinInstallation(target.root, opts.run?.env)
-      : null;
-    const currentVersion = preflight.gitPin
-      ? serving
-        ? serving.version
-        : VERSION
-      : (run?.before?.version ?? target.currentVersion);
-    const targetVersion = preflight.gitPin
-      ? (preflight.releaseVersion ?? null)
-      : target.targetVersion;
+    const currentVersion =
+      currentGitVersion ??
+      (preflight.gitPin
+        ? pinnedServing
+          ? pinnedServing.version
+          : VERSION
+        : (run?.before?.version ?? target.currentVersion));
+    const targetVersion =
+      currentGitVersion ??
+      (preflight.gitPin ? (preflight.releaseVersion ?? null) : target.targetVersion);
     const targetVersionReason = targetVersion
       ? undefined
       : target.updateInstallKind === "git"
@@ -378,6 +428,7 @@ export async function preflightUpdateCommandSchemas(params: {
       preflightFailures: UpdateDryRunFailure[];
       gitPin?: string;
       releaseVersion?: string;
+      gitTargetSha?: string;
       service?: PreManagedServiceStop;
     }
   | undefined
@@ -409,6 +460,7 @@ export async function preflightUpdateCommandSchemas(params: {
   }
   const gitPin = releaseTag ?? sha;
   let releaseVersion: string | undefined;
+  let gitTargetSha: string | undefined;
   const run = opts.run;
   const candidateAdmissionChecks =
     updateInstallKind === "package" && !opts.dryRun
@@ -479,6 +531,9 @@ export async function preflightUpdateCommandSchemas(params: {
                 ? undefined
                 : packageTargetSchemaVersions,
             };
+      if ("sha" in target) {
+        gitTargetSha = target.sha;
+      }
       if (gitPin && "version" in target) {
         releaseVersion = target.version;
       }
@@ -619,6 +674,7 @@ export async function preflightUpdateCommandSchemas(params: {
     service,
     gitPin,
     releaseVersion,
+    gitTargetSha,
   };
 }
 

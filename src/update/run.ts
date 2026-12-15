@@ -70,6 +70,7 @@ import { preparePackage } from "./prepare-package.js";
 import {
   captureServingRelease,
   findLiveSiblingManagedGatewayForSlot,
+  hasKnownServingBuild,
   ServingReleaseError,
   verifyServingRelease,
   type ServingRelease,
@@ -269,9 +270,7 @@ export async function prepareUpdate(params: {
         env,
       });
       const servingVersion = owner ? owner.version : serving.version;
-      const knownBuild =
-        !owner ||
-        (serving.selection && owner.root === serving.root && servingVersion === serving.version);
+      const knownBuild = hasKnownServingBuild(serving, owner);
       const servingSha = knownBuild ? serving.sha : null;
       const runningRoot = serving.root;
       if (pin || serving.selection) {
@@ -464,8 +463,11 @@ export async function prepareUpdate(params: {
       if (
         !firstSwitch &&
         target.kind === "git" &&
-        !(pin && params.sha && (superseded || serving.selection?.sourceRollback)) &&
-        (await gitTargetIsCurrent(target, servingSha, remainingMs()))
+        (await gitTargetIsCurrent(target, servingSha, remainingMs(), {
+          explicitSha: Boolean(pin && params.sha),
+          pendingTrial: Boolean(superseded),
+          sourceRollback: serving.selection?.sourceRollback === true,
+        }))
       ) {
         return await current(target.version);
       }

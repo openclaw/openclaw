@@ -190,6 +190,7 @@ export async function inspectGitDryRunTargetSchemaVersions(params: {
   releaseTag?: string;
 }): Promise<{
   version?: string;
+  sha?: string;
   schemaVersions?: OpenClawSchemaVersions;
   nodeEngine?: string | null;
   metadataUnreadable?: string;
@@ -262,6 +263,7 @@ export async function inspectGitDryRunTargetSchemaVersions(params: {
   return target.status === "ok"
     ? {
         version: target.version,
+        sha: tagChannel !== "dev" || params.devTarget?.mode === "detached" ? revision : undefined,
         schemaVersions: target.schemaVersions,
         nodeEngine: target.nodeEngine,
       }
