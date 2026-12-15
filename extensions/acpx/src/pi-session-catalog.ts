@@ -76,7 +76,9 @@ function newestActivePiEntries(entries: Record<string, unknown>[]): Record<strin
   const version =
     header?.type === "session" && typeof header.version === "number" ? header.version : 1;
   if (version < 2) {
-    return entries.slice(1).reverse();
+    const newest = entries.toReversed();
+    newest.pop(); // Omit the session header.
+    return newest;
   }
   const body = entries.filter(
     (entry) => entry.type !== "session" && optionalPiString(entry.id, 256),
@@ -212,14 +214,14 @@ function piTranscriptWindow(
     }
     items.length -= skip;
     skip = 0;
-    for (const item of items.reverse()) {
+    for (let item = items.pop(); item; item = items.pop()) {
       newest.push(item);
       if (newest.length > limit) {
-        return newest.reverse();
+        return newest.toReversed();
       }
     }
   }
-  return newest.reverse();
+  return newest.toReversed();
 }
 
 export async function readLocalPiTranscriptPage(
