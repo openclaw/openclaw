@@ -126,8 +126,7 @@ export async function runCronSessionTurn(
       assertCurrent,
     });
     assertCurrent();
-    const restored = await restoreOperator(params.abortSignal);
-    const admission = restored.operatorAuthority ? restored : undefined;
+    const admission = job.operatorSource ? await restoreOperator(params.abortSignal) : undefined;
     const requestedChat = delivery?.deliveryRequested && delivery.deliveryPlan.mode !== "webhook";
     const deliverySessionKey = resolveCronDeliverySessionKey(job);
     const conversationDelivery = Boolean(
