@@ -457,13 +457,19 @@ it.each(["readable", "unavailable", "lost", "caption"] as const)(
         file: { path: file.path },
         result: { excerpt, items },
       });
-    const event = { kind: "event", text, ...(!partial && { occurred_at: "2025-04-01" }) };
+    const event = {
+      kind: "event",
+      text,
+      infer_subject: false,
+      ...(!partial && { occurred_at: "2025-04-01" }),
+    };
     expect(await save([event])).toMatchObject({ saved: 1 });
     if (access === "lost") {
       f.context.workspaceDir = undefined;
     }
     const extra = { kind: "fact", text: "There is a water meter." };
-    expect(await save([event, extra])).toMatchObject({ saved: 1, alreadyKnown: 1 });
+    const retry = partial ? { ...event, text: text.toLowerCase() } : event;
+    expect(await save([retry, extra])).toMatchObject({ saved: 1, alreadyKnown: 1 });
   },
 );
 

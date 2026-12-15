@@ -306,8 +306,9 @@ function sameImportPassage(
   const previous = matchingImportEntries(lines, text);
   const sentence = importSentenceText(text);
   if (verifiedValidity || (!date && current.length < 2 && previous.length < 2)) {
+    const claim = normalize(sentence);
     const unique = (entries: readonly string[]) =>
-      memoryImportSentences(entries).filter((entry) => entry === sentence).length === 1;
+      memoryImportSentences(entries).filter((entry) => normalize(entry) === claim).length === 1;
     if (verifiedValidity || unique(source.lines)) {
       return unique(lines);
     }
@@ -374,10 +375,7 @@ export function planRemember(
       const occurrence =
         stored || partialDate ? recordOccurrence(r.metadata, stored) : r.metadata.occurred_at;
       const recorded = assertionKey(r.metadata, occurrence);
-      const sameImport =
-        submitted &&
-        r.metadata.attribution === input.attribution &&
-        importSentenceText(r.body) === importSentenceText(item.text);
+      const sameSource = r.metadata.attribution === input.attribution;
       const prior = submitted ? occurrenceEvidence(r.metadata, stored?.citation) : undefined;
       const sameQuote =
         quote !== undefined &&
@@ -389,7 +387,7 @@ export function planRemember(
             quote && prior?.quote
               ? sameQuote
               : !ambiguousOccurrence && prior && prior.sha256 === input.importSource?.hash;
-          if (r.metadata.attribution !== input.attribution || !same) {
+          if (!sameSource || !same) {
             continue;
           }
           current = r;
@@ -403,7 +401,7 @@ export function planRemember(
         datedImport &&
         recorded === undated &&
         input.importSource &&
-        sameImport &&
+        sameSource &&
         (prior?.quote
           ? sameQuote
           : sameImportPassage(
@@ -422,7 +420,7 @@ export function planRemember(
         !datedImport &&
         (item.kind === "event" || (item.kind === "commitment" && omitted) || recorded !== assertion)
       ) {
-        if (!sameImport) {
+        if (!sameSource) {
           continue;
         }
         const sameAssertion =
