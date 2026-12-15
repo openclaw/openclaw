@@ -127,14 +127,9 @@ function NativeNotificationSection(props: {
     await Promise.resolve();
     const [outcome] = await Promise.all([completion, presentTest(completion, retired)]);
     if (outcome?.state === "error" && retired === props.actions.presentationRetired()) {
-      const fallback = errorText("notificationErrors.testFailed");
       showToast({
         severity: "error",
-        message:
-          outcome.message ===
-          "Notification could not be sent. Check System Settings → Notifications and try again."
-            ? formatUiExternalText(outcome.message, fallback)
-            : fallback,
+        message: errorText("notificationErrors.testFailed"),
       });
     }
   };

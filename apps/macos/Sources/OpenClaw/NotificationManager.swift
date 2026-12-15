@@ -237,6 +237,6 @@ enum TestNotificationAction {
             sound: nil)
         return sent
             ? .sent
-            : .error("Notification could not be sent. Check System Settings → Notifications and try again.")
+            : .error(String(localized: "Couldn’t send the test notification. Try again."))
     }
 }

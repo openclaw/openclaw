@@ -143,17 +143,17 @@ it("establishes the polite live region before announcing a successful test", asy
 
 it.for([
   {
+    fixture: "legacy permission advice",
     message: "Notification could not be sent. Check System Settings → Notifications and try again.",
-    toast: "Check System Settings → Notifications and try again.",
   },
   {
+    fixture: "arbitrary native error detail",
     message:
       "Synthetic private native error detail. Check System Settings → Notifications and try again.",
-    toast: "Couldn’t send the test notification. Try again.",
   },
 ])(
-  "announces one failed native send with only verified recovery copy: $toast",
-  async ({ message, toast }) => {
+  "announces a failed native send without forwarding its message: $fixture",
+  async ({ message }) => {
     const [native, setNative] = createSignal<NonNullable<NotificationProps["nativeNotifications"]>>(
       {
         permission: "granted",
@@ -194,8 +194,9 @@ it.for([
         expect(button.disabled).toBe(false);
         if (result.state === "error") {
           expect(host.querySelectorAll('[role="alert"]')).toHaveLength(1);
-          expect(host.textContent).toContain(toast);
-          expect(host.textContent).not.toContain("Synthetic private native error detail");
+          expect(host.querySelector('[role="alert"]')?.textContent).toBe(
+            "Couldn’t send the test notification. Try again.",
+          );
           expect(container.querySelector('.sr-only[role="status"]')?.textContent).toBe("");
           expect(container.textContent).not.toContain("Not sent");
         } else {
