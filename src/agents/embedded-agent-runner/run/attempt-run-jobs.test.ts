@@ -7,12 +7,7 @@ import {
 import { createEmptyPluginRegistry } from "../../../plugins/registry-empty.js";
 import { AsyncWorkScope } from "../../../shared/async-work-scope.js";
 import { createDeferredCore } from "../../../shared/deferred.js";
-import {
-  addSession,
-  appendOutput,
-  deleteSession,
-  markExited,
-} from "../../bash-process-registry.js";
+import { addSession, appendOutput, markExited } from "../../bash-process-registry.js";
 import { createProcessSessionFixture } from "../../bash-process-registry.test-helpers.js";
 import { resetProcessRegistryForTests } from "../../bash-process-registry.test-support.js";
 import { resolveLiveToolResultMaxChars } from "../../tool-result-limits.js";
@@ -52,13 +47,6 @@ function finishedJob(
     exitReason,
   );
   return job;
-}
-
-async function expire(id: string, exitCode: number, exitReason?: Parameters<typeof markExited>[4]) {
-  vi.useFakeTimers();
-  finishedJob(id, `${id.toUpperCase()}_OUTPUT`, exitCode, exitReason);
-  await vi.advanceTimersByTimeAsync(61_000);
-  vi.useRealTimers();
 }
 
 async function deliver(contextWindowTokens = 128_000) {
@@ -111,34 +99,6 @@ it("keeps every exit status under a tight budget", async () => {
   expect(estimateToolResultTextChars(sent[0]!)).toBeLessThanOrEqual(maxChars);
 });
 
-it("reports an evicted job by id and terminal facts, not its output or a removed job", async () => {
-  vi.useFakeTimers();
-  finishedJob("timed-out", "TIMED_OUT_OUTPUT", 0, "overall-timeout");
-  deleteSession(finishedJob("removed", "REMOVED_OUTPUT", 1).id);
-  await vi.advanceTimersByTimeAsync(61_000);
-  vi.useRealTimers();
-  const { delivered, sent } = await deliver();
-  expect(delivered).toBe(true);
-  expect(sent[0]).toContain("[timed-out] evicted from process history before collection.");
-  expect(sent[0]).toContain("The command was terminated");
-  expect(sent[0]).not.toContain("TIMED_OUT_OUTPUT");
-  expect(sent[0]).not.toContain("removed");
-  expect(await deliver()).toEqual({ delivered: false, sent: [] });
-});
-
-it("delivers an evicted exit record without waiting for another running job", async () => {
-  await expire("expired", 6);
-  const running = createProcessSessionFixture({ id: "still-running", backgrounded: true });
-  Object.assign(running, { scopeKey, runWaitsForExit: true });
-  addSession(running);
-  const { delivered, sent } = await deliver();
-  expect(delivered).toBe(true);
-  expect(sent).toHaveLength(1);
-  expect(sent[0]).toContain(
-    "[expired] evicted from process history before collection. Process exited with code 6.",
-  );
-});
-
 it("waits for an accepted exec that is still starting before deciding there is nothing to deliver", async () => {
   const started = createDeferredCore();
   await runWithInFlightExecWork(new AsyncWorkScope(), async () => {
@@ -176,21 +136,15 @@ it("applies tool_result_persist replacements and leaks nothing through a command
   const job = finishedJob("secret", "RAW_SECRET_MARKER", 0);
   job.command = "printf PRIVATE_LABEL_MARKER";
   const { sent } = await deliver();
-  expect(sent[0]).toContain("[secret]\nREDACTED_BY_HOOK");
-  expect(sent[0]).not.toContain("RAW_SECRET_MARKER");
-  expect(sent[0]).not.toContain("PRIVATE_LABEL_MARKER");
-  expect(sent[0]).toContain("Process exited with code 0.");
+  expect(sent).toEqual(["REDACTED_BY_HOOK"]);
 });
 
-it("withholds job output that a before_message_write hook blocks but keeps its status", async () => {
+it("persists nothing, not even the job id or status, when before_message_write blocks the delivery", async () => {
   installHook("before_message_write", ({ message }) =>
     message.role === "toolResult" ? { block: true } : undefined,
   );
   finishedJob("blocked", "BLOCKED_MARKER", 3);
-  const { sent } = await deliver();
-  expect(sent[0]).not.toContain("BLOCKED_MARKER");
-  expect(sent[0]).toContain("[output withheld by a message write policy]");
-  expect(sent[0]).toContain("Process exited with code 3.");
+  expect(await deliver()).toEqual({ delivered: false, sent: [] });
 });
 
 it("honors a persistence hook that replaces the result with another message role", async () => {
@@ -204,25 +158,59 @@ it("honors a persistence hook that replaces the result with another message role
   }));
   finishedJob("custom", "RAW_CUSTOM_MARKER", 0);
   const { sent } = await deliver();
-  expect(sent[0]).toContain("[custom]\nCUSTOM_REDACTION");
-  expect(sent[0]).not.toContain("RAW_CUSTOM_MARKER");
+  expect(sent).toEqual(["CUSTOM_REDACTION"]);
 });
 
-it("rereads eviction records that appear while waiting for accepted exec work", async () => {
-  vi.useFakeTimers();
-  finishedJob("expiring", "EXPIRING_OUTPUT", 7);
-  const started = createDeferredCore();
-  await runWithInFlightExecWork(new AsyncWorkScope(), async () => {
-    const accepted = trackInFlightExecWork(() => started.promise);
-    const delivery = deliver();
-    await vi.advanceTimersByTimeAsync(61_000);
-    started.resolve();
-    await accepted;
-    vi.useRealTimers();
-    const { delivered, sent } = await delivery;
-    expect(delivered).toBe(true);
-    expect(sent[0]).toContain(
-      "[expiring] evicted from process history before collection. Process exited with code 7.",
-    );
-  });
+it("delivers oversized batches across continuations, acknowledging only what each delivery included", async () => {
+  for (let index = 0; index < 25; index++) {
+    finishedJob(`slow-${index}`, `OUT_${index}`, 0, "overall-timeout");
+  }
+  const contextWindowTokens = 4_096;
+  const maxChars = resolveLiveToolResultMaxChars({ contextWindowTokens });
+  const contents: string[] = [];
+  for (let round = 0; round < 25; round++) {
+    const { delivered, sent } = await deliver(contextWindowTokens);
+    if (!delivered) {
+      break;
+    }
+    expect(sent).toHaveLength(1);
+    expect(estimateToolResultTextChars(sent[0]!)).toBeLessThanOrEqual(maxChars);
+    contents.push(sent[0]!);
+  }
+  expect(contents.length).toBeGreaterThan(1);
+  const all = contents.join("\n");
+  for (let index = 0; index < 25; index++) {
+    expect(all).toContain(`[slow-${index}]`);
+  }
+  expect(all.match(/The command was terminated/g)).toHaveLength(25);
+});
+
+it("keeps jobs pending when a write hook pushes a batch past the budget", async () => {
+  const contextWindowTokens = 4_096;
+  const maxChars = resolveLiveToolResultMaxChars({ contextWindowTokens });
+  installHook("before_message_write", ({ message }) =>
+    message.role === "toolResult" && Array.isArray(message.content)
+      ? {
+          message: {
+            ...message,
+            content: [
+              ...message.content,
+              { type: "text", text: "F".repeat(Math.floor(maxChars / 2)) },
+            ],
+          },
+        }
+      : undefined,
+  );
+  finishedJob("first", "SHORT", 7);
+  finishedJob("second", "X".repeat(maxChars), 0);
+  const all: string[] = [];
+  for (let round = 0; round < 4; round++) {
+    const { delivered, sent } = await deliver(contextWindowTokens);
+    if (!delivered) {
+      break;
+    }
+    all.push(...sent);
+  }
+  expect(all.join("\n")).toContain("Process exited with code 7.");
+  expect(all.join("\n")).toContain("Process exited with code 0.");
 });

@@ -194,12 +194,7 @@ function finishedSessionDetails(sessionId: string, finished: ProcessSession) {
   };
 }
 
-type FinishedStatusFacts = Pick<
-  ProcessSession,
-  "exitCode" | "exitSignal" | "exitReason" | "cancellationRequested" | "finalizationFailed"
->;
-
-function finishedSessionText(finished: FinishedStatusFacts): string {
+function finishedSessionText(finished: ProcessSession): string {
   if (finished.exitReason === "memory-limit") {
     return "Process killed for exceeding its host memory bound. Reduce concurrency or input size, or split the work.";
   }
@@ -210,10 +205,6 @@ function finishedSessionText(finished: FinishedStatusFacts): string {
     `Process exited with ${renderExecExitLabel(finished)}.` +
     (finished.finalizationFailed ? " Cleanup failed; use process log for details." : "")
   );
-}
-
-export function renderFinishedProcessStatus(finished: FinishedStatusFacts): string {
-  return appendExecTimeoutRetryGuidance(finishedSessionText(finished), finished.exitReason);
 }
 
 export function collectFinishedProcess(
@@ -232,7 +223,7 @@ export function collectFinishedProcess(
     : "";
   const body =
     renderExecDroppedOutputNote(finished) + retainedOutputNote + (output || "(no new output)");
-  const status = renderFinishedProcessStatus(finished);
+  const status = appendExecTimeoutRetryGuidance(finishedSessionText(finished), finished.exitReason);
   return {
     text: `${body}\n\n${status}`,
     output: body,
@@ -245,19 +236,18 @@ export function collectFinishedProcess(
   };
 }
 
-/** Unless told not to wait, waits for accepted exec work to settle or a run job to exit; then collects every exited one. */
+/** Waits for accepted exec work to settle, then (if nothing has exited yet) for a run job to exit; collects every exited one. */
 export async function awaitRunJobs(
   scopeKey: string,
   params: {
     signal?: AbortSignal;
     watchdogAttempt?: SessionControllerWatchdogAttempt;
-    wait?: boolean;
   } = {},
 ): Promise<ReturnType<typeof collectFinishedProcess>[]> {
   const { signal } = params;
   const exited = () =>
     listRunJobs(scopeKey).filter((session) => session.exited && !session.finalizing);
-  if (params.wait !== false && !signal?.aborted) {
+  if (!signal?.aborted) {
     const wait = params.watchdogAttempt?.beginWait({
       kind: "runtime_owned",
       isCurrent: () => signal?.aborted !== true,
