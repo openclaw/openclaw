@@ -473,6 +473,7 @@ export const gatewayDatabaseWorkerTestFiles = [
   "src/gateway/worker-environments/placement-gateway-recovery.test.ts",
   "src/gateway/worker-environments/placement-idle-sweep.test.ts",
   "src/gateway/worker-environments/placement-image-reserve.test.ts",
+  "src/gateway/worker-environments/placement-local-turn-claim-release.test.ts",
   "src/gateway/worker-environments/placement-move-abandon.test.ts",
   "src/gateway/worker-environments/placement-move-schema.test.ts",
   "src/gateway/worker-environments/placement-read-cache.worker.test.ts",
