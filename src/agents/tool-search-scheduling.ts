@@ -32,6 +32,10 @@ export function runWithInFlightExecWork<T>(work: AsyncWorkScope, run: () => T): 
   return inFlightExec.run({ work }, run);
 }
 
+export function runOutsideInFlightExecWork<T>(run: () => T): T {
+  return inFlightExec.exit(run);
+}
+
 export async function trackInFlightExecWork<T>(run: () => Promise<T>): Promise<T> {
   const work = inFlightExec.getStore()?.work;
   if (!work) {
