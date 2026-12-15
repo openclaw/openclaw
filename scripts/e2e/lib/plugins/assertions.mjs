@@ -623,7 +623,7 @@ function assertNpmPluginUninstalled(keepFiles) {
 }
 
 function assertNpmPluginReinstalled() {
-  if (pluginUninstallMode === "legacy") {
+  if (process.env.OPENCLAW_FROZEN_TARGET_PLUGIN_REINSTALL_MODE === "explicit") {
     return;
   }
   const pluginId = "demo-plugin-npm";
