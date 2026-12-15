@@ -13,6 +13,17 @@ import { readUsageOverviewSqlInWorker } from "./session-cost-usage-overview-sql.
 import { QUARTER_MS } from "./session-cost-usage-quarters.js";
 import { discoverAllSessions, loadSessionCostSummary } from "./session-cost-usage.js";
 
+async function cacheMainSessionUsage() {
+  for (const { sessionId, sessionFile } of await discoverAllSessions({ agentId: "main" })) {
+    await loadSessionCostSummary({
+      agentId: "main",
+      sessionId,
+      sessionFile,
+      config: getRuntimeConfig(),
+    });
+  }
+}
+
 it("decodes only the window's sessions, and only the fields the overview reads", async () => {
   await withOpenClawTestState({ label: "usage-overview-scope" }, async (state) => {
     const storePath = path.join(state.sessionsDir("main"), "sessions.json");
@@ -48,14 +59,7 @@ it("decodes only the window's sessions, and only the fields the overview reads",
         label: `${unread}${sessionId}`,
       });
     }
-    for (const { sessionId, sessionFile } of await discoverAllSessions({ agentId: "main" })) {
-      await loadSessionCostSummary({
-        agentId: "main",
-        sessionId,
-        sessionFile,
-        config: getRuntimeConfig(),
-      });
-    }
+    await cacheMainSessionUsage();
 
     const endMs = Math.ceil(now / QUARTER_MS) * QUARTER_MS - 1;
     const parse = vi.spyOn(sessionEntryJson, "admitCanonicalSessionEntry");
@@ -121,14 +125,7 @@ it("sums a store whose cron job and run keys share a session id in SQL", async (
       await upsertSessionEntryCore(scope, { sessionId: "run-1", updatedAt: now - 60_000 });
     }
     await writeUsage(run, state.workspaceDir, 100, now - 60_000);
-    for (const { sessionId, sessionFile } of await discoverAllSessions({ agentId: "main" })) {
-      await loadSessionCostSummary({
-        agentId: "main",
-        sessionId,
-        sessionFile,
-        config: getRuntimeConfig(),
-      });
-    }
+    await cacheMainSessionUsage();
 
     const endMs = Math.ceil(now / QUARTER_MS) * QUARTER_MS - 1;
     const result = await readUsageOverviewSqlInWorker({
@@ -161,14 +158,7 @@ it("keeps the date-selection statement under SQLite's CTE expansion cursor limit
     const scope = { agentId: "main", sessionKey: "agent:main:main", sessionId: "s-1", storePath };
     await upsertSessionEntryCore(scope, { sessionId: "s-1", updatedAt: now - 60_000 });
     await writeUsage(scope, state.workspaceDir, 100, now - 60_000);
-    for (const { sessionId, sessionFile } of await discoverAllSessions({ agentId: "main" })) {
-      await loadSessionCostSummary({
-        agentId: "main",
-        sessionId,
-        sessionFile,
-        config: getRuntimeConfig(),
-      });
-    }
+    await cacheMainSessionUsage();
     const { db } = openOpenClawAgentDatabase({ agentId: "main" });
     const prepared: string[] = [];
     const original = db.prepare.bind(db);
@@ -229,14 +219,7 @@ it("pages exactly the page size of sessions tied in table order, in session key 
     openOpenClawAgentDatabase({ agentId: "main" }).db.exec(
       `UPDATE session_nodes SET updated_at = ${now}, entry_json = json_set(entry_json, '$.updatedAt', ${now})`,
     );
-    for (const { sessionId, sessionFile } of await discoverAllSessions({ agentId: "main" })) {
-      await loadSessionCostSummary({
-        agentId: "main",
-        sessionId,
-        sessionFile,
-        config: getRuntimeConfig(),
-      });
-    }
+    await cacheMainSessionUsage();
 
     const endMs = Math.ceil(now / QUARTER_MS) * QUARTER_MS - 1;
     const page = async (size: number, sort: "recent" | "tokens", ascending: boolean) => {
@@ -274,14 +257,7 @@ it("keeps the SQLite transcript for a page row whose session also has an archive
     };
     await upsertSessionEntryCore(scope, { sessionId: scope.sessionId, updatedAt: now - 60_000 });
     await writeUsage(scope, state.workspaceDir, 100, now - 60_000);
-    for (const { sessionId, sessionFile } of await discoverAllSessions({ agentId: "main" })) {
-      await loadSessionCostSummary({
-        agentId: "main",
-        sessionId,
-        sessionFile,
-        config: getRuntimeConfig(),
-      });
-    }
+    await cacheMainSessionUsage();
     const endMs = Math.ceil(now / QUARTER_MS) * QUARTER_MS - 1;
     const { db } = openOpenClawAgentDatabase({ agentId: "main" });
     const result = await readUsageOverviewSqlInWorker({
@@ -336,14 +312,7 @@ it("reports every key competing for a range session id, not only the winner", as
       visibility: "draft",
       createdActor: { type: "agent", id: "main" },
     });
-    for (const { sessionId, sessionFile } of await discoverAllSessions({ agentId: "main" })) {
-      await loadSessionCostSummary({
-        agentId: "main",
-        sessionId,
-        sessionFile,
-        config: getRuntimeConfig(),
-      });
-    }
+    await cacheMainSessionUsage();
     const endMs = Math.ceil(now / QUARTER_MS) * QUARTER_MS - 1;
     const { db } = openOpenClawAgentDatabase({ agentId: "main" });
     const result = await readUsageOverviewSqlInWorker({
@@ -385,14 +354,7 @@ it("parses entries only for the requested page of a deep single-agent read", asy
       });
       await writeUsage(scope, state.workspaceDir, 100, now - 60_000 - index * 1_000);
     }
-    for (const { sessionId, sessionFile } of await discoverAllSessions({ agentId: "main" })) {
-      await loadSessionCostSummary({
-        agentId: "main",
-        sessionId,
-        sessionFile,
-        config: getRuntimeConfig(),
-      });
-    }
+    await cacheMainSessionUsage();
     const endMs = Math.ceil(now / QUARTER_MS) * QUARTER_MS - 1;
     const { db } = openOpenClawAgentDatabase({ agentId: "main" });
     const parse = vi.spyOn(sessionAccessorStatus, "parseSessionEntryJson");

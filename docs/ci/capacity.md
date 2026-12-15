@@ -1032,7 +1032,15 @@ The collector reads the first page of job metadata for up to four runs at a time
 bounded by the number of contributing samples still needed. Run selection,
 validation, and reporting remain in source order. A ready run can fetch its logs
 while later metadata requests are pending; later failures wait for their position
-in that order. All started reads finish before collection returns.
+in that order. Within each run it overlaps up to three required subsequent pages,
+validating them in page order. All attempts share the 25-page request budget,
+including pending reads. All started reads finish before collection returns.
+
+When a sampled job's log returns HTTP 404, the collector waits for sibling log
+reads, discards every attempt from that run, and samples an older run. The omitted
+run supplies neither measurements nor pruning evidence. Other log-read failures
+remain fatal, including a sibling failure alongside the 404. Explicit
+`--tooling-run` requests also fail when a requested log is missing.
 
 Fewer than two independent main compact contributors fails the invocation.
 It also fails if neither a compact key nor a runtime-placement observation meets the existing independent-run sampling rules.
