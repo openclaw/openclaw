@@ -27,19 +27,16 @@ const RUNTIME_MODULE_OPTIONS = new Set([
   "--test-reporter",
   "--test-global-setup",
 ]);
-const RUNTIME_INPUT_OPTIONS = new Set([
+const RUNTIME_VALUE_OPTIONS = new Set([
+  ...RUNTIME_MODULE_OPTIONS,
+  "-C",
   "--env-file",
   "--env-file-if-exists",
   "--tsconfig",
-  "--icu-data-dir",
-  "--openssl-config",
-]);
-const RUNTIME_VALUE_OPTIONS = new Set([
-  ...RUNTIME_MODULE_OPTIONS,
-  ...RUNTIME_INPUT_OPTIONS,
-  "-C",
   "--cwd",
   "--conditions",
+  "--icu-data-dir",
+  "--openssl-config",
   "--title",
   "--disable-warning",
   "--disable-proto",
@@ -110,7 +107,15 @@ export function resolveRuntimeScriptPosition(args: readonly string[]): {
       operands.push({ value: arg.slice(2), module: true });
     } else if (RUNTIME_VALUE_OPTIONS.has(option)) {
       const value = equals < 0 ? (args[++index] ?? "") : arg.slice(equals + 1);
-      if (RUNTIME_INPUT_OPTIONS.has(option)) {
+      if (
+        [
+          "--env-file",
+          "--env-file-if-exists",
+          "--tsconfig",
+          "--icu-data-dir",
+          "--openssl-config",
+        ].includes(option)
+      ) {
         inputFiles.push(value);
       } else if (option === "--cwd") {
         runtimeCwd = bun && runtimeCwd === undefined ? value : null;
