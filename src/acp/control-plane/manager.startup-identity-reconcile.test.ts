@@ -19,6 +19,7 @@ describe("AcpSessionManager startup identity reconcile", () => {
       acpxRecordId: "record-fresh",
       backendSessionId: "backend-fresh",
       agentSessionId: "agent-fresh",
+      details: { status: "alive" },
     });
     hoisted.requireAcpRuntimeBackendMock.mockReturnValue({
       id: "acpx",
