@@ -3,6 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { setImmediate } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
+import { expectDefined } from "@openclaw/normalization-core/expect";
 import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import { createNoisyPngBuffer } from "../../../test/helpers/image-fixtures.js";
 import { resolveLocalPathToCwd, selectReadPath } from "../../agents/sessions/tools/path-utils.js";
@@ -284,6 +285,13 @@ afterEach(async () => {
   removeWorkspaceFixture(nodeRoot);
   removeWorkspaceFixture(gatewayRoot);
 });
+
+function requireReadRow(rows: readonly { kind: string; path: string; workspacePath?: string }[]) {
+  return expectDefined(
+    rows.find((row) => row.kind === "read"),
+    "session file Read row",
+  );
+}
 
 function persistDeviceFolder(folderPath: string, options: { spawnedCwd?: string } = {}) {
   return upsertSessionEntryCore(
@@ -1022,12 +1030,7 @@ it.each([
     };
     try {
       const listed = await files.ok("list");
-      const read = listed.files.find((file: { kind: string }) => file.kind === "read") as {
-        path: string;
-        missing?: boolean;
-        workspacePath?: string;
-      };
-      expect(read).toBeDefined();
+      const read = requireReadRow(listed.files);
       if (reader === "older" && variant === "both siblings") {
         expect(read).toMatchObject({ path: "@report.txt", missing: true });
         expect(read.workspacePath).toBeUndefined();
@@ -1065,11 +1068,7 @@ it("opens the file a live repository Read row lists when @ and plain siblings ex
   mocks.visibleMessages = [assistantToolCall("read", { path: "@report.txt" })];
   try {
     const listed = await files.ok("list");
-    const read = listed.files.find((file: { kind: string }) => file.kind === "read") as {
-      path: string;
-      workspacePath?: string;
-      missing?: boolean;
-    };
+    const read = requireReadRow(listed.files);
     expect(read).toMatchObject({ missing: false });
     const listedTarget = fs.readFileSync(
       path.join(workspace, read.workspacePath ?? read.path),
@@ -1093,10 +1092,7 @@ it("keeps a valid @ fallback Read row in a device folder larger than one page", 
   try {
     const listed = await files.ok("list");
     expect(listed.browser.truncated).toBe(true);
-    const read = listed.files.find((file: { kind: string }) => file.kind === "read") as {
-      path: string;
-      missing?: boolean;
-    };
+    const read = requireReadRow(listed.files);
     expect(read).toMatchObject({ path: "report.txt", missing: false });
     expect((await files.ok("get", read.path)).file.content).toBe("plain report\n");
   } finally {
