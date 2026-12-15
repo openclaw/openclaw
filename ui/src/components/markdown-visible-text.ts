@@ -213,9 +213,14 @@ export function markdownVisibleTexts(
             }
             return undefined;
           }
-          for (const [index, token] of math) {
+          for (let i = math.length - 1; i >= 0; i--) {
+            const [index, token] = math[i]!;
+            let next = index + 1;
+            while (parts[next] === "") {
+              next++;
+            }
             parts[index] =
-              runtime.getMarkdownMathText(token.content, token.markup !== "\\)", parts[index + 1]) +
+              runtime.getMarkdownMathText(token.content, token.markup !== "\\)", parts[next]) +
               (token.block ? "\n" : "");
           }
           rendered = projectParts(parts, trees, sessionLinks);

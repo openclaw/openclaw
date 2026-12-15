@@ -70,15 +70,16 @@ describe("Control UI lazy LaTeX rendering", () => {
     title = "Updated notes";
     expect(compileTranscriptSearch("Updated notes took", () => title).matches!(linked)).toBe(true);
     expect(combined.matches!(linked)).toBe(false);
+    const fraction = { role: "assistant", content: String.raw`\(\frac{1}{2}\)` };
     for (const [query, content] of [
-      ["12", String.raw`\(\frac{1}{2}\)`],
+      ["12", fraction.content],
       ["31", String.raw`\(3\frac{1}{2}\)`],
       ["23", String.raw`\(\frac{1}{2}3\)`],
     ] as const) {
       expect(compileTranscriptSearch(query).matches!({ role: "assistant", content })).toBe(false);
-      expect(compileTranscriptSearch("1 2").matches!({ role: "assistant", content })).toBe(false);
-      expect(compileTranscriptSearch("2").matches!({ role: "assistant", content })).toBe(true);
     }
+    expect(compileTranscriptSearch("1 2").matches!(fraction)).toBe(false);
+    expect(compileTranscriptSearch("2").matches!(fraction)).toBe(true);
   });
 
   it("automatically typesets completed cached snapshots on every Markdown surface", async () => {
@@ -365,9 +366,14 @@ describe("Control UI lazy LaTeX rendering", () => {
     const punctuated = compileTranscriptSearch("√8, then");
     expect(punctuated.matches!({ role: "assistant", content: `${equation}, then` })).toBe(true);
     const adjacent = compileTranscriptSearch("83");
-    expect(adjacent.matches!({ role: "assistant", content: `${equation}3` })).toBe(false);
+    const wrapped = String.raw`\(\sqrt[3]{8}\)\(\text{3}\)`;
     const hidden = String.raw`\(\sqrt[3]{8}\phantom{x}3\)`;
-    expect(adjacent.matches!({ role: "assistant", content: hidden })).toBe(false);
+    for (const content of [`${equation}3`, wrapped, hidden]) {
+      expect(adjacent.matches!({ role: "assistant", content })).toBe(false);
+    }
+    const pair = mount(wrapped);
+    await typeset(pair);
+    expect(adjacent.highlightMatcher!.firstMatch(pair)).toBeNull();
     const radical = compileTranscriptSearch("√8 elapsed");
     expect(radical.matches!({ role: "assistant", content: `${equation} elapsed` })).toBe(true);
     const { range, clip } = radical.highlightMatcher!.firstMatch(host)!;

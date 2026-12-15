@@ -183,12 +183,22 @@ function readBlock(container: HTMLElement, acceptGlyph?: (node: Node) => number)
   }
   if (hasMath) {
     const rendered: BlockText = { text: "", nodes, starts: [], ends: [] };
-    for (const [index, node] of nodes.entries()) {
+    let following = "";
+    for (let index = nodes.length - 1; index >= 0; index--) {
+      const end = ends[index]!;
+      if (end !== starts[index + 1]) {
+        following = content.text.slice(end, starts[index + 1]);
+      }
+      const text =
+        getRenderedMarkdownMathSource(nodes[index]!)?.text(following) ??
+        content.text.slice(starts[index], end);
+      parts[index] = text;
+      following = text || following;
+    }
+    for (let index = 0; index < nodes.length; index++) {
       rendered.text += content.text.slice(ends[index - 1] ?? 0, starts[index]);
       rendered.starts.push(rendered.text.length);
-      rendered.text +=
-        getRenderedMarkdownMathSource(node)?.text(content.text[ends[index]!]) ??
-        content.text.slice(starts[index], ends[index]);
+      rendered.text += parts[index]!;
       rendered.ends.push(rendered.text.length);
     }
     content.rendered = rendered;
