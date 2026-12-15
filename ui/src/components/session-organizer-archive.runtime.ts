@@ -11,7 +11,7 @@ import { customSnoozeStorageKey, rememberCustomSnooze } from "../lib/sessions/cu
 import { fetchPagedSessionRows } from "../lib/sessions/paged-session-rows.ts";
 import {
   areUiSessionKeysEquivalent,
-  resolveUiSessionNavigationParentKey,
+  resolveUiSessionPlacementParentKey,
   resolveUiSessionRowAgentId,
   isSubagentSessionKey,
 } from "../lib/sessions/session-key.ts";
@@ -27,6 +27,7 @@ import {
   confirmWithBoundAutomations,
   withBoundAutomationNotice,
 } from "./session-automation-confirm.tsx";
+import { showSessionMoveUndo } from "./session-move.runtime.ts";
 import { isSessionMutationScopeCurrent } from "./session-mutation-scope.ts";
 import {
   patchSessionRows,
@@ -84,7 +85,13 @@ export async function promoteSession(
     },
   });
   if (result === "completed" && host.sessionData.isSessionMutationScopeCurrent(scope)) {
-    showToast({ severity: "success", message: t("sessionsView.sessionMovedToTopLevel") });
+    showSessionMoveUndo(
+      host,
+      session,
+      scope,
+      { sidebarRoot: true },
+      t("sessionsView.sessionMovedToTopLevel"),
+    );
   }
 }
 
@@ -117,12 +124,13 @@ async function collectArchiveTree(
     if (persistent) {
       rows.push(entry);
     }
-    if (!row.childSessions?.length) {
+    if (!(row.sidebarChildSessions ?? row.childSessions)?.length) {
       continue;
     }
     const children = await fetchChildSessionRows({
       sessions: scope.sessions,
       parentKey: row.key,
+      sidebarChildren: row.sidebarChildSessions ? true : undefined,
       isCurrent,
     });
     if (!children || !isCurrent()) {
@@ -130,9 +138,7 @@ async function collectArchiveTree(
     }
     const nextAncestors = persistent ? [row, ...ancestors] : ancestors;
     for (const child of children) {
-      if (
-        areUiSessionKeysEquivalent(resolveUiSessionNavigationParentKey(child) ?? row.key, row.key)
-      ) {
+      if (areUiSessionKeysEquivalent(resolveUiSessionPlacementParentKey(child, row.key), row.key)) {
         pending.push({ row: child, ancestors: nextAncestors });
       }
     }
@@ -163,6 +169,7 @@ function archiveTreeTargets(
     hasAutomation: row.hasAutomation,
     archiveGuard: {
       expectedSidebarRoot: row.sidebarRoot === true,
+      ...(row.sidebarParentKey ? { expectedSidebarParentKey: row.sidebarParentKey } : {}),
       expectedCategory: row.category ?? null,
       expectedArchived: false,
       ...(ancestors.length > 0
@@ -172,6 +179,9 @@ function archiveTreeTargets(
               agentId: resolveUiSessionRowAgentId(ancestor, scope.selectedAgentId),
               expectedSessionId: ancestor.sessionId!,
               expectedSidebarRoot: ancestor.sidebarRoot === true,
+              ...(ancestor.sidebarParentKey
+                ? { expectedSidebarParentKey: ancestor.sidebarParentKey }
+                : {}),
               expectedCategory: ancestor.category ?? null,
             })),
           }

@@ -44,6 +44,7 @@ const SessionsPatchMutationProperties = {
   requestArchiveUndo: Type.Optional(Type.Literal(true)),
   pinned: Type.Optional(Type.Boolean()),
   sidebarRoot: Type.Optional(Type.Boolean()),
+  sidebarParentKey: Type.Optional(Type.Union([NonEmptyString, Type.Null()])),
   snoozedUntil: Type.Optional(
     Type.Union([Type.Integer({ minimum: 1 }), Type.Null()], {
       description:
@@ -98,11 +99,13 @@ const SessionSidebarAncestorExpectationSchema = closedObject({
   agentId: Type.Optional(NonEmptyString),
   expectedSessionId: NonEmptyString,
   expectedSidebarRoot: Type.Boolean(),
+  expectedSidebarParentKey: Type.Optional(Type.Union([NonEmptyString, Type.Null()])),
   expectedCategory: Type.Union([SessionLabelString, Type.Null()]),
 });
 
 const SessionOrganizationExpectations = {
   expectedSidebarRoot: Type.Optional(Type.Boolean()),
+  expectedSidebarParentKey: Type.Optional(Type.Union([NonEmptyString, Type.Null()])),
   expectedCategory: Type.Optional(Type.Union([SessionLabelString, Type.Null()])),
   expectedArchived: Type.Optional(Type.Boolean()),
   expectedSidebarAncestors: Type.Optional(

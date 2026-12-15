@@ -3,7 +3,7 @@ import { isCloudWorkerPlacementState } from "../../components/session-row-badge-
 import { resolveSessionDisplayName } from "../../lib/session-display.ts";
 import {
   areUiSessionKeysEquivalent,
-  resolveUiSessionNavigationParentKey,
+  resolveUiSessionPlacementParentKey,
 } from "../../lib/sessions/session-key.ts";
 import { resolveSessionWorkspace } from "../../lib/sessions/workspace.ts";
 
@@ -49,8 +49,8 @@ export function resolveChatPaneWorkspace(params: {
 export function resolveChatPaneParentSession(
   session: GatewaySessionRow | undefined,
   sessions: readonly GatewaySessionRow[],
+  parentKey = resolveUiSessionPlacementParentKey(session),
 ) {
-  const parentKey = resolveUiSessionNavigationParentKey(session);
   if (!parentKey || (session && areUiSessionKeysEquivalent(parentKey, session.key))) {
     return null;
   }

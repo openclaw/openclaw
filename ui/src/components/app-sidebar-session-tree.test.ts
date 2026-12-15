@@ -243,3 +243,30 @@ it("does not let failed hidden runs hold their parent's unread count", () => {
   expect(unreadChildren("failed")).toBe(0);
   expect(unreadChildren("timeout")).toBe(0);
 });
+
+it("moves the existing branch independently of its origin and restores its original placement", () => {
+  const origin = makeRow("agent:main:origin", { childSessions: [conversationKey] });
+  const destination = makeRow("agent:main:destination");
+  const child = makeRow(conversationKey, { parentSessionKey: origin.key });
+  const leaf = makeRow("agent:main:leaf", { parentSessionKey: child.key });
+  const placement = (fields: Partial<GatewaySessionRow>) => {
+    const tree = project([origin, destination, { ...child, ...fields }, leaf]);
+    return tree.map((row) => [
+      row.key,
+      row.children.map((nested) => [nested.key, nested.childSessionKeys]),
+    ]);
+  };
+  expect(placement({ sidebarParentKey: destination.key })).toEqual([
+    [origin.key, []],
+    [destination.key, [[child.key, [leaf.key]]]],
+  ]);
+  expect(placement({ sidebarRoot: true })).toEqual([
+    [origin.key, []],
+    [destination.key, []],
+    [child.key, [[leaf.key, []]]],
+  ]);
+  expect(placement({})).toEqual([
+    [origin.key, [[child.key, [leaf.key]]]],
+    [destination.key, []],
+  ]);
+});

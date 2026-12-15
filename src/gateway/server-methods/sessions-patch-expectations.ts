@@ -72,6 +72,8 @@ export function resolveSessionPatchTargetError(
     (patch.expectedSessionId !== undefined && entry?.sessionId !== patch.expectedSessionId) ||
     (patch.expectedSidebarRoot !== undefined &&
       (entry?.sidebarRoot === true) !== patch.expectedSidebarRoot) ||
+    (patch.expectedSidebarParentKey !== undefined &&
+      (entry?.sidebarParentKey ?? null) !== patch.expectedSidebarParentKey) ||
     (patch.expectedCategory !== undefined &&
       (entry?.category ?? null) !== patch.expectedCategory) ||
     (patch.expectedArchivedAt !== undefined && entry?.archivedAt !== patch.expectedArchivedAt) ||
@@ -240,8 +242,21 @@ export async function prepareSessionPatchTargets(params: {
       }
     }
     for (const target of params.prepared) {
-      const ancestors = target.fullPatch.expectedSidebarAncestors;
-      if (!ancestors?.length || params.outcomes[target.index] !== undefined) {
+      const {
+        expectedSidebarAncestors: ancestors,
+        sidebarParentKey,
+        sidebarRoot,
+      } = target.fullPatch;
+      const restoring =
+        sidebarRoot !== true &&
+        (sidebarParentKey === null || (sidebarRoot === false && target.initialEntry?.sidebarRoot));
+      const move =
+        typeof sidebarParentKey === "string"
+          ? { parentKey: sidebarParentKey.trim() }
+          : restoring
+            ? { parentKey: null }
+            : undefined;
+      if ((!ancestors?.length && !move) || params.outcomes[target.index] !== undefined) {
         continue;
       }
       const originalGuard = mutationTargets[target.index]!.commitGuard;
@@ -251,7 +266,8 @@ export async function prepareSessionPatchTargets(params: {
           getCurrentConfig: params.getCurrentConfig,
           key: target.canonicalKey,
           agentId: target.targetAgentId,
-          ancestors,
+          ancestors: ancestors ?? [],
+          move,
           assertCallerCurrent: () =>
             assertSessionPatchCommitAllowed({ guards: [originalGuard], archiveTransitions: [] }),
         });

@@ -16,6 +16,7 @@ import {
 import { sidebarReturnSection } from "../lib/sessions/grouping.ts";
 import { isSessionDeferredPatch } from "../lib/sessions/patch.ts";
 import { canToggleSessionPin } from "../lib/sessions/session-key.ts";
+import { findSidebarSessionInTree } from "./app-sidebar-session-navigation-logic.ts";
 import {
   loadStoredCollapsedSessionSections,
   storeCollapsedSessionSections,
@@ -26,6 +27,7 @@ import {
   type SidebarSessionPatch,
 } from "./app-sidebar-session-types.ts";
 import { sidebarSessionHasArchiveDescendants } from "./session-menu-descendants.ts";
+import { possibleSessionParent } from "./session-move-target.ts";
 import type { SessionOrganizerDependencies } from "./session-organizer-types.ts";
 
 export type { SessionOrganizerDependencies } from "./session-organizer-types.ts";
@@ -60,6 +62,8 @@ export class SessionOrganizer {
   }
   draggingSidebarSection: string | null = null;
   sessionDropTarget: string | null = null;
+  sessionParentDropTarget: string | null = null;
+  private sessionDragActions?: { nest: boolean; promote: boolean };
   sidebarSectionDropTarget: SidebarSectionDropTarget | null = null;
   draggingSidebarEntry: string | null = null;
   sidebarZoneDragActive = false;
@@ -171,6 +175,8 @@ export class SessionOrganizer {
   finishSidebarEntryDrag() {
     this.draggingSidebarEntry = null;
     this.draggingSession = null;
+    this.sessionDragActions = undefined;
+    this.sessionParentDropTarget = null;
     this.sidebarZoneDropTarget = null;
     this.sidebarZoneDragActive = false;
     this.sessionListRemovalDrop = false;
@@ -178,7 +184,7 @@ export class SessionOrganizer {
   }
 
   get isDraggingChildSession(): boolean {
-    return this.draggingSession?.isChild === true;
+    return this.sessionDragActions?.promote === true;
   }
 
   get draggingPinToOther(): boolean {
@@ -191,7 +197,12 @@ export class SessionOrganizer {
     );
   }
 
-  startSessionDrag(session: SidebarRecentSession, fromPinned = false): void {
+  startSessionDrag(
+    session: SidebarRecentSession,
+    fromPinned = false,
+    actions?: { nest: boolean; promote: boolean },
+  ): void {
+    this.sessionDragActions = actions;
     this.draggingSession = session;
     const shortcut = serializeSidebarEntry({
       type: "session",
@@ -201,6 +212,54 @@ export class SessionOrganizer {
     this.draggingSidebarEntry = this.deps.sidebarEntries.includes(shortcut) ? shortcut : null;
     this.sidebarZoneDragActive = session.pinnable;
     this.notify();
+  }
+
+  sessionRowDrag(event: DragEvent, target: SidebarRecentSession, eligible: boolean) {
+    const source = this.draggingSession;
+    const data = event.dataTransfer;
+    if (!source || !sessionDragActive(data) || !data) {
+      return;
+    }
+    event.stopPropagation();
+    const drop = event.type === "drop";
+    if (
+      !this.sessionDragActions?.nest ||
+      !eligible ||
+      !possibleSessionParent(source, target) ||
+      source.sidebarParentKey === target.key ||
+      findSidebarSessionInTree(source.children, (row) => row.key === target.key)
+    ) {
+      data.dropEffect = "none";
+      if (drop) {
+        this.finishSessionDrag();
+      }
+      return;
+    }
+    event.preventDefault();
+    if (!drop) {
+      data.dropEffect = "move";
+      if (this.sessionParentDropTarget !== target.key) {
+        this.sessionListRemovalDrop = false;
+        this.sessionDropTarget = null;
+        this.sidebarZoneDropTarget = null;
+        this.sessionParentDropTarget = target.key;
+        this.notify();
+      }
+      return;
+    }
+    if (readSessionDragData(data) === source.key) {
+      void this.runOperation((operations, scope) =>
+        operations.moveUnderSession(this.deps, source, scope, target),
+      );
+    }
+    this.finishSessionDrag();
+  }
+
+  sessionRowDragLeave(event: DragEvent, key: string) {
+    if (this.sessionParentDropTarget === key && !staysInDropTarget(event)) {
+      this.sessionParentDropTarget = null;
+      this.notify();
+    }
   }
 
   finishSessionDrag(): void {
@@ -307,17 +366,19 @@ export class SessionOrganizer {
 
   handleSessionListDragOver(event: DragEvent) {
     const routeDrag = sidebarRouteDragActive(event.dataTransfer);
-    const sessionKey = this.draggingSessionKey ?? readSessionDragData(event.dataTransfer);
-    const session = sessionKey ? this.deps.findSidebarMenuSessionByKey(sessionKey) : undefined;
-    if (!routeDrag && !session?.isChild) {
+    if (!routeDrag && !this.isDraggingChildSession) {
       return;
     }
     event.preventDefault();
     if (event.dataTransfer) {
       event.dataTransfer.dropEffect = "move";
     }
-    this.sessionListRemovalDrop = true;
-    this.notify();
+    if (!this.sessionListRemovalDrop) {
+      this.sessionParentDropTarget = null;
+      this.sessionDropTarget = null;
+      this.sessionListRemovalDrop = true;
+      this.notify();
+    }
   }
 
   handleSessionListDragLeave(event: DragEvent) {
@@ -337,8 +398,8 @@ export class SessionOrganizer {
       return;
     }
     const sessionKey = readSessionDragData(event.dataTransfer);
-    const session = sessionKey ? this.deps.findSidebarMenuSessionByKey(sessionKey) : undefined;
-    if (session?.isChild) {
+    const session = this.draggingSession;
+    if (session && this.isDraggingChildSession && sessionKey === session.key) {
       event.preventDefault();
       event.stopPropagation();
       void this.promoteSession(session);
@@ -467,6 +528,8 @@ export class SessionOrganizer {
     if (!drop) {
       data.dropEffect = "move";
       this.sidebarSectionDropTarget = null;
+      this.sessionParentDropTarget = null;
+      this.sessionListRemovalDrop = false;
       if (pinned && targetEntry) {
         this.sessionDropTarget = null;
         this.handleSidebarZoneDragOver(event, targetEntry);

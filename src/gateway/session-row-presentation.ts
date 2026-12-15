@@ -680,7 +680,56 @@ export function prepareProjectedSessionPresentation(
     recipientFacts[9] = recipientView?.invitedPermission;
     recipientFacts[10] = personalPin;
     recipientFacts[11] = childActivity.hasActiveSubagentRun;
-    recipientFacts.length = 12;
+    const sidebarParent = record.entry.sidebarParentKey;
+    const hideSidebarParent = Boolean(
+      sidebarParent &&
+      entryFilter &&
+      !projection
+        .selectEntries({ key: sidebarParent })
+        .some((parent) =>
+          canReadLinkedEntry(
+            parent.key,
+            parent.entry,
+            parent.agentId,
+            parent.storeTarget.storePath,
+          ),
+        ),
+    );
+    recipientFacts[12] = hideSidebarParent;
+    const chosenChildren = projection
+      .readSidebarChildren?.(record.key)
+      ?.filter(
+        (child) =>
+          child.agentId === record.agentId &&
+          !child.entry.sidebarRoot &&
+          child.entry.archivedAt === undefined &&
+          (!entryFilter ||
+            canReadLinkedEntry(child.key, child.entry, child.agentId, child.storeTarget.storePath)),
+      )
+      .map((child) => child.key);
+    const movedAway = record.materialized.source.childLinks
+      ?.filter(({ entry }) => entry.sidebarParentKey && entry.sidebarParentKey !== record.key)
+      .map((child) => child.key);
+    recipientFacts[13] = chosenChildren?.length ? JSON.stringify(chosenChildren) : undefined;
+    recipientFacts[14] = movedAway?.length ? JSON.stringify(movedAway) : undefined;
+    const visibleParent = projection.visibleSidebarParent?.(record);
+    const visibleKey =
+      visibleParent &&
+      entryFilter &&
+      !projection
+        .selectEntries({ key: visibleParent })
+        .some((parent) =>
+          canReadLinkedEntry(
+            parent.key,
+            parent.entry,
+            parent.agentId,
+            parent.storeTarget.storePath,
+          ),
+        )
+        ? null
+        : visibleParent;
+    recipientFacts[15] = visibleKey;
+    recipientFacts.length = 16;
     const variants = signature === undefined ? undefined : views?.get(signature);
     const current = variants?.find((cached) => sameSessionRowFacts(cached.facts, recipientFacts));
     if (current) {
@@ -704,6 +753,13 @@ export function prepareProjectedSessionPresentation(
       preparedRunState: temporal,
       yieldWait,
     });
+    if (visibleKey !== undefined && !hideSidebarParent) {
+      row.visibleSidebarParentKey = visibleKey;
+    }
+    if (hideSidebarParent) {
+      delete row.sidebarParentKey;
+      row.sidebarRoot = true;
+    }
     presentSessionPin(row, personalPin);
     row.childOwnerSessionKeys = [...childOwnerSessionKeys];
     row.fastMode = presentFastMode(row.fastMode);
@@ -752,6 +808,16 @@ export function prepareProjectedSessionPresentation(
       if (excluded) {
         row.childSessions = row.childSessions.filter((childKey) => !excluded.has(childKey));
       }
+    }
+    if (!options.omitSentinelChildren && (chosenChildren?.length || movedAway?.length)) {
+      const children = new Set(row.childSessions);
+      for (const key of movedAway ?? []) {
+        children.delete(key);
+      }
+      for (const key of chosenChildren ?? []) {
+        children.add(key);
+      }
+      row.sidebarChildSessions = [...children];
     }
     if (views && signature !== undefined) {
       const snapshot = definedSessionRowFields(row, { previous: previous?.row });

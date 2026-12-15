@@ -38,6 +38,7 @@ export function createSessionsPageMenu(host: {
     | "assignOwner"
   >;
   archive: ReturnType<typeof createSessionsArchive>["archive"];
+  move: ReturnType<typeof createSessionsArchive>["move"];
   rename: (row: GatewaySessionRow) => Promise<void>;
   refresh: (scope: SessionsPageRequestScope) => Promise<void>;
   publishError: (scope: SessionsPageRequestScope, error: unknown) => SessionsPageMutationResult;
@@ -203,16 +204,10 @@ export function createSessionsPageMenu(host: {
             return mutations.forkSession(row.key, row.hasActiveRun === true);
           case "plugin":
             return mutations.runPluginAction(action.id, menu);
+          case "move-under-session":
+            return host.move(row, "session");
           case "move-to-top-level":
-            return mutations.patchSession(
-              row.key,
-              { sidebarRoot: true },
-              undefined,
-              row.sessionId,
-              {
-                sessionScope: true,
-              },
-            );
+            return host.move(row, "root");
           case "move-to-group":
             return groups.assign(row.key, action.category);
           case "new-group":

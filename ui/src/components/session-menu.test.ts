@@ -65,6 +65,18 @@ async function actionMenu(options: Parameters<typeof mountMenu>[0] = {}) {
 }
 
 describe("session menu", () => {
+  it.each([false, true])(
+    "offers Move under session for an existing chat (compact=%s)",
+    async (compact) => {
+      const { menu, onAction } = await actionMenu({
+        compact,
+        session: { target: { key: "agent:main:dashboard:existing" } },
+      });
+      await selectMenuValue(menu, "move-under-session");
+      expect(onAction).toHaveBeenCalledWith({ kind: "move-under-session" });
+    },
+  );
+
   it("updates a mounted menu when the locale changes", async () => {
     await i18n.setLocale("en");
     onTestFinished(() => i18n.setLocale("en"));

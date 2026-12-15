@@ -332,6 +332,7 @@ export abstract class ChatPaneHeaderLayout extends ChatPaneBrowserAnnotationRend
               : {}),
             ...(toolGrantRevoke.onClear ? { onClearToolGrants: toolGrantRevoke.onClear } : {}),
             cachedDetails: cached?.details,
+            createdFrom: this.createdFromSession(selectedSession),
             displayPullRequests: this.visibleDetailsPullRequests,
             sessionFactsReady:
               this.resourceSessionObservation()?.hasObserved === true &&

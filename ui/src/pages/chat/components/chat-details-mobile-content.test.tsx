@@ -168,6 +168,19 @@ async function mountMobileHost(value: ChatDetailsProps) {
   return { view, element, navigate, show, query, button };
 }
 
+it("opens the original conversation from mobile details only while accessible", async () => {
+  const onSessionSelect = vi.fn();
+  const createdFrom = { key: "agent:main:notes", title: "Release notes" };
+  const { view, element, button } = await mountMobileHost(
+    details({ createdFrom, onSessionSelect }),
+  );
+  button("Created from Release notes").click();
+  expect(onSessionSelect).toHaveBeenCalledExactlyOnceWith(createdFrom.key);
+  element.details = details({ onSessionSelect });
+  await settle(element);
+  expect(view.queryByRole("button", { name: /Created from/ })).toBeNull();
+});
+
 it("replaces the People activation owner while retaining the mobile host content", async () => {
   const { view, element, show, query } = await mountMobileHost(details());
   const release = vi.fn();

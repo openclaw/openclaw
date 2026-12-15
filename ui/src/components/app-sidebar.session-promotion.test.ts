@@ -1,13 +1,15 @@
 /* @vitest-environment jsdom */
 import { GatewayProtocolRequestError } from "@openclaw/gateway-client/browser";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
-import { expect, it } from "vitest";
+import { expect, it, onTestFinished, vi } from "vitest";
 import type { GatewaySessionRow } from "../api/types.ts";
 import {
   createTestSessionCapability,
   sessionsResult,
 } from "../lib/sessions/session-capability.test-support.ts";
+import * as toast from "../lib/toast.ts";
 import { createGatewayHarness, mountSidebar } from "../test-helpers/app-sidebar.ts";
+import { createDataTransferStub } from "../test-helpers/drag-data.ts";
 import {
   createGatewayRequestMock,
   createTestGatewayClient,
@@ -17,7 +19,15 @@ import { createSessionGroup, runSessionAction } from "./session-organizer-menu.r
 import "../test-helpers/app-sidebar-suite.ts";
 import "./app-sidebar.tsx";
 
-async function mountFamily(options: { activeParent?: boolean; beforePatch?: Promise<void> } = {}) {
+async function mountFamily(
+  options: {
+    activeParent?: boolean;
+    beforePatch?: Promise<void>;
+    destinations?: boolean;
+    promoted?: boolean;
+    chosenParent?: boolean;
+  } = {},
+) {
   const row = (id: string, updatedAt: number, extra: Partial<GatewaySessionRow>) => ({
     key: `agent:main:${id}`,
     sessionId: `${id}-id`,
@@ -33,16 +43,35 @@ async function mountFamily(options: { activeParent?: boolean; beforePatch?: Prom
     }),
     child: row("child", 2, {
       label: "Surviving child",
+      ...(options.chosenParent ? { sidebarParentKey: "agent:main:planning" } : {}),
+      ...(options.promoted ? { sidebarRoot: true } : {}),
       parentSessionKey: "agent:main:parent",
       spawnedBy: "agent:main:parent",
     }),
   };
+  const destinations = options.destinations
+    ? [
+        row("planning", 3, { label: "Release planning" }),
+        row("descendant", 4, { label: "Nested work", parentSessionKey: family.child.key }),
+        row("subagent:run", 5, { label: "Hidden run" }),
+      ]
+    : [];
   const patches: Record<string, unknown>[] = [];
   const request = createGatewayRequestMock(async (method, raw) => {
     const params = isRecord(raw) ? raw : {};
     const { parent, child } = family;
     if (method === "sessions.list") {
-      return { ...sessionsResult([parent, child], child.updatedAt ?? 1), groups: ["Projects"] };
+      const rows = [parent, child, ...destinations];
+      const search = params.search;
+      return {
+        ...sessionsResult(
+          typeof search === "string"
+            ? rows.filter((candidate) => candidate.label?.includes(search))
+            : rows,
+          child.updatedAt ?? 1,
+        ),
+        groups: ["Projects"],
+      };
     }
     if (method === "sessions.describe") {
       return { session: params.key === parent.key ? parent : child };
@@ -55,6 +84,11 @@ async function mountFamily(options: { activeParent?: boolean; beforePatch?: Prom
       await options.beforePatch;
       family.child = {
         ...child,
+        ...(typeof params.sidebarParentKey === "string"
+          ? { sidebarParentKey: params.sidebarParentKey, sidebarRoot: false }
+          : params.sidebarParentKey === null || params.sidebarRoot
+            ? { sidebarParentKey: undefined }
+            : {}),
         ...(typeof params.sidebarRoot === "boolean" ? { sidebarRoot: params.sidebarRoot } : {}),
         category: typeof params.category === "string" ? params.category : undefined,
         updatedAt: (child.updatedAt ?? 1) + 1,
@@ -176,3 +210,116 @@ it("moves a demoted saved child out of Pinned without forgetting its pin", async
   expect(await placementsAfter(false)).toEqual(["ungrouped"]);
   expect(await placementsAfter(true)).toEqual(["pinned"]);
 });
+
+it("moves a promoted chat via search and guards Undo against a newer placement", async () => {
+  const { sidebar, family, patches } = await mountFamily({
+    activeParent: true,
+    destinations: true,
+    promoted: true,
+  });
+  const modal = createModalDialogTestFixture();
+  const show = vi.spyOn(toast, "showToast").mockReturnValue(true);
+  onTestFinished(() => show.mockRestore());
+  try {
+    const row = sidebar.findSidebarMenuSessionByKey(family.child.key)!;
+    const operation = modal.track(
+      runSessionAction(sidebar.sessionOrganizer, row, { kind: "move-under-session" }),
+    );
+    const choices = () =>
+      Array.from(
+        document.querySelectorAll<HTMLButtonElement>(".session-parent-picker__results button"),
+      );
+    await expect
+      .poll(() => choices().map((button) => button.textContent))
+      .toEqual(["Archived parent", "Release planning"]);
+    const input = document.querySelector<HTMLInputElement>(".session-parent-picker input")!;
+    input.value = "planning";
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    await expect
+      .poll(() => choices().map((button) => button.textContent))
+      .toEqual(["Release planning"]);
+    choices()[0]!.click();
+    await operation;
+    expect(patches).toEqual([
+      expect.objectContaining({
+        key: family.child.key,
+        expectedSessionId: "child-id",
+        sidebarParentKey: "agent:main:planning",
+      }),
+    ]);
+    expect(family.child.parentSessionKey).toBe(family.parent.key);
+    show.mock.calls.at(-1)?.[0].onAction?.();
+    await expect
+      .poll(() => patches[1])
+      .toMatchObject({
+        sidebarRoot: true,
+        expectedSidebarParentKey: "agent:main:planning",
+        expectedSidebarRoot: false,
+        expectedSessionId: "child-id",
+      });
+  } finally {
+    await modal.cleanup();
+  }
+});
+
+it("previews the eligible parent row and does not fall through to a section drop", async () => {
+  const { sidebar, family, patches } = await mountFamily({
+    activeParent: true,
+    destinations: true,
+  });
+  const transfer = createDataTransferStub();
+  const drag = (key: string, type: string) => {
+    const event = new Event(type, { bubbles: true, cancelable: true });
+    Object.defineProperty(event, "dataTransfer", { value: transfer });
+    sidebar
+      .querySelector(`[data-session-key="${key}"].sidebar-recent-session`)!
+      .dispatchEvent(event);
+    return event.defaultPrevented;
+  };
+  drag(family.parent.key, "dragstart");
+  expect(drag(family.child.key, "dragover")).toBe(false);
+  drag(family.parent.key, "dragend");
+  drag(family.child.key, "dragstart");
+  expect(drag("agent:main:planning", "dragover")).toBe(true);
+  await sidebar.updateComplete;
+  expect(
+    sidebar.querySelector(".sidebar-recent-session--parent-drop")?.getAttribute("data-session-key"),
+  ).toBe("agent:main:planning");
+  drag("agent:main:planning", "drop");
+  await expect
+    .poll(() => patches)
+    .toEqual([
+      expect.objectContaining({ key: family.child.key, sidebarParentKey: "agent:main:planning" }),
+    ]);
+});
+
+it.each(["top level", "group"])(
+  "restores the chosen parent when undoing a move to %s",
+  async (destination) => {
+    const { sidebar, family, patches } = await mountFamily({
+      activeParent: true,
+      destinations: true,
+      chosenParent: true,
+    });
+    const show = vi.spyOn(toast, "showToast").mockReturnValue(true);
+    onTestFinished(() => show.mockRestore());
+    const row = sidebar.findSidebarMenuSessionByKey(family.child.key)!;
+    await runSessionAction(
+      sidebar.sessionOrganizer,
+      row,
+      destination === "group"
+        ? { kind: "move-to-group", category: "Projects" }
+        : { kind: "move-to-top-level" },
+    );
+    expect(patches[0]).toMatchObject({ sidebarRoot: true });
+    show.mock.calls.at(-1)?.[0].onAction?.();
+    await expect
+      .poll(() => patches[1])
+      .toMatchObject({
+        sidebarParentKey: "agent:main:planning",
+        expectedSidebarRoot: true,
+        expectedCategory: destination === "group" ? "Projects" : null,
+        expectedSidebarParentKey: null,
+      });
+  },
+);

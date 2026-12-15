@@ -274,6 +274,16 @@ function MobileHostContent(
           generatedFiles: t("chat.mobileDetails.generatedFiles"),
           session: t("chat.sessionDetails.session"),
         },
+        origin:
+          props.details.onSessionSelect && props.details.createdFrom
+            ? {
+                label: t("chat.sessionDetails.createdFrom"),
+                accessibleLabel: `${t("chat.sessionDetails.createdFrom")} ${props.details.createdFrom.title}`,
+                description: props.details.createdFrom.title,
+                truncateDescription: true,
+                value: props.details.createdFrom.key,
+              }
+            : undefined,
         people: props.bindings?.people
           ? {
               label: t("chat.sessionHeader.people"),
@@ -316,6 +326,9 @@ function MobileHostContent(
           : undefined,
         onNavigate: (destination) => {
           switch (destination.kind) {
+            case "origin":
+              props.details.onSessionSelect?.(destination.sessionKey);
+              break;
             case "people":
               open(destination, t("chat.sessionHeader.people"));
               break;

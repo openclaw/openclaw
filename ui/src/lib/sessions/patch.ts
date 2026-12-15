@@ -32,6 +32,7 @@ export type SessionPatch = Pick<
   | "archived"
   | "pinned"
   | "sidebarRoot"
+  | "sidebarParentKey"
   | "snoozedUntil"
   | "unread"
 >;

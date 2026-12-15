@@ -67,11 +67,42 @@ export function resolveUiSessionNavigationParentKey(
   return normalizeOptionalString(row?.parentSessionKey) ?? normalizeOptionalString(row?.spawnedBy);
 }
 
+export function resolveUiSessionPlacementParentKey(
+  row:
+    | {
+        key: string;
+        classification?: string;
+        sidebarRoot?: boolean;
+        sidebarParentKey?: string | null;
+        visibleSidebarParentKey?: string | null;
+        parentSessionKey?: string | null;
+        spawnedBy?: string | null;
+      }
+    | null
+    | undefined,
+  listedParentKey?: string,
+): string | undefined {
+  if (row && row.classification !== "subagent" && !isSubagentSessionKey(row.key)) {
+    if (row.sidebarRoot) {
+      return undefined;
+    }
+    if (row.visibleSidebarParentKey !== undefined) {
+      return row.visibleSidebarParentKey ?? undefined;
+    }
+    const parent = normalizeOptionalString(row.sidebarParentKey);
+    if (parent) {
+      return parent;
+    }
+  }
+  return resolveUiSessionNavigationParentKey(row) ?? listedParentKey;
+}
+
 export function isPinnableUiSessionRow(row: {
   key: string;
   parentSessionKey?: string | null;
   spawnedBy?: string | null;
   sidebarRoot?: boolean;
+  sidebarParentKey?: string | null;
 }): boolean {
   if (isSubagentSessionKey(row.key)) {
     return false;
@@ -79,7 +110,7 @@ export function isPinnableUiSessionRow(row: {
   if (row.sidebarRoot) {
     return true;
   }
-  if (normalizeOptionalString(row.spawnedBy)) {
+  if (normalizeOptionalString(row.sidebarParentKey) || normalizeOptionalString(row.spawnedBy)) {
     return false;
   }
   const parentSessionKey = normalizeOptionalString(row.parentSessionKey);

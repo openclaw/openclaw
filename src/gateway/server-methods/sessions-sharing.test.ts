@@ -564,6 +564,47 @@ it("revokes all member access while a session is draft and restores it when shar
     await expectAccess(true);
   }));
 
+it("requires management of both the moved chat and its sidebar destination", () =>
+  withState(async () => {
+    const key = "agent:main:dashboard:source";
+    const sidebarParentKey = "agent:main:dashboard:other";
+    const requestContext = context(vi.fn());
+    const client = identifiedClient("owner");
+    await seed(key, "source", { createdActor: profileActor("owner"), sidebarParentKey });
+    await seed(sidebarParentKey, "other", {
+      createdActor: profileActor("other"),
+      visibility: "shared",
+    });
+    await initializeSessionReadContext(requestContext);
+    const target = { key, expectedSessionId: "source" };
+    for (const [method, requestParams, allowed] of [
+      ["sessions.patch", { ...target, sidebarParentKey: null }, true],
+      ["sessions.patch", { ...target, sidebarParentKey }, false],
+      ["sessions.patchMany", { targets: [target], patch: { sidebarParentKey } }, false],
+    ] as const) {
+      const result = await resolveSessionMutationAuthorizationAsync({
+        client,
+        context: requestContext,
+        method,
+        requestParams,
+      });
+      try {
+        if (allowed) {
+          expect(result.error).toBeNull();
+        } else {
+          expect(result.error?.message).toContain("move sessions in the sidebar");
+        }
+      } finally {
+        result.authorization?.release?.();
+      }
+    }
+    await setVisibility(sidebarParentKey, "draft");
+    const rows = (await listSessions(client, { rowMode: "sidebar" }, requestContext))?.sessions;
+    expect(rows?.find((row) => row.key === key)).toMatchObject({ sidebarRoot: true });
+    expect(rows?.find((row) => row.key === key)?.sidebarParentKey).toBeUndefined();
+    expect(rows?.some((row) => row.key === sidebarParentKey)).toBe(false);
+  }));
+
 it("requires sharing/group management authority and filters aliased visibility events", () =>
   withState(async () => {
     const sessionKey = "agent:main:main";

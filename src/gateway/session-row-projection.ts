@@ -684,6 +684,44 @@ export async function createSessionRowProjection(params: records.ProjectionOptio
     });
   const projection = {
     readRestoredCompletion: restoredRuns.restore(rows.values()),
+    readSidebarChildren: (key: string) => {
+      const ids = byKey.get(`sidebar:${key}`);
+      if (!ids?.size) {
+        return undefined;
+      }
+      const children: records.EntryRow[] = [];
+      const pending = new Set(ids);
+      for (const id of pending) {
+        const child = rows.get(id);
+        if (!records.hasEntry(child) || child.entry.sidebarRoot) {
+          continue;
+        }
+        if (child.entry.archivedAt === undefined) {
+          children.push(child);
+          continue;
+        }
+        if (!child.entry.category) {
+          for (const next of records.dependents(child, byParent, referenced)) {
+            const nested = rows.get(next)?.entry;
+            if (
+              nested &&
+              (nested.sidebarParentKey ?? nested.parentSessionKey ?? nested.spawnedBy) === child.key
+            ) {
+              pending.add(next);
+            }
+          }
+          for (const next of byKey.get(`sidebar:${child.key}`) ?? []) {
+            pending.add(next);
+          }
+        }
+      }
+      return children;
+    },
+    visibleSidebarParent: (row: records.EntryRow) =>
+      records.visibleSidebarParent(
+        row.entry,
+        (key) => referenced(records.logicalSessionRowIdentity(row.agentId, key))?.entry,
+      ),
     readLinkedWorkParents: (row: records.EntryRow) =>
       Array.from(row.parents, referenced).filter(records.hasEntry),
     ...childRows.readers,

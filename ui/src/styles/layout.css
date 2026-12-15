@@ -1030,16 +1030,32 @@ div.shell.shell--onboarding {
   margin-top: var(--sidebar-session-link-padding-block);
 }
 
+.sidebar-session-root-anchor {
+  position: sticky;
+  z-index: 3;
+  top: 0;
+  height: 0;
+  margin-bottom: -8px;
+}
+
 .sidebar-session-root-drop {
   position: absolute;
-  z-index: 2;
   top: 0;
-  inset-inline: 8px;
+  inset-inline: 52% 0;
+  overflow-wrap: anywhere;
+  text-align: center;
   background: var(--bg);
   padding: 8px;
   border-top: 2px solid var(--accent);
   color: var(--muted);
   font-size: 12px;
+}
+
+.sidebar-recent-session--parent-drop,
+.sidebar-sessions--removal-drop .sidebar-session-root-drop {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+  border-radius: var(--radius-md);
 }
 
 .sidebar-sessions--removal-drop {

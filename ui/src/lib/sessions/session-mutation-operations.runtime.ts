@@ -287,9 +287,6 @@ export async function runSessionPatch(
       const confirm = confirmFields ?? host.capturePatchFields(pendingTarget);
       const readCutoff = host.readRevision();
       const rowFields = projectSessionPatchRowFields(patchParams, result);
-      if (options.previewSidebarRoot && result.entry.sidebarRoot === true) {
-        rowFields.push({ sidebarRoot: true });
-      }
       for (const fields of rowFields) {
         confirm({
           key: pendingTarget.key,

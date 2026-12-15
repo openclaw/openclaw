@@ -10,6 +10,7 @@ import {
 } from "../lib/session-method-access.ts";
 import type { CloudWorkerStopAction } from "./cloud-worker-stop.ts";
 import type { SessionMenuActionKind } from "./session-menu-solid.tsx";
+import { sessionMoveAccess } from "./session-move-target.ts";
 import { sessionPlacementActionReason } from "./session-placement-action.ts";
 
 registerSessionOrganizationSharedEnglish();
@@ -52,6 +53,7 @@ export function sessionMenuReasons(params: {
   const promotionReason = !session.sessionId?.trim()
     ? t("sessionsView.lifecycleIdentityRequired")
     : patchReason("sessionsView.promotePermissionDenied", { sidebarRoot: true }, true);
+  const parentReason = reason("sessionsView.moveUnderPermissionDenied", sessionMoveAccess(session));
   const iconReason = patchReason("sessionsView.iconPermissionDenied", { icon: null }, true);
   const colorReason = patchReason("sessionsView.colorPermissionDenied", { color: null }, true);
   const communicationReason = patchReason("sessionsView.communicationPermissionDenied", {
@@ -158,6 +160,7 @@ export function sessionMenuReasons(params: {
     ...(involvementReason ? { "toggle-involving-me": involvementReason } : {}),
     ...(categoryReason ? { "move-to-group": categoryReason } : {}),
     ...(archiveReason ? { "toggle-archived": archiveReason } : {}),
+    ...(parentReason ? { "move-under-session": parentReason } : {}),
     ...(promotionReason ? { "move-to-top-level": promotionReason } : {}),
     ...(groupReason || categoryReason ? { "new-group": groupReason ?? categoryReason } : {}),
     ...(forkReason ? { fork: forkReason } : {}),

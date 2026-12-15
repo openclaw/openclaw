@@ -111,7 +111,12 @@ export function createSessionRosterRefresh(host: SessionRosterRefreshHost) {
     agentId?: string | null,
     row?: Pick<
       GatewaySessionRow,
-      "key" | "agentId" | "controlOwnerSessionKey" | "parentSessionKey" | "spawnedBy"
+      | "key"
+      | "agentId"
+      | "controlOwnerSessionKey"
+      | "parentSessionKey"
+      | "sidebarParentKey"
+      | "spawnedBy"
     >,
     sourceListScope?: SessionListScope,
     observedReadRevision?: number,

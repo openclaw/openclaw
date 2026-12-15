@@ -56,6 +56,21 @@ async function updateDetails(element: ChatDetailsSession, patch: Partial<ChatDet
   element.props = { ...element.props!, ...patch };
   await element.updateComplete;
 }
+it("opens only the currently available origin from session details", async () => {
+  const onSessionSelect = vi.fn();
+  const element = await mount({
+    onSessionSelect,
+    createdFrom: { key: "agent:main:notes", title: "Release notes" },
+  });
+  const link = () => element.querySelector<HTMLButtonElement>('[data-details-group="origin"]');
+  expect(link()?.textContent).toContain("Created from Release notes");
+  await updateDetails(element, { createdFrom: { key: "agent:main:other", title: "Other" } });
+  link()?.click();
+  expect(onSessionSelect).toHaveBeenCalledExactlyOnceWith("agent:main:other");
+  await updateDetails(element, { createdFrom: null });
+  expect(link()).toBeNull();
+});
+
 it("hides only the authenticated viewer's complete self-only desktop People section", async () => {
   const self = { identity: { type: "profile", id: "alex" }, label: "Alex" } as const;
   const actor = { type: "human", id: "native-alex", ...self } as const;

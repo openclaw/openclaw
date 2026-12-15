@@ -179,6 +179,39 @@ export function selectionRow(row: Row): SelectionRow | undefined {
   return next;
 }
 
+export function visibleSidebarParent(
+  entry: SessionEntry,
+  lookup: (key: string) => SessionEntry | undefined,
+): string | null | undefined {
+  if (entry.sidebarRoot) {
+    return undefined;
+  }
+  const key = entry.sidebarParentKey ?? entry.parentSessionKey ?? entry.spawnedBy;
+  if (!key) {
+    return undefined;
+  }
+  let parent = lookup(key);
+  if (parent?.archivedAt === undefined) {
+    return undefined;
+  }
+  const seen = new Set([key]);
+  while (parent && parent.archivedAt !== undefined) {
+    const next =
+      parent.sidebarRoot || parent.category
+        ? undefined
+        : (parent.sidebarParentKey ?? parent.parentSessionKey ?? parent.spawnedBy);
+    if (!next || seen.has(next)) {
+      return null;
+    }
+    seen.add(next);
+    parent = lookup(next);
+    if (parent && parent.archivedAt === undefined) {
+      return next;
+    }
+  }
+  return null;
+}
+
 export type Query = {
   agentId?: string;
   storePath?: string;
@@ -186,6 +219,7 @@ export type Query = {
   sessionIdOrKey?: string;
   candidateSessionIdsOrKeys?: ReadonlySet<string>;
   parentSessionKey?: string | Pick<Row, "key" | "agentId">;
+  sidebarChildKeys?: ReadonlySet<string>;
   sortBy?: Parameters<typeof compareSessionEntryPairs>[2] | null;
 };
 export type Inputs = Parameters<typeof rowProjection.readSessionRowInputs>[0];

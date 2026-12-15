@@ -36,6 +36,7 @@ import { createSessionRowModelFactsReader } from "./session-row-projection-mater
 import {
   create as createSessionRow,
   sort as sortSessionRows,
+  visibleSidebarParent,
 } from "./session-row-projection-record.js";
 import { createSessionRowProjectionRevisions } from "./session-row-projection-revisions.js";
 import { createSessionRowProjection, type SessionRowProjection } from "./session-row-projection.js";
@@ -288,7 +289,8 @@ export function createSessionRowProjectionFixture(params: {
       );
     const selected = matching(query).filter(
       (row) =>
-        (!matchingKeys || matchingKeys.has(row.key)) && (!parentKey || row.parents.has(parentKey)),
+        (!matchingKeys || matchingKeys.has(row.key)) &&
+        (!parentKey || row.parents.has(parentKey) || query.sidebarChildKeys?.has(row.key)),
     );
     return sortSessionRows(selected, query.sortBy);
   };
@@ -323,6 +325,10 @@ export function createSessionRowProjectionFixture(params: {
     async readLookup() {
       throw new Error("Indexed lookup requires a real session row projection");
     },
+    visibleSidebarParent: (row) =>
+      visibleSidebarParent(row.entry, (key) => matching({ key })[0]?.entry),
+    readSidebarChildren: (key) =>
+      [...rows.values()].filter((row) => row.entry.sidebarParentKey === key),
     readLinkedWorkParents: (row) =>
       Array.from(row.parents, (ref) => matching({ key: ref })[0]).filter(
         (parent) => parent !== undefined,

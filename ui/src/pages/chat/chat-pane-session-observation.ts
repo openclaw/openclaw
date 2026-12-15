@@ -18,6 +18,7 @@ import {
   resolveUiConfiguredMainKey,
   parseAgentSessionKey,
   resolveUiSessionNavigationParentKey,
+  resolveUiSessionPlacementParentKey,
   uiConversationMatches,
 } from "../../lib/sessions/session-key.ts";
 import { commitCurrentChatHistorySnapshot } from "./chat-history-snapshot.ts";
@@ -119,6 +120,12 @@ function applyObservedChatSessionRow(
   state.sessionsResultAgentId = selectedAgentId;
 }
 
+type SessionBinding = {
+  retryFailedRead: () => void;
+  matchesPane: () => boolean;
+  observation: SessionRowObservation | null;
+};
+
 export abstract class ChatPaneSessionObservation extends ChatPaneSessionCreation {
   protected cachedSessionState() {
     const state = this.state;
@@ -140,9 +147,11 @@ export abstract class ChatPaneSessionObservation extends ChatPaneSessionCreation
   }
 
   protected displayedParentSession(row: GatewaySessionRow | undefined) {
-    const parent = this.observedParentSessionRow();
+    const key = resolveUiSessionPlacementParentKey(row);
+    const observation = this.observedParent(key);
+    const parent = observation?.row;
     const current = resolveChatPaneParentSession(row, parent ? [parent] : []);
-    if (current || this.parentSessionObservation?.observation?.hasObserved) {
+    if (current || observation?.hasObserved) {
       return current;
     }
     const cached = this.cachedSessionState()?.parentSession;
@@ -155,8 +164,7 @@ export abstract class ChatPaneSessionObservation extends ChatPaneSessionCreation
     ) {
       return null;
     }
-    return this.cachedSessionStatePending() ||
-      resolveUiSessionNavigationParentKey(row) === cached?.key
+    return (!row && this.cachedSessionStatePending()) || key === cached?.key
       ? (cached ?? null)
       : null;
   }
@@ -318,7 +326,7 @@ export abstract class ChatPaneSessionObservation extends ChatPaneSessionCreation
 
   private publishParentRow?: () => void;
   readonly parentSession = {
-    read: () => this.observedParentSessionRow(),
+    read: () => Array.from(this.parentObservations.keys(), (key) => this.observedParent(key)?.row),
     subscribe: (listener: () => void) => {
       this.publishParentRow = listener;
       return () => {
@@ -327,17 +335,8 @@ export abstract class ChatPaneSessionObservation extends ChatPaneSessionCreation
     },
   };
 
-  private sessionObservation: {
-    retryFailedRead: () => void;
-    matchesPane: () => boolean;
-    observation: SessionRowObservation | null;
-  } | null = null;
-
-  private parentSessionObservation: {
-    retryFailedRead: () => void;
-    matchesPane: () => boolean;
-    observation: SessionRowObservation | null;
-  } | null = null;
+  private sessionObservation: SessionBinding | null = null;
+  private readonly parentObservations = new Map<string, SessionBinding>();
 
   protected resumeConfirmedRouteWork(routeResolutionChanged?: boolean): void {
     const state = this.state;
@@ -347,58 +346,72 @@ export abstract class ChatPaneSessionObservation extends ChatPaneSessionCreation
     void resumeStoredChatOutboxes(state);
   }
 
-  protected observedParentSessionRow(): GatewaySessionRow | null {
-    const binding = this.parentSessionObservation;
-    return binding?.matchesPane() && binding.observation?.isCurrent()
-      ? binding.observation.row
-      : null;
+  private observedParent(key: string | undefined) {
+    const binding = key ? this.parentObservations.get(key) : undefined;
+    return binding?.matchesPane() && binding.observation?.isCurrent() ? binding.observation : null;
   }
 
-  private retireParentSessionObservation() {
-    const previous = this.parentSessionObservation;
-    this.parentSessionObservation = null;
+  protected createdFromSession(row: GatewaySessionRow | undefined) {
+    const key = resolveUiSessionNavigationParentKey(row);
+    const origin = this.observedParent(key)?.row;
+    return origin ? resolveChatPaneParentSession(row, [origin], key) : null;
+  }
+
+  private retireParentSessionObservation(key: string) {
+    const previous = this.parentObservations.get(key);
+    this.parentObservations.delete(key);
     previous?.observation?.dispose();
-    if (previous) {
-      this.publishParentRow?.();
-    }
+    this.publishParentRow?.();
   }
 
   private synchronizeParentSessionObservation() {
     const state = this.state;
     const selected = this.resourceSessionObservation();
-    const key = resolveUiSessionNavigationParentKey(selected?.row);
-    if (
-      !state?.connected ||
-      !selected ||
-      !key ||
-      areUiSessionKeysEquivalent(key, state.sessionKey)
-    ) {
-      this.retireParentSessionObservation();
+    for (const [key, previous] of this.parentObservations) {
+      if (!previous.matchesPane() || !previous.observation?.isCurrent()) {
+        this.retireParentSessionObservation(key);
+      }
+    }
+    if (!state?.connected || !selected) {
       return;
     }
-    const previous = this.parentSessionObservation;
-    if (previous?.matchesPane() && previous.observation?.isCurrent()) {
+    const placement = resolveUiSessionPlacementParentKey(selected.row);
+    const origin = resolveUiSessionNavigationParentKey(selected.row);
+    if (placement) {
+      this.observeParent(state, selected, placement);
+    }
+    if (origin && origin !== placement) {
+      this.observeParent(state, selected, origin);
+    }
+  }
+
+  private observeParent(state: ChatPageHost, selected: SessionRowObservation, key: string) {
+    if (areUiSessionKeysEquivalent(key, state.sessionKey)) {
+      return;
+    }
+    const previous = this.parentObservations.get(key);
+    if (previous) {
       previous.retryFailedRead();
       return;
     }
-    this.retireParentSessionObservation();
     const sessions = this.context.sessions;
     const client = state.client;
     if (!client) {
       return;
     }
     const agentId = parseAgentSessionKey(key)?.agentId ?? resolveChatAgentId(state);
-    const binding: NonNullable<ChatPaneSessionObservation["parentSessionObservation"]> = {
+    const binding: SessionBinding = {
       retryFailedRead: () => refresh.retryFailedRead(),
       matchesPane: () =>
         this.state === state &&
         state.connected &&
         state.client === client &&
         this.resourceSessionObservation() === selected &&
-        resolveUiSessionNavigationParentKey(selected.row) === key,
+        (resolveUiSessionPlacementParentKey(selected.row) === key ||
+          resolveUiSessionNavigationParentKey(selected.row) === key),
       observation: null,
     };
-    const current = () => this.parentSessionObservation === binding && binding.matchesPane();
+    const current = () => this.parentObservations.get(key) === binding && binding.matchesPane();
     const refresh = createSessionObservationRefresh(
       sessions,
       { key, agentId },
@@ -407,7 +420,7 @@ export abstract class ChatPaneSessionObservation extends ChatPaneSessionCreation
       () => binding.observation,
       true,
     );
-    this.parentSessionObservation = binding;
+    this.parentObservations.set(key, binding);
     binding.observation = sessions.observeRow(
       { key, agentId },
       (_row, notification) => {
@@ -448,7 +461,9 @@ export abstract class ChatPaneSessionObservation extends ChatPaneSessionCreation
   }
 
   protected retireSessionObservation() {
-    this.retireParentSessionObservation();
+    for (const key of this.parentObservations.keys()) {
+      this.retireParentSessionObservation(key);
+    }
     const previous = this.sessionObservation;
     this.sessionObservation = null;
     previous?.observation?.dispose();
@@ -484,7 +499,7 @@ export abstract class ChatPaneSessionObservation extends ChatPaneSessionCreation
         ? previous?.observation?.sessionId
         : null;
     this.retireSessionObservation();
-    const binding: NonNullable<ChatPaneSessionObservation["sessionObservation"]> = {
+    const binding: SessionBinding = {
       retryFailedRead: () => refreshRunner.retryFailedRead(),
       matchesPane: () =>
         this.state === state &&

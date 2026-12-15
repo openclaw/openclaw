@@ -28,6 +28,12 @@ import {
   withBoundAutomationNotice,
 } from "./session-automation-confirm.tsx";
 import type { SessionMenuAction } from "./session-menu-solid.tsx";
+import {
+  persistentMoveRow,
+  possibleSessionParent,
+  sessionMoveAccess,
+} from "./session-move-target.ts";
+import { showSessionMoveUndo } from "./session-move.runtime.ts";
 import { archiveSessionsWithUndo } from "./session-organizer-archive.runtime.ts";
 import {
   patchSessionRows,
@@ -37,6 +43,7 @@ import type { SessionActionHost, SessionActionRow } from "./session-organizer-ba
 import { rememberSessionGroup, type SessionGroupActionHost } from "./session-organizer-catalog.ts";
 import { patchSession } from "./session-organizer-patch.runtime.ts";
 import type { SessionOrganizerDependencies } from "./session-organizer.ts";
+import { pickSessionParent } from "./session-parent-picker.tsx";
 import {
   formatBatchSessionRemovalError,
   withSessionWorkspaceRecovery,
@@ -204,11 +211,49 @@ async function acknowledgeUnreadHiddenRuns(
   });
 }
 
+export async function moveUnderSession(
+  host: SessionActionHost,
+  session: SessionActionRow,
+  scope: SidebarSessionMutationScope,
+  target?: SessionActionRow,
+): Promise<SidebarSessionMutationResult> {
+  const current = () => host.sessionData.isSessionMutationScopeCurrent(scope);
+  if (
+    !current() ||
+    !persistentMoveRow(session) ||
+    !requireSessionMutationAccess(host, scope, sessionMoveAccess(session))
+  ) {
+    return "failed";
+  }
+  const parent = target ?? (await pickSessionParent(session, scope, current));
+  if (!parent || !current()) {
+    return "stale";
+  }
+  if (
+    !possibleSessionParent(session, parent) ||
+    !requireSessionMutationAccess(host, scope, sessionMoveAccess(parent))
+  ) {
+    return "failed";
+  }
+  const change = { sidebarParentKey: parent.key };
+  const result = await patchSession(host, session, change, scope, { sessionScope: true });
+  if (result === "completed" && current()) {
+    showSessionMoveUndo(
+      host,
+      session,
+      scope,
+      change,
+      t("sessionsView.sessionMovedUnder", { name: parent.label || parent.key }),
+    );
+  }
+  return result;
+}
+
 function needsGroupPromotion(session: SessionActionRow): boolean {
   return (
     !isSubagentSessionKey(session.key) &&
     !session.sidebarRoot &&
-    (session.isChild === true || session.pinnable === false)
+    (Boolean(session.sidebarParentKey) || session.isChild === true || session.pinnable === false)
   );
 }
 
@@ -401,12 +446,8 @@ export async function createSessionGroup(
   if (sessions.length > 0) {
     if (sessions.length === 1) {
       const session = sessions[0]!;
-      return patchSession(
-        deps,
-        session,
-        { category: name, ...(needsGroupPromotion(session) ? { sidebarRoot: true } : {}) },
-        scope,
-        { onConfirmed: () => deps.pruneSidebarSessionEntry(session.key) },
+      return moveToGroup(deps, session, name, scope, () =>
+        deps.pruneSidebarSessionEntry(session.key),
       );
     }
     const successful = await moveSessionRowsToCategory(deps, sessions, name, scope);
@@ -453,13 +494,31 @@ export async function assignSessionCategory(
     unpin?.();
     return "completed";
   }
-  return patchSession(
-    deps,
-    currentSession,
-    { category, ...(needsGroupPromotion(currentSession) ? { sidebarRoot: true } : {}) },
-    scope,
-    { onConfirmed: unpin },
-  );
+  return moveToGroup(deps, currentSession, category, scope, unpin);
+}
+
+function moveToGroup(
+  host: SessionActionHost,
+  session: SessionActionRow,
+  category: string | null,
+  scope: SidebarSessionMutationScope,
+  unpin?: () => void,
+) {
+  const change = { category, ...(needsGroupPromotion(session) ? { sidebarRoot: true } : {}) };
+  return patchSession(host, session, change, scope, {
+    onConfirmed: () => {
+      showSessionMoveUndo(
+        host,
+        session,
+        scope,
+        change,
+        category
+          ? t("sessionsView.sessionMovedToGroup", { name: category })
+          : t("sessionsView.sessionRemovedFromGroup"),
+        unpin,
+      );
+    },
+  });
 }
 
 export async function createChildSession(

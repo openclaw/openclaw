@@ -69,6 +69,7 @@ export async function runHeaderSessionOperation(
     assignSessionOwner,
     deleteSession,
     createChildSession,
+    moveUnderSession,
     patchSession,
     promoteSession,
     renameSession,
@@ -178,6 +179,8 @@ export async function runHeaderSessionOperation(
       break;
     case "fork":
       return createChildSession(host, session, scope, { fork: true, title: action.title });
+    case "move-under-session":
+      return moveUnderSession(host, session, scope);
     case "move-to-top-level":
       await promoteSession(host, session, scope);
       break;

@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { expandSessionRowFacts } from "../../packages/gateway-protocol/src/session-row-fields.js";
 import { subagentRuns } from "../agents/subagents/registry/subagent-registry-memory.js";
 import {
   persistRegistryFixture,
@@ -332,6 +333,54 @@ it("maintains list order across metadata changes and archived-row rematerializat
           (await listRows(projection, { pinned: true })).sessions.map((row) => row.key),
         ).toEqual(sidebarRoot ? [first] : []);
       }
+      writeMain(first, {
+        updatedAt: 2,
+        lastInteractionAt: 1,
+        pinnedAt: 10,
+        sidebarParentKey: second,
+      });
+      const sidebar = await listRows(projection, { rowMode: "sidebar" });
+      const nested = expandSessionRowFacts(sidebar.sessions, sidebar.sharedFacts).find(
+        (row) => row.key === first,
+      );
+      expect(nested).toMatchObject({ sidebarParentKey: second, sidebarRoot: false });
+      expect(nested?.pinned).not.toBe(true);
+      expect(nested?.parentSessionKey).toBeUndefined();
+      const branch = (await listRows(projection, { rowMode: "sidebar" })).sessions.find(
+        (row) => row.key === second,
+      );
+      expect(branch?.sidebarChildSessions).toEqual([first]);
+      expect(
+        rowKeys(await listRows(projection, { spawnedBy: second, sidebarChildren: true })),
+      ).toEqual([first]);
+      expect(rowKeys(await listRows(projection, { spawnedBy: second }))).toEqual([]);
+      const moved = projection.describe({ agentId: "main", key: first })!;
+      expect(projection.ancestorRows(moved)?.map((row) => row.key)).toEqual([second]);
+      expect(projection.readLinkedWorkParents(moved)).toHaveLength(0);
+      const middle = "agent:main:dashboard:middle";
+      writeMain(middle, { updatedAt: 5, parentSessionKey: second, archivedAt: 5 });
+      writeMain(first, { updatedAt: 6, sidebarParentKey: middle });
+      const lifted = await listRows(projection, {
+        spawnedBy: second,
+        sidebarChildren: true,
+        archived: false,
+      });
+      expect(rowKeys(lifted)).toEqual([first]);
+      expect(lifted.sessions[0]).toMatchObject({
+        sidebarParentKey: middle,
+        visibleSidebarParentKey: second,
+      });
+      writeMain(middle, { updatedAt: 7, parentSessionKey: second });
+      expect(
+        rowKeys(await listRows(projection, { spawnedBy: middle, sidebarChildren: true })),
+      ).toEqual([first]);
+      await deleteSessionEntryLifecycle({
+        agentId: "main",
+        storePath: projection.capture({ agentId: "main", key: middle })!.storeTarget.storePath,
+        archiveTranscript: false,
+        target: { canonicalKey: middle, storeKeys: [middle] },
+      });
+      expect((await listRows(projection, { pinned: true })).sessions).toEqual([]);
       writeMain(first, { updatedAt: 2, lastInteractionAt: 1, label: "Unpinned" });
       expect((await list())[0]?.key).toBe(second);
       projection.onSelectionChange(() => {

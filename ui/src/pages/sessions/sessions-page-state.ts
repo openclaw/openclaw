@@ -263,6 +263,7 @@ export function createSessionsPage(
     groups,
     mutations,
     archive: archiveActions.archive,
+    move: archiveActions.move,
     rename: renameSession,
     refresh: refreshSessionList,
     publishError: publishRequestError,

@@ -203,6 +203,12 @@ const enSessionOrganization = {
       "Active work in this session stops. Other sessions aren’t archived.",
     archiveTreeChanged:
       "OpenClaw couldn’t verify which sessions to archive. This attempt didn’t archive any. Open the menu and try again.",
+    moveUnderTitle: "Move {name} under…",
+    searchParents: "Search sessions",
+    noParents: "No eligible sessions found.",
+    sessionMovedUnder: "Moved under {name}",
+    sessionMovedToGroup: "Moved to {name}",
+    sessionRemovedFromGroup: "Removed from group",
     sessionMovedToTopLevel: "Session moved to top level",
     moveFrom: "From",
     moveServerCloud: "Server & cloud",

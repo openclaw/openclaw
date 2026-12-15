@@ -291,8 +291,10 @@ export function renderSessionListFrame(host: () => SidebarSessionListHost, body:
       ) : undefined}
       <For each={homeLoadKeys()}>{(key) => renderChildSessionLoadError(host, key)}</For>
       {host().sessionOrganizer.isDraggingChildSession ? (
-        <div class="sidebar-session-root-drop" data-session-root-drop="" role="status">
-          {t("sessionsView.moveToTopLevel")}
+        <div class="sidebar-session-root-anchor">
+          <div class="sidebar-session-root-drop" data-session-root-drop="" role="status">
+            {t("sessionsView.moveToTopLevel")}
+          </div>
         </div>
       ) : undefined}
       {renderSessionListError(host())}

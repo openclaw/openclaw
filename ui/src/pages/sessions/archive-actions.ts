@@ -130,5 +130,25 @@ export function createSessionsArchive(host: {
       return host.publishError(scope, error);
     }
   }
-  return { archive, archiveMany };
+  async function move(row: GatewaySessionRow, destination: "root" | "session") {
+    const scope = host.captureScope();
+    if (!scope) {
+      return;
+    }
+    host.clearError();
+    try {
+      const operations = await retryControlUiImport(
+        () => import("../../components/session-organizer-operations.runtime.ts"),
+      );
+      if (!host.isCurrent(scope)) {
+        return;
+      }
+      const apply =
+        destination === "root" ? operations.promoteSession : operations.moveUnderSession;
+      await apply(actionHost(scope), actionRow(row), mutationScopeFor(scope, row));
+    } catch (error) {
+      host.publishError(scope, error);
+    }
+  }
+  return { archive, archiveMany, move };
 }

@@ -11,6 +11,7 @@ import {
   createSessionMenuSettings,
   type SessionCommunicationMenuAction,
 } from "./session-menu-settings.ts";
+import { persistentMoveRow } from "./session-move-target.ts";
 import { createSessionOwnerMenu } from "./session-owner-menu.ts";
 import "../styles/sidebar-menus.css";
 
@@ -56,6 +57,7 @@ const SIMPLE_SESSION_ACTIONS = [
   "move-session",
   "new-group",
   "toggle-archived",
+  "move-under-session",
   "move-to-top-level",
   "delete",
 ] as const;
@@ -190,6 +192,17 @@ export class SessionMenuActions {
       case "move-to-group":
       case "new-group":
         return false;
+      case "move-under-session":
+        return (
+          batch ||
+          !state.archiveAllowed ||
+          !session.target ||
+          !persistentMoveRow({
+            ...session.target,
+            sessionId: session.sessionId ?? undefined,
+            archived: session.archived,
+          })
+        );
       case "move-to-top-level":
         return batch || !session.isChild;
       case "toggle-archived":

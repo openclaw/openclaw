@@ -4,6 +4,7 @@ import { sessionMenuReasons } from "./session-menu-access.ts";
 import type { SessionMenuAction } from "./session-menu-solid.tsx";
 import { createHarness, sessionRow } from "./session-organizer-batch-mutations.test-support.ts";
 import { runSessionAction } from "./session-organizer-menu.runtime.ts";
+import { moveUnderSession } from "./session-organizer-operations.runtime.ts";
 import { SessionOrganizer } from "./session-organizer.ts";
 
 it("names the blocked session actions for a read-only connection", () => {
@@ -11,6 +12,7 @@ it("names the blocked session actions for a read-only connection", () => {
   const row = sessionRow(1);
   expect(sessionMenuReasons({ snapshot: h.scope.gateway.snapshot, session: row })).toMatchObject({
     rename: "You need write access to rename this session.",
+    "move-under-session": "You need write access to move this session under another session.",
     "move-to-top-level": "You need write access to move this session to the top level.",
     "set-icon": "You need write access to change this session’s appearance.",
     "toggle-archived": "You need write access to archive this session.",
@@ -157,4 +159,17 @@ it.each([
     await expect(runSessionAction(organizer, row, action)).resolves.toBe("failed");
   }
   expect(h.patch).not.toHaveBeenCalled();
+});
+
+it("refuses to nest a chat under a visible session the writer does not manage", async () => {
+  const h = createHarness({ scopes: ["operator.write"] });
+  const destination = sessionRow(2, { sharingRole: "member" });
+  expect(
+    sessionMenuReasons({ snapshot: h.scope.gateway.snapshot, session: destination })[
+      "move-under-session"
+    ],
+  ).toBeTruthy();
+  await moveUnderSession(h.host, sessionRow(1), h.scope, destination);
+  expect(h.patch).not.toHaveBeenCalled();
+  expect(h.publishSessionMutationError).toHaveBeenCalledOnce();
 });

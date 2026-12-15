@@ -261,6 +261,7 @@ export function buildSidebarSessionNavigationState(input: {
           pinned: row.pinned === true,
           pinnable: isPinnableUiSessionRow(row),
           sidebarRoot: row.sidebarRoot,
+          sidebarParentKey: row.sidebarParentKey,
           snoozedUntil: row.snoozedUntil,
           archived: row.archived === true,
           visibility: row.visibility,

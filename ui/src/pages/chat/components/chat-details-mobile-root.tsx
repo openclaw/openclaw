@@ -36,6 +36,7 @@ type ChatDetailsMobileCollection<T> = {
 };
 
 type ChatDetailsMobileRootDestination =
+  | { kind: "origin"; sessionKey: string }
   | { kind: "people" }
   | { kind: "task-progress" }
   | { kind: "subagents" }
@@ -62,6 +63,7 @@ export type ChatDetailsMobileRootProps = {
     | "session",
     string
   >;
+  origin?: ChatDetailsMobileItem<string>;
   people?: ChatDetailsMobileEntry;
   sharingOptions?: JSX.Element;
   taskProgress?: ChatDetailsMobileEntry;
@@ -171,6 +173,15 @@ export function ChatDetailsMobileRoot(props: ChatDetailsMobileRootProps) {
 
   return (
     <div class="chat-details-mobile-root">
+      <Show when={props.origin}>
+        {(origin) => (
+          <RootEntry
+            entry={origin()}
+            destination={{ kind: "origin", sessionKey: origin().value }}
+            root={props}
+          />
+        )}
+      </Show>
       <Show when={props.people || props.sharingOptions}>
         <RootGroup name="people" label={props.labels.people} heading={false}>
           <Show when={props.people}>

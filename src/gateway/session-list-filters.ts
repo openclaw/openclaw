@@ -101,6 +101,7 @@ export type SessionListFilterParams = {
   entriesSorted?: boolean;
   sharedPinRank?: SessionPinRank;
   agentScoped?: boolean;
+  sidebarChildKeys?: ReadonlySet<string>;
   personalPinRank?: SessionPinRank;
   personalPins?: ReadonlyMap<string, number>;
   getTarget: SessionListTargetLookup;
@@ -618,12 +619,15 @@ export function filterSessionEntries(
       if (storeKey === "unknown" || storeKey === "global") {
         continue;
       }
-      const keepSpawned = resolveSessionChildOwners({
-        key,
-        entry,
-        now,
-        subagentRuns: getRowContext().subagentRuns,
-      }).includes(spawnedBy);
+      const keepSpawned =
+        params.sidebarChildKeys?.has(key) ||
+        (!(opts.sidebarChildren && (entry.sidebarParentKey || entry.sidebarRoot)) &&
+          resolveSessionChildOwners({
+            key,
+            entry,
+            now,
+            subagentRuns: getRowContext().subagentRuns,
+          }).includes(spawnedBy));
       if (!keepSpawned) {
         continue;
       }

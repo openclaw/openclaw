@@ -190,6 +190,10 @@ export async function runSessionAction(
         operations.setSessionInvolvement(organizer.deps, session, hidden, scope),
       );
     }
+    case "move-under-session":
+      return organizer.runOperation((operations, scope) =>
+        operations.moveUnderSession(organizer.deps, session, scope),
+      );
     case "move-to-top-level":
       return organizer.runOperation((operations, scope) =>
         promoteFromMenu(organizer, session, scope, operations.promoteSession, trigger),

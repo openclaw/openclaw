@@ -23,11 +23,17 @@ it("allows session-scoped visibility mutations for single and batch patch", () =
     ...target,
     expectedSessionId: "session-1",
     expectedSidebarRoot: false,
+    expectedSidebarParentKey: null,
     expectedCategory: null,
     expectedArchived: false,
   };
   for (const [method, params] of [
     ["sessions.patch", { ...visibilityTarget, ...patch }],
+    [
+      "sessions.patch",
+      { ...visibilityTarget, sidebarParentKey: "agent:main:dashboard:destination" },
+    ],
+    ["sessions.patchMany", { targets: [visibilityTarget], patch: { sidebarParentKey: null } }],
     ["sessions.patchMany", { targets: [visibilityTarget], patch }],
   ] as const) {
     expect(resolveSessionMethodScope(method, params)).toBe("operator.sessions.write");

@@ -182,6 +182,11 @@ function createSessionPatchHandler(
               archive.caller.assertCurrent();
             }
             if (request.many) {
+              if (patch.sidebarParentKey) {
+                sessionMutationAuthorization?.assertTargetCurrent({
+                  sessionKey: patch.sidebarParentKey.trim(),
+                });
+              }
               sessionMutationAuthorization?.assertTargetCurrent({
                 sessionKey: target.key.trim(),
                 ...(target.agentId ? { agentId: target.agentId } : {}),

@@ -153,6 +153,7 @@ export type SidebarRecentSession = Readonly<{
   /** Parents with links outside the Involving me roster; observed even while collapsed. */
   involvementParentKeys?: readonly string[];
   sidebarRoot?: boolean;
+  sidebarParentKey?: string;
   snoozedUntil?: number;
   archived?: boolean;
   visibility?: SessionVisibility;
@@ -354,6 +355,7 @@ export type SidebarSessionPatch = Pick<
   | "archived"
   | "pinned"
   | "sidebarRoot"
+  | "sidebarParentKey"
   | "snoozedUntil"
   | "unread"
   | "label"

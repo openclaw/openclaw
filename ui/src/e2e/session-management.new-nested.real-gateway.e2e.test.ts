@@ -157,6 +157,81 @@ suite.define(() => {
     }
   });
 
+  it("moves a conversation between branches without rewriting its origin", async () => {
+    if (!instance) {
+      throw new Error("Gateway fixture is not running");
+    }
+    const owner = instance;
+    const client = await connectGatewayClient({
+      url: owner.url,
+      token: owner.gatewayToken,
+      role: "operator",
+      scopes: ["operator.admin", "operator.read", "operator.write"],
+    });
+    const first = "agent:main:dashboard:release-notes";
+    const second = "agent:main:dashboard:release-planning";
+    const child = "agent:main:dashboard:social-posts";
+    try {
+      for (const [key, label] of [
+        [first, "Release notes"],
+        [second, "Release planning"],
+        [child, "Social posts"],
+      ] as const) {
+        await client.request("sessions.create", {
+          key,
+          agentId: "main",
+          label,
+          ...(key === child ? { parentSessionKey: first } : {}),
+        });
+      }
+      const read = async () =>
+        (
+          await client.request<SessionsListResult>("sessions.list", { agentId: "main" })
+        ).sessions.find((row) => row.key === child);
+      const original = await read();
+      expect(original?.parentSessionKey).toBe(first);
+      await suite.withPage(
+        { viewport: { width: 1280, height: 900 }, serviceWorkers: "block" },
+        async ({ page }) => {
+          await page.goto(
+            controlUiSessionUrl(suite.server.baseUrl, child) + "#token=" + owner.gatewayToken,
+          );
+          await waitForControlUiGatewayReady(page);
+          const row = (key: string) =>
+            page.locator(`.sidebar-recent-session[data-session-key="${key}"]`);
+          const crumb = page.locator(
+            ".chat-pane-cache__pane--visible .chat-pane__header .chat-pane__parent-session",
+          );
+          await crumb.getByText("Release notes", { exact: true }).waitFor();
+          const url = page.url();
+          await row(child).click({ button: "right" });
+          await page.getByRole("menuitem", { name: "Move to top level", exact: true }).click();
+          await expect.poll(async () => (await read())?.sidebarRoot).toBe(true);
+          await crumb.waitFor({ state: "hidden" });
+          await row(child).dragTo(row(second));
+          await expect.poll(async () => (await read())?.sidebarParentKey).toBe(second);
+          await crumb.getByText("Release planning", { exact: true }).waitFor();
+          await page.reload();
+          await waitForControlUiGatewayReady(page);
+          await crumb.getByText("Release planning", { exact: true }).waitFor();
+          expect(page.url()).toBe(url);
+          expect(await read()).toMatchObject({
+            sessionId: original?.sessionId,
+            parentSessionKey: first,
+            sidebarParentKey: second,
+          });
+          await row(child).click({ button: "right" });
+          await page.getByRole("menuitem", { name: "Move under session…", exact: true }).click();
+          await page.getByRole("dialog").getByText("Release notes", { exact: true }).click();
+          await expect.poll(async () => (await read())?.sidebarParentKey).toBe(first);
+          await crumb.getByText("Release notes", { exact: true }).waitFor();
+        },
+      );
+    } finally {
+      await disconnectGatewayClient(client);
+    }
+  });
+
   it("creates and reopens an empty persistent child without running an agent", async () => {
     if (!instance) {
       throw new Error("Gateway fixture is not running");

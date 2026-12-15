@@ -152,3 +152,38 @@ it.each(["lineage changes", "descriptor fails"] as const)(
     }
   },
 );
+
+it("follows placement changes without losing the original conversation", async () => {
+  const { parent, child } = family(false, "Release notes");
+  const destination = {
+    ...parent,
+    key: "agent:main:planning",
+    sessionId: "planning",
+    displayName: "Release planning",
+  };
+  const harness = createMountedPanes([parent, child, destination]);
+  const { pane, changed, draw } = await mountChild(harness, child.key);
+  await vi.dynamicImportSettled();
+  expect(draw()?.textContent).toContain(parent.displayName);
+  const origin = () =>
+    pane.render().layout?.header?.header.header.detailsControl?.chat?.createdFrom;
+  changed({ ...child, updatedAt: 2, sidebarRoot: true });
+  expect(draw()).toBeNull();
+  expect(origin()).toEqual({ key: parent.key, title: parent.displayName });
+  changed({ ...child, updatedAt: 3, sidebarRoot: false, sidebarParentKey: destination.key });
+  await vi.dynamicImportSettled();
+  expect(draw()?.textContent).toContain(destination.displayName);
+  pane.paneId = "pane-child";
+  pane.onPaneSessionChange = vi.fn();
+  draw()?.click();
+  expect(pane.onPaneSessionChange).toHaveBeenCalledExactlyOnceWith("pane-child", destination.key);
+  changed({ ...parent, displayName: "Updated notes", updatedAt: 2 });
+  expect(origin()).toEqual({ key: parent.key, title: "Updated notes" });
+  expect(draw()?.textContent).toContain(destination.displayName);
+  changed({ ...child, updatedAt: 4, sidebarRoot: false, sidebarParentKey: parent.key });
+  await vi.dynamicImportSettled();
+  expect(draw()?.textContent).toContain("Updated notes");
+  changed(parent, "delete");
+  expect(origin()).toBeNull();
+  expect(draw()).toBeNull();
+});

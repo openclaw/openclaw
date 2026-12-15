@@ -19,6 +19,7 @@ export function childSessionListQuery(parentKey: string, pageSize = CHILD_SESSIO
 export async function fetchChildSessionRows(params: {
   sessions: Pick<SessionCapability, "refreshList" | "listSnapshot">;
   parentKey: string;
+  sidebarChildren?: true;
   agentId?: string;
   involvingMe?: true;
   pageSize?: number;
@@ -27,6 +28,7 @@ export async function fetchChildSessionRows(params: {
 }): Promise<GatewaySessionRow[] | null> {
   const query = {
     ...childSessionListQuery(params.parentKey, params.pageSize),
+    ...(params.sidebarChildren ? { sidebarChildren: true } : {}),
     ...(params.agentId ? { agentId: params.agentId } : {}),
     ...(params.involvingMe ? { involvingMe: params.involvingMe } : {}),
   };

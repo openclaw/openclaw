@@ -141,6 +141,8 @@ export type SessionRowReadView = {
     record: records.MaterializedRow,
     options?: records.SnapshotOptions,
   ): ReturnType<typeof records.present>;
+  visibleSidebarParent?(row: records.EntryRow): string | null | undefined;
+  readSidebarChildren?(key: string): records.EntryRow[] | undefined;
   selectEntries(query: { key: string }): records.EntryRow[];
   readonly physicalPaths: (locator: string, agentId?: string) => readonly string[];
   readonly state: Readonly<{
@@ -307,6 +309,14 @@ export function readPreparedSessionRows<T>(
     present(record, options) {
       assertActive();
       return owner.present(record, options);
+    },
+    visibleSidebarParent(row) {
+      assertActive();
+      return privateRows.size ? undefined : owner.visibleSidebarParent?.(row);
+    },
+    readSidebarChildren(key) {
+      assertActive();
+      return privateRows.size ? undefined : owner.readSidebarChildren?.(key);
     },
     selectEntries(query) {
       assertActive();

@@ -231,6 +231,105 @@ it.each([{ sidebarRoot: true }, { category: "Independent" }, { archivedAt: 42 }]
   },
 );
 
+it("moves a persistent chat without rerouting work and archives only through its chosen branch", async () => {
+  const original = "agent:main:dashboard:origin";
+  const chosen = "agent:main:dashboard:chosen";
+  const key = "agent:main:dashboard:moved";
+  const child = "agent:main:dashboard:descendant";
+  const lineage = {
+    parentSessionKey: original,
+    spawnedBy: original,
+    completionOwnerSessionKey: original,
+  };
+  await seedSession(original);
+  await seedSession(chosen);
+  await seedSession(key, { ...lineage, sidebarRoot: true, category: "Social", pinnedAt: 1 });
+  await seedSession(child, { parentSessionKey: key });
+  const move = (session: string, sidebarParentKey: string | null) =>
+    invokePatchSession({ key: session, expectedSessionId: session, sidebarParentKey });
+  expect((await move(key, chosen))[0]?.[0]).toBe(true);
+  const moved = readSession(key);
+  expect(moved).toMatchObject({ sessionId: key, ...lineage, sidebarParentKey: chosen });
+  expect(moved?.category).toBeUndefined();
+  expect(moved?.pinnedAt).toBeUndefined();
+  expect(moved?.sidebarRoot).not.toBe(true);
+  expect((await move(chosen, child))[0]?.[0]).toBe(false);
+  expect((await move(key, key))[0]?.[0]).toBe(false);
+  expect((await move(key, "agent:main:dashboard:absent"))[0]?.[0]).toBe(false);
+  const archive = (ancestor: string) =>
+    invokePatchSession({
+      ...organizationTarget(key),
+      archived: true,
+      expectedSidebarAncestors: [
+        {
+          key: ancestor,
+          expectedSessionId: ancestor,
+          expectedSidebarRoot: false,
+          expectedCategory: null,
+        },
+      ],
+    });
+  expectChanged(await archive(original));
+  expectChanged(
+    await invokePatchSession({
+      ...organizationTarget(key),
+      expectedSidebarParentKey: null,
+      archived: true,
+    }),
+  );
+  expect(readSession(key)).toEqual(moved);
+  expect((await archive(chosen))[0]?.[0]).toBe(true);
+  expect(readSession(key)?.archivedAt).toEqual(expect.any(Number));
+  await patchSession(key, client(), key, false);
+  expect(readSession(key)?.sidebarParentKey).toBe(chosen);
+  expect(
+    (await invokePatchSession({ key, expectedSessionId: key, sidebarRoot: true }))[0]?.[0],
+  ).toBe(true);
+  expect(readSession(key)?.sidebarParentKey).toBeUndefined();
+  expect((await move(key, original))[0]?.[0]).toBe(true);
+  expect((await move(key, null))[0]?.[0]).toBe(true);
+  expect(readSession(key)).toMatchObject(lineage);
+  expect(readSession(key)?.sidebarParentKey).toBeUndefined();
+});
+
+it("rejects nonpersistent and archived destinations and follows active placement past archived rows", async () => {
+  const key = "agent:main:dashboard:child";
+  const archived = "agent:main:dashboard:archived";
+  const root = "agent:main:dashboard:active";
+  const run = "agent:main:subagent:run";
+  await seedSession(root);
+  await seedSession(archived, { archivedAt: 42, sidebarParentKey: root });
+  await seedSession(run, { spawnedBy: root });
+  await seedSession(key, { sidebarParentKey: archived });
+  for (const sidebarParentKey of [run, archived]) {
+    expect(
+      (await invokePatchSession({ key, expectedSessionId: key, sidebarParentKey }))[0]?.[0],
+    ).toBe(false);
+    expect(readSession(key)?.sidebarParentKey).toBe(archived);
+  }
+  const result = await invokePatchSession({
+    ...organizationTarget(key),
+    archived: true,
+    expectedSidebarParentKey: archived,
+    expectedSidebarAncestors: [
+      { key: root, expectedSessionId: root, expectedSidebarRoot: false, expectedCategory: null },
+    ],
+  });
+  expect(result[0]?.[0]).toBe(true);
+  expect(readSession(key)?.archivedAt).toEqual(expect.any(Number));
+});
+
+it("does not restore a creation link that would cycle through a chosen parent", async () => {
+  const parent = "agent:main:dashboard:former-parent";
+  const key = "agent:main:dashboard:promoted";
+  await seedSession(key, { parentSessionKey: parent, sidebarRoot: true });
+  await seedSession(parent, { sidebarParentKey: key });
+  expect(
+    (await invokePatchSession({ key, expectedSessionId: key, sidebarRoot: false }))[0]?.[0],
+  ).toBe(false);
+  expect(readSession(key)?.sidebarRoot).toBe(true);
+});
+
 it("preserves a grandchild through hidden runs when its persistent ancestor becomes independent", async () => {
   const root = "agent:main:dashboard:tree-root";
   const child = "agent:main:dashboard:tree-child";

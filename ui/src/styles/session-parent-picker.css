@@ -1,0 +1,15 @@
+.session-parent-picker__results {
+  display: grid;
+  gap: 4px;
+  max-height: min(45dvh, 400px);
+  overflow-y: auto;
+  padding: 4px;
+}
+
+.session-parent-picker__results .btn {
+  justify-content: flex-start;
+  min-height: 44px;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  text-align: start;
+}

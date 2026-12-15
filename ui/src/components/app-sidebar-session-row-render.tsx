@@ -29,8 +29,9 @@ import type {
 } from "./app-sidebar-session-catalogs.ts";
 import { renderSidebarSessionIndicators } from "./app-sidebar-session-indicators.tsx";
 import type { SessionListHost } from "./app-sidebar-session-render-types.ts";
-import { canWriteSidebarGroups, visibleSessionChildren } from "./app-sidebar-session-types.ts";
+import { visibleSessionChildren } from "./app-sidebar-session-types.ts";
 import type { SidebarRecentSession } from "./app-sidebar-session-types.ts";
+import { persistentMoveRow, sessionMoveAccess } from "./session-move-target.ts";
 import {
   resolveSidebarSessionSubtitle,
   sidebarSessionRowSubtitleParams,
@@ -151,10 +152,17 @@ function renderRecentSessionRow(params: RecentSessionParams) {
       }
     });
   };
-  const pinnedRowDrag = (event: DragEvent) => {
-    if (params.pinReorder) {
-      host().sessionOrganizer.sectionDrag(event, "pinned", undefined, false, session().key);
+  const rowDrag = (event: DragEvent) => {
+    const organizer = host().sessionOrganizer;
+    if (params.pinReorder && !organizer.isDraggingChildSession) {
+      const bounds = rowElement.getBoundingClientRect();
+      const offset = event.clientY - bounds.top;
+      if (!movable() || offset <= bounds.height / 4 || offset >= bounds.height * 0.75) {
+        organizer.sectionDrag(event, "pinned", undefined, false, session().key);
+        return;
+      }
     }
+    organizer.sessionRowDrag(event, actionSession(), movable());
   };
   const archiveLabel = createMemo(() => {
     const sessionValue = session();
@@ -170,7 +178,27 @@ function renderRecentSessionRow(params: RecentSessionParams) {
       ? (row.snapshot?.childCount ?? row.childSessionKeys.length)
       : 0;
   });
-  const rowDraggable = createMemo(() => pinnable() || canWriteSidebarGroups(host()));
+  const movable = createMemo(
+    () =>
+      !display() &&
+      !session().snapshot &&
+      archiveAllowed() &&
+      persistentMoveRow(session()) &&
+      host().readSessionMutationAccess(sessionMoveAccess(session())).allowed,
+  );
+  const promotable = createMemo(
+    () =>
+      (session().isChild || Boolean(session().sidebarParentKey)) &&
+      !session().snapshot &&
+      persistentMoveRow(session()) &&
+      host().readSessionMutationAccess({
+        method: "sessions.patch",
+        params: { key: session().key, sidebarRoot: true },
+        sessionScope: true,
+        session: session(),
+      }).allowed,
+  );
+  const rowDraggable = createMemo(() => pinnable() || movable() || promotable());
   const marqueeLabelTemplate = () =>
     renderHoverMarquee(
       <>
@@ -234,6 +262,8 @@ function renderRecentSessionRow(params: RecentSessionParams) {
           "sidebar-recent-session--attention-amber": !["error", "none", "question"].includes(
             attentionKind(),
           ),
+          "sidebar-recent-session--parent-drop":
+            host().sessionOrganizer.sessionParentDropTarget === session().key,
           "reorder-dragging": host().sessionOrganizer.draggingSessionKey === session().key,
           "sidebar-recent-session--naming": session().titlePending,
           "sidebar-recent-session--menu-open": menuOpen(),
@@ -251,17 +281,21 @@ function renderRecentSessionRow(params: RecentSessionParams) {
         }
         if (event.dataTransfer) {
           writeSessionDragData(event.dataTransfer, session().key, label());
-          host().sessionOrganizer.startSessionDrag(actionSession(), params.pinReorder);
+          host().sessionOrganizer.startSessionDrag(actionSession(), params.pinReorder, {
+            nest: movable(),
+            promote: promotable(),
+          });
         }
       }}
       onDragEnd={() => host().sessionOrganizer.finishSessionDrag()}
-      onDragOver={pinnedRowDrag}
+      onDragOver={rowDrag}
       onDragLeave={(event: DragEvent) => {
+        host().sessionOrganizer.sessionRowDragLeave(event, session().key);
         if (params.pinReorder) {
           host().sessionOrganizer.handleSidebarZoneDragLeave(event);
         }
       }}
-      onDrop={pinnedRowDrag}
+      onDrop={rowDrag}
       onContextMenu={openMenuFromEvent}
       onKeyDown={openMenuFromEvent}
     >
