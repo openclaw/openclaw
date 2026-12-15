@@ -1,3 +1,4 @@
+import { setTimeout as delay } from "node:timers/promises";
 import { sha256StableValue } from "@openclaw/normalization-core/node-crypto";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
@@ -79,6 +80,8 @@ import { resolveVisibleActiveSessionRunState } from "./session-active-runs.js";
 import { resolveGatewayModelSelectionPolicy } from "./session-model-selection-policy.js";
 import type { GatewayRequestHandlerOptions, GatewayRequestHandlers } from "./types.js";
 import { assertValidParams, defineValidatedGatewayHandler } from "./validation.js";
+
+const CHAT_HISTORY_RUN_CHANGE_SETTLE_DELAYS_MS = [0, 25, 75, 150, 250] as const;
 
 export async function handleChatHistoryRequest({
   params,
@@ -646,10 +649,22 @@ export async function handleChatHistoryRequest({
     return typeof publish === "function" ? publish() : publish;
   };
   try {
-    for (let attempt = 0; attempt < 2; attempt++) {
+    for (let attempt = 0; ; attempt++) {
       signal?.throwIfAborted();
       if ((await readSelectedHistory()) !== "run-changed") {
         return;
+      }
+      const settleDelayMs = CHAT_HISTORY_RUN_CHANGE_SETTLE_DELAYS_MS[attempt];
+      if (settleDelayMs === undefined) {
+        break;
+      }
+      if (settleDelayMs > 0) {
+        try {
+          await delay(settleDelayMs, undefined, { signal });
+        } catch (error) {
+          signal?.throwIfAborted();
+          throw error;
+        }
       }
     }
     respondChatHistoryUnavailable(
