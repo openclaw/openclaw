@@ -418,7 +418,7 @@ describe("runPostCorePluginConvergence", () => {
     const { allow, channels } = scenario;
     const stateDir = makeTempDir();
     const records: Records = {};
-    for (const pluginId of ["fresh", "existing", "denied"]) {
+    for (const pluginId of ["fresh", "ready", "existing", "denied"]) {
       const installPath = writeManagedNpmPlugin({
         stateDir,
         packageName: `@fixture/${pluginId}`,
@@ -427,7 +427,7 @@ describe("runPostCorePluginConvergence", () => {
       });
       writeJson(path.join(installPath, "openclaw.plugin.json"), {
         id: pluginId,
-        ...(channels && pluginId !== "denied" ? { channels: ["demo"] } : {}),
+        ...(channels && ["fresh", "existing"].includes(pluginId) ? { channels: ["demo"] } : {}),
         ...(channels && pluginId === "existing"
           ? { channelConfigs: { demo: { schema: { type: "object" }, preferOver: ["fresh"] } } }
           : {}),
@@ -439,10 +439,11 @@ describe("runPostCorePluginConvergence", () => {
       });
       records[pluginId] = { source: "npm", spec: `@fixture/${pluginId}`, installPath };
     }
-    mockRepairs(records, { repairedPluginIds: ["existing", "fresh", "denied"] });
+    mockRepairs(records, { repairedPluginIds: Object.keys(records) });
     const cfg = configured("existing", "denied", ...(channels ? [] : ["fresh"]));
+    const ready = { enabled: true, config: { token: "fixture" } };
     cfg.channels = channels;
-    cfg.plugins = { ...cfg.plugins, allow, deny: ["denied"] };
+    cfg.plugins = { allow, deny: ["denied"], entries: { ...cfg.plugins?.entries, ready } };
 
     const result = await converge(cfg, {
       configPersistence: "caller",
@@ -454,10 +455,11 @@ describe("runPostCorePluginConvergence", () => {
     });
 
     expect(result.config.plugins).toEqual({
-      allow,
+      allow: allow && [...allow, "fresh"],
       deny: ["denied"],
       entries: {
         fresh: { enabled: false },
+        ready,
         existing: { enabled: true },
         denied: { enabled: true },
       },

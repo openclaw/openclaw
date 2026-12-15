@@ -1,6 +1,7 @@
 import path from "node:path";
 import { PLUGIN_CAPABILITY_CONSENT_REQUIRED } from "../../../../packages/gateway-protocol/src/capability-consent-error-details.js";
 import { applyPluginAutoEnable } from "../../../config/plugin-auto-enable.js";
+import { ensurePluginAllowlisted } from "../../../config/plugins-allowlist.js";
 import type { OpenClawConfig } from "../../../config/types.openclaw.js";
 import type { PluginInstallRecord } from "../../../config/types.plugins.js";
 import { filterRecordsToActive } from "../../../plugins/active-payload-verification.js";
@@ -83,18 +84,15 @@ function disableNewInstallsMissingConfig(params: {
   records: Record<string, PluginInstallRecord>;
   pluginIds: string[];
 }): { config: OpenClawConfig; changes: string[]; notices: string[] } {
+  const { env, records: installRecords } = params;
   let config = params.config;
   const changes: string[] = [];
   const notices: string[] = [];
   if (params.pluginIds.length === 0) {
     return { config, changes, notices };
   }
-  const manifestRegistry = loadPluginManifestRegistryCore({
-    config,
-    env: params.env,
-    installRecords: params.records,
-  });
-  const active = applyPluginAutoEnable({ config, env: params.env, manifestRegistry }).config;
+  const manifestRegistry = loadPluginManifestRegistryCore({ config, env, installRecords });
+  const active = applyPluginAutoEnable({ config, env, manifestRegistry }).config;
   for (const manifest of manifestRegistry.plugins) {
     const { id, origin, channels: channelIds } = manifest;
     if (
@@ -105,7 +103,8 @@ function disableNewInstallsMissingConfig(params: {
           resolveEffectivePluginActivationState({ id, origin, channelIds, rootConfig }).activated,
       )
     ) {
-      config = prepareConfigForDisabledInstall(config, id);
+      const next = prepareConfigForDisabledInstall(config, id);
+      config = next.plugins?.allow?.length ? ensurePluginAllowlisted(next, id) : next;
       changes.push(`Disabled plugin "${id}" until it is configured.`);
       notices.push(
         `Installed plugin "${id}" without enabling it because it requires configuration first. Configure it, then run \`openclaw plugins enable ${id}\`.`,

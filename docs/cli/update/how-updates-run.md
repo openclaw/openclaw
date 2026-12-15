@@ -964,11 +964,12 @@ fails the update.
 When plugin convergence newly installs a plugin that the config enables, that
 requires settings and that has no `plugins.entries.<id>.config` yet, it records
 the plugin disabled, as `openclaw plugins install` does, so the restarted
-Gateway still accepts the config. Set `plugins.entries.<id>.config`, then run
-`openclaw plugins enable <id>`. An entry whose `config` is present but invalid
-is left as written. So is one whose install was recorded but whose config write
-was refused or interrupted. For either, `openclaw update repair` or
-`openclaw doctor --fix` disables the entry and removes its `config`.
+Gateway still accepts the config. If `plugins.allow` has entries, the plugin is
+added there too, so it can be enabled later. Set `plugins.entries.<id>.config`,
+then run `openclaw plugins enable <id>`. An entry whose `config` is present but
+invalid is left as written. So is one whose install was recorded but whose
+config write was refused or interrupted. For either, `openclaw update repair`
+or `openclaw doctor --fix` disables the entry and removes its `config`.
 
 A plugin or Doctor failure is owed only when the updater can show what it left
 behind. These failures still fail the command, and roll back a replaced core:
