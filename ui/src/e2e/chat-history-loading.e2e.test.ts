@@ -181,6 +181,7 @@ suite.define(() => {
         async ({ page }) => {
           const now = Date.now();
           const sessionKey = "agent:main:main";
+          const session = cloudSession(sessionKey, "Field trip", now, activePlacement(now));
           const warning = cloudSession(
             sessionKey,
             "Field trip",
@@ -204,12 +205,13 @@ suite.define(() => {
           );
           const gateway = await installMockGateway(page, {
             sessionKey,
-            sessions: [{ key: sessionKey, kind: "direct", label: "Field trip", updatedAt: now }],
+            sessions: [session],
+            sessionInfo: session,
             methodResponses: { "chat.message.get": { ok: false, unavailableReason: "missing" } },
             historyMessages: [
               {
                 role: "user",
-                content: capped ? "Field notes" : "Notes\n\nFirst\n\nSecond\n\nThird",
+                content: capped ? "Field notes" : "First stop. Second stop.",
                 __openclaw: { id: "notes", seq: 1, truncated: capped },
               },
             ],
@@ -225,6 +227,8 @@ suite.define(() => {
           await input.fill("Unsent");
           await input.press("Control+Home");
           await page.evaluate(() => document.fonts.ready);
+          await twoFrames(page);
+          const viewport = page.locator(".chat-thread-viewport").first();
           const before = await bubble.boundingBox();
           const publishWarnings = async () => {
             await gateway.waitForRequest("sessions.subscribe");
@@ -234,20 +238,14 @@ suite.define(() => {
               sessionKey,
             });
           };
+          const bounds = await viewport.boundingBox();
           await publishWarnings();
           await notices.getByText("Preparing this device…").waitFor();
           const checkPosition = async () => {
-            if (capped) {
-              expect(await bubble.boundingBox()).toEqual(before);
-            } else {
-              await page.locator(".chat-thread").first().evaluate((thread) => {
-                thread.scrollTop = thread.scrollHeight;
-              });
-            }
-            const message = await bubble.boundingBox();
+            expect(await viewport.boundingBox()).toEqual(bounds);
+            expect(await bubble.boundingBox()).toEqual(before);
             const box = await notices.boundingBox();
-            expect(box!.y).toBeGreaterThanOrEqual(message!.y + message!.height);
-            expect(box!.y + box!.height).toBeLessThanOrEqual((await input.boundingBox())!.y);
+            expect(box!.y + box!.height).toBeLessThanOrEqual(before!.y);
           };
           await checkPosition();
           if (!capped) {
