@@ -97,7 +97,14 @@ export async function withGitRepositoryRepair<T extends FetchResult>(params: {
           beforeRun: assertCurrent,
           timeoutMs: remainingBudget(),
           maxOutputBytes: 8 * 1024 * 1024,
-          env: { GIT_NO_LAZY_FETCH: "1", GIT_NO_REPLACE_OBJECTS: "1" },
+          env: {
+            GIT_NO_LAZY_FETCH: "1",
+            GIT_NO_REPLACE_OBJECTS: "1",
+            // Older Git can ignore the lazy-fetch flag; only explicit transport steps may fetch.
+            ...(args.includes("fetch") || args.includes("ls-remote")
+              ? {}
+              : { GIT_ALLOW_PROTOCOL: "" }),
+          },
           killProcessTree: true,
         },
       );
