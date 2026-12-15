@@ -1744,6 +1744,8 @@ describe("systemd service install and uninstall", () => {
     ["also", true],
     ["lookup-timeout", true],
     ["on-success", true],
+    ["active-file", true],
+    ["stop-hook", true],
     ["companion", true],
     ["requisite", true],
     ["exit", true],
@@ -1816,6 +1818,10 @@ describe("systemd service install and uninstall", () => {
               `RequisiteOf=${kind === "requisite" ? "other.service" : ""}`,
               `SuccessAction=${kind === "exit" ? "exit" : "none"}`,
               "FailureAction=none",
+              "ActiveState=active",
+              `EnvironmentFiles=${kind === "active-file" ? "/tmp/gateway.env" : ""}`,
+              `OnFailure=${kind === "stop-hook" ? "other.service" : ""}`,
+              `ExecStop=${kind === "stop-hook" ? "/usr/bin/false" : ""}`,
             ].join("\n"),
           );
         }

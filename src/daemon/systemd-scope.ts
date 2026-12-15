@@ -411,6 +411,7 @@ export async function resolveLegacySystemdUninstallTarget(
       unitName,
       "--all",
       "--property=FragmentPath,ConsistsOf,RequiredBy,RequisiteOf,BoundBy,PropagatesStopTo,OnSuccess,SuccessAction,FailureAction",
+      "--property=ActiveState,EnvironmentFiles,OnFailure,ExecStop,ExecStopPost",
     ],
     5000,
   );
@@ -431,6 +432,10 @@ export async function resolveLegacySystemdUninstallTarget(
     unit.boundby !== "" ||
     unit.propagatesstopto ||
     unit.onsuccess ||
+    (unit.environmentfiles && unit.activestate !== "inactive") ||
+    unit.onfailure ||
+    unit.execstop ||
+    unit.execstoppost ||
     unit.successaction !== "none" ||
     unit.failureaction !== "none"
   ) {
