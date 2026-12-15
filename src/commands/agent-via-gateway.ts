@@ -67,6 +67,8 @@ import { readAgentMessageFile } from "./agent-message-input.js";
 
 const GATEWAY_TRANSIENT_CONNECT_RETRY_DELAYS_MS = [1_000, 2_000, 5_000, 10_000, 15_000] as const;
 const GATEWAY_UNAVAILABLE_CONNECT_RETRIES = 3;
+const GATEWAY_RESTART_RETRY_DELAY_MS = 1_000;
+const GATEWAY_RESTART_WAIT_MS = 60_000;
 
 type AgentCliOpts = {
   message?: string;
@@ -713,6 +715,20 @@ async function agentViaGatewayCommand(
   return response;
 }
 
+async function isUpdateStartingGateway(): Promise<boolean> {
+  try {
+    const { readTrial } = await import("../update/store.js");
+    const { TRIAL_BUDGET_MS } = await import("../update/launcher.js");
+    const trial = await readTrial();
+    const now = Date.now();
+    return trial?.outcome?.status === "rolled-back"
+      ? now - trial.outcome.at < GATEWAY_RESTART_WAIT_MS
+      : trial?.phase === "trial" && now - trial.createdAt < TRIAL_BUDGET_MS;
+  } catch {
+    return false;
+  }
+}
+
 async function agentViaGatewayCommandWithTransientRetries(
   opts: AgentDispatchOpts,
   runtime: RuntimeEnv,
@@ -720,10 +736,9 @@ async function agentViaGatewayCommandWithTransientRetries(
 ) {
   const runContext: { accepted?: ReturnType<typeof readAcceptedRunContext> } = {};
   let requestSent = false;
-  for (const [attempt, retryDelayMs] of [
-    ...GATEWAY_TRANSIENT_CONNECT_RETRY_DELAYS_MS,
-    0,
-  ].entries()) {
+  let upgradeRejected = false;
+  let restartDeadlineMs = 0;
+  for (let attempt = 0; ;) {
     try {
       return await agentViaGatewayCommand(opts, runtime, signalBridge, runContext);
     } catch (err) {
@@ -733,7 +748,26 @@ async function agentViaGatewayCommandWithTransientRetries(
       requestSent ||=
         Boolean(runContext.accepted) ||
         (isGatewayTransportError(err) && err.requestDispatched === true);
+      upgradeRejected ||= isRestartingGatewayAgentUpgrade(err);
+      const unavailable = isRefusedGatewayAgentConnect(err) || isRestartingGatewayAgentUpgrade(err);
       const unavailableRetry = attempt < GATEWAY_UNAVAILABLE_CONNECT_RETRIES && !requestSent;
+      const unsent = isGatewayTransportError(err) && err.requestDispatched === false;
+      if (!requestSent && (unavailable ? !unavailableRetry : unsent)) {
+        if (
+          !restartDeadlineMs &&
+          !usesRemoteGateway(opts.gatewayDispatchConfig ?? readGatewayDispatchConfig()) &&
+          (upgradeRejected || (await isUpdateStartingGateway()))
+        ) {
+          attempt = GATEWAY_TRANSIENT_CONNECT_RETRY_DELAYS_MS.length;
+          restartDeadlineMs = Date.now() + GATEWAY_RESTART_WAIT_MS;
+          runtime.error?.("Gateway appears to be restarting; waiting up to 60s for it to return.");
+        }
+        if (Date.now() < restartDeadlineMs) {
+          await sleep(GATEWAY_RESTART_RETRY_DELAY_MS, signalBridge.signal);
+          continue;
+        }
+      }
+      const retryDelayMs = GATEWAY_TRANSIENT_CONNECT_RETRY_DELAYS_MS[attempt];
       const failure = isTransientGatewayAgentConnectClose(err)
         ? "Gateway agent connection closed during handshake"
         : unavailableRetry && isRefusedGatewayAgentConnect(err)
@@ -741,9 +775,7 @@ async function agentViaGatewayCommandWithTransientRetries(
           : unavailableRetry && isRestartingGatewayAgentUpgrade(err)
             ? "Gateway is restarting"
             : undefined;
-      if (attempt === GATEWAY_TRANSIENT_CONNECT_RETRY_DELAYS_MS.length || !failure) {
-        const unavailable =
-          isRefusedGatewayAgentConnect(err) || isRestartingGatewayAgentUpgrade(err);
+      if (retryDelayMs === undefined || !failure) {
         if ((isGatewayTransportError(err) || unavailable) && (requestSent || !unavailable)) {
           const timedOut = isGatewayTransportError(err) && err.kind === "timeout";
           const failureHint = timedOut ? "timed out" : "connection closed";
@@ -758,9 +790,9 @@ async function agentViaGatewayCommandWithTransientRetries(
       }
       runtime.error?.(`${failure}; retrying in ${retryDelayMs}ms before failing.`);
       await sleep(retryDelayMs, signalBridge.signal);
+      attempt += 1;
     }
   }
-  throw new Error("Gateway agent retry loop exhausted unexpectedly.");
 }
 
 export async function agentCliCommand(opts: AgentCliOpts, runtime: RuntimeEnv) {

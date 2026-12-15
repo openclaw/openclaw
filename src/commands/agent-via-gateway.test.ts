@@ -17,7 +17,11 @@ import {
   formatCliOperatorError,
 } from "../cli/failure-output.js";
 import type { OpenClawConfig } from "../config/config.js";
-import { createGatewayUnreachableTransportError } from "../gateway/transport-error.js";
+import {
+  createGatewayCloseTransportError,
+  createGatewayTimeoutTransportError,
+  createGatewayUnreachableTransportError,
+} from "../gateway/transport-error.js";
 import * as processSignalBridge from "../infra/process-signal-bridge.js";
 import { captureNativeSignalBridge } from "../infra/process-signal-bridge.test-support.js";
 import { SqliteSchemaVersionError } from "../infra/sqlite-user-version.js";
@@ -25,6 +29,7 @@ import { loggingState } from "../logging/state.js";
 import type { RuntimeEnv } from "../runtime.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { createCanonicalAgentConfigFixture } from "../test-utils/config-roster.js";
+import { TRIAL_BUDGET_MS } from "../update/launcher.js";
 import { agentCliCommand } from "./agent-via-gateway.js";
 import {
   createExplicitSystemAgentConfig,
@@ -43,6 +48,7 @@ const loadConfigWithShellEnvFallback = vi.hoisted(() => vi.fn());
 const loadRuntimeConfig = vi.hoisted(() => vi.fn());
 const callGateway = vi.hoisted(() => vi.fn());
 const agentCommand = vi.hoisted(() => vi.fn());
+const readTrial = vi.hoisted(() => vi.fn());
 const agentModuleLoadCount = vi.hoisted(() => vi.fn());
 const loadAgentSessionModuleMock = vi.hoisted(() => vi.fn());
 const startOneShotDiagnosticsExporters = vi.hoisted(() => vi.fn());
@@ -278,6 +284,8 @@ vi.mock("../gateway/call.js", () => ({
   },
   randomIdempotencyKey: () => "idem-1",
 }));
+// mock-isolation: retry fixtures choose the update's phase without reading operator state.
+vi.mock("../update/store.js", () => ({ readTrial }));
 vi.mock("./agent.js", () => {
   agentModuleLoadCount();
   return { agentCommand };
@@ -304,6 +312,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   startOneShotDiagnosticsExporters.mockReset();
   startOneShotDiagnosticsExporters.mockResolvedValue(null);
+  readTrial.mockReset().mockResolvedValue(null);
   vi.stubEnv("OPENCLAW_GATEWAY_URL", "");
   vi.doMock("./agent/session.runtime.js", async (importOriginal) => {
     loadAgentSessionModuleMock();
@@ -806,16 +815,21 @@ it.each([
   },
 );
 
-function createGatewayRefusedError() {
+const connectionDetails = {
+  url: "ws://localhost:18789",
+  urlSource: "local loopback",
+  message: "Gateway target: ws://localhost:18789",
+};
+
+function createGatewaySocketError(code: string) {
   return createGatewayUnreachableTransportError({
-    cause: Object.assign(new AggregateError([], ""), { code: "ECONNREFUSED" }),
-    connectionDetails: {
-      url: "ws://localhost:18789",
-      urlSource: "local loopback",
-      message: "Gateway target: ws://localhost:18789",
-    },
+    cause: Object.assign(new AggregateError([], ""), { code }),
+    connectionDetails,
+    requestDispatched: false,
   });
 }
+
+const createGatewayRefusedError = () => createGatewaySocketError("ECONNREFUSED");
 
 function createGatewayRestartUpgradeError() {
   return new GatewayClientRequestError({
@@ -883,6 +897,100 @@ it.each([
     );
   },
 );
+
+const gatewayRestartAnswers = {
+  refused: createGatewayRefusedError,
+  "503": createGatewayRestartUpgradeError,
+  "unsent reset": () => createGatewaySocketError("ECONNRESET"),
+  "unsent timeout": () =>
+    createGatewayTimeoutTransportError({
+      timeoutMs: 10_000,
+      connectionDetails,
+      requestDispatched: false,
+    }),
+  "unsent close": () =>
+    createGatewayCloseTransportError({
+      code: 1000,
+      reason: "",
+      connectionDetails,
+      requestDispatched: false,
+    }),
+  "sent timeout": () =>
+    createGatewayTimeoutTransportError({
+      timeoutMs: 10_000,
+      connectionDetails,
+      requestDispatched: true,
+    }),
+};
+
+it.each([
+  { phase: "trial", later: "503", returnsAfterMs: 16_000 },
+  { phase: "trial", later: "unsent close", returnsAfterMs: 16_000 },
+  { phase: "trial", later: "unsent reset", returnsAfterMs: 16_000 },
+  { phase: "trial", fourth: "unsent timeout", returnsAfterMs: 16_000 },
+  { phase: "pending", fourth: "503", returnsAfterMs: 16_000 },
+  { phase: "committed", first: "503", returnsAfterMs: 16_000 },
+  { phase: "rolled-back", returnsAfterMs: 16_000 },
+  { phase: "rolled-back", ageMs: 60_000, failsAfterMs: 8_000 },
+  { phase: "trial", failsAfterMs: 68_000 },
+  { phase: "trial", later: "unsent close", failsAfterMs: 68_000 },
+  { phase: "trial", later: "sent timeout", failsAfterMs: 9_000 },
+  { phase: "trial", ageMs: TRIAL_BUDGET_MS, failsAfterMs: 8_000 },
+  { phase: "trial", config: remoteGatewayConfig, failsAfterMs: 8_000 },
+  { phase: "pending", failsAfterMs: 8_000 },
+  { phase: "committed", failsAfterMs: 8_000 },
+] as const)("waits only for a restarting Gateway and sends one turn: %j", async (scenario) => {
+  const { phase, config, ageMs, first, fourth, later, returnsAfterMs, failsAfterMs } = {
+    config: undefined,
+    ageMs: 0,
+    first: "refused" as const,
+    fourth: "refused" as const,
+    later: "refused" as const,
+    returnsAfterMs: Infinity,
+    failsAfterMs: 0,
+    ...scenario,
+  };
+  mockConfig(testStore.store, config);
+  vi.useFakeTimers();
+  const at = Date.now() - ageMs;
+  const outcome = phase === "rolled-back" ? { status: phase, at } : undefined;
+  readTrial.mockResolvedValue({ phase, createdAt: at, outcome });
+  let error: Error | undefined;
+  const startedAtMs = Date.now();
+  const gatewayStarted = createDeferredCore();
+  let turns = 0;
+  let lastAttemptMs = 0;
+  callGateway.mockImplementation(async () => {
+    gatewayStarted.resolve();
+    lastAttemptMs = Date.now() - startedAtMs;
+    if (lastAttemptMs < returnsAfterMs) {
+      const early = lastAttemptMs === 0 ? first : "refused";
+      const answer = lastAttemptMs > 8_000 ? later : lastAttemptMs === 8_000 ? fourth : early;
+      error = gatewayRestartAnswers[answer]();
+      throw error;
+    }
+    turns += 1;
+    return gatewaySuccessReply("hello");
+  });
+
+  const settled = runText({ sessionKey: "agent:main:restart" }).then(
+    () => undefined,
+    (err: unknown) => err,
+  );
+  await gatewayStarted.promise;
+  await vi.advanceTimersByTimeAsync(8_000);
+  await vi.dynamicImportSettled();
+  await vi.advanceTimersByTimeAsync(62_000);
+
+  expect(await settled).toBe(failsAfterMs ? error : undefined);
+  expect(turns).toBe(failsAfterMs ? 0 : 1);
+  expect(lastAttemptMs).toBe(failsAfterMs || returnsAfterMs);
+  const lines = mockMessages(runtime.error);
+  expect(lines.filter((line) => line.includes("appears to be restarting"))).toHaveLength(
+    failsAfterMs === 8_000 ? 0 : 1,
+  );
+  expect(lines.filter((line) => line.includes("retrying in"))).toHaveLength(3);
+});
 
 it("aborts while waiting for a transient gateway retry", async () => {
   vi.useFakeTimers();
