@@ -178,11 +178,10 @@ export function createPendingSteerLookup(
     return undefined;
   }
   const pendingSteers = new Map<string, PendingSteer>();
-  const { pendingInputs } = selectChatInputDisplay(
-    messages,
-    [],
-    inputs,
-    (message) => readPendingSendStatus(message)?.state === "sending",
+  const { pendingInputs } = selectChatInputDisplay(messages, [], inputs, (message) =>
+    isPendingSendMessage(message)
+      ? readPendingSendStatus(message)?.state === "sending"
+      : readChatThreadMessageIdentity(message)?.sequence === null,
   );
   const steers = pendingInputs.filter((input) => input.steerNow && input.runId);
   const sendable = steers.reduce<PendingInput | undefined>(
