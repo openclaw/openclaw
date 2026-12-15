@@ -491,7 +491,7 @@ describe("CronService failure alerts", () => {
     }));
 
   it.each(["announce", "webhook"] as const)(
-    "describes the latest failure in a mixed-cause streak on %s",
+    "reports the current cause without counting unrelated failures as a streak on %s",
     (mode) =>
       withAlerts(async ({ cron, addJob, runJob, sendCronFailureAlert }) => {
         const route =
@@ -515,13 +515,14 @@ describe("CronService failure alerts", () => {
           errorClassification: { kind: "reason", reason: "model_not_found" },
         });
         const alert = expectAlertFields(sendCronFailureAlert, { ...route, mode });
+        expect(cron.getJob(job.id)?.state.consecutiveErrors).toBe(2);
         expect(alert.text).toBe(
           [
-            'Automation "Mixed report" failed 2 times in a row',
+            'Automation "Mixed report" failed',
             ...(mode === "webhook"
               ? ["Cause: model_not_found", `Last error: ${error}`]
               : [
-                  "Latest run: OpenClaw couldn’t use this automation’s model.",
+                  "OpenClaw couldn’t use this automation’s model.",
                   "In Automations, check this automation’s model and choose an available one.",
                 ]),
           ].join("\n"),

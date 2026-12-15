@@ -13,6 +13,10 @@ import { buildProviderLoginRecovery } from "../../auto-reply/provider-login-reco
 import type { ReplyPayload } from "../../auto-reply/reply-payload.js";
 import { findChatChannelLabel } from "../../channels/ids.js";
 import { normalizeAnyChannelId } from "../../channels/registry-normalize.js";
+import {
+  operatorRefusalGuidance,
+  readOperatorRefusalCause,
+} from "../../gateway/operator-refusal.js";
 import { sha256Hex } from "../../infra/crypto-digest.js";
 import { formatZonedTimestamp } from "../../infra/format-time/format-datetime.js";
 import { resolveTargetPrefixedChannel } from "../../infra/outbound/channel-target-prefix.js";
@@ -376,12 +380,14 @@ function buildFailureAlertPayload(params: {
       : payloadKind === "systemEvent"
         ? "conversation"
         : undefined;
+  const refusal = params.status === "error" ? readOperatorRefusalCause(params.error) : undefined;
   const statusVerb = params.status === "skipped" ? "skipped" : "failed";
   const detailLabel = params.status === "skipped" ? "Skip reason" : "Last error";
   const detailLines =
     params.route.mode === "webhook"
       ? [
-          ...(errorReason ? [`Cause: ${errorReason}`] : []),
+          ...(errorReason || refusal ? [`Cause: ${errorReason ?? refusal}`] : []),
+          ...(refusal ? [operatorRefusalGuidance(refusal)] : []),
           `${detailLabel}: ${truncateUtf16Safe(params.error?.trim() || "unknown reason", 200)}`,
         ]
       : params.localProviderUnavailable
@@ -392,14 +398,16 @@ function buildFailureAlertPayload(params: {
               ? "OpenClaw will check again on a later scheduled run."
               : "After restoring the provider, use Run Now or reschedule this automation.",
           ]
-        : cronFailureDetailLines(
-            keyHint || accountHint || unconfirmedAuth ? "auth_permanent" : errorReason,
-            params.failureNotificationDetail,
-            {
-              modelTarget,
-              latestRun: params.consecutiveErrors > 1 && modelTarget !== undefined,
-            },
-          );
+        : refusal
+          ? [`Cause: ${refusal}`, operatorRefusalGuidance(refusal)]
+          : cronFailureDetailLines(
+              keyHint || accountHint || unconfirmedAuth ? "auth_permanent" : errorReason,
+              params.failureNotificationDetail,
+              {
+                modelTarget,
+                latestRun: params.consecutiveErrors > 1 && modelTarget !== undefined,
+              },
+            );
   const nextRunAtMs = params.job.state.nextRunAtMs;
   const nextRunTimestamp =
     errorReason === "rate_limit" && isJobEnabled(params.job) && nextRunAtMs !== undefined
@@ -453,8 +461,9 @@ function startFailureAlertCycle(job: CronJob, incident: FailureAlertSignal, now:
   startFailureNotification(job);
   job.state.lastFailureAlertAtMs = now;
   const current = job.state.failureAlertIncident;
+  const streak = current?.signature?.split("~")[1];
   job.state.failureAlertIncident = {
-    signature: incident.signature,
+    signature: streak ? `${incident.signature}~${streak}` : incident.signature,
     scope: current?.scope === "run" ? "run" : incident.scope,
   };
 }
@@ -470,7 +479,8 @@ function requestFailureNotification(
   const lastAlert = job.state.lastFailureAlertAtMs;
   const sinceLastAlert =
     typeof lastAlert === "number" && lastAlert <= now ? now - lastAlert : Infinity;
-  const sameFailure = job.state.failureAlertIncident?.signature === incident.signature;
+  const sameFailure =
+    job.state.failureAlertIncident?.signature?.split("~")[0] === incident.signature;
   const quietMs = sameFailure
     ? Math.max(SAME_FAILURE_REMINDER_MS, alertConfig.cooldownMs)
     : Math.max(0, alertConfig.cooldownMs);
@@ -491,12 +501,16 @@ function failureRecoveryScope(
   return detail?.kind === "script-failure" && detail.source === "trigger" ? "trigger" : "run";
 }
 
-function recordUnresolvedFailure(job: CronJob, detail?: CronFailureNotificationDetail): void {
+function recordUnresolvedFailure(
+  job: CronJob,
+  detail?: CronFailureNotificationDetail,
+): FailureAlertIncident {
   const scope = failureRecoveryScope(detail);
   const incident = (job.state.failureAlertIncident ??= { scope });
   if (scope === "run") {
     incident.scope = "run";
   }
+  return incident;
 }
 
 function failureIncident(params: {
@@ -526,6 +540,21 @@ function failureIncident(params: {
   };
 }
 
+function recordErrorStreak(
+  incident: FailureAlertIncident,
+  job: CronJob,
+  result: { error?: string },
+): number {
+  const count = job.state.consecutiveErrors ?? 0;
+  const [notified = "", streak = ""] = (incident.signature ?? "").split("~");
+  const [streakCause, streakStart] = streak.split("@");
+  const cause = sha256Hex(job.state.lastErrorReason ?? result.error?.trim() ?? "");
+  const kept = Number(streakStart);
+  const base = streakCause === cause && kept < count ? kept : Math.max(0, count - 1);
+  incident.signature = `${notified}~${cause}@${base}`;
+  return count - base;
+}
+
 function maybeEmitFailureAlert(
   state: CronJobPolicyContext,
   params: {
@@ -538,6 +567,7 @@ function maybeEmitFailureAlert(
     failureNotificationDetail?: CronFailureNotificationDetail;
     runAtMs: number;
     consecutiveCount: number;
+    streakCount?: number;
     delivery?: CronDeliveryTrace;
     terminalOneShot?: boolean;
     previousAlertNotDelivered?: boolean;
@@ -555,6 +585,7 @@ function maybeEmitFailureAlert(
     return;
   }
   recordUnresolvedFailure(params.job, params.failureNotificationDetail);
+  const consecutiveCount = params.streakCount ?? params.consecutiveCount;
   const terminal = params.terminalOneShot === true;
   const alertConfig = params.alertConfig;
   if (!alertConfig) {
@@ -631,7 +662,8 @@ function maybeEmitFailureAlert(
     !plainOnly &&
     hasFailureRepairOwner(params.job) &&
     (terminal || isJobEnabled(params.job));
-  const repairPending = params.job.state.failureAlertIncident?.signature === REPAIR_SIGNATURE;
+  const repairPending =
+    params.job.state.failureAlertIncident?.signature?.split("~")[0] === REPAIR_SIGNATURE;
   const repair =
     ownerConversation &&
     !isSignInFailure(params.errorReason) &&
@@ -665,7 +697,7 @@ function maybeEmitFailureAlert(
       errorReason: params.errorReason,
       terminalAuthRecovery: params.terminalAuthRecovery,
       failureNotificationDetail: params.failureNotificationDetail,
-      consecutiveErrors: params.consecutiveCount,
+      consecutiveErrors: consecutiveCount,
       delivery: params.delivery,
       route: alertConfig,
       status: params.status,
@@ -682,7 +714,7 @@ function maybeEmitFailureAlert(
       fallback: alert,
       text: buildCronFailureRepairBrief({
         job: params.job,
-        consecutiveErrors: params.consecutiveCount,
+        consecutiveErrors: consecutiveCount,
         error: params.error,
         errorReason: params.errorReason,
         runAtMs: params.runAtMs,
@@ -741,7 +773,11 @@ export function finalizeCronFailureNotifications(
   if (params.result.errorClassification?.kind === "aborted") {
     return;
   }
-  recordUnresolvedFailure(params.job, params.result.failureNotificationDetail);
+  const incident = recordUnresolvedFailure(params.job, params.result.failureNotificationDetail);
+  const streakCount =
+    params.result.status === "error"
+      ? recordErrorStreak(incident, params.job, params.result)
+      : undefined;
   if (params.replay) {
     return;
   }
@@ -763,6 +799,7 @@ export function finalizeCronFailureNotifications(
         (params.result.status === "skipped"
           ? params.job.state.consecutiveSkipped
           : params.job.state.consecutiveErrors) ?? 0,
+      streakCount,
       terminalOneShot: params.terminalOneShot,
       previousAlertNotDelivered: params.previousAlertNotDelivered,
       deferredNotifications: params.deferredNotifications,
