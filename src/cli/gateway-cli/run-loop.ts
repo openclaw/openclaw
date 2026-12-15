@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { performance } from "node:perf_hooks";
 import * as restartTrace from "../../gateway/restart-trace.js";
 import type { GatewayServer } from "../../gateway/server-public.js";
+import { stopAcceptingOnHeldListeners } from "../../gateway/server/http-listen.js";
 import type { GatewayInstallationReplacement } from "../../gateway/stale-install.js";
 import { prepareChildRuntimeViability } from "../../infra/child-runtime-viability.js";
 import { startDiagnosticsTimeline } from "../../infra/diagnostics-timeline.js";
@@ -955,6 +956,9 @@ export async function runGatewayLoop(params: GatewayRunLoopParams): Promise<numb
     const drainReason = loopCompletion.formatShutdownReason(acceptedRequest);
     if (action !== "restart" || !signalContext?.deferRestartDrain || (server && restartResolver)) {
       eagerLifecycleRuntime.markGatewayDraining(drainReason);
+    }
+    if (isRestart && server) {
+      stopAcceptingOnHeldListeners();
     }
     shuttingDown = true;
     gatewayLog.info(

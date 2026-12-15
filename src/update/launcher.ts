@@ -186,6 +186,29 @@ if (!gatewayRun) {
     return canonical(selection.stateDir) === canonical(path.dirname(prefix)) ? trial : null;
   }
 
+  // Listening sockets the Gateway handed over. Holding them between children makes connections
+  // queue in the kernel instead of being refused. The launcher never accepts on them.
+  const holdsListeners = !process.versions.bun;
+  const listeners = new Map();
+  let listenerTimer;
+  function releaseListeners() {
+    clearTimeout(listenerTimer);
+    for (const handle of listeners.values()) handle.close();
+    listeners.clear();
+  }
+  function serveListenerMessage(target, message, handle) {
+    if (!holdsListeners || typeof message.key !== "string") return;
+    if (message.type === "openclaw.listener.hold" && handle) {
+      listeners.get(message.key)?.close();
+      listeners.set(message.key, handle);
+    } else if (message.type === "openclaw.listener.take") {
+      clearTimeout(listenerTimer);
+      const held = listeners.get(message.key);
+      const reply = { type: "openclaw.listener", key: message.key, held: Boolean(held) };
+      if (target.connected) target.send(reply, held, { keepOpen: true }, () => {});
+    }
+  }
+
   async function start() {
     finishSwitch();
     // Loaded lazily: only a Gateway run needs the embedded resolver.
@@ -229,9 +252,13 @@ if (!gatewayRun) {
     let budgetExpired = false;
     let usageExitCode;
     const expireBudget = () => { budgetExpired = true; stopChild(15000); };
+    // A build that cannot take a held listener (rollback or downgrade) must find its port free.
+    let takesListeners = false;
+    try { takesListeners = JSON.parse(fs.readFileSync(path.join(slot, "package.json"), "utf8")).openclaw?.launcherListeners === true; } catch {}
+    if (!takesListeners) releaseListeners();
     child = fork(path.join(slot, "dist", "index.js"), childArgs, {
       stdio: ["inherit", "inherit", "pipe", "ipc"],
-      env: { ...process.env, OPENCLAW_LAUNCHER_IPC: "1", OPENCLAW_RELEASE_LAUNCHER_FORWARDED: "1" },
+      env: { ...process.env, OPENCLAW_LAUNCHER_IPC: "1", OPENCLAW_RELEASE_LAUNCHER_FORWARDED: "1", OPENCLAW_LAUNCHER_LISTENERS: holdsListeners ? "1" : "", OPENCLAW_LAUNCHER_HELD: [...listeners.keys()].join(",") },
       detached: process.platform !== "win32",
     });
     let attempt;
@@ -252,8 +279,10 @@ if (!gatewayRun) {
         ? Buffer.from(chunk.subarray(-8192))
         : Buffer.concat([attempt.stderrTail.subarray(Math.max(0, attempt.stderrTail.length + chunk.length - 8192)), chunk]);
     });
-    child.on("message", (message) => {
+    const spawned = child;
+    child.on("message", (message, handle) => {
       if (stopping || budgetExpired) return;
+      if (message?.type?.startsWith("openclaw.listener.")) return serveListenerMessage(spawned, message, handle);
       if (message?.type === "openclaw.usage-error") {
         usageExitCode = message.exitCode;
         return;
@@ -305,6 +334,7 @@ if (!gatewayRun) {
         process.exit(exitCode);
       }
       const current = readChildTrial();
+      const inTrial = current?.phase === "trial";
       if (current?.phase !== "trial" && code !== null && code > 0 && code === usageExitCode) process.exit(code);
       if (exitCode === 78 && current?.phase === "trial") rollback(current, "new build refused the configuration (exit 78)");
       if (budgetExpired && current?.phase === "trial") rollback(current, budgetReason);
@@ -313,6 +343,13 @@ if (!gatewayRun) {
         if (Date.now() - startedAt >= 5 * 60000) crashRestarts = 0;
         delay = [1000, 2000, 5000, 10000, 30000][Math.min(crashRestarts++, 4)];
       }
+      // A failed or slow successor must not leave clients waiting on a socket nobody serves.
+      // A failed or slow successor must not leave clients waiting on a socket nobody serves.
+      // A failed update candidate is different: its retry or the previous build takes over next.
+      clearTimeout(listenerTimer);
+      if (exitCode !== 0 && !inTrial) releaseListeners();
+      // The next Gateway takes the listener when it starts listening, ~80s after start on Windows.
+      else listenerTimer = setTimeout(releaseListeners, 180000);
       restartTimer = setTimeout(() => { start().catch(fatal); }, delay);
     });
     if (trial?.phase === "trial") {

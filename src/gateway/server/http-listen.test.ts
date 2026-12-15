@@ -2,7 +2,11 @@ import { EventEmitter } from "node:events";
 import { createServer, type Server as HttpServer } from "node:http";
 import { beforeEach, expect, it, vi } from "vitest";
 import { GatewayLockError } from "../../infra/gateway-lock.js";
-import { listenGatewayHttpServer } from "./http-listen.js";
+import {
+  closeHttpServerOnce,
+  listenGatewayHttpServer,
+  stopAcceptingOnHeldListeners,
+} from "./http-listen.js";
 
 const sleepMock = vi.hoisted(() => vi.fn(async (_ms: number) => {}));
 
@@ -91,5 +95,34 @@ it.each([
   expect(fake.closeCalls).toBe(closes);
   if (!retry) {
     expect(sleepMock).not.toHaveBeenCalled();
+  }
+});
+
+it("hands its listener to the launcher and stops accepting once on request", async () => {
+  vi.stubEnv("OPENCLAW_LAUNCHER_LISTENERS", "1");
+  const sent: Array<{ type: string; key: string }> = [];
+  const originalSend = process.send;
+  process.send = ((message: { type: string; key: string }) => {
+    sent.push(message);
+    if (message.type === "openclaw.listener.take") {
+      const reply = { type: "openclaw.listener", key: message.key, held: false };
+      setImmediate(() => process.emit("message", reply, null));
+    }
+    return true;
+  }) as typeof process.send;
+  const server = Object.assign(createFakeHttpServer([]), { _handle: {} });
+  try {
+    await listen(server);
+    expect(sent.map((message) => message.type)).toEqual([
+      "openclaw.listener.take",
+      "openclaw.listener.hold",
+    ]);
+
+    stopAcceptingOnHeldListeners();
+    await closeHttpServerOnce(server as unknown as HttpServer);
+    expect(server.closeCalls).toBe(1);
+  } finally {
+    process.send = originalSend;
+    vi.unstubAllEnvs();
   }
 });

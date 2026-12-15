@@ -51,6 +51,7 @@ import {
   GatewayShutdownCleanupRetainedError,
   isGatewayCleanupRetainedError,
 } from "./server-shutdown.js";
+import { closeHttpServerOnce } from "./server/http-listen.js";
 
 const shutdownLog = createSubsystemLogger("gateway/shutdown");
 const GATEWAY_SHUTDOWN_HOOK_TIMEOUT_MS = 1_000;
@@ -108,14 +109,10 @@ async function closeHttpListener(params: {
 }): Promise<void> {
   const { server, label, warnings } = params;
   server.closeIdleConnections?.();
-  const closePromise = new Promise<void>((resolve, reject) => {
-    server.close((err) => {
-      if (!err || hasErrnoCode(err, "ERR_SERVER_NOT_RUNNING")) {
-        resolve();
-        return;
-      }
-      reject(err);
-    });
+  const closePromise = closeHttpServerOnce(server).catch((err: unknown) => {
+    if (!hasErrnoCode(err, "ERR_SERVER_NOT_RUNNING")) {
+      throw err;
+    }
   });
   void closePromise.catch(() => undefined);
   const closedWithinGrace = await waitForHttpClose({

@@ -4,6 +4,7 @@
   "openclaw": {
     "updateAdmissionProtocol": 1,
     "updatePreflightProtocol": 1,
+    "launcherListeners": true,
     "nodeLauncherTransport": "byte-pipe-v1",
     "databaseEngines": [
       "sqlite",

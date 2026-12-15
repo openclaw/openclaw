@@ -470,7 +470,11 @@ async function runGatewayCommandOnce(opts: GatewayRunOpts, hooks: GatewayRunRunt
       }
     }
   }
-  if (opts.force) {
+  // The release launcher holds this port for us; forcing it free would kill the launcher.
+  const launcherHoldsPort = (process.env.OPENCLAW_LAUNCHER_HELD ?? "")
+    .split(",")
+    .some((key) => key.endsWith(`:${port}`));
+  if (opts.force && !launcherHoldsPort) {
     const interactive = isTerminalInteractive();
     const describeNonInteractiveGatewayOwner = () => {
       const gatewayPids = findVerifiedGatewayListenerPidsOnPortSync(port);

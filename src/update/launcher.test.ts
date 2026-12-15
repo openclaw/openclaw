@@ -1,6 +1,7 @@
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { once } from "node:events";
 import fs from "node:fs/promises";
+import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
@@ -52,7 +53,7 @@ async function fixture(
     await fs.mkdir(path.join(root, "dist"), { recursive: true });
     await fs.writeFile(
       path.join(root, "package.json"),
-      JSON.stringify({ type: "module", version: "1.0.0" }),
+      JSON.stringify({ type: "module", version: "1.0.0", openclaw: { launcherListeners: true } }),
     );
     await fs.writeFile(path.join(root, "dist", "index.js"), common + source);
     await fs.writeFile(
@@ -129,10 +130,14 @@ function start(
   env?: NodeJS.ProcessEnv,
   executable = process.execPath,
 ) {
-  const child = spawn(executable, [...(clock ? ["--import", clock] : []), launcher, ...args], {
-    stdio: "pipe",
-    env: { ...process.env, ...env, NODE_OPTIONS: "" },
-  });
+  const child = spawn(
+    executable,
+    [...(clock ? ["--import", pathToFileURL(clock).href] : []), launcher, ...args],
+    {
+      stdio: "pipe",
+      env: { ...process.env, ...env, NODE_OPTIONS: "" },
+    },
+  );
   let stdout = "";
   let stderr = "";
   child.stdout.on("data", (chunk) => {
@@ -474,20 +479,171 @@ describe("resident update launcher", () => {
     await run.exited;
   });
 
-  it("restarts an unrequested zero exit immediately and forwards stop with the child's code", async () => {
-    const { prefix, launcher } = await fixture(`
+  // The first child hands its listening socket to the launcher and exits; the second asks for it.
+  const holder = (exitCode: number, second: string) => `
+    import fs from 'node:fs';
+    import net from 'node:net';
+    const state = new URL('../state', import.meta.url);
+    if (!fs.existsSync(state)) {
+      const server = net.createServer();
+      server.listen(0, '127.0.0.1', () => {
+        fs.writeFileSync(state, String(server.address().port));
+        process.send(
+          { type: 'openclaw.listener.hold', key: 'k' },
+          server._handle,
+          { keepOpen: true },
+          () => setTimeout(() => process.exit(${exitCode}), 500),
+        );
+      });
+    } else {
+      console.log('PORT ' + fs.readFileSync(state, 'utf8') + ' HELD_ENV ' + process.env.OPENCLAW_LAUNCHER_HELD);
+      process.on('message', (message, handle) => {
+        if (message.type !== 'openclaw.listener') return;
+        console.log('HELD ' + message.held);
+        if (handle) net.createServer((socket) => socket.end('second')).listen(handle);
+      });
+      setInterval(() => {}, 1000);
+      ${second}
+    }
+  `;
+  // Bun cannot send a server handle between processes, so these need a Node launcher.
+  const nodeBinary = "node";
+  const take = "process.send({ type: 'openclaw.listener.take', key: 'k' });";
+  const connect = (port: number) =>
+    new Promise<string>((resolve) => {
+      let data = "";
+      const socket = net.connect(port, "127.0.0.1");
+      socket.on("data", (chunk) => (data += chunk));
+      socket.on("end", () => resolve(data));
+      socket.on("error", (error: NodeJS.ErrnoException) => resolve(error.code ?? "error"));
+    });
+  const portOf = (stdout: string) => Number(/PORT (\d+)/.exec(stdout)?.[1]);
+
+  it("queues connections on the held listener until the next child takes it", async () => {
+    const { prefix, launcher } = await fixture(holder(0, `setTimeout(() => { ${take} }, 1000);`));
+    await switchLink("releases/new/openclaw", prefix);
+    const run = start(launcher, undefined, undefined, undefined, nodeBinary);
+    await output(run.child, "HELD_ENV k", run.stdout);
+    // Nothing is accepting yet: the connection must wait instead of being refused.
+    expect(await connect(portOf(run.stdout()))).toBe("second");
+    expect(run.stdout()).toContain("HELD true");
+  });
+
+  it("releases the held listener when the child fails", async () => {
+    const { prefix, launcher } = await fixture(holder(1, take));
+    await switchLink("releases/new/openclaw", prefix);
+    const run = start(launcher, undefined, undefined, undefined, nodeBinary);
+    await output(run.child, "HELD false", run.stdout);
+    expect(await connect(portOf(run.stdout()))).toBe("ECONNREFUSED");
+  });
+
+  it("releases the held listener when no child takes it within three minutes", async () => {
+    const { prefix, launcher, clock } = await fixture(holder(0, ""));
+    await switchLink("releases/new/openclaw", prefix);
+    const run = start(launcher, undefined, clock, undefined, nodeBinary);
+    await output(run.child, "HELD_ENV k", run.stdout);
+    run.child.stdin.write(JSON.stringify({ advance: 180_000, label: "expired" }) + "\n");
+    await output(run.child, "CLOCK expired", run.stdout);
+    expect(await connect(portOf(run.stdout()))).toBe("ECONNREFUSED");
+  });
+
+  it("keeps queued connections while a broken update is rolled back", async () => {
+    const previous = `
+        import fs from 'node:fs';
+        import net from 'node:net';
+        const state = new URL('../state', import.meta.url);
+        if (!fs.existsSync(state)) {
+          const server = net.createServer();
+          server.listen(0, '127.0.0.1', () => {
+            fs.writeFileSync(state, String(server.address().port));
+            process.send(
+              { type: 'openclaw.listener.hold', key: 'k' },
+              server._handle,
+              { keepOpen: true },
+              () => {
+                process.stdin.once('data', () => server.close(() => process.exit(0)));
+                console.log('PORT ' + server.address().port);
+              },
+            );
+          });
+        } else {
+          process.on('message', (message, handle) => {
+            if (message.type === 'openclaw.listener' && handle) {
+              net.createServer((socket) => socket.end('previous')).listen(handle);
+            }
+          });
+          setInterval(() => {}, 1000);
+          ${take}
+        }
+      `;
+    const { prefix, launcher } = await fixture(
+      "setTimeout(() => { console.log('CANDIDATE'); process.exit(1); }, 500);",
+      previous,
+    );
+    const run = start(launcher, undefined, undefined, undefined, nodeBinary);
+    await output(run.child, "PORT ", run.stdout);
+    await pending(prefix);
+    run.child.stdin.write("restart\n");
+    await output(run.child, "CANDIDATE", run.stdout);
+    expect(await connect(portOf(run.stdout()))).toBe("previous");
+    expect(await readTrial(prefix)).toMatchObject({ phase: "rolled-back", attempts: 2 });
+  });
+
+  it("frees the port before rolling back to a build that cannot take the listener", async () => {
+    const previous = `
+      import fs from 'node:fs';
+      import net from 'node:net';
+      const state = new URL('../state', import.meta.url);
+      const server = net.createServer((socket) => socket.end('previous'));
+      server.on('error', (error) => console.log('LISTEN ' + error.code));
+      if (!fs.existsSync(state)) {
+        server.listen(0, '127.0.0.1', () => {
+          fs.writeFileSync(state, String(server.address().port));
+          process.send(
+            { type: 'openclaw.listener.hold', key: 'k' },
+            server._handle,
+            { keepOpen: true },
+            () => {
+              process.stdin.once('data', () => server.close(() => process.exit(0)));
+              console.log('PORT ' + server.address().port);
+            },
+          );
+        });
+      } else {
+        server.listen(Number(fs.readFileSync(state, 'utf8')), '127.0.0.1', () => console.log('LISTEN ok'));
+      }
+    `;
+    const { prefix, launcher } = await fixture("setTimeout(() => process.exit(1), 500);", previous);
+    await fs.writeFile(
+      path.join(prefix, "releases", "old", "openclaw", "package.json"),
+      JSON.stringify({ type: "module", version: "1.0.0" }),
+    );
+    const run = start(launcher, undefined, undefined, undefined, nodeBinary);
+    await output(run.child, "PORT ", run.stdout);
+    await pending(prefix);
+    run.child.stdin.write("restart\n");
+    await output(run.child, "LISTEN ", run.stdout);
+    expect(run.stdout()).toContain("LISTEN ok");
+  });
+
+  // Windows has no catchable SIGTERM: kill() terminates the launcher before it can forward stop.
+  it.skipIf(process.platform === "win32")(
+    "restarts an unrequested zero exit immediately and forwards stop with the child's code",
+    async () => {
+      const { prefix, launcher } = await fixture(`
       import fs from 'node:fs';
       const count = new URL('../count', import.meta.url);
       if (!fs.existsSync(count)) { fs.writeFileSync(count, 'once'); process.exit(0); }
       console.log('SECOND');
     `);
-    await switchLink("releases/new/openclaw", prefix);
-    const run = start(launcher);
-    await output(run.child, "SECOND", run.stdout);
-    run.child.kill("SIGTERM");
-    expect((await run.exited)[0]).toBe(23);
-    expect(run.stdout()).toContain("STOP");
-  });
+      await switchLink("releases/new/openclaw", prefix);
+      const run = start(launcher);
+      await output(run.child, "SECOND", run.stdout);
+      run.child.kill("SIGTERM");
+      expect((await run.exited)[0]).toBe(23);
+      expect(run.stdout()).toContain("STOP");
+    },
+  );
 
   it.skipIf(process.platform === "win32")(
     "lets a stopping Gateway finish cleanup within the service stop deadline",
