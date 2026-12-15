@@ -41,6 +41,7 @@ import type {
 import { createPluginMaintenanceRetry } from "../infra/update-run-notice.js";
 import {
   pendingPluginActivation,
+  selectUpdateOwedSteps,
   UPDATE_OWED_STEP_HISTORY,
 } from "../infra/update-run-owed-step.js";
 import { getUpdateRunAsync, listUpdateRunsAsync } from "../infra/update-run-reader.js";
@@ -172,13 +173,12 @@ export async function prepareUpdate(params: {
     }
     const { plugins, step, converged } = await maintainPlugins(serving.root);
     publishedPluginChanges = plugins?.changed === true;
-    const pending = pendingPluginActivation(
-      await listUpdateRunsAsync(
-        { limit: UPDATE_OWED_STEP_HISTORY, excludeRunIds: [params.runId] },
-        { env },
-        { current: true },
-      ),
+    const runs = await listUpdateRunsAsync(
+      { limit: UPDATE_OWED_STEP_HISTORY, excludeReason: "dry-run", excludeRunIds: [params.runId] },
+      { env },
+      { current: true },
     );
+    const pending = pendingPluginActivation(runs);
     const pluginsChanged = publishedPluginChanges || (converged && pending !== undefined);
     await recordStep(
       pluginsChanged
@@ -192,7 +192,13 @@ export async function prepareUpdate(params: {
                 ? []
                 : [...new Set([...(pending ?? []), ...(step.pluginActivationIds ?? [])])],
           }
-        : { ...step, settlePluginConvergence: converged && !plugins?.reloadTargets?.length },
+        : {
+            ...step,
+            settlePluginConvergence:
+              converged &&
+              !plugins?.reloadTargets?.length &&
+              selectUpdateOwedSteps(runs).some(({ id }) => id === "plugin-convergence"),
+          },
     );
     await finishRun({
       status: "skipped",

@@ -11,6 +11,7 @@ import {
   finishUpdateRunAsync,
   recordUpdateRunStepAsync,
 } from "../infra/update-run-write.async.js";
+import { isRequiredUpdateRunStep } from "../infra/update-run-write.js";
 import {
   closeOpenClawStateDatabaseAsync,
   closeOpenClawStateDatabaseForTest,
@@ -34,6 +35,15 @@ export function registerAlreadyCurrentUpdateTests() {
       'Retained linked plugin "irc" at extensions/irc; update this plugin at its source.';
 
     it.each([
+      {
+        name: "optional history on a clean no-op under load",
+        clean: true,
+        result: pluginResult({ reloadTargets: [] }),
+        changed: false,
+        detail: undefined,
+        settles: true,
+        exitCode: 0,
+      },
       ...[["bundled"], []].map((bootActivationIds) => ({
         name: bootActivationIds.length
           ? "a bundled shadow removal and a named publication together"
@@ -232,7 +242,7 @@ export function registerAlreadyCurrentUpdateTests() {
           status: "succeeded",
           ...("failedReload" in expected ? { after: { version: "2026.11.21" } } : {}),
         });
-        if (!("partial" in expected)) {
+        if (!("partial" in expected) && !("clean" in expected)) {
           await recordUpdateRunStepAsync(prior.runId, { step: "plugins", status: "failed" });
         }
         if ("activated" in expected) {
@@ -259,11 +269,13 @@ export function registerAlreadyCurrentUpdateTests() {
           trigger: "cli",
           before: { version: "2026.11.21" },
         });
-        if ("refused" in expected) {
+        if ("refused" in expected || "clean" in expected) {
           const record = writes.recordUpdateRunStepAsync;
           vi.spyOn(writes, "recordUpdateRunStepAsync").mockImplementation((id, step, options) =>
-            step.step === "plugins" && step.status === "pending"
-              ? Promise.reject(Object.assign(new Error("busy"), { code: "overloaded" }))
+            step.step === "plugins"
+              ? isRequiredUpdateRunStep(step)
+                ? Promise.reject(Object.assign(new Error("busy"), { code: "overloaded" }))
+                : Promise.resolve(undefined)
               : record(id, step, options),
           );
         }
@@ -302,6 +314,11 @@ export function registerAlreadyCurrentUpdateTests() {
         const record = await getUpdateRunAsync(run.runId);
         expect(record).toMatchObject({ status: "skipped", reason: "already-current" });
         const plugins = record?.steps.find(({ step }) => step === "plugins");
+        if ("clean" in expected) {
+          expect(plugins).toBeUndefined();
+          expect(selectUpdateOwedSteps(await listUpdateRunsAsync({ limit: 2 }))).toEqual([]);
+          return;
+        }
         if (expected.changed) {
           expect(record?.after.version).toBe("2026.11.21");
           if ("partial" in expected) {

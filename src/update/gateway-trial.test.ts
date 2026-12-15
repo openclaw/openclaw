@@ -390,6 +390,7 @@ it.each([
   { outcome: "unrelated failure", loaded: true },
   { outcome: "different reload", reloadId: "other", loaded: false },
   { outcome: "deferred retry", loaded: true },
+  { outcome: "dry-run", loaded: true },
   { outcome: "older repair", reloadId: "other", loaded: false },
   { outcome: "mixed boot publication", reloadId: "example", loaded: false },
   { outcome: "covered reload", reloadId: "example", loaded: true },
@@ -425,16 +426,18 @@ it.each([
       reason: "already-current",
       after: { version: VERSION },
     });
-    if (outcome === "deferred retry") {
+    if (outcome === "deferred retry" || outcome === "dry-run") {
       const retry = await writes.createUpdateRunAsync({ trigger: "cli" });
-      await writes.recordUpdateRunStepAsync(retry.runId, {
-        step: "plugins",
-        status: "completed",
-        detail: "config conflict",
-      });
+      if (outcome === "deferred retry") {
+        await writes.recordUpdateRunStepAsync(retry.runId, {
+          step: "plugins",
+          status: "completed",
+          detail: "config conflict",
+        });
+      }
       await writes.finishUpdateRunAsync(retry.runId, {
         status: "skipped",
-        reason: "already-current",
+        reason: outcome === "dry-run" ? "dry-run" : "already-current",
       });
       const deferred = await getUpdateRunAsync(retry.runId);
       registry.plugins[0] = createPluginRecord({ id: "example", status: "error" });

@@ -142,7 +142,7 @@ export function schedulePluginMaintenance(): void {
         };
       }
       const runs = await listUpdateRunsAsync(
-        { limit: UPDATE_OWED_STEP_HISTORY },
+        { limit: UPDATE_OWED_STEP_HISTORY, excludeReason: "dry-run" },
         {},
         { current: true },
       );
@@ -189,11 +189,12 @@ export function schedulePluginMaintenance(): void {
         lastRun.finishedAtMs !== null &&
         pluginStep?.endedAtMs !== undefined &&
         pluginStep.endedAtMs <= lastRun.finishedAtMs;
+      const pluginOwed = selectUpdateOwedSteps(runs).some(({ id }) => id === "plugin-convergence");
       const settleLaterBoot =
         pluginStep?.status === "completed" &&
         !preparedBeforeBoot &&
         settlePluginConvergence &&
-        selectUpdateOwedSteps(runs).some(({ id }) => id === "plugin-convergence");
+        pluginOwed;
       if (
         lastRun?.after?.version === VERSION &&
         (lastRun.reason !== "already-current" ||
@@ -215,7 +216,9 @@ export function schedulePluginMaintenance(): void {
             ? { failureFacts: undefined, detail: undefined }
             : {}),
           ...(settleLaterBoot ? pluginStep : step),
-          settlePluginConvergence,
+          settlePluginConvergence:
+            settlePluginConvergence &&
+            (pending !== undefined || pluginOwed || pluginIds.length > 0),
         });
         wakeUpdateRunWatcher(lastRun.runId);
       } else if (step.detail || step.failureFacts) {
