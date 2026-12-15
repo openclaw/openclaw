@@ -189,6 +189,7 @@ it.skipIf(!connection)(
         const prior = configHealthReadOperations["config.health.read"](undefined, database.db);
         const expected = prior.snapshot.basis[pathname];
         assert(expected, "Expected the original config-health basis");
+        expect(expected.suspiciousSignature).toBe("observed");
         const initialReceipt = readConfigHealthReceipt(pathname);
         expect(initialReceipt).toBeDefined();
         expect(

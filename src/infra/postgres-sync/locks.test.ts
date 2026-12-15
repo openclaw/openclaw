@@ -395,7 +395,7 @@ describe.skipIf(!connection)("PostgreSQL transaction lock ordering", () => {
     expect(firstIdentity.key).not.toBe(secondIdentity.key);
     const first = launch({
       ...firstIdentity,
-      mode: "single",
+      mode: "managed",
       id: "first",
       holdStatement: true,
     });
@@ -430,8 +430,12 @@ describe.skipIf(!connection)("PostgreSQL transaction lock ordering", () => {
     ]);
     first.release(2);
     const committedFirst = await first.wait("done");
+    await first.exited;
+    await first.stopped;
+    expect(committedFirst.before).toBe(firstToken);
     expect(committedFirst.after).toEqual(expect.any(String));
     expect(committedFirst.after).not.toBe(firstToken);
+    expect(readSqliteDatabaseWriteTokenForPath(firstIdentity.path)).toBe(committedFirst.after);
     expect(readSqliteDatabaseWriteTokenForPath(secondIdentity.path)).toBe(committedSecond.after);
     expect(await rows(`SELECT id FROM "${firstIdentity.schema}".events`)).toEqual([
       { id: "first" },
