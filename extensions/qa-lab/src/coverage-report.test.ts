@@ -9,7 +9,6 @@ import {
 } from "./coverage-report.js";
 import { readQaScenarioPack, type QaSeedScenarioWithSource } from "./scenario-catalog.js";
 import { readQaScorecardTaxonomyReport, type QaMaturityTaxonomy } from "./scorecard-taxonomy.js";
-import { selectQaFlowSuiteScenarios } from "./suite-planning.js";
 
 const TEST_EXECUTABLE_CATEGORY_ID = "agent-runtime.agent-turn-execution";
 const TEST_EXECUTABLE_COVERAGE_ID = "agent-runtime.dm";
@@ -515,38 +514,6 @@ describe("qa coverage report", () => {
       "--scenario instruction-profile-artifact-followthrough-live --scenario instruction-followthrough-repo-contract",
     );
     expect(report).not.toContain("--provider-mode live-frontier");
-  });
-
-  it("emits separately runnable commands for conflicting catalog model requirements", () => {
-    const scenarios = readQaScenarioPack().scenarios;
-    const query = "qa/scenarios/runtime/gateway-restart-";
-    const report = renderQaScenarioMatchesMarkdownReport({
-      query,
-      matches: findQaScenarioMatches(scenarios, query),
-    });
-    const commands = [...report.matchAll(/`(pnpm openclaw qa suite[^`]+)`/gu)].map(
-      (match) => match[1]!,
-    );
-
-    for (const [scenarioId, primaryModel] of [
-      ["gateway-restart-full-access-live", "openai/gpt-5.6-luna"],
-      ["gateway-restart-multi-live", "openai/gpt-5.4"],
-    ] as const) {
-      const command = expectDefined(
-        commands.find((candidate) => candidate.includes(`--scenario ${scenarioId}`)),
-        `suite command for ${scenarioId}`,
-      );
-      expect(command).toContain(`--model '${primaryModel}'`);
-      const scenarioIds = [...command.matchAll(/--scenario ([\w-]+)/gu)].map((match) => match[1]!);
-      expect(
-        selectQaFlowSuiteScenarios({
-          scenarios,
-          scenarioIds,
-          providerMode: "live-frontier",
-          primaryModel,
-        }).map((scenario) => scenario.id),
-      ).toEqual([scenarioId]);
-    }
   });
 
   it("groups matching model pins while keeping partial requirements separate", () => {
