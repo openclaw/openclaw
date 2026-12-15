@@ -1,6 +1,6 @@
 import { jsonResponse } from "openclaw/plugin-sdk/test-env";
 import { installPinnedHostnameTestHooks } from "openclaw/plugin-sdk/test-media-understanding";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, assert, describe, expect, it, vi } from "vitest";
 import { binaryResponse, stubFetch } from "./provider-test-helpers.js";
 import { buildVydraSpeechProvider } from "./speech-provider.js";
 
@@ -51,7 +51,9 @@ describe("vydra speech profile default", () => {
       });
 
       expect(fetchMock).toHaveBeenCalledTimes(2);
-      expect(JSON.parse(fetchMock.mock.calls[0][1].body as string)).toEqual({
+      const body: unknown = fetchMock.mock.calls[0]?.[1]?.body;
+      assert(typeof body === "string");
+      expect(JSON.parse(body)).toEqual({
         text: "OpenClaw test",
         voice_id: expectedVoice,
       });
