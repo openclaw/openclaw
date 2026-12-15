@@ -332,6 +332,13 @@ it.each(["claude-cli", "amazon-bedrock", "google-vertex", "openrouter"])(
   },
 );
 
+it.each(["gpt-5.4/claude-opus-5", "studio:gpt-5.2/claude-sonnet-5-20261101"])(
+  "keeps the shared GPT-5 profile for a routed name %s",
+  (id) => {
+    expect(prepare(model(id)).modelProfile.resolved.profileId).toBe("openclaw/gpt-5");
+  },
+);
+
 it("leaves native Claude outside the embedded leaf", () => {
   expect(prepare(model("claude-opus-5"), "claude-cli").modelProfile.resolved.profileId).toBe(
     "openclaw/base",

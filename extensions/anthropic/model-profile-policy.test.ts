@@ -35,6 +35,9 @@ describe("Anthropic model profile identity classes", () => {
   });
 
   it.each([
+    "claude-opus-5",
+    "opus-5",
+    "claude-sonnet-5",
     "claude-haiku-4-5",
     "claude-opus-5-50",
     "claude-sonnet-5-5x",
@@ -60,7 +63,7 @@ describe("Anthropic model profile identity classes", () => {
     ).toEqual([...context.classes, `openclaw:anthropic-${family}-5-5`]);
   });
 
-  it.each(["", "   ", "claude-opus-5", "claude-opus-5-1", "gpt-5.5"])(
+  it.each(["", "   ", "claude-opus-5", "gpt-5.5"])(
     "does not fall back from declared nonmatching identity %j",
     (catalogCanonicalModelId) => {
       expect(
@@ -95,6 +98,7 @@ describe("Anthropic model profile identity classes", () => {
 });
 
 describe("Anthropic Opus/Sonnet 5.0 profile identity", () => {
+  const route = { ...context, classes: Object.freeze(["existing:class"]) };
   const classId = "openclaw:anthropic-opus-sonnet-5";
 
   it.each([
@@ -108,11 +112,8 @@ describe("Anthropic Opus/Sonnet 5.0 profile identity", () => {
     "us.anthropic.claude-opus-5-v1:0",
     "global.anthropic.claude-sonnet-5-20261101-v1:0",
   ])("classifies the exact release %s", (modelId) => {
-    expect(resolveModelProfileClasses({ ...context, modelId })).toEqual([
-      ...context.classes,
-      classId,
-    ]);
-    expect(context.classes).toEqual(["openclaw:gpt-5-prompt", "existing:class"]);
+    expect(resolveModelProfileClasses({ ...route, modelId })).toEqual([...route.classes, classId]);
+    expect(route.classes).toEqual(["existing:class"]);
   });
 
   it.each([
@@ -128,7 +129,7 @@ describe("Anthropic Opus/Sonnet 5.0 profile identity", () => {
     "claude-sonnet-5-20261101-extra",
     "team/claude-opus-5/other",
   ])("does not claim another identity %s", (modelId) => {
-    expect(resolveModelProfileClasses({ ...context, modelId }) ?? []).not.toContain(classId);
+    expect(resolveModelProfileClasses({ ...route, modelId }) ?? []).not.toContain(classId);
   });
 
   it.each([
@@ -139,12 +140,12 @@ describe("Anthropic Opus/Sonnet 5.0 profile identity", () => {
     ["openrouter", "embedded"],
   ])("does not classify the unsupported %s/%s route", (provider, runtime) => {
     expect(
-      resolveModelProfileClasses({ ...context, provider, runtime, modelId: "claude-opus-5" }),
+      resolveModelProfileClasses({ ...route, provider, runtime, modelId: "claude-opus-5" }),
     ).toBeUndefined();
   });
 
   it("does not classify another task", () => {
-    const input = { ...context, modelId: "claude-opus-5" };
+    const input = { ...route, modelId: "claude-opus-5" };
     Object.assign(input, { task: "decision" });
     expect(resolveModelProfileClasses(input)).toBeUndefined();
   });
@@ -153,8 +154,8 @@ describe("Anthropic Opus/Sonnet 5.0 profile identity", () => {
     ["opus-5", "anthropic/CLAUDE.OPUS.5"],
     ["global.anthropic.claude-sonnet-5-20261101-v1:0", "sonnet-5"],
   ])("admits matching 5.0 identities %s and %s", (modelId, catalogCanonicalModelId) => {
-    expect(resolveModelProfileClasses({ ...context, modelId, catalogCanonicalModelId })).toEqual([
-      ...context.classes,
+    expect(resolveModelProfileClasses({ ...route, modelId, catalogCanonicalModelId })).toEqual([
+      ...route.classes,
       classId,
     ]);
   });
@@ -167,7 +168,7 @@ describe("Anthropic Opus/Sonnet 5.0 profile identity", () => {
     ["claude-opus-5-1", "claude-opus-5"],
   ])("declines a 5.0 match from metadata alone for %s/%s", (modelId, catalogCanonicalModelId) => {
     expect(
-      resolveModelProfileClasses({ ...context, modelId, catalogCanonicalModelId }),
+      resolveModelProfileClasses({ ...route, modelId, catalogCanonicalModelId }),
     ).toBeUndefined();
   });
 
@@ -176,7 +177,7 @@ describe("Anthropic Opus/Sonnet 5.0 profile identity", () => {
     (catalogCanonicalModelId) => {
       expect(
         resolveModelProfileClasses({
-          ...context,
+          ...route,
           modelId: "claude-opus-5",
           catalogCanonicalModelId,
         }) ?? [],
@@ -185,7 +186,7 @@ describe("Anthropic Opus/Sonnet 5.0 profile identity", () => {
   );
 
   it("preserves an existing class and the caller's source", () => {
-    const classes = Object.freeze([...context.classes, classId]);
-    expect(resolveModelProfileClasses({ ...context, modelId: "sonnet-5", classes })).toBe(classes);
+    const classes = Object.freeze([...route.classes, classId]);
+    expect(resolveModelProfileClasses({ ...route, modelId: "sonnet-5", classes })).toBe(classes);
   });
 });

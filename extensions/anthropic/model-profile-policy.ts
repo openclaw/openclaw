@@ -42,6 +42,7 @@ export function resolveModelProfileClasses(
     : ctx.provider === "anthropic" &&
         ctx.runtime === "embedded" &&
         ctx.task === "chat" &&
+        !ctx.classes.includes("openclaw:gpt-5-prompt") &&
         matchesClaudeOpusSonnet5Profile(ref)
       ? "openclaw:anthropic-opus-sonnet-5"
       : undefined;
