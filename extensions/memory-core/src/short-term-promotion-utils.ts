@@ -428,7 +428,6 @@ export function compareStoreTimestampDesc(
   return rightMs > leftMs ? 1 : -1;
 }
 
-/** Explicitly tainted origins must never promote through any durable write path. */
 export function isPromotionOriginBlocked(candidate: {
   provenance?: MemoryEntryProvenance;
 }): boolean {
@@ -436,110 +435,18 @@ export function isPromotionOriginBlocked(candidate: {
   return originClass === "untrusted" || originClass === "system";
 }
 
-// Nightly staging stamps its rows with the sweep time, so recency-only
-// overflow evicted the rows that carried interactive recall evidence before the
-// deep phase could rank them (openclaw/openclaw#150635). A bounded set of
-// evidence rows is therefore kept, and it may only displace rows that carry no
-// interactive evidence: every evidence row the recency order keeps is still
-// kept. Count and score gates stay with the deep ranker.
 const MAX_PROTECTED_RECALL_ENTRIES = Math.floor(SHORT_TERM_RECALL_MAX_ENTRIES / 4);
-const DAY_MS = 24 * 60 * 60 * 1000;
 
-export type ShortTermRecallRetentionOptions = {
-  // The deep phase's resolved phases.deep.maxAgeDays. A row past it cannot be
-  // promoted, so it gets no protected slot. Without it, age does not limit
-  // protection.
-  maxAgeDays?: number;
-  nowMs?: number;
-};
-
-// Only an interactive recall records userQueryHashes, and a nightly staging row
-// never carries query provenance, so this is the durable signal the retention
-// policy protects.
-function hasInteractiveRecallEvidence(entry: ShortTermRecallEntry): boolean {
-  return entry.recallCount > 0 && (entry.userQueryHashes?.length ?? 0) > 0;
-}
-
-// The ranker never promotes these rows, so they get no protected slot.
-function isProtectionEligible(
-  entry: ShortTermRecallEntry,
-  options: ShortTermRecallRetentionOptions,
-): boolean {
-  if (entry.promotedAt) {
+function isProtectionEligible(entry: ShortTermRecallEntry): boolean {
+  if (entry.promotedAt || entry.recallCount <= 0 || !entry.userQueryHashes?.length) {
     return false;
   }
-  if (isPastPromotionAgeWindow(entry, options)) {
-    return false;
-  }
-  if (isPromotionOriginBlocked(entry)) {
-    return false;
-  }
-  if (!isShortTermMemoryPath(entry.path)) {
-    return false;
-  }
-  if (!hasInteractiveRecallEvidence(entry)) {
+  if (isPromotionOriginBlocked(entry) || !isShortTermMemoryPath(entry.path)) {
     return false;
   }
   return !isContaminatedDreamingSnippet(entry.snippet, {
     allowTranscriptTurnSnippet: isShortTermSessionCorpusPath(entry.path),
   });
-}
-
-// The same age rule the deep ranker applies to lastRecalledAt.
-function isPastPromotionAgeWindow(
-  entry: ShortTermRecallEntry,
-  options: ShortTermRecallRetentionOptions,
-): boolean {
-  const maxAgeDays = toFiniteNonNegativeInt(options.maxAgeDays, -1);
-  if (maxAgeDays < 0) {
-    return false;
-  }
-  const lastRecalledAtMs = Date.parse(entry.lastRecalledAt);
-  if (!Number.isFinite(lastRecalledAtMs)) {
-    return false;
-  }
-  const nowMs = options.nowMs ?? Date.now();
-  return Math.max(0, (nowMs - lastRecalledAtMs) / DAY_MS) > maxAgeDays;
-}
-
-// Stronger recall evidence wins a protected slot: more recalls, then more
-// distinct interactive queries, then higher average relevance, then recency.
-function compareRecallEvidenceStrength(a: ShortTermRecallEntry, b: ShortTermRecallEntry): number {
-  const recallDiff = b.recallCount - a.recallCount;
-  if (recallDiff !== 0) {
-    return recallDiff;
-  }
-  const queryDiff = (b.userQueryHashes?.length ?? 0) - (a.userQueryHashes?.length ?? 0);
-  if (queryDiff !== 0) {
-    return queryDiff;
-  }
-  const relevanceDiff = averageRecallRelevance(b) - averageRecallRelevance(a);
-  if (relevanceDiff !== 0) {
-    return relevanceDiff;
-  }
-  const lastDiff = compareStoreTimestampDesc(a.lastRecalledAt, b.lastRecalledAt);
-  if (lastDiff !== 0) {
-    return lastDiff;
-  }
-  return a.key.localeCompare(b.key);
-}
-
-function averageRecallRelevance(entry: ShortTermRecallEntry): number {
-  const signals = totalSignalCountForEntry(entry);
-  if (signals <= 0) {
-    return 0;
-  }
-  return clampScore(entry.totalScore / signals);
-}
-
-function selectProtectedRecallEntries(
-  entries: Array<[string, ShortTermRecallEntry]>,
-  options: ShortTermRecallRetentionOptions,
-): Array<[string, ShortTermRecallEntry]> {
-  return entries
-    .filter(([, entry]) => isProtectionEligible(entry, options))
-    .toSorted(([, a], [, b]) => compareRecallEvidenceStrength(a, b))
-    .slice(0, MAX_PROTECTED_RECALL_ENTRIES);
 }
 
 function compareShortTermRecallRetention(a: ShortTermRecallEntry, b: ShortTermRecallEntry): number {
@@ -566,35 +473,27 @@ function compareShortTermRecallRetention(a: ShortTermRecallEntry, b: ShortTermRe
   return a.key.localeCompare(b.key);
 }
 
-export function enforceShortTermRecallStoreRetention(
-  store: ShortTermRecallStore,
-  options: ShortTermRecallRetentionOptions = {},
-): number {
+function selectProtectedRecallKeys(entries: Array<[string, ShortTermRecallEntry]>): Set<string> {
+  const protectedRows = entries
+    .filter(([, entry]) => isProtectionEligible(entry))
+    .toSorted(([, a], [, b]) => compareShortTermRecallRetention(a, b))
+    .slice(0, MAX_PROTECTED_RECALL_ENTRIES);
+  return new Set(protectedRows.map(([, entry]) => entry.key));
+}
+
+export function enforceShortTermRecallStoreRetention(store: ShortTermRecallStore): number {
   const entries = Object.entries(store.entries);
   if (entries.length <= SHORT_TERM_RECALL_MAX_ENTRIES) {
     return 0;
   }
+  const protectedKeys = selectProtectedRecallKeys(entries);
   const retained = entries
-    .toSorted(([, a], [, b]) => compareShortTermRecallRetention(a, b))
+    .toSorted(
+      ([, a], [, b]) =>
+        Number(protectedKeys.has(b.key)) - Number(protectedKeys.has(a.key)) ||
+        compareShortTermRecallRetention(a, b),
+    )
     .slice(0, SHORT_TERM_RECALL_MAX_ENTRIES);
-  const retainedKeys = new Set(retained.map(([key]) => key));
-  const missing = selectProtectedRecallEntries(entries, options).filter(
-    ([key]) => !retainedKeys.has(key),
-  );
-  // A protected row that the recency order dropped takes the slot of the oldest
-  // retained row without interactive evidence. Rows with evidence are never
-  // displaced, so a fresh qualifying row is not traded for an older or
-  // unpromotable one.
-  const slots = retained
-    .flatMap(([, entry], index) => (hasInteractiveRecallEvidence(entry) ? [] : [index]))
-    .toReversed();
-  for (const slot of slots) {
-    const row = missing.shift();
-    if (!row) {
-      break;
-    }
-    retained[slot] = row;
-  }
   store.entries = Object.fromEntries(retained.toSorted(([a], [b]) => a.localeCompare(b)));
   return entries.length - retained.length;
 }

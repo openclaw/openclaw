@@ -134,8 +134,6 @@ export async function recordShortTermRecalls(params: {
   dayBucket?: string;
   nowMs?: number;
   timezone?: string;
-  // The deep phase's resolved phases.deep.maxAgeDays, for store retention.
-  maxAgeDays?: number;
 }): Promise<void> {
   const workspaceDir = params.workspaceDir?.trim();
   if (!workspaceDir) {
@@ -338,7 +336,7 @@ export async function recordShortTermRecalls(params: {
       });
     }
     store.updatedAt = nowIso;
-    await writeStore(workspaceDir, store, { maxAgeDays: params.maxAgeDays, nowMs });
+    await writeStore(workspaceDir, store);
     if (signalType === "grounded") {
       return;
     }

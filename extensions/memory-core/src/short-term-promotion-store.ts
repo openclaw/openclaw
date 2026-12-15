@@ -21,7 +21,6 @@ import {
   enforceShortTermRecallStoreRetention,
   normalizeShortTermRecallStore,
   toFiniteNonNegativeInt,
-  type ShortTermRecallRetentionOptions,
 } from "./short-term-promotion-utils.js";
 
 const SHORT_TERM_STORE_NAMESPACES = {
@@ -154,12 +153,8 @@ export async function writePhaseSignalStore(
   await writeShortTermStore(workspaceDir, "phase", store);
 }
 
-export async function writeStore(
-  workspaceDir: string,
-  store: ShortTermRecallStore,
-  retention?: ShortTermRecallRetentionOptions,
-): Promise<void> {
+export async function writeStore(workspaceDir: string, store: ShortTermRecallStore): Promise<void> {
   enforceShortTermRecallSnippetCap(store);
-  enforceShortTermRecallStoreRetention(store, retention);
+  enforceShortTermRecallStoreRetention(store);
   await writeShortTermStore(workspaceDir, "recall", store);
 }

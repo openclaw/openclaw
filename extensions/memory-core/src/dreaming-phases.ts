@@ -6,10 +6,7 @@ import { truncateUtf16Safe } from "openclaw/plugin-sdk/memory-core-host-engine-f
 import { listSessionTranscriptCorpusEntriesForAgent } from "openclaw/plugin-sdk/memory-core-host-engine-sessions";
 import { listMemoryArtifactProvenance } from "openclaw/plugin-sdk/memory-core-host-runtime-core";
 import type { MemorySearchResult } from "openclaw/plugin-sdk/memory-core-host-runtime-files";
-import {
-  formatMemoryDreamingDay,
-  resolveMemoryDeepDreamingConfig,
-} from "openclaw/plugin-sdk/memory-core-host-status";
+import { formatMemoryDreamingDay } from "openclaw/plugin-sdk/memory-core-host-status";
 import { normalizeStringEntries, uniqueStrings } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { normalizeConceptToken } from "./concept-vocabulary.js";
 import { readRecentDreamDiaryEntries } from "./dreaming-dreams-file.js";
@@ -968,10 +965,6 @@ export async function ingestDreamingPhaseSignals(
     nowMs,
     timezone: params.config.timezone,
   };
-  const { maxAgeDays } = resolveMemoryDeepDreamingConfig({
-    pluginConfig: params.pluginConfig,
-    cfg: params.cfg,
-  });
   const recordBatches = async (
     batches: DailyIngestionBatch[],
     source: "daily" | "sessions",
@@ -985,7 +978,6 @@ export async function ingestDreamingPhaseSignals(
         signalType: "daily",
         dedupeByQueryPerDay: source === "sessions",
         dayBucket: ingestionDayBucket ?? batch.day,
-        maxAgeDays,
       });
       params.reportProgress?.(`dreaming:record_${source}_batch`);
     }
