@@ -6,7 +6,6 @@ import {
   waitForControlUiGatewayReady,
   waitForControlUiGatewayReconnecting,
 } from "../test-helpers/control-ui-e2e-readiness.ts";
-import { navigationDrawerToggle } from "../test-helpers/control-ui-navigation.ts";
 import { startScrollInferenceFixture } from "./chat-collaborator-scroll.real-gateway.test-support.ts";
 import { exactButton, requireString } from "./chat-flow.test-support.ts";
 import { connectChatGateway, createChatGatewayInstance } from "./chat-real-gateway.test-support.ts";
@@ -286,7 +285,8 @@ suite.define(() => {
         canonical().map(({ connection }) => connection),
         "canonical reads on boot and authenticated reconnect with the drawer closed",
       ).toEqual([]);
-      await navigationDrawerToggle(page).click();
+      const openDrawer = exactButton(page, "Expand sidebar");
+      await openDrawer.click();
       const drawer = page.getByRole("dialog", { name: "Navigation", exact: true });
       await drawer.locator("[data-session-key]").first().waitFor();
       await expect.poll(() => response(canonical()[0]?.id)).toMatchObject(ack);
@@ -295,7 +295,7 @@ suite.define(() => {
         await drawer.waitFor({ state: "hidden" });
       };
       await closeDrawer();
-      await navigationDrawerToggle(page).click();
+      await openDrawer.click();
       await drawer.locator("[data-session-key]").first().waitFor();
       expect(canonical()).toHaveLength(1);
       await closeDrawer();
@@ -319,14 +319,14 @@ suite.define(() => {
         { assistant: true, user: false, text: expect.stringContaining(followUpReply) },
       ]);
       expect(groups.at(-1)?.text).not.toContain(offlineTail);
-      const transcript = groups.flatMap((row) => (row.assistant ? [row.text] : [])).join("\n");
-      expect(occurrences(transcript, followUpReply)).toBe(1);
-      expect([aborts().length, provider.requests()]).toEqual([1, 2]);
-      expect(provider.failures).toEqual([]);
       expect(canonical()).toHaveLength(1);
       await page.setViewportSize({ width: 1280, height: 844 });
       await expect.poll(() => response(canonical()[1]?.id)).toMatchObject(ack);
       expect(canonical()).toHaveLength(2);
+      const transcript = groups.flatMap((row) => (row.assistant ? [row.text] : [])).join("\n");
+      expect(occurrences(transcript, followUpReply)).toBe(1);
+      expect([aborts().length, provider.requests()]).toEqual([1, 2]);
+      expect(provider.failures).toEqual([]);
     });
   }, 120_000);
 });
