@@ -198,6 +198,7 @@ export class TranscriptHistoryInput {
         event.deltaY < 0 &&
         isTranscriptScrollWheel(event, transcript)) ||
       (event instanceof KeyboardEvent &&
+        (!event.shiftKey || event.key === " ") &&
         isUpwardScrollKey(event) &&
         isTranscriptScrollKey(event, transcript));
     if (typeof TouchEvent !== "undefined" && event instanceof TouchEvent) {
@@ -221,9 +222,13 @@ export class TranscriptHistoryInput {
           origin.x = touch.clientX;
           origin.y = touch.clientY;
         }
-        return upward && scrollReachesTranscript(event, transcript, -dy);
+        upward = upward && scrollReachesTranscript(event, transcript, -dy);
       }
     }
-    return upward;
+    if (!upward) {
+      return false;
+    }
+    const selection = transcript.ownerDocument.getSelection();
+    return !selection || selection.isCollapsed || !transcript.contains(selection.anchorNode);
   }
 }

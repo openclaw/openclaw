@@ -127,6 +127,7 @@ it.each(["failure", "exhaustion"] as const)("stops automatic fills after %s", as
 it("pages only when a vertical pull reaches the transcript", async () => {
   const { pane, thread, request, setHeight } = setup();
   setHeight(2000);
+  thread.scrollTop = 1_400;
   const output = thread.appendChild(document.createElement("pre"));
   output.style.overflowY = "auto";
   Object.defineProperties(output, { clientHeight: { value: 100 }, scrollHeight: { value: 400 } });
@@ -146,6 +147,9 @@ it("pages only when a vertical pull reaches the transcript", async () => {
   output.scrollTop = 0;
   swipe(200);
   expect(request.mock.calls[0]?.[1]).toMatchObject({ cursor: "older-2" });
+  expect(pane.history.loadingOlder).toBe(false);
+  thread.scrollTop = 1_200;
+  pane.evaluateHistoryEdge();
   await pane.loadOlderMessages();
 });
 
@@ -173,13 +177,13 @@ it("reveals the opening on a fill timeout and leaves the earlier page retryable"
     vi.spyOn(pane.transcript, "hasMessageRows", "get").mockReturnValue(true);
     vi.spyOn(pane.transcript, "isPositionSettled", "get").mockReturnValue(false);
     Object.defineProperty(thread, "scrollHeight", { value: thread.clientHeight });
-    expect(pane.evaluateHistoryEdge(true)).toBe(true);
-    expect(pane.evaluateHistoryEdge(true)).toBe(true);
+    expect(pane.evaluateHistoryEdge("initial")).toBe(true);
+    expect(pane.evaluateHistoryEdge("initial")).toBe(true);
     expect(request).toHaveBeenCalledOnce();
     const filling = pane.loadOlderMessages(false);
     await vi.advanceTimersByTimeAsync(2_000);
     expect(await filling).toBe(false);
-    expect(pane.evaluateHistoryEdge(true)).toBe(false);
+    expect(pane.evaluateHistoryEdge("initial")).toBe(false);
     expect(state.chatMessages.map(nativeHistorySeq)).toEqual([3, 4]);
     expect(pane.history.olderError?.message).toBeTruthy();
     request.mockResolvedValueOnce(page(1, 3, false));
