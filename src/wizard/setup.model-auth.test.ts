@@ -2,6 +2,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createWizardPrompter } from "../../test/helpers/wizard-prompter.js";
+import type { AuthProfileStore } from "../agents/auth-profiles/types.js";
 import {
   applyLocalSetupWorkspaceConfig,
   applySkipBootstrapConfig,
@@ -37,6 +38,12 @@ const promptAuthChoiceGrouped = vi.hoisted(() => vi.fn());
 const promptCustomApiConfig = vi.hoisted(() => vi.fn());
 const ensureAuthProfileStore = vi.hoisted(() => vi.fn(() => ({ profiles: {} })));
 const detectAvailableSetupProviderIds = vi.hoisted(() => vi.fn());
+const ensureAuthProfileStoreWithoutExternalProfilesAsync = vi.hoisted(() =>
+  vi.fn(async (): Promise<AuthProfileStore> => ({ version: 1, profiles: {} })),
+);
+const prepareOAuthRefreshConfigured = vi.hoisted(() =>
+  vi.fn(async () => new Map<string, boolean>()),
+);
 const resolveManifestProviderAuthChoice = vi.hoisted(() =>
   vi.fn<ResolveManifestProviderAuthChoice>(() => ({
     pluginId: "anthropic",
@@ -66,6 +73,16 @@ vi.mock("../commands/auth-choice-prompt.js", () => ({
 }));
 vi.mock("../agents/auth-profiles.runtime.js", () => ({ ensureAuthProfileStore }));
 vi.mock("../plugins/provider-setup-availability.js", () => ({ detectAvailableSetupProviderIds }));
+vi.mock("../agents/auth-profiles/store-runtime.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../agents/auth-profiles/store-runtime.js")>()),
+  ensureAuthProfileStoreWithoutExternalProfilesAsync,
+}));
+vi.mock("../agents/auth-profiles/oauth-provider-operations.js", async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import("../agents/auth-profiles/oauth-provider-operations.js")
+  >()),
+  prepareOAuthRefreshConfigured,
+}));
 vi.mock("../plugins/provider-auth-choices.js", () => ({ resolveManifestProviderAuthChoice }));
 vi.mock("../plugins/setup-registry.js", () => ({ resolvePluginSetupProviderCore }));
 
@@ -242,6 +259,33 @@ describe("runSetupModelAuthStep", () => {
     const result = await runStep({ config });
     expect(result.config).toBe(config);
     expect(applyAuthChoice).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["expired", Date.now() - 60_000, ["google"]],
+    ["healthy", Date.now() + 30 * 24 * 60 * 60_000, []],
+  ])("tells the provider picker about a %s Google sign-in", async (_state, until, expired) => {
+    ensureAuthProfileStoreWithoutExternalProfilesAsync.mockResolvedValueOnce({
+      version: 1,
+      profiles: {
+        "google:default": {
+          type: "oauth",
+          provider: "google",
+          access: "synthetic-access",
+          refresh: "synthetic-refresh",
+          expires: until,
+          refreshExpiresAt: until,
+        },
+      },
+    });
+    promptAuthChoiceGrouped.mockResolvedValueOnce("__keep-current");
+    await runStep({
+      config: { agents: { defaults: { model: "google/gemini-4-hydrogen" } } },
+    });
+    expectCall(promptAuthChoiceGrouped, {
+      allowKeepCurrentProvider: true,
+      expiredSignInProviderIds: new Set(expired),
+    });
   });
 
   it("still fails loudly when the auth choice came from a flag", async () => {

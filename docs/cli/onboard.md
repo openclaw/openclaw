@@ -161,7 +161,10 @@ trying another provider.
 The provider picker includes installed and installable official providers.
 Choose **More…** to search every available provider group, including the ones
 on the first screen; regions, plans, and auth methods
-then appear in a second menu. Supported browser or device sign-in and masked
+then appear in a second menu. The provider of the current default model is
+marked **currently configured** and offers **Keep current config** first. When
+its sign-in has expired or can no longer renew, it is marked **sign-in
+expired** and lists its sign-in methods before **Keep current config**. Supported browser or device sign-in and masked
 API-key or token methods use the same live completion path. OpenClaw persists
 only the verified model route and its credential after the test succeeds; a
 failed candidate does not replace the configured model or save the attempted
