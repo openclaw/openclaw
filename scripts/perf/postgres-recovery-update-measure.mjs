@@ -288,7 +288,10 @@ function start(name, args, launchId, nodeArgs = []) {
     child,
     launchId,
     groups: new Map(),
-    exited: once(child, "exit").catch((error) => [null, error.message]),
+    exited: once(child, "exit").catch((/** @type {unknown} */ error) => [
+      null,
+      error instanceof Error ? error.message : String(error),
+    ]),
   };
   children.add(task);
   if (child.pid !== undefined) {
