@@ -45,6 +45,7 @@ export type GatewayServiceDefinitionBackupReceipt = z.infer<
 >;
 export type GatewayServiceDefinitionTransactionHooks = {
   preservePolicy?: readonly string[];
+  execStartOnly?: boolean;
   assertCurrent: () => void;
   beforeWrite: () => Promise<void>;
   filePrepared: (sourcePath: string, temporaryPath: string | null) => Promise<void>;

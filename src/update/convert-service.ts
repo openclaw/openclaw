@@ -64,8 +64,9 @@ export async function stageReleaseService(params: {
     command,
     expectedCommand,
     warn: params.warn,
-    install: async (definitionTransaction) => {
-      await service.stage({
+    keepOperatorEdits: process.platform === "linux",
+    install: (definitionTransaction) =>
+      service.stage({
         ...expectedCommand,
         env: params.env,
         stdout: createNullWriter(),
@@ -77,7 +78,6 @@ export async function stageReleaseService(params: {
         },
         definitionTransaction,
         warn: params.warn,
-      });
-    },
+      }),
   });
 }

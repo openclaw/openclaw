@@ -43,6 +43,7 @@ import {
 } from "./service-update-authority.js";
 import { withSystemdDefinitionMutation } from "./systemd-definition-mutation.js";
 import {
+  expandSystemdSpecifier,
   readSystemdEnvironmentFile,
   serializeSystemdEnvironmentFile,
 } from "./systemd-environment-files.js";
@@ -77,7 +78,9 @@ import {
   buildSystemdUnit,
   preserveSystemdUnitPolicy,
   parseSystemdEnvAssignments,
+  parseSystemdExecStart,
   renderSystemdEnvAssignment,
+  renderSystemdExecStart,
   splitSystemdLogicalLines,
 } from "./systemd-unit.js";
 
@@ -347,7 +350,30 @@ async function writeSystemdUnit(
         await recovery?.restore();
         return restored;
       };
+      const publishUnit = async (unit: string) => {
+        await assertSystemdInstallAllowed(env);
+        await mutation.publish(unitPath, unit, restrictSystemdArtifactMode(existingUnit?.mode));
+        await assertSystemdInstallAllowed(env);
+      };
       const publish = async () => {
+        if (definitionTransaction?.execStartOnly && existingUnit) {
+          const edited = existingUnit.contents.toString("utf8");
+          const execStart = splitSystemdLogicalLines(edited).findLast((line) =>
+            /^\s*ExecStart\s*=/u.test(line),
+          );
+          const words = parseSystemdExecStart(execStart?.replace(/^[^=]*=/u, "").trim() ?? "");
+          const launch = renderSystemdExecStart(
+            programArguments.map((argument, index) => {
+              const word = words[index] ?? "";
+              return expandSystemdSpecifier(word, env) === argument
+                ? word
+                : argument.replaceAll("%", "%%");
+            }),
+          );
+          return await publishUnit(
+            preserveSystemdUnitPolicy(edited, `[Service]\n${launch}`, ["Service.ExecStart"]),
+          );
+        }
         const priorManagedKeys = readManagedServiceEnvKeysFromEnvironment(
           resolveManagedGatewayServiceCommand(await readSystemdServiceExecStart(env))?.environment,
         );
@@ -473,9 +499,7 @@ async function writeSystemdUnit(
               isTruthyEnvValue(process.env.OPENCLAW_UPDATE_IN_PROGRESS),
           },
         );
-        await assertSystemdInstallAllowed(env);
-        await mutation.publish(unitPath, unit, restrictSystemdArtifactMode(existingUnit?.mode));
-        await assertSystemdInstallAllowed(env);
+        await publishUnit(unit);
       };
       if (definitionTransaction) {
         await publish();
