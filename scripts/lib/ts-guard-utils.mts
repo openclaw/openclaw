@@ -2,11 +2,7 @@ import { promises as fs } from "node:fs";
 import path from "node:path";
 import * as ts from "typescript/ast";
 import { isDirectRunUrl } from "./direct-run.mjs";
-import {
-  containsTrigger,
-  createNativeTypeScriptParser,
-  type NativeTypeScriptParser,
-} from "./native-typescript.mts";
+import { createNativeTypeScriptParser, type NativeTypeScriptParser } from "./native-typescript.mts";
 
 const baseTestSuffixes = [".test.ts", ".test-utils.ts", ".test-harness.ts", ".e2e-harness.ts"];
 
@@ -187,9 +183,10 @@ export function visitModuleSpecifiers(
   } = {},
 ) {
   const text = options.sourceText;
+  const moduleReferenceSyntax = /\b(?:import|export|require|URL)\b|\\/u;
   const containsModuleReference =
     text !== undefined && sourceFile.end === text.length
-      ? containsTrigger(text, /\b(?:import|export|require|URL)\b/gu)
+      ? (node: ts.Node) => moduleReferenceSyntax.test(text.slice(node.pos, node.end))
       : undefined;
   function walk(node: ts.Node): void {
     if (containsModuleReference && !containsModuleReference(node)) {
