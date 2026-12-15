@@ -4,19 +4,23 @@ import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { beforeEach, expect, it, vi } from "vitest";
 import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { ensureSandboxBrowser } from "./browser.js";
 import { resolveSandboxConfigForAgent } from "./config.js";
 import { SANDBOX_SHARED_WORKSPACE_CUTOVER_LABEL } from "./constants.js";
 import { DOCKER_SANDBOX_ENGINE, execContainer } from "./container-engine.js";
 import { retainSandboxContainerUsage, waitForSandboxContainerUsage } from "./container-usage.js";
 import { ensureSandboxWorkspaceForSession } from "./context.js";
 import { resolveDockerSourceNamespace } from "./docker-mount-source.js";
+import { ensureSandboxContainer } from "./docker.js";
 import {
   bindPodmanSandboxEngine,
+  resolvePodmanSandboxContainerPrefix,
   resolvePodmanSandboxRuntimeInfo,
   validateSandboxContainerEngineTarget,
 } from "./podman-runtime.js";
 import { acquireSandboxRuntimeUse, withSandboxRuntimePrune } from "./registry-lifecycle.js";
 import {
+  readBrowserRegistry,
   readRegistry,
   readSharedWorkspaceMigrations,
   updateBrowserRegistry,
@@ -29,7 +33,7 @@ import { assertLegacySharedWorkspaceRetired } from "./shared-workspace-migration
 import { preserveSharedWorkspaceRuntime } from "./shared-workspace-recovery.js";
 import { prepareLegacySharedWorkspaceRecreation } from "./shared-workspace-recreate.js";
 import { createSharedWorkspaceMigration } from "./shared-workspace-retirement.js";
-import { resolveSandboxWorkspaceLayoutPaths } from "./shared.js";
+import { buildSandboxContainerName, resolveSandboxWorkspaceLayoutPaths } from "./shared.js";
 
 vi.mock("./container-engine.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./container-engine.js")>()),
@@ -491,6 +495,105 @@ function generatedDirectory() {
     workspaceDir: agentWorkspace,
   }).sandboxWorkspaceDir;
 }
+
+it.each([
+  ["browser", false],
+  ["browser", true],
+  ["docker", false],
+  ["docker", true],
+  ["podman", false],
+  ["podman", true],
+] as const)(
+  "preserves %s admission after allocation failure (existing owner=%s)",
+  async (kind, existingOwner) => {
+    using owner = acquireSandboxGatewayOwner(state.root);
+    legacyExists = false;
+    const workspace = path.join(state.root, "managed-projection");
+    await fs.mkdir(workspace);
+    const defaults = resolveSandboxConfigForAgent(config, "private");
+    const cfg: typeof defaults = {
+      ...defaults,
+      backend: kind === "podman" ? "podman" : "docker",
+      scope: "shared",
+      docker: { ...defaults.docker, image: "openclaw-test-absent:latest" },
+      browser: {
+        ...defaults.browser,
+        enabled: true,
+        network: "bridge",
+        image: "openclaw-test-absent:latest",
+      },
+      tools: { allow: ["browser"], deny: [] },
+    };
+    const execute = vi.mocked(execContainer).getMockImplementation()!;
+    vi.mocked(execContainer).mockImplementation(async (engine, args, options) => {
+      if (args[0] === "image") {
+        return { code: 1, stdout: "", stderr: "No such image" };
+      }
+      return await execute(engine, args, options);
+    });
+    const podmanTarget = { key: "local", globalArgs: [] };
+    if (existingOwner) {
+      const prefix =
+        kind === "browser"
+          ? cfg.browser.containerPrefix
+          : kind === "podman"
+            ? resolvePodmanSandboxContainerPrefix(cfg.docker.containerPrefix)
+            : cfg.docker.containerPrefix;
+      const entry = {
+        containerName: buildSandboxContainerName(prefix, "shared"),
+        sessionKey: "shared",
+        workspaceDir: workspace,
+        createdAtMs: 1,
+        lastUsedAtMs: 1,
+        image: cfg.docker.image,
+      };
+      if (kind === "browser") {
+        await updateBrowserRegistry({ ...entry, cdpPort: 0 });
+      } else {
+        await updateRegistry({
+          ...entry,
+          backendId: kind,
+          ...(kind === "podman" ? { backendTarget: podmanTarget } : {}),
+        });
+      }
+    }
+    const attempt = () =>
+      kind === "browser"
+        ? ensureSandboxBrowser({
+            cfg,
+            scopeKey: "shared",
+            workspaceDir: workspace,
+            agentWorkspaceDir: workspace,
+            evaluateEnabled: true,
+            assertCurrent: owner.assertCurrent,
+            withWorkspace: (operation) => operation(),
+          })
+        : ensureSandboxContainer({
+            engine:
+              kind === "podman" ? bindPodmanSandboxEngine(podmanTarget) : DOCKER_SANDBOX_ENGINE,
+            ...(kind === "podman" ? { podmanTarget } : {}),
+            cfg,
+            scopeKey: "shared",
+            workspaceDir: workspace,
+            agentWorkspaceDir: workspace,
+            workspaceSource: "managed-worktree",
+            assertCurrent: owner.assertCurrent,
+          });
+    await expect(attempt()).rejects.toThrow(/image not found/i);
+    const registry = kind === "browser" ? await readBrowserRegistry() : await readRegistry();
+    expect(registry.entries).toHaveLength(1);
+    expect(registry.entries[0]?.workspaceLayoutVersion).toBe(existingOwner ? undefined : 1);
+    if (existingOwner) {
+      await expect(prepare()).rejects.toThrow(
+        kind === "podman" ? "original Podman container store" : "original Docker daemon",
+      );
+    } else {
+      expect((await prepare())?.workspaceDir).toBe(generatedDirectory());
+    }
+    await expect(attempt()).rejects.toThrow(/image not found/i);
+    expect(vi.mocked(preserveSharedWorkspaceRuntime)).not.toHaveBeenCalled();
+  },
+);
 
 it.each(["docker", "podman"] as const)(
   "does not infer %s bind separation from a matching Gateway path",

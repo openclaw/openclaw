@@ -238,6 +238,11 @@ async function ensureSandboxBrowserContainer(
   let existing = BROWSER_BRIDGES.get(params.scopeKey);
   const state = await dockerContainerState(containerName);
   params.assertCurrent?.();
+  const registry = await readBrowserRegistry();
+  params.assertCurrent?.();
+  const existingRegistryEntry = registry.entries.find(
+    (entry) => entry.containerName === containerName,
+  );
   const browserImage = params.cfg.browser.image;
   const cdpSourceRange = normalizeOptionalString(params.cfg.browser.cdpSourceRange);
   const browserDockerCfg = resolveSandboxBrowserDockerCreateConfig({
@@ -316,16 +321,13 @@ async function ensureSandboxBrowserContainer(
   }
 
   if (hasContainer) {
-    const registry = await readBrowserRegistry();
-    params.assertCurrent?.();
-    const registryEntry = registry.entries.find((entry) => entry.containerName === containerName);
     currentHash = await readDockerContainerLabel(containerName, "openclaw.configHash");
     params.assertCurrent?.();
     if (!currentHash) {
-      currentHash = registryEntry?.configHash ?? null;
+      currentHash = existingRegistryEntry?.configHash ?? null;
     }
     if (!currentHash || currentHash !== expectedHash) {
-      const lastUsedAtMs = registryEntry?.lastUsedAtMs;
+      const lastUsedAtMs = existingRegistryEntry?.lastUsedAtMs;
       const isHot =
         running && (typeof lastUsedAtMs !== "number" || now - lastUsedAtMs < HOT_BROWSER_WINDOW_MS);
       if (isHot) {
@@ -350,6 +352,7 @@ async function ensureSandboxBrowserContainer(
 
   const registryEntry: Omit<SandboxBrowserRegistryEntry, "cdpPort"> = {
     containerName,
+    workspaceLayoutVersion: existingRegistryEntry?.workspaceLayoutVersion,
     sessionKey: params.scopeKey,
     workspaceDir: params.workspaceDir,
     createdAtMs: now,
@@ -357,6 +360,9 @@ async function ensureSandboxBrowserContainer(
     image: browserImage,
     configHash: currentHash !== expectedHash && running ? (currentHash ?? undefined) : expectedHash,
   };
+  if (!existingRegistryEntry && !state.exists) {
+    registryEntry.workspaceLayoutVersion = 1;
+  }
   if (params.withWorkspace) {
     params.assertCurrent?.();
     await updateBrowserRegistry(

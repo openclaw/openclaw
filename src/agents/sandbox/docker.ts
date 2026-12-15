@@ -362,6 +362,9 @@ async function ensureSandboxContainerLifecycle<T>(
     configLabelKind: "Image" as const,
     configHash: expectedHash,
   };
+  if (!registryEntry && !state.exists) {
+    readyEntry.workspaceLayoutVersion = 1;
+  }
   const complete = async (configHash: string | null, currentConfig: boolean) => {
     const allocation = {
       containerName,
