@@ -2838,19 +2838,19 @@ if [ "$SCENARIO" = "cron-requester-admission" ] && [ "$baseline_version" = "2026
   done
   test -s "$ARTIFACT_ROOT/cron-matrix/service.json"
   phase cron-matrix-baseline-doctor openclaw_e2e_maybe_timeout "$COMMAND_TIMEOUT" openclaw doctor --fix --non-interactive >"$BASELINE_DOCTOR_LOG" 2>&1
-  OPENCLAW_SKIP_CHANNELS=0 OPENCLAW_SKIP_CRON=0 phase cron-matrix-baseline-start start_gateway
+  OPENCLAW_SKIP_PROVIDERS=0 OPENCLAW_SKIP_CHANNELS=0 OPENCLAW_SKIP_CRON=0 phase cron-matrix-baseline-start start_gateway
   phase cron-matrix-baseline-seed openclaw_e2e_maybe_timeout "$cron_matrix_timeout" node "$cron_matrix_helper" matrix-seed "$(package_root)"
   phase cron-matrix-baseline-stop stop_gateway
   phase resolve-cron-matrix-candidate resolve_candidate_version
   phase cron-matrix-candidate-package node "$cron_matrix_helper" candidate "$(package_root)" "$CANDIDATE_SPEC"
   phase cron-matrix-candidate-update update_candidate
   phase cron-matrix-installed-package assert_worker_cell_update
-  OPENCLAW_SKIP_CHANNELS=0 OPENCLAW_SKIP_CRON=0 phase cron-matrix-candidate-start start_gateway
+  OPENCLAW_SKIP_PROVIDERS=0 OPENCLAW_SKIP_CHANNELS=0 OPENCLAW_SKIP_CRON=0 phase cron-matrix-candidate-start start_gateway
   phase cron-matrix-candidate-startup probe_gateway_endpoint /startupz started "$ARTIFACT_ROOT/cron-matrix-startup.json"
   phase cron-matrix-fire openclaw_e2e_maybe_timeout "$cron_matrix_timeout" node "$cron_matrix_helper" matrix-prove "$(package_root)"
   phase cron-matrix-candidate-stop stop_gateway
   phase cron-matrix-rotate node "$cron_matrix_helper" matrix-rotate
-  OPENCLAW_SKIP_CHANNELS=0 OPENCLAW_SKIP_CRON=0 phase cron-matrix-rotated-start start_gateway
+  OPENCLAW_SKIP_PROVIDERS=0 OPENCLAW_SKIP_CHANNELS=0 OPENCLAW_SKIP_CRON=0 phase cron-matrix-rotated-start start_gateway
   phase cron-matrix-invalid-source openclaw_e2e_maybe_timeout "$COMMAND_TIMEOUT" node "$cron_matrix_helper" matrix-invalid-source "$(package_root)"
   phase cron-matrix-rotated-stop stop_gateway
   openclaw_e2e_stop_process "$cron_matrix_pid"

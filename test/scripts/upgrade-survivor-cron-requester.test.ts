@@ -6,12 +6,14 @@ import { DatabaseSync } from "node:sqlite";
 import { afterEach, expect, it } from "vitest";
 import {
   classifyOccurrence,
+  expectedRequesterKinds,
   matrixCells,
   matrixJob,
   readRefusalCauses,
   relayWitness,
   renderMatrixReport,
   scriptWitness,
+  storedRequesterKind,
   turnOf,
   witnessScript,
 } from "../../scripts/e2e/lib/upgrade-survivor/cron-requester-admission.mjs";
@@ -628,11 +630,12 @@ it("builds every roles, requester, target and payload cell once with its creatio
   const surface = (requester: string, target: string) =>
     cells.find((cell) => cell.requester === requester && cell.target === target)?.surface;
   expect(surface("owner-profile", "isolated")).toBe("control-ui-rpc");
+  expect(surface("member-profile", "isolated")).toBe("control-ui-chat-tool");
   expect(surface("member-profile", "current")).toBe("control-ui-chat-tool");
   expect(surface("gateway-owner", "main")).toBe("cli");
   expect(surface("gateway-owner", "session")).toBe("control-ui-chat-tool");
   expect(surface("channel", "isolated")).toBe("telegram-chat-tool");
-  expect(surface("none", "main")).toBe("webhook-chat-tool");
+  expect(surface("none", "main")).toBe("control-ui-main-chat-tool");
   const trigger = cells.find((cell) => cell.payload === "trigger" && cell.target === "session")!;
   const job = matrixJob(trigger, "agent:main:dashboard:abc");
   expect(job.sessionTarget).toBe("session:agent:main:dashboard:abc");
@@ -664,6 +667,8 @@ it.each([
   };
   const run = new AsyncFunction("session_project", "gateway", witnessScript(id));
   const result = await run(tool(requester), tool(owner));
+  expect(result.result.outcome).toBe("done");
+  expect(result.state.witness).toBe(result.result.summary);
   expect(scriptWitness(JSON.stringify({ entries: [result] }), id)).toMatchObject({
     requester: req,
     owner: own,
@@ -671,6 +676,26 @@ it.each([
   expect(
     scriptWitness(JSON.stringify({ entries: [result] }), "on.member-profile.main.script"),
   ).toBe(undefined);
+});
+
+it.each([
+  [{ operatorSource: { source: { kind: "gateway" } } }, "operator-source"],
+  [{ toolsAllowProvenance: { channelRequester: { channel: "telegram" } } }, "channel"],
+  [{ createdActor: { type: "human", source: "profile", id: "p" } }, "profile"],
+  [{ ownerProfileId: "p" }, "profile"],
+  [{ createdActor: { type: "agent", id: "main" } }, "unknown"],
+  [{}, "unknown"],
+])("reads the requester a stored job resolves to (%#)", (job, kind) => {
+  expect(storedRequesterKind(job)).toBe(kind);
+});
+
+it("only accepts a requester-less job for the none row", () => {
+  expect(expectedRequesterKinds.none).toEqual(["unknown"]);
+  for (const requester of ["owner-profile", "member-profile", "gateway-owner", "channel"]) {
+    expect(expectedRequesterKinds[requester as keyof typeof expectedRequesterKinds]).not.toContain(
+      "unknown",
+    );
+  }
 });
 
 it("classifies occurrences against the head's refusal causes", () => {
@@ -775,6 +800,34 @@ it.each([
     expect(report.failed).toBe(failed);
   },
 );
+
+it("fails the matrix when a cell was not built the way its row claims", () => {
+  const security = ["a", "b", "c"].map((name) => ({
+    name,
+    expected: "refused",
+    observed: "refused",
+    pass: true,
+  }));
+  const none = matrixCells("off").find((cell) => cell.requester === "none")!;
+  const report = renderMatrixReport([
+    {
+      lane: "off",
+      baselineVersion: "2026.12.11",
+      security,
+      cells: [
+        {
+          ...none,
+          created: { jobId: "a", harness: true, error: '12.11 recorded requester "profile"' },
+          baseline: { outcome: "admitted", cause: "owner-level tool allowed" },
+          after: { outcome: "admitted", cause: "owner-level tool allowed" },
+        },
+      ],
+    },
+  ]);
+  expect(report.text.split("\n")[0]).toBe("ran-on-12.11 & refused-after-upgrade = 0");
+  expect(report.text).toContain("harness misses = 1");
+  expect(report.failed).toBe(true);
+});
 
 it.skipIf(process.platform === "win32").each([0, 1])(
   "drives the 12.11 matrix through update, rotation and report (report exit %s)",

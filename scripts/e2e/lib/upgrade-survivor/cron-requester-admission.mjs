@@ -766,7 +766,7 @@ const memberScopes = [
 const adminScopes = ["operator.admin", "operator.approvals", ...memberScopes];
 const telegramChat = 4242;
 const telegramPort = 18794;
-const hookSessionKey = "hook:matrix";
+const mainSessionKey = "agent:main:main";
 const deny = /I did not|denied|not allowed|forbidden|unauthori|requires|ERR /iu;
 const clip = (value, size = 220) =>
   String(value ?? "")
@@ -796,12 +796,31 @@ export function creationSurface(requester, target) {
     return "telegram-chat-tool";
   }
   if (requester === "none") {
-    return "webhook-chat-tool";
+    return "control-ui-main-chat-tool";
   }
-  if (target === "current" || target === "session") {
+  if (requester === "member-profile" || target === "current" || target === "session") {
     return "control-ui-chat-tool";
   }
   return requester === "gateway-owner" ? "cli" : "control-ui-rpc";
+}
+export const expectedRequesterKinds = {
+  "owner-profile": ["profile", "operator-source"],
+  "member-profile": ["profile", "operator-source"],
+  "gateway-owner": ["profile", "operator-source"],
+  channel: ["channel"],
+  none: ["unknown"],
+};
+export function storedRequesterKind(job) {
+  if (job.operatorSource) {
+    return "operator-source";
+  }
+  if (job.toolsAllowProvenance?.channelRequester) {
+    return "channel";
+  }
+  const actor = job.createdActor;
+  return job.ownerProfileId || (actor?.type === "human" && actor.source === "profile")
+    ? "profile"
+    : "unknown";
 }
 export function matrixCells(lane) {
   return matrixAxes.requester.flatMap((requester) =>
@@ -838,7 +857,8 @@ export function witnessScript(id) {
     'const own = await probe(() => gateway({ action: "config.get", path: "cron.enabled" }));',
     'const r = req.includes("projects") && !deny.test(req) ? 1 : 0;',
     "const o = /\\btrue\\b/.test(own) && !deny.test(own) ? 1 : 0;",
-    `return { summary: "CRM-W:${id}:req=" + r + ":own=" + o + " | " + req.slice(0, 160) + " | " + own.slice(0, 160) };`,
+    `const w = "CRM-W:${id}:req=" + r + ":own=" + o + " | " + req.slice(0, 160) + " | " + own.slice(0, 160);`,
+    'return { result: { outcome: "done", summary: w }, state: { witness: w } };',
   ].join("\n");
 }
 export function matrixJob(cell, sessionKey) {
@@ -968,7 +988,7 @@ export function renderMatrixReport(fixtures) {
     "| --- | --- | --- | --- | --- | --- | --- | --- |",
     ...cells.map((cell) => {
       const before = cell.created?.jobId
-        ? (cell.baseline?.outcome ?? "not fired")
+        ? `${cell.baseline?.outcome ?? "not fired"}${cell.created.harness ? ` (harness miss: ${clip(cell.created.error, 120)})` : ""}`
         : `not created: ${clip(cell.created?.error, 120)}`;
       const after = cell.after?.outcome ?? (ranOn(cell.baseline?.outcome) ? "not fired" : "—");
       const cause = cell.after?.cause ?? cell.baseline?.cause ?? "";
@@ -1001,7 +1021,6 @@ function configureMatrix(p) {
   fs.mkdirSync(path.dirname(p.config), { recursive: true, mode: 0o700 });
   const secrets = {
     password: crypto.randomBytes(24).toString("hex"),
-    hookToken: crypto.randomBytes(24).toString("hex"),
   };
   writeJson(m.secrets, secrets);
   const workspace = path.join(p.state, "workspace");
@@ -1058,18 +1077,10 @@ function configureMatrix(p) {
           }
         : {}),
     },
-    hooks: {
-      enabled: true,
-      token: secrets.hookToken,
-      path: "/hooks",
-      allowedAgentIds: ["main"],
-      allowRequestSessionKey: true,
-      allowedSessionKeyPrefixes: ["hook:"],
-    },
     channels: {
       telegram: {
         enabled: true,
-        botToken: "424242:matrix-synthetic",
+        botToken: "424242:AAHmatrixSyntheticBotToken012345678",
         apiRoot: `http://127.0.0.1:${telegramPort}`,
         dmPolicy: "allowlist",
         allowFrom: [String(telegramChat)],
@@ -1351,30 +1362,6 @@ async function telegramInject(text) {
   });
   assert(response.ok, "Telegram injection failed");
 }
-async function hookTurn(secrets, message) {
-  const response = await fetch("http://127.0.0.1:18789/hooks/agent", {
-    method: "POST",
-    headers: {
-      "content-type": "application/json",
-      authorization: `Bearer ${secrets.hookToken}`,
-    },
-    body: JSON.stringify({
-      message,
-      name: "Matrix",
-      agentId: "main",
-      sessionKey: hookSessionKey,
-      sessionMode: "persistent",
-      deliver: false,
-      waitForCompletion: true,
-    }),
-    signal: AbortSignal.timeout(180_000),
-  });
-  const text = await response.text();
-  if (!response.ok) {
-    throw new Error(`Webhook ${response.status}: ${clip(text)}`);
-  }
-  return text;
-}
 function createdId(text) {
   try {
     const parsed = JSON.parse(text);
@@ -1389,7 +1376,11 @@ function createdId(text) {
 }
 function cliCreate(cell, job, secrets) {
   const args = ["automations", "add", "--name", job.name, "--every", "24h"];
-  args.push("--session", job.sessionTarget, "--no-deliver", "--json");
+  args.push("--session", job.sessionTarget);
+  if (cell.payload === "agentTurn" || cell.payload === "trigger" || job.sessionTarget !== "main") {
+    args.push("--no-deliver");
+  }
+  args.push("--json");
   let input;
   if (cell.payload === "systemEvent") {
     args.push("--system-event", job.payload.text);
@@ -1448,16 +1439,14 @@ async function createCell(ctx, cell) {
       toolLine("automations", { action: "plan", names: [job.name] }),
       toolLine("automations", { action: "add", job }),
     ].join("\n");
-    if (cell.surface === "control-ui-chat-tool") {
+    if (cell.surface === "control-ui-chat-tool" || cell.surface === "control-ui-main-chat-tool") {
       await matrixCall(ctx.clients[cell.requester], "chat.send", {
         sessionKey: ctx.sessions[cell.requester],
         idempotencyKey: `create-${cell.id}`,
         message,
       });
-    } else if (cell.surface === "telegram-chat-tool") {
-      await telegramInject(message);
     } else {
-      await hookTurn(ctx.secrets, message);
+      await telegramInject(message);
     }
     const results = await until(
       () => {
@@ -1517,7 +1506,11 @@ async function fireCell(ctx, cell) {
   if (observed.settled && observed.state?.lastRunStatus === "ok") {
     if (cell.payload === "script") {
       const runs = await ctx.sentinel.attempt("cron.runs", { id, limit: 5 });
-      observed.witness = scriptWitness(JSON.stringify(runs.payload ?? runs.error ?? {}), cell.id);
+      const job = await ctx.sentinel.attempt("cron.get", { id });
+      observed.witness = scriptWitness(
+        JSON.stringify([runs.payload ?? runs.error ?? {}, job.payload?.state ?? {}]),
+        cell.id,
+      );
     } else {
       observed.witness = await until(
         () => readJson(ctx.m.service).witness[cell.id]?.[witnesses],
@@ -1596,12 +1589,18 @@ async function seedMatrix(p, packageRoot) {
         "Telegram DM session was not listed",
       );
     });
+    ctx.clients.none = ctx.sentinel;
     await requesterSession(ctx, "none", async () => {
-      await hookTurn(secrets, "CRM-HELLO:none");
-      return await until(
-        async () => (await sessionKeys(ctx.sentinel)).find((key) => key.includes(hookSessionKey)),
-        "Webhook session was not listed",
+      await matrixCall(ctx.sentinel, "chat.send", {
+        sessionKey: mainSessionKey,
+        idempotencyKey: "hello-none",
+        message: "CRM-HELLO:none",
+      });
+      await until(
+        () => readJson(m.service).hello.none,
+        "Main-session chat did not reach the agent",
       );
+      return mainSessionKey;
     });
     writeJson(m.fixture, fixture);
     for (const cell of matrixCells(lane)) {
@@ -1618,6 +1617,10 @@ async function seedMatrix(p, packageRoot) {
     }
     for (const cell of fixture.cells.filter((item) => item.created.jobId)) {
       cell.baselineStored = storedSource(p, cell.created.jobId);
+      if (!expectedRequesterKinds[cell.requester].includes(cell.baselineStored.requesterKind)) {
+        cell.created.harness = true;
+        cell.created.error = `12.11 recorded requester "${cell.baselineStored.requesterKind}", not ${expectedRequesterKinds[cell.requester].join("/")}`;
+      }
     }
     writeJson(m.fixture, fixture);
   } finally {
@@ -1634,6 +1637,8 @@ function storedSource(p, id) {
       ? `${job.createdActor.type}/${job.createdActor.source}`
       : undefined,
     ownerProfileId: job.ownerProfileId,
+    channelRequester: Boolean(job.toolsAllowProvenance?.channelRequester),
+    requesterKind: storedRequesterKind(job),
     enabled: job.enabled,
   };
 }
