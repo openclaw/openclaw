@@ -568,6 +568,9 @@ export async function preparePublishedModelRuntimeChoice(params: {
     (params.preferredRuntimeId && choices?.includes(params.preferredRuntimeId)
       ? params.preferredRuntimeId
       : choices?.find((candidate) => {
+          if (candidate === configuredRuntime(entry, entryVariants)) {
+            return true;
+          }
           const harness = decisions.pluginRegistry?.agentHarnesses.find(
             (registration) => registration.harness.id === candidate,
           )?.harness;

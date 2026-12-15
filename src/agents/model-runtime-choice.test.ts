@@ -730,45 +730,53 @@ describe("prepared model support admission", () => {
     expect(choice.kind).toBe(kind);
   });
 
-  it("does not choose an explicit-only shared native runtime when none was requested", async () => {
-    vi.spyOn(providerModelRoutes, "resolveProviderModelRoutes").mockReturnValue({
-      kind: "routes",
-      routes: [
-        {
-          api: "openai-responses",
-          baseUrl: "https://native.invalid/v1",
-          authRequirement: "api-key",
-          requestTransportOverrides: "none",
-          runtimePolicy: { compatibleIds: ["openclaw", "native-test"] },
-        },
-      ],
-    });
-    const registry = harnessRegistry("native-test", {
-      label: "Native test",
-      authBootstrap: "harness",
-      modelCatalogProviderIds: ["native-test", "fixture"],
-      autoSelection: { providerIds: ["native-test"] },
-      supports: ({ modelProvider }) => ({
-        supported: modelProvider?.runtimePolicy?.compatibleIds?.includes("native-test") === true,
-      }),
-      readModelCatalogReadiness: () => ({ accountType: "subscription", authMode: "oauth" }),
-    });
-    const owner = publish(() => true, cfg, {
-      pluginRegistry: registry,
-      modelCatalog: { entries: [nativeRow], routeVariants: [nativeRow] },
-      configuredRuntimeModels: runtimeModel(
-        responseModel("fixture", "native", "https://native.invalid/v1"),
-      ),
-    });
-    bindPreparedModelRuntimeAuth(owner, { store: makeAuthStore({}) });
-    const choice = await preparePublishedModelRuntimeChoice({
-      cfg,
-      agentId: "main",
-      provider: "fixture",
-      model: "native",
-    });
-    expect(choice.kind === "ready" ? choice.runtimeId : choice.kind).not.toBe("native-test");
-  });
+  it.each([
+    [undefined, "not-native"],
+    ["native-test", "native-test"],
+  ] as const)(
+    "chooses an explicit-only shared native runtime only when configured (%s)",
+    async (configured, expected) => {
+      const config = configured ? runtimeConfig("fixture/native", configured) : cfg;
+      vi.spyOn(providerModelRoutes, "resolveProviderModelRoutes").mockReturnValue({
+        kind: "routes",
+        routes: [
+          {
+            api: "openai-responses",
+            baseUrl: "https://native.invalid/v1",
+            authRequirement: "api-key",
+            requestTransportOverrides: "none",
+            runtimePolicy: { compatibleIds: ["openclaw", "native-test"] },
+          },
+        ],
+      });
+      const registry = harnessRegistry("native-test", {
+        label: "Native test",
+        authBootstrap: "harness",
+        modelCatalogProviderIds: ["native-test", "fixture"],
+        autoSelection: { providerIds: ["native-test"] },
+        supports: ({ modelProvider }) => ({
+          supported: modelProvider?.runtimePolicy?.compatibleIds?.includes("native-test") === true,
+        }),
+        readModelCatalogReadiness: () => ({ accountType: "subscription", authMode: "oauth" }),
+      });
+      const owner = publish(() => true, config, {
+        pluginRegistry: registry,
+        modelCatalog: { entries: [nativeRow], routeVariants: [nativeRow] },
+        configuredRuntimeModels: runtimeModel(
+          responseModel("fixture", "native", "https://native.invalid/v1"),
+        ),
+      });
+      bindPreparedModelRuntimeAuth(owner, { store: makeAuthStore({}) });
+      const choice = await preparePublishedModelRuntimeChoice({
+        cfg: config,
+        agentId: "main",
+        provider: "fixture",
+        model: "native",
+      });
+      const runtime = choice.kind === "ready" ? choice.runtimeId : choice.kind;
+      expect(runtime === "native-test" ? runtime : "not-native").toBe(expected);
+    },
+  );
 
   it.each(["anthropic", "claude-cli"])(
     "rechecks recovered native auth before admitting %s without a catalog refresh",
