@@ -794,7 +794,7 @@ private fun VoiceSettingsScreen(
           listOf(
             SettingsToggleRow(
               title = nativeString("Assistant gesture starts Talk"),
-              subtitle = nativeString("When OpenClaw is the default digital assistant, the assistant gesture opens Chat and starts Talk. Off: it only opens Chat."),
+              subtitle = nativeString("Works when OpenClaw is the default assistant. Off: opens Chat only."),
               icon = Icons.Default.GraphicEq,
               checked = assistantStartsTalk,
               onCheckedChange = viewModel::setAssistantStartsTalk,
