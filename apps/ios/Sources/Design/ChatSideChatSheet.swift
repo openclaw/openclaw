@@ -125,8 +125,9 @@ struct ChatSideChatDraft {
     let question: String
     let isTooLong: Bool
 
-    private static let gatewayTrimmed = CharacterSet.whitespacesAndNewlines
-        .union(CharacterSet(charactersIn: "\u{FEFF}"))
+    private static let gatewayTrimmed = CharacterSet(
+        charactersIn: "\t\n\u{0B}\u{0C}\r \u{A0}\u{1680}\u{2028}\u{2029}\u{202F}\u{205F}\u{3000}\u{FEFF}")
+        .union(CharacterSet(charactersIn: "\u{2000}"..."\u{200A}"))
 
     init(_ text: String) {
         self.question = text.trimmingCharacters(in: Self.gatewayTrimmed)
@@ -154,6 +155,10 @@ final class ChatSideChatTranscript {
 
     var canSend: Bool {
         self.pending == nil && self.history == .loaded
+    }
+
+    func canSend(_ question: String) -> Bool {
+        self.canSend && (self.failed == nil || self.failed?.question == question)
     }
 
     func receiveFailure(_ question: String, error: Error) {
@@ -189,7 +194,7 @@ final class ChatSideChatTranscript {
     }
 
     func beginSend(_ question: String) -> Bool {
-        guard self.canSend else { return false }
+        guard self.canSend(question) else { return false }
         if self.failed?.question == question {
             self.history = .retrying
             return false
@@ -343,7 +348,7 @@ struct ChatSideChatSheet: View {
             OpenClawChatQuestionComposer(
                 text: self.$draft,
                 placeholder: String(localized: "Ask about this chat"),
-                canSend: self.transcript.canSend && draft.canSend)
+                canSend: self.transcript.canSend(draft.question) && draft.canSend)
             {
                 self.draft = ""
                 self.transcript.send(draft.question, using: self.client)

@@ -41,6 +41,19 @@ struct ChatSideChatTests {
     @Test func `questions are trimmed like the Gateway trims them`() {
         #expect(ChatSideChatDraft("\u{FEFF}Which files changed?\u{2028} ").question == "Which files changed?")
         #expect(!ChatSideChatDraft("\u{FEFF}\u{00A0}\n").canSend)
+        #expect(ChatSideChatDraft("\u{0085}Why?\u{0085}").question == "\u{0085}Why?\u{0085}")
+    }
+
+    @MainActor
+    @Test func `a new question can't replace one that failed without an answer`() {
+        let transcript = ChatSideChatTranscript()
+        transcript.receiveHistory([])
+        transcript.receiveFailure("Which files changed?", error: CancellationError())
+        transcript.receiveHistory([])
+        #expect(!transcript.canSend("What should I review?"))
+        #expect(!transcript.beginSend("What should I review?"))
+        #expect(transcript.failed?.question == "Which files changed?")
+        #expect(transcript.canSend("Which files changed?"))
     }
 
     @Test func `side chat needs read access, not only session access`() {
