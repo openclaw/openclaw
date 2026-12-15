@@ -206,6 +206,49 @@ describe("qwen provider plugin", () => {
     },
   );
 
+  it.each([GLOBAL_URL, CN_URL, "https://example.test/v1", undefined])(
+    "keeps the Token Plan GLM ladder while forwarding profile defaults on %s",
+    (baseUrl) => {
+      const resolve = getProvider(TOKEN_PLAN).resolveThinkingProfile;
+      assert(resolve, "Missing Token Plan thinking policy");
+      const route = {
+        provider: TOKEN_PLAN,
+        modelId: "glm-5",
+        api: "openai-completions",
+        baseUrl,
+      };
+      const fallback = {
+        levels: ["off", "minimal", "low", "medium", "high", "xhigh"].map((id) => ({ id })),
+        defaultLevel: "high",
+      };
+      expect(resolve(route)).toStrictEqual(fallback);
+      for (const level of ["high", "low", "off"] as const) {
+        expect(resolve({ ...route, modelProfileDefaultThinkingLevel: level })).toStrictEqual({
+          ...fallback,
+          requestedDefaultLevel: level,
+        });
+      }
+      expect(
+        resolve({ ...route, api: "anthropic-messages", modelProfileDefaultThinkingLevel: "low" }),
+      ).toStrictEqual(fallback);
+    },
+  );
+
+  it("keeps Token Plan GLM requests separate from other provider and model policies", () => {
+    const request = { modelId: "glm-5", modelProfileDefaultThinkingLevel: "low" } as const;
+    const standard = getProvider().resolveThinkingProfile;
+    expect(standard?.({ provider: "qwen", ...request })).toBeUndefined();
+    const resolve = getProvider(TOKEN_PLAN).resolveThinkingProfile;
+    assert(resolve, "Missing Token Plan thinking policy");
+    expect(resolve({ provider: TOKEN_PLAN, ...request })?.requestedDefaultLevel).toBe("low");
+    for (const modelId of ["deepseek-v4-pro", "kimi-k2.7-code", "MiniMax-M2.5"]) {
+      const route = { provider: TOKEN_PLAN, modelId };
+      expect(resolve({ ...route, modelProfileDefaultThinkingLevel: "low" })).toStrictEqual(
+        resolve(route),
+      );
+    }
+  });
+
   it("switches Token Plan regions without replacing custom catalog rows", async () => {
     const global = await applySetup({ models: { mode: "replace" } }, TOKEN_PLAN, "api-key");
     const globalProvider = global.models?.providers?.[TOKEN_PLAN];

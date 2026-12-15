@@ -19,6 +19,7 @@ import { OPENAI_MODEL_PROFILE } from "./openai.generated.js";
 import { QWEN_38_FLASH_MODEL_PROFILE } from "./qwen-3-8-flash.generated.js";
 import { QWEN_38_MAX_MODEL_PROFILE } from "./qwen-3-8-max.generated.js";
 import { QWEN_4_MAX_MODEL_PROFILE } from "./qwen-4-max.generated.js";
+import { QWEN_TOKEN_PLAN_GLM_5_MODEL_PROFILE } from "./qwen-token-plan-glm-5.generated.js";
 import { ZAI_GLM_52_MODEL_PROFILE } from "./zai-glm-5-2.generated.js";
 import { ZAI_GLM_53_MODEL_PROFILE } from "./zai-glm-5-3.generated.js";
 
@@ -40,6 +41,7 @@ const profiles = [
   QWEN_38_FLASH_MODEL_PROFILE,
   QWEN_38_MAX_MODEL_PROFILE,
   QWEN_4_MAX_MODEL_PROFILE,
+  QWEN_TOKEN_PLAN_GLM_5_MODEL_PROFILE,
   DEEPSEEK_V4_FLASH_MODEL_PROFILE,
 ];
 const profilesWithReasoningDefault = profiles.filter(
@@ -86,6 +88,7 @@ const resolvePreparedBuiltInProfile = prepareOpenClawModelProfiles(
       { selector: { canonicalModelId: "qwen3.8-flash" }, profileId: "openclaw/qwen-3-8-flash" },
       { selector: { canonicalModelId: "qwen3.8-max" }, profileId: "openclaw/qwen-3-8-max" },
       { selector: { canonicalModelId: "qwen4-max" }, profileId: "openclaw/qwen-4-max" },
+      { selector: { canonicalModelId: "glm-5" }, profileId: "openclaw/qwen-token-plan-glm-5" },
       {
         selector: { canonicalModelId: "muse-spark-1.3" },
         profileId: "openclaw/meta-muse-spark-1-3",
@@ -115,6 +118,7 @@ const resolvePreparedBuiltInProfile = prepareOpenClawModelProfiles(
       "openclaw/qwen-3-8-flash": "openclaw/built-in",
       "openclaw/qwen-3-8-max": "openclaw/built-in",
       "openclaw/qwen-4-max": "openclaw/built-in",
+      "openclaw/qwen-token-plan-glm-5": "openclaw/built-in",
       "openclaw/deepseek-v4-flash": "openclaw/built-in",
     },
   },
