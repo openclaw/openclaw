@@ -1117,6 +1117,10 @@ wss.on("connection", (ws) => {
           pinRejected = false;
           fail("Synthetic pin refused");
         } else {
+          if (railShortcuts.length > 0 && entries.length === 0) {
+            sessions[1].label = "Synthetic refreshed session";
+            sessions[1].displayName = "Synthetic refreshed session";
+          }
           railShortcuts = entries;
           reply({ status: "ok" });
         }

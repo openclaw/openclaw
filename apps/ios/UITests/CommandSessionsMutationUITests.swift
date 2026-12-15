@@ -95,10 +95,10 @@ final class CommandSessionsMutationUITests: XCTestCase {
         let unpin = app.buttons["Unpin"]
         XCTAssertTrue(unpin.waitForExistence(timeout: 5))
         unpin.tap()
-        let unpinned = XCTNSPredicateExpectation(
-            predicate: NSPredicate(format: "NOT (value CONTAINS %@)", "Pinned"), object: sidebarRow)
-        await self.fulfillment(of: [unpinned], timeout: 10)
-        XCTAssertTrue(sidebarRow.exists)
+        let refreshed = app.buttons.matching(NSPredicate(format: "label == %@", "Synthetic refreshed session"))
+            .firstMatch
+        XCTAssertTrue(refreshed.waitForExistence(timeout: 10))
+        XCTAssertFalse((refreshed.value as? String)?.contains("Pinned") == true)
         self.capture("sidebar-unpinned", app: app)
     }
 
