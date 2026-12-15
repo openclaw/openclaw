@@ -252,7 +252,7 @@ function openSidebarContinuation(owner: SessionDataOwner, restore: boolean) {
       const continuation = retained?.result ?? snapshot.result;
       const page = retained ? refreshingPage : (snapshot.pagination ?? continuation);
       const result = projection.read(
-        () => [base, continuation, page, lineageRevision],
+        () => [base, continuation, page, lineageRevision, sessions.revision],
         () => {
           const rows = projectWorkers(base?.sessions ?? [], continuation?.sessions ?? []);
           return base && page
@@ -378,13 +378,7 @@ function openSidebarContinuation(owner: SessionDataOwner, restore: boolean) {
     if (query.archivedFilter === "archived") {
       return held;
     }
-    const now = Date.now();
-    const hidden = sidebarSessionFilter({
-      statusFilter: query.archivedFilter,
-      showSystem,
-      now,
-      gatewayTimeForSavedPin: inputs.gatewayTimeForSavedPin,
-    });
+    const { isSessionHidden } = sidebarSessionFilter(inputs, query.agentId, query.archivedFilter);
     const needed = new Set<string>();
     pendingLineage.clear();
     const stillShown = new Set<string>();
@@ -397,7 +391,7 @@ function openSidebarContinuation(owner: SessionDataOwner, restore: boolean) {
       ) {
         continue;
       }
-      if (hidden(row)) {
+      if (isSessionHidden(row)) {
         continue;
       }
       if (isIndependentSessionRoot(row, grouping)) {

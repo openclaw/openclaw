@@ -758,9 +758,16 @@ describe("sidebar session feedback", () => {
   );
 
   it("looks up workers only as their children become visible", async () => {
-    const { sidebar, list, child, worker, describeWorker } = await mountWorkerPage();
+    const { sidebar, first, harness, list, child, worker, describeWorker } =
+      await mountWorkerPage();
     setSessionsGrouping(sidebar.sessionOrganizer, "none");
     setSessionsShowSystem(sidebar.sessionOrganizer, false);
+    const archiving = { ...child, key: child.key + "-undo", spawnedBy: worker.key + "-undo" };
+    harness.publishList({
+      result: { ...sessionsResult([...first.sessions, archiving]), hasMore: true, nextOffset: 2 },
+    });
+    const undo = harness.sessions.beginArchive(archiving.key, undefined);
+    expect(harness.sessions.archiveVisibility(archiving.key)).toBe("pending");
     const snoozed = {
       ...child,
       key: child.key + "-later",
@@ -774,7 +781,7 @@ describe("sidebar session feedback", () => {
       createdActor: { type: "system" as const, id: "test-system" },
     };
     list.mockResolvedValue({
-      ...sessionsResult([snoozed, system, child]),
+      ...sessionsResult([archiving, snoozed, system, child]),
       hasMore: false,
       nextOffset: null,
     });
@@ -783,12 +790,15 @@ describe("sidebar session feedback", () => {
     await sidebar.loadMoreSidebarSessions();
     await vi.advanceTimersByTimeAsync(0);
     expect(describeWorker.mock.calls).toEqual([[worker.key]]);
+    undo!();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(describeWorker).toHaveBeenLastCalledWith(archiving.spawnedBy);
     setSessionsShowSystem(sidebar.sessionOrganizer, true);
     await vi.advanceTimersByTimeAsync(100);
     expect(describeWorker).toHaveBeenLastCalledWith(system.spawnedBy);
     await vi.advanceTimersByTimeAsync(6000);
     expect(describeWorker).toHaveBeenLastCalledWith(snoozed.spawnedBy);
-    expect(describeWorker).toHaveBeenCalledTimes(3);
+    expect(describeWorker).toHaveBeenCalledTimes(4);
     expect(list).toHaveBeenCalledOnce();
   });
 
