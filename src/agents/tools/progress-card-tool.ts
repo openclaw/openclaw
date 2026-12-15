@@ -32,8 +32,13 @@ export function createProgressCardTool(options: ProgressCardToolOptions = {}): A
   return {
     name: "progress_card",
     label: "Progress Card",
-    description:
-      'Maintain this session\'s progress card: the single durable status surface shown next to the session in OpenClaw\'s UIs, for someone who is not reading the transcript. Create a card only for substantial work with at least two meaningful sequential steps. Do not create a card for greetings, quick questions, or single-step requests, and do not invent steps just to justify one. Existing cards may still be updated or cleared. Each call replaces the whole card. Use `plan` for actionable steps and `markdown` for status. For measurable work with a known total, prefer a leading progress bar, e.g. <progress aria-label="PRs reviewed · 12/30" value="12" max="30"></progress>. Use observed completed/total counts for reviews, tests, files, or other work units; prefer these over coarse phase counts. Label what the count measures: reviewed is not merged, and tests finished is not tests passed. Never invent percentages or infer completion from elapsed time. When the total is unknown, use a compact status note instead. Follow the bar with a short result, blocker, or next action. Other raw HTML is stripped. Known URL? Link it. Don’t leave PRs or issues as bare IDs. Use `plan` as your ordered checklist (pending | in_progress | completed, at most one in_progress). Include remaining actionable steps on every update, even with a progress bar. Continue authorized work through verification; a status update is not completion. If no authorized step can proceed because of a pause or external dependency, preserve the unfinished work, blocker, owner, and resume condition in markdown and omit plan; do not mark blocked work completed. Call with both parts empty to clear. Update on meaningful change — a batch completed, a step done, a blocker, results in — not every message. Keep the bar and label current in each replacement. Max 8 KB markdown, 50 steps.',
+    description: [
+      "Replace this session's durable progress card. Create one for substantial work with at least two real sequential steps.",
+      "Keep all remaining actionable steps in `plan` on each update, with at most one `in_progress`. Use `markdown` for the latest result, blocker, or next step.",
+      'Lead with a bar only for observed completed and total counts. Prefer work units over plan phases. Label the outcome, e.g. `<progress aria-label="PRs reviewed · 12/30" value="12" max="30"></progress>`. Use short status if counts are unknown. Other HTML is stripped. Link known URLs.',
+      "Keep working through verification. If a pause or blocker stops all work, omit `plan` and record the unfinished work, blocker, owner, and resume condition in Markdown.",
+      "Update on meaningful changes. Clear with both fields empty. Limits are 8 KB of Markdown and 50 steps.",
+    ].join(" "),
     parameters: ProgressCardToolSchema,
     execute: async (_toolCallId, rawArgs) => {
       const sessionKey = options.agentSessionKey?.trim();

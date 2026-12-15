@@ -154,6 +154,7 @@ export function registerAgentRunContext(
     "projectSessionActive",
     "projectSessionLifecycle",
     "projectSessionMessages",
+    "projectNodePermissionNotices",
     "replyOwnedByPeerSession",
   ] as const) {
     if (context[key] !== undefined) {

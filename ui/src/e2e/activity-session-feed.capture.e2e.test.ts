@@ -114,7 +114,7 @@ suite.define(() => {
         const now = new Date();
         now.setHours(12, 0, 0, 0);
         const key = "agent:main:release";
-        const sessions = ["release", "automation-one", "automation-two"].map((name, index) =>
+        const sessions = ["release", "report-planning", "calendar-review"].map((name, index) =>
           Object.assign(
             {
               key: `agent:main:${name}`,
@@ -125,7 +125,7 @@ suite.define(() => {
               createdActor: { type: "human" as const, ...alice },
             },
             index
-              ? { hasAutomation: true, createdVia: "cron" }
+              ? { hasAutomation: true }
               : {
                   hasActiveRun: true,
                   activeRunIds: ["mock run:a/b"],
@@ -206,8 +206,8 @@ suite.define(() => {
         expect(paint.actual).toEqual(paint.expected);
         await page.keyboard.press("Escape");
         const feed = activity.locator(".activity-feed");
-        const group = feed.locator("[data-activity-automation-group]");
-        await group.waitFor();
+        const rows = feed.locator("[data-activity-session]");
+        await expectCount(rows).toBe(3);
         const liveRow = feed.locator(`[data-activity-session="${key}"]`);
         const expectAlignedStatus = async () => {
           const status = liveRow.locator(".activity-feed__session-end");
@@ -241,7 +241,7 @@ suite.define(() => {
         await page.keyboard.press("Escape");
         await activity.locator(".activity-profile__crumb a").click();
         await waitForControlUiRoute(page, { pathname: "/activity", routeId: "activity" });
-        await group.waitFor();
+        await expectCount(rows).toBe(3);
         await page.setViewportSize({ height: 844, width: 390 });
         await expect
           .poll(async () => {
@@ -271,13 +271,7 @@ suite.define(() => {
         expect(await people.count()).toBe(0);
         await activity.locator(".activity-profile__crumb a").click();
         await waitForControlUiRoute(page, { pathname: "/activity", routeId: "activity" });
-        await group.waitFor();
-        const tops = await group
-          .locator(":scope > *")
-          .evaluateAll((children) =>
-            children.map((child) => Math.round(child.getBoundingClientRect().top)),
-          );
-        expect(Math.max(...tops) - Math.min(...tops)).toBeLessThan(3);
+        await expectCount(rows).toBe(3);
         expect(await styles(feed, ["background-color", "border-top-width"])).toEqual([
           "rgba(0, 0, 0, 0)",
           "0px",

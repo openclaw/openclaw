@@ -163,7 +163,6 @@ export async function runColdMutation(
           (authorize) =>
             runSqliteTranscriptArchiveWorkerOperation<{
               result: SessionColdMutationResult;
-              cleanupIncomplete?: boolean;
             }>({
               diagnostics,
               signal,
@@ -207,7 +206,7 @@ export async function runColdMutation(
               } satisfies SessionColdWorkerData,
             }),
         );
-        if (!completed || completed.cleanupIncomplete) {
+        if (!completed) {
           throw new Error(
             "Cold transcript worker cleanup is incomplete; restart OpenClaw before another maintenance operation",
           );

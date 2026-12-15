@@ -170,21 +170,21 @@ export async function prepareWorkspaceBuildGroup(
   await using _ = options.registryResources ? undefined : registryResources;
   registryResources.retainGeneration(reusablePluginGeneration);
   const preparationMetrics = createPluginGenerationMetrics();
-  const preparingRegistries = withPluginGenerationMetrics(preparationMetrics, () =>
-    prepareWorkspacePluginRegistries(
-      input,
-      pluginMetadataSnapshot,
-      (registry) => registryResources.retainRegistry(registry),
-      loadInboundPluginRegistry,
-      preferBuiltPluginArtifacts,
-      reusablePluginGeneration,
-      options.getConfiguredHarnessRuntimes,
-      undefined,
-      options.loadRuntimeRegistry,
-    ),
-  );
   const { inboundPluginRegistry, runtimePluginRegistry, primaryRegistry } =
-    preparingRegistries instanceof Promise ? await preparingRegistries : preparingRegistries;
+    await withPluginGenerationMetrics(preparationMetrics, () =>
+      prepareWorkspacePluginRegistries(
+        input,
+        pluginMetadataSnapshot,
+        (registry) => registryResources.retainRegistry(registry),
+        loadInboundPluginRegistry,
+        preferBuiltPluginArtifacts,
+        reusablePluginGeneration,
+        options.getConfiguredHarnessRuntimes,
+        undefined,
+        options.loadRuntimeRegistry,
+        options.signal,
+      ),
+    );
   const reuseRuntimeFacts =
     reusablePluginGeneration && runtimePluginRegistry === reusablePluginGeneration.pluginRegistry;
   const resources = primaryRegistry && getPluginRegistryInspectionResources(primaryRegistry);

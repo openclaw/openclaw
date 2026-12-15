@@ -161,8 +161,10 @@ and active-cell limits are unchanged. `yield_control` cannot abandon an
 unfinished required program; finish the program or cancel the owning run.
 Ordinary cells retain their existing explicit-yield behavior.
 
-Required cells collect ordinary shell commands to completion. Explicit
-`background: true` remains the opt-out for intentionally detached servers.
+Required cells wait for ordinary shell results. If a command that supports background
+continuation is still running after two minutes, the shell call returns a running
+process handle to the cell instead. Follow the guidance in that result; do not rerun
+the command. Explicit `background: true` remains the opt-out for intentionally detached servers.
 A shell `exec({awaitResults: true, ...})` or `agents_wait({awaitResults: true, ...})`
 inside an ordinary cell also makes that cell required, as does any native
 `ask_user` or `secrets({action: "request", ...})` call, so a pending question

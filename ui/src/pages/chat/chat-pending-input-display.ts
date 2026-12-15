@@ -77,7 +77,9 @@ export function preparePendingInputQueueItems(
         serverQueued: true,
         sendError: input.steerOutcome
           ? preparation.t("chat.pendingInputs.steerRefused." + input.steerOutcome.reason)
-          : undefined,
+          : input.stuck
+            ? preparation.t("chat.pendingInputs.stuck")
+            : undefined,
         removing: cancelling?.has(input.id),
         cancelled: input.state === "cancelled" ? true : undefined,
         sender: normalizedMessage.sender ?? undefined,
