@@ -20,6 +20,10 @@ import { resolveNpmIntegrityDriftWithDefaultMessage } from "../infra/npm-integri
 import { isExactRegistryVersion, type NpmSpecResolution } from "../infra/npm-registry-spec.js";
 import { collectPackageDistContentInventoryErrors } from "../infra/package-dist-inventory.js";
 import { renameStagedNpmPackageRoot } from "../infra/package-update-filesystem.js";
+import {
+  runPackageUpdateLifecycle,
+  type PackageUpdateStepRunner,
+} from "../infra/package-update-lifecycle.js";
 import { runGlobalPackageUpdateSteps } from "../infra/package-update-steps.js";
 import { lstatIfExists } from "../infra/path-existence.js";
 import { findPathKey } from "../infra/path-prepend.js";
@@ -258,6 +262,25 @@ export async function prepareNodeRuntimeUpdate(params: {
           },
           { manager },
         );
+        const runCommand: CommandRunner = async (argv, options) => {
+          assertCurrent();
+          const result = await runCommandWithTimeout(argv, {
+            ...options,
+            env: { ...env, ...options.env },
+            signal: params.signal,
+            killProcessTree: true,
+          });
+          assertCurrent();
+          return result;
+        };
+        const runInstallStep: PackageUpdateStepRunner = (step) =>
+          runStep({
+            ...step,
+            runCommand,
+            cwd: step.cwd ?? workspace,
+            stepIndex: 0,
+            totalSteps: 0,
+          });
         if (!process.versions.bun) {
           assertCurrent();
           const staging = path.join(generationRoot, "staging");
@@ -281,7 +304,19 @@ export async function prepareNodeRuntimeUpdate(params: {
             assertCurrent();
             if (candidate.ok) {
               const { releaseRoot } = candidate;
-              await verifyPackage(releaseRoot);
+              // npm's ignore-scripts setting leaves OpenClaw's own install scripts pending.
+              const lifecycle = await runPackageUpdateLifecycle({
+                packageRoot: releaseRoot,
+                manager,
+                timeoutMs: AUTO_UPDATE_STEP_TIMEOUT_MS,
+                env,
+                runStep: runInstallStep,
+                verifyCompleted: () => verifyPackage(releaseRoot),
+                steps: [],
+              });
+              if (lifecycle.status === "failed") {
+                throw new Error(lifecycle.step.stderrTail ?? `${lifecycle.step.name} failed`);
+              }
               await assertNodeRuntimeUpdateCompatible({ ...params, packageRoot: releaseRoot });
               await fs.mkdir(layout.globalRoot, { recursive: true });
               assertCurrent();
@@ -296,17 +331,6 @@ export async function prepareNodeRuntimeUpdate(params: {
             await fs.rm(staging, { recursive: true, force: true }).catch(() => undefined);
           }
         }
-        const runCommand: CommandRunner = async (argv, options) => {
-          assertCurrent();
-          const result = await runCommandWithTimeout(argv, {
-            ...options,
-            env: { ...env, ...options.env },
-            signal: params.signal,
-            killProcessTree: true,
-          });
-          assertCurrent();
-          return result;
-        };
         const installTarget = await resolveGlobalInstallTarget({
           manager,
           runCommand,
@@ -347,14 +371,7 @@ export async function prepareNodeRuntimeUpdate(params: {
           installSpec: archivePath,
           packageName: "openclaw",
           runCommand,
-          runStep: (step) =>
-            runStep({
-              ...step,
-              runCommand,
-              cwd: step.cwd ?? workspace,
-              stepIndex: 0,
-              totalSteps: 0,
-            }),
+          runStep: runInstallStep,
           timeoutMs: AUTO_UPDATE_STEP_TIMEOUT_MS,
           env,
           installCwd: workspace,
@@ -376,8 +393,11 @@ export async function prepareNodeRuntimeUpdate(params: {
           result.afterVersion !== version
         ) {
           throw new Error(
-            result.failedStep?.stderrTail ??
-              "Node auto-update private installation could not be verified.",
+            [
+              ...(prepared.warnings ?? []),
+              result.failedStep?.stderrTail ??
+                "Node auto-update private installation could not be verified.",
+            ].join("; "),
           );
         }
         return prepared;

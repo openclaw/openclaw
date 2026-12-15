@@ -5,6 +5,7 @@ import path from "node:path";
 import { promisify } from "node:util";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { writePackageDistInventory } from "../../scripts/lib/package-dist-inventory.js";
+import { PACKAGE_LIFECYCLE_PENDING_RELATIVE_PATH } from "../../scripts/lib/package-lifecycle-marker.mjs";
 import { requireNodeTool } from "../../test/helpers/node-toolchain.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import type { UpdateCommandExecutor } from "../cli/update-cli/update-command-executor.js";
@@ -489,6 +490,7 @@ describe("private node runtime installation", () => {
   ])("honors npm ignore-scripts=$ignoreScripts", async ({ ignoreScripts, ran }) => {
     const directory = tempDirs.make("openclaw-node-scripts-");
     const trace = path.join(directory, "hook-ran");
+    const ownScripts = path.join(directory, "own-scripts");
     vi.stubEnv("npm_config_ignore_scripts", ignoreScripts);
     mocks.pack.mockImplementation(async ({ cwd }: { cwd: string }) => {
       const packageRoot = path.join(cwd, "package");
@@ -502,12 +504,26 @@ describe("private node runtime installation", () => {
         path.join(packageRoot, "hook.cjs"),
         `require("node:fs").writeFileSync(${JSON.stringify(trace)}, "");`,
       );
+      await fs.writeFile(path.join(packageRoot, PACKAGE_LIFECYCLE_PENDING_RELATIVE_PATH), "");
+      await fs.mkdir(path.join(packageRoot, "scripts"));
+      for (const name of ["preinstall-package-manager-warning", "postinstall-bundled-plugins"]) {
+        await fs.writeFile(
+          path.join(packageRoot, "scripts", `${name}.mjs`),
+          `import { appendFileSync } from "node:fs";
+           appendFileSync(${JSON.stringify(ownScripts)}, process.env.OPENCLAW_STATE_DIR + "\\n");`,
+        );
+      }
       await promisify(execFile)("tar", ["-czf", "openclaw.tgz", "package"], { cwd });
       return { ok: true, archivePath: path.join(cwd, "openclaw.tgz"), metadata };
     });
-    const candidate = await prepare(path.join(directory, "state"));
+    const stateDir = path.join(directory, "state");
+    const candidate = await prepare(stateDir);
     expect(candidate.warnings).toBeUndefined();
     expect((await fs.readdir(directory)).includes("hook-ran")).toBe(ran);
+    const scriptStateDirs = (await fs.readFile(ownScripts, "utf8")).trim().split("\n");
+    expect(scriptStateDirs).toHaveLength(2);
+    expect(scriptStateDirs).not.toContain(stateDir);
+    await expectAbsent(path.join(candidate.packageRoot, PACKAGE_LIFECYCLE_PENDING_RELATIVE_PATH));
   });
 
   it("falls back to the global install when Windows npm is refused", async () => {
@@ -545,7 +561,9 @@ describe("private node runtime installation", () => {
         : commandResult("", 1, "registry offline"),
     );
 
-    await expect(prepare(stateDir)).rejects.toThrow("registry offline");
+    await expect(prepare(stateDir)).rejects.toThrow(
+      /Fast node update preparation failed.*registry offline/s,
+    );
     expect(await fs.realpath(path.join(runtimeDir, "current"))).toBe(oldRoot);
     expect(await fs.readFile(path.join(oldRoot, "running"), "utf8")).toBe("old runtime");
   });
