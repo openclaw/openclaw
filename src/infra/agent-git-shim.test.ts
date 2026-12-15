@@ -146,6 +146,16 @@ function createGitFixture() {
   return { env, git };
 }
 
+function supportsFetchAll(version: string) {
+  const match = /^git version (\d+)\.(\d+)/m.exec(version);
+  if (!match) {
+    throw new Error(`Unrecognized Git version: ${version}`);
+  }
+  const major = Number(match[1]);
+  const minor = Number(match[2]);
+  return major > 2 || (major === 2 && minor >= 44);
+}
+
 it.skipIf(process.platform === "win32")(
   "imports bundles into shared partial clones without adding promisor remotes",
   () =>
@@ -208,10 +218,12 @@ it.skipIf(process.platform === "win32")(
       expect(multiple.status).not.toBe(0);
       expect(multiple.stderr).toContain("--filter can only be used");
       git(linked, "config", "fetch.all", "true");
-      const gitVersion = /^git version (\d+)\.(\d+)/.exec(git(root, "version"));
-      const major = Number(gitVersion?.[1]);
-      const minor = Number(gitVersion?.[2]);
-      const respectsFetchAll = major > 2 || (major === 2 && minor >= 44);
+      const version = spawnSync(path.join(root, "git"), ["--version"], {
+        env,
+        encoding: "utf8",
+      });
+      expect(version.status, version.stderr).toBe(0);
+      const respectsFetchAll = supportsFetchAll(version.stdout);
       for (const options of [["--no-all"], ["--all"], ...(respectsFetchAll ? [[]] : [])]) {
         if (!options.includes("--no-all")) {
           git(linked, "config", "remote.origin.skipFetchAll", "true");
@@ -422,7 +434,7 @@ it.skipIf(process.platform === "win32")(
   "keeps probes local, bounds projection fetches, and preserves shared worktree history",
   () =>
     withTempDir("agent-git-probes-", async (root) => {
-      const { env, git } = createGitFixture();
+      const { git } = createGitFixture();
       const origin = path.join(root, "origin");
       const clone = path.join(root, "partial");
       git(root, "init", "--initial-branch=main", origin);
@@ -613,7 +625,10 @@ it.skipIf(process.platform === "win32")(
         "pull",
       );
       git(fork, "branch", "pull-tip", pullHead);
-      const fetchHelp = spawnSync("git", ["fetch", "-h"], { env, encoding: "utf8" }).stdout;
+      const version = await command(["--version"]);
+      expect(version.exitCode, version.aggregated).toBe(0);
+      const respectsFetchAll = supportsFetchAll(version.aggregated);
+      const fetchHelp = (await command(["fetch", "-h"])).aggregated;
       const negotiationArgs = ["negotiation-restrict", "negotiation-include"]
         .filter((option) => fetchHelp.includes(`--[no-]${option}`))
         .map((option) => [`--${option}`, "HEAD", "peer", "contributor-pr"]);
@@ -626,7 +641,7 @@ it.skipIf(process.platform === "win32")(
         ["--multiple", "origin", "peer"],
         ["-vm", "origin", "peer"],
         ["both"],
-        [],
+        ...(respectsFetchAll ? [[]] : []),
         ["peer-local", "contributor-pr"],
         ["--all", "--upload-pack", uploadPack],
         ["pull", "--ff-only", pathToFileURL(fork).href, "pull-tip"],
