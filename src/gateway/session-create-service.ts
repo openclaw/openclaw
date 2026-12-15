@@ -39,7 +39,6 @@ import {
 } from "../routing/session-key.js";
 import { isModelSelectionLocked } from "../sessions/model-overrides.js";
 import { runSessionMutation } from "../sessions/session-controller.lifecycle.js";
-import { resolveForkConversationScope } from "../sessions/session-conversation-scope.js";
 import { recordSessionCreated } from "../sessions/session-created.js";
 import { normalizeSessionDeliveryState } from "../utils/delivery-context.shared.js";
 import { authorizeGatewaySessionCreation, resolveCreatorSandbox } from "./operator-role-policy.js";
@@ -856,14 +855,6 @@ async function createGatewaySessionInScope(
           ...(existingEntry === undefined ? spawnToolPolicy : {}),
           ...(existingEntry === undefined && incognito ? { incognito: true as const } : {}),
         };
-        // Write-once: only a newly created fork records its room; no later write changes it.
-        const conversationScope =
-          createdNewEntry && params.fork === true
-            ? resolveForkConversationScope(
-                canonicalParentSessionKey,
-                currentParentSessionEntry?.conversationScope,
-              )
-            : undefined;
         const explicitParentSessionKey =
           canonicalParentSessionKey ?? normalizeOptionalString(initializedEntry.parentSessionKey);
         const newStandaloneRoot = createdNewEntry && standaloneRoot && !explicitParentSessionKey;
@@ -884,7 +875,6 @@ async function createGatewaySessionInScope(
               createdNewEntry && params.creation?.via === "spawn" && Boolean(spawnToolPolicy),
             requesterSenderIsOwner: params.creation?.requesterSenderIsOwner,
           }),
-          ...(conversationScope ? { conversationScope } : {}),
         };
         let validateAccountModel: (() => ErrorShape | undefined) | undefined;
         if (params.fork !== true) {

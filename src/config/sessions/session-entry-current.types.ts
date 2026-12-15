@@ -36,7 +36,7 @@ export type SessionEntryCurrentFacts = {
   lastRunId?: unknown;
   activeWriterRunId?: unknown;
   spawnedBy?: unknown;
-  conversationScope?: unknown;
+  forkSource?: unknown;
   spawnDepth?: unknown;
   completionOwnerSessionKey?: unknown;
   subagentRole?: unknown;

@@ -407,9 +407,19 @@ describe("resolveRequesterToolPolicies", () => {
 
   it("runs a scheduled turn owned by a forked room session under that room's policy", async () => {
     const room = { channel: "telegram", kind: "group" as const, id: "dev" };
-    await writeSession("agent:main:fork:room", { conversationScope: room });
-    await writeSession("agent:main:fork:of-fork", { conversationScope: room });
-    await writeSession("agent:main:fork:before-upgrade", {});
+    const forkOf = (sessionKey: string) => ({
+      forkSource: { sessionKey, sessionId: `${sessionKey}-session`, conversationScope: room },
+    });
+    await writeSession("agent:main:fork:room", forkOf("agent:main:telegram:group:dev"));
+    await writeSession("agent:main:fork:of-fork", forkOf("agent:main:fork:room"));
+    await writeSession("agent:main:project:weekly", forkOf("agent:main:telegram:group:dev"));
+    await writeSession("agent:main:fork:before-upgrade", {
+      forkSource: { sessionKey: "agent:main:telegram:group:dev", sessionId: "room-session" },
+    });
+    // A plugin projection may use the same name; it is never read as a room.
+    await writeSession("agent:main:fork:plugin-projection", {
+      conversationScope: room,
+    } as Partial<SessionEntry>);
     const cfg = config({
       channels: { telegram: { groups: { dev: { tools: { deny: ["exec"] } } } } },
     });
@@ -426,7 +436,11 @@ describe("resolveRequesterToolPolicies", () => {
     });
     expect((await scheduled("agent:main:fork:room")).groupPolicy).toEqual({ deny: ["exec"] });
     expect((await scheduled("agent:main:fork:of-fork")).groupPolicy).toEqual({ deny: ["exec"] });
+    expect((await scheduled("agent:main:project:weekly")).groupPolicy).toEqual({
+      deny: ["exec"],
+    });
     expect((await scheduled("agent:main:fork:before-upgrade")).groupPolicy).toBeUndefined();
+    expect((await scheduled("agent:main:fork:plugin-projection")).groupPolicy).toBeUndefined();
   });
 
   it("does not re-resolve group sender policy for a verified child", async () => {

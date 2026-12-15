@@ -1,9 +1,9 @@
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeChatType } from "../channels/chat-type.js";
 import { resolveLegacyConversationToolPolicy } from "../channels/inbound-event/legacy-tool-policy.js";
 import { getLoadedChannelPlugin } from "../channels/plugins/index.js";
 import type { SessionConversationScope } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import { isSubagentSessionKey, parseAgentSessionKey } from "../routing/session-key.js";
 import type { InputProvenance } from "../sessions/input-provenance.js";
 import { normalizeInputProvenance } from "../sessions/input-provenance.js";
 import {
@@ -39,6 +39,10 @@ import {
   type PreparedSessionCapabilityEntry,
   type SessionCapabilityStore,
 } from "./subagents/spawn/subagent-capabilities.js";
+import {
+  isUnpreparedSessionCapabilityRead,
+  type SessionCapabilityEntry,
+} from "./subagents/spawn/subagent-session-store.js";
 import {
   attachToolAllowlistIntersection,
   attachToolExecutionAllowlist,
@@ -358,39 +362,38 @@ export function resolveRequesterConversationToolPolicy(
   );
 }
 
-// Only sessions created as forks (channel /fork, app fork, spawn fork) record a room.
-const FORK_SESSION_PREFIXES = ["fork:", "dashboard:"];
-
 /**
- * The room a forked session recorded, for a turn that names no group itself (scheduled runs):
- * the fork then runs under the same room policy as the room's own session.
+ * The room a scheduled run's owner session recorded when it was forked from a group, for an owner
+ * key that names no group itself. The run then gets the same room policy as the room's own session.
  */
-function readRecordedConversationScope(
+function readScheduledOwnerConversationScope(
   params: RequesterToolPolicyParams,
 ): SessionConversationScope | undefined {
-  const requester = params.requesterOrigin ?? params;
-  const sessionKey =
-    params.requesterOrigin?.sessionKey ?? params.groupPolicySessionKey ?? params.sessionKey;
-  const rest = sessionKey ? parseAgentSessionKey(sessionKey)?.rest : undefined;
-  if (
-    !sessionKey ||
-    !rest ||
-    params.requesterOrigin?.groupId ||
-    normalizeChatType(requester.chatType) === "direct" ||
-    resolveSessionKeyConversationScope(sessionKey) ||
-    !(isSubagentSessionKey(sessionKey) || FORK_SESSION_PREFIXES.some((p) => rest.startsWith(p)))
-  ) {
+  const sessionKey = params.groupPolicySessionKey;
+  if (!sessionKey || params.requesterOrigin || resolveSessionKeyConversationScope(sessionKey)) {
     return undefined;
   }
-  const entry =
-    params.preparedSessionEntry?.sessionKey === sessionKey
-      ? params.preparedSessionEntry.entry
-      : resolveSessionCapabilityEntry({
-          sessionKey,
-          cfg: params.config,
-          store: params.preparedSessionCapabilityStore,
-        });
-  return readSessionConversationScope(entry?.conversationScope);
+  let entry: SessionCapabilityEntry | undefined;
+  try {
+    entry =
+      params.preparedSessionEntry?.sessionKey === sessionKey
+        ? params.preparedSessionEntry.entry
+        : resolveSessionCapabilityEntry({
+            sessionKey,
+            cfg: params.config,
+            store: params.preparedSessionCapabilityStore,
+          });
+  } catch (error) {
+    // Outside a prepared read the owner row is unavailable: no room layer, as before.
+    if (isUnpreparedSessionCapabilityRead(error)) {
+      return undefined;
+    }
+    throw error;
+  }
+  const forkSource = entry?.forkSource;
+  return isRecord(forkSource)
+    ? readSessionConversationScope(forkSource.conversationScope)
+    : undefined;
 }
 
 export function hasVerifiedRequesterCompletionHandoff(
@@ -442,7 +445,7 @@ export function resolveRequesterToolPolicies(
   const groupPolicy = resolveCurrentRequesterPolicy
     ? resolveRequesterConversationToolPolicy({
         ...params,
-        conversationScope: params.conversationScope ?? readRecordedConversationScope(params),
+        conversationScope: params.conversationScope ?? readScheduledOwnerConversationScope(params),
       })
     : undefined;
   const senderPolicy =

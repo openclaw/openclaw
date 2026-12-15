@@ -305,14 +305,18 @@ type SessionEntryCore = SessionEntryProvenance &
     participants?: SessionParticipant[];
     participantCount?: number;
     createdAt?: number;
-    forkSource?: { sessionKey: string; sessionId: string; entryId?: string };
+    forkSource?: {
+      sessionKey: string;
+      sessionId: string;
+      entryId?: string;
+      /**
+       * Room a Gateway fork belongs to, recorded once when the fork is created. Scheduled runs it
+       * owns apply that room's tool policy, as they do in the room's own session.
+       */
+      conversationScope?: SessionConversationScope;
+    };
     previousSessionId?: string;
     forkedFromParent?: boolean;
-    /**
-     * Room a forked session belongs to, recorded once when the fork is created. Turns without an
-     * inbound message (scheduled runs) apply that room's tool policy, as they do in the room's own session.
-     */
-    conversationScope?: SessionConversationScope;
     spawnDepth?: number;
     subagentRole?: "orchestrator" | "leaf";
     subagentControlScope?: "children" | "none";

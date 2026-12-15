@@ -148,7 +148,6 @@ export function preserveSessionLineage(
     | "parentSessionLifecycleRevision"
     | "forkSource"
     | "forkedFromParent"
-    | "conversationScope"
     | "spawnDepth"
     | "subagentRole"
     | "subagentControlScope"
@@ -166,7 +165,6 @@ export function preserveSessionLineage(
     parentSessionLifecycleRevision: entry?.parentSessionLifecycleRevision,
     forkSource: entry?.forkSource,
     forkedFromParent: sessionEntryForkedFromParent(entry) ? true : undefined,
-    conversationScope: entry?.conversationScope,
     spawnDepth: entry?.spawnDepth,
     subagentRole: entry?.subagentRole,
     subagentControlScope: entry?.subagentControlScope,

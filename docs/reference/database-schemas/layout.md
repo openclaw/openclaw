@@ -231,7 +231,7 @@ A child-placement scheduled run stores one optional, private `scheduledMemoryPar
 
 ### Fork conversation scope
 
-A session forked from a channel group or channel session stores one optional, private `conversationScope` object (`channel`, `kind`, `id`) in its existing `session_nodes.entry_json`, written once when the fork is created. Scheduled runs owned by the fork use it to apply the room's tool policy. It adds no SQL table, column, or schema-version change. See [fork conversation scope](/reference/database-schemas/storage-changes#fork-conversation-scope) for its writer, lifetime, and upgrade and downgrade behavior.
+A session forked through the Gateway from a channel group or channel session stores one optional, private `forkSource.conversationScope` object (`channel`, `kind`, `id`) in its existing `session_nodes.entry_json`, written once when the fork is created. Scheduled runs owned by the fork use it to apply the room's tool policy. It adds no SQL table, column, or schema-version change. See [fork conversation scope](/reference/database-schemas/storage-changes#fork-conversation-scope) for its writer, lifetime, and upgrade and downgrade behavior.
 
 ### User-turn model prompt projections
 

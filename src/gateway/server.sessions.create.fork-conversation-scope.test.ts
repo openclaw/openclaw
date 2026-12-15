@@ -36,7 +36,7 @@ test("a fork records its room once; forks of that fork and resets keep it", asyn
       key,
     });
     expect(created.ok, JSON.stringify(created.error)).toBe(true);
-    return loadSessionEntry({ sessionKey: key, storePath })?.conversationScope;
+    return loadSessionEntry({ sessionKey: key, storePath })?.forkSource?.conversationScope;
   };
   const scope = { channel: "telegram", kind: "group", id: "-100123:topic:7" };
 
@@ -44,12 +44,13 @@ test("a fork records its room once; forks of that fork and resets keep it", asyn
   expect(await fork("agent:main:dashboard:room-fork", "agent:main:dashboard:fork-of-fork")).toEqual(
     scope,
   );
+  expect(await fork(room, "agent:main:project:weekly")).toEqual(scope);
   expect(await fork("agent:main:main", "agent:main:dashboard:main-fork")).toBeUndefined();
 
   const reset = await rpcReq(ws, "sessions.reset", { key: "agent:main:dashboard:room-fork" });
   expect(reset.ok, JSON.stringify(reset.error)).toBe(true);
   expect(
-    loadSessionEntry({ sessionKey: "agent:main:dashboard:room-fork", storePath })
+    loadSessionEntry({ sessionKey: "agent:main:dashboard:room-fork", storePath })?.forkSource
       ?.conversationScope,
   ).toEqual(scope);
 });

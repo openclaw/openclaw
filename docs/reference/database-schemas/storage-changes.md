@@ -3565,23 +3565,29 @@ There is no SQL migration, table, column, index, or schema-version change.
 
 ## Fork conversation scope
 
-A session forked from a channel group or channel session (channel `/fork`, a
-Control UI fork, or a fork of such a fork) records the room it belongs to in one
-optional, private `conversationScope` object in its existing
-`session_nodes.entry_json`: `{ channel, kind: "group" | "channel", id }`. It is
-room identity only, never a sender, account, or resolved permission. Turns
-without an inbound message, such as scheduled runs the fork owns, read it to
-apply the room's tool policy, the same way the room's own session applies it
-from its key.
+A session forked through the Gateway from a channel group or channel session
+(channel `/fork`, a Control UI fork, `sessions.create` with `fork`, or a fork of
+such a fork) records the room it belongs to inside its existing core-owned fork
+source: `forkSource.conversationScope = { channel, kind: "group" | "channel", id }`
+in `session_nodes.entry_json`. It is room identity only, never a sender, account,
+or resolved permission. Scheduled runs owned by the fork read it to apply the
+room's tool policy, the same way the room's own session applies it from its key.
 
-- **Writer:** only `sessions.create` when it creates a new fork entry, once.
-  The value comes from the room the parent's key names, otherwise from the
-  parent's own recorded room. Forks of direct or main sessions record none.
+- **Writer:** only the Gateway fork writer, once, when it creates the fork's
+  `forkSource`. The value comes from the room the parent's key names, otherwise
+  from the parent's own recorded room. Forks of direct or main sessions record
+  none. An existing fork keeps its recorded source.
 - **Not settable elsewhere:** `sessions.create` and `sessions.patch` params do
-  not accept it, and the plugin session-store slot key is reserved.
-- **Lifetime:** reset and rollover keep it with the rest of the session
-  lineage; deleting the session removes it.
-- **Upgrade:** forks created before this change carry no field and keep their
+  not accept it, and `forkSource` is already a reserved plugin slot key. A plugin
+  projection stored under a top-level `conversationScope` slot is unaffected and
+  is never read as a room.
+- **Readers:** scheduled-run tool policy, for an owner session whose key names
+  no group. Session list rows keep exposing only `sessionKey`, `sessionId`, and
+  `entryId` of `forkSource`. Doctor repairs that rebuild `forkSource` from its
+  SQL columns carry the room over from `entry_json`.
+- **Lifetime:** reset and rollover keep it with the rest of the fork source;
+  deleting the session removes it.
+- **Upgrade:** forks created before this change carry no room and keep their
   earlier behavior. There is no backfill.
 - **Downgrade:** older Gateways keep the unknown optional field but ignore it,
   so scheduled runs in those forks behave as before this change.

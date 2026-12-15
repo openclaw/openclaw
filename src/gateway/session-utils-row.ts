@@ -380,7 +380,14 @@ export function materializeSessionRow(
     ...definedSessionRowField("createdSurface", entry?.createdSurface),
     ...definedSessionRowFields(projectSessionRowProfiles(input)),
     ...definedSessionRowField("createdAt", entry?.createdAt),
-    ...definedSessionRowField("forkSource", entry?.forkSource),
+    ...definedSessionRowField(
+      "forkSource",
+      entry?.forkSource && {
+        sessionKey: entry.forkSource.sessionKey,
+        sessionId: entry.forkSource.sessionId,
+        ...(entry.forkSource.entryId ? { entryId: entry.forkSource.entryId } : {}),
+      },
+    ),
     ...definedSessionRowField("previousSessionId", entry?.previousSessionId),
     kind: resolveGatewaySessionKind(key, entry),
     ...definedSessionRowField("label", generatedPublicationLabel ? undefined : entry?.label),

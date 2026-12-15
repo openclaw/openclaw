@@ -21,7 +21,7 @@ export function projectSessionEntryCapabilityFacts(entry: SessionEntryCurrentFac
     permissionMode: entry.permissionMode,
     sessionRoot: entry.sessionRoot,
     spawnedBy: entry.spawnedBy,
-    conversationScope: structuredClone(entry.conversationScope),
+    forkSource: structuredClone(entry.forkSource),
     spawnDepth: entry.spawnDepth,
     completionOwnerSessionKey: entry.completionOwnerSessionKey,
     subagentRole: entry.subagentRole,
