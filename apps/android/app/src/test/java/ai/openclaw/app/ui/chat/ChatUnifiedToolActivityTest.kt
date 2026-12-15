@@ -88,7 +88,7 @@ class ChatUnifiedToolActivityTest {
         .first()
         .activity.result,
     )
-    assertEquals(ChatDiffStat(3, 1), partial.liveTools.getValue(partial.tools.map { it.key }.first()).liveDiff)
+    assertEquals(ChatDiffStat(3, 1), partial.liveTools.getValue(partial.tools.first().identity).liveDiff)
     assertEquals(live.tools.map { it.key }, partial.tools.map { it.key })
     assertEquals(live.tools.map { it.key }, complete.tools.map { it.key })
   }
@@ -368,11 +368,49 @@ class ChatUnifiedToolActivityTest {
     val group =
       timeline(
         listOf(user, calls, result("c", run = "a:b"), result("b:c", run = "a")),
-        listOf(first.copy(toolCallId = "c", runId = "a:b")),
+        listOf(first.copy(toolCallId = "c", runId = "a:b"), second.copy(toolCallId = "b:c", runId = "a", liveDiff = ChatDiffStat(8, 2))),
       ).items.filterIsInstance<ChatTimelineItem.ToolActivity>().single()
 
     assertEquals(listOf("c", "b:c"), group.tools.map { it.activity.toolCallId })
     assertEquals(listOf("a:b:c", "a:b:c"), group.tools.map { it.key })
+    assertEquals(2, group.liveTools.size)
+    assertEquals(listOf(ChatDiffStat(3, 1), ChatDiffStat(8, 2)), group.tools.map { group.liveTools.getValue(it.identity).liveDiff })
+  }
+
+  @Test fun matchingDisplayKeysSettleOnlyTheirOwnInvocation() {
+    fun invocation(
+      id: String,
+      run: String,
+    ) = ChatMessage("call-$id", "assistant", listOf(ChatMessageContent(type = "toolCall", toolActivity = ChatToolActivity(id, "exec", null, null, false))), 1, runId = run)
+    val read = first.copy(toolCallId = "c", runId = "a:b")
+    val exec = second.copy(toolCallId = "b:c", runId = "a")
+    val group = timeline(listOf(user, invocation("c", "a:b"), invocation("b:c", "a"), result("c", "a:b")), listOf(read, exec)).items.filterIsInstance<ChatTimelineItem.ToolActivity>().single()
+    assertEquals(listOf("a:b:c", "a:b:c"), group.tools.map { it.key })
+    assertEquals(listOf(true, false), group.tools.map { group.liveTools.getValue(it.identity).isComplete })
+  }
+
+  @Test fun matchingDisplayKeysKeepDistinctCompletedOutcomes() {
+    val calls = listOf("c" to "a:b", "b:c" to "a")
+    val history =
+      listOf(user) +
+        calls.map { (id, run) ->
+          result(id, run).copy(content = listOf(ChatMessageContent(type = "toolResult", toolActivity = ChatToolActivity(id, "exec", null, "failed", true))))
+        } +
+        calls.map { (_, run) ->
+          ChatMessage("answer-$run", "assistant", listOf(ChatMessageContent(text = "Handled failure")), 4, runId = run, phase = "final_answer")
+        }
+    val summaries = timeline(history, emptyList(), runs = 0).items.filterIsInstance<ChatTimelineItem.WorkedSummary>()
+    assertEquals(2, summaries.sumOf { it.outcomes[WorkedToolOutcome.Failed] ?: 0 })
+  }
+
+  @Test fun bridgeKeepsDistinctCallsWithMatchingPresentationIds() {
+    val bridge = LiveToolActivityBridge()
+    val read = first.copy(toolCallId = "c", runId = "a:b", presentationId = "a:b:c")
+    val exec = second.copy(toolCallId = "b:c", runId = "a", presentationId = "a:b:c")
+    assertEquals(listOf(read, exec), bridge.update("turn", listOf(read, exec)))
+    val retired = bridge.update("turn", listOf(exec))
+    assertTrue(retired.single { it.toolCallId == "c" }.isComplete)
+    assertFalse(retired.single { it.toolCallId == "b:c" }.isComplete)
   }
 
   @Test fun duplicateRowsShareSettlementButOnlyTheFirstReceivesLiveDetails() {
@@ -395,6 +433,6 @@ class ChatUnifiedToolActivityTest {
     assertEquals(listOf("run:read", "run:read"), group.tools.map { it.key })
     assertEquals(listOf(null, "output"), group.tools.map { it.activity.result })
     assertEquals(listOf(args, null), group.tools.map { it.activity.arguments })
-    assertTrue(group.liveTools.getValue("run:read").isComplete)
+    assertTrue(group.liveTools.getValue("run:read" to "read").isComplete)
   }
 }

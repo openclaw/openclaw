@@ -14,7 +14,9 @@ import ai.openclaw.app.resolveAgentIdFromMainSessionKey
 internal data class ChatTimelineTool(
   val key: String,
   val activity: ChatToolActivity,
-)
+) {
+  val identity: Pair<String, String?> get() = key to activity.toolCallId
+}
 
 internal sealed class ChatTimelineItem {
   data class Message(
@@ -52,8 +54,8 @@ internal sealed class ChatTimelineItem {
     val hasUnresolvedTools: Boolean = false,
     val knownRunIds: Set<String> = emptySet(),
     val disclosureKey: String = key,
-    val liveTools: Map<String, ChatPendingToolCall> = emptyMap(),
-    val settledToolKeys: Set<String> = emptySet(),
+    val liveTools: Map<Pair<String, String?>, ChatPendingToolCall> = emptyMap(),
+    val settledToolKeys: Set<Pair<String, String?>> = emptySet(),
     /** Live calls keep their transcript scope when completed replies split disclosures. */
     val toolScope: String = disclosureKey,
   ) : ChatTimelineItem()
@@ -708,10 +710,10 @@ private fun TranscriptTool.presentationKey(
 private fun settledToolKeys(
   parts: List<TranscriptTool>,
   source: String,
-): Set<String> =
+): Set<Pair<String, String?>> =
   parts
     .mapIndexedNotNull { index, part ->
-      if (part.pending) null else part.presentationKey(source, index)
+      if (part.pending) null else part.presentationKey(source, index) to part.activity.toolCallId
     }.toSet()
 
 private fun toolScopes(messages: List<ChatMessage>): List<String> {
