@@ -1,5 +1,5 @@
-import { markdownToIR } from "@openclaw/markdown-core/ir";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { markdownToIR } from "../../packages/markdown-core/src/ir.js";
 import { createDeferred } from "../../test/helpers/promise.js";
 import type { ChannelPlugin } from "../channels/plugins/types.public.js";
 import type { OpenClawConfig } from "../config/config.js";
