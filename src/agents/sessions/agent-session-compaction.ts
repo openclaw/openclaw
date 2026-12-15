@@ -18,6 +18,7 @@ import {
   compactWithSafetyTimeout,
 } from "../embedded-agent-runner/compaction-safety-timeout.js";
 import { checkpointSummaryRequest } from "../embedded-agent-runner/provider-prompt-state.js";
+import { retireUserRowPromptUpdates } from "../embedded-agent-runner/session-prompt-update.js";
 import {
   matchesIdleCompactionHistory,
   resolveIdleCompactionAppend,
@@ -231,7 +232,10 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
     this.agent.state.messages = sanitizeCompactionReplayMessages(messages, {
       preserveSignedThinking: this.preserveSignedThinkingBeforeCompaction,
     });
-    const tokensAfter = estimate(this.agent.state.messages);
+    // Reprice the committed view, including any tail reconciled during the append.
+    const tokensAfter = estimate(
+      retireUserRowPromptUpdates(this.agent.state.messages, this.sessionManager.getBranch(), false),
+    );
     onReplaced?.(tokensAfter, result.tokensBefore, result.details);
     return tokensAfter;
   }
