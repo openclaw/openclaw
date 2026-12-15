@@ -737,7 +737,7 @@ it("keeps repeated failed status checks retryable and retains the answer while c
 });
 
 it("reports that sign-in is still pending when there is no current step", async () => {
-  const detail = "This step has changed. Follow the current sign-in instructions.";
+  const detail = "This step has changed.";
   const h = await mount(
     async (method) => {
       if (method === "users.authConnect.status") {
