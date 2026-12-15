@@ -233,7 +233,7 @@ export async function updateSessionStoreAfterAgentRun(params: {
           (agentHarnessId === "openclaw" || cliRun) &&
           (tokens !== undefined ||
             result.meta.providerStarted === true ||
-            (params.goalUsage.succeeded && (cliRun || result.meta.providerStarted !== false)))
+            (params.goalUsage.succeeded && result.meta.providerStarted !== false))
         ) {
           const goal = applySettledSessionGoalUsage(
             currentEntry.goal,

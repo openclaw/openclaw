@@ -251,6 +251,7 @@ it.each(["mirror", "receipt", "delivered-failure"] as const)(
     }
     if (kind === "delivered-failure") {
       expect(result.meta.error?.kind).toBe("incomplete_turn");
+      expect(result.meta.providerStarted).toBe(true);
     }
   },
 );

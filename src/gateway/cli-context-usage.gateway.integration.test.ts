@@ -78,9 +78,19 @@ it(
             fallbackEntry: { sessionId: randomUUID(), updatedAt: Date.now() },
           });
           let turnOffset = 0;
-          let missingUsage = false;
+          let usageMode: "complete" | "partial" | "partial-then-reported" | "missing" | "zero" =
+            "complete";
           const execute: CliBackendExecute = async function* () {
-            if (missingUsage) {
+            if (usageMode === "zero") {
+              yield {
+                type: "result",
+                subtype: "success",
+                result: "Zero measured usage",
+                usage: { input_tokens: 0, output_tokens: 0, total_tokens: 0 },
+              };
+              return;
+            }
+            if (usageMode === "missing") {
               yield { type: "result", subtype: "success", result: "Done without a usage report" };
               return;
             }
@@ -124,8 +134,23 @@ it(
               type: "result",
               subtype: "success",
               result: "Done",
-              usage: { input_tokens: 20, cache_read_input_tokens: 47_791, output_tokens: 8 },
+              ...(usageMode === "complete"
+                ? { usage: { input_tokens: 20, cache_read_input_tokens: 47_791, output_tokens: 8 } }
+                : {}),
             };
+            if (usageMode === "partial-then-reported") {
+              const usage = { input_tokens: 1, output_tokens: 1 };
+              yield {
+                type: "assistant",
+                message: {
+                  id: "later-query",
+                  role: "assistant",
+                  content: [{ type: "text", text: "Later known call" }],
+                  usage,
+                },
+              };
+              yield { type: "result", subtype: "success", result: "Later known result", usage };
+            }
           };
           cliBackends.setDepsForTest({
             resolvePluginSetupCliBackend: () => undefined,
@@ -167,24 +192,51 @@ it(
               },
             });
           }
+          for (const [index, mode] of (
+            ["partial", "partial-then-reported", "missing"] as const
+          ).entries()) {
+            await updateSessionGoalStatus({ storePath, sessionKey: key, status: "active" });
+            usageMode = mode;
+            const unmetered = await gateway.client.request<{ status: string }>(
+              "agent",
+              {
+                sessionKey: key,
+                message: "Finish without a complete usage report.",
+                deliver: false,
+                idempotencyKey: randomUUID(),
+              },
+              { expectFinal: true, timeoutMs: 60000 },
+            );
+            expect(unmetered.status).toBe("ok");
+            const observed = await row();
+            expect(observed?.goal, mode).toMatchObject({
+              id: goal.id,
+              status: "usage_limited",
+              tokensUsed: 0,
+              budgetWindow: index + 1,
+            });
+            if (mode === "partial") {
+              expect(observed).toMatchObject({ totalTokens: 28_634, totalTokensFresh: true });
+            }
+          }
           await updateSessionGoalStatus({ storePath, sessionKey: key, status: "active" });
-          missingUsage = true;
-          const unmetered = await gateway.client.request<{ status: string }>(
+          usageMode = "zero";
+          const zero = await gateway.client.request<{ status: string }>(
             "agent",
             {
               sessionKey: key,
-              message: "Finish without a usage report.",
+              message: "Return a measured zero.",
               deliver: false,
               idempotencyKey: randomUUID(),
             },
             { expectFinal: true, timeoutMs: 60000 },
           );
-          expect(unmetered.status).toBe("ok");
+          expect(zero.status).toBe("ok");
           expect((await row())?.goal).toMatchObject({
             id: goal.id,
-            status: "usage_limited",
+            status: "active",
             tokensUsed: 0,
-            budgetWindow: 1,
+            budgetWindow: 4,
           });
         } finally {
           await disconnectGatewayClient(gateway.client);

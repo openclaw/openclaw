@@ -11,7 +11,12 @@ import {
   mergeUsageIntoAccumulator,
   toNormalizedUsage,
 } from "./embedded-agent-runner/usage-accumulator.js";
-import { deriveSessionTotalTokens } from "./usage.js";
+import {
+  deriveSessionTotalTokens,
+  normalizeUsage,
+  type NormalizedUsage,
+  type UsageLike,
+} from "./usage.js";
 
 export function createCliUsageObserver(params: CliJsonlStreamingParserOptions) {
   const claudeStreamJson = isClaudeStreamJsonDialect(params);
@@ -19,31 +24,59 @@ export function createCliUsageObserver(params: CliJsonlStreamingParserOptions) {
   let refinedParentId: string | undefined;
   let measuredParentId: string | undefined;
   const resultTotals = createUsageAccumulator();
-  const queryCalls = new Map<string, CliUsage>();
-  let diagnosticUsage: CliUsage | undefined;
+  const queryCalls = new Map<string, CliUsage | undefined>();
+  let unidentifiedQueryCall = false;
+  let diagnosticUsage: NormalizedUsage | undefined;
+  let missingQueryAggregate = false;
+  let pendingQuery = false;
   return (parsed: Record<string, unknown>, previousUsage: CliUsage | undefined) => {
     let usage = previousUsage;
     const nextUsage = readCliUsage(parsed);
     let reportedUsage = nextUsage;
     const isClaudeTerminalResult =
       claudeStreamJson && parsed.type === "result" && !isClaudeSubagentRecord(parsed);
-    if (isClaudeTerminalResult && nextUsage) {
+    const normalizedTerminal =
+      isClaudeTerminalResult && !nextUsage && isRecord(parsed.usage)
+        ? normalizeUsage(parsed.usage as UsageLike)
+        : undefined;
+    const explicitZero =
+      normalizedTerminal &&
+      [
+        normalizedTerminal.input,
+        normalizedTerminal.output,
+        normalizedTerminal.cacheRead,
+        normalizedTerminal.cacheWrite,
+        normalizedTerminal.total,
+      ].some((value) => value !== undefined)
+        ? { ...normalizedTerminal, usageReport: { state: "available" as const } }
+        : undefined;
+    const terminalUsage = nextUsage ?? explicitZero;
+    const sourceReplyAggregateComplete =
+      parsed.openclaw_source_reply === true &&
+      !unidentifiedQueryCall &&
+      [...queryCalls.values()].every((call) => call !== undefined);
+    if (isClaudeTerminalResult && terminalUsage) {
       const continuation = resultTotals.total > 0;
-      mergeUsageIntoAccumulator(resultTotals, nextUsage);
+      mergeUsageIntoAccumulator(resultTotals, terminalUsage);
       if (continuation) {
         diagnosticUsage = toNormalizedUsage(resultTotals);
-      } else if (usage) {
-        diagnosticUsage = nextUsage;
+      } else if (usage || explicitZero) {
+        diagnosticUsage = terminalUsage;
       }
-      reportedUsage = diagnosticUsage ?? nextUsage;
+      reportedUsage = diagnosticUsage ?? terminalUsage;
     } else if (isClaudeTerminalResult && parsed.openclaw_source_reply === true) {
       for (const call of queryCalls.values()) {
-        mergeUsageIntoAccumulator(resultTotals, call);
+        if (call) {
+          mergeUsageIntoAccumulator(resultTotals, call);
+        }
       }
       diagnosticUsage = toNormalizedUsage(resultTotals);
       reportedUsage = diagnosticUsage;
     }
     if (isClaudeTerminalResult) {
+      missingQueryAggregate ||= terminalUsage === undefined && !sourceReplyAggregateComplete;
+      pendingQuery = false;
+      unidentifiedQueryCall = false;
       queryCalls.clear();
     }
     if (reportedUsage) {
@@ -59,6 +92,16 @@ export function createCliUsageObserver(params: CliJsonlStreamingParserOptions) {
             ? evt.message
             : undefined;
       const id = isRecord(message) && typeof message.id === "string" ? message.id : undefined;
+      if (isRecord(message) && message.model !== "<synthetic>") {
+        pendingQuery = true;
+        if (id) {
+          if (!queryCalls.has(id)) {
+            queryCalls.set(id, undefined);
+          }
+        } else {
+          unidentifiedQueryCall = true;
+        }
+      }
       if (evt?.type === "message_start") {
         parentStreamId = id;
         refinedParentId = undefined;
@@ -108,6 +151,12 @@ export function createCliUsageObserver(params: CliJsonlStreamingParserOptions) {
     ) {
       usage = nextUsage ?? usage;
     }
-    return { usage, diagnosticUsage };
+    return {
+      usage,
+      diagnosticUsage:
+        (missingQueryAggregate || pendingQuery) && (diagnosticUsage || usage)
+          ? { ...(diagnosticUsage ?? usage), usageReport: { state: "unavailable" as const } }
+          : diagnosticUsage,
+    };
   };
 }

@@ -460,7 +460,7 @@ export async function accountAgentTurn(context: AgentTurnAccountingContext) {
       if (
         tokens !== undefined ||
         runResult.meta.providerStarted === true ||
-        (execution.status === "ok" && (cliRun || runResult.meta.providerStarted !== false))
+        (execution.status === "ok" && runResult.meta.providerStarted !== false)
       ) {
         completion.patch({
           kind: "goal-usage",

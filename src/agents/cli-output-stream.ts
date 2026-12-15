@@ -82,7 +82,7 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
   let sessionId: string | undefined;
   let resumeCheckpointId: string | undefined;
   let usage: CliUsage | undefined;
-  let diagnosticUsage: CliUsage | undefined;
+  let diagnosticUsage: CliOutput["diagnosticUsage"];
   const observeUsage = createCliUsageObserver(params);
   let output: CliOutput | null = null;
   let parseErrorText = "";

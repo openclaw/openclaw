@@ -72,6 +72,54 @@ const userRecord = (content: unknown[], fields: Record<string, unknown> = {}) =>
 const toolResult = (id: string) => ({ type: "tool_result", tool_use_id: id, content: "ok" });
 
 describe("parseCliJsonl", () => {
+  it("retains an explicitly measured zero CLI aggregate", () => {
+    const output = parseCliJsonl(
+      joinJsonlFrames(
+        resultFrame("done", {
+          usage: { input_tokens: 0, output_tokens: 0, total_tokens: 0 },
+        }),
+      ),
+      createClaudeBackend("claude"),
+    );
+    expect(output.diagnosticUsage).toMatchObject({
+      input: 0,
+      output: 0,
+      total: 0,
+      usageReport: { state: "available" },
+    });
+  });
+
+  it.each(["missing-total", "later-total", "unmeasured-call"] as const)(
+    "keeps incomplete CLI aggregate evidence explicit: %s",
+    (mode) => {
+      const call = (id: string, usage?: Record<string, number>) => ({
+        type: "assistant",
+        message: {
+          id,
+          model: "claude",
+          role: "assistant",
+          content: [textBlock(id)],
+          ...(usage ? { usage } : {}),
+        },
+      });
+      const frames: unknown[] = [call("first", { input_tokens: 10, output_tokens: 1 })];
+      if (mode === "unmeasured-call") {
+        frames.push(call("unknown"), resultFrame("delivered", { openclaw_source_reply: true }));
+      } else {
+        frames.push(resultFrame("partial"));
+        if (mode === "later-total") {
+          frames.push(
+            call("later", { input_tokens: 2, output_tokens: 1 }),
+            resultFrame("later", { usage: { input_tokens: 2, output_tokens: 1 } }),
+          );
+        }
+      }
+      const output = parseCliJsonl(joinJsonlFrames(...frames), createClaudeBackend("claude"));
+      expect(output.usage?.input).toBe(mode === "later-total" ? 2 : 10);
+      expect(output.diagnosticUsage).toMatchObject({ usageReport: { state: "unavailable" } });
+    },
+  );
+
   it("parses Claude result and cache usage for an explicit backend dialect", () => {
     const result = parseCliJsonl(
       joinJsonlFrames(
@@ -325,6 +373,7 @@ describe("parseCliJsonl", () => {
     );
     expect(output.usage).toMatchObject({ input: 8, output: 58 });
     expect(output.diagnosticUsage).toMatchObject({ input: 18, output: 60 });
+    expect(output.diagnosticUsage?.usageReport?.state).not.toBe("unavailable");
   });
 
   it("keeps subagent thinking, tools, and messages out of the parent lane", () => {
