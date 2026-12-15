@@ -13,9 +13,9 @@ openclaw-systems-page {
   flex-direction: column;
   gap: var(--systems-gap);
   width: 100%;
-  max-width: 1120px;
+  max-width: 888px;
   margin-inline: auto;
-  padding: 0 var(--space-4) var(--space-8);
+  padding: var(--space-2) 24px var(--space-8);
   min-width: 0;
 }
 .systems-num {
@@ -27,7 +27,11 @@ openclaw-systems-page {
   outline-offset: 1px;
 }
 
-/* Header */
+/* Header: the Sessions column, but the subtitle carries live status here. */
+openclaw-systems-page .sessions-hub-header .page-subtitle {
+  display: block;
+  margin-top: 4px;
+}
 .systems-subtitle {
   display: inline-flex;
   align-items: center;
@@ -139,16 +143,19 @@ openclaw-systems-page {
 }
 .systems-band {
   display: grid;
-  grid-template-columns: auto minmax(0, 1fr);
-  align-items: center;
-  gap: var(--space-6);
-  min-height: 92px;
-  padding: 16px 18px;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 14px;
+  padding: 16px 18px 14px;
 }
 .systems-band__stats {
   display: flex;
   gap: var(--space-6);
   margin: 0;
+
+  & > div {
+    flex: 1 1 0;
+    min-width: max-content;
+  }
 
   & dt {
     color: var(--muted);
@@ -171,8 +178,8 @@ openclaw-systems-page {
 }
 .systems-band__chart {
   min-width: 0;
-  padding-inline-start: var(--space-6);
-  border-inline-start: 1px solid var(--border);
+  padding-top: 12px;
+  border-top: 1px solid var(--border);
 }
 .systems-band__caption {
   display: flex;
@@ -186,7 +193,7 @@ openclaw-systems-page {
 /* Overview: machine cards */
 .systems-cards {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 340px), 1fr));
   gap: var(--systems-gap);
 }
 .systems-card {
@@ -465,10 +472,9 @@ button.systems-card:hover {
   }
 }
 .systems-machine-grid {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) 280px;
+  display: flex;
+  flex-direction: column;
   gap: var(--systems-gap);
-  align-items: start;
 }
 .systems-charts {
   padding: 4px 18px 12px;
@@ -593,9 +599,10 @@ button.systems-card:hover {
 
 /* Right rail */
 .systems-rail {
-  display: flex;
-  flex-direction: column;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 340px), 1fr));
   gap: var(--systems-gap);
+  align-items: start;
   min-width: 0;
 }
 .systems-screen__state {
@@ -803,23 +810,14 @@ button.systems-card:hover {
   transform: rotate(90deg);
 }
 
-@media (max-width: 1100px) {
-  .systems-machine-grid,
+@media (max-width: 900px) {
   .systems-lower {
     grid-template-columns: minmax(0, 1fr);
-  }
-  .systems-band {
-    grid-template-columns: minmax(0, 1fr);
-    gap: var(--space-4);
-  }
-  .systems-band__chart {
-    padding-inline-start: 0;
-    border-inline-start: 0;
   }
 }
 @media (max-width: 640px) {
   .systems-workspace {
-    padding-inline: var(--space-2);
+    padding-inline: 16px;
   }
   .systems-band__stats {
     flex-wrap: wrap;
@@ -894,10 +892,22 @@ button.systems-card:hover {
   color: var(--muted);
 }
 .systems-small-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   width: 24px;
   height: 24px;
   padding: 0;
   border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--muted);
+  cursor: var(--cursor-action, pointer);
+}
+.systems-filter > span svg,
+.systems-small-icon svg {
+  width: 14px;
+  height: 14px;
 }
 .systems-filter .systems-small-icon {
   transition:

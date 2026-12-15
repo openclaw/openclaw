@@ -71,16 +71,6 @@ export function ScreenCard(props: {
           </span>
           <p>{t("systems.screenReady")}</p>
         </div>
-        <button
-          type="button"
-          class="btn btn--sm systems-focus"
-          aria-pressed={props.controller.state.screenOpen ? "true" : "false"}
-          onClick={() =>
-            props.controller.updatePresentation({ screenOpen: !props.controller.state.screenOpen })
-          }
-        >
-          {t(props.controller.state.screenOpen ? "systems.hideScreen" : "systems.viewScreen")}
-        </button>
       </Show>
     </section>
   );

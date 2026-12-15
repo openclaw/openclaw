@@ -201,7 +201,7 @@ function SystemsWorkspace(props: {
     <>
       <HubPageHeader
         active="systems"
-        wide
+        class="sessions-hub-header"
         title={title()}
         subtitle={subtitle()}
         actions={
