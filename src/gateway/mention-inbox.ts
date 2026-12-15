@@ -569,7 +569,7 @@ export function createMentionInbox(params: MentionInboxOptions): MentionInbox {
     prepareInvitation: policy.prepareInvitation,
     async mentionable(client, input, publish, displayIds) {
       try {
-        while (policy.needsDirectoryPreparation()) {
+        while (!input.profileId && policy.needsDirectoryPreparation()) {
           await policy.prepareDirectory();
         }
       } catch {

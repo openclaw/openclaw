@@ -25,6 +25,8 @@ import { isIncognitoSessionKey } from "../routing/session-key.js";
 import { operatorScopeSatisfied } from "../shared/operator-scope-compat.js";
 import { foldSearchCase } from "../shared/search-case.js";
 import { readUserProfileVersion } from "../state/user-profile-events.js";
+import { profileCatalogPath } from "../state/user-profile-identity.read.js";
+import { readResidentUserProfileRevision } from "../state/user-profile-list.js";
 import { readUserProfileDirectory } from "../state/user-profile-reads.js";
 import {
   resolveCurrentUserProfileDisplay,
@@ -106,7 +108,11 @@ export function createHumanMentionPolicy(params: {
   const displays = new Map<string, CurrentUserProfileDisplay>();
   let directory: { profiles: { id: string; logins: string[] }[]; truncated: boolean } | undefined;
   let eligibleDirectory:
-    | { key: string; users: (MentionableUser & { logins: string[] })[]; truncated: boolean }
+    | {
+        key: string;
+        users: (MentionableUser & { logins: readonly string[] })[];
+        truncated: boolean;
+      }
     | undefined;
 
   function synchronizeProfileVersion(): void {
@@ -519,9 +525,6 @@ export function createHumanMentionPolicy(params: {
         return context;
       }
       const { target, profile, canInvite } = context.value;
-      if (!directory) {
-        throw new Error("The mention directory has not been prepared.");
-      }
       const key = JSON.stringify([
         profileVersion,
         input.profileId,
@@ -531,16 +534,23 @@ export function createHumanMentionPolicy(params: {
         cfg.gateway?.roles,
       ]);
       if (eligibleDirectory?.key !== key) {
-        const exact = input.profileId ? readProfile(input.profileId) : undefined;
-        const profiles = input.profileId
-          ? [
-              {
-                id: input.profileId,
-                logins: directory.profiles.find(({ id }) => id === exact?.profileId)?.logins ?? [],
-              },
-            ]
-          : directory.profiles;
-        const users = profiles.flatMap(({ id, logins }) => {
+        const source = input.profileId
+          ? {
+              profiles: [
+                {
+                  id: input.profileId,
+                  logins:
+                    readResidentUserProfileRevision(input.profileId, profileCatalogPath({}))
+                      ?.githubLogins ?? [],
+                },
+              ],
+              truncated: false,
+            }
+          : directory;
+        if (!source) {
+          throw new Error("The mention directory has not been prepared.");
+        }
+        const users = source.profiles.flatMap(({ id, logins }) => {
           const candidate = recipientProfile(id, target, cfg, canInvite);
           const policy = candidate && resolveOperatorRolePolicyForProfile(candidate.profileId, cfg);
           const ceiling = policy?.sessions.maxInvitedAccess;
@@ -564,7 +574,7 @@ export function createHumanMentionPolicy(params: {
               ]
             : [];
         });
-        eligibleDirectory = { key, users, truncated: !input.profileId && directory.truncated };
+        eligibleDirectory = { key, users, truncated: source.truncated };
       }
       const query = foldSearchCase(input.query?.trim().toLocaleLowerCase() ?? "");
       const users = eligibleDirectory.users.filter(

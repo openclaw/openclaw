@@ -1,5 +1,6 @@
 import "../../pages/access/access-page.css";
 import type { UsersMentionableResult } from "@openclaw/gateway-protocol";
+import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
 import { createSignal, latest, onSettled, Show } from "solid-js";
 import type { MemberRole } from "../../../../packages/openclaw-id-protocol/src/index.ts";
 import type { GatewayBrowserClient, GatewayEventListener } from "../../api/gateway.ts";
@@ -15,6 +16,7 @@ import {
 import { thisOwnerDevice } from "../../pages/access/owner-signing.ts";
 import { peopleError } from "../../pages/access/people-error.ts";
 import { formatDay } from "../../pages/access/people-format.ts";
+import { createPeopleRefreshTimer } from "../../pages/access/people-refresh.ts";
 import { administratorWarning, grantableRoles } from "../../pages/access/people-roles.ts";
 import { RolePicker } from "../../pages/access/role-picker.tsx";
 import type { Invite, Link, Role } from "../../pages/access/types.ts";
@@ -144,13 +146,21 @@ export function showMentionInviteDialog(params: {
           void refreshRecipient();
         }
       });
-      const onGatewayEvent: GatewayEventListener = ({ event }) => {
-        if (event === "openclawId.people.changed") {
-          if (inviteStatus() === "open") {
-            setInviteStatus(undefined);
-          }
-          void refreshRecipient();
+      const changes = createPeopleRefreshTimer(() => void refreshRecipient());
+      const onGatewayEvent: GatewayEventListener = ({ event, payload }) => {
+        if (
+          event !== "openclawId.people.changed" ||
+          asNullableRecord(payload)?.activityOnly === true ||
+          !created()
+        ) {
+          return;
         }
+        recipientRead++;
+        setBusy(true);
+        if (inviteStatus() === "open") {
+          setInviteStatus(undefined);
+        }
+        changes.schedule();
       };
       onSettled(() => {
         void request<{ link: Link }>("openclawId.people").then(
@@ -161,7 +171,11 @@ export function showMentionInviteDialog(params: {
           },
           (failure: unknown) => setError(peopleError(failure, "load", (text) => text).message),
         );
-        return params.subscribeEvents(onGatewayEvent);
+        const stop = params.subscribeEvents(onGatewayEvent);
+        return () => {
+          stop();
+          changes.cancel();
+        };
       });
       const existingMember = () => {
         const address = email().trim().toLowerCase();

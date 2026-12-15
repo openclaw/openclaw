@@ -42,9 +42,9 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-const peopleChanged = () =>
+const peopleChanged = (payload = {}) =>
   peopleListeners.forEach((listener) =>
-    listener({ type: "event", event: "openclawId.people.changed" }),
+    listener({ type: "event", event: "openclawId.people.changed", payload }),
   );
 const button = (label: string) =>
   Array.from(document.querySelectorAll("button")).find(
@@ -146,9 +146,19 @@ it("hides a link whose status could not be checked until Retry confirms it", asy
   create();
   await ready("Mention them");
   const status = Promise.withResolvers<{ link: typeof link }>();
-  request.mockReturnValueOnce(status.promise);
+  request.mockClear().mockReturnValueOnce(status.promise);
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  peopleChanged({ activityOnly: true });
+  await vi.advanceTimersByTimeAsync(300);
+  expect(request).not.toHaveBeenCalled();
+  expect(copy()?.disabled).toBe(false);
+  expect(button("Mention them")?.disabled).toBe(false);
   peopleChanged();
-  await waitForSolid(() => expect(copy()).toBeNull());
+  peopleChanged();
+  await vi.advanceTimersByTimeAsync(300);
+  expect(request).toHaveBeenCalledOnce();
+  expect(copy()).toBeNull();
+  vi.useRealTimers();
   status.reject(new Error("unavailable"));
   await ready("Retry");
   expect(copy()).toBeNull();
