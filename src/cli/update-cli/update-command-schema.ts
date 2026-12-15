@@ -231,6 +231,12 @@ export async function previewUpdateCommand(params: {
     actions.push(
       prepared.shouldRestart ? restartAction : "Skip restart (because --no-restart is set)",
     );
+    if (packageRelease && !currentRelease) {
+      const timing = target.downgradeRisk ? "before or at" : "at";
+      actions.push(
+        `Run plugin maintenance ${timing} Gateway activation. Installed plugins may change.`,
+      );
+    }
 
     const notes: string[] = [...(preflight.preflightNotes ?? [])];
     if (opts.tag && target.updateInstallKind === "git" && !preflight.gitPin) {

@@ -105,10 +105,25 @@ describe("update command admission with fresh state", () => {
         expect.stringMatching(/check the candidate/i),
         expect.stringMatching(/global .*forward.*launcher/i),
         expect.stringMatching(/reachable running gateway.*restart.*next start/i),
+        expect.stringMatching(/plugin maintenance at gateway activation/i),
       ],
     });
     expectFreshStatePreserved(fixture);
     expect(fs.existsSync(resolvePrefix())).toBe(false);
+  });
+
+  it("shows plugin maintenance at activation in text even when restart is deferred", async () => {
+    writeFreshJson(path.join(fixture.root, "package.json"), {
+      name: "openclaw",
+      version: "2026.9.1",
+    });
+    const log = vi.spyOn(defaultRuntime, "log").mockImplementation(() => {});
+    await updateCommand({ dryRun: true, restart: false });
+    const text = log.mock.calls.flat().join("\n");
+    expect(text).toMatch(/plugin maintenance at gateway activation/i);
+    expect(text).toContain("--no-restart");
+    expect(text).not.toMatch(/doctor checks|shell completion cache/i);
+    expectFreshStatePreserved(fixture);
   });
 
   it("keeps the package installer in the preview for a node-only host", async () => {
@@ -184,6 +199,7 @@ describe("update command admission with fresh state", () => {
         expect.stringMatching(/prepare package release .*beside the serving release/i),
         expect.stringMatching(/check the candidate/i),
         expect.stringContaining("--no-restart"),
+        expect.stringMatching(/plugin maintenance before or at gateway activation/i),
       ],
     });
     expectFreshStatePreserved(fixture);
