@@ -186,7 +186,7 @@ it("skips NOT EXISTS off-path scans when active event sequences form a contiguou
             if (sql.includes('not exists (select "active"."event_seq"')) {
               return "offPathNotExists";
             }
-            if (sql.includes('null as "message_position"')) {
+            if (sql.includes('"event"."seq" as "position"')) {
               return "offPathRangeScan";
             }
             return null;
