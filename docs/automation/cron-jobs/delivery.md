@@ -20,7 +20,7 @@ Check the destination in the job’s settings. For a chat report, confirm the ac
 Compare the latest delivery status with the destination:
 
 - **Delivered** means OpenClaw received confirmation, not that you read the message. Check the selected chat or thread.
-- **Not delivered** means the send failed. Check the delivery error and destination before retrying.
+- **Not delivered** can mean the automation intentionally stayed silent or the send failed. Check the suppression reason or delivery error before retrying.
 - **Unknown** means OpenClaw can’t tell whether the message arrived. Look in the destination first. Running the job again can repeat the work or send a second report.
 - **No delivery requested** means the run has no recorded delivery request. Check the job’s delivery settings if you expected a message.
 
