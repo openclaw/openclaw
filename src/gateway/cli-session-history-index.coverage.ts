@@ -168,12 +168,16 @@ export function readCoveredCliAggregateReconciliation(
     number,
     Array<{ id: number; plan: CliAssistantAggregatePlan }>
   >();
+  const mediaTurns = new Set<number>();
   for (const row of aggregateRows) {
     const turn = greatestUserIdAtMost(userIds, row.message_id);
     if (turn === undefined || !segmentsByTurn.has(turn)) {
       continue;
     }
     const plan = JSON.parse(row.plan) as CliAssistantAggregatePlan;
+    if (plan.mode === "reconcile" && plan.ownedMediaKeys.length > 0) {
+      mediaTurns.add(turn);
+    }
     const entry = { id: row.message_id, plan };
     const existing = aggregatesByTurn.get(turn);
     if (existing) {
@@ -188,15 +192,17 @@ export function readCoveredCliAggregateReconciliation(
     const aggregateSlice = batch.flatMap((turn) =>
       (aggregatesByTurn.get(turn) ?? []).map((entry) => entry.id),
     );
-    const segmentSlice = batch.flatMap((turn) => segmentsByTurn.get(turn) ?? []);
-    const hasMediaReconcile = batch.some((turn) =>
-      (aggregatesByTurn.get(turn) ?? []).some(
-        (entry) => entry.plan.mode === "reconcile" && entry.plan.ownedMediaKeys.length > 0,
-      ),
-    );
     const aggregateRowsById = readIndexedRows(database, "messages", aggregateSlice);
-    const segmentRowsById = readIndexedRows(database, "imports", segmentSlice, hasMediaReconcile);
+    const readSegments = (includePayload: boolean) => {
+      const ids = batch.flatMap((turn) =>
+        mediaTurns.has(turn) === includePayload ? (segmentsByTurn.get(turn) ?? []) : [],
+      );
+      return readIndexedRows(database, "imports", ids, includePayload);
+    };
+    const textSegments = readSegments(false);
+    const mediaSegments = readSegments(true);
     for (const turn of batch) {
+      const segmentRowsById = mediaTurns.has(turn) ? mediaSegments : textSegments;
       const aggregates = (aggregatesByTurn.get(turn) ?? []).flatMap(({ id, plan }) => {
         const entry = aggregateRowsById.get(id);
         return entry ? [{ id, text: entry.text, plan }] : [];

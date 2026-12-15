@@ -147,9 +147,6 @@ function collectAssistantMediaDirectiveKeys(text: string): Set<string> {
 
 function isManagedOutgoingMediaReference(value: string): boolean {
   const trimmed = value.trim();
-  if (!trimmed) {
-    return false;
-  }
   if (trimmed.startsWith(MANAGED_OUTGOING_MEDIA_PATH_PREFIX)) {
     return true;
   }
@@ -258,7 +255,7 @@ export function inspectCliAssistantAggregate(
   const displayMediaKeys = displayText
     ? collectAssistantMediaDirectiveKeys(displayText)
     : new Set<string>();
-  const directBlockKeys = new Set<string>();
+  const ownedMediaKeySet = new Set<string>();
   let opaqueSavedMediaBlocks = 0;
   const mediaBlocks =
     display ?? (Array.isArray(record.content) ? (record.content as readonly unknown[]) : undefined);
@@ -282,10 +279,9 @@ export function inspectCliAssistantAggregate(
     if (url.startsWith(MANAGED_OUTGOING_MEDIA_PATH_PREFIX)) {
       opaqueSavedMediaBlocks += 1;
     } else {
-      directBlockKeys.add(url);
+      ownedMediaKeySet.add(url);
     }
   }
-  const ownedMediaKeySet = new Set<string>(directBlockKeys);
   let remainingOpaqueSlots = opaqueSavedMediaBlocks;
   if (hasMediaFacts) {
     const factKeys = new Set<string>();
@@ -295,7 +291,7 @@ export function inspectCliAssistantAggregate(
         .map(directMediaKey)
         .filter(
           (key): key is string =>
-            key !== undefined && !displayMediaKeys.has(key) && !directBlockKeys.has(key),
+            key !== undefined && !displayMediaKeys.has(key) && !ownedMediaKeySet.has(key),
         );
       if (newKeys.length > 0) {
         unmatchedFactCount += 1;
@@ -403,30 +399,21 @@ function stripOwnedMediaDirectivesFromImportedMessage(
   if (!record || ownedMediaKeys.size === 0) {
     return { message, changed: false, empty: false };
   }
-  const stripField = (value: string): string | undefined => {
+  let changed = false;
+  const stripField = (value: unknown): string | undefined => {
+    if (typeof value !== "string") {
+      return undefined;
+    }
     const stripped = stripOwnedMediaDirectivesFromText(value, ownedMediaKeys);
     if (!stripped.stripped) {
       return undefined;
     }
+    changed = true;
     return normalizeComparableHistoryText(stripped.text).length > 0 ? stripped.text : "";
   };
-  let changed = false;
-  let nextText = record.text;
-  if (typeof record.text === "string") {
-    const stripped = stripField(record.text);
-    if (stripped !== undefined) {
-      nextText = stripped;
-      changed = true;
-    }
-  }
-  let nextContent = record.content;
-  if (typeof record.content === "string") {
-    const stripped = stripField(record.content);
-    if (stripped !== undefined) {
-      nextContent = stripped;
-      changed = true;
-    }
-  } else if (Array.isArray(record.content)) {
+  const nextText = stripField(record.text) ?? record.text;
+  let nextContent = stripField(record.content) ?? record.content;
+  if (Array.isArray(record.content)) {
     let blocksChanged = false;
     const filtered: unknown[] = [];
     for (const block of record.content) {
@@ -445,7 +432,6 @@ function stripOwnedMediaDirectivesFromImportedMessage(
     }
     if (blocksChanged) {
       nextContent = filtered;
-      changed = true;
     }
   }
   if (!changed) {
@@ -669,17 +655,14 @@ export function resolveCoveredCliAggregates(params: {
   aggregates: ReadonlyArray<CoveredCliAggregate>;
   segments: ReadonlyArray<CoveredCliSegment>;
 }): CoveredCliAggregateResolution {
-  const droppedAggregateIds: number[] = [];
-  const stripAggregateTextIds: number[] = [];
-  const droppedImportRefs: number[] = [];
-  const updatedImportPayloads = new Map<number, string>();
+  const resolution: CoveredCliAggregateResolution = {
+    droppedAggregateIds: [],
+    stripAggregateTextIds: [],
+    droppedImportRefs: [],
+    updatedImportPayloads: new Map(),
+  };
   if (params.aggregates.length === 0 || params.segments.length === 0) {
-    return {
-      droppedAggregateIds,
-      stripAggregateTextIds,
-      droppedImportRefs,
-      updatedImportPayloads,
-    };
+    return resolution;
   }
   const parsedPayloads = new Map<number, unknown>();
   const readParsedPayload = (segment: CoveredCliSegment): unknown => {
@@ -741,11 +724,11 @@ export function resolveCoveredCliAggregates(params: {
       consumed.add(segment);
     }
     if (aggregate.plan.mode === "drop") {
-      droppedAggregateIds.push(aggregate.id);
+      resolution.droppedAggregateIds.push(aggregate.id);
       continue;
     }
     if (aggregate.plan.stripText) {
-      stripAggregateTextIds.push(aggregate.id);
+      resolution.stripAggregateTextIds.push(aggregate.id);
     }
     if (rewriteSegment) {
       for (const segment of run) {
@@ -754,19 +737,14 @@ export function resolveCoveredCliAggregates(params: {
           continue;
         }
         if (entry.empty) {
-          droppedImportRefs.push(segment.id);
+          resolution.droppedImportRefs.push(segment.id);
         } else if (entry.message !== undefined) {
-          updatedImportPayloads.set(segment.id, JSON.stringify(entry.message));
+          resolution.updatedImportPayloads.set(segment.id, JSON.stringify(entry.message));
         }
       }
     }
   }
-  return {
-    droppedAggregateIds,
-    stripAggregateTextIds,
-    droppedImportRefs,
-    updatedImportPayloads,
-  };
+  return resolution;
 }
 
 export function createCliAssistantCoverage(): {

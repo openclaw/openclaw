@@ -1166,61 +1166,21 @@ it("reconciles legacy multi-segment Claude CLI attachment aggregates across chat
         "legacy-inline-turn",
       );
 
+      const assistant = (id: string, text: string, offset: number, parent: string) =>
+        native(id, "assistant", [{ type: "text", text }], timestamp + offset, parent);
       await write([
         native("u1", "user", "Render the status chart", timestamp),
-        native("seg-a", "assistant", [{ type: "text", text: "Narration A" }], timestamp + 1, "u1"),
-        native(
-          "seg-c",
-          "assistant",
-          [{ type: "text", text: "Final C\nMEDIA:/tmp/chart.png" }],
-          timestamp + 2,
-          "seg-a",
-        ),
+        assistant("seg-a", "Narration A", 1, "u1"),
+        assistant("seg-c", "Final C\nMEDIA:/tmp/chart.png", 2, "seg-a"),
         native("u2", "user", "Send the follow-up chart", timestamp + 20, "seg-c"),
-        native(
-          "seg-d",
-          "assistant",
-          [{ type: "text", text: "Follow-up narration" }],
-          timestamp + 21,
-          "u2",
-        ),
-        native(
-          "seg-media-only",
-          "assistant",
-          [{ type: "text", text: "MEDIA:/tmp/second.png" }],
-          timestamp + 22,
-          "seg-d",
-        ),
+        assistant("seg-d", "Follow-up narration", 21, "u2"),
+        assistant("seg-media-only", "MEDIA:/tmp/second.png", 22, "seg-d"),
         native("u3", "user", "Send mixed attachments", timestamp + 40, "seg-media-only"),
-        native(
-          "seg-e",
-          "assistant",
-          [{ type: "text", text: "Mixed narration" }],
-          timestamp + 41,
-          "u3",
-        ),
-        native(
-          "seg-mixed-tail",
-          "assistant",
-          [{ type: "text", text: mixedTailText }],
-          timestamp + 42,
-          "seg-e",
-        ),
+        assistant("seg-e", "Mixed narration", 41, "u3"),
+        assistant("seg-mixed-tail", mixedTailText, 42, "seg-e"),
         native("u4", "user", "Show inline snapshot", timestamp + 60, "seg-mixed-tail"),
-        native(
-          "seg-f",
-          "assistant",
-          [{ type: "text", text: "Inline narration" }],
-          timestamp + 61,
-          "u4",
-        ),
-        native(
-          "seg-g",
-          "assistant",
-          [{ type: "text", text: "Inline done" }],
-          timestamp + 62,
-          "seg-f",
-        ),
+        assistant("seg-f", "Inline narration", 61, "u4"),
+        assistant("seg-g", "Inline done", 62, "seg-f"),
       ]);
       const nativeJsonlBefore = await fs.readFile(sourcePath, "utf8");
 
@@ -1295,14 +1255,15 @@ it("reconciles legacy multi-segment Claude CLI attachment aggregates across chat
       });
 
       const getMessage = await messageReader(key);
-      expect(await getMessage("legacy-image-turn")).toMatchObject({
-        ok: true,
-        message: { role: "assistant", content: [chartImage] },
-      });
-      expect(await getMessage("legacy-mixed-media-turn")).toMatchObject({
-        ok: true,
-        message: { role: "assistant", content: [mixedOwnedImage] },
-      });
+      for (const [id, image] of [
+        ["legacy-image-turn", chartImage],
+        ["legacy-mixed-media-turn", mixedOwnedImage],
+      ] as const) {
+        expect(await getMessage(id)).toMatchObject({
+          ok: true,
+          message: { role: "assistant", content: [image] },
+        });
+      }
       expect(await getMessage("legacy-inline-turn")).toMatchObject({
         ok: true,
         message: {

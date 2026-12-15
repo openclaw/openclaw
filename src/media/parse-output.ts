@@ -475,6 +475,18 @@ function parseMediaDirectiveLine(line: string): ParsedMediaDirectiveLine | null 
   };
 }
 
+function createCodeBlockChecker(raw: string) {
+  const blocks = findCodeRegions(raw).filter((region) => region.block);
+  let index = 0;
+  return (lineOffset: number, lineEnd: number) => {
+    let block = blocks[index];
+    while (block && lineOffset >= block.end) {
+      block = blocks[++index];
+    }
+    return Boolean(block && lineEnd > block.start);
+  };
+}
+
 export function stripMatchingMediaDirectives(
   raw: string,
   shouldStrip: (url: string) => boolean,
@@ -482,26 +494,20 @@ export function stripMatchingMediaDirectives(
   if (!/media:/i.test(raw)) {
     return { text: raw, stripped: false };
   }
-  const codeBlocks = findCodeRegions(raw).filter((region) => region.block);
+  const inCodeBlock = createCodeBlockChecker(raw);
   const lines = raw.split(/(\r\n|\r|\n)/);
   const entries: Array<{ text: string; sep: string; dropped: boolean }> = [];
   let lineOffset = 0;
-  let codeBlockIndex = 0;
   let stripped = false;
 
   for (let lineIndex = 0; lineIndex < lines.length; lineIndex += 2) {
     const line = expectDefined(lines[lineIndex], "media output line");
     const sep = lines[lineIndex + 1] ?? "";
     const lineEnd = lineOffset + line.length;
-    let codeBlock = codeBlocks[codeBlockIndex];
-    while (codeBlock && lineOffset >= codeBlock.end) {
-      codeBlockIndex += 1;
-      codeBlock = codeBlocks[codeBlockIndex];
-    }
-    const inCodeBlock = Boolean(codeBlock && lineEnd > codeBlock.start);
-    lineOffset += line.length + sep.length;
+    const fenced = inCodeBlock(lineOffset, lineEnd);
+    lineOffset = lineEnd + sep.length;
 
-    if (inCodeBlock || !/^\s*MEDIA:/i.test(line)) {
+    if (fenced || !/^\s*MEDIA:/i.test(line)) {
       entries.push({ text: line, sep, dropped: false });
       continue;
     }
@@ -661,7 +667,7 @@ export function splitMediaOutput(
     }
   };
 
-  const codeBlocks = findCodeRegions(trimmedRaw).filter((region) => region.block);
+  const inCodeBlock = createCodeBlockChecker(trimmedRaw);
 
   const lines = trimmedRaw.split(/(\r\n|\r|\n)/);
   const keptLines: string[] = [];
@@ -682,7 +688,6 @@ export function splitMediaOutput(
   let inlineMediaIndex = 0;
 
   let lineOffset = 0;
-  let codeBlockIndex = 0;
   for (let lineIndex = 0; lineIndex < lines.length; lineIndex += 2) {
     let line = expectDefined(lines[lineIndex], "media output line");
     lineSeparator = lines[lineIndex + 1] ?? "";
@@ -727,12 +732,7 @@ export function splitMediaOutput(
         });
       }
     }
-    let codeBlock = codeBlocks[codeBlockIndex];
-    while (codeBlock && lineOffset >= codeBlock.end) {
-      codeBlockIndex += 1;
-      codeBlock = codeBlocks[codeBlockIndex];
-    }
-    if ((codeBlock && lineEnd > codeBlock.start) || (!isMediaDirective && lineMedia.length === 0)) {
+    if (inCodeBlock(lineOffset, lineEnd) || (!isMediaDirective && lineMedia.length === 0)) {
       keepLine(line);
       pushTextSegment(line);
       lineOffset += line.length + lineSeparator.length;
