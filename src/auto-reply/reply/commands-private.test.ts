@@ -7,6 +7,7 @@ import {
 } from "../../config/sessions/session-accessor.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { createGatewaySession } from "../../gateway/session-create-service.js";
+import type { GatewaySessionResetParams } from "../../gateway/session-create-service.types.js";
 import {
   registerSessionBindingAdapterV2,
   testing,
@@ -30,8 +31,28 @@ import { handlePrivateCommand } from "./commands-private.js";
 import { buildCommandTestParams } from "./commands.test-harness.js";
 import { resolveSessionResetCommand } from "./session-reset-command.js";
 
+const resetCommit = vi.hoisted(() => ({ failure: undefined as string | undefined, count: 0 }));
 const resetMock = vi.hoisted(() =>
-  vi.fn(async (request: { key: string }) => ({ ok: true as const, key: request.key })),
+  vi.fn(async (request: GatewaySessionResetParams) => {
+    const prepared = await request.prepareLifecycle?.({
+      agentId: "main",
+      key: request.key,
+      storePath: "sessions.sqlite",
+    });
+    const commit = async () => {
+      if (resetCommit.failure) {
+        throw new Error(resetCommit.failure);
+      }
+      resetCommit.count += 1;
+    };
+    if (prepared?.ok && prepared.value.withCommit) {
+      await prepared.value.withCommit(commit);
+    } else {
+      await commit();
+    }
+    request.onCommitted?.({ key: request.key, sessionId: "fresh" });
+    return { ok: true as const, key: request.key };
+  }),
 );
 vi.mock("../../gateway/session-reset-service.js", () => ({
   performGatewaySessionReset: resetMock,
@@ -42,6 +63,7 @@ const dmKey = "agent:main:telegram:direct:user-1";
 const isolatedDms = { session: { dmScope: "per-channel-peer" } } as OpenClawConfig;
 const records: SessionBindingRecord[] = [];
 let bindFailure: string | undefined;
+let unbindFailure: string | undefined;
 let bindingsDurable = true;
 let previousRegistry: ReturnType<typeof captureActivePluginRegistrySnapshot>;
 
@@ -49,6 +71,9 @@ beforeEach(() => {
   previousRegistry = captureActivePluginRegistrySnapshot();
   records.length = 0;
   bindFailure = undefined;
+  unbindFailure = undefined;
+  resetCommit.failure = undefined;
+  resetCommit.count = 0;
   bindingsDurable = true;
   resetMock.mockClear();
   testing.resetSessionBindingAdaptersForTests();
@@ -113,6 +138,9 @@ beforeEach(() => {
       return record;
     },
     unbind: async (input) => {
+      if (unbindFailure) {
+        throw new Error(unbindFailure);
+      }
       const removed = records.filter((r) => r.bindingId === input.bindingId);
       records.splice(0, records.length, ...records.filter((r) => r.bindingId !== input.bindingId));
       return removed;
@@ -262,6 +290,88 @@ it("stays private when the normal session cannot be reset on /private off", asyn
     expect(records.map((record) => record.targetSessionKey)).toEqual([privateKey]);
   });
 });
+
+it("keeps the normal session when the private route cannot be removed on /private off", async () => {
+  await withOpenClawTestState({ label: "private-command-off-unbind" }, async (state) => {
+    const cfg = configWithWorkspace(state.workspaceDir);
+    await state.writeConfig(cfg);
+    setRuntimeConfigSnapshot(cfg);
+    await handlePrivateCommand(params("/private on", cfg), true);
+    const privateKey = records[0]!.targetSessionKey;
+    unbindFailure = "binding store unavailable";
+    const off = params("/private off", cfg, { SessionKey: privateKey });
+    off.sessionEntry = { sessionId: "private", updatedAt: 1, privateSession: true };
+    expect((await handlePrivateCommand(off, true))?.reply?.text).toBe(
+      "Could not complete /private off: binding store unavailable. This session is still private.",
+    );
+    expect(resetCommit.count).toBe(0);
+    expect(records.map((record) => record.targetSessionKey)).toEqual([privateKey]);
+  });
+});
+
+it("puts the private route back when the reset fails after it was removed", async () => {
+  await withOpenClawTestState({ label: "private-command-off-commit" }, async (state) => {
+    const cfg = configWithWorkspace(state.workspaceDir);
+    await state.writeConfig(cfg);
+    setRuntimeConfigSnapshot(cfg);
+    await handlePrivateCommand(params("/private on", cfg), true);
+    const privateKey = records[0]!.targetSessionKey;
+    resetCommit.failure = "database is busy";
+    const off = params("/private off", cfg, { SessionKey: privateKey });
+    off.sessionEntry = { sessionId: "private", updatedAt: 1, privateSession: true };
+    expect((await handlePrivateCommand(off, true))?.reply?.text).toBe(
+      "Could not complete /private off: database is busy. This session is still private.",
+    );
+    expect(records).toEqual([
+      expect.objectContaining({
+        targetSessionKey: privateKey,
+        metadata: expect.objectContaining({ idleTimeoutMs: 0, maxAgeMs: 0 }),
+      }),
+    ]);
+  });
+});
+
+it.each([
+  { label: "keeps", boundAgoMs: 50 * 60_000, restored: true },
+  { label: "drops", boundAgoMs: 70 * 60_000, restored: false },
+])(
+  "$label an earlier route's max-age deadline on /private off",
+  async ({ boundAgoMs, restored }) => {
+    await withOpenClawTestState({ label: "private-command-return-deadline" }, async (state) => {
+      const cfg = configWithWorkspace(state.workspaceDir);
+      await state.writeConfig(cfg);
+      setRuntimeConfigSnapshot(cfg);
+      records.push({
+        bindingId: "binding-focus",
+        targetSessionKey: "agent:main:focus",
+        targetKind: "session",
+        conversation: { channel, accountId: "default", conversationId: "user-1" },
+        status: "active",
+        boundAt: Date.now() - boundAgoMs,
+        metadata: { maxAgeMs: 3_600_000 },
+      });
+      await handlePrivateCommand(
+        params("/private on", cfg, { SessionKey: "agent:main:focus" }),
+        true,
+      );
+      const off = params("/private off", cfg, { SessionKey: records[0]!.targetSessionKey });
+      off.sessionEntry = { sessionId: "private", updatedAt: 1, privateSession: true };
+      const reply = (await handlePrivateCommand(off, true))?.reply?.text;
+      if (!restored) {
+        expect(reply).toBe(
+          "Private session closed and sealed. The session this conversation used before /private on has timed out, so new messages go to its usual session.",
+        );
+        expect(records).toEqual([]);
+        return;
+      }
+      expect(records).toHaveLength(1);
+      const remaining = records[0]!.metadata?.maxAgeMs as number;
+      expect(records[0]!.targetSessionKey).toBe("agent:main:focus");
+      expect(remaining).toBeGreaterThan(9 * 60_000);
+      expect(remaining).toBeLessThanOrEqual(10 * 60_000);
+    });
+  },
+);
 
 it("leaves private mode where the channel account can no longer bind the DM", async () => {
   await withOpenClawTestState({ label: "private-command-off-unbindable" }, async (state) => {

@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { ok } from "@openclaw/normalization-core/result";
 import { isSharedMainDmSession } from "../../config/sessions/private-session.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { getSessionBindingService } from "../../infra/outbound/session-binding-service.js";
@@ -21,6 +22,7 @@ const PRIVATE_ON_REPLY =
 const PRIVATE_OFF_REPLY = "Private session closed and sealed.";
 const PRIVATE_OFF_FRESH_REPLY = `${PRIVATE_OFF_REPLY} Started a fresh normal session.`;
 const PRIVATE_OFF_RETURN_REPLY = `${PRIVATE_OFF_REPLY} This conversation is back on the session it used before /private on.`;
+const PRIVATE_OFF_EXPIRED_REPLY = `${PRIVATE_OFF_REPLY} The session this conversation used before /private on has timed out, so new messages go to its usual session.`;
 const PRIVATE_STATUS_REPLY =
   "This session is private: OpenClaw won't save it to memory or let other sessions search it. Send /private off to leave it.";
 const RETURN_SESSION_KEY = "privateReturnSessionKey";
@@ -128,24 +130,7 @@ async function closePrivateSession(
   const bound = await bindings.resolveByConversationAsync(conversation);
   const returnBinding = readReturnBinding(bound?.metadata?.[RETURN_BINDING]);
   const returnSessionKey = bound?.metadata?.[RETURN_SESSION_KEY];
-  if (!returnBinding && typeof returnSessionKey === "string") {
-    const { performGatewaySessionReset } = await import("../../gateway/session-reset-service.js");
-    const reset = await performGatewaySessionReset({
-      key: returnSessionKey,
-      agentId: params.agentId,
-      operatorRoleActor: { kind: "system" },
-      reason: "new",
-      commandSource: `${conversation.channel}:private-off`,
-    });
-    if (!reset.ok) {
-      return failedSwitch("off", reset.error.message, "This session is still private.");
-    }
-  }
-  try {
-    if (returnBinding) {
-      await restoreBinding(conversation, returnBinding);
-      return commandReply(PRIVATE_OFF_RETURN_REPLY);
-    }
+  const removeRoute = async () => {
     if (bound) {
       await bindings.unbind({
         bindingId: bound.bindingId,
@@ -153,15 +138,80 @@ async function closePrivateSession(
         reason: "private-off",
       });
     }
+  };
+  if (!returnBinding && typeof returnSessionKey === "string") {
+    return await resetAndLeave(params, conversation, returnSessionKey, bound, removeRoute);
+  }
+  try {
+    const restored = returnBinding && withRemainingMaxAge(returnBinding, Date.now());
+    if (restored) {
+      await restoreBinding(conversation, restored);
+      return commandReply(PRIVATE_OFF_RETURN_REPLY);
+    }
+    await removeRoute();
   } catch (error) {
     return failedSwitch("off", formatErrorMessage(error), "This session is still private.");
   }
-  return commandReply(
-    typeof returnSessionKey === "string" ? PRIVATE_OFF_FRESH_REPLY : PRIVATE_OFF_REPLY,
-  );
+  return commandReply(returnBinding ? PRIVATE_OFF_EXPIRED_REPLY : PRIVATE_OFF_REPLY);
 }
 
-type ReturnBinding = Pick<SessionBindingRecord, "targetSessionKey" | "targetKind" | "metadata">;
+async function resetAndLeave(
+  params: HandleCommandsParams,
+  conversation: ConversationRef,
+  returnSessionKey: string,
+  bound: SessionBindingRecord | null,
+  removeRoute: () => Promise<void>,
+): Promise<CommandHandlerResult> {
+  const { performGatewaySessionReset } = await import("../../gateway/session-reset-service.js");
+  let routeRemoved = false;
+  let committed = false;
+  let reason: string;
+  try {
+    const reset = await performGatewaySessionReset({
+      key: returnSessionKey,
+      agentId: params.agentId,
+      operatorRoleActor: { kind: "system" },
+      reason: "new",
+      commandSource: `${conversation.channel}:private-off`,
+      prepareLifecycle: async () =>
+        ok({
+          withCommit: async (commit) => {
+            await removeRoute();
+            routeRemoved = true;
+            return await commit(() => {});
+          },
+        }),
+      onCommitted: () => {
+        committed = true;
+      },
+    });
+    if (reset.ok) {
+      return commandReply(PRIVATE_OFF_FRESH_REPLY);
+    }
+    reason = reset.error.message;
+  } catch (error) {
+    reason = formatErrorMessage(error);
+  }
+  if (committed) {
+    return commandReply(PRIVATE_OFF_FRESH_REPLY);
+  }
+  if (routeRemoved && bound) {
+    try {
+      await restoreBinding(conversation, returnBindingOf(bound));
+    } catch {
+      return failedSwitch(
+        "off",
+        reason,
+        "This conversation is back on its normal session, which was not reset.",
+      );
+    }
+  }
+  return failedSwitch("off", reason, "This session is still private.");
+}
+
+type ReturnBinding = Pick<SessionBindingRecord, "targetSessionKey" | "targetKind" | "metadata"> & {
+  boundAt?: number;
+};
 
 function returnBindingOf(record: SessionBindingRecord): ReturnBinding {
   const {
@@ -170,22 +220,44 @@ function returnBindingOf(record: SessionBindingRecord): ReturnBinding {
     webhookToken: _webhookToken,
     ...metadata
   } = record.metadata ?? {};
-  return { targetSessionKey: record.targetSessionKey, targetKind: record.targetKind, metadata };
+  return {
+    targetSessionKey: record.targetSessionKey,
+    targetKind: record.targetKind,
+    boundAt: record.boundAt,
+    metadata,
+  };
 }
 
 function readReturnBinding(value: unknown): ReturnBinding | undefined {
   if (!isRecord(value)) {
     return undefined;
   }
-  const { targetSessionKey, targetKind, metadata } = value;
+  const { targetSessionKey, targetKind, metadata, boundAt } = value;
   return typeof targetSessionKey === "string" &&
     (targetKind === "session" || targetKind === "subagent")
-    ? { targetSessionKey, targetKind, ...(isRecord(metadata) ? { metadata } : {}) }
+    ? {
+        targetSessionKey,
+        targetKind,
+        ...(typeof boundAt === "number" ? { boundAt } : {}),
+        ...(isRecord(metadata) ? { metadata } : {}),
+      }
+    : undefined;
+}
+
+function withRemainingMaxAge(binding: ReturnBinding, now: number): ReturnBinding | undefined {
+  const maxAgeMs = binding.metadata?.maxAgeMs;
+  if (typeof maxAgeMs !== "number" || maxAgeMs <= 0 || binding.boundAt === undefined) {
+    return binding;
+  }
+  const remainingMs = binding.boundAt + maxAgeMs - now;
+  return remainingMs > 0
+    ? { ...binding, metadata: { ...binding.metadata, maxAgeMs: remainingMs } }
     : undefined;
 }
 
 async function restoreBinding(conversation: ConversationRef, binding: ReturnBinding) {
-  await getSessionBindingService().bind({ ...binding, placement: "current", conversation });
+  const { boundAt: _boundAt, ...input } = binding;
+  await getSessionBindingService().bind({ ...input, placement: "current", conversation });
 }
 
 function canKeepPrivateRoute(capabilities: SessionBindingCapabilities): boolean {
