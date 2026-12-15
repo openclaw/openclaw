@@ -376,6 +376,10 @@ async function runCronIsolatedAgentTurnInTrace(
             let finalModelResponse: string | undefined;
             let cronRunSessionCleanupHandled = false;
             let completedPromptRuns: readonly CronCompletedPromptRun[] = [];
+            const hadPotentialSideEffects = () =>
+              completedPromptRuns.some(
+                (run) => run.runResult.meta?.hadPotentialSideEffects === true,
+              );
             let promptAdmission:
               | Parameters<CronRunExecutionParams["onPromptAdmission"]>[0]
               | undefined;
@@ -535,6 +539,7 @@ async function runCronIsolatedAgentTurnInTrace(
               if (finalized.status === "error") {
                 outcome = "error";
                 outcomeError = finalized.error;
+                finalized.hadPotentialSideEffects = hadPotentialSideEffects();
                 const runError = execution.runResult.meta?.error;
                 finalized.errorClassification = resolveCronAgentErrorClassification(
                   terminalOutcome,
@@ -631,6 +636,7 @@ async function runCronIsolatedAgentTurnInTrace(
                         ? { kind: "aborted" }
                         : resolveCronAgentErrorClassification(terminalOutcome, errorReason),
                 executionStarted,
+                hadPotentialSideEffects: hadPotentialSideEffects(),
                 usage,
                 ...(admissionDisposition ? { admissionDisposition } : {}),
                 provider: prepared.context.liveSelection.provider,
