@@ -1442,16 +1442,21 @@ export function runQaSuite(runParams?: QaSuiteRunParams): Promise<QaSuiteRuntime
   return runQaSuiteInternal(runParams);
 }
 
-export function runQaSuiteFromLocalCli(
+export async function runQaSuiteFromLocalCli(
   runParams: QaSuiteRunParams,
   explicitlyRequestedScenarioIds: readonly string[],
 ): Promise<QaSuiteRuntimeResult> {
-  const googleUltraStateDir =
-    selectsGoogleUltraLiveQa(runParams.providerMode, explicitlyRequestedScenarioIds) &&
-    runParams.primaryModel === QA_GOOGLE_ULTRA_LIVE_MODEL
-      ? process.env[QA_GOOGLE_ULTRA_STATE_DIR]
-      : undefined;
-  return runQaSuiteInternal(runParams, googleUltraStateDir);
+  const requestsUltra = selectsGoogleUltraLiveQa(
+    runParams.providerMode,
+    explicitlyRequestedScenarioIds,
+  );
+  if (requestsUltra && runParams.primaryModel !== QA_GOOGLE_ULTRA_LIVE_MODEL) {
+    throw new Error(`Google AI Ultra live QA requires --model ${QA_GOOGLE_ULTRA_LIVE_MODEL}.`);
+  }
+  return await runQaSuiteInternal(
+    runParams,
+    requestsUltra ? process.env[QA_GOOGLE_ULTRA_STATE_DIR] : undefined,
+  );
 }
 
 async function runQaSuiteInternal(

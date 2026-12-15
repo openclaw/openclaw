@@ -79,6 +79,7 @@ export async function runGoogleUltraOAuthProbe(workspaceDir: string): Promise<nu
           refreshed.credential?.type !== "oauth" ||
           saved?.type !== "oauth" ||
           saved.access !== refreshed.credential.access ||
+          saved.refresh !== refreshed.credential.refresh ||
           saved.dpop?.jwk.d !== original.dpop?.jwk.d ||
           !isUltraOAuth(saved) ||
           Object.keys(current.profiles).length !== 1

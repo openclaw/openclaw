@@ -8,15 +8,23 @@ const deps = vi.hoisted(() => ({
   prepare: vi.fn(),
   own: vi.fn(),
 }));
-vi.mock("../../src/agents/auth-profiles.js", () => ({
+vi.mock("../../src/agents/auth-profiles.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../src/agents/auth-profiles.js")>()),
   loadAuthProfileStoreWithoutExternalProfilesAsync: deps.readStore,
   resolveApiKeyForProfile: deps.refresh,
 }));
-vi.mock("../../src/agents/auth-profiles/usage.js", () => ({
+vi.mock("../../src/agents/auth-profiles/usage.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../src/agents/auth-profiles/usage.js")>()),
   prepareAuthProfileModelProbe: deps.prepare,
 }));
-vi.mock("../../src/agents/isolated-completion.js", () => ({ runIsolatedCompletion: deps.turn }));
-vi.mock("../../src/cli/local-state-owner.js", () => ({ runWithLocalStateOwner: deps.own }));
+vi.mock("../../src/agents/isolated-completion.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../src/agents/isolated-completion.js")>()),
+  runIsolatedCompletion: deps.turn,
+}));
+vi.mock("../../src/cli/local-state-owner.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../src/cli/local-state-owner.js")>()),
+  runWithLocalStateOwner: deps.own,
+}));
 
 const profile = {
   type: "oauth",
@@ -26,8 +34,8 @@ const profile = {
   access: "mock-old",
   dpop: { jwk: { d: "mock-bound-key" } },
 };
-const refreshed = { ...profile, access: "mock-new" };
-const store = (credential = profile) => ({ profiles: { selected: credential } });
+const refreshed = { ...profile, access: "mock-new", refresh: "mock-rotated-refresh" };
+const store = (credential: unknown = profile) => ({ profiles: { selected: credential } });
 
 beforeEach(() => {
   vi.resetAllMocks();
@@ -103,6 +111,15 @@ describe("QA live Ultra OAuth subprocess proof", () => {
 
   it("rejects a refresh result that is not present in the persisted profile", async () => {
     deps.readStore.mockReset().mockResolvedValue(store());
+    await expect(runGoogleUltraOAuthProbe("/fixture/scratch")).resolves.toBe(21);
+    expect(deps.turn).not.toHaveBeenCalled();
+  });
+
+  it("does not start a turn when the rotated refresh token was not persisted", async () => {
+    deps.readStore
+      .mockReset()
+      .mockResolvedValueOnce(store())
+      .mockResolvedValueOnce(store({ ...refreshed, refresh: profile.refresh }));
     await expect(runGoogleUltraOAuthProbe("/fixture/scratch")).resolves.toBe(21);
     expect(deps.turn).not.toHaveBeenCalled();
   });

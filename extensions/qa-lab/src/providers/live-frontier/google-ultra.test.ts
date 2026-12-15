@@ -9,9 +9,18 @@ import {
 import { proveGoogleUltraOAuthTurn } from "./google-ultra.js";
 
 const { run, tmp } = vi.hoisted(() => ({ run: vi.fn(), tmp: vi.fn() }));
-vi.mock("openclaw/plugin-sdk/process-runtime", () => ({ runUtf8CommandWithTimeout: run }));
-vi.mock("openclaw/plugin-sdk/temp-path", () => ({ resolvePreferredOpenClawTmpDir: tmp }));
-vi.mock("../../node-exec.js", () => ({ resolveQaNodeExecPath: async () => "/usr/bin/node" }));
+vi.mock("openclaw/plugin-sdk/process-runtime", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("openclaw/plugin-sdk/process-runtime")>()),
+  runUtf8CommandWithTimeout: run,
+}));
+vi.mock("openclaw/plugin-sdk/temp-path", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("openclaw/plugin-sdk/temp-path")>()),
+  resolvePreferredOpenClawTmpDir: tmp,
+}));
+vi.mock("../../node-exec.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../node-exec.js")>()),
+  resolveQaNodeExecPath: async () => "/usr/bin/node",
+}));
 const roots: string[] = [];
 afterEach(async () => {
   vi.unstubAllEnvs();
@@ -23,9 +32,9 @@ afterEach(async () => {
 async function setup() {
   const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "qa-ultra-test-")));
   roots.push(root);
-  const [state, outputDir, tempRoot] = ["state", "evidence", "tmp"].map((name) =>
-    path.join(root, name),
-  );
+  const state = path.join(root, "state");
+  const outputDir = path.join(root, "evidence");
+  const tempRoot = path.join(root, "tmp");
   await Promise.all(
     [state, outputDir, tempRoot].map((folder) => fs.mkdir(folder, { mode: 0o700 })),
   );

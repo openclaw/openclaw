@@ -529,6 +529,11 @@ it("forwards the selected Ultra state only after explicit local CLI admission", 
   };
   await expect(runQaSuite(params)).rejects.toThrow("explicit local QA CLI");
   await expect(runQaSuiteFromLocalCli(params, [])).rejects.toThrow("explicit local QA CLI");
+  await expect(
+    runQaSuiteFromLocalCli({ ...params, primaryModel: "google/other" }, [
+      QA_GOOGLE_ULTRA_SCENARIO_ID,
+    ]),
+  ).rejects.toThrow("--model google/gemini-3.5-flash-lite");
   vi.stubEnv(QA_GOOGLE_ULTRA_STATE_DIR, undefined);
   await expect(runQaSuiteFromLocalCli(params, [QA_GOOGLE_ULTRA_SCENARIO_ID])).rejects.toThrow(
     "explicit local QA CLI",

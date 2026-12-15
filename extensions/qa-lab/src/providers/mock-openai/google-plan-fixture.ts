@@ -1,5 +1,9 @@
 import { createHash, generateKeyPairSync, randomUUID, sign } from "node:crypto";
 import * as crabline from "@openclaw/crabline";
+import {
+  fetchWithSsrFGuard,
+  ssrfPolicyFromHttpBaseUrlAllowedOrigin,
+} from "openclaw/plugin-sdk/ssrf-runtime";
 import { z } from "zod";
 import { GOOGLE_PLAN_QA_CLIENT, GOOGLE_PLAN_TOKEN_URL } from "./google-plan-wire.mjs";
 
@@ -59,15 +63,21 @@ export async function seedGooglePlanGrant({
     scope: PLAN_SCOPE,
     state,
   }).toString();
-  const authorized = await fetch(authorize, {
-    redirect: "manual",
-    signal: AbortSignal.timeout(5000),
+  const policy = ssrfPolicyFromHttpBaseUrlAllowedOrigin(baseUrl);
+  const authorized = await fetchWithSsrFGuard({
+    url: authorize.href,
+    init: { mode: "same-origin" },
+    policy,
+    maxRedirects: 1,
+    timeoutMs: 5000,
+    capture: false,
   });
-  const location = authorized.headers.get("location");
-  if (authorized.status !== 302 || !location) {
-    throw new Error("Crabline did not issue an OAuth code");
+  const callback = new URL(authorized.finalUrl);
+  try {
+    await authorized.response.body?.cancel();
+  } finally {
+    await authorized.release();
   }
-  const callback = new URL(location);
   const code = callback.searchParams.get("code");
   if (
     callback.origin + callback.pathname !== redirectUri ||
@@ -91,25 +101,37 @@ export async function seedGooglePlanGrant({
     sign("sha256", Buffer.from(jwt), { key: privateKey, dsaEncoding: "ieee-p1363" }).toString(
       "base64url",
     );
-  const token = await fetch(tokenUrl, {
-    method: "POST",
-    headers: { dpop },
-    redirect: "error",
-    signal: AbortSignal.timeout(5000),
-    body: new URLSearchParams({
-      grant_type: "authorization_code",
-      code,
-      code_verifier: verifier,
-      redirect_uri: redirectUri,
-      client_id: GOOGLE_PLAN_QA_CLIENT,
-    }),
+  const token = await fetchWithSsrFGuard({
+    url: tokenUrl,
+    policy,
+    maxRedirects: 0,
+    timeoutMs: 5000,
+    capture: false,
+    init: {
+      method: "POST",
+      headers: { dpop },
+      body: new URLSearchParams({
+        grant_type: "authorization_code",
+        code,
+        code_verifier: verifier,
+        redirect_uri: redirectUri,
+        client_id: GOOGLE_PLAN_QA_CLIENT,
+      }),
+    },
   });
-  if (!token.ok) {
-    throw new Error("Crabline did not issue the synthetic OAuth profile");
-  }
-  const grant = z
-    .object({ refresh_token: z.string().regex(/^mock-refresh-[A-Za-z0-9_-]+$/u) })
-    .safeParse(await token.json());
+  const grant = await (async () => {
+    try {
+      if (!token.response.ok) {
+        await token.response.body?.cancel();
+        throw new Error("Crabline did not issue the synthetic OAuth profile");
+      }
+      return z
+        .object({ refresh_token: z.string().regex(/^mock-refresh-[A-Za-z0-9_-]+$/u) })
+        .safeParse(await token.response.json());
+    } finally {
+      await token.release();
+    }
+  })();
   if (!grant.success) {
     throw new Error("Crabline grant did not match the synthetic credential contract");
   }
