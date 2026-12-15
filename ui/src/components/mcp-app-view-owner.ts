@@ -459,7 +459,7 @@ export function createMcpAppView(
         ),
         addCleanup,
         () => void setup(currentBinding()),
-        () => {
+        (message) => {
           if (activeResources !== createdResources || createdResources.disposed) {
             return;
           }
@@ -467,7 +467,7 @@ export function createMcpAppView(
             if (disposed || activeResources) {
               return;
             }
-            errorState = new Error(translate("mcpApp.errors.sandboxNavigated"));
+            errorState = new Error(message);
             updateReservedHeight();
             publishState();
           });

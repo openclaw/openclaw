@@ -152,11 +152,12 @@ suite.define(() => {
           .evaluate((frame) =>
             (frame as HTMLIFrameElement).contentWindow?.postMessage({ probe: "flood" }, "*"),
           );
-        await expect
-          .poll(messages)
-          .toContainEqual(
-            expect.objectContaining({ method: "ui/notifications/sandbox-inner-navigated" }),
-          );
+        await expect.poll(messages).toContainEqual(
+          expect.objectContaining({
+            method: "ui/notifications/sandbox-inner-navigated",
+            params: { reason: "overload" },
+          }),
+        );
       },
     );
   });
@@ -176,7 +177,7 @@ suite.define(() => {
         await page.route("**/mcp-app-sandbox*", async (route) => {
           const response = await route.fetch();
           const original = await response.text();
-          expect(original).toContain("const revokeBridge = () => {");
+          expect(original).toContain('const revokeBridge = (reason = "navigation") => {');
           expect(original).toContain("const id = ++challengeId;");
           expect(original).toContain(
             `innerPort?.postMessage({type:"openclaw:relay-delivery",data:event.data,origin:location.origin});`,
@@ -184,7 +185,10 @@ suite.define(() => {
           await route.fulfill({
             response,
             body: original
-              .replace("const revokeBridge = () => {", "const revokeBridge = () => { return;")
+              .replace(
+                'const revokeBridge = (reason = "navigation") => {',
+                'const revokeBridge = (reason = "navigation") => { return;',
+              )
               .replace(
                 "const id = ++challengeId;",
                 `if(data?.id==="replacement-request")window.parent.postMessage({probe:"replacement-admission-attempt"},"*"); const id = ++challengeId;`,
@@ -402,11 +406,12 @@ suite.define(() => {
           proxy?.postMessage({ probe: "navigate" }, "*");
           proxy?.postMessage({ probe: "queued-reply" }, "*");
         });
-        await expect
-          .poll(messages)
-          .toContainEqual(
-            expect.objectContaining({ method: "ui/notifications/sandbox-inner-navigated" }),
-          );
+        await expect.poll(messages).toContainEqual(
+          expect.objectContaining({
+            method: "ui/notifications/sandbox-inner-navigated",
+            params: { reason: "navigation" },
+          }),
+        );
         const observed = await messages();
         expect(observed).not.toContainEqual(
           expect.objectContaining({ probe: "replacement-received" }),

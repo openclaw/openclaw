@@ -79,18 +79,21 @@ it.each(["user", "generation", "access", "binding"] as const)(
   },
 );
 
-it("retires an embedded App when its document relay is revoked", async () => {
+it.each([
+  ["navigation", "navigated away"],
+  ["overload", "overloaded"],
+])("retires an embedded App on relay %s", async (reason, expected) => {
   const { view, frame, request } = await mountBridge("view-inner-navigation");
   window.dispatchEvent(
     new MessageEvent("message", {
       source: frame.contentWindow,
       origin: new URL(frame.src).origin,
-      data: { method: "ui/notifications/sandbox-inner-navigated" },
+      data: { method: "ui/notifications/sandbox-inner-navigated", params: { reason } },
     }),
   );
   await waitForSolid(() => {
     expect(frame.isConnected).toBe(false);
-    expect(view.querySelector(".error")?.textContent).toContain("navigated away");
+    expect(view.querySelector(".error")?.textContent).toContain(expected);
   });
   expect(viewCalls(request)).toHaveLength(1);
   const retry = view.querySelector<HTMLButtonElement>(".error button");

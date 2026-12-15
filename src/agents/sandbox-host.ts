@@ -59,11 +59,12 @@ function buildSandboxInnerPortBridgeHtml(): string {
   ${scrollBridge}
   try{
     const channel=new MessageChannel();
-    channel.port1.onmessage=(event)=>{
+    const endpoint=channel.port1;
+    endpoint.onmessage=(event)=>{
       try{
         const packet=apply(portDataGetter,event,[]);
         if(packet?.type==="openclaw:relay-challenge"){
-          apply(portPost,channel.port1,[{type:"openclaw:relay-response",id:packet.id}]);
+          apply(portPost,endpoint,[{type:"openclaw:relay-response",id:packet.id}]);
           return;
         }
         if(packet?.type!=="openclaw:relay-delivery")return;
@@ -398,14 +399,14 @@ export function buildSandboxHostProxyHtml(csp?: SandboxHostCsp): string {
   // same WindowProxy, so the bridge is revoked as soon as the frame loads a
   // document the proxy did not author.
   let bridgeRevoked = false;
-  const revokeBridge = () => {
+  const revokeBridge = (reason = "navigation") => {
     if (bridgeRevoked) return;
     bridgeRevoked = true;
     try {
       window.parent.postMessage({
         jsonrpc: "2.0",
         method: "ui/notifications/sandbox-inner-navigated",
-        params: {},
+        params: { reason },
       }, hostOrigin);
     } catch {}
     // Destroy the navigated browsing context so the replacement document can
@@ -578,7 +579,7 @@ export function buildSandboxHostProxyHtml(csp?: SandboxHostCsp): string {
             // No unforwarded request can make room for this completion.
             // Retire visibly so hosts abort pending work instead of hanging.
             event.ports[0]?.close();
-            revokeBridge();
+            revokeBridge("overload");
             return;
           }
         } else {
