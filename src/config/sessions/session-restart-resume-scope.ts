@@ -16,6 +16,20 @@ export function hasAdmittedRestartSource(
   return Boolean(runId && marker?.admittedSource && marker.sourceRunId === runId);
 }
 
+export function isCompletedRequesterSettleTurn(
+  entry: Pick<
+    InternalSessionEntry,
+    "status" | "lifecycleRunId" | "lastRunId" | "activeWriterRunId"
+  >,
+): boolean {
+  return (
+    entry.status === "done" &&
+    !entry.lifecycleRunId &&
+    entry.lastRunId?.startsWith("announce:requester-settle:") === true &&
+    (!entry.activeWriterRunId || entry.activeWriterRunId === entry.lastRunId)
+  );
+}
+
 export function restartResumeSelectionOwnsRetainedRun(
   selection: { liveChild?: boolean; sourceRunId?: string },
   retainedRequesterRunId: string | undefined,

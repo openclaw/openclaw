@@ -662,7 +662,7 @@ describe("chat transcript rendering", () => {
         );
       }
       expect(mixedAnnouncement).toBe(
-        "settings.toml: Not sent. This file type cannot be attached here. If it is saved in this session, download it from Files, or ask for a ZIP containing the original file. Partial result",
+        "settings.toml: Not sent. OpenClaw can’t attach this file type. If the file is saved in this session, download it from Files, or ask the agent for a ZIP containing the original file. Partial result",
       );
     },
   );
@@ -1342,9 +1342,9 @@ describe("chat slash menu accessibility", () => {
     const modifierEnter = keydownComposer(container, "Enter", { ctrlKey: true });
 
     expect(modifierEnter.defaultPrevented).toBe(true);
-    expect(onSlashCommand).toHaveBeenCalledExactlyOnceWith("/think high");
-    expect(onSend).not.toHaveBeenCalled();
-    expect(readDraft()).toBe("hello ");
+    expect(onSlashCommand).not.toHaveBeenCalled();
+    expect(onSend).toHaveBeenCalledOnce();
+    expect(readDraft()).toBe("hello /think high");
   });
 
   it("preserves typed inline argument mode across command hydration", async () => {

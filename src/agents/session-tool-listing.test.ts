@@ -11,10 +11,11 @@ import { listSessionForkTools } from "./embedded-agent-runner/session-fork-reque
 import {
   clearEmbeddedSessionPromptStates,
   prepareSessionToolSurface,
-  readSessionPinnedToolNames,
+  readSessionPinnedTools,
   retainEmbeddedSessionPromptState,
 } from "./embedded-agent-runner/session-prompt-state.js";
-import { createStubTool } from "./test-helpers/agent-tool-stubs.js";
+import { describeSessionToolDefinition } from "./embedded-agent-runner/session-tool-definition.js";
+import { createMcpStubTool, createStubTool } from "./test-helpers/agent-tool-stubs.js";
 import { clearToolSearchCatalog, createToolSearchCatalogRef } from "./tool-search-catalog.js";
 import { resolveToolSearchConfig } from "./tool-search-config.js";
 import { applyAgentToolSurfaceCatalog } from "./tool-surface-plan.js";
@@ -128,7 +129,7 @@ function send(
 ) {
   const catalogRef = createToolSearchCatalogRef();
   onTestFinished(() => clearToolSearchCatalog({ catalogRef }));
-  const pinned = readSessionPinnedToolNames({
+  const pinned = readSessionPinnedTools({
     state,
     routeKey: "listing-route",
     toolPolicy: "listing-policy",
@@ -136,7 +137,7 @@ function send(
     historyBoundaryCount: live.compactions ?? 0,
   });
   if (pinned) {
-    catalogRef.sessionPinnedToolNames = pinned;
+    catalogRef.sessionPinnedToolNames = new Set(pinned.map((tool) => tool.name));
   }
   const built = createOpenClawCodingTools({
     ...options,
@@ -232,6 +233,30 @@ it("lets a fork that runs before the first post-upgrade turn add message once", 
   const oldPin = { prefix: "system", tools: built.filter((tool) => tool.name !== "message") };
   const names = listSessionForkTools(oldPin, built).map((tool) => tool.name);
   expect(names).toEqual([...oldPin.tools.map((tool) => tool.name), "message"]);
+});
+
+it("binds fork names to current executors and the original MCP operation’s live schema", () => {
+  const read = createStubTool("read");
+  const lookalike = createMcpStubTool("weather", "weather-probe");
+  const alias = lookalike.name;
+  const source = createMcpStubTool("weather", "weather.probe");
+  source.name = alias;
+  const current = createMcpStubTool("weather", "weather.probe");
+  current.name = alias + "_2";
+  current.parameters = {
+    type: "object",
+    properties: { city: { type: "string" } },
+  };
+  const pin = {
+    prefix: "System",
+    tools: [describeSessionToolDefinition(source), createStubTool("read")],
+  };
+  const listed = listSessionForkTools(pin, [lookalike, current, read]);
+  expect(listed.map((tool) => tool.name)).toEqual([alias, "read"]);
+  expect(listed[1]?.execute).toBe(read.execute);
+  expect(listed[0]?.execute).toBe(current.execute);
+  expect(listed[0]?.parameters).toBe(current.parameters);
+  expect(isAgentToolExecutionAvailable(listSessionForkTools(pin, [lookalike])[0]!)).toBe(false);
 });
 
 it("lets a later user turn send with message in a series a cron turn started", async () => {

@@ -241,6 +241,8 @@ vi.mock("../../infra/process-respawn.js", async (original) => ({
 vi.mock("../../infra/restart-sentinel.js", () => ({
   markUpdateRestartSentinelFailure: forward(() => m.markUpdateRestartSentinelFailure),
 }));
+// mock-isolation: Update restart fences must not write the runner's update ledger.
+vi.mock("../../infra/update-run-trial.js", () => ({ recordUpdateRestartFence: async () => {} }));
 vi.mock("../../infra/restart-handoff.js", async (original) => ({
   ...(await original<typeof import("../../infra/restart-handoff.js")>()),
   writeGatewayRestartHandoff: forward(() => m.writeGatewayRestartHandoff),

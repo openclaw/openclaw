@@ -53,6 +53,7 @@ import {
   settleRequesterTurnAfterSessionSpawns,
   type RequesterInitialTransfer,
 } from "./subagent-registry-requester-yield.js";
+import { startRequesterWaitTypingSafely } from "./subagent-registry-typing.js";
 import type {
   SubagentCompletionRequest,
   SubagentRunRecord,
@@ -481,7 +482,7 @@ export class SubagentLifecycleController {
   retireSubagentObligations = (
     entry: SubagentRunRecord,
     assertCurrent: () => void,
-    options?: { requesterNotified?: boolean },
+    options?: Parameters<typeof retireSubagentObligationsInContext>[3],
   ) => retireSubagentObligationsInContext(this, entry, assertCurrent, options);
 
   adoptSubagentRunForRequesterTurn = (
@@ -500,6 +501,14 @@ export class SubagentLifecycleController {
             throw new Error("Steered completion no longer owns its execution");
           }
         }),
+    }).then((accepted) => {
+      if (accepted) {
+        startRequesterWaitTypingSafely({
+          requesterSessionKey: params.requesterSessionKey,
+          requesterAgentId: params.requesterAgentId,
+        });
+      }
+      return accepted;
     });
   };
 

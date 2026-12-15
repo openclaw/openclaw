@@ -16,12 +16,17 @@ import {
 } from "../../gateway/server-methods/sessions-read-cache.test-support.js";
 import type { GatewayClient } from "../../gateway/server-methods/types.js";
 import { withOperatorToolGatewayAuthority } from "../../gateway/server-plugin-in-process-dispatch.js";
+import {
+  createSessionHistoryVisibilityGuard,
+  createSessionVisibilityChecker,
+} from "../../plugin-sdk/session-visibility.js";
 import { withPluginRuntimeGatewayRequestScope } from "../../plugins/runtime/gateway-request-scope.js";
 import { ensureProfileForEmail } from "../../state/user-profiles.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { createTestOperatorAuthority } from "../admitted-run-context.test-support.js";
 import { createOpenClawToolsAsync } from "../openclaw-tools.js";
 import { withGatewayToolCallerIdentity } from "./gateway-caller-context.js";
+import { callAgentToolGatewayRequest } from "./in-process-gateway.js";
 
 beforeAll(async () => {
   for (const method of [
@@ -59,6 +64,7 @@ test("registered sandbox read tools recall the requesting human's independent se
     const own = "agent:main:dashboard:independent";
     const other = "agent:main:dashboard:assigned";
     const crossAgent = "agent:work:dashboard:remote";
+    const oldChild = "agent:main:old-child:lineage";
     for (const [key, creator, owner] of [
       [requester, human.id, human.id],
       [sharedRequester, human.id, human.id],
@@ -95,6 +101,31 @@ test("registered sandbox read tools recall the requesting human's independent se
         );
       }
     }
+    replaceSessionEntrySync(
+      { agentId: "main", sessionKey: oldChild },
+      {
+        sessionId: "lineage",
+        updatedAt: 1,
+        endedAt: 1,
+        visibility: "shared",
+        parentSessionKey: requester,
+        createdActor: { type: "human", source: "profile", id: foreign.id },
+      },
+    );
+    await persistSessionTranscriptTurn(
+      { agentId: "main", sessionKey: oldChild, sessionId: "lineage" },
+      {
+        cwd: "/fixture",
+        updateMode: "none",
+        messages: [
+          {
+            eventId: "lineage-message",
+            message: { role: "user", content: "retained child transcript" },
+            now: 1,
+          },
+        ],
+      },
+    );
     const ownShared = "agent:main:dashboard:own-shared";
     const otherShared = "agent:main:dashboard:other-shared";
     const hubs = [
@@ -159,7 +190,7 @@ test("registered sandbox read tools recall the requesting human's independent se
         pluginExecutionAuthority: authority,
       });
     let tools = await createTools();
-    const invoke = (name: string, args: Record<string, unknown>, anonymous = false) =>
+    const withIdentity = <T>(run: () => Promise<T>, anonymous = false) =>
       withPluginRuntimeGatewayRequestScope({ context, isWebchatConnect: () => false }, () =>
         withOperatorToolGatewayAuthority(
           {
@@ -174,15 +205,85 @@ test("registered sandbox read tools recall the requesting human's independent se
                 operatorAuthority: anonymous ? undefined : authority,
                 gatewayContextResolver: () => context,
               },
-              () =>
-                expectDefined(
-                  tools.find((tool) => tool.name === name),
-                  name,
-                ).execute(name, args),
+              run,
             ),
         ),
       );
+    const invoke = (name: string, args: Record<string, unknown>, anonymous = false) =>
+      withIdentity(
+        () =>
+          expectDefined(
+            tools.find((tool) => tool.name === name),
+            name,
+          ).execute(name, args),
+        anonymous,
+      );
+    const boardAccess = (
+      key: string,
+      options?: { anonymous?: boolean; sessionId?: string; archived?: boolean },
+    ) =>
+      withIdentity(async () => {
+        const guard = await createSessionHistoryVisibilityGuard({
+          config,
+          requesterAgentId: "main",
+          requesterSessionKey: currentKey,
+          sandboxed: true,
+        });
+        return guard.checkRow({
+          key,
+          agentId: key === crossAgent ? "work" : "main",
+          sessionId: options?.sessionId ?? expectDefined(key.split(":").at(-1), "session id"),
+          archived: options?.archived ?? false,
+        });
+      }, options?.anonymous);
     try {
+      await expect(
+        withIdentity(
+          () =>
+            callAgentToolGatewayRequest({
+              method: "sessions.describe",
+              params: { key: oldChild, agentId: "main" },
+            }),
+          true,
+        ),
+      ).resolves.toMatchObject({
+        session: { parentSessionKey: requester, childOwnerSessionKeys: [] },
+      });
+      expect(
+        (await invoke("sessions_history", { sessionKey: oldChild }, true)).details,
+      ).toMatchObject({
+        messages: expect.arrayContaining([expect.objectContaining({ role: "user" })]),
+      });
+      await expect(boardAccess(oldChild, { anonymous: true })).resolves.toEqual({ allowed: true });
+      await expect(boardAccess(ownShared)).resolves.toEqual({ allowed: true });
+      await expect(boardAccess(crossAgent)).resolves.toEqual({ allowed: true });
+      const unregisterStaleShare = createSessionVisibilityChecker.registerScopedAccessProvider(
+        ({ action, requesterSessionKey, targetSessionKey }) =>
+          action === "history" &&
+          requesterSessionKey === requester &&
+          targetSessionKey === ownShared
+            ? { expectedSessionId: "retired-transcript" }
+            : undefined,
+      );
+      try {
+        await expect(boardAccess(ownShared)).resolves.toMatchObject({ allowed: false });
+        await expect(invoke("sessions_history", { sessionKey: ownShared })).rejects.toThrow(
+          "changed after access was granted",
+        );
+      } finally {
+        unregisterStaleShare();
+      }
+      await expect(boardAccess(ownShared)).resolves.toEqual({ allowed: true });
+      for (const key of [otherShared, ...hubs, "current"]) {
+        await expect.soft(boardAccess(key), key).resolves.toMatchObject({ allowed: false });
+      }
+      for (const options of [
+        { anonymous: true },
+        { sessionId: "replacement" },
+        { archived: true },
+      ]) {
+        await expect(boardAccess(ownShared, options)).resolves.toMatchObject({ allowed: false });
+      }
       expect
         .soft((await invoke("sessions_list", { relationship: "created" })).details)
         .toMatchObject({
@@ -271,6 +372,7 @@ test("registered sandbox read tools recall the requesting human's independent se
       );
       currentKey = sharedRequester;
       tools = await createTools();
+      await expect(boardAccess(ownShared)).resolves.toMatchObject({ allowed: false });
       const nextStep = /in a Draft session, which only you can read/;
       expect((await invoke("sessions_history", { sessionKey: own })).details).toMatchObject({
         status: "forbidden",
@@ -298,6 +400,7 @@ test("registered sandbox read tools recall the requesting human's independent se
         config = { ...baseConfig, tools: policy };
         setRuntimeConfigSnapshot(config);
         tools = await createTools();
+        await expect(boardAccess(target)).resolves.toMatchObject({ allowed: false });
         expect((await invoke("sessions_list", {})).details).toMatchObject({
           sessions: expect.not.arrayContaining([expect.objectContaining({ key: target })]),
         });

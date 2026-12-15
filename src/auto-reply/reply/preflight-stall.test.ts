@@ -27,8 +27,6 @@ it("aborts a silent flush after the compaction window, measured from its last ou
   const mocks = makeMockWatchdog();
   const { progress, closeParentWait, updateDeadline, beginWait, replyOperation } = mocks;
   const cfg = { agents: { defaults: { compaction: { timeoutSeconds: 5 } } } };
-  expect(startMemoryFlushStallGuard({ cfg }, {}, undefined)).toBeUndefined();
-  expect(beginWait).not.toHaveBeenCalled();
   const createdAt = Date.now();
   const guard = startMemoryFlushStallGuard(
     { cfg, replyOperation },
@@ -59,6 +57,27 @@ it("aborts a silent flush after the compaction window, measured from its last ou
   );
   guard.stop();
   expect(closeParentWait).not.toHaveBeenCalled();
+});
+
+it("bounds a command flush that owns no reply operation", () => {
+  vi.useFakeTimers();
+  const cfg = { agents: { defaults: { compaction: { timeoutSeconds: 5 } } } };
+  const guard = startMemoryFlushStallGuard(
+    { cfg },
+    { provider: "deepseek", model: "deepseek-chat" },
+    undefined,
+  )!;
+  const observers = guard.runObservers(new AbortController().signal);
+  vi.advanceTimersByTime(4_000);
+  observers.onMemoryFlushModelProgress();
+  vi.advanceTimersByTime(4_999);
+  expect(guard.signal.aborted).toBe(false);
+  vi.advanceTimersByTime(1);
+  expect(guard.signal.aborted).toBe(true);
+  expect(guard.stall?.message).toBe(
+    "memory flush timed out on deepseek/deepseek-chat after 5s without output",
+  );
+  guard.stop();
 });
 
 it("hands the reply a fresh horizon when a flush completes without stalling", () => {
