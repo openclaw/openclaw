@@ -235,8 +235,10 @@ it.each([
   "matching",
   "different run",
   "different incarnation",
+  "different writer",
   "successor",
   "explicitly unavailable",
+  "shell source",
 ])("selects the original subagent requester for an incomplete restart marker (%s)", (custody) => {
   const runId = "interrupted-child";
   const sessionId = "child-session";
@@ -265,6 +267,18 @@ it.each([
         updatedAt: 1,
         status: "killed",
         lastRunId: runId,
+        ...(custody === "different writer" && { activeWriterRunId: "later-writer" }),
+        ...(custody === "shell source" && {
+          pendingShellCalls: {
+            runId,
+            calls: [{ key: "shell-call", callId: "shell-call" }],
+            notice: {
+              channel: "test",
+              to: "test-destination",
+              operatorSource: { kind: "unavailable", reason: "no-source" },
+            },
+          },
+        }),
         resumeAfterRestart: marker,
       },
       true,

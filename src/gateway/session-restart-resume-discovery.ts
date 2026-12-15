@@ -6,11 +6,11 @@ import { readSessionEntrySummariesInWorker } from "../config/sessions/session-en
 import { listOrphanedSessionPendingInputTargets } from "../config/sessions/session-pending-input-withdrawal.js";
 import { isRestartRecoveryPending } from "../config/sessions/session-restart-recovery.js";
 import {
+  completeRestartResumeMarkerFromOriginalRun,
   createRestartResumeMarker,
   hasAdmittedRestartSource,
   isRestartResumeEntryOutOfScope,
   restartResumeMarkerMatchesRun,
-  selectPendingRestartShellCalls,
 } from "../config/sessions/session-restart-resume-scope.js";
 import type { restartResumeSkipReason } from "../config/sessions/session-run-lifecycle-projection.js";
 import { prepareSessionStoreTargetInventory } from "../config/sessions/session-store-target-inventory.js";
@@ -250,22 +250,15 @@ export function resolveStartupRestartMarker(
     inCrashWindow || parked
       ? (retained?.requesterOperatorSource ?? crashed?.admittedSource)
       : ({ kind: "unavailable", reason: "no-source" } as const);
-  const retainedSource = retained?.requesterOperatorSource;
-  const recoverSavedChildSource =
+  const resumedMarker =
     savedMarker &&
-    !savedMarker.operatorSource &&
-    !selectPendingRestartShellCalls(selected, savedMarker)?.notice?.operatorSource &&
     sameRunAsSnapshot &&
     retained &&
-    retainedSource &&
-    retainedSource.kind !== "unavailable" &&
-    (!retained.taskRunId || retained.taskRunId === retained.runId) &&
-    savedMarker.sourceRunId === retained.runId &&
-    (selected.lifecycleRunId ?? selected.lastRunId) === retained.runId &&
-    (!selected.activeWriterRunId || selected.activeWriterRunId === retained.runId) &&
-    resolveSubagentChildAuthority(retained, selected).status === "verified";
+    resolveSubagentChildAuthority(retained, selected).status === "verified"
+      ? completeRestartResumeMarkerFromOriginalRun(selected, savedMarker, retained)
+      : savedMarker;
   const marker =
-    (recoverSavedChildSource ? { ...savedMarker, operatorSource: retainedSource } : savedMarker) ??
+    resumedMarker ??
     (parked ||
     (orphanedRun && (inCrashWindow || !skip)) ||
     (selected.mainRestartRecovery &&
