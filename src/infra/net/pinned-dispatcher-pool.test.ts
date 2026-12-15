@@ -40,10 +40,11 @@ it("sends real requests through the reused DNS pin with per-request correlation"
             runId: "run",
             sessionKey: "session",
           };
-          const result = await withModelTransportContext({ ...identity, timeoutMs: 5_000 }, () =>
+          const result = await withModelTransportContext({ ...identity }, () =>
             fetchWithSsrFGuard({
               url: url.href,
               lookupFn,
+              timeoutMs: 5_000,
               policy: { allowPrivateNetwork: true },
               dispatcherPool: pool,
               capture: false,
