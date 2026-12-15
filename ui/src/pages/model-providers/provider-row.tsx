@@ -1,3 +1,4 @@
+import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import type { JSX } from "@solidjs/web";
 import { createMemo, createSignal, For, onSettled, Show } from "solid-js";
 import { splitTrailingAuthProfile } from "../../../../src/agents/model-ref-profile.js";
@@ -9,6 +10,7 @@ import {
   hasProviderUsageDetails,
   ProviderUsagePanel,
 } from "../../components/solid/provider-usage.tsx";
+import { SettingsSelect } from "../../components/solid/settings-select.tsx";
 import { SettingsStatus } from "../../components/solid/settings-ui.tsx";
 import { formatUiExternalText } from "../../lib/format-error.ts";
 import { canonicalModelAuthProviderId } from "../../lib/model-auth.ts";
@@ -140,8 +142,6 @@ function ProviderCredentials(props: ProviderRowProps) {
         <ProviderProfiles
           {...props}
           canMutate={props.canMutate && !props.configBusy}
-          canSignInAgain={() => props.canConnect(props.card)}
-          onSignInAgain={() => props.onConnect(props.card)}
           keyAction={keySource(props.card) === undefined ? keyAction : undefined}
         />
       </Show>
@@ -183,6 +183,68 @@ function renderProbeResult(result: ModelsProbeResult | undefined) {
       </For>
     </div>
   );
+}
+
+export function createKeyReplacement(props: ModelProvidersViewProps, provider: () => string) {
+  const keys = createMemo(() => {
+    const id = normalizeProviderId(provider());
+    if (!id || !props.canViewProfiles) {
+      return [];
+    }
+    const owner = props.authStatus?.providers.find(
+      (entry) => normalizeProviderId(entry.provider) === id,
+    );
+    const profiles = owner?.profiles.filter((profile) => profile.type === "api_key") ?? [];
+    const saved = profiles.map((profile) => ({
+      value: profile.profileId,
+      label: profileIdentity(profile, profiles),
+      profileId: profile.profileId,
+      named: Boolean(profile.displayName || profile.email || profiles.length > 1),
+    }));
+    return owner?.apiKey?.source === "config"
+      ? [
+          ...saved,
+          {
+            value: "config",
+            label: t("modelProviders.credentials.configKey"),
+            profileId: undefined,
+            named: false,
+          },
+        ]
+      : saved;
+  });
+  const [choice, setChoice] = createSignal<string | undefined>((previous) =>
+    provider() ? (previous ?? (keys().length === 1 ? keys()[0]!.profileId : undefined)) : undefined,
+  );
+  const selected = createMemo(() => keys().find((key) => key.value === choice()));
+  const needsChoice = () => !selected() && (keys().length > 1 || choice() !== undefined);
+  return {
+    profileId: () => selected()?.profileId,
+    needsChoice,
+    label: () => {
+      const key = selected();
+      if (!key) {
+        return undefined;
+      }
+      return key.named
+        ? t("modelProviders.apiKey.replaceFor", { account: key.label })
+        : t("modelProviders.apiKey.replaceNamed");
+    },
+    picker: (disabled: boolean) => (
+      <Show when={keys().length > 1 || needsChoice()}>
+        <SettingsSelect
+          aria-label={t("modelProviders.apiKey.replaceNamed")}
+          disabled={disabled}
+          value={selected()?.value ?? ""}
+          options={[
+            { value: "", label: t("modelProviders.login.chooseAccount"), disabled: true },
+            ...keys(),
+          ]}
+          onChange={(event) => setChoice(event.currentTarget.value)}
+        />
+      </Show>
+    ),
+  };
 }
 
 export function ApiKeyInput(props: {
@@ -260,18 +322,22 @@ function KeyForm(props: ProviderRowProps & { onCancel?: () => void }) {
   const authModeBlocked = () =>
     props.card.apiKeySupported === false ||
     Boolean(props.card.configAuthMode && props.card.configAuthMode !== "api-key");
-  const mutationDisabled = () => configMutationDisabled(props);
+  const disabled = () => busy() || configMutationDisabled(props) || authModeBlocked();
+  const provider = () => props.card.configKey ?? props.card.id;
+  const replacement = createKeyReplacement(props, provider);
   let input: HTMLInputElement | undefined;
   onSettled(() => {
     input?.focus();
   });
   return (
     <div class="model-providers__inline-form">
+      {replacement.picker(disabled())}
+      <Show when={replacement.label()}>{(label) => <strong>{label()}</strong>}</Show>
       <ApiKeyInput
         labelHidden
         inputRef={(element) => (input = element)}
         value={props.keyDraft}
-        disabled={busy() || mutationDisabled() || authModeBlocked()}
+        disabled={disabled()}
         onInput={(value) => props.onKeyDraftChange(value)}
         replace={
           props.card.apiKey?.source === "config" ||
@@ -291,8 +357,8 @@ function KeyForm(props: ProviderRowProps & { onCancel?: () => void }) {
         </button>
         <button
           class="btn primary btn--sm"
-          disabled={busy() || mutationDisabled() || authModeBlocked() || !props.keyDraft.trim()}
-          onClick={() => props.onSaveKey(props.card.id, props.card.configKey ?? props.card.id)}
+          disabled={disabled() || replacement.needsChoice() || !props.keyDraft.trim()}
+          onClick={() => props.onSaveKey(props.card.id, provider(), replacement.profileId())}
         >
           {props.busy[`check:key:${props.card.id}`]
             ? t("modelProviders.apiKey.checking")
