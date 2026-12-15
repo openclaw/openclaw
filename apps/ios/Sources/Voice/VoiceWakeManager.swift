@@ -282,6 +282,7 @@ final class VoiceWakeManager {
         self.recognitionGeneration &+= 1
         self.recentWords = []
         self.sentSegmentCount = 0
+        self.recognitionOmitsTimings = false
     }
 
     private func tearDownRecognitionPipeline() {
@@ -359,6 +360,7 @@ final class VoiceWakeManager {
                 recognitionGeneration: recognitionGeneration)
             return
         }
+        let pauseCheckSentLatestWords = self.sentSegmentCount > 0 && self.sentSegmentCount == self.recentWords.count
         self.recognitionOmitsTimings = false
         self.recentWords = []
         self.sentSegmentCount = 0
@@ -370,6 +372,8 @@ final class VoiceWakeManager {
 
         if self.lastDispatched?.generation == recognitionGeneration,
            self.lastDispatched?.command == cmd { return }
+        self.lastDispatched = (recognitionGeneration, cmd)
+        guard !pauseCheckSentLatestWords else { return }
         self.dispatch(cmd, recognitionGeneration: recognitionGeneration)
     }
 
@@ -424,7 +428,6 @@ final class VoiceWakeManager {
     }
 
     private func dispatch(_ cmd: String, recognitionGeneration: UInt64) {
-        self.lastDispatched = (recognitionGeneration, cmd)
         self.lastTriggeredCommand = cmd
         self.statusText = String(localized: "Triggered")
 

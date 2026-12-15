@@ -232,9 +232,12 @@ private actor VoiceWakeCommandBarrier {
             ["Claude", "turn on", "the", "lights", "Claude", "play", "music", "Claude", "lights", "off"],
             gap: 0.1)
         speech.revise(["Claude"])
-        speech.revise(["Claude", "what", "time", "is", "it"], gap: 0.5)
+        speech.revise(["Claude", "play", "music"], gap: 0.5)
+        speech.revise(["Claude"])
+        speech.say("/ set a timer for ten")
         try await Task.sleep(for: .milliseconds(50))
         for words in [
+            ["Claude", "set", "a", "timer", "for", "two"],
             ["Claude", "turn", "the", "lights", "off"],
             ["Claude,", "turn", "the", "lights", "off."],
             ["Claude", "play"],
@@ -245,7 +248,8 @@ private actor VoiceWakeCommandBarrier {
         }
 
         #expect(deliveries == [
-            "turn on the lights", "play music", "what time is it", "turn the lights off", "play", "play music",
+            "turn on the lights", "play music", "play music", "set a timer for ten", "turn the lights off", "play",
+            "play music",
         ])
     }
 
@@ -256,11 +260,8 @@ private actor VoiceWakeCommandBarrier {
         var deliveries: [String] = []
         manager.configure { deliveries.append($0) }
 
-        let runs: [(Bool, Int, Double?)] = [
-            (true, 50, 0.3), (false, 800, 0.5), (true, 50, 0.3), (false, 50, 0.5), (false, 800, nil), (true, 50, nil),
-        ]
-        for (restart, wait, gap) in runs {
-            if restart { manager.stop() }
+        for (wait, gap) in [(800, nil), (300, 0.3), (300, 0.5)] as [(Int, Double?)] {
+            manager.stop()
             manager.isEnabled = true
             manager.isListening = true
             let speech = SpokenPartials(manager)
@@ -270,7 +271,7 @@ private actor VoiceWakeCommandBarrier {
         }
         try await Task.sleep(for: .milliseconds(50))
 
-        #expect(deliveries == Array(repeating: "what time is it", count: 4))
+        #expect(deliveries == ["what time is it", "what time is it"])
         #expect(manager.statusText == "Listening")
     }
 
