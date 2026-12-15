@@ -25,7 +25,7 @@ Telegram is production-ready for bot DMs and groups via grammY. Long polling is 
 
 - [Telegram setup](/channels/telegram/setup) — install the bot, set the token, approve the first DM, and add the bot to a group.
 - [Telegram access control](/channels/telegram/access-control) — DM policy, group allowlists, mention gating, and per-chat tool policy.
-- [Telegram message behavior](/channels/telegram/messaging) — runtime model, stream previews, native commands, reply tags, and send limits.
+- [Telegram message behavior](/channels/telegram/messaging) — runtime model, stream previews, native commands, reply tags, send limits, and receiving OpenClaw notifications.
 - [Telegram threads and sessions](/channels/telegram/threads-and-sessions) — forum topic session keys, per-topic agents, and ACP bindings.
 - [Telegram rich messages and approvals](/channels/telegram/rich-messages) — Bot API 10.3 rich messages, inline buttons, message actions, and exec approvals.
 - [Telegram media and attachments](/channels/telegram/media) — photo albums, voice and video notes, locations, venues, and stickers.
@@ -113,8 +113,14 @@ Primary reference: [Configuration reference - Telegram](/gateway/config-channels
 
 </Accordion>
 
-`mediaMaxMb` accepts fractional limits. Oversize warnings report the effective
-limit using binary units, so `mediaMaxMb: 0.5` appears as `512KB`.
+`mediaMaxMb` accepts fractional limits. For downloads, OpenClaw checks the account setting, the
+channel setting, then `agents.defaults.mediaMaxMb`, and a change applies to the next download.
+The cloud Bot API downloads up to its [20 MB `getFile` limit](https://core.telegram.org/bots/api#getfile);
+a larger setting does not raise it.
+The [local Bot API server](https://core.telegram.org/bots/api#using-a-local-bot-api-server) has no
+download limit; with a custom `apiRoot`, OpenClaw keeps its 100 MB default. Outbound media
+uses `mediaMaxMb` (default 100). Oversize warnings report the effective limit using binary units,
+so `mediaMaxMb: 0.5` appears as `512KB`.
 
 <Note>
 Multi-account precedence: with two or more account IDs configured, set `channels.telegram.defaultAccount` (or include `channels.telegram.accounts.default`) to make default routing explicit. Otherwise OpenClaw falls back to the first normalized account ID and `openclaw doctor` warns. Omitted account `dmPolicy`, `groupPolicy`, `allowFrom`, and `groupAllowFrom` inherit the channel root, not `accounts.default.*`. Explicit account policies win; if neither scope sets them, DMs use `pairing` and groups use `allowlist`.

@@ -135,7 +135,6 @@ function openRelayWebSocket(
       reject(new Error(formatRelayClose(code, reason)));
     };
     const onAbort = () => {
-      // Keep terminal listeners until ws emits the error from closing a connecting socket.
       closeRelayWebSocket(ws);
       reject(new Error("Slack relay websocket aborted during connect"));
     };
@@ -194,8 +193,6 @@ function runRelayWebSocket(params: {
           const now = Date.now();
           params.setStatus?.({ lastEventAt: now, lastInboundAt: now });
           params.setStatus?.({ relayRoute: event.route });
-          // Durable-before-ack: dispatch runs through the SQLite queue, and
-          // the router redelivers frames whose durable admission failed.
           await params.acceptRelayEvent({ deliveryId: event.deliveryId, message: event.message });
           if (ws.readyState === WebSocket.OPEN) {
             ws.send(JSON.stringify({ type: "ack", delivery_id: event.deliveryId }));
@@ -231,7 +228,6 @@ function runRelayWebSocket(params: {
 }
 
 export function buildRelayWebSocketOptions(authToken: string, url: string): ClientOptions {
-  // ws supplies createConnection, bypassing Node's global proxy agent.
   const agent = url.startsWith("wss:")
     ? createNodeProxyAgent({ mode: "env", targetUrl: url, protocol: "https" })
     : undefined;

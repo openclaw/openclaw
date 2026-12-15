@@ -20,6 +20,11 @@ it("prefers exact identity when models differ only by case", () => {
   expect(findModelCatalogEntry(catalog, { modelId: "READER" })).toBeUndefined();
 });
 
+it("finds nothing for a session without a model instead of loading provider policy", () => {
+  expect(findModelInCatalog([upper], "", "")).toBeUndefined();
+  expect(findModelInCatalog([upper], "custom", " ")).toBeUndefined();
+});
+
 it("prefers a literal catalog row over provider equivalence", () => {
   const rows = [
     { provider: "arcee", id: "arcee-ai/trinity-large-thinking" },
@@ -90,6 +95,58 @@ it.each([
   );
 });
 
+it("prefers the runtime model's refreshed efforts for catalog-derived capabilities", () => {
+  const route = { api: "openai-completions", baseUrl: "https://openrouter.ai/api/v1" } as const;
+  const model = {
+    provider: "openrouter",
+    id: "acme/effort-model",
+    ...route,
+    compat: { supportedReasoningEfforts: ["none", "low", "medium", "high"] },
+  };
+  const result = resolvePreparedModelThinkingCompat({
+    model,
+    agentRuntime: "native-harness",
+    capability: {
+      provider: model.provider,
+      modelId: model.id,
+      agentRuntime: "native-harness",
+      route,
+      catalogReasoningEfforts: true,
+      compat: { supportedReasoningEfforts: ["xhigh", "high", "medium", "low"] },
+    },
+  });
+
+  expect(result).toEqual({
+    supportedReasoningEfforts: ["none", "low", "medium", "high"],
+  });
+});
+
+it("keeps a cold runtime model's frozen efforts for catalog-derived capabilities", () => {
+  const route = { api: "openai-completions", baseUrl: "https://openrouter.ai/api/v1" } as const;
+  const model = {
+    provider: "openrouter",
+    id: "acme/effort-model",
+    ...route,
+    compat: {},
+  };
+  const result = resolvePreparedModelThinkingCompat({
+    model,
+    agentRuntime: "native-harness",
+    capability: {
+      provider: model.provider,
+      modelId: model.id,
+      agentRuntime: "native-harness",
+      route,
+      catalogReasoningEfforts: true,
+      compat: { supportedReasoningEfforts: ["xhigh", "high", "medium", "low"] },
+    },
+  });
+
+  expect(result).toEqual({
+    supportedReasoningEfforts: ["xhigh", "high", "medium", "low"],
+  });
+});
+
 it("resolves a CLI-native alias only through the menu-published row", () => {
   const catalog = [
     { provider: "claude-cli", id: "claude-fable-5-1", params: { nativeModelAliases: ["fable"] } },
@@ -98,7 +155,6 @@ it("resolves a CLI-native alias only through the menu-published row", () => {
   ];
   expect(findModelByNativeAlias(catalog, "claude-cli", "fable")?.id).toBe("claude-fable-5-1");
   expect(findModelByNativeAlias(catalog, "claude-cli", "opus")).toBeUndefined();
-  // Ambiguous menus resolve nothing rather than guessing.
   expect(
     findModelByNativeAlias(
       [...catalog, { provider: "claude-cli", id: "x", params: { nativeModelAliases: ["fable"] } }],

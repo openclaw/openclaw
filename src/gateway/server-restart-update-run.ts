@@ -5,9 +5,9 @@ import {
 } from "../infra/delivery-queue-state-context.js";
 import type { RestartSentinelPayload } from "../infra/restart-sentinel.js";
 import {
-  AUTOMATIC_RECOVERY_CLEANUP_STEP,
   automaticRecoveryCleanupWarning,
   canAutomaticallyCleanUpdateRecovery,
+  hasSettledAutomaticRecoveryCleanup,
 } from "../infra/update-automatic-cleanup-result.js";
 import { isPendingControlPlaneUpdateRestartSentinel } from "../infra/update-control-plane-sentinel.js";
 import { getUpdateRunAsync as getUpdateRun } from "../infra/update-run-reader.js";
@@ -21,7 +21,6 @@ import type { UpdateStepResult } from "../infra/update-step-result.js";
 import { getActivePluginRegistry } from "../plugins/runtime.js";
 import { resolveRuntimeServiceBuildId, resolveRuntimeServiceVersion } from "../version.js";
 
-/** The booting Gateway records only its own observations; the CLI owns pending handoffs. */
 export async function finalizeRestartUpdateRun(
   payload: RestartSentinelPayload,
   pendingExpired = false,
@@ -60,15 +59,6 @@ export async function finalizeRestartUpdateRun(
     }
     const runningVersion = resolveRuntimeServiceVersion();
     const runningBuildId = resolveRuntimeServiceBuildId();
-    // A failed update's restored boot serves the previous version. The restore
-    // owner already verified that identity against the restored disk state and
-    // recorded it; regrading this boot against the update target would
-    // overwrite the verified fact with a version mismatch. An empty
-    // after.version marks that path: target verification never succeeded, so
-    // the recorded versionMatch could only have come from the restore. Reuse
-    // it only for the exact binary the recorder verified — a boot serving the
-    // recorded version under a different (or unverifiable) build is another
-    // binary and must be regraded against the update target.
     const recordedBuildId =
       typeof updateRun.verification.runningBuildId === "string"
         ? updateRun.verification.runningBuildId
@@ -117,8 +107,6 @@ export async function finalizeRestartUpdateRun(
       );
       await notify(updateRun, "verifying");
     }
-    // A managed handoff preserves its original trigger, while an unmanaged RPC
-    // also reaches restarting. Only the recorded owner can finish CLI verification.
     const orchestratorOwnsVerification =
       updateRun.status === "running" &&
       (updateRun.trigger === "cli" || Boolean(payload.stats?.handoffId));
@@ -133,7 +121,6 @@ export async function finalizeRestartUpdateRun(
       ) {
         const { commitRestartPluginCohort } = await import("./server-restart-plugin-cohort.js");
         await commitRestartPluginCohort(updateRun.runId, {
-          // The database projection omits the command's HOME, scratch and config selectors.
           env: resolveDeliveryQueueStateEnv(undefined, context),
           signal: continuation.signal,
           assertCurrent: () => {
@@ -171,9 +158,7 @@ export async function finalizeRestartUpdateRun(
     !pendingExpired &&
     updateRun &&
     canAutomaticallyCleanUpdateRecovery(updateRun) &&
-    !updateRun.steps.some(
-      (step) => step.step === AUTOMATIC_RECOVERY_CLEANUP_STEP && step.status === "completed",
-    )
+    !hasSettledAutomaticRecoveryCleanup(updateRun)
   ) {
     let cleanup: UpdateStepResult | undefined;
     try {
@@ -182,8 +167,6 @@ export async function finalizeRestartUpdateRun(
     } catch (error) {
       cleanup = automaticRecoveryCleanupWarning(error);
     }
-    // Completion must carry the warning even when optional diagnostic writes fail.
-    // Required boot/outcome persistence above remains outside this advisory boundary.
     if (cleanup) {
       updateRun = projectUpdateRunResultSteps(updateRun, [cleanup]);
     }

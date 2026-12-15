@@ -1,20 +1,28 @@
-// Public recovery-use history is committed with admission, never with an unverified mailbox hint.
 import { fingerprint } from "../../../packages/openclaw-id-protocol/src/index.js";
 import type { StoredClaw } from "./claw-store.js";
+import type { PreparedMemberRole } from "./member-profile-role-contract.js";
 import { retainMemberProfiles, type OpenClawIdMemberProfiles } from "./member-profiles.js";
 import type { MemberRecoveryUse } from "./member-recovery-use-contract.js";
 import { describeMemberDevices } from "./membership-views.js";
 
-/** Retains each accepted kit use even after the member, browser, or kit is removed. */
 export async function retainMemberRecoveryUses(
   previous: StoredClaw | undefined,
   candidate: StoredClaw,
   profiles: OpenClawIdMemberProfiles,
-): Promise<StoredClaw> {
-  const next = await retainMemberProfiles(previous, candidate, profiles);
+  memberRolesEnabled: () => boolean,
+  requestedRoles?: ReadonlyMap<string, string>,
+): Promise<{ record: StoredClaw; roles: PreparedMemberRole[]; assertCurrent: () => void }> {
+  const retained = await retainMemberProfiles(
+    previous,
+    candidate,
+    profiles,
+    memberRolesEnabled,
+    requestedRoles,
+  );
+  const next = retained.record;
   const state = next.authority;
   if (!state) {
-    return next;
+    return retained;
   }
   const uses: MemberRecoveryUse[] = [];
   for (const [accountId, member] of Object.entries(state.members)) {
@@ -47,7 +55,10 @@ export async function retainMemberRecoveryUses(
       });
     }
   }
-  return uses.length
-    ? { ...next, member_recovery_uses: [...(next.member_recovery_uses ?? []), ...uses] }
-    : next;
+  return {
+    ...retained,
+    record: uses.length
+      ? { ...next, member_recovery_uses: [...(next.member_recovery_uses ?? []), ...uses] }
+      : next,
+  };
 }

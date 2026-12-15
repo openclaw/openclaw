@@ -102,8 +102,6 @@ function readOfflineBuild(directory: string): OfflineBuild {
 }
 
 function servedSizes(directory: string, file: string, raw: number): Bytes {
-  // Match the bundled Gateway: public assets are identity responses even if a
-  // similarly named sidecar exists; only hashed assets and sw.js use sidecars.
   const eligible = file.startsWith("assets/") || file === "sw.js";
   const size = (suffix: string) => {
     const sidecar = path.join(directory, `${file}${suffix}`);
@@ -115,8 +113,6 @@ function servedSizes(directory: string, file: string, raw: number): Bytes {
 function readBuild(directory: string) {
   const offline = readOfflineBuild(directory);
   const files = filesIn(directory);
-  // Only exact emitted basenames can normalize. Include sourcemap references,
-  // but never count map/sidecar bytes as browser downloads.
   const names = new Map(
     files
       .filter((file) => file.startsWith("assets/") && !/\.(?:gz|br)$/u.test(file))
@@ -397,8 +393,6 @@ function compareControlUiUpdateCache(baseDirectory: string, headDirectory: strin
       head: head.offline.publicAssetVersion,
     },
     referenceGraph: {
-      // Literal filename references include dynamic imports and Vite's preload tables.
-      // Cycles explain why independent payload changes invalidate the same chunk set.
       base: summarizeReferenceGraph(base.referenceGraph),
       head: summarizeReferenceGraph(head.referenceGraph),
       payloadRoots: describePayloadRoots(head.referenceGraph, compared),
@@ -416,8 +410,6 @@ function compareControlUiUpdateCache(baseDirectory: string, headDirectory: strin
     offlineBoot: offlineGroup(head.offline.assets),
     offlineDeferred: offlineGroup(head.offline.deferredAssets),
     fullCache: {
-      // This hypothetical fully populated immutable cache is distinct from a
-      // real visit and excludes licenses and other unversioned public files.
       immutable: transfer(immutable),
       categories: Object.fromEntries(
         [...new Set(immutable.map((asset) => asset.category))]

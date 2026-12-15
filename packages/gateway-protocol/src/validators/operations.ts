@@ -254,6 +254,14 @@ export const validateSystemChangesListParams = createProtocolValidator(
   S.SystemChangesListParamsSchema,
   Checks.isSystemChangesListParams,
 );
+export const validateFirstRunWelcomeStartParams = createProtocolValidator(
+  S.FirstRunWelcomeStartParamsSchema,
+  Checks.isFirstRunWelcomeStartParams,
+);
+export const validateFirstRunWelcomeParams = createProtocolValidator(
+  S.FirstRunWelcomeParamsSchema,
+  Checks.isFirstRunWelcomeParams,
+);
 export const validateSystemAgentSetupAutoParams = createProtocolValidator(
   S.SystemAgentSetupAutoParamsSchema,
   Checks.isSystemAgentSetupAutoParams,
@@ -294,6 +302,10 @@ export const validateMcpAuthLogoutParams = createProtocolValidator(
   S.McpAuthLogoutParamsSchema,
   Checks.isMcpAuthLogoutParams,
 );
+export const validateMcpAuthStatusParams = createProtocolValidator(
+  S.McpAuthStatusParamsSchema,
+  Checks.isMcpAuthStatusParams,
+);
 export const validateWizardNextParams = createProtocolValidator(
   S.WizardNextParamsSchema,
   Checks.isWizardNextParams,
@@ -322,6 +334,11 @@ export const validateCronStatusParams = createProtocolValidator(
   S.CronStatusParamsSchema,
   Checks.isCronStatusParams,
 );
+export const validateCronAcknowledgeFailureParams = createProtocolValidator(
+  S.CronAcknowledgeFailureParamsSchema,
+  Checks.isCronAcknowledgeFailureParams,
+);
+
 export const validateCronGetParams = createProtocolValidator(
   S.CronGetParamsSchema,
   Checks.isCronGetParams,

@@ -1,5 +1,3 @@
-// Regression: on-exit jobs must pass the persisted-shape validator (else they
-// cannot be saved to the cron store or survive a gateway restart).
 import { describe, expect, it } from "vitest";
 import { getInvalidPersistedCronJobReason } from "./persisted-shape.js";
 

@@ -1,4 +1,3 @@
-// Verifies Windows drive-letter paths are treated as absolute under POSIX hosts.
 import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { projectMemoryFlushWriteTool } from "./agent-tools.memory-flush.test-support.js";

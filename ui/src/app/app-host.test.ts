@@ -53,7 +53,7 @@ import {
   readLazyShellAction,
   SHELL_APPROVALS_OPEN_EVENT,
 } from "./lazy-shell-action.ts";
-import { shouldMergeChatChrome } from "./mobile-nav-layout.ts";
+import { mobileNavLayoutMediaQuery, shouldMergeChatChrome } from "./mobile-nav-layout.ts";
 import { resolveOnboardingMode } from "./onboarding-mode.ts";
 import { resetServerUiPrefsSync } from "./server-prefs.ts";
 import { loadSettings } from "./settings.ts";
@@ -171,7 +171,6 @@ describe("OpenClaw shell context lifecycle", () => {
     }));
     const restoreDialog = installDialogPolyfill();
     const runtime = bootstrapApplication();
-    // Hold route readiness after connection so this still exercises a late-mounted shell.
     runtime.context.gateway.snapshot.phase = "connected";
     const shell = createShellOwner();
     shell.runtime = runtime;
@@ -293,9 +292,6 @@ describe("OpenClaw shell source initialization", () => {
 
   it("retries a pending locale once when the Gateway becomes connected", () => {
     const retryPendingLocale = vi.spyOn(i18n, "retryPendingLocale").mockImplementation(() => {});
-    // Owner-direct: the shared jsdom lane can retain a sibling graph's
-    // openclaw-app-shell class bound to a different i18n instance; constructing
-    // the owner keeps the spy and the callee in the current module graph.
     const host = {
       activeSessionKey: "",
       context: undefined,
@@ -552,7 +548,6 @@ describe("OpenClaw shell server preferences", () => {
       gateway,
       navigation,
       theme,
-      // reconcileServerUiPrefs only accepts the current context's capability.
       runtimeConfig,
     } as unknown as ApplicationContext;
     const shell = testShell(context);
@@ -633,7 +628,12 @@ describe("OpenClaw shell keyboard shortcuts", () => {
 
   it("closes an open navigation drawer before moving its sidebar into desktop layout", async () => {
     await import("../components/app-sidebar.tsx");
-    vi.stubGlobal("matchMedia", () => Object.assign(new EventTarget(), { matches: false }));
+    const drawerMedia = Object.assign(new EventTarget(), { matches: true });
+    const otherMedia = Object.assign(new EventTarget(), { matches: false });
+    const drawerQuery = mobileNavLayoutMediaQuery();
+    vi.stubGlobal("matchMedia", (query: string) =>
+      query === drawerQuery ? drawerMedia : otherMedia,
+    );
     const runtime = bootstrapApplication();
     const shell = createShellOwner();
     shell.runtime = runtime;
@@ -652,7 +652,8 @@ describe("OpenClaw shell keyboard shortcuts", () => {
 
     try {
       connectShellEvents(shell);
-      window.dispatchEvent(new Event("resize"));
+      drawerMedia.matches = false;
+      drawerMedia.dispatchEvent(new Event("change"));
 
       expect(closeNavDrawer).toHaveBeenCalledExactlyOnceWith({ restoreFocus: false });
       expect(dismissTransientMenus).toHaveBeenCalledOnce();
@@ -683,10 +684,8 @@ describe("OpenClaw shell keyboard shortcuts", () => {
   });
 
   it("handles merged header drawer and palette requests", () => {
-    vi.stubGlobal(
-      "matchMedia",
-      vi.fn(() => ({ matches: true })),
-    );
+    const media = Object.assign(new EventTarget(), { matches: true });
+    vi.stubGlobal("matchMedia", () => media);
     const openPalette = vi.fn();
     const trigger = document.createElement("button");
     const { gateway } = createApplicationGateway();
@@ -849,7 +848,6 @@ describe("OpenClaw shell keyboard shortcuts", () => {
     expect(setSessionKey).toHaveBeenCalledWith(
       "agent:main:dashboard:12345678-90ab-cdef-1234-567890abcdef",
     );
-    // An uncached session's guessed face must be re-derived by the chat loader.
     expect(setAgent).toHaveBeenCalledWith("main");
     expect(navigate).toHaveBeenCalledWith("chat", {
       pathname: "/chat/main/1234567890abcdef1234567890abcdef",
@@ -933,6 +931,14 @@ describe("OpenClaw shell keyboard shortcuts", () => {
       selectedId: "main",
     });
     const shell = testShell(harness.context);
+
+    shell.handleGatewayEvent({
+      event: "config.changed",
+      payload: { changedPaths: ["browser.profiles.temporary", "meta.lastTouchedVersion"] },
+    });
+    await vi.advanceTimersByTimeAsync(100);
+    expect(harness.refreshConfig).toHaveBeenCalledOnce();
+    expect(harness.refreshList).not.toHaveBeenCalled();
 
     shell.handleGatewayEvent({ event: "config.changed", payload: {} });
     shell.handleGatewayEvent({ event: "config.changed", payload: {} });

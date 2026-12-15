@@ -51,7 +51,6 @@ export function createSessionsSendTool(opts?: SessionsSendToolOptions): AnyAgent
   };
 }
 
-/** One send implementation, shared by direct execution and the one-shot retained replay. */
 async function executeSessionsSendWithDeadline(
   opts: SessionsSendToolOptions | undefined,
   toolCallId: string,
@@ -82,10 +81,9 @@ async function executeSessionsSendWithDeadline(
   const timeout = () => {
     const error =
       "sessions_send timed out; the message may have been accepted. Inspect the target before retrying.";
-    // Stop new sender effects without cancelling input already owned by the receiver.
     controller.abort(new Error(error));
     const target = readSessionsSendTarget(params);
-    return sendFailure("timeout", error, target.ok ? target.sessionKeyParam : undefined, runId);
+    return sendFailure("error", error, target.ok ? target.sessionKeyParam : undefined, runId);
   };
   const deadlineAtMs = Date.now() + timeoutMs;
   const releaseDeadline = registerDiagnosticToolExecutionDeadline(deadlineAtMs);
@@ -108,13 +106,11 @@ async function executeSessionsSendWithDeadline(
             ]),
           SESSIONS_SEND_ADMISSION_TIMEOUT_MS,
           () => true,
-          { signal: opts?.signal },
         );
         return admissionExpired ? timeout() : await execution;
       },
       timeoutMs,
       timeout,
-      { signal: opts?.signal },
     );
   } finally {
     releaseDeadline?.();

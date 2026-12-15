@@ -1,7 +1,7 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { isPathInside } from "@openclaw/fs-safe/path";
-import * as tar from "tar";
+import * as tar from "tar/raw";
 import { terminalText } from "../../packages/terminal-core/src/safe-text.js";
 import { throwExpectedCliError } from "../cli/expected-cli-error.js";
 import { readConfigFileSnapshot, resolveStateDir } from "../config/config.js";
@@ -115,16 +115,11 @@ async function extractBackupArchive(
   let extractionError: Error | undefined;
   await tar.x({
     file: archivePath,
-    gzip: true,
     maxDecompressionRatio: BACKUP_MAX_DECOMPRESSION_RATIO,
     cwd: targetPath,
-    // node-tar strict mode rejects on the first warning before queued writes drain.
-    // Verification catches fatal archive errors; rethrow recoverable warnings after close.
     strict: false,
     preserveOwner: false,
-    // Create links only after file writes finish; never extract through a link.
     filter: (entryPath) => !symbolicLinkPaths.has(entryPath),
-    // node-tar calls this before its path checks and filesystem reservations.
     onReadEntry: (entry) => {
       const target = hardlinkTargets.get(entry.path);
       if (target !== undefined) {
@@ -206,7 +201,6 @@ async function restorePostgresExports(
           });
           prepared.push({ sourcePath, targetPath: anchorPath, content });
         }
-        // Every store has passed provider verification before any captured anchor is replaced.
         for (const entry of prepared) {
           assertCurrent();
           await fs.unlink(entry.targetPath);
@@ -227,7 +221,6 @@ async function restorePostgresExports(
             await fs.unlink(path.join(targetPath, directoryPath, name));
           }
         }
-        // The recovered family selection becomes visible only with verified matching anchors.
         assertCurrent();
         await fs.rename(pendingConfig, configPath);
         await fs.rm(staging, { recursive: true, force: true });
@@ -284,7 +277,6 @@ function formatRestoreResult(result: BackupRestoreResult): string {
   ].join("\n");
 }
 
-/** Verify first, then extract a whole backup archive into a fresh staging directory. */
 export async function backupRestoreCommand(
   runtime: RuntimeEnv,
   options: {
@@ -293,7 +285,6 @@ export async function backupRestoreCommand(
     json?: boolean;
     sourceEngine?: "sqlite";
     localCompanion?: boolean;
-    /** Import PostgreSQL stores through the DSN in this environment variable. */
     postgresConnectionEnv?: string;
   },
 ) {
@@ -349,8 +340,6 @@ export async function backupRestoreCommand(
       new Set(symbolicLinks.map(({ entryPath }) => entryPath)),
     );
     const restoreClientCredentials = prepareRestoredClientCredentials({ manifest, targetPath });
-    // Materialize all parents before links: filesystem aliases then collide with
-    // directories instead of letting an earlier link redirect a later write.
     for (const { entryPath } of symbolicLinks) {
       await fs.mkdir(path.dirname(path.join(targetPath, entryPath)), { recursive: true });
     }
@@ -370,7 +359,6 @@ export async function backupRestoreCommand(
     try {
       await cleanupFailedRestore(targetPath, target.created);
     } catch (cleanupError) {
-      // Both errors are retained; extraction remains the primary cause, not cleanup.
       // oxlint-disable-next-line preserve-caught-error -- AggregateError.errors preserves the cleanup error.
       throw new AggregateError(
         [extractionError, cleanupError],

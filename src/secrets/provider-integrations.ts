@@ -1,4 +1,3 @@
-/** Materializes trusted plugin secret-provider integrations into exec provider configs. */
 import fs from "node:fs";
 import path from "node:path";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
@@ -18,7 +17,6 @@ import type { PluginManifestRecord, PluginManifestRegistry } from "../plugins/ma
 import type { PluginManifestSecretProviderIntegration } from "../plugins/manifest.js";
 import { isValidSecretProviderAlias } from "./ref-contract.js";
 
-/** Secret provider preset exposed by an active trusted plugin integration. */
 type SecretProviderIntegrationPreset = {
   id: string;
   pluginId: string;
@@ -57,8 +55,6 @@ function isSecurePosixPathStat(stat: fs.Stats): boolean {
   if (process.platform === "win32") {
     return true;
   }
-  // Match plugin discovery, which already loads this plugin's code at the same modes:
-  // group write is the default under user-private-group umasks (002), world write is not.
   if ((stat.mode & 0o002) !== 0) {
     return false;
   }
@@ -100,7 +96,6 @@ function resolveNodeEntrypointArg(params: {
       if (!isSecurePosixPathStat(opened.stat)) {
         return undefined;
       }
-      // fs-safe owns alias admission; OpenClaw retains executable-parent trust policy.
       if (process.platform !== "win32") {
         for (let directory = path.dirname(opened.path); ; directory = path.dirname(directory)) {
           const stat = fs.lstatSync(directory);
@@ -164,7 +159,6 @@ function materializeExecProviderConfig(
     ...(integration.jsonOnly === false ? { jsonOnly: false } : {}),
     ...(integration.env ? { env: integration.env } : {}),
     ...(integration.passEnv ? { passEnv: integration.passEnv } : {}),
-    // The Node placeholder needs both the executable and plugin entrypoint roots.
     trustedDirs: [...new Set([path.dirname(process.execPath), pluginRoot])],
   };
 }
@@ -220,7 +214,6 @@ export function isPluginIntegrationSecretProviderConfig(
   );
 }
 
-/** Materializes an active trusted plugin secret-provider integration into an exec provider. */
 export function resolveSecretProviderIntegrationConfig(params: {
   manifestRegistry: Pick<PluginManifestRegistry, "plugins">;
   providerAlias: string;
@@ -271,7 +264,6 @@ export function resolveSecretProviderIntegrationConfig(params: {
   };
 }
 
-/** Lists plugin secret-provider presets available to interactive configure flows. */
 export function listSecretProviderIntegrationPresets(params: {
   manifestRegistry: Pick<PluginManifestRegistry, "plugins">;
   config?: OpenClawConfig;

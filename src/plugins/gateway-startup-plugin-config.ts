@@ -50,8 +50,6 @@ export function readStartupBundledDiscoveryMode(
   if (stateMode) {
     return stateMode;
   }
-  // Bootstrap Doctor with the raw legacy marker before it has been imported
-  // into SQLite; steady-state runtime consumers use machine state only.
   const legacyMode = (config.plugins as { bundledDiscovery?: unknown } | undefined)
     ?.bundledDiscovery;
   if (legacyMode === "compat" || legacyMode === "allowlist") {
@@ -176,30 +174,12 @@ export function resolveMemorySlotStartupPluginId(params: {
   return normalizePluginId(configuredSlot);
 }
 
-export function resolveContextEngineSlotStartupPluginId(params: {
-  records: readonly { id: string; contextEngineIds?: readonly string[] }[];
-  activationSourceConfig: OpenClawConfig;
-  activationSourcePlugins: NormalizedPluginsConfig;
-  normalizePluginId: (pluginId: string) => string;
-}): string | undefined {
-  const { activationSourcePlugins, normalizePluginId } = params;
-  const configuredSlot = activationSourcePlugins.slots.contextEngine;
-  if (!configuredSlot) {
-    return undefined;
-  }
-  return resolveSelectedContextEnginePluginIdFromConfig(
-    activationSourcePlugins,
-    configuredSlot,
-    params.records,
-    normalizePluginId,
-  );
-}
-
 export function shouldConsiderForGatewayStartup(params: {
   plugin: InstalledPluginIndexRecord;
   manifest: PluginManifestRecord | undefined;
   startupDreamingPluginIds: ReadonlySet<string>;
   memorySlotStartupPluginId?: string;
+  memoryBackendStartupPolicyIds?: ReadonlySet<string>;
   contextEngineSlotStartupPluginId?: string;
 }): boolean {
   return (
@@ -207,7 +187,10 @@ export function shouldConsiderForGatewayStartup(params: {
     params.contextEngineSlotStartupPluginId === params.plugin.pluginId ||
     (params.plugin.startup.memory &&
       (params.startupDreamingPluginIds.has(params.plugin.pluginId) ||
-        params.memorySlotStartupPluginId === params.plugin.pluginId))
+        params.memorySlotStartupPluginId === params.plugin.pluginId ||
+        params.memoryBackendStartupPolicyIds?.has(
+          normalizePluginPolicyId(params.plugin.pluginId),
+        ) === true))
   );
 }
 
@@ -288,15 +271,12 @@ export function addConfiguredSlotPluginIds(
   if (memorySlot) {
     target.add(memorySlot);
   }
-  const contextEngineSlot = resolveContextEngineSlotStartupPluginId({
-    records: params.index.plugins.map((plugin) => ({
-      id: plugin.pluginId,
-      contextEngineIds: plugin.contextEngineIds,
-    })),
-    activationSourceConfig: params.activationSourceConfig,
-    activationSourcePlugins: params.activationSourcePlugins,
-    normalizePluginId: params.lookup.normalizePluginId,
-  });
+  const contextEngineSlot = resolveSelectedContextEnginePluginIdFromConfig(
+    params.activationSourcePlugins,
+    params.activationSourcePlugins.slots.contextEngine,
+    params.index.plugins,
+    params.lookup.normalizePluginId,
+  );
   if (contextEngineSlot) {
     target.add(contextEngineSlot);
   }
@@ -355,7 +335,6 @@ export function collectValidationConfiguredRefs(config: OpenClawConfig) {
   }
   const shorthandModelRefs: string[] = [];
   for (const ref of collectConfiguredModelRefs(config)) {
-    // Startup resolves Decision providers through their capability contract instead.
     if (ref.capability === "decision") {
       continue;
     }

@@ -2,7 +2,6 @@ import { createHash } from "node:crypto";
 import fs from "node:fs";
 import type { DatabaseSync } from "node:sqlite";
 import { withEngineStoreAdmission } from "../infra/database-engine/admission-scope.js";
-import { getPostgresPhysicalFacts } from "../infra/database-engine/physical-facts.js";
 import { clearNodeSqliteKyselyCacheForDatabase } from "../infra/kysely-sync-cache-state.js";
 import type { EngineConnection } from "../infra/sql-connection.js";
 import { setSqliteBusyTimeout } from "../infra/sqlite-busy-timeout.js";
@@ -50,12 +49,14 @@ import {
 } from "./openclaw-state-db-schema-policy.js";
 import {
   admitStateSchemaFacts,
+  requireStatePostgresPhysicalFacts,
   assertSupportedStateSchemaVersion,
 } from "./openclaw-state-db-schema-version.js";
 import { recoverOrphanTaskDeliveryRows } from "./openclaw-state-db-task-delivery-recovery.js";
 import { runManagedStateTransaction } from "./openclaw-state-db-transaction.js";
 import { resolveDatabasePath } from "./openclaw-state-db.paths.js";
 import { assertOpenClawStateWriteAllowed } from "./openclaw-state-ownership.js";
+import { withPostgresSchemaAdmissionRetry } from "./openclaw-state-postgres-admission.js";
 
 type ExistingWriteOptions = OpenClawStateDatabaseOptions & { busyTimeoutMs?: number };
 type ExistingWriteContract = Pick<SqliteTransactionOptions, "beginLockFailureReporting"> & {
@@ -66,7 +67,6 @@ type ExistingWriteContract = Pick<SqliteTransactionOptions, "beginLockFailureRep
   integrityCheck?: "quick" | "full";
 };
 type OneShotWriteContract = ExistingWriteContract & {
-  /** Attribute updater bookkeeping without admitting a later writer to this source. */
   attributeUpdateWrite?: true;
   initializeAdditiveSchema?: boolean;
   recoverTaskDeliveryOrphans?: true;
@@ -88,16 +88,12 @@ function assertExistingOpenClawStateSchemaMetadata(
   if (version >= 1 && metadata?.schema_version === version) {
     return version;
   }
-  // Facts admitted before BEGIN can predate a peer's publication this transaction now sees.
   if (version >= 1 && adoptPeerPublishedStateSchemaVersion(db, metadata)) {
     return OPENCLAW_STATE_SCHEMA_VERSION;
   }
   throw new Error("Existing-state schema metadata is inconsistent.");
 }
 
-/** Validate only the stable storage subset used by an existing-schema owner.
- * This read neither repairs nor grants write authority; callers retain their
- * actual handle, generation, lease and publication checks. */
 function assertExistingOpenClawStateSchema(
   db: DatabaseSync,
   pathname: string,
@@ -124,12 +120,6 @@ function assertExistingOpenClawStateSchema(
   return version;
 }
 
-/** A synchronous write to an already-compatible, caller-owned schema subset.
- * No database bootstrap, schema repair, journal-mode setup, cached publication or WAL timer.
- * First-use owners may install their declared additive tables; existing objects
- * must already match. This never opens or migrates the full runtime schema.
- * The admitted native connection owns transaction serialization.
- */
 export function runExistingOpenClawStateWriteTransaction<T>(
   operation: ExistingWriteOperation<T>,
   options: OpenClawStateDatabaseOptions,
@@ -149,7 +139,6 @@ export function runExistingOpenClawStateWriteTransaction<T>(
     : write();
 }
 
-/** Retain the admitted subset connection without bootstrapping the runtime schema. */
 export function openExistingOpenClawStateWriter(
   options: OpenClawStateDatabaseOptions,
   contract: ExistingWriteContract,
@@ -197,7 +186,6 @@ function createExistingOpenClawStateWriter(
   }
   const db = openTrackedStateDatabase(pathname, {
     existingOnly: true,
-    // Match Doctor: inbound dependents must fail validation, never cascade away.
     ...(contract.recoverTaskDeliveryOrphans ? { enableForeignKeyConstraints: false } : {}),
   });
   const admission = createStateSchemaAdmission(
@@ -239,6 +227,9 @@ function createExistingOpenClawStateWriter(
         currentOptions.busyTimeoutMs ?? contract.busyTimeoutMs ?? OPENCLAW_SQLITE_BUSY_TIMEOUT_MS;
       setSqliteBusyTimeout(db, busyTimeoutMs);
       admitStateSchemaFacts(db, pathname);
+      if (!contract.recoverTaskDeliveryOrphans && contract.integrityCheck === undefined) {
+        assertStateDatabaseIntegrityOnce(db, pathname);
+      }
       const write = () =>
         runManagedStateTransaction(
           db,
@@ -267,7 +258,6 @@ function createExistingOpenClawStateWriter(
             let version: number;
             let recoveryChanges: string[] = [];
             if (contract.recoverTaskDeliveryOrphans) {
-              // Requested recovery is work, not a cached schema-admission fact.
               try {
                 validate();
               } catch (error) {
@@ -281,8 +271,6 @@ function createExistingOpenClawStateWriter(
               version = priorVersion ?? validate();
             }
             if (needsAdmission && contract.initializeAdditiveSchema) {
-              // Validate present objects before first use: CREATE IF NOT EXISTS
-              // must not hide drift or repair an incomplete existing table.
               assertSqliteSchemaContains(db, pathname, contract.schemaSql, {
                 ...contract.schemaCompatibility,
                 allowedMissingTables: getCanonicalSqliteTableNames(contract.schemaSql),
@@ -300,7 +288,6 @@ function createExistingOpenClawStateWriter(
               admitSqliteSchema(db);
               admission.publish(db, version);
             }
-            // Internal callers own their declared schema and only mutate its rows here.
             const value = operation({ db, path: pathname, recoveryChanges });
             assertSameFile();
             if (contract.recoverTaskDeliveryOrphans) {
@@ -333,7 +320,6 @@ function createExistingOpenClawStateWriter(
   };
 }
 
-/** Reuse the admitted physical schema without running the candidate's version migrations. */
 function createExistingPostgresStateWriter(
   pathname: string,
   contract: OneShotWriteContract,
@@ -357,29 +343,38 @@ function createExistingPostgresStateWriter(
       if (resolveDatabasePath({ path: options.path, env }) !== pathname) {
         throw new Error("Existing-state writer cannot change its database path.");
       }
+      let callbackEntered = false;
       return withEngineStoreAdmission(() =>
-        runManagedStateTransaction(
+        withPostgresSchemaAdmissionRetry(
           db,
-          () => {
-            assertSameFile();
-            assertOpenClawStateWriteAllowed({ database: db, databasePath: pathname, env });
-            const catalog = getPostgresPhysicalFacts(db)!.catalog;
-            for (const table of tables) {
-              if (contract.initializeAdditiveSchema) {
-                ensureStatePostgresFragment(db, table);
-              } else if (!catalog.some((fact) => fact.kind === "table" && fact.table === table)) {
-                throw new Error(`Existing PostgreSQL state schema is missing ${table}`);
-              }
-            }
-            const value = operation({ db, path: pathname, recoveryChanges: [] });
-            assertSameFile();
-            return value;
-          },
-          {
-            databaseLabel: pathname,
-            operationLabel: contract.operationLabel,
-            beginLockFailureReporting: contract.beginLockFailureReporting,
-          },
+          () =>
+            runManagedStateTransaction(
+              db,
+              () => {
+                assertSameFile();
+                assertOpenClawStateWriteAllowed({ database: db, databasePath: pathname, env });
+                const catalog = requireStatePostgresPhysicalFacts(db).catalog;
+                for (const table of tables) {
+                  if (contract.initializeAdditiveSchema) {
+                    ensureStatePostgresFragment(db, table);
+                  } else if (
+                    !catalog.some((fact) => fact.kind === "table" && fact.table === table)
+                  ) {
+                    throw new Error(`Existing PostgreSQL state schema is missing ${table}`);
+                  }
+                }
+                callbackEntered = true;
+                const value = operation({ db, path: pathname, recoveryChanges: [] });
+                assertSameFile();
+                return value;
+              },
+              {
+                databaseLabel: pathname,
+                operationLabel: contract.operationLabel,
+                beginLockFailureReporting: contract.beginLockFailureReporting,
+              },
+            ),
+          () => !callbackEntered,
         ),
       );
     },

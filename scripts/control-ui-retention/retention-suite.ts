@@ -234,8 +234,6 @@ async function measure(
   nativeVisibility = false,
 ) {
   const native = nativeVisibility ? await launchRetentionNativeVisibilityContext(directory) : null;
-  // Preserve one document/CDP session within a workload; isolate native browser
-  // teardown between workloads so one process crash cannot erase the census.
   const browser = native ? null : await launchBrowser();
   const context =
     native?.context ??
@@ -265,8 +263,6 @@ async function measure(
     await page.goto(new URL("/new", server.baseUrl).href);
     await waitForControlUiRoute(page, { routeId: "new-session" });
     await run(page, gateway, async (cycle) => {
-      // Canvas retirement takes 1 s; reconnect feedback can remain for 4 s.
-      // Drain these documented lifetimes before calling survivors leaks.
       await page.waitForTimeout(4_100);
       const metrics = await captureRetention(
         page,
@@ -295,8 +291,6 @@ async function measure(
       label: workload,
       pageErrors: errors,
     });
-    // A stalled font load is one retention trigger; Playwright screenshots wait
-    // for fonts.ready and could hide the original failure behind that wait.
     const screenshot = await cdp.send("Page.captureScreenshot");
     await writeFile(
       path.join(directory, `${workload}-failed.png`),
@@ -323,8 +317,6 @@ for (const scene of performanceRetentionScenes.filter((entry) => filter.test(ent
   );
 }
 
-// Reuse the existing route and interaction recipes; navigation never reloads
-// the document, so retiring a page must really release its owner graph.
 for (const scene of selectedScenes) {
   const workload = scene.id;
   it(
@@ -342,7 +334,6 @@ for (const scene of selectedScenes) {
             await navigate(page, scene.route!, scene.path);
             await page.locator(scene.ready).first().waitFor();
             if (scene.id === "session-submenu") {
-              // Repeated visits retain pointer coordinates; use the keyboard path.
               await page.locator(".chat-header-session-menu__trigger").focus();
               await page.keyboard.press("Enter");
               await openSessionMenuSubmenu(page, "Advanced");
@@ -355,8 +346,6 @@ for (const scene of selectedScenes) {
             await settleRetention(page);
             await page.keyboard.press("Escape");
             await page.keyboard.press("Escape");
-            // Retire New Session too; the private-recovery case deliberately
-            // reopens one blocked draft without discarding its owning page.
             if (scene.route === "new-session" && scene.id !== "dialog-private-composer-recovery") {
               await navigate(page, "appearance", "/settings/appearance");
             } else {
@@ -385,7 +374,6 @@ for (const scene of selectedScenes) {
 for (const scene of documentScenes.filter((entry) => filter.test(entry.id))) {
   it(scene.id, async () => {
     await measure(scene.id, scene.scenario, async (page, gateway, sample) => {
-      // Full documents reload lazy chunks; use the route helper's readiness budget.
       page.setDefaultTimeout(60_000);
       await scene.visit(page, gateway, server.baseUrl);
       await sample(0);
@@ -591,8 +579,6 @@ if (filter.test("dialog-mcp-confirmation")) {
             await confirmation.getByRole("button", { name: "Cancel", exact: true }).click();
             await confirmation.waitFor({ state: "detached" });
           };
-          // The bridge admits ten prompts per minute. Warm the App itself;
-          // the second block excludes the first modal's lazy-load cost.
           await sample(0);
           for (let cycle = 1; cycle <= 10; cycle++) {
             await visit();

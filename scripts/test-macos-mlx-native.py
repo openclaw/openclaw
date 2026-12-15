@@ -23,7 +23,7 @@ import urllib.request
 import uuid
 
 
-STABLE = "847611dcaa3bf0e2783335f961dd1fd0580e4d9f"  # v2026.11.3, not a moving release.
+STABLE = "847611dcaa3bf0e2783335f961dd1fd0580e4d9f"
 BAD = "6d3c68afc27ba52972a76deb2cee0e483d6e1b4f"
 BAD_MANIFEST_SHA256 = "2164677fc1096873f7130346d5b595945261cf688104deaa608c02a1d2c762cf"
 BAD_LOCK_SHA256 = "0be43dc0d1edf2f7ab547c5c5ed7f99ce4f9976e5b2e87a83494c6f6383af0a0"
@@ -62,9 +62,9 @@ ACTIVE_TEXT = (
     "The path behind the old bridge stays empty while distant birds circle above the forest and the water moves below."
 )
 MALFORMED_CONFIG = b"{ malformed config"
-FRAME_LIMIT = 64 * 1024 * 1024  # The shared Swift frame codec's public limit.
+FRAME_LIMIT = 64 * 1024 * 1024
 PCM_LIMIT = 16 * 1024 * 1024
-CACHE_LIMIT = 2 * 1024 * 1024 * 1024  # Includes Hub duplication and both legacy fixtures.
+CACHE_LIMIT = 2 * 1024 * 1024 * 1024
 CAPTURE_LIMIT = 64 * 1024
 CONFIG_URL = f"https://huggingface.co/{MODEL}/resolve/{REVISION}/config.json"
 FOUNDATION_SOURCE = r'''import CryptoKit
@@ -406,7 +406,6 @@ def decode_frames(buffer):
 def denied_cache_error(event, request_id="bad-offline"):
     error = event.get("error", {})
     require(event.get("type") == "error" and error.get("id") == request_id and error.get("code") == "model_load_failed", "bad variant did not fail at model load")
-    # A file permission or GPU failure is not the expected network/cache red.
     require(re.search(r"NSURLError|networkError|network connection|internet connection|Network is unreachable|Could not resolve host|DNS", error.get("message", ""), re.I), "bad load error does not identify denied-network path")
     return error
 
@@ -434,7 +433,6 @@ def verify_fixed_xctests(source, output):
             rf"Executed {len(methods)} tests?, with 0 failures \(0 unexpected\)", summary[1]),
             f"{name}: wrong XCTest suite count")
     require(not re.search(r"^Test Case .+ (?:failed|skipped)\b", output, re.M), "selected XCTest failed or skipped")
-    # Swift Testing emits a separate zero-test footer even after XCTest succeeds.
     total = sum(map(len, expected.values()))
     require(re.search(
         rf"Test Suite '(?:Selected tests|All tests)' passed[^\n]*\n\s*Executed {total} tests?, with 0 failures \(0 unexpected\)",
@@ -486,7 +484,7 @@ class Child:
             raise
         self.group = self.process.pid
         if owner is not None:
-            owner.append(self)  # Record actual spawn before fallible descriptor setup.
+            owner.append(self)
         for pipe, name in [(self.process.stdout, "stdout"), (self.process.stderr, "stderr")]:
             os.set_blocking(pipe.fileno(), False)
             self.selector.register(pipe, selectors.EVENT_READ, name)
@@ -509,7 +507,6 @@ class Child:
             if self.discard:
                 continue
             if self.quiet_limit is not None:
-                # Never echo raw diagnostics, including unsolicited Foundation stderr.
                 remaining = max(0, self.quiet_limit - self.captured_bytes)
                 self.capture_overflow |= len(data) > remaining
                 target = self.stdout if key.data == "stdout" else self.stderr
@@ -561,13 +558,10 @@ class Child:
         return self.process.returncode
 
     def retire(self, cleanup_end):
-        # A failed decoder/cache assertion must not prevent process-tree cleanup.
         self.on_tick = None
         self.discard = True
         self.process.stdin.close()
         if not self.ready:
-            # A failed constructor may have registered only some pipes. Retire the
-            # known group first, then close every owned endpoint without decoding.
             for sig, seconds in [(signal.SIGTERM, 10), (signal.SIGKILL, 5)]:
                 if self.group_exists():
                     os.killpg(self.group, sig)
@@ -622,7 +616,6 @@ def sandbox_denials(raw, pid, started, ended, roots):
         if operation == "mach-lookup" and re.fullmatch(r"com\.apple\.[A-Za-z0-9_.-]{1,140}", argument):
             record["systemService"] = argument
         elif argument.startswith("/"):
-            # Classify text only: do not stat/read paths named by system diagnostics.
             path = os.path.normpath(argument)
             relation = next((label for label, root in roots.items() if path == str(root) or path.startswith(str(root) + "/")), None)
             if relation is None:
@@ -766,7 +759,7 @@ class Proof:
             return {"state": "unavailable", "records": []}
 
     def admit_platform_temp(self, binary):
-        require_hosted_ci()  # Protected runner receipt precedes directory discovery and any grant.
+        require_hosted_ci()
         home = self.scratch / "foundation-directory-home"
         capture = self.quiet_capture([binary, "platform-temp", self.scratch, CONFIG_URL], 10,
                                      env=self.isolated_env(home, home / "hf-hub"))
@@ -805,7 +798,7 @@ class Proof:
             require(len(data) == 680 and hashlib.sha1(b"blob 680\0" + data).hexdigest() == FILES["config.json"][1], "platform destination identity mismatch")
             current = path.lstat()
             require((current.st_dev, current.st_ino) == (before.st_dev, before.st_ino), "platform destination changed before unlink")
-            path.unlink()  # Only the one parent-selected, identity-verified callback destination.
+            path.unlink()
             pending["retired"] = True
             return "removed-verified-file"
         except (RuntimeError, OSError):
@@ -842,7 +835,7 @@ class Proof:
                     require(pending["retired"], "unexpected destination without recorded child")
             except (RuntimeError, OSError):
                 self.result["platformCleanupFailed"] = True
-            raise  # Keep the initial capture failure; unresolved custody remains explicit.
+            raise
         capture["roots"] = {"probe-tmp": Path(env["TMPDIR"]), "probe-hf-cache": Path(env["HF_HUB_CACHE"]), "probe-hf-home": Path(env["HF_HOME"]), "probe-home": home}
         child = capture["child"]
         try:
@@ -853,7 +846,6 @@ class Proof:
             record = {"mode": mode, "pid": child.process.pid, "ok": False, "failure": "receipt-unavailable"}
         record["captureOverflow"] = child.capture_overflow
         record["stderrPresent"] = bool(child.stderr)
-        # Persist the native error before a diagnostic collector can fail custody.
         self.result.setdefault("foundationAdmission", {})["primary" if mode == "download" else "secondary"] = record
         record["destinationCleanup"] = "unverified"
         record["destinationCleanup"] = self.cleanup_foundation_destination(pending, child, record.get("moved") is True)
@@ -871,7 +863,6 @@ class Proof:
         source.write_text(FOUNDATION_SOURCE)
         compiled = self.quiet_capture(["swiftc", source, "-o", binary], 45)
         require(compiled["code"] == 0 and not compiled["child"].capture_overflow and not compiled["failure"], "Foundation probe compilation unavailable or failed")
-        # Directory-only discovery is shared with full proof; it must not warm HTTP caches.
         self.admit_platform_temp(binary)
         return binary
 
@@ -886,7 +877,6 @@ class Proof:
         }
         self.result["foundationAdmission"] = receipt
         binary = self.prepare_platform_staging()
-        # The primary target must not be warmed by a same-URL dataTask control.
         primary = self.foundation_attempt(binary, "download")
         receipt["primary"] = primary
         if not primary["ok"]:
@@ -916,7 +906,6 @@ class Proof:
 
     def snapshot(self, name, revision):
         self.begin(f"{name}: immutable source acquisition")
-        # Add objects only. Never rewrite a branch, FETCH_HEAD, or shared worktree.
         exists = subprocess.run(["git", "cat-file", "-e", revision + "^{commit}"], cwd=self.checkout, env=self.env, capture_output=True).returncode == 0
         if not exists:
             self.command(["git", "-c", "maintenance.auto=false", "-c", "gc.auto=0", "fetch", "--depth=1", "--no-auto-maintenance", "--no-write-commit-graph", "--no-tags", "--no-prune", "--no-prune-tags", "--no-write-fetch-head", "--no-recurse-submodules", "--refmap=", "https://github.com/openclaw/openclaw.git", revision], 120)
@@ -924,7 +913,6 @@ class Proof:
         target.mkdir()
         entries = self.git("ls-tree", "-r", revision, "--", PACKAGE, PROTOCOL).splitlines()
         blobs = {}
-        # Export verified regular source files, not a mutable replacement manifest.
         for entry in entries:
             metadata, relative = entry.split("\t", 1)
             mode, kind, blob = metadata.split()
@@ -945,8 +933,6 @@ class Proof:
         return target
 
     def prepare_bad_resolution(self, source, revision):
-        # The historical proposal retained an unused pin and stale origin hash.
-        # Freeze the observed native resolution at export, so resolver drift still fails build().
         require(revision == BAD, "unexpected bad reference revision")
         manifest, lock = source / PACKAGE / "Package.swift", source / PACKAGE / "Package.resolved"
         require(digest(manifest) == BAD_MANIFEST_SHA256 and digest(lock) == BAD_LOCK_SHA256,
@@ -986,7 +972,6 @@ class Proof:
             for path in [manifest, lock]:
                 shutil.copyfile(path, self.proof_dir / path.name)
             (self.proof_dir / "SHA256SUMS").write_text(f"{after['manifest']}  Package.swift\n{after['lock']}  Package.resolved\n")
-        # A resolver mismatch is a setup failure, never the expected bad-cache red.
         info["committedResolutionMatches"] = before == after
         if name != "fixed":
             require(before == after, f"{name}: committed resolution changed")
@@ -1022,7 +1007,6 @@ class Proof:
             require_hosted_ci()
             require(self.platform_temp is not None and validate_platform_temp(self.platform_temp) == self.platform_temp,
                     "online profile requires admitted platform temp")
-            # Permit cold download without dropping the existing home/Keychain policy.
             source = profile.read_bytes()
             network_deny = b"(deny network*)\n"
             require(source.count(network_deny) == 1, "online profile requires exactly one network denial")
@@ -1042,7 +1026,6 @@ class Proof:
         self.begin("offline sandbox network and Metal controls")
         binary, library, probe = variant
         env = self.isolated_env(self.scratch / "controls-home", self.cache_root / "controls")
-        # Keep this listener open across all controls; no socket crosses close_fds.
         with socket.socket() as server:
             server.bind(("127.0.0.1", 0))
             server.listen(4)
@@ -1154,7 +1137,7 @@ class Proof:
                 nonzero |= any(data)
                 checksum.update(data)
                 if not stream:
-                    break  # The real nonstreaming terminal event is audio, not completed.
+                    break
             elif kind == "completed":
                 require(stream and started, "unexpected completion")
                 break
@@ -1169,7 +1152,6 @@ class Proof:
         self.request(child, name + "-busy")
         busy = self.receive(child, deadline)
         require(busy.get("type") == "error" and busy.get("error", {}).get("code") == "busy" and busy["error"].get("id") == name + "-busy", "active request completed before matching busy observation")
-        # A busy response proves active ownership, not that GPU kernels have begun.
         child.send({"type": "shutdown"} if shutdown else {"type": "cancel", "id": name}, deadline)
         require(self.receive(child, deadline) == {"type": "canceled", "id": name}, "active request was not canceled before producing audio")
         self.result["requests"].append({"id": name, "events": ["busy", "canceled"], "kernelInterruptionProven": False})
@@ -1180,7 +1162,6 @@ class Proof:
         started = time.monotonic()
         code = child.join(deadline)
         diagnostics = child.stderr.decode(errors="replace")
-        # Native diagnostics can contain paths and request URLs; publish only a bounded, redacted tail.
         diagnostics = re.sub(r"(?:https?://|/)[^\s\"'<>]+", "<redacted-path-or-url>", diagnostics)
         diagnostics = re.sub(r"(?im)^.*(?:authorization|cookie|token|password|secret|api[-_]?key).*$", "<redacted-sensitive-line>", diagnostics)
         diagnostics = re.sub(r"\b(?:[0-9]{1,3}\.){3}[0-9]{1,3}\b", "<redacted-address>", diagnostics)
@@ -1201,7 +1182,6 @@ class Proof:
     def extended(self, fixed):
         self.result["controls"] = {"fixed": self.controls(fixed)}
         self.begin("fixed: real empty-cache online bootstrap (not offline proof)")
-        # The native helper has no revision argument. Bind both sides of its main lookup.
         with urllib.request.urlopen(f"https://huggingface.co/api/models/{MODEL}/revision/main", timeout=10) as response:
             metadata = response.read(1024 * 1024 + 1)
         require(len(metadata) <= 1024 * 1024 and json.loads(metadata)["sha"] == REVISION, "public model main moved")
@@ -1226,7 +1206,6 @@ class Proof:
                 shutil.copyfile(model_root / name, target / name)
             self.model_files(target)
         self.result["legacyFixture"] = "six verified native-downloaded files; not a stable-created download; no snapshot/HTTP metadata"
-        # Independent seeds: the offline library may clear its entire invalid population.
         for hub in (malformed_offline, malformed_online):
             model = hub / "mlx-audio/mlx-community_Soprano-80M-bf16"
             (model / "config.json").write_bytes(MALFORMED_CONFIG)
@@ -1350,7 +1329,7 @@ class Proof:
             self.result.update({"diagnosticOnly": True, "helperBuildRun": False, "modelInferenceRun": False, "offlineHelperCacheComplete": False, "settingsUpgradeComplete": False})
             self.foundation_admission()
             self.result["diagnosticComplete"] = True
-            return  # Deliberately do not mark the full native compatibility proof complete.
+            return
         fixed = self.build("fixed", self.checkout)
         if extended:
             self.prepare_platform_staging()
@@ -1372,7 +1351,6 @@ class Proof:
             shutil.rmtree(self.scratch)
         self.result["scratchRemoved"] = removable
         self.result["complete"] = self.result["complete"] and removable
-        # No model weights, audio, tokens, raw HOME, or unbounded logs become artifacts.
         payload = json.dumps(self.result, indent=2, sort_keys=True).replace(str(self.scratch), "<owned-scratch>").replace(str(self.checkout), "<checkout>").replace(os.environ["HOME"], "<runner-home>")
         require(len(payload.encode()) <= 128 * 1024, "native proof metadata exceeded artifact bound")
         (self.proof_dir / "native-proof.json").write_text(payload + "\n")

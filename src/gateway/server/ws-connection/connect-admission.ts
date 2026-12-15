@@ -1,4 +1,3 @@
-// Gateway WebSocket connect admission validates protocol, role, and browser origin.
 import type { IncomingMessage } from "node:http";
 import { isDeepStrictEqual } from "node:util";
 import { asOptionalObjectRecord } from "@openclaw/normalization-core/record-coerce";
@@ -27,6 +26,7 @@ import {
   GATEWAY_STARTUP_RETRY_AFTER_MS,
 } from "../../../../packages/gateway-protocol/src/startup-unavailable.js";
 import { getRuntimeConfig } from "../../../config/io.js";
+import type { GatewayOperatorRoleDefinition } from "../../../config/types.gateway.js";
 import { intersectOperatorScopes, roleScopesAllow } from "../../../shared/operator-scope-compat.js";
 import {
   isBrowserCopilotClient,
@@ -49,6 +49,7 @@ import { formatForLog, formatPeerTextForLog } from "../../ws-log.js";
 import { truncateCloseReason } from "../close-reason.js";
 import type {
   AuthenticatedGatewayConnect,
+  DeviceAuthorizedGatewayConnect,
   GatewayConnectPhaseContext,
 } from "./message-handler-types.js";
 
@@ -65,7 +66,6 @@ export function claimsWorkerConnectionIdentity(value: unknown): boolean {
   return client?.id === GATEWAY_CLIENT_IDS.WORKER || client?.mode === GATEWAY_CLIENT_MODES.WORKER;
 }
 
-/** Exact first-connect shape emitted by `openclaw connect` for a setup-code node. */
 export function isStartupNodeBootstrapConnect(connectParams: ConnectParams): boolean {
   const auth = connectParams.auth;
   const device = connectParams.device;
@@ -110,8 +110,6 @@ export async function rejectUnavailableProfileConnect(
   > & { handler: Pick<GatewayConnectPhaseContext["handler"], "close"> },
   error: unknown,
 ): Promise<void> {
-  // Role admission needs a verified profile; an empty-scope hello hides the
-  // verification outage behind unrelated permission errors on every request.
   const failure = authenticatedProfileUnavailableError(error);
   context.markHandshakeFailure("authenticated-profile-unavailable");
   context.sendHandshakeErrorResponse(ErrorCodes.UNAVAILABLE, failure.message, failure);
@@ -136,6 +134,21 @@ export function applyConnectionScopeCap(params: {
   return params.role === "operator"
     ? intersectOperatorScopes(params.scopes, declaredScopes)
     : params.scopes.filter((scope) => declaredScopes.includes(scope));
+}
+
+export function capConnectionScopesByRole(
+  effectiveScopes: string[],
+  rolePolicy: Pick<GatewayOperatorRoleDefinition, "scopes"> | undefined,
+): { scopes: string[]; roleCappedScopes?: readonly string[] } {
+  if (!rolePolicy) {
+    return { scopes: effectiveScopes };
+  }
+  const scopes = intersectOperatorScopes(effectiveScopes, rolePolicy.scopes);
+  const capped = effectiveScopes.some(
+    (scope) =>
+      !roleScopesAllow({ role: "operator", requestedScopes: [scope], allowedScopes: scopes }),
+  );
+  return capped ? { scopes, roleCappedScopes: Object.freeze([...effectiveScopes]) } : { scopes };
 }
 
 export function resolveEffectiveConnectionScopes(params: {
@@ -174,13 +187,16 @@ export function rejectGatewayConnectOrigin(
   context.handler.close(1008, truncateCloseReason(message));
 }
 
-/** Recheck live authority after awaited work, before granting credentials or registering a client. */
 export function resolveGatewayConnectPolicyFailure(
   context: GatewayConnectPhaseContext,
-  state: AuthenticatedGatewayConnect,
+  state: AuthenticatedGatewayConnect &
+    Pick<DeviceAuthorizedGatewayConnect, "isDeviceTokenSubjectCurrent">,
 ): { kind: "auth" } | { kind: "origin"; reason: string } | undefined {
   const principal = state.authResult.openclawId;
-  if (principal && !isOpenClawIdTunnelPrincipalCurrent(principal)) {
+  if (
+    (principal && !isOpenClawIdTunnelPrincipalCurrent(principal)) ||
+    state.isDeviceTokenSubjectCurrent?.() === false
+  ) {
     return { kind: "auth" };
   }
   if (context.browserOrigin) {
@@ -189,7 +205,6 @@ export function resolveGatewayConnectPolicyFailure(
       return { kind: "origin", reason: originCheck.reason };
     }
   }
-  // Pending handshakes must not issue credentials under a superseded role policy.
   if (
     !isDeepStrictEqual(context.configSnapshot.gateway?.roles, getRuntimeConfig().gateway?.roles) ||
     !isGatewayAuthPolicyCurrent(state.authPolicy)
@@ -233,8 +248,6 @@ export async function admitGatewayConnect(context: GatewayConnectPhaseContext) {
 
   const isNodeClient = isStartupNodeConnect(connectParams);
   const startupPending = isNodeClient && isStartupPending?.() === true;
-  // Operator hello needs prepared auth and request snapshots, not autonomous recovery.
-  // Nodes retain their stricter startup enrollment policy until sidecars are ready.
   if (context.handler.isConnectPending?.() && !isNodeClient) {
     await rejectGatewayStartupConnect(context);
     return undefined;
@@ -247,8 +260,6 @@ export async function admitGatewayConnect(context: GatewayConnectPhaseContext) {
     connectParams.client.mode === GATEWAY_CLIENT_MODES.PROBE &&
     maxProtocol >= MIN_PROBE_PROTOCOL_VERSION &&
     minProtocol <= PROTOCOL_VERSION;
-  // Protocol v4 changed chat deltas, not node RPC frames. Keep N-1 limited to
-  // the node role+mode so stale operator/UI clients cannot enter the v4 surface.
   const supportsPreviousNodeProtocol =
     isNodeClient &&
     maxProtocol >= MIN_NODE_PROTOCOL_VERSION &&
@@ -296,9 +307,6 @@ export async function admitGatewayConnect(context: GatewayConnectPhaseContext) {
     close(1008, "invalid role");
     return undefined;
   }
-  // Default-deny, except signed ingress requests may select their live grant ceiling.
-  // Note: If the client does not present a device identity, we can't bind scopes to a paired
-  // device/token, so we will clear scopes after auth to avoid self-declared permissions.
   const scopes = Array.isArray(connectParams.scopes) ? connectParams.scopes : [];
   const remoteIngress = getRemoteControlUiIngressContext(context.handler.upgradeReq);
   if (remoteIngress) {

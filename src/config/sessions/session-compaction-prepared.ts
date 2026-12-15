@@ -3,11 +3,11 @@ import { readRestoredSessionTranscriptInWorker } from "./session-cold-storage-re
 import type { SessionPreparedCompactionInput } from "./session-compaction-prepared.types.js";
 import { withSessionTranscriptReadSource } from "./session-transcript-read-source.js";
 
-/** Each call captures current source custody; a plan never retains a reader across inference. */
 export function readPreparedSessionCompactionInWorker(
   target: SessionTranscriptRuntimeTarget,
   operation: SessionPreparedCompactionInput["operation"],
   signal?: AbortSignal,
+  timeoutMs?: number,
 ) {
   return withSessionTranscriptReadSource(
     target,
@@ -23,6 +23,7 @@ export function readPreparedSessionCompactionInWorker(
             caller: "compaction",
           },
           signal,
+          { timeoutMs },
         ),
       );
       source.assertCurrent();

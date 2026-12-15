@@ -1,6 +1,7 @@
 import path from "node:path";
+import { setTimeout as delay, setImmediate as yieldImmediate } from "node:timers/promises";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import { formatSqliteSessionFileMarker } from "../config/sessions/legacy-sqlite-marker.js";
 import type { TranscriptEvent } from "../config/sessions/session-accessor.sqlite-contract.js";
 import {
@@ -14,8 +15,18 @@ import {
 } from "../config/sessions/session-message-cut-plan.js";
 import { createSessionTranscriptHeader } from "../config/sessions/transcript-header.js";
 import { selectBilledTranscriptEvents } from "./session-cost-usage-inherited.js";
+import { partitionUsageCostRollup } from "./session-cost-usage-partitions.js";
 import type { UsageCostRollupEntry } from "./session-cost-usage-rollup-codec.js";
-import { scanUsageCostRollupInWorker } from "./session-cost-usage-worker-refresh.js";
+import { scanMemoryUsageCostRollup } from "./session-cost-usage-rollup-scan.js";
+import {
+  createUsageCostTranscriptReader,
+  scanUsageCostRollupInWorker,
+} from "./session-cost-usage-worker-refresh.js";
+import { captureSqliteDatabaseDescriptorCustodyLocations } from "./sqlite-database-admission.js";
+import { readThreadDiskReadBytes } from "./thread-disk-io.js";
+
+vi.mock("node:timers/promises", { spy: true });
+vi.mock("./thread-disk-io.js", { spy: true });
 
 const timestamp = Date.parse("2026-09-23T12:00:00.000Z");
 const fixtureCreatedAt = new Date(timestamp).toISOString();
@@ -45,7 +56,7 @@ function makeRow(
     },
   };
 }
-const cut = { billsDisplaced: true }; // an in-place cut bills the branch it displaced
+const cut = { billsDisplaced: true };
 const control = (
   seq: number,
   type: string,
@@ -61,6 +72,11 @@ async function scan(
   generation = "initial",
   readSequences?: number[],
   checkProgress?: () => void,
+  sqliteRollup: Parameters<typeof scanUsageCostRollupInWorker>[0]["sqliteRollup"] = {
+    kind: "exact",
+    startMs: Date.UTC(2026, 8, 23),
+    endMs: Date.UTC(2026, 8, 24) - 1,
+  },
 ) {
   const filePath = formatSqliteSessionFileMarker({
     agentId: "main",
@@ -79,11 +95,11 @@ async function scan(
       mtimeMs: timestamp,
     },
     previous,
+    sqliteRollup,
     pricingFingerprint: "synthetic-pricing",
     resolveCosts: async (pairs) => pairs.map(() => undefined),
     readGeneration: async () => generation,
     checkProgress,
-    // A short page does not mean end-of-range; decoded byte limits can cut any page.
     readRows: async (_marker, afterSeq, throughSeq, consume) => {
       const page = rows.filter((row) => row.seq > afterSeq && row.seq <= throughSeq).slice(0, 2);
       readSequences?.push(...page.map((row) => row.seq));
@@ -108,7 +124,185 @@ function expectMeasured(entry: UsageCostRollupEntry, total: number) {
   expect(totals).not.toHaveProperty("usageReport");
 }
 
+function createPacingReader(signal: AbortSignal, cooperativePacing = true) {
+  return createUsageCostTranscriptReader({
+    cooperativePacing,
+    target: () => {
+      throw new Error("Pacing must not acquire a database");
+    },
+    readStore: async (_agent, _store, read) => read(),
+    readFacts: () => undefined,
+    control: {
+      signal,
+      throwIfCancelled: () => signal.throwIfAborted(),
+      runNativeSection: async (run) => run(),
+    },
+    env: {},
+  });
+}
+
+it("yields resident stats without changing physical and fallback timer requests", async () => {
+  let now = 0;
+  const clock = vi.spyOn(performance, "now").mockImplementation(() => now);
+  const sleep = vi.mocked(delay);
+  const immediate = vi.mocked(yieldImmediate);
+  const accounting = vi.mocked(readThreadDiskReadBytes);
+  const signal = new AbortController().signal;
+  const mib = 1024 * 1024;
+  try {
+    await sleep.withImplementation(
+      async (ms = 0) => {
+        now += ms;
+      },
+      async () => {
+        accounting
+          .mockReturnValueOnce(0)
+          .mockReturnValueOnce(0)
+          .mockReturnValueOnce(8 * mib)
+          .mockReturnValueOnce(8 * mib + 1)
+          .mockReturnValueOnce(0)
+          .mockReturnValueOnce(undefined)
+          .mockReturnValueOnce(0)
+          .mockReturnValueOnce(0);
+        const reader = createPacingReader(signal);
+        sleep.mockClear();
+        immediate.mockClear();
+        for (let page = 0; page < 6; page++) {
+          const startedAt = now;
+          now += 0.25;
+          await reader.yieldRead(mib, startedAt, "stats");
+        }
+        await reader.yieldRead(mib, now);
+        expect(immediate.mock.calls).toEqual([[undefined, { signal }]]);
+        expect(sleep.mock.calls).toEqual(
+          [499.75, 62.25, 62.25, 62.25, 62.25, 62.5].map((ms) => [ms, undefined, { signal }]),
+        );
+      },
+    );
+  } finally {
+    accounting.mockReset();
+    clock.mockRestore();
+  }
+});
+
+it("accumulates resident payload debt below one millisecond and settles it without idle credit", async () => {
+  let now = 0;
+  const clock = vi.spyOn(performance, "now").mockImplementation(() => now);
+  const sleep = vi.mocked(delay);
+  const immediate = vi.mocked(yieldImmediate);
+  const accounting = vi.mocked(readThreadDiskReadBytes);
+  const signal = new AbortController().signal;
+  try {
+    await sleep.withImplementation(
+      async (ms = 1) => {
+        now += Math.floor(ms);
+      },
+      async () => {
+        accounting.mockReturnValue(0);
+        const reader = createPacingReader(signal);
+        sleep.mockClear();
+        immediate.mockClear();
+        for (let page = 0; page < 4; page++) {
+          await reader.yieldRead(8 * 1024, now);
+        }
+        expect(immediate).toHaveBeenCalledTimes(3);
+        expect(sleep.mock.calls).toEqual([[1.46484375, undefined, { signal }]]);
+        await reader.settleReadPacing();
+        expect(now).toBe(2);
+        expect(sleep).toHaveBeenLastCalledWith(1, undefined, { signal });
+        await reader.settleReadPacing();
+        expect(sleep).toHaveBeenCalledTimes(2);
+        now += 100;
+        await reader.yieldRead(32 * 1024, now);
+        expect(sleep).toHaveBeenLastCalledWith(1.953125, undefined, { signal });
+      },
+    );
+  } finally {
+    accounting.mockReset();
+    clock.mockRestore();
+  }
+});
+
+it.each(["physical", "unknown"])(
+  "does not credit time owed to a resident page against %s I/O",
+  async (accountingKind) => {
+    let now = 0;
+    const clock = vi.spyOn(performance, "now").mockImplementation(() => now);
+    const sleep = vi.mocked(delay);
+    const accounting = vi.mocked(readThreadDiskReadBytes);
+    const signal = new AbortController().signal;
+    const mib = 1024 * 1024;
+    try {
+      await sleep.withImplementation(
+        async (ms = 0) => {
+          now += ms;
+        },
+        async () => {
+          accounting.mockReturnValueOnce(0).mockReturnValueOnce(0);
+          accounting.mockReturnValueOnce(accountingKind === "physical" ? mib : undefined);
+          const reader = createPacingReader(signal);
+          sleep.mockClear();
+          await reader.yieldRead(8 * 1024, now);
+          const startedAt = now;
+          now += 0.25;
+          await reader.yieldRead(mib, startedAt);
+          await reader.settleReadPacing();
+          expect(sleep.mock.calls).toEqual([[62.73828125, undefined, { signal }]]);
+        },
+      );
+    } finally {
+      accounting.mockReset();
+      clock.mockRestore();
+    }
+  },
+);
+
+it("keeps the per-page timer for report readers", async () => {
+  const clock = vi.spyOn(performance, "now").mockReturnValue(0);
+  const accounting = vi.mocked(readThreadDiskReadBytes).mockReturnValue(0);
+  const signal = new AbortController().signal;
+  const sleep = vi.mocked(delay);
+  const immediate = vi.mocked(yieldImmediate);
+  try {
+    await sleep.withImplementation(
+      async () => undefined,
+      async () => {
+        const reader = createPacingReader(signal, false);
+        sleep.mockClear();
+        immediate.mockClear();
+        await reader.yieldRead(1024 * 1024, 0, "stats");
+        await reader.yieldRead(8 * 1024, 0);
+        await reader.settleReadPacing();
+        expect(sleep.mock.calls).toEqual([
+          [1, undefined, { signal }],
+          [1, undefined, { signal }],
+        ]);
+        expect(immediate).not.toHaveBeenCalled();
+      },
+    );
+  } finally {
+    accounting.mockReset();
+    clock.mockRestore();
+  }
+});
+
+it("lets foreground work cancel a resident page before the worker can take another read", async () => {
+  const accounting = vi.mocked(readThreadDiskReadBytes).mockReturnValue(0);
+  const controller = new AbortController();
+  const reader = createPacingReader(controller.signal);
+  const callback = setImmediate(() => controller.abort());
+  try {
+    await expect(reader.yieldRead(64 * 1024, performance.now(), "stats")).rejects.toMatchObject({
+      name: "AbortError",
+    });
+  } finally {
+    clearImmediate(callback);
+    accounting.mockReset();
+  }
+});
+
 it("stops reading subsequent transcript pages when its owner cancels", async () => {
+  const descriptors = new Set(captureSqliteDatabaseDescriptorCustodyLocations());
   const reason = new Error("usage client disconnected");
   const readSequences: number[] = [];
   await expect(
@@ -119,9 +313,11 @@ it("stops reading subsequent transcript pages when its owner cancels", async () 
     }),
   ).rejects.toBe(reason);
   expect(readSequences).toEqual([1, 4]);
+  expect(new Set(captureSqliteDatabaseDescriptorCustodyLocations())).toEqual(descriptors);
 });
 
 it("ignores unknown usage across incremental refreshes", async () => {
+  const descriptors = new Set(captureSqliteDatabaseDescriptorCustodyLocations());
   const before = await scan(initial);
   const interrupted = [...initial, makeRow(9, "aborted", "a", 100, true)];
   const afterAbort = await scan(interrupted, before);
@@ -130,6 +326,7 @@ it("ignores unknown usage across incremental refreshes", async () => {
     await scan([...interrupted, makeRow(12, "completed", "aborted", 4)], afterAbort),
     7,
   );
+  expect(new Set(captureSqliteDatabaseDescriptorCustodyLocations())).toEqual(descriptors);
 });
 
 it("selects a branch after reading all short pages and preserves sparse sequence numbers", async () => {
@@ -141,17 +338,12 @@ it("selects a branch after reading all short pages and preserves sparse sequence
     makeRow(13, "chosen", "switch", 2),
     makeRow(20, "chosen-tail", "chosen", 3),
   ]);
-  // Three turns, a rewind back to the first reply, then two more turns: base
-  // reports 206 for that history across its retired copy and its successor, and
-  // the one in-place transcript reports the same.
   expectUsage(result, 206, 5, "chosen-tail");
   expect(result.checkpoint).toMatchObject({ maxSeq: 20, eventCount: 6 });
 });
 
 it.each<[string, Row[], [number, number, string], string?]>([
   ["append", [...appended, makeRow(16, "d", "c", 16)], [31, 5, "d"]],
-  // A rewind to the first reply keeps the spend of the branch it displaced; base
-  // reports 15 for four turns followed by that rewind.
   ["leaf", [...appended, control(20, "leaf", "switch", "c", "root")], [15, 4, "root"]],
   [
     "reset",
@@ -190,7 +382,6 @@ const answerEvent = (id: string, parentId: string, tokens: number) => {
   const message = { ...(event.message as Record<string, unknown>), stopReason: "stop" };
   return { ...event, message: { ...message, content: [{ type: "text", text: `${id} answer` }] } };
 };
-/** u1 -> a1(10), the never-active sibling u2b -> a2b(40), then the active u2 -> a2(20). */
 const branchedSource = (): TranscriptEvent[] => [
   createSessionTranscriptHeader({ sessionId: "source", timestamp: fixtureCreatedAt }),
   userEvent("u1", null),
@@ -200,7 +391,6 @@ const branchedSource = (): TranscriptEvent[] => [
   userEvent("u2", "a1"),
   answerEvent("a2", "u2", 20),
 ];
-// Stored transcripts keep the session header at seq 0.
 const scanWithNewTurn = async (events: readonly unknown[], newTurnParent: string) =>
   scan(
     [...events.filter(isRecord), answerEvent("new", newTurnParent, 5)].map((event, index) => ({
@@ -211,8 +401,6 @@ const scanWithNewTurn = async (events: readonly unknown[], newTurnParent: string
 const billedTokens = (entry: UsageCostRollupEntry) =>
   Object.values(entry.rollup.buckets).reduce((sum, b) => sum + b.totals.totalTokens, 0);
 
-// A fork copies the counted active path, so the source already counts every copied turn and the
-// copy only adds its own 5-token turn.
 it.each([
   ["fork", "a1", 5],
   ["parent fork", "a2", 5],
@@ -249,9 +437,6 @@ it.each([
   },
 );
 
-// A maintenance rewrite re-appends one turn as a copy carrying `supersedesEntryId`
-// and publishes its own leaf control, so the original and every copy become
-// reachable billed paths. They are one spend: no model call happened.
 it("bills each real turn once across rewrites, copies and displaced paths", async () => {
   const turn: TranscriptEvent[] = [
     createSessionTranscriptHeader({ sessionId: "source", timestamp: fixtureCreatedAt }),
@@ -273,21 +458,14 @@ it("bills each real turn once across rewrites, copies and displaced paths", asyn
     );
     superseded = copy;
   }
-  // Two rewrites of one 10-token turn: one spend, because no model call happened.
   expect(
     billedTokens(
       await scan(rewritten.map((event, seq) => ({ seq, event: event as Row["event"] }))),
     ),
   ).toBe(10);
-  // A rewind and regenerate is two real turns: 10 displaced + 5 new.
   expect(billedTokens(await scanWithNewTurn(applyInPlaceCut(turn, "rewind", "u1"), "u1"))).toBe(15);
-  // Rows without an id carry no navigation: with no leaf control the transcript is
-  // one branch and every row is billed, as on base.
   const flat = Array.from({ length: 8 }, () => ({ message: answerEvent("f", "u1", 9).message }));
   expect(selectBilledTranscriptEvents(flat)).toHaveLength(8);
-  // Three windows the merge base produced by copying on every cut: ids are copied
-  // verbatim and `inheritedThrough` names the paths each source already counted,
-  // so the family still reports its 70 tokens (10 + 40 + 20), each turn once.
   const window = (sessionId: string, inheritedThrough: string[], leaves: TranscriptEvent[]) => [
     createSessionTranscriptHeader({
       sessionId,
@@ -311,7 +489,6 @@ it("bills each real turn once across rewrites, copies and displaced paths", asyn
       window("legacy-after-rewind", ["a2", "a2b"], [switchLeaf, rewindLeaf]),
     ].reduce((sum, rows) => sum + tokensOf(rows), 0),
   ).toBe(70);
-  // A v2026.11.3 copy keeps stable's active-path bill; a later in-place cut keeps its a2b.
   const stableCopy = (targetId: string, ...leaves: TranscriptEvent[]) => [
     createSessionTranscriptHeader(),
     ...branchedSource().slice(1),
@@ -322,12 +499,10 @@ it("bills each real turn once across rewrites, copies and displaced paths", asyn
   expect([stableCopy("a1"), stableCopy("a2b"), stableCopy("a2b", rewound)].map(tokensOf)).toEqual([
     10, 50, 50,
   ]);
-  // Rewinding the marked switch copy in place keeps its own a2b, which its source never billed.
   const upgraded = [switchLeaf, { ...rewound, parentId: "97c81933" }];
   expect(tokensOf(window("source", [], [])) + tokensOf(window("c", ["a2"], upgraded))).toBe(70);
 });
 
-/** The real in-place install: one appended leaf control on the same transcript. */
 function applyInPlaceCut(
   events: readonly TranscriptEvent[],
   mode: "rewind" | "switch",
@@ -350,9 +525,6 @@ function applyInPlaceCut(
   return plan.status === "prepared" ? [...events, plan.leafEvent] : [...events];
 }
 
-// Rewind and branch switch append a leaf control instead of copying, so the one transcript now
-// reports what the retired copy and its successor reported together. Each expected total is what
-// the base commit reports for the same user history (handoff USAGE-PARITY.md).
 it.each([
   ["rewind", [["rewind", "u2"]], "a1", 35],
   ["switch", [["switch", "a2b"]], "a2b", 75],
@@ -378,10 +550,6 @@ it.each([
   },
 );
 
-// Canonical navigation, not the physical append cursor or billing's emission
-// order, decides what is billed and whose turn each reply answers. Every case
-// extends u1@12:00:00 -> a1@12:00:01, reporting tokens, latency samples and the
-// cursor the next append-only scan continues from.
 const stamp = <T extends Record<string, unknown>>(event: T, second: number) => ({
   ...event,
   timestamp: new Date(timestamp + second * 1_000).toISOString(),
@@ -399,13 +567,8 @@ const latencySamples = (entry: UsageCostRollupEntry) =>
 const flatUserEvent = { type: "message", message: { role: "user", content: "q" } };
 const side = { type: "custom", id: "s", parentId: "u1", appendMode: "side" };
 const timingCases: Array<[string, Record<string, unknown>[], number, number[], number?]> = [
-  // A side row moves the append cursor off the active branch, so a rewind must
-  // still bill a1: the retired copy kept counting the displaced branch.
   ["side cursor", [side, leafRow("s", null)], 1, [1_000]],
-  // Sibling replies each answer their own user turn, whichever one is active.
   ["sibling switch", [a("a2", "u1", 3), leafRow("a2", "a1")], 2, [1_000, 3_000], 0],
-  // With no new turn the cursor stays on the active branch's own turn, so the
-  // reply at 12:00:06 measures 6 s, as the never-rewound control does.
   ["rewind", [u("u2", "a1", 2), leafRow("u2", "a1"), a("a4", "a1", 6)], 2, [1_000, 6_000], 0],
   [
     "rewind and continue",
@@ -433,12 +596,135 @@ it.each(timingCases)(
   },
 );
 
-// A transcript without navigation ids is one flat branch, as its legacy appender
-// wrote it: the first scan keeps the user turn its appended reply measures from.
+it.each([
+  [
+    "duplicate cycle makes the canonical no-control fallback file-ordered",
+    [u("user", null, 0), a("dup", "user", 1), a("follower", "dup", 2), a("dup", "follower", 3)],
+  ],
+  [
+    "an invalid leaf stays transparent and untimestamped users shadow older turns",
+    [
+      u("user", null, 0),
+      a("root", "user", 1),
+      { type: "leaf", id: "invalid", parentId: "root", targetId: "missing", ...cut },
+      { type: "opaque", id: "opaque", parentId: "invalid" },
+      { ...userEvent("untimed", "opaque"), timestamp: undefined },
+      a("displaced", "untimed", 3),
+      leafRow("displaced", "root"),
+      a("resumed", "root", 4),
+    ],
+  ],
+  [
+    "a copied rewrite masks prior usage before inherited paths are removed",
+    [
+      { type: "session", inheritedThrough: ["replacement"] },
+      u("user", null, 0),
+      a("old", "user", 1),
+      { ...a("replacement", "user", 2), supersedesEntryId: "old" },
+      leafRow("replacement", "old"),
+      a("former", "old", 3),
+      { type: "reset", id: "reset", parentId: null },
+      { type: "leaf", id: "rewind", parentId: "reset", targetId: "old", ...cut },
+      a("new", "reset", 4),
+    ],
+  ],
+  [
+    "rewrite copies of inherited history stay inherited, copies of copies included",
+    [
+      { type: "session", inheritedThrough: ["a1"] },
+      u("u1", null, 0),
+      a("a1", "u1", 1),
+      u("child", "a1", 2),
+      a("own", "child", 3),
+      ...["", "-c1"].flatMap((from, round) => {
+        const to = `-c${round + 1}`;
+        return [
+          { ...a(`a1${to}`, "u1", 4), supersedesEntryId: `a1${from}` },
+          { ...u(`child${to}`, `a1${to}`, 4), supersedesEntryId: `child${from}` },
+          { ...a(`own${to}`, `child${to}`, 4), supersedesEntryId: `own${from}` },
+        ];
+      }),
+    ],
+  ],
+] satisfies Array<[string, Record<string, unknown>[]]>)(
+  "matches resident navigation: %s",
+  async (_name, events) => {
+    const rows = events.map((event, seq) => ({ seq, event }));
+    const durable = await scan(rows);
+    const resident = await scanMemoryUsageCostRollup({
+      file: { filePath: "memory", sourcePath: "memory", kind: "sqlite", size: 0, mtimeMs: 0 },
+      events: rows.map(({ seq, event }) => ({ seq, eventJson: JSON.stringify(event) })),
+      pricingFingerprint: "synthetic-pricing",
+      resolveCosts: async (pairs) => pairs.map(() => undefined),
+    });
+    expect(durable.rollup).toEqual(resident.rollup);
+    expect(durable.countedRecords).toBe(resident.countedRecords);
+    expect(durable.parsedRecords).toBe(resident.parsedRecords);
+    expect(durable.checkpoint).toMatchObject({
+      anchorHash: resident.checkpoint.anchorHash,
+      ...(resident.checkpoint.kind === "sqlite" && resident.checkpoint.visibleLeafId
+        ? { visibleLeafId: resident.checkpoint.visibleLeafId }
+        : {}),
+    });
+  },
+);
+
+it("folds same-millisecond replies before chronological quarter merge, including append", async () => {
+  const quarterMode = { kind: "quarters" } as const;
+  const series = [
+    u("user", null, 0),
+    ...Array.from({ length: 65 }, (_, i) => ({
+      ...a("reply-" + i, i === 0 ? "user" : "reply-" + (i - 1), i % 3),
+      message: { ...a("", "", 0).message, durationMs: (i * 37) % 65 },
+    })),
+  ].map((event, seq) => ({ seq, event }));
+  const prior = await scan(
+    series.slice(0, 40),
+    undefined,
+    "initial",
+    undefined,
+    undefined,
+    quarterMode,
+  );
+  const expectedAppend = await scan(series, structuredClone(prior));
+  const expectedFull = await scan(series);
+  const appendedQuarters = await scan(series, prior, "initial", undefined, undefined, quarterMode);
+  const full = await scan(series, undefined, "initial", undefined, undefined, quarterMode);
+  expect(Object.keys(full.rollup.buckets)).toEqual([String(timestamp)]);
+  expect(partitionUsageCostRollup(full).partitions).toEqual(
+    partitionUsageCostRollup(expectedFull).partitions,
+  );
+  expect(partitionUsageCostRollup(appendedQuarters).partitions).toEqual(
+    partitionUsageCostRollup(expectedAppend).partitions,
+  );
+  const exact = await scan(series, undefined, "initial", undefined, undefined, {
+    kind: "exact",
+    startMs: timestamp + 1_000,
+    endMs: timestamp + 1_000,
+  });
+  expect(exact.rollup.buckets).toEqual({
+    [timestamp + 1_000]: expectedFull.rollup.buckets[String(timestamp + 1_000)],
+  });
+});
+
 it("times an appended reply against a flat transcript's cursor", async () => {
   const flat = [{ seq: 0, event: stamp(flatUserEvent, 0) }];
   const first = await scan(flat);
   expect(first.rollup.lastUserTimestamp).toBe(timestamp);
   const tail = [...flat, { seq: 1, event: stamp(makeRow(1, "a1", null, 1).event, 2) }];
   expect(latencySamples(await scan(tail, first))).toEqual([2_000]);
+
+  const replyTime = timestamp + 2_000;
+  const flatReply = stamp({ type: "message", message: makeRow(1, "a1", null, 1).event.message }, 2);
+  const exact = await scan(
+    [...flat, { seq: 1, event: flatReply }],
+    undefined,
+    "initial",
+    undefined,
+    undefined,
+    { kind: "exact", startMs: replyTime, endMs: replyTime },
+  );
+  expect(Object.keys(exact.rollup.buckets)).toEqual([String(replyTime)]);
+  expect(latencySamples(exact)).toEqual([2_000]);
+  expect(exact.rollup.lastUserTimestamp).toBe(timestamp);
 });

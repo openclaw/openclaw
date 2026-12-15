@@ -22,8 +22,6 @@ export function markQueuedChatSendsWaitingForReconnect(host: ChatQueueScopedSess
     ) {
       continue;
     }
-    // An unsent row held by an editor cannot be in flight. Keep its captured
-    // version valid; the drain still reconciles it after the edit is released.
     if (
       item.sendState === "waiting-idle" &&
       item.sendAttempts === 0 &&

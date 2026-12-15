@@ -46,9 +46,7 @@ export async function waitForGatewayHealthyListener(params: {
     let attemptsUsed = 0;
     let previousOwnerReleased = false;
     for (;;) {
-      // An accepted interrupt stops the wait; the root signal owner records the exit status.
       params.signal?.throwIfAborted();
-      // A failed inspection is not evidence that the previous owner released its lock.
       const currentLockIdentity = await readActiveGatewayLockIdentity({ env: params.env }).catch(
         () => null,
       );
@@ -95,7 +93,6 @@ export async function waitForGatewayHealthyListener(params: {
   }
 
   for (;;) {
-    // An accepted interrupt stops the wait; the root signal owner records the exit status.
     params.signal?.throwIfAborted();
     const snapshot = await inspectGatewayPortHealth({
       port: params.port,
@@ -105,7 +102,6 @@ export async function waitForGatewayHealthyListener(params: {
       expectedListenerPid,
       signal: params.signal,
     });
-    // Inspection runs an in-flight probe; an interrupt during it must not report health.
     params.signal?.throwIfAborted();
     if (!snapshot.healthy && attempt < attempts) {
       attempt += 1;

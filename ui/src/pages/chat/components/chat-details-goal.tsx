@@ -10,43 +10,36 @@ import {
 } from "solid-js";
 import type { SessionGoal } from "../../../api/types.ts";
 import { withPromiseModalHost } from "../../../components/promise-modal-host.ts";
+import { Icon } from "../../../components/solid/icon.tsx";
 import { PanelEmptyState } from "../../../components/solid/panel-empty-state.tsx";
+import { registerChatGoalsOptionalEnglish } from "../../../i18n/locales/en-chat-goals-optional.ts";
 import type {
-  ChatGoalAction,
+  ChatGoalActionHandler,
   ChatGoalDraft,
-  ChatGoalRecovery,
+  ChatGoalPending,
 } from "../../../lib/chat/chat-types.ts";
 import { formatUiError } from "../../../lib/format-error.ts";
 import { elementRef } from "../../../lib/reactive/element-ref.ts";
-import { t } from "../../../lib/reactive/i18n.ts";
+import { registerEnglishCatalog, t } from "../../../lib/reactive/i18n.ts";
 import "../../../styles/chat/details-goal.css";
-import {
-  ChatGoalActions,
-  ChatGoalBody,
-  ChatGoalMetrics,
-  ChatGoalRecoveryAction,
-  ChatGoalRecoveryMessage,
-  GoalIcon,
-} from "./chat-composer-goal.tsx";
+import { ChatGoalActions, ChatGoalBody, ChatGoalMetrics } from "./chat-composer-goal.tsx";
+
+registerEnglishCatalog(registerChatGoalsOptionalEnglish);
 
 export type ChatDetailsGoalProps = {
   goal?: SessionGoal;
   sessionId?: string;
   presented: boolean;
   connected: boolean;
-  /** Native composer write availability, including admission and pending-operation guards. */
   canAct: boolean;
   resumeBusy?: boolean;
-  recovery?: ChatGoalRecovery;
-  onGoalAction?: (goalId: string, action: ChatGoalAction) => void;
+  pending?: ChatGoalPending;
+  onGoalAction?: ChatGoalActionHandler;
   onGoalSubmit?: (draft: ChatGoalDraft, submissionAction?: Event) => Promise<boolean>;
-  /** Reads the native owner's failure after submission settles. */
   getGoalSubmitError?: () => string | null | undefined;
-  /** The sheet's scroll owner attaches its existing observer to this actual scrollport. */
   onScrollPortRef?: (element: HTMLElement) => void | (() => void);
 };
 
-/** The native modal owns focus/dismissal; this form preserves multiline objectives. */
 function GoalEditDialog(props: {
   objective: string;
   submit: (objective: string) => Promise<string | null>;
@@ -79,7 +72,6 @@ function GoalEditDialog(props: {
     setPending(true);
     const objective = input.value;
     const submitOwner = props.submit;
-    // Keep owner publications outside the dialog's held transition so navigation can retire it.
     const result = Promise.resolve().then(() => submitOwner(objective));
     void setCompletion(result);
     try {
@@ -110,7 +102,6 @@ function GoalEditDialog(props: {
       <form
         class="exec-approval-card"
         onSubmit={(event) => {
-          // The outcome slot observes rejection; consume it even if the modal retires.
           void submit(event).catch(() => undefined);
         }}
       >
@@ -160,7 +151,6 @@ function GoalEditDialog(props: {
   );
 }
 
-/** Controlled mobile interior. The host owns the state title, navigation and domain facts. */
 export function ChatDetailsGoal(props: ChatDetailsGoalProps) {
   let editDialog: { controller: AbortController; identity: string } | undefined;
   const [editAttempt, setEditAttempt] = createSignal<{ identity: string; result: Promise<void> }>();
@@ -170,14 +160,9 @@ export function ChatDetailsGoal(props: ChatDetailsGoalProps) {
     props.connected &&
     props.canAct &&
     Boolean(props.sessionId) &&
-    !props.recovery;
-  const resumeRecovery = () =>
-    props.goal &&
-    props.recovery?.action === "resume" &&
-    !props.recovery.retired &&
-    props.recovery.goalId === props.goal?.id
-      ? props.recovery
-      : undefined;
+    !props.pending;
+  const resuming = () =>
+    props.pending?.action === "resume" && props.pending.goalId === props.goal?.id;
 
   const editGoal = (goal: SessionGoal) => {
     if (editDialog || !canAct() || !props.onGoalSubmit) {
@@ -188,7 +173,6 @@ export function ChatDetailsGoal(props: ChatDetailsGoalProps) {
     const identity = goalIdentity();
     editDialog = { controller, identity };
     const submit = async (objective: string): Promise<string | null> => {
-      // The dialog can outlive its entry click; submit only against its original session/goal.
       if (
         controller.signal.aborted ||
         props.sessionId !== sessionId ||
@@ -199,8 +183,8 @@ export function ChatDetailsGoal(props: ChatDetailsGoalProps) {
       if (!props.connected) {
         return t("chat.goals.offline");
       }
-      if (props.recovery) {
-        return t(props.recovery.pending ? "chat.goals.actionPending" : "chat.goals.outcomeUnknown");
+      if (props.pending) {
+        return t("chat.goals.actionPending");
       }
       if (!canAct() || props.goal.status === "complete" || !props.onGoalSubmit) {
         return t("chat.goals.editUnavailable");
@@ -239,7 +223,7 @@ export function ChatDetailsGoal(props: ChatDetailsGoalProps) {
   };
 
   return (
-    <div class="chat-details-goal" aria-busy={props.recovery?.pending ? "true" : "false"}>
+    <div class="chat-details-goal" aria-busy={props.pending ? "true" : "false"}>
       <Show when={props.presented && goalIdentity()} keyed>
         {(identity) => {
           onSettled(() => () => {
@@ -272,23 +256,18 @@ export function ChatDetailsGoal(props: ChatDetailsGoalProps) {
             );
           }}
         </Show>
-        <Show when={props.recovery}>
-          <div class="chat-details-goal__recovery" role="status">
-            <ChatGoalRecoveryMessage recovery={props.recovery!} />
-          </div>
-        </Show>
         <Show
           when={props.goal}
           fallback={
             <PanelEmptyState
               presentation="mobile"
-              icon={<GoalIcon />}
+              icon={<Icon name="target" />}
               heading={t("chat.goals.empty")}
               description=""
             />
           }
         >
-          <ChatGoalBody goal={props.goal!} resumeRecovery={resumeRecovery()} />
+          <ChatGoalBody goal={props.goal!} resuming={resuming()} />
         </Show>
       </div>
       <div class="chat-details-goal__tools">
@@ -297,9 +276,9 @@ export function ChatDetailsGoal(props: ChatDetailsGoalProps) {
             <ChatGoalMetrics goal={props.goal!} live={props.presented} />
           </div>
         </Show>
-        <Show when={props.recovery || (props.goal && canAct() && props.onGoalAction)}>
+        <Show when={resuming() || (props.goal && canAct() && props.onGoalAction)}>
           <div class="chat-details-goal__capsule chat-details-goal__actions">
-            <Show when={resumeRecovery()?.pending}>
+            <Show when={resuming()}>
               <span
                 class="chat-details-goal__pending"
                 role="status"
@@ -308,19 +287,14 @@ export function ChatDetailsGoal(props: ChatDetailsGoalProps) {
                 <span class="session-run-spinner" aria-hidden="true" />
               </span>
             </Show>
-            <Show when={props.recovery && !resumeRecovery()}>
-              <ChatGoalRecoveryAction
-                recovery={props.recovery!}
-                connected={props.connected && props.presented}
-              />
-            </Show>
             <Show when={props.goal}>
               <ChatGoalActions
                 goal={props.goal!}
+                sessionId={props.sessionId}
                 canAct={canAct()}
                 resumeBusy={props.resumeBusy}
                 connected={props.connected && props.presented}
-                resumeRecovery={resumeRecovery()}
+                resuming={resuming()}
                 onGoalAction={props.onGoalAction}
                 onGoalEdit={props.onGoalSubmit ? (goal) => editGoal(goal) : undefined}
               />

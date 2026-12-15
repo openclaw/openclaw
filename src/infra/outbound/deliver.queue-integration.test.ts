@@ -1,19 +1,42 @@
 import fs from "node:fs/promises";
+import { createServer } from "node:http";
 import path from "node:path";
+import { buffer } from "node:stream/consumers";
 import { afterEach, assert, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
+import { listenLoopback, replyJson } from "../../../test/telegram-http.test-support.js";
 import type { TrustedMessageAuditEvent } from "../../audit/message-audit-events.js";
 import { onTrustedMessageAuditEventForTest as onTrustedMessageAuditEvent } from "../../audit/message-audit-events.test-support.js";
+import { chunkText } from "../../auto-reply/chunk.js";
+import { createMessageReceiptFromOutboundResults } from "../../channels/message/receipt.js";
+import { sendDurableMessageBatchCore } from "../../channels/message/send.js";
 import type {
   ChannelMessageDurableFinalAdapter,
   ChannelMessageSendResult,
   ChannelMessageSendTextContext,
 } from "../../channels/message/types.js";
+import type { ChannelPlugin } from "../../channels/plugins/types.plugin.js";
 import type { OpenClawConfig } from "../../config/config.js";
+import { sendCronAnnouncePayloadStrict } from "../../cron/delivery.js";
+import { makeJob } from "../../cron/isolated-agent.test-harness.js";
+import { buildDirectCronDeliveryIdempotencyKey } from "../../cron/isolated-agent/delivery-dispatch-policy.js";
+import { cronTestDeps } from "../../cron/service.fixture-builders.test-support.js";
+import { CronService } from "../../cron/service.js";
+import { saveCronStore } from "../../cron/store.js";
+import {
+  claimCronRunReceiptForTest,
+  receiptFenceForTest,
+} from "../../cron/store/run-receipt-store.test-support.js";
 import { createEmptyPluginRegistry } from "../../plugins/registry.js";
 import { resetPluginRuntimeStateForTest, setActivePluginRegistry } from "../../plugins/runtime.js";
-import { createOutboundTestPlugin, createTestRegistry } from "../../test-utils/channel-plugins.js";
+import { loadBundledPluginFacade } from "../../test-utils/bundled-plugin-public-surface.js";
+import { createTestRegistry } from "../../test-utils/channel-plugins.js";
+import {
+  captureDeliveryQueueStateContext,
+  inspectDeliveryQueueReceipt,
+} from "../delivery-queue-sqlite.js";
 import { getDeliveryQueueEntryStatus } from "../delivery-queue-sqlite.test-support.js";
+import { reserveSqliteWorkerInputPreparation } from "../sqlite-worker-store.js";
 import { isOutboundDeliveryError, PlatformMessageNotDispatchedError } from "./deliver-types.js";
 import { installQueueTestPlugin, matrixDeliveryResult } from "./deliver.custody.test-support.js";
 import {
@@ -21,9 +44,11 @@ import {
   drainMatrixReconnect,
   matrixOutboundForQueueTest,
 } from "./deliver.queue-integration.test-support.js";
+import { registerMatrix } from "./delivery-completion.shard-test-support.js";
 import { collectEntrySpoolPaths, stageQueuePayloadMedia } from "./delivery-queue-media-spool.js";
 import { OUTBOUND_DELIVERY_QUEUE_NAME } from "./delivery-queue-media-staging.js";
 import { recoverPendingDeliveries, type DeliverFn } from "./delivery-queue-recovery.js";
+import * as queueStorage from "./delivery-queue-storage.js";
 import {
   claimDeliveryPlatformSendAttempt,
   enqueueDeliveryOnce,
@@ -84,15 +109,7 @@ describe("durable outbound queue delivery", () => {
   beforeEach(() => {
     tmpDir = fixtures.tmpDir();
     process.env.OPENCLAW_STATE_DIR = tmpDir;
-    setActivePluginRegistry(
-      createTestRegistry([
-        {
-          pluginId: "matrix",
-          source: "test",
-          plugin: createOutboundTestPlugin({ id: "matrix", outbound: matrixOutboundForQueueTest }),
-        },
-      ]),
-    );
+    registerMatrix();
   });
 
   afterEach(() => {
@@ -139,6 +156,71 @@ describe("durable outbound queue delivery", () => {
     });
   });
 
+  it("keeps a retained delivery pending when its best-effort pre-send marker fails", async () => {
+    const deliveryIntentId = "cron-direct-delivery:v1:before-send";
+    const sendMatrix = vi.fn(async (_to: string, text: string) => ({ messageId: text }));
+    const status = () =>
+      getDeliveryQueueEntryStatus(OUTBOUND_DELIVERY_QUEUE_NAME, deliveryIntentId, tmpDir);
+    const recover = () =>
+      drainMatrixReconnect({
+        stateDir: tmpDir,
+        deliver: (params) => deliverOutboundPayloads({ ...params, deps: { matrix: sendMatrix } }),
+      });
+    const markStarted = queueStorage.markDeliveryPlatformSendAttemptStarted;
+    const markerErrors: unknown[] = [];
+    const underPressure: typeof markStarted = async (...args) => {
+      // Reserve accounting capacity without allocating a buffer; release it before cleanup.
+      const reservation = reserveSqliteWorkerInputPreparation(256 * 1024 * 1024, "snapshot");
+      try {
+        return await markStarted(...args);
+      } catch (error) {
+        markerErrors.push(error);
+        throw error;
+      } finally {
+        reservation.release();
+      }
+    };
+    const marker = vi.spyOn(queueStorage, "markDeliveryPlatformSendAttemptStarted");
+    try {
+      marker.mockImplementationOnce(underPressure);
+      const result = await sendDurableMessageBatchCore({
+        cfg: {},
+        channel: "matrix",
+        to: "!room:example",
+        payloads: [{ text: "first" }, { text: "second" }],
+        deps: { matrix: sendMatrix },
+        deliveryIntentId,
+        bestEffort: true,
+        reusePendingDeliveryIntent: true,
+        durability: "best_effort",
+        completionRetention: boundedCronCompletionRetention,
+      });
+      expect(markerErrors).toEqual([expect.objectContaining({ code: "overloaded" })]);
+      expect(status()).toBe("pending");
+      expect(sendMatrix).not.toHaveBeenCalled();
+      expect(result).toMatchObject({
+        status: "failed",
+        stage: "queue",
+        payloadOutcomes: [{ index: 0, status: "failed", stage: "queue", sentBeforeError: false }],
+      });
+      marker.mockImplementationOnce(underPressure);
+      await recover();
+      expect(marker).toHaveBeenCalledTimes(2);
+      expect(markerErrors).toEqual([
+        expect.objectContaining({ code: "overloaded" }),
+        expect.objectContaining({ code: "overloaded" }),
+      ]);
+      expect(status()).toBe("pending");
+      expect(sendMatrix).not.toHaveBeenCalled();
+    } finally {
+      marker.mockRestore();
+    }
+
+    await recover();
+    expect(sendMatrix.mock.calls.map(([, text]) => text)).toEqual(["first", "second"]);
+    expect(status()).toBe("completed");
+  });
+
   it("retains permanent receipts when stable delivery is intentionally suppressed", async () => {
     const sendMatrix = vi.fn();
     const liveIntentId = "permanent-matrix-suppressed-live";
@@ -176,13 +258,22 @@ describe("durable outbound queue delivery", () => {
     expect(sendMatrix).not.toHaveBeenCalled();
   });
 
-  it("never completes recovered Matrix batches when any platform send lacks an identity", async () => {
+  it.each([
+    { scope: "two replies", payloads: [{ text: "ab" }, { text: "cd" }] },
+    { scope: "one split reply", payloads: [{ text: "abcd" }] },
+  ])("keeps $scope pending when recovery lacks a message ID", async ({ payloads }) => {
+    registerMatrix({
+      ...matrixOutboundForQueueTest,
+      chunker: chunkText,
+      chunkerMode: "text",
+      textChunkLimit: 2,
+    });
     const deliveryIntentId = "cron-direct-delivery:v1:recovered-matrix-partial-no-identity";
     await enqueueDeliveryOnce(
       {
         channel: "matrix",
         to: "!room:example",
-        payloads: [{ text: "confirmed recipient message" }, { text: "ambiguous message" }],
+        payloads,
         queuePolicy: "required",
         completionRetention: boundedCronCompletionRetention,
       },
@@ -199,7 +290,7 @@ describe("durable outbound queue delivery", () => {
 
     await drainMatrixReconnect({ deliver, stateDir: tmpDir });
 
-    expect(sendMatrix).toHaveBeenCalledTimes(2);
+    expect(sendMatrix.mock.calls.map(([, text]) => text)).toEqual(["ab", "cd"]);
     expect((await loadPendingDeliveries(tmpDir))[0]).toMatchObject({
       id: deliveryIntentId,
       recoveryState: "unknown_after_send",
@@ -368,10 +459,8 @@ describe("durable outbound queue delivery", () => {
   );
 
   it.each([
-    // At retry 2, proof can spend a third slot, but it cannot create one.
     ["send_attempt_started", 3, [5_000, 25_000], "completed"],
     ["send_attempt_started", 2, [5_000, 25_000], "failed"],
-    // Even with a slot left, not_sent cannot override stronger post-send evidence.
     ["unknown_after_send", 2, [5_000], "failed"],
   ] as const)(
     "settles a late not_sent for %s (budget %i, backoff %j) as %s",
@@ -412,7 +501,6 @@ describe("durable outbound queue delivery", () => {
           log: createRecoveryLog(),
           deliver: deliverOutboundPayloads,
         });
-      // The worker timestamps failures on the wall clock; only the recovery scheduler moves ahead.
       const wallNow = Date.now;
       using clock = vi.spyOn(Date, "now");
       for (const [i, delay] of delays.entries()) {
@@ -439,7 +527,6 @@ describe("durable outbound queue delivery", () => {
       reconcileUnknownSend.mockResolvedValue({ status: "not_sent" });
       await recover();
       expect(getDeliveryQueueEntryStatus(OUTBOUND_DELIVERY_QUEUE_NAME, id, tmpDir)).toBe(status);
-      // Terminal custody is not eligible for another lookup or another dispatch.
       await recover();
       expect(reconcileUnknownSend).toHaveBeenCalledTimes(delays.length + 1);
       expect(sendText).toHaveBeenCalledTimes(status === "completed" ? 1 : 0);
@@ -674,8 +761,6 @@ describe("durable outbound queue delivery", () => {
       });
       expect(isOutboundDeliveryError(failure) && failure.queueCustody).toBe("released");
 
-      // The caller received the proven-not-sent error and owns the retry; a
-      // pending row here is what produced duplicate sends (#124279).
       expect(await loadPendingDeliveries(tmpDir)).toHaveLength(0);
 
       const recoverySendMatrix = vi.fn();
@@ -695,9 +780,6 @@ describe("durable outbound queue delivery", () => {
       const failure = await attemptProvenNotSentSend(connectRefusedError(), "ECONNREFUSED", extra);
       expect(isOutboundDeliveryError(failure) && failure.queueCustody).toBe("held");
 
-      // Neither entry has a caller that resends: reusable intents belong to the
-      // queue, and CLI/RPC callers only report the error. Both must stay pending
-      // with cleared send evidence so recovery can replay them (#100979).
       const beforeDrain = await loadPendingDeliveries(tmpDir);
       expect(beforeDrain).toHaveLength(1);
       expect(beforeDrain[0]).toMatchObject({
@@ -716,6 +798,213 @@ describe("durable outbound queue delivery", () => {
       expect(deliver).toHaveBeenCalledOnce();
       expect(recoverySendMatrix).toHaveBeenCalledOnce();
       expect(await loadPendingDeliveries(tmpDir)).toHaveLength(0);
+    },
+  );
+  it("keeps an adapter-selected thread across the actual Cron batch", async () => {
+    const threads: Array<string | number | null | undefined> = [];
+    registerMatrix({
+      deliveryMode: "direct",
+      sendText: async ({ threadId, onPlatformSendDispatch }) => {
+        await onPlatformSendDispatch?.();
+        threads.push(threadId);
+        const result = { channel: "matrix" as const, messageId: `part-${threads.length}` };
+        return {
+          ...result,
+          receipt: createMessageReceiptFromOutboundResults({
+            results: [result],
+            threadId: "adapter-created-thread",
+          }),
+        };
+      },
+      adoptTargetFromDelivery: ({ result }) =>
+        result.receipt?.threadId ? { threadId: result.receipt.threadId } : null,
+    });
+    expect(
+      await sendCronAnnouncePayloadStrict({
+        deps: {},
+        cfg: {},
+        agentId: "main",
+        jobId: "live-adapter-thread",
+        target: { channel: "matrix", to: "!room:example" },
+        payload: [{ text: "thread starter" }, { text: "same-thread continuation" }],
+        abortSignal: new AbortController().signal,
+      }),
+    ).toMatchObject({ status: "sent" });
+    expect(threads).toEqual([undefined, "adapter-created-thread"]);
+  });
+
+  it.each([
+    { name: "correct chat", reportedChat: -100123, confirmed: true, retargeted: false },
+    { name: "operator retarget", reportedChat: -100123, confirmed: true, retargeted: true },
+    { name: "wrong chat", reportedChat: -100999, confirmed: false, retargeted: false },
+  ])(
+    "confirms Telegram from actual lookup evidence: $name",
+    async ({ reportedChat, confirmed, retargeted }) => {
+      for (const key of [
+        "ALL_PROXY",
+        "HTTP_PROXY",
+        "HTTPS_PROXY",
+        "OPENCLAW_PROXY_URL",
+        "OPENCLAW_PROXY_ACTIVE",
+      ]) {
+        vi.stubEnv(key, undefined);
+        vi.stubEnv(key.toLowerCase(), undefined);
+      }
+      vi.stubEnv("NO_PROXY", "127.0.0.1,localhost,::1");
+      vi.stubEnv("no_proxy", "127.0.0.1,localhost,::1");
+      const requests: Array<{ method: string; fields: Record<string, unknown> }> = [];
+      let retarget: (() => Promise<unknown>) | undefined;
+      let cron: CronService | undefined;
+      const server = createServer((request, response) => {
+        void (async () => {
+          const fields = JSON.parse((await buffer(request)).toString("utf8")) as Record<
+            string,
+            unknown
+          >;
+          const method = request.url?.split("/").at(-1) ?? "";
+          requests.push({ method, fields });
+          if (method === "sendMessage") {
+            await retarget?.();
+          }
+          const result =
+            method === "getChat"
+              ? { id: -100123, type: "supergroup", title: "Operations", username: "opsupdates" }
+              : method === "getMe"
+                ? { id: 123456, is_bot: true, first_name: "Fixture", username: "fixture_bot" }
+                : method === "sendMessage"
+                  ? {
+                      message_id: 501,
+                      date: 1700000000,
+                      text: fields.text,
+                      chat: { id: reportedChat, type: "supergroup", title: "Operations" },
+                      message_thread_id: fields.message_thread_id,
+                    }
+                  : undefined;
+          if (result === undefined) {
+            replyJson(
+              response,
+              { ok: false, error_code: 400, description: `Unexpected fixture method ${method}` },
+              400,
+            );
+          } else {
+            replyJson(response, { ok: true, result });
+          }
+        })().catch((error: unknown) =>
+          response.destroy(error instanceof Error ? error : new Error(String(error))),
+        );
+      });
+      const http = await listenLoopback(server);
+      try {
+        const { telegramPlugin } = await loadBundledPluginFacade<{ telegramPlugin: ChannelPlugin }>(
+          {
+            pluginId: "telegram",
+            artifactBasename: "api.ts",
+          },
+        );
+        setActivePluginRegistry(
+          createTestRegistry([{ pluginId: "telegram", source: "test", plugin: telegramPlugin }]),
+        );
+        const target = {
+          channel: "telegram" as const,
+          to: "https://t.me/OPSUpdates",
+          threadId: 71,
+        };
+        const storedJob = makeJob({ kind: "agentTurn", message: "Resolve recipient once" });
+        const startedAt = Date.now();
+        storedJob.agentId = "main";
+        storedJob.enabled = false;
+        storedJob.delivery = { mode: "announce", channel: target.channel, to: target.to };
+        storedJob.state = {
+          lastRunAtMs: startedAt,
+          lastRunStatus: "ok",
+          lastDelivered: false,
+          lastDeliveryStatus: "not-delivered",
+        };
+        const storePath = path.join(tmpDir, "cron", "jobs.json");
+        await saveCronStore(storePath, { version: 1, jobs: [storedJob] });
+        const handle = claimCronRunReceiptForTest(storePath, storedJob, startedAt);
+        cron = new CronService(cronTestDeps({ storePath, cronEnabled: false }));
+        if (retargeted) {
+          retarget = () =>
+            cron!.update(storedJob.id, {
+              delivery: { mode: "announce", channel: "telegram", to: "-100777" },
+            });
+        }
+        const receipts = vi.fn();
+        const states: string[] = [];
+        const result = await sendCronAnnouncePayloadStrict({
+          cfg: {
+            channels: {
+              telegram: {
+                botToken: "123456:source-prep-fixture",
+                richMessages: false,
+                apiRoot: http.url,
+              },
+            },
+          },
+          deps: {},
+          agentId: "main",
+          jobId: storedJob.id,
+          target,
+          payload: { text: "Operations: backup completed." },
+          abortSignal: new AbortController().signal,
+          completion: {
+            job: storedJob,
+            runStartedAt: startedAt,
+            deliveryAttemptFence: receiptFenceForTest(handle),
+          },
+          onDeliveryReceipt: receipts,
+          onDeliveryState: (state) => states.push(state),
+        }).then(
+          (value) => ({ value }),
+          (error: unknown) => ({ error }),
+        );
+        expect(requests.filter(({ method }) => method !== "getMe")).toMatchObject([
+          { method: "getChat", fields: { chat_id: "@OPSUpdates" } },
+          { method: "sendMessage", fields: { chat_id: "-100123", message_thread_id: 71 } },
+        ]);
+        expect(receipts).toHaveBeenCalledWith(
+          expect.objectContaining({ to: String(reportedChat), messageId: "501" }),
+        );
+        const retained = await inspectDeliveryQueueReceipt(
+          OUTBOUND_DELIVERY_QUEUE_NAME,
+          buildDirectCronDeliveryIdempotencyKey({
+            jobId: storedJob.id,
+            runStartedAt: startedAt,
+            delivery: target,
+          }),
+          false,
+          captureDeliveryQueueStateContext(),
+        );
+        if (confirmed) {
+          expect(retained.cronRunReceipt).toMatchObject({
+            receiptId: handle.receiptId,
+            resolvedTarget: { requestedTo: "https://t.me/OPSUpdates", canonicalTo: "-100123" },
+          });
+        } else {
+          expect(retained.status).not.toBe("completed");
+        }
+        const current = await cron.readJob(storedJob.id);
+        expect(current?.delivery?.to).toBe(retargeted ? "-100777" : "-100123");
+        expect(current?.state).toMatchObject({
+          lastRunAtMs: startedAt,
+          lastRunStatus: "ok",
+          lastDelivered: confirmed && !retargeted,
+          lastDeliveryStatus: confirmed && !retargeted ? "delivered" : "not-delivered",
+        });
+        if (confirmed) {
+          expect(result).toMatchObject({ value: { status: "sent" } });
+          expect(states).toContain("delivered");
+        } else {
+          expect(result).toHaveProperty("error");
+          expect(states).not.toContain("delivered");
+        }
+      } finally {
+        cron?.stop();
+        await cron?.waitForIdle();
+        vi.unstubAllEnvs();
+        await http.close();
+      }
     },
   );
 });

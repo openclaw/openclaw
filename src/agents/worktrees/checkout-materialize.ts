@@ -8,7 +8,13 @@ import type {
   WorktreeFilesystemBackend,
   WorktreeFilesystemOptions,
 } from "./filesystem-backend.types.js";
-import { resolveGitMetadataPath, WORKTREE_CHECKOUT_TIMEOUT_MS, type GitResult } from "./git.js";
+import { splitNullBuffer } from "./git-path-inventory.js";
+import {
+  commandError,
+  resolveGitMetadataPath,
+  WORKTREE_CHECKOUT_TIMEOUT_MS,
+  type GitResult,
+} from "./git.js";
 import { timeWorktreePreparationPhase } from "./preparation-timing.js";
 import type { WorktreeTemplateRecord } from "./template-registry.js";
 
@@ -23,8 +29,6 @@ export async function estimateTemplateCloneBytes(template: {
     const { size } = await index.stat();
     const version = header.readUInt32BE(4);
     const entries = header.readUInt32BE(8);
-    // Git already validated the template. Unsupported or incomplete index headers
-    // cannot justify reduced admission; retain the full checkout allowance.
     if (
       bytesRead !== 12 ||
       header.toString("ascii", 0, 4) !== "DIRC" ||
@@ -40,7 +44,6 @@ export async function estimateTemplateCloneBytes(template: {
   }
 }
 
-/** Advance a private clone without changing the published source's files or Git metadata. */
 export async function cloneManagedWorktreeTemplate(
   params: {
     source: Pick<WorktreeTemplateRecord, "path" | "sourceCommit">;
@@ -57,6 +60,7 @@ export async function cloneManagedWorktreeTemplate(
     assertSource();
   });
   const gitOptions = {
+    idleIoPriority: options.idleIoPriority,
     signal: options.signal,
     beforeRun: assertCurrent,
     stateOwnerPath: options.workerAuthority?.stateOwnerPath,
@@ -72,7 +76,6 @@ export async function cloneManagedWorktreeTemplate(
   await fs.rmdir(params.target.path);
   await params.backend.cloneTemplate(params.source.path, params.target.path, options);
   const cloneCompletedAtMs = Date.now();
-  // Replace the copied source link before any staged index or HEAD mutation.
   assertCurrent();
   await fs.unlink(markerPath);
   assertCurrent();
@@ -89,16 +92,32 @@ export async function cloneManagedWorktreeTemplate(
     },
     options,
   );
-  const materialized = await materializeManagedWorktree(
-    {
-      destination: params.target.path,
-      commit: params.target.sourceCommit,
-      preparedGit: params.git,
-      executionTimeoutMs: params.checkoutBudget?.timeoutMs,
-    },
-    checkoutOptions,
-  );
-  requireGitCommandOutput("git read-tree", materialized);
+  const delta =
+    params.backend.id === "btrfs" && params.git.sourceOnly
+      ? await readRegularFileDelta(params, gitOptions)
+      : undefined;
+  if (delta?.paths.length) {
+    await params.git.require(params.target.path, ["update-index", "-z", "--index-info"], {
+      ...checkoutOptions,
+      input: delta.entries,
+    });
+    await params.git.require(
+      params.target.path,
+      ["checkout-index", "--force", "--index", "-z", "--stdin"],
+      { ...checkoutOptions, input: delta.paths },
+    );
+  } else if (!delta) {
+    const materialized = await materializeManagedWorktree(
+      {
+        destination: params.target.path,
+        commit: params.target.sourceCommit,
+        preparedGit: params.git,
+        executionTimeoutMs: params.checkoutBudget?.timeoutMs,
+      },
+      checkoutOptions,
+    );
+    requireGitCommandOutput("git read-tree", materialized);
+  }
   await params.git.require(
     params.target.path,
     ["update-ref", "--no-deref", "HEAD", params.target.sourceCommit, params.source.sourceCommit],
@@ -106,7 +125,62 @@ export async function cloneManagedWorktreeTemplate(
   );
 }
 
-/** Materialization and restore share one filter-safe operation boundary. */
+async function readRegularFileDelta(
+  {
+    source,
+    target,
+    git,
+  }: {
+    source: Pick<WorktreeTemplateRecord, "sourceCommit">;
+    target: Pick<WorktreeTemplateRecord, "sourceCommit" | "path">;
+    git: WorktreeGitPolicy;
+  },
+  options: GitCommandOptions,
+): Promise<{ entries: Buffer; paths: Buffer } | undefined> {
+  const diff = await git.worker.buffered(
+    target.path,
+    [
+      "diff-tree",
+      "--raw",
+      "--no-commit-id",
+      "--no-renames",
+      "-r",
+      "-z",
+      source.sourceCommit,
+      target.sourceCommit,
+    ],
+    {
+      ...options,
+      maxOutputBytes: { stdout: 32_768 },
+    },
+  );
+  if (diff.termination === "output-limit") {
+    return undefined;
+  }
+  if (diff.termination !== "exit" || diff.code !== 0) {
+    throw commandError("git diff-tree", diff);
+  }
+  const fields = splitNullBuffer(diff.stdout);
+  if (fields.length % 2 !== 0 || fields.length / 2 > 128) {
+    return undefined;
+  }
+  const entries: Buffer[] = [];
+  const paths: Buffer[] = [];
+  const separator = Buffer.alloc(1);
+  for (let i = 0; i < fields.length; i += 2) {
+    const entry = /^:(?:000000|100644|100755) (100(?:644|755)) [a-f0-9]+ ([a-f0-9]+) [AM]$/u.exec(
+      fields[i]!.toString("ascii"),
+    );
+    if (!entry) {
+      return undefined;
+    }
+    const file = fields[i + 1]!;
+    entries.push(Buffer.from(`${entry[1]} ${entry[2]}\t`), file, separator);
+    paths.push(file, separator);
+  }
+  return { entries: Buffer.concat(entries), paths: Buffer.concat(paths) };
+}
+
 export async function materializeManagedWorktree(
   params: {
     destination: string;
@@ -115,7 +189,6 @@ export async function materializeManagedWorktree(
     resetIndexTo?: string;
     removeExisting?: boolean;
     preparedGit?: WorktreeGitPolicy;
-    /** Native PR provisioning retains its caller-owned absolute deadline. */
     executionTimeoutMs?: number;
   },
   options: GitCommandOptions,
@@ -125,7 +198,7 @@ export async function materializeManagedWorktree(
     if (params.removeExisting) {
       await git.require(
         params.destination,
-        ["rm", "-r", "--force", "--ignore-unmatch", "--", "."],
+        ["rm", "-r", "-q", "--force", "--ignore-unmatch", "--", "."],
         options,
       );
     }
@@ -135,8 +208,6 @@ export async function materializeManagedWorktree(
       {
         ...options,
         env: { ...options.env, GIT_NO_LAZY_FETCH: "1" },
-        // Git emits progress as files complete. Storage contention must not
-        // kill a progressing checkout merely because five minutes elapsed.
         waitForExit: params.executionTimeoutMs === undefined,
         timeoutMs: params.executionTimeoutMs ?? options.timeoutMs,
         noOutputTimeoutMs:
@@ -146,7 +217,7 @@ export async function materializeManagedWorktree(
     if (result.code === 0 && params.resetIndexTo) {
       await git.require(
         params.destination,
-        params.sourceOnly ? ["read-tree", "--reset", params.resetIndexTo] : ["reset"],
+        params.sourceOnly ? ["read-tree", "--reset", params.resetIndexTo] : ["reset", "-q"],
         indexOptions,
       );
     }
@@ -162,7 +233,6 @@ export async function materializeManagedWorktree(
       );
 }
 
-/** Install the cloned index, preserving APFS stat rebasing and the shared refresh boundary. */
 export async function prepareClonedWorktreeIndex(
   params: {
     source: string;
@@ -216,6 +286,7 @@ export async function prepareClonedWorktreeIndex(
     );
   });
   const gitOptions = {
+    idleIoPriority: options.idleIoPriority,
     signal: options.signal,
     beforeRun: assertCurrent,
     stateOwnerPath: options.workerAuthority?.stateOwnerPath,

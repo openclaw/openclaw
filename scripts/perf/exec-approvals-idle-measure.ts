@@ -1,14 +1,3 @@
-/**
- * Warm approval initialization polls through the real host and SQLite workers.
- * Run on each revision with synthetic state only:
- * node --import ./scripts/tsx.mjs scripts/perf/exec-approvals-idle-measure.ts \
- *   --iterations 2000 --mode timing
- * Repeat with --mode allocation; inspector samples include collected objects.
- * The 40-agent/800-entry policy matches the exec receipt census. Eighteen polls
- * represent one simulated idle minute; no command is executed. Measures main
- * isolate CPU/allocation, writer request counts, and unchanged persisted bytes.
- * Credential-worker work is included in elapsed time, not main-isolate CPU.
- */
 import assert from "node:assert/strict";
 import { mkdtempSync, mkdirSync, rmSync } from "node:fs";
 import { Session } from "node:inspector/promises";
@@ -22,7 +11,7 @@ import {
 } from "../../src/infra/exec-approvals-store.js";
 import { onWorkerRequestMetrics } from "../../src/infra/worker-request-diagnostics.js";
 import { closeOpenClawStateDatabaseAsync } from "../../src/state/openclaw-state-db.js";
-import { sumSampledHeapBytes } from "../lib/heap-sampling.ts";
+import { startCollectedHeapSampling, sumSampledHeapBytes } from "../lib/heap-sampling.ts";
 
 const { values } = parseArgs({
   options: {
@@ -36,7 +25,6 @@ assert(values.mode === "timing" || values.mode === "allocation");
 mkdirSync(".local", { recursive: true });
 const stateDir = mkdtempSync(path.resolve(".local/exec-approvals-idle-"));
 process.env.OPENCLAW_STATE_DIR = stateDir;
-// macOS app IPC follows the profile independently of OPENCLAW_STATE_DIR.
 process.env.OPENCLAW_PROFILE = path.basename(stateDir).toLowerCase();
 const inspector = new Session();
 let requests = 0;
@@ -66,12 +54,7 @@ try {
   }
   requests = 0;
   if (values.mode === "allocation") {
-    inspector.connect();
-    await inspector.post("HeapProfiler.startSampling", {
-      samplingInterval: 32768,
-      includeObjectsCollectedByMajorGC: true,
-      includeObjectsCollectedByMinorGC: true,
-    });
+    await startCollectedHeapSampling(inspector, 32768);
   }
   const cpu = process.threadCpuUsage();
   const started = performance.now();

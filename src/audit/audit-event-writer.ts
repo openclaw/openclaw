@@ -1,4 +1,3 @@
-/** Non-blocking process-owned queue for audit metadata persistence. */
 import { randomUUID } from "node:crypto";
 import type { DecisionReceiptV1 } from "../../packages/gateway-protocol/src/index.js";
 import { resolveStateDir } from "../config/paths.js";
@@ -32,6 +31,7 @@ const AUDIT_RETRY_REPORT_MS = 1_000;
 const AUDIT_WRITER_SHUTDOWN_TIMEOUT_MS = OPENCLAW_SQLITE_BUSY_TIMEOUT_MS + 5_000;
 
 type AuditMaintenanceAttempt = "settled" | "more" | "retry";
+export type AuditWriterWarningKind = "persistence" | "queue-full";
 
 export type AuditEventWriter = {
   ready: Promise<void>;
@@ -40,22 +40,18 @@ export type AuditEventWriter = {
     start: AgentRunStartedAuditEventInput,
     finish: AgentRunFinishedAuditEventInput,
   ) => boolean;
-  /** Reports only queue acceptance; persistence succeeds or fails asynchronously. */
   recordExecutionIdentity: (work: ExecutionIdentityAdmissionWork) => boolean;
-  /** For decision owners without a native durable record; approvals must not use this path. */
   recordExecutionDecision: (receipt: DecisionReceiptV1) => boolean;
-  /** Raw private refs are projected only after this work reaches the FIFO owner. */
   recordExecutionDecisionWork: (work: ExecutionDecisionWork) => boolean;
   stop: () => Promise<void>;
 };
 
-/** Start one bounded queue; retain the owner environment or claimed state rejects its writes. */
 export function createAuditEventWriter(options: {
   scheduler: GatewayScheduler;
   stateDir?: string;
   maxPending?: number;
   onContention?: (message: string) => void;
-  onError?: (error: string) => void;
+  onError?: (error: string, kind: AuditWriterWarningKind) => void;
 }): AuditEventWriter {
   const { scheduler } = options;
   const database = {
@@ -83,8 +79,8 @@ export function createAuditEventWriter(options: {
   let resolveStop: (() => void) | undefined;
   let stopTimer: ReturnType<typeof setTimeout> | undefined;
 
-  const fail = (error: unknown) => {
-    options.onError?.(formatAuditWriterError(error));
+  const fail = (error: unknown, kind: AuditWriterWarningKind = "persistence") => {
+    options.onError?.(formatAuditWriterError(error), kind);
   };
   const reportContention = (message: string) => {
     options.onContention?.(formatAuditWriterError(message));
@@ -99,13 +95,12 @@ export function createAuditEventWriter(options: {
     if (shutdownExpired) {
       return undefined;
     }
-    // Existing state opens lazily inside the audit command.
     const result = await runOpenClawStateWorkerOperation<
       AuditWriterOperations[Key]["output"] | undefined
     >(context, (scope) => (shutdownExpired ? Promise.resolve(undefined) : scope.execute(command)), {
       existingOnly: true,
     });
-    if (result !== undefined || shutdownExpired) {
+    if (result !== undefined || shutdownExpired || command.type === "audit.writer.prune") {
       return result;
     }
     return runOpenClawStateWorkerOperation<AuditWriterOperations[Key]["output"] | undefined>(
@@ -121,7 +116,6 @@ export function createAuditEventWriter(options: {
   const reportMaintenance = async (): Promise<AuditMaintenanceAttempt> => {
     let more = false;
     try {
-      // A submitted pass settles all remaining bounded families even after the shutdown deadline.
       const results = await execute({ type: "audit.writer.prune", input: undefined });
       for (const result of results ?? []) {
         if (result.status === "retry") {
@@ -134,7 +128,6 @@ export function createAuditEventWriter(options: {
         more = (result.deleted ?? 0) > 0 || more;
       }
     } catch (error) {
-      // A rejected transport can follow committed families; never replay an unknown pass.
       fail(error);
     }
     return more ? "more" : "settled";
@@ -150,10 +143,8 @@ export function createAuditEventWriter(options: {
         unknownBatch.attempts += 1;
         fail(error);
         if (unknownBatch.attempts < MAX_CONSECUTIVE_UNKNOWN_OUTCOMES) {
-          // Replay original IDs; committed items are no-ops.
           return [{ status: "retry" }];
         }
-        // Drop a repeatedly crashing batch so later queued work can proceed.
         unknownBatch = undefined;
         return requests.map(() => ({ status: "settled" }));
       }
@@ -251,13 +242,11 @@ export function createAuditEventWriter(options: {
       if (shutdownExpired) {
         return;
       }
-      // Keep submitted items in the bounded queue until their native attempts settle.
       const requests = queue.slice(0, unknownBatch?.size ?? MAX_AUDIT_BATCH_SIZE);
       if (requests.length > 0) {
         const results = await processRequests(requests);
         retry = results.at(-1)?.status === "retry";
         const settled = results.length - (retry ? 1 : 0);
-        // Release the whole settled prefix before an error observer can enqueue or throw.
         for (const request of queue.splice(0, settled)) {
           pendingRows -= request.type === "record-run" ? 2 : 1;
         }
@@ -306,7 +295,7 @@ export function createAuditEventWriter(options: {
     const rows = message.type === "record-run" ? 2 : 1;
     if (stopped || pendingRows + rows > maxPending) {
       if (!stopped) {
-        fail(`audit event queue is full (${maxPending}); dropping metadata`);
+        fail(`audit event queue is full (${maxPending}); dropping metadata`, "queue-full");
       }
       return false;
     }
@@ -315,7 +304,6 @@ export function createAuditEventWriter(options: {
         message.type === "record-execution-decision-work"
           ? { ...message, work: parseExecutionDecisionWork(message.work) }
           : message;
-      // Preserve the former Worker boundary's clone and prototype-stripping contract.
       queue.push(structuredClone(boundedMessage));
       pendingRows += rows;
       if (!batchTimer || queue.length >= MAX_AUDIT_BATCH_SIZE) {
@@ -372,7 +360,6 @@ export function createAuditEventWriter(options: {
             retryTimer = undefined;
           }
           fail("audit event writer shutdown timed out; pending metadata may be lost");
-          // The deadline drops waiting metadata, but a submitted mutation must settle.
           if (!draining) {
             resolveReady();
             finishStop();

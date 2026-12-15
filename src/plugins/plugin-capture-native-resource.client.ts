@@ -26,6 +26,7 @@ import { subscribePluginNativeLoads } from "./plugin-source-capture-native-loads
 export function createPluginCaptureResourceClient(
   port: MessagePort,
   retainBrokerUntilProcessExit?: () => void,
+  reference?: { ref(): void; unref(): void },
 ) {
   const pending = new Map<
     number,
@@ -56,10 +57,18 @@ export function createPluginCaptureResourceClient(
   port.on("message", receive);
   port.on("close", fail);
   port.on("messageerror", fail);
+  const release = (id: number) => {
+    pending.delete(id);
+    if (!pending.size && !unavailable) {
+      reference?.unref();
+    }
+  };
+  reference?.unref();
   const start = (command: PluginCaptureResourceCommand) => {
     if (unavailable) {
       throw unavailable;
     }
+    reference?.ref();
     const id = ++nextId;
     const call: {
       completion: ReturnType<typeof createDeferredCore<PluginCaptureResourceReply>>;
@@ -67,7 +76,12 @@ export function createPluginCaptureResourceClient(
     } = { completion: createDeferredCore() };
     void call.completion.promise.catch(() => {});
     pending.set(id, call);
-    port.postMessage({ id, command });
+    try {
+      port.postMessage({ id, command });
+    } catch (error) {
+      release(id);
+      throw error;
+    }
     return { id, call };
   };
   const unwrap = (reply: PluginCaptureResourceReply) => {
@@ -83,7 +97,7 @@ export function createPluginCaptureResourceClient(
       try {
         return unwrap(await call.completion.promise);
       } finally {
-        pending.delete(id);
+        release(id);
       }
     },
     requestSync(command: PluginCaptureResourceCommand) {
@@ -103,13 +117,12 @@ export function createPluginCaptureResourceClient(
         }
         return unwrap(call.reply).root;
       } finally {
-        pending.delete(id);
+        release(id);
       }
     },
   };
 }
 
-/** Independent custody and execution relay share one physical plugin capture owner. */
 export async function createPluginCaptureOwner(
   source: RetainedNativeWorkerSource,
   callbacks?: {
@@ -122,6 +135,7 @@ export async function createPluginCaptureOwner(
   const client = createPluginCaptureResourceClient(
     independent.port,
     independent.retainBrokerUntilProcessExit,
+    independent,
   );
   const roots = new Set<number>();
   let closing = false;
@@ -129,7 +143,10 @@ export async function createPluginCaptureOwner(
   const closeWhenReleased = () => {
     if (closing && !roots.size) {
       loaded();
-      closePromise ??= independent.close();
+      closePromise ??= (async () => {
+        await independent.close();
+        source.scheduleIdleBrokerRetirement();
+      })();
       return closePromise;
     }
     return Promise.resolve();
@@ -196,6 +213,7 @@ export async function createPluginCaptureOwner(
       port1.postMessage(reply);
     };
     port1.on("message", receive);
+    port1.unref();
     return {
       port: port2,
       service() {

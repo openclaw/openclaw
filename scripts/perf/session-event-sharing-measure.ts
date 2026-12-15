@@ -1,18 +1,3 @@
-/**
- * Real connection-state authorization/broadcast replay with inert transport sinks.
- * One committed shared row, 65 clients, 40 plugin config entries; row cardinality
- * does not affect this exact-key path. Whole-Gateway load is a separate proof.
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/session-event-sharing-measure.ts
- * --source <saved-server-connection-state.ts> pins the owner without changing imports.
- * --sharing-source <saved-session-sharing-read.ts> pins the authorization owner too.
- * --compare-source <candidate> runs counterbalanced pairs in the same process;
- * --compare-sharing-source defaults to the current authorization owner.
- * --clients 16/32/65 --events 5000 --passes 5; alternate base/candidate processes.
- * --named interleaves eight named audiences; default matches shared-secret admins.
- * --allocations collects short-lived objects in a separate sampling pass.
- * CPU/tails exclude digest replay; all arms must have identical complete-frame
- * digests. Compare A/A controls before treating timing noise as a regression.
- */
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { EventEmitter } from "node:events";
@@ -31,6 +16,7 @@ import type { GatewayWsClient } from "../../src/gateway/server/ws-types.js";
 import { createSessionRowProjection } from "../../src/gateway/session-row-projection.js";
 import { createTestGatewayScheduler } from "../../src/test-utils/gateway-scheduler-clock.js";
 import { withOpenClawTestState } from "../../src/test-utils/openclaw-test-state.js";
+import { startCollectedHeapSampling } from "../lib/heap-sampling.ts";
 import { parseStrictIntegerOption } from "../lib/strict-integer-option.ts";
 
 const { values } = parseArgs({
@@ -195,12 +181,7 @@ await withOpenClawTestState({ scenario: "minimal" }, async () => {
           global.gc?.();
           const inspector = new Session();
           if (values.allocations) {
-            inspector.connect();
-            await inspector.post("HeapProfiler.startSampling", {
-              samplingInterval: 16384,
-              includeObjectsCollectedByMajorGC: true,
-              includeObjectsCollectedByMinorGC: true,
-            });
+            await startCollectedHeapSampling(inspector, 16384);
           }
           const hostLoad = loadavg();
           const durations = new Float64Array(events);

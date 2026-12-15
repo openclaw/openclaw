@@ -56,7 +56,6 @@ import { AuthStorage } from "./sessions/auth-storage.core.js";
 
 const fullModelCatalogSnapshots = new WeakSet<ModelCatalogSnapshot>();
 
-/** Builds complete inventory before generation-specific runtime capability projection. */
 export async function prepareFullCatalogFacts(
   agentFacts: Parameters<typeof completeConfiguredRuntimeModels>[0] &
     Pick<PreparedModelRuntimeAgentFacts, "templateAuthStorage" | "credentials">,
@@ -97,9 +96,6 @@ export async function prepareFullCatalogFacts(
       ),
     });
     if (catalogSource.servingLimits?.size) {
-      // Serving observations are acquisition facts, not models.json/config fields.
-      // Reuse the registry's immutable publication projection so forks and worker
-      // serialization preserve them after every authored metadata overlay.
       const published = new Map<string, Model[]>();
       for (const model of templateModelRegistry.getAll()) {
         const models = published.get(model.provider) ?? [];
@@ -145,7 +141,6 @@ export async function prepareFullCatalogFacts(
             ...(preparedStaticProviderCatalog ? { preparedStaticProviderCatalog } : {}),
             ...(input.workspaceDir ? { workspaceDir: input.workspaceDir } : {}),
           })));
-    // Signed-in providers keep their known manifest rows when the account listing fails.
     const credentialProviders = Object.keys(agentFacts.credentials).map(normalizeProviderId);
     const scopedProviders =
       options.providerIds && new Set(options.providerIds.map(normalizeProviderId));
@@ -181,7 +176,6 @@ export async function prepareFullCatalogFacts(
         input.config.models?.mode === "replace"
           ? []
           : dedupeByKey(
-              // Static hooks also answer runtime provider aliases; publish canonical rows once.
               [...providerStaticModels, ...manifestStaticModels].map((model) => {
                 const entry = modelCatalogRowToEntry(model);
                 entry.provider = normalizeProvider(entry.provider);
@@ -210,20 +204,15 @@ export async function prepareFullCatalogFacts(
   );
 }
 
-/** Reprojects retained inventory without carrying capabilities from a retired runtime. */
 export function materializePreparedModelCatalog(
   snapshot: ModelCatalogSnapshot,
   runtimeCapabilityModels: readonly PreparedRuntimeCapabilityModel[],
   configuredStaticEntries: ModelCatalogSnapshot["staticEntries"] = [],
   acceptedDiscoveryProviders: ReadonlySet<string> = new Set(),
 ): ModelCatalogSnapshot {
-  // Preserve inventory reads before capability preparation when the snapshot has accessors.
   const materialized = { ...snapshot };
   const sourceEntries = snapshot.entries;
   const sourceRoutes = [...sourceEntries, ...snapshot.routeVariants];
-  // The inventory owner has already validated source, account and generation. Only a
-  // provider-marked unknown-model estimate may yield to that accepted inventory;
-  // curated static metadata and authored caps keep their existing minimum semantics.
   const supersedingEntry = (entry: ModelCatalogSnapshot["entries"][number]) =>
     acceptedDiscoveryProviders.has(normalizeProviderId(entry.provider)) &&
     entry.contextWindowSource === "synthetic"
@@ -235,15 +224,12 @@ export function materializePreparedModelCatalog(
             Boolean(accepted.api) &&
             accepted.api === entry.api &&
             modelTransportRoutesMatch(accepted, entry) &&
-            // Only a reported limit grants replacement: a real prompt limit, or a native
-            // window that is not itself a provider estimate.
             (accepted.contextTokens ??
               (accepted.contextWindowSource === "synthetic" ? undefined : accepted.contextWindow) ??
               0) > 0,
         )
       : undefined;
   const identityKey = createModelCatalogIdentityKeyResolver();
-  // Re-enrich exact harness observations from this API generation, not a pre-await projection.
   const hostRows = enrichHarnessRows(Object.values(snapshot.nativeHostRows ?? {}).flat(), snapshot);
   const runtimeByKey = new Map(
     runtimeCapabilityModels.map(({ provider, modelId, model }) => [
@@ -265,7 +251,6 @@ export function materializePreparedModelCatalog(
         runtime.params || entry.params ? { ...runtime.params, ...entry.params } : undefined;
       const compat =
         runtime.compat || entry.compat ? { ...runtime.compat, ...entry.compat } : undefined;
-      // A superseded provider estimate cannot replace accepted thinking metadata.
       return {
         ...entry,
         thinkingPolicyProvider,
@@ -331,11 +316,9 @@ export function materializePreparedModelCatalog(
   return materialized;
 }
 
-/** Reports whether a catalog came from the complete prepared-catalog build path. */
 export const isPreparedModelCatalogFull = (snapshot: ModelCatalogSnapshot): boolean =>
   fullModelCatalogSnapshots.has(snapshot);
 
-/** Restores process-local provenance after a complete catalog crosses a worker boundary. */
 export function markPreparedModelCatalogFull(snapshot: ModelCatalogSnapshot): ModelCatalogSnapshot {
   fullModelCatalogSnapshots.add(snapshot);
   return snapshot;
@@ -383,9 +366,7 @@ export function createPreparedModelRuntimeSnapshot(
               key,
               resolveFallbackRateLimitModel({ provider, modelId, cfg: publishedConfig }),
             );
-          } catch {
-            // Unavailable owners remain with normal candidate admission, including its error policy.
-          }
+          } catch {}
         }
       }
       return models;
@@ -432,6 +413,7 @@ export function createPreparedModelRuntimeSnapshot(
       : {}),
     modelCatalog: catalogAccess.withRefreshStatus(modelCatalog),
     readFullModelCatalog: catalogAccess.readFullModelCatalog,
+    readPendingScopedNativeRefresh: catalogAccess.readPendingScopedNativeRefresh,
     recheckNativeLogin: catalogAccess.recheckNativeLogin,
     refreshExpiredModelCatalog: catalogAccess.refreshExpiredModelCatalog,
     readPublishedModels: catalogAccess.readPublishedModels,
@@ -451,7 +433,6 @@ export function createPreparedModelRuntimeSnapshot(
     ),
     inlineProviderModels,
     createStores: (publishedModels, selectedModel) => {
-      // Runtime keys and session extensions mutate per-run stores; parsed inputs stay shared.
       const authStorage = AuthStorage.inMemory(credentials);
       return {
         authStorage,

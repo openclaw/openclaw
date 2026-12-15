@@ -9,7 +9,6 @@ export function usesOwnRunQuestionAccess(client: GatewayClient | null): boolean 
   );
 }
 
-/** Select the original person before liveness reads; full session authorization still follows. */
 export function canSelectQuestion(
   manager: QuestionManager,
   id: string,

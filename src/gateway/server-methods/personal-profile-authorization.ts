@@ -2,9 +2,9 @@ import { intersectOperatorScopes, roleScopesAllow } from "../../shared/operator-
 import { prepareUserProfileSelectionAuthority } from "../../state/user-channel-identity-operations.js";
 import { currentOwnerDevicePrincipal } from "../openclaw-id/tunnel-principal.js";
 import { hasCurrentGatewayOperatorAccess } from "../operator-access-policy.js";
+import { operatorRoleSubject } from "../operator-role-enforcement.js";
 import {
   resolveOperatorRolePolicy,
-  resolveAdministratorMemberRolePolicy,
   resolveOperatorRolePolicyForProfile,
   resolveOperatorRolePolicyForAssignment,
 } from "../operator-role-policy.js";
@@ -21,11 +21,17 @@ type PersonalProfileScope =
   | "operator.sessions.read"
   | "operator.admin";
 
-/** Admit the role ceiling against the socket grant, preserving scope implications. */
 export function currentPersonalProfileClient(
   options: Request,
   scope: PersonalProfileScope,
-  owner?: string | { profileId: string; role: string | null; githubLogin?: string | null },
+  owner?:
+    | string
+    | {
+        profileId: string;
+        role: string | null;
+        githubLogin?: string | null;
+        openclawIdAccountIds?: readonly string[];
+      },
 ) {
   const { client, context } = options;
   if (
@@ -39,9 +45,7 @@ export function currentPersonalProfileClient(
       !isSyntheticGatewayCaller(client) &&
       !context.getClientConnIds?.((current) => current === client).has(client.connId))
   ) {
-    throw new Error(
-      "Personal profile request connection is no longer current; reconnect and try again.",
-    );
+    throw new Error("This personal profile connection lost access. Reconnect and try again.");
   }
   if (!client) {
     return null;
@@ -51,22 +55,20 @@ export function currentPersonalProfileClient(
   }
   const cfg = context.getRuntimeConfig();
   const profileId = typeof owner === "string" ? owner : owner?.profileId;
-  // An owner device attributed to its linked profile keeps owner authority (OCF-510) while
-  // its owner certificate is current; a stale one falls back to the person's role.
   const policy =
     currentOwnerDevicePrincipal(client) !== undefined
       ? undefined
-      : (resolveAdministratorMemberRolePolicy(client, cfg) ??
-        (typeof owner === "object"
-          ? resolveOperatorRolePolicyForAssignment(
-              owner.profileId,
-              owner.role,
-              cfg,
-              owner.githubLogin ?? null,
-            )
-          : profileId
-            ? resolveOperatorRolePolicyForProfile(profileId, cfg)
-            : resolveOperatorRolePolicy(client, cfg)));
+      : typeof owner === "object"
+        ? resolveOperatorRolePolicyForAssignment(
+            owner.profileId,
+            owner.role,
+            cfg,
+            owner.githubLogin ?? null,
+            operatorRoleSubject(owner),
+          )
+        : profileId
+          ? resolveOperatorRolePolicyForProfile(profileId, cfg)
+          : resolveOperatorRolePolicy(client, cfg);
   const granted = client.connect.scopes ?? [];
   const scopes = policy ? intersectOperatorScopes(granted, policy.scopes) : granted;
   if (
@@ -88,7 +90,6 @@ export function currentPersonalProfileClient(
   };
 }
 
-/** Bind the authenticated credential owner once; retain only cancellation and owner isolation. */
 export async function preparePersonalProfileAction(
   options: Request,
   scope: PersonalProfileScope = "operator.read",
@@ -127,7 +128,6 @@ export async function preparePersonalProfileAction(
   const owner = profile.profileId;
   const assertCurrent = () => {
     signal.throwIfAborted();
-    // Never follow a merged profile to somebody else's credentials.
     if (!profile.isCurrent()) {
       throw new Error("Personal profile owner changed; retry from your current profile.");
     }

@@ -79,7 +79,6 @@ suite.define(() => {
         const panel = pane.locator("openclaw-chat-subagents-panel");
         await panel.getByText(children[0]!.label!, { exact: true }).waitFor();
         const composer = pane.locator(".agent-chat__input");
-        // Capture the same real parent surface before asserting, including on the broken base.
         if (process.env.OPENCLAW_UI_E2E_ARTIFACT_DIR) {
           const frame = await takeControlUiScreenshotFrame(page, pane, [message, composer], {
             animations: "disabled",

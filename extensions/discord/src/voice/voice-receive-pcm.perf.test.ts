@@ -5,14 +5,11 @@ import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import type { DiscordAudioFrame } from "./audio-worker-protocol.js";
 import { defineDiscordVoiceTests } from "./voice-test-harness.test-support.js";
 
-// OPENCLAW_VOICE_PCM_MEASURE=1: four speakers × 50 frames/s × 20 ms stereo PCM.
-// Accelerate the clock, retaining only one tick of pending input. Network/model I/O is synthetic.
 defineDiscordVoiceTests((h) => {
   const { expect, it, vi } = h;
   it("delivers exact PCM byte ranges while retaining the received allocation", async () => {
     const measure = process.env.OPENCLAW_VOICE_PCM_MEASURE === "1";
     const { DiscordVoiceRecording } = await import("./voice-recording.js");
-    // Keep subscriptions alive; decoded fixtures enter at the IPC boundary below.
     h.decodeOpusStreamChunksMock.mockImplementation(async (input) => {
       input.resume();
       await finished(input);
@@ -51,7 +48,6 @@ defineDiscordVoiceTests((h) => {
         ),
       });
     }
-    // Nonzero offset and high bytes catch byte-range mistakes and sample truncation.
     const source = new Uint8Array(3_848);
     source.fill(0xee);
     const pcm = source.subarray(4, 3_844);
@@ -63,7 +59,6 @@ defineDiscordVoiceTests((h) => {
     let count = 0;
     let copiedBytes = 0;
     let last: Buffer | undefined;
-    // Observe the real receive owner's downstream boundary; disk/transcription is excluded.
     const append = vi
       .spyOn(DiscordVoiceRecording.prototype, "append")
       .mockImplementation(async (chunk) => {

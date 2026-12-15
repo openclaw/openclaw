@@ -1,12 +1,9 @@
 import { asNonNegativeFiniteNumber as normalizeAttachmentNumber } from "@openclaw/normalization-core/number-coercion";
 import type { ChatAttachment } from "../chat-attachments.js";
 
-/** RPC attachment payload shape accepted by chat-like gateway methods. */
 export type RpcAttachmentInput = Partial<Record<keyof ChatAttachment | "source", unknown>>;
 
 function normalizeAttachmentContent(content: unknown): string | undefined {
-  // RPC callers may send browser ArrayBuffers, typed-array slices, or base64
-  // strings. Normalize all accepted forms to the chat attachment wire shape.
   if (typeof content === "string") {
     return content;
   }
@@ -22,8 +19,6 @@ function normalizeAttachmentContent(content: unknown): string | undefined {
 export function normalizeRpcAttachmentsToChatAttachments(
   attachments: RpcAttachmentInput[] | undefined,
 ): ChatAttachment[] {
-  // Accept both the OpenClaw attachment fields and Anthropic-style
-  // source:{type:"base64",media_type,data} payloads used by some clients.
   return (
     attachments
       ?.map((a): ChatAttachment => {
@@ -43,6 +38,7 @@ export function normalizeRpcAttachmentsToChatAttachments(
         const height = normalizeAttachmentNumber(a?.height);
 
         return {
+          ...(typeof a?.videoUploadId === "string" ? { videoUploadId: a.videoUploadId } : {}),
           type: typeof a?.type === "string" ? a.type : undefined,
           mimeType: typeof a?.mimeType === "string" ? a.mimeType : sourceMimeType,
           fileName: typeof a?.fileName === "string" ? a.fileName : undefined,
@@ -54,6 +50,6 @@ export function normalizeRpcAttachmentsToChatAttachments(
           ...(height !== undefined ? { height } : {}),
         };
       })
-      .filter((a) => a.content !== undefined) ?? []
+      .filter((a) => a.content !== undefined || a.videoUploadId !== undefined) ?? []
   );
 }

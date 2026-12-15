@@ -35,7 +35,6 @@ const change = (file: string, content = "changed\n") => {
 };
 const commit = () => {
   git("add", ".");
-  // Identical orphan trees must stay distinct even when Git timestamps coincide.
   git("-c", "commit.gpgsign=false", "commit", "-qm", `fixture ${commitNumber++}`);
 };
 const skip = () => canSkipNpmLockSetup({ cwd, base });

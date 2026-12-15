@@ -7,7 +7,7 @@ export const ZAI_CODING_CN_BASE_URL = "https://open.bigmodel.cn/api/coding/paas/
 export const ZAI_GLOBAL_BASE_URL = "https://api.z.ai/api/paas/v4";
 export const ZAI_CN_BASE_URL = "https://open.bigmodel.cn/api/paas/v4";
 export const ZAI_DEFAULT_MODEL_ID = manifest.modelCatalog.providers.zai.defaultModel;
-export const ZAI_CODING_DEFAULT_MODEL_ID = "glm-5.3";
+export const ZAI_CODING_DEFAULT_MODEL_ID = "glm-5.4";
 
 const ZAI_MANIFEST_CATALOG = manifest.modelCatalog.providers.zai;
 const ZAI_MANIFEST_PROVIDER = buildManifestModelProviderConfig({
@@ -18,14 +18,12 @@ const ZAI_MODEL_CATALOG = new Map(
   ZAI_MANIFEST_PROVIDER.models.map((model) => [model.id, model] as const),
 );
 
-export const ZAI_DEFAULT_COST =
-  ZAI_MODEL_CATALOG.get("glm-5")?.cost ??
-  ({
-    input: 1,
-    output: 3.2,
-    cacheRead: 0.2,
-    cacheWrite: 0,
-  } satisfies ModelDefinitionConfig["cost"]);
+export const ZAI_DEFAULT_COST: ModelDefinitionConfig["cost"] = {
+  input: 1,
+  output: 3.2,
+  cacheRead: 0.2,
+  cacheWrite: 0,
+};
 
 export function resolveZaiBaseUrl(endpoint?: string): string {
   switch (endpoint) {

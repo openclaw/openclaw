@@ -47,7 +47,7 @@ export function DevicesView(props: DevicesProps) {
   );
   return (
     <SettingsPage wide={true}>
-      {/* Inventory belongs above policy; wait for its first snapshot before painting either. */}
+      {}
       <Show when={props.initialInventoryReady} fallback={<SettingsLoadingSkeleton />}>
         {props.connected && (!props.canManagePairing || !props.canAdmin) ? (
           <InlineAlert tone="info" role="note">
@@ -151,9 +151,9 @@ function resolveBindingsState(input: DevicesProps) {
   };
 }
 
-/** Bindings autosave like the rest of config; the settings save indicator reports them. */
 function Bindings(props: BindingState) {
   const supportsBinding = () => props.nodes.length > 0;
+  const nodesPending = () => props.loading && props.inventory.length === 0;
   const hasBinding = () =>
     props.defaultBinding !== null || props.agents.some((agent) => agent.binding !== null);
   return (
@@ -166,7 +166,7 @@ function Bindings(props: BindingState) {
       ) : undefined}
       {!props.ready ? (
         props.configLoading ? (
-          <PolicyActionRow description={t("common.loading")} />
+          <SettingsLoadingSkeleton rows={1} />
         ) : (
           <PolicyActionRow description={t("devices.binding.loadConfigHint")}>
             <button class="btn" disabled={!props.connected} onClick={() => props.onLoadConfig()}>
@@ -175,13 +175,18 @@ function Bindings(props: BindingState) {
           </PolicyActionRow>
         )
       ) : !supportsBinding() && !hasBinding() ? (
-        <SettingsEmpty message={t("devices.binding.noNodes")} />
+        nodesPending() ? (
+          <SettingsLoadingSkeleton rows={1} />
+        ) : (
+          <SettingsEmpty message={t("devices.binding.noNodes")} />
+        )
       ) : (
         <>
           <SettingsRow
+            setting="tools.exec.node"
             title={t("devices.binding.defaultBinding")}
             description={
-              supportsBinding() ? (
+              supportsBinding() || nodesPending() ? (
                 t("devices.binding.defaultBindingHint")
               ) : (
                 <>
@@ -203,6 +208,7 @@ function Bindings(props: BindingState) {
 function AgentBinding(props: BindingState & { agent: BindingAgent }) {
   return (
     <SettingsRow
+      setting={`devices.agentBinding.${props.agent.id}`}
       title={agentDisplayName(props.agent)}
       description={props.agent.isDefault ? t("devices.binding.defaultAgent") : undefined}
       control={<BindingSelect {...props} agent={props.agent} />}
@@ -220,11 +226,8 @@ function BindingSelect(props: BindingState & { agent: BindingAgent | null }) {
     let resolvedId: string | undefined;
     if (value !== sentinel()) {
       try {
-        // Resolve the complete inventory before capability filtering, just like exec.
         resolvedId = resolveNodeIdFromCandidates(props.inventory, value);
-      } catch {
-        // Unknown and ambiguous references stay visible without changing configuration.
-      }
+      } catch {}
     }
     const result = props.nodes.map((node) => ({
       ...node,

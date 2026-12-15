@@ -143,7 +143,6 @@ async function loadChatAvatarSnapshot(host: ChatAvatarHost, agentId: string) {
     const imageUrl = managed ? resolveAvatarImageUrl(avatar) : hasImage ? avatar : null;
     release = retainAvatarImageUrl(imageUrl);
     const url = await imageUrl;
-    // A failed replacement keeps the displayed image; empty/text identities clear it.
     if (hasImage && url === null) {
       release();
       return null;
@@ -181,7 +180,6 @@ export async function refreshSenderAgentAvatars(
     return;
   }
   senderAvatarInputs.set(host, inputs);
-  // A unique token keeps a batch retired by invalidation from becoming current again.
   const request = {};
   senderAvatarRequests.set(host, request);
   const sessionKey = host.sessionKey;
@@ -189,7 +187,6 @@ export async function refreshSenderAgentAvatars(
   const connectionIsCurrent = captureChatConnectionOwner(host);
   const agents = host.agentsList?.agents;
   const remainingIds = new Set(agents?.map((agent) => agent.id));
-  // Consume each sender once, reserving one cache slot for the current agent.
   const ids: string[] = [];
   if (host.connected) {
     for (const message of host.chatMessages) {
@@ -206,7 +203,6 @@ export async function refreshSenderAgentAvatars(
     }
   }
   const previousAvatars = host.senderAgentAvatars;
-  // Empty/disconnected batches clear synchronously; only awaited loads need the stale fence.
   const snapshots = ids.length
     ? await Promise.all(ids.map((id) => loadChatAvatarSnapshot(host, id)))
     : [];
@@ -240,7 +236,6 @@ export async function refreshSenderAgentAvatars(
       return [id, snapshot ? snapshot.url : (previousAvatars?.get(id) ?? null)];
     }),
   );
-  // Identity invalidation and image leases refresh independently; unchanged URLs keep rows memoized.
   if (
     avatars.size !== (previousAvatars?.size ?? 0) ||
     [...avatars].some(([id, url]) => previousAvatars?.get(id) !== url)

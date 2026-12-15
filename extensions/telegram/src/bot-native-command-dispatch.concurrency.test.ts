@@ -114,7 +114,6 @@ describe("Telegram commands during buffered message processing", () => {
           if (authorized) {
             controlEntered.resolve();
           } else if (ctx.CommandAuthorized !== true) {
-            // Core admission blocks a guest control if Telegram fails to reject it.
             await release.promise;
           }
         }
@@ -154,10 +153,12 @@ describe("Telegram commands during buffered message processing", () => {
             MessageThreadId: 99,
           });
         }
-        // /stop is acknowledged by the real shared dispatcher, not the model resolver.
         expect(apiCalls).toHaveBeenCalledWith(
           "sendMessage",
-          expect.objectContaining({ text: "⚙️ Agent was aborted.", message_thread_id: 100 }),
+          expect.objectContaining({
+            text: authorized ? "⚙️ Cancelled 1 queued message." : "⚙️ Nothing was running.",
+            message_thread_id: 100,
+          }),
         );
         release.resolve();
         await active.settled("completed");

@@ -150,6 +150,7 @@ describe("shared local Template review", () => {
     const view = mountSolid(() => (
       <TemplateImportReview plan={value} readPackagePreview={() => Promise.resolve(null)} />
     ));
+    expect(view.queryByRole("button", { name: /Workspace files|Plugins/ })).toBeNull();
     view.getByRole("button", { name: /MCP servers/ }).click();
     flush();
     view.getByRole("button", { name: "incident-tools" }).click();

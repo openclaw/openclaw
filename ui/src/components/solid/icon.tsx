@@ -10,7 +10,6 @@ export { hasKeyboardIcon, type KeyboardIconSymbol } from "../icon-data-tools.ts"
 export type { IconName } from "../icon-data.ts";
 
 const masks = new Map<string, string>();
-/** Immutable artwork is shared; these display-only glyphs need no reactive subtree. */
 export function sessionIconMask(name: IconName, stroke = 2): string {
   const key = `${name}:${stroke}`;
   let mask = masks.get(key);
@@ -45,8 +44,6 @@ type IconPresentation = {
   "aria-label"?: string;
 };
 
-// SVG ids resolve document-wide, so each rendered icon suffixes the ids its
-// masks and gradients declare and every url(#id) reference to them.
 function scopedAttributes(attributes: IconNode[1], scope: string): Record<string, string | number> {
   let scoped: Record<string, string | number> | undefined;
   for (const [name, value] of Object.entries(attributes)) {
@@ -73,7 +70,7 @@ function IconShape(props: { node: IconNode; scope: string }) {
   );
 }
 
-function IconSvg(props: IconPresentation & { data: IconData }) {
+export function IconSvg(props: IconPresentation & { data: IconData }) {
   const scope = createUniqueId();
   return (
     <svg

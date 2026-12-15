@@ -1,4 +1,3 @@
-// Tests fenced-code-block span scanning used to keep chunk breaks out of code blocks.
 import { describe, expect, it } from "vitest";
 import { isSafeFenceBreak, parseFenceSpans, scanFenceSpans } from "./fences.js";
 
@@ -12,9 +11,6 @@ describe("parseFenceSpans closing-fence rules", () => {
   });
 
   it("treats a marker line with trailing text as code content, not a closing fence", () => {
-    // CommonMark: a closing fence may be followed only by whitespace, so "``` not a close" is code
-    // content and the block stays open until the real closing fence. Reporting an interior offset
-    // as a safe break would let a chunker split inside the code block.
     const text = "```\ncode\n``` not a close\nmore code\n```\n";
     const spans = parseFenceSpans(text);
 
@@ -49,10 +45,11 @@ describe("parseFenceSpans closing-fence rules", () => {
     const span = { start: 0, openLine: "  ~~~sh", marker: "~~~", indent: "  " };
 
     expect(scanFenceSpans("", state)).toEqual({ spans: [{ ...span, end: 0 }], state });
-    expect(scanFenceSpans(continued, state)).toEqual({
-      spans: [{ ...span, end: continued.length }],
-      state: { atLineStart: false },
-    });
+    const closed = scanFenceSpans(continued, state);
+    expect(closed.spans).toEqual([{ ...span, end: continued.length }]);
+    expect(closed.state.atLineStart).toBe(false);
+    expect(closed.state.open).toBeUndefined();
+    expect(scanFenceSpans("more text", closed.state).state.open).toEqual(state.open);
     expect(state).toMatchObject({ atLineStart: false, open: { openLine: "  ~~~sh" } });
   });
 });

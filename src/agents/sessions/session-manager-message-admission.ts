@@ -7,13 +7,11 @@ import type { SessionMetadataMessageControl } from "../../config/sessions/sessio
 import type { SessionPendingInputAuthorityFacts } from "../../config/sessions/session-pending-input-authority.js";
 import type { SqliteWorkerAdmissionRequest } from "../../infra/sqlite-worker-operation-admission.js";
 
-/** Host closures retain authority; worker commands carry only their matching custody facts. */
 export function captureSessionMessageAdmission(
   assertCurrent: () => void,
   controls?: { beforeFreshMessageCommit?: () => void },
   message?: { role: string; idempotencyKey?: unknown } | null,
 ) {
-  // Unknown multi-command/rewrite scopes retain custody; individual appends only promote keyed users.
   const pendingInput =
     message === undefined ||
     (message?.role === "user" && typeof message.idempotencyKey === "string")

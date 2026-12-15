@@ -1,5 +1,3 @@
-// Subagent run liveness tests cover stale-unended detection and child-link
-// retention windows for registry list/read paths.
 import { describe, expect, it } from "vitest";
 import {
   copySubagentRunRuntimeOwner,

@@ -1,5 +1,3 @@
-// OpenAI-compatible HTTP tests cover chat completions, streaming, tool calls,
-// session context, auth scopes, and provider error mapping.
 import http from "node:http";
 import OpenAI from "openai";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
@@ -303,7 +301,6 @@ describe("OpenAI-compatible HTTP API (e2e)", () => {
     "preserves the output-budget finish reason (stream=$stream, usage=$includeUsage)",
     async ({ stream, includeUsage }) => {
       const partialText = "Here is the first half of the answer";
-      // The terminal-resolution suite owns producing this result; this suite owns HTTP delivery.
       const result = {
         payloads: [{ text: partialText }, { text: TRUNCATED_REPLY_NOTICE_TEXT }],
         meta: { stopReason: "length" },
@@ -1800,8 +1797,6 @@ describe("OpenAI-compatible HTTP API (e2e)", () => {
           return;
         }
         lifecycleTerminals.push(phase);
-        // Agent settlement schedules the terminal in a later microtask. The
-        // request must remain admitted until Node finishes the actual stream.
         const active = getActiveGatewayRootWorkCount();
         terminalAdmission.resolve({ active });
       });
@@ -2442,7 +2437,6 @@ describe("OpenAI-compatible HTTP API (e2e)", () => {
     },
   );
 
-  // Keep this last: it verifies shutdown of the shared server.
   it("binds the Gateway lifecycle resolver to chat-completion runs", async () => {
     let resolveGatewayContext: ReturnType<typeof getGatewayContextResolver>;
     try {
@@ -2468,9 +2462,7 @@ describe("OpenAI-compatible HTTP API (e2e)", () => {
     expect(resolveGatewayContext?.()).toBeUndefined();
   });
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */
 
-// These configurations own their Gateway after the shared server has closed.
 describe("OpenAI-compatible HTTP API (e2e) with independent Gateways", () => {
   it("returns 429 for repeated failed auth when gateway.auth.rateLimit is configured", async () => {
     testState.gatewayAuth = {

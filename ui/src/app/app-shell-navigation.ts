@@ -1,4 +1,4 @@
-import { isSettingsTakeover } from "../app-navigation.ts";
+import { isSettingsTakeover, type ShellNavigationIntent } from "../app-navigation.ts";
 import {
   isSessionRouteId,
   pluginSlugCandidate,
@@ -8,6 +8,7 @@ import {
 import { isRouteId, type RouteId } from "../app-routes.ts";
 import { pathForSession } from "../app-session-path-builder.ts";
 import { sessionRefFromPath } from "../app-session-route-paths.ts";
+import { enterCommunityInviteVisit } from "../components/community-invite-state.ts";
 import type { BoardFace } from "../lib/board/settings.ts";
 import { prepareSessionNavigationHandoff } from "../lib/sessions/navigation-handoff.ts";
 import {
@@ -23,13 +24,21 @@ import {
   resolveUiConfiguredMainKey,
 } from "../lib/sessions/session-key.ts";
 import { settingsParentTarget } from "../lib/settings-navigation.ts";
+import { modelProvidersFirstRun } from "../pages/model-providers/route.ts";
 import { newSessionSearch, type NewSessionTarget } from "../pages/new-session/location.ts";
 import { selectApplicationSession } from "./agent-selection.ts";
 import type { ShellRouteState } from "./app-host-route-state.ts";
 import type { ApplicationContext, ApplicationNavigationOptions } from "./context.ts";
 import { readDeletedSessionStartup } from "./deleted-session-startup.ts";
+import { isMobileNavLayout } from "./mobile-nav-layout.ts";
 import { considerRouteRestore, persistRoute } from "./native-route-memory.ts";
+import {
+  isNativeEmbedHost,
+  isNativeMobileHost,
+  isNativeWebChromeHost,
+} from "./native-web-chrome.ts";
 import type { NavDrawerCloseOptions } from "./navigation-surface.ts";
+import { resolveOnboardingMode } from "./onboarding-mode.ts";
 
 export interface ShellNavigationHost {
   readonly context: ApplicationContext | undefined;
@@ -37,6 +46,7 @@ export interface ShellNavigationHost {
   routeState: ShellRouteState;
   lastWorkspaceLocation: ({ routeId: RouteId } & Required<ApplicationNavigationOptions>) | null;
   custodianMinimizeRequestId: number;
+  firstUse: boolean;
   lastConcreteRouteId: RouteId | undefined;
   didConsiderNativeRouteRestore: boolean;
   settingsSearchQuery: string;
@@ -48,7 +58,13 @@ export interface ShellNavigationHost {
 }
 
 export class ShellNavigationOwner {
+  private communityInviteVisitAllowed: boolean | undefined;
+
   constructor(private readonly host: ShellNavigationHost) {}
+
+  get communityInviteAllowed(): boolean {
+    return this.communityInviteVisitAllowed === true;
+  }
 
   selectChatSession(sessionKey: string, agentId?: string | null): void {
     const context = this.host.context;
@@ -85,13 +101,24 @@ export class ShellNavigationOwner {
     );
   }
 
-  readonly navigate = (routeId: string, options?: ApplicationNavigationOptions): void => {
+  readonly navigate = (
+    routeId: string,
+    options?: ApplicationNavigationOptions,
+    intent?: ShellNavigationIntent,
+  ): void => {
     const context = this.host.context;
     if (!context || !isRouteId(routeId)) {
       return;
     }
-    // The new draft owns focus after it mounts; a drawer return must not reclaim it.
-    this.host.closeNavDrawer({ restoreFocus: routeId !== "new-session", finishMotion: true });
+    if (
+      intent !== "sidebar-section" ||
+      !isMobileNavLayout() ||
+      isNativeWebChromeHost() ||
+      isNativeMobileHost() ||
+      isNativeEmbedHost()
+    ) {
+      this.host.closeNavDrawer({ restoreFocus: routeId !== "new-session", finishMotion: true });
+    }
     context.navigate(
       routeId,
       isSessionRouteId(routeId) ? this.chatNavigationOptions(routeId, options) : options,
@@ -114,7 +141,9 @@ export class ShellNavigationOwner {
         return true;
       }
     }
-    return this.replaceChatWithCurrentSession();
+    return isSessionRouteId(this.host.routeState.routeId)
+      ? this.replaceChatWithCurrentSession()
+      : true;
   }
 
   replaceChatWithCurrentSession(): boolean {
@@ -131,8 +160,6 @@ export class ShellNavigationOwner {
       return true;
     }
     const sessionWasDeleted = context.sessions.deletionState(sessionKey);
-    // Session lists are filtered and windowed. Only a failed route for this
-    // active key, or an authoritative deletion, proves it needs replacement.
     const activeSessionRow = findUiSessionRow(context, sessionKey);
     const attemptedPathname = this.host.routeState.location?.pathname;
     const activeRouteFailed =
@@ -140,8 +167,6 @@ export class ShellNavigationOwner {
       attemptedPathname === sessionNavigationTarget({ context, face, sessionKey }).options.pathname;
     const parsedAgentId = parseAgentSessionKey(sessionKey)?.agentId;
     const knownAgents = context.agents.state.agentsList?.agents;
-    // A parseable retired agent is not a navigable owner; never turn its
-    // deleted session into another permanently unresolvable chat route.
     const replacementAgentId =
       parsedAgentId &&
       (!knownAgents || knownAgents.some((agent) => normalizeAgentId(agent.id) === parsedAgentId))
@@ -157,14 +182,10 @@ export class ShellNavigationOwner {
               hello: context.gateway.snapshot.hello,
             }),
           });
-    // Gateway rejects deletion of a live main session. If an orphaned event
-    // still names that fallback, replacing the same route would retry forever.
     if (sessionWasDeleted && replacementSessionKey === sessionKey) {
       return true;
     }
     if (replacementSessionKey !== sessionKey) {
-      // Commit the replacement to both selection owners before navigating;
-      // otherwise a stale Gateway snapshot restores the deleted key and loops.
       this.host.activeSessionKey = replacementSessionKey;
       selectApplicationSession({
         selection: context.agentSelection,
@@ -210,7 +231,6 @@ export class ShellNavigationOwner {
       return;
     }
     const target = sessionRefFromPath(committedLocation.pathname, context.basePath);
-    // The settled route owns identity; use the same live name projection as the tab title.
     const row = context.sessions.presentation.result?.sessions.find(
       (candidate) => candidate.key === committedSessionKey,
     );
@@ -224,8 +244,6 @@ export class ShellNavigationOwner {
     if (!pathname || pathname === committedLocation.pathname) {
       return;
     }
-    // Rename only the settled route; pending navigation owns the address bar.
-    // Carry its resolved identity so a title change needs no discovery request.
     prepareSessionNavigationHandoff(context.gateway, pathname, row.key);
     context.replace(committedRouteId, { ...committedLocation, pathname });
   }
@@ -238,17 +256,24 @@ export class ShellNavigationOwner {
       }
       this.host.lastConcreteRouteId = routeState.routeId;
     }
+    const location = routeState.location;
+    if (
+      !this.host.firstUse &&
+      location &&
+      (routeState.routeId === "custodian"
+        ? resolveOnboardingMode(location.search)
+        : routeState.routeId === "model-providers" && modelProvidersFirstRun(location.search))
+    ) {
+      this.host.firstUse = true;
+      this.communityInviteVisitAllowed = enterCommunityInviteVisit(true);
+    } else if (routeState.routeId && this.communityInviteVisitAllowed === undefined) {
+      this.communityInviteVisitAllowed = enterCommunityInviteVisit(this.host.firstUse);
+    }
     const committedRouteId = routeState.committedRouteId;
     const committedPathname = routeState.committedLocation?.pathname ?? "";
     const committedSearch = routeState.committedLocation?.search ?? "";
-    // Restoration and persistence both wait for a live context: consuming the
-    // one-shot restore without a router to call, or persisting the bootstrap
-    // route first, would clobber the stored route.
     const routeContext = this.host.context;
     if (committedRouteId && routeContext) {
-      // A rendered/pending match that differs from the committed route is an
-      // in-flight navigation: it wins over the one-shot restore, and the stale
-      // committed route must not be persisted over the remembered destination.
       const pendingDiffers =
         routeContext.chatSubmissions.creation ||
         routeState.routeId !== committedRouteId ||
@@ -260,8 +285,6 @@ export class ShellNavigationOwner {
           ? null
           : considerRouteRestore(committedRouteId, committedPathname, committedSearch);
         if (storedRoute) {
-          // Replace instead of push so a fresh window does not start with a
-          // Back entry pointing at the bootstrap chat route.
           routeContext.replace(storedRoute.routeId, {
             pathname: storedRoute.pathname,
             search: storedRoute.search,
@@ -281,8 +304,6 @@ export class ShellNavigationOwner {
           ) {
             return;
           }
-          // An older route can commit after deletion recovery has started.
-          // Never let it persist or reselect the session we just retired.
           this.replaceChatWithCurrentSession();
           return;
         }
@@ -312,7 +333,6 @@ export class ShellNavigationOwner {
         context?.basePath,
       )
     ) {
-      // The embedded list is this search's home, so its results survive Back.
       if (routeState.routeId !== "settings") {
         this.host.settingsSearchQuery = "";
       }
@@ -338,7 +358,6 @@ export class ShellNavigationOwner {
     this.navigate("new-session", { search: newSessionSearch(agentId, target) });
   }
 
-  /** Escape: one level up from a subpage, out of Settings from a top-level section. */
   leaveSettingsLevel(): void {
     const { routeId, location } = this.host.routeState;
     const basePath = this.host.context?.basePath ?? "";

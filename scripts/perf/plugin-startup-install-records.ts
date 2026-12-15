@@ -1,10 +1,3 @@
-// Startup loader context: 40 installed plugins with prepared metadata + install records.
-// node --expose-gc --import ./scripts/tsx.mjs scripts/perf/plugin-startup-install-records.ts timing 5000
-// Repeat with allocation, alternating base/candidate in separate processes; --owner-module
-// may select a saved owner module with its relative imports resolved to the same checkout.
-// Warm 100 calls; accept identical records/metadata, fewer extraction calls, lower CPU and
-// allocated bytes. Separate sampled allocation includes collected objects. This measures
-// context preparation, not the whole plugin runtime load or Gateway readiness latency.
 import assert from "node:assert/strict";
 import { Session } from "node:inspector/promises";
 import { loadavg } from "node:os";
@@ -16,6 +9,7 @@ import { parseArgs } from "node:util";
 import { extractPluginInstallRecordsFromInstalledPluginIndex } from "../../src/plugins/installed-plugin-index-install-records.js";
 import { restorePluginMetadataSnapshot } from "../../src/plugins/plugin-metadata-snapshot.js";
 import { createPluginMetadataSnapshotFixture } from "../../src/plugins/plugin-metadata.test-support.js";
+import { startCollectedHeapSampling } from "../lib/heap-sampling.ts";
 
 const { values, positionals } = parseArgs({
   allowPositionals: true,
@@ -92,12 +86,7 @@ const observer = new PerformanceObserver((list) => {
 });
 try {
   if (mode === "allocation") {
-    inspector.connect();
-    await inspector.post("HeapProfiler.startSampling", {
-      samplingInterval: 4096,
-      includeObjectsCollectedByMajorGC: true,
-      includeObjectsCollectedByMinorGC: true,
-    });
+    await startCollectedHeapSampling(inspector, 4096);
   } else {
     observer.observe({ entryTypes: ["gc"] });
   }

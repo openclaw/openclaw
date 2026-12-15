@@ -20,7 +20,12 @@ import {
 } from "../../state/openclaw-agent-db.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { createSessionEntryWithTranscript } from "./session-accessor.entry-mutation.js";
-import { loadSessionEntry } from "./session-accessor.js";
+import {
+  appendTranscriptMessageSync,
+  loadSessionEntry,
+  readSessionTranscriptMessageEvents,
+  waitForSessionTranscriptProjection,
+} from "./session-accessor.js";
 import { readPreparedSessionEntryChange } from "./session-accessor.sqlite-entry-cache-publication-state.js";
 import {
   deleteSessionEntryRows,
@@ -42,6 +47,8 @@ import type {
   SessionActorReceipt,
 } from "./session-actor-contract.js";
 import { hydrateSessionActorState } from "./session-actor-hydration.worker.js";
+import { sampleSessionActorReplicaRetention } from "./session-actor-replica-pool.js";
+import * as replicaReceipts from "./session-actor-replica-receipts.js";
 import {
   createSessionActorReplica,
   readSessionActorEntryFacts,
@@ -269,6 +276,7 @@ it("keeps transcript replacement charges within the shared byte and entry budget
     const original = fixture.load();
     fixture.replica.close();
     fixture.replica.invalidate();
+    expect(sampleSessionActorReplicaRetention()).toEqual({ entries: 0, estimatedBytes: 0 });
     const cells: Array<{ replica: Replica; state: SessionActorHotState }> = [];
     const create = (entryFirst = false, keepOpen = false, sharedPrompt = "") => {
       const state: SessionActorHotState = {
@@ -304,7 +312,9 @@ it("keeps transcript replacement charges within the shared byte and entry budget
       const firstTranscript = retain(first, 1024 * 1024);
       retain(second, 1024 * 1024);
       const thirdTranscript = retain(third, 1024 * 1024);
-      // A copy-on-write append charges shared payloads again and evicts the next oldest.
+      const beforeGrowth = sampleSessionActorReplicaRetention();
+      expect(beforeGrowth.entries).toBe(3);
+      expect(beforeGrowth.estimatedBytes).toBeGreaterThan(6 * 1024 * 1024);
       const grown: SessionActorTranscriptReplica = {
         ...firstTranscript,
         tail: {
@@ -338,7 +348,7 @@ it("keeps transcript replacement charges within the shared byte and entry budget
         cell.replica.close();
         cell.replica.invalidate();
       }
-      // Retired shared values must release their pool charge before the next cohort.
+      expect(sampleSessionActorReplicaRetention()).toEqual({ entries: 0, estimatedBytes: 0 });
       for (let index = 0; index < 40; index++) {
         create(false, false, String(index).padStart(2, "0").repeat(60000)).replica.invalidate();
       }
@@ -563,6 +573,26 @@ it("shares committed facts across released handles and retires them for writes a
   }, "agent:main:matrix:group:!Room:server");
 });
 
+it("leaves reset-window history presence to the history reader", async ({ fixture }) => {
+  const target = { ...fixture.scope, sessionId: "replica-session" };
+  expect(
+    appendTranscriptMessageSync(target, {
+      eventId: "saved",
+      message: { role: "user", content: "Before reset" },
+    }).ok,
+  ).toBe(true);
+  hydrate(fixture);
+  const rowTarget = { path: fixture.database.path, sessionKey: fixture.scope.sessionKey };
+  expect(readSessionActorRowFacts(rowTarget)?.transcriptHasMessages).toBe(true);
+  expect(
+    appendTranscriptEventSync(target, { type: "reset", id: "reset", parentId: "saved" }).ok,
+  ).toBe(true);
+  await waitForSessionTranscriptProjection(target);
+  expect(readSessionTranscriptMessageEvents(target)).toEqual([]);
+  hydrate(fixture);
+  expect(readSessionActorRowFacts(rowTarget)?.transcriptHasMessages).toBeUndefined();
+});
+
 it("retains session entry facts across tool-usage-only commits", ({ fixture }) => {
   const { database, scope, replica } = fixture;
   const initial = hydrate(fixture);
@@ -632,7 +662,6 @@ it("retains unrelated session postimages but invalidates a shared physical sessi
   );
   expect(fixture.replica.read()).toEqual(snapshot);
 
-  // A second logical key can point at the actor's existing physical window.
   replaceSessionEntrySync(other, entry("shared", 3));
   expect(fixture.replica.read()).toBeUndefined();
   expect(
@@ -647,7 +676,6 @@ it("retains unrelated session postimages but invalidates a shared physical sessi
     assignedBy: { type: "agent", id: "main" },
     assignedAt: 4,
   });
-  // Ownership belongs to the other logical row, not its shared window.
   expect(fixture.replica.read()).toEqual(shared);
 });
 
@@ -679,7 +707,6 @@ it("invalidates partial native publications before disclosure and count-only par
   hydrate(fixture);
   expect(replica.read()?.participants[0]?.contributionCount).toBe(1);
   recordSessionParticipant(scope, { ...participant, promptedAt: 4 });
-  // This writer intentionally omits a display delta for contribution-only changes.
   expect(reloadInvalidated(fixture).participants[0]).toMatchObject({
     contributionCount: 2,
     lastPromptedAt: 4,
@@ -739,7 +766,6 @@ it("invalidates unaccounted native writes and retains accepted postimages across
 });
 
 it("reuses list facts and invalidates summary watermarks after transcript writes", async () => {
-  // Worker retirement revokes resident facts, so settle earlier fixtures before asserting reuse.
   await drainGlobalSingletonLifecycleState("restart");
   await withReplica(async (fixture) => {
     const { scope, replica } = fixture;
@@ -815,6 +841,66 @@ it("reuses list facts and invalidates summary watermarks after transcript writes
       after.transcript.watermark,
     );
   });
+});
+
+it("bounds exact row lookups by matching keys while retaining physical store isolation", async () => {
+  await withReplica((fixture) => {
+    const { database, scope } = fixture;
+    const state = hydrate(fixture);
+    const target = sessionActorFileTarget(database, scope.sessionKey);
+    const other = openOpenClawAgentDatabase({ agentId: "other", env: scope.env });
+    const otherTarget = sessionActorFileTarget(other, scope.sessionKey);
+    retainSessionActorEntryFacts(
+      otherTarget.database,
+      [
+        {
+          sessionKey: scope.sessionKey,
+          facts: {
+            entry: entry("other store", 1, "other-session"),
+            snapshots: "full",
+            projection: { hasBoard: true },
+          },
+        },
+      ],
+      readOpenClawAgentDatabaseIdentity(other).incarnation,
+    );
+    retainSessionActorEntryFacts(
+      target.database,
+      Array.from({ length: 80 }, (_, index) => ({
+        sessionKey: `agent:main:unrelated-${index}`,
+        facts: {
+          entry: entry("unrelated", 1, `unrelated-${index}`),
+          snapshots: "full" as const,
+          projection: { hasBoard: false },
+        },
+      })),
+      readOpenClawAgentDatabaseIdentity(database).incarnation,
+    );
+    let visited = 0;
+    const select = replicaReceipts.sessionActorReplicaCellsForPath;
+    using lookup = vi.spyOn(replicaReceipts, "sessionActorReplicaCellsForPath");
+    lookup.mockImplementation(function* (cells, databasePath) {
+      yield* select(
+        (function* () {
+          for (const cell of cells) {
+            visited++;
+            yield cell;
+          }
+        })(),
+        databasePath,
+      );
+    });
+    expect(
+      readSessionActorRowFacts({ path: other.path, sessionKey: scope.sessionKey }),
+    ).toMatchObject({ entry: { sessionId: "other-session" }, hasBoard: true });
+    expect(
+      readSessionActorRowFacts({ path: database.path, sessionKey: scope.sessionKey }),
+    ).toMatchObject({ entry: state.entry, hasBoard: false });
+    expect(
+      readSessionActorRowFacts({ path: database.path, sessionKey: "agent:main:absent" }),
+    ).toBeUndefined();
+    expect(visited).toBeLessThanOrEqual(4);
+  }, "agent:main:bounded-row-lookup");
 });
 
 it("invalidates pending custody for staging, promotion, terminal completion and withdrawal", ({

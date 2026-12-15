@@ -53,8 +53,10 @@ import {
   createDanglingSkillWorkshopReviewIndex,
   readDanglingSkillWorkshopReviewIndex,
 } from "./openclaw-state-db-corruption.test-support.js";
+import * as stateRepair from "./openclaw-state-db-doctor-repair.js";
 import { hasDanglingSkillWorkshopCollectionReviewIndex } from "./openclaw-state-db-doctor-schema.js";
 import {
+  downgradeWorkerPlacementsToV7,
   expectedStateMigrationsFromV27,
   expectV2026_7_1_2CronHistoryPreserved,
   markStateDatabaseVersion,
@@ -63,7 +65,6 @@ import {
 } from "./openclaw-state-db-historical-fixtures.test-support.js";
 import { runHotRollbackJournalRecoveryProbe } from "./openclaw-state-db-hot-journal.test-support.js";
 import { prepareStateDatabaseSchemaRepair } from "./openclaw-state-db-maintenance.js";
-import * as stateRepair from "./openclaw-state-db-repair.js";
 import { ensureGitHubPublicationSchema } from "./openclaw-state-db-schema-additive.js";
 import { OpenClawStateDatabaseSchemaMigrationRequiredError } from "./openclaw-state-db-schema-migration-required.js";
 import {
@@ -122,7 +123,6 @@ const stateDbTempDirs: string[] = [];
 const schemaRepairs = (["sync SDK", "async Doctor"] as const).flatMap((mode) =>
   [false, true].map((readabilityFirst) => ({ mode, readabilityFirst })),
 );
-// Vitest can enter teardown while a timed-out body is still closing its native owners.
 const fixtureLifetime = createFixtureLifetime();
 const processTempDirs = useAutoCleanupTempDirTracker((cleanup) =>
   afterEach(async () => {
@@ -322,6 +322,7 @@ function seedV6CommitmentSchema(database: DatabaseSync): void {
       1.0, 10, 20, 'UTC', 1, 1, 0, '{}'
     );
   `);
+  database.exec("ALTER TABLE worker_session_placements DROP COLUMN confirmed_loss_recovery_json");
   markStateDatabaseVersion(database, 6);
 }
 
@@ -391,6 +392,7 @@ function seedLegacySessionWatchCursorSchema(stateDir: string) {
       DROP TABLE session_watch_cursors_v4;
       CREATE INDEX idx_session_watch_cursors_target
         ON session_watch_cursors(target_session_key);
+      ALTER TABLE worker_session_placements DROP COLUMN confirmed_loss_recovery_json;
       DROP INDEX idx_worker_session_placements_environment; PRAGMA user_version = ${LEGACY_SESSION_WATCH_SCHEMA_VERSION};
       UPDATE schema_meta
       SET schema_version = ${LEGACY_SESSION_WATCH_SCHEMA_VERSION}
@@ -451,7 +453,6 @@ function materializeCurrentStateDatabase(stateDir: string): string {
   if (!canonicalStateDatabaseTemplatePath) {
     throw new Error("canonical state database template was not initialized");
   }
-  // These cases own post-initialization schema or row behavior. Fresh creation stays real below.
   const databasePath = resolveOpenClawStateSqlitePath({ OPENCLAW_STATE_DIR: stateDir });
   fs.mkdirSync(path.dirname(databasePath), { recursive: true });
   fs.copyFileSync(canonicalStateDatabaseTemplatePath, databasePath);
@@ -464,63 +465,6 @@ function materializeCurrentStateDatabase(stateDir: string): string {
     }),
   );
   return databasePath;
-}
-
-function downgradeWorkerPlacementsToV7(db: DatabaseSync): void {
-  restorePreTemplateStateIdentifiersForTest(db);
-  addPreCutoverClientCredentialTablesForTest(db);
-  const row = db
-    .prepare(
-      "SELECT sql FROM sqlite_schema WHERE type = 'table' AND name = 'worker_session_placements'",
-    )
-    .get() as { sql?: unknown } | undefined;
-  if (typeof row?.sql !== "string") {
-    throw new Error("missing worker_session_placements table SQL");
-  }
-  const v8LocalClaim = `(turn_claim_owner IS 'local' AND (\n      state IN ('local', 'requested', 'failed')\n      OR (state IN ('active', 'draining') AND execution_mode IS 'remote-exec')\n    ))`;
-  const v7Create = row.sql
-    .replace("CREATE TABLE worker_session_placements", "CREATE TABLE worker_session_placements_v7")
-    .replace(
-      "\n  execution_mode TEXT CHECK (execution_mode IN ('worker-turn', 'remote-exec')),",
-      "",
-    )
-    .replace(
-      v8LocalClaim,
-      `(turn_claim_owner IS 'local' AND state IN ('local', 'requested', 'failed'))`,
-    )
-    .replace("\n      AND (execution_mode IS NULL OR execution_mode IS 'worker-turn')", "");
-  if (v7Create.includes("execution_mode")) {
-    throw new Error("failed to derive v7 worker placement schema");
-  }
-  const columns = (
-    db.prepare("PRAGMA table_xinfo(worker_session_placements)").all() as Array<{
-      hidden: number;
-      name: string;
-    }>
-  )
-    .filter((column) => column.hidden === 0 && column.name !== "execution_mode")
-    .map((column) => `"${column.name}"`)
-    .join(", ");
-  db.exec("PRAGMA foreign_keys = OFF;");
-  try {
-    db.exec(`
-      BEGIN IMMEDIATE;
-      ${v7Create};
-      INSERT INTO worker_session_placements_v7 (${columns})
-        SELECT ${columns} FROM worker_session_placements;
-      DROP TABLE worker_session_placements;
-      ALTER TABLE worker_session_placements_v7 RENAME TO worker_session_placements;
-      CREATE INDEX idx_worker_session_placements_session_key
-        ON worker_session_placements(agent_id, session_key);
-      CREATE INDEX idx_worker_session_placements_reconcile
-        ON worker_session_placements(updated_at_ms, session_id);
-      PRAGMA user_version = 7;
-      UPDATE schema_meta SET schema_version = 7 WHERE meta_key = 'primary';
-      COMMIT;
-    `);
-  } finally {
-    db.exec("PRAGMA foreign_keys = ON;");
-  }
 }
 
 function openMaterializedCurrentStateDatabase(stateDir = createTempStateDir()): DatabaseSync {
@@ -824,6 +768,7 @@ describe("openclaw state database", () => {
       });
       downgradeWorkerPlacementsToV7(legacy);
       legacy.exec(`
+      ALTER TABLE worker_session_placements DROP COLUMN confirmed_loss_recovery_json;
       ALTER TABLE worker_session_placements DROP COLUMN terminal_at_ms;
       ALTER TABLE worker_session_placements DROP COLUMN terminal_reason;
     `);
@@ -838,11 +783,13 @@ describe("openclaw state database", () => {
       session_id: "legacy-session",
       transition_generation: 3,
       execution_mode: null,
+      confirmed_loss_recovery_json: null,
     });
     const columns = migrated.db.prepare("PRAGMA table_info(worker_session_placements)").all();
-    expect(columns.map((column) => column.name).slice(-2)).toEqual([
+    expect(columns.map((column) => column.name).slice(-3)).toEqual([
       "terminal_reason",
       "terminal_at_ms",
+      "confirmed_loss_recovery_json",
     ]);
     expectMigrations(options, databasePath).excludes("worker-placement-execution-mode-v8");
   });
@@ -1303,6 +1250,7 @@ describe("openclaw state database", () => {
 
     legacy.exec(`
           DROP TABLE workspace_path_aliases;
+          ALTER TABLE worker_session_placements DROP COLUMN confirmed_loss_recovery_json;
           PRAGMA user_version = 1;
           UPDATE schema_meta SET schema_version = 1, app_version = '2026.6.35'
            WHERE meta_key = 'primary';
@@ -1344,6 +1292,7 @@ describe("openclaw state database", () => {
       "Replaced retained task indexes with ordered cron history indexes (v24)",
       "Removed redundant replay and skill indexes and narrowed the lease-owner index (v27)",
       "Migrated released starter tables and provenance to canonical Template names (v36)",
+      "Confirmed worker-loss predecessor metadata (v42)",
     ]);
 
     const migrated = openOpenClawStateDatabase(options);
@@ -1435,6 +1384,7 @@ describe("openclaw state database", () => {
       controller_store_path: controllerStorePath,
       requester_session_key: runPayload.requesterSessionKey,
       requester_store_path: requesterStorePath,
+      maintenance_protected: null,
       created_at: 200,
       payload_json: JSON.stringify(runPayload),
     });
@@ -1650,9 +1600,7 @@ describe("openclaw state database", () => {
     expectCurrentStateVersion(native);
     expectRows(native, "PRAGMA integrity_check").toEqual([{ integrity_check: "ok" }]);
     expectRows(migrated.db, "PRAGMA foreign_key_check").toEqual([]);
-    // The shipped v2026.7.1-2 database really carried these curator projections.
     expectAbsent(migrated.db, "skill_lifecycle", "skill_workshop_proposal_origin_runs");
-    // Published v1 state has no deletion history to lose; migration initializes its journal.
     const expected = createInitialStateSchemaShape();
     expect(normalizeSqliteSchemaShapeSql(collectSqliteSchemaShape(native))).toEqual(
       normalizeSqliteSchemaShapeSql(expected),
@@ -1660,9 +1608,6 @@ describe("openclaw state database", () => {
     expect(readRetainedAgentDeletionsFromDatabase(migrated.db, fixture.databasePath)).toEqual({
       status: "empty",
     });
-    // The fixture's auth_profile_stores row is keyed 'fixture-store', not the
-    // production 'shared' key, so the v13 fold drops the table without
-    // importing it into the KV.
     expectRow(
       migrated.db,
       "SELECT value_json FROM config_machine_state WHERE state_key = 'authProfiles.store'",
@@ -1849,6 +1794,7 @@ describe("openclaw state database", () => {
       "Replaced retained task indexes with ordered cron history indexes (v24)",
       "Removed redundant replay and skill indexes and narrowed the lease-owner index (v27)",
       "Migrated released starter tables and provenance to canonical Template names (v36)",
+      "Confirmed worker-loss predecessor metadata (v42)",
     ]);
 
     const migrated = openOpenClawStateDatabase(options);
@@ -2531,7 +2477,10 @@ describe("openclaw state database", () => {
       installed_at_ms: 1234,
       updated_at_ms: 5678,
     });
-    legacyDb.exec("ALTER TABLE template_package_refs DROP COLUMN updated_at_ms");
+    legacyDb.exec(`
+      ALTER TABLE template_package_refs DROP COLUMN updated_at_ms;
+      ALTER TABLE worker_session_placements DROP COLUMN confirmed_loss_recovery_json;
+    `);
     markStateDatabaseVersion(legacyDb, 5);
     legacyDb.close();
 
@@ -2570,6 +2519,7 @@ describe("openclaw state database", () => {
     legacyDb.exec(`
       DROP INDEX idx_operator_approvals_resolution_ref;
       ALTER TABLE operator_approvals DROP COLUMN resolution_ref;
+      ALTER TABLE worker_session_placements DROP COLUMN confirmed_loss_recovery_json;
     `);
     markStateDatabaseVersion(legacyDb, 5);
     legacyDb.close();
@@ -3069,4 +3019,3 @@ describe("openclaw state database", () => {
     });
   });
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

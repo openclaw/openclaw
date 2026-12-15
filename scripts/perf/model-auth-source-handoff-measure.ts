@@ -1,15 +1,3 @@
-/**
- * Prepared model auth reads: 40 providers x 100 models, two interleaved captured scopes.
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/model-auth-source-handoff-measure.ts \
- *   --workload service-tier --iterations 4000 --mode timing
- * Repeat with --workload marker and with --mode allocation (separate from timing/GC).
- * For baseline, git-show the three named owners below into a .local directory and pass
- * --owner-dir <directory>. The shared replacement helper preserves their module URLs;
- * all dependencies remain identical. Alternate base/candidate process launch order.
- * Compare responseHash, CPU/read and sampled bytes/read; reject pairs whose start/end
- * one-minute host load exceeds 40. This is owner work, not whole-Gateway throughput.
- * Fixture preparation, module loading and warmup are outside the measured interval.
- */
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
@@ -24,6 +12,7 @@ import { parseArgs } from "node:util";
 import type { ModelAuthAvailabilityEvaluation } from "../../src/agents/model-auth-availability.types.js";
 import type { ModelServiceTierObservation } from "../../src/agents/prepared-model-runtime-auth.js";
 import type { OpenClawConfig, ModelProviderConfig } from "../../src/config/types.js";
+import { startCollectedHeapSampling } from "../lib/heap-sampling.ts";
 import { registerPerfOwnerReplacement } from "../lib/perf-owner-replacement.ts";
 import { parseStrictIntegerOption } from "../lib/strict-integer-option.ts";
 
@@ -175,12 +164,7 @@ try {
   global.gc();
   await nextTurn();
   if (values.mode === "allocation") {
-    inspector.connect();
-    await inspector.post("HeapProfiler.startSampling", {
-      samplingInterval: 4096,
-      includeObjectsCollectedByMajorGC: true,
-      includeObjectsCollectedByMinorGC: true,
-    });
+    await startCollectedHeapSampling(inspector, 4096);
   } else {
     observer.observe({ entryTypes: ["gc"] });
   }

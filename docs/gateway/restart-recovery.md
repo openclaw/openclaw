@@ -13,14 +13,36 @@ then aborts executing work promptly. This includes accepted turns still preparin
 their runtime when shutdown begins. At the next startup, an interrupted root
 execution gets one ordinary system input asking the agent to inspect current
 state and continue. Recorded yield waits stay parked when their wake source
-survives; a lost source produces a visible failure instead.
+survives. A lost source settles a sub-agent with a visible failure; its registry
+completion wakes the requester. A root with no remaining child settlement or
+delivery receives the ordinary resume input to inspect and reconcile instead.
 The transcript remains the agent's context; the Gateway does not reconstruct or
 replay the old execution. For a captured interrupted turn, the shutdown marker
 retains its original requester's bounded authentication source. Startup revalidates
 that source and current session access before admitting the continuation; a shared
 session's owner or another participant cannot replace it. A revoked or unavailable
 source fails recovery rather than falling back to another person. Older markers
-without a captured source keep the session-principal recovery policy.
+without a captured source record a visible refusal and require a new message.
+
+If the Gateway stops while an agent is processing a subagent result, the agent
+can continue from the result already saved in its chat history.
+
+During startup, the Gateway logs an outcome for each recovery candidate under
+`restart-resume`. The summary counts resumed, skipped, and parked sessions after
+the Gateway processes their restart markers and attempts to restore retained
+queued inputs. A resumed outcome means the continuation input was accepted. A
+parked outcome identifies a surviving yield wake. Skipped outcomes distinguish
+a completed run, a superseded marker, and an interrupted run outside the legacy
+recovery rules.
+
+If the session store read fails during startup recovery, the Gateway retries
+with a short backoff. If it still cannot read the store, it logs the failure
+and keeps the saved resume markers for the next restart.
+
+Scheduled automation retains its cron owner, even when it runs in an ordinary
+conversation. Shutdown does not turn an interrupted occurrence into an operator
+resume request or an operator-authority failure notice. The cron scheduler owns
+its retry and next-tick behavior. Accepted user work still keeps its resume path.
 
 If the interrupted turn left a managed workspace pending, its recovery input waits
 for the workspace owner to finish preparation before starting the turn. Setup
@@ -81,10 +103,9 @@ update times and arbitrary freshness timeouts do not authorize recovery. A succe
 completed shutdown adds no crash interval; its own work uses shutdown markers. A forced
 stop or incomplete shutdown also recovers unfinished runs from that predecessor, even
 when other stores have markers.
-Older orphaned runs are recorded as stopped for restart and are
-not resumed. Missing boot history also prevents unmarked recovery. Files, external
-actions, and tool effects may already have changed, so the agent checks them
-before repeating work.
+Older orphaned root runs and orphaned roots with missing boot history receive an
+interruption notice in their chat. Files, external actions, and tool effects may
+already have changed, so the agent checks them before repeating work.
 
 When an accepted queued input moves into the transcript for execution, the same
 transaction records its nonterminal run identity. A crash between that append and
@@ -92,9 +113,23 @@ source adoption therefore uses root-session recovery, not queued-input replay.
 Recovery rechecks current authority; if admission fails, it records a visible
 failure in the conversation instead of silently dropping the turn.
 
-Unmarked crash recovery has no requester source captured by graceful shutdown.
-It follows the existing source-less session-principal policy; it does not
-manufacture a captured running-root requester from queued-input provenance.
+When you start Import from Memory in the dashboard, the Gateway records your
+sign-in and the Memory sources you selected. After a crash, it checks your
+current access before continuing the import in the same chat.
+A running sub-agent uses the requester its run record saved at spawn. Other
+unmarked root runs have no saved requester. If the original sign-in is missing
+or access has ended, the conversation shows a refusal.
+After saving the refusal in the conversation, the Gateway ends any remaining run
+and clears its recovery marker. Later startups leave the saved notice in place.
+If writing the refusal fails, the Gateway keeps the marker and tries again at the
+next startup. A marker that names a successfully completed run is cleared without
+starting a turn or adding a notice.
+
+The restart-loop breaker (three unclean boots within five minutes) is the crash
+resume budget. While it is tripped, interrupted roots receive a chat notice and
+crashed sub-agents wake their parents once with an interrupted outcome. Graceful
+shutdown markers still resume. A run that crashes the Gateway at longer intervals
+uses ordinary crash recovery.
 
 On upgrade from the retired restart-recovery subsystem (through 2026.10.9),
 startup and `openclaw doctor --fix` also repair tombstoned root sessions, with or
@@ -143,7 +178,11 @@ successor remains ready. An unauthenticated remote readiness probe does not disc
 Records include the previous PID, start time, and available version, build,
 runtime, and heartbeat facts. After startup, the Gateway performs bounded
 supervisor inspection for exit evidence. On systemd an indexed query reads structured
-exit records for the previous service run. A second query, limited to the final
+exit records for the previous service run. This also works in external supervisor mode when
+systemd launched the Gateway directly; it does not give OpenClaw control over restarts.
+If the service account cannot read the exit record, the warning gives the previous
+systemd invocation ID so an operator can look up that run in the journal.
+A second query, limited to the final
 30 seconds and the previous PID and unit, checks for the exact self-recovery
 marker when a stalled main thread killed itself. Both queries share a one-second budget. On launchd it records the
 daemon's explicit last exit status and reason; an integer status is not treated
@@ -192,21 +231,22 @@ heartbeat observer works independently of the optional V8 flight recorder.
 | Running root session at graceful shutdown                         | Receives one resume input at the next startup                                                          |
 | Root session left unfinished in a pending crash-recovery interval | Receives the same single resume input at the next startup                                              |
 | Accepted user input still queued when the process stops           | Runs after root resume admission, in FIFO order, with its original source limits and current authority |
-| Running sub-agent                                                 | Stops quietly; its root requester receives the resume input                                            |
+| Running sub-agent at graceful shutdown or after a crash           | Resumes itself; its parent is woken once when the resumed run ends                                     |
+| Running sub-agent whose resume is refused or over budget          | Stops; its parent is woken once with an interrupted outcome                                            |
 | Session parked in `sessions_yield` with a surviving wake source   | Keeps its recorded wait, including dashboard roots; no startup model request                           |
 | Yielded requester whose descendants were stopped                  | Receives the root resume input to reconcile their work                                                 |
-| Yielded session whose external continuation source is gone        | Closes with a recorded, visible failure                                                                |
-| Background process                                                | Ends with the old process; its root session receives the resume input                                  |
+| Yielded sub-agent whose external continuation source is gone      | Closes with a recorded, visible failure; its requester receives the child settlement                   |
+| Background process                                                | Interrupted root resumes; finished root gets a lost-process exit notice if notifications are enabled   |
 | Already-produced outbound messages and media                      | Keep the existing delivery queue and delivery reconciliation                                           |
 | Scheduled jobs                                                    | Keep cron's own scheduling, catch-up, and interruption policy                                          |
 | ACP or external-harness session                                   | Keeps its harness owner's restart policy                                                               |
 | Update outcome                                                    | Remains a passive report in the originating conversation                                               |
 | Gateway terminal PTY                                              | Ends with the old process                                                                              |
 
-A session counts as running when its own agent loop is active, a descendant
-sub-agent is running, or it owns a running background process. The Gateway reads
-these facts from their live in-memory owners during shutdown. A child contributes
-to its top-level requester; the child does not receive an independent resume input.
+A session counts as running when its own agent loop or a descendant sub-agent is
+running. The Gateway reads these facts from their live in-memory owners during
+shutdown. A running child receives its own resume input; if that resume is refused,
+the child ends and its parent is woken once with an interrupted outcome.
 Idle and finished sessions are not marked. Cron occurrence sessions and
 ACP/external-harness sessions are excluded.
 
@@ -227,7 +267,8 @@ regain current authority before they can execute.
 
 Crash recovery uses the nonterminal run marker committed with accepted plain
 chat input, before dispatch hooks or runtime start. The same commit records its
-writer identity; terminal settlement clears the run marker. Recovery is bounded
+writer identity; terminal settlement clears the run marker. Queued input records
+the run marker and its writer identity when its run starts. Recovery is bounded
 by the recorded crash intervals. Command persistence
 records activity only; commands gain recovery markers when their runs start.
 Commands that become runs, such as `/goal` or skill rewrites, remain unprotected
@@ -267,13 +308,14 @@ consumes each eligible persisted run identity once; retrying a retained interval
 cannot resume that same run again.
 
 Startup opens external input after recovery discovery installs each session's
-admission wait. Recovery admission continues in the background: a fresh turn for
-a recovering session waits until its resume input and retained FIFO inputs own
-their ordinary queue slots. Other sessions in the same agent can proceed.
+admission wait. A fresh turn for a recovering session moves that session ahead
+of background recovery. It waits until its resume input and retained FIFO inputs
+own their ordinary queue slots. Sessions without retained inputs can proceed
+while recovery runs.
 Incoming session events wait before reserving their FIFO position, so they cannot
 block the recovery input that must precede them. A shutdown marker still resumes
-the interrupted work when shutdown left the session marked as killed or when a
-completed reply had background commands, even when no queued input remains.
+the interrupted work when shutdown left the session marked as killed, even when
+no queued input remains.
 Stores prepared later install these waits before publishing database admission.
 This also applies when several logical agents share the same physical store. Database
 reads and writes retain their normal admission rules; recovery does not borrow
@@ -293,8 +335,10 @@ in the Control UI back off from 500 milliseconds to eight seconds.
 ## Graceful shutdown
 
 Once a stop or restart is committed, the Gateway fences new admission, snapshots
-running sessions, writes their markers across independent stores in parallel, and aborts active runs. Marker persistence and subagent settlement each receive at most ten seconds within
-the existing shutdown deadline. Root cancellation does not wait for subagent settlement.
+running sessions, writes their markers across independent stores in parallel, and
+aborts active runs. Marker persistence uses the remaining shutdown budget minus
+the cleanup reserve. Subagent settlement has a ten-second cap and starts after
+marker persistence alongside root cancellation.
 If marker persistence times out, each eligible root's restart cancellation records
 resume intent in its existing terminal write. Runs that never finish that write remain
 eligible through the predecessor's persisted nonterminal identity. It joins accepted
@@ -315,6 +359,11 @@ cron finalizers that settle after their grace warning still proceed through data
 retirement; the warning does not permanently abandon the close operation. Resume
 markers do not replace pending transcript or cron outcome writes. Embedded hosts
 also join those resources before reusing the runtime.
+
+After ten seconds, the Gateway logs each pending maintenance child. It groups
+pending session effects by producer, awaited operation, and active callback count.
+The report includes totals for effects that are settling or have a release request
+and omits session keys and content.
 
 Plugin-origin finalizers retain shared-state admission through this drain so
 worktree run leases and subagent settle records can persist before SDK retirement.
@@ -370,9 +419,17 @@ names and executable strings are bounded to 255 characters and JSON escaped. On 
 which supervisors count as a clean stop. A non-zero status, which can be a
 supervisor restart instruction, and Windows keep the report only. A recorded
 cleanup rejection with status `1` and no retained work uses `SIGUSR2` after one second,
-so supervisors observe failure; logs and any stability bundle preserve the reason. Pending persistence or
-retained resources still keep the hard deadline. A duplicate `SIGTERM` during shutdown is
-logged once and ignored. That signal exit is accepted, and the supervisor starts
+so supervisors observe failure; logs and any stability bundle preserve the reason. A cleanup
+step that overran its grace stops holding the process once it settles. Pending state
+persistence keeps the hard deadline and logs
+`state custody release is waiting for restart.close.persistence`; the Gateway waits for
+pending writes before it releases state custody or exits, with the request's hard deadline as
+the final fallback. Once state custody is released and no update handoff can
+still need this process, the native hard-exit watchdog is rearmed for 15 seconds, enough for
+the final drain. A planned restart first writes its boot outcome. Unsettled cleanup, a
+blocked main thread, or a hung exit then ends with `SIGKILL`, and stderr names the close
+steps still pending when the watchdog was armed. A duplicate `SIGTERM` during shutdown is logged once and
+ignored. That signal exit is accepted, and the supervisor starts
 a fresh Gateway.
 
 A previously recorded supervisor cleanup failure is reported as retained resources
@@ -567,8 +624,11 @@ On macOS, a terminated update helper can leave the selected Gateway LaunchAgent
 installed but unloaded and disabled across logins. `openclaw doctor` and
 `openclaw doctor --fix` diagnose this state. After successful standalone repair,
 `--fix` starts and verifies an already-stopped managed Gateway whose service
-targets the current installation. Update-time Doctor leaves activation with the
-updater. If the update was interrupted or installation safety is uncertain,
+targets the current installation. An explicit `openclaw gateway stop --disable`
+records the operator’s decision, even when the updater already unloaded the service.
+After interactive repairs, Doctor asks whether to turn that Gateway back on. The default is No.
+With `--fix`, `--yes`, or `--non-interactive`, Doctor leaves it stopped and prints the start command. Update-time Doctor
+leaves activation with the updater. If the update was interrupted or installation safety is uncertain,
 rerun `openclaw update` or use Doctor and triage before starting it manually.
 Once verified, run `openclaw gateway start` (or
 `openclaw --profile <profile> gateway start`) to re-enable and start that service.
@@ -629,19 +689,17 @@ An installation stopped for longer than six hours before upgrading loses this
 one-time resume; send a new message to continue. Old execution and authority
 snapshots are not restored.
 
-Startup consumes the shutdown marker and orphaned run identity together and admits
-one new input through the normal session-event path:
-
-> The Gateway restarted while you were working. Resume your work: check the current state of anything that was in progress (files, processes, subagents, external actions) before repeating it, then continue.
+Startup consumes the shutdown marker and orphaned run identity together and sends
+one resume input. It does not replay the request or tool call. The input stays
+in history; external effects are not guaranteed exactly once.
 
 Background commands that were waiting to wake the conversation are reported
-separately, with a notice for each command, after any restart, including a crash. See
+separately, with a notice for each command, after any restart, including a crash.
+A finished root receives this lost-process exit notice instead of a resume input.
+Accepted edge case: an interrupted root with a notifying background command receives
+both inputs and may reply twice. This rare, visible, recoverable case is intentionally
+retained to keep restart recovery independent of process reporting. See
 [lost background commands](/gateway/background-process#lost-background-commands).
-
-This is a new input, not a replay of the original user prompt or unfinished tool
-call. Later model requests can contain the text as conversation history. The
-agent checks the transcript and current state before continuing; effects are not
-guaranteed exactly once.
 
 For a captured interrupted turn, the input revalidates the original requester's
 authentication source and current session access, bounded by that source's original
@@ -649,31 +707,23 @@ scopes, model limits, and current policy. Its accepted access-grant custody is
 resumed rather than requested anew. A revoked or unavailable captured source
 prevents resume; the session owner or a later participant cannot replace it.
 
-For older markers without a captured source, a session with a human owner uses
-that recorded principal's current role, scopes, and session access, narrowed by the
-session's current permission mode and tool policy. When no owner is set, the human
-creator is used. On a Gateway
-without `gateway.roles`, a profile has no authority of its own: the input uses the
-authenticated connection the person last sent from in that session (its device,
-sign-in method and scopes), revalidated against current pairing, auth and profile
-state, and never more than that connection had. A person who never sent from an
-authenticated connection in that session cannot be resumed there. A removed
-principal or lost access prevents automatic resume. An admission failure records
+Older markers and crash-recovered runs without an exact recorded source do not
+automatically resume. The session owner, creator, and other participants cannot
+supply the missing sign-in. An admission failure records
 a visible interruption notice in the existing session, with a bounded, redacted
 diagnostic. The warning identifies the session, interrupted run, and admission
 stage. Resolve the reported error, then send a new message to continue. Archived
-or deleted sessions remain skipped with a log entry.
+or deleted sessions remain skipped with a log entry. Settling an obsolete marker
+without a recorded yield wait does not read or restore its cold transcript; the
+cleared marker does not trigger recovery again on the next restart.
 The Gateway never substitutes an administrator. A recorded connection is only a basis for
 revalidation, never a saved grant.
-Sessions with no human principal use ordinary system-event authority; if it lacks
-a needed capability, the agent must ask for an authorized input.
 
-WebChat uses the same session and transcript. An unanswered accepted user prompt
-stays in history as its original entry, separate from the restart input. Channel
-sessions use their current delivery route so normal replies return to the
-conversation. The resume input does not replay an old browser connection or
-unfinished tool approval. Captured source facts are a revalidation basis, not a
-portable grant; markers without those facts use the legacy principal policy above.
+WebChat keeps the original prompt and restart input as separate transcript entries.
+Channel replies use the current route, except that an unresolved shell command’s
+reply uses its recorded route and reply anchor or stays local. Recovery does not
+replay a browser connection or pending approval. Captured sources are revalidated,
+not portable grants; older markers without one require a new message.
 On a Gateway without roles, recovery still requires the current, revalidated
 authority of the recorded device. A resumed Control UI task
 can update pinned dashboard widgets under that admitted authority without a
@@ -698,10 +748,18 @@ is unchanged; Stop, cancellation, archive, and reset keep their normal meanings.
 
 ### Subagents
 
-Graceful shutdown marks the root requester of a running child, then cancels the
-child through the ordinary abort path. The child settles terminally without a
-shutdown completion announcement or a "subagent failed" notice to its parent.
-Children are not adopted or independently resumed at startup.
+Graceful shutdown marks each running child, then cancels it through the ordinary
+abort path. Its run record stays open. At startup the child resumes under its saved
+requester's current authority. The record stays open while the accepted resume waits
+or starts, so the resumed run can take it over and its parent receives one completion.
+A refused resume (for example, no saved requester source) or a
+failed one settles the record once as interrupted. After a crash (`SIGKILL`) a running
+child whose open record still names its orphaned run resumes the same way, under the
+requester source saved at spawn. A child with a pending stop request is not resumed.
+A child waiting in `sessions_yield` on a durable background command that survives the
+restart stays parked, and so does its requester: the command's exit resumes the child's
+paused task once, without a restart resume input.
+If a graceful restart interrupts a user’s request, the Gateway resumes it automatically.
 
 Collector children retain their captured results. If shutdown recorded a terminal
 child before its collector result finished publishing, startup completes that
@@ -729,19 +787,38 @@ handoff. Each parked session has one bounded startup log line with its agent,
 session key, and `yield-waiting` reason. The restart summary's `parked` count
 describes these retained waits, independently of conversation environment cleanup.
 
+When a child wakes the requester, that turn can finish while other children are
+still working. After a restart, those children can still wake the requester
+through their saved completion custody.
+
 A requester yielded for children that restart stopped keeps the ordinary root
 recovery path. Its single resume input reconciles the stopped children's work;
 it is not re-parked waiting for their old executions. A stopped child also needs
 reconciliation when other children still have reachable waits.
 
-Startup admits pending completion custody against the requester's current
-principal, session ID, and lifecycle revision. It never reuses the previous
+Startup admits pending completion custody from the child's recorded requester
+source, session ID, and lifecycle revision. It never reuses the previous
 process's authority. This covers nested yielded requesters and captured results
 that were waiting for a busy or yielded requester. The whole outstanding cohort
 keeps one requester authority, including when a paused child continues in a new
 turn. Normal delivery records the receipt so another restart cannot deliver it
 again. Archived, replaced, reset, or unauthorized requesters cannot acquire this
-custody.
+custody. A child without a recorded requester source is also refused; startup
+does not substitute the session principal or System authority.
+
+When the requester's access has ended (its saved grant or access record is gone,
+or its profile was deleted), startup settles that child's delivery once instead of
+retrying it at every restart. The run record keeps
+the result with the delivery marked discarded. The requesting chat, and no other,
+gets one notice: "I did not deliver a background task's result. The access of the
+person who started it has ended. Ask them or a Gateway admin to restore that access,
+then start the task again." Results whose latest recorded time (result capture,
+end, or delivery attempt; creation time only when nothing later exists) is more
+than 7 days old settle without a notice; the Gateway logs one count per recovery
+pass. Missing requester sources settle through the same owner, with a notice
+explaining that the original sign-in was not saved and a new message is required.
+Any other failure, including other refusals, an unavailable access policy or a
+busy database, leaves the delivery pending for the next restart.
 
 If shutdown interrupts the requester after a captured child result was committed
 to its transcript, that result is already delivered. The Gateway resumes the

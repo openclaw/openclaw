@@ -1,4 +1,3 @@
-// Control UI config module wires vitest behavior.
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { playwright } from "@vitest/browser-playwright";
@@ -41,8 +40,6 @@ const workspaceSourceAliases = [
     find: "../logging/redact.js",
     replacement: path.resolve(here, "src/lib/browser-redact.ts"),
   },
-  // Share package source projections without pulling Node-only dependency shims
-  // (such as zod and ws) into the browser projects.
   ...sharedVitestConfig.resolve.alias.filter(
     (alias) =>
       alias.replacement.startsWith(`${path.join(repoRoot, "packages")}${path.sep}`) ||
@@ -61,14 +58,10 @@ function includeUiTests(patterns: string[], env = process.env): string[] {
 const sharedUiTestConfig = {
   ...loadVitestPerformanceConfig(process.env, process.platform, here),
   server: sharedVitestConfig.test.server,
-  // Preserve calls recorded during shared setup and beforeAll hooks.
   clearMocks: false,
   isolate: false,
   pool: process.versions.bun ? "forks" : "threads",
-  // Initialize jsdom compatibility before either native worker pool starts.
   execArgv: sharedVitestConfig.test.execArgv,
-  // Real-Chromium layout tests exceed Vitest's 5s default on 4vcpu CI runners;
-  // without this the checks-ui lane flakes on cold hover/interaction tests.
   testTimeout: 60_000,
   hookTimeout: 60_000,
 } as const;
@@ -76,7 +69,6 @@ const nodeSetupFiles = ["./src/test-helpers/dom.setup.ts"];
 const nodeDrivenBrowserLayoutTests = relativizeScopedPatterns(uiNodeDrivenBrowserTestFiles, "ui");
 const timingTests = relativizeScopedPatterns(uiTimingTestFiles, "ui");
 const mockRegistryUnitTests = uiIsolatedTestFiles.map((testFile) => testFile.slice("ui/".length));
-// These renderer mocks require their own module graph even when a native pane ran first.
 const mockRegistryBrowserTests = [
   "src/lib/toast-host.loading.browser.test.ts",
   "src/pages/chat/chat-pane-frame-updates.browser.test.tsx",
@@ -87,15 +79,14 @@ const mockRegistryBrowserTests = [
 function resolveChromiumLaunchOptions(): { executablePath: string } | undefined {
   const defaultExecutablePath = chromium.executablePath();
   const executablePath = resolvePlaywrightChromiumExecutablePath(defaultExecutablePath);
-  // Playwright picks its own headless shell for the pinned default; pin only alternatives.
   return executablePath === defaultExecutablePath ? undefined : { executablePath };
 }
 
 let chromiumLaunchOptions: ReturnType<typeof resolveChromiumLaunchOptions> | null = null;
 
-// The accessibility-tree suite remains Chromium-only until its CDP probe is replaced.
 const webkitTestFiles = [
   "src/pages/chat/components/chat-transcript-geometry-updates.browser.test.tsx",
+  "src/components/markdown-math.browser.test.ts",
   "src/pages/apps/apps-page.browser.test.tsx",
   "src/pages/config/view.config-read.browser.test.tsx",
   "src/pages/sessions/view.invalidation.browser.test.tsx",
@@ -103,7 +94,6 @@ const webkitTestFiles = [
   "src/components/select-picker.behavior.browser.test.ts",
   "src/components/select-picker.browser.test.tsx",
   "src/components/multi-select.browser.test.ts",
-  "src/components/model-picker.browser.test.ts",
   "src/components/decision-model-picker.browser.test.tsx",
   "src/components/agent-select-opening.browser.test.ts",
   "src/components/app-sidebar-agent-menu-scroll.browser.test.ts",
@@ -117,6 +107,7 @@ const webkitTestFiles = [
   "src/components/confirm-dialog.browser.test.ts",
   "src/pages/channels/view.detail.browser.test.tsx",
   "src/pages/plugins/settings-lifecycle.browser.test.tsx",
+  "src/pages/plugins/skill-preview.browser.test.tsx",
   "src/pages/new-session/project-chip.registration.browser.test.tsx",
   "src/pages/agents/agent-file-preview.browser.test.ts",
   "src/pages/skills/reader-shell.browser.test.tsx",
@@ -144,6 +135,7 @@ const webkitTestFiles = [
   "src/pages/chat/chat-queue-images.browser.test.ts",
   "src/pages/chat/components/chat-activity-summary-width.browser.test.tsx",
   "src/pages/chat/components/chat-effort-picker.browser.test.tsx",
+  "src/pages/chat/components/chat-attachment-inputs.browser.test.ts",
   "src/pages/chat/components/chat-details.browser.test.ts",
   "src/pages/chat/components/chat-message-reactions.browser.test.tsx",
   "src/pages/chat/components/chat-model-picker.browser.test.tsx",
@@ -194,13 +186,11 @@ export function createUiBrowserVitestConfig(
       browser === "chromium"
         ? {
             ...chromiumLaunchOptions,
-            // Keep real canvas encoding without Chromium's idle-task watchdog in test pages.
             args: ["--enable-blink-features=NoIdleEncodingForWebTests"],
           }
         : undefined,
   });
   if (excludesBrowserFiles) {
-    // Keep browser discovery for native sharding; only skip its speculative launch.
     delete provider.prewarm;
   }
   return defineProject({
@@ -241,6 +231,7 @@ export function createUiBrowserVitestConfig(
         "ipaddr.js",
         "json5",
         "jsonc-parser",
+        "katex/src/symbols.ts",
         "markdown-it",
         "markdown-it-cjk-friendly",
         "markdown-it-emoji/lib/data/full.mjs",
@@ -260,12 +251,8 @@ export function createUiBrowserVitestConfig(
     },
     test: {
       ...sharedUiTestConfig,
-      // File-project loading overrides Vite's root with the config directory.
-      // Keep discovery and setup paths rooted in the UI in every entrypoint.
       root: here,
       name: browser === "webkit" ? "webkit" : "browser",
-      // No cleanup runner: it imports node:fs and repo server modules, which
-      // cannot load in browser mode. Browser files own their own teardown.
       include,
       exclude: [...nodeDrivenBrowserLayoutTests],
       setupFiles: ["./src/test-helpers/dom.setup.ts"],
@@ -285,7 +272,6 @@ export function createUiBrowserVitestConfig(
                   browser,
                   name: `${browser}-mock-registry`,
                   include: mockRegistryInclude,
-                  // This additional WebKit lane proves parked-row box/geometry restoration.
                   ...(browser === "webkit" ? { testNamePattern: /parks retained rows/ } : {}),
                   isolate: true,
                 },
@@ -322,8 +308,6 @@ function createUiTestSequencerPlugin(): Plugin {
       if (!partitionedShuffle) {
         return;
       }
-      // Vitest has now resolved its native random sequencer. Preserve it while
-      // applying runtime membership after native sharding and before shuffling.
       const sequence = server.config.test?.sequence;
       if (!sequence || typeof sequence.sequencer !== "function") {
         throw new Error("Vitest did not resolve the UI file-shuffle sequencer");
@@ -353,7 +337,6 @@ export default defineConfig({
     globalSetup: [path.join(repoRoot, "test/vitest/vitest.node-policy.global-setup.ts")],
     maxWorkers: sharedVitestConfig.test.maxWorkers,
     reporters: sharedVitestConfig.test.reporters,
-    // These projects already own their complete plugins, aliases, and test config.
     projects: [
       {
         extends: false,
@@ -368,11 +351,6 @@ export default defineConfig({
         test: {
           ...sharedUiTestConfig,
           name: "unit",
-          // isolate:false shares one worker module graph and jsdom window across
-          // files, so the first file to evaluate a component owns it for the rest
-          // of the worker and a later file's vi.mock never reaches production.
-          // The cleanup runner retires that state per file; without it the lane
-          // fails whichever sibling the size sequencer happens to pack together.
           runner: nonIsolatedRunnerPath,
           include: includeUiTests([
             "src/**/*.test.{ts,tsx}",
@@ -403,8 +381,6 @@ export default defineConfig({
         },
         test: {
           ...sharedUiTestConfig,
-          // Reuse the canonical singleton-sensitive list so the package and
-          // root runners isolate the same tests without slowing the main suite.
           isolate: true,
           name: "unit-mock-registry",
           include: includeUiTests([...mockRegistryUnitTests]),
@@ -426,9 +402,6 @@ export default defineConfig({
           ...sharedUiTestConfig,
           name: "unit-node",
           exclude: [...timingTests, ...mockRegistryUnitTests],
-          // No cleanup runner: this project also carries the Playwright-driven
-          // layout tests, whose browser lives in module scope. Resetting the
-          // module graph between files churns that browser and flakes them.
           include: includeUiTests([
             "src/**/*.node.test.{ts,tsx}",
             "../extensions/*/browser/**/*.node.test.{ts,tsx}",
@@ -454,7 +427,6 @@ export default defineConfig({
           ...sharedUiTestConfig,
           name: "unit-timing",
           isolate: true,
-          // Finish other UI tests before measuring full-render wall time.
           sequence: { groupOrder: 1 },
           include: includeUiTests(timingTests),
           environment: "jsdom",

@@ -46,7 +46,6 @@ export function withTalkBaseTtsSpeakerSelectionCompat(
     const providers: TtsProviderConfigMap = {};
     for (const [providerId, providerConfig] of Object.entries(baseTts.providers)) {
       const normalized = { ...providerConfig, ...withSpeakerSelectionCompat(providerConfig) };
-      // Talk-owned overrides must shield provider normalization from a cold global TTS ref.
       if (
         typeof talkProvider?.apiKey === "string" &&
         providerMatchesId(talkProvider.provider, providerId) &&

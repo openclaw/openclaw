@@ -73,9 +73,7 @@ export function registerVideoOutputCapabilityCliTests({
             try {
               controller.enqueue(new TextEncoder().encode("-bytes"));
               controller.close();
-            } catch {
-              // Cancellation has already closed the download body.
-            }
+            } catch {}
           },
         });
         const downloadSignal = createDeferredCore<AbortSignal | undefined>();

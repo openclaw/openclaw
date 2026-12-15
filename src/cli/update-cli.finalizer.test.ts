@@ -198,8 +198,6 @@ describe("update-cli", () => {
 
       await runCli(["repair", "--json", "--yes"]);
 
-      // Repair runs full Doctor and then completes plugin convergence, which settles both
-      // plugin steps whatever happens to the completion cache and the service definition.
       const repair = update.listUpdateRuns({ limit: 1 })[0];
       expect(repair, getErrorOutput()).toMatchObject({ status: "succeeded" });
       const owed = code
@@ -268,7 +266,12 @@ describe("update-cli", () => {
       });
       if (!requestedChannel) {
         mocks.loadInstalledPluginIndexInstallRecords.mockResolvedValueOnce(postDoctorRecords);
-        mocks.syncPluginsForUpdateChannel.mockImplementationOnce(syncChanged);
+        mocks.syncPluginsForUpdateChannel.mockImplementationOnce(async ({ config }) =>
+          pluginSyncResult(
+            { ...config, plugins: { ...config?.plugins, allow: ["post-plugin"] } },
+            true,
+          ),
+        );
         mocks.updateNpmInstalledPlugins.mockImplementation(async ({ config }) =>
           npmPluginUpdateResult(config),
         );

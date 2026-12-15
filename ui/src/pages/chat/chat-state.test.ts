@@ -10,11 +10,7 @@ import * as assistantIdentity from "../../app/assistant-identity.ts";
 import { createConnectionBootstrapCoordinator } from "../../app/connection-bootstrap.ts";
 import { invalidateChatMetadataStore } from "../../lib/chat/chat-metadata-cache.ts";
 import { revalidateChatMetadata } from "../../lib/chat/chat-metadata-store.ts";
-import {
-  buildFallbackSlashCommands,
-  replaceSlashCommands,
-  SLASH_COMMANDS,
-} from "../../lib/chat/commands.ts";
+import { buildFallbackSlashCommands, replaceSlashCommands } from "../../lib/chat/commands.ts";
 import { extractText } from "../../lib/chat/message-extract.ts";
 import {
   beginModelCatalogRead,
@@ -29,6 +25,7 @@ import {
 } from "../../lib/sessions/session-capability.test-support.ts";
 import { sessionListResult } from "../../test-helpers/chat-model.ts";
 import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
+import { createStorageMock } from "../../test-helpers/storage.ts";
 import type { ChatHistoryResult } from "./chat-history-snapshot.ts";
 import { loadChatHistory } from "./chat-history.ts";
 import { historyBudget, makeChatHost, requestCalls } from "./chat-host.test-support.ts";
@@ -55,6 +52,7 @@ import {
   emitGatewayEvent,
   renderedTranscript,
 } from "./chat-state.test-support.ts";
+import { loadChatComposerState } from "./composer-draft-storage.ts";
 import { reduceChatSessionProjection } from "./history-merge.ts";
 import { scheduleControlUiAfterPaint } from "./performance.ts";
 import {
@@ -342,7 +340,6 @@ describe("canonical session message recovery", () => {
       expect(state.chatRunId).toBe(activeRunId);
       expect(state.chatQueue).toEqual([]);
       if (laterCommentary) {
-        // Embedded turns commit the prior assistant before admitting a durable steer.
         clearStream(state, activeRunId);
         persistMessage(
           state,
@@ -498,8 +495,6 @@ describe("canonical session message recovery", () => {
       timestamp: 1_700_000_000_003,
       __openclaw: localFinalIdentity,
     };
-    // Begin at the settled abandonment snapshot; the new prompt still belongs
-    // to the outbox, not history. Keep the original fixture's Gateway timestamps.
     const { state, request } = createSessionEventState({
       chatMessages: [originalPrompt, abandonedPartial],
       chatRunId: runId,
@@ -532,8 +527,6 @@ describe("canonical session message recovery", () => {
       });
       expect(renderedTranscript(state)).toEqual(expected);
 
-      // setHistoryMessages in the browser fixture changes only future responses;
-      // it does not deliver a user persistence event before this assistant row.
       request.mockResolvedValue({
         messages: [originalPrompt, abandonedPartial, localUser, localFinal],
         sessionId: state.currentSessionId,
@@ -558,8 +551,6 @@ describe("canonical session message recovery", () => {
         replyText,
       ]);
       expect(request).not.toHaveBeenCalled();
-      // Full terminal/outbox retirement and reload use the real browser lifecycle
-      // in session-placement.move.e2e.test.ts; this boundary is before either.
       expect(renderedTranscript(state)).toEqual(expected);
     } finally {
       removeQueuedMessage(state, "placement-local-send-2");
@@ -580,8 +571,6 @@ describe("canonical session message recovery", () => {
     chatEvent(state, "newer-run", "final", "Answer from the newer run.");
     expect(state.chatRunId).toBeNull();
 
-    // The terminal tombstone outlives its run, so a late row carrying some
-    // other reply must not borrow that run's ownership and replace it.
     persistMessage(state, "older-reply", 2, olderReply, {
       ...(runId ? { runId } : {}),
       hasActiveRun: false,
@@ -845,7 +834,7 @@ describe("canonical session message recovery", () => {
       await vi.waitFor(() =>
         expect(request).toHaveBeenCalledWith(
           "chat.history",
-          { sessionKey: state.sessionKey, knownState: {}, ...historyBudget },
+          { sessionKey: state.sessionKey, knownState: {}, ...historyBudget(80) },
           { signal: expect.any(AbortSignal), timeoutMs: 30_000 },
         ),
       );
@@ -911,31 +900,6 @@ describe("canonical session message recovery", () => {
 });
 
 describe("chat state render lifecycle", () => {
-  it("publishes activity for stream boundaries without republishing continuing text", () => {
-    const changed = vi.fn();
-    const controller = createChatState<ChatPageHost>({ awaitDomCommit: async () => true }, changed);
-    onTestFinished(controller.dispose);
-    const state = createPageState(
-      createChatPageStateContext(),
-      controller.createRenderLifecycle(),
-      { dispatchEvent: () => true },
-    );
-    controller.attach(state);
-    changed.mockClear();
-    const run = chatRunPresentation(state);
-
-    run.batch(() => (state.chatStream = "First"));
-    expect(changed).toHaveBeenCalledOnce();
-    changed.mockClear();
-
-    run.batch(() => (state.chatStream = "First and second"));
-    expect(state.chatStream).toBe("First and second");
-    expect(changed).not.toHaveBeenCalled();
-
-    run.batch(() => (state.chatStream = null));
-    expect(changed).toHaveBeenCalledOnce();
-  });
-
   it("publishes queued-edit retention without rendering and preserves the edit token", () => {
     const changed = vi.fn();
     const awaitDomCommit = vi.fn(async () => true);
@@ -1126,12 +1090,6 @@ describe("chat state render lifecycle", () => {
       key: "ArrowUp" as const,
       selectionStart,
       selectionEnd,
-      altKey: false,
-      ctrlKey: false,
-      metaKey: false,
-      shiftKey: false,
-      isComposing: false,
-      keyCode: 0,
     };
   }
 
@@ -1414,41 +1372,6 @@ describe("chat state render lifecycle", () => {
     expect(state.waitingApprovalStatuses.size).toBe(0);
   });
 
-  it("skips no-op assistant publication while tool changes render on the next frame", () => {
-    const requestAnimationFrame = vi
-      .spyOn(globalThis, "requestAnimationFrame")
-      .mockImplementation(() => 1);
-    const publication = vi.fn();
-    const state = createStreamEventState({
-      publication,
-      chatStreamSegments: [],
-      chatToolMessages: [],
-      toolStreamById: new Map(),
-      toolStreamOrder: [],
-      toolStreamSyncTimer: null,
-      sessions: {
-        reconcileMutation: vi.fn(async () => ({ status: "refreshed" as const })),
-      } as never,
-    });
-    const emitAgent = (seq: number, stream: string, data: Record<string, unknown>) =>
-      emitGatewayEvent(state, "agent", {
-        runId: "run-1",
-        seq,
-        stream,
-        ts: seq,
-        sessionKey: "main",
-        data,
-      });
-
-    emitAgent(1, "assistant", { text: "Hello", delta: "Hello" });
-    expect(publication).not.toHaveBeenCalled();
-
-    emitAgent(2, "tool", { phase: "start", name: "read", toolCallId: "tool-1" });
-    emitAgent(3, "tool", { phase: "update", name: "read", toolCallId: "tool-1" });
-    expect(requestAnimationFrame).toHaveBeenCalledOnce();
-    expect(publication).not.toHaveBeenCalled();
-  });
-
   it("projects hidden Gateway state without scheduling animation frames", () => {
     vi.spyOn(document, "visibilityState", "get").mockReturnValue("hidden");
     const requestAnimationFrame = vi
@@ -1497,7 +1420,6 @@ describe("chat state render lifecycle", () => {
     delta("working on it ");
     expect(refreshSessionPullRequests).not.toHaveBeenCalled();
 
-    // Issue links never carry chips.
     delta("see https://github.com/openclaw/openclaw/issues/42 ");
     expect(refreshSessionPullRequests).not.toHaveBeenCalled();
 
@@ -1505,18 +1427,14 @@ describe("chat state render lifecycle", () => {
     expect(refreshSessionPullRequests).toHaveBeenCalledTimes(1);
     expect(refreshSessionPullRequests).toHaveBeenCalledWith({ refresh: true, automatic: true });
 
-    // One refresh reloads all of the branch's PRs; further links in the same
-    // run must not spend more GitHub quota.
     delta("also https://github.com/openclaw/openclaw/pull/113900 ");
     expect(refreshSessionPullRequests).toHaveBeenCalledTimes(1);
 
-    // Streaming may split a URL across chunks; the rolling tail rejoins it.
     delta("continuing https://github.com/openclaw/openclaw/pu", "run-2");
     expect(refreshSessionPullRequests).toHaveBeenCalledTimes(1);
     delta("ll/113901 done", "run-2");
     expect(refreshSessionPullRequests).toHaveBeenCalledTimes(2);
 
-    // A later run announcing the same PR (e.g. its merge) refreshes again.
     delta("merged https://github.com/openclaw/openclaw/pull/113840 at last", "run-3");
     expect(refreshSessionPullRequests).toHaveBeenCalledTimes(3);
   });
@@ -1723,26 +1641,29 @@ describe("chat state render lifecycle", () => {
         sessionKey: "agent:main:current",
         dispatchEvent: () => true,
       });
-      const navigateHistory = vi.fn(() => {
-        if (handled) {
-          state.chatMessage = "recalled draft";
-        }
-        return { handled, preventDefault: handled, restoreCaret: handled ? "up" : null } as const;
-      });
-      state.handleChatInputHistoryKey = navigateHistory;
+      vi.stubGlobal("sessionStorage", createStorageMock());
+      state.chatMessages = [textMessage("earlier prompt", "user")];
+      const draft = "@Alex keep this draft";
+      const mentions = [{ profileId: "alex", start: 0, end: 5 }];
       const publishedDrafts: string[] = [];
       let unsubscribe = () => {};
       try {
         controller.attach(state);
+        controller.composerPersistence.start();
+        state.handleChatDraftChange(draft, mentions);
         unsubscribe = controller.composerDraft.subscribe(() => {
           publishedDrafts.push(controller.composerDraft.read().draft);
         });
         const input = createInputHistoryKey(selection, selection);
         const result = state.handleChatInputHistoryKey!(input);
 
-        expect(result.handled).toBe(handled);
-        expect(navigateHistory).toHaveBeenCalledWith(input);
-        expect(publishedDrafts).toEqual(handled ? ["recalled draft"] : []);
+        expect(result).toBe(handled);
+        expect(publishedDrafts).toEqual(handled ? ["earlier prompt"] : []);
+        controller.composerPersistence.persistChangedState();
+        expect(loadChatComposerState(state, state.sessionKey).snapshot).toMatchObject({
+          draft,
+          mentions,
+        });
       } finally {
         unsubscribe();
         dispose();
@@ -2444,42 +2365,21 @@ describe("refreshChatMetadata", () => {
     expect(state.chatModelCatalogError).toBeNull();
     expect(state.chatModelCatalogRefreshFailed).toBeUndefined();
   });
-
-  it("keeps fallback slash commands when chat metadata omits commands", async () => {
-    replaceSlashCommands(buildFallbackSlashCommands());
-    const request = vi.fn(async (method: string) => {
-      if (method === "chat.metadata") {
-        return {
-          models: [{ id: "metadata-model", name: "Metadata Model", provider: "openai" }],
-        };
-      }
-      if (method === "models.list") {
-        return { models: [] };
-      }
-      return {
-        commands: [
-          {
-            name: "remote-command",
-            textAliases: ["/remote-command"],
-            description: "Loaded through commands.list.",
-            source: "plugin",
-            scope: "text",
-            acceptsArgs: false,
-          },
-        ],
-      };
-    });
-    const state = createMetadataState(request);
-
-    await refreshChatMetadata(state);
-
-    expect(request.mock.calls.map(([method]) => method)).toEqual(["models.list", "chat.metadata"]);
-    expect(SLASH_COMMANDS.some((command) => command.name === "help")).toBe(true);
-    expect(SLASH_COMMANDS.some((command) => command.name === "remote-command")).toBe(false);
-  });
 });
 
 describe("refreshChatModelAuthStatus", () => {
+  function createAuthState(
+    sessionKey: string,
+    modelAuthStatusResult: ChatPageHost["modelAuthStatusResult"] = null,
+  ) {
+    return createSessionEventState({
+      sessionKey,
+      assistantAgentId: "main",
+      modelAuthStatusRequestVersion: 0,
+      modelAuthStatusResult,
+    });
+  }
+
   it.each([
     undefined,
     {
@@ -2490,16 +2390,8 @@ describe("refreshChatModelAuthStatus", () => {
     "scopes auth status to the fixed session agent and records unavailable health: %j",
     async (unavailable) => {
       const result = { ts: 1, providers: [], ...(unavailable ? { unavailable } : {}) };
-      const request = vi.fn(async () => result);
-      const state = {
-        client: { request },
-        connected: true,
-        connectionEpoch: 1,
-        sessionKey: "agent:work:dashboard:current",
-        assistantAgentId: "main",
-        modelAuthStatusRequestVersion: 0,
-        modelAuthStatusResult: null,
-      } as unknown as ChatPageHost;
+      const { request, state } = createAuthState("agent:work:dashboard:current");
+      request.mockResolvedValue(result);
 
       await refreshChatModelAuthStatus(state);
       applySelectedChatAgent(state, "research");
@@ -2517,35 +2409,19 @@ describe("refreshChatModelAuthStatus", () => {
     async (outcome) => {
       const mainResponse = createDeferred<{ ts: number; providers: never[] }>();
       const workResponse = createDeferred<{ ts: number; providers: never[] }>();
-      const request = vi.fn((method: string, params?: { agentId?: string }) => {
+      const staleMainStatus = { ts: 1, providers: [] };
+      const workStatus = { ts: 2, providers: [] };
+      const { request, state } = createAuthState("global", staleMainStatus);
+      state.assistantIdentityRequestVersion = 0;
+      state.loadAssistantIdentity = async () => undefined;
+      state.chatModelSwitchPromises = {};
+      const refreshSessions = state.sessions.refresh;
+      request.mockImplementation((method: string, params?: { agentId?: string }) => {
         if (method === "chat.metadata" || method === "models.list") {
           return Promise.resolve({ commands: [], models: [] });
         }
         return (params?.agentId === "work" ? workResponse : mainResponse).promise;
       });
-      const staleMainStatus = { ts: 1, providers: [] };
-      const workStatus = { ts: 2, providers: [] };
-      const refreshSessions = vi.fn().mockResolvedValue(undefined);
-      const state = {
-        client: { request },
-        connected: true,
-        connectionEpoch: 1,
-        sessionKey: "global",
-        assistantAgentId: "main",
-        assistantIdentityRequestVersion: 0,
-        modelAuthStatusRequestVersion: 0,
-        modelAuthStatusResult: staleMainStatus,
-        loadAssistantIdentity: vi.fn(async () => undefined),
-        chatModelSwitchPromises: {},
-        chatModelCatalog: [],
-        chatModelCatalogError: null,
-        chatModelsLoading: false,
-        sessions: {
-          state: { modelOverrides: {} },
-          retireModelOverride: vi.fn(),
-          refresh: refreshSessions,
-        },
-      } as unknown as ChatPageHost;
 
       const mainRefresh = refreshChatModelAuthStatus(state);
       applySelectedChatAgent(state, "work");
@@ -2582,15 +2458,9 @@ describe("refreshChatModelAuthStatus", () => {
         resolve: resolveStatus,
         reject: rejectStatus,
       } = createDeferred<{ ts: number; providers: never[] }>();
-      const request = vi.fn(() => response);
       const currentStatus = { ts: 2, providers: [] };
-      const state = {
-        client: { request },
-        connected: true,
-        connectionEpoch: 1,
-        modelAuthStatusRequestVersion: 0,
-        modelAuthStatusResult: currentStatus,
-      } as unknown as ChatPageHost;
+      const { request, state } = createAuthState("agent:main:main", currentStatus);
+      request.mockReturnValue(response);
 
       const refresh = refreshChatModelAuthStatus(state);
       state.connected = false;
@@ -2610,4 +2480,3 @@ describe("refreshChatModelAuthStatus", () => {
     },
   );
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

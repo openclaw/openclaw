@@ -532,7 +532,6 @@ export const scenes: Scene[] = [
     prepare: async (page) => {
       await page.locator(".chat-header-session-menu__trigger").focus();
       await page.keyboard.press("Enter");
-      // Compact menus drill into a sheet; wide menus retain nested popovers.
       if (page.viewportSize()!.width <= 560) {
         await page.getByRole("menuitem", { name: "Advanced", exact: true }).click();
         await page.getByRole("menuitem", { name: "Icon & color", exact: true }).click();
@@ -611,8 +610,6 @@ export const scenes: Scene[] = [
     scenario: parityTabOverflowScenario,
     prepare: async (page) => {
       const viewport = page.viewportSize()!;
-      // Arrange the retained tab set with the conversation visible, then capture the
-      // real responsive presentation at the requested width.
       await page.setViewportSize({ width: 1440, height: 960 });
       for (const document of parityReaderDocuments) {
         await page.locator(`.chat-text a[href="${document.url}"]`).click();

@@ -99,8 +99,6 @@ function expectWindowsStep(
 }
 
 function buildMemoryLimit(cgroupGiB: number) {
-  // A cgroup-only fixture still reads Linux MemAvailable. Pin the host facts so
-  // concurrent CI work cannot change the admission this scenario exercises.
   return {
     platform: "linux",
     availableMemoryBytes: 16 * 1024 ** 3,
@@ -299,13 +297,16 @@ describe("resolveBuildAllSteps", () => {
     expect(signatures[1]).toBe(signatures[0]);
   });
 
-  it("plans native protocol generation before compilation", () => {
+  it("plans protocol validators and native models before compilation", () => {
     for (const profile of ["full", "package", "ciArtifacts"]) {
       for (const skipDts of ["0", "1"]) {
         const steps = resolveBuildAllSteps(profile, { OPENCLAW_RUN_NODE_SKIP_DTS_BUILD: skipDts });
         const index = (script: string) => steps.findIndex(({ args }) => args.includes(script));
         const generation = index("scripts/prepare-native-protocol.mjs");
+        const validators = index("scripts/prepare-protocol-validators.mjs");
         expect(generation, `${profile}/${skipDts}`).toBeGreaterThanOrEqual(0);
+        expect(validators).toBeGreaterThanOrEqual(0);
+        expect(index("scripts/tsdown-build.mts")).toBeGreaterThan(validators);
         expect(index("scripts/tsdown-build.mts")).toBeGreaterThan(generation);
       }
     }
@@ -320,7 +321,6 @@ describe("resolveBuildAllSteps", () => {
       expect(workerFlag(profile, optOut), profile).toBe("1");
     }
     expect(workerFlag("package", { ...optOut, OPENCLAW_RUN_NODE_SKIP_DTS_BUILD: "1" })).toBe("1");
-    // Runtime-only builds leave the caller's opt-out in effect.
     expect(
       workerFlag("full", { ...optOut, OPENCLAW_RUN_NODE_SKIP_DTS_BUILD: "1" }),
     ).toBeUndefined();
@@ -507,8 +507,6 @@ describe("resolveBuildAllSteps", () => {
       );
       expect(writer.options.env.OPENCLAW_RUN_NODE_SKIP_DTS_BUILD).toBe("0");
 
-      // Probe the writer's actual launch environment without compiling the declaration graph.
-      // A CLI flag supplies an independent reference across Node versions' V8 overheads.
       const probeArgs = ["-p", 'require("node:v8").getHeapStatistics().heap_size_limit'];
       const probeOptions = {
         ...writer.options,
@@ -669,7 +667,6 @@ describe("resolveBuildAllSteps", () => {
     "preserves source-run declaration choice %s through the canonical runtime build",
     async (skipDts) => {
       const cwd = fs.realpathSync(tempDirs.make("openclaw-source-rebuild-"));
-      // Artifact ownership must stop at this fixture, even inside another checkout.
       fs.writeFileSync(path.join(cwd, "package.json"), JSON.stringify({ name: "openclaw" }));
       fs.writeFileSync(path.join(cwd, "pnpm-workspace.yaml"), "packages: []\n");
       const childEnv = {
@@ -760,7 +757,9 @@ describe("resolveBuildAllSteps", () => {
       const labels = result.timings.map((timing) => timing.label);
       expect(labels).not.toContain(STEP.sdk);
       expect(labels.includes(STEP.unified)).toBe(!runtimeOnly);
-      expect(labels.includes("check-plugin-sdk-exports")).toBe(!runtimeOnly);
+      expect(labels.includes("check-plugin-sdk-exports")).toBe(
+        profile === "package" && !runtimeOnly,
+      );
       expect(labels.includes("clean:dist")).toBe(profile === "package");
       const compilers = invocations.filter((call) =>
         call.args.includes("scripts/tsdown-build.mts"),
@@ -777,7 +776,6 @@ describe("resolveBuildAllSteps", () => {
         OPENCLAW_DEV_SOURCE_ROOT:
           env.OPENCLAW_UPDATE_IN_PROGRESS === "1" ? process.cwd() : "/serving-checkout",
       });
-      // The updater's marker must reach the limit checker so size budgets stay advisory.
       const exportCheck = invocations.find((call) =>
         call.args.includes("scripts/check-plugin-sdk-exports.mts"),
       );
@@ -860,7 +858,6 @@ describe("resolveBuildStepCacheState", () => {
 
   it("lists large nested inventories without an argument-count limit", () => {
     const { rootDir } = buildCacheFixture();
-    // Builds run on the main Node thread; Vitest workers have a different stack budget.
     const result = spawnSync(
       testNodeExecPath,
       [

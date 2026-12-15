@@ -39,7 +39,6 @@ it.each(placementCases)(
   "authorizes %s before the handler",
   async (_name, operation, params, scopes, allowed) => {
     const { handler, respond } = await dispatch(`sessions.${operation}`, params, scopes);
-    // The handler owns profile authorization, node validation, and persistence.
     expect(handler).toHaveBeenCalledTimes(allowed ? 1 : 0);
     if (allowed) {
       expect(respond).toHaveBeenCalledWith(true, { reached: true });

@@ -1,6 +1,7 @@
 import path from "node:path";
 import { toStringifiedError } from "@openclaw/normalization-core/error-coercion";
 import {
+  createRuntimeConfigReader,
   getRuntimeConfigSnapshot,
   getRuntimeConfigSnapshotMetadata,
   hashRuntimeConfigValue,
@@ -9,22 +10,20 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { captureRemoteModelCatalogStartupSnapshot } from "../model-catalog/remote-overlay.js";
 import { groupPluginRecords as groupRecords } from "../plugins/record-groups.js";
 import { createDeferredCore } from "../shared/deferred.js";
-import { isReservedSystemAgentId } from "../system-agent/agent-id.js";
-import {
-  getPreparedSharedAuthStoreOwnership,
-  prepareSharedAuthStoreOwnership,
-} from "./auth-profiles/path-resolve.js";
+import { prepareSharedAuthStoreOwnership } from "./auth-profiles/path-resolve.async.js";
+import { getPreparedSharedAuthStoreOwnership } from "./auth-profiles/path-resolve.js";
 import {
   resolveSelectedAgentHarnessRuntime,
   type AgentHarnessPluginSelection,
 } from "./harness/runtime-plugin-load-plan.js";
 import { resolveLegacyInheritedAuthDir } from "./legacy-inherited-auth-dir.js";
 import { preparePublishedModelCatalogOwnerIdentity } from "./prepared-model-catalog-owner.js";
-import { copyPreparedModelRuntimeAuthBindings } from "./prepared-model-runtime-auth.js";
 import {
   startSerializedSnapshotBuildBatch,
   type PreparedModelRuntimeBuildResult,
 } from "./prepared-model-runtime.build.js";
+import { stampPreparedModelRuntimeSnapshotConfig } from "./prepared-model-runtime.capture.js";
+import { findConfiguredOwnerCandidates } from "./prepared-model-runtime.configured-owner.js";
 import {
   assertPreparedModelRuntimeInputCurrent,
   capturePreparedModelRuntimeRefreshError,
@@ -63,7 +62,11 @@ function publishPreparedModelRuntimeOwnerSnapshot(
   owner: PreparedModelRuntimeOwner,
   snapshot: PreparedModelRuntimeSnapshot,
 ): PreparedModelRuntimeSnapshot {
-  const published = stampPreparedModelRuntimeSnapshotConfig(snapshot, owner.input.config);
+  const published = stampPreparedModelRuntimeSnapshotConfig(
+    snapshot,
+    owner.input.config,
+    owner.input.readPolicyConfig,
+  );
   if (owner.snapshot) {
     ownersBySnapshot.delete(owner.snapshot);
   }
@@ -91,9 +94,11 @@ export function prepareModelRuntimeOwner(
   catalogMode: PreparedModelRuntimeCatalogMode = "live",
   existing?: PreparedModelRuntimeOwner,
 ): PreparedModelRuntimeOwner {
-  // Preparation precedes async discovery; neither an old nor unpublished snapshot owns these facts.
   return Object.assign(existing ?? { generation: 0, needsRefresh: true, catalogStale: false }, {
-    input,
+    input: {
+      ...input,
+      readPolicyConfig: input.readPolicyConfig ?? createRuntimeConfigReader(input.config),
+    },
     catalogOwner: preparePublishedModelCatalogOwnerIdentity(input),
     environmentFingerprint: effectiveEnvironmentFingerprint(input),
     catalogMode,
@@ -105,30 +110,6 @@ export {
   PreparedModelRuntimeOwnerNotPublishedError,
   PreparedModelRuntimePublicationSupersededError,
 };
-
-function findConfiguredOwnerCandidates(
-  owners: Map<string, PreparedModelRuntimeOwner>,
-  input: PreparedModelRuntimeInput,
-): PreparedModelRuntimeOwner[] {
-  const configured = [...owners.values()].filter((owner) => owner.provenance === "configured");
-  const identityCandidates =
-    input.agentId === undefined
-      ? []
-      : configured.filter((owner) => owner.input.agentId === input.agentId);
-  const exactCandidates = identityCandidates.filter(
-    (owner) => owner.input.agentDir === input.agentDir,
-  );
-  const directoryCandidates = configured.filter((owner) => owner.input.agentDir === input.agentDir);
-  // Unbound inputs and reserved setup identities derive ownership from the configured directory.
-  // Ordinary agent runs stay bound to their explicit identity, even when handed a stale directory.
-  const canRebindByDirectory =
-    input.agentId === undefined || isReservedSystemAgentId(input.agentId);
-  return exactCandidates.length > 0
-    ? exactCandidates
-    : canRebindByDirectory && directoryCandidates.length > 0
-      ? directoryCandidates
-      : identityCandidates;
-}
 
 export function resolveConfiguredOwner(
   owners: Map<string, PreparedModelRuntimeOwner>,
@@ -155,14 +136,13 @@ export function rebindInputToCommittedConfiguredOwner(
   }
   const preserveWorkspaceDir =
     input.preserveWorkspaceDirOnRefresh === true && input.workspaceDir !== undefined;
-  // Reserved execution identities (for example setup's `openclaw` agent) intentionally borrow a
-  // configured agent directory. Rebase their lifecycle inputs without erasing that run identity.
   const agentId = input.agentId ?? owner.input.agentId;
   return normalizePreparedModelRuntimeInput({
     ...input,
     ...(agentId ? { agentId } : {}),
     agentDir: owner.input.agentDir,
     config: owner.input.config,
+    readPolicyConfig: owner.input.readPolicyConfig,
     inheritedAuthDir: owner.input.inheritedAuthDir,
     env: owner.input.env,
     workspaceDir: preserveWorkspaceDir ? input.workspaceDir : owner.input.workspaceDir,
@@ -173,7 +153,6 @@ export function rebindInputToCommittedConfiguredOwner(
   });
 }
 
-/** Accepts canonical config clones without weakening projected-config isolation. */
 export function preparedModelRuntimeConfigsMatch(
   left: OpenClawConfig,
   right: OpenClawConfig,
@@ -189,21 +168,8 @@ export function preparedModelRuntimeConfigsMatch(
 }
 
 function modelRuntimeConfigFingerprint(config: OpenClawConfig): string {
-  // Canonical values change at publication; caller-owned projections still need a fresh hash.
   const published = config === getRuntimeConfigSnapshot() && getRuntimeConfigSnapshotMetadata();
   return published ? published.fingerprint : hashRuntimeConfigValue(config);
-}
-
-function stampPreparedModelRuntimeSnapshotConfig(
-  snapshot: PreparedModelRuntimeSnapshot,
-  config: OpenClawConfig,
-): PreparedModelRuntimeSnapshot {
-  if (snapshot.config === config) {
-    return snapshot;
-  }
-  const stamped = Object.freeze({ ...snapshot, config });
-  copyPreparedModelRuntimeAuthBindings(snapshot, stamped);
-  return stamped;
 }
 
 export function advancePreparedModelRuntimeOwnerConfig(
@@ -212,8 +178,6 @@ export function advancePreparedModelRuntimeOwnerConfig(
 ): void {
   owner.input = { ...owner.input, config };
   if (owner.snapshot) {
-    // Existing leases retain their immutable snapshot. New readers receive the same prepared
-    // generation with only its planner-approved, model-neutral config stamp advanced.
     publishPreparedModelRuntimeOwnerSnapshot(owner, owner.snapshot);
   }
 }
@@ -225,8 +189,12 @@ export function normalizeOptionalDir(dirname: string | undefined): string | unde
 export async function prepareModelRuntimeInput(
   input: PreparedModelRuntimeInput,
 ): Promise<PreparedModelRuntimeInput> {
+  const preparedInput = {
+    ...input,
+    readPolicyConfig: input.readPolicyConfig ?? createRuntimeConfigReader(input.config),
+  };
   await prepareSharedAuthStoreOwnership(input.env);
-  return normalizePreparedModelRuntimeInput(input);
+  return normalizePreparedModelRuntimeInput(preparedInput);
 }
 
 export function normalizePreparedModelRuntimeInput(
@@ -252,7 +220,6 @@ export function normalizePreparedModelRuntimeInput(
       input.config,
     );
     const { agentId: _agentId, ...normalized } = selection;
-    // Resolve policy before dropping its scope; prepared keys must never reselect another agent.
     const entry = Object.freeze({
       ...normalized,
       runtime: runtime === "auto" ? "openclaw" : runtime,
@@ -309,7 +276,6 @@ type PreparedModelRuntimeReadBatch = WeakMap<
 
 let activePreparedModelRuntimeReadBatch: PreparedModelRuntimeReadBatch | undefined;
 
-/** Reuse configured candidates only during synchronous reads; never publish or yield here. */
 export function withPreparedModelRuntimeReadBatch<T>(read: () => T): T {
   const parent = activePreparedModelRuntimeReadBatch;
   activePreparedModelRuntimeReadBatch = new WeakMap();
@@ -349,13 +315,11 @@ function configuredOwnerCandidates(
 
 let gatewayLifecycleActive = false;
 
-/** Gateway lifecycles own configured-agent inventory; standalone hosts stay workspace-scoped. */
 export const isPreparedModelRuntimeGatewayLifecycleActive = () => gatewayLifecycleActive;
 export const setPreparedModelRuntimeGatewayLifecycleActive = (active: boolean) => {
   gatewayLifecycleActive = active;
 };
 
-/** Gateway inventory belongs to the configured agent; the session cwd only controls execution. */
 export function resolveInventoryInput(
   input: PreparedModelRuntimeInput,
   configuredOwner?: PreparedModelRuntimeOwner,
@@ -377,8 +341,6 @@ export function resolvePublishedOwner(
   if (!options.allowConfiguredWorkspaceFallback) {
     return undefined;
   }
-  // Gateway launch may supply an authoritative workspace outside config. Request readers still
-  // resolve the one configured lifecycle owner by agent; standalone/explicit owners remain exact.
   const candidates = [...configuredOwnerCandidates(owners, input.agentId)].filter(
     (owner) =>
       owner.provenance === "configured" &&
@@ -389,11 +351,6 @@ export function resolvePublishedOwner(
       owner.input.loadRuntimePlugins === input.loadRuntimePlugins &&
       owner.input.runtimePluginPurpose === input.runtimePluginPurpose &&
       owner.input.skipCredentials === input.skipCredentials &&
-      // Binding is a publication-time build capability readers cannot know;
-      // absent (= undefined after normalization) is a wildcard like the
-      // clauses below. Requiring equality made every flagless gateway reader
-      // (models.list, catalog loads) miss the configured owner and silently
-      // rebuild a live ephemeral catalog per request.
       (input.allowGatewaySubagentBinding === undefined ||
         owner.input.allowGatewaySubagentBinding === input.allowGatewaySubagentBinding) &&
       (input.runtimePluginSelections === undefined ||
@@ -406,7 +363,6 @@ export function resolvePublishedOwner(
   return candidates.length === 1 ? candidates[0] : undefined;
 }
 
-/** Reads an already-published generation without admitting discovery. */
 export function readPublishedModelRuntimeSnapshot(
   owners: Map<string, PreparedModelRuntimeOwner>,
   rawInput: PreparedModelRuntimeInput,
@@ -450,6 +406,75 @@ export function hasSameLifecycleInput(
   );
 }
 
+function createPreparedModelRuntimeGenerationGuard(
+  owner: PreparedModelRuntimeOwner,
+  generation: number,
+  key: string,
+  owners: Map<string, PreparedModelRuntimeOwner>,
+  isOwnerRegistered?: (key: string, owner: PreparedModelRuntimeOwner) => boolean,
+): () => boolean {
+  return () =>
+    owner.generation === generation &&
+    (isOwnerRegistered?.(key, owner) ?? owners.get(key) === owner);
+}
+
+function createPreparedModelRuntimePublicationCandidate(
+  owner: PreparedModelRuntimeOwner,
+  input: PreparedModelRuntimeInput,
+  owners: Map<string, PreparedModelRuntimeOwner>,
+  isPublicationCurrent: (() => boolean) | undefined,
+  isOwnerRegistered: ((key: string, owner: PreparedModelRuntimeOwner) => boolean) | undefined,
+  isBuildCurrent: (() => boolean) | undefined,
+  registerEntriesAfterBuildStart: boolean | undefined,
+  retainNativeInventory: boolean | undefined,
+) {
+  const generation = owner.generation;
+  const key = ownerKey(input);
+  let registered = owners.get(key) === owner;
+  const isGenerationCurrent = createPreparedModelRuntimeGenerationGuard(
+    owner,
+    generation,
+    key,
+    owners,
+    isOwnerRegistered,
+  );
+  const isCurrent = () => (isPublicationCurrent?.() ?? true) && isGenerationCurrent();
+  return {
+    catalogMode: owner.catalogMode,
+    input,
+    catalogOwner: owner.catalogOwner,
+    inventoryOwner: owner,
+    retainNativeInventory: retainNativeInventory && owner.snapshot !== undefined,
+    seedInventory:
+      owner.provenance === "configured"
+        ? undefined
+        : resolveConfiguredOwner(owners, input)?.catalogInventory,
+    pluginGeneration: owner.pendingPluginGeneration,
+    prepareInboundPluginRegistry: owner.provenance === "configured",
+    inspectRegistry:
+      owner.provenance === "run" || (owner.provenance === "ephemeral" && input.readOnly === true),
+    isGenerationCurrent,
+    retirementSignal: capturePreparedModelRuntimeGeneration(owner),
+    isBuildCurrent: isBuildCurrent ?? isCurrent,
+    onBeforeAuthCapture: () => {
+      if (owner.generation === generation) {
+        owner.authCaptureStarted = true;
+      }
+    },
+    isEligible: () =>
+      (isPublicationCurrent?.() ?? true) &&
+      owner.generation === generation &&
+      (registered ? owners.get(key) === owner : registerEntriesAfterBuildStart === true),
+    isCurrent,
+    key,
+    generation,
+    markRegistered: () => {
+      registered = true;
+    },
+    owner,
+  };
+}
+
 export async function publishPreparedModelRuntimeOwnerBatch(
   params: {
     ownersToPublish: readonly PreparedModelRuntimeOwner[];
@@ -463,6 +488,7 @@ export async function publishPreparedModelRuntimeOwnerBatch(
     isBuildCurrent?: () => boolean;
     onBuildStats?: (stats: PreparedModelRuntimeBuildStats) => void;
     registerEntriesAfterBuildStart?: boolean;
+    retainNativeInventory?: boolean;
     selectPluginGeneration?: (
       owner: PreparedModelRuntimeOwner,
     ) => PreparedModelRuntimePluginGeneration | undefined;
@@ -470,7 +496,6 @@ export async function publishPreparedModelRuntimeOwnerBatch(
     progress?: { onStage: (stage: string) => void; onPublished: () => void };
     acquisitionSignal?: AbortSignal;
   },
-  // Settle admission before disposal; auth batches keep their independently owned pending gates.
   settleSingleOwner?: {
     published: (isCurrent: () => boolean) => void;
     failed: (error: Error, isCurrent: () => boolean) => void;
@@ -486,46 +511,16 @@ export async function publishPreparedModelRuntimeOwnerBatch(
     owner.needsRefresh = true;
     owner.refreshError = undefined;
     owner.pendingPluginGeneration = params.selectPluginGeneration?.(owner);
-    const generation = owner.generation;
-    const key = ownerKey(input);
-    let registered = params.owners.get(key) === owner;
-    // Scoped reloads retain unaffected generations beyond their creating publication epoch.
-    // Persistent catalog/auth callbacks must retire only with this exact registered generation.
-    const isGenerationCurrent = () =>
-      owner.generation === generation &&
-      (params.isOwnerRegistered?.(key, owner) ?? params.owners.get(key) === owner);
-    const isCurrent = () => (params.isPublicationCurrent?.() ?? true) && isGenerationCurrent();
-    return {
-      catalogMode: owner.catalogMode,
-      input,
-      catalogOwner: owner.catalogOwner,
-      inventoryOwner: owner,
-      pluginGeneration: owner.pendingPluginGeneration,
-      prepareInboundPluginRegistry: owner.provenance === "configured",
-      inspectRegistry:
-        owner.provenance === "run" || (owner.provenance === "ephemeral" && input.readOnly === true),
-      isGenerationCurrent,
-      retirementSignal: capturePreparedModelRuntimeGeneration(owner),
-      isBuildCurrent: params.isBuildCurrent ?? isCurrent,
-      onBeforeAuthCapture: () => {
-        if (owner.generation === generation) {
-          owner.authCaptureStarted = true;
-        }
-      },
-      isEligible: () =>
-        (params.isPublicationCurrent?.() ?? true) &&
-        owner.generation === generation &&
-        (registered
-          ? params.owners.get(key) === owner
-          : params.registerEntriesAfterBuildStart === true),
-      isCurrent,
-      key,
-      generation,
-      markRegistered: () => {
-        registered = true;
-      },
+    return createPreparedModelRuntimePublicationCandidate(
       owner,
-    };
+      input,
+      params.owners,
+      params.isPublicationCurrent,
+      params.isOwnerRegistered,
+      params.isBuildCurrent,
+      params.registerEntriesAfterBuildStart,
+      params.retainNativeInventory,
+    );
   });
   const groups = groupRecords(candidates, (candidate) => candidate.catalogMode);
   const results = new Map<PreparedModelRuntimeOwner, PreparedModelRuntimeBuildResult>();
@@ -572,8 +567,6 @@ export async function publishPreparedModelRuntimeOwnerBatch(
     },
   };
   try {
-    // Auth events can touch live and static owners together. Build mode groups in sequence
-    // so one mutation cannot reintroduce broad plugin/catalog fanout on constrained hosts.
     for (const [catalogMode, group] of groups) {
       const currentGroup = group.filter(
         (candidate) => candidate.isEligible() && !results.has(candidate.owner),
@@ -605,8 +598,6 @@ export async function publishPreparedModelRuntimeOwnerBatch(
       );
       for (const candidate of currentGroup) {
         if (params.registerEntriesAfterBuildStart === true) {
-          // Pending owners become visible before awaited preparation; auth replay follows
-          // the explicit credential-capture boundary rather than promise scheduling.
           const previous = params.owners.get(candidate.key);
           params.owners.set(candidate.key, candidate.owner);
           if (previous && previous !== candidate.owner) {
@@ -684,8 +675,6 @@ export async function publishModelRuntimeSnapshot(
   const owner = prepareModelRuntimeOwner(input, provenance, catalogMode, existing);
   owner.pluginGeneration = undefined;
   const publication = createDeferredCore<PreparedModelRuntimeSnapshot>();
-  // Waiters observe admission, never raw discovery; install the gate before dispatch
-  // can fail synchronously or publish an auth mutation.
   owner.pending = publication.promise;
   let snapshot: PreparedModelRuntimeSnapshot;
   const pending = publishPreparedModelRuntimeOwnerBatch(
@@ -713,7 +702,6 @@ export async function publishModelRuntimeSnapshot(
             retirePreparedModelRuntimeOwnerIfUnused(owners, key, owner);
           }
         } else if (isPreparedModelRuntimePluginLifecycleFailure(refreshError)) {
-          // A reload can revoke a plugin during awaited preparation, before the next build guard.
           throw new PreparedModelRuntimePublicationSupersededError(
             `prepared model runtime publication was superseded for ${input.agentDir}`,
             { cause: refreshError },

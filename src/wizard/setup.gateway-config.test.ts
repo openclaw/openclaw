@@ -1,4 +1,3 @@
-// Setup gateway config tests cover gateway prompt choices and config output.
 import fs from "node:fs";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
@@ -149,8 +148,6 @@ describe("configureGatewayForSetup", () => {
   it.each(["quickstart", "advanced"] as const)(
     "%s preserves an existing trusted-proxy config without an auth prompt",
     async (flow) => {
-      // Rerunning onboarding must not downgrade an identity-bearing gateway to
-      // token auth, and must not mint a token beside the kept trustedProxy block.
       const baseConfig = {
         gateway: {
           auth: {
@@ -184,8 +181,6 @@ describe("configureGatewayForSetup", () => {
   );
 
   it("refuses to rewrite a trusted-proxy gateway to password for tailscale funnel", async () => {
-    // A local-only password must not become a remote shared secret merely
-    // because Funnel was selected.
     const baseConfig = {
       gateway: {
         auth: {
