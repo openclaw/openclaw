@@ -49,7 +49,7 @@ function createPolicyTranscript(paneId: string) {
     policy,
     transcript,
     mount: (rows = numberedContentRows(12)) => mountTestTranscript(paneId, rows, transcript),
-    followEnd(container: HTMLElement) {
+    followEnd: (container: HTMLElement) => {
       viewport(container, 400, 2000);
       connectPolicy(policy, transcript, container);
       transcript.scrollToEnd({ behavior: "auto" });

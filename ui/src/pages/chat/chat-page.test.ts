@@ -133,8 +133,8 @@ function dispatchSessionDrag(
   return event;
 }
 
-function pageElement<T extends HTMLElement = HTMLElement>(page: ParentNode, selector: string) {
-  return expectDefined(page.querySelector<T>(selector), selector);
+function pageElement(page: ParentNode, selector: string) {
+  return expectDefined(page.querySelector<HTMLElement>(selector), selector);
 }
 
 function stubDropBounds(page: HTMLElementTagNameMap["openclaw-chat-page"]) {
@@ -547,7 +547,10 @@ describe("chat page split layout host", () => {
     await settleChatPage(page);
     command({ command: { kind: "split", direction: "down", sessionKey: "main" } });
     await settleChatPage(page);
-    const horizontal = pageElement<RenderedDivider>(page, "resizable-divider");
+    const horizontal = expectDefined(
+      page.querySelector<RenderedDivider>("resizable-divider"),
+      "resizable-divider",
+    );
     expect(horizontal.orientation).toBe("horizontal");
     horizontal.focus();
     expect(document.activeElement).toBe(horizontal);
@@ -636,10 +639,7 @@ describe("chat page split layout host", () => {
   it("does not reuse a sibling's drop indicator over an unbound target", async () => {
     const layout = setPaneSession(createSplitLayout("main"), "p1", "global");
     const { page } = await mountPage(undefined, layout);
-    const bound = pageElement<RenderedPane>(
-      page,
-      "openclaw-chat-pane.chat-pane-cache__pane--visible",
-    );
+    const bound = pageElement(page, "openclaw-chat-pane.chat-pane-cache__pane--visible");
     const unbound = pageElement(page, "[data-unbound-pane-id]");
     const container = pageElement(page, ".chat-split-view__drop-container");
     mockBounds(bound, 200, 0, 200, 200);
