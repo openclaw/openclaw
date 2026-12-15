@@ -1,10 +1,18 @@
 import {
   type AgentProfileV2BindingSelector,
   type AgentProfileV2Resource,
+  type AgentProfileV2Task,
   parseAgentProfileV2Yaml,
 } from "agentprofiles";
 import { prepareOpenClawModelProfiles } from "../model-profile.js";
-import type { ProviderModelProfilePolicy, PreparedModelProfile } from "../model-profile.types.js";
+import type {
+  EmbeddedModelProfile,
+  ModelProfileContext,
+  NonChatOrMixedContext,
+  PreparedModelProfile,
+  PreparedTaskModelProfile,
+  ProviderModelProfilePolicy,
+} from "../model-profile.types.js";
 import {
   GPT5_PROMPT_CLASS,
   resolveModelProfileClasses,
@@ -86,25 +94,33 @@ const resolvePreparedBuiltInProfile = prepareOpenClawModelProfiles(
   },
 );
 
-type BuiltInContext = Parameters<typeof resolvePreparedBuiltInProfile>[0] & {
+type BuiltInContext = ModelProfileContext<"chat"> & {
   catalogCanonicalModelId?: string;
 };
 type BuiltInSelection = Parameters<typeof resolvePreparedBuiltInProfile>[1];
+
+export function resolveBuiltInModelProfile<Task extends AgentProfileV2Task>(
+  context: NonChatOrMixedContext<Task>,
+  selection?: BuiltInSelection,
+): PreparedTaskModelProfile<Task>;
 export function resolveBuiltInModelProfile(
   context: BuiltInContext & { runtime: "embedded" },
   selection?: BuiltInSelection,
   policy?: ProviderModelProfilePolicy,
-): PreparedModelProfile & Required<Pick<PreparedModelProfile, "toolSearch">>;
+): EmbeddedModelProfile;
 export function resolveBuiltInModelProfile(
   context: BuiltInContext,
   selection?: BuiltInSelection,
   policy?: ProviderModelProfilePolicy,
 ): PreparedModelProfile;
 export function resolveBuiltInModelProfile(
-  context: BuiltInContext,
+  context: BuiltInContext | ModelProfileContext<Exclude<AgentProfileV2Task, "chat">>,
   selection?: BuiltInSelection,
   policy?: ProviderModelProfilePolicy,
-): PreparedModelProfile {
+): PreparedTaskModelProfile<AgentProfileV2Task> {
+  if (context.task !== "chat") {
+    return resolvePreparedBuiltInProfile(context, selection);
+  }
   const { catalogCanonicalModelId, ...route } = context;
   const shared = {
     ...route,
@@ -126,4 +142,5 @@ export function resolveBuiltInModelProfile(
 
 const builtInBase = resolveBuiltInModelProfile({ runtime: "embedded", task: "chat" });
 
+export const BASE_CODE_MODE_PROFILE = builtInBase.codeMode;
 export const BASE_TOOL_SEARCH_PROFILE = builtInBase.toolSearch;
