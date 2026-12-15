@@ -161,8 +161,6 @@ describe("node worker tunnel manager", () => {
         getEnvironment: environment,
         listEnvironments: () => [environment()],
         getTransport: () => nodeTransport,
-        launchNodeWorker: vi.fn(),
-        validateWorkerTurn: () => true,
         workspaceTransfer: transfer,
       }).start(startRequest());
 
@@ -285,8 +283,6 @@ describe("node worker tunnel manager", () => {
         attachedSessionIds: [environmentId === "environment-1" ? "session-1" : "session-2"],
       }),
       getTransport: transport,
-      launchNodeWorker: vi.fn(),
-      validateWorkerTurn: () => true,
       workspaceTransfer: {
         ...workspaceTransfer(),
         close,
