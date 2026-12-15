@@ -36,6 +36,16 @@ const profileSources = /** @type {const} */ ([
   ],
   ["OPENAI_GPT5", "extensions/openai/model-profiles/gpt-5.yml"],
   [
+    "OPENAI_REALTIME_CONVERSATION",
+    "extensions/openai/model-profiles/realtime-conversation.yml",
+    {
+      provider: "openai",
+      task: "realtime",
+      classId: "openclaw:openai-realtime-conversation",
+      mode: "conversation",
+    },
+  ],
+  [
     "OPENAI_REALTIME_TRANSCRIPTION",
     "extensions/openai/model-profiles/realtime-transcription.yml",
     {
