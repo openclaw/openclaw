@@ -3,7 +3,8 @@ import { EditorState, StateEffect } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import { createRoot } from "solid-js";
 import { afterEach, expect, it, onTestFinished, vi } from "vitest";
-import { userEvent } from "vitest/browser";
+import { page, userEvent } from "vitest/browser";
+import { toSanitizedMarkdownHtml } from "../../components/markdown.ts";
 import type { HumanMention } from "../../lib/chat/chat-types.ts";
 import {
   buildFallbackSlashCommands,
@@ -11,7 +12,10 @@ import {
   type SlashCommandDef,
 } from "../../lib/chat/commands.ts";
 import { updateHumanMentions } from "../../lib/chat/human-mentions.ts";
-import { readComposerSkillReferences } from "../../lib/chat/skill-references.ts";
+import {
+  readComposerSkillReferences,
+  transcriptSkillReferences,
+} from "../../lib/chat/skill-references.ts";
 import {
   focusComposerInput,
   readComposerEditor,
@@ -467,4 +471,43 @@ it("reconciles a leading /skill chip when the catalog arrives or removes it", as
   replaceSlashCommands([]);
   await expect.poll(f.chip).toBeNull();
   expect(f.input.value).toBe("/later now");
+});
+
+it("previews composer skill info on hover and pins it on click without editing", async () => {
+  const f = fixture("/clawhub find");
+  const provider = document.createElement("openclaw-tooltip-provider");
+  document.body.append(provider);
+  provider.append(f.surface);
+  onTestFinished(() => provider.remove());
+  const pill = page.getByRole("button", { name: "ClawHub", exact: true });
+  const tip = page.getByRole("tooltip");
+  await pill.hover();
+  await expect.element(tip).toHaveTextContent("/clawhub — Find skills");
+  await pill.click();
+  expect(f.input.value).toBe("/clawhub find");
+  await userEvent.keyboard("{Escape}");
+  await expect.poll(() => f.chip()?.closest("openclaw-tooltip")?.hasAttribute("open")).toBe(false);
+});
+
+it("opens sent command info with the keyboard after Markdown sanitization", async () => {
+  const provider = document.createElement("openclaw-tooltip-provider");
+  const message = "/status";
+  provider.innerHTML = toSanitizedMarkdownHtml(message, {
+    skillReferences: transcriptSkillReferences(message, [
+      {
+        key: "status",
+        name: "status",
+        description: 'Show <status> & "health"',
+        source: "native",
+      },
+    ]),
+  });
+  document.body.append(provider);
+  onTestFinished(() => provider.remove());
+  provider.querySelector("button")!.focus();
+  await userEvent.keyboard("{Enter}");
+  await expect
+    .element(page.getByRole("tooltip"))
+    .toHaveTextContent('/status — Show <status> & "health"');
+  expect(provider.textContent?.trim()).toBe(message);
 });

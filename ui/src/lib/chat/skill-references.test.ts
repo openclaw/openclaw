@@ -102,13 +102,13 @@ describe("readLeadingSkillCommand", () => {
 
 describe("readComposerSkillReferences", () => {
   it.each([
-    ["/status", "/status"],
-    ["/loop debug and fix all", "/loop"],
-    ["/canvas show", "/canvas"],
-    ["/canvas_show details", "/canvas_show"],
-  ])("pills only the leading registered slash command in %j", (value, token) => {
+    ["/status", "/status", "Show status"],
+    ["/loop debug and fix all", "/loop", "Run a loop"],
+    ["/canvas show", "/canvas", "Canvas"],
+    ["/canvas_show details", "/canvas_show", "Canvas"],
+  ])("pills only the leading registered slash command in %j", (value, token, description) => {
     expect(spans(value)).toEqual([[token, token]]);
-    expect(transcriptSkillReferences(value, commands)).toEqual([[token, token]]);
+    expect(transcriptSkillReferences(value, commands)).toEqual([[token, token, description]]);
   });
 
   it("returns the leading slash pill and keeps $ references in command arguments literal", () => {
@@ -157,15 +157,17 @@ describe("readComposerSkillReferences", () => {
 describe("transcriptSkillReferences", () => {
   it("anchors leading invocations with their slash prefix and $ references by literal", () => {
     expect(transcriptSkillReferences("/review-pr fix it", commands)).toEqual([
-      ["/review-pr", "Review PR"],
+      ["/review-pr", "Review PR", "Review PR"],
     ]);
     expect(transcriptSkillReferences("  /skill review_pr fix", commands)).toEqual([
-      ["/skill review_pr", "Review PR"],
+      ["/skill review_pr", "Review PR", "Review PR"],
     ]);
     expect(transcriptSkillReferences("Use $review-pr", commands)).toEqual([
-      ["$review-pr", "Review PR"],
+      ["$review-pr", "Review PR", "Review PR"],
     ]);
-    expect(transcriptSkillReferences("/new $review-pr", commands)).toEqual([["/new", "/new"]]);
+    expect(transcriptSkillReferences("/new $review-pr", commands)).toEqual([
+      ["/new", "/new", "New session"],
+    ]);
     expect(transcriptSkillReferences("/review-pr", undefined)).toBeUndefined();
   });
 });

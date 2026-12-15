@@ -1,5 +1,6 @@
 import { StateEffect, StateField, type Text } from "@codemirror/state";
 import { Decoration, EditorView, ViewPlugin, WidgetType } from "@codemirror/view";
+import "../../../components/tooltip.ts";
 import { createIconElement } from "../../../components/markdown-icon.ts";
 import { SLASH_COMMANDS } from "../../../lib/chat/commands.ts";
 import {
@@ -14,21 +15,30 @@ class SkillChip extends WidgetType {
   constructor(
     readonly name: string,
     readonly label: string,
+    readonly info: string,
   ) {
     super();
   }
   override eq(other: SkillChip) {
-    return this.name === other.name && this.label === other.label;
+    return this.name === other.name && this.label === other.label && this.info === other.info;
   }
   toDOM() {
-    const node = document.createElement("span");
+    const tooltip = document.createElement("openclaw-tooltip");
+    tooltip.openOnClick = true;
+    tooltip.content = this.info;
+    const node = document.createElement("button");
+    node.type = "button";
     node.className = "chat-composer-skill";
     node.dataset.skillName = this.name;
     node.append(createIconElement("sparkles", node.ownerDocument), this.label);
-    return node;
+    tooltip.append(node);
+    return tooltip;
   }
-  override ignoreEvent() {
-    return false;
+  override ignoreEvent(event: Event) {
+    return (
+      event.type === "click" ||
+      (event instanceof KeyboardEvent && (event.key === "Enter" || event.key === " "))
+    );
   }
 }
 
@@ -66,6 +76,17 @@ function leadingCommandEnd(value: string) {
     : command[0].length;
 }
 
+function skillChip(
+  value: string,
+  { name, label, description, invocation, start, end }: ComposerSkillReference,
+) {
+  return new SkillChip(
+    name,
+    label,
+    [value.slice(invocation ?? start, end), description].filter(Boolean).join(" — "),
+  );
+}
+
 function decorations(value: string, editingAt?: number, maxCommandNameLength?: number) {
   const leadingEnd = leadingCommandEnd(value);
   if (leadingEnd < 0 && !value.includes("$")) {
@@ -74,12 +95,12 @@ function decorations(value: string, editingAt?: number, maxCommandNameLength?: n
   let editing: ComposerSkillReference | undefined;
   const ranges = Decoration.set(
     readComposerSkillReferences(value).flatMap((reference) => {
-      const { start, end, name, label } = reference;
+      const { start, end } = reference;
       if (editingAt !== undefined && start < editingAt && editingAt <= end) {
         editing = reference;
         return [];
       }
-      return [Decoration.replace({ widget: new SkillChip(name, label) }).range(start, end)];
+      return [Decoration.replace({ widget: skillChip(value, reference) }).range(start, end)];
     }),
   );
   return {
@@ -119,10 +140,9 @@ const skillDecorations = StateField.define<ReturnType<typeof decorations>>({
           editing: undefined,
           ranges: value.ranges.update({
             add: [
-              Decoration.replace({ widget: new SkillChip(editing.name, editing.label) }).range(
-                editing.start,
-                editing.end,
-              ),
+              Decoration.replace({
+                widget: skillChip(transaction.newDoc.sliceString(0, editing.end), editing),
+              }).range(editing.start, editing.end),
             ],
             sort: true,
           }),

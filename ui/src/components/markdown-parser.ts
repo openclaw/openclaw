@@ -70,7 +70,12 @@ const PROGRESS_HTML_RE = /^(?:<progress(?:\s[^<>]*)?>\s*(?:<\/progress>)?|<\/pro
 
 /** A leading skill invocation is only the opening text of the first paragraph.
  * Escapes, links, code, headings, quotes and lists never begin with that text. */
-function replaceLeadingSkillCommand(state: StateCore, literal: string, label: string) {
+function replaceLeadingSkillCommand(
+  state: StateCore,
+  literal: string,
+  label: string,
+  description: string,
+) {
   const [open, inline] = state.tokens;
   const first = inline?.children?.[0];
   if (
@@ -95,6 +100,7 @@ function replaceLeadingSkillCommand(state: StateCore, literal: string, label: st
   const chip = new state.Token("skill_reference", "", 0);
   chip.content = label;
   chip.markup = literal;
+  chip.attrSet("data-tooltip", description);
   replacement.push(chip);
   if (rest) {
     const suffix = new state.Token("text", "", 0);
@@ -680,7 +686,9 @@ export function createMarkdownParser(): MarkdownItParser {
     if (!references?.length) {
       return;
     }
-    const labels = new Map(references);
+    const labels = new Map(
+      references.map(([source, label, description]) => [source, { label, description }]),
+    );
     const leading = references.find(([literal]) => literal.startsWith("/"));
     if (leading) {
       replaceLeadingSkillCommand(state, ...leading);
@@ -688,13 +696,15 @@ export function createMarkdownParser(): MarkdownItParser {
     }
     replaceMarkdownProseMatches(state, "$", SKILL_REFERENCE_TOKEN, (match) => {
       const literal = match[0].replace(/:+$/u, "");
-      const label = labels.get(literal);
-      if (!label) {
+      const info = labels.get(literal);
+      if (!info) {
         return null;
       }
       const chip = new state.Token("skill_reference", "", 0);
+      const { label, description } = info;
       chip.content = label;
       chip.markup = literal;
+      chip.attrSet("data-tooltip", description);
       const punctuation = match[0].slice(literal.length);
       if (!punctuation) {
         return [chip];
@@ -706,7 +716,11 @@ export function createMarkdownParser(): MarkdownItParser {
   });
   markdownParser.renderer.rules.skill_reference = (tokens, index) => {
     const token = tokens[index]!;
-    return `<span class="chat-skill-reference" title="${escapeHtml(token.markup)}">${escapeHtml(token.content)}</span>`;
+    const invocation = escapeHtml(token.markup);
+    const info = escapeHtml(
+      [token.markup, token.attrGet("data-tooltip")].filter(Boolean).join(" — "),
+    );
+    return `<openclaw-tooltip open-on-click content="${info}"><button type="button" class="chat-skill-reference" title="${invocation}">${escapeHtml(token.content)}</button></openclaw-tooltip>`;
   };
   // Link owners run first; preserve reference metadata before text tokens are joined.
   markdownParser.core.ruler.before("text_join", "hex-colors", (state) => {

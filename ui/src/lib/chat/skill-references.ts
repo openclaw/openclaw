@@ -22,6 +22,7 @@ export type ComposerSkillReference = {
   end: number;
   name: string;
   label: string;
+  description: string;
   /** Offset of the leading `/` when the reference is a slash invocation. */
   invocation?: number;
 };
@@ -66,6 +67,7 @@ export function readLeadingSkillCommand(
           end: start + name.length,
           name: command.name,
           label: getSkillDisplayName(command),
+          description: command.description,
           invocation,
         }
       : undefined;
@@ -79,6 +81,7 @@ export function readLeadingSkillCommand(
         end: invocation + token.length + 1,
         name: command.name,
         label: getSkillDisplayName(command),
+        description: command.description,
         invocation,
       }
     : undefined;
@@ -108,7 +111,14 @@ function readLeadingRegisteredCommand(
   }
   const end = match[0].length;
   const start = end - token.length - 1;
-  return { start, end, name: command.name, label: value.slice(start, end), invocation: start };
+  return {
+    start,
+    end,
+    name: command.name,
+    label: value.slice(start, end),
+    description: command.description,
+    invocation: start,
+  };
 }
 
 function isEditing(reference: ComposerSkillReference, editingAt?: number) {
@@ -167,7 +177,13 @@ export function readComposerSkillReferences(
           item.name.replaceAll("_", "-") === lookup,
       );
     if (command) {
-      references.push({ start, end, name: command.name, label: getSkillDisplayName(command) });
+      references.push({
+        start,
+        end,
+        name: command.name,
+        label: getSkillDisplayName(command),
+        description: command.description,
+      });
     }
   }
   if (!references.length) {
@@ -187,8 +203,8 @@ export function transcriptSkillReferences(
     ? readComposerSkillReferences(markdown, undefined, commands).map(
         // Leading invocations keep their `/` (and any `/skill ` prefix) so the
         // Markdown rule can anchor them to the start of the message.
-        ({ start, end, label, invocation }) =>
-          [markdown.slice(invocation ?? start, end), label] as const,
+        ({ start, end, label, description, invocation }) =>
+          [markdown.slice(invocation ?? start, end), label, description] as const,
       )
     : undefined;
 }
