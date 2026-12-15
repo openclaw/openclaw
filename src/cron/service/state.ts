@@ -48,6 +48,7 @@ import type {
 import type { CronAddOptions } from "./job-options.types.js";
 import type { CronJobsSortBy, CronSortDir } from "./list-page-types.js";
 import type {
+  CronNoticeAgentHandoff,
   CronNotificationIntent,
   CronNotificationJob,
   CronNotificationRouting,
@@ -161,7 +162,7 @@ export type CronServiceDeps = {
       sessionKey?: string;
       contextKey?: string;
       deliver?: false;
-      skipRepairAfterPost?: true;
+      agentHandoff?: CronNoticeAgentHandoff;
       requireExactSessionKey?: true;
       deliveryContext?: DeliveryContext;
       expectedTarget?: SessionEventTarget;

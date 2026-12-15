@@ -521,6 +521,7 @@ function maybeEmitFailureAlert(
   recordUnresolvedFailure(params.job, params.failureNotificationDetail);
   const consecutiveCount = params.streakCount ?? params.consecutiveCount;
   const terminal = params.terminalOneShot === true;
+  const agentHandoff = params.hadPotentialSideEffects ? "never" : "on-post-failure";
   const alertConfig = params.alertConfig;
   if (!alertConfig) {
     if (
@@ -544,7 +545,7 @@ function maybeEmitFailureAlert(
       }
       params.deferredNotifications.push({
         kind: "auto-disabled",
-        skipRepairAfterPost: true,
+        agentHandoff,
         job: cronNotificationJob(params.job),
         text: [
           `⚠️ Automation "${params.job.name || params.job.id}" could not run: no account is signed in for its model.`,
@@ -646,7 +647,7 @@ function maybeEmitFailureAlert(
   if (ownerConversation && noticeOnly && !plainOnly) {
     params.deferredNotifications.push({
       kind: "auto-disabled",
-      skipRepairAfterPost: true,
+      agentHandoff,
       job,
       text: alert.payload.text ?? "",
     });
