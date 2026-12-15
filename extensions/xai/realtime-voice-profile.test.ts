@@ -6,7 +6,10 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { openRealtimeBridge, parseSent } from "./realtime-voice-provider.test-support.js";
 
 const { FakeWebSocket } = await vi.hoisted(() => import("./realtime-voice-socket.test-support.js"));
-vi.mock("./ws-runtime.js", () => ({ WebSocket: FakeWebSocket }));
+vi.mock("./ws-runtime.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./ws-runtime.js")>()),
+  WebSocket: FakeWebSocket,
+}));
 
 beforeEach(() => {
   FakeWebSocket.instances = [];
@@ -30,9 +33,19 @@ it.each([false, true])(
           turnDetection: { threshold: 0.85, prefixPaddingMs: 333, silenceDurationMs: 500 },
         };
     if (alternate) {
-      vi.doMock("./model-profiles/realtime-conversation.generated.js", () => ({
-        XAI_REALTIME_CONVERSATION_DEFAULTS: expected,
-      }));
+      vi.doMock("./model-profiles/realtime-conversation.generated.js", async (importOriginal) => {
+        type ProfileModule = typeof import("./model-profiles/realtime-conversation.generated.js");
+        const actual = await importOriginal<ProfileModule>();
+        const originalDefaults = actual.XAI_REALTIME_CONVERSATION_DEFAULTS;
+        return {
+          ...actual,
+          XAI_REALTIME_CONVERSATION_DEFAULTS: {
+            ...originalDefaults,
+            voice: expected.voice,
+            turnDetection: { ...originalDefaults.turnDetection, ...expected.turnDetection },
+          },
+        };
+      });
     }
     const { default: plugin } = await import("./index.js");
     const { XAI_REALTIME_CONVERSATION_DEFAULTS: defaults } =
