@@ -6,6 +6,7 @@ import {
 } from "agentprofiles";
 import { prepareOpenClawModelProfiles } from "../model-profile.js";
 import type {
+  EmbeddedModelProfile,
   ModelProfileContext,
   NonChatOrMixedContext,
   PreparedModelProfile,
@@ -106,7 +107,7 @@ export function resolveBuiltInModelProfile(
   context: BuiltInContext & { runtime: "embedded" },
   selection?: BuiltInSelection,
   policy?: ProviderModelProfilePolicy,
-): PreparedModelProfile & Required<Pick<PreparedModelProfile, "toolSearch">>;
+): EmbeddedModelProfile;
 export function resolveBuiltInModelProfile(
   context: BuiltInContext,
   selection?: BuiltInSelection,
@@ -141,4 +142,5 @@ export function resolveBuiltInModelProfile(
 
 const builtInBase = resolveBuiltInModelProfile({ runtime: "embedded", task: "chat" });
 
+export const BASE_CODE_MODE_PROFILE = builtInBase.codeMode;
 export const BASE_TOOL_SEARCH_PROFILE = builtInBase.toolSearch;
