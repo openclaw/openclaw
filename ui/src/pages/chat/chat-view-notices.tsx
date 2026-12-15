@@ -1,4 +1,4 @@
-import { lazy, Loading, Show } from "solid-js";
+import { createMemo, lazy, Loading, Show } from "solid-js";
 import type {
   SessionPlacementDiskSpace,
   SessionPlacementWorkerRuntimeInstall,
@@ -11,6 +11,7 @@ import { t } from "../../lib/reactive/i18n.ts";
 import type { ChatProviderReviewOwner } from "./chat-provider-review-controller.tsx";
 import { renderGuestWelcomeStatus } from "./components/chat-guest-welcome.tsx";
 import { ChatLazyBoundary } from "./components/chat-lazy-boundary.tsx";
+import { hasCappedChatInput } from "./input-history.ts";
 import type { ChatRunError } from "./run-lifecycle.ts";
 import type { ParticipantApprovalNotice } from "./session-approval-projection.ts";
 import type { ProviderPolicyNotice } from "./tool-stream-contract.ts";
@@ -41,6 +42,7 @@ export type ChatPlacementStartupNoticeProps = {
 };
 
 export type ChatViewNoticesProps = {
+  messages?: readonly unknown[];
   diskSpace?: SessionPlacementDiskSpace;
   workerRuntimeInstall?: SessionPlacementWorkerRuntimeInstall;
   error?: string | null;
@@ -65,10 +67,11 @@ export type ChatComposerNoticesProps = ChatPlacementStartupNoticeProps & {
 };
 
 export function renderChatTopbarNotices(props: ChatViewNoticesProps) {
+  const capped = createMemo(() => hasCappedChatInput(props.messages));
   const disk = () => props.diskSpace?.status;
   const low = () => disk() === "warning" || disk() === "critical";
   return (
-    <div class="chat-topbar-notices">
+    <div class={["chat-topbar-notices", { "chat-topbar-notices--recall": capped() }]}>
       <Show when={props.recallError}>
         {(notice) => (
           <InlineAlert
@@ -101,7 +104,9 @@ export function renderChatTopbarNotices(props: ChatViewNoticesProps) {
                 <button
                   type="button"
                   class="btn btn--sm"
-                  aria-label={t(stale ? "chat.composer.reloadNotices" : "chat.composer.retryNotices")}
+                  aria-label={t(
+                    stale ? "chat.composer.reloadNotices" : "chat.composer.retryNotices",
+                  )}
                   onClick={recover}
                 >
                   {t(stale ? "common.reload" : "common.retry")}

@@ -304,11 +304,11 @@ export function ownsChatInputHistory(state: ChatState): boolean {
   ) {
     return false;
   }
-  if (!state.chatInputRecall?.pending) {
-    return accepted.client === state.client;
-  }
   if (state.client?.offlineRecoveryRetired) {
     return false;
+  }
+  if (accepted.client === state.client && !state.chatInputRecall?.pending) {
+    return true;
   }
   const scope = state.hello?.auth?.recoveryScope ?? readOfflineStorageScope(state);
   return Boolean(scope && scope === readOfflineStorageScope(accepted));

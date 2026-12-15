@@ -634,8 +634,12 @@ export abstract class ChatPaneContext extends ChatPaneLifecycle {
           if (!clientIsCurrent()) {
             return;
           }
-          this.messageRecallRetry(state)?.();
-          cancelPendingRecall(state, recall);
+          const retry = this.messageRecallRetry(state);
+          if (retry) {
+            retry();
+          } else {
+            cancelPendingRecall(state, recall);
+          }
         };
       }
       const historyRefresh = refreshPageChat(state, {

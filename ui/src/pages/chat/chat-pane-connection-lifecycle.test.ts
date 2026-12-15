@@ -478,6 +478,16 @@ describe("chat pane connection lifecycle", () => {
       expect(pane.render().layout!.primary.chat.isRecallPending?.()).toBe(false);
       expect(load).toHaveBeenCalledTimes(2);
       expect(state.chatError).toBeNull();
+      if (action === "failed") {
+        disconnect(pane);
+        pane.applyGatewaySnapshot({
+          ...connected,
+          client: createTestGatewayClient(request),
+          hello: { ...hello, auth: { ...hello.auth, recoveryScope } },
+        });
+        expect(await startup.mock.calls[1]![1]).toBe(true);
+        expect(load).toHaveBeenCalledTimes(2);
+      }
       await press("ArrowDown");
       expect(state.chatMessage).toBe("Unsent");
     },
