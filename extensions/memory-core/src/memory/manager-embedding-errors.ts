@@ -4,7 +4,7 @@ import {
   normalizeOptionalString,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
 
-export const MEMORY_EMBEDDING_OPERATION_ERROR_CODE = "MEMORY_EMBEDDING_OPERATION_FAILED";
+const MEMORY_EMBEDDING_OPERATION_ERROR_CODE = "MEMORY_EMBEDDING_OPERATION_FAILED";
 
 type MemoryEmbeddingOperationKind = "query" | "batch" | "structured-batch";
 
@@ -12,10 +12,30 @@ type MemoryEmbeddingOperationError = Error & {
   code: typeof MEMORY_EMBEDDING_OPERATION_ERROR_CODE;
   operation: MemoryEmbeddingOperationKind;
   providerId?: string;
-  errorCode?: string;
-  errorType?: string;
+  billingInactive?: boolean;
   cause?: unknown;
 };
+
+function hasBillingInactiveClassification(value: unknown): boolean {
+  const fields = asOptionalRecord(value);
+  if (!fields) {
+    return false;
+  }
+  if (fields.billingInactive === true) {
+    return true;
+  }
+  return [fields.errorCode, fields.code, fields.errorType].some(
+    (entry) => normalizeOptionalString(entry)?.toLowerCase() === "billing_not_active",
+  );
+}
+
+export function isMemoryEmbeddingBillingInactiveError(err: unknown): boolean {
+  if (hasBillingInactiveClassification(err)) {
+    return true;
+  }
+  const cause = asOptionalRecord(err)?.cause;
+  return cause !== undefined && cause !== err && hasBillingInactiveClassification(cause);
+}
 
 export function createMemoryEmbeddingOperationError(params: {
   operation: MemoryEmbeddingOperationKind;
@@ -29,17 +49,8 @@ export function createMemoryEmbeddingOperationError(params: {
   if (params.providerId) {
     error.providerId = params.providerId;
   }
-  const causeFields = asOptionalRecord(params.cause);
-  const causeCode = normalizeOptionalString(causeFields?.code);
-  const errorCode =
-    normalizeOptionalString(causeFields?.errorCode) ??
-    (causeCode && causeCode !== MEMORY_EMBEDDING_OPERATION_ERROR_CODE ? causeCode : undefined);
-  const errorType = normalizeOptionalString(causeFields?.errorType);
-  if (errorCode) {
-    error.errorCode = errorCode;
-  }
-  if (errorType) {
-    error.errorType = errorType;
+  if (isMemoryEmbeddingBillingInactiveError(params.cause)) {
+    error.billingInactive = true;
   }
   error.cause = params.cause;
   return error;

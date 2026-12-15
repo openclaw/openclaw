@@ -203,6 +203,27 @@ describe("memory_search unavailable payloads", () => {
     });
   });
 
+  it("does not promote arbitrary remote provider error codes into local storage recovery diagnostics", async () => {
+    const error = "openai-compatible embeddings failed (503): service unavailable";
+    mockSearch(async () => {
+      throw createMemoryEmbeddingOperationError({
+        operation: "query",
+        providerId: "openai-compatible",
+        cause: Object.assign(new Error(error), {
+          status: 503,
+          errorCode: "SQLITE_READONLY_WORKER_SCOPE_CLOSED",
+        }),
+      });
+    });
+
+    const result = await executeSearch();
+    expectUnavailableMemorySearchDetails(result.details, {
+      error,
+      warning: "Memory search is unavailable due to an embedding/provider error.",
+      action: "Check embedding provider configuration and retry memory_search.",
+    });
+  });
+
   it.each([
     "memory_search timed out after 30s",
     "SQLite read-only worker scope closed",
