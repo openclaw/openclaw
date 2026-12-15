@@ -464,6 +464,20 @@ export function resolveConfigSecretTargetByPath(
   );
 }
 
+export function isConfigSecretInputPath(pathTokens: readonly ConcreteConfigPathSegment[]): boolean {
+  const matches = (entries: readonly CompiledTargetRegistryEntry[]) =>
+    entries.some(
+      (entry) =>
+        entry.secretShape === "secret_input" &&
+        matchPathTokens(pathTokens, entry.pathTokens) !== null,
+    );
+  return (
+    matches(getCompiledCoreSecretTargetRegistryState().openClawCompiledSecretTargets) ||
+    matches(getPluginOwnedConfigPathEntries(pathTokens)) ||
+    matches(getPluginOwnedConfigPathEntries(pathTokens, true))
+  );
+}
+
 export function discoverConfigSecretTargets(
   config: OpenClawConfig,
   options: {

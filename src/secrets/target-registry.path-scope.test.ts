@@ -112,6 +112,23 @@ beforeEach(async () => {
 });
 
 describe("secret target path ownership", () => {
+  it("recognizes SecretInput destinations independently of plan eligibility", () => {
+    const tokens = ["tools", "media", "models", 0, "request", "auth", "token"];
+    expect(query.isConfigSecretInputPath(tokens)).toBe(true);
+    expect(query.isConfigSecretInputPath(tokens.map(String))).toBe(false);
+    expect(query.resolveConfigSecretTargetByPath(tokens.map(String), tokens)).toBeNull();
+    expect(
+      query.isConfigSecretInputPath(["memory", "search", "remote", "headers", "Authorization"]),
+    ).toBe(true);
+    expectUndiscovered(mocks.metadata, mocks.channel, mocks.channelRecord);
+    expect(
+      query.isConfigSecretInputPath(["plugins", "entries", "example.plugin", "config", "token"]),
+    ).toBe(true);
+    expect(
+      query.isConfigSecretInputPath(["plugins", "entries", "example.plugin", "config", "ordinary"]),
+    ).toBe(false);
+  });
+
   it.each([
     ["gateway", "mode"],
     ["models", "providers", "example", "baseUrl"],
