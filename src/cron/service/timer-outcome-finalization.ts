@@ -9,6 +9,7 @@ import { getCronJobsStoreRevision, noteCronJobsStoreCommit } from "../store.js";
 import { cronRunResultEvent } from "../store/run-result.js";
 import { needsCronTimerMaintenance } from "./jobs-scheduling.js";
 import { locked } from "./locked.js";
+import { cronNotificationJob, resolveCronOwnerNoticeTarget } from "./notification-intents.js";
 import { clearManualCronJobActive, maybeNotifyManualIsolatedSetupTimeout } from "./ops-shared.js";
 import { wakeCronRunQueues } from "./run-queue-wake.js";
 import {
@@ -45,6 +46,33 @@ async function retryContendedFinalization<T>(
   }
 }
 
+function captureSignInNoticeTarget(
+  state: CronServiceState,
+  job: TimedCronRunOutcome["job"],
+  defaultAgentId?: string,
+) {
+  if (
+    job.owner?.sessionKey ||
+    job.failureAlert === false ||
+    !state.deps.resolveSessionEventTarget
+  ) {
+    return undefined;
+  }
+  try {
+    return resolveCronOwnerNoticeTarget(
+      cronNotificationJob(job),
+      defaultAgentId,
+      state.deps.resolveSessionEventTarget,
+    );
+  } catch (error) {
+    state.deps.log.warn(
+      { jobId: job.id, error: String(error) },
+      "cron: sign-in notice target unavailable",
+    );
+  }
+  return undefined;
+}
+
 export async function finalizeCompletedCronRunOutcomes(
   state: CronServiceState,
   outcomes: readonly TimedCronRunOutcome[],
@@ -69,11 +97,12 @@ export async function finalizeCompletedCronRunOutcomes(
         await ensureLoaded(state);
       }
       const observedRevision = getCronJobsStoreRevision(storeKey);
+      const defaultAgentId = state.deps.resolveDefaultAgentId?.() ?? state.deps.defaultAgentId;
       const input = {
         storeKey,
         snapshot: {
           nowMs: state.deps.nowMs(),
-          defaultAgentId: state.deps.resolveDefaultAgentId?.() ?? state.deps.defaultAgentId,
+          defaultAgentId,
           cronConfig: state.deps.cronConfig,
           hostExecutionDisabled: state.deps.hostExecutionDisabled,
           userTimezone: state.deps.resolveUserTimezone?.(),
@@ -84,26 +113,33 @@ export async function finalizeCompletedCronRunOutcomes(
               executionSettlement,
               request,
               ...completed
-            }) => ({
-              ...completed,
-              executionPending: executionSettlement !== undefined,
-              errorReason: resolveCronRunErrorReason(
+            }) => {
+              const errorReason = resolveCronRunErrorReason(
                 cronRunResultEvent(completed.job, completed).error,
                 completed.provider,
                 completed.errorClassification,
-              ),
-              activeJobMarker: activeJobMarker && {
-                jobRemoved: activeJobMarker.jobRemoved,
-                scheduleMutated: activeJobMarker.scheduleMutated,
-                triggerMutated: activeJobMarker.triggerMutated,
-              },
-              request: request && {
-                preserveCadence: request.preserveCadence,
-                onExitWatcherCompletion: request.onExitWatcherCompletion,
-                scheduleOwnershipAtMs: request.scheduleOwnershipAtMs,
-                runId: request.runId,
-              },
-            }),
+              );
+              return {
+                ...completed,
+                executionPending: executionSettlement !== undefined,
+                errorReason,
+                signInNoticeTarget:
+                  errorReason === "auth" || errorReason === "auth_permanent"
+                    ? captureSignInNoticeTarget(state, completed.job, defaultAgentId)
+                    : undefined,
+                activeJobMarker: activeJobMarker && {
+                  jobRemoved: activeJobMarker.jobRemoved,
+                  scheduleMutated: activeJobMarker.scheduleMutated,
+                  triggerMutated: activeJobMarker.triggerMutated,
+                },
+                request: request && {
+                  preserveCadence: request.preserveCadence,
+                  onExitWatcherCompletion: request.onExitWatcherCompletion,
+                  scheduleOwnershipAtMs: request.scheduleOwnershipAtMs,
+                  runId: request.runId,
+                },
+              };
+            },
           ),
         },
       };

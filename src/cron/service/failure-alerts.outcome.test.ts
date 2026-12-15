@@ -239,6 +239,61 @@ describe("cron failure alert outcome write-back", () => {
     },
   );
 
+  it.each(["agent", "main session"])(
+    "does not move a failed sign-in notice to a different %s",
+    async (change) => {
+      const store = fixtures.makeStorePath();
+      const job = createAlertJob({ id: crypto.randomUUID(), dueAt });
+      job.agentId = undefined;
+      job.owner = undefined;
+      job.sessionKey = undefined;
+      job.failureAlert = undefined;
+      job.delivery = { mode: "none" };
+      const send = vi.fn<SendCronFailureAlert>(async ({ onDeliverySettled }) => {
+        await onDeliverySettled({ status: "not-delivered", delivered: false });
+      });
+      let now = dueAt;
+      let agentId = "ops";
+      let sessionKey = "agent:ops:main";
+      const state = createAlertState({
+        storePath: store.storePath,
+        nowMs: () => now,
+        sendCronFailureAlert: send,
+      });
+      state.deps.cronConfig = undefined;
+      state.deps.resolveDefaultAgentId = () => agentId;
+      state.deps.resolveSessionEventTarget = () => ({ agentId, sessionKey });
+      await saveCronStore(store.storePath, { version: 1, jobs: [job] });
+      for (const first of [true, false]) {
+        const current = (await loadCronStore(store.storePath)).jobs[0]!;
+        await finalizeCompletedCronRunOutcomes(state, [
+          {
+            jobId: job.id,
+            job: current,
+            activeJobMarker: markCronJobActive(job.id),
+            ...authorCronRunCompletion(current, {
+              status: "error",
+              error: "Request failed",
+              errorClassification: { kind: "reason" as const, reason: "auth" as const },
+              hadPotentialSideEffects: first,
+            }),
+            startedAt: now,
+            endedAt: now + 10,
+          },
+        ]);
+        await Promise.all(send.mock.results.map((result) => result.value));
+        expect(send).toHaveBeenCalledOnce();
+        expect(send.mock.calls[0]?.[0].job.noticeSessionKey).toBe("agent:ops:main");
+        expect(state.deps.enqueueSessionEvent).not.toHaveBeenCalled();
+        now += 1_000;
+        if (change === "agent") {
+          agentId = "support";
+        }
+        sessionKey = change === "agent" ? "agent:support:main" : "agent:ops:other";
+      }
+    },
+  );
+
   it.each([
     ["named", "not-delivered"],
     ["named-write", "not-delivered"],

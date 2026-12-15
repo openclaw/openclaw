@@ -73,6 +73,28 @@ export function resolveCronNotificationQueueOwner(
   return { agentId, sessionKey };
 }
 
+export function resolveCronOwnerNoticeTarget(
+  job: CronNotificationJob,
+  defaultAgentId: string | undefined,
+  resolveTarget?: (owner: { agentId?: string; sessionKey?: string }) => {
+    agentId?: string;
+    sessionKey?: string;
+  },
+) {
+  const owner = resolveCronNotificationQueueOwner(job, "auto-disabled");
+  owner.agentId ??= defaultAgentId;
+  const { agentId, sessionKey } = resolveTarget?.(owner) ?? owner;
+  if (
+    !agentId ||
+    !sessionKey ||
+    (owner.agentId && agentId !== owner.agentId) ||
+    (owner.sessionKey && sessionKey !== owner.sessionKey)
+  ) {
+    throw new Error("Automation notice destination is unavailable.");
+  }
+  return { agentId, sessionKey };
+}
+
 export type CronFailureAlertRoute = {
   target?: CronDelivery["target"];
   directPolicy?: CronDelivery["directPolicy"];

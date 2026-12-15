@@ -151,6 +151,7 @@ export type CronRuntimeMutationInputs = {
 };
 
 export type CronRunFinalizationOutcome = CronJobExecutionResult & {
+  signInNoticeTarget?: { agentId: string; sessionKey: string };
   errorReason: CronRunLogEntry["errorReason"];
   jobId: string;
   job: CronJob;

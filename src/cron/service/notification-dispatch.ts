@@ -8,6 +8,7 @@ import { locked } from "./locked.js";
 import {
   captureCronNotificationRouting,
   resolveCronNotificationQueueOwner,
+  resolveCronOwnerNoticeTarget,
   type CronNotificationIntent,
   type CronNotificationRouting,
 } from "./notification-intents.js";
@@ -176,18 +177,12 @@ async function transportFailureAlert(
   }
   let job = params.job;
   if (params.plainOnly === "owner") {
-    const owner = resolveCronNotificationQueueOwner(job, "auto-disabled");
-    owner.agentId ??= routing.defaultAgentId;
     try {
-      const target = state.deps.resolveSessionEventTarget?.(owner) ?? owner;
-      if (
-        !target.agentId ||
-        !target.sessionKey ||
-        (owner.agentId && target.agentId !== owner.agentId) ||
-        (owner.sessionKey && target.sessionKey !== owner.sessionKey)
-      ) {
-        throw new Error("Automation notice destination is unavailable.");
-      }
+      const target = resolveCronOwnerNoticeTarget(
+        job,
+        routing.defaultAgentId,
+        state.deps.resolveSessionEventTarget,
+      );
       job = { ...job, agentId: target.agentId, noticeSessionKey: target.sessionKey };
     } catch (error) {
       await recordFailureAlertOutcome(

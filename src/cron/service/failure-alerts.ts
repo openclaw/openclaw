@@ -30,6 +30,7 @@ import { resolveCronDeliveryPlan, resolveFailureDestination } from "../delivery-
 import { hasExplicitCronDeliveryTarget } from "../delivery-target-validation.js";
 import { cronFailureDetailLines } from "../failure-notification-text.js";
 import { hasCanonicalCronDeliveryMode } from "../store/delivery-codec.js";
+import type { CronRunFinalizationOutcome } from "../store/runtime-worker.types.js";
 import type {
   CronCompletionStatus,
   CronDeliveryTrace,
@@ -504,6 +505,7 @@ function maybeEmitFailureAlert(
     failureNotificationDetail?: CronFailureNotificationDetail;
     runAtMs: number;
     hadPotentialSideEffects?: boolean;
+    signInNoticeTarget?: CronRunFinalizationOutcome["signInNoticeTarget"];
     consecutiveCount: number;
     streakCount?: number;
     delivery?: CronDeliveryTrace;
@@ -579,19 +581,22 @@ function maybeEmitFailureAlert(
   const routeIncident = repair
     ? { signature: REPAIR_SIGNATURE, scope: failureRecoveryScope(params.failureNotificationDetail) }
     : failureIncident({ ...params, route: alertConfig });
-  const ownerSignature =
-    ownerConversation &&
-    !repair &&
-    alertConfig.mode === "announce" &&
-    !hasExplicitCronDeliveryTarget(alertConfig)
-      ? sha256Hex(
-          JSON.stringify([
-            routeIncident.signature,
-            params.job.owner?.agentId,
-            params.job.owner?.sessionKey,
-          ]),
-        )
+  const noticeOwner = sessionSignIn
+    ? (params.signInNoticeTarget ?? {
+        agentId: params.job.agentId ?? state.deps.defaultAgentId,
+        sessionKey: params.job.sessionKey,
+      })
+    : ownerConversation &&
+        !repair &&
+        alertConfig.mode === "announce" &&
+        !hasExplicitCronDeliveryTarget(alertConfig)
+      ? params.job.owner
       : undefined;
+  const ownerSignature = noticeOwner
+    ? sha256Hex(
+        JSON.stringify([routeIncident.signature, noticeOwner.agentId, noticeOwner.sessionKey]),
+      )
+    : undefined;
   let ownerNotice =
     sessionSignIn || (params.hadPotentialSideEffects === true && ownerSignature !== undefined);
   const incident =
@@ -605,7 +610,7 @@ function maybeEmitFailureAlert(
       alertConfig,
       incident,
       params.previousAlertNotDelivered,
-      ownerNotice ? routeIncident.signature : ownerSignature,
+      sessionSignIn ? undefined : ownerNotice ? routeIncident.signature : ownerSignature,
     );
     if (!notification) {
       return;
@@ -631,6 +636,10 @@ function maybeEmitFailureAlert(
       ].join("\n"),
     });
     return;
+  }
+  if (sessionSignIn && params.signInNoticeTarget) {
+    job.agentId = params.signInNoticeTarget.agentId;
+    job.sessionKey = params.signInNoticeTarget.sessionKey;
   }
   const alert: Extract<CronNotificationIntent, { kind: "failure-alert" }> = {
     kind: "failure-alert",
@@ -702,6 +711,7 @@ export function finalizeCronFailureNotifications(
       failureNotificationDetail?: CronFailureNotificationDetail;
       errorClassification?: CronRunErrorClassification;
       hadPotentialSideEffects?: boolean;
+      signInNoticeTarget?: CronRunFinalizationOutcome["signInNoticeTarget"];
       delivery?: CronDeliveryTrace;
       startedAt: number;
     };
@@ -739,6 +749,7 @@ export function finalizeCronFailureNotifications(
       error: params.result.error,
       errorReason: params.job.state.lastErrorReason,
       hadPotentialSideEffects: params.result.hadPotentialSideEffects,
+      signInNoticeTarget: params.result.signInNoticeTarget,
       failureNotificationDetail: params.result.failureNotificationDetail,
       runAtMs: params.result.startedAt,
       delivery: params.result.delivery,
