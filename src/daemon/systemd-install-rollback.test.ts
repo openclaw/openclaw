@@ -5,8 +5,8 @@ import { setTimeout } from "node:timers/promises";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
-import { captureGatewayServiceDefinitionBackup } from "./service-definition-backup.js";
 import { withGatewayServiceOperationLock } from "./service-operation-lock.js";
+import { reconcileGatewayServiceDefinition } from "./service-reconciliation.js";
 import {
   assertGatewayServiceUpdateCurrent,
   withGatewayServiceUpdateAuthority,
@@ -17,6 +17,7 @@ import { nativeExit } from "./systemd-exec.test-support.js";
 import { installSystemdService, stageSystemdService } from "./systemd-install.js";
 import * as systemdScope from "./systemd-scope.js";
 import { parseSystemdInlineEnvironment } from "./systemd-unit.js";
+import { seedCompletedRuntimePinMigration } from "./test-helpers/service-audit-runtime-pin.js";
 
 const native = vi.hoisted(() => ({
   checkSystemUnit: vi.fn<typeof import("./systemd-system.js").assertNoSystemSystemdOwnership>(),
@@ -158,28 +159,34 @@ it("keeps standalone reinstall independent of a stopped system instance", async 
 it.skipIf(process.platform !== "linux")(
   "keeps the verified legacy unit selected from backup through staging",
   async () => {
-    const { legacy, name, profile, installArgs, programArguments } = await legacyProfile();
+    const { legacy, name, profile, programArguments } = await legacyProfile();
     const command = {
       programArguments,
       environment: { ...profile, OPENCLAW_SYSTEMD_UNIT: name },
       sourcePath: legacy,
+      definitionPaths: [legacy],
     };
+    await seedCompletedRuntimePinMigration(profile);
     native.read.mockResolvedValue(command);
+    native.exec.mockResolvedValue(nativeExit("LoadState=loaded"));
     const guard = vi.spyOn(systemdScope, "assertNoSystemGatewayOwnership");
-    const transaction = await captureGatewayServiceDefinitionBackup({
+    const receipt = await reconcileGatewayServiceDefinition({
       env: profile,
+      root: process.cwd(),
       command,
-      assertCurrent: assertGatewayServiceUpdateCurrent,
+      expectedCommand: command,
+      warn: vi.fn(),
+      install: async (definitionTransaction) => {
+        await stageSystemdService({
+          env: profile,
+          stdout: new PassThrough(),
+          programArguments,
+          environment: command.environment,
+          definitionTransaction,
+        });
+      },
     });
-    await expect(
-      stageSystemdService({
-        ...installArgs,
-        env: profile,
-        programArguments,
-        definitionTransaction: transaction.hooks,
-      }),
-    ).resolves.toEqual({ unitPath: legacy });
-    expect((await transaction.finish()).files[0]?.sourcePath).toBe(legacy);
+    expect(receipt.files[0]?.sourcePath).toBe(legacy);
     expect(guard.mock.calls.map(([env]) => env.OPENCLAW_SYSTEMD_UNIT)).toEqual([name, name, name]);
     expect(
       parseSystemdInlineEnvironment(await fs.readFile(legacy, "utf8")).OPENCLAW_SYSTEMD_UNIT,

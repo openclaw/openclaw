@@ -296,7 +296,7 @@ function mutationHooks(
 }
 
 export async function captureGatewayServiceDefinitionBackup(
-  input: Context & { inspect?: () => Promise<void> },
+  input: Context & { inspect?: (env: GatewayServiceEnv) => Promise<void> },
 ) {
   const params = selectedDefinition(input);
   params.assertCurrent();
@@ -339,7 +339,7 @@ export async function captureGatewayServiceDefinitionBackup(
     };
   }
   const hooks = mutationHooks(params, receipt);
-  await params.inspect?.();
+  await params.inspect?.(params.env);
   await hooks.beforeWrite();
   const backupPaths = await Promise.all(
     originals.map(async ({ sourcePath, contents }) => {
