@@ -36,6 +36,12 @@ export function isProgressSend(send: object & MessagingToolEvidence) {
   return send[progressSendKey] === true;
 }
 
+export function progressSendMark(toolName: string, args: Record<string, unknown>) {
+  return toolName === "message" && args.final === false
+    ? { [progressSendKey]: true as const }
+    : {};
+}
+
 export function projectMessagingToolText(
   requested?: string,
   delivered?: string,
