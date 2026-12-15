@@ -872,7 +872,20 @@ describe("release qualification workflow authority", () => {
     }
     expect(recovery.with["if-no-files-found"]).toBe("error");
     expect(workflow.permissions).toEqual({ actions: "read", contents: "read" });
-    expect(workflow.jobs.qualify["runs-on"]).toBe("xcode-27-xlarge");
+    expect(workflow.jobs.qualify["runs-on"]).toBe(
+      "${{ inputs.capability_fidelity && 'xcode-27' || 'xcode-27-xlarge' }}",
+    );
+    expect(evaluateWorkflow(workflow.jobs.qualify["runs-on"], { inputs: {} })).toBe(
+      "xcode-27-xlarge",
+    );
+    expect(
+      evaluateWorkflow(workflow.jobs.qualify["runs-on"], {
+        inputs: { capability_fidelity: false },
+      }),
+    ).toBe("xcode-27-xlarge");
+    expect(
+      evaluateWorkflow(workflow.jobs.qualify["runs-on"], { inputs: { capability_fidelity: true } }),
+    ).toBe("xcode-27");
     expect(workflow.jobs.qualify.environment).toBeUndefined();
     expect(workflow.on.workflow_dispatch.inputs.target_sha).toMatchObject({
       type: "string",

@@ -59,7 +59,7 @@ jobs:
   qualify:
     # Composite cache-off inputs do not revoke the runner cache token.
     cache-mode: none
-    runs-on: xcode-27-xlarge
+    runs-on: ${{ inputs.capability_fidelity && 'xcode-27' || 'xcode-27-xlarge' }}
     timeout-minutes: ${{ inputs.capability_fidelity && 90 || 240 }}
     env:
       TARGET_SHA: ${{ inputs.target_sha || github.sha }}
