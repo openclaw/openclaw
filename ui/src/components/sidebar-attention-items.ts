@@ -9,6 +9,7 @@ import {
   needsAccountReconnect,
   listEffectiveModelAuthProviders,
 } from "../lib/model-auth.ts";
+import { sharedAccountScope } from "./sidebar-attention-dismissals.ts";
 import type { SidebarAttentionItem } from "./sidebar-attention-entries.ts";
 
 registerSidebarAttentionEnglish();
@@ -107,7 +108,9 @@ export function buildSidebarAttentionEntries(params: {
           provider.provider,
           provider.displayName,
           modelAccountLabel(profile),
-          `${profile.shared ? provider.provider : signature}\n${JSON.stringify([profile.profileId, profile.lastUsedAt])}`,
+          profile.shared
+            ? sharedAccountScope(profile.profileId) + (profile.lastUsedAt ?? "")
+            : `${signature}\n${JSON.stringify([profile.profileId, profile.lastUsedAt])}`,
           profile.type,
           profile,
           provider.profiles.length === 1 &&

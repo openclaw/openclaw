@@ -1,6 +1,7 @@
 import type { ModelAuthStatusResult } from "../api/types.ts";
 import { t } from "../i18n/index.ts";
 import { registerModelProviderAuthEnglish } from "../i18n/locales/en-model-provider-auth.ts";
+import { registerSidebarAttentionEnglish } from "../i18n/locales/en-sidebar-attention.ts";
 import { formatRelativeTimestamp } from "../lib/format.ts";
 import {
   listEffectiveModelAuthProviders,
@@ -9,6 +10,7 @@ import {
 } from "../lib/model-auth.ts";
 import type { SidebarAttentionItem } from "./sidebar-attention-entries.ts";
 registerModelProviderAuthEnglish();
+registerSidebarAttentionEnglish();
 
 const WARNING_WINDOW_MS = 24 * 60 * 60_000;
 

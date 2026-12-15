@@ -285,6 +285,7 @@ describe("sidebar attention source publication", () => {
     vi.stubGlobal("localStorage", createStorageMock());
     let broken = ["work", "studio"];
     let lastUsedAt = 1;
+    let workStatus: "failed" | "local" | "healthy" = "failed";
     const deadline = Date.now() + 3_600_000;
     const auth = (): ModelAuthStatusResult => ({
       ts: Date.now(),
@@ -292,13 +293,14 @@ describe("sidebar attention source publication", () => {
         {
           provider: "openai",
           displayName: "OpenAI",
-          status: broken.includes("work") ? "expired" : "ok",
+          status: broken.includes("work") && workStatus === "failed" ? "expired" : "ok",
           profiles: broken.map((name) => ({
             profileId: `openai:${name}`,
             email: `${name}@example.test`,
             type: name === "work" ? "oauth" : "api_key",
-            status: name === "work" ? "expired" : "static",
-            refreshExpiresAt: name === "work" ? deadline : undefined,
+            status: name === "work" ? (workStatus === "failed" ? "expired" : "ok") : "static",
+            shared: name === "work" && workStatus !== "local" ? true : undefined,
+            refreshExpiresAt: name === "work" && workStatus === "failed" ? deadline : undefined,
             reconnectRequired: name === "studio" ? true : undefined,
             logoutSupported: true,
             lastUsedAt,
@@ -338,14 +340,26 @@ describe("sidebar attention source publication", () => {
         },
       },
     ]);
+    workStatus = "local";
+    refresh();
+    await settleRefresh();
+    workStatus = "failed";
+    refresh();
+    await settleRefresh();
+    expectLabels("OpenAI");
     lastUsedAt += 1;
     refresh();
     await waitLabels("OpenAI", "OpenAI");
     store.dismiss(store.entries[0]!.dismissal!);
     broken = ["studio"];
     refresh();
-    await waitForFast(() => expect(dismissalState(harness).modelAuthExpired).toBeUndefined());
+    await settleRefresh();
+    expect(dismissalState(harness).modelAuthExpired).toHaveLength(1);
     broken.push("work");
+    workStatus = "healthy";
+    refresh();
+    await waitForFast(() => expect(dismissalState(harness).modelAuthExpired).toBeUndefined());
+    workStatus = "failed";
     refresh();
     await waitLabels("OpenAI", "OpenAI");
 

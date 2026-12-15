@@ -1,6 +1,6 @@
 import { gatewayCredentialScope } from "@openclaw/gateway-client/browser";
 import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
-import type { UpdateAvailable, UpdateScheduleState } from "../api/types.ts";
+import type { ModelAuthStatusResult, UpdateAvailable, UpdateScheduleState } from "../api/types.ts";
 import type { ApplicationGateway } from "../app/gateway.ts";
 import { getSafeLocalStorage } from "../local-storage.ts";
 
@@ -190,14 +190,35 @@ export function isSidebarAttentionDismissed(
   return dismissals[dismissal.kind]?.includes(dismissal.signature) === true;
 }
 
+export function sharedAccountScope(profileId: string) {
+  return `shared:${JSON.stringify(profileId)}\n`;
+}
+
 export function reconcileSidebarAttentionDismissals(params: {
   active: readonly SidebarAttentionDismissal[];
   key: string | null;
-  scope?: { modelAuthAgentId: string };
+  scope?: { modelAuthAgentId: string; modelAuthStatus?: ModelAuthStatusResult | null };
 }): SidebarAttentionDismissals {
   const dismissals = loadDismissals(params.key);
   const active = params.active;
   const scope = params.scope;
+  const outsideScope = (signature: string) => {
+    if (!scope) {
+      return false;
+    }
+    if (signature.startsWith("agent:")) {
+      return !signature.startsWith(`agent:${scope.modelAuthAgentId}\n`);
+    }
+    return (
+      signature.startsWith("shared:") &&
+      !scope.modelAuthStatus?.providers.some((provider) =>
+        provider.profiles.some(
+          (profile) =>
+            profile.shared && signature.startsWith(sharedAccountScope(profile.profileId)),
+        ),
+      )
+    );
+  };
   const next: SidebarAttentionDismissals = {};
   if (dismissals.cronFailed) {
     next.cronFailed = dismissals.cronFailed;
@@ -214,10 +235,7 @@ export function reconcileSidebarAttentionDismissals(params: {
         kind === "modelAuthDeadline" ||
         kind === "automationResult" ||
         kind === "automationScriptOffer" ||
-        (scope &&
-          kind === "modelAuthExpired" &&
-          signature.startsWith("agent:") &&
-          !signature.startsWith(`agent:${scope.modelAuthAgentId}\n`))
+        (kind === "modelAuthExpired" && outsideScope(signature))
       ) {
         return [signature];
       }

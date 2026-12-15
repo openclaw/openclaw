@@ -76,7 +76,7 @@ const enSidebarAttention = {
 export const registerSidebarAttentionEnglish = Object.assign(
   () => {
     Object.assign(en.connection, enSidebarAttention.connection);
-    en.attention = enSidebarAttention.attention;
+    Object.assign(en.attention, enSidebarAttention.attention);
   },
   { catalog: enSidebarAttention },
 );
