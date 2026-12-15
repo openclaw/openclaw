@@ -536,7 +536,6 @@ describe("memory actor transcript", () => {
       truncated: true,
     });
   });
-
   it.each([
     {
       label:
@@ -558,8 +557,8 @@ describe("memory actor transcript", () => {
       advances: true,
     },
     {
-      label: "keeps a duplicate ACP repost out of activity after a private assistant row",
-      boundary: "private-assistant",
+      label: "keeps a duplicate ACP repost out of activity after a saved message-tool mirror",
+      boundary: "mirror",
       duplicate: true,
       advances: false,
     },
@@ -612,16 +611,17 @@ describe("memory actor transcript", () => {
       eventId: "acp-reply",
       now: 2,
     });
-    if (boundary === "private-assistant") {
+    if (boundary === "private-assistant" || boundary === "mirror") {
       await write({
         message: {
           role: "assistant",
-          content: [{ type: "text", text: "Private CLI completion" }],
+          content: [{ type: "text", text: "Previous assistant row" }],
           stopReason: "stop",
-          display: false,
-          timestamp: 3,
+          ...(boundary === "mirror"
+            ? { openclawMessageToolMirror: { toolName: "message", toolCallId: "saved-call" } }
+            : { display: false }),
         },
-        eventId: "acp-private-assistant",
+        eventId: "acp-hidden-assistant",
         now: 3,
       });
     }

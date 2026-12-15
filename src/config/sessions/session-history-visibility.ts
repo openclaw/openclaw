@@ -20,6 +20,7 @@ import {
   readTerminalSourceReplyDeliveryMirror,
   resolveAssistantMessagePhase,
 } from "../../shared/chat-message-content.js";
+import { isOpenClawMessageToolMirrorAssistantMessage } from "../../shared/transcript-only-openclaw-assistant.js";
 
 const INTERNAL_REASONING_TYPES = new Set(["thinking", "reasoning", "redacted_thinking"]);
 // Mirrors STREAM_ERROR_FALLBACK_TEXT from @openclaw/ai; this layer cannot import the agent runtime.
@@ -229,6 +230,9 @@ export function shouldDropAssistantHistoryMessage(message: unknown): boolean {
 export function isDroppedAssistantHistoryMessage(message: Record<string, unknown>): boolean {
   if (message.role !== "assistant") {
     return false;
+  }
+  if (isOpenClawMessageToolMirrorAssistantMessage(message)) {
+    return true;
   }
   const prepared = prepareTranscriptHistoryDisplay(message);
   return (

@@ -212,7 +212,6 @@ it.each([
     },
   ),
 );
-
 it.each([
   {
     label: "keeps a duplicate ACP reply after a timestamped silence marker out of unread activity",
@@ -246,8 +245,8 @@ it.each([
     advances: true,
   },
   {
-    label: "keeps a duplicate out of unread activity after a private assistant row",
-    boundary: "private-assistant",
+    label: "keeps a duplicate out of unread activity after a saved message-tool mirror",
+    boundary: "mirror",
     duplicate: true,
     advances: false,
   },
@@ -349,7 +348,6 @@ it.each([
         ).toBe(true);
       }
       if (boundary === "empty-assistant") {
-        // History skips empty completed assistant rows when comparing deliveries.
         await appendTranscriptMessage(fixture, {
           eventId: "acp-empty-assistant",
           message: {
@@ -360,14 +358,16 @@ it.each([
           },
         });
       }
-      if (boundary === "private-assistant") {
+      if (boundary === "private-assistant" || boundary === "mirror") {
         await appendTranscriptMessage(fixture, {
-          eventId: "acp-private-assistant",
+          eventId: "acp-hidden-assistant",
           message: {
             role: "assistant",
-            content: [{ type: "text", text: "Private CLI completion" }],
+            content: [{ type: "text", text: "Previous assistant row" }],
             stopReason: "stop",
-            display: false,
+            ...(boundary === "mirror"
+              ? { openclawMessageToolMirror: { toolName: "message", toolCallId: "saved-call" } }
+              : { display: false }),
             timestamp: settled,
           },
         });
