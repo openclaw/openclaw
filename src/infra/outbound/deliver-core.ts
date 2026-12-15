@@ -339,7 +339,9 @@ export async function deliverOutboundPayloadsCore(
           });
         };
         const reportedSource = (result: OutboundDeliveryResult) =>
-          result.receipt ? [] : [definedFields({ ...result, receipt: undefined })];
+          !result.receipt || result.target || result.toJid
+            ? [definedFields({ ...result, receipt: undefined })]
+            : [];
         const mergedSources = (key: "sourceResults" | "raw") =>
           mergeSources([
             ...coveredResults.flatMap((result) => [

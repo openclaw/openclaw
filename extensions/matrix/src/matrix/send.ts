@@ -136,8 +136,7 @@ export async function sendMessageMatrix(
           })
         : null;
       let plannedEvents: readonly MatrixPreparedEvent[] | undefined = storedPlan?.events;
-      let missingAttachment =
-        opts.partialDelivery === "missing-attachment" && !storedPlan && !queuedDelivery;
+      let missingAttachment = false;
       if (!plannedEvents) {
         const preparedText = chunkMatrixText(messageText, {
           cfg,

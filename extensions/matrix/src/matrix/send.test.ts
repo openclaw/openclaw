@@ -552,11 +552,8 @@ describe("sendMessageMatrix missing attachment file", () => {
     });
   });
 
-  it("settles a marked missing-attachment notice as partial delivery", async () => {
-    await expect(send(notice, { partialDelivery: "missing-attachment" })).rejects.toMatchObject({
-      sentBeforeError: true,
-      deliveryResult: { messageIds: ["evt1"], content: notice },
-    });
+  it("sends a missing-attachment notice as ordinary text", async () => {
+    await expect(send(notice)).resolves.toMatchObject({ messageId: "evt1", content: notice });
     expect(sentContent()).toMatchObject({ body: notice });
   });
 

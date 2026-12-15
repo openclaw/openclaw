@@ -2,6 +2,7 @@ import { createChannelPartialDeliveryError } from "openclaw/plugin-sdk/channel-i
 import { MediaFetchError } from "openclaw/plugin-sdk/media-runtime";
 import { describe, expect, it, vi } from "vitest";
 import {
+  MATRIX_MISSING_ATTACHMENT_NOTICE,
   MatrixMissingAttachmentError,
   sendMatrixAttachmentSequence,
   type MatrixAttachmentSendInput,
@@ -25,10 +26,8 @@ describe("sendMatrixAttachmentSequence", () => {
     const calls: MatrixAttachmentSendInput[] = [];
     const send = vi.fn(async (input: MatrixAttachmentSendInput) => {
       calls.push(input);
-      if (input.missingAttachmentNotice) {
-        throw createChannelPartialDeliveryError(new MatrixMissingAttachmentError(), {
-          ...partialResult("$notice"),
-        });
+      if (input.text === MATRIX_MISSING_ATTACHMENT_NOTICE) {
+        return { messageId: "$notice" };
       }
       if (input.index === 0) {
         throw new MediaFetchError("http_error", "missing", { status: 404 });
@@ -43,7 +42,9 @@ describe("sendMatrixAttachmentSequence", () => {
     });
 
     expect(outcome.cause).toBeInstanceOf(MatrixMissingAttachmentError);
-    expect(calls.map((call) => [call.index, call.missingAttachmentNotice ?? false])).toEqual([
+    expect(
+      calls.map((call) => [call.index, call.text === MATRIX_MISSING_ATTACHMENT_NOTICE]),
+    ).toEqual([
       [0, false],
       [1, false],
       [0, true],
@@ -92,17 +93,15 @@ describe("sendMatrixAttachmentSequence", () => {
 
     expect(outcome.cause).toBe(failure);
     expect(outcome.acceptedMessageIds).toEqual([]);
-    expect(calls.map((call) => call.missingAttachmentNotice ?? false)).toEqual([false, false]);
+    expect(calls.map((call) => call.text)).toEqual(["", ""]);
   });
 
   it("flushes a deferred notice once a later file has a concrete id", async () => {
     const calls: MatrixAttachmentSendInput[] = [];
     const send = vi.fn(async (input: MatrixAttachmentSendInput) => {
       calls.push(input);
-      if (input.missingAttachmentNotice) {
-        throw createChannelPartialDeliveryError(new MatrixMissingAttachmentError(), {
-          ...partialResult("$notice"),
-        });
+      if (input.text === MATRIX_MISSING_ATTACHMENT_NOTICE) {
+        return { messageId: "$notice" };
       }
       if (input.index === 0) {
         throw new MediaFetchError("http_error", "missing", { status: 404 });
@@ -124,7 +123,9 @@ describe("sendMatrixAttachmentSequence", () => {
     });
 
     expect(outcome.cause).toBeInstanceOf(MatrixMissingAttachmentError);
-    expect(calls.map((call) => [call.index, call.missingAttachmentNotice ?? false])).toEqual([
+    expect(
+      calls.map((call) => [call.index, call.text === MATRIX_MISSING_ATTACHMENT_NOTICE]),
+    ).toEqual([
       [0, false],
       [1, false],
       [2, false],
@@ -137,10 +138,8 @@ describe("sendMatrixAttachmentSequence", () => {
     const calls: MatrixAttachmentSendInput[] = [];
     const send = vi.fn(async (input: MatrixAttachmentSendInput) => {
       calls.push(input);
-      if (input.missingAttachmentNotice) {
-        throw createChannelPartialDeliveryError(new MatrixMissingAttachmentError(), {
-          ...partialResult("$notice"),
-        });
+      if (input.text === MATRIX_MISSING_ATTACHMENT_NOTICE) {
+        return { messageId: "$notice" };
       }
       throw new MediaFetchError("http_error", "missing", { status: 404 });
     });
@@ -153,7 +152,7 @@ describe("sendMatrixAttachmentSequence", () => {
     });
 
     expect(outcome.cause).toBeInstanceOf(MatrixMissingAttachmentError);
-    expect(calls.map((call) => call.missingAttachmentNotice ?? false)).toEqual([false, true]);
+    expect(calls.map((call) => call.text)).toEqual(["", MATRIX_MISSING_ATTACHMENT_NOTICE]);
   });
 
   it("stops on a non-404 partial failure and preserves its cause and accepted result", async () => {

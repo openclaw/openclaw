@@ -33,7 +33,6 @@ export type MatrixAttachmentSendInput = {
   index: number;
   text: string;
   mediaUrl?: string;
-  missingAttachmentNotice?: boolean;
 };
 
 export type MatrixAcceptedSend<Result> = Result | ChannelPartialDeliveryError["deliveryResult"];
@@ -103,23 +102,13 @@ export async function sendMatrixAttachmentSequence<Result>(params: {
   };
   const sendNotice = async (index: number) => {
     try {
-      record(
-        await params.send({
-          index,
-          text: MATRIX_MISSING_ATTACHMENT_NOTICE,
-          missingAttachmentNotice: true,
-        }),
-      );
+      record(await params.send({ index, text: MATRIX_MISSING_ATTACHMENT_NOTICE }));
     } catch (error) {
       if (!isChannelPartialDeliveryError(error)) {
         terminalCause = error;
         return;
       }
       record(error.deliveryResult);
-      if (fallback && isMatrixMissingAttachmentError(error.cause)) {
-        noteMissingAttachment(error.cause);
-        return;
-      }
       terminalCause = error.cause ?? error;
     }
   };
