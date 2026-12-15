@@ -143,7 +143,7 @@ async function expectWarmResume(
   return next;
 }
 
-async function startInjection(scenario: string, overrides: Partial<CliBackendExecuteContext> = {}) {
+async function startInjection(scenario: string, overrides: Partial<ClaudeCliExecuteContext> = {}) {
   let injection: CliBackendMessageInjection | undefined;
   const context = await createContext(scenario, {
     ...overrides,
@@ -747,11 +747,14 @@ describe("Claude native stdio boundary", () => {
     lastAssistantMessage: "I'll pick up the tests next.",
     cwd: expect.any(String),
   };
+  const background = { stopHookActive: false, lastAssistantMessage: "Agent update." };
   const revise = { action: "revise", reason: "Finish the promised work." } as const;
+  const block = { decision: "block", reason: revise.reason } as const;
   it.each([
-    ["revise", "stop-hook", revise, { decision: "block", reason: revise.reason }, [[stop]]],
+    ["revise", "stop-hook", revise, block, [[stop]]],
     ["continue", "stop-hook", { action: "continue" }, {}, [[stop]]],
     ["an interim answer", "stop-hook-background", revise, {}, []],
+    ["a finished background task", "stop-hook-background-done", revise, block, [[background]]],
     ["no registered hook", "stop-hook", undefined, {}, []],
   ] as const)("answers native Stop for %s", async (_, scenario, decision, expected, calls) => {
     const runBeforeAgentFinalize = decision && vi.fn(async () => decision);
@@ -760,11 +763,18 @@ describe("Claude native stdio boundary", () => {
     expect(runBeforeAgentFinalize?.mock.calls ?? []).toEqual(calls);
   });
 
+  it("checks the final answer to a steered input", async () => {
+    const runBeforeAgentFinalize = vi.fn(async () => ({ action: "continue" as const }));
+    const { running, injection } = await startInjection("steer-stop", { runBeforeAgentFinalize });
+    await injection.queueMessage("steering input", async (submit) => submit());
+    await running;
+    expect(runBeforeAgentFinalize).toHaveBeenCalledWith(
+      expect.objectContaining({ lastAssistantMessage: "steered" }),
+    );
+  });
+
   it("stops relaying native Stop revisions after three", async () => {
-    const runBeforeAgentFinalize = vi.fn(async () => ({
-      action: "revise" as const,
-      reason: "Again.",
-    }));
+    const runBeforeAgentFinalize = vi.fn(async () => revise);
     const detail = await runDetail(
       await createContext("stop-hook-loop", { runBeforeAgentFinalize }),
     );

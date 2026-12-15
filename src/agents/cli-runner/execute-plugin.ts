@@ -506,7 +506,9 @@ export async function executePluginOwnedProcess(params: {
                 if (outcome.action !== "revise" || !gate) {
                   return outcome;
                 }
-                return { ...outcome, reason: (await gate({ prompt: outcome.reason })).prompt };
+                const gated = await gate({ prompt: outcome.reason });
+                const parts = [gated.prependContext, gated.prompt, gated.appendContext];
+                return { ...outcome, reason: parts.filter(Boolean).join("\n\n") };
               },
             ),
           }

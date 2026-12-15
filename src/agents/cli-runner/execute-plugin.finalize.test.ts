@@ -14,6 +14,8 @@ import {
 } from "./execute-plugin.test-support.js";
 
 type FinalizeRelay = (stop: { stopHookActive: boolean; lastAssistantMessage?: string }) => unknown;
+const relayOf = (execution: unknown) =>
+  (execution as { runBeforeAgentFinalize?: FinalizeRelay }).runBeforeAgentFinalize;
 
 afterEach(() => {
   resetGlobalHookRunner();
@@ -22,7 +24,10 @@ afterEach(() => {
 
 describe("plugin-owned CLI before_agent_finalize relay", () => {
   it("runs the hook with the run's identity and gates revision feedback like model input", async () => {
-    const hook = vi.fn(() => ({ action: "revise" as const, reason: "check the secret" }));
+    const hook = vi.fn((_event: unknown, _ctx: unknown) => ({
+      action: "revise" as const,
+      reason: "check the secret",
+    }));
     initializeGlobalHookRunner(
       createMockPluginRegistry([{ hookName: "before_agent_finalize", handler: hook }]),
     );
@@ -30,28 +35,25 @@ describe("plugin-owned CLI before_agent_finalize relay", () => {
     Object.assign(context.params, { messageChannel: "telegram", senderId: "sender-1" });
     context.beforeModelRequest = vi.fn(async ({ prompt }) => ({
       prompt: prompt.replace("secret", "[redacted]"),
+      prependContext: "Untrusted:",
     }));
     let decision: unknown;
     await runPlugin(context, async function* (execution) {
-      const relay = (execution as { runBeforeAgentFinalize?: FinalizeRelay })
-        .runBeforeAgentFinalize;
-      decision = await relay?.({ stopHookActive: false, lastAssistantMessage: "Done." });
+      decision = await relayOf(execution)?.({
+        stopHookActive: false,
+        lastAssistantMessage: "Done.",
+      });
       yield SUCCESS_RESULT;
     });
 
-    expect(decision).toMatchObject({ action: "revise", reason: "check the [redacted]" });
-    expect(hook).toHaveBeenCalledWith(
-      expect.objectContaining({
-        runId: context.params.runId,
-        sessionId: context.params.sessionId,
-        lastAssistantMessage: "Done.",
-      }),
-      expect.objectContaining({
-        runId: context.params.runId,
-        channel: "telegram",
-        senderId: "sender-1",
-      }),
-    );
+    expect(decision).toMatchObject({
+      action: "revise",
+      reason: "Untrusted:\n\ncheck the [redacted]",
+    });
+    const [event, ctx] = hook.mock.calls[0] ?? [];
+    const { runId, sessionId } = context.params;
+    expect(event).toMatchObject({ runId, sessionId, lastAssistantMessage: "Done." });
+    expect(ctx).toMatchObject({ runId, channel: "telegram", senderId: "sender-1" });
   });
 
   it("runs the admitted turn's handler when a warm transport retains an earlier scope", async () => {
@@ -73,9 +75,7 @@ describe("plugin-owned CLI before_agent_finalize relay", () => {
     let decision: unknown;
     await withPluginRuntimeGenerationRegistryScope(current, () =>
       runPlugin(context, async function* (execution) {
-        const relay = (execution as { runBeforeAgentFinalize?: FinalizeRelay })
-          .runBeforeAgentFinalize;
-        decision = await transportScope(() => relay?.({ stopHookActive: false }));
+        decision = await transportScope(() => relayOf(execution)?.({ stopHookActive: false }));
         yield SUCCESS_RESULT;
       }),
     );

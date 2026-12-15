@@ -193,9 +193,15 @@ async function handleRequest(
       : {};
   }
   if (request.callback_id === "Stop" && input.hook_event_name === "Stop") {
-    const idle = turn && turn.pendingBackgroundTaskIds.size === 0 && turn.injectedInputs.size === 0;
-    const finalize = idle && !signal.aborted ? turn.context.runBeforeAgentFinalize : undefined;
-    if (!turn || !finalize || turn.finalizeRevisions >= 3) {
+    const finalize = signal.aborted ? undefined : turn?.context.runBeforeAgentFinalize;
+    // Interim answer: a background task not yet notified or a steered input not yet started.
+    if (
+      !turn ||
+      !finalize ||
+      turn.finalizeRevisions >= 3 ||
+      [...turn.pendingBackgroundTaskIds].some((id) => !turn.taskNotifications.has(id)) ||
+      [...turn.injectedInputs.keys()].some((uuid) => uuid !== turn.promptInputUuid)
+    ) {
       return {};
     }
     const outcome = await finalize({

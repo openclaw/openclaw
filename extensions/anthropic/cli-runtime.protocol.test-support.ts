@@ -364,9 +364,10 @@ for await (const line of createInterface({ input: process.stdin })) {
       hook("stop-" + turn, "Stop", { stop_hook_active: false, last_assistant_message: "I'll pick up the tests next.", cwd: process.cwd() });
       continue;
     }
-    if (scenario === "stop-hook-background") {
+    if (scenario.startsWith("stop-hook-background")) {
       tasks([{ task_id: "stop-agent", task_type: "local_agent" }]);
-      hook("stop-" + turn, "Stop", { stop_hook_active: false, last_assistant_message: "Waiting for the agent." });
+      if (scenario.endsWith("-done")) system("task_notification", { task_id: "stop-agent", status: "completed" });
+      hook("stop-" + turn, "Stop", { stop_hook_active: false, last_assistant_message: "Agent update." });
       continue;
     }
     if (scenario === "stop-hook-loop") {
@@ -378,8 +379,9 @@ for await (const line of createInterface({ input: process.stdin })) {
     assert.equal(message.response.subtype, "success");
     const { request_id: id, response } = message.response;
     if (id === "stop-" + turn) {
-      if (scenario === "stop-hook-background") system("task_notification", { task_id: "stop-agent", status: "stopped" });
-      result({ stopDecision: response });
+      if (scenario.startsWith("stop-hook-background")) system("task_notification", { task_id: "stop-agent", status: "stopped" });
+      result({ stopDecision: response, ...(scenario === "steer-stop" ? { injectedContext } : {}) });
+      if (scenario === "steer-stop") lifecycle("completed", pendingInputUuid);
       continue;
     }
     if (id.startsWith("stop-loop-")) {
@@ -427,6 +429,8 @@ for await (const line of createInterface({ input: process.stdin })) {
         if (!completedFirst) lifecycle("completed", pendingInputUuid);
         userRecord(user, { isReplay: true, parent_tool_use_id: null, uuid: "real-background-receipt", origin: { kind: "task-notification" } });
         result({ injectedContext, finalBackgroundAnswer: true });
+      } else if (scenario === "steer-stop") {
+        hook("stop-" + turn, "Stop", { stop_hook_active: false, last_assistant_message: "steered" });
       } else if (scenario === "steer-merged") {
         lifecycle("completed", pendingInputUuid);
         result({ injectedContext });
