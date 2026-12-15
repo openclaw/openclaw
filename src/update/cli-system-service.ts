@@ -45,6 +45,7 @@ import {
   detectGlobalInstallManagerForRoot,
   resolveGlobalInstallSpec,
   resolveGlobalInstallTarget,
+  resolveNpmLifecyclePolicyGate,
 } from "../infra/update-global.js";
 import { isFailedUpdateStep } from "../infra/update-run-step.js";
 import { runCommandWithTimeout } from "../process/exec.js";
@@ -225,11 +226,10 @@ export async function updateSystemServicePackage(
       machineOutput: refusal.message,
     });
   }
-  const refusal = packageTargetRefusal(tag);
-  if (refusal) {
-    return await reportUnreportedUpdateAdmissionOutcome(
+  const refuse = (failure: { reason: string; message: string }) =>
+    reportUnreportedUpdateAdmissionOutcome(
       new UnreportedUpdateAdmissionOutcome({
-        ...refusal,
+        ...failure,
         root,
         opts,
         installKind: "package",
@@ -237,6 +237,9 @@ export async function updateSystemServicePackage(
       }),
       { detached: true },
     );
+  const refusal = packageTargetRefusal(tag);
+  if (refusal) {
+    return await refuse(refusal);
   }
   const installTarget = await resolveGlobalInstallTarget({
     manager,
@@ -247,6 +250,10 @@ export async function updateSystemServicePackage(
   });
   await assertGlobalUpdateOwner({ root, installKind: "package", timeoutMs: remaining() });
   if (opts.dryRun) {
+    const lifecycle = resolveNpmLifecyclePolicyGate(installTarget);
+    if (lifecycle.error) {
+      return await refuse({ reason: "npm-lifecycle-policy-preflight", message: lifecycle.error });
+    }
     // A preview must not pack artifacts or require the registry to confirm an exact version.
     const selector = tag ?? channelToNpmTag(effectiveChannel);
     const spec = resolveGlobalInstallSpec({ packageName: "openclaw", tag: selector });

@@ -15,6 +15,7 @@ import { SystemdServiceAccountRefusalError } from "../daemon/service-inspection-
 import * as installSource from "../infra/install-source-utils.js";
 import type { PackagePostInstallVerifier } from "../infra/package-update-verification-step.js";
 import type * as registryTarget from "../infra/update-check-package-target.js";
+import type { ResolvedGlobalInstallTarget } from "../infra/update-global.js";
 import { enableConsoleCapture } from "../logging/console.js";
 import { flushLogger, setLoggerOverride } from "../logging/logger.js";
 import { loggingState } from "../logging/state.js";
@@ -42,6 +43,7 @@ const native = vi.hoisted(() => ({
   lookup: vi.fn(),
   target: vi.fn<typeof targetModule.resolveTarget>(),
   metadata: vi.fn(),
+  npmOwner: undefined as ResolvedGlobalInstallTarget["npmOwner"],
   root: "",
   engine: ">=24.0.0",
 }));
@@ -106,6 +108,7 @@ vi.mock("../infra/update-global.js", async (original) => ({
   resolveGlobalInstallTarget: async () => ({
     manager: "npm",
     command: "npm",
+    npmOwner: native.npmOwner,
     packageRoot: native.root,
   }),
 }));
@@ -170,6 +173,7 @@ beforeEach(async () => {
   native.scope.mockResolvedValue(unit);
   native.command.mockRejectedValue(serviceAccountMismatch());
   native.engine = ">=24.0.0";
+  native.npmOwner = { version: "11.21.3", lifecyclePolicy: "allow-scripts-advisory" };
   native.target.mockImplementation(async () => ({
     kind: "package",
     spec: "openclaw@2026.11.29",
@@ -319,6 +323,27 @@ it("refuses the main shorthand before a system service preview can query npm", a
   expect(native.install).not.toHaveBeenCalled();
   expect(await fs.stat(callerState).catch(() => null)).toBeNull();
 });
+
+it.each([null, "unparseable"])(
+  "refuses a system package preview when the owning npm version is %s",
+  async (version) => {
+    native.npmOwner = { version, lifecyclePolicy: null };
+    const error = vi.spyOn(defaultRuntime, "error").mockImplementation(() => {});
+    await expect(updateCommand({ dryRun: true, json: true, tag: "beta" })).rejects.toEqual(
+      new ExitError(1),
+    );
+    expect(defaultRuntime.writeJson).toHaveBeenCalledWith(
+      expect.objectContaining({ status: "error", reason: "npm-lifecycle-policy-preflight" }),
+    );
+    expect(error).toHaveBeenCalledWith(
+      expect.stringContaining("Unable to determine the owning npm version"),
+    );
+    expect(native.metadata).not.toHaveBeenCalled();
+    expect(native.install).not.toHaveBeenCalled();
+    expect(native.restart).not.toHaveBeenCalled();
+    expect(await fs.stat(callerState).catch(() => null)).toBeNull();
+  },
+);
 
 it("shows the installed version and downgrade confirmation in a system service preview", async () => {
   const program = new Command();
