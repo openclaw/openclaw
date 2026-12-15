@@ -321,9 +321,11 @@ describe("Browser panel streaming", () => {
   };
   const remaining = { running: true, tabs: [sibling] };
 
-  it.each(["recovered", "stopped", "disconnected", "suspended"])(
+  it.each(["recovered", "overlap", "stopped", "disconnected", "suspended"])(
     "rechecks an unconfirmed close without repeating it (%s)",
     async (outcome) => {
+      const overlap = outcome === "overlap";
+      const recovers = outcome === "recovered" || overlap;
       let reads = 0;
       const { controller, calls } = setup(async ({ path }) => {
         if (path === "/tabs/tab-b") {
@@ -334,12 +336,13 @@ describe("Browser panel streaming", () => {
         }
         reads += 1;
         if (reads === 1) {
-          return both;
+          const third = createBrowserPanelTestTab("tab-c", NEXT_URL, "Third");
+          return overlap ? { running: true, tabs: [...both.tabs, third] } : both;
         }
-        if (reads === 2 || outcome === "disconnected") {
+        if (reads === 2 || (overlap && reads === 3) || outcome === "disconnected") {
           throw new Error("Connection lost");
         }
-        return reads === 4 && outcome === "recovered" ? remaining : { running: false, tabs: [] };
+        return reads === 4 && recovers ? remaining : { running: false, tabs: [] };
       });
       await start(controller);
       const closing = controller.closeTab("tab-b");
@@ -348,13 +351,15 @@ describe("Browser panel streaming", () => {
       if (outcome === "suspended") {
         controller.suspendView();
       }
+      const other = overlap ? controller.closeTab("tab-c") : undefined;
       await vi.advanceTimersByTimeAsync(2_000);
+      await other;
       expect(await closing).toBe(false);
       expect(reads).toBe(outcome === "suspended" ? 2 : 4);
       expect(calls("/tabs/tab-b")).toHaveLength(1);
       expect(calls("/start")).toHaveLength(0);
       expect(controller.errorText).toBe(outcome === "disconnected" ? "Disconnected" : null);
-      if (outcome === "recovered") {
+      if (recovers) {
         expect(controller.tabs.map((tab) => tab.id)).toEqual(["tab-a"]);
         expect(controller.view?.targetId).toBe("tab-a");
       } else if (outcome === "stopped") {

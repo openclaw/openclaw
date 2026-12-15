@@ -569,6 +569,10 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
           "tabs",
           panel.tabs.filter((tab) => tab.id !== targetId),
         );
+        if (pendingCloses.size > 0) {
+          await panel.refreshAll(client);
+          return;
+        }
         const snapshot = await snapshots.refreshTabs(client, () =>
           operations.isLive(epoch, client),
         );
