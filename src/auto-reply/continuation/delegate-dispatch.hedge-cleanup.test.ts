@@ -9,7 +9,13 @@ let listQueuedPendingFlowsShouldThrow = false;
 // decided from (RFC docs/design/continue-work-signal-v2.md §5.4.4).
 const admittedChildRuns = new Map<
   string,
-  { runId: string; requesterSessionKey: string; childSessionKey: string }
+  {
+    runId: string;
+    requesterSessionKey: string;
+    childSessionKey: string;
+    completionRequesterSessionId?: string;
+    completionRequesterLifecycleRevision?: string;
+  }
 >();
 
 // Dispatch revalidates the owner session before claiming a delegate, so every
