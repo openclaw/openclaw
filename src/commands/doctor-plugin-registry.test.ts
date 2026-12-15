@@ -82,9 +82,14 @@ function bundledParams(stateDir: string, rootDir: string, id: string, version: s
 }
 
 function createBundledNpmFixture(
-  options: { version?: string; packageLock?: boolean; json5Manifest?: boolean } = {},
+  options: {
+    version?: string;
+    packageLock?: boolean;
+    json5Manifest?: boolean;
+    stateDir?: string;
+  } = {},
 ) {
-  const stateDir = makeTempDir();
+  const stateDir = options.stateDir ?? makeTempDir();
   const bundledDir = path.join(stateDir, "bundled", "bundled-demo");
   fs.mkdirSync(bundledDir, { recursive: true });
   const managed = managedFixture({
@@ -847,6 +852,10 @@ describe("maybeRepairPluginRegistryState", () => {
       retainedKeys(realShadow, {
         "at-shadow": record(realShadow.managed.packageDir),
         "inside-shadow": record(path.join(realShadow.managed.packageDir, "dist")),
+        "trailing-separator": record(`${realShadow.managed.packageDir}${path.sep}`),
+        "dot-segments": record(
+          [realShadow.managed.packageDir, "..", ".", "bundled-demo"].join(path.sep),
+        ),
         "alias-to-shadow": record(realAlias),
         elsewhere: record(path.join(realShadow.stateDir, "elsewhere")),
       }),
@@ -895,6 +904,53 @@ describe("maybeRepairPluginRegistryState", () => {
       expect(repairWithRelativeLinkRecord(path.join("deep", "links"), 2)).toEqual([]);
     },
   );
+
+  function repairWithRespelledRecord(
+    stateDir: string,
+    respell: (packageDir: string) => string,
+    context: { skip: (note?: string) => never },
+  ) {
+    const { managed, params } = createBundledNpmFixture({ stateDir });
+    const respelled = respell(managed.packageDir);
+    if (respelled === managed.packageDir || !fs.existsSync(respelled)) {
+      context.skip("the temp volume tells these spellings apart");
+    }
+    const otherDir = path.join(stateDir, "other-demo");
+    fs.mkdirSync(otherDir, { recursive: true });
+    const otherRecord: PluginInstallRecord = {
+      source: "path",
+      installPath: otherDir,
+      version: "1.0.0",
+    };
+    const repair = maybeRepairStaleManagedNpmBundledPlugins({
+      ...params,
+      prompter: { shouldRepair: true },
+      installRecords: {
+        "bundled-demo": { source: "path", installPath: respelled },
+        "other-demo": otherRecord,
+      },
+    });
+    expect(fs.existsSync(managed.packageDir)).toBe(false);
+    expect(repair?.installRecords).toEqual({ "other-demo": otherRecord });
+  }
+
+  it("retires a record that spells the removed shadow in another case", (context) => {
+    repairWithRespelledRecord(
+      makeTempDir(),
+      (packageDir) => path.join(path.dirname(packageDir), "BUNDLED-DEMO"),
+      context,
+    );
+  });
+
+  it("retires a record that spells the removed shadow in another Unicode form", (context) => {
+    const stateDir = path.join(makeTempDir(), "caf\u00e9");
+    fs.mkdirSync(stateDir);
+    repairWithRespelledRecord(
+      stateDir,
+      (packageDir) => packageDir.replace("caf\u00e9", "cafe\u0301"),
+      context,
+    );
+  });
 
   it.each([false, true])(
     "handles stale local bundled plugin install records with repair=%s",

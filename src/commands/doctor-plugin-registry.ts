@@ -389,7 +389,13 @@ function splitPathSegments(filePath: string): string[] {
   return filePath.split(process.platform === "win32" ? /[\\/]/ : "/").filter(Boolean);
 }
 
-function traversesRemovedEntry(location: string, removedEntries: readonly string[]): boolean {
+type RemovedEntries = { paths: readonly string[]; identities: ReadonlySet<string> };
+
+function readEntryIdentity(stat: fs.BigIntStats): string | undefined {
+  return stat.ino === 0n ? undefined : `${stat.dev}:${stat.ino}`;
+}
+
+function traversesRemovedEntry(location: string, removed: RemovedEntries): boolean {
   let current = path.parse(location).root;
   let pending = splitPathSegments(location.slice(current.length));
   for (let links = 0; pending.length > 0;) {
@@ -403,12 +409,17 @@ function traversesRemovedEntry(location: string, removedEntries: readonly string
       continue;
     }
     const entry = path.join(current, segment);
-    if (removedEntries.some((removed) => isPathInside(removed, entry))) {
+    if (removed.paths.some((removedPath) => isPathInside(removedPath, entry))) {
       return true;
     }
     let target: string | undefined;
     try {
-      target = fs.lstatSync(entry).isSymbolicLink() ? fs.readlinkSync(entry) : undefined;
+      const stat = fs.lstatSync(entry, { bigint: true });
+      const identity = readEntryIdentity(stat);
+      if (identity && removed.identities.has(identity)) {
+        return true;
+      }
+      target = stat.isSymbolicLink() ? fs.readlinkSync(entry) : undefined;
     } catch {
       return false;
     }
@@ -434,7 +445,18 @@ function withoutInstallRecordsInside(
   removedDirs: readonly string[],
   env: NodeJS.ProcessEnv | undefined,
 ): Record<string, PluginInstallRecord> {
-  const removedEntries = removedDirs.map((dir) => resolveDirectoryEntryPath(path.resolve(dir)));
+  const removed: RemovedEntries = {
+    paths: removedDirs.map((dir) => resolveDirectoryEntryPath(path.resolve(dir))),
+    identities: new Set(
+      removedDirs.flatMap((dir) => {
+        try {
+          return readEntryIdentity(fs.lstatSync(path.resolve(dir), { bigint: true })) ?? [];
+        } catch {
+          return [];
+        }
+      }),
+    ),
+  };
   let remaining = records;
   for (const [pluginId, record] of Object.entries(records)) {
     const location =
@@ -442,7 +464,7 @@ function withoutInstallRecordsInside(
     if (!location) {
       continue;
     }
-    if (traversesRemovedEntry(path.resolve(resolveUserPath(location, env)), removedEntries)) {
+    if (traversesRemovedEntry(resolveUserPath(location, env), removed)) {
       remaining = removePluginInstallRecordFromRecords(remaining, pluginId);
     }
   }
