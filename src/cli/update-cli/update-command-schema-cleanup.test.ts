@@ -13,6 +13,7 @@ import * as temporaryRoot from "../../infra/tmp-openclaw-dir.js";
 import { preflightOpenClawDatabaseSchemas } from "../../state/openclaw-database-preflight.js";
 import { resolveOpenClawStateSqlitePath } from "../../state/openclaw-state-db.paths.js";
 import { inspectUpdateDatabaseContexts } from "./update-command-database-context.js";
+import { packageUpdateUsesInPlaceRoute } from "./update-command-in-place-route.js";
 import { preflightUpdateCommandSchemas } from "./update-command-schema.js";
 
 const nodeRuntime = vi.hoisted(() => vi.fn());
@@ -30,6 +31,9 @@ vi.mock("./update-command-database-context.js", async (original) => ({
 vi.mock("./update-command-git.js", async (original) => ({
   ...(await original<typeof import("./update-command-git.js")>()),
   inspectGitDryRunTargetSchemaVersions: vi.fn(),
+}));
+vi.mock("./update-command-in-place-route.js", () => ({
+  packageUpdateUsesInPlaceRoute: vi.fn().mockResolvedValue(true),
 }));
 
 const dirs = useAutoCleanupTempDirTracker((cleanup) => {
@@ -50,7 +54,9 @@ let original: Buffer;
 let prepared: ReturnType<typeof adoptPreparedLocation>;
 let releaseReader: (() => void) | undefined;
 beforeEach(() => {
+  nodeRuntime.mockClear();
   nodeRuntime.mockResolvedValue({ status: "stopped" });
+  vi.mocked(packageUpdateUsesInPlaceRoute).mockResolvedValue(true);
   root = fs.realpathSync(dirs.make("update-schema-cleanup-"));
   const handoff = path.join(root, "handoff");
   fs.mkdirSync(handoff);
@@ -83,7 +89,12 @@ function makeSnapshot(name: string, onFailure?: Parameters<typeof adoptPreparedL
   return adoptPreparedLocation(location, directory, false, onFailure);
 }
 
-function runUpdate(packageAlreadyCurrent = false, dryRun = false, refuseUpdate = vi.fn()) {
+function runUpdate(
+  packageAlreadyCurrent = false,
+  dryRun = false,
+  refuseUpdate = vi.fn(),
+  opts: Record<string, unknown> = {},
+) {
   return preflightUpdateCommandSchemas({
     root,
     updateInstallKind: "package",
@@ -94,7 +105,7 @@ function runUpdate(packageAlreadyCurrent = false, dryRun = false, refuseUpdate =
     channel: "stable",
     packageTargetSchemaVersions: packageAlreadyCurrent ? { state: 0, agent: 0 } : versions,
     packageAlreadyCurrent,
-    opts: { dryRun },
+    opts: { dryRun, ...opts },
     refuseUpdate,
   });
 }
@@ -108,6 +119,19 @@ it("previews a live node refusal before package preparation in dry run", async (
   expect(preview?.preflightNotes.join(" ")).toMatch(/node stop.*update.*node start/u);
 });
 
+it("does not preview an in-place node refusal on the prepared-release route", async () => {
+  nodeRuntime.mockResolvedValue({ status: "running", pid: 5151 });
+  vi.mocked(packageUpdateUsesInPlaceRoute).mockResolvedValue(false);
+  const refuse = vi.fn();
+  const preview = await runUpdate(false, true, refuse, {
+    tag: "2026.12.15-beta.1",
+  });
+  expect(nodeRuntime).not.toHaveBeenCalled();
+  expect(refuse).not.toHaveBeenCalled();
+  expect(preview?.preflightFailures).toEqual([]);
+  expect(preview?.preflightNotes.join(" ")).not.toMatch(/Would refuse update/u);
+});
+
 it("refuses a live node before package preparation and retains recovery", async () => {
   nodeRuntime.mockResolvedValue({ status: "running", pid: 5151 });
   const refuse = vi.fn();
@@ -116,6 +140,20 @@ it("refuses a live node before package preparation and retains recovery", async 
   expect(refuse.mock.calls[0][3]).toMatchObject([
     { instruction: expect.stringMatching(/node stop.*update.*node start/u) },
   ]);
+});
+
+it("preserves the original update selection and restart choice in retry guidance", async () => {
+  nodeRuntime.mockResolvedValue({ status: "running", pid: 5151 });
+  const refuse = vi.fn();
+  await expect(
+    runUpdate(false, false, refuse, {
+      tag: "2026.12.15-beta.1",
+      restart: false,
+    }),
+  ).resolves.toBeUndefined();
+  const instruction = refuse.mock.calls[0][3][0].instruction;
+  expect(instruction).toContain("openclaw update --tag 2026.12.15-beta.1 --no-restart");
+  expect(instruction).toMatch(/same options/u);
 });
 
 it("skips node checks for an already current package", async () => {

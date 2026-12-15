@@ -42,6 +42,7 @@ import { hasReleaseUpdateOwner, resolvePrefix } from "../../update/store.js";
 import { VERSION } from "../../version.js";
 import { formatCliCommand } from "../command-format.js";
 import { formatGatewayServiceRootRedirect } from "../daemon-cli/shared.js";
+import { quoteCliArg } from "../quote-cli-arg.js";
 import { printResult } from "./progress.js";
 import {
   assertReadableGitMetadata,
@@ -57,6 +58,7 @@ import {
   type UpdateCommandOptions,
 } from "./shared.js";
 import { createUpdateConfigFailure } from "./update-command-config-failure.js";
+import { packageUpdateUsesInPlaceRoute } from "./update-command-in-place-route.js";
 import type { RefuseUpdate } from "./update-command-result.js";
 import type { prepareUpdateCommand } from "./update-command-run.js";
 import { resolvePackageRuntimePreflight } from "./update-command-runtime-preflight.js";
@@ -354,9 +356,10 @@ export async function preflightUpdateCommandSchemas(params: {
   expectedForeground?: true;
   candidateAdmissionChecks?: readonly string[];
   malformedConfig?: ConfigFileSnapshot;
+  storedChannel?: UpdateChannel | null;
   opts: Pick<
     UpdateCommandOptions,
-    "dryRun" | "json" | "run" | "runtimeRecoveryEnv" | "tag" | "sha"
+    "dryRun" | "json" | "run" | "runtimeRecoveryEnv" | "tag" | "sha" | "channel" | "restart" | "yes"
   >;
   refuseUpdate: RefuseUpdate;
 }): Promise<
@@ -492,10 +495,21 @@ export async function preflightUpdateCommandSchemas(params: {
         !hasSchemaRefusal(packageSchemaPreflight)
       ) {
         const context = admission.contexts.at(-1);
-        if (context) {
+        const previewsInPlaceRoute =
+          !opts.dryRun ||
+          (context !== undefined &&
+            (await packageUpdateUsesInPlaceRoute({
+              root,
+              requestedChannel: params.requestedChannel,
+              storedChannel: params.storedChannel,
+              tag: opts.tag,
+              env: context.env,
+            })));
+        if (context && previewsInPlaceRoute) {
           await assertNodeServiceReleasesUpdateState({
             env: context.env,
             timeoutMs: updateStepTimeoutMs,
+            opts,
           });
         }
       }
@@ -713,6 +727,7 @@ export async function assertPendingMigrationsAdmitted(params: {
 export async function assertNodeServiceReleasesUpdateState(params: {
   env: NodeJS.ProcessEnv;
   timeoutMs?: number;
+  opts: Pick<UpdateCommandOptions, "tag" | "channel" | "sha" | "restart" | "yes">;
 }): Promise<void> {
   const service = resolveNodeService();
   const options = { timeoutMs: params.timeoutMs };
@@ -731,10 +746,34 @@ export async function assertNodeServiceReleasesUpdateState(params: {
     return;
   }
   const pid = runtime.pid ? ` (PID ${runtime.pid})` : "";
-  const instruction = `Run ${formatCliCommand("openclaw node stop", params.env)}, ${formatCliCommand("openclaw update", params.env)}, then ${formatCliCommand("openclaw node start", params.env)}.`;
+  const retryCommand = formatUpdateRetryCommand(params.opts, params.env);
+  const instruction = `Run ${formatCliCommand("openclaw node stop", params.env)}, repeat the original update with the same options (${retryCommand}), then ${formatCliCommand("openclaw node start", params.env)}.`;
   throw new UpdatePreMutationError(
     "database-migration-owner-live",
     `Node host${pid} keeps the state open and does not stop for updates. ${instruction} Database: ${resolveOpenClawStateSqlitePath(params.env)}`,
     { recoverySteps: [{ kind: "continue-update", instruction }] },
   );
+}
+
+function formatUpdateRetryCommand(
+  opts: Pick<UpdateCommandOptions, "tag" | "channel" | "sha" | "restart" | "yes">,
+  env: NodeJS.ProcessEnv,
+): string {
+  const args = ["openclaw", "update"];
+  if (opts.tag) {
+    args.push("--tag", quoteCliArg(opts.tag));
+  }
+  if (opts.channel) {
+    args.push("--channel", quoteCliArg(opts.channel));
+  }
+  if (opts.sha) {
+    args.push("--sha", quoteCliArg(opts.sha));
+  }
+  if (opts.restart === false) {
+    args.push("--no-restart");
+  }
+  if (opts.yes) {
+    args.push("--yes");
+  }
+  return formatCliCommand(args.join(" "), env);
 }

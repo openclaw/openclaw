@@ -442,7 +442,11 @@ export async function executeMutableUpdate(
       timeoutMs: params.updateStepTimeoutMs,
     });
     ({ previousSchemaVersions, schemaVersions } = activationSchemas);
-    await assertNodeServiceReleasesUpdateState({ env, timeoutMs: params.updateStepTimeoutMs });
+    await assertNodeServiceReleasesUpdateState({
+      env,
+      timeoutMs: params.updateStepTimeoutMs,
+      opts,
+    });
     if (
       preManagedServiceStop?.running &&
       !servicePrepared &&
