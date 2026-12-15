@@ -1086,7 +1086,7 @@ export function inspectDatabaseWorkerBoundaries(
       }
     }
   }
-  symbolsAt(
+  const referenceSymbols = symbolsAt(
     sourceReferences.flatMap(({ references }) =>
       references.filter(
         (node) => !bindingMembers.has(node) && !ts.isShorthandPropertyAssignment(node.parent),
@@ -1094,6 +1094,21 @@ export function inspectDatabaseWorkerBoundaries(
     ),
   );
   session.checkpoint?.("reference-prefetch");
+  const referenceAliases = [...new Set([...referenceSymbols, ...bindingMembers.values()])].filter(
+    (symbol): symbol is Symbol =>
+      symbol !== undefined &&
+      Boolean(symbol.flags & SymbolFlags.Alias) &&
+      !aliasTargets.has(symbol),
+  );
+  for (let offset = 0; offset < referenceAliases.length; offset += 256) {
+    const batch = referenceAliases.slice(offset, offset + 256);
+    const resolved = session.api.batch(
+      ...batch.map((symbol) => checker.getAliasedSymbol.gen(symbol)),
+    );
+    for (const [index, symbol] of batch.entries()) {
+      aliasTargets.set(symbol, resolved[index]!);
+    }
+  }
   const accessBatch: ts.Expression[] = [];
   for (const { references } of sourceReferences) {
     const pendingAccesses = new Set<ts.Expression>();

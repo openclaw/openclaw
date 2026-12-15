@@ -260,63 +260,84 @@ if (command === "provision") {
       if (login.error || login.status !== 0) {
         throw new Error("Boat cleanup authentication failed.");
       }
-      const actual = JSON.parse(
-        checked("boat", ["--no-update", "--json", "info", receipt.id]),
-      ).sandbox;
-      if (
-        actual?.id !== receipt.id ||
-        !Number.isFinite(Date.parse(actual.createdAt)) ||
-        Math.abs(Date.parse(actual.createdAt) - Date.parse(receipt.createdAt)) > 5000
-      ) {
-        throw new Error("Boat VM creation identity changed; refusing deletion.");
+      const inspected = run("boat", ["--no-update", "--json", "info", receipt.id]);
+      const inspectionError = new Error(
+        `Boat VM inspection failed (${inspected.error?.code || inspected.signal || inspected.status}); cleanup is unconfirmed.`,
+      );
+      if (inspected.error || inspected.signal) {
+        throw inspectionError;
       }
-      const deadline = performance.now() + 180_000;
-      let result = run("boat", ["--no-update", "--json", "delete", receipt.id, "--yes"], 30_000);
-      let deletion;
-      for (;;) {
-        let operation;
-        try {
-          operation = JSON.parse(result.stdout).operation;
-        } catch {}
+      let info;
+      try {
+        info = JSON.parse(inspected.stdout);
+      } catch {
+        throw inspectionError;
+      }
+      const missing =
+        inspected.status === 1 &&
+        info?.event === "error" &&
+        info?.code === "not_found" &&
+        info?.status === 404;
+      if (!missing) {
+        if (inspected.status !== 0) {
+          throw inspectionError;
+        }
+        const actual = info?.sandbox;
         if (
-          !operation ||
-          !/^bdop_[a-f0-9]{32}$/.test(operation.id) ||
-          operation.targetId !== receipt.id ||
-          !["box", "sandbox"].includes(operation.kind) ||
-          (deletion && (operation.id !== deletion.id || operation.kind !== deletion.kind))
+          actual?.id !== receipt.id ||
+          !Number.isFinite(Date.parse(actual.createdAt)) ||
+          Math.abs(Date.parse(actual.createdAt) - Date.parse(receipt.createdAt)) > 5000
         ) {
-          throw new Error(
-            `Boat deletion is unconfirmed for ${receipt.id}; reconcile before retrying.`,
+          throw new Error("Boat VM creation identity changed; refusing deletion.");
+        }
+        const deadline = performance.now() + 180_000;
+        let result = run("boat", ["--no-update", "--json", "delete", receipt.id, "--yes"], 30_000);
+        let deletion;
+        for (;;) {
+          let operation;
+          try {
+            operation = JSON.parse(result.stdout).operation;
+          } catch {}
+          if (
+            !operation ||
+            !/^bdop_[a-f0-9]{32}$/.test(operation.id) ||
+            operation.targetId !== receipt.id ||
+            !["box", "sandbox"].includes(operation.kind) ||
+            (deletion && (operation.id !== deletion.id || operation.kind !== deletion.kind))
+          ) {
+            throw new Error(
+              `Boat deletion is unconfirmed for ${receipt.id}; reconcile before retrying.`,
+            );
+          }
+          deletion ??= operation;
+          if (
+            result.error ||
+            result.status !== 0 ||
+            !["pending", "processing", "blocked", "completed"].includes(operation.status) ||
+            (operation.status === "completed" &&
+              !Number.isFinite(Date.parse(operation.completedAt))) ||
+            performance.now() >= deadline
+          ) {
+            throw new Error(
+              `Boat deletion ${deletion.id} is not confirmed complete; inspect it with boat deletion status.`,
+            );
+          }
+          if (operation.status === "completed") {
+            break;
+          }
+          await setTimeout(Math.min(2000, deadline - performance.now()));
+          const remaining = Math.floor(deadline - performance.now());
+          if (remaining <= 0) {
+            throw new Error(
+              `Boat deletion ${deletion.id} is not confirmed complete; inspect it with boat deletion status.`,
+            );
+          }
+          result = run(
+            "boat",
+            ["--no-update", "--json", "deletion", "status", deletion.id],
+            Math.min(30_000, remaining),
           );
         }
-        deletion ??= operation;
-        if (
-          result.error ||
-          result.status !== 0 ||
-          !["pending", "processing", "blocked", "completed"].includes(operation.status) ||
-          (operation.status === "completed" &&
-            !Number.isFinite(Date.parse(operation.completedAt))) ||
-          performance.now() >= deadline
-        ) {
-          throw new Error(
-            `Boat deletion ${deletion.id} is not confirmed complete; inspect it with boat deletion status.`,
-          );
-        }
-        if (operation.status === "completed") {
-          break;
-        }
-        await setTimeout(Math.min(2000, deadline - performance.now()));
-        const remaining = Math.floor(deadline - performance.now());
-        if (remaining <= 0) {
-          throw new Error(
-            `Boat deletion ${deletion.id} is not confirmed complete; inspect it with boat deletion status.`,
-          );
-        }
-        result = run(
-          "boat",
-          ["--no-update", "--json", "deletion", "status", deletion.id],
-          Math.min(30_000, remaining),
-        );
       }
     } catch (error) {
       failures.push(error.message);
