@@ -1,6 +1,14 @@
+import { execFile } from "node:child_process";
+import fs from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import { promisify } from "node:util";
 import { beforeEach, expect, it, vi } from "vitest";
 import { DOCKER_SANDBOX_ENGINE, execContainer } from "./container-engine.js";
-import { startSharedWorkspaceRecoveryHelper } from "./shared-workspace-recovery-helper.js";
+import {
+  resolveSharedWorkspaceRecoveryMounts,
+  startSharedWorkspaceRecoveryHelper,
+} from "./shared-workspace-recovery-helper.js";
 
 vi.mock("./container-engine.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./container-engine.js")>()),
@@ -77,3 +85,50 @@ it("uses the target AppArmor profile for protected process access", async () => 
   expect(args).toContain("apparmor=docker-default");
   expect(args).not.toContain("apparmor=unconfined");
 });
+
+it.skipIf(process.platform !== "linux")(
+  "resolves mount aliases within the target root",
+  async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), "recovery-mount-alias-"));
+    try {
+      await fs.mkdir(path.join(root, "run", "data"), { recursive: true });
+      await fs.mkdir(path.join(root, "run", "owned"));
+      await fs.mkdir(path.join(root, "run", "trailing\n"));
+      await fs.mkdir(path.join(root, "var"));
+      await fs.symlink("/run", path.join(root, "var", "run"));
+      await fs.symlink("../run", path.join(root, "var", "relative"));
+      await fs.symlink("/run/trailing\n", path.join(root, "newline"));
+      await fs.symlink("loop", path.join(root, "loop"));
+      vi.mocked(execContainer).mockImplementation(async (_engine, args) => {
+        const scriptIndex = args.indexOf("-c") + 1;
+        const result = await promisify(execFile)("/bin/sh", [
+          "-c",
+          args[scriptIndex]!.replaceAll("/proc/1/root", root),
+          ...args.slice(scriptIndex + 1),
+        ]);
+        return { code: 0, ...result };
+      });
+      const resolve = (destinations: string[]) =>
+        resolveSharedWorkspaceRecoveryMounts({
+          engine: DOCKER_SANDBOX_ENGINE,
+          helperId,
+          mounts: destinations.map((destination) => ({
+            type: "bind",
+            source: "/host",
+            destination,
+            writable: false,
+          })),
+          assertCurrent: () => {},
+        });
+      expect(
+        (await resolve(["/var/run/data", "/var/relative/owned", "/newline"])).map(
+          (mount) => mount.destination,
+        ),
+      ).toEqual(["/run/data", "/run/owned", "/run/trailing\n"]);
+      await expect(resolve(["/loop"])).rejects.toThrow();
+      await expect(resolve(["/missing"])).rejects.toThrow();
+    } finally {
+      await fs.rm(root, { recursive: true, force: true });
+    }
+  },
+);

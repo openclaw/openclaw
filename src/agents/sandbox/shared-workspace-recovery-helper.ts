@@ -1,8 +1,87 @@
 import { randomUUID } from "node:crypto";
 import { execContainer, type SandboxContainerEngine } from "./container-engine.js";
+import type { InspectedSandboxMount } from "./docker-mount-source.js";
 
 const RECOVERY_IMAGE =
   "docker.io/library/debian:trixie-slim@sha256:a29215f6a35e51e22adffa17f89e9d2ef06214e64a2bad10d765c46aea49f11f";
+
+const RESOLVE_MOUNT_DESTINATIONS = `
+set -eu
+for requested in "$@"; do
+  pending=$requested
+  resolved=
+  links=0
+  while [ -n "$pending" ]; do
+    component=\${pending%%/*}
+    case "$pending" in */*) pending=\${pending#*/} ;; *) pending= ;; esac
+    case "$component" in
+      ''|.) continue ;;
+      ..) resolved=\${resolved%/*} ;;
+      *)
+        candidate=$resolved/$component
+        if [ -L "/proc/1/root$candidate" ]; then
+          links=$((links + 1))
+          [ "$links" -le 40 ] || exit 1
+          target=$(/bin/readlink -n -- "/proc/1/root$candidate" && printf '.') || exit 1
+          target=\${target%.}
+          case "$target" in /*) resolved= ;; esac
+          if [ -n "$pending" ]; then pending=$target/$pending; else pending=$target; fi
+        else
+          [ -e "/proc/1/root$candidate" ] || exit 1
+          resolved=$candidate
+        fi
+        ;;
+    esac
+  done
+  printf '%s\\0' "\${resolved:-/}"
+done
+`;
+
+export async function resolveSharedWorkspaceRecoveryMounts(params: {
+  engine: SandboxContainerEngine;
+  helperId: string;
+  mounts: readonly InspectedSandboxMount[];
+  assertCurrent: () => void;
+  signal?: AbortSignal;
+}): Promise<InspectedSandboxMount[]> {
+  if (params.mounts.length === 0) {
+    return [];
+  }
+  const deadline = AbortSignal.timeout(30_000);
+  const { stdout } = await execContainer(
+    params.engine,
+    [
+      "exec",
+      "--user",
+      "0",
+      params.helperId,
+      "/usr/bin/env",
+      "-i",
+      "PATH=/usr/bin:/bin",
+      "LC_ALL=C",
+      "/bin/sh",
+      "-c",
+      RESOLVE_MOUNT_DESTINATIONS,
+      "--",
+      ...params.mounts.map((mount) => mount.destination),
+    ],
+    {
+      assertCurrent: params.assertCurrent,
+      signal: params.signal ? AbortSignal.any([params.signal, deadline]) : deadline,
+    },
+  );
+  const destinations = stdout.split("\0");
+  if (destinations.pop() !== "" || destinations.length !== params.mounts.length) {
+    throw new Error("Sandbox recovery returned invalid mount destinations");
+  }
+  return params.mounts.map((mount, index) => {
+    const destination = destinations[index]!;
+    if (!destination.startsWith("/") || destination.split("/").includes("..")) {
+      throw new Error("Sandbox recovery returned invalid mount destinations");
+    }
+    return { ...mount, destination };
+  });
+}
 
 export async function startSharedWorkspaceRecoveryHelper(params: {
   engine: SandboxContainerEngine;

@@ -26,7 +26,10 @@ import type {
   SharedWorkspaceMigration,
   SharedWorkspaceRecoveryFile,
 } from "./shared-workspace-migration.types.js";
-import { startSharedWorkspaceRecoveryHelper } from "./shared-workspace-recovery-helper.js";
+import {
+  resolveSharedWorkspaceRecoveryMounts,
+  startSharedWorkspaceRecoveryHelper,
+} from "./shared-workspace-recovery-helper.js";
 
 async function validateArchive(file: string, signal: AbortSignal): Promise<void> {
   const parser = new Parser({ strict: true });
@@ -247,10 +250,17 @@ export async function preserveSharedWorkspaceRuntime(params: {
         await params.recovered(migration);
         paused = true;
         await execContainer(engine, ["pause", migration.id], { assertCurrent });
+        const mounts = await resolveSharedWorkspaceRecoveryMounts({
+          engine,
+          helperId,
+          mounts: state.mounts,
+          assertCurrent,
+          signal: params.signal,
+        });
         const ephemeral = await resolveSandboxRecoverableTmpfsMounts({
           engine,
           containerName: helperId,
-          mounts: state.mounts,
+          mounts,
           mountInfoPath: "/proc/1/mountinfo",
           assertCurrent,
         });
@@ -271,7 +281,7 @@ export async function preserveSharedWorkspaceRuntime(params: {
                 "--one-file-system",
                 "--anchored",
                 "--no-wildcards",
-                ...state.mounts
+                ...mounts
                   .filter(
                     (mount) =>
                       mount.type !== "tmpfs" &&
@@ -311,7 +321,7 @@ export async function preserveSharedWorkspaceRuntime(params: {
                 "--one-file-system",
                 "--anchored",
                 "--no-wildcards",
-                ...state.mounts.map((mount) => `--exclude=./${mount.destination.slice(1)}`),
+                ...mounts.map((mount) => `--exclude=./${mount.destination.slice(1)}`),
                 "-C",
                 "/proc/1/root",
                 "-cf",
