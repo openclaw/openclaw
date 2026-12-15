@@ -110,6 +110,10 @@ function readJsonOutput(outputs: Record<string, string>, key: string) {
 function installCollectChecks(root: string) {
   mkdirSync(path.join(root, ".ci-harness/scripts"), { recursive: true });
   copyFileSync(
+    "scripts/ci-check-shard.sh",
+    path.join(root, ".ci-harness/scripts/ci-check-shard.sh"),
+  );
+  copyFileSync(
     "scripts/ci-collect-checks.sh",
     path.join(root, ".ci-harness/scripts/ci-collect-checks.sh"),
   );
