@@ -87,42 +87,41 @@ function selectField(path: string) {
 }
 
 it.each([
-  { provider: "mistral", auth: "api-key", literal: false, offered: true },
-  {
-    provider: "mistral",
-    auth: "api-key",
-    literal: false,
-    offered: true,
-    pending: true,
-    modelKey: "Mistral",
-  },
+  { provider: "mistral", offered: true },
+  { provider: "mistral", offered: true, recreateAs: "Mistral" },
+  { provider: "mistral", offered: true, pending: true, modelKey: "Mistral" },
   {
     provider: "acme.chat",
-    auth: "api-key",
-    literal: false,
     offered: true,
     pending: true,
     modelKey: "acme.chat",
     modelPath: 'models.providers["acme.chat"].apiKey',
   },
-  { provider: "other", auth: "api-key", literal: false, offered: false },
-  { provider: "mistral", auth: "oauth", literal: false, offered: false },
-  { provider: "mistral", auth: "api-key", literal: true, offered: false },
+  { provider: "other", offered: false },
+  { provider: "mistral", auth: "oauth", offered: false },
+  { provider: "mistral", literal: true, offered: false },
 ])(
   "offers a matching Models reference only for API keys: %o",
   async ({
     provider,
-    auth,
+    auth = "api-key",
     literal,
+    recreateAs,
     offered,
     pending,
     modelKey = "mistral",
     modelPath = `models.providers.${modelKey}.apiKey`,
   }) => {
     const ref = { source: "env", provider: "default", id: "TEST_MODEL_KEY" };
-    const config = {
-      models: { providers: { [modelKey]: { auth, apiKey: literal ? "literal" : ref } } },
-    };
+    const providers = { [modelKey]: { auth, apiKey: literal ? "literal" : ref } };
+    if (recreateAs) {
+      providers[recreateAs] = { auth, apiKey: { ...ref, id: "OTHER_MODEL_KEY" } };
+      mocks.select
+        .mockResolvedValueOnce("__create_auth_profile__")
+        .mockResolvedValueOnce("api_key");
+      mocks.text.mockResolvedValueOnce("work").mockResolvedValueOnce(recreateAs);
+    }
+    const config = { models: { providers } };
     mocks.io.mockReturnValue({
       readConfigFileSnapshotForWrite: async () => ({
         snapshot: { valid: true, config, resolved: config },

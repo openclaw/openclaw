@@ -301,7 +301,8 @@ async function promptNewAuthProfileCandidate(
   );
 
   const provider = await promptRequiredText({ message: "Provider id" });
-  assertAuthProfileProviderMatches(profileId, store.profiles[profileId]?.provider, provider);
+  const storedProvider = normalizeOptionalString(store.profiles[profileId]?.provider);
+  assertAuthProfileProviderMatches(profileId, storedProvider, provider);
 
   const field = credentialType === "token" ? "token" : "key";
   return {
@@ -311,7 +312,7 @@ async function promptNewAuthProfileCandidate(
     label: `profiles.${profileId}.${field} (auth profile, agent ${agentId})`,
     configFile: "auth-profile-store",
     agentId,
-    authProfileProvider: provider,
+    authProfileProvider: storedProvider ?? provider,
     expectedResolvedValue: "string",
   };
 }
@@ -755,9 +756,9 @@ export async function runSecretsConfigureInteractive(
       if (candidate === "__create_auth_profile__") {
         const createdCandidate = await promptNewAuthProfileCandidate(configureAgentId, authStore);
         const key = configureCandidateKey(createdCandidate);
-        const existingIndex = candidates.findIndex((entry) => configureCandidateKey(entry) === key);
-        if (existingIndex >= 0) {
-          candidates[existingIndex] = createdCandidate;
+        const existing = candidates.find((entry) => configureCandidateKey(entry) === key);
+        if (existing) {
+          existing.authProfileProvider = createdCandidate.authProfileProvider;
         } else {
           candidates.push(createdCandidate);
         }
@@ -781,28 +782,33 @@ export async function runSecretsConfigureInteractive(
         provider && candidate.type === "auth-profiles.api_key.key"
           ? resolveMergedModelProviderEntry(snapshot.resolved, provider)
           : undefined;
-      const model = entry?.providerConfig;
-      const modelPath = entry
-        ? formatConcreteConfigPath(["models", "providers", entry.providerKey, "apiKey"])
-        : undefined;
-      const modelRef =
-        modelPath && model && (model.auth === undefined || model.auth === "api-key")
-          ? (selectedByPath.get(
-              configureCandidateKey({ configFile: "openclaw.json", path: modelPath }),
-            )?.ref ?? coerceSecretRef(model.apiKey, stagedConfig.secrets?.defaults))
-          : null;
+      const optionsForSource: Array<{ value: SecretRefSource | SecretRef; label: string }> = [
+        ...sourceChoices,
+      ];
+      if (
+        entry &&
+        (entry.providerConfig.auth === undefined || entry.providerConfig.auth === "api-key")
+      ) {
+        const modelPath = formatConcreteConfigPath([
+          "models",
+          "providers",
+          entry.providerKey,
+          "apiKey",
+        ]);
+        const pending = selectedByPath.get(
+          configureCandidateKey({ configFile: "openclaw.json", path: modelPath }),
+        );
+        const ref =
+          pending?.ref ??
+          coerceSecretRef(entry.providerConfig.apiKey, stagedConfig.secrets?.defaults);
+        if (ref) {
+          optionsForSource.push({ value: ref, label: terminalText`Reuse ${modelPath} reference` });
+        }
+      }
       const choice = assertNoCancel(
         await select<SecretRefSource | SecretRef>({
           message: "Secret source",
-          options: modelRef
-            ? [
-                ...sourceChoices,
-                {
-                  value: modelRef,
-                  label: terminalText`Reuse ${modelPath} reference`,
-                },
-              ]
-            : sourceChoices,
+          options: optionsForSource,
           initialValue: sourceInitialValue,
         }),
       );
