@@ -254,7 +254,7 @@ it.each([
         if (args.includes("--version")) {
           if (scenario === "gradle-bootstrap-failure") {
             child.stderr.write(
-              "Could not download https://services.gradle.org/distributions/private-version",
+              "java.io.IOException: Server returned HTTP response code: 408 for URL: https://services.gradle.org/distributions/private-version.zip",
             );
             return 1;
           }
@@ -462,6 +462,7 @@ it.each([
           buildFailure: "dependency-resolution",
           buildRepositories: ["gradle-distribution"],
           buildResolutionStage: "distribution",
+          buildHttpStatus: "408",
           exitCode: 1,
         }),
       });

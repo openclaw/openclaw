@@ -7,8 +7,22 @@ export function androidReleaseCommandFacts(
   stderr: string,
 ) {
   const output = `${stdout}\n${stderr}`;
+  const httpStatus =
+    /(?:status code|HTTP response code)[^\d\r\n]{0,8}(401|403|404|408|429|500|502|503|504)\b/iu.exec(
+      output,
+    );
+  const lineEnd = httpStatus ? output.indexOf("\n", httpStatus.index) : -1;
+  const resolutionFailure = httpStatus
+    ? output.slice(
+        output.lastIndexOf("\n", httpStatus.index) + 1,
+        lineEnd < 0 ? undefined : lineEnd,
+      )
+    : output;
+  const targets = resolutionFailure.matchAll(
+    /(?:could not (?:download|get(?: resource)?|head)|server returned HTTP response code: \d{3} for URL:)[ \t]+['"]?([^\s'"?#]+)/giu,
+  );
   const resolutionTarget = args.includes("scripts/run-android-gradle.mts")
-    ? /could not (?:download|get(?: resource)?|head)\s+['"]?([^\s'"?#]+)/iu.exec(output)?.[1]
+    ? targets.next().value?.[1]
     : undefined;
   const basename = path.basename(bin);
   const tool = ["adb", "avdmanager", "emulator", "aapt2", "apksigner", "node", "git"].includes(
@@ -27,21 +41,22 @@ export function androidReleaseCommandFacts(
   return {
     tool,
     operation,
-    buildResolutionStage: resolutionTarget
-      ? (
-          [
-            ["distribution", /^https:\/\/(?:services|downloads)\.gradle\.org\/distributions\//iu],
-            ["metadata", /\.(?:pom|module|xml)$/iu],
-            ["artifact", /\.(?:aar|jar)$/iu],
-          ] as const
-        ).find(([, pattern]) => pattern.test(resolutionTarget))?.[0]
-      : undefined,
+    buildResolutionStage:
+      resolutionTarget && targets.next().done
+        ? (
+            [
+              ["distribution", /^https:\/\/(?:services|downloads)\.gradle\.org\/distributions\//iu],
+              ["metadata", /\.(?:pom|module|xml)$/iu],
+              ["artifact", /\.(?:aar|jar)$/iu],
+            ] as const
+          ).find(([, pattern]) => pattern.test(resolutionTarget))?.[0]
+        : undefined,
     buildFailure:
       (
         [
           [
             "dependency-resolution",
-            /could not resolve|could not download|could not get resource|could not (?:get|head) ['"]https?:/iu,
+            /could not resolve|could not download|could not get resource|could not (?:get|head) ['"]https?:|server returned HTTP response code: \d{3} for URL:/iu,
           ],
           ["daemon", /daemon disappeared|unable to start the daemon|daemon.*unexpectedly/iu],
           ["compilation", /compilation error|compilation failed|compile.*failed/iu],
@@ -52,10 +67,7 @@ export function androidReleaseCommandFacts(
           ["lock", /timeout waiting to lock|could not acquire.*lock/iu],
         ] as const
       ).find(([, pattern]) => pattern.test(output))?.[0] ?? "unknown",
-    buildHttpStatus:
-      /(?:status code|HTTP response code)\D{0,8}(401|403|404|408|429|500|502|503|504)\b/iu.exec(
-        output,
-      )?.[1] ?? undefined,
+    buildHttpStatus: httpStatus?.[1],
     buildResolutionCause:
       (
         [

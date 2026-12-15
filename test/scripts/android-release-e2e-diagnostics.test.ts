@@ -107,6 +107,44 @@ it.each([
   expect(JSON.stringify(facts)).not.toMatch(/private|secret|https/u);
 });
 
+it("recognizes the wrapper's distribution HTTP failure, not a download progress line", () => {
+  const url = "https://services.gradle.org/distributions/gradle-9.8.2-bin.zip";
+  const args = ["scripts/run-android-gradle.mts", "--version"];
+  const progress = `Downloading ${url}`;
+  expect(commandFacts("node", args, progress, "").buildResolutionStage).toBeUndefined();
+  const facts = commandFacts(
+    "node",
+    args,
+    progress,
+    `java.io.IOException: Server returned HTTP response code: 408 for URL: ${url}?token=private`,
+  );
+  expect(facts).toMatchObject({
+    buildFailure: "dependency-resolution",
+    buildResolutionStage: "distribution",
+    buildHttpStatus: "408",
+  });
+  expect(JSON.stringify(facts)).not.toMatch(/gradle-9|private|token|https/u);
+});
+
+it.each([
+  ["Could not GET 'https://private-host/private.jar'. Received status code 408", "artifact"],
+  ["Received status code 408", undefined],
+  [
+    "Could not HEAD 'https://private/a.pom'; Could not GET 'https://private/b.jar'. Received status code 408",
+    undefined,
+  ],
+])("does not assign another request's HTTP status to a metadata failure: %s", (failure, stage) => {
+  const facts = commandFacts(
+    "node",
+    ["scripts/run-android-gradle.mts"],
+    "Could not HEAD 'https://private-host/private.pom'\nUnknownHostException: private-host",
+    failure,
+  );
+  expect(facts.buildHttpStatus).toBe("408");
+  expect(facts.buildResolutionStage).toBe(stage);
+  expect(JSON.stringify(facts)).not.toMatch(/private|https/u);
+});
+
 it("identifies only known public build repositories and drops URL paths, queries and unknown hosts", () => {
   const facts = commandFacts(
     "node",
