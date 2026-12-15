@@ -110,19 +110,19 @@ function artifactMetadata(
 }
 
 type CandidateManifestFixture = ReturnType<typeof fullReleaseCandidateManifestFixture>;
-type CandidateConstituentSource = Pick<
-  CandidateManifestFixture,
-  "package" | "prepublishPluginRegistry" | "producer" | "sharedImage"
->;
+type CandidateConstituentSource = Pick<CandidateManifestFixture, "package" | "producer"> & {
+  prepublishPluginRegistry: CandidateManifestFixture["prepublishPluginRegistry"] | null;
+  sharedImage: CandidateManifestFixture["sharedImage"] | null;
+};
 
 function constituentArtifactReader(manifest: CandidateConstituentSource) {
   const artifacts = [
     manifest.package.artifact,
-    manifest.prepublishPluginRegistry.artifact,
-    manifest.sharedImage.artifact,
+    manifest.prepublishPluginRegistry?.artifact,
+    manifest.sharedImage?.artifact,
   ];
   return async (artifactId: string) => {
-    const artifact = artifacts.find((entry) => entry.id === artifactId);
+    const artifact = artifacts.find((entry) => entry?.id === artifactId);
     if (!artifact) {
       throw new Error("GitHub Actions artifact metadata returned HTTP 404.");
     }
@@ -731,6 +731,48 @@ describe("full release candidate binding authority", () => {
 });
 
 describe("sealed full release candidate verification", () => {
+  it("seals only the exact package for build-only without satisfying validation requests", async () => {
+    const full = fullReleaseCandidateManifestFixture({ packageOnly: true });
+    const manifest = {
+      ...full,
+      preparation: { ...full.preparation, requiredPrepublishPluginPackages: [] },
+      prepublishPluginRegistry: null,
+      sharedImage: null,
+    };
+    const archive = await archiveWithManifest(manifest);
+    const metadata = artifactMetadata(archive, {
+      name: `full-release-candidate-v2-${manifest.requestSha256}`,
+    });
+    const { options } = await loadingFixture({ archive, manifest: full, metadata });
+    const readArtifact = async (id: string) => {
+      if (id === String(metadata.id)) {
+        return metadata;
+      }
+      expect(id).toBe(manifest.package.artifact.id);
+      return options.readArtifact(id);
+    };
+    const binding = await loadSelectedFullReleaseCandidate({ ...options, readArtifact });
+    expect(binding.package).toEqual(manifest.package);
+    expect(candidateArtifactJsonFromBinding(binding)).toBe("");
+    await expect(
+      verifySealedFullReleaseCandidate({
+        ...options,
+        binding,
+        readArtifact,
+        consumerRunId: 88,
+        consumerRunAttempt: 1,
+      }),
+    ).resolves.toEqual(binding);
+    expect(() =>
+      resolveCandidateBinding({
+        now: NOW,
+        request: fullReleaseCandidateManifestFixture().request,
+        required: true,
+        reusedBinding: binding,
+      }),
+    ).toThrow("does not match");
+  });
+
   it("rechecks the exact evidence archive and producer tuple", async () => {
     const { archive, manifest, metadata, binding, verification } = await verificationFixture();
     await expect(

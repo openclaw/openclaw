@@ -229,9 +229,7 @@ export async function selectTrustedFullReleaseCandidate({
 function artifactExpiryIsFuture(binding, now, minimumRemainingMs) {
   return [
     binding.evidenceArtifact,
-    binding.package.artifact,
-    binding.prepublishPluginRegistry.artifact,
-    binding.sharedImage.artifact,
+    ...candidateConstituentArtifacts(binding).map(([, artifact]) => artifact),
   ].every((artifact) => {
     const expiresAt = timestamp(artifact.expiresAt);
     return expiresAt && expiresAt.milliseconds > now + minimumRemainingMs;
@@ -241,8 +239,12 @@ function artifactExpiryIsFuture(binding, now, minimumRemainingMs) {
 function candidateConstituentArtifacts(binding) {
   return [
     ["package", binding.package.artifact],
-    ["prepublish plugin registry", binding.prepublishPluginRegistry.artifact],
-    ["shared image", binding.sharedImage.artifact],
+    ...(binding.request.packageOnly
+      ? []
+      : [
+          ["prepublish plugin registry", binding.prepublishPluginRegistry.artifact],
+          ["shared image", binding.sharedImage.artifact],
+        ]),
   ];
 }
 
@@ -306,6 +308,9 @@ export function validateCandidateBinding(
 
 export function candidateArtifactJsonFromBinding(value) {
   const binding = validateFullReleaseCandidateBinding(value);
+  if (binding.request.packageOnly) {
+    return "";
+  }
   if (binding.request.packagePublished === undefined) {
     fail("retained v1 candidate evidence cannot supply package provenance");
   }

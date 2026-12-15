@@ -455,7 +455,7 @@ jobs:
             --argjson allowUnreleasedChangelog "$ALLOW_UNRELEASED_CHANGELOG" \
             --argjson packagePublished "$PACKAGE_PUBLISHED" \
             --arg sharedImagePolicy "no-push-artifact" \
-            '$ARGS.named' > "$input"
+            '$ARGS.named + {packageOnly: (env.RERUN_GROUP == "build-only")}' > "$input"
           result="$(
             node workflow/scripts/full-release-candidate-contract.mjs request \
               --input "$input" \

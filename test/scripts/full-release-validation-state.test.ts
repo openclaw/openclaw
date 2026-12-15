@@ -746,6 +746,19 @@ exit 1
     },
   );
 
+  it("rejects a package-only request for an ordinary validation plan", () => {
+    expect(() =>
+      executionPlan(
+        {},
+        {
+          attemptEvidenceVersion: 2,
+          candidateRequest: { ...candidateBinding().request, packageOnly: true },
+          candidate: null,
+        },
+      ),
+    ).toThrow("requires a build-only execution plan");
+  });
+
   it.each([
     ["target", { targetSha: "c".repeat(40) }],
     ["soak", { releaseSoak: false }],

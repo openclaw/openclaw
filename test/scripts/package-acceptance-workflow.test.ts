@@ -3377,7 +3377,7 @@ function runCandidateAcquisitionStep(
   return { output, result };
 }
 
-function runFullReleaseCandidateRequest(packagePublished: boolean) {
+function runFullReleaseCandidateRequest(packagePublished: boolean, packageOnly: boolean) {
   const step = workflowStep(
     workflowJob(LIVE_E2E_WORKFLOW, "prepare_docker_e2e_image"),
     "Build full release candidate request",
@@ -3395,6 +3395,7 @@ function runFullReleaseCandidateRequest(packagePublished: boolean) {
       ALLOW_UNRELEASED_CHANGELOG: "false",
       GITHUB_OUTPUT: outputPath,
       NODE_OPTIONS: "--preserve-symlinks-main",
+      PACKAGE_ONLY: String(packageOnly),
       PACKAGE_PUBLISHED: String(packagePublished),
       PATH: process.env.PATH,
       RELEASE_PROFILE: "beta",
@@ -9949,7 +9950,7 @@ describe("package artifact reuse", () => {
         "Pack prerelease plugin registry artifact",
       ).if,
     ).toBe(
-      "steps.plan.outputs.needs_package == '1' && (inputs.prepared_npm_bundle_json != '' || (inputs.enable_prepublish_plugin_registry && steps.plan.outputs.needs_prepublish_plugin_registry == '1')) && inputs.prepublish_plugin_registry_artifact_id == ''",
+      "(!inputs.package_only) && steps.plan.outputs.needs_package == '1' && (inputs.prepared_npm_bundle_json != '' || (inputs.enable_prepublish_plugin_registry && steps.plan.outputs.needs_prepublish_plugin_registry == '1')) && inputs.prepublish_plugin_registry_artifact_id == ''",
     );
     expect(
       workflowJob(LIVE_E2E_WORKFLOW, "prepare_docker_e2e_image").outputs
@@ -10058,6 +10059,9 @@ describe("package artifact reuse", () => {
       uses: "./.github/actions/setup-node-env",
     });
     expect(workflowStep(prepareDockerImage, planStepName).env).toEqual({
+      PACKAGE_ONLY: "${{ inputs.package_only || false }}",
+      BIND_PREPARED_PACKAGE:
+        "${{ inputs.prepare_only && inputs.emit_candidate_evidence && inputs.prepared_npm_bundle_json != '' && inputs.shared_image_policy == 'no-push-artifact' }}",
       INCLUDE_OPENWEBUI: "${{ inputs.include_openwebui }}",
       INCLUDE_RELEASE_PATH_SUITES: "${{ inputs.include_release_path_suites }}",
       LANES: "${{ inputs.docker_lanes }}",
@@ -10450,6 +10454,7 @@ describe("package artifact reuse", () => {
     expect(prepare.with).toMatchObject({
       enable_prepublish_plugin_registry: true,
       emit_candidate_evidence: true,
+      package_only: "${{ fromJSON(inputs.request_json).packageOnly == true }}",
       package_published: "${{ fromJSON(inputs.request_json).packagePublished }}",
       prepare_only: true,
       release_soak: "${{ fromJSON(inputs.request_json).releaseSoak }}",
@@ -10873,13 +10878,45 @@ describe("package artifact reuse", () => {
     expect(weekly.with).toHaveProperty("allow_frozen_target_scenario_omissions", true);
   });
 
-  it.each([false, true])(
-    "reconstructs packagePublished=%s in the produced candidate request",
-    (packagePublished) => {
-      const { output, result } = runFullReleaseCandidateRequest(packagePublished);
+  it("plans a prepared build-only package without validator images or registry", () => {
+    const producer = workflowJob(LIVE_E2E_WORKFLOW, "prepare_docker_e2e_image");
+    const root = tempDirs.make("package-only-plan-");
+    symlinkSync(process.cwd(), join(root, ".release-harness"), "dir");
+    const output = join(root, "output");
+    const result = runBash(workflowStep(producer, "Plan Docker E2E images").run ?? "", {
+      cwd: root,
+      env: {
+        PATH: process.env.PATH,
+        GITHUB_OUTPUT: output,
+        PACKAGE_ONLY: "true",
+        BIND_PREPARED_PACKAGE: "true",
+      },
+    });
+    expect(result.status, result.stderr).toBe(0);
+    expect(parseLineOutputs(readFileSync(output, "utf8"))).toMatchObject({
+      needs_package: "1",
+      needs_bare_image: "0",
+      needs_functional_image: "0",
+      needs_e2e_image: "0",
+      needs_prepublish_plugin_registry: "0",
+      required_prepublish_plugin_packages: "[]",
+      plan_sha256: expect.stringMatching(/^[a-f0-9]{64}$/u),
+    });
+  });
+
+  it.each([
+    [false, false],
+    [true, false],
+    [false, true],
+  ])(
+    "reconstructs packagePublished=%s and packageOnly=%s in the produced candidate request",
+    (packagePublished, packageOnly) => {
+      const { output, result } = runFullReleaseCandidateRequest(packagePublished, packageOnly);
 
       expect(result.status, result.stderr).toBe(0);
-      expect(JSON.parse(output.json ?? "{}")).toMatchObject({ packagePublished });
+      const request = JSON.parse(output.json ?? "{}");
+      expect(request.packagePublished).toBe(packagePublished);
+      expect(request.packageOnly).toBe(packageOnly || undefined);
     },
   );
 

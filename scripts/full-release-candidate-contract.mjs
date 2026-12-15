@@ -159,6 +159,7 @@ export function buildFullReleaseCandidateRequest(input) {
     upgradeSurvivorScenarios: effectiveScenarios.toSorted(compareAscii),
     allowFrozenTargetScenarioOmissions: input.allowFrozenTargetScenarioOmissions,
     allowUnreleasedChangelog: input.allowUnreleasedChangelog,
+    ...(input.packageOnly === true ? { packageOnly: true } : {}),
     packagePublished: input.packagePublished,
     sharedImagePolicy: input.sharedImagePolicy,
     contractVersions: {
@@ -189,9 +190,12 @@ export function validateRecordedFullReleaseCandidateRequest(value) {
   ) {
     fail("full release candidate request schema is invalid");
   }
+  const packageOnly =
+    schema === FULL_RELEASE_CANDIDATE_REQUEST_SCHEMA && value.packageOnly === true;
   exactKeys(
     value,
     [
+      ...(packageOnly ? ["packageOnly"] : []),
       "allowFrozenTargetScenarioOmissions",
       "allowUnreleasedChangelog",
       "contractVersions",
@@ -286,6 +290,7 @@ export function validateRecordedFullReleaseCandidateRequest(value) {
     targetSha: sha(value.targetSha, "full release candidate request targetSha"),
     toolingSha: sha(value.toolingSha, "full release candidate request toolingSha"),
     releaseProfile,
+    ...(packageOnly ? { packageOnly: true } : {}),
     releaseSoak: boolean(value.releaseSoak, "full release candidate request releaseSoak"),
     ...(schema !== "openclaw.full-release-candidate-request/v1"
       ? {
@@ -411,6 +416,27 @@ function validateSharedImage(value, packageSha256) {
   };
 }
 
+function validateValidatorAssets(value, request, preparation, packageValue) {
+  if (request.packageOnly) {
+    if (
+      value.prepublishPluginRegistry !== null ||
+      value.sharedImage !== null ||
+      preparation.requiredPrepublishPluginPackages.length !== 0
+    ) {
+      fail("package-only release candidate must not include validator assets");
+    }
+    return { prepublishPluginRegistry: null, sharedImage: null };
+  }
+  return {
+    prepublishPluginRegistry: validateRegistry(
+      value.prepublishPluginRegistry,
+      request,
+      preparation.requiredPrepublishPluginPackages,
+    ),
+    sharedImage: validateSharedImage(value.sharedImage, packageValue.packageSha256),
+  };
+}
+
 function assertProducedInSameAttempt(manifest) {
   const expectedRunId = manifest.producer.runId;
   const expectedRunAttempt = manifest.producer.runAttempt;
@@ -422,8 +448,12 @@ function assertProducedInSameAttempt(manifest) {
   }
   for (const [label, artifact] of [
     ["package", manifest.package.artifact],
-    ["prepublish plugin registry", manifest.prepublishPluginRegistry.artifact],
-    ["shared image", manifest.sharedImage.artifact],
+    ...(manifest.request.packageOnly
+      ? []
+      : [
+          ["prepublish plugin registry", manifest.prepublishPluginRegistry.artifact],
+          ["shared image", manifest.sharedImage.artifact],
+        ]),
   ]) {
     if (artifact.runId !== expectedRunId || artifact.runAttempt !== expectedRunAttempt) {
       fail(`full release candidate ${label} artifact was not produced by the declared attempt`);
@@ -507,12 +537,7 @@ function validateFullReleaseCandidateManifest(value) {
     publisher,
     preparation,
     package: packageValue,
-    prepublishPluginRegistry: validateRegistry(
-      value.prepublishPluginRegistry,
-      request,
-      preparation.requiredPrepublishPluginPackages,
-    ),
-    sharedImage: validateSharedImage(value.sharedImage, packageValue.packageSha256),
+    ...validateValidatorAssets(value, request, preparation, packageValue),
   };
   assertProducedInSameAttempt(manifest);
   return manifest;
@@ -614,12 +639,12 @@ export function validateFullReleaseCandidateBinding(value) {
     "full release candidate binding preparation",
   );
   const packageValue = validatePackage(value.package, request);
-  const prepublishPluginRegistry = validateRegistry(
-    value.prepublishPluginRegistry,
+  const { prepublishPluginRegistry, sharedImage } = validateValidatorAssets(
+    value,
     request,
-    preparation.requiredPrepublishPluginPackages,
+    preparation,
+    packageValue,
   );
-  const sharedImage = validateSharedImage(value.sharedImage, packageValue.packageSha256);
   const manifestSha256 = sha256(
     value.manifestSha256,
     "full release candidate binding manifestSha256",

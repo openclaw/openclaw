@@ -262,6 +262,7 @@ export function candidatePublicationFixture(
   };
   const qualificationBaselines = JSON.parse(laneInputs.qualification_baselines_json);
   const candidate = fullReleaseCandidateManifestFixture({
+    packageOnly: options.rerunGroup === "build-only",
     targetSha: c,
     toolingSha: q,
     releaseProfile: inputs.release_profile,
@@ -272,7 +273,14 @@ export function candidatePublicationFixture(
   });
   candidate.package.version = version;
   const candidateBinding = buildFullReleaseCandidateBinding({
-    manifest: candidate,
+    manifest: candidate.request.packageOnly
+      ? {
+          ...candidate,
+          preparation: { ...candidate.preparation, requiredPrepublishPluginPackages: [] },
+          prepublishPluginRegistry: null,
+          sharedImage: null,
+        }
+      : candidate,
     artifact: {
       id: "104",
       name: "full-release-candidate-v2-" + candidate.requestSha256,
