@@ -1050,10 +1050,7 @@ export async function qualifyNpmPackageBundle({
     throw new Error("Unsupported npm bundle validation mode.");
   }
   const buildOnly = validationMode === "build-only";
-  if (
-    buildOnly &&
-    [sourceCheck, sdkProof, dependencyProof, contentsProof].some((value) => value !== undefined)
-  ) {
+  if (buildOnly && [sourceCheck, sdkProof, contentsProof].some((value) => value !== undefined)) {
     throw new Error("Build-only npm bundles must not claim validation proofs.");
   }
   validateProducer(producer, {
