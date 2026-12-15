@@ -161,7 +161,32 @@ export function ownsThinkingProfile(
   return compat?.defaultThinkingLevel !== undefined || (compat?.thinkingLevels?.length ?? 0) > 0;
 }
 
-function resolveScalarEffortCompat(model: { api?: string | null; compat?: unknown }) {
+export function listDeclaredModelThinkingLevels(model: {
+  api?: string | null;
+  compat?: unknown;
+}): ModelCatalogThinkingLevel[] {
+  const compat = asOptionalRecord(model.compat);
+  const format = compat?.thinkingFormat;
+  const efforts = compat?.supportedReasoningEfforts;
+  const optedOut =
+    format === "qwen" ||
+    format === "zai" ||
+    (format !== "qwen-chat-template" && compat?.supportsReasoningEffort === false);
+  const declared = new Set<string>(listMappedModelThinkingLevels(model));
+  if (!optedOut && Array.isArray(efforts)) {
+    for (const effort of efforts) {
+      if (typeof effort === "string") {
+        declared.add(effort.trim() === "none" ? "off" : effort.trim());
+      }
+    }
+  }
+  return MODEL_CATALOG_THINKING_LEVELS.filter((level) => declared.has(level));
+}
+
+export function listMappedModelThinkingLevels(model: {
+  api?: string | null;
+  compat?: unknown;
+}): ModelCatalogThinkingLevel[] {
   const compat = asOptionalRecord(model.compat);
   const efforts = compat?.supportedReasoningEfforts;
   const api = resolveOpenAIThinkingApi(model.api);
@@ -173,45 +198,12 @@ function resolveScalarEffortCompat(model: { api?: string | null; compat?: unknow
     compat?.supportsReasoningEffort === false ||
     (Array.isArray(efforts) && efforts.length === 0)
   ) {
-    return undefined;
+    return [];
   }
+  const mapping = asOptionalRecord(compat?.reasoningEffortMap);
   const accepted = Array.isArray(efforts)
     ? efforts.flatMap((effort) => (typeof effort === "string" ? [effort.trim()] : []))
     : undefined;
-  return { compat, accepted };
-}
-
-export function listDeclaredModelThinkingLevels(model: {
-  api?: string | null;
-  compat?: unknown;
-}): ModelCatalogThinkingLevel[] {
-  const compat = asOptionalRecord(model.compat);
-  const efforts = compat?.supportedReasoningEfforts;
-  const chatTemplate =
-    compat?.thinkingFormat === "qwen-chat-template" &&
-    resolveOpenAIThinkingApi(model.api) === "openai-completions";
-  const accepted = chatTemplate
-    ? Array.isArray(efforts)
-      ? efforts.flatMap((effort) => (typeof effort === "string" ? [effort.trim()] : []))
-      : []
-    : (resolveScalarEffortCompat(model)?.accepted ?? []);
-  const declared = new Set<string>(listMappedModelThinkingLevels(model));
-  for (const effort of accepted) {
-    declared.add(effort === "none" ? "off" : effort);
-  }
-  return MODEL_CATALOG_THINKING_LEVELS.filter((level) => declared.has(level));
-}
-
-export function listMappedModelThinkingLevels(model: {
-  api?: string | null;
-  compat?: unknown;
-}): ModelCatalogThinkingLevel[] {
-  const scalar = resolveScalarEffortCompat(model);
-  if (!scalar) {
-    return [];
-  }
-  const { compat, accepted } = scalar;
-  const mapping = asOptionalRecord(compat?.reasoningEffortMap);
   const canonical = new Map<string, string>();
   for (const [level, effort] of Object.entries(mapping ?? {})) {
     const key = level.trim().toLowerCase();
