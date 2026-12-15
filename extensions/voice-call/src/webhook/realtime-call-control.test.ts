@@ -291,6 +291,25 @@ it.each(["carrier mark", "mark after leading silence", "provider completion"] as
     expect(endCall).toHaveBeenCalledExactlyOnceWith("call-1", { reason: "timeout" });
   },
 );
+it("sends a deferred check-in once and keeps its receipt when the session resumes", async () => {
+  let connected = false;
+  const triggerGreeting = vi.fn();
+  const { request, acknowledgePlayback, endCall } = await startCheckIn({
+    announcesResponseStart: false,
+    isConnected: () => connected,
+    triggerGreeting,
+  });
+  expect(triggerGreeting).not.toHaveBeenCalled();
+  connected = true;
+  request.onReady?.();
+  request.onAudio(modelAudio(1_000));
+  request.onResponseDone?.({ status: "completed" });
+  await vi.advanceTimersByTimeAsync(1_000);
+  request.onReady?.();
+  expect(triggerGreeting).toHaveBeenCalledExactlyOnceWith(CHECK_IN);
+  await acknowledgePlayback();
+  await expectReplyWindow(endCall);
+});
 it("invalidates a quiet mark when continuous speech resumes before acknowledgement", async () => {
   const { request, acknowledgePlayback, endCall } = await startCheckIn({
     outputAudioMode: "continuous",

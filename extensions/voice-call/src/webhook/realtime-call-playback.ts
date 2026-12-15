@@ -169,6 +169,11 @@ export function createRealtimeCallPlayback(params: {
         if (closed) {
           return Promise.reject(new Error("Realtime bridge is closed"));
         }
+        const session = params.getSession();
+        if (checkIn && (pending?.checkIn === checkIn || !session?.bridge.isConnected())) {
+          activity.noteSpeech();
+          return Promise.resolve();
+        }
         const timeoutMs =
           REALTIME_HOST_SPEECH_TIMEOUT_MS - (checkIn ? Date.now() - checkIn.startedAt : 0);
         if (timeoutMs <= 0) {
@@ -180,7 +185,7 @@ export function createRealtimeCallPlayback(params: {
         finish(new Error("Host speech replaced"));
         return new Promise<void>((resolve, reject) => {
           try {
-            params.getSession()?.handleBargeIn({ audioPlaybackActive: true, force: true });
+            session?.handleBargeIn({ audioPlaybackActive: true, force: true });
             audioController.cancelOutputAudioForBargeIn("host");
             if (closed) {
               throw new Error("Realtime bridge is closed");
@@ -188,7 +193,6 @@ export function createRealtimeCallPlayback(params: {
             pending = { resolve, reject, checkIn };
             activity.noteSpeech();
             deadline = setTimeout(onDeadline, timeoutMs).unref();
-            const session = params.getSession();
             if (!session) {
               throw new Error("No active realtime bridge for call");
             }
