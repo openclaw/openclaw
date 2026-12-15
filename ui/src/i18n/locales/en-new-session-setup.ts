@@ -7,7 +7,7 @@ const runtime = registerNewSessionRuntimeEnglish.catalog.newSession;
 const enNewSessionSetup = {
   newSession: {
     incognitoPermissionDenied: "You need admin access to start an Incognito session.",
-    fullAccessPermissionDenied: "You don’t have permission to turn on Full access.",
+    fullAccessPermissionDenied: "Full access requires admin access.",
     openClawWorker: "Cloud device",
     deviceFolder: "Existing folder",
     deviceFolderOn: "Existing folder on {device}",
