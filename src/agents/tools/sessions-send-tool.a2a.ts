@@ -118,22 +118,30 @@ function remainingStreamText(
     ) {
       continue;
     }
-    const source =
-      typeof block.sourceText === "string"
-        ? block.sourceText.replace(/\s+/gu, "")
-        : block.sourceText;
+    const source = block.sourceText;
     const approved = approvedCaption(block);
     const rewritten = approved?.replace(/\s+/gu, "");
     const matches = (value: typeof source, from: number) => {
-      const end = from + (typeof value === "string" ? Array.from(value).length : value.length);
+      const end =
+        from +
+        (typeof value === "string" ? Array.from(value.replace(/\s+/gu, "")).length : value.length);
       if (end > chars.length) {
         return undefined;
       }
-      const candidate = chars.slice(from, end).join("");
+      const candidate = chars.slice(from, end).join("").trim().replace(/\s+/gu, " ");
       if (
         typeof value === "string"
-          ? candidate.replace(/\s+/gu, "") !== value
-          : sha256Hex(candidate.trim().replace(/\s+/gu, " ")) !== value.digest
+          ? candidate !== value.trim().replace(/\s+/gu, " ")
+          : sha256Hex(candidate) !== value.digest
+      ) {
+        return undefined;
+      }
+      if (
+        end > from &&
+        end < chars.length &&
+        !starts.includes(end) &&
+        /[\p{L}\p{N}]$/u.test(candidate) &&
+        /^[\p{L}\p{N}]/u.test(chars[end] ?? "")
       ) {
         return undefined;
       }
@@ -158,7 +166,7 @@ function remainingStreamText(
     };
     const matchAt = (from: number) => {
       const originalEnd = matches(source, from);
-      const approvedEnd = rewritten ? matches(rewritten, from) : undefined;
+      const approvedEnd = approved ? matches(approved, from) : undefined;
       return originalEnd === undefined ? approvedEnd : Math.max(originalEnd, approvedEnd ?? 0);
     };
     let end: number | undefined;
@@ -208,18 +216,21 @@ function remainingStreamText(
     if (replyPartOutcome(block.delivery, target)) {
       chars.fill("", offset, end);
     } else if (end > offset && approved !== undefined) {
+      let begin = offset;
       if (
         block.delivery?.status === "pending" &&
         block.delivery.captionRemainder === approved &&
         rewritten &&
         typeof source === "string" &&
-        source.endsWith(rewritten) &&
-        end - offset === Array.from(source).length
+        source.replace(/\s+/gu, "").endsWith(rewritten) &&
+        end - offset === Array.from(source.replace(/\s+/gu, "")).length
       ) {
-        chars.fill("", offset, end - Array.from(rewritten).length);
-      } else {
-        chars[offset] = (chars[offset]?.match(/^\s*/u)?.[0] ?? "") + approved;
-        chars.fill("", offset + 1, end);
+        begin = end - Array.from(rewritten).length;
+        chars.fill("", offset, begin);
+      }
+      if (begin === offset || chars.slice(begin, end).join("").trim() !== approved) {
+        chars[begin] = (chars[begin]?.match(/^\s*/u)?.[0] ?? "") + approved;
+        chars.fill("", begin + 1, end);
       }
     }
     offset = end;
@@ -360,6 +371,12 @@ function resolveSelfReplyParts(
       audioAsVoice,
     }),
   );
+  if (streamedOnly && missing[0]) {
+    outstanding.unshift({
+      text: missing[0],
+      assistantMessageIndex: blocks.at(-1)?.assistantMessageIndex,
+    });
+  }
   for (const part of extra) {
     const owner = part.assistantMessageIndex;
     const at =
@@ -370,9 +387,6 @@ function resolveSelfReplyParts(
               next.assistantMessageIndex !== undefined && next.assistantMessageIndex > owner,
           );
     outstanding.splice(at < 0 ? outstanding.length : at, 0, part);
-  }
-  if (streamedOnly && missing[0]) {
-    outstanding.unshift({ text: missing[0] });
   }
   return outstanding;
 }

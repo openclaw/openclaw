@@ -302,6 +302,52 @@ describe("runSessionsSendA2AFlow reply delivery", () => {
       ]);
     },
   );
+  it("keeps the approved spacing in a pending caption before a later suffix", async () => {
+    const text = "alpha be ta is ready";
+    const delivery = {
+      ...pending,
+      route: undefined,
+      mediaRoutes: [route],
+      captionRemainder: "beta",
+    };
+    const calls = await retry(
+      text,
+      [
+        {
+          ...streamedFile,
+          sourceText: "alpha be ta",
+          approvedText: "alpha beta",
+          assistantMessageIndex: 5,
+          delivery,
+        },
+      ],
+      [{ ...upload, text, assistantMessageIndex: 5 }],
+    );
+    expect(calls).toMatchObject([{ message: "beta is ready" }]);
+    expect(calls[0]).not.toHaveProperty("mediaUrls");
+  });
+  it.each(["confirmed", "rewritten"])("keeps a distinct word after a %s block", async (mode) => {
+    const text = "Status: online now";
+    const calls = await retry(
+      text,
+      [
+        mode === "confirmed"
+          ? block("on line", sent, 5)
+          : { ...block("on line", sent, 5), approvedText: "revised" },
+      ],
+      [{ text, assistantMessageIndex: 5 }],
+    );
+    expect(calls).toMatchObject([{ message: text }]);
+  });
+  it("keeps an independent rewrite separate from a longer word", async () => {
+    const text = "Building finished";
+    const calls = await retry(
+      text,
+      [{ ...block("Build", undefined, 5), approvedText: "Compile" }],
+      [{ text, assistantMessageIndex: 5 }],
+    );
+    expect(calls).toMatchObject([{ message: text }, { message: "Compile" }]);
+  });
   it("keeps the shared pending tail of a stream and a final", async () => {
     const text = "alpha beta";
     const delivery = {
@@ -456,6 +502,8 @@ describe("runSessionsSendA2AFlow reply delivery", () => {
   });
   it.each([
     ["longer word", false, "Building finished", 6],
+    ["confirmed longer word", true, "Building finished", 5],
+    ["same message longer word", false, "Building finished", 5],
     ["independent", false, "Build finished", 6],
     ["unattributed", false, "Build finished", undefined],
     ["same message", false, "Build finished", 5],
@@ -470,7 +518,9 @@ describe("runSessionsSendA2AFlow reply delivery", () => {
         [block("Build", confirmed ? sent : rejected, 5)],
         [{ text, assistantMessageIndex }],
       );
-      expect(calls).toMatchObject([{ message: assistantMessageIndex === 5 ? "finished" : text }]);
+      expect(calls).toMatchObject([
+        { message: assistantMessageIndex === 5 && text === "Build finished" ? "finished" : text },
+      ]);
     },
   );
   it.each([true, false])(
@@ -549,17 +599,23 @@ describe("runSessionsSendA2AFlow reply delivery", () => {
     expect(calls).toEqual([]);
   });
 
-  it.each(["explicit", "terminal"])(
+  it.each(["explicit", "terminal", "media-only"])(
     "preserves the order of an unsent block and a later %s final",
     async (mode) => {
       const text = "Verification passed",
         earlier = "Artifact A is ready";
       const calls = await retry(
         text,
-        [block(earlier, undefined, 5), ...(mode === "terminal" ? [block(text, undefined, 6)] : [])],
-        mode === "terminal" ? [] : [{ text, assistantMessageIndex: 6 }],
+        [block(earlier, undefined, 5), ...(mode !== "explicit" ? [block(text, undefined, 6)] : [])],
+        mode === "terminal"
+          ? []
+          : [{ ...(mode === "explicit" ? { text } : upload), assistantMessageIndex: 6 }],
       );
-      expect(calls).toMatchObject([{ message: earlier }, { message: text }]);
+      expect(calls).toMatchObject([
+        { message: earlier },
+        { message: text },
+        ...(mode === "media-only" ? [{ message: "", mediaUrls: [file] }] : []),
+      ]);
     },
   );
   it.each(["missing", "confirmed", "vetoed", "held"])(
