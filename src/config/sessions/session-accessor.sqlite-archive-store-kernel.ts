@@ -132,6 +132,7 @@ export function prepareSessionTranscriptArchivePublishPlans(
       createdAt: archive.created_at,
       encoding: archive.encoding,
       generation: archive.generation,
+      pendingName: archive.archive_name,
       reason: archive.reason,
       sessionId: archive.session_id,
     });

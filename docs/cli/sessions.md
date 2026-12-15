@@ -250,7 +250,9 @@ other lifecycle artifacts. For ordinary transcripts that are not already in a
 cold file, it retains a verified `*.jsonl.deleted.<timestamp>.<generation>`
 archive, with a `.zst` suffix when compressed. If the session ID is long or
 cannot be used in a Windows filename, OpenClaw uses a hash in the filename
-and keeps the original ID in the session database.
+and keeps the original ID in the session database. On macOS and Linux, a
+retry can reuse a file that an earlier version wrote under its original name.
+OpenClaw checks the file's contents before marking the export complete.
 
 For file-backed cold transcripts, deletion does not read or copy the payload. The
 original files remain in `cold/` for backups already in progress. Ordinary

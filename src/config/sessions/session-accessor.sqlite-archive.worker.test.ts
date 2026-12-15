@@ -297,7 +297,7 @@ describe("SQLite transcript archive worker", () => {
   it.each([
     { kind: "oversized", sessionId: `retry-committed-${"x".repeat(300)}` },
     { kind: "colon", sessionId: "cron:fixture" },
-  ])("publishes and retries a portable archive for a $kind ID", async ({ sessionId }) => {
+  ])("publishes and retries $kind session archives", async ({ kind, sessionId }) => {
     const target = await seed(sessionId, [event(sessionId, "retry pending export")]);
     const first = await deletion(target.sessionKey);
     expect(first.deleted).toBe(true);
@@ -308,28 +308,56 @@ describe("SQLite transcript archive worker", () => {
     expect(Buffer.byteLength(archiveName, "utf8")).toBeLessThan(256);
     expect(archiveName.startsWith(`session-${sha256(sessionId)}.jsonl.deleted.`)).toBe(true);
     expectArchive(archivePath, event(sessionId, "retry pending export"));
-    const { db, archives, rows } = databaseQueries();
+    const { query, archives, rows } = databaseQueries();
     expect(rows(archives.where("archive_name", "=", archiveName))).toMatchObject([
       { session_id: sessionId, session_key: target.sessionKey },
     ]);
     await expect(listUsageCountedTranscriptStats("main", { storePath })).resolves.toEqual([
       expect.objectContaining({ sessionId }),
     ]);
-    fs.rmSync(archivePath);
-    const suffix = archiveName.slice(archiveName.indexOf("."));
-    db.db
-      .prepare(
-        "UPDATE session_transcript_archives SET archive_name = ?, published_at = NULL WHERE session_id = ?",
-      )
-      .run(`${sessionId}${suffix}`, sessionId);
+    const previousName = sessionId + archiveName.slice(archiveName.indexOf("."));
+    const previousPath = path.join(path.dirname(archivePath), previousName);
+    const interrupted = kind === "colon" && process.platform !== "win32";
+    const originalInode = fs.statSync(archivePath, { bigint: true }).ino;
+    // A released POSIX writer could link the literal file before recording publication.
+    if (interrupted) {
+      fs.renameSync(archivePath, previousPath);
+    } else {
+      fs.rmSync(archivePath);
+    }
+    rows(
+      query
+        .updateTable("session_transcript_archives")
+        .set({ archive_name: previousName, published_at: null })
+        .where("session_id", "=", sessionId),
+    );
+    if (interrupted) {
+      const archived = fs.readFileSync(previousPath);
+      fs.writeFileSync(previousPath, "collision");
+      await expect(deletion(target.sessionKey)).rejects.toThrow("remain pending in SQLite");
+      expect(rows(archives.where("session_id", "=", sessionId))).toMatchObject([
+        {
+          archive_name: previousName,
+          published_at: null,
+          last_publish_error: expect.stringContaining("collision"),
+        },
+      ]);
+      expect(fs.readFileSync(previousPath, "utf8")).toBe("collision");
+      expect(fs.existsSync(archivePath)).toBe(false);
+      fs.writeFileSync(previousPath, archived);
+    }
     await expect(deletion(target.sessionKey)).resolves.toMatchObject({
       archivedTranscripts: [],
       deleted: false,
     });
     const [persisted] = rows(archives.where("session_id", "=", sessionId));
     assert.ok(typeof persisted?.archive_name === "string", "expected republished archive name");
+    if (interrupted) {
+      expect(fs.statSync(previousPath, { bigint: true }).ino).toBe(originalInode);
+      expect(fs.existsSync(archivePath)).toBe(false);
+    }
     expect(persisted).toMatchObject({
-      archive_name: archiveName,
+      archive_name: interrupted ? previousName : archiveName,
       session_id: sessionId,
       last_publish_error: null,
       published_at: expect.any(Number),

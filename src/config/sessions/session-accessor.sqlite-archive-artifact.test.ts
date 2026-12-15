@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import {
   publishEncodedSessionTranscriptArchive,
+  resolveRegisteredSqliteTranscriptArchiveName,
   resolveSqliteTranscriptArchivePath,
   writeTranscriptArchive,
 } from "./session-accessor.sqlite-archive-artifact.js";
@@ -39,6 +40,24 @@ describe("registered transcript archive filenames", () => {
       expect(name.startsWith(`session-${hash}.jsonl.reset.`)).toBe(true);
     },
   );
+
+  it("only accepts a literal pending name for its own generation and encoding", () => {
+    const row = {
+      createdAt: archive.nowMs,
+      encoding: "identity",
+      generation: "first",
+      reason: archive.reason,
+      sessionId: "cron:fixture",
+    } as const;
+    const name = resolveRegisteredSqliteTranscriptArchiveName(row);
+    const literal = row.sessionId + name.slice(name.indexOf("."));
+    const recover = (pendingName: string) =>
+      resolveRegisteredSqliteTranscriptArchiveName({ ...row, pendingName });
+    expect(recover(literal)).toBe(process.platform === "win32" ? name : literal);
+    expect(recover(literal.replace(".first", ".other"))).toBe(name);
+    expect(recover(`${literal}.zst`)).toBe(name);
+    expect(recover(name)).toBe(name);
+  });
 
   it.each(["cron-fixture", "NULL", "COM10", "notes.v2"])("keeps %s readable", (sessionId) => {
     const name = path.basename(resolveSqliteTranscriptArchivePath({ ...archive, sessionId }));

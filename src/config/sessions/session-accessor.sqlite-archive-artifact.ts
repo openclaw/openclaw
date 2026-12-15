@@ -74,19 +74,35 @@ export function resolveRegisteredSqliteTranscriptArchiveName(params: {
   createdAt: number;
   encoding: "identity" | "zstd";
   generation: string;
+  pendingName?: string;
   reason: SessionArchiveReason;
   sessionId: string;
 }): string {
-  return path.basename(
-    `${resolveSqliteTranscriptArchivePath({
-      archiveDirectory: ".",
-      generation: params.generation,
-      identityOwner: "registry",
-      reason: params.reason,
-      sessionId: params.sessionId,
-      nowMs: params.createdAt,
-    })}${params.encoding === "zstd" ? SESSION_ARCHIVE_ZSTD_SUFFIX : ""}`,
-  );
+  const nameFor = (identityOwner: "registry" | "filename") =>
+    path.basename(
+      resolveSqliteTranscriptArchivePath({
+        archiveDirectory: ".",
+        generation: params.generation,
+        identityOwner,
+        reason: params.reason,
+        sessionId: params.sessionId,
+        nowMs: params.createdAt,
+      }),
+    ) + (params.encoding === "zstd" ? SESSION_ARCHIVE_ZSTD_SUFFIX : "");
+  const portable = nameFor("registry");
+  // A v2026.12.12 writer could link a file and crash before recording publication.
+  // Keep its exact POSIX name so retry verifies the digest instead of creating a second copy.
+  if (
+    process.platform !== "win32" &&
+    params.pendingName !== undefined &&
+    params.pendingName !== portable &&
+    !params.sessionId.includes("\0") &&
+    Buffer.byteLength(params.sessionId, "utf8") <= MAX_REGISTERED_ARCHIVE_SESSION_ID_BYTES &&
+    params.pendingName === nameFor("filename")
+  ) {
+    return params.pendingName;
+  }
+  return portable;
 }
 
 function findMatchingSqliteTranscriptArchive(
