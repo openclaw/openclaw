@@ -7,6 +7,7 @@ import {
 import type { ResponseOutputItem } from "openai/resources/responses/responses.js";
 import {
   extendResponsesMessageText,
+  isResponsesRefusalMessage,
   renderResponsesMessageText,
   responsesTextSignature,
 } from "../providers/openai-responses-message-text.js";
@@ -23,6 +24,7 @@ import {
   type ResponsesToolCallState,
 } from "../providers/openai-responses-tool-call-tracker.js";
 import type { Api, AssistantMessage, Model, TextContent, ToolCall } from "../types.js";
+import { appendAssistantMessageDiagnostic } from "../utils/diagnostics.js";
 import {
   createToolArgumentPreviewSchedule,
   parseStreamingJson,
@@ -90,6 +92,7 @@ export async function processResponsesStream<TApi extends Api>(
   const stream = outputs.trackStream(sink);
   let terminalResponse: CompletedResponse | null | undefined;
   let rejectedToolCall: { error: unknown } | undefined;
+  let refused = false;
   let lastTextBlock: TextBlockReference | null = null;
   const blocks = output.content;
   const createTextBlock = (item: ResponsesStreamOutputMessage, text: string): TextContent => ({
@@ -393,6 +396,7 @@ export async function processResponsesStream<TApi extends Api>(
           event.part.type === AZURE_RESPONSES_TEXT_CONTENT_PART_TYPE ||
           event.part.type === "refusal"
         ) {
+          refused ||= event.part.type === "refusal";
           slot.item.content.push(event.part);
         }
       } else if (event.type === "response.output_text.annotation.added") {
@@ -414,6 +418,7 @@ export async function processResponsesStream<TApi extends Api>(
         slot.item.content ||= [];
         let lastPart = slot.item.content[slot.item.content.length - 1];
         if (event.type === "response.refusal.delta") {
+          refused = true;
           if (lastPart?.type !== "refusal") {
             lastPart = { type: "refusal", refusal: "" };
             slot.item.content.push(lastPart);
@@ -487,6 +492,12 @@ export async function processResponsesStream<TApi extends Api>(
         const existingOutputSlot = outputSlots.resolveOutputItem(event, item);
         materializeDeferredTextSlots(existingOutputSlot);
         const outputSlot = existingOutputSlot ?? createOutputSlot(event, item);
+        refused ||=
+          item.type === "message" &&
+          isResponsesRefusalMessage({
+            type: item.type,
+            content: item.content ?? (outputSlot?.type === "text" ? outputSlot.item.content : null),
+          });
         if (item.type === "reasoning" && outputSlot?.type === "thinking") {
           const summaryText = item.summary?.map((s) => s.text).join("\n\n") || "";
           const contentText = item.content?.map((c) => c.text).join("\n\n") || "";
@@ -638,6 +649,13 @@ export async function processResponsesStream<TApi extends Api>(
           finalizeToolCall(item, readResponsesOutputIndex(event), streamingToolCall, validated);
         }
       } else if (event.type === "response.completed" || event.type === "response.incomplete") {
+        if (refused || (event.response.output ?? []).some(isResponsesRefusalMessage)) {
+          appendAssistantMessageDiagnostic(output, {
+            type: "provider_refusal",
+            timestamp: Date.now(),
+            details: { provider: model.provider, category: "refusal" },
+          });
+        }
         terminal.finalizeResponse(event.response, event.type, rejectedToolCall);
         if (event.type === "response.completed" || output.stopReason === "length") {
           const items = event.response.output ?? [];

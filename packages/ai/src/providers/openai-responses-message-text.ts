@@ -6,6 +6,14 @@ export type ResponsesMessageText = {
   citations: ReadonlyMap<string, string>;
 };
 
+export function isResponsesRefusalMessage(item: { type: string; content?: unknown }): boolean {
+  return (
+    item.type === "message" &&
+    Array.isArray(item.content) &&
+    item.content.some((part) => isRecord(part) && part.type === "refusal")
+  );
+}
+
 export function renderResponsesMessageText(content: readonly unknown[]): ResponsesMessageText {
   const citations = new Map<string, string>();
   const prose = content

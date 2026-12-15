@@ -191,6 +191,36 @@ it.each([
   expect(result.events.filter((event) => event.type === "toolcall_end")).toEqual([]);
 });
 
+it.each([
+  ["with", { provider: "openai", category: "refusal" }],
+  ["without", undefined],
+] as const)(
+  "records a refusal %s a refusal part before an output-limited incomplete call fails",
+  async (variant, providerRefusal) => {
+    const refusal = {
+      type: "message",
+      id: "msg_refusal",
+      role: "assistant",
+      status: "completed",
+      content: [{ type: "refusal", refusal: "I cannot help." }],
+    };
+    const result = await runFixture([
+      added(0),
+      {
+        type: "response.incomplete",
+        response: {
+          id: "resp",
+          status: "incomplete",
+          output: [tool(0), ...(variant === "with" ? [refusal] : [])],
+          incomplete_details: { reason: "max_output_tokens" },
+        },
+      },
+    ]);
+    expect(result.error).toBe("Responses stream completed with unresolved tool calls");
+    expect(result.providerRefusal).toEqual(providerRefusal);
+  },
+);
+
 it("completes an unindexed call exactly once when its item-done event is missing", async () => {
   const item = tool(0, { arguments: '{"slot":0,"id":9007199254740993}' });
   const result = await runFixture([
