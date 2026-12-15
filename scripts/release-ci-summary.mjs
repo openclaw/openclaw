@@ -2749,7 +2749,7 @@ function recoveryFixedManifest(manifest) {
   return JSON.stringify(sortReleaseJsonValueKeys(fixed));
 }
 
-async function loadRecoveryEvidence({
+function loadRecoveryProducerEvidence({
   client,
   selectedRun,
   runId,
@@ -2757,8 +2757,6 @@ async function loadRecoveryEvidence({
   manifestPath,
   recoveryDraft,
   expectedRunAttempts,
-  verifier,
-  trustedIdentity,
 }) {
   const retained =
     recoveryDraft ?? client.loadManifest(runId, selectedRun.run_attempt, manifestPath);
@@ -2769,14 +2767,29 @@ async function loadRecoveryEvidence({
   const producer = recovery.producer;
   if (
     String(producer?.runId) !== runId ||
+    String(selectedRun.id) !== runId ||
     producer.repository !== repository ||
     producer.runAttempt !== selectedRun.run_attempt ||
     producer.workflowSha !== selectedRun.head_sha ||
     producer.workflowHeadBranch !== selectedRun.head_branch ||
-    producer.workflowPath !== workflowPath(selectedRun)
+    producer.workflowPath !== workflowPath(selectedRun) ||
+    (!recoveryDraft && (selectedRun.status !== "completed" || selectedRun.conclusion !== "success"))
   ) {
     throw new Error("Recovery producer identity changed");
   }
+  client.verifyReleaseRecoveryProducer({ producer, completed: !recoveryDraft });
+  consumeExpectedRunAttempt(expectedRunAttempts, runId, producer.runAttempt, "recovery producer");
+  if (!recoveryDraft) {
+    validateManifestArtifactBinding(retained.artifact, retained.manifest, selectedRun, runId);
+  }
+  return retained;
+}
+
+async function loadRecoveryEvidence({ verifier, trustedIdentity, ...options }) {
+  const { client, repository, runId, selectedRun } = options;
+  const retained = loadRecoveryProducerEvidence(options);
+  const { recovery } = retained.manifest;
+  const { producer } = recovery;
   if (producer.workflowSha !== verifier.sourceSha) {
     const lineage = client.compareCommitLineage(producer.workflowSha, verifier.sourceSha);
     if (
@@ -2791,11 +2804,6 @@ async function loadRecoveryEvidence({
     client.getRef(trustedIdentity.fullRef)?.object?.sha !== trustedIdentity.sha
   ) {
     throw new Error("Protected publication tooling tag changed");
-  }
-  client.verifyReleaseRecoveryProducer({ producer, completed: !recoveryDraft });
-  consumeExpectedRunAttempt(expectedRunAttempts, runId, producer.runAttempt, "recovery producer");
-  if (!recoveryDraft) {
-    validateManifestArtifactBinding(retained.artifact, retained.manifest, selectedRun, runId);
   }
   const sourceId = normalizeRequiredRunId(recovery.sourceRunId, "original qualification run");
   if (sourceId === runId) {
@@ -4399,6 +4407,33 @@ export async function runReleaseRecoveryCli(
     "artifact_name=" + manifestArtifactName(producer.runId, producer.runAttempt) + "\n",
   );
   return true;
+}
+
+export async function acquirePublicationManifest(
+  { repository, runId, expectedRunAttempts },
+  client,
+) {
+  const evidenceClient = client ?? createReleaseEvidenceClient(repository);
+  const selectedRun = await evidenceClient.getRun(runId);
+  const attempts = normalizeExpectedRunAttempts(expectedRunAttempts);
+  if (workflowPath(selectedRun) === ".github/workflows/openclaw-release-prepare.yml") {
+    const retained = loadRecoveryProducerEvidence({
+      client: evidenceClient,
+      selectedRun,
+      repository,
+      runId,
+      expectedRunAttempts: attempts,
+    });
+    return sortReleaseJsonValueKeys(retained.manifest);
+  }
+  const evidence = await loadValidatedParentEvidence({
+    client: evidenceClient,
+    preloadedRun: selectedRun,
+    repository,
+    runId,
+    expectedRunAttempts: attempts,
+  });
+  return evidence.manifestJson;
 }
 
 async function main() {

@@ -18,6 +18,7 @@ import {
 } from "../../scripts/npm-preflight-tooling-identity.mjs";
 import { authenticatePreparedNpmArtifact } from "../../scripts/plugin-npm-prepared-release.mjs";
 import {
+  acquirePublicationManifest,
   validateReleaseRunEvidence,
   runReleaseRecoveryCli,
 } from "../../scripts/release-ci-summary.mjs";
@@ -291,6 +292,17 @@ it("seals the original plan without an original manifest or any new CI/old-paren
   expect(evidence.executionPlan?.sha256).toBe(f.plan.sha256);
   expect(rerun).not.toHaveBeenCalled();
   expect(client.loadManifest).toHaveBeenCalledTimes(1);
+  const acquire = (runAttempt: number) =>
+    acquirePublicationManifest(
+      {
+        repository: f.repository,
+        runId: "991",
+        expectedRunAttempts: { 991: runAttempt },
+      },
+      client,
+    );
+  await expect(acquire(1)).resolves.toEqual(manifest);
+  await expect(acquire(2)).rejects.toThrow("recovery producer run attempt changed");
   await authenticateFullReleaseValidationEvidence(
     {
       run: await client.getRun("991"),
