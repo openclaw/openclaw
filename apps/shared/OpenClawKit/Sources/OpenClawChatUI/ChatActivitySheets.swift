@@ -355,7 +355,7 @@ private struct ChatActivityGoalPage: View {
         operation: OpenClawChatGoalMutation?,
         retry: Bool) -> some View
     {
-        let resumeBusy = goal.status != .active && (self.viewModel.hasBlockingRunActivity || self.viewModel.isSending)
+        let resumeBusy = self.viewModel.goalResumeBusy(goal.status)
         let showsControls = self.controls.update || self.controls.clear
         let footer = self.editing || showsControls ? self.footer(goal: goal, retry: retry, resumeBusy: resumeBusy) : nil
         return VStack(alignment: .leading, spacing: 0) {
@@ -387,15 +387,8 @@ private struct ChatActivityGoalPage: View {
                         .openClawFloatingAction(.circle)
                         .accessibilityLabel(Text("Delete goal"))
                         .accessibilityIdentifier("chat-goal-delete")
-                        .confirmationDialog(
-                            Text("Delete this goal?"),
-                            isPresented: self.$confirmsDelete,
-                            titleVisibility: .visible)
-                        {
-                            Button(role: .destructive) { self.perform(.clear, goal: goal) } label: {
-                                Text("Delete goal")
-                            }
-                            Button(role: .cancel) {} label: { Text("Cancel") }
+                        .goalDeleteConfirmation(isPresented: self.$confirmsDelete) {
+                            self.perform(.clear, goal: goal)
                         }
                     }
                     Spacer(minLength: 0)
@@ -485,10 +478,7 @@ private struct ChatActivityGoalPage: View {
                         String(localized: "Couldn’t confirm the edit. Cancel and check its outcome.")
                         : String(localized: "Couldn’t save the goal. Try again.")
                 } else {
-                    self
-                        .error = uncertain ?
-                        String(localized: "Couldn’t confirm the change. Check whether it went through.")
-                        : String(localized: "Couldn’t change the goal. Review its status and try again.")
+                    self.error = self.viewModel.goalChangeFailure
                 }
             }
         }

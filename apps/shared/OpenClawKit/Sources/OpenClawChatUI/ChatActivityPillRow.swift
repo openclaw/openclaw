@@ -18,6 +18,8 @@ enum ChatActivitySheet: Identifiable, Hashable {
 /// The row of activity pills directly above the phone composer (ui/src/pages/chat/components/chat-activity-pills.tsx).
 /// It exists only while there is activity; it never wraps, and scrolls sideways when the pills outgrow it.
 struct ChatActivityPillRow<ProgressMenu: View>: View {
+    let viewModel: OpenClawChatViewModel
+    @Binding var failedGoal: ChatGoalPillTarget?
     let pills: [ChatActivityPill]
     let sheetIsOpen: Bool
     let pullRequests: [ChatActivityPullRequest]
@@ -65,6 +67,10 @@ struct ChatActivityPillRow<ProgressMenu: View>: View {
                             button.contextMenu(menuItems: self.progressMenu)
                                 .menuOrder(.fixed)
                                 .tint(.primary)
+                        } else if pill.kind == .goal, let target = ChatGoalPillTarget(self.viewModel) {
+                            button.modifier(ChatGoalPillMenu(
+                                viewModel: self.viewModel, target: target, failedGoal: self.$failedGoal))
+                                .id(target)
                         } else { button }
                     }
                 }
