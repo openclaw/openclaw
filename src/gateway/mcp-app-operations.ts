@@ -325,7 +325,7 @@ async function assertMcpAppResourcePolicy(
   if (
     !projected ||
     !server ||
-    (!configuredServer && !server.pluginId) ||
+    (!configuredServer && !server.pluginId && !runtime.assertOwnerCurrent) ||
     (configuredServer?.enabled === false &&
       current.entry.toolOverrides?.mcpServers?.[view.serverName] !== true) ||
     current.entry.toolOverrides?.mcpServers?.[view.serverName] === false ||

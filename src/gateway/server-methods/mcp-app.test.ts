@@ -508,6 +508,21 @@ describe("MCP App gateway bridge", () => {
     expect(active.callTool).not.toHaveBeenCalled();
   });
 
+  it("uses verified native ownership for resource policy without Gateway or plugin metadata", async () => {
+    policyServer = undefined;
+    const active = { ...runtime(), assertOwnerCurrent: vi.fn() };
+    mocks.peekSessionMcpRuntime.mockReturnValue(active);
+    const params = { uri: "fixture://hosted-app" };
+    expect((await invoke("mcp.app.readResource", params)).mock.calls[0]?.[0]).toBe(true);
+    expect(active.readResource).toHaveBeenCalledOnce();
+    active.readResource.mockClear();
+    policyEntry.toolOverrides = { mcpToolsDeny: { demo: ["resources_read"] } };
+    const denied = await invoke("mcp.app.readResource", params);
+    expect(denied.mock.calls[0]?.[2]?.code).toBe("FORBIDDEN");
+    expect(active.readResource).not.toHaveBeenCalled();
+    expect(active.assertOwnerCurrent).toHaveBeenCalled();
+  });
+
   it("retains a preparation guard and checks it before upstream tool effects", async () => {
     const active = runtime();
     mocks.peekSessionMcpRuntime.mockReturnValue(active);

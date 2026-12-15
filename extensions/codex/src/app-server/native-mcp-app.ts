@@ -306,6 +306,7 @@ export function createCodexNativeMcpAppResultDetailsPreparer(params: {
     const runtime = createNativeMcpRuntime({
       ...params,
       originCallId: item.id,
+      assertCurrent: captureCodexAppServerClientLifetime(params.client, "connection"),
       ...(connectorId ? { connectorId } : {}),
     });
     const tools = (await runtime.listTools?.(serverName))?.tools ?? [];
