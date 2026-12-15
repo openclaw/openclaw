@@ -615,15 +615,18 @@ export function sessionListReadNeedsEventRefresh(
   );
 }
 
-export function negotiatedSessionList<T extends { excludeSubagentKeys?: boolean }>(
-  options: T,
-  gateway: SessionGateway["snapshot"],
-) {
-  if (options.excludeSubagentKeys === undefined || supportsWorkerKeyFilter(gateway)) {
+export function negotiatedSessionList<
+  T extends { excludeSubagentKeys?: boolean; excludeCronKeys?: boolean },
+>(options: T, gateway: SessionGateway["snapshot"]) {
+  if (
+    (options.excludeSubagentKeys === undefined && options.excludeCronKeys === undefined) ||
+    supportsWorkerKeyFilter(gateway)
+  ) {
     return options;
   }
   const copy = { ...options };
   delete copy.excludeSubagentKeys;
+  delete copy.excludeCronKeys;
   return copy;
 }
 
@@ -651,6 +654,7 @@ export function isPrimarySessionListQuery(options: SessionListScope): boolean {
     query.excludeSubagents !== true &&
     query.excludeSubagentKeys !== true &&
     query.excludeCron !== true &&
+    query.excludeCronKeys !== true &&
     query.excludeSystem !== true &&
     query.excludeDock !== false &&
     query.includeGlobal === true &&

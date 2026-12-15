@@ -32,10 +32,11 @@ function resultFor(agentId: string, ts: number) {
   return sessionsResult([{ key: `agent:${agentId}:main`, kind: "direct", updatedAt: ts }], ts);
 }
 describe("session roster refresh", () => {
-  it("omits the worker filter on a one-shot read without support", async () => {
+  it("omits key filters on a one-shot read without support", async () => {
     const request = vi.fn().mockResolvedValue(resultFor("main", 1));
     const { sessions } = rosterFixture(request);
-    await sessions.list({ agentId: "main", excludeSubagentKeys: true });
+    await sessions.list({ agentId: "main", excludeSubagentKeys: true, excludeCronKeys: true });
+    expect(request.mock.lastCall?.[1]).not.toHaveProperty("excludeCronKeys");
     expect(request).toHaveBeenCalledOnce();
     expect(request.mock.lastCall?.[1]).not.toHaveProperty("excludeSubagentKeys");
   });

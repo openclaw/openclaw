@@ -564,6 +564,7 @@ export function filterSessionEntries(
     if (
       selection.isCronRun ||
       (opts.excludeCron === true && (selection.isCron || entry.createdVia === "cron")) ||
+      (opts.excludeCronKeys === true && selection.isCron) ||
       (opts.excludeSystem === true && selection.isSystem) ||
       (opts.excludeDock === true && selection.isDock) ||
       (opts.excludeSubagents === true && selection.isSubagent) ||

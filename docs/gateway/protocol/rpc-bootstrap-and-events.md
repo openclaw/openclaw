@@ -24,8 +24,10 @@ event subscription.
 
 When `hello-ok.features.capabilities` includes `session-list-exclude-subagent-keys`,
 send `excludeSubagentKeys: true` on `sessions.list` to skip worker keys before
-pagination while keeping ordinary spawned chats. Omit the field when the
-capability is absent. Keep the same filter for every page in a window.
+pagination while keeping ordinary spawned chats. Use `excludeCronKeys: true` to
+skip scheduled session keys while keeping named chats created by scheduled jobs.
+`excludeCron: true` also excludes those chats. Omit both key filters when the
+capability is absent. Keep the same filters for every page in a window.
 
 `sessions.subscribe` also accepts `includeMessageBodies: true` to retain complete
 roster `session.message` bodies on that connection, or `false` to release that
