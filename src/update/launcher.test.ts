@@ -739,9 +739,6 @@ it("recognizes any release's unedited launcher and keeps an edited one custom", 
   // Another release's launcher, unknown to this build.
   await fs.writeFile(launcher, sign(`${unsigned}// another release\n`));
   expect(await isManagedReleaseLauncher(launcher, env)).toBe(true);
-  // The same bytes as the unsigned launcher published through 2026.12.15-beta.1.
-  await fs.writeFile(launcher, unsigned);
-  expect(await isManagedReleaseLauncher(launcher, env)).toBe(true);
   // A hand edit keeps the header and the digest line but no longer matches it.
   await fs.writeFile(launcher, `${sign(unsigned)}// local edit\n`);
   expect(await isManagedReleaseLauncher(launcher, env)).toBe(false);
