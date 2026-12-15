@@ -122,10 +122,10 @@ export async function linkOpenClawPeerDependency(params: {
       existing &&
       (!existing.isSymbolicLink() ||
         !previousTarget ||
-        !(await isReleaseHostPath(
+        !isReleaseHostPath(
           (await safeRealpath(previousTarget)) ?? previousTarget,
           params.gitReleasePrefix,
-        )))
+        ))
     ) {
       return "skipped";
     }
@@ -172,7 +172,11 @@ export async function linkOpenClawPeerDependency(params: {
   }
   params.beforePersistentApply?.();
   try {
-    await fs.symlink(params.hostRoot, linkPath, "junction");
+    await fs.symlink(
+      params.gitReleasePrefix ? expectedTarget : params.hostRoot,
+      linkPath,
+      "junction",
+    );
     if (previousTarget) {
       params.logger.warn?.(
         `Repaired OpenClaw host link at ${linkPath}: ${previousTarget} -> ${expectedTarget}`,
@@ -190,17 +194,16 @@ async function readPackageName(packageDir: string): Promise<string | undefined> 
   return typeof manifest?.name === "string" ? manifest.name : undefined;
 }
 
-async function isReleaseHostPath(root: string, releasePrefix: string): Promise<boolean> {
-  const packagePaths = new Set(["openclaw", path.join("lib", "node_modules", "openclaw")]);
-  const relativeRoot = path.relative(releasePrefix, root);
-  if (packagePaths.has(relativeRoot)) {
-    return !(await fs.lstat(root).catch(ignoreMissingPath));
-  }
-  const [releasesDir, generation, ...packagePath] = relativeRoot.split(path.sep);
+function isReleaseHostPath(root: string, releasePrefix: string): boolean {
+  const [releasesDir, generation, ...packagePath] = path
+    .relative(releasePrefix, root)
+    .split(path.sep);
+  const relativePackage = packagePath.join(path.sep);
   return (
-    resolveAppRuntimeGitReleasePrefix(root) === releasePrefix ||
     (releasesDir === "releases" &&
       Boolean(generation && !generation.startsWith(".")) &&
-      packagePaths.has(packagePath.join(path.sep)))
+      (relativePackage === "openclaw" ||
+        relativePackage === path.join("lib", "node_modules", "openclaw"))) ||
+    resolveAppRuntimeGitReleasePrefix(root) === releasePrefix
   );
 }

@@ -221,7 +221,6 @@ export async function refreshStartupPluginQuarantine(params: {
       env: params.env,
       installRecords: plan.installRecords,
       prompter: { shouldRepair: true },
-      gatewayStart: true,
       beforePersistentEffect: async () => {
         if (effectFailure) {
           throw effectFailure.error;

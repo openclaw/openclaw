@@ -2,11 +2,8 @@ import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { refreshStartupPluginQuarantine } from "../commands/doctor-config-preflight-plugin-verification.js";
-import { maybeRepairPluginOpenClawHostLinks } from "../commands/doctor-plugin-host-links.js";
 import { repairInstalledOpenClawHostLinks } from "./plugin-peer-link.js";
 import { usePluginTempDir } from "./test-helpers/fs-fixtures.js";
-import { seedInstalledPluginIndex } from "./test-helpers/installed-plugin-index.js";
 
 const makeTempDir = usePluginTempDir(afterEach, "openclaw-plugin-peer-link-git", () => {
   vi.unstubAllGlobals();
@@ -128,81 +125,36 @@ describe("registered Git plugin host links", () => {
 
   const oldApp = "runtime/host-a/lib/node_modules/openclaw";
   const newApp = "runtime/host-b/lib/node_modules/openclaw";
-  const oldRelease = "git-install/releases/host-a/openclaw";
-  const newRelease = "git-install/releases/host-b/openclaw";
-  const slot = "git-install/openclaw";
   it.each([
-    { name: "app build from its old build", host: newApp, from: oldApp, repaired: true },
+    { name: "app build from an old app build", host: newApp, from: oldApp, repaired: true },
     {
-      name: "app build from a removed build",
+      name: "app build from an old release",
       host: newApp,
+      from: "git-install/releases/host-a/openclaw",
+      repaired: true,
+    },
+    {
+      name: "release from an old app build",
+      host: "git-install/releases/host-b/openclaw",
       from: oldApp,
-      gone: true,
       repaired: true,
     },
-    { name: "app build from an old release", host: newApp, from: oldRelease, repaired: true },
-    { name: "app build from a removed slot", host: newApp, from: slot, gone: true, repaired: true },
-    {
-      name: "app build from a removed older slot",
-      host: newApp,
-      from: "git-install/lib/node_modules/openclaw",
-      gone: true,
-      repaired: true,
-    },
-    { name: "app build, checkout at the slot", host: newApp, from: slot, repaired: false },
-    { name: "release from an old app build", host: newRelease, from: oldApp, repaired: true },
     { name: "app build, user's folder", host: newApp, from: "../src/openclaw", repaired: false },
-    { name: "release, user's folder", host: newRelease, from: "../src/openclaw", repaired: false },
     { name: "app build, other state", host: newApp, from: `../.other/${oldApp}`, repaired: false },
-    {
-      name: "release, other state",
-      host: newRelease,
-      from: `../.other/${oldApp}`,
-      repaired: false,
-    },
-  ])("follows the Mac app's host copies ($name)", async ({ host, from, gone, repaired }) => {
+  ])("rebinds OpenClaw.app runtime links ($name)", async ({ host, from, repaired }) => {
     const { options, link } = gitPeerFixture();
     const hostRoot = path.join(options.stateDir, host);
     const previous = path.join(options.stateDir, from);
     writePackage(hostRoot, { name: "openclaw" });
-    fs.rmSync(previous, { recursive: true, force: true });
-    if (!gone) {
-      writePackage(previous, { name: "openclaw" });
-    }
+    writePackage(previous, { name: "openclaw" });
     fs.unlinkSync(link);
     fs.symlinkSync(previous, link, "junction");
     vi.stubGlobal("__openclawStandaloneRootUrl", new URL(`file://${hostRoot}/`).href);
 
-    const result = await repairInstalledOpenClawHostLinks({
-      ...options,
-      gatewayStart: host === newApp,
-    });
+    const result = await repairInstalledOpenClawHostLinks(options);
 
     expect(result.registeredRepaired).toBe(repaired ? 1 : 0);
-    expect(path.resolve(path.dirname(link), fs.readlinkSync(link))).toBe(
-      repaired ? (host === newRelease ? path.join(options.stateDir, slot) : hostRoot) : previous,
-    );
-    if (repaired && host === newRelease) {
-      fs.unlinkSync(path.join(options.stateDir, slot));
-      fs.symlinkSync(previous, path.join(options.stateDir, slot), "junction");
-      expect(fs.realpathSync(link)).toBe(previous);
-    }
-  });
-
-  it("moves a release link to the app's build at Gateway start but not from Doctor", async () => {
-    const { options, link, previous } = gitPeerFixture();
-    const hostRoot = path.join(options.stateDir, newApp);
-    writePackage(hostRoot, { name: "openclaw" });
-    vi.stubGlobal("__openclawStandaloneRootUrl", new URL(`file://${hostRoot}/`).href);
-    const { env, installRecords } = options;
-    const cfg = { plugins: { allow: ["peer-plugin"] } };
-    await seedInstalledPluginIndex(installRecords, { config: cfg, env });
-
-    await maybeRepairPluginOpenClawHostLinks({ env, prompter: { shouldRepair: true } });
-    expect(fs.realpathSync(link)).toBe(previous);
-
-    await refreshStartupPluginQuarantine({ cfg, env });
-    expect(fs.realpathSync(link)).toBe(hostRoot);
+    expect(fs.realpathSync(link)).toBe(repaired ? hostRoot : previous);
   });
 
   it.each([false, true])(

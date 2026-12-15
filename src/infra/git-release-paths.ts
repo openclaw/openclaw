@@ -96,6 +96,7 @@ export function resolveServingGitReleasePrefix(root: string): string | null {
   return slot?.releaseRoot === root ? slot.prefix : null;
 }
 
+/** OpenClaw.app copies its package to `<state>/runtime/<build>`; returns that state's Git release prefix. */
 export function resolveAppRuntimeGitReleasePrefix(root: string): string | null {
   const build = path.resolve(root, "../../..");
   const runtimeDir = path.dirname(build);

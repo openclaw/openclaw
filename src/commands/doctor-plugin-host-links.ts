@@ -26,7 +26,6 @@ import type { DoctorPrompter } from "./doctor-prompter.js";
 type PluginHostLinkDoctorParams = InstalledPluginIndexRecordStoreOptions & {
   prompter: Pick<DoctorPrompter, "shouldRepair">;
   installRecords?: Record<string, PluginInstallRecord>;
-  gatewayStart?: boolean;
   beforePersistentEffect?: () => void | Promise<void>;
 };
 
@@ -176,7 +175,6 @@ export async function maybeRepairPluginOpenClawHostLinks(
     env: params.env,
     stateDir: params.stateDir,
     filePath: params.filePath,
-    gatewayStart: params.gatewayStart,
     logger,
     onPackageReadError: (error, packageDir, kind) => {
       logger.warn(

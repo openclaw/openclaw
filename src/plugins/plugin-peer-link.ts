@@ -11,7 +11,6 @@ import type { PluginInstallRecord } from "../config/types.plugins.js";
 import {
   resolveAppRuntimeGitReleasePrefix,
   resolveServingGitReleasePrefix,
-  servingGitReleaseSlot,
 } from "../infra/git-release-paths.js";
 import { resolveUserPath } from "../infra/home-dir.js";
 import { resolveOpenClawPackageRootSync } from "../infra/openclaw-root.js";
@@ -263,7 +262,6 @@ export async function reconcileRegisteredOpenClawHostLinks(
     installRecords: Record<string, PluginInstallRecord>;
     extensionsDir: string;
     mode: "audit" | "repair";
-    gatewayStart?: boolean;
     logger?: PluginPeerLinkLogger;
     onPackageReadError?: (error: unknown, packageDir: string) => void;
     beforePersistentApply?: () => void;
@@ -301,16 +299,15 @@ export async function reconcileRegisteredOpenClawHostLinks(
       }
       const host = resolveOpenClawHostRoot();
       const hostRoot = host ? await safeRealpath(host) : null;
-      const servingPrefix = hostRoot ? resolveServingGitReleasePrefix(hostRoot) : null;
-      const gitReleasePrefix =
-        servingPrefix ??
-        (hostRoot && params.gatewayStart ? resolveAppRuntimeGitReleasePrefix(hostRoot) : null);
+      const gitReleasePrefix = hostRoot
+        ? (resolveServingGitReleasePrefix(hostRoot) ?? resolveAppRuntimeGitReleasePrefix(hostRoot))
+        : null;
       if (!hostRoot || !gitReleasePrefix) {
         continue;
       }
       const result = await linkOpenClawPeerDependency({
         installedDir: checkout,
-        hostRoot: servingPrefix ? servingGitReleaseSlot(servingPrefix) : hostRoot,
+        hostRoot,
         gitReleasePrefix,
         logger: params.logger ?? {},
         beforePersistentApply: params.beforePersistentApply,
@@ -402,7 +399,6 @@ export async function repairInstalledOpenClawHostLinks(
     managedNpmRoots: string[];
     installRecords: Record<string, PluginInstallRecord>;
     extensionsDir: string;
-    gatewayStart?: boolean;
     logger: PluginPeerLinkLogger;
     onPackageReadError?: (
       error: unknown,
