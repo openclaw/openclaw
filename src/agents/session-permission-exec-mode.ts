@@ -30,6 +30,20 @@ export const SESSION_PERMISSION_BY_EXEC_MODE = {
   full: "full",
 } as const satisfies Record<ExecMode, PreparedSessionPermissionPolicy["mode"]>;
 
+export function resolveCanonicalExecMode(policy: {
+  mode?: ExecMode;
+  security: ExecSecurity;
+  ask: ExecAsk;
+}): ExecMode | undefined {
+  if (!policy.mode) {
+    return undefined;
+  }
+  const canonical = resolveExecPolicyForMode(policy.mode);
+  return canonical.security === policy.security && canonical.ask === policy.ask
+    ? policy.mode
+    : undefined;
+}
+
 export function resolveEffectiveSessionReadOnly(params: {
   sessionPermissionPolicy?: Pick<PreparedSessionPermissionPolicy, "mode">;
   participationCeiling?: ParticipationCeiling;

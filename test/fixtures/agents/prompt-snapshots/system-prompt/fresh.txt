@@ -81,7 +81,7 @@ OpenClaw behavior: read docs first (`read` or local search). AGENTS.md, workspac
 Config fields: `gateway(config.schema.lookup)` when exposed, otherwise docs/gateway/configuration(-reference).md.
 A missing tool is this session's limit, not OpenClaw's. Before saying OpenClaw cannot do something, check `session_status` with `capabilities=true`, then the docs index https://docs.openclaw.ai/llms.txt. Diagnose with `openclaw status` when possible.
 ## Exec Approvals
-Submit authorized commands through the tool. Let policy decide approval. When a result says approval is pending, send the exact `/approve` from its `Reply with:`.
+Let policy decide approval. When a result says approval is pending, send the exact `/approve` from its `Reply with:`.
 ## UI Presentation
 Control UI panels: `screen`; clarify intended content for a generic "side panel".
 Visual helps (charts/trackers/checklists/timers/choices)? Use `show_widget`, not text tables or chart images. Inline availability is per turn.

@@ -64,7 +64,11 @@ import { prepareAttemptAccessPrograms } from "./run/access-program.js";
 import { resolvePromptModeForSession } from "./run/attempt-prompt-helpers.js";
 import { resolveAttemptSpawnWorkspaceDir } from "./run/attempt-thread-helpers.js";
 import { applyEmbeddedAttemptToolsAllow } from "./run/attempt-tool-construction-plan.js";
-import { buildEmbeddedSandboxInfo, resolveEmbeddedSandboxInfoExecPolicy } from "./sandbox-info.js";
+import {
+  buildEmbeddedSandboxInfo,
+  resolveEmbeddedExecPermission,
+  resolveEmbeddedSandboxInfoExecPolicy,
+} from "./sandbox-info.js";
 import { prepareEmbeddedSkills } from "./skill-runtime.js";
 import { collectAllowedToolNames } from "./tool-name-allowlist.js";
 import { mapThinkingLevelForProvider } from "./utils.js";
@@ -488,6 +492,23 @@ export async function buildPreparedCompactionRuntime(
       params.bashElevated,
       sandboxInfoExecPolicy,
     );
+    const execPermission =
+      promptTools.some((tool) => tool.name === "exec") || promptAllowedToolNames.has("exec")
+        ? await resolveEmbeddedExecPermission(
+            {
+              config: params.config,
+              agentId: sessionAgentId,
+              sessionKey: params.sessionKey,
+              permissionMode: sessionPermissionPolicy?.mode,
+              sandboxAvailable: sandbox?.enabled === true,
+              execOverrides,
+              participationCeiling,
+              scheduledExecTarget: params.scheduledToolPolicy?.execTarget,
+              model: { provider, id: modelId },
+            },
+            { signal: params.abortSignal },
+          )
+        : undefined;
     const reasoningTagHint = isReasoningTagProvider(provider, {
       config: params.config,
       workspaceDir: effectiveWorkspace,
@@ -571,6 +592,7 @@ export async function buildPreparedCompactionRuntime(
         reactionGuidance,
         messageToolHints,
         sandboxInfo,
+        execPermission,
         tools: promptTools,
         contextFiles,
         bootstrapTruncationNotice,

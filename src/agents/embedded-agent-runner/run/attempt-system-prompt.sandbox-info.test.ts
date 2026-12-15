@@ -55,6 +55,11 @@ it.each(cases)("prepares sandbox prompt reporting with elevation $name", async (
     );
     expect(prepared.systemPromptReport?.sandbox).toEqual({ mode: "all", sandboxed: true });
     expect(prepared.systemPromptText).toContain("## Sandbox");
+    expect(prepared.systemPromptText).toContain(
+      testCase.required
+        ? "Commands run in the sandbox without approval prompts."
+        : "Allowlisted commands run; others are normally denied.",
+    );
     if (testCase.elevated?.enabled) {
       expect(policyRead).toHaveBeenCalled();
       if (!testCase.required) {
@@ -63,21 +68,18 @@ it.each(cases)("prepares sandbox prompt reporting with elevation $name", async (
       expect(prepared.systemPromptText).toContain(testCase.promptLine);
     } else {
       expect(policyRead).not.toHaveBeenCalled();
-      expect(approvalRead).not.toHaveBeenCalled();
       expect(prepared.systemPromptText).not.toContain("Current elevated level:");
       if (testCase === disabled) {
         if (!prepared.prepareToolPrompt) {
           throw new Error("Expected the actual refreshable prompt entry");
         }
         policyRead.mockClear();
-        approvalRead.mockClear();
         const refresh = await prepared.prepareToolPrompt(tools, { permissionChanged: true });
         const prompt = refresh(prepared.systemPromptText);
         expect(prompt).toContain("## Permission change");
         expect(prompt).toContain("## Sandbox");
         expect(prompt).not.toContain("Current elevated level:");
         expect(policyRead).not.toHaveBeenCalled();
-        expect(approvalRead).not.toHaveBeenCalled();
       }
     }
   });

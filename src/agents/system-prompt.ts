@@ -49,6 +49,7 @@ import type {
 import {
   buildExecApprovalPromptGuidance,
   buildOpenClawControlSection,
+  type ExecPermissionFact,
 } from "./system-prompt-control.js";
 import { buildDocumentationSection } from "./system-prompt-documentation.js";
 import {
@@ -194,6 +195,7 @@ export type AgentSystemPromptParams = {
   mcpServerInstructions?: readonly McpServerInstruction[];
   messageTool?: Parameters<typeof buildUiPresentationPrompt>[0]["messageTool"];
   sandboxInfo?: EmbeddedSandboxInfo;
+  execPermission?: ExecPermissionFact;
   fsWorkspaceOnly?: boolean;
   sessionProjectGuidance?: string;
   reactionGuidance?: {
@@ -581,6 +583,12 @@ function prepareAgentSystemPrompt(params: AgentSystemPromptParams) {
           runtimeChannel: params.runtimeInfo?.channel,
           inlineButtonsEnabled,
           runtimeCapabilities,
+          execPermission:
+            params.execPermission === "sandbox" &&
+            elevated?.allowed &&
+            elevated.defaultLevel !== "off"
+              ? undefined
+              : params.execPermission,
         }),
       ],
     authorized_senders: () => ownerLine && ["## Authorized Senders", ownerLine],

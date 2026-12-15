@@ -86,6 +86,7 @@ import {
   applyEmbeddedAttemptToolsAllow,
   mergeForcedEmbeddedAttemptToolsAllow,
 } from "../embedded-agent-runner/run/attempt-tool-construction-plan.js";
+import { resolveEmbeddedExecPermission } from "../embedded-agent-runner/sandbox-info.js";
 import { AgentHarnessToolPolicyError } from "../harness/errors.js";
 import { assertAgentHarnessExecutionEnvironment } from "../harness/execution-environment.js";
 import {
@@ -1433,6 +1434,23 @@ async function prepareCliRunContextWithinReadFence(
             agentId: sessionAgentId,
             sessionKey: params.sessionKey,
             sessionId: params.sessionId,
+            execPermission:
+              mcpContextBase && promptToolNames.includes("exec") && !nodeExec
+                ? await resolveEmbeddedExecPermission(
+                    {
+                      config: params.config,
+                      agentId: sessionAgentId,
+                      sessionKey: params.sessionKey,
+                      permissionMode: params.sessionEntry?.permissionMode,
+                      sandboxAvailable: mcpProjection.preparedSandbox?.enabled === true,
+                      execOverrides: params.execOverrides,
+                      participationCeiling: operatorAuthority?.participationCeiling,
+                      scheduledExecTarget: params.scheduledToolPolicy?.execTarget,
+                      model: { provider: params.provider, id: modelId },
+                    },
+                    { signal: params.abortSignal },
+                  )
+                : undefined,
           });
     let systemPrompt = !skipsSystemPromptBuild
       ? (backendResolved.transformSystemPrompt?.({

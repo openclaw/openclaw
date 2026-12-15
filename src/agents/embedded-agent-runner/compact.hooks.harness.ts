@@ -863,6 +863,7 @@ export async function loadCompactHooksHarness(options: { durableSession?: boolea
 
   vi.doMock("./sandbox-info.js", () => ({
     buildEmbeddedSandboxInfo: vi.fn(() => undefined),
+    resolveEmbeddedExecPermission: vi.fn(async () => undefined),
     resolveEmbeddedSandboxInfoExecPolicy: vi.fn(() => ({})),
   }));
 
