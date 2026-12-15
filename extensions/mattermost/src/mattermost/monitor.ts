@@ -1,6 +1,7 @@
 import { fanInChannelIngressLifecycles } from "openclaw/plugin-sdk/channel-ingress-runtime";
+import { toErrorObject } from "openclaw/plugin-sdk/error-runtime";
 import { isLoopbackHost } from "openclaw/plugin-sdk/gateway-runtime";
-import type { ChannelHistoryEdit } from "openclaw/plugin-sdk/reply-history";
+import type { ChannelHistoryEdit } from "openclaw/plugin-sdk/reply-reference";
 import { createRuntimeConfigReader } from "openclaw/plugin-sdk/runtime-config-snapshot";
 import {
   normalizeOptionalString,
@@ -219,7 +220,7 @@ export async function monitorMattermostProvider(opts: MonitorMattermostOpts = {}
     turnAdoptionLifecycle: MattermostIngressLifecycle;
     separateRoot?: boolean;
     admission?: Promise<void>;
-    failure?: unknown;
+    failure?: Error;
     historyEdits?: Array<{ edit: ChannelHistoryEdit; lifecycle?: MattermostIngressLifecycle }>;
   };
   const separateRoots =
@@ -298,10 +299,11 @@ export async function monitorMattermostProvider(opts: MonitorMattermostOpts = {}
         lifecycle: {
           ...lifecycle,
           onFailed: async (error) => {
+            const failure = toErrorObject(error, "Mattermost inbound dispatch failed");
             for (const entry of entries) {
-              entry.failure = error;
+              entry.failure = failure;
             }
-            await lifecycle?.onFailed?.(error);
+            await lifecycle?.onFailed?.(failure);
           },
         },
         dispatch: async (admissionLifecycle) => {

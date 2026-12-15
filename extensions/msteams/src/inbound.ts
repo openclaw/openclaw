@@ -5,6 +5,7 @@ import {
   type ChannelCommandSource,
 } from "openclaw/plugin-sdk/channel-inbound";
 import { decodeHtmlEntities } from "openclaw/plugin-sdk/html-entity-runtime";
+import type { MSTeamsTurnContext } from "./sdk-types.js";
 
 export function htmlCommandSourceToPlainText(source: ChannelCommandSource): ChannelCommandSource {
   let result = replaceChannelCommandSource(source, /<[^>]*>/g, () => " ");
@@ -112,6 +113,24 @@ export function extractMSTeamsConversationMessageId(raw: string): string | undef
   const match = /(?:^|;)messageid=([^;]+)/i.exec(raw);
   const value = match?.[1]?.trim() ?? "";
   return value || undefined;
+}
+
+export function resolveMSTeamsConversation(activity: MSTeamsTurnContext["activity"]) {
+  const conversation = activity.conversation;
+  const rawConversationId = conversation?.id ?? "";
+  const conversationId = normalizeMSTeamsConversationId(rawConversationId);
+  const conversationMessageId = extractMSTeamsConversationMessageId(rawConversationId);
+  const conversationType = conversation?.conversationType ?? "personal";
+  const isChannel = conversationType === "channel";
+  const threadId = isChannel ? (conversationMessageId ?? activity.replyToId) : undefined;
+  return {
+    conversationId,
+    conversationMessageId,
+    conversationType,
+    isChannel,
+    threadId,
+    historyKey: threadId ? `${conversationId}:thread:${threadId}` : conversationId,
+  };
 }
 
 export function parseMSTeamsActivityTimestamp(value: unknown): Date | undefined {

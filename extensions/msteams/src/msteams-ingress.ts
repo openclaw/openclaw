@@ -15,7 +15,7 @@ import {
 } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { raceWithTimeout } from "openclaw/plugin-sdk/time-runtime";
 import { classifyMSTeamsSendError } from "./errors.js";
-import { resolveMSTeamsConversation } from "./monitor-handler/inbound-facts.js";
+import { resolveMSTeamsConversation } from "./inbound.js";
 import { MSTEAMS_REQUEST_TIMEOUT_MS } from "./request-timeout.js";
 import { getMSTeamsRuntime } from "./runtime.js";
 import type { MSTeamsTurnContext } from "./sdk-types.js";

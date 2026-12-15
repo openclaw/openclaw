@@ -14,11 +14,11 @@ import type { MSTeamsAttachmentLike } from "../attachments/types.js";
 import { tryNormalizeBotFrameworkServiceUrl } from "../bot-framework-service-url.js";
 import type { StoredConversationReference } from "../conversation-store.js";
 import {
-  extractMSTeamsConversationMessageId,
   extractMSTeamsQuoteInfo,
   htmlCommandSourceToPlainText,
   normalizeMSTeamsConversationId,
   normalizeMSTeamsCommandSource,
+  resolveMSTeamsConversation,
   stripMSTeamsMentionTags,
   wasMSTeamsBotMentioned,
 } from "../inbound.js";
@@ -129,24 +129,6 @@ export function buildMSTeamsConversationReference(
     locale: activity.locale,
     ...(clientInfo?.timezone ? { timezone: clientInfo.timezone } : {}),
     ...(threadId ? { threadId } : {}),
-  };
-}
-
-export function resolveMSTeamsConversation(activity: MSTeamsTurnContext["activity"]) {
-  const conversation = activity.conversation;
-  const rawConversationId = conversation?.id ?? "";
-  const conversationId = normalizeMSTeamsConversationId(rawConversationId);
-  const conversationMessageId = extractMSTeamsConversationMessageId(rawConversationId);
-  const conversationType = conversation?.conversationType ?? "personal";
-  const isChannel = conversationType === "channel";
-  const threadId = isChannel ? (conversationMessageId ?? activity.replyToId) : undefined;
-  return {
-    conversationId,
-    conversationMessageId,
-    conversationType,
-    isChannel,
-    threadId,
-    historyKey: threadId ? `${conversationId}:thread:${threadId}` : conversationId,
   };
 }
 

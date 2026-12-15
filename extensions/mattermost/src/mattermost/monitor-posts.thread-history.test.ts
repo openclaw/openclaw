@@ -9,7 +9,7 @@ import {
 } from "openclaw/plugin-sdk/channel-inbound";
 import { createPluginRuntimeMock } from "openclaw/plugin-sdk/channel-test-helpers";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
-import { createChannelHistoryEdits } from "openclaw/plugin-sdk/reply-history";
+import { createChannelHistoryEdits } from "openclaw/plugin-sdk/reply-reference";
 import { deleteSessionEntry, upsertSessionEntry } from "openclaw/plugin-sdk/session-store-runtime";
 import {
   closeOpenClawAgentDatabasesAsync,

@@ -18,7 +18,7 @@ import { mergePairLoopGuardConfig } from "openclaw/plugin-sdk/pair-loop-guard-ru
 import {
   createChannelHistoryEdits,
   type ChannelHistoryEdit,
-} from "openclaw/plugin-sdk/reply-history";
+} from "openclaw/plugin-sdk/reply-reference";
 import { resolvePinnedMainDmOwnerFromAllowlist } from "openclaw/plugin-sdk/security-runtime";
 import {
   normalizeOptionalString,

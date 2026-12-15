@@ -1,4 +1,4 @@
-import type { createChannelHistoryEdits } from "openclaw/plugin-sdk/reply-history";
+import type { createChannelHistoryEdits } from "openclaw/plugin-sdk/reply-reference";
 import { getSessionEntryAsync, resolveStorePath } from "openclaw/plugin-sdk/session-store-runtime";
 import { raceWithTimeout } from "openclaw/plugin-sdk/time-runtime";
 import { z } from "zod";

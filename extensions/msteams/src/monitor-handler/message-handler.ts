@@ -14,16 +14,19 @@ import { bindIngressLifecycleToReplyOptions } from "openclaw/plugin-sdk/channel-
 import { normalizeCommandBody } from "openclaw/plugin-sdk/command-surface";
 import { resolveChannelContextVisibilityMode } from "openclaw/plugin-sdk/context-visibility-runtime";
 import { resolvePromptHistoryLimit } from "openclaw/plugin-sdk/number-runtime";
+import { createChannelHistoryWindow, type HistoryEntry } from "openclaw/plugin-sdk/reply-history";
 import {
   createChannelHistoryEdits,
-  createChannelHistoryWindow,
   type ChannelHistoryEdit,
-  type HistoryEntry,
-} from "openclaw/plugin-sdk/reply-history";
+} from "openclaw/plugin-sdk/reply-reference";
 import { createRuntimeConfigReader } from "openclaw/plugin-sdk/runtime-config-snapshot";
 import { resolveMSTeamsAccountConfig } from "../accounts.js";
 import { formatUnknownError } from "../errors.js";
-import { normalizeMSTeamsCommandSource, parseMSTeamsActivityTimestamp } from "../inbound.js";
+import {
+  normalizeMSTeamsCommandSource,
+  parseMSTeamsActivityTimestamp,
+  resolveMSTeamsConversation,
+} from "../inbound.js";
 import type { MSTeamsMessageHandlerDeps } from "../monitor-handler.types.js";
 import {
   parseClaimedActivity,
@@ -46,7 +49,6 @@ import { createMSTeamsHandlerConfigReader } from "./config.js";
 import { prepareMSTeamsInboundContent } from "./inbound-content.js";
 import {
   assembleMSTeamsInboundFacts,
-  resolveMSTeamsConversation,
   prepareMSTeamsDebounceEntry,
   type MSTeamsDebounceEntry,
 } from "./inbound-facts.js";
@@ -829,7 +831,11 @@ export function createMSTeamsMessageHandler(deps: MSTeamsMessageHandlerDeps) {
     if (!turnAdoptionLifecycle) {
       return;
     }
-    if (!turnAdoptionLifecycle.isBatchOpen && supportsEdits(context.activity)) {
+    if (
+      !turnAdoptionLifecycle.isBatchOpen &&
+      !context.activity.value &&
+      supportsEdits(context.activity)
+    ) {
       turnAdoptionLifecycle.onDeferred((candidate, next) => {
         try {
           const activity = parseClaimedActivity(candidate.payload);
