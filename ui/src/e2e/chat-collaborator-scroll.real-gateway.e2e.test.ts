@@ -185,6 +185,21 @@ async function identity(page: Page) {
     };
   });
 }
+function expectIdentity(
+  snapshot: Awaited<ReturnType<typeof identity>>,
+  index: number,
+  authMethod: "trusted-proxy" | "device-token",
+) {
+  expect(snapshot).toMatchObject({
+    user: {
+      id: profileIds[index],
+      name: people[index]!.name,
+      identity: { type: "profile", id: profileIds[index] },
+    },
+    authMethod,
+    connId: expect.any(String),
+  });
+}
 async function assertAlignment(page: Page, prompt: string, own: boolean) {
   const row = page.locator(".chat-group.user", { hasText: prompt });
   await row.waitFor();
@@ -292,6 +307,11 @@ suite.define(() => {
                 "matching Gateway and UI build must serve the profile document",
               ).toBe(200);
               await waitForControlUiGatewayReady(page);
+              // The profile visit bootstraps the personal device token used on chat navigation.
+              await expect
+                .poll(async () => (await identity(page)).user?.id)
+                .toBe(profileIds[index]);
+              expectIdentity(await identity(page), index, "trusted-proxy");
               if (index === 0) {
                 await evaluateControlUiContext(
                   page,
@@ -318,15 +338,7 @@ suite.define(() => {
             }
             const identities = await Promise.all(pages.map(identity));
             for (const index of [0, 1]) {
-              expect(identities[index]).toMatchObject({
-                user: {
-                  id: profileIds[index],
-                  name: people[index]!.name,
-                  identity: { type: "profile", id: profileIds[index] },
-                },
-                authMethod: "trusted-proxy",
-                connId: expect.any(String),
-              });
+              expectIdentity(identities[index]!, index, "device-token");
             }
             expect(identities[0]!.connId).not.toBe(identities[1]!.connId);
             expect(profileIds[0]).not.toBe(profileIds[1]);
