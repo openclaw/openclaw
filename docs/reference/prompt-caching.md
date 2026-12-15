@@ -565,7 +565,9 @@ Edges to know:
 - A provider that evicts the cache early makes the warm-cache case cost a full
   uncached request, the same as without idle summaries.
 
-Turning `agents.defaults.compaction.idle` off discards a summary already held.
+Turning `agents.defaults.compaction.idle` off discards a summary already held
+at the session's next request. Turning it back on before then keeps the summary,
+which still applies only if it matches the transcript.
 Idle summaries also follow the same off switches as compaction before
 requests: `agents.defaults.promptCacheKeepWarm: false`,
 `agents.defaults.compaction.enabled: false`, or a selected

@@ -641,10 +641,14 @@ export function selectSwitchView(params: {
         index < pendingStart && messageRoute(message) !== undefined && replayedAnswers(message),
     );
     const reply = messages[last];
-    // Only after a finished turn: a turn handed off to subagents resumes on their results.
+    const lead = messages[0];
+    // Only after a finished turn: a turn handed off to subagents resumes on their results. A
+    // reply kept by a later compaction reports the prompt before it, not the history now sent.
     if (
       !idleReturn ||
       reply?.role !== "assistant" ||
+      (lead?.role === "compactionSummary" &&
+        new Date(lead.timestamp).getTime() >= reply.timestamp) ||
       messageRoute(reply) !== route ||
       reply.stopReason !== "stop" ||
       messages.slice(last + 1, pendingStart).some((message) => message.role !== "user")

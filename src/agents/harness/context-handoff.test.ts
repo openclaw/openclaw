@@ -536,6 +536,26 @@ describe("idle return", () => {
     expect(idleView(pending, history.length, now, now - MINUTE)?.idle).toBe(true);
   });
 
+  it("keeps the history a compaction just kept", () => {
+    const history = session();
+    // The held summary was applied before this request: its retry sends the summary and the
+    // kept tail, whose last reply still reports the prompt before compaction.
+    const summary: AgentMessage = {
+      role: "compactionSummary",
+      summary: "SUMMARY: keep the session cheap",
+      tokensBefore: 160_000,
+      timestamp: clock++,
+    };
+    const compacted = [summary, ...history.slice(1)];
+    const later = clock + 24 * 60 * MINUTE;
+    expect(idleView([...compacted, userTurn("back")], compacted.length, later)).toBeUndefined();
+    // A large reply after the compaction still opens a view on a later cold return.
+    const after = [...compacted, userTurn("more"), large(reply(A, "answer after compaction"))];
+    expect(idleView([...after, userTurn("back")], after.length, clock + 2 * later)?.idle).toBe(
+      true,
+    );
+  });
+
   it("keeps the full history when the last prompt was small", () => {
     const history = session();
     large(history.at(-1)!, 120_000);
