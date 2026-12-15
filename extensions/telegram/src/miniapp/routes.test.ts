@@ -425,45 +425,51 @@ it("recovers wildcard-only Control UI access with an explicit owner ID and rejec
   });
 });
 
-it("binds the expanded Portal to one owner launch on the registered Mini App route", async () => {
+it("binds the 3D button to its owner and opens the same Portal with a fresh link after expiry", async () => {
   const cfg = config(["123456", "654321"]);
-  const { route } = registerMiniApp(cfg);
-  const link = await resolveTelegramPortalLink({
-    cfg,
-    accountId: "ops",
-    chatId: "123456",
-    portalId: "p4321",
-  });
-  expect(link?.webApp).toBe(true);
-  const launch = new URL(link?.url ?? "");
-  expect(`${launch.origin}${launch.pathname}${launch.search}`).toBe(
-    "https://gateway.example/__openclaw_tg_miniapp/?accountId=ops",
-  );
-  expect(launch.hash).toMatch(/^#launchTicket=[\w-]+$/);
-  const launchTicket = new URLSearchParams(launch.hash.slice(1)).get("launchTicket");
-  const authenticate = (userId: string) =>
-    callAuth(
-      route,
-      {
-        accountId: "ops",
-        initData: signedInitData(userId, "portal"),
+  const { route, gatewayRequest } = registerMiniApp(cfg);
+  gatewayRequest.mockResolvedValue({ portals: [openPortal] });
+  const issue = async () => {
+    const link = await resolveTelegramPortalLink({
+      cfg,
+      accountId: "ops",
+      chatId: "123456",
+      portalId: openPortal.id,
+    });
+    expect(link?.webApp).toBe(true);
+    const launch = new URL(link?.url ?? "");
+    expect(launch.pathname).toBe("/__openclaw_tg_miniapp/portal");
+    const launchTicket = new URLSearchParams(launch.hash.slice(1)).get("launchTicket");
+    return (userId: string) => {
+      const body = {
+        accountId: launch.searchParams.get("accountId"),
+        initData: signedInitData(userId, "preview"),
         launchTicket,
-        portalId: "p9999",
-        redirect: "https://other.example/",
-      },
-      "203.0.113.80",
-    );
-  expect((await authenticate("654321")).statusCode).toBe(401);
-  expect(issueDeviceBootstrapToken).not.toHaveBeenCalled();
-  const res = await authenticate("123456");
-  expect(res.statusCode).toBe(200);
-  expect(JSON.parse(res.body)).toEqual({
-    bootstrapToken: "issued",
-    controlUiUrl: "https://gateway.example/openclaw/portals?portal=p4321&view=expanded",
-    gatewayUrl: "wss://gateway.example/openclaw",
-  });
-  expect((await authenticate("123456")).statusCode).toBe(401);
-  expect(issueDeviceBootstrapToken).toHaveBeenCalledOnce();
+        portal: true,
+      };
+      const req = prepareAuthRequest(
+        createMockIncomingRequest([JSON.stringify(body)]),
+        "203.0.113.80",
+      );
+      req.headers.origin = launch.origin;
+      return callRouteRequest(route, req);
+    };
+  };
+  vi.useFakeTimers({ toFake: ["Date"] });
+  try {
+    const first = await issue();
+    vi.setSystemTime(Date.now() + 300_000);
+    expect((await first("123456")).statusCode).toBe(401);
+    const retry = await issue();
+    expect((await retry("654321")).statusCode).toBe(401);
+    expect(gatewayRequest).not.toHaveBeenCalled();
+    expect(JSON.parse((await retry("123456")).body)).toEqual({ portalUrl: openPortal.url });
+    expect((await retry("123456")).statusCode).toBe(401);
+    expect(gatewayRequest).toHaveBeenCalledOnce();
+    expect(issueDeviceBootstrapToken).not.toHaveBeenCalled();
+  } finally {
+    vi.useRealTimers();
+  }
 });
 
 it.each([

@@ -34,7 +34,7 @@ If `/controlui` replies with `Restricted to the bot owner`, ask your OpenClaw ad
 
 ## Open a 3D preview
 
-In an owner DM, tap **Open 3D** on a [3D preview](/channels/telegram/media#3d-previews) to open that [Portal](/gateway/portals) expanded in the Control UI. The Mini App uses the same owner check as `/controlui`. Its single-use button expires after five minutes. If it expires, run `/controlui` and select the viewer under **Portals**.
+In an owner DM, tap **Open 3D** on a [3D preview](/channels/telegram/media#3d-previews) to open only that [Portal](/gateway/portals), without loading the Control UI. The same owner and HTTPS requirements apply as for `/controlui portal <id>`. The button works once for five minutes. If it expires, request a fresh preview or send `/controlui portal <id>` for the running viewer.
 
 Other DMs and DMs with inline buttons disabled can receive a regular HTTPS Control UI link instead. It requires the usual Control UI access and contains no launch ticket or Portal credentials. Groups receive neither link. Your device still needs network access to the Portal.
 
