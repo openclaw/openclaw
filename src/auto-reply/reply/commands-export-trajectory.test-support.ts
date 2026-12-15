@@ -42,6 +42,7 @@ function makeParams(workspaceDir = tempDirs.make("openclaw-export-command-")) {
 function mockCommandBoundaries(
   options: {
     privateTargets?: Awaited<ReturnType<typeof resolvePrivateCommandRouteTargets>>;
+    deliveryOutcome?: Awaited<ReturnType<typeof deliverPrivateCommandReply>>;
     result?: { content?: Array<{ type: string; text?: string }>; details?: ExecToolDetails };
   } = {},
 ) {
@@ -68,7 +69,7 @@ function mockCommandBoundaries(
   commandMocks.resolvePrivateCommandRouteTargets.mockResolvedValue(options.privateTargets ?? []);
   commandMocks.deliverPrivateCommandReply.mockImplementation(async ({ targets, reply }) => {
     privateReplies.push({ targets, text: reply.text });
-    return "suppressed";
+    return options.deliveryOutcome ?? "suppressed";
   });
   return { execCalls, privateReplies };
 }
@@ -178,8 +179,10 @@ describe("buildExportTrajectoryCommandReply", () => {
     },
   );
 
-  it.each([true, false])("keeps group exports private (owner route=%s)", async (hasRoute) => {
+  it.each(["no route", "suppressed", "pending"] as const)("group export: %s", async (outcome) => {
+    const hasRoute = outcome !== "no route";
     const { execCalls, privateReplies } = mockCommandBoundaries({
+      deliveryOutcome: hasRoute ? outcome : undefined,
       privateTargets: hasRoute
         ? [
             { channel: "telegram", to: "owner-dm", accountId: "account-1" },
@@ -195,12 +198,18 @@ describe("buildExportTrajectoryCommandReply", () => {
 
     const reply = await buildExportTrajectoryCommandReply(params);
     if (!hasRoute) {
-      expect(reply.text).toContain("Run /export-trajectory from an owner DM");
+      expect(reply.text).toBe(
+        "No private owner approval route is available for the trajectory export. Run /export-trajectory from an owner DM so the sensitive trajectory bundle is not posted in this chat.",
+      );
       expect(execCalls).toHaveLength(0);
       expect(privateReplies).toHaveLength(0);
       return;
     }
-    expect(reply.text).toContain("Private delivery of the export request was suppressed");
+    expect(reply.text).toBe(
+      outcome === "pending"
+        ? "Trajectory exports are sensitive. OpenClaw can’t confirm private delivery of the export request to the owner yet."
+        : "Trajectory exports are sensitive. Private delivery of the export request was suppressed.",
+    );
     expect(reply.text).not.toContain(params.workspaceDir);
     expect(reply.text).not.toContain("traj-approval");
     expect(reply.text).not.toContain("--request-json-base64");

@@ -19,11 +19,11 @@ import { parseSlashCommandWithSetUnset } from "./commands-setunset.js";
 import type { CommandHandler, HandleCommandsParams } from "./commands-types.js";
 
 const MCP_SHOW_PRIVATE_ROUTE_UNAVAILABLE =
-  "I couldn't find a private owner route for MCP configuration. Run /mcp show from an owner DM so sensitive server details are not posted in this chat.";
+  "No private owner route is available for MCP configuration. Run /mcp show from an owner DM so sensitive server details are not posted in this chat.";
 const MCP_SHOW_PRIVATE_ROUTE_REPLIES = {
   delivered: "MCP server configuration is sensitive. I sent the details to the owner privately.",
   pending:
-    "MCP server configuration is sensitive. Private delivery is pending; I can't confirm receipt yet.",
+    "MCP server configuration is sensitive. OpenClaw can’t confirm private delivery to the owner yet.",
   suppressed:
     "MCP server configuration is sensitive. Private delivery was suppressed; no details were sent.",
   failed: MCP_SHOW_PRIVATE_ROUTE_UNAVAILABLE,

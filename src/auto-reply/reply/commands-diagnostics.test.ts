@@ -604,7 +604,9 @@ describe("diagnostics command", () => {
     );
 
     expect(result?.shouldContinue).toBe(false);
-    expect(result?.reply?.text).toContain("Run /diagnostics from an owner DM");
+    expect(result?.reply?.text).toBe(
+      "No private owner approval route is available for diagnostics. Run /diagnostics from an owner DM so the sensitive diagnostics details are not posted in this chat.",
+    );
     expect(execCalls).toHaveLength(0);
     expect(privateReplies).toHaveLength(0);
   });
@@ -662,8 +664,8 @@ describe("diagnostics command", () => {
       true,
     );
 
-    expect(result?.reply?.text).toContain(
-      "Private delivery is pending; I can't confirm receipt yet",
+    expect(result?.reply?.text).toBe(
+      "Diagnostics are sensitive. OpenClaw can’t confirm private delivery to the owner yet.",
     );
     expect(result?.reply?.text).not.toContain("sent the diagnostics");
     expect(result?.reply?.text).not.toContain("/private/diagnostics.zip");
