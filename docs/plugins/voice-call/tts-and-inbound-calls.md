@@ -211,7 +211,9 @@ call open for another question. Error details are never spoken. An explicit
 
 For inbound Twilio calls with streaming and realtime disabled, the verified,
 admitted initial webhook returns the greeting and speech collection together.
-The greeting does not wait for a later answered status callback.
+The greeting does not wait for a later answered status callback. An identical
+signed retry recovers that response without repeating admission or greeting
+bookkeeping; streaming and realtime responses retain their replay protection.
 
 For outbound `conversation` calls, first-message handling is tied to live
 playback state:
