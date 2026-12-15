@@ -34,6 +34,8 @@ import * as serviceFiles from "./launchd-service-files.js";
 import { macosAppCliScripts } from "./macos-app-cli.js";
 import * as runtimePaths from "./runtime-paths.js";
 import { commitDaemonRuntimePin, readDaemonRuntimePin } from "./runtime-pin-state.js";
+import { auditGatewayInstallPreservation } from "./service-audit-preservation.js";
+import type { ServiceDefinitionDrift } from "./service-audit-types.js";
 import { seedCompletedRuntimePinMigration } from "./test-helpers/service-audit-runtime-pin.js";
 
 const native = vi.hoisted(() => ({
@@ -424,17 +426,20 @@ describe.skipIf(process.platform === "win32")("LaunchAgent file restoration", ()
     await save(`${previous}:/usr/bin:/bin`, path.join(previous, "bun"));
     const replacement = path.join(env.HOME, "replacement/bun");
     await writeFile(replacement, '#!/bin/sh\nexec /bin/sh "$@"\n', 0o755);
-    const existingCommand = await readLaunchAgentProgramArguments(env);
-    const reinstall = await buildGatewayInstallPlan({
-      env: { ...env, PATH: previous },
-      platform: "darwin",
-      port: 18789,
-      runtime: "bun",
-      runtimePath: replacement,
-      serviceCli: { executable: replacement, entrypoint: entry },
-      existingCommand,
-      existingEnvironment: existingCommand?.environment,
-    });
+    const plan = async () => {
+      const existingCommand = await readLaunchAgentProgramArguments(env);
+      return buildGatewayInstallPlan({
+        env: { ...env, PATH: previous },
+        platform: "darwin",
+        port: 18789,
+        runtime: "bun",
+        runtimePath: replacement,
+        serviceCli: { executable: replacement, entrypoint: entry },
+        existingCommand,
+        existingEnvironment: existingCommand?.environment,
+      });
+    };
+    const reinstall = await plan();
     vi.mocked(runtimePaths.resolvePinnedDaemonRuntimePath).mockResolvedValue(replacement);
     await serviceFiles.stageLaunchAgentBunRuntime({ env, runtimePath: replacement });
     await serviceFiles.rewriteLaunchAgentPlistForRestart({ env, label, plistPath });
@@ -443,6 +448,16 @@ describe.skipIf(process.platform === "win32")("LaunchAgent file restoration", ()
     vi.mocked(runtimePaths.resolvePinnedDaemonRuntimePath).mockResolvedValueOnce(originalBun);
     await serviceFiles.stageLaunchAgentBunRuntime({ env, runtimePath: originalBun });
     const restored = await readLaunchAgentProgramArguments(env);
+
+    await stageLaunchAgent({ ...reinstall, env, stdout: new PassThrough() });
+    const installed = await readLaunchAgentProgramArguments(env);
+    const stale = path.join(previous, "openclaw");
+    await fs.rename(stale, `${stale}.saved`);
+    await writeFile(stale, "#!/bin/sh\necho replacement\n", 0o755);
+    const findings: ServiceDefinitionDrift[] = [];
+    auditGatewayInstallPreservation(installed, await plan(), "darwin", findings);
+    expect.soft(findings).toEqual([]);
+    await fs.rename(`${stale}.saved`, stale);
 
     const operator = path.join(env.HOME, "operator ");
     const preferred = path.join(operator, "openclaw");
@@ -504,12 +519,15 @@ describe.skipIf(process.platform === "win32")("LaunchAgent file restoration", ()
         0o755,
       );
       expect.soft(runPlugin()).toBe("operator\nplugin");
-      await fs.unlink(preferred);
+      const alternate = path.join(env.HOME, "alternate");
+      await fs.mkdir(alternate);
+      await fs.rename(preferred, path.join(alternate, "openclaw"));
+      const delegated = process.env.PATH?.replace(operator, alternate);
+      expect.soft(run({ ...process.env, PATH: `${delegated}:${tools}` })).toBe("operator\nplugin");
       expect.soft(runPlugin()).toBe("plugin");
       await withGateway(restarted?.environment, () => {
         expect.soft(runPlugin()).toBe("plugin");
       });
-      const stale = path.join(previous, "openclaw");
       await writeFile(`${stale}.new`, "#!/bin/sh\necho replacement\n", 0o755);
       await fs.rename(`${stale}.new`, stale);
       expect.soft(runPlugin()).toBe("replacement");

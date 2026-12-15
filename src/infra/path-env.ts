@@ -164,7 +164,7 @@ while [ "\${search#*"$entry"}" != "$search" ]; do
 done
 PATH=\${search#:}
 PATH=\${PATH%:}
-${excluded.size ? `if [ "$cli" = "$selected" ]; then PATH=${shellEscape(fallback)}:$PATH; fi` : ""}
+${excluded.size ? `if [ "$0" = ${shellEscape(shim)} ]; then PATH=${shellEscape(fallback)}:$PATH; fi` : ""}
 exec "$cli" "$@"
 `;
     fs.writeFileSync(shim, script, { flag: "wx", mode: 0o500 });

@@ -73,17 +73,15 @@ export function resolveAppPathBootstrap(
   previous: string | undefined,
   bootstrap: string | undefined,
 ): string | undefined {
-  const ids = pendingCliExclusions(bootstrap);
-  if (previous && previous !== runtime && path.isAbsolute(previous)) {
-    for (const file of runtimeCliPaths(previous)) {
-      const id = cliFileId(file);
-      if (id && isExecutableFile(file)) {
-        ids.add(id);
-      }
-    }
+  if (!previous || previous === runtime || !path.isAbsolute(previous)) {
+    return bootstrap?.startsWith(pendingPath) ? bootstrap : undefined;
   }
-  if (!ids.size) {
-    return bootstrap === pendingPath ? pendingPath : undefined;
+  const ids = pendingCliExclusions(bootstrap);
+  for (const file of runtimeCliPaths(previous)) {
+    const id = cliFileId(file);
+    if (id && isExecutableFile(file)) {
+      ids.add(id);
+    }
   }
   const saved = new Set(dirs.map((dir) => cliFileId(`${dir}/openclaw`)));
   for (const file of [path.join(bin, "openclaw"), ...runtimeCliPaths(runtime)]) {
