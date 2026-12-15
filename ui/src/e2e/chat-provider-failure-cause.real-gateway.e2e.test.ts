@@ -104,6 +104,7 @@ const suite = createControlUiE2eSuite({
             "failure-variants/*",
             "route-fixture/*",
             "rate-limit-reset/*",
+            "rate-limit-no-reset/*",
           ],
         },
       },
@@ -118,6 +119,7 @@ const suite = createControlUiE2eSuite({
             "rtx-pro-workstation": { ...provider, name: "Workstation" },
             "route-fixture": provider,
             "rate-limit-reset": provider,
+            "rate-limit-no-reset": provider,
           },
         },
       },
@@ -407,8 +409,10 @@ suite.define(() => {
       status: 402,
       reason: "billing",
       expected: "Billing problem",
+      safeProviderReason: "Private provider diagnostic fixture-marker [path]",
     },
-  ])("keeps safe details after reload: $name", async ({ name, status, code, reason, expected }) => {
+  ])("keeps safe details after reload: $name", async (testCase) => {
+    const { name, status, code, reason, expected, safeProviderReason } = testCase;
     providerFailure = { status, code, message: opaqueDiagnostic };
     try {
       await suite.withPage(
@@ -456,7 +460,13 @@ suite.define(() => {
           expect(observations[0]).toHaveProperty("providerRuntimeFailureKind");
           expect((observations[0] as { failoverReason?: string }).failoverReason).toBe(reason);
           await expect.poll(() => failure.textContent(), { message: name }).toContain(expected);
-          expect(await failure.textContent()).not.toContain("fixture-marker");
+          const detail = await failure.textContent();
+          expect(detail).not.toContain("/fixture/internal");
+          if (safeProviderReason) {
+            expect(detail).toContain(safeProviderReason);
+          } else {
+            expect(detail).not.toContain("fixture-marker");
+          }
         },
       );
     } finally {
@@ -527,7 +537,11 @@ suite.define(() => {
               }
             });
           });
-          const entryUrl = await openSession(page, "unknown-rate-limit");
+          const entryUrl = await openSession(
+            page,
+            "unknown-rate-limit",
+            "rate-limit-no-reset/current",
+          );
           const requestsBeforeSend = upstreamRequests;
           await page.getByRole("textbox", { name: "Chat composer", exact: true }).fill("Hello");
           await page.getByRole("button", { name: "Send message", exact: true }).click();
@@ -566,7 +580,7 @@ suite.define(() => {
           };
           const failures = messages.flatMap((message) => message.openclawRunError ?? []);
           expect(failures.map((failure) => failure.cause)).toEqual([
-            { provider: "fixture", model: "current", failoverReason: "rate_limit" },
+            { provider: "rate-limit-no-reset", model: "current", failoverReason: "rate_limit" },
           ]);
           expect(failures[0]?.presentation?.description).toMatch(
             /is limiting requests to Fixture model\.$/u,
