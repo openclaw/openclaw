@@ -24,6 +24,10 @@ export class TranscriptSearchReturn {
     return this.#searchPlacement === "reader";
   }
 
+  get hasQuery(): boolean {
+    return Boolean(this.#source?.search?.query);
+  }
+
   commitSearchReturn(restoreEnd: () => void): void {
     const end = this.#searchPlacement === "end";
     if (this.#searchPlacement) {

@@ -586,7 +586,11 @@ export class ChatSessionVirtualizerHost implements ChatTranscriptSession {
 
   get canFollowEnd(): boolean {
     const command = this.offsetState.scrollCommand;
-    return (!command || command.target === "end") && (this.callbacks.canFollowEnd?.() ?? true);
+    return (
+      !this.searchReturn.hasQuery &&
+      (!command || command.target === "end") &&
+      (this.callbacks.canFollowEnd?.() ?? true)
+    );
   }
 
   scrollToEnd({ source = "manual", behavior = "auto" }: ChatScrollToEndOptions = {}): boolean {

@@ -51,6 +51,19 @@ afterEach(() => {
   resetTranscriptTestDom();
 });
 
+it("leaves search placement in control while waiting for matching history", async () => {
+  const { session, transcript } = await mountFollow("search-follow");
+  const messages = new Map<string, string>();
+  session.syncMessageRows(messages, messages, {
+    messages: [],
+    search: { query: "older message", empty: true },
+  });
+  expect(transcript.scrollToEnd({ source: "auto" })).toBe(false);
+  expect(transcript.scrollToEnd({ source: "manual" })).toBe(true);
+  session.syncMessageRows(messages, messages, { messages: [], search: null });
+  expect(transcript.scrollToEnd({ source: "auto" })).toBe(true);
+});
+
 it("remeasures skipped rows when automatic follow replaces smooth scrolling", async () => {
   const flushFrames = stubAnimationFrames();
   transcriptDomState.measuredRowHeight = 120;
