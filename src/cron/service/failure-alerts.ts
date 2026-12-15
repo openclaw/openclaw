@@ -530,7 +530,18 @@ function maybeEmitFailureAlert(
     }
     return;
   }
-  if (!terminal && params.consecutiveCount < alertConfig.after) {
+  const causeIncident = failureIncident({ ...params, route: alertConfig });
+  const previous = params.job.state.failureAlertIncident?.signature;
+  const previousCause = previous?.startsWith(`${REPAIR_SIGNATURE}:`)
+    ? previous.slice(REPAIR_SIGNATURE.length + 1)
+    : previous === REPAIR_SIGNATURE
+      ? undefined
+      : previous;
+  const consecutiveCount =
+    previousCause === undefined || previousCause === causeIncident.signature
+      ? params.consecutiveCount
+      : 1;
+  if (!terminal && consecutiveCount < alertConfig.after) {
     return;
   }
   if (params.job.delivery?.bestEffort === true && !params.job.failureAlert) {
@@ -555,14 +566,14 @@ function maybeEmitFailureAlert(
     !plainOnly &&
     hasFailureRepairOwner(params.job) &&
     (terminal || isJobEnabled(params.job));
-  const repairPending = params.job.state.failureAlertIncident?.signature === REPAIR_SIGNATURE;
+  const repairPending = previous !== previousCause;
   const repair =
     ownerConversation &&
     !isSignInFailure(params.errorReason) &&
     (terminal || params.job.state.lastFailureAlertAtMs === undefined);
   const incident = repair
-    ? { signature: REPAIR_SIGNATURE, scope: failureRecoveryScope(params.failureNotificationDetail) }
-    : failureIncident({ ...params, route: alertConfig });
+    ? { signature: `${REPAIR_SIGNATURE}:${causeIncident.signature}`, scope: causeIncident.scope }
+    : causeIncident;
   if (terminal || (repairPending && !repair)) {
     startFailureAlertCycle(params.job, incident, state.deps.nowMs());
   } else {
@@ -588,7 +599,7 @@ function maybeEmitFailureAlert(
       error: params.error,
       errorReason: params.errorReason,
       failureNotificationDetail: params.failureNotificationDetail,
-      consecutiveErrors: params.consecutiveCount,
+      consecutiveErrors: consecutiveCount,
       delivery: params.delivery,
       route: alertConfig,
       status: params.status,
@@ -605,7 +616,7 @@ function maybeEmitFailureAlert(
       fallback: alert,
       text: buildCronFailureRepairBrief({
         job: params.job,
-        consecutiveErrors: params.consecutiveCount,
+        consecutiveErrors: consecutiveCount,
         error: params.error,
         errorReason: params.errorReason,
         runAtMs: params.runAtMs,

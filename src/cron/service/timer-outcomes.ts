@@ -2,7 +2,6 @@ import { resolveCronTriggerMinIntervalMs } from "../../config/cron-limits.js";
 import type { CronActiveJobMarker } from "../active-jobs.js";
 import { resolveAdmittedCronCompletionStatus } from "../completion-status.js";
 import { STARTUP_INTERRUPTED_ERROR } from "../execution-error-constants.js";
-import { cronFailureIdentity } from "../failure-identity.js";
 import { resolvePacedNextRunAtMs } from "../pacing.js";
 import { isPluginCommandCronJob } from "../plugin-command-schedule.js";
 import { normalizeCronRunDiagnostics, summarizeCronRunDiagnostics } from "../run-diagnostics.js";
@@ -115,10 +114,6 @@ export function applyJobResult(
       : undefined;
   const retryFloorMs = result.status === "error" ? (result.rateLimitResetAt ?? 0) : 0;
   const previousRunInterruptedByRestart = job.state.lastError === STARTUP_INTERRUPTED_ERROR;
-  const previousFailure =
-    job.state.lastRunStatus === "error"
-      ? cronFailureIdentity(job.state.lastError, job.state.lastErrorReason)
-      : undefined;
   delete job.state.admissionDeferred;
   job.state.queuedAtMs = undefined;
   job.state.runningAtMs = undefined;
@@ -208,11 +203,7 @@ export function applyJobResult(
   const alertConfig = resolveFailureAlert(state, job);
   if (result.status === "error") {
     if (runFailed) {
-      job.state.consecutiveErrors =
-        previousFailure === undefined ||
-        previousFailure === cronFailureIdentity(job.state.lastError, job.state.lastErrorReason)
-          ? previousConsecutiveErrors + 1
-          : 1;
+      job.state.consecutiveErrors = previousConsecutiveErrors + 1;
     }
     job.state.consecutiveSkipped = 0;
   } else if (result.status === "skipped") {
