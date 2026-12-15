@@ -20,6 +20,7 @@ export type BashSandboxConfig = {
   prepareProcessCleanup?: SandboxBackendHandle["prepareProcessCleanup"];
   buildExecSpec?: SandboxBackendHandle["buildExecSpec"];
   finalizeExec?: SandboxBackendHandle["finalizeExec"];
+  placement?: true;
 };
 
 export function createBashSandboxConfig(
@@ -40,6 +41,7 @@ export function createBashSandboxConfig(
     prepareProcessCleanup: backend?.prepareProcessCleanup?.bind(backend),
     buildExecSpec: backend?.buildExecSpec.bind(backend),
     finalizeExec: backend?.finalizeExec?.bind(backend),
+    ...(sandbox.placement ? { placement: true as const } : {}),
   };
 }
 

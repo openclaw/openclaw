@@ -104,6 +104,7 @@ export async function createPlacementSandbox(params: {
   const { binds: _ignoredBinds, ...docker } = base.docker;
   const common = {
     enabled: true,
+    placement: true as const,
     placementExecutionMode: placement.executionMode,
     sessionKey: placement.sessionKey,
     workspaceDir: params.workspaceDir,

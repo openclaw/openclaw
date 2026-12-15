@@ -97,7 +97,7 @@ export function createExecCompletionSchema(
 
 const execSchemas = createCachedToolSchema({
   key: (defaults?: Pick<ExecToolDefaults, "host" | "sandbox" | "sandboxRequired">) =>
-    `${defaults?.sandboxRequired ? "sandbox" : (defaults?.host ?? "auto")}:${Boolean(defaults?.sandbox)}`,
+    `${defaults?.sandboxRequired ? "sandbox" : (defaults?.host ?? "auto")}:${Boolean(defaults?.sandbox)}:${defaults?.sandbox?.placement === true}`,
   build: buildExecSchemas,
 });
 
@@ -105,12 +105,18 @@ function buildExecSchemas(
   defaults?: Pick<ExecToolDefaults, "host" | "sandbox" | "sandboxRequired">,
 ) {
   const sandboxAvailable = Boolean(defaults?.sandbox);
+  const placementSandbox = defaults?.sandbox?.placement === true;
   const configuredTarget = defaults?.sandboxRequired ? "sandbox" : (defaults?.host ?? "auto");
   const hosts = EXEC_TOOL_HOST_VALUES.filter(
     (requestedTarget) =>
       requestedTarget === "auto" ||
       ((requestedTarget !== "sandbox" || sandboxAvailable) &&
-        isRequestedExecTargetAllowed({ configuredTarget, requestedTarget, sandboxAvailable })),
+        isRequestedExecTargetAllowed({
+          configuredTarget,
+          requestedTarget,
+          sandboxAvailable,
+          placementSandbox,
+        })),
   );
   const standard = Type.Object({
     ...execSchema.properties,

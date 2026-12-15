@@ -156,6 +156,7 @@ export type SandboxContext = {
   browser?: SandboxBrowserContext;
   fsBridge?: SandboxFsBridge;
   backend?: SandboxBackendHandle;
+  placement?: true;
 };
 
 export type SandboxWorkspaceInfo = {
