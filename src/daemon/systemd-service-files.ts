@@ -240,7 +240,6 @@ async function readSystemdManagerCommand(
       }
       throw unavailable();
     }
-    const mappings = opts?.requireHostLauncher ? SYSTEMD_FILESYSTEM_MAPPINGS : {};
     const properties = await readProperties(
       "Service",
       [
@@ -248,14 +247,14 @@ async function readSystemdManagerCommand(
         "WorkingDirectory",
         ...(locationOnly ? [] : ["Environment", "EnvironmentFiles", "UnsetEnvironment"]),
         ...(systemScope && !locationOnly ? ["User"] : []),
-        ...Object.keys(mappings),
+        ...(opts?.requireHostLauncher ? Object.keys(SYSTEMD_FILESYSTEM_MAPPINGS) : []),
       ],
       [
         "a(sasbttttuii)",
         "s",
         ...(locationOnly ? [] : ["as", "a(sb)", "as"]),
         ...(systemScope && !locationOnly ? ["s"] : []),
-        ...Object.values(mappings),
+        ...(opts?.requireHostLauncher ? Object.values(SYSTEMD_FILESYSTEM_MAPPINGS) : []),
       ],
     );
     const [executions, workingDirectory, ...details] = properties ?? [];
