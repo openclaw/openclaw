@@ -48,6 +48,7 @@ export type RenderMessageGroupOptions = Omit<
     frameContent?: readonly unknown[];
     frameActionOwner?: MessageGroup["messages"][number] | null;
     latestAssistant?: boolean;
+    onFindQuestion?: (answer: unknown) => void;
     pendingSteer?: (message: unknown) => PendingSteer | undefined;
   } & MessageReactionOptions;
 

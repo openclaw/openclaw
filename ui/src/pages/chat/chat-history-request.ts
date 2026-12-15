@@ -268,6 +268,8 @@ export function chatHistoryOlderSelector(state: ChatState): OlderHistorySelector
   return messageId && sessionId ? { messageId, sessionId } : null;
 }
 
+export type OlderHistoryMode = "page" | "fill" | "question";
+
 export async function requestOlderChatHistoryPage(
   client: GatewayBrowserClient,
   sessionKey: string,
@@ -275,28 +277,28 @@ export async function requestOlderChatHistoryPage(
   selector: OlderHistorySelector,
   isCurrent: () => boolean,
   signal?: AbortSignal,
-  compactFill = false,
+  mode: OlderHistoryMode = "page",
 ): Promise<ChatHistoryResult> {
+  const compact = mode !== "page";
+  const limit = { page: CHAT_HISTORY_OLDER_PAGE_LIMIT, fill: 16, question: 32 }[mode];
   const result = attachHistoryActivity(
     await retryChatHistoryRead({
       method: "chat.history",
       controller: new AbortController(),
       signal,
-      timeoutMs: compactFill ? 2_000 : undefined,
+      timeoutMs: mode === "fill" ? 2_000 : undefined,
       isCurrent,
       request: (readSignal) =>
         client.request<ChatHistoryResult>(
           "chat.history",
           {
             sessionKey,
-            toolResultMaxChars: compactFill
+            toolResultMaxChars: compact
               ? CHAT_HISTORY_COMPACT_TOOL_RESULT_MAX_CHARS
               : CHAT_HISTORY_TOOL_RESULT_MAX_CHARS,
             ...(requestAgentId ? { agentId: requestAgentId } : {}),
-            limit: "messageId" in selector ? 1 : compactFill ? 16 : CHAT_HISTORY_OLDER_PAGE_LIMIT,
-            maxBytes: compactFill
-              ? CHAT_HISTORY_REQUEST_MAX_BYTES
-              : CHAT_HISTORY_OLDER_PAGE_MAX_BYTES,
+            limit: "messageId" in selector ? 1 : limit,
+            maxBytes: compact ? CHAT_HISTORY_REQUEST_MAX_BYTES : CHAT_HISTORY_OLDER_PAGE_MAX_BYTES,
             ...selector,
           },
           { signal: readSignal },
@@ -313,7 +315,7 @@ export async function loadOlderChatHistoryPage(
   state: ChatState,
   selector: OlderHistorySelector,
   signal?: AbortSignal,
-  compactFill = false,
+  mode: OlderHistoryMode = "page",
 ) {
   const { client, sessions, sessionKey, currentSessionId, chatHistoryPagination } = state;
   if (!client || !state.connected) {
@@ -342,7 +344,7 @@ export async function loadOlderChatHistoryPage(
     selector,
     isCurrent,
     signal,
-    compactFill,
+    mode,
   );
   return isCurrent() ? { isCurrent, result } : undefined;
 }

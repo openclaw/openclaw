@@ -186,13 +186,39 @@
   transition: opacity 120ms ease-out;
 }
 
-.chat-group-footer:has(.msg-meta[open], .chat-send-status),
+.chat-group-footer:has(.msg-meta[open], .chat-send-status, .chat-question-jump),
 .chat-group-footer.chat-group-footer--send-status {
   --chat-footer-detail-position: static;
   --chat-footer-disclosure-opacity: 1;
   --chat-footer-disclosure-pointer-events: auto;
   opacity: 1;
   pointer-events: auto;
+}
+
+.chat-question-jump {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-inline-start: auto;
+  min-height: var(--chat-footer-row);
+  padding: 0 4px;
+  border: none;
+  background: none;
+  color: var(--muted);
+  font: inherit;
+  font-size: 12px;
+  white-space: nowrap;
+  cursor: var(--cursor-action);
+}
+
+.chat-question-jump:hover,
+.chat-question-jump:focus-visible {
+  color: var(--text);
+}
+
+.chat-question-jump svg {
+  width: 14px;
+  height: 14px;
 }
 
 .chat-group-footer--persistent-identity {

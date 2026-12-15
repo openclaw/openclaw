@@ -409,6 +409,7 @@ export function projectChatTranscript(
         : undefined,
       turnDurations: transcriptChain.runDurations,
       latestAssistant: item.key === latestAssistantItemKey,
+      onFindQuestion: item.key === latestAssistantItemKey ? props.onFindQuestion : undefined,
       searchResult: searchFiltering,
     } satisfies NativeMessageGroupOptions;
   };

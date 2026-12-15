@@ -19,6 +19,7 @@ import {
   parseAgentSessionKey,
 } from "../../lib/sessions/session-key.ts";
 import { showToast } from "../../lib/toast.ts";
+import { questionForAnswer } from "./chat-answer-question.ts";
 import { captureChatConnectionOwner } from "./chat-connection-owner.ts";
 import {
   restoreChatEditorDraft,
@@ -29,6 +30,7 @@ import { loadOlderHistoryPage } from "./chat-history-page-visibility.ts";
 import {
   chatHistoryOlderSelector,
   loadOlderChatHistoryPage,
+  type OlderHistoryMode,
   type OlderHistoryPage,
 } from "./chat-history-request.ts";
 import { formatChatHistoryLoadError, isRetryableChatReadError } from "./chat-history-retry.ts";
@@ -276,7 +278,7 @@ export abstract class ChatPaneHistory extends ChatPaneSnapshotHydration {
     }
     this.historyReaderIntent = false;
     if (!readerIntent && (beforeInitialReveal || this.hasCompactOpening())) {
-      void this.loadOlderMessages(false, true);
+      void this.loadOlderMessages(false, "fill");
     } else {
       void this.loadOlderMessages(readerIntent);
     }
@@ -359,6 +361,50 @@ export abstract class ChatPaneHistory extends ChatPaneSnapshotHydration {
 
   protected readonly searchEarlier = () => this.loadOlderMessages(false);
 
+  readonly findQuestion = async (answer: unknown) => {
+    const state = this.state;
+    if (
+      !state ||
+      !state.connected ||
+      !state.chatMessages.includes(answer) ||
+      this.history.loadingOlder
+    ) {
+      return;
+    }
+    let target = questionForAnswer(state.chatMessages, answer);
+    if (target === undefined && this.hasOlderMessages()) {
+      const { sessionKey, currentSessionId } = state;
+      const ownsConnection = captureChatConnectionOwner(state);
+      const { signal } = this.headerSessionDraftAbortController;
+      const loaded = await this.loadOlderMessages(false, "question");
+      if (
+        signal.aborted ||
+        this.state !== state ||
+        !ownsConnection() ||
+        state.sessionKey !== sessionKey ||
+        state.currentSessionId !== currentSessionId ||
+        !state.chatMessages.includes(answer)
+      ) {
+        return;
+      }
+      if (!loaded && this.history.olderError) {
+        this.revealHistoryRetry();
+        return;
+      }
+      target = questionForAnswer(state.chatMessages, answer);
+    }
+    if (target) {
+      await this.openReplyMessage(target);
+    } else {
+      showToast({
+        message: t("chat.actions.questionUnavailable"),
+        anchor: this.element,
+        signal: this.headerSessionDraftAbortController.signal,
+        severity: "info",
+      });
+    }
+  };
+
   protected readonly showEarlier = () => {
     const messageId = this.routeMessageId;
     if (messageId && this.history.olderError?.retryMessage) {
@@ -374,7 +420,10 @@ export abstract class ChatPaneHistory extends ChatPaneSnapshotHydration {
     void this.loadOlderMessages();
   };
 
-  protected async loadOlderMessages(readerIntent = true, compactFill = false): Promise<boolean> {
+  protected async loadOlderMessages(
+    readerIntent = true,
+    mode: OlderHistoryMode = "page",
+  ): Promise<boolean> {
     if (this.activeOlderLoad) {
       return this.activeOlderLoad;
     }
@@ -386,7 +435,7 @@ export abstract class ChatPaneHistory extends ChatPaneSnapshotHydration {
       const pagination = this.state?.chatHistoryPagination;
       const limit = readerIntent ? 3 : pagination?.hasMore && pagination.needsBoundary ? 2 : 1;
       for (let page = 0; page < limit; page += 1) {
-        const loaded = await this.performOlderMessagesLoad(readerIntent, compactFill, generation);
+        const loaded = await this.performOlderMessagesLoad(readerIntent, mode, generation);
         if (loaded !== "empty") {
           return loaded;
         }
@@ -405,7 +454,7 @@ export abstract class ChatPaneHistory extends ChatPaneSnapshotHydration {
 
   private async performOlderMessagesLoad(
     readerIntent: boolean,
-    compactFill: boolean,
+    mode: OlderHistoryMode,
     generation: number,
   ): Promise<boolean | "empty"> {
     const state = this.state;
@@ -475,8 +524,7 @@ export abstract class ChatPaneHistory extends ChatPaneSnapshotHydration {
         const requestedCursor = pagination.olderCursor;
         if (!page) {
           this.history.loadingOlder = true;
-          page =
-            (await loadOlderChatHistoryPage(state, selector, read.signal, compactFill)) ?? null;
+          page = (await loadOlderChatHistoryPage(state, selector, read.signal, mode)) ?? null;
         }
         if (!isCurrent()) {
           return false;

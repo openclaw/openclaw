@@ -618,6 +618,7 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
         return state.chatNewMessagesBelow;
       },
       onScrollToBottom: state.scrollToBottom,
+      onFindQuestion: nativeConversation ? (answer) => void this.findQuestion(answer) : undefined,
       ...this.chatState.attachmentInputProps(state),
       cameraActive: this.conversationPresented,
       onRemoveAttachment: this.removeBrowserAnnotation,

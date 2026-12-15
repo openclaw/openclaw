@@ -3,11 +3,15 @@ import { createMemo, createSignal, For, onSettled, Show } from "solid-js";
 import { messageSubagentCompletions } from "../../../../../src/shared/subagent-completion.js";
 import { PersonName } from "../../../components/person-activity-link-solid.tsx";
 import { personActivityLink } from "../../../components/person-activity-link.ts";
+import { Icon } from "../../../components/solid/icon.tsx";
 import type { MessageGroup as MessageGroupData } from "../../../lib/chat/chat-types.ts";
 import { messageClientSourcesLabel } from "../../../lib/chat/message-client-source.ts";
 import { normalizeRoleForGrouping } from "../../../lib/chat/message-normalizer.ts";
+import { t } from "../../../lib/reactive/i18n.ts";
+import { createResizeObserver } from "../../../lib/reactive/observers.ts";
 import { participantPalette } from "../../../lib/reactive/participant-palette.ts";
 import { createMediaQuerySource } from "../../../lib/reactive/platform.ts";
+import { answerQuestionReference } from "../chat-answer-question.ts";
 import { ChatAvatar, ForwardedAvatar } from "../chat-avatar.ts";
 import { readHandoffDisplay } from "../chat-sessions-yield.ts";
 import { listResumedHandoffSessions } from "../chat-subagent-wait.ts";
@@ -511,6 +515,38 @@ function FramedMessages(props: { frame: MessageGroupFrame }) {
   );
 }
 
+function QuestionJump(props: {
+  elements: ReplyConnectorElements;
+  answer: unknown;
+  find: (answer: unknown) => void;
+}) {
+  const [tall, setTall] = createSignal(false);
+  createResizeObserver(
+    () => {
+      const body = props.elements.messages;
+      const viewport = body?.closest(".chat-thread");
+      return body && viewport ? [body, viewport] : [];
+    },
+    () => {
+      const body = props.elements.messages;
+      const viewport = body?.closest(".chat-thread");
+      setTall(
+        Boolean(
+          body && viewport && viewport.clientHeight && body.offsetHeight > viewport.clientHeight,
+        ),
+      );
+    },
+  );
+  return (
+    <Show when={tall()}>
+      <button type="button" class="chat-question-jump" onClick={() => props.find(props.answer)}>
+        <Icon name="arrowUp" />
+        {t("chat.actions.findQuestion")}
+      </button>
+    </Show>
+  );
+}
+
 function FramedMessageGroup(props: {
   group: MessageGroupData;
   options: NativeMessageGroupOptions;
@@ -518,6 +554,7 @@ function FramedMessageGroup(props: {
   const replyElements: ReplyConnectorElements = {};
   const frame = createMemo(() => prepareMessageGroupFrame(props.group, props.options));
   const options = () => frame().options;
+  const answer = () => (options().frameActionOwner ?? props.group.messages.at(-1))?.message;
   return (
     <div
       ref={(element) => (replyElements.group = element)}
@@ -619,6 +656,17 @@ function FramedMessageGroup(props: {
                 }
               >
                 <UserFooterActions frame={frame()} />
+              </Show>
+              <Show
+                when={
+                  options().onFindQuestion &&
+                  answerQuestionReference(answer()) &&
+                  options().onFindQuestion
+                }
+              >
+                {(find) => (
+                  <QuestionJump elements={replyElements} answer={answer()} find={find()} />
+                )}
               </Show>
             </Show>
           </div>

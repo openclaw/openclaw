@@ -160,6 +160,7 @@ export type ChatThreadProps = Omit<
     initialSubmission?: boolean;
     routeLoadingSkeleton?: boolean;
     historyPagination?: ChatHistoryBoundaryProps;
+    onFindQuestion?: (answer: unknown) => void;
     messages: unknown[];
     toolMessages: unknown[];
     toolMessageSource?: ChatToolMessageSource;

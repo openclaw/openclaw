@@ -1610,6 +1610,9 @@ const startupEnglish = {
       copyAsMarkdown: "Copy as markdown",
       dismissError: "Dismiss error",
       scrollToLatest: "Scroll to latest",
+      findQuestion: "Find question",
+      questionUnavailable:
+        "Couldn’t find the question in recent messages. Scroll up to read earlier messages.",
       skipToComposer: "Skip to message composer",
     },
     markdown: {

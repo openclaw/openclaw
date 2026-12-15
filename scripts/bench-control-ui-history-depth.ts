@@ -27,12 +27,19 @@ import {
 } from "./lib/control-ui-cold-load-trace.ts";
 import { startEngineMeasurement } from "./lib/control-ui-engine-metrics.ts";
 import { launchControlUiObservationBrowser } from "./lib/control-ui-observation-browser.ts";
+import {
+  questionCases,
+  questionTranscript,
+  measureQuestionAccess,
+} from "./lib/control-ui-question-access.ts";
 import { formatErrorMessage } from "./lib/error-format.mts";
 
 const { values } = parseArgs({
   options: {
     "bundle-dir": { type: "string", default: "dist/control-ui" },
     "compare-bundle-dir": { type: "string" },
+    "question-access": { type: "boolean" },
+    "limited-transfer": { type: "boolean" },
     pairs: { type: "string", default: "1" },
     messages: { type: "string", default: "30000" },
     pages: { type: "string", default: "0" },
@@ -52,7 +59,7 @@ const { values } = parseArgs({
 });
 if (values.help) {
   console.log(
-    "Usage: node --import ./scripts/tsx.mjs scripts/bench-control-ui-history-depth.ts [--bundle-dir <built UI>] [--compare-bundle-dir <head UI> --pairs N] [--messages 30000] [--pages N] [--skills N] [--other-sessions N --inject-interval-ms 1000] [--cpu-throttle 4] [--profile-pages 1,20] [--output <dir>]",
+    "Usage: node --import ./scripts/tsx.mjs scripts/bench-control-ui-history-depth.ts [--bundle-dir <built UI>] [--compare-bundle-dir <head UI> --pairs N] [--question-access [--limited-transfer]] [--messages 30000] [--pages N] [--skills N] [--other-sessions N --inject-interval-ms 1000] [--cpu-throttle 4] [--profile-pages 1,20] [--output <dir>]",
   );
   process.exit(0);
 }
@@ -450,6 +457,9 @@ async function runSample(params: {
         JSON.stringify({ dismissedAtMs: 1770000000000 }),
       ),
     );
+    const measureQuestions = values["question-access"]
+      ? await measureQuestionAccess(page, sampleDir, Boolean(values["limited-transfer"]))
+      : undefined;
     const rpc = trackHistoryRpc(page);
     const bootStarted = Date.now();
     await page.goto(url.toString());
@@ -480,6 +490,23 @@ async function runSample(params: {
       { timeout: pageTimeoutMs },
     );
     const bootMs = Date.now() - bootStarted;
+    if (measureQuestions) {
+      const questions = await measureQuestions();
+      return {
+        bootMs,
+        pages,
+        questions,
+        verification: {
+          ok: questions.every(
+            (sample, index) =>
+              sample.opening.length === 1 &&
+              sample.loaded.records === 8 &&
+              (bundle.label !== "head" || sample.direct === !questionCases[index]?.short),
+          ),
+          complete: questions.length === questionCases.length,
+        },
+      };
+    }
     const pane = page.locator("openclaw-chat-pane.chat-pane-cache__pane--active:not([inert])");
     const box = await pane.locator(".chat-thread").boundingBox();
     if (!box) {
@@ -858,13 +885,16 @@ try {
     (_, index) => `agent:main:history-depth-other-${index}`,
   );
   for (const [key, count] of [
-    [sessionKey, options.messages] as const,
+    [sessionKey, values["question-access"] ? 10 : options.messages] as const,
+    ...(values["question-access"] ? questionCases.map((item) => [item.key, 1150] as const) : []),
     ...otherKeys.map((other) => [other, otherSessionMessages] as const),
   ]) {
+    const question = questionCases.find((item) => item.key === key);
     const created = await client.request("sessions.create", {
       key,
       agentId: "main",
-      label: key === sessionKey ? "History depth proof" : key.split(":").at(-1),
+      label:
+        question?.label ?? (key === sessionKey ? "History depth proof" : key.split(":").at(-1)),
     });
     if (created.ok !== true) {
       throw new Error(`sessions.create failed for ${key}`);
@@ -874,6 +904,9 @@ try {
       key === sessionKey ? "Depth" : "Other",
       1_780_000_000_000,
     );
+    if (question) {
+      messages.push(...questionTranscript(question));
+    }
     for (let offset = 0; offset < messages.length; offset += 2_000) {
       await appendTranscriptMessages(
         { agentId: "main", sessionKey: key, sessionId: String(created.sessionId), env: owner.env },

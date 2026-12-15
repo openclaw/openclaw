@@ -102,6 +102,81 @@ it.each([true, false])(
   },
 );
 
+it.each([true, false])("reaches a verified question in one action (loaded: %s)", async (loaded) => {
+  const target = {
+    role: "user",
+    content: "Which stations?",
+    __openclaw: { id: "question", seq: 1, idempotencyKey: "survey:user" },
+  };
+  const answer = {
+    role: "assistant",
+    content: "Station list",
+    __openclaw: { id: "answer", seq: 26, runId: "survey" },
+  };
+  const activity = Array.from({ length: 24 }, (_, index) => nativeHistoryMessage(index + 2));
+  const records = [target, ...activity, answer];
+  const request = vi.fn().mockResolvedValueOnce(page(records.slice(0, -8), 26));
+  const { pane, state } = fixture(request, 26);
+  state.chatMessages = loaded ? records : records.slice(-8);
+  const open = vi.spyOn(pane, "openReplyMessage").mockImplementation(() => undefined);
+  await pane.findQuestion(answer);
+  expect(open).toHaveBeenCalledWith("question");
+  expect(request).toHaveBeenCalledTimes(loaded ? 0 : 1);
+  if (!loaded) {
+    expect(request).toHaveBeenCalledWith(
+      "chat.history",
+      expect.objectContaining({ limit: 32, maxBytes: 256 * 1024, cursor: "older-2" }),
+      expect.anything(),
+    );
+  }
+  expect(state.chatMessages).toEqual(records);
+});
+
+it("stops after one page when the question is missing and leaves backscroll available", async () => {
+  const request = vi.fn().mockResolvedValueOnce(page(pair(4), 6, true, 4));
+  const { pane, state } = fixture(request, 6);
+  const answer = {
+    role: "assistant",
+    content: "Station list",
+    __openclaw: { id: "answer", seq: 6, runId: "survey" },
+  };
+  state.chatMessages = [nativeHistoryMessage(5), answer];
+  const open = vi.spyOn(pane, "openReplyMessage");
+  await pane.findQuestion(answer);
+  expect(open).not.toHaveBeenCalled();
+  expect(request).toHaveBeenCalledOnce();
+  expect(state.chatHistoryPagination).toMatchObject({ hasMore: true, olderCursor: "older-4" });
+});
+
+it("does not jump into a different branch after a question read", async () => {
+  const deferred = createDeferred<ReturnType<typeof page>>();
+  const request = vi.fn(() => deferred.promise);
+  const { pane, state } = fixture(request);
+  const answer = {
+    role: "assistant",
+    content: "Station list",
+    __openclaw: { id: "answer", seq: 4, runId: "survey" },
+  };
+  state.chatMessages = [answer];
+  const open = vi.spyOn(pane, "openReplyMessage");
+  const navigation = pane.findQuestion(answer);
+  await vi.waitFor(() => expect(request).toHaveBeenCalledOnce());
+  pane.resetOlderMessagesViewport();
+  state.chatMessages = [nativeHistoryMessage(1)];
+  deferred.resolve(
+    page([
+      {
+        role: "user",
+        content: "Other branch",
+        __openclaw: { id: "elsewhere", idempotencyKey: "survey:user" },
+      },
+    ]),
+  );
+  await navigation;
+  expect(open).not.toHaveBeenCalled();
+  expect(state.chatMessages).toEqual([nativeHistoryMessage(1)]);
+});
+
 it("abandons reply navigation when the pane switches sessions", async () => {
   const deferred = createDeferred<ReturnType<typeof page>>();
   const request = vi.fn(() => deferred.promise);
