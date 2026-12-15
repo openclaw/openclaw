@@ -80,7 +80,7 @@ the claw. Moving a claw to new machine keys is a separate operation, not designe
 ### Unlinking a claw (OCF-281)
 
 Unlinking ends a claw's link to OpenClaw ID for good. Like owner reset, the person at the
-machine wins: part 1 is offered only on the machine, `openclaw id unlink` and an Unlink item
+machine wins: v1 unlink is offered only on the machine, `openclaw id unlink` and an Unlink item
 on a direct `local_operator` Control UI connection. Over the tunnel the Gateway refuses it with
 `not_local_operator` and the UI does not show it. Before anything happens the owner is shown how
 many people and devices lose access, that the address stops working at once and that the claw's
@@ -113,13 +113,9 @@ older binding than the pin has seen. A verified unlink is final: the client clea
 opens no socket, does not retry and shows "This claw was unlinked by its owner." An unlink that
 does not verify is not final; the client keeps its pin and treats the claw as unavailable.
 
-Part 2 (OCF-597) unlinks from OpenClaw ID home when the machine is lost. It reuses the same
-statement body and endpoint with another signer (the recovery kit's R, or an owner device). The
-body names no signer kind, so neither needs a new statement type. Accepting R needs only the
-pin's `root_fp`. Accepting an owner device is more than a new signer: part 2 must also define
-the evidence that the device was a current owner (for example the K_gw-signed snapshot
-Discovery stored), which Discovery keeps in its tombstone and serves with `unlinked`, and how a
-pinned client judges its freshness and a device's removal.
+The [v2 lost-host proposal](v2-proposal.md#unlink-a-lost-host) uses the external ownership
+key, not an owner device or a v1 recovery credential. It does not change local v1 unlink
+or its pinned-client checks.
 
 Owner device certificates have **no expiry unless the person approving the device enters
 one** (`expires_at: null`). A device stops being an owner when its certificate expires or

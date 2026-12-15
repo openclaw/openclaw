@@ -1,5 +1,7 @@
 import { createHash } from "node:crypto";
 import { describe, expect, it } from "vitest";
+import setupVector from "../../fixtures/v2/grant-publication.json" with { type: "json" };
+import unlink from "../../fixtures/v2/lost-host-unlink.json" with { type: "json" };
 import {
   bytesToBase64url,
   canonicalize,
@@ -17,6 +19,7 @@ import {
   ownerPublicKey,
   prepareClawBinding,
   proveOwnership,
+  verifyOwnership,
   randomBytes,
   signGrantPublication,
   signDiscoveryProjection,
@@ -454,6 +457,118 @@ describe("joint v2 binding", () => {
     expect(await next.verify(canonicalize(proof), nativeMlDsa87)).toBe(true);
     expect(
       await next.verify(canonicalize({ ...proof, owner: proof.currentOwner }), nativeMlDsa87),
+    ).toBe(false);
+  });
+});
+
+describe("v2 lost-host unlink intent", () => {
+  it("verifies the public fixture against the exact pinned binding without a live Gateway", async () => {
+    const { request, receipt } = setupVector;
+    if (request.kind !== "setup" || request.initial.role !== "owner") {
+      throw new Error("Expected owner setup vector");
+    }
+    const setupRequest: BindingRequest = {
+      ...request,
+      kind: request.kind,
+      initial: { ...request.initial, role: request.initial.role },
+    };
+    const pin = await prepareClawBinding(setupRequest);
+    expect(await pin.verify(receipt, nativeMlDsa87)).toBe(true);
+    const expected = {
+      ...pin.owner,
+      intent: "unlink-lost-host",
+      audience: unlink.audience,
+      challenge: unlink.challenge,
+    } as const;
+    let digest;
+    expect(
+      await verifyOwnership(expected, pin.binding.ownerKey, unlink.signature, {
+        verify(key, message, signature) {
+          digest = createHash("sha256").update(message).digest("base64url");
+          return nativeMlDsa87.verify(key, message, signature);
+        },
+      }),
+    ).toBe(true);
+    expect(digest).toBe(unlink.transcriptSha256);
+    const differentHost = await prepareClawBinding({
+      ...setupRequest,
+      initial: { ...setupRequest.initial, hostname: "other.example.test" },
+    });
+    expect(await differentHost.verify(receipt, nativeMlDsa87)).toBe(false);
+    for (const change of [
+      { bindingDigest: differentHost.bindingDigest },
+      { accountId: "other" },
+      { clawId: "other" },
+      { generation: "other" },
+      { rootPin: fresh() },
+      { audience: "other" },
+      { challenge: fresh() },
+      { intent: "prove-ownership" },
+      { intent: "accept-reset" },
+    ] as const) {
+      expect(
+        await verifyOwnership(
+          { ...expected, ...change },
+          pin.binding.ownerKey,
+          unlink.signature,
+          nativeMlDsa87,
+        ),
+      ).toBe(false);
+    }
+    expect(
+      await verifyOwnership(expected, pin.binding.gatewayKey, unlink.signature, nativeMlDsa87),
+    ).toBe(false);
+    expect(await verifyOwnership(expected, pin.binding.ownerKey, undefined, nativeMlDsa87)).toBe(
+      false,
+    );
+  });
+
+  it("keeps a missed transition unverified until joint evidence bridges the exact pin", async () => {
+    const { prior, request, plan, text, proof } = await upgrade();
+    const intent = {
+      intent: "unlink-lost-host",
+      audience: request.audience,
+      challenge: fresh(),
+    } as const;
+    const signature = await proveOwnership(
+      prior.issued.kit,
+      { ...plan.owner, ...intent },
+      provider,
+    );
+    const pinned = prior.plan;
+    expect(
+      await verifyOwnership(
+        { ...pinned.owner, ...intent },
+        pinned.binding.ownerKey,
+        signature,
+        nativeMlDsa87,
+      ),
+    ).toBe(false);
+    const bridge = await prepareClawBinding({
+      ...request,
+      current: pinned.binding,
+      currentDigest: pinned.bindingDigest,
+    });
+    expect(
+      await bridge.verify(canonicalize({ ...proof, currentGateway: undefined }), nativeMlDsa87),
+    ).toBe(false);
+    expect(await bridge.verify(text, nativeMlDsa87)).toBe(true);
+    expect(
+      await verifyOwnership(
+        { ...bridge.owner, ...intent },
+        bridge.binding.ownerKey,
+        signature,
+        nativeMlDsa87,
+      ),
+    ).toBe(true);
+    const stale = await proveOwnership(prior.issued.kit, { ...pinned.owner, ...intent }, provider);
+    expect(
+      await verifyOwnership(
+        { ...bridge.owner, ...intent },
+        bridge.binding.ownerKey,
+        stale,
+        nativeMlDsa87,
+      ),
     ).toBe(false);
   });
 });

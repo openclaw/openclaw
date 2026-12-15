@@ -27,8 +27,9 @@ Choose the operation by what the owner still trusts:
   to the running Gateway and a one-time link code from the account that owns this claw.
   Neither alone suffices. No old kit or working remote device required.
 - **Unlink a lost Gateway** from the account without contacting the old machine. Require the
-  owning account and explicit external owner proof for `unlink-lost-host`. This is
-  the only account-side action for a lost host. Retire the old address; do not transfer it,
+  verified owning account, explicit confirmation and an external owner proof for
+  [`unlink-lost-host`](#unlink-a-lost-host). This is the only account-side action for a
+  lost host. Retire the old address; do not transfer it,
   issue a replacement root or let the old Gateway silently restore the link. Unlinking
   cannot wipe the machine or promise that an offline Gateway has stopped running.
 
@@ -249,6 +250,68 @@ a fresh generation and pin, not an upgrade. Publication, live state and reset au
 `fixtures/v2/ownership.json` uses secret bytes 0 through 31, challenge bytes all 0x04,
 and SHA-256 of `synthetic gateway key` and `synthetic binding` as example inputs. Node
 HKDF, sorted JSON and WebCrypto generated the independent IDs and transcript digest.
+
+## Unlink a lost host
+
+Unlink retires this claw ID and hostname permanently. It does not transfer the address,
+replace the root or Gateway, reset trust, erase data or prove the lost host has stopped.
+A replacement machine starts a new claw. No live Gateway signature is needed for this
+operation. The machine-signed [v1 unlink](discovery.md#unlinking) is unchanged.
+
+Use the existing `OwnershipChallenge`, not a new statement or v1 signer. Before requesting
+proof, Discovery independently authenticates the owning account, checks the selected claw
+and hostname against its current verified binding, and requires explicit confirmation of
+permanent retirement. Issue a fresh single-use challenge for that account, exact binding,
+verifier audience and action. The owner client checks the target against its own trusted
+state and shows the claw and hostname before signing. Do not trust a replacement key or
+pin supplied alongside the proof.
+
+For an independently verified `binding` and its matching `bindingDigest`, construct the
+expected fields locally. The digest commits to the hostname, binding revision, both keys
+and the rest of the exact binding. The immutable `rootPin` alone is not enough.
+
+```ts
+const { accountId, clawId, generation, rootPin, keyRevision, ownerKey } = binding;
+const expected: OwnershipChallenge = {
+  accountId,
+  clawId,
+  generation,
+  rootPin,
+  role: "owner",
+  keyRevision,
+  ownerKeyId: await kitKeyId("ownership", ownerKey),
+  bindingDigest,
+  intent: "unlink-lost-host",
+  audience,
+  challenge,
+};
+// Owner client only:
+const signature = await proveOwnership(kit, expected, provider);
+// Discovery or pinned client, using its own expected fields:
+const validIntent = await verifyOwnership(expected, ownerKey, signature, verifier);
+```
+
+A valid signature proves **intent**, not account authentication, confirmation or a committed
+unlink. Reject an absent, stale or mismatched proof. At commit recheck the account,
+confirmation, expiry, unused challenge and exact current binding. Serialize with publication,
+upgrade and reset; consume the challenge and retire the address atomically. Refuse any
+later attempt by the old Gateway to restore the link. Reconcile a lost response against
+the recorded outcome, not by authorizing a second operation with an old signature.
+
+A pinned client that missed a signing upgrade must first verify each intervening joint
+transition from its own pin with `prepareClawBinding` and `plan.verify`. Use only independently
+available trusted inputs and verified receipts. This proposal assumes no retained history.
+If a link is missing, a reset intervened, or authenticated retirement cannot be established,
+keep the pin, show the claw as unavailable and do not connect. Never clear a pin from a bare
+status, a submitted key, a newer revision or an intent signature alone. Do not put account
+IDs, challenges, credentials or ownership proofs into a public tombstone. This proposal
+adds no disclosure, storage or route requirement for delivering retirement evidence.
+
+For the Workers vector, verify `fixtures/v2/grant-publication.json`'s setup `receipt` against
+its `request` first. With that plan's verified binding and digest, use `audience`, `challenge`
+and `signature` from `fixtures/v2/lost-host-unlink.json` and the production verifier above.
+`transcriptSha256` is the unpadded base64url SHA-256 of the ownership signing bytes. Both
+fixtures are synthetic public test inputs, not live authorizations.
 
 ## Joint binding evidence (local proposal)
 
