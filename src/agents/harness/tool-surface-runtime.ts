@@ -31,7 +31,7 @@ const CODE_MODE_CONTROL_ALLOWLIST_NAMES = [CODE_MODE_EXEC_TOOL_NAME, CODE_MODE_W
 type PreparedToolSurface = Pick<
   Parameters<typeof createCodeModeTools>[0],
   "abortSignal" | "executeTool" | "toolExecutionAllow" | "codeModeSkills"
-> & { preserveToolNames: Iterable<string> };
+> & { preserveToolNames: Iterable<string>; canRecommendTool?: (name: string) => boolean };
 
 export type AgentHarnessToolSurfaceRuntimeParams = Omit<
   AgentToolSurfacePlanParams,
@@ -240,7 +240,7 @@ export function createAgentHarnessToolSurfaceRuntimeFromPlan(
                 sessionKey: params.sessionKey,
                 contextTokenBudget: params.contextTokenBudget ?? params.model?.contextWindow,
                 toolSearchConfig,
-                toolExecutionAllow: prepared?.toolExecutionAllow,
+                canRecommendTool: prepared?.canRecommendTool,
               }
             : undefined,
       }),

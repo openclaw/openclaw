@@ -1,7 +1,7 @@
 import { copyInternalToolResultState } from "../../packages/agent-core/src/internal-hooks.js";
 import type { AgentToolSurfacePresentation } from "../../packages/gateway-protocol/src/schema/worker-gateway-tool.js";
 import { createPreparedAgentHarnessToolSurfaceRuntime } from "../agents/harness/tool-surface-runtime.js";
-import { isToolExecutionAllowed } from "../agents/tool-policy-shared.js";
+import { createToolExecutionMatcher } from "../agents/tool-policy-shared.js";
 import { TOOL_CALL_RAW_TOOL_NAME } from "../agents/tool-search-protocol.js";
 import type { ToolSearchCatalogToolExecutor } from "../agents/tool-search.js";
 import type { AnyAgentTool } from "../agents/tools/common.js";
@@ -31,6 +31,9 @@ export function createMcpLoopbackToolSearchSurface(params: {
     invocation: CatalogInvocation,
   ) => Promise<Awaited<ReturnType<AnyAgentTool["execute"]>>>;
 }) {
+  const canRecommendTool =
+    params.context.toolExecutionAllow &&
+    createToolExecutionMatcher(params.context.toolExecutionAllow);
   const listed = new Set(params.toolSchema.map((entry) => entry.name));
   const served = new Map(
     params.tools.flatMap((tool) => {
@@ -64,6 +67,7 @@ export function createMcpLoopbackToolSearchSurface(params: {
       .compactTools([...served.values()], {
         prepared: {
           preserveToolNames: [],
+          canRecommendTool,
           toolExecutionAllow: params.context.toolExecutionAllow,
         },
       })
@@ -88,10 +92,7 @@ export function createMcpLoopbackToolSearchSurface(params: {
       tools: projected.tools,
       toolSchema: buildMcpToolSchema(projected.tools),
       targetToolNames: [...served.keys()].filter(
-        (name) =>
-          callable.has(name) &&
-          (!params.context.toolExecutionAllow ||
-            isToolExecutionAllowed(params.context.toolExecutionAllow, name)),
+        (name) => callable.has(name) && (!canRecommendTool || canRecommendTool(name)),
       ),
       instructions: projected.toolSchemaDirectoryPrompt,
       cleanup: runtime.cleanup,

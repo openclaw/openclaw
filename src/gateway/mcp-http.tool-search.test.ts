@@ -4,6 +4,7 @@ import { attachInternalToolResultAcknowledgement } from "../../packages/agent-co
 import { prepareAgentRunAdmission } from "../agents/admitted-run-context.js";
 import { gateToolsByClientCaps } from "../agents/openclaw-tools.client-caps.js";
 import { createOperationalRunInstanceRef } from "../agents/operational-run-instance.js";
+import { bindToolPolicyNames } from "../agents/tool-operation-identity.js";
 import { prepareAgentToolSurfacePresentation } from "../agents/tool-surface-model-plan.js";
 import type { AnyAgentTool } from "../agents/tools/common.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
@@ -417,4 +418,12 @@ it("names only callable targets behind the controls while refusals stay discover
   expect(gated.instructions).not.toContain("show_widget");
   const restored = surfaceFor(gateToolsByClientCaps(tools, ["inline-widgets"]));
   expect(restored.instructions).toContain("show_widget");
+  const history = bindToolPolicyNames(servedTool("knowledge_history", "History."), [
+    "knowledge_history",
+    "knowledge_revision",
+  ]);
+  const revisionOnly = surfaceFor([history], ["knowledge_revision"]);
+  expect(revisionOnly.targetToolNames).not.toContain("knowledge_history");
+  expect(revisionOnly.instructions).not.toContain("knowledge_history");
+  expect(surfaceFor([history]).instructions).toContain("knowledge_history");
 });

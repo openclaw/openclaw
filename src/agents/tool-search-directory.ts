@@ -86,6 +86,7 @@ export function buildToolSchemaDirectoryPrompt(
   ctx: ToolSearchToolContext,
   options?: CatalogVisibilityOptions & {
     controlNames?: ReadonlySet<string>;
+    canRecommendTool?: (name: string) => boolean;
     contextTokenBudget?: number;
     usageRanking?: ToolUsageRankingSnapshot;
   },
@@ -112,6 +113,7 @@ export function buildToolSchemaDirectoryPrompt(
   const matches = ctx.toolExecutionAllow && createToolExecutionMatcher(ctx.toolExecutionAllow);
   const canRecommend = (entry: ToolSearchCatalogEntry) =>
     isAgentToolExecutionAvailable(entry.tool) &&
+    (!options?.canRecommendTool || options.canRecommendTool(entry.name)) &&
     (!matches || toolPolicyNames(entry.tool).some(matches));
   const restricted =
     options?.allowedIds ||

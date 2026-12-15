@@ -197,7 +197,7 @@ export function createAgentHarnessPromptToolPolicy<T extends NamedTool>(params: 
     contextTokenBudget?: number;
     usageRanking?: ToolUsageRankingSnapshot;
     toolSearchConfig?: ToolSearchConfig;
-    toolExecutionAllow?: readonly string[];
+    canRecommendTool?: (name: string) => boolean;
   };
 }) {
   const baselineTools = [...params.tools];
@@ -298,6 +298,7 @@ export function createAgentHarnessPromptToolPolicy<T extends NamedTool>(params: 
                   { ...params.catalogPrompt, catalogRef: catalog.ref },
                   {
                     controlNames,
+                    canRecommendTool: params.catalogPrompt.canRecommendTool,
                     contextTokenBudget: params.catalogPrompt.contextTokenBudget,
                     usageRanking: params.catalogPrompt.usageRanking,
                   },
