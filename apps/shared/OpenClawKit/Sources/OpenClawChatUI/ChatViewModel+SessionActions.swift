@@ -1394,7 +1394,10 @@ extension OpenClawChatViewModel {
             toolOverrides: entry.toolOverrides)
     }
 
-    func prepareNewChatDraftProject(for session: SessionSnapshot) async -> Bool {
+    func prepareNewChatDraftProject(
+        for session: SessionSnapshot,
+        attachments: [OpenClawPendingAttachment] = []) async -> Bool
+    {
         if self.sessionKey == session.key, self.requiresNewChatDestination {
             self
                 .errorText =
@@ -1413,7 +1416,9 @@ extension OpenClawChatViewModel {
             self.errorText = String(localized: "Connect to start this chat in the selected project.")
             return false
         }
-        guard self.newChatDraft?.key == draft.key, self.newChatDraft?.project == project else { return false }
+        guard await self.validateAttachmentBudgetForSend(attachments, session: session),
+              self.newChatDraft?.key == draft.key, self.newChatDraft?.project == project
+        else { return false }
         do {
             try await self.transport.createDraftProjectSession(
                 key: draft.key,

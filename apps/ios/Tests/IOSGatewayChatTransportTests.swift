@@ -313,6 +313,8 @@ struct IOSGatewayChatTransportTests {
     private func withSessionTransport(
         gateway: GatewayNodeSession = GatewayNodeSession(),
         gatewayID: String? = nil,
+        maxAttachmentBytes: Int? = nil,
+        advertiseRoutingContract: Bool = false,
         unreadAckAdvertisement: Bool? = true,
         streamDeltas: Bool = false,
         swarmError: GatewayResponseError? = nil,
@@ -447,12 +449,18 @@ struct IOSGatewayChatTransportTests {
                         "session.reactions.set",
                     ],
                     capabilities: (unreadAckAdvertisement == true ? ["session-unread-ack-contract"] : []) +
-                        (gatewayID == nil ? [] : [GatewayServerCapability.chatSendRoutingContract.rawValue]) +
+                        (advertiseRoutingContract ? [GatewayServerCapability.chatSendRoutingContract.rawValue] : []) +
                         (streamDeltas ? ["session-scoped-stream-deltas"] : []) +
                         (modelCatalog != nil ? ["published-model-catalog"] : []),
                     scopes: ["operator.write"])
                 var frame = try #require(JSONSerialization.jsonObject(with: hello) as? [String: Any])
                 var payload = try #require(frame["payload"] as? [String: Any])
+                if let maxAttachmentBytes {
+                    var policy = try #require(payload["policy"] as? [String: Any])
+                    policy["maxPayload"] = 1024 * 1024
+                    policy["attachments"] = ["maxBytes": maxAttachmentBytes, "maxImageBytes": maxAttachmentBytes]
+                    payload["policy"] = policy
+                }
                 var auth = try #require(payload["auth"] as? [String: Any])
                 auth["sessionCap"] = "view"
                 payload["auth"] = auth
@@ -1383,6 +1391,57 @@ struct IOSGatewayChatTransportTests {
         #expect(host.sizeThatFits(in: CGSize(width: 402, height: 400)).height >= 44)
     }
 
+    @Test(.testWaitLimit, arguments: [false, true]) @MainActor
+    func `a restored PNG must fit before worktree creation`(fits: Bool) async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let databases = try OpenClawClientDatabases(directoryURL: directory)
+        defer { try? databases.close() }
+        let gatewayID = "project-budget"
+        let store = databases.store(gatewayID: gatewayID)
+        let key = "agent:reviewer:ios-project-\(UUID().uuidString.lowercased())"
+        let text = "Keep the PNG"
+        let data = UIGraphicsImageRenderer(size: CGSize(width: 4, height: 4)).pngData { context in
+            context.fill(CGRect(x: 0, y: 0, width: 4, height: 4))
+        }
+        try #require(await store.saveComposerDraftText(key: key, text: text, revision: 1))
+        try #require(await store.insertComposerDraftAttachment(
+            key: key,
+            attachment: .init(type: "image", mimeType: "image/png", fileName: "draft.png", data: data),
+            revision: 1) == .inserted(position: 0))
+        let limit = fits ? data.count : data.count - 1
+        try await self.withSessionTransport(
+            gatewayID: gatewayID, maxAttachmentBytes: limit, healthOK: true, emptyHistory: true)
+        { session, recorder in
+            let transport = IOSGatewayChatTransport(
+                gateway: session.gateway, globalAgentId: "reviewer", outboxGatewayID: gatewayID)
+            try #require(await transport.attachmentLimits()?.maxBytes == limit)
+            let model = OpenClawChatViewModel(sessionKey: key, transport: transport, outbox: store)
+            defer { model.detachTransport() }
+            model.load()
+            await model.bootstrapTask?.value
+            await model.composerDraftSync.load?.value
+            let project = OpenClawChatDraftProject(id: "sample-studio", name: "Sample Studio", worktree: true)
+            model.selectNewChatDraftProject(project, for: key)
+            await model.composerDraftWrites?.value
+            await model.bootstrapTask?.value
+            try #require(model.newChatDraftProject == project && model.attachments.map(\.data) == [data])
+            let send = try #require(model.send())
+            await send.value
+            let calls = await recorder.all().filter { $0.method == "sessions.create" || $0.method == "chat.send" }
+            if fits {
+                #expect(calls.map(\.method) == ["sessions.create", "chat.send"])
+                #expect(calls.first?.params["worktree"]?.value as? Bool == true)
+            } else {
+                #expect(calls.isEmpty)
+                #expect(model.errorText?.contains("draft.png") == true)
+                #expect(model.canSelectNewChatDraftProject)
+                #expect(model.input == text)
+                #expect(model.attachments.map(\.data) == [data])
+            }
+        }
+    }
+
     @Test(.testWaitLimit) @MainActor
     func `destination changes wait for saved text and attachments after bootstrap`() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
@@ -1454,6 +1513,7 @@ struct IOSGatewayChatTransportTests {
         try await self.withSessionTransport(
             gateway: app.operatorSession,
             gatewayID: id,
+            advertiseRoutingContract: true,
             emptyHistory: destination == .pending,
             descriptorUnavailable: destination == .unavailable,
             settingsOnly: destination == .settingsOnly)
@@ -1507,7 +1567,9 @@ struct IOSGatewayChatTransportTests {
             if disconnect {
                 #expect(entry.phase == .queued)
                 #expect(await recorder.all().allSatisfy { $0.method != "chat.send" })
-                try await self.withSessionTransport(gateway: app.operatorSession, gatewayID: id) { _, restored in
+                try await self.withSessionTransport(
+                    gateway: app.operatorSession, gatewayID: id, advertiseRoutingContract: true)
+                { _, restored in
                     delivery = restored
                     await coordinator.resume(gatewayStableID: id)
                     await restored.chatSent.wait()

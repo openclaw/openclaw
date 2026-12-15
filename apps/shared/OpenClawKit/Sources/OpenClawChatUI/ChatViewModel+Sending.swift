@@ -423,7 +423,7 @@ extension OpenClawChatViewModel {
             self.applyDeferredExternalStateIfReady()
         }
 
-        guard await self.prepareNewChatDraftProject(for: draft.session),
+        guard await self.prepareNewChatDraftProject(for: draft.session, attachments: draft.attachments),
               await self.prepareNewChatDraftSettings(for: draft.session)
         else { return false }
         if case let .finished(accepted) = await self.prepareLiveRoute(for: draft) { return accepted }
