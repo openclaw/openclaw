@@ -51,6 +51,7 @@ import {
 import { getSessionInputActor } from "./session-input-actor.js";
 import type { SessionInputLifecycleAdmission } from "./session-input-lifecycle.js";
 import {
+  beforePendingInputMessageWrite,
   withCurrentPendingInputAuthority,
   type SessionPendingInputAuthority,
 } from "./session-pending-input-authority.js";
@@ -239,7 +240,7 @@ type PendingInputStageOptions = PendingInputRequest & {
   reclaimCancelledSourceTurn?: boolean;
   assertCurrent: () => void;
   assertFreshInputCurrent?: SessionSourceAssertion;
-  beforePrepareMessage?: () => Promise<void> | undefined;
+  [beforePendingInputMessageWrite]?: () => Promise<void> | undefined;
   assertAdmittedCurrent?: () => void;
   assertCompletionCurrent?: () => void;
 };
@@ -670,9 +671,10 @@ async function stagePreparedPendingInput(
           options.assertCurrent();
           options.assertFreshInputCurrent?.();
         };
-        if (fresh && options.beforePrepareMessage && options.prepareMessageAfterIdempotencyCheck) {
+        const beforeWrite = options[beforePendingInputMessageWrite];
+        if (fresh && beforeWrite && options.prepareMessageAfterIdempotencyCheck) {
           assertMessageCurrent();
-          const pending = options.beforePrepareMessage();
+          const pending = beforeWrite();
           if (pending) {
             await pending;
           }

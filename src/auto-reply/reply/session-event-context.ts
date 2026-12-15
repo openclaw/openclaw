@@ -2,6 +2,7 @@ import { resolveConfiguredAgentId } from "../../agents/agent-scope-config.js";
 import { scheduledKnowledgeScribeBindings } from "../../agents/knowledge-scribe-scope.js";
 import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
 import type { SessionCreatedActor } from "../../config/sessions/session-entry-provenance.js";
+import { beforePendingInputMessageWrite } from "../../config/sessions/session-pending-input-authority.js";
 import type { SessionSourceAssertion } from "../../config/sessions/session-source-authority.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { readCronOperatorSnapshot } from "../../cron/operator-source-snapshot.js";
@@ -137,7 +138,7 @@ export async function stageSessionEventInput(
       runId,
       assertCurrent,
       retryCancelled: readmissionAttempt > 0,
-      beforePrepareMessage,
+      ...(beforePrepareMessage && { [beforePendingInputMessageWrite]: beforePrepareMessage }),
     }))
   ) {
     throw new Error("Session event input was not durably admitted");

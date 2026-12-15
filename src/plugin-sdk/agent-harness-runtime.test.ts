@@ -486,6 +486,9 @@ describe("agent harness runtime SDK facade", () => {
       ((reason?: string) => void) | undefined
     >();
     expectTypeOf(queue).returns.toEqualTypeOf<boolean>();
+    type Recorder = NonNullable<NonNullable<QueueOptions>["userTurnTranscriptRecorder"]>;
+    type StageOptions = Parameters<NonNullable<Recorder["stageApproved"]>>[0];
+    expectTypeOf<StageOptions>().not.toHaveProperty("beforePrepareMessage");
     type QueueContext = NonNullable<NonNullable<QueueOptions>["currentInboundContext"]>;
     expectTypeOf<QueueContext>().not.toHaveProperty("consumeForSubmission");
     type GuardedInjection = NonNullable<Handle["messageInjectionV2"]>;

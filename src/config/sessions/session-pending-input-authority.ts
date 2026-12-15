@@ -3,6 +3,8 @@ import type { CapturedSessionEntryReadSource } from "./session-entry-read-source
 import type { SessionMember } from "./session-membership-facts.types.js";
 import type { SessionEntry } from "./types.js";
 
+export const beforePendingInputMessageWrite = Symbol("beforePendingInputMessageWrite");
+
 export type SessionPendingInputAuthorityFacts = {
   agentId: string;
   storePath: string;
