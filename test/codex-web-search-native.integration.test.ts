@@ -9,7 +9,6 @@ import {
   disposeAllSessionMcpRuntimes,
   setSessionMcpRuntimeScheduler,
 } from "../src/agents/agent-bundle-mcp-manager-api.js";
-import { runBtwSideQuestion } from "../src/agents/btw.js";
 import {
   createModelGenerationFixture,
   publishCurrentModelGeneration,
@@ -17,6 +16,7 @@ import {
 import { preparePluginHarnessParams } from "../src/agents/harness/plugin-attempt-params.js";
 import { registerAgentHarness } from "../src/agents/harness/registry.js";
 import * as preparedRuntime from "../src/agents/prepared-model-runtime.js";
+import { runSessionSideFork } from "../src/agents/session-side-fork.js";
 import {
   createSubagentSessionStore,
   withPreparedSessionCapabilityRead,
@@ -222,7 +222,6 @@ it.each([
           (result.kind === "session-entry-read" || result.kind === "session-exact-entries")
         ) {
           preparationReply = true;
-          // Delay only delivery of a real worker result while the native owner changes models.
           mutation = (async () => {
             await fixture.writeCodexAppServerBinding(params.sessionFile, {
               ...binding,
@@ -283,7 +282,6 @@ it.each([
         });
       }
       if (sideQuestion && !coreDispatch && transition !== "unchanged") {
-        // Change the requester after core preparation, before native source capture.
         await revokeRequester();
       }
       if (!coreDispatch) {
@@ -313,7 +311,6 @@ it.each([
         });
       }
       if (transition === "missing-requester-id-created" || lateIdChange) {
-        // Capture real ID-selector facts; the other cases prepare search policy through its normal path.
         const requesterFacts: SessionCapabilitySnapshot[] = [];
         const requester = await withPreparedSessionCapabilityRead(
           () =>
@@ -428,7 +425,6 @@ it.each([
                   if (lateIdChange) {
                     expect(options?.withCurrent).toBeTypeOf("function");
                     await options!.withCurrent!(() => {
-                      // All async rechecks/admission have finished; the physical write still checks its source.
                       replaceSessionEntrySync(
                         transition === "late-requester-id-reassigned"
                           ? { ...scope, sessionKey: "agent:main:dashboard:earlier-requester" }
@@ -499,7 +495,7 @@ it.each([
           modelRegistry: params.modelRegistry,
         },
       };
-      let coreRun: ReturnType<typeof runBtwSideQuestion> | undefined;
+      let coreRun: ReturnType<typeof runSessionSideFork> | undefined;
       let coreInput: Parameters<NonNullable<typeof harness.runSideQuestion>>[0] | undefined;
       let coreToolOptions: unknown;
       if (coreDispatch) {
@@ -563,8 +559,12 @@ it.each([
           },
         );
         registerAgentHarness({ ...harness, runSideQuestion: dispatch });
-        coreRun = runBtwSideQuestion({
+        coreRun = runSessionSideFork({
           ...sideContext,
+          owner: "btw",
+          prompt: "Synthetic core side question.",
+          tools: [],
+          optionalTools: ["read"],
           model: "search-outer",
           question: "Synthetic core side question.",
           sessionEntry: {
@@ -612,7 +612,6 @@ it.each([
             : undefined,
         );
       if (modelLess) {
-        // A supervised cached-search thread may refuse a disabled policy replacement.
         expect(nativeSearch.every((mode) => mode === "disabled")).toBe(true);
         if ("error" in outcome) {
           expect(outcome.error).toMatchObject({

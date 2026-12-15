@@ -13,7 +13,10 @@ import {
   type ResolvedCodexPluginPolicy,
   type ResolvedCodexPluginsPolicy,
 } from "./config.js";
-import { ensureCodexPluginActivation } from "./plugin-activation.js";
+import {
+  ensureCodexPluginActivation,
+  type CodexPluginActivationResult,
+} from "./plugin-activation.js";
 import { buildCodexAppApprovalOverrides } from "./plugin-app-approval-overrides.js";
 import { buildCodexAppReadOnlyTools, type CodexAppReadOnlyTools } from "./plugin-app-read-only.js";
 import {
@@ -23,7 +26,10 @@ import {
   type CodexPluginInventoryDiagnostic,
   type CodexPluginRuntimeRequest,
 } from "./plugin-inventory.js";
-import type { CodexPluginMetadataCache } from "./plugin-metadata-cache.js";
+import type {
+  CodexPluginMetadataCache,
+  CodexPluginSearchSnapshot,
+} from "./plugin-metadata-cache.js";
 import {
   collectCodexPluginOwnedAppIds,
   collectCodexReservedPluginAppIds,
@@ -74,6 +80,7 @@ type BuildCodexPluginThreadConfigParams = {
   appCache?: CodexAppInventoryCache;
   appCacheKey: string;
   metadataCache?: CodexPluginMetadataCache;
+  searchDeadlineMs?: number;
   nowMs?: number;
 };
 
@@ -147,9 +154,12 @@ export async function buildCodexPluginThreadConfig(
     configCwd: params.configCwd,
     metadataCache: params.metadataCache,
   };
+  const startupSearches = new Map<ResolvedCodexPluginPolicy, CodexPluginSearchSnapshot>();
   const readInventory = (suppressAppInventoryRefresh?: true) =>
     readCodexPluginInventory({
       ...inventoryParams,
+      startupSearches,
+      searchDeadlineMs: params.searchDeadlineMs,
       policy,
       nowMs: params.nowMs,
       suppressAppInventoryRefresh,
@@ -179,7 +189,7 @@ export async function buildCodexPluginThreadConfig(
     });
   }
   const activationDiagnostics: CodexPluginThreadConfigDiagnostic[] = [];
-  const activationResults = new Map<string, boolean>();
+  const activationResults = new Map<string, CodexPluginActivationResult>();
   let postInstallRefreshRequired = false;
   for (const record of inventory.records) {
     if (!record.activationRequired) {
@@ -188,10 +198,11 @@ export async function buildCodexPluginThreadConfig(
     const activation = await ensureCodexPluginActivation({
       ...inventoryParams,
       identity: record.policy,
+      inventoryPlugin: record,
       deferAppInventoryRefresh: true,
       targetAppIds: record.ownedAppIds,
     });
-    activationResults.set(record.policy.configKey, activation.ok);
+    activationResults.set(record.policy.configKey, activation);
     postInstallRefreshRequired ||= activation.ok && activation.installAttempted;
     if (!activation.ok) {
       activationDiagnostics.push({
@@ -256,6 +267,7 @@ export async function buildCodexPluginThreadConfig(
             (diagnostic) =>
               diagnostic.plugin?.configKey === pluginPolicy.configKey &&
               (diagnostic.code === "plugin_disabled" ||
+                diagnostic.code === "plugin_search_failed" ||
                 diagnostic.code === "plugin_missing" ||
                 diagnostic.code === "marketplace_missing"),
           );
@@ -276,8 +288,16 @@ export async function buildCodexPluginThreadConfig(
     if (!record.policy.enabled) {
       continue;
     }
-    const activationSucceeded = activationResults.get(record.policy.configKey);
-    if (activationSucceeded === false || (record.activationRequired && !activationSucceeded)) {
+    const activation = activationResults.get(record.policy.configKey);
+    if (activation?.ok === false || (record.activationRequired && !activation)) {
+      continue;
+    }
+    if (record.activationRequired && activation?.installAttempted) {
+      diagnostics.push({
+        code: "plugin_activation_failed",
+        plugin: record.policy,
+        message: `Codex did not confirm activation of ${record.policy.pluginName} in ${record.policy.marketplaceName}.`,
+      });
       continue;
     }
     if (record.appOwnership !== "proven") {

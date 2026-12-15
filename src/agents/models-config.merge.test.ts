@@ -84,8 +84,6 @@ describe("models-config merge", () => {
     });
     const catalog = { baseUrl: configUrl, api: "openai-responses", models: [discovered] };
 
-    // An authored thinking map owns the row's effort metadata, so the catalog
-    // provenance marker must not survive the merge (#160758).
     const authored = merge.mergeProviderModels(
       catalog,
       {
@@ -100,7 +98,6 @@ describe("models-config merge", () => {
     expect(authored.models[0]?.thinkingLevelMap).toEqual({ off: "none", high: "high" });
     expect(authored.models[0]?.catalogReasoningEfforts).toBeUndefined();
 
-    // Authored effort tiers are declarations too.
     const declaredEfforts = merge.mergeProviderModels(
       catalog,
       {
@@ -117,8 +114,6 @@ describe("models-config merge", () => {
     );
     expect(declaredEfforts.models[0]?.catalogReasoningEfforts).toBeUndefined();
 
-    // A mapping-only declaration is an explicit scalar-effort declaration too:
-    // resolveCatalogOwnedModelCompat enables scalar support for it.
     const mapped = merge.mergeProviderModels(
       catalog,
       {
@@ -136,7 +131,6 @@ describe("models-config merge", () => {
     expect(mapped.models[0]?.compat?.reasoningEffortMap).toEqual({ high: "medium" });
     expect(mapped.models[0]?.catalogReasoningEfforts).toBeUndefined();
 
-    // A configured row that declares no effort metadata keeps catalog provenance.
     const renamed = merge.mergeProviderModels(
       catalog,
       {

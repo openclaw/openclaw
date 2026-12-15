@@ -165,6 +165,26 @@ it.each(["sharing", "configuration"])(
   },
 );
 
+it("answers from the admitted config when its session store changes during the read", async () => {
+  await withOpenClawTestState({ label: "usage-store-reload" }, async (state) => {
+    const initialConfig = TEST_RUNTIME_CONFIG;
+    summaryLoader.mockImplementationOnce(async () => {
+      TEST_RUNTIME_CONFIG = {
+        ...initialConfig,
+        session: { ...initialConfig.session, store: state.path("replacement", "sessions.json") },
+      };
+      return tokenBatch(1, 123);
+    });
+    try {
+      const result = await readSessionsUsage({});
+      expect(summaryLoader).toHaveBeenCalledOnce();
+      expect(result.totals.totalTokens).toBe(123);
+    } finally {
+      TEST_RUNTIME_CONFIG = initialConfig;
+    }
+  });
+});
+
 it.each(["client cancellation", "time budget"] as const)(
   "cancels data work after %s while preserving the caller lifetime",
   async (cause) => {
@@ -543,6 +563,37 @@ it("rejects all-agent scope with a specific agent or key", async () => {
     expect(respond.mock.calls[0]?.[0]).toBe(false);
   }
   expect(discoverAllSessions).not.toHaveBeenCalled();
+});
+
+it("rejects unsupported Activity selectors before loading usage", async () => {
+  for (const [key, value] of Object.entries({
+    key: "agent:opus:s-opus",
+    selectedDays: ["2026-02-01"],
+    selectedSessions: ["agent:opus:s-opus"],
+    selectedHours: [0],
+    recentKeys: [],
+    query: "agent:opus",
+    includeHistorical: true,
+    includeContextWeight: false,
+    sort: "tokens",
+    sortDirection: "asc",
+    offset: 0,
+    limit: 1,
+  })) {
+    const respond = await runSessionsUsage({
+      projection: "activity",
+      creatorKey: '["profile","person"]',
+      agentScope: "all",
+      [key]: value,
+    });
+    expect(respond).toHaveBeenCalledExactlyOnceWith(
+      false,
+      undefined,
+      expect.objectContaining({ code: "INVALID_REQUEST", message: expect.stringContaining(key) }),
+    );
+  }
+  expect(discoverAllSessions).not.toHaveBeenCalled();
+  expect(loadSessionCostSummariesFromCache).not.toHaveBeenCalled();
 });
 
 it("rejects oversized usage detail selections before loading summaries", async () => {

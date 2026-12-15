@@ -186,7 +186,6 @@ describe("standalone TypeBox checks", () => {
       expect(source).toContain("?result+1:result,0)");
       expect(source).not.toContain("++result");
     }
-    // An increment the rewrite does not recognize must fail instead of shipping a dead store.
     const schemaWithCapture = Type.Refine(Type.Integer(), (value) => value >= 0);
     await expect(
       compileStandaloneValidators([{ name: "check", schema: schemaWithCapture }], {

@@ -83,7 +83,7 @@ function assignNextRunAtMs(
 export function applyJobResult(
   state: CronJobPolicyContext,
   job: CronStoredJob,
-  result: CronJobRunResult & Pick<CronRunFinalizationOutcome, "errorReason">,
+  result: CronJobRunResult & Pick<CronRunFinalizationOutcome, "errorReason" | "hasNoticeOverflow">,
   opts: {
     primaryDelivery?: CronFailureNotificationDelivery;
     scheduleMode?: "advance" | "preserve";
@@ -229,9 +229,10 @@ export function applyJobResult(
     result.status === "ok"
       ? result.nextCheck
       : undefined;
-  const restartRetryAtMs = result.interruptedByRestart
-    ? resolveCronRestartRetryAtMs(job, result.startedAt, result.endedAt)
-    : undefined;
+  const restartRetryAtMs =
+    opts.scheduleMode !== "preserve" && result.interruptedByRestart
+      ? resolveCronRestartRetryAtMs(job, result.startedAt, result.endedAt)
+      : undefined;
   const shouldDelete =
     ownsSchedule &&
     isOneShotSchedule &&
@@ -240,6 +241,7 @@ export function applyJobResult(
       opts.onExitWatcherCompletion === true) &&
     !preserveOneShotSchedule &&
     !oneShotNextCheck &&
+    !result.hasNoticeOverflow &&
     job.deleteAfterRun === true &&
     completionStatus === "succeeded";
   let terminalOneShot = false;
@@ -248,7 +250,14 @@ export function applyJobResult(
     const nextRunAtMs = job.state.autoDisabled ? undefined : opts.replaySchedule?.nextRunAtMs;
     job.state.nextRunAtMs = nextRunAtMs === undefined ? undefined : scheduleNextRun(nextRunAtMs);
   };
+  let sameOccurrence =
+    !ownsSchedule ||
+    preserveOneShotSchedule ||
+    (opts.scheduleMode === "preserve" && !isOneShotSchedule);
   const finish = () => {
+    if (!sameOccurrence) {
+      delete job.state.restartRetryConsumed;
+    }
     if (opts.replaySchedule && job.schedule.kind !== "at") {
       applyReplaySchedule();
     }
@@ -342,7 +351,22 @@ export function applyJobResult(
       job.enabled = job.state.nextRunAtMs !== undefined;
     } else if (restartRetryAtMs !== undefined) {
       job.state.nextRunAtMs = restartRetryAtMs;
-      job.state.startupCatchupAtMs = job.state.nextRunAtMs;
+      job.state.startupCatchupAtMs = restartRetryAtMs;
+      job.state.restartRetryConsumed = true;
+      sameOccurrence = true;
+    } else if (
+      opts.scheduleMode !== "preserve" &&
+      result.interruptedByRestart &&
+      job.state.restartRetryConsumed &&
+      isJobEnabled(job)
+    ) {
+      if (job.schedule.kind === "at") {
+        job.enabled = false;
+        job.state.oneShotEnded = true;
+        job.state.nextRunAtMs = undefined;
+      } else {
+        scheduleNextRun(computeNaturalNext(true));
+      }
     } else if (oneShotNextCheck) {
       job.state.pacedNextRunAtMs = scheduleNextRun(
         result.endedAt + Math.max(MIN_REFIRE_GAP_MS, oneShotNextCheck.delayMs),
@@ -362,6 +386,7 @@ export function applyJobResult(
         if (retryDecision.retryable && retryDecision.backoffMs !== undefined) {
           const backoffAtMs = result.endedAt + retryDecision.backoffMs;
           if (scheduleNextRun(Math.max(backoffAtMs, retryFloorMs)) !== undefined) {
+            sameOccurrence = true;
             pendingTransientRetry =
               retryFloorMs <= backoffAtMs &&
               holdsFailureNotificationForRetry(job, result, retryDecision.retryCategory);
@@ -472,6 +497,7 @@ export function applyJobResult(
             return finish();
           }
           if (retryNextRunAtMs < normalNext) {
+            sameOccurrence = true;
             pendingTransientRetry = holdsForRetry;
             state.deps.log.info(
               {
@@ -629,6 +655,7 @@ export function applyTriggerNoFireResult(
         : previousForcePreservedNextRunAtMs;
     return;
   }
+  delete job.state.restartRetryConsumed;
   job.state.pacedNextRunAtMs = undefined;
   job.state.forcePreservedNextRunAtMs = undefined;
   try {

@@ -28,6 +28,14 @@ export {
   type SystemAgentSetupAutoResult,
 } from "./setup-inference.js";
 
+export const FirstRunWelcomeStartParamsSchema = closedObject({
+  sessionKey: NonEmptyString,
+});
+
+export const FirstRunWelcomeParamsSchema = closedObject({
+  localMacCards: Type.Optional(Type.Boolean()),
+});
+
 export const SystemAgentWizardCancelSchema = closedObject({
   stepId: NonEmptyString,
 });

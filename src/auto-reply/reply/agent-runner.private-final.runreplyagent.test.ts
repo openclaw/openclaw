@@ -97,6 +97,7 @@ describe("runReplyAgent stranded message_tool_only finals (#85714)", () => {
     transcriptPrompt?: string;
     summaryLine?: string;
     strandedReplyRetry?: boolean;
+    persistedFallback?: boolean;
     sendPolicyDenied?: boolean;
     chatType?: "direct" | "group";
     terminalReplyExpectation?: "required" | "optional";
@@ -114,6 +115,15 @@ describe("runReplyAgent stranded message_tool_only finals (#85714)", () => {
       updatedAt: Date.now(),
       totalTokens: 1_000,
       ...(params.sendPolicyDenied ? { sendPolicy: "deny" as const } : {}),
+      ...(params.persistedFallback
+        ? {
+            providerOverride: "anthropic",
+            modelOverride: "claude",
+            modelOverrideSource: "auto" as const,
+            modelOverrideFallbackOriginProvider: "openai",
+            modelOverrideFallbackOriginModel: "gpt-4o-mini",
+          }
+        : {}),
     };
     await replaceSessionEntry({ storePath, sessionKey }, sessionEntry);
 
@@ -293,19 +303,26 @@ describe("runReplyAgent stranded message_tool_only finals (#85714)", () => {
 
   it.each([
     { name: "delivered", outcome: "delivered", emptyPayloads: false },
+    {
+      name: "delivered after a persisted fallback without payloads",
+      outcome: "delivered",
+      emptyPayloads: true,
+      persistedFallback: true,
+    },
     { name: "missed", outcome: "missed", emptyPayloads: false },
     { name: "missed without payloads", outcome: "missed", emptyPayloads: true },
     { name: "silent", outcome: "silent", emptyPayloads: false },
     { name: "retry decides no reply is needed", outcome: "retry-silent", emptyPayloads: false },
-  ] as const)(
+  ])(
     "settles message-tool-only terminal outcome: $name",
-    async ({ outcome, emptyPayloads }) => {
+    async ({ outcome, emptyPayloads, persistedFallback }) => {
       vi.mocked(enqueueFollowupRun).mockReturnValue(true);
       vi.mocked(routeReply).mockClear();
       const initial = await runPrivateFinalCase({
         finalAssistantText: outcome === "silent" ? "NO_REPLY" : "Done — deployed v2 to staging.",
         transcriptPrompt: "Deploy v2 to staging.",
         payloads: emptyPayloads ? [] : undefined,
+        persistedFallback,
       });
       expect(normalizeReplyPayloads(initial.result).some((payload) => payload.isError)).toBe(false);
       if (outcome === "silent") {

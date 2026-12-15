@@ -427,6 +427,7 @@ it.each([
     } else {
       const result = await install;
       expect(result.plugin.id).toBe("diffs");
+      expect(result.warnings).not.toContainEqual(expect.stringContaining("release is published"));
       expect(result.warnings).toContainEqual(
         expect.stringContaining("set agents.defaults.systemAgent.agentId"),
       );
@@ -452,9 +453,7 @@ it.each([
       ]),
     );
     if (versions.length === 2) {
-      expect(warn).toHaveBeenCalledWith(
-        expect.stringContaining("release is published; installing"),
-      );
+      expect(warn).not.toHaveBeenCalledWith(expect.stringContaining("release is published"));
     }
   },
 );

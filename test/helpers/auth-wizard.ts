@@ -63,7 +63,7 @@ export function createAuthTestLifecycle(envKeys: string[]): AuthTestLifecycle {
     },
     async cleanup() {
       clearRuntimeAuthProfileStoreSnapshots();
-      for (const cleanup of cleanups.splice(0).reverse()) {
+      for (const cleanup of cleanups.splice(0).toReversed()) {
         await cleanup();
       }
       envSnapshot.restore();

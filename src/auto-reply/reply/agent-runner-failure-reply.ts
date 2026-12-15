@@ -1,5 +1,6 @@
 import { expectDefined } from "@openclaw/normalization-core";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
+import { AgentRunTerminalNoticeError } from "../../agents/agent-run-terminal-notice-error.js";
 import {
   buildOAuthRefreshFailureLoginCommand,
   classifyOAuthRefreshFailure,
@@ -24,6 +25,7 @@ import {
 import {
   renderAssistantRequestFailureCopy,
   renderRuntimeCoordinationFailureCopy,
+  renderSandboxMountTimeoutCopy,
 } from "../../agents/failover/assistant-request-failure-copy.js";
 import { AUTH_PROFILE_COOLDOWN_ERROR_CODE } from "../../agents/failover/error.js";
 import {
@@ -210,7 +212,7 @@ export function buildAuthProfileFailoverFailureText(error: unknown): string | nu
   });
 }
 
-function formatForwardedExternalRunFailureText(message: string): string {
+function formatVerboseExternalRunFailureText(message: string): string {
   const sanitized = message
     .trim()
     .replace(/^⚠️\s*/u, "")
@@ -219,9 +221,9 @@ function formatForwardedExternalRunFailureText(message: string): string {
     sanitized.length > EXTERNAL_RUN_FAILURE_DETAIL_MAX_CHARS
       ? `${truncateUtf16Safe(sanitized, EXTERNAL_RUN_FAILURE_DETAIL_MAX_CHARS - 1).trimEnd()}…`
       : sanitized || undefined;
-  return detail
-    ? `⚠️ Agent failed before reply: ${detail}${/[.!?]$/u.test(detail) ? "" : "."} Please try again, or use /new to start a fresh session.`
-    : GENERIC_EXTERNAL_RUN_FAILURE_TEXT;
+  const summary =
+    "⚠️ OpenClaw couldn’t finish this reply. Check the conversation before trying again.";
+  return detail ? `${summary}\n\nError details: ${detail}` : summary;
 }
 
 export function buildExternalRunFailureReply(
@@ -246,6 +248,12 @@ export function buildExternalRunFailureReply(
       text: `⚠️ ${removedCredential.userMessage(options?.includeAuthProfileId)}`,
       isGenericRunnerFailure: false,
     };
+  }
+  const terminalNotice = collectErrorGraphCandidates(error, readErrorCauses).find(
+    (candidate) => candidate instanceof AgentRunTerminalNoticeError,
+  );
+  if (terminalNotice) {
+    return { text: terminalNotice.notice, isGenericRunnerFailure: false };
   }
   const providerAuthFailure = readProviderAuthFailure(error);
   if (providerAuthFailure) {
@@ -276,7 +284,7 @@ export function buildExternalRunFailureReply(
       text: options?.shouldSurfaceToControlUi
         ? renderControlUiAgentFailureCopy()
         : options?.includeDetails
-          ? formatForwardedExternalRunFailureText(sanitizedMessage)
+          ? formatVerboseExternalRunFailureText(sanitizedMessage)
           : GENERIC_EXTERNAL_RUN_FAILURE_TEXT,
       isGenericRunnerFailure: true,
     };
@@ -301,6 +309,7 @@ export function buildExternalRunFailureReply(
       return {
         text: userMessage,
         isGenericRunnerFailure: false,
+        ...(error.summaryAsTitle ? { summaryAsTitle: true } : {}),
       };
     }
     return buildUnclassifiedReply();
@@ -316,6 +325,10 @@ export function buildExternalRunFailureReply(
             : "A local worker task timed out. Please try again.",
       isGenericRunnerFailure: false,
     };
+  }
+  const sandboxMountTimeoutCopy = renderSandboxMountTimeoutCopy(normalizedMessage);
+  if (sandboxMountTimeoutCopy) {
+    return { text: sandboxMountTimeoutCopy, isGenericRunnerFailure: false };
   }
   const failoverFacts =
     options?.failoverFacts ??
@@ -445,7 +458,7 @@ export function buildExternalRunFailureReply(
     text: options?.shouldSurfaceToControlUi
       ? renderControlUiAgentFailureCopy()
       : options?.includeDetails
-        ? formatForwardedExternalRunFailureText(
+        ? formatVerboseExternalRunFailureText(
             renderUserFacingText(normalizedMessage, { errorContext: true }),
           )
         : GENERIC_EXTERNAL_RUN_FAILURE_TEXT,

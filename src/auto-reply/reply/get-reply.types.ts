@@ -26,6 +26,7 @@ import type { MsgContext } from "../templating.js";
 import type { VerboseLevel } from "../thinking.shared.js";
 import type { CommandSessionMetadataChange } from "./command-session-metadata.js";
 import type { PreparedReplyConversation } from "./prompt-session-context.js";
+import type { ProviderNoticeOptions } from "./provider-failure-payload.js";
 import type { ReplyCallbackCustodyBinding } from "./reply-callback-custody.js";
 import type { ReplyOptionsWithOperationRunState } from "./reply-operation-run-state.js";
 import type { ReplySourceBinding } from "./reply-source-binding.types.js";
@@ -86,6 +87,8 @@ type InternalReplySessionOptions = {
   dashboardReadAdmission?: DashboardMessageReadAdmission;
   expectedExistingSessionId?: string;
   recordedSessionActivity?: { sessionId: string; sessionKey: string; at: number };
+  /** Session whose delivery route this turn must keep (main DM owner pin; see channels/session). */
+  pinnedMainDmRouteSessionKey?: string;
   expectedActiveReplyOperation?: ReplyOperation;
   newlyCreatedSessionId?: string;
   onDeliberateSilentTerminalReply?: () => void;
@@ -108,6 +111,10 @@ type InternalReplySessionOptions = {
   sessionPromptSourceReplyDeliveryMode?: GetReplyOptions["sourceReplyDeliveryMode"];
   queueModeOverride?: QueueMode;
   replyOperation?: ReplyOperation;
+  /** Effective outbound channel selected by dispatch, not inferred from the incoming message. */
+  providerNoticeDeliveryChannel?: string;
+  /** Recovery facts for this input, captured by the immediate reply owner before finalization. */
+  providerNotice?: ProviderNoticeOptions;
   onReplyOperationAdmitted?: (operation: ReplyOperation) => void;
   onReplyOperationOwned?: (operation: ReplyOperation) => boolean | void;
   skillOverrides?: SessionToolOverrides["skills"];

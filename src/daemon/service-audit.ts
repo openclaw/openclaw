@@ -5,7 +5,6 @@ import { resolveInlineCommandMatch } from "../infra/shell-inline-command.js";
 import { POSIX_SHELL_WRAPPERS } from "../infra/shell-wrapper-resolution.js";
 import { detectRespawnSupervisor } from "../infra/supervisor-markers.js";
 import { parseTcpPort } from "../infra/tcp-port.js";
-import { isSecretEgressProxyEnv } from "../secrets/egress-proxy/environment.js";
 import {
   auditGatewayNodeVersionChange,
   GATEWAY_NODE_PREFIX_SKEW,
@@ -36,6 +35,7 @@ import {
   collectInlineServiceEnvKeys,
   hasInlineEnvironmentSource,
   isEnvironmentFileOnlySource,
+  isProcessLocalServiceEnv,
   normalizeServiceEnvKey,
   normalizeServiceEnvKeys,
   readEnvironmentValueSource,
@@ -440,13 +440,13 @@ export async function auditGatewayServiceConfig(params: {
 
   const environment = params.command?.environment ?? {};
   const egressKeys = Object.keys(environment).filter((key) =>
-    isSecretEgressProxyEnv(environment, key, platform),
+    isProcessLocalServiceEnv(environment, key, platform),
   );
   if (egressKeys.length > 0) {
     issues.push({
       code: SERVICE_AUDIT_CODES.gatewayEgressProxyEnvEmbedded,
       message:
-        "Gateway service contains temporary secret egress proxy environment values; reinstall to remove them.",
+        "Gateway service contains process-local secret references or proxy settings. Reinstall to remove them.",
       environmentKeys: egressKeys,
       level: "recommended",
     });
@@ -457,7 +457,7 @@ export async function auditGatewayServiceConfig(params: {
         current: "<process-owned>",
         expected: "<removed>",
         sourcePath: params.command?.sourcePath,
-        message: `Gateway service Environment.${key} belongs to a temporary secret egress proxy.`,
+        message: `Gateway service Environment.${key} belongs to an earlier process.`,
       });
     }
   }

@@ -18,10 +18,16 @@ import { normalizeAgentId } from "../../routing/session-key.js";
 import {
   readSessionRowChangeRevision,
   readWithSessionStoreTopology,
+  sessionChangeScopeAffectsStoredRows,
+  sessionChanges,
 } from "../../sessions/session-row-changes.js";
 import { readSessionTranscriptUpdateVersion } from "../../sessions/transcript-events.js";
+import { resolveGlobalSingleton } from "../../shared/global-singleton.js";
 import type { SessionsUsageResult } from "../../shared/usage-types.js";
-import { readUserProfileVersion } from "../../state/user-profile-events.js";
+import {
+  readUserProfileAliasRevision,
+  readUserProfileVersion,
+} from "../../state/user-profile-events.js";
 import { listGatewayAgentsBasic } from "../agent-list.js";
 import { readGatewayAccessRevision } from "../gateway-access-revision.js";
 import { loadUsageResultCached, type UsageCacheEntry } from "./usage-cache.js";
@@ -38,10 +44,65 @@ export type SessionsUsageSnapshot = Pick<
   sources: UsageSessionSelection[];
   overviewUsage?: UsageOverviewUsage;
   summed?: UsageOverviewSqlSummary;
-  accessRevision: number;
   sessionRevision: number;
+  changeKeys: ReadonlySet<string> | "any";
 };
-const sessionsUsageCache = new Map<string, UsageCacheEntry<SessionsUsageSnapshot>>();
+type SessionsUsageCacheValue = SessionsUsageSnapshot & {
+  changeRevision: number;
+  accessRevision: number;
+};
+const USAGE_CHANGE_LOG_MAX = 4096;
+const usageSessionChanges = resolveGlobalSingleton(
+  Symbol.for("openclaw.usageSessionChanges"),
+  (): {
+    revision: number;
+    floor: number;
+    log: Array<{ revision: number; key?: string }>;
+    stop?: () => void;
+    snapshots: Map<string, UsageCacheEntry<SessionsUsageCacheValue>>;
+  } => ({ revision: 0, floor: 0, log: [], snapshots: new Map() }),
+  (changes) => {
+    changes.stop?.();
+    changes.stop = undefined;
+    changes.snapshots.clear();
+    changes.log.length = 0;
+    changes.floor = changes.revision;
+  },
+  "close-and-restart",
+);
+const sessionsUsageCache = usageSessionChanges.snapshots;
+
+function trackUsageSessionChanges(): number {
+  usageSessionChanges.stop ??= sessionChanges.subscribeFacts((change) => {
+    if (!sessionChangeScopeAffectsStoredRows(change)) {
+      return;
+    }
+    const changes = usageSessionChanges;
+    changes.revision += 1;
+    changes.log.push({
+      revision: changes.revision,
+      ...("all" in change ? {} : { key: change.sessionKey }),
+    });
+    if (changes.log.length > USAGE_CHANGE_LOG_MAX) {
+      changes.floor = changes.log.shift()!.revision;
+    }
+  });
+  return usageSessionChanges.revision;
+}
+
+function sessionsChangedSince(revision: number, keys: ReadonlySet<string> | "any"): boolean {
+  const { floor, log } = usageSessionChanges;
+  if (revision < floor) {
+    return true;
+  }
+  for (let index = log.length - 1; index >= 0 && log[index]!.revision > revision; index -= 1) {
+    const { key } = log[index]!;
+    if (key === undefined || keys === "any" || keys.has(key)) {
+      return true;
+    }
+  }
+  return false;
+}
 
 function usageDayBucketCacheKey(dayBucket: UsageDailyBucket | undefined): string {
   return dayBucket
@@ -96,15 +157,25 @@ export async function loadSessionsUsageSnapshotCached(
     load: () => Promise<SessionsUsageSnapshot>;
   },
 ): Promise<SessionsUsageSnapshot> {
+  const restricted = params.visibilityIdentity ? `:${readUserProfileAliasRevision()}` : "";
   return await loadUsageResultCached({
     cache: sessionsUsageCache,
     maxEntries: 8,
     shareInFlight: false,
     cacheKey: sessionsUsageCacheKey(params),
     configRef: params.configRef,
-    revision: `${readUserProfileVersion()}:${getSessionCostUsageUpdatedAt()}:${readSessionRowChangeRevision()}:${readSessionTranscriptUpdateVersion()}:${readGatewayAccessRevision()}:${getActiveRemoteModelCatalog(params.configRef)?.revision ?? ""}`,
+    revision: `${readUserProfileVersion()}:${getSessionCostUsageUpdatedAt()}:${readSessionTranscriptUpdateVersion()}:${getActiveRemoteModelCatalog(params.configRef)?.revision ?? ""}${restricted}`,
     revisionOnly: true,
-    load: params.load,
+    load: async () => {
+      const changeRevision = trackUsageSessionChanges();
+      const accessRevision = readGatewayAccessRevision();
+      return { ...(await params.load()), changeRevision, accessRevision };
+    },
+    canReuse: (result) =>
+      !sessionsChangedSince(result.changeRevision, result.changeKeys) &&
+      (result.summed !== undefined ||
+        !params.visibilityIdentity ||
+        result.accessRevision === readGatewayAccessRevision()),
     isComplete: (result) => !result.cacheStatus || result.cacheStatus.status === "fresh",
   });
 }

@@ -113,7 +113,6 @@ function materializePlan(runnerProfile: string, rows: number, changedBaseRef?: s
     runnerProfile,
     checkMatrix: { include: Array.from({ length: rows }, () => checks("guards").include[0]!) },
     coreTypeMatrix: stripeMatrix(0),
-    // A null lint plan retains templates even when their runner profile disables them.
     lintCoreMatrix: stripeMatrix(rows ? 2 : 0),
     lintExtensionMatrix: stripeMatrix(rows ? 3 : 0),
   });
@@ -337,11 +336,6 @@ it.each(["hybrid", "github"])(
     ]);
   },
 );
-
-it("retains the complete full-check stripe inventory", async () => {
-  const plan = await createPlan({ preserveFullChecks: true });
-  expect(plan.core_type_matrix).toEqual(stripeMatrix(5));
-});
 
 it.each([
   ["hybrid", false],

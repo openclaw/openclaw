@@ -10,7 +10,6 @@ import { createDeferred } from "../helpers/promise.js";
 
 const observer = vi.hoisted((): { onChild?: (child: ChildProcess) => void } => ({}));
 
-// Observe the real leader's exit without replacing spawning or process cleanup.
 vi.mock("../../scripts/lib/managed-child-process.mts", async (importOriginal) => {
   const actual =
     await importOriginal<typeof import("../../scripts/lib/managed-child-process.mts")>();
@@ -38,7 +37,6 @@ describe.skipIf(process.platform === "win32")("POSIX command fixture output drai
       const stop = new AbortController();
       const signal = context.signal;
       const diagnostics = vi.spyOn(console, "error").mockImplementation(() => {});
-      // Registered first so this observes the fixture's existing teardown hook, not only run().
       context.onTestFinished(() => {
         try {
           expect(diagnostics).toHaveBeenCalledTimes(mode === "drain" ? 0 : 1);
@@ -60,7 +58,6 @@ describe.skipIf(process.platform === "win32")("POSIX command fixture output drai
           let reader: ReturnType<typeof createInterface> | undefined;
           const connected = createDeferred<Socket>();
           const cancelled = createDeferred<never>();
-          // Observe early rejection while retaining the original awaited promises.
           void connected.promise.catch(() => {});
           void cancelled.promise.catch(() => {});
           const aborted = () => cancelled.reject(signal.reason);
@@ -115,7 +112,6 @@ child.once("message", () => {
               mode === "cancel-live" ? ready.promise : exited.promise,
               cancelled.promise,
             ]);
-            // The descendant remains usable while it owns the final output pipe.
             const pong = new Promise<string>((resolve, reject) => {
               if (connection.destroyed) {
                 reject(new Error("Descendant exited before its output drained"));

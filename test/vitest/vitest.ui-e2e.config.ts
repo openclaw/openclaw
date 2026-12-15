@@ -41,6 +41,7 @@ export const uiE2ePrivateServerTestFiles = [
   "ui/src/e2e/chat-composer-websearch-kill-switch.real-gateway.e2e.test.ts",
   "ui/src/e2e/chat-context-ring.real-gateway.e2e.test.ts",
   "ui/src/e2e/chat-daybreak.real-gateway.e2e.test.ts",
+  "ui/src/e2e/chat-file-citations.real-gateway.e2e.test.ts",
   "ui/src/e2e/chat-files-refresh.e2e.test.ts",
   "ui/src/e2e/chat-github-tool-surface.real-gateway.e2e.test.ts",
   "ui/src/e2e/chat-html-csp.real-gateway.e2e.test.ts",
@@ -201,6 +202,7 @@ export function createUiE2eVitestConfig(
     includeFromEnv ??
     narrowIncludePatternsForCli(uiE2eIncludePatterns, argv) ??
     uiE2eIncludePatterns;
+  // ui-e2e-production-artifact-contract-v1
   const include = env.OPENCLAW_UI_E2E_PRODUCTION_ARTIFACT_ROOT
     ? (intersectIncludePatterns(
         uiE2eProductionArtifactTestFiles,
@@ -247,6 +249,7 @@ export function createUiE2eVitestConfig(
         env.OPENCLAW_UI_E2E_SKIP_PRODUCTION_ARTIFACT === "1" &&
         include.length > 0 &&
         include.every((file) => uiE2eProductionArtifactTestFiles.includes(file)),
+      // ui-e2e-projects-contract-v1
       projects: [
         {
           ...base,

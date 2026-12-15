@@ -6,6 +6,7 @@ import {
   type ResolvedApprovalView,
 } from "openclaw/plugin-sdk/approval-handler-runtime";
 import { buildChannelApprovalNativeTargetKey } from "openclaw/plugin-sdk/approval-native-runtime";
+import { resolveExecApprovalReviewUrl } from "openclaw/plugin-sdk/approval-reply-runtime";
 import {
   formatChannelApprovalResolvedLabel,
   type ExecApprovalDecision,
@@ -23,8 +24,10 @@ import {
   unregisterGoogleChatManualApprovalFollowupSuppression,
 } from "./approval-card-actions.js";
 import {
+  buildGoogleChatApprovalCodeWidget as buildCodeWidget,
   buildGoogleChatApprovalTextWidget as buildTextWidget,
   escapeGoogleChatApprovalCardText as escapeGoogleChatText,
+  GOOGLECHAT_APPROVAL_COMMAND_LIMIT,
 } from "./approval-card-text.js";
 import {
   isGoogleChatNativeApprovalClientEnabled,
@@ -81,9 +84,9 @@ function resolveHandlerAccount(
 function buildPendingSections(view: PendingApprovalView) {
   if (view.approvalKind === "exec") {
     return [
-      { header: "Command", widgets: [buildTextWidget(view.commandText)] },
+      { header: "Command", widgets: [buildCodeWidget(view.commandText)] },
       ...(view.commandPreview && view.commandPreview !== view.commandText
-        ? [{ header: "Preview", widgets: [buildTextWidget(view.commandPreview)] }]
+        ? [{ header: "Preview", widgets: [buildCodeWidget(view.commandPreview)] }]
         : []),
     ];
   }
@@ -128,8 +131,9 @@ function buildPendingPayload(params: {
   actionFunction: string;
   nowMs: number;
   view: PendingApprovalView;
+  reviewUrl?: string;
 }) {
-  const { actionFunction, nowMs, view } = params;
+  const { actionFunction, nowMs, view, reviewUrl } = params;
   const actionTokens: GoogleChatApprovalActionToken[] = [];
   const buttons = view.actions.map((action) => {
     const token = googleChatApprovalControls.createToken();
@@ -159,6 +163,19 @@ function buildPendingPayload(params: {
       sections: [
         ...buildPendingSections(view),
         buildMetadataSection(view),
+        ...(reviewUrl
+          ? [
+              {
+                widgets: [
+                  {
+                    textParagraph: {
+                      text: `<a href="${escapeGoogleChatText(reviewUrl).replace(/"/g, "&quot;")}">Review in OpenClaw</a>`,
+                    },
+                  },
+                ],
+              },
+            ]
+          : []),
         { widgets: [{ buttonList: { buttons } }] },
       ],
     },
@@ -224,6 +241,12 @@ export const googleChatApprovalNativeRuntime = createChannelApprovalNativeRuntim
         actionFunction: resolveApprovalActionFunction({ cfg, accountId, context }),
         nowMs,
         view,
+        reviewUrl:
+          view.approvalKind === "exec" &&
+          (view.commandText.length > GOOGLECHAT_APPROVAL_COMMAND_LIMIT ||
+            (view.commandPreview?.length ?? 0) > GOOGLECHAT_APPROVAL_COMMAND_LIMIT)
+            ? resolveExecApprovalReviewUrl(cfg, view.approvalId)
+            : undefined,
       }),
     buildResolvedResult: ({ view }) => {
       const resolvedBy = normalizeOptionalString(view.resolvedBy);
