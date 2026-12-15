@@ -47,11 +47,18 @@ it("tells a transcription provider it is named, and not during automatic selecti
   expect(await select("saved-only")).toBe("saved-only");
 });
 
-vi.mock("../../agents/auth-profiles/store-runtime.js", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("../../agents/auth-profiles/store-runtime.js")>()),
-  ensureAuthProfileStoreAsync: async () => ({
-    version: 1,
-    profiles: { "saved-only:work": { provider: "saved-only", type: "api_key" } },
+vi.mock("../server-model-catalog.js", () => ({
+  readPreparedGatewayModelCatalogOwnerSnapshot: async ({ agentId }: { agentId: string }) => ({
+    agentId,
+    agentDir: "/test/" + agentId,
+    isCurrent: () => true,
+    authStore: {
+      version: 1,
+      profiles:
+        agentId === "voice"
+          ? { "saved-only:work": { provider: "saved-only", type: "api_key" } }
+          : { "saved-only:other": { provider: "saved-only", type: "api_key", key: "other-key" } },
+    },
   }),
 }));
 
@@ -61,7 +68,8 @@ it("distinguishes a resolved file key from an unavailable profile with the same 
     .spyOn(provider, "isConfiguredAsync")
     .mockImplementation(async (ctx) => (await ctx.resolveModelApiKey?.()) === "saved-only:work");
   const configFor = (apiKey: ModelProviderConfig["apiKey"]) => ({
-    talk: { transcription: { provider: provider.id } },
+    agents: { entries: { voice: {}, other: {} } },
+    talk: { agentId: "voice", transcription: { provider: provider.id } },
     models: {
       providers: { [provider.id]: { baseUrl: "https://provider.example", apiKey, models: [] } },
     },
@@ -74,6 +82,12 @@ it("distinguishes a resolved file key from an unavailable profile with the same 
       providerConfigs: {},
     });
   try {
+    const literal = configFor("saved-only:literal");
+    setRuntimeConfigSnapshot(literal, literal);
+    lookup.mockImplementationOnce(
+      async (ctx) => (await ctx.resolveModelApiKey?.()) === "saved-only:literal",
+    );
+    await expect(select(literal)).resolves.toMatchObject({ provider: { id: provider.id } });
     setRuntimeConfigSnapshot(config, config);
     await expect(select()).rejects.toThrow("not configured");
     const source = configFor({ source: "file", provider: "default", id: "/key" });
@@ -82,6 +96,17 @@ it("distinguishes a resolved file key from an unavailable profile with the same 
     setRuntimeConfigSnapshot(config, source);
     await expect(select({ models: config.models })).rejects.toThrow("not configured");
     await expect(select()).resolves.toMatchObject({ provider: { id: provider.id } });
+    lookup.mockImplementationOnce(
+      async (ctx) => (await ctx.resolveModelApiKey?.()) === "other-key",
+    );
+    await expect(
+      resolveConfiguredRealtimeTranscriptionProvider({
+        config,
+        agentId: "other",
+        configuredProviderId: provider.id,
+        providerConfigs: {},
+      }),
+    ).resolves.toMatchObject({ provider: { id: provider.id } });
   } finally {
     resetConfigRuntimeState();
     lookup.mockRestore();

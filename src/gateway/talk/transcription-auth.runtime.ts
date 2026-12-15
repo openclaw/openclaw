@@ -1,22 +1,50 @@
-import { resolveDefaultAgentDir } from "../../agents/agent-scope-config.js";
-import { ensureAuthProfileStoreAsync } from "../../agents/auth-profiles/store-runtime.js";
+import { resolveApiKeyForProfile } from "../../agents/auth-profiles/oauth.js";
+import { resolveAuthProfileOrder } from "../../agents/auth-profiles/order.js";
 import { resolveProviderEntryApiKeyProfileReference } from "../../agents/model-auth-provider-config.js";
 import {
   assertRuntimeProviderSecretOwnerAvailable,
   resolveManagedSecretRefRuntimeProviderAuth,
 } from "../../agents/model-auth-runtime-config.js";
 import type { OpenClawConfig } from "../../config/types.js";
+import { resolveTalkSessionAgentId } from "../../talk/agent-target.js";
+import { readPreparedGatewayModelCatalogOwnerSnapshot } from "../server-model-catalog.js";
 
-export async function resolveTalkModelApiKey(cfg: OpenClawConfig, provider: string) {
+export async function resolveTalkModelApiKey(
+  cfg: OpenClawConfig,
+  provider: string,
+  agentId?: string,
+) {
+  const ownerId = agentId ?? resolveTalkSessionAgentId(cfg);
+  const owner = await readPreparedGatewayModelCatalogOwnerSnapshot({
+    agentId: ownerId,
+    getConfig: () => cfg,
+  });
+  if (!owner || owner.agentId !== ownerId || !owner.isCurrent()) {
+    return undefined;
+  }
+  const { authStore: store, agentDir } = owner;
+  for (const profileId of resolveAuthProfileOrder({
+    cfg,
+    provider,
+    store,
+    readinessMode: "read-only",
+  })) {
+    if (store.profiles[profileId]?.type !== "api_key") {
+      continue;
+    }
+    const saved = await resolveApiKeyForProfile({ cfg, store, agentDir, profileId });
+    if (!owner.isCurrent()) {
+      return undefined;
+    }
+    if (saved?.apiKey) {
+      return saved.apiKey;
+    }
+  }
   assertRuntimeProviderSecretOwnerAvailable({ cfg, provider });
   const managed = resolveManagedSecretRefRuntimeProviderAuth({ cfg, provider });
   if (managed) {
     return managed.mode === "api-key" ? managed.apiKey : undefined;
   }
-  const store = await ensureAuthProfileStoreAsync(resolveDefaultAgentDir(cfg), {
-    config: cfg,
-    readOnly: true,
-  });
   const binding = resolveProviderEntryApiKeyProfileReference({ cfg, provider, store });
   return binding.kind === "literal" ? binding.apiKey : undefined;
 }

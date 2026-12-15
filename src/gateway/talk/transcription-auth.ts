@@ -3,6 +3,7 @@ import type { OpenClawConfig } from "../../config/types.js";
 export function talkTranscriptionAuth(
   cfg: OpenClawConfig,
   provider: string,
+  agentId?: string,
   assertCurrent?: () => void,
 ) {
   if (
@@ -16,7 +17,7 @@ export function talkTranscriptionAuth(
     resolveModelApiKey: async () => {
       assertCurrent?.();
       const { resolveTalkModelApiKey } = await import("./transcription-auth.runtime.js");
-      const key = await resolveTalkModelApiKey(cfg, provider);
+      const key = await resolveTalkModelApiKey(cfg, provider, agentId);
       assertCurrent?.();
       return key;
     },

@@ -261,6 +261,7 @@ async function configuredOrFalseAsync(
 }
 
 export async function resolveConfiguredRealtimeTranscriptionProvider(params: {
+  agentId?: string;
   config: OpenClawConfig;
   configuredProviderId?: string;
   providerConfigs: Record<string, RealtimeTranscriptionProviderConfig>;
@@ -292,14 +293,14 @@ export async function resolveConfiguredRealtimeTranscriptionProvider(params: {
       await configuredOrFalseAsync(() =>
         provider.isConfiguredAsync
           ? provider.isConfiguredAsync({
-              ...talkTranscriptionAuth(params.config, provider.id),
+              ...talkTranscriptionAuth(params.config, provider.id, params.agentId),
               providerConfig,
               selectedExplicitly: normalizedConfigured !== undefined,
             })
           : (provider.isConfigured?.({ cfg: params.config, providerConfig }) ?? false),
       )
     ) {
-      return { provider, providerConfig };
+      return { provider, providerConfig, agentId: params.agentId };
     }
   }
   if (normalizedConfigured) {

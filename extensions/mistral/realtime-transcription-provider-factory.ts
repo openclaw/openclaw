@@ -115,7 +115,7 @@ function normalizeMistralApiKey(value: unknown): string | undefined {
   return normalizeSecretInput(resolved) || undefined;
 }
 
-function resolveTalkModelKey(
+function hostedKeyLookup(
   {
     cfg,
     resolveModelApiKey,
@@ -128,7 +128,7 @@ function resolveTalkModelKey(
     modelBaseUrl &&
     /^https:\/\/api\.mistral\.ai(?:\/v1)?\/?$/.test(modelBaseUrl)
   ) {
-    return resolveModelApiKey?.();
+    return resolveModelApiKey;
   }
   return undefined;
 }
@@ -179,24 +179,23 @@ export function buildMistralRealtimeTranscriptionProvider({
       if (!ctx.selectedExplicitly) {
         return false;
       }
-      return (
-        (await isProviderAuthProfileConfiguredAsync({
-          provider: "mistral",
-          cfg: ctx.cfg,
-          profileTypes: ["api_key"],
-        })) ||
-        Boolean(
-          await resolveTalkModelKey(
-            ctx,
-            normalizeMistralRealtimeBaseUrl(normalizeProviderConfig(ctx.providerConfig).baseUrl),
-          ),
-        )
+      const lookup = hostedKeyLookup(
+        ctx,
+        normalizeMistralRealtimeBaseUrl(normalizeProviderConfig(ctx.providerConfig).baseUrl),
       );
+      return lookup
+        ? Boolean(await lookup())
+        : isProviderAuthProfileConfiguredAsync({
+            provider: "mistral",
+            cfg: ctx.cfg,
+            profileTypes: ["api_key"],
+          });
     },
     createSession: (req) => {
       const config = normalizeProviderConfig(req.providerConfig);
       const directApiKey = config.apiKey || normalizeMistralApiKey(process.env.MISTRAL_API_KEY);
       const baseUrl = normalizeMistralRealtimeBaseUrl(config.baseUrl);
+      const lookup = hostedKeyLookup(req, baseUrl);
       let partialText = "";
       let partialBytes = 0;
       let hasFinalSegment = false;
@@ -242,13 +241,14 @@ export function buildMistralRealtimeTranscriptionProvider({
           const apiKey =
             directApiKey ||
             normalizeMistralApiKey(
-              await resolveProviderAuthProfileApiKey({
-                provider: "mistral",
-                cfg: req.cfg,
-                profileTypes: ["api_key"],
-              }),
-            ) ||
-            (await resolveTalkModelKey(req, baseUrl));
+              await (lookup
+                ? lookup()
+                : resolveProviderAuthProfileApiKey({
+                    provider: "mistral",
+                    cfg: req.cfg,
+                    profileTypes: ["api_key"],
+                  })),
+            );
           if (!apiKey) {
             throw new Error("Mistral API key missing");
           }

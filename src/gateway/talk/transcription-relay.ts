@@ -79,6 +79,7 @@ type CreateTalkTranscriptionRelaySessionParams = {
   releaseAuthority?: () => void;
 } & (
   | {
+      agentId?: string;
       provider: RealtimeTranscriptionProviderPlugin;
       providerConfig: RealtimeTranscriptionProviderConfig;
     }
@@ -398,6 +399,7 @@ export function createTalkTranscriptionRelaySession(
           ...talkTranscriptionAuth(
             params.context.getRuntimeConfig(),
             params.provider.id,
+            params.agentId,
             assertCurrent,
           ),
           providerConfig: params.providerConfig,

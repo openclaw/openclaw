@@ -139,7 +139,7 @@ it("uses the model provider key only for explicit hosted Mistral dictation", asy
   expect(await provider.isConfiguredAsync?.(request)).toBe(false);
 });
 
-it("checks saved credentials before the Models key on each connection", async () => {
+it("uses the owner lookup instead of the ambient profile on each hosted connection", async () => {
   vi.stubEnv("MISTRAL_API_KEY", "");
   vi.stubEnv("MISTRAL_REALTIME_BASE_URL", "");
   const headers: (() => Record<string, string> | Promise<Record<string, string>>)[] = [];
@@ -158,8 +158,11 @@ it("checks saved credentials before the Models key on each connection", async ()
   client.createSession({ resolveModelApiKey, cfg, providerConfig: {} });
   const readHeaders = headers[0]!;
   await expect(readHeaders()).resolves.toEqual({ Authorization: "Bearer model-key" });
-  savedKey.mockResolvedValueOnce("profile-key");
-  await expect(readHeaders()).resolves.toEqual({ Authorization: "Bearer profile-key" });
+  savedKey.mockResolvedValueOnce("ambient-key");
+  resolveModelApiKey.mockResolvedValueOnce("owner-key");
+  await expect(readHeaders()).resolves.toEqual({ Authorization: "Bearer owner-key" });
+  expect(savedKey).not.toHaveBeenCalled();
+  savedKey.mockReset();
   client.createSession({
     resolveModelApiKey,
     cfg,

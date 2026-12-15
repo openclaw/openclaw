@@ -59,6 +59,7 @@ export async function buildTalkTranscriptionCatalog(
         () =>
           resolveConfiguredRealtimeTranscriptionProvider({
             config,
+            agentId,
             configuredProviderId: transcriptionConfig.provider,
             providerConfigs: transcriptionConfig.providers,
             defaultModel: transcriptionConfig.model,

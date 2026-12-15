@@ -515,6 +515,7 @@ export const talkSessionHandlers: GatewayRequestHandlers = {
           ? { file: transcriptionConfig.file }
           : await resolveConfiguredRealtimeTranscriptionProvider({
               config: runtimeConfig,
+              agentId: target?.agentId,
               configuredProviderId: transcriptionConfig.provider,
               providerConfigs: transcriptionConfig.providers,
               requestedModel: normalizeOptionalString(params.model),
