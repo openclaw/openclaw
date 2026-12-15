@@ -125,15 +125,6 @@ export function mergeServicePath(
       }
     }
     const position = (segment: string) => rank.get(normalizeOrderEntry(segment));
-    if (
-      appBinDir &&
-      (position(appBinDir) !== undefined ||
-        !segments.some(
-          (dir) => position(dir) !== undefined && isExecutableFile(path.join(dir, "openclaw")),
-        ))
-    ) {
-      addPath(appBinDir);
-    }
     const shared = segments
       .filter((segment) => position(segment) !== undefined)
       .toSorted((a, b) => (position(a) ?? 0) - (position(b) ?? 0));
@@ -141,6 +132,15 @@ export function mergeServicePath(
     const ordered = segments.map((segment) =>
       position(segment) === undefined ? segment : (shared[next++] ?? segment),
     );
+    if (appBinDir && !seen.has(appBinDir)) {
+      const saved = position(appBinDir);
+      if (saved !== undefined) {
+        const before = ordered.findIndex((dir) => (position(dir) ?? -1) > saved);
+        ordered.splice(before < 0 ? ordered.length : before, 0, appBinDir);
+      } else if (!shared.some((dir) => isExecutableFile(path.join(dir, "openclaw")))) {
+        ordered.push(appBinDir);
+      }
+    }
     return ordered.length > 0 ? ordered.join(path.delimiter) : undefined;
   }
   addPath(existingPath, { preserve: true });

@@ -62,7 +62,7 @@ export function macosAppCliDispatch(
     .join(" || ");
   return `profile=${quote(path.join(bin, "openclaw"))}
 use_profile_cli() {
-  if [ "$cli" -ef "$profile" ] && [ ! -L "$cli" ]; then return 0; fi
+  if [ "$cli" -ef "$profile" ]; then return 0; fi
   [ "\${cli%/*}" -ef ${quote(path.dirname(process.execPath))} ] || return 1
   for dir in ${dirs.map(quote).join(" ")}; do
     [ "$dir" -ef ${quote(bin)} ] && return 0
