@@ -571,7 +571,8 @@ export function createNodeWorkerTunnelManager(options: NodeWorkerTunnelManagerOp
       ) {
         throw createNodeRunnerInventoryIssueError(node.nodeId, NODE_RUNNER_UPDATE_REQUIRED_ISSUE);
       }
-      return await transport.openDuplex({
+      let started = false;
+      const channel = await transport.openDuplex({
         node,
         command: NODE_WORKER_SANDBOX_EXEC_COMMAND,
         params: {
@@ -593,8 +594,10 @@ export function createNodeWorkerTunnelManager(options: NodeWorkerTunnelManagerOp
           isEnvironmentOwner(entry) &&
           entry.ownerEpoch === binding.ownerEpoch &&
           entry.sessionId === binding.sessionId &&
-          assertionSucceeds(authorize),
+          (started || assertionSucceeds(authorize)),
       });
+      started = true;
+      return channel;
     },
     bindWorkspaceBindingResolver(resolver: NodeWorkerWorkspaceBindingResolver): void {
       resolveWorkspaceBinding = resolver;
