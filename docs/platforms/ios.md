@@ -208,8 +208,7 @@ A paired node can attach PDF, plain text, Markdown, HTML, CSV, or JSON files to 
 ## Voice wake + talk mode
 
 - Voice Wake and Talk mode are under **Settings → Voice & Talk**; use the inline Talk control in Chat for realtime voice. Each device starts and stops its own Talk, even in a shared conversation. Voice Wake sends recognized commands to the active session.
-- Say the wake word, pause for about a second, then start the command within a few seconds. A wake word that runs straight into the next words is ordinary speech.
-- When speech recognition reports no word timings, Voice Wake sends the command about two seconds after you stop speaking, so a pause of two seconds or more ends the command there. The first command after Voice Wake starts listening can take about four seconds.
+- Voice Wake uses on-device speech recognition where the language supports it; pause about a second after the wake word.
 - OpenAI realtime Talk uses client-owned WebRTC when `talk.realtime.transport` is `webrtc`; an explicit `gateway-relay` configuration stays Gateway-owned. See [Talk mode](/nodes/talk).
 - Talk-capable iOS nodes support `talk.ptt.start`, `talk.ptt.stop`, `talk.ptt.cancel`, and `talk.ptt.once`. The Gateway allows these by default for trusted nodes.
 - iOS may suspend background audio; treat voice features as best-effort when the app is not active.

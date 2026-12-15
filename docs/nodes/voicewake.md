@@ -10,7 +10,7 @@ Wake words are **one global list owned by the Gateway**. You can edit it from an
 
 - **Control UI**: wake-word editor under **Settings → Talk**.
 - **macOS**: local Voice Wake enable/disable toggle. Requires macOS 26+; see [Voice wake (macOS)](/platforms/mac/voicewake) for runtime/PTT details.
-- **iOS**: local Voice Wake enable/disable toggle in Settings.
+- **iOS**: local Voice Wake enable/disable toggle in Settings. Uses on-device speech recognition where the language supports it.
 - **Android**: local Voice Wake enable/disable toggle and wake-word editor in Settings → Voice. Requires Android on-device speech recognition.
 
 ## Storage
