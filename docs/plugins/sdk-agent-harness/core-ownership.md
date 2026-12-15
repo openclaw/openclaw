@@ -237,7 +237,8 @@ Omit the declaration when any native capability can bypass those layers.
 OpenClaw then visibly rejects explicitly restricted turns before invoking the
 harness. The operator can switch the session to the embedded runtime or upgrade
 the harness. Channel `/btw` side questions with a restrictive direct policy are
-rejected by core and are not covered by this declaration.
+rejected by core and are not covered by this declaration. Other `/btw` forks
+run only the read-only tools the chat's policy allows.
 
 A harness that resolves hosted `web_search` availability itself should await
 `resolveWebSearchToolPolicyAsync(...)` from `openclaw/plugin-sdk/agent-harness`.
