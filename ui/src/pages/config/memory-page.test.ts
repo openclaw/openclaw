@@ -345,14 +345,23 @@ it("keeps Dreams empty when no configured agent is available", async () => {
   expect(element.textContent).not.toContain("Schedule (cron)");
 });
 
-it("waits for saved Dreaming settings or live status before showing it as on", async () => {
-  const { element } = createPage({
+it("keeps Dreaming off at startup and drops a confirmation when memory turns off", async () => {
+  const { element, context } = createPage({
     routeData: memoryTabRoute("dreams"),
+    methods: ["config.patch"],
     bootstrapConfig: { plugins: { slots: { memory: "memory-core" } } },
   });
-  await waitForSolid(() =>
-    expect(element.querySelector<HTMLInputElement>("[role='switch']")?.checked).toBe(false),
-  );
+  const toggle = await waitForSolid(() => {
+    const input = element.querySelector<HTMLInputElement>("[role='switch']");
+    expect(input?.checked).toBe(false);
+    return input!;
+  });
+  toggle.click();
+  await waitForSolid(() => expect(element.querySelector("openclaw-modal-dialog")).not.toBeNull());
+  const off = { plugins: { slots: { memory: "none" } } };
+  context.runtimeConfig.state.configSnapshot = configSnapshot(off);
+  element.configObject = off;
+  await waitForSolid(() => expect(element.querySelector("openclaw-modal-dialog")).toBeNull());
 });
 
 it("keeps live Dreaming status and refresh without offering an unsupported switch", async () => {
@@ -410,13 +419,16 @@ it("keeps live Dreaming status and refresh without offering an unsupported switc
   });
   lookup.mockRejectedValueOnce(new Error("Disconnected"));
   publishPluginGeneration(3);
-  const confirm = await waitForSolid(() => {
-    expect(element.querySelector("[role='switch']")).toBeNull();
-    const button = element.querySelector<HTMLButtonElement>(".oc-dialog__footer button:last-child");
-    expect(button?.disabled).toBe(false);
-    return button!;
-  });
-  confirm.click();
+  const confirmButton = () =>
+    waitForSolid(() => {
+      const button = element.querySelector<HTMLButtonElement>(
+        ".oc-dialog__footer button:last-child",
+      );
+      expect(button?.disabled).toBe(false);
+      return button!;
+    });
+  await waitForSolid(() => expect(element.querySelector("[role='switch']")).toBeNull());
+  (await confirmButton()).click();
   await waitForSolid(() => expect(element.querySelector("openclaw-modal-dialog")).toBeNull());
   expect(context.runtimeConfig.patch).toHaveBeenCalledOnce();
   const refresh = element.querySelector<HTMLButtonElement>("button[aria-label='Refresh']")!;
@@ -428,11 +440,26 @@ it("keeps live Dreaming status and refresh without offering an unsupported switc
   expect(document.activeElement).toBe(refresh);
   diary.resolve({ found: false });
   await waitForSolid(() => expect(element.querySelector("[role='switch']")).not.toBeNull());
+  expect(document.activeElement).toBe(refresh);
+
+  element.querySelector<HTMLInputElement>("[role='switch']")!.click();
+  const saveLookup = deferred<typeof supported>();
+  lookup.mockReturnValueOnce(saveLookup.promise);
+  const beforeSave = lookup.mock.calls.length;
+  (await confirmButton()).click();
+  await waitForSolid(() => expect(lookup.mock.calls.length).toBeGreaterThan(beforeSave));
   lookup.mockResolvedValueOnce({ schema: { additionalProperties: false }, children: [] });
   publishPluginGeneration(4);
   await waitForSolid(() => expect(element.querySelector("[role='switch']")).toBeNull());
   expect(element.textContent).toContain("Europe/Vienna");
-  expect(document.activeElement).toBe(refresh);
+  expect(element.querySelector("openclaw-modal-dialog")).toBeNull();
+  saveLookup.resolve(supported);
+  publishPluginGeneration(5);
+  await waitForSolid(() => expect(element.querySelector("[role='switch']")).not.toBeNull());
+  expect(context.runtimeConfig.patch).toHaveBeenCalledOnce();
+  element.querySelector<HTMLInputElement>("[role='switch']")!.click();
+  await confirmButton();
+  expect(element.querySelector(".oc-dialog [role='alert']")).toBeNull();
 });
 
 it("loads each Dreams target once when the existing agent key changes", async () => {

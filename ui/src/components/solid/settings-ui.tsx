@@ -9,7 +9,7 @@ import { t } from "../../lib/reactive/i18n.ts";
 import type { PluginSettingId } from "../../plugins/plugin-setting-id.ts";
 import { Icon } from "./icon.tsx";
 import type { SettingsSegmentedProps, SettingsToggleControl } from "./settings-ui.types.ts";
-import { Switch } from "./switch.tsx";
+import { Switch, SwitchIndicator } from "./switch.tsx";
 import "../tooltip.ts";
 
 export type { SettingsSegmentedProps, SettingsToggleControl } from "./settings-ui.types.ts";
@@ -342,7 +342,7 @@ export function SettingsToggleRow(
     <div
       id={props.setting}
       data-settings-info={props.info ? "" : undefined}
-      class={["settings-row", { "settings-row--toggle": !props.hideSwitch }]}
+      class="settings-row settings-row--toggle"
       onFocus={props.onFocus}
       onFocusOut={props.onFocusOut}
       onClick={(event) => {
@@ -368,7 +368,14 @@ export function SettingsToggleRow(
       <SettingsRowText id={titleId()} title={props.title} description={props.description} />
       <div class={["settings-row__control", props.controlClass]}>
         {props.actions}
-        <Show when={!props.hideSwitch}>
+        <Show
+          when={!props.hideSwitch}
+          fallback={
+            <span style={{ display: "flex", visibility: "hidden" }}>
+              <SwitchIndicator size="md" checked={false} />
+            </span>
+          }
+        >
           <Switch
             {...props}
             ariaLabel={undefined}

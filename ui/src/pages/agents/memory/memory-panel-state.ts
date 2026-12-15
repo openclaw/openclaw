@@ -77,8 +77,8 @@ export function createAgentMemory(
   const config = projectOwner(context.runtimeConfig, (source) => source.state);
   let active = false;
   const schemaOwner = createMemo(() => {
-    const saved = currentDisplayConfig(config.read());
-    return saved && resolveConfiguredDreaming(saved).pluginId;
+    const { engineOff, pluginId } = resolveConfiguredDreaming(currentDisplayConfig(config.read()));
+    return engineOff ? null : pluginId;
   });
   const [connection, setConnection] = createSignal(0);
   const [retry, setRetry] = createSignal(0);
@@ -108,11 +108,9 @@ export function createAgentMemory(
     const support = schema()();
     return support === "supported" || support === "unknown";
   };
-  const knowledgeConfirmation = createMemo(
-    () => schemaOwner() === "knowledge" && schema()() !== "unsupported",
-  );
+  const confirmationOwner = createMemo(() => (schema()() === "unsupported" ? null : schemaOwner()));
   const pendingToggle = createMemo<{ enabled: boolean | null }>(() => {
-    knowledgeConfirmation();
+    confirmationOwner();
     return { enabled: null };
   });
 
@@ -453,15 +451,18 @@ export function createAgentMemory(
 
   async function updateToggle(scope: DreamingTaskScope, enabled: boolean) {
     const runtimeConfig = context.runtimeConfig;
-    const canDispatch = () =>
+    const confirmation = pendingToggle();
+    const isCurrent = () =>
       isTaskScopeCurrent(scope) &&
       context.runtimeConfig === runtimeConfig &&
-      canCallDreamingMethod(scope.state, "config.patch", "operator.admin");
+      pendingToggle() === confirmation;
+    const canDispatch = () =>
+      isCurrent() && canCallDreamingMethod(scope.state, "config.patch", "operator.admin");
     const outcome = await runDreamingTask(
       (dreamingState) => updateDreamingEnabled(dreamingState, runtimeConfig, enabled, canDispatch),
       scope,
     );
-    if (!isTaskScopeCurrent(scope) || context.runtimeConfig !== runtimeConfig) {
+    if (!isCurrent()) {
       return;
     }
     if (outcome === "validation-rejected") {
@@ -475,14 +476,14 @@ export function createAgentMemory(
       throw new Error(dreaming.dreamingStatusError ?? t("dreaming.toggleConfirmation.failed"));
     }
     await runtimeConfig.refresh();
-    if (!isTaskScopeCurrent(scope) || context.runtimeConfig !== runtimeConfig) {
+    if (!isCurrent()) {
       return;
     }
     await runDreamingTask((current) => loadDreamingResource(current, "dreamingStatus"), scope);
     if (!isTaskScopeCurrent(scope)) {
       return;
     }
-    pendingToggle().enabled = null;
+    confirmation.enabled = null;
   }
 
   async function openWikiPage(lookup: string): Promise<WikiPagePreview | null> {

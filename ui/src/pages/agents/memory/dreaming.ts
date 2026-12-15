@@ -613,9 +613,7 @@ export async function updateDreamingEnabled(
         config.state.lastError ?? state.lastError ?? t("dreaming.actions.updateFailed");
     }
   } finally {
-    if (canDispatch()) {
-      state.dreamingModeSaving = false;
-    }
+    state.dreamingModeSaving = false;
   }
   if (updated && state.dreamingStatus) {
     state.dreamingStatus = {
