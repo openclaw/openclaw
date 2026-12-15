@@ -413,7 +413,7 @@ describe("runPostCorePluginConvergence", () => {
   it("records a newly installed plugin disabled when its required config is missing", async () => {
     const stateDir = makeTempDir();
     const records: Records = {};
-    for (const pluginId of ["fresh", "existing"]) {
+    for (const pluginId of ["fresh", "existing", "denied"]) {
       const installPath = writeManagedNpmPlugin({
         stateDir,
         packageName: `@fixture/${pluginId}`,
@@ -430,13 +430,13 @@ describe("runPostCorePluginConvergence", () => {
       });
       records[pluginId] = { source: "npm", spec: `@fixture/${pluginId}`, installPath };
     }
-    mockRepairs(records, { repairedPluginIds: ["existing", "fresh"] });
+    mockRepairs(records, { repairedPluginIds: ["existing", "fresh", "denied"] });
+    const cfg = configured("fresh", "existing");
+    cfg.plugins = { ...cfg.plugins, deny: ["denied"] };
 
-    const result = await converge(configured("fresh", "existing"), {
+    const result = await converge(cfg, {
       configPersistence: "caller",
-      baselineInstallRecords: Object.fromEntries(
-        Object.entries(records).filter(([pluginId]) => pluginId === "existing"),
-      ),
+      baselineInstallRecords: { existing: expectDefined(records.existing, "existing record") },
       env: {
         OPENCLAW_STATE_DIR: stateDir,
         ...bundledEnv(tempDirs.make("openclaw-post-core-bundled-")),

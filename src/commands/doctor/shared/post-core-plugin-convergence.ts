@@ -4,6 +4,8 @@ import type { OpenClawConfig } from "../../../config/types.openclaw.js";
 import type { PluginInstallRecord } from "../../../config/types.plugins.js";
 import { filterRecordsToActive } from "../../../plugins/active-payload-verification.js";
 import type { PluginCapabilityConsentHandler } from "../../../plugins/capability-consent.js";
+import { resolveEffectivePluginActivationState } from "../../../plugins/config-state.js";
+import { isPluginEnabledByDefaultForPlatform } from "../../../plugins/default-enablement.js";
 import { prepareConfigForDisabledInstall } from "../../../plugins/enable.js";
 import {
   resolveDefaultPluginExtensionsDir,
@@ -95,7 +97,16 @@ function disableNewInstallsMissingConfig(params: {
     const owner = resolvePluginManifestInstallOwner(manifest) ?? manifest.id;
     if (
       params.pluginIds.includes(owner) &&
-      resolvePluginConfigEnablement({ config, pluginId: manifest.id, manifest }).mode === "missing"
+      resolvePluginConfigEnablement({ config, pluginId: manifest.id, manifest }).mode ===
+        "missing" &&
+      // Config validation skips inactive plugins, so their policy stays as authored.
+      resolveEffectivePluginActivationState({
+        id: manifest.id,
+        origin: manifest.origin,
+        channelIds: manifest.channels,
+        rootConfig: config,
+        enabledByDefault: isPluginEnabledByDefaultForPlatform(manifest),
+      }).activated
     ) {
       config = prepareConfigForDisabledInstall(config, manifest.id);
       notices.push(
