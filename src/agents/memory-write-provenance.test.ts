@@ -25,6 +25,53 @@ import {
 
 afterEach(() => resetPluginStateStoreForTests());
 
+it("preserves local quarantine while replacement publication is interrupted", async () => {
+  await withStateDirEnv("openclaw-memory-local-interrupted-", async ({ tempRoot }) => {
+    const absolutePath = path.join(tempRoot, "MEMORY.md");
+    const address = { workspaceDir: tempRoot, relativePath: "MEMORY.md", resourceId: null };
+    let originClass: "agent" | "untrusted" = "untrusted";
+    const observer = createMemoryWriteProvenanceObserver({
+      mutationRoot: tempRoot,
+      workspaceDir: tempRoot,
+      resolveOriginClass: () => originClass,
+    });
+    await observer.write({
+      absolutePath,
+      contentBefore: "",
+      contentAfter: "existing quarantine",
+      commit: () => fs.writeFile(absolutePath, "existing quarantine"),
+    });
+    originClass = "agent";
+    await expect(
+      observer.write({
+        absolutePath,
+        contentBefore: "existing quarantine",
+        contentAfter: "replacement",
+        commit: async () => {
+          resetPluginStateStoreForTests();
+          expect((await readMemoryArtifactProvenance(address))?.originClass).toBe("untrusted");
+          throw new Error("interrupted before publication");
+        },
+      }),
+    ).rejects.toThrow("interrupted before publication");
+    expect((await readMemoryArtifactProvenance(address))?.originClass).toBe("untrusted");
+    await expect(
+      observer.write({
+        absolutePath,
+        contentBefore: "existing quarantine",
+        contentAfter: "replacement",
+        commit: async () => {
+          await fs.writeFile(absolutePath, "partial");
+          resetPluginStateStoreForTests();
+          expect((await readMemoryArtifactProvenance(address))?.originClass).toBe("untrusted");
+          throw new Error("interrupted during publication");
+        },
+      }),
+    ).rejects.toThrow("interrupted during publication");
+    expect((await readMemoryArtifactProvenance(address))?.originClass).toBe("untrusted");
+  });
+});
+
 it("refuses an identified canonical mutation until its provider admits the resource", async () => {
   await withStateDirEnv("openclaw-memory-resource-not-admitted-", async ({ tempRoot }) => {
     const commit = vi.fn(async () => {});

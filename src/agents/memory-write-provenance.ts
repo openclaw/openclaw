@@ -6,7 +6,6 @@ import { logWarn } from "../logger.js";
 import {
   normalizeMemoryArtifactRelativePath,
   prepareMemoryArtifactProvenanceRemoval,
-  recordMemoryArtifactWriteProvenance,
   reserveMemoryArtifactWriteProvenance,
 } from "../memory/memory-artifact-provenance.js";
 import type { SandboxFsBridge } from "./sandbox/fs-bridge.types.js";
@@ -280,82 +279,54 @@ export function createMemoryWriteProvenanceObserver(params: {
   };
   return {
     classifies: async (absolutePath) => (await resolveTargets(absolutePath)).length > 0,
-    write: async ({ absolutePath, contentBefore, contentAfter, commit }) => {
+    write: async ({ absolutePath, contentAfter, commit }) => {
       const targets = await resolveTargets(absolutePath);
       const address = targets[0];
       if (!address) {
         await commit();
         return;
       }
-      const { relativePath } = address;
-      if (resolveHostPath || targets.some((target) => target.resourceId !== null)) {
-        const reservations: Array<{
-          target: (typeof targets)[number];
-          before: Buffer | undefined;
-          reservation: Awaited<ReturnType<typeof reserveMemoryArtifactWriteProvenance>>;
-        }> = [];
-        try {
-          for (const target of targets) {
-            const before = await target.readContent();
-            const reservation = await reserveMemoryArtifactWriteProvenance({
-              workspaceDir: target.workspaceDir,
-              resourceId: target.resourceId,
-              relativePath: target.relativePath,
-              contentBefore: before ?? new Uint8Array(),
-              contentBeforeExists: before !== undefined,
-              contentAfter,
-              originClass: params.resolveOriginClass(),
-              observedAt: now(),
-              sessionId: params.sessionId,
-              sessionKey: params.sessionKey,
-            });
-            reservations.push({ target, before, reservation });
-          }
-        } catch (error) {
-          await settleAll(
-            reservations.map(({ reservation }) => Promise.resolve(reservation?.rollback())),
-          );
-          throw error;
+      const reservations: Array<{
+        target: (typeof targets)[number];
+        before: Buffer | undefined;
+        reservation: Awaited<ReturnType<typeof reserveMemoryArtifactWriteProvenance>>;
+      }> = [];
+      try {
+        for (const target of targets) {
+          const before = await target.readContent();
+          const reservation = await reserveMemoryArtifactWriteProvenance({
+            workspaceDir: target.workspaceDir,
+            resourceId: target.resourceId,
+            relativePath: target.relativePath,
+            contentBefore: before ?? new Uint8Array(),
+            contentBeforeExists: before !== undefined,
+            contentAfter,
+            originClass: params.resolveOriginClass(),
+            observedAt: now(),
+            sessionId: params.sessionId,
+            sessionKey: params.sessionKey,
+          });
+          reservations.push({ target, before, reservation });
         }
-        try {
-          await commit();
-        } finally {
-          await settleAll(
-            reservations.map(async ({ target, before, reservation }) => {
-              const after = await target.readContent();
-              if (after && !before?.equals(after)) {
-                await reservation?.commit(after);
-              } else {
-                await reservation?.rollback();
-              }
-            }),
-          );
-        }
-        return;
+      } catch (error) {
+        await settleAll(
+          reservations.map(({ reservation }) => Promise.resolve(reservation?.rollback())),
+        );
+        throw error;
       }
-      const rollback = await recordMemoryArtifactWriteProvenance({
-        workspaceDir: address.workspaceDir,
-        resourceId: null,
-        relativePath,
-        contentBefore,
-        contentAfter,
-        originClass: params.resolveOriginClass(),
-        observedAt: now(),
-        sessionId: params.sessionId,
-        sessionKey: params.sessionKey,
-      });
       try {
         await commit();
-      } catch (error) {
-        try {
-          await rollback?.();
-        } catch (rollbackError) {
-          throw new Error(
-            `File write failed and memory provenance rollback also failed: ${String(error)}`,
-            { cause: rollbackError },
-          );
-        }
-        throw error;
+      } finally {
+        await settleAll(
+          reservations.map(async ({ target, before, reservation }) => {
+            const after = await target.readContent();
+            if (after && !before?.equals(after)) {
+              await reservation?.commit(after);
+            } else {
+              await reservation?.rollback();
+            }
+          }),
+        );
       }
     },
     remove: async ({ absolutePath, contentBefore, commit }) => {

@@ -155,7 +155,7 @@ export async function initializeMemoryArtifactResource(params: {
       }
       await prepareLegacyMemoryArtifactSnapshot(sourceKey);
       const entries = await openLegacySnapshot(sourceKey).entries();
-      await mergeResourceProvenance({ ...params, entries });
+      await mergeResourceProvenance({ ...params, targetWorkspaceKey: workspaceKey, entries });
       await initialized.register(markerKey, { version: 1 });
     },
   });
@@ -163,11 +163,12 @@ export async function initializeMemoryArtifactResource(params: {
 
 async function mergeResourceProvenance(params: {
   sourceWorkspaceKey: string;
-  resourceId: string;
+  resourceId: string | null;
+  targetWorkspaceKey: string;
   entries: Array<{ value: StoredMemoryArtifactProvenance }>;
   quarantineOnly?: boolean;
 }): Promise<void> {
-  const workspaceKey = resourceWorkspaceKey("", params.resourceId);
+  const workspaceKey = params.targetWorkspaceKey;
   const store = openMemoryArtifactProvenanceStore(params.resourceId);
   for (const entry of params.entries) {
     const stored = normalizeStoredProvenance(entry.value, {
@@ -244,7 +245,21 @@ export async function reconcileMemoryArtifactHostQuarantine(params: {
         limit: Number.MAX_SAFE_INTEGER,
         order: "asc",
       });
-      await mergeResourceProvenance({ ...params, entries, quarantineOnly: true });
+      const resourceKey = resourceWorkspaceKey("", params.resourceId);
+      await mergeResourceProvenance({
+        ...params,
+        targetWorkspaceKey: resourceKey,
+        entries,
+        quarantineOnly: true,
+      });
+      await prepareLegacyMemoryArtifactSnapshot(params.sourceWorkspaceKey);
+      await mergeResourceProvenance({
+        sourceWorkspaceKey: resourceKey,
+        targetWorkspaceKey: params.sourceWorkspaceKey,
+        resourceId: null,
+        entries: await openMemoryArtifactProvenanceStore(params.resourceId).entries(),
+        quarantineOnly: true,
+      });
     },
   });
 }

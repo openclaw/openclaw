@@ -26,7 +26,10 @@ import { createRemoteShellSandboxFsBridge } from "./sandbox/remote-fs-bridge.js"
 import { createLocalRemoteShellScriptRunner } from "./sandbox/remote-fs-bridge.test-helpers.js";
 import { createSandboxTestContext } from "./sandbox/test-fixtures.js";
 import { createHostSandboxFsBridge } from "./test-helpers/host-sandbox-fs-bridge.js";
-import { registerAgentWorkspaceAccess } from "./workspace-access.js";
+import {
+  admitAgentWorkspaceMemoryResource,
+  registerAgentWorkspaceAccess,
+} from "./workspace-access.js";
 
 const { createMemoryRuntime } = await vi.importActual<{
   createMemoryRuntime: (host: {
@@ -48,6 +51,52 @@ const noSearchRuntime = (): MemoryPluginRuntime => ({
 });
 
 type MemoryPath = [path: string, origin: "agent" | "untrusted", source?: string | null];
+
+it("preserves remote quarantine when its physical root becomes locally visible", () =>
+  withStateDirEnv("bootstrap-late-shared-memory-", async ({ tempRoot }) => {
+    registerMemoryCapability("memory-core", {
+      runtime: createMemoryRuntime({ runInBackgroundContext: (run) => run() }),
+    });
+    const workspaceDir = path.join(tempRoot, "workspace");
+    const physical = path.join(tempRoot, "physical");
+    await Promise.all([workspaceDir, physical].map((root) => fs.mkdir(root)));
+    const id = "test-node:late-shared-memory";
+    const bridge = createHostSandboxFsBridge(physical);
+    const bind = (hostRoot?: string) =>
+      registerAgentWorkspaceAccess(workspaceDir, {
+        memoryResource: { version: 1, id, ...(hostRoot ? { hostRoot } : {}) },
+        bridge,
+      });
+    let release = bind();
+    try {
+      await recordMemoryArtifactWriteProvenance({
+        workspaceDir,
+        relativePath: "MEMORY.md",
+        contentBefore: "",
+        contentAfter: "remote quarantine",
+        originClass: "untrusted",
+        observedAt: 1,
+      });
+      await fs.writeFile(path.join(physical, "MEMORY.md"), "remote quarantine");
+      release();
+      release = bind(physical);
+      await admitAgentWorkspaceMemoryResource(id);
+      const load = async (root: string) =>
+        (
+          await resolveBootstrapContextForRun({
+            workspaceDir: root,
+            config: { agents: { defaults: { workspace: root } } },
+            agentId: "main",
+          })
+        ).contextFiles.filter((file) => file.path.endsWith("MEMORY.md"));
+      expect(await load(workspaceDir)).toEqual([]);
+      expect(await load(physical)).toEqual([]);
+      resetPluginStateStoreForTests();
+      expect(await load(physical)).toEqual([]);
+    } finally {
+      release();
+    }
+  }));
 
 it.each(["sandbox", "remote shared", "host", "disconnected host", "alternate host"] as const)(
   "quarantines canonical shared memory through %s writes",
