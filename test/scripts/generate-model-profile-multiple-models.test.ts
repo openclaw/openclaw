@@ -1,3 +1,4 @@
+import { normalizeModelCatalog } from "@openclaw/model-catalog-core/model-catalog-normalize";
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, expect, it, vi } from "vitest";
 import {
@@ -100,6 +101,7 @@ it("projects the exact manifest-only row without adding a catalog entry", async 
   const manifest = { ...fixture(), providerCatalogEntry: undefined };
   const rows = manifest.modelCatalog.providers.fixture.models;
   rows.push({ ...expectDefined(rows[0], "first model"), id: "first-preview" });
+  rows.push({ ...expectDefined(rows[0], "first model"), id: "First" });
   files.set(new URL(manifestPath, root).href, JSON.stringify(manifest));
   const outputs = await generateModelProfileModules([
     [group[0], group[1], { provider: "fixture", model: "first" }],
@@ -175,6 +177,37 @@ it("preserves exact manifest bytes when every associated row is already current"
   ]);
   expect(outputs.get(manifestPath)).toBe(original);
 });
+
+it.each([undefined, "./catalog.ts"])(
+  "rejects default targets that change identity during catalog normalization with entry %s",
+  async (providerCatalogEntry) => {
+    const row = { models: [{ id: "first" }] };
+    for (const [provider, providers, normalized] of [
+      ["Fixture", { Fixture: row }, ["first"]],
+      ["fixture", { fixture: row, " Fixture ": { models: [{ id: "other" }] } }, ["other"]],
+      [
+        "fixture",
+        { fixture: { models: [{ id: "first" }, { id: " first " }] } },
+        ["first", "first"],
+      ],
+    ] as const) {
+      const manifest = {
+        ...fixture(),
+        providers: [provider],
+        providerCatalogEntry,
+        modelCatalog: { providers },
+      };
+      const catalog = normalizeModelCatalog(manifest.modelCatalog, {
+        ownedProviders: new Set(manifest.providers),
+      });
+      expect(catalog?.providers?.fixture?.models.map((model) => model.id)).toEqual(normalized);
+      files.set(new URL(manifestPath, root).href, JSON.stringify(manifest));
+      await expect(
+        generateModelProfileModules([[group[0], group[1], { provider, model: "first" }]]),
+      ).rejects.toThrow("Invalid profile-to-manifest default association: " + groupSource);
+    }
+  },
+);
 
 it.each([
   { provider: "fixture", model: [] },
