@@ -278,6 +278,7 @@ export async function runReleasePublishPreflight(
     }).trim() === toolingSha
       ? notesToolingRoot
       : undefined;
+  let mainSha: string | undefined;
   if (sourceSha) {
     try {
       const main = requirePreflightRecord(api("git/ref/heads/main"), "main");
@@ -285,6 +286,7 @@ export async function runReleasePublishPreflight(
       if (typeof tip !== "string" || !SHA.test(tip)) {
         throw new Error("Could not pin main for the release pick check.");
       }
+      mainSha = tip;
       const report = findPickFollowUps({ candidate: sourceSha, scanEnd: tip });
       rows.push({
         id: "release.pick-follow-ups",
@@ -509,6 +511,41 @@ export async function runReleasePublishPreflight(
         },
       )
     : undefined;
+  // The release-ledger sync reads openclaw/openclaw main, not the release tag.
+  const betaFloorRoster =
+    inventory && options.npmDistTag === "latest" && options.publishOpenclawNpm !== false
+      ? await check(
+          "npm.beta-floor-roster",
+          `Pinned sync_beta_to_stable inventory at ${mainSha}.`,
+          "Fetch current main and verify release-ledger sync coverage before publication.",
+          () => {
+            if (!mainSha) {
+              throw new Error("Cannot pin main for the npm beta floor.");
+            }
+            const workflow = requirePreflightRecord(
+              preflightApi(
+                runGh,
+                "openclaw/releases",
+                "actions/workflows/openclaw-npm-dist-tags.yml",
+              ),
+              "release-ledger sync workflow",
+            );
+            if (workflow.state !== "active") {
+              throw new Error("Release-ledger npm dist-tag sync is not active.");
+            }
+            const sync = readReleasePublicationPackages({
+              rootDir: process.cwd(),
+              sourceSha: mainSha,
+              npmDistTag: "latest",
+              pluginPublishScope: "all-publishable",
+            });
+            return new Set([
+              "openclaw",
+              ...[...sync.corePackages, ...sync.npmPlugins].map((pkg) => pkg.packageName),
+            ]);
+          },
+        )
+      : undefined;
   const registry = inventory
     ? await check(
         "registry.observation",
@@ -522,6 +559,7 @@ export async function runReleasePublishPreflight(
             corePackages: inventory.corePackages,
             publishOpenclawNpm: options.publishOpenclawNpm,
             npmDecisions: sealedInputs?.npmDecisions,
+            betaFloorRoster,
           }),
       )
     : undefined;

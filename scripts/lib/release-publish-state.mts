@@ -26,7 +26,11 @@ import {
   readPublishPreflightRelease,
   type PublishPreflightGh,
 } from "./release-publish-preflight-evidence.mts";
-import { collectReleaseVersionFloorErrors } from "./release-version.mjs";
+import {
+  collectReleaseVersionFloorErrors,
+  compareReleaseVersions,
+  parseReleaseVersion,
+} from "./release-version.mjs";
 
 export function readReleasePublicationPackages(input: {
   rootDir: string;
@@ -131,6 +135,7 @@ export async function observeReleaseNpmState(input: {
   plugins: readonly PublishablePluginPackage[];
   corePackages?: readonly { packageName: string; version: string }[];
   publishOpenclawNpm?: boolean;
+  betaFloorRoster?: ReadonlySet<string>;
   npmDecisions?: readonly ReleaseNpmDecision[];
 }) {
   const gates: ReleasePublishGate[] = [];
@@ -175,13 +180,10 @@ export async function observeReleaseNpmState(input: {
         let plan: ReturnType<typeof resolveNpmPublishPlan>;
         let route: ReleaseNpmDecision["route"];
         let supersededBy: string | null;
-        if (sealed) {
-          published = sealed.decision !== "plan";
-          bootstrap = sealed.bootstrap;
-          plan = sealed.plan;
-          route = sealed.route;
-          supersededBy = sealed.supersededBy;
-        } else {
+        let tags: Record<string, unknown> = {};
+        let versions: Record<string, unknown> = {};
+        let missing = false;
+        if (!sealed || input.betaFloorRoster) {
           const registry = await fetchNpmRegistryPackumentWithRetry({
             packageName: pkg.packageName,
             packageUrl: `https://registry.npmjs.org/${encodeURIComponent(pkg.packageName)}`,
@@ -202,10 +204,22 @@ export async function observeReleaseNpmState(input: {
             );
           }
           const packument = isRecord(registry.packument) ? registry.packument : {};
-          const versions = isRecord(packument.versions) ? packument.versions : {};
+          versions = isRecord(packument.versions) ? packument.versions : {};
+          missing = registry.status === 404;
+          tags = isRecord(packument["dist-tags"]) ? packument["dist-tags"] : {};
+          if (input.betaFloorRoster && !missing && !isRecord(packument["dist-tags"])) {
+            throw new Error("Cannot project the beta floor without npm dist-tags.");
+          }
+        }
+        if (sealed) {
+          published = sealed.decision !== "plan";
+          bootstrap = sealed.bootstrap;
+          plan = sealed.plan;
+          route = sealed.route;
+          supersededBy = sealed.supersededBy;
+        } else {
           published = Object.hasOwn(versions, pkg.version);
-          bootstrap = registry.status === 404;
-          const tags = isRecord(packument["dist-tags"]) ? packument["dist-tags"] : {};
+          bootstrap = missing;
           plan = resolveNpmPublishPlan(
             pkg.version,
             typeof tags.beta === "string" ? tags.beta : undefined,
@@ -254,6 +268,40 @@ export async function observeReleaseNpmState(input: {
                     ? "Retain the exact selection; published package versions are reused."
                     : "",
         };
+        if (input.betaFloorRoster && gate.status !== "FAIL") {
+          if (missing && !bootstrap) {
+            throw new Error("Cannot project the beta floor for a missing existing package.");
+          }
+          const selector = (name: "latest" | "beta") => {
+            const value = tags[name];
+            if (value === undefined) {
+              return undefined;
+            }
+            const parsed = typeof value === "string" ? parseReleaseVersion(value) : null;
+            if (!parsed || parsed.patch >= 33) {
+              throw new Error(`Unsupported regular npm ${name} selector.`);
+            }
+            return parsed.version;
+          };
+          const latest = selector("latest");
+          const beta = selector("beta");
+          const projected =
+            typeof latest === "string" && (compareReleaseVersions(latest, pkg.version) ?? -1) > 0
+              ? latest
+              : pkg.version;
+          if (typeof beta === "string" && (compareReleaseVersions(beta, projected) ?? -1) >= 0) {
+            gate.message += ` Projected latest=${projected}; preserve ${beta} on beta.`;
+          } else if (!input.betaFloorRoster.has(pkg.packageName)) {
+            throw new Error(
+              `beta=${beta ?? "missing"} below projected latest=${projected}; missing from the main sync_beta_to_stable roster.`,
+            );
+          } else {
+            gate.status = "WARN";
+            gate.message += ` beta=${beta ?? "missing"} below projected latest=${projected}; sync_beta_to_stable required.`;
+            gate.remediation +=
+              " Verify the release-ledger sync route before writing and read back both selectors after sync.";
+          }
+        }
         return { gate, pkg, bootstrap, published, known: true };
       } catch (error) {
         return {

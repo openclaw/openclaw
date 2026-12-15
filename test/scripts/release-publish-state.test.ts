@@ -206,6 +206,48 @@ describe("release publication state", () => {
     expect(() => readPackages(sourceSha)).toThrow(`git fetch --no-tags origin ${sourceSha}`);
   });
 
+  it("checks the projected stable floor against the sync roster even for sealed plans", async () => {
+    const packages = [pkg("openclaw"), ...corePackages, ...pluginOptions.plugins];
+    vi.stubGlobal("fetch", async (input: string) => {
+      const name = decodeURIComponent(new URL(input).pathname.slice(1));
+      return input.endsWith(`/${version}`)
+        ? new Response("{}", { status: 404 })
+        : registry(
+            name,
+            ["2026.9.4"],
+            distTags("2026.9.4", name === "@openclaw/ai" ? "2026.9.6-beta.1" : "2026.9.4"),
+          );
+    });
+    const result = await observeReleaseNpmState({
+      ...npmOptions,
+      corePackages,
+      plugins: pluginOptions.plugins,
+      betaFloorRoster: new Set(["openclaw", "@openclaw/gateway-protocol"]),
+      npmDecisions: packages.map(({ packageName }) => ({
+        packageName,
+        packageVersion: version,
+        plan: { channel: "stable", publishTag: "latest", mirrorDistTags: [] },
+        decision: "plan",
+        route: null,
+        supersededBy: null,
+        bootstrap: false,
+      })),
+    });
+    expect(result.gates.filter((gate) => gate.status === "FAIL").map((gate) => gate.id)).toEqual([
+      "npm.package.@openclaw/example",
+    ]);
+    expectGate(result.gates, {
+      id: "npm.package.@openclaw/gateway-protocol",
+      status: "WARN",
+      message: expect.stringContaining("sync_beta_to_stable"),
+    });
+    expectGate(result.gates, {
+      id: "npm.package.@openclaw/ai",
+      status: "PASS",
+      message: expect.stringContaining("preserve 2026.9.6-beta.1"),
+    });
+  });
+
   it("observes core subpackages alongside the root on the beta route", async () => {
     const requested: string[] = [];
     vi.stubGlobal(
