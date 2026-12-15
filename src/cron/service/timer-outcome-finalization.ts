@@ -171,7 +171,7 @@ export async function finalizeCompletedCronRunOutcomes(
           continue;
         }
         finalized.push(outcome);
-        const toMs = plan.job.state.nextRunAtMs;
+        const toMs = plan.nextOccurrenceAtMs ?? plan.job.state.nextRunAtMs;
         const previous = outcome.job.state.nextRunAtMs;
         let from: number | ReadonlySet<string> | undefined =
           outcome.activeJobMarker?.deferredNoticeIds;

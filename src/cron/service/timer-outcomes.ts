@@ -6,7 +6,10 @@ import { resolvePacedNextRunAtMs } from "../pacing.js";
 import { isPluginCommandCronJob } from "../plugin-command-schedule.js";
 import { normalizeCronRunDiagnostics, summarizeCronRunDiagnostics } from "../run-diagnostics.js";
 import { cronSchedulingInputsEqual } from "../schedule-identity.js";
-import type { CronRunFinalizationOutcome } from "../store/runtime-worker.types.js";
+import type {
+  CronRunEventPlan,
+  CronRunFinalizationOutcome,
+} from "../store/runtime-worker.types.js";
 import type {
   CronFailureNotificationDelivery,
   CronJob,
@@ -86,6 +89,7 @@ export function applyJobResult(
   job: CronStoredJob,
   result: CronJobRunResult & Pick<CronRunFinalizationOutcome, "errorReason" | "hasNoticeOverflow">,
   opts: {
+    eventPlan?: CronRunEventPlan;
     primaryDelivery?: CronFailureNotificationDelivery;
     scheduleMode?: "advance" | "preserve";
     scheduleOwnership?: CronScheduleOwnership;
@@ -499,6 +503,9 @@ export function applyJobResult(
           }
           if (retryNextRunAtMs < normalNext) {
             sameOccurrence = true;
+            if (opts.eventPlan && !job.pacing) {
+              opts.eventPlan.nextOccurrenceAtMs = normalNext;
+            }
             pendingTransientRetry = holdsForRetry;
             state.deps.log.info(
               {
@@ -686,6 +693,7 @@ export function applyOutcomeToAuthoritativeJob(
   result: CronRunFinalizationOutcome,
   opts: {
     deferredNotifications: DeferredCronNotifications;
+    eventPlan?: CronRunEventPlan;
     primaryDelivery?: CronFailureNotificationDelivery;
     triggerStateRetired?: boolean;
     request?: {
@@ -742,6 +750,7 @@ export function applyOutcomeToAuthoritativeJob(
     (result.onceIntervalChangeId !== undefined &&
       result.onceIntervalChangeId === job.state.runningScheduleChangeId);
   const shouldDelete = applyJobResult(state, job, result, {
+    eventPlan: opts.eventPlan,
     primaryDelivery: opts.primaryDelivery,
     scheduleMode:
       opts.request?.preserveCadence && scheduleOwnership === "current" ? "preserve" : "advance",

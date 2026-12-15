@@ -159,6 +159,7 @@ export function resolveDeferredReceiver(
     }
   }
   if (
+    hookAction === "wake" &&
     paced &&
     runningAtMs !== undefined &&
     isRecurringTimeSchedule(schedule) &&
@@ -333,7 +334,7 @@ export async function wake(
     if (jobTarget?.agentId !== target.agentId || jobTarget.sessionKey !== target.sessionKey) {
       continue;
     }
-    if (hookAction === "wake" && occurrence.awaitingNextCheck) {
+    if (occurrence.awaitingNextCheck) {
       awaitingNextCheck = true;
       continue;
     }
@@ -425,7 +426,7 @@ export async function wake(
       !currentJob ||
       isRunningOnceReceiver(currentJob) ||
       currentReceiver === undefined ||
-      (hookAction === "wake" && currentReceiver.awaitingNextCheck) ||
+      currentReceiver.awaitingNextCheck ||
       resolveCronJobConfigRevision(currentJob) !== revision
     ) {
       throw new Error("Scheduled wake receiver changed during admission; retry the wake");

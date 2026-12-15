@@ -32,7 +32,11 @@ export function hasUnrestrictedGatewayExecution(params: {
   );
 }
 
-function hasGatewayExecPolicyGate(): boolean {
+export function hasGatewayExecPolicyGate(): boolean {
+  return hasGatewayToolPolicyGate("exec");
+}
+
+export function hasGatewayToolPolicyGate(toolName: string): boolean {
   const registry = getGlobalHookRunnerRegistry();
   if (!registry) {
     return false;
@@ -40,5 +44,5 @@ function hasGatewayExecPolicyGate(): boolean {
   return [
     getToolHookMatcherScope(registry, "before_tool_call"),
     getTrustedToolPolicyMatcherScope(registry),
-  ].some((scope) => scope?.matchAll || scope?.toolNames.includes("exec"));
+  ].some((scope) => scope?.matchAll || scope?.toolNames.includes(toolName));
 }
