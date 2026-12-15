@@ -492,25 +492,11 @@ describe("preparing the selected Git release", () => {
       const original = JSON.stringify({ update: { channel: "dev", checkOnStart: false } });
       await fs.writeFile(configPath, original);
       const before = await fs.stat(configPath);
-      const tag = `v${targetVersion}`;
-      await fixture.git("tag", tag, fixture.targetSha);
-      await fixture.git("push", "origin", `refs/tags/${tag}`);
-      const exitCode = process.exitCode;
-      try {
-        await runReleaseUpdateCli({
-          runningRoot: fixture.serving,
-          channel: "dev",
-          storedChannel: "dev",
-          gitTag: tag,
-          yes: true,
-          json: true,
-          restart: false,
-          timeoutMs: 60_000,
-        });
-      } finally {
-        process.exitCode = exitCode;
-      }
-      const [record] = await listUpdateRunsAsync();
+      const gitTag = `v${targetVersion}`;
+      await fixture.git("tag", gitTag, fixture.targetSha);
+      await fixture.git("push", "origin", `refs/tags/${gitTag}`);
+      const opts = { runningRoot: fixture.serving, yes: true, json: true, restart: false };
+      const { record } = await pinCommit({ ...opts, channel: "dev", gitTag, timeoutMs: 60_000 });
       expect(record?.target.sha).toBe(fixture.targetSha);
       if (failBuild) {
         expect(record?.status).toBe("failed");
@@ -861,21 +847,16 @@ describe("preparing the selected Git release", () => {
         }
         return result;
       });
-      const exitCode = process.exitCode;
-      try {
-        await runReleaseUpdateCli({
-          runningRoot: fixture.checkout,
-          channel: "dev",
-          storedChannel: "stable",
-          gitTag: tag,
-          yes: scenario === "confirmed" || scenario === "slow channel write",
-          json: true,
-          restart: false,
-          timeoutMs,
-        });
-      } finally {
-        process.exitCode = exitCode;
-      }
+      await pinCommit({
+        runningRoot: fixture.checkout,
+        channel: "dev",
+        storedChannel: "stable",
+        gitTag: tag,
+        yes: scenario === "confirmed" || scenario === "slow channel write",
+        json: true,
+        restart: false,
+        timeoutMs,
+      });
       assert(lockedRunId, "Expected the release tag lookup to hold the update lock");
       if (scenario === "confirmed") {
         expect(await readTrial()).toMatchObject({ runId: lockedRunId, phase: "pending" });
@@ -968,13 +949,12 @@ describe("preparing the selected Git release", () => {
       const writeFile = fs.writeFile;
       const marker = path.join(fixture.checkout, ".git", "openclaw-launcher");
       const denyForwarding = () =>
-        vi
-          .spyOn(fs, "writeFile")
-          .mockImplementation((file, ...args) =>
-            file === marker
-              ? Promise.reject(new Error("Cannot write checkout marker"))
-              : writeFile(file, ...args),
-          );
+        vi.spyOn(fs, "writeFile").mockImplementation(async (file, ...args) => {
+          if (file === marker) {
+            throw new Error("Cannot write checkout marker");
+          }
+          await writeFile(file, ...args);
+        });
       const publish = updateStore.createTrialPending;
       const failAfterWrite = async (...args: Parameters<typeof publish>) => {
         await publish(...args);
@@ -999,7 +979,8 @@ describe("preparing the selected Git release", () => {
       }
       const runningRoot = localPin ? fixture.updater : fixture.checkout;
       const retry = invoker === "nested receipt";
-      const pin = { runningRoot, sha: fixture.targetSha, restart: retry, yes: unknownVersion };
+      const channel = retry ? ({ channel: "dev", storedChannel: "stable" } as const) : {};
+      const pin = { runningRoot, sha: update.sha, restart: retry, yes: unknownVersion, ...channel };
       if (invoker === "nested retry") {
         const symlink = fs.symlink;
         const competing = vi.spyOn(fs, "symlink").mockImplementation(async (target, file, type) => {
@@ -1025,10 +1006,16 @@ describe("preparing the selected Git release", () => {
         expect(await fs.realpath(legacySlot)).toBe(fixture.serving);
         expect(await checkoutVersion()).toBe("source-checkout");
       }
+      const config = path.join(root, "state", "openclaw.json");
+      const meta = { lastTouchedVersion: servingVersion };
+      const saved = async () => JSON.parse(await fs.readFile(config, "utf8"));
       if (retry) {
+        vi.stubEnv("OPENCLAW_CONFIG_PATH", config);
+        await fs.writeFile(config, JSON.stringify({ meta, update: { channel: "stable" } }));
         vi.spyOn(updateStore, "createTrialPending").mockRejectedValueOnce(new Error("No receipt"));
         const { record } = await pinCommit({ ...pin, json: true });
         expect(record?.status).toBe("failed");
+        expect(await saved()).toMatchObject({ meta, update: { channel: "stable" } });
         expect(record?.origin.nextAction).toBe(
           "The current commit is unchanged and its release layout was rebuilt. The requested commit was not queued. Run the update again to retry.",
         );
@@ -1049,15 +1036,26 @@ describe("preparing the selected Git release", () => {
         vi.spyOn(gatewayService, "resolveGatewayService").mockReturnValue(service);
       }
       if (nested) {
+        if (localPin) {
+          vi.spyOn(serviceFiles, "readSystemdServiceCommandLocation").mockResolvedValue({
+            kind: "not-loaded",
+          });
+        }
         const denied = retry ? denyForwarding() : undefined;
         const messages = vi.spyOn(defaultRuntime, "log").mockImplementation(() => {});
-        const { record } = await pinCommit({ ...pin, json: !denied }).finally(() =>
+        const { record } = await pinCommit({ ...pin, json: !denied && !localPin }).finally(() =>
           denied?.mockRestore(),
         );
         expect(record?.phase, [record?.reason, record?.origin.nextAction].join(": ")).toBe(
           "activating",
         );
+        const output = messages.mock.calls.flat().join("\n");
+        if (localPin && process.platform === "linux") {
+          expect(output).toContain("could not verify the service start command");
+          expect(output).toContain("openclaw-launcher.mjs");
+        }
         if (denied) {
+          expect(await saved()).toMatchObject({ meta, update: { channel: "dev" } });
           expect(receiptSync).toHaveBeenCalledTimes(2);
           expect(record?.steps).toContainEqual(
             expect.objectContaining({
@@ -1066,7 +1064,6 @@ describe("preparing the selected Git release", () => {
               detail: expect.stringContaining("Update queued; checkout attachment failed"),
             }),
           );
-          const output = messages.mock.calls.flat().join("\n");
           expect(output).toContain(path.join(fixture.prefix, "openclaw-launcher.mjs"));
           expect(output).not.toContain("with openclaw gateway run");
         }

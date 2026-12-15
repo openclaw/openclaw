@@ -26,7 +26,9 @@ import { runCommandWithTimeout } from "../process/exec.js";
 import { shellEscape } from "../shared/shell-quote.js";
 import type { UpdateTarget } from "./target.js";
 
-export type PreflightResult = { ok: true } | { ok: false; reason: string; message: string };
+export type PreflightResult =
+  | { ok: true; unverifiedService?: boolean }
+  | { ok: false; reason: string; message: string };
 
 async function existingAncestor(file: string): Promise<string> {
   for (let current = file; ; current = path.dirname(current)) {
@@ -87,6 +89,7 @@ export async function assertServiceUsesLauncher(prefix: string, env: NodeJS.Proc
       );
     }
   }
+  return systemd && !saved;
 }
 
 export async function preflight(params: {
@@ -114,10 +117,9 @@ export async function preflight(params: {
         "This installation belongs to Homebrew. Run brew upgrade openclaw instead.",
       );
     }
-    if (process.platform === "linux" || params.target.kind === "git") {
-      reason = "service-pins-release";
-      await assertServiceUsesLauncher(params.prefix, env);
-    }
+    reason = "service-pins-release";
+    const inspect = process.platform === "linux" || params.target.kind === "git";
+    const unverifiedService = inspect && (await assertServiceUsesLauncher(params.prefix, env));
     reason = "prefix-not-writable";
     await fs.access(ancestor, constants.W_OK);
     const probe = (argv: string[], timeoutMs = 10_000) =>
@@ -211,7 +213,7 @@ export async function preflight(params: {
         "The update needs at least 1.4 GB free on the installation filesystem.",
       );
     }
-    return { ok: true };
+    return { ok: true, unverifiedService };
   } catch (error) {
     if (
       (reason === "prefix-not-writable" || reason === "disk-space-unavailable") &&

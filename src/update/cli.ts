@@ -387,15 +387,17 @@ export async function runReleaseUpdateCli(opts: ReleaseUpdateOptions): Promise<v
   let channelWritten = false;
   const saveChannel = async () => {
     if (channelChanged) {
-      await writeUpdateChannel(channel);
+      await writeUpdateChannel(channel, Boolean(gitPin));
       channelWritten = true;
     }
   };
   if (!opts.firstDevSwitch && (!pin || viaGateway)) {
     await saveChannel();
   }
+  const restore = () => writeUpdateChannel(opts.storedChannel, Boolean(gitPin));
+  const onRefusal = channelWritten ? restore : undefined;
   let request = viaGateway
-    ? await requestGatewayUpdate(target, opts, deadline, undefined, channelWritten)
+    ? await requestGatewayUpdate(target, opts, deadline, undefined, onRefusal)
     : null;
   let record: UpdateRunRecord | undefined;
   let followedActivation = request !== null;
@@ -432,8 +434,13 @@ export async function runReleaseUpdateCli(opts: ReleaseUpdateOptions): Promise<v
         }
       }
     }
-    if (channelWritten && (record?.status === "failed" || record?.status === "rolled-back")) {
-      await writeUpdateChannel(opts.storedChannel);
+    const declined =
+      record?.reason === "cancelled" || record?.reason === "downgrade-confirmation-required";
+    if (
+      channelWritten &&
+      (record?.status === "failed" || record?.status === "rolled-back" || (gitPin && declined))
+    ) {
+      await restore();
     }
     if (
       request &&
@@ -473,11 +480,12 @@ export async function runReleaseUpdateCli(opts: ReleaseUpdateOptions): Promise<v
         defaultRuntime.error(detail);
       }
     }
-    const forwarding = record.steps.find((step) => step.step === "checkout-forwarding")?.detail;
-    if (forwarding && !syncFailure) {
+    const stepDetail = (name: string) => record?.steps.find((s) => s.step === name)?.detail;
+    const guidance = stepDetail("checkout-forwarding") ?? (sha && stepDetail("service-definition"));
+    if (guidance && !syncFailure && !followedActivation && !expiredBeforeRestart) {
       const quote = process.platform === "win32" ? quotePowerShellArg : quoteCliArg;
       defaultRuntime.log(
-        `${forwarding} Start the Gateway with ${quote === quotePowerShellArg ? "& " : ""}${quote(process.execPath)} ${quote(path.join(resolvePrefix(), "openclaw-launcher.mjs"))} gateway run`,
+        `${guidance} Check \`openclaw update status\`. Once the Gateway is stopped, start it with ${quote === quotePowerShellArg ? "& " : ""}${quote(process.execPath)} ${quote(path.join(resolvePrefix(), "openclaw-launcher.mjs"))} gateway run`,
       );
     } else if (!syncFailure) {
       const service =
@@ -588,7 +596,7 @@ async function requestGatewayUpdate(
   opts: ReleaseUpdateOptions,
   deadline: ReleaseUpdateDeadline,
   consentRetry?: UpdateRunRecord,
-  restoreChannel = false,
+  restoreChannel?: () => Promise<unknown>,
 ): Promise<{ runId: string; supportsConsent: boolean; connection: RestartConnection } | null> {
   const requestDeadline = consentRetry
     ? {
@@ -612,11 +620,8 @@ async function requestGatewayUpdate(
   const params: UpdateRunParams = target ? { target } : {};
   let supportsConsent = false;
   try {
-    const response = await callGatewayBeforeDeadline<{
-      runId: string | null;
-      ok: boolean;
-      message?: string;
-    }>(requestDeadline, {
+    type Reply = { runId: string | null; ok: boolean; message?: string };
+    const response = await callGatewayBeforeDeadline<Reply>(requestDeadline, {
       ...connection,
       method: "update.run",
       params,
@@ -643,9 +648,7 @@ async function requestGatewayUpdate(
       timeoutMs: requireUpdateBudget(requestDeadline),
     });
     if (!response.runId) {
-      if (restoreChannel && !consentRetry) {
-        await writeUpdateChannel(opts.storedChannel);
-      }
+      await restoreChannel?.();
       throw new Error(response.message ?? "The Gateway refused the update.");
     }
     if (!opts.json) {

@@ -14,11 +14,11 @@ import {
   UpdatePreMutationError,
 } from "../cli/update-cli/shared.js";
 import type { PostCorePluginUpdateResult } from "../cli/update-cli/update-command-plugins-internals.js";
-import { mutateConfigFileWithRetry } from "../config/mutate.js";
+import { mutateConfigFileWithRetry, withConfigMutationExclusive } from "../config/mutate.js";
 import { isBunRuntime } from "../daemon/runtime-binary.js";
 import { formatErrorMessage, formatUncaughtError } from "../infra/errors.js";
 import { gitCommandArgv } from "../infra/git-exec.js";
-import { gitReleaseSlot } from "../infra/git-release-paths.js";
+import { gitReleaseSlot, servingGitReleaseSlot } from "../infra/git-release-paths.js";
 import { createGitReleaseDirs } from "../infra/git-release.js";
 import { npmBesideNode, resolveNpmCommand } from "../infra/npm-command.js";
 import { compareSemverStrings } from "../infra/npm-registry-spec.js";
@@ -29,7 +29,7 @@ import {
   resolveDevUpdateTargetRevision,
   type DevUpdateTarget,
 } from "../infra/update-dev-target.js";
-import { readBuiltGatewayBuildId, readBuiltRuntimeCommit } from "../infra/update-git-runtime.js";
+import * as gitRuntime from "../infra/update-git-runtime.js";
 import { isPackageTargetAlreadyCurrent } from "../infra/update-global.js";
 import { describeUnavailableMacosSystemGit } from "../infra/update-macos-git.js";
 import { UPDATE_RUN_DIAGNOSTIC_LIMIT, UPDATE_RUN_TEXT_LIMIT } from "../infra/update-run-limits.js";
@@ -97,14 +97,22 @@ import {
 
 export const PREPARE_DEADLINE_MS = 45 * 60_000;
 
-export function writeUpdateChannel(channel: UpdateChannel | undefined) {
-  return mutateConfigFileWithRetry({
-    base: "source",
-    afterWrite: { mode: "auto" },
-    mutate: (next) => {
-      next.update = { ...next.update, channel };
-    },
-  });
+export function writeUpdateChannel(channel: UpdateChannel | undefined, preserveWriter = false) {
+  const write = (lastTouchedVersionOverride?: string) =>
+    mutateConfigFileWithRetry({
+      writeOptions: { lastTouchedVersionOverride },
+      mutate: (next) => {
+        next.update = { ...next.update, channel };
+      },
+    });
+  return preserveWriter
+    ? withConfigMutationExclusive(async (cfg) => {
+        const slot = servingGitReleaseSlot(resolvePrefix());
+        const version =
+          cfg.meta?.lastTouchedVersion ?? (await gitRuntime.readServingBuildVersion(slot));
+        return write(version ?? undefined);
+      })
+    : write();
 }
 
 export type UpdateRunOutcome =
@@ -150,11 +158,8 @@ export async function prepareUpdate(params: {
   let undoPinChannel: (() => Promise<unknown>) | undefined;
   const pluginOptions = { node, env, channel, acceptCapabilities };
   const maintainPlugins = async (root: string) => {
-    const { plugins, step } = await runPluginMaintenance({
-      root,
-      ...pluginOptions,
-      timeoutMs: remainingMs(),
-    });
+    const options = { root, ...pluginOptions, timeoutMs: remainingMs() };
+    const { plugins, step } = await runPluginMaintenance(options);
     await recordStep(step);
     return plugins?.changed === true;
   };
@@ -279,13 +284,9 @@ export async function prepareUpdate(params: {
       const servingSha = knownBuild ? serving.sha : null;
       const runningRoot = serving.root;
       if (pin || serving.selection) {
-        await recordPhase("requested", {
-          before: {
-            version: servingVersion,
-            sha: servingSha,
-            buildId: knownBuild ? serving.selection?.capture.release.build : undefined,
-          },
-        });
+        const buildId = knownBuild ? serving.selection?.capture.release.build : undefined;
+        const before = { version: servingVersion, sha: servingSha, buildId };
+        await recordPhase("requested", { before });
       }
       await settleTrialHistory(trial, undefined, env);
       const excludeRunIds = superseded ? [runId, superseded] : [runId];
@@ -357,8 +358,8 @@ export async function prepareUpdate(params: {
         if (Date.now() >= deadline) {
           return await timedOut();
         }
-        await writeUpdateChannel(requestedChannel);
-        undoPinChannel = () => writeUpdateChannel(pin.previousChannel);
+        await writeUpdateChannel(requestedChannel, Boolean(legacyPin));
+        undoPinChannel = () => writeUpdateChannel(pin.previousChannel, Boolean(legacyPin));
       }
       if (pin && Date.now() >= deadline) {
         return await timedOut();
@@ -512,7 +513,7 @@ export async function prepareUpdate(params: {
         packageInstall &&
         buildId &&
         version === serving.version &&
-        buildId === (await readBuiltGatewayBuildId(runningRoot))
+        buildId === (await gitRuntime.readBuiltGatewayBuildId(runningRoot))
       ) {
         return await current(version, serving);
       }
@@ -573,10 +574,8 @@ export async function prepareUpdate(params: {
       const releaseRoot = await publishStaging(staging);
       candidateRoot = releaseRoot;
       if (target.kind === "git") {
-        const repaired = await runCommandWithTimeout(
-          ["git", "-C", target.checkout, "worktree", "repair", releaseRoot],
-          { timeoutMs: 30_000 },
-        );
+        const repair = ["git", "-C", target.checkout, "worktree", "repair", releaseRoot];
+        const repaired = await runCommandWithTimeout(repair, { timeoutMs: 30_000 });
         if (repaired.code !== 0) {
           return await fail(
             "release-registration-failed",
@@ -613,7 +612,8 @@ export async function prepareUpdate(params: {
           }
           const timeout = Math.min(30_000, remainingMs());
           const probe = await runReleaseCommand(rollbackRoot, node, env, ["--version"], timeout);
-          if (probe.code !== 0 || (await readBuiltRuntimeCommit(rollbackRoot)) !== rollbackSha) {
+          const built = probe.code === 0 && (await gitRuntime.readBuiltRuntimeCommit(rollbackRoot));
+          if (built !== rollbackSha) {
             return await fail(
               "release-check-failed",
               "The rebuilt rollback version could not start as the running build.",
@@ -648,6 +648,11 @@ export async function prepareUpdate(params: {
       const checkout = target.kind === "git" && target.checkout !== runningRoot && target.checkout;
       if (checkout && !legacyPin) {
         await markForwarding(checkout, launcher, prefix);
+      }
+      if (legacyPin && checked.unverifiedService) {
+        warnings.push(
+          `OpenClaw could not verify the service start command. Check that it uses ${launcher} before restarting the Gateway.`,
+        );
       }
       const warning = warnings.join("\n");
       await (warning &&

@@ -17,6 +17,7 @@ import {
   prepareCandidateCommandEnv,
   resolveGitUpdateCommandEnv,
   shouldInstallWithoutScriptsOnWindows,
+  type StepFactory,
 } from "../infra/update-runner-git-commands.js";
 import type { RunStepOptions } from "../infra/update-runner-types.js";
 import { runCommandWithTimeout } from "../process/exec.js";
@@ -109,15 +110,9 @@ export async function prepareGit(params: {
   try {
     if (!params.replayedRoot) {
       await onStep?.("worktree", "in_progress");
-      await addGitCandidateWorktree(checkout, releaseRoot, params.sha, (name, argv, cwd) => ({
-        name,
-        argv,
-        cwd,
-        runCommand,
-        env,
-        stepIndex: 0,
-        totalSteps: 1,
-      }));
+      const options = { runCommand, env, stepIndex: 0, totalSteps: 1 };
+      const step: StepFactory = (name, argv, cwd) => ({ ...options, name, argv, cwd });
+      await addGitCandidateWorktree(checkout, releaseRoot, params.sha, step);
       await onStep?.("worktree", "completed");
     }
     reason = "package-manager-unavailable";

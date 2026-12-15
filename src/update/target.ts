@@ -288,16 +288,11 @@ export async function resolveTarget(params: {
     throw new Error(`git ${args[0]} failed: ${result.stderr.slice(-8192)}`);
   };
   const steps: UpdateStepResult[] = [];
-  const step = (name: string, argv: string[], cwd: string): RunStepOptions => ({
-    name,
-    argv,
-    cwd,
-    timeoutMs,
-    runCommand,
-    stepIndex: steps.length,
-    totalSteps: 1,
-    results: steps,
-  });
+  const options = { timeoutMs, runCommand, totalSteps: 1, results: steps };
+  const step: StepFactory = (name, argv, cwd) => {
+    const stepIndex = steps.length;
+    return { ...options, name, argv, cwd, stepIndex };
+  };
   const fetched = await fetchGitUpdateTarget({
     root: checkout,
     channel: params.sha ? "dev" : params.tag ? "stable" : params.channel,
