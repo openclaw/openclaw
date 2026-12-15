@@ -696,13 +696,16 @@ it.each(["success", "failure"] as const)(
   },
 );
 
-it.each([false, true])(
-  "honors canDecide %s from the Gateway for a creator-only request",
-  async (canDecide) => {
+it.each([
+  [false, ["operator.approvals"]],
+  [true, ["operator.read", "operator.write"]],
+] as const)(
+  "honors canDecide %s from the Gateway for a creator-only request (scopes %j)",
+  async (canDecide, scopes) => {
     const request = vi.fn<GatewayRequestHandler>((method) =>
       Promise.resolve(method === "approval.get" ? { ...get(), canDecide } : allowed()),
     );
-    const { page } = await createPage(request);
+    const { page } = await createPage(request, operator([...scopes]));
     await waitForSolid(() => expect(decision(page).disabled).toBe(!canDecide));
     expect(decision(page, "deny").disabled).toBe(!canDecide);
     const creatorOnly = i18n.t("approvalPage.creatorOnlyDecision");

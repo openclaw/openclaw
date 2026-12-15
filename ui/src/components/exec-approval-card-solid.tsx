@@ -158,15 +158,21 @@ function decisionClass(decision: ExecApprovalDecision) {
   return decision === "allow-once" ? "btn primary" : decision === "deny" ? "btn danger" : "btn";
 }
 
+function requiresFullArgumentReview(active: ExecApprovalRequest) {
+  return active.pluginHasReviewEvidence === true && active.pluginDetail?.endsWith("…[truncated]");
+}
+
 export function resolveApprovalDecisions(
   active: ExecApprovalRequest,
 ): readonly ExecApprovalDecision[] {
-  if (active.request.allowedDecisions?.length) {
-    return active.request.allowedDecisions;
-  }
-  return active.kind === "exec" && active.request.ask === "always"
-    ? ["allow-once", "deny"]
-    : DEFAULT_EXEC_APPROVAL_DECISIONS;
+  const decisions = active.request.allowedDecisions?.length
+    ? active.request.allowedDecisions
+    : active.kind === "exec" && active.request.ask === "always"
+      ? (["allow-once", "deny"] as const)
+      : DEFAULT_EXEC_APPROVAL_DECISIONS;
+  return requiresFullArgumentReview(active)
+    ? decisions.filter((decision) => decision === "deny")
+    : decisions;
 }
 
 export function approvalTitle(active: ExecApprovalRequest): string {
@@ -518,7 +524,7 @@ function ExecApprovalCardContent(
             {renderPluginBody(active(), props.variant)}
             <Show when={active().kind === "plugin"}>
               <a href={approvalReviewPath(active(), application?.basePath)}>
-                {active().pluginHasReviewEvidence && active().pluginDetail?.endsWith("…[truncated]")
+                {requiresFullArgumentReview(active())
                   ? t("execApproval.showFullArguments")
                   : t("execApproval.details")}
               </a>

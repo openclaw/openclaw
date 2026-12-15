@@ -2,6 +2,7 @@ import type { Component, OverlayHandle, SelectItem } from "@earendil-works/pi-tu
 import { asOptionalObjectRecord } from "@openclaw/normalization-core/record-coerce";
 import { isApprovalStaleError } from "../infra/approval-errors.js";
 import { formatErrorMessage } from "../infra/errors.js";
+import { PLUGIN_APPROVAL_DETAIL_TRUNCATION_SUFFIX } from "../infra/plugin-approvals.js";
 import { createTuiRefreshCoalescer } from "./coalesced-refresh.js";
 import { TuiChoicePrompt, createTuiChoiceSelector } from "./components/choice-prompt.js";
 import { tuiTheme as theme } from "./theme/theme.js";
@@ -91,6 +92,8 @@ function parseTuiPluginApproval(payload: unknown): TuiPluginApproval | null {
     request: {
       title,
       description: typeof request.description === "string" ? request.description : null,
+      detail: typeof request.detail === "string" ? request.detail : null,
+      hasReviewEvidence: request.hasReviewEvidence === true,
       pluginId: typeof request.pluginId === "string" ? request.pluginId : null,
       severity: parseSeverity(request.severity),
       toolName: typeof request.toolName === "string" ? request.toolName : null,
@@ -158,11 +161,17 @@ export function createTuiPluginApprovalController(deps: TuiPluginApprovalControl
     active = presentation;
     const surfaceLabel = "plugin approval";
 
-    const decisions = approval.request.allowedDecisions ?? DEFAULT_DECISIONS;
+    const reviewElsewhere =
+      approval.request.hasReviewEvidence === true &&
+      approval.request.detail?.endsWith(PLUGIN_APPROVAL_DETAIL_TRUNCATION_SUFFIX) === true;
+    const decisions = (approval.request.allowedDecisions ?? DEFAULT_DECISIONS).filter(
+      (decision) => !reviewElsewhere || decision === "deny",
+    );
     const selector = createTuiChoiceSelector(decisions.map((decision) => DECISION_ITEMS[decision]));
     let allowDecisionArmed = false;
     const title = sanitizeApprovalText(approval.request.title);
     const description = sanitizeApprovalText(approval.request.description ?? "");
+    const detail = sanitizeApprovalText(approval.request.detail ?? "");
     const severity = approval.request.severity ?? "warning";
     const metadata = [
       `Severity: ${severity === "critical" ? "Critical" : severity === "info" ? "Info" : "Warning"}`,
@@ -177,9 +186,14 @@ export function createTuiPluginApprovalController(deps: TuiPluginApprovalControl
       theme.header(`plugin approval: ${title}`),
       [
         theme.dim(metadata.join("\n")),
+        ...(reviewElsewhere
+          ? [theme.accent("Review the full arguments in the Control UI to allow this call.")]
+          : []),
         { text: theme.system(description ? `Request: ${description}` : ""), optional: true },
+        ...(detail ? [theme.system(`Arguments: ${detail}`)] : []),
       ],
       selector,
+      { lines: 12, titleLines: 2, requestRender: deps.requestRender },
     );
     const denyIndex = decisions.indexOf("deny");
     let selectedDecision = denyIndex >= 0 ? decisions[denyIndex] : decisions[0];
@@ -254,7 +268,7 @@ export function createTuiPluginApprovalController(deps: TuiPluginApprovalControl
 
     selector.onSelect = (item) => {
       const decision = parseDecision(item.value);
-      if (!decision) {
+      if (!decision || !decisions.includes(decision)) {
         return;
       }
       if (decision !== "deny" && !allowDecisionArmed) {

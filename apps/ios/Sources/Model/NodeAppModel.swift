@@ -172,7 +172,7 @@ final class NodeAppModel {
         fileprivate(set) var commandText: String
         fileprivate(set) var commandPreview: String?
         fileprivate(set) var warningText: String?
-        let allowedDecisions: [String]
+        fileprivate(set) var allowedDecisions: [String]
         fileprivate(set) var host: String?
         fileprivate(set) var nodeId: String?
         fileprivate(set) var agentId: String?
@@ -8803,6 +8803,7 @@ extension NodeAppModel {
 
     private static func makeExecApprovalPrompt(
         from snapshot: PendingApprovalSnapshot,
+        canDecide: Bool?,
         expectedApprovalID: String,
         gatewayStableID: String) -> ExecApprovalPrompt?
     {
@@ -8853,6 +8854,12 @@ extension NodeAppModel {
                 agentId: self.approvalPresentationString(presentation.agentid),
                 expiresAtMs: Int64(snapshot.expiresatms),
                 descriptionText: presentation.description)
+        }
+        if canDecide != nil {
+            prompt.allowedDecisions = prompt.allowedDecisions.filter { $0 == ApprovalDecision.deny.rawValue }
+            prompt.warningText = String(
+                localized: "Review this call’s arguments in the Control UI to allow it.",
+                comment: "Footer on a session participant's tool-call approval, which iOS can only deny.")
         }
         prompt.createdAtMs = Double(snapshot.createdatms)
         return self.makeExecApprovalPrompt(prompt)
@@ -9273,6 +9280,7 @@ extension NodeAppModel {
             case let .pending(snapshot):
                 guard let prompt = Self.makeExecApprovalPrompt(
                     from: snapshot,
+                    canDecide: result.candecide,
                     expectedApprovalID: approvalId,
                     gatewayStableID: gatewayStableID)
                 else {
@@ -10727,6 +10735,7 @@ extension NodeAppModel {
         guard case let .pending(snapshot) = result.approval else { return nil }
         return self.makeExecApprovalPrompt(
             from: snapshot,
+            canDecide: result.candecide,
             expectedApprovalID: approvalID,
             gatewayStableID: gatewayStableID)
     }

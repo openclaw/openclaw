@@ -2217,6 +2217,42 @@ private final class TimingOutDeviceStatusService: DeviceStatusServicing {
         #expect(prompt.allowedDecisions == ["allow-once", "deny"])
     }
 
+    @Test @MainActor func `creator-only participant approvals offer only deny on iOS`() throws {
+        func decode(_ canDecide: String) throws -> NodeAppModel.ExecApprovalPrompt? {
+            try NodeAppModel._test_decodeUnifiedExecApprovalPrompt(
+                #"""
+                {
+                  "approval": {
+                    "id": "plugin:participant",
+                    "status": "pending",
+                    "urlPath": "/approve/plugin%3Aparticipant",
+                    "createdAtMs": 100,
+                    "expiresAtMs": 200,
+                    "presentation": {
+                      "kind": "plugin",
+                      "title": "Allow Carol to use write?",
+                      "description": "Carol is a participant in this session.",
+                      "detail": "{\"path\":\"notes.txt\"}",
+                      "severity": "warning",
+                      "pluginId": null,
+                      "toolName": "write",
+                      "agentId": "main",
+                      "allowedDecisions": ["allow-once", "deny"]
+                    }
+                  }\#(canDecide)
+                }
+                """#,
+                approvalID: "plugin:participant")
+        }
+        let participant = try #require(try decode(#", "canDecide": true"#))
+        #expect(participant.allowedDecisions == ["deny"])
+        #expect(!participant.allowsAllowOnce)
+        #expect(participant.warningText == "Review this call’s arguments in the Control UI to allow it.")
+        let ordinary = try #require(try decode(""))
+        #expect(ordinary.allowedDecisions == ["allow-once", "deny"])
+        #expect(ordinary.warningText == nil)
+    }
+
     @Test @MainActor func `unified approval get accepts matching exec and plugin presentations`() throws {
         let execJSON = #"""
         {

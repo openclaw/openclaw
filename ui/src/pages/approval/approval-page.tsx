@@ -88,7 +88,7 @@ function createApprovalPage(
     connected: boolean;
     approvalsAccess: boolean;
     approvalGrantAccess: boolean;
-    canDecide: boolean;
+    canDecide: boolean | undefined;
     resolvingDecision: ApprovalDecision | null;
     requestError: ApprovalRequestError;
     resolutionOrigin: ResolutionOrigin;
@@ -100,7 +100,7 @@ function createApprovalPage(
     connected: false,
     approvalsAccess: true,
     approvalGrantAccess: false,
-    canDecide: true,
+    canDecide: undefined,
     resolvingDecision: null,
     requestError: null,
     resolutionOrigin: "observed",
@@ -154,6 +154,7 @@ function createApprovalPage(
   const hasApprovalGrantAccess = (current = state) =>
     current.approvalGrantAccess &&
     readGatewayOperatorAccess(context.gateway.snapshot).canGrantApprovals;
+  const canDecide = (current = state) => current.canDecide ?? hasApprovalGrantAccess(current);
 
   function bindApprovalId(force = false) {
     const id = approvalId();
@@ -307,7 +308,7 @@ function createApprovalPage(
         result.approval.presentation.kind === "system-agent" &&
         previousApproval.presentation.proposalHash === result.approval.presentation.proposalHash;
       state.requestError = null;
-      state.canDecide = result.canDecide !== false;
+      state.canDecide = result.canDecide;
       state.approval = result.approval;
       if (!sameSystemAgentProposal) {
         state.systemAgentEvidence = null;
@@ -377,8 +378,7 @@ function createApprovalPage(
     if (
       !client ||
       !state.connected ||
-      !hasApprovalGrantAccess() ||
-      !state.canDecide ||
+      !canDecide() ||
       !id ||
       approval?.status !== "pending" ||
       (decision !== "deny" &&
@@ -392,8 +392,7 @@ function createApprovalPage(
     const kind = approval.presentation.kind;
     const generation = ++operationGeneration;
     completion.resolve();
-    const isCurrentDecision = () =>
-      isCurrentOperation(client, generation, id) && hasApprovalGrantAccess();
+    const isCurrentDecision = () => isCurrentOperation(client, generation, id) && canDecide();
     const retired = presentationLifetime.promise;
     let shouldFocusTerminal = false;
     let shouldRecoverCanonicalState = false;
@@ -550,7 +549,7 @@ function createApprovalPage(
     resolvingDecision: () => optimisticDecision() ?? view.read().resolvingDecision,
     request,
     hasGatewayConnection: () => hasGatewayConnection(view.read()),
-    hasApprovalGrantAccess: () => hasApprovalGrantAccess(view.read()),
+    canDecide: () => canDecide(view.read()),
     loadApproval,
     resolveApproval,
     setHeading: (element: HTMLHeadingElement) => {

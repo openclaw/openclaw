@@ -500,7 +500,12 @@ describe("exec approval card", () => {
   });
 
   it.each([
-    ["a truncated participant request with full arguments", true, true, "Show full arguments"],
+    [
+      "a truncated participant request with full arguments",
+      true,
+      true,
+      "Review the full arguments to allow this call",
+    ],
     ["a complete participant request", false, true, "Details"],
     ["a truncated request without full arguments", true, false, "Details"],
   ])("links %s to its review page", (_label, truncated, hasReviewEvidence, linkText) => {
@@ -515,6 +520,10 @@ describe("exec approval card", () => {
     );
     const link = card?.querySelector<HTMLAnchorElement>("a[href*='plugin%3Along']");
     expect(link?.textContent).toBe(linkText);
+    expect(buttons().some((button) => button.textContent?.includes("Allow"))).toBe(
+      !(truncated && hasReviewEvidence),
+    );
+    expect(buttons().some((button) => button.textContent?.includes("Deny"))).toBe(true);
   });
 
   it("keeps Details on a truncated MCP App approval, which has no full arguments", () => {
@@ -535,7 +544,7 @@ describe("exec approval card", () => {
       `a[href*='${encodeURIComponent(request.id)}']`,
     );
     expect(link?.textContent).toBe("Details");
-    expect(card?.textContent).not.toContain("Show full arguments");
+    expect(card?.textContent).not.toContain("Review the full arguments");
   });
 
   it("offers full arguments on a parsed participant access request that carries them", () => {
@@ -552,7 +561,7 @@ describe("exec approval card", () => {
     );
     const card = renderCard(request, "inline");
     expect(card?.querySelector(`a[href*='${encodeURIComponent(request.id)}']`)?.textContent).toBe(
-      "Show full arguments",
+      "Review the full arguments to allow this call",
     );
   });
 

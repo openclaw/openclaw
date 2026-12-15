@@ -77,7 +77,7 @@ export const WORKER_TOOL_ADMISSION_TIMEOUT_MS =
 export const PLUGIN_APPROVAL_TITLE_MAX_LENGTH = 80;
 export const PLUGIN_APPROVAL_DESCRIPTION_MAX_LENGTH = 512;
 const PLUGIN_APPROVAL_DETAIL_MAX_LENGTH = 16_384;
-const PLUGIN_APPROVAL_DETAIL_TRUNCATION_SUFFIX = "…[truncated]";
+export const PLUGIN_APPROVAL_DETAIL_TRUNCATION_SUFFIX = "…[truncated]";
 
 export function truncatePluginApprovalDetail(value: string): string {
   if (value.length <= PLUGIN_APPROVAL_DETAIL_MAX_LENGTH) {
