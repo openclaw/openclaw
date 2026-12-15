@@ -158,7 +158,7 @@ export function placeChatInputs(
     if (existing?.kind === "message" && isPendingSendMessage(existing.message)) {
       continue;
     }
-    if (!orderState.keys.includes(key)) {
+    if (block.targetRunId ? !previousTargets?.has(key) : !orderState.keys.includes(key)) {
       continue;
     }
     followingChatInput ??= chatInputSuccessors(
