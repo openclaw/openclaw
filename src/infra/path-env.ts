@@ -7,6 +7,7 @@ import {
 } from "@openclaw/normalization-core/string-normalization";
 import { isGatewayServiceEnv } from "../daemon/constants.js";
 import { macosAppCliDispatch } from "../daemon/macos-app-cli.js";
+import { resolveGatewayStateDir } from "../daemon/paths.js";
 import { resolveServiceTmpDir } from "../daemon/service-tmp-dir.js";
 import { shellEscape } from "../shared/shell-quote.js";
 import { resolveBrewPathDirs } from "./brew.js";
@@ -257,11 +258,16 @@ export function ensureOpenClawCliOnPath() {
     return;
   }
 
-  const merged = uniqueStrings([
-    ...(appRoot ? prepend : normalizeStringEntries(prepend)),
-    ...existingPathParts,
-    ...normalizeStringEntries(append),
-  ]).join(path.delimiter);
+  const toolDirs = [...existingPathParts, ...normalizeStringEntries(append)];
+  if (appRoot && (process.env.OPENCLAW_STATE_DIR || process.env.HOME)) {
+    const bin = path.join(resolveGatewayStateDir(process.env), "bin");
+    if (toolDirs[0] === bin) {
+      toolDirs.shift();
+      toolDirs.push(bin);
+    }
+  }
+  const first = appRoot ? prepend : normalizeStringEntries(prepend);
+  const merged = uniqueStrings([...first, ...toolDirs]).join(path.delimiter);
   if (merged) {
     const cliDir = appRoot && isolateGatewayCli(existingPathParts, merged, appRoot);
     process.env.PATH = cliDir ? `${cliDir}${path.delimiter}${merged}` : merged;
