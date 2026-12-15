@@ -16,13 +16,13 @@ import {
   WORKER_BUNDLE_WINDOWS_SECURITY_HELPER_PATH,
 } from "../../src/shared/worker-bundle-hash.ts";
 import { createControlUiBuildInputs } from "../lib/control-ui-build-inputs.mts";
-import { runManagedCommand } from "../lib/managed-child-process.mts";
+import { copyWorkerNativeArchiveCache } from "../lib/fs-safe-worker-native-assets.mts";
+import { hasUnjoinedWork, runManagedCommand } from "../lib/managed-child-process.mts";
 import { assertRealOutputRoot } from "../lib/output-root-guard.mjs";
 
 const { values } = parseArgs({ options: { pairs: { type: "string", default: "5" } } });
 const pairs = Number(values.pairs);
 assert(Number.isSafeInteger(pairs) && pairs >= 5 && pairs <= 20);
-assert(["linux", "darwin"].includes(process.platform), "Linux or macOS time is required");
 const root = fileURLToPath(new URL("../../", import.meta.url));
 const revision = () =>
   execFileSync("git", ["rev-parse", "HEAD"], { cwd: root, encoding: "utf8" }).trim();
@@ -38,13 +38,17 @@ const clean = () =>
   );
 clean();
 const hash = (bytes) => createHash("sha256").update(bytes).digest("hex");
-const uiRoot = path.join(root, "ui");
-const uiDist = path.join(root, "dist/control-ui");
-assertRealOutputRoot(path.join(root, "dist"));
-assertRealOutputRoot(uiDist);
-const require = createRequire(path.join(uiRoot, "package.json"));
-const vite = path.join(path.dirname(require.resolve("vite/package.json")), "bin/vite.js");
 const temporary = fs.mkdtempSync(path.join(os.tmpdir(), "openclaw-ui-preparation-measure-"));
+const sourceRoot = path.join(temporary, "source");
+const uiRoot = path.join(sourceRoot, "ui");
+const uiDist = path.join(temporary, "ui-output");
+const installEnv = {
+  ...process.env,
+  OPENCLAW_DEV_SOURCE_ROOT: sourceRoot,
+  PNPM_CONFIG_MODULES_DIR: "node_modules",
+  PNPM_CONFIG_VIRTUAL_STORE_DIR: path.join(sourceRoot, "node_modules/.pnpm"),
+};
+let joined = true;
 const samples = [];
 let consumedInputs;
 let expectedInputs;
@@ -52,6 +56,7 @@ let expectedOutput;
 
 function outputIdentity(directory) {
   const digest = createHash("sha256");
+  const files = new Map();
   function visit(current) {
     for (const entry of fs
       .readdirSync(current, { withFileTypes: true })
@@ -61,12 +66,15 @@ function outputIdentity(directory) {
         visit(file);
       } else {
         assert(entry.isFile(), `Unexpected UI output: ${file}`);
-        digest.update(path.relative(directory, file)).update("\0").update(fs.readFileSync(file));
+        const name = path.relative(directory, file);
+        const bytes = fs.readFileSync(file);
+        files.set(name, hash(bytes));
+        digest.update(name).update("\0").update(bytes);
       }
     }
   }
   visit(directory);
-  return digest.digest("hex");
+  return { digest: digest.digest("hex"), files };
 }
 
 async function run(command, args, options) {
@@ -74,10 +82,9 @@ async function run(command, args, options) {
   const status = await runManagedCommand({
     bin: command,
     args,
-    cwd: root,
+    cwd: sourceRoot,
     stdio: ["ignore", "pipe", "pipe"],
     timeoutMs: 300_000,
-    timeoutForceKillOnLeaderExit: true,
     requireProcessTreeExit: true,
     ...options,
     onReady(child) {
@@ -93,6 +100,21 @@ async function run(command, args, options) {
 }
 
 try {
+  fs.mkdirSync(sourceRoot);
+  const archive = path.join(temporary, "source.tar");
+  await run("git", ["archive", "--format=tar", "--output", archive, head], { cwd: root });
+  await run("tar", ["-xf", archive, "-C", sourceRoot]);
+  await run("pnpm", ["install", "--frozen-lockfile", "--ignore-scripts", "--offline"], {
+    env: installEnv,
+  });
+  await copyWorkerNativeArchiveCache(
+    root,
+    sourceRoot,
+    path.join(sourceRoot, "node_modules/@openclaw/fs-safe/package.json"),
+    { optional: true },
+  );
+  const require = createRequire(path.join(uiRoot, "package.json"));
+  const vite = path.join(path.dirname(require.resolve("vite/package.json")), "bin/vite.js");
   console.log(
     JSON.stringify({
       event: "workload",
@@ -114,7 +136,7 @@ try {
       ["candidate", "0"],
     ]) {
       const env = {
-        ...process.env,
+        ...installEnv,
         GIT_BRANCH: "ci/control-ui-performance",
         GIT_COMMIT: "0123456789abcdef0123456789abcdef01234567",
         OPENCLAW_BUILD_TIMESTAMP: "2026-09-01T00:00:00.000Z",
@@ -122,40 +144,20 @@ try {
         OPENCLAW_CONTROL_UI_RELEASE_BUILD: "1",
         OPENCLAW_CONTROL_UI_REQUIRE_PLUGIN_DISTRIBUTIONS: "1",
         OPENCLAW_BUILD_WORKER_DEPLOY_BUNDLE: workerBundle,
-        OPENCLAW_DEV_SOURCE_ROOT: root,
+        OPENCLAW_DEV_SOURCE_ROOT: sourceRoot,
         GIT_DIR: path.join(temporary, "git-disabled"),
         NODE_COMPILE_CACHE: path.join(temporary, arm),
       };
       delete env.NODE_DISABLE_COMPILE_CACHE;
-      const metrics = path.join(temporary, "time.txt");
       const loadBefore = os.loadavg();
-      const result = await run(
-        "/usr/bin/time",
-        [
-          ...(process.platform === "darwin" ? ["-l"] : ["-f", "%e %U %S %M", "-o", metrics]),
-          process.execPath,
-          "--import",
-          "./scripts/tsx.mjs",
-          "scripts/build-all.mts",
-          "sourcePerformance",
-        ],
+      const started = performance.now();
+      await run(
+        process.execPath,
+        ["--import", "./scripts/tsx.mjs", "scripts/build-all.mts", "sourcePerformance"],
         { env },
       );
-      const timing =
-        process.platform === "darwin"
-          ? result.stderr
-              .match(
-                /([\d.]+) real\s+([\d.]+) user\s+([\d.]+) sys\s+(\d+)\s+maximum resident set size/u,
-              )
-              ?.slice(1)
-              .map(Number)
-          : fs.readFileSync(metrics, "utf8").trim().split(/\s+/u).map(Number);
-      assert(
-        timing && timing.length === 4 && timing.every(Number.isFinite),
-        "Missing process timing",
-      );
-      const [seconds, user, system, rss] = timing;
-      const workerRoot = path.join(root, "dist/worker");
+      const seconds = (performance.now() - started) / 1000;
+      const workerRoot = path.join(sourceRoot, "dist/worker");
       const deployedEntries = Object.keys(runtimeProcessDeployManifest).filter((name) =>
         fs.existsSync(path.join(workerRoot, `${name}.mjs`)),
       ).length;
@@ -177,11 +179,19 @@ try {
         assert.equal(deployedChunks, 0, "Stale deployment chunks survived warm cleanup");
       }
       if (pair === -1) {
-        assertRealOutputRoot(path.join(root, "dist"));
+        assertRealOutputRoot(path.join(sourceRoot, "dist"));
         assertRealOutputRoot(uiDist);
         await run(
           process.execPath,
-          [vite, "build", "--config", path.join(uiRoot, "vite.config.ts")],
+          [
+            vite,
+            "build",
+            "--config",
+            path.join(uiRoot, "vite.config.ts"),
+            "--outDir",
+            uiDist,
+            "--emptyOutDir",
+          ],
           {
             cwd: uiRoot,
             env,
@@ -198,10 +208,19 @@ try {
             consumedInputs,
             "Vite consumed different inputs without deployment workers",
           );
-          assert.equal(output, expectedOutput, "UI output changed without deployment workers");
+          assert.equal(
+            output.digest,
+            expectedOutput.digest,
+            `UI output changed without deployment workers: ${[
+              ...new Set([...output.files.keys(), ...expectedOutput.files.keys()]),
+            ]
+              .filter((name) => output.files.get(name) !== expectedOutput.files.get(name))
+              .slice(0, 20)
+              .join(", ")}`,
+          );
         }
       }
-      const inputState = await createControlUiBuildInputs(root, env, ["build"]);
+      const inputState = await createControlUiBuildInputs(sourceRoot, env, ["build"]);
       const inputSignature = inputState.inputSignature(consumedInputs);
       expectedInputs ??= inputSignature;
       assert.equal(inputSignature, expectedInputs, "UI build inputs changed between preparations");
@@ -210,8 +229,6 @@ try {
         arm,
         pair,
         seconds,
-        cpuSeconds: user + system,
-        maxRssMiB: rss / (process.platform === "darwin" ? 1024 * 1024 : 1024),
         deployedEntries,
         deployedChunks,
         inputSignature,
@@ -231,7 +248,8 @@ try {
     const summary = (key) => {
       const sorted = rows.map((sample) => sample[key]).toSorted((a, b) => a - b);
       return {
-        median: sorted[Math.floor(sorted.length / 2)],
+        median:
+          (sorted[Math.floor((sorted.length - 1) / 2)] + sorted[Math.floor(sorted.length / 2)]) / 2,
         p95: sorted[Math.ceil(sorted.length * 0.95) - 1],
         min: sorted[0],
         max: sorted.at(-1),
@@ -243,13 +261,18 @@ try {
         arm,
         samples: rows.length,
         seconds: summary("seconds"),
-        cpuSeconds: summary("cpuSeconds"),
-        maxRssMiB: summary("maxRssMiB"),
-        uiOutput: expectedOutput,
+        uiOutput: expectedOutput.digest,
         inputSignature: expectedInputs,
       }),
     );
   }
+} catch (error) {
+  joined = !hasUnjoinedWork(error);
+  throw error;
 } finally {
-  fs.rmSync(temporary, { recursive: true, force: true });
+  if (joined) {
+    fs.rmSync(temporary, { recursive: true, force: true });
+  } else {
+    console.error(`Unjoined build processes; retained their temporary source at ${temporary}`);
+  }
 }
