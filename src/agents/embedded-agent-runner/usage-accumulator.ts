@@ -54,7 +54,7 @@ export const mergeUsageIntoAccumulator = (
       target.costStatus !== "unavailable"
         ? "complete"
         : "unavailable";
-    if (target.costStatus === "unavailable") {
+    if (target.costStatus === "unavailable" && !usage.cost) {
       target.cost = "unavailable";
     }
   }

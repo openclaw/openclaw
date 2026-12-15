@@ -267,6 +267,12 @@ describe("usage cost estimation", () => {
           const unknown =
             sequence.some((report) => report.kind === "unavailable") ||
             (hasMeasured && hasPlaceholder);
+          const subtotal = sequence.some((report) => report.kind === "unavailable")
+            ? undefined
+            : sequence.reduce((sum, report) => sum + report.dollars, 0);
+          expect(usage?.cost?.total, sequence.map((report) => report.name).join(" -> ")).toEqual(
+            subtotal === undefined ? undefined : expect.closeTo(subtotal, 10),
+          );
           const expected = unknown
             ? undefined
             : hasPlaceholder
