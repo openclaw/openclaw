@@ -71,12 +71,19 @@ const providerArgs = [
 ];
 const childEnv = {
   ...env,
+  BOAT_WORKFLOW_TOKEN: undefined,
+  GITHUB_TOKEN: undefined,
   BOX_ORG: env.BOAT_ORG,
   CRABBOX_ASCII_BOX_API_KEY: env.BOAT_API_KEY,
   CRABBOX_ASCII_BOX_CLI: "boat",
   CRABBOX_ASCII_BOX_BASE_URL: "https://boat.dev",
   CRABBOX_MAX_TTL: "24h",
   BOAT_NO_UPDATE: "1",
+};
+const githubEnv = {
+  ...childEnv,
+  BOAT_API_KEY: undefined,
+  CRABBOX_ASCII_BOX_API_KEY: undefined,
 };
 
 function run(binary, args, timeout, input, environment = childEnv) {
@@ -166,7 +173,7 @@ function authenticateReceipt(text, kind, previous) {
 
 function githubCollection(endpoint, field, token) {
   const result = run("gh", ["api", "--paginate", "--slurp", endpoint], 60_000, undefined, {
-    ...childEnv,
+    ...githubEnv,
     GH_TOKEN: token,
   });
   if (result.error || result.status !== 0) {
@@ -216,7 +223,7 @@ function downloadReceipt(artifact, kind, previous) {
     "gh",
     ["api", `repos/${env.GITHUB_REPOSITORY}/actions/artifacts/${artifact.id}/zip`],
     {
-      env: { ...childEnv, GH_TOKEN: env.BOAT_WORKFLOW_TOKEN },
+      env: { ...githubEnv, GH_TOKEN: env.BOAT_WORKFLOW_TOKEN },
       timeout: 60_000,
       maxBuffer: maxArchiveBytes,
     },
@@ -345,21 +352,7 @@ function recover() {
   }
 }
 
-if (command === "seal-vm" || command === "seal-runner") {
-  const kind = command === "seal-vm" ? "vm" : "runner";
-  const receipt =
-    kind === "vm"
-      ? vmReceipt(env.BOAT_VM_RECEIPT || "null")
-      : runnerReceipt(env.BOAT_RUNNER_RECEIPT || "null");
-  const path = join(env.RUNNER_TEMP, `boat-${role}-${kind}.json`);
-  writeFileSync(path, JSON.stringify({ receipt, signature: receiptSignature(receipt) }), {
-    mode: 0o600,
-  });
-  chmodSync(path, 0o600);
-} else if (command === "recover") {
-  recover();
-} else if (command === "provision") {
-  const smallNightly = role === "nightly";
+function preflight() {
   if (!env.BOAT_API_KEY || !env.BOAT_ORG) {
     throw new Error("Set BOAT_API_KEY and BOAT_ORG before provisioning.");
   }
@@ -376,6 +369,25 @@ if (command === "seal-vm" || command === "seal-runner") {
       "Install a Crabbox release with portable Actions cleanup receipts before provisioning.",
     );
   }
+}
+
+if (command === "seal-vm" || command === "seal-runner") {
+  const kind = command === "seal-vm" ? "vm" : "runner";
+  const receipt =
+    kind === "vm"
+      ? vmReceipt(env.BOAT_VM_RECEIPT || "null")
+      : runnerReceipt(env.BOAT_RUNNER_RECEIPT || "null");
+  const path = join(env.RUNNER_TEMP, `boat-${role}-${kind}.json`);
+  writeFileSync(path, JSON.stringify({ receipt, signature: receiptSignature(receipt) }), {
+    mode: 0o600,
+  });
+  chmodSync(path, 0o600);
+} else if (command === "recover") {
+  preflight();
+  recover();
+} else if (command === "provision") {
+  const smallNightly = role === "nightly";
+  preflight();
   const acquired = run(
     crabbox,
     [

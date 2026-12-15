@@ -25,6 +25,11 @@ const value = (name) => args[args.indexOf(name) + 1];
 const statePath = path.join(root, "state.json");
 const state = fs.existsSync(statePath) ? JSON.parse(fs.readFileSync(statePath)) : {};
 fs.appendFileSync(path.join(root, "calls"), JSON.stringify(args) + "\\n");
+if (process.env.FIXTURE_VERIFY_ISOLATION === "1") {
+  const github = path.basename(process.argv[1]) === "gh";
+  if (process.env.BOAT_WORKFLOW_TOKEN || process.env.GITHUB_TOKEN) process.exit(95);
+  if (github && (process.env.BOAT_API_KEY || process.env.CRABBOX_ASCII_BOX_API_KEY)) process.exit(96);
+}
 if (path.basename(process.argv[1]) === "gh") {
   if (process.env.FIXTURE_MODE === "history-forbidden") { console.error("fixture-secret fixture-private-key"); process.exit(7); }
   const history = JSON.parse(fs.readFileSync(path.join(root, "history.json")));
@@ -45,7 +50,7 @@ if (path.basename(process.argv[1]) === "gh") {
   } else process.exit(94);
   process.exit(0);
 }
-if (args.includes("--help")) { console.log("  -receipt string"); process.exit(0); }
+if (args.includes("--help")) { console.log(process.env.FIXTURE_MODE === "unsupported-receipt" ? "old client" : "  -receipt string"); process.exit(0); }
 if (args[0] === "warmup") {
   fs.writeFileSync(statePath, JSON.stringify({leaseID: value("--lease-id"), createdAt: new Date().toISOString()}));
   process.exit(process.env.FIXTURE_MODE === "warmup-failed" ? 1 : 0);
@@ -200,7 +205,34 @@ function recoveryFixture() {
 linuxRunnerTest("does not query earlier allocations on a first attempt", () => {
   const f = fixture();
   expect(f.run("recover").status).toBe(0);
-  expect(f.calls()).toEqual([]);
+  expect(f.calls()).toEqual([["actions", "register", "--help"]]);
+});
+
+linuxRunnerTest.each(["missing-group", "unsupported-receipt"])(
+  "rejects %s before the allocation marker can start",
+  (mode) => {
+    const f = fixture(mode);
+    expect(
+      f.run("recover", mode === "missing-group" ? { BOAT_RUNNER_GROUP: "" } : {}).status,
+    ).not.toBe(0);
+    expect(f.calls().some((args) => args[0] === "warmup")).toBe(false);
+    const job = priorAllocationJob();
+    job.steps[0] = {
+      ...expectDefined(job.steps[0], "Allocation step"),
+      conclusion: "skipped",
+      started_at: null,
+    };
+    f.history({ artifacts: [], jobs: { "1": [job] } });
+    expect(f.run("recover", { GITHUB_RUN_ATTEMPT: "2", FIXTURE_MODE: "" }).status).toBe(0);
+  },
+);
+
+linuxRunnerTest("keeps workflow reads and provider credentials in separate children", () => {
+  const f = recoveryFixture();
+  expect(
+    f.recover("2", { FIXTURE_VERIFY_ISOLATION: "1", GITHUB_TOKEN: "alternate-repository-token" })
+      .status,
+  ).toBe(0);
 });
 
 linuxRunnerTest("seals each validated receipt without exposing the hosted key", () => {

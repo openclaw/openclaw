@@ -80,6 +80,7 @@ it("isolates the main-only scheduling canary while preserving cleanup admission"
   const recover = workflow.requiredWorkflowStep(provisionSteps, "Recover earlier Boat allocations");
   expect(recover.uses).toBe(provision.uses);
   expect(recover.with).toMatchObject({ operation: "recover", role: "nightly" });
+  expect(recover.with?.["runner-group"]).toBe("${{ vars.BOAT_RELEASE_RUNNER_GROUP }}");
   expect(recover.id).toBe("recovery");
   expect(provision.with?.["runner-token"]).toBe("${{ steps.recovery.outputs.token }}");
   expect(provisionSteps.indexOf(recover)).toBeLessThan(provisionSteps.indexOf(provision));

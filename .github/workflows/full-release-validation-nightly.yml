@@ -65,6 +65,7 @@ jobs:
         with:
           operation: recover
           role: nightly
+          runner-group: ${{ vars.BOAT_RELEASE_RUNNER_GROUP }}
           api-key: ${{ secrets.BOAT_API_KEY }}
           boat-org: ${{ vars.BOAT_ORG }}
           app-id: ${{ vars.BOAT_RUNNER_APP_ID }}

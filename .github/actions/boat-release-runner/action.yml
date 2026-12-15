@@ -72,6 +72,7 @@ runs:
         BOAT_ORG: ${{ inputs.boat-org }}
         BOAT_RUNNER_ROLE: ${{ inputs.role }}
         BOAT_WORKFLOW_TOKEN: ${{ github.token }}
+        BOAT_RUNNER_GROUP: ${{ inputs.runner-group }}
         GH_TOKEN: ${{ inputs.runner-token || steps.token.outputs.token }}
       run: node scripts/boat-release-runner.mjs recover "$BOAT_RUNNER_ROLE"
 
