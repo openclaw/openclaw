@@ -1091,14 +1091,14 @@ async function prepareCliRunContextWithinReadFence(
     const loopbackServerConfig = managedLoopback
       ? applyClaudeManagedMcpTimeout(rawLoopbackServerConfig)
       : rawLoopbackServerConfig;
-    const exclusiveMcp = exclusiveTools || bridgeConfiguredMcp;
+    const exclusiveMcp =
+      exclusiveTools || bridgeConfiguredMcp || params.toolBindings?.scribeReaders !== undefined;
     const preparedBackend = await prepareCliBundleMcpConfig({
       enabled: bundleMcpEnabled || systemAgentMcpConfig !== undefined,
       mode: backendResolved.bundleMcpMode,
       backend: backendResolved.config,
       workspaceDir,
       config: params.config,
-      toolBindings: params.toolBindings,
       toolOverrides:
         exclusiveMcp && !systemAgentMcpConfig
           ? { ...params.toolOverrides, mcpServers: undefined, mcpToolsDeny: undefined }

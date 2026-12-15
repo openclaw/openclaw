@@ -7,6 +7,7 @@ import {
   clearRuntimeConfigSnapshot,
   setRuntimeConfigSnapshot,
 } from "../../config/runtime-snapshot.js";
+import { resolveCronRunToolsAllow } from "../../cron/tools-allow.js";
 import * as mcp from "../../gateway/mcp-http-request.test-support.js";
 import { closeMcpLoopbackServer } from "../../gateway/mcp-http.js";
 import { waitForDiagnosticEventsDrained } from "../../infra/diagnostic-events.js";
@@ -160,7 +161,7 @@ it.each([false, true])("scopes CLI skill reads for drafts (%s)", async (draft) =
     agentId: "main",
     provider: "claude-cli",
     workspaceDir,
-    cliToolAvailability: { native: [], openClaw: ["skills_read"] },
+    toolsAllow: resolveCronRunToolsAllow(job),
     skillsSnapshot: {
       ...snapshot,
       ...(draft ? { prompt: "", resolvedSkills: [] } : {}),
