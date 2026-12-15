@@ -393,7 +393,13 @@ export function createWorkerSessionTurnPlacementProvider(options: WorkerTurnLaun
                 turn,
                 turnClaim,
                 runLocal,
-                assertRunCurrent: assertCurrent,
+                assertRunCurrent: composeSessionSourceAssertion(
+                  [assertCurrent],
+                  (assertSources) => {
+                    assertSources();
+                    requiredAdmission.assertCurrent(placementRead.current());
+                  },
+                ),
               };
               return await withWorkerTurnTranscriptDatabase(
                 turn,

@@ -488,7 +488,7 @@ export function createNodeWorkerTunnelManager(options: NodeWorkerTunnelManagerOp
   async function acquireSessionOwner(
     binding: NodeWorkerSessionBinding,
     authorize: () => void,
-    access: { deviceFolderOnSharedHost: boolean },
+    access: { requireDeviceFolder: boolean },
   ): Promise<NodeTunnelEntry> {
     authorize();
     const record = options.getEnvironment(binding.environmentId);
@@ -501,12 +501,13 @@ export function createNodeWorkerTunnelManager(options: NodeWorkerTunnelManagerOp
     ) {
       throw new Error("Attached environment node workspace is unavailable");
     }
-    if (access.deviceFolderOnSharedHost && record.sharedHost !== false) {
+    if (record.sharedHost !== false) {
       const workspace = await resolveWorkspaceBinding?.(binding);
       authorize();
       if (
-        workspace?.source.kind !== "device-folder" ||
-        workspace.source.deviceId !== record.nodeDeviceId
+        workspace?.source.kind === "device-folder"
+          ? workspace.source.deviceId !== record.nodeDeviceId
+          : access.requireDeviceFolder
       ) {
         throw new Error("Attached environment node workspace is unavailable");
       }
@@ -544,7 +545,7 @@ export function createNodeWorkerTunnelManager(options: NodeWorkerTunnelManagerOp
           command.signal?.throwIfAborted();
           command.assertCurrent?.();
         },
-        { deviceFolderOnSharedHost: true },
+        { requireDeviceFolder: true },
       );
       return await runWorkspaceCommand(entry, { ...command, sessionKey: binding.sessionKey });
     },
@@ -560,7 +561,7 @@ export function createNodeWorkerTunnelManager(options: NodeWorkerTunnelManagerOp
         request.assertCurrent();
       };
       const entry = await acquireSessionOwner(binding, authorize, {
-        deviceFolderOnSharedHost: false,
+        requireDeviceFolder: false,
       });
       const signal = AbortSignal.any([entry.abortController.signal, request.signal]);
       const { node, transport } = await findNode(entry, signal);
