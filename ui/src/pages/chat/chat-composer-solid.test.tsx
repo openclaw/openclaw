@@ -700,6 +700,7 @@ it("keeps Enter and Send from submitting the old text while a recalled message l
     onHistoryKeydown: () => recall.promise,
   });
   input("Previous short prompt");
+  await waitForSolid(() => expect(findPrimaryButton(view.container).disabled).toBe(false));
   const textarea = view.textarea();
   textarea.setSelectionRange(0, 0);
   textarea.dispatchEvent(
