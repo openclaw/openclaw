@@ -49,8 +49,9 @@ vi.mock("../../decisions/runtime.js", async (importOriginal) => ({
   evaluateDecision: async (
     batch: Parameters<typeof decisionMock>[0],
     options: Parameters<typeof decisionMock>[1],
-    prepareState?: Parameters<typeof decisionMock>[2],
+    preparation?: Parameters<typeof decisionMock>[2],
   ) => {
+    const prepareState = preparation?.prepareState;
     const state = prepareState
       ? await prepareState({ maxStateAndQuestionTokens: 32000 }, options.signal)
       : batch.state;
@@ -144,8 +145,11 @@ export async function createGroupReplyFixture() {
     },
   };
   withFullRuntimeReplyConfig(config);
-  await state.writeConfig(config);
-  setRuntimeConfigSnapshot(config);
+  const syncConfig = async () => {
+    await state.writeConfig(config);
+    setRuntimeConfigSnapshot(config);
+  };
+  await syncConfig();
   const sent: string[] = [];
   const reactions: unknown[] = [];
   setActivePluginRegistry(
@@ -208,6 +212,7 @@ export async function createGroupReplyFixture() {
     });
   return {
     config,
+    syncConfig,
     context,
     storePath,
     requests,
@@ -223,8 +228,7 @@ export async function createGroupReplyFixture() {
       options?: InternalGetReplyOptions,
       overrides?: Partial<TemplateContext>,
     ) => {
-      await state.writeConfig(config);
-      setRuntimeConfigSnapshot(config);
+      await syncConfig();
       return getReplyFromConfig(context(body, messageId, groupId, overrides), options, config);
     },
     dispatch: async (

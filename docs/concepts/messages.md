@@ -7,6 +7,18 @@ read_when:
 title: "Messages"
 ---
 
+OpenClaw receives messages from your connected apps and routes them to a conversation. A reply can reach the conversation before you see it on your device.
+
+## Find a missing reply
+
+After a connection drops, reopen the same chat or channel thread. If you have access to the conversation in the OpenClaw App UI, check its history there too. A saved answer may be available even if the original notification never arrived.
+
+For example, if you asked your agent to send an email, check your sent folder before asking again. A missing reply doesn’t tell you whether the agent sent the email. Sending the same request again can start another task.
+
+If you expected a scheduled message, [check the automation’s delivery status](/automation/cron-jobs/delivery#check-a-report) instead.
+
+## How messages reach your agent
+
 Inbound messages move through routing, dedupe/debounce, an agent run, and outbound delivery:
 
 ```text
