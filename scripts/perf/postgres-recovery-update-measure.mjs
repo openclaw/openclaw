@@ -12,12 +12,22 @@ assert(
   fs.existsSync("/.dockerenv") || fs.existsSync("/run/.containerenv"),
   "requires an isolated container",
 );
-const [installPrefix, targetTarball, root, socket, cache, seed = "64", recovery = "state-copy"] =
-  process.argv.slice(2);
+const [
+  installPrefix,
+  targetTarball,
+  root,
+  socket,
+  cache,
+  seed = "64",
+  recovery = "state-copy",
+  profileDir,
+  ...extra
+] = process.argv.slice(2);
+assert.equal(extra.length, 0, "Unexpected workload argument");
 for (const value of [installPrefix, targetTarball, root, socket, cache]) {
   assert(
     value && path.isAbsolute(value),
-    "Usage: postgres-recovery-update-measure.mjs <installed-prefix> <target.tgz> <fresh-work-dir> <pg-socket-dir> <npm-cache> [MiB] [state-copy|no-state-copy]",
+    "Usage: postgres-recovery-update-measure.mjs <installed-prefix> <target.tgz> <fresh-work-dir> <pg-socket-dir> <npm-cache> [MiB] [state-copy|no-state-copy] [fresh-absolute-cpu-profile-dir]",
   );
 }
 const seedMiB = Number(seed);
@@ -30,6 +40,17 @@ const home = path.join(root, "home");
 const state = path.join(home, ".openclaw");
 const artifacts = path.join(root, "artifacts");
 assert(!fs.existsSync(state), "Diagnostic requires fresh task state");
+if (profileDir !== undefined) {
+  assert(
+    path.isAbsolute(profileDir) && !/\p{Cc}/u.test(profileDir),
+    "Expected an absolute CPU profile directory without control characters",
+  );
+  fs.mkdirSync(profileDir, { recursive: true, mode: 0o700 });
+  assert(
+    fs.lstatSync(profileDir).isDirectory() && fs.readdirSync(profileDir).length === 0,
+    "CPU profile directory must be fresh and empty",
+  );
+}
 fs.mkdirSync(state, { recursive: true });
 fs.mkdirSync(artifacts, { recursive: true });
 const cli = path.join(installPrefix, "bin/openclaw");
@@ -103,11 +124,13 @@ fs.mkdirSync(env.XDG_RUNTIME_DIR, { recursive: true, mode: 0o700 });
 const children = new Set();
 const save = (name, value) =>
   fs.writeFileSync(path.join(artifacts, name), JSON.stringify(value, null, 2) + "\n");
-function start(name, args) {
+function start(name, args, nodeArgs = []) {
   const stdout = fs.openSync(path.join(artifacts, name + ".stdout"), "w");
   const stderr = fs.openSync(path.join(artifacts, name + ".stderr"), "w");
-  const child = spawn(process.execPath, [cli, ...args], {
-    env,
+  const child = spawn(process.execPath, [...nodeArgs, cli, ...args], {
+    env: nodeArgs.length
+      ? { ...env, NODE_OPTIONS: nodeArgs.map((arg) => JSON.stringify(arg)).join(" ") }
+      : env,
     cwd: home,
     stdio: ["ignore", stdout, stderr],
   });
@@ -117,15 +140,66 @@ function start(name, args) {
   child.once("exit", () => children.delete(child));
   return child;
 }
+const captures = [];
+function startGateway(name) {
+  const args = ["gateway", "run"];
+  if (profileDir === undefined) {
+    return start(name, args);
+  }
+  const directory = path.join(profileDir, name);
+  fs.mkdirSync(directory, { mode: 0o700 });
+  const child = start(name, args, ["--cpu-prof", "--cpu-prof-dir=" + directory]);
+  captures.push({ name, directory, launcherPid: child.pid, launchArgs: child.spawnargs });
+  return child;
+}
+function collectGatewayProfile(capture) {
+  const { name, directory } = capture;
+  const stdout = fs.readFileSync(path.join(artifacts, name + ".stdout"), "utf8");
+  const runtime = [...stdout.matchAll(/\[gateway\] native runtime: (\{[^\n]+\})/gu)];
+  assert.equal(runtime.length, 1, "Expected one serving Gateway runtime: " + name);
+  const { pid } = JSON.parse(runtime[0][1]);
+  assert(Number.isSafeInteger(pid) && pid > 0, "Invalid serving Gateway PID");
+  const files = fs
+    .readdirSync(directory)
+    .filter((file) => file.endsWith(".cpuprofile"))
+    .toSorted();
+  const owned = files.filter(
+    (file) =>
+      /^CPU\.\d{8}\.\d{6}\.\d+\.\d+\.\d+\.cpuprofile$/u.test(file) &&
+      file.split(".")[3] === String(pid),
+  );
+  const main = owned.filter((file) => file.split(".")[4] === "0");
+  assert.equal(main.length, 1, "Expected one serving Gateway main-thread CPU profile: " + name);
+  const profile = JSON.parse(fs.readFileSync(path.join(directory, main[0]), "utf8"));
+  assert(
+    profile.nodes?.length &&
+      profile.samples?.length &&
+      profile.samples.length === profile.timeDeltas?.length &&
+      profile.endTime > profile.startTime,
+    "Empty or invalid serving Gateway CPU profile: " + name,
+  );
+  return {
+    ...capture,
+    gatewayPid: pid,
+    mainProfile: main[0],
+    gatewayProfiles: owned,
+    samples: profile.samples.length,
+  };
+}
 async function command(name, args) {
   const child = start(name, args);
-  const timer = setTimeout(() => child.kill("SIGTERM"), 300000);
+  let termination;
+  const timer = setTimeout(() => {
+    termination = requestTermination(child);
+  }, 300000);
   try {
     const [code, signal] = await once(child, "exit");
+    assert(!termination, name + " timed out");
     assert.equal(code, 0, name + " failed: " + (signal ?? code));
     return fs.readFileSync(path.join(artifacts, name + ".stdout"), "utf8");
   } finally {
     clearTimeout(timer);
+    clearTimeout(termination?.timer);
   }
 }
 function json(text) {
@@ -138,16 +212,16 @@ async function call(name, method, params) {
     await command(name, ["gateway", "call", method, "--json", "--params", JSON.stringify(params)]),
   );
 }
-async function stop(child) {
-  if (child.exitCode !== null || child.signalCode !== null) {
-    return;
-  }
+function requestTermination(child) {
+  const sent = child.kill("SIGTERM");
+  return { sent, timer: setTimeout(() => child.kill("SIGKILL"), 30000) };
+}
+async function stopRunning(child) {
   const exited = once(child, "exit");
-  child.kill("SIGTERM");
-  const timer = setTimeout(() => child.kill("SIGKILL"), 30000);
+  const { sent, timer } = requestTermination(child);
   try {
-    const [, signal] = await exited;
-    assert.notEqual(signal, "SIGKILL", "Gateway needed forced termination");
+    const [code, signal] = await exited;
+    assert(sent && code === 0, "Gateway shutdown failed: " + (signal ?? code));
   } finally {
     clearTimeout(timer);
   }
@@ -203,6 +277,23 @@ async function readStore(client, file, role) {
   assert.equal(metadata.store_id, anchor.storeId);
   return { ...anchor, metadata };
 }
+function schemaCompatibility(metadata) {
+  const floor = metadata.min_reader ?? metadata.version;
+  const version = Number(metadata.version);
+  const minReader = Number(floor);
+  assert(
+    /^\d+$/u.test(metadata.version) && Number.isSafeInteger(version),
+    "Invalid schema version",
+  );
+  assert(
+    /^\d+$/u.test(floor) &&
+      Number.isSafeInteger(minReader) &&
+      minReader >= (version === 0 ? 0 : 1) &&
+      minReader <= version,
+    "Invalid minimum reader",
+  );
+  return { version, minReader };
+}
 async function stores() {
   const client = new pg.Client({ connectionString: dsn });
   await client.connect();
@@ -214,11 +305,18 @@ async function stores() {
       path.join(state, "agents/main/agent/openclaw-agent.sqlite"),
       "agent",
     );
-    result.restoreNamespaces = (
+    const namespaces = (
       await client.query(
-        "SELECT nspname FROM pg_namespace WHERE starts_with(nspname, 'restore_') ORDER BY nspname",
+        `SELECT n.nspname, EXISTS (
+           SELECT 1 FROM pg_class c WHERE c.relnamespace = n.oid
+           AND c.relname = 'openclaw_schema_meta' AND c.relkind IN ('r','p')
+         ) AS has_metadata FROM pg_namespace n ORDER BY n.nspname`,
       )
-    ).rows.map((r) => r.nspname);
+    ).rows;
+    result.restoreNamespaces = namespaces
+      .map((r) => r.nspname)
+      .filter((n) => n.startsWith("restore_"));
+    result.storeNamespaces = namespaces.filter((r) => r.has_metadata).map((r) => r.nspname);
     return result;
   } finally {
     await client.end();
@@ -247,14 +345,31 @@ async function checkRecovery(summary) {
   if (recovery === "no-state-copy") {
     assert.equal(entries.length, 0, "Unexpected state recovery manifest entry");
     assert(!fs.existsSync(statePreimage), "Unexpected state recovery preimage");
-    return { runId, manifestFile, stateCopy: false };
+  } else {
+    assert.equal(
+      entries.length,
+      1,
+      "Expected a recovery manifest entry for the seeded state store",
+    );
+    assert.equal(entries[0].preimage, statePreimage);
+    assert(fs.lstatSync(statePreimage).isFile(), "Expected a regular state preimage");
   }
-  assert.equal(entries.length, 1, "Expected a recovery manifest entry for the seeded state store");
-  assert.equal(entries[0].preimage, statePreimage);
-  assert(fs.lstatSync(statePreimage).isFile(), "Expected a regular state preimage");
   const client = new pg.Client({ connectionString: dsn });
   await client.connect();
   try {
+    if (recovery === "no-state-copy") {
+      const existing = new Set([...summary.before.storeNamespaces, summary.after.state.namespace]);
+      for (const namespace of summary.after.storeNamespaces.filter((n) => !existing.has(n))) {
+        const { rowCount } = await client.query(
+          "SELECT 1 FROM " +
+            pg.escapeIdentifier(namespace) +
+            ".openclaw_schema_meta WHERE store = 'state' AND store_id = $1 LIMIT 1",
+          [summary.before.state.storeId],
+        );
+        assert.equal(rowCount, 0, "Unexpected state recovery namespace: " + namespace);
+      }
+      return { runId, manifestFile, stateCopy: false };
+    }
     const clone = await readStore(client, statePreimage, "state");
     assert.equal(
       clone.storeId,
@@ -263,6 +378,10 @@ async function checkRecovery(summary) {
     );
     assert.notEqual(clone.namespace, summary.before.state.namespace);
     assert.notEqual(clone.namespace, summary.after.state.namespace);
+    const before = schemaCompatibility(summary.before.state.metadata);
+    const recovered = schemaCompatibility(clone.metadata);
+    assert.equal(recovered.version, before.version, "Recovery schema version changed");
+    assert.equal(recovered.minReader, before.minReader, "Recovery minimum reader changed");
     assert(
       !summary.prepared.restoreNamespaces.includes(clone.namespace),
       "Recovery namespace existed before stop",
@@ -342,6 +461,7 @@ const summary = {
   targetSha256: archiveHash.digest("hex"),
   status: "running",
   seedMiB,
+  profiled: profileDir !== undefined,
   workload: seedMiB === 0 ? "unseeded-control" : "seeded",
   expectedRecovery: recovery,
 };
@@ -349,7 +469,7 @@ save("summary.json", summary);
 let current;
 let stopToReadyMs;
 try {
-  current = start("gateway-before", ["gateway", "run"]);
+  current = startGateway("gateway-before");
   await ready(current);
   await call("rpc-bootstrap", "health", {});
   await call("rpc-read", "status", {});
@@ -400,9 +520,13 @@ try {
   assert(late.ok && late.messageId);
   summary.lateMessageId = late.messageId;
   assert(!fs.existsSync(statePreimage), "State preimage already existed before stop");
+  assert(
+    current.exitCode === null && current.signalCode === null,
+    "Gateway exited before measured stop",
+  );
   const stoppedAt = performance.now();
-  await stop(current);
-  current = start("gateway-after", ["gateway", "run"]);
+  await stopRunning(current);
+  current = startGateway("gateway-after");
   await ready(current);
   stopToReadyMs = performance.now() - stoppedAt;
   summary.afterServing = await serving("probe-after");
@@ -431,7 +555,9 @@ try {
 } finally {
   for (const child of children) {
     try {
-      await stop(child);
+      if (child.exitCode === null && child.signalCode === null) {
+        await stopRunning(child);
+      }
     } catch (error) {
       summary.status = "failed";
       summary.cleanupError = String(error);
@@ -439,7 +565,15 @@ try {
     }
   }
   if (summary.status === "passed") {
-    if (summary.recovery.stateCopy) {
+    if (summary.profiled) {
+      try {
+        summary.cpuProfiles = captures.map(collectGatewayProfile);
+      } catch (error) {
+        summary.status = "failed";
+        summary.error = String(error);
+        process.exitCode = 1;
+      }
+    } else if (summary.recovery.stateCopy) {
       summary.stopToReadyMs = stopToReadyMs;
     } else {
       summary.noStateCopyControlStopToReadyMs = stopToReadyMs;
@@ -451,6 +585,7 @@ try {
       status: summary.status,
       error: summary.error,
       expectedRecovery: recovery,
+      profiled: summary.profiled,
       stopToReadyMs: summary.stopToReadyMs,
       noStateCopyControlStopToReadyMs: summary.noStateCopyControlStopToReadyMs,
       cleanupError: summary.cleanupError,
