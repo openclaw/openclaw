@@ -56,8 +56,16 @@ struct SimulatorCapabilityFidelityTests {
             center.removePendingNotificationRequests(withIdentifiers: identifiers)
             center.removeDeliveredNotifications(withIdentifiers: identifiers)
         }
-        try await adapter.add(self.request(identifier: pendingID, delay: 3600))
-        try await adapter.add(self.request(identifier: deliveredID, delay: 1))
+        try await self.schedule(
+            self.request(identifier: pendingID, delay: 3600),
+            stage: "pending control",
+            adapter: adapter,
+            center: center)
+        try await self.schedule(
+            self.request(identifier: deliveredID, delay: 1),
+            stage: "delivery probe",
+            adapter: adapter,
+            center: center)
         try await waitForCapability {
             await adapter.deliveredNotifications().contains { $0.identifier == deliveredID }
         }
@@ -80,10 +88,33 @@ struct SimulatorCapabilityFidelityTests {
         let ok: Bool
     }
 
+    private func schedule(
+        _ request: UNNotificationRequest,
+        stage: String,
+        adapter: LiveNotificationCenter,
+        center: UNUserNotificationCenter) async throws
+    {
+        do {
+            try await adapter.add(request)
+        } catch {
+            let settings = await NotificationOperationRunner.run(timeoutSeconds: 5) {
+                let value = await center.notificationSettings()
+                return "authorization=\(value.authorizationStatus.rawValue) "
+                    + "notificationCenter=\(value.notificationCenterSetting.rawValue) "
+                    + "alerts=\(value.alertSetting.rawValue) sounds=\(value.soundSetting.rawValue) "
+                    + "badges=\(value.badgeSetting.rawValue)"
+            }
+            let details = (try? settings.get()) ?? "settings unavailable"
+            Issue.record("Notification scheduling failed for \(stage): \(details)")
+            throw error
+        }
+    }
+
     private func request(identifier: String, delay: TimeInterval) -> UNNotificationRequest {
         let content = UNMutableNotificationContent()
         content.title = "OpenClaw simulator fidelity"
         content.body = "Synthetic notification delivery probe"
+        content.interruptionLevel = .passive
         content.userInfo = [
             "openclaw": [
                 "kind": ApprovalNotificationBridge.exec.requestedKind,
