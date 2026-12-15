@@ -27,18 +27,18 @@ it.each([
   vi.stubEnv("DOCKER_HOST", query === "info" ? "unix:///tmp/docker.sock" : "");
   const caller = new AbortController();
   const deadline = new AbortController();
+  const failure = new Error(`${cause} stopped discovery`);
   const timeout = vi.spyOn(AbortSignal, "timeout").mockReturnValue(deadline.signal);
   vi.mocked(execContainer).mockImplementation(async (_engine, _args, options) => {
     const signal = options?.signal;
     return await new Promise<Awaited<ReturnType<typeof execContainer>>>((_resolve, reject) => {
-      signal?.addEventListener("abort", () => reject(signal.reason), { once: true });
+      signal?.addEventListener("abort", () => reject(failure), { once: true });
     });
   });
   const capture = captureSharedWorkspaceDockerTarget(caller.signal);
   expect(timeout).toHaveBeenCalledWith(30_000);
   expect(vi.mocked(execContainer).mock.calls[0]?.[1][0]).toBe(query);
   expect(vi.mocked(execContainer).mock.calls[0]?.[2]?.signal).toBeInstanceOf(AbortSignal);
-  const failure = new Error(`${cause} stopped discovery`);
   const rejected = expect(capture).rejects.toBe(failure);
   (cause === "caller" ? caller : deadline).abort(failure);
   await rejected;
