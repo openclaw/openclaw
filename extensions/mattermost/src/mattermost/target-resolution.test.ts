@@ -165,6 +165,25 @@ describe("mattermost target resolution", () => {
     expect(fetchMattermostChannel).toHaveBeenCalledWith(expect.any(Object), id);
   });
 
+  it("keeps a warm bare-id user lookup from redirecting an explicit channel:<id> send", async () => {
+    const id = "user0123abcd1234abcd1234ab";
+    const client = fixtureClient();
+    fetchMattermostUser.mockResolvedValue({ id });
+
+    await expect(resolveMattermostOpaqueTarget({ input: id, client })).resolves.toEqual({
+      kind: "user",
+      to: `user:${id}`,
+    });
+
+    fetchMattermostUser.mockClear();
+    fetchMattermostChannel.mockResolvedValue({ type: "P" });
+    await expect(
+      resolveMattermostOpaqueTarget({ input: `channel:${id}`, client }),
+    ).resolves.toEqual({ kind: "group", to: `channel:${id}` });
+    expect(fetchMattermostUser).not.toHaveBeenCalled();
+    expect(fetchMattermostChannel).toHaveBeenCalledWith(expect.any(Object), id);
+  });
+
   it("skips account resolution for channel:<id> when the remainder is not a bare id", async () => {
     await expect(
       resolveMattermostOpaqueTarget({ input: "channel:short", cfg: {} }),

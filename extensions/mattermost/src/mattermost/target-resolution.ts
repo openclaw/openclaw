@@ -34,20 +34,26 @@ const mattermostOpaqueTargetCache = createStaleWhileRevalidateCache<
   cacheable: (kind) => kind !== undefined,
 });
 
-function cacheKey(baseUrl: string, token: string, id: string): string {
-  return `${baseUrl}::${token}::${id}`;
+function cacheKey(
+  baseUrl: string,
+  token: string,
+  id: string,
+  scope: "explicit-channel" | "bare",
+): string {
+  return `${baseUrl}::${token}::${scope}::${id}`;
 }
 
 function isMattermostId(value: string): boolean {
   return /^[a-z0-9]{26}$/.test(value);
 }
 
-/**
- * Classify a Mattermost id as `group` (private channel, type P) or `channel`
- * (public channel, type O) via channel metadata. Returns `undefined` when the
- * channel lookup cannot reach a definitive answer (so the result is not
- * cached and a later retry can succeed).
- */
+export function isExplicitMattermostTargetAddress(value: string): boolean {
+  const lower = value.trim().toLowerCase();
+  return (
+    lower.startsWith("channel:") || lower.startsWith("user:") || lower.startsWith("mattermost:")
+  );
+}
+
 async function classifyChannelById(
   client: MattermostClient,
   id: string,
@@ -108,10 +114,6 @@ export async function resolveMattermostOpaqueTarget(
   const input = params.input.trim();
   const lower = normalizeLowercaseStringOrEmpty(input);
 
-  // Explicit `channel:<id>` / `group:<id>` targets carry a kind prefix only to
-  // shape the send address; the underlying id is a bare Mattermost id whose
-  // transcript kind must be classified via channel metadata. `user:<id>` is
-  // authoritative and must not be reinterpreted as a channel.
   const explicitChannelMatch = /^(?:channel|group):/i.exec(input);
   const explicitUser = lower.startsWith("user:");
   const bareId = input.replace(/^(?:channel|group|user):/i, "").trim();
@@ -153,14 +155,15 @@ export async function resolveMattermostOpaqueTarget(
     });
   }
 
-  const key = cacheKey(client.baseUrl, client.token, lookupId);
+  const key = cacheKey(
+    client.baseUrl,
+    client.token,
+    lookupId,
+    explicitChannelMatch ? "explicit-channel" : "bare",
+  );
   const { value } = await mattermostOpaqueTargetCache.read(
     key,
     async () => {
-      // Explicit `channel:<id>` / `group:<id>` targets skip user-first
-      // discovery: the prefix already declares a channel recipient, so probe
-      // channel metadata directly (a 503 from the user endpoint must not block
-      // classification when the channel endpoint can answer).
       if (explicitChannelMatch) {
         return classifyChannelById(client, lookupId);
       }

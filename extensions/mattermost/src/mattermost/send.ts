@@ -35,7 +35,11 @@ import {
   setInteractionSecret,
 } from "./interactions.js";
 import { loadOutboundMediaFromUrl, type OpenClawConfig } from "./runtime-api.js";
-import { parseMattermostTarget, resolveMattermostOpaqueTarget } from "./target-resolution.js";
+import {
+  isExplicitMattermostTargetAddress,
+  parseMattermostTarget,
+  resolveMattermostOpaqueTarget,
+} from "./target-resolution.js";
 
 type MattermostSendOpts = Pick<
   ChannelOutboundContext,
@@ -100,10 +104,12 @@ export async function sendMessageMattermost(
   let channelId: string;
   try {
     const trimmedTo = normalizeOptionalString(to) ?? "";
-    const opaqueTarget = await resolveMattermostOpaqueTarget({
-      input: trimmedTo,
-      client,
-    });
+    const opaqueTarget = isExplicitMattermostTargetAddress(trimmedTo)
+      ? null
+      : await resolveMattermostOpaqueTarget({
+          input: trimmedTo,
+          client,
+        });
     const target = parseMattermostTarget(opaqueTarget?.to ?? trimmedTo);
     const targetLogger = core.logging.shouldLogVerbose() ? logger : undefined;
     channelId = await (async (): Promise<string> => {

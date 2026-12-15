@@ -119,6 +119,13 @@ describe("Mattermost send action loopback", () => {
     });
   });
 
+  it("posts to an explicit channel:<id> without a channel metadata lookup", async () => {
+    await withMattermostServer(async (cfg, requests) => {
+      await sendPrepared(cfg, { message: "explicit-channel post" });
+      expectPost(requests, "explicit-channel post");
+    });
+  });
+
   it("sends text with blank attachment placeholders and rejects nonblank payloads", async () => {
     await withMattermostServer(async (cfg, requests) => {
       const result = await sendPrepared(cfg, {
