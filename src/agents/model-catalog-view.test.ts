@@ -65,6 +65,20 @@ describe("prepared model catalog view", () => {
     });
   });
 
+  it("does not infer a runtime for providers outside its automatic scope", () => {
+    const shared = { ...row("fixture", "model"), nativeRuntime: "native-test" };
+    const standalone = { ...row("native-test", "model"), nativeRuntime: "native-test" };
+    const view = createModelCatalogView({
+      cfg: {},
+      catalog: [shared, standalone],
+      pluginRegistry: harnessRegistry("native-test", {
+        autoSelection: { providerIds: ["native-test"] },
+      }),
+    });
+    expect(view.implicitNativeRuntime(shared)).toBeUndefined();
+    expect(view.implicitNativeRuntime(standalone)).toBe("native-test");
+  });
+
   it("groups physical variants without merging distinct model IDs", () => {
     vi.spyOn(providerPolicySurface, "resolveDirectBundledProviderPolicySurface").mockImplementation(
       (provider) =>

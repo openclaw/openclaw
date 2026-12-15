@@ -177,6 +177,12 @@ export function buildAgentHarnessSupportContext(
     preparedAuth: params.modelProvider?.preparedAuth,
     requestTransportOverrides,
     endpointOverrides,
+    ...(configuredModelProvider && {
+      configuredEndpoint: {
+        api: configuredModelProvider.api,
+        baseUrl: configuredModelProvider.baseUrl,
+      },
+    }),
   };
   const runtimePolicy = params.modelProvider?.runtimePolicy
     ? params.modelProvider.runtimePolicy

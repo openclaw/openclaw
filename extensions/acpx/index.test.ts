@@ -174,6 +174,7 @@ describe("acpx plugin", () => {
       "copilot",
       "grok",
       "qodercli",
+      "vibe-acp",
       "agy_acp_server.par",
       "agy_acp_server.exe",
     ]) {
@@ -231,6 +232,13 @@ describe("acpx plugin", () => {
           enabled: true,
         },
         {
+          id: "vibe",
+          name: "Mistral Vibe",
+          runtimeId: "acp-vibe",
+          installation: "installed",
+          enabled: true,
+        },
+        {
           id: "qoder",
           name: "Qoder",
           runtimeId: "acp-qoder",
@@ -267,6 +275,76 @@ describe("acpx plugin", () => {
         },
       }).supported,
     ).toBe(true);
+    const vibe = getHarness("vibe");
+    const shared = {
+      provider: "mistral",
+      requestedRuntime: "acp-vibe",
+      modelProvider: {
+        endpointOverrides: "none",
+        runtimePolicy: { compatibleIds: ["openclaw", "acp-vibe"] },
+      },
+    } as const;
+    expect(vibe.supports(shared).supported).toBe(true);
+    expect(
+      vibe.supports({
+        ...shared,
+        modelProvider: {
+          preparedAuth: { source: "harness" },
+          endpointOverrides: "none",
+          requestTransportOverrides: "none",
+        },
+      }).supported,
+    ).toBe(true);
+    expect(
+      vibe.supports({
+        ...shared,
+        modelProvider: { endpointOverrides: "none", baseUrl: "https://proxy.example/v1" },
+      }).supported,
+    ).toBe(false);
+    expect(vibe.supports({ ...shared, requestedRuntime: "auto" }).supported).toBe(false);
+    expect(
+      vibe.supports({
+        ...shared,
+        modelProvider: { ...shared.modelProvider, endpointOverrides: "present" },
+      }).supported,
+    ).toBe(false);
+    const onboarded = {
+      ...shared.modelProvider,
+      endpointOverrides: "present",
+      api: "openai-completions",
+      baseUrl: "https://api.mistral.ai/v1",
+    } as const;
+    expect(vibe.supports({ ...shared, modelProvider: onboarded }).supported).toBe(true);
+    const prepared = {
+      endpointOverrides: "present",
+      api: "openai-responses",
+      baseUrl: "",
+      preparedAuth: { source: "harness" },
+    } as const;
+    expect(vibe.supports({ ...shared, modelProvider: prepared }).supported).toBe(false);
+    expect(
+      vibe.supports({ ...shared, modelProvider: { ...prepared, configuredEndpoint: onboarded } })
+        .supported,
+    ).toBe(true);
+    expect(
+      vibe.supports({
+        ...shared,
+        modelProvider: {
+          ...prepared,
+          configuredEndpoint: { ...onboarded, baseUrl: "https://proxy.example/v1" },
+        },
+      }).supported,
+    ).toBe(false);
+    for (const override of [
+      { baseUrl: "https://proxy.example/v1" },
+      { api: "openai-responses" },
+      { requestTransportOverrides: "present" },
+      { preparedAuth: { source: "direct" } },
+    ] as const) {
+      expect(
+        vibe.supports({ ...shared, modelProvider: { ...onboarded, ...override } }).supported,
+      ).toBe(false);
+    }
     const missing = getHarness("kilocode");
     await expect(missing.loadModelCatalog(catalogInput(undefined, config))).resolves.toEqual({
       entries: [],
@@ -281,6 +359,7 @@ describe("acpx plugin", () => {
         kilocode: false,
         copilot: false,
         "grok-build": false,
+        vibe: false,
         qoder: false,
         antigravity: false,
       },
@@ -316,6 +395,9 @@ describe("acpx plugin", () => {
       getHarness("antigravity").loadModelCatalog(catalogInput(undefined, config)),
     ).resolves.toEqual({ entries: [] });
     expect(createAcpRuntime).not.toHaveBeenCalled();
+    await expect(
+      getHarness("vibe").loadModelCatalog(catalogInput(undefined, config)),
+    ).resolves.toEqual({ entries: [] });
     expect(config.acp?.allowedAgents).toEqual(["codex"]);
     expect(createServiceMock).not.toHaveBeenCalled();
   });
@@ -324,6 +406,7 @@ describe("acpx plugin", () => {
     { agent: "opencode", provider: "acp-opencode", lifecycle: "enabled", image: true },
     { agent: "opencode", provider: "acp-opencode", lifecycle: "disposed", image: true },
     { agent: "grok-build", provider: "acp-grok-build", lifecycle: "enabled", image: false },
+    { agent: "vibe", provider: "acp-vibe", lifecycle: "enabled", image: false },
     { agent: "qoder", provider: "acp-qoder", lifecycle: "enabled", image: false },
     { agent: "antigravity", provider: "acp-antigravity", lifecycle: "enabled", image: true },
     { agent: "antigravity", provider: "acp-antigravity", lifecycle: "disposed", image: true },
@@ -370,10 +453,18 @@ export { sendReceipt };`,
         }),
       });
       const harness = getHarness(agent);
-      const catalog = harness.loadModelCatalog(catalogInput(directory)).then(
-        (models) => ({ models, error: undefined }),
-        (error: unknown) => ({ models: undefined, error }),
-      );
+      const catalog = harness
+        .loadModelCatalog({
+          ...catalogInput(directory),
+          configuredModelRefs: [
+            { provider: "mistral", model: "selected" },
+            { provider: "mistral", model: "unsupported" },
+          ],
+        })
+        .then(
+          (models) => ({ models, error: undefined }),
+          (error: unknown) => ({ models: undefined, error }),
+        );
       try {
         const entered = path.join(peerDirectory, "session-new-entered");
         await withinTest(Promise.race([receipts.waitFor(entered, ""), catalog]), signal);
@@ -406,8 +497,24 @@ export { sendReceipt };`,
                 reasoning: true,
                 compat: { thinkingLevels: ["low", "high"], defaultThinkingLevel: "high" },
               },
+              ...(agent === "vibe"
+                ? [
+                    {
+                      provider: "mistral",
+                      id: "selected",
+                      name: "Selected",
+                      nativeRuntime: provider,
+                      input,
+                      reasoning: true,
+                      compat: { thinkingLevels: ["low", "high"], defaultThinkingLevel: "high" },
+                    },
+                  ]
+                : []),
             ],
-            outcomes: [{ provider, status: "ready" }],
+            outcomes: [
+              { provider, status: "ready" },
+              ...(agent === "vibe" ? [{ provider: "mistral", status: "ready" }] : []),
+            ],
           });
         }
         const sessionId = await fs.readFile(entered, "utf8");

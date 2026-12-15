@@ -402,6 +402,7 @@ export async function preparePublishedModelRuntimeChoice(params: {
         createModelCatalogSnapshotView(
           published.config,
           published.modelCatalog,
+          published.pluginRegistry ?? undefined,
         ).implicitNativeRuntime(configuredEntry) ?? selectedRuntimeId;
     }
     const nativeRuntime = published.pluginRegistry?.agentHarnesses.some(

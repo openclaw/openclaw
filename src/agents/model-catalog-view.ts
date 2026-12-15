@@ -23,7 +23,9 @@ import {
   resolveAgentWorkspaceDir,
 } from "./agent-scope.js";
 import { DEFAULT_PROVIDER } from "./defaults.js";
+import { resolveAgentHarnessAutoSelectionHint } from "./harness/auto-selection.js";
 import { resolveAgentHarnessPolicy } from "./harness/policy.js";
+import { buildAgentHarnessSupportContext } from "./harness/support.js";
 import type { ModelAuthAvailabilityEvaluation } from "./model-auth-availability.js";
 import { supportsExplicitNoAuthApi } from "./model-auth-markers.js";
 import { resolveSelectedModelCredential } from "./model-auth-selected-credential.js";
@@ -86,12 +88,25 @@ export function createModelCatalogView(params: {
   cfg: OpenClawConfig;
   catalog: ModelCatalogEntry[];
   routeVariants?: readonly ModelCatalogEntry[];
+  pluginRegistry?: Pick<PluginRegistry, "agentHarnesses"> | null;
   keyOf?: ReturnType<typeof createModelCatalogIdentityKeyResolver>;
 }) {
   const keyOf = params.keyOf ?? createModelCatalogIdentityKeyResolver();
   const variantsByKey = groupRecords(params.routeVariants ?? params.catalog, keyOf);
+  const harnesses = indexFirstByKey(
+    params.pluginRegistry?.agentHarnesses ?? [],
+    ({ harness }) => harness.id,
+  );
+  // Identity lookups use the same captured policy as this view's physical index.
   const variantsOf = (entry: Pick<ModelCatalogEntry, "provider" | "id">, key = keyOf(entry)) =>
     variantsByKey.get(key);
+  const isExplicitOnlyForProvider = (runtimeId: string, provider: string) => {
+    const registration = harnesses.get(runtimeId);
+    return (
+      registration &&
+      resolveAgentHarnessAutoSelectionHint({ harness: registration.harness, provider })
+    );
+  };
   const resolveOverrides = createConfiguredModelCatalogOverridesResolver({
     cfg: params.cfg,
   });
@@ -139,7 +154,9 @@ export function createModelCatalogView(params: {
     implicitNativeRuntime(entry: Pick<ModelCatalogEntry, "provider" | "id">) {
       const runtimes = new Set(
         variantsOf(entry)?.flatMap((variant) =>
-          variant.nativeRuntime ? [variant.nativeRuntime] : [],
+          variant.nativeRuntime && !isExplicitOnlyForProvider(variant.nativeRuntime, entry.provider)
+            ? [variant.nativeRuntime]
+            : [],
         ),
       );
       return runtimes.size === 1 ? runtimes.values().next().value : undefined;
@@ -171,10 +188,12 @@ export function createModelCatalogView(params: {
 export function createModelCatalogSnapshotView(
   cfg: OpenClawConfig,
   snapshot: ModelCatalogSnapshot,
+  pluginRegistry?: Pick<PluginRegistry, "agentHarnesses">,
 ) {
   return createModelCatalogView({
     cfg,
     catalog: snapshot.entries,
+    pluginRegistry,
     routeVariants: snapshot.routeVariants.length > 0 ? snapshot.routeVariants : snapshot.entries,
   });
 }
@@ -252,6 +271,8 @@ export function prepareModelCatalogView(params: {
   const routes = createModelCatalogView({
     cfg: params.cfg,
     catalog,
+    pluginRegistry:
+      params.pluginRegistry ?? (params.observationConfig ? undefined : getActivePluginRegistry()),
     routeVariants: params.snapshot.routeVariants,
   });
   const runtimePolicies = new WeakMap<
@@ -347,19 +368,39 @@ export function prepareModelCatalogView(params: {
           }),
         );
       }
-      if (
-        prepared.hostConfigured ||
-        (host.selectedAuthMode &&
-          (host.selectedCredential?.source !== "harness" || !observedNative))
-      ) {
-        return host;
-      }
       const registry = params.observationConfig
         ? params.pluginRegistry
         : (params.pluginRegistry ?? getActivePluginRegistry());
       const harness = registry?.agentHarnesses.find(
         (registration) => registration.harness.id === runtime,
       )?.harness;
+      const explicitSharedLogin =
+        observedNative &&
+        (runtimeId === runtime ||
+          host.requestedRuntimeId === runtime ||
+          prepared.policy.runtimeSource !== "implicit") &&
+        harness?.authBootstrap === "harness" &&
+        harness.modelCatalogProviderIds?.includes(provider) &&
+        resolveAgentHarnessAutoSelectionHint({ harness, provider }) !== undefined &&
+        harness.supports(
+          buildAgentHarnessSupportContext({
+            config: params.cfg,
+            agentId: params.agentId,
+            provider,
+            modelId: entry.id,
+            requestedRuntime: runtime,
+            modelProvider: { preparedAuth: { source: "harness" } },
+          }),
+        ).supported;
+      // A shared native route owns a separate login, not the host credential.
+      if (
+        !explicitSharedLogin &&
+        (prepared.hostConfigured ||
+          (host.selectedAuthMode &&
+            (host.selectedCredential?.source !== "harness" || !observedNative)))
+      ) {
+        return host;
+      }
       if (
         !harness?.readModelCatalogReadiness &&
         !observedNative &&

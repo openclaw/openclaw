@@ -6,6 +6,7 @@ import {
 } from "../../../plugins/provider-runtime.js";
 import type { AuthProfileStore } from "../../auth-profiles.js";
 import { resolveExternalCliAuthOverlayScopeFromSelection } from "../../auth-profiles/external-cli-auth-selection.js";
+import { resolveAgentHarnessAutoSelectionHint } from "../../harness/auto-selection.js";
 import type { AgentHarnessImplementation } from "../../harness/types.js";
 import { hasSyntheticLocalProviderAuthConfig } from "../../model-auth-provider-config.js";
 import {
@@ -160,7 +161,12 @@ export async function prepareEmbeddedRunAuthPlan(params: {
   });
   const createAuthPreparation = (): PreparedAgentRuntimeAuth => {
     const harness = params.getAgentHarness();
-    if (params.nativeSessionRuntime?.auth === "native") {
+    const sharedNativeLogin =
+      params.nativeModelOwned &&
+      harness.authBootstrap === "harness" &&
+      harness.modelCatalogProviderIds?.includes(params.provider) &&
+      resolveAgentHarnessAutoSelectionHint({ harness, provider: params.provider }) !== undefined;
+    if (params.nativeSessionRuntime?.auth === "native" || sharedNativeLogin) {
       const plan = buildAgentRuntimeAuthPlan({
         provider: params.provider,
         modelId: params.modelId,

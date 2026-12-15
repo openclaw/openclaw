@@ -499,6 +499,46 @@ async function runToolsTurn(input = makeInput(), runtime: CompleteAcpRuntime = t
   return await runAttempt(withTools(input), runtime);
 }
 
+it("attaches tools to the first Vibe session without reloading empty history", async () => {
+  const runtime = toolsRuntime();
+  await runAttempt(withTools(), runtime, ["vibe-acp"], "vibe");
+  expect(runtime.ensureSession).toHaveBeenCalledTimes(1);
+  expect(runtime.ensureSession).toHaveBeenCalledWith(
+    expect.objectContaining({
+      bridgeSession: expect.objectContaining({
+        mcpServers: [expect.objectContaining({ name: "openclaw", type: "http" })],
+      }),
+    }),
+  );
+  expect(runtime.close).not.toHaveBeenCalled();
+  expect(toolsMock.close).toHaveBeenCalledOnce();
+});
+
+it("lets Vibe complete a turn without HTTP MCP even when a tool loopback is offered", async () => {
+  streamMock.consume.mockResolvedValue({ sawOutput: true, terminalStatus: "completed" });
+  const runtime = makeRuntime();
+  const result = await runAttempt(withTools(), runtime, ["/opt/bin/vibe-acp"], "vibe");
+  expect(result.terminal.kind).toBe("ok");
+  expect(runtime.ensureSession).toHaveBeenCalledOnce();
+  expect(toolsMock.close).toHaveBeenCalledOnce();
+});
+
+it("reconnects a previously prompted Vibe session with this turn's tools", async () => {
+  const runtime = toolsRuntime();
+  const status = await runtime.getStatus();
+  vi.mocked(runtime.getStatus).mockResolvedValue({
+    ...status,
+    lastRequestId: "previous",
+  } as typeof status);
+  await runAttempt(withTools(), runtime, ["/opt/bin/vibe-acp"], "vibe");
+  expect(runtime.close).toHaveBeenCalledWith(
+    expect.objectContaining({ reason: "native-tools-reattach", discardPersistentState: false }),
+  );
+  expect(runtime.ensureSession).toHaveBeenCalledTimes(2);
+  expect(toolsMock.open).toHaveBeenCalledOnce();
+  expect(toolsMock.close).toHaveBeenCalledOnce();
+});
+
 it("closes the turn's tools when it refuses a prompt-hook tool restriction", async () => {
   initializeGlobalHookRunner(
     createMockPluginRegistry([

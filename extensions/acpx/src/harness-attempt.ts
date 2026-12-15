@@ -83,6 +83,7 @@ import {
   resolveAcpPermissionRequest,
 } from "./permission-approval.js";
 import type { CompleteAcpRuntime } from "./runtime-proxy.js";
+import { resolveVibeMistralModelId } from "./vibe-model.js";
 
 type ToolLoopback = NonNullable<
   Awaited<
@@ -819,6 +820,27 @@ export async function runAcpHarnessAttempt(params: {
     expected?: { mcpServers: McpServers | undefined; lastRequestId: string | undefined },
   ) {
     let mcpServers = expected?.mcpServers;
+    async function attachTools() {
+      loopback = await input.hostCapabilities.openToolLoopback?.({
+        ...(contained ? { hostOwnedTools: CONTAINED_HOST_OWNED_TOOLS } : {}),
+        excludedTools: ["sessions_yield"],
+      });
+      assertActive();
+      mcpServers = loopback
+        ? [
+            {
+              type: "http" as const,
+              name: "openclaw",
+              url: loopback.url,
+              headers: Object.entries(loopback.headers).map(([name, value]) => ({ name, value })),
+            },
+          ]
+        : [];
+    }
+    const toolsAtCreation = params.agent === "vibe" && !expected;
+    if (toolsAtCreation) {
+      await attachTools();
+    }
     const harnessKey = harnessSessionKey(ownerAgentId, params.harnessId, input.sessionId);
     const target = () => ({
       onPreflightRelease(release: () => Promise<void>) {
@@ -849,6 +871,11 @@ export async function runAcpHarnessAttempt(params: {
     if (expected && supportsToolAttachment !== (mcpServers !== undefined)) {
       throw sessionChanged();
     }
+    if (toolsAtCreation && !supportsToolAttachment) {
+      await closeLoopback();
+      mcpServers = undefined;
+      assertActive();
+    }
     const status = await runtime.getStatus({ handle });
     assertActive();
     const lastRequestId = lastRecordedRequestId(status.lastRequestId);
@@ -858,9 +885,21 @@ export async function runAcpHarnessAttempt(params: {
     if (contained) {
       await assertAgyDefaultMode({ runtime, handle, status, signal, assertActive });
     }
-    const modelChanged = status.models?.currentModelId !== input.modelId;
+    const nativeModelId =
+      params.agent === "vibe" && input.provider === "mistral"
+        ? resolveVibeMistralModelId(
+            input.modelId,
+            status.models?.availableModels.map(({ modelId }) => modelId) ?? [],
+          )
+        : input.modelId;
+    if (!nativeModelId) {
+      throw new Error(
+        `${params.label} does not advertise mistral/${input.modelId}. Refresh models and choose an advertised model.`,
+      );
+    }
+    const modelChanged = status.models?.currentModelId !== nativeModelId;
     if (modelChanged) {
-      await runtime.setModel({ handle, model: input.modelId, signal, assertActive });
+      await runtime.setModel({ handle, model: nativeModelId, signal, assertActive });
     }
     assertActive();
     const compat = asOptionalRecord(input.model.compat);
@@ -876,7 +915,7 @@ export async function runAcpHarnessAttempt(params: {
       const selected = modelChanged ? await runtime.getStatus({ handle, signal }) : status;
       assertActive();
       const option = readAcpSelectOption(selected.details?.configOptions, "thought_level");
-      const levels = selected.models?.currentModelId === input.modelId ? option?.values : undefined;
+      const levels = selected.models?.currentModelId === nativeModelId ? option?.values : undefined;
       if ((option || inheritedEffort !== undefined) && !levels?.includes(effort)) {
         const hint = levels?.length
           ? `Choose one of: ${levels.join(", ")}.`
@@ -902,22 +941,10 @@ export async function runAcpHarnessAttempt(params: {
         }
       }
     }
-    if (supportsToolAttachment && !expected) {
-      loopback = await input.hostCapabilities.openToolLoopback?.({
-        ...(contained ? { hostOwnedTools: CONTAINED_HOST_OWNED_TOOLS } : {}),
-        excludedTools: ["sessions_yield"],
-      });
-      assertActive();
-      mcpServers = loopback
-        ? [
-            {
-              type: "http" as const,
-              name: "openclaw",
-              url: loopback.url,
-              headers: Object.entries(loopback.headers).map(([name, value]) => ({ name, value })),
-            },
-          ]
-        : [];
+    if (supportsToolAttachment && !expected && (!toolsAtCreation || lastRequestId)) {
+      if (!toolsAtCreation) {
+        await attachTools();
+      }
       await runtime.close({
         handle,
         reason: "native-tools-reattach",
