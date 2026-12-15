@@ -21,7 +21,7 @@ describe("amazon-bedrock provider-policy-api", () => {
     expect(profile?.defaultLevel).toBe("adaptive");
   });
 
-  it("caps Bedrock Claude Sonnet 4.6 at high effort", () => {
+  it("offers Bedrock Claude Sonnet 4.6 its native max effort", () => {
     const profile = resolveThinkingProfile({
       provider: "amazon-bedrock",
       modelId: "amazon-bedrock/global.anthropic.claude-sonnet-4-6",
@@ -34,6 +34,7 @@ describe("amazon-bedrock provider-policy-api", () => {
       "medium",
       "high",
       "adaptive",
+      "max",
     ]);
   });
 
