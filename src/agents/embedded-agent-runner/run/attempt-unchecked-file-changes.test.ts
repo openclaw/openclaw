@@ -2,6 +2,14 @@ import type { AssistantMessage } from "openclaw/plugin-sdk/llm";
 import { Type } from "typebox";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { AgentTool } from "../../../../packages/agent-core/src/types.js";
+import { makeProviderModel } from "../../../../packages/ai/src/providers/provider-model.test-support.js";
+import { createAssistantOutput } from "../../../../packages/ai/src/transports/assistant-output.js";
+import { processResponsesStream } from "../../../../packages/ai/src/transports/openai-responses-stream-internal.js";
+import {
+  completed,
+  message as responsesMessage,
+  outputItem,
+} from "../../../../packages/ai/src/transports/openai-responses-stream-parity.test-helpers.js";
 import { createReplyOperation, type ReplyOperation } from "../../../sessions/session-controller.js";
 import { wrapToolWithBeforeToolCallHook } from "../../agent-tools.before-tool-call.wrapper.js";
 import {
@@ -39,7 +47,7 @@ afterEach(() => {
 const call = (id: string, name: string, args: Record<string, unknown>) => [
   { type: "toolCall" as const, id, name, arguments: args },
 ];
-type Step = string | AssistantMessage["content"];
+type Step = string | AssistantMessage["content"] | AssistantMessage;
 
 type RunKind = {
   oneShotCliRun?: boolean;
@@ -127,7 +135,9 @@ async function runScript(
     }
     const step = steps[Math.min(requests++, steps.length - 1)]!;
     return createAssistantResultStream(
-      createAssistant(model, step, typeof step === "string" ? "stop" : "toolUse"),
+      typeof step === "string" || Array.isArray(step)
+        ? createAssistant(model, step, typeof step === "string" ? "stop" : "toolUse")
+        : { ...step, api: model.api, provider: model.provider, model: model.id },
     );
   });
   await session.prompt("Fix the parser and verify it.");
@@ -184,6 +194,39 @@ it("finishes without a notice or extra model call when a command ran after the l
   expect(result.followUps).toHaveLength(0);
   expect(result.requests).toBe(3);
   expect(result.payloads).toEqual(["Fixed and verified: all tests pass."]);
+});
+
+it("ends on a structured OpenAI refusal after an edit without a notice or extra turn", async () => {
+  const model = makeProviderModel("openai-responses", "openai", "gpt-5.6-luna");
+  const refusal = createAssistantOutput(model);
+  await processResponsesStream(
+    (async function* () {
+      yield outputItem(
+        "done",
+        {
+          ...responsesMessage("msg_refusal", ""),
+          content: [{ type: "refusal", refusal: "I can't help." }],
+        },
+        0,
+      );
+      yield completed("resp");
+    })(),
+    refusal,
+    { push: () => undefined },
+    model,
+  );
+
+  const result = await runScript([
+    call("test-1", "exec", { command: "pytest" }),
+    call("patch-1", "apply_patch", { input: "patch" }),
+    refusal,
+    "Re-ran the checks.",
+  ]);
+
+  expect(result.notices).toHaveLength(0);
+  expect(result.followUps).toHaveLength(0);
+  expect(result.requests).toBe(3);
+  expect(result.payloads).toEqual(["I can't help."]);
 });
 
 it("treats a subagent's nested Code Mode patch as a change and the cell itself as no check", async () => {

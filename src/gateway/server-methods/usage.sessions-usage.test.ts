@@ -3,7 +3,7 @@ import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
 import { DEFAULT_WORKER_PENDING_BYTES } from "@openclaw/worker-runtime";
 import { beforeEach, expect, it, vi } from "vitest";
-import { createDeferred, withinTest } from "../../../test/helpers/promise.js";
+import { createDeferred, nextEventLoopTurn, withinTest } from "../../../test/helpers/promise.js";
 import { replaceSessionEntrySync } from "../../config/sessions/session-accessor.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
@@ -16,11 +16,12 @@ import type {
   PoolFixtureInput,
   PoolFixtureResult,
 } from "../../infra/worker-task-pool.test-support.js";
-import { getAsyncWorkSignal } from "../../shared/async-work-scope.js";
+import { getAsyncWorkSignal, trackAsyncWork } from "../../shared/async-work-scope.js";
 import type { SessionsUsageResult } from "../../shared/usage-types.js";
 import { withEnvAsync } from "../../test-utils/env.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { bumpGatewayAccessRevision } from "../gateway-access-revision.js";
+import { GatewayConnectionWork } from "../server-connection-work.js";
 import { bindSessionRowProjection } from "../session-row-projection-access.js";
 import { createSessionRowProjectionFixture } from "../session-row-projection.test-support.js";
 import * as sessionSharingPreparation from "../session-sharing-preparation.js";
@@ -493,6 +494,40 @@ it("keeps a shared cold usage read alive when the first client disconnects", asy
     await Promise.allSettled([first, second]);
     snapshots.mockRestore();
     load.mockImplementation(originalLoad);
+  }
+});
+
+it("drains connection work on shutdown after a successful usage overview", async ({
+  signal: testSignal,
+}) => {
+  const connectionWork = new GatewayConnectionWork();
+  const refresh = createDeferred();
+  const respond = vi.fn();
+  summaryLoader.mockImplementationOnce(async () => {
+    const signal = expectDefined(getAsyncWorkSignal(), "usage refresh signal");
+    const cancel = () => refresh.resolve();
+    signal.addEventListener("abort", cancel, { once: true });
+    void trackAsyncWork(() => refresh.promise).finally(() => {
+      signal.removeEventListener("abort", cancel);
+    });
+    return tokenBatch(1, 123);
+  });
+  try {
+    await connectionWork.track(() =>
+      runSessionsUsageMethod(
+        "sessions.usage",
+        { ...BASE_USAGE_RANGE, projection: "overview", query: "s-main" },
+        { respond },
+      ),
+    );
+    expect(readResult(respond).totals.totalTokens).toBe(123);
+    const closing = connectionWork.drain();
+    await nextEventLoopTurn();
+    expect(connectionWork.hasPendingWork, "Usage work retained after shutdown began").toBe(false);
+    await withinTest(closing, testSignal);
+  } finally {
+    refresh.resolve();
+    await connectionWork.drain();
   }
 });
 
