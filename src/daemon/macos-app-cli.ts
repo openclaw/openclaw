@@ -10,7 +10,7 @@ import { shellEscapeBackslash as quote } from "../shared/shell-quote.js";
 import { isDisposableInstallPath } from "./durable-service-entrypoint.js";
 import { resolveGatewayStateDir } from "./paths.js";
 import { getMinimalServicePathPartsFromEnv } from "./service-env.js";
-import { hasNonRuntimeCli } from "./service-path-policy.js";
+import { hasNonRuntimeCli, runtimeCliPaths } from "./service-path-policy.js";
 import type { GatewayServiceCommandSnapshot, GatewayServiceEnv } from "./service-types.js";
 
 export function macosAppCliScripts(state: string, profile: string) {
@@ -51,7 +51,10 @@ fi
 
 export function macosAppCliDispatch(root: string, env: NodeJS.ProcessEnv, dirs: readonly string[]) {
   const state = resolveGatewayStateDir(env);
-  const sibling = path.join(path.dirname(process.execPath), "openclaw");
+  const runtime = path.isAbsolute(process.argv0) ? process.argv0 : process.execPath;
+  const siblings = runtimeCliPaths(runtime, process.execPath)
+    .map((file) => `[ "$cli" -ef ${quote(file)} ]`)
+    .join(" || ");
   const cli = macosAppCliScripts(state, normalizeProfileName(env.OPENCLAW_PROFILE) ?? "default");
   const entry = fs.realpathSync.native(path.join(root, "openclaw.mjs"));
   const matches = [cli.script, ...cli.previous]
@@ -60,7 +63,7 @@ export function macosAppCliDispatch(root: string, env: NodeJS.ProcessEnv, dirs: 
   return `profile=${quote(path.join(state, "bin/openclaw"))}
 use_profile_cli() {
   if [ "$cli" -ef "$profile" ]; then return 0; fi
-  [ "$cli" -ef ${quote(sibling)} ] || return 1
+  ${siblings} || return 1
   for dir in ${dirs.map(quote).join(" ")}; do
     [ "$dir/openclaw" -ef "$profile" ] && return 0
   done

@@ -39,8 +39,17 @@ export function isNonMinimalServicePathEntry(entry: string, platform: NodeJS.Pla
   );
 }
 
+export function runtimeCliPaths(runtime: string, executable?: string): string[] {
+  const resolved = resolveIdentityPathViaExistingAncestorSync(runtime);
+  const paths = new Set([executable ?? resolved]);
+  if (!executable || resolved === executable) {
+    paths.add(runtime);
+  }
+  return [...paths].map((file) => path.join(path.dirname(file), "openclaw"));
+}
+
 export function hasNonRuntimeCli(dirs: string[], runtime: string, cwd = "/"): boolean {
-  const sibling = safeStatSync(path.join(path.dirname(runtime), "openclaw"));
+  const siblings = runtimeCliPaths(runtime).map((file) => safeStatSync(file));
   return dirs.some((dir) => {
     const directory = path.isAbsolute(dir) ? dir : `${cwd}/${dir}`;
     const file = `${directory}/openclaw`;
@@ -48,7 +57,7 @@ export function hasNonRuntimeCli(dirs: string[], runtime: string, cwd = "/"): bo
       return false;
     }
     const cli = safeStatSync(file);
-    return !sibling || !cli || cli.dev !== sibling.dev || cli.ino !== sibling.ino;
+    return !siblings.some((stat) => stat && cli && stat.dev === cli.dev && stat.ino === cli.ino);
   });
 }
 

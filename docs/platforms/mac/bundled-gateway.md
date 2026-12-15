@@ -175,10 +175,10 @@ competing `openclaw` beside the pinned runtime. If the service selects your
 own CLI instead, plugins use that command. Relative CLI directories are
 resolved from the service’s working directory.
 
-To repair an older service, **update OpenClaw.app first**. Reopen it with the
-affected profile and let it finish preparing the local Gateway. The app refreshes
-its own launcher. Updating the CLI or reinstalling the service alone can leave
-the old launcher in place even when the command succeeds.
+To restore CLI lookup on an older service, **update OpenClaw.app first**.
+Reopen the affected profile so the app can refresh its launcher. Reinstalling
+the service alone can leave the old launcher in place. If the app can’t verify
+the saved startup command, follow [Manual recovery](#manual-recovery) instead.
 
 For the default profile, check the launcher before reinstalling. For a named
 profile such as `work`, use `~/.openclaw-work/bin/openclaw` and `--profile work`.
