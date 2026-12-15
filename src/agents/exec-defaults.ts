@@ -48,6 +48,9 @@ export type ExecPolicyOverrides = Pick<
   "host" | "mode" | "security" | "ask" | "node"
 >;
 
+export type ExecRunOverrides = ExecPolicyOverrides &
+  Pick<ExecToolConfig, "notifyOnExit" | "notifyOnExitEmptySuccess">;
+
 export function resolveExecConfigState(
   params: Omit<
     ResolveExecDefaultsParams,

@@ -351,6 +351,9 @@ export function createCronPromptExecutor(
             agentId: params.agentId,
             trigger,
             jobId: params.job.id,
+            execOverrides: params.suppressExecNotifyOnExit
+              ? { notifyOnExit: false, notifyOnExitEmptySuccess: false }
+              : undefined,
             toolBindings: scheduledKnowledgeScribeBindings(job),
             ...cronAdmission.scheduledSender,
             messageActionTurnCapability: cronAdmission.messageActionTurnCapability,
@@ -560,12 +563,6 @@ export function createCronPromptExecutor(
           scheduledRuntimeAuthorityRecoveryRequired:
             params.job.runtimeAuthorityRecoveryRequired === true,
           execSession: params.cronSession.sessionEntry,
-          execOverrides: params.suppressExecNotifyOnExit
-            ? {
-                notifyOnExit: false,
-                notifyOnExitEmptySuccess: false,
-              }
-            : undefined,
           deferTerminalLifecycle: true,
           onAgentEvent: params.lifecycle.note,
           disableMessageTool: !sourceDelivery.messageTool.enabled,

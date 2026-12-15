@@ -592,6 +592,8 @@ export async function resolveGatewayScopedTools(
                 security: execDefaults.security,
                 ask: execDefaults.ask,
                 node: execDefaults.node,
+                notifyOnExit: params.execOverrides?.notifyOnExit,
+                notifyOnExitEmptySuccess: params.execOverrides?.notifyOnExitEmptySuccess,
                 elevated: params.bashElevated,
               }
             : undefined,

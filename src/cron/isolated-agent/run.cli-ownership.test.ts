@@ -43,6 +43,28 @@ describe("cron project: runCronIsolatedAgentTurn CLI ownership", () => {
     harness.mockRunCronFallbackPassthrough();
   });
 
+  it.each(["none", "announce"] as const)(
+    "sets CLI exec notifications for %s delivery",
+    async (mode) => {
+      harness.runCliAgentMock.mockResolvedValueOnce({
+        payloads: [{ text: "summary done" }],
+        meta: { agentMeta: { provider: "test-cli", model: "test-model" } },
+      });
+      await runCronIsolatedAgentTurn(
+        makeIsolatedAgentParamsFixture({
+          job: makeIsolatedAgentJobFixture({
+            payload: { kind: "agentTurn", message: "summarize", model: "test-cli/test-model" },
+            delivery: { mode },
+          }),
+        }),
+      );
+      expect(harness.runCliAgentMock).toHaveBeenCalledOnce();
+      expect(harness.runCliAgentMock.mock.calls[0]?.[0].execOverrides).toEqual(
+        mode === "none" ? { notifyOnExit: false, notifyOnExitEmptySuccess: false } : undefined,
+      );
+    },
+  );
+
   it.each([
     { outcome: "accepted", abort: false },
     { outcome: "canceled", abort: true },

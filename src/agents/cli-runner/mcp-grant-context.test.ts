@@ -42,6 +42,11 @@ describe("buildCliMcpGrantContext", () => {
     expect(buildGrant()).not.toHaveProperty("toolBindings");
   });
 
+  it("keeps explicit exec completion settings in the CLI grant", () => {
+    const execOverrides = { notifyOnExit: false, notifyOnExitEmptySuccess: false };
+    expect(buildGrant({ execOverrides }).execOverrides).toEqual(execOverrides);
+  });
+
   it.each([
     { run: { messageProvider: "voice" }, expected: "voice" },
     { run: { messageProvider: "Discord-Voice" }, expected: "discord-voice" },

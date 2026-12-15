@@ -185,3 +185,24 @@ it("routes a command started by a conversation's completion turn back to that co
     },
   ]);
 });
+
+it("suppresses background exec completion for a quiet cron grant", async () => {
+  const sessionKey = "agent:probe:cron:quiet";
+  const { request } = await mintExecGrant(
+    "mcp-quiet",
+    {
+      sessionKey,
+      trigger: "cron",
+      toolsAllow: ["exec", "process"],
+      execOverrides: { notifyOnExit: false, notifyOnExitEmptySuccess: false },
+    },
+    { command: "echo mcp-quiet-ok", background: true },
+  );
+  const response = await request("tools/call");
+  await waitForExecScope(sessionKey);
+  await expectExecResponse(response, "Automatic completion wake is unavailable");
+  expect(enqueue).not.toHaveBeenCalledWith(
+    expect.anything(),
+    expect.objectContaining({ sessionKey }),
+  );
+});
