@@ -400,6 +400,7 @@ describe("goal tools", () => {
     ["/think high please write the checklist", "text", true, "active"],
     ["/think high\nExplain this code.", "text", true, "active"],
     ["/think high", "text", true, "complete"],
+    ["/reset soft Verify the revised checklist", "text", true, "active"],
     ["/goal status", undefined, false, "active"],
     ["/goal status", "native", false, "complete"],
   ] as const)("checks automatic completion with %s (%s)", async (body, source, text, expected) => {

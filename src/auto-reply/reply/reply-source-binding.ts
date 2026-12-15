@@ -25,6 +25,7 @@ import {
 import { canRunWithoutModel } from "../commands-registry.shared.js";
 import type { TurnAdoptionLifecycle } from "../get-reply-options.types.js";
 import type { MsgContext } from "../templating.js";
+import { parseSoftResetCommand } from "./commands-reset-mode.js";
 import { splitCommandAction } from "./commands-slash-parse.js";
 import {
   isModelIndependentDirectiveCommand,
@@ -98,6 +99,12 @@ export async function prepareReplySourceInput(
       preserveArguments: true,
     });
     const parsed = resolveTextCommand(body, cfg);
+    if (parsed?.command.key === "reset") {
+      const reset = parseSoftResetCommand(body);
+      if (reset.matched && reset.tail) {
+        return false;
+      }
+    }
     const directive =
       commandTurn.kind === "text-slash" && resolveReplyDirectiveCommand(parsed?.command.key);
     if (
