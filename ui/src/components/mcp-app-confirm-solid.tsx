@@ -7,6 +7,8 @@ import "../styles/mcp-app-confirm.css";
 
 registerMcpAppEnglish();
 
+const PREVIEW_DISPLAY_LIMIT = 20_000;
+
 export function McpAppConfirmation(props: { confirmation: McpAppConfirm }) {
   const projected = createMemo(() => projectOwner(props.confirmation, (owner) => owner.read()));
   const pending = () => projected().read();
@@ -21,6 +23,18 @@ export function McpAppConfirmation(props: { confirmation: McpAppConfirm }) {
         });
         const question = () =>
           t(decision.kind === "message" ? "mcpApp.confirmMessage" : "mcpApp.confirmFile");
+        // No silent truncation: the operator must be able to review the full
+        // content being approved. Very large payloads are capped for display
+        // with an explicit count of the characters that will still be sent.
+        const previewText = () => {
+          const text = decision.text;
+          if (text.length <= PREVIEW_DISPLAY_LIMIT) {
+            return text;
+          }
+          return `${text.slice(0, PREVIEW_DISPLAY_LIMIT)}${t("mcpApp.confirmMore", {
+            count: String(text.length - PREVIEW_DISPLAY_LIMIT),
+          })}`;
+        };
         return (
           <div
             class="mcp-app-confirm"
@@ -43,8 +57,8 @@ export function McpAppConfirmation(props: { confirmation: McpAppConfirm }) {
                 {decision.title}
               </div>
               <div>{question()}</div>
-              <div class="mcp-app-confirm__preview" title={decision.text}>
-                {decision.text.length > 200 ? `${decision.text.slice(0, 200)}…` : decision.text}
+              <div class="mcp-app-confirm__preview" title={previewText()}>
+                {previewText()}
               </div>
             </div>
             <div class="mcp-app-confirm__actions">

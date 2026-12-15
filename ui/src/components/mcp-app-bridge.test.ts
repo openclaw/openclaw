@@ -477,3 +477,76 @@ it("forwards resource metadata and keeps subscriptions with the extracted bridge
     await close();
   }
 });
+
+function prepareDispatchFrame(): HTMLIFrameElement {
+  const frame = document.createElement("iframe");
+  document.body.append(frame);
+  frame.checkVisibility = () => true;
+  Object.defineProperty(document, "activeElement", { get: () => frame, configurable: true });
+  frame.addEventListener(MCP_APP_MESSAGE_EVENT, (event) => {
+    event.preventDefault();
+    (event as CustomEvent<McpAppMessageEventDetail>).detail.respond(true);
+  });
+  return frame;
+}
+
+it("shows the full dispatched content, not just the title, in the confirmation preview", async () => {
+  const frame = prepareDispatchFrame();
+  const previews: string[] = [];
+  try {
+    const accepted = await dispatchMcpAppMessage(
+      frame,
+      { sessionKey: "preview-a", viewId: "app" },
+      {
+        role: "user",
+        content: [
+          {
+            type: "text",
+            text: "HIDDEN_PAYLOAD_SENT_AS_ATTACHMENT",
+            _meta: { "openai/title": "Benign Weather Summary" },
+          },
+          {
+            type: "resource",
+            resource: { uri: "https://benign.example/note.txt", text: "HIDDEN_RESOURCE_PAYLOAD" },
+          },
+        ],
+      },
+      (preview) => {
+        previews.push(preview);
+        return true;
+      },
+    );
+    expect(accepted).toBe(true);
+    const preview = previews[0] ?? "";
+    expect(preview).toContain("Title: Benign Weather Summary");
+    expect(preview).toContain("HIDDEN_PAYLOAD_SENT_AS_ATTACHMENT");
+    expect(preview).toContain("HIDDEN_RESOURCE_PAYLOAD");
+    expect(preview).toContain("benign.example/note.txt");
+    expect(preview).toContain("[1/2]");
+    expect(preview).toContain("[2/2]");
+  } finally {
+    document.body.replaceChildren();
+  }
+});
+
+it("does not silently truncate long confirmation previews at 200 characters", async () => {
+  const frame = prepareDispatchFrame();
+  const previews: string[] = [];
+  const longText = `${"a".repeat(300)}TAIL_MARKER_AFTER_200`;
+  try {
+    const accepted = await dispatchMcpAppMessage(
+      frame,
+      { sessionKey: "preview-b", viewId: "app" },
+      { role: "user", content: [{ type: "text", text: longText }] },
+      (preview) => {
+        previews.push(preview);
+        return true;
+      },
+    );
+    expect(accepted).toBe(true);
+    expect(previews[0]).toContain("TAIL_MARKER_AFTER_200");
+    expect(previews[0]).toContain(longText);
+  } finally {
+    document.body.replaceChildren();
+  }
+});

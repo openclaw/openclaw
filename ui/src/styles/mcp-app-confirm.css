@@ -20,18 +20,20 @@
   flex: 1 1 240px;
   min-width: 0;
 }
-.mcp-app-confirm__title,
-.mcp-app-confirm__preview {
+.mcp-app-confirm__title {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-}
-.mcp-app-confirm__title {
   font-weight: 600;
 }
 .mcp-app-confirm__preview {
   color: var(--muted);
   margin-top: 4px;
+  max-height: 140px;
+  overflow-y: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  user-select: text;
 }
 .mcp-app-confirm__actions {
   display: flex;

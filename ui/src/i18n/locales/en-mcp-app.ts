@@ -39,6 +39,7 @@ const enMcpApp = {
     cancel: "Cancel",
     confirmFile: "Open this file?",
     openFile: "Open",
+    confirmMore: "… [+{count} more characters will be sent]",
     unavailable: "This app couldn’t load. Try again. {error}",
     errors: {
       sessionUnavailable: "OpenClaw couldn’t get a session ready for this app.",

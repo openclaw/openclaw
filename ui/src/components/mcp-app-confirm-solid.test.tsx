@@ -40,3 +40,43 @@ it("focuses each pending decision once and returns focus after keyboard completi
     await waitForSolid(() => expect(mounted.queryByRole("alertdialog")).toBeNull());
   }
 });
+
+it("renders the full confirmation text without silent truncation", async () => {
+  const frame = document.createElement("iframe");
+  document.body.append(frame);
+  const confirmation = createMcpAppConfirm();
+  const mounted = mountSolid(() => <McpAppConfirmation confirmation={confirmation} />);
+  const text = `${"x".repeat(500)}TAIL_VISIBLE_AFTER_200`;
+  const decision = confirmation.request({
+    frame,
+    title: "Long note",
+    text,
+    kind: "file",
+    isCurrent: () => true,
+  });
+  await waitForSolid(() => expect(mounted.getByRole("alertdialog")).toBeDefined());
+  expect(mounted.getByRole("alertdialog").textContent).toContain("TAIL_VISIBLE_AFTER_200");
+  confirmation.finish(true);
+  await expect(decision).resolves.toBe(true);
+});
+
+it("labels the unrendered remainder instead of hiding it when the text exceeds the display cap", async () => {
+  const frame = document.createElement("iframe");
+  document.body.append(frame);
+  const confirmation = createMcpAppConfirm();
+  const mounted = mountSolid(() => <McpAppConfirmation confirmation={confirmation} />);
+  const text = "y".repeat(25_000);
+  const decision = confirmation.request({
+    frame,
+    title: "Huge payload",
+    text,
+    kind: "message",
+    isCurrent: () => true,
+  });
+  await waitForSolid(() => expect(mounted.getByRole("alertdialog")).toBeDefined());
+  expect(mounted.getByRole("alertdialog").textContent).toContain(
+    "+5000 more characters will be sent",
+  );
+  confirmation.finish(false);
+  await expect(decision).resolves.toBe(false);
+});

@@ -199,21 +199,23 @@ export async function dispatchMcpAppMessage(
     return false;
   }
   const preview = params.content
-    .map((block) => {
+    .map((block, index) => {
+      // The operator approves exactly what is dispatched: render the full
+      // actual content of every block. An optional title or URI is shown as a
+      // labeled header and never substitutes for the content it decorates.
       const title = block._meta?.["openai/title"];
-      if (typeof title === "string" && title.trim()) {
-        return title;
-      }
+      const header = typeof title === "string" && title.trim() ? `Title: ${title.trim()}\n` : "";
+      let body: string;
       if (block.type === "text") {
-        return block.text;
+        body = block.text;
+      } else if (block.type === "resource_link") {
+        body = JSON.stringify(block, null, 2);
+      } else if (block.type === "resource") {
+        body = JSON.stringify(block.resource, null, 2);
+      } else {
+        body = block.type;
       }
-      if (block.type === "resource_link") {
-        return block.title ?? block.name;
-      }
-      if (block.type === "resource") {
-        return block.resource.uri;
-      }
-      return block.type;
+      return `[${index + 1}/${params.content.length}] ${header}${body}`;
     })
     .join("\n\n");
   if (!(await confirm(preview)) || isCurrent?.() === false || !isWidgetFrameInteractable(frame)) {
