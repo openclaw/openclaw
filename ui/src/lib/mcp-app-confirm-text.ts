@@ -1,11 +1,13 @@
 // Characters that are invisible or visually reordering when rendered in a
 // confirmation dialog. Revealing them keeps the approval preview a faithful
-// representation of the content being approved: zero-width space (U+200B),
+// representation of the content being approved: line and paragraph separators,
+// zero-width space (U+200B),
 // zero-width no-break space (U+FEFF), bidi marks, embedding/override controls
 // (U+202A-U+202E), bidi isolates (U+2066-U+2069), and Unicode tag characters
 // (U+E0001, U+E0020-U+E007F). Left untouched: U+200C/U+200D, which join
 // legitimate scripts and emoji sequences.
-const INVISIBLE_CONFIRM_CHARS_RE = /[\u200b\p{Bidi_Control}\ufeff\u{e0001}\u{e0020}-\u{e007f}]/gu;
+const INVISIBLE_CONFIRM_CHARS_RE =
+  /[\u200b\u2028\u2029\p{Bidi_Control}\ufeff\u{e0001}\u{e0020}-\u{e007f}]/gu;
 
 // Input is serialized JSON. Literal backslashes are already escaped by JSON.stringify.
 export function revealInvisibleConfirmChars(json: string): string {

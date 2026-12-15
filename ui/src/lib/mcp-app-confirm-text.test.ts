@@ -6,6 +6,8 @@ it("distinguishes controls from literal escape text and preserves JSON round tri
     "\u200e",
     "\u200f",
     "\u200b",
+    "\u2028",
+    "\u2029",
     "\u202e",
     "\ufeff",
     "\u2066",
