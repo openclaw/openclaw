@@ -1,6 +1,6 @@
 import { mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
-import { expect, it } from "vitest";
+import { assert, expect, it } from "vitest";
 import { takeControlUiScreenshotFrame } from "../test-helpers/control-ui-e2e-screenshot.ts";
 import {
   controlUiSessionUrl,
@@ -55,7 +55,7 @@ suite.define(() => {
     ["card", 320],
     ["cardRefresh", 1280],
     ["cardRefresh", 320],
-  ] as const)("shows %s after partial output at %ipx", async (scenario, width, pointer) => {
+  ] as const)("shows %s after partial output at %ipx", async (...[scenario, width, pointer]) => {
     const holdAuthRefresh = scenario === "cardRefresh";
     const kind = holdAuthRefresh ? "card" : scenario;
     await suite.withPage(
@@ -210,16 +210,14 @@ suite.define(() => {
             const retry = row.getByRole("button", { name: "Try again", exact: true });
             const available = await row
               .locator(".chat-run-failure__actions")
-              .evaluate((group) => group.clientWidth);
-            const { buttonWidth, height } = await retry.evaluate((button) => ({
-              buttonWidth: button.offsetWidth,
-              height: button.offsetHeight,
-            }));
+              .evaluate((group) => group.getBoundingClientRect().width);
+            const box = await retry.boundingBox();
+            assert(box);
             if (pointer === "touch") {
-              expect(height).toBeGreaterThanOrEqual(44);
-              expect(buttonWidth).toBeLessThan(available);
+              expect(box.height).toBeGreaterThanOrEqual(44);
+              expect(box.width).toBeLessThan(available);
             } else {
-              expect(buttonWidth).toBe(available);
+              expect(box.width).toBe(available);
             }
           }
           expect(await row.evaluate((node) => node.scrollWidth <= node.clientWidth)).toBe(true);
