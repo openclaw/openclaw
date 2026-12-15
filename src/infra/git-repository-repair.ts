@@ -35,7 +35,7 @@ type FetchResult = {
 export async function withGitRepositoryRepair<T extends FetchResult>(params: {
   cwd: string;
   result: T;
-  // A caller-observed missing tip after fetch success; corroborated locally before repair writes.
+  // Requested commit not confirmed after fetch; retain it even when its tracking ref is pruned.
   missingTip?: string;
   run: RepairCommand;
   retry: () => Promise<T>;
@@ -217,6 +217,9 @@ export async function withGitRepositoryRepair<T extends FetchResult>(params: {
       }
     }
     const tips = new Set(refs.values());
+    if (params.missingTip) {
+      tips.add(params.missingTip);
+    }
     for (const field of worktrees) {
       if (field.startsWith("HEAD ") && OID.test(field.slice(5)) && !/^0+$/u.test(field.slice(5))) {
         tips.add(field.slice(5));

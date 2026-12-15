@@ -144,16 +144,38 @@ it.each(["dry-run", "option value"])("does not repair origin for %s", async (mod
   expect((await executeGitCommand(clone, ["cat-file", "-t", tip], { env })).code).not.toBe(0);
 });
 
-it("rejects a successful pinned fetch when repair cannot provide the commit", async () => {
-  const run = processExec.runCommandWithTimeout;
-  vi.spyOn(processExec, "runCommandWithTimeout").mockImplementation((argv, options) =>
-    argv.includes("fetch")
-      ? Promise.resolve(createCommandResult({ code: argv.includes("--stdin") ? 128 : 0 }))
-      : run(argv, options),
-  );
-  await expect(
-    ensureProjectCheckoutCommit({ target: clone, url, commit: tip }, { env }),
-  ).rejects.toThrow("Git fetch did not provide the requested repository commit");
+it.each([0, 128])(
+  "rejects an incomplete pinned repair after fetch exit %s",
+  async (initialCode) => {
+    const run = processExec.runCommandWithTimeout;
+    let first = true;
+    vi.spyOn(processExec, "runCommandWithTimeout").mockImplementation((argv, options) => {
+      if (!argv.includes("fetch")) {
+        return run(argv, options);
+      }
+      const code = first ? initialCode : 0;
+      first = false;
+      return Promise.resolve(
+        createCommandResult({
+          code,
+          stderr:
+            code === 128 ? "which is in the commit graph file but not in the object database" : "",
+        }),
+      );
+    });
+    await expect(
+      ensureProjectCheckoutCommit({ target: clone, url, commit: tip }, { env }),
+    ).rejects.toThrow("Git fetch did not provide the requested repository commit");
+    expect(await rawRef("refs/heads/retained")).toBe(`${tip}\n`);
+    expect(await ref(linked, "HEAD")).toBe(tip);
+  },
+);
+
+it("recovers a requested pin after pruning its only obsolete tracking ref", async () => {
+  await config(source, "uploadpack.allowAnySHA1InWant", "true");
+  await ensureProjectCheckoutCommit({ target: clone, url, commit: retired }, { env });
+  expect(await git(clone, ["cat-file", "-t", retired])).toBe("commit");
+  expect(await trackingRefs(clone)).toBe("");
   expect(await rawRef("refs/heads/retained")).toBe(`${tip}\n`);
   expect(await ref(linked, "HEAD")).toBe(tip);
 });

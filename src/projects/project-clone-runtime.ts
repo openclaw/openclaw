@@ -622,10 +622,9 @@ export async function ensureProjectCheckoutCommit(
     ]);
   const result = await fetch();
   // Older Git can report a successful fetch using only a commit-graph entry.
-  const missingTip =
-    result.termination === "exit" && result.code === 0 && !(await hasCommit())
-      ? input.commit
-      : undefined;
+  const fetchedCommitPresent =
+    result.termination === "exit" && result.code === 0 && (await hasCommit());
+  const missingTip = fetchedCommitPresent ? undefined : input.commit;
   const fetched = await withGitRepositoryRepair({
     cwd: input.target,
     result,
@@ -639,7 +638,7 @@ export async function ensureProjectCheckoutCommit(
   if (fetched.code !== 0 || fetched.termination !== "exit") {
     throw classifyProjectGitFailure(fetched, "fetch", Boolean(options.token), fetched.timeoutMs);
   }
-  if (missingTip && !(await hasCommit())) {
+  if (!fetchedCommitPresent && !(await hasCommit())) {
     throw new ProjectCloneError(
       "clone_failed",
       "Git fetch did not provide the requested repository commit. Retry, or ask the Gateway operator to check projects/clone logs.",
