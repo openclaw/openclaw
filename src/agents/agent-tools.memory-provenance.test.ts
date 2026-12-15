@@ -10,8 +10,82 @@ import {
   createHostSandboxFsBridge,
   createSandboxFsBridgeFromResolver,
 } from "./test-helpers/host-sandbox-fs-bridge.js";
+import { registerAgentWorkspaceAccess } from "./workspace-access.js";
 
 afterEach(() => resetPluginStateStoreForTests());
+
+it.each([false, true])(
+  "keeps local memory writes available when the remote node is offline (sandbox=%s)",
+  async (boxed) => {
+    await withStateDirEnv("openclaw-local-memory-offline-", async ({ tempRoot }) => {
+      const release = registerAgentWorkspaceAccess(tempRoot, {
+        memoryResource: { version: 1, id: "test-node:offline" },
+        bridge: {
+          readFile: async () => {
+            throw new Error("Node offline");
+          },
+          writeFile: async () => {
+            throw new Error("Node offline");
+          },
+          stat: async () => {
+            throw new Error("Node offline");
+          },
+        },
+      });
+      try {
+        const tools = createOpenClawCodingTools({
+          config: {
+            agents: { defaults: { workspace: tempRoot } },
+            tools: { codeMode: false, toolSearch: false, exec: { applyPatch: { enabled: true } } },
+          },
+          workspaceDir: tempRoot,
+          senderIsOwner: false,
+          agentId: "main",
+          sessionKey: "agent:main:offline-memory",
+          modelProvider: "openai",
+          modelId: "gpt-4.1",
+          sandbox: boxed
+            ? createSandboxTestContext({
+                overrides: {
+                  workspaceDir: tempRoot,
+                  agentWorkspaceDir: tempRoot,
+                  containerWorkdir: "/workspace",
+                  fsBridge: createHostSandboxFsBridge(tempRoot),
+                },
+              })
+            : undefined,
+          toolConstructionPlan: {
+            includeBaseCodingTools: true,
+            includeShellTools: true,
+            includeChannelTools: false,
+            includeOpenClawTools: false,
+            includePluginTools: false,
+          },
+        });
+        const call = async (name: string, args: unknown) => {
+          const tool = tools.find((candidate) => candidate.name === name);
+          expect(tool).toBeDefined();
+          await tool!.execute("offline-memory", args);
+        };
+        const address = { workspaceDir: tempRoot, relativePath: "MEMORY.md", resourceId: null };
+        await call("write", { path: "MEMORY.md", content: "local quarantine\n" });
+        expect(await fs.readFile(path.join(tempRoot, "MEMORY.md"), "utf8")).toBe(
+          "local quarantine\n",
+        );
+        expect((await readMemoryArtifactProvenance(address))?.originClass).toBe("untrusted");
+        await call("apply_patch", {
+          input: "*** Begin Patch\n*** Delete File: MEMORY.md\n*** End Patch",
+        });
+        await expect(fs.stat(path.join(tempRoot, "MEMORY.md"))).rejects.toMatchObject({
+          code: "ENOENT",
+        });
+        expect(await readMemoryArtifactProvenance(address)).toBeUndefined();
+      } finally {
+        release();
+      }
+    });
+  },
+);
 
 it.each(["remote-only", "matching host path", "alternate host root", "shared"] as const)(
   "records only local content changes through a %s sandbox",
