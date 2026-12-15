@@ -4,6 +4,7 @@ import { err, ok, type Result } from "@openclaw/normalization-core/result";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { ExtraGatewayService, GatewayServiceInventory } from "../daemon/inspect.js";
 import type { LaunchctlResult } from "../daemon/launchd-exec.js";
+import { nativeExit } from "../daemon/systemd-exec.test-support.js";
 import { withEnvAsync } from "../test-utils/env.js";
 import { withTempDir } from "../test-utils/temp-dir.js";
 import {
@@ -314,8 +315,12 @@ it.each(linuxCleanupCases)(
     const mixed = kind === "mixed-prefix";
     const service = fileService("linux", label, "user", !mixed);
     inventory([service]);
+    const systemd = await import("../daemon/systemd-exec.js");
+    vi.spyOn(systemd, "execSystemctlUser").mockResolvedValue(
+      nativeExit(kind === "bind-mount" ? "/srv/current:/opt/clawdbot" : ""),
+    );
     const available = vi
-      .spyOn(await import("../daemon/systemd-exec.js"), "isSystemctlAvailable")
+      .spyOn(systemd, "isSystemctlAvailable")
       .mockResolvedValue(!kind.startsWith("offline"));
     if (kind === "manager-appeared") {
       available.mockResolvedValueOnce(false);
@@ -350,13 +355,14 @@ it.each(linuxCleanupCases)(
     };
     read.mockResolvedValue(command);
     if (kind === "help") {
-      command.programArguments.push("--help");
-    }
-    if (kind === "bind-mount") {
-      read.mockResolvedValue({ ...command, definitionPaths: [service.detail] });
-      vi.spyOn(fs, "readFile").mockResolvedValue(
-        "[Service]\nBindReadOnlyPaths=/srv/current:/opt/clawdbot\n",
-      );
+      read.mockResolvedValue({
+        ...command,
+        programArguments: [
+          "/bin/sh",
+          "-c",
+          command.programArguments.slice(0, 3).join(" ") + " --help",
+        ],
+      });
     }
     if (kind === "offline-incomplete") {
       read.mockImplementation(async (_, options) => {

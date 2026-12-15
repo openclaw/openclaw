@@ -2,6 +2,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
+import { isHelpOrVersionInvocation } from "../cli/argv-invocation.js";
 import {
   getCommandPositionalsWithRootOptions,
   getRootOptionAwareCommandPath,
@@ -172,7 +173,7 @@ export async function detectGatewayLauncherMarker(
   workingDirectory?: unknown,
 ): Promise<Marker | "unverified" | null> {
   const command = resolveGatewayCommand(programArguments);
-  if (!command?.runsGateway) {
+  if (!command?.runsGateway || (platform === "linux" && isHelpOrVersionInvocation(command.args))) {
     return null;
   }
   const raw = command.args[command.entryIndex]!;

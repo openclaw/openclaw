@@ -131,7 +131,7 @@ async function filterInactiveExtraGatewayServices(
       activeOrLegacy.push(svc);
       continue;
     }
-    if (await verifyLegacyLinuxUnit(svc)) {
+    if ((await verifyLegacyLinuxUnit(svc))?.action === "service") {
       activeOrLegacy.push({ ...svc, marker: "clawdbot", legacy: true });
       continue;
     }
