@@ -141,7 +141,9 @@ const discordTargetMocks = vi.hoisted(() => ({
   })),
 }));
 
-vi.mock("../send.shared.js", () => ({
+vi.mock("../send.shared.js", async (importOriginal) => ({
+  normalizeReactionEmoji: (await importOriginal<typeof import("../send.shared.js")>())
+    .normalizeReactionEmoji,
   resolveDiscordTargetChannelId: (target: string, opts: unknown) =>
     discordTargetMocks.resolveDiscordTargetChannelId(target, opts),
 }));

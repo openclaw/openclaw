@@ -4,12 +4,12 @@ import {
   logAckFailure,
   shouldAckReaction as shouldAckReactionGate,
   type StatusReactionAdapter,
-  type StatusReactionController,
 } from "openclaw/plugin-sdk/channel-feedback";
 import { logVerbose } from "openclaw/plugin-sdk/runtime-env";
 import { createDiscordRestClient, createDiscordRuntimeAccountContext } from "../client.js";
 import type { trackAddedDiscordReaction } from "../internal/reaction-tracking.js";
 import { reactMessageDiscord, removeReactionDiscord } from "../send.js";
+import { normalizeReactionEmoji } from "../send.shared.js";
 import type { DiscordMessagePreflightContext } from "./message-handler.preflight.types.js";
 
 export function createDiscordMessageReactionRuntime(params: {
@@ -79,21 +79,15 @@ export function createDiscordMessageReactionRuntime(params: {
     enabled: boolean,
     adapter: Parameters<typeof createStatusReactionController>[0]["adapter"],
     initialEmoji: string,
-    initialEmojiApplied = false,
   ) =>
     createStatusReactionController({
       enabled,
       adapter,
       initialEmoji,
-      initialEmojiApplied,
       presentation: "acknowledgement",
       onError: (err) => logReactionFailure(statusReactionTarget, err),
     });
-  let statusReactions: StatusReactionController = createController(
-    statusReactionsEnabled,
-    discordAdapter,
-    ackReaction,
-  );
+  let statusReactions = createController(statusReactionsEnabled, discordAdapter, ackReaction);
 
   let statusInitialEmoji = ackReaction;
   const bindTrackedReaction = (target: Parameters<typeof trackAddedDiscordReaction>[0]) => {
@@ -109,8 +103,9 @@ export function createDiscordMessageReactionRuntime(params: {
     if (
       statusReactionsActive &&
       statusReactionTarget === nextTarget &&
-      statusInitialEmoji === emoji
+      normalizeReactionEmoji(statusInitialEmoji) === normalizeReactionEmoji(emoji)
     ) {
+      statusReactions.adoptInitial();
       return;
     }
     statusReactionTarget = nextTarget;
@@ -122,8 +117,8 @@ export function createDiscordMessageReactionRuntime(params: {
       true,
       createReactionAdapter(trackedChannelId, trackedMessageId),
       emoji,
-      true,
     );
+    statusReactions.adoptInitial();
     statusReactionsActive = true;
   };
 

@@ -138,6 +138,43 @@ it.each(["c1", "dm-u1"])("tracks a confirmed reaction in %s", async (channelId) 
   );
 });
 
+it.each([
+  { ack: "👀", confirmed: "👀", failed: true },
+  { ack: "❤️", confirmed: "❤", failed: false },
+])("adopts an equivalent confirmed source reaction: %o", async ({ ack, confirmed, failed }) => {
+  if (failed) {
+    h.sendMocksForTest.reactMessageDiscord.mockRejectedValueOnce(new Error("ack failed"));
+    h.readAgentRunTerminalOutcomeForTest.mockReturnValueOnce("failed");
+  }
+  dispatch.mockImplementationOnce(async () => {
+    trackAddedDiscordReaction({
+      accountId: "default",
+      channelId: "c1",
+      messageId: "1001",
+      emoji: confirmed,
+    });
+    return h.createNoQueuedDispatchResult();
+  });
+  await runAutomatic({
+    cfg: { messages: { ackReaction: ack } },
+    message: { id: "1001", timestamp: new Date().toISOString(), attachments: [] },
+    messageChannelId: "c1",
+  });
+  expectReactAckCallAt(0, ack, { channelId: "c1" });
+  if (failed) {
+    expect(h.sendMocksForTest.removeReactionDiscord).toHaveBeenCalledWith(
+      "c1",
+      "1001",
+      ack,
+      expect.anything(),
+    );
+    expect(getReactionEmojis()).toContain(DEFAULT_EMOJIS.error);
+  } else {
+    expect(h.sendMocksForTest.removeReactionDiscord).not.toHaveBeenCalled();
+    expect(getReactionEmojis()).toEqual([ack]);
+  }
+});
+
 it.each(["failure", "retarget"] as const)(
   "cleans up a confirmed reaction on immediate %s",
   async (event) => {

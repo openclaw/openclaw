@@ -211,12 +211,11 @@ export function createStatusReactionController(params: {
   enabled: boolean;
   adapter: StatusReactionAdapter;
   initialEmoji: string;
-  initialEmojiApplied?: boolean;
   presentation?: "activity" | "acknowledgement";
   emojis?: StatusReactionEmojis;
   timing?: StatusReactionTiming;
   onError?: (err: unknown) => void;
-}): StatusReactionController {
+}): StatusReactionController & { adoptInitial: () => void } {
   const { enabled, adapter, initialEmoji, onError } = params;
   const showActivity = params.presentation !== "acknowledgement";
 
@@ -231,7 +230,7 @@ export function createStatusReactionController(params: {
     ...params.timing,
   };
 
-  let currentEmoji = params.initialEmojiApplied ? initialEmoji : "";
+  let currentEmoji = "";
   let pendingEmoji = "";
   let debounceTimer: NodeJS.Timeout | null = null;
   let stallTimers: NodeJS.Timeout[] = [];
@@ -239,7 +238,7 @@ export function createStatusReactionController(params: {
   let terminalHoldGeneration = 0;
   let finished = false;
   let chainPromise = Promise.resolve();
-  const activeEmojis = new Set(currentEmoji ? [currentEmoji] : []);
+  const activeEmojis = new Set<string>();
 
   function enqueue(fn: () => Promise<void>): Promise<void> {
     chainPromise = chainPromise.then(fn, fn);
@@ -445,6 +444,12 @@ export function createStatusReactionController(params: {
   }
 
   return {
+    adoptInitial() {
+      if (enabled && !finished) {
+        activeEmojis.add(initialEmoji);
+        currentEmoji = initialEmoji;
+      }
+    },
     setQueued: () => scheduleEmoji(emojis.queued, { immediate: true }),
     setThinking: () => scheduleEmoji(emojis.thinking),
     setTool: (toolName) => scheduleEmoji(resolveToolEmoji(toolName, emojis, params.emojis)),
