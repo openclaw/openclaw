@@ -138,6 +138,7 @@ export type PaginatedSessionHistory = {
 };
 
 export type SessionHistorySnapshot = {
+  hasProfileDependentSender?: boolean;
   history: PaginatedSessionHistory;
   rawTranscriptSeq: number;
   turnBoundaryPending: boolean;

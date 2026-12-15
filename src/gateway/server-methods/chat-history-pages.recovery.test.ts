@@ -77,7 +77,10 @@ async function withTranscript(
   messages: Array<[id: string, message: Record<string, unknown>]>,
   use: (fixture: {
     append: (id: string, message: Record<string, unknown>) => Promise<unknown>;
-    read: (options?: PageOptions) => ReturnType<typeof readChatHistoryPageKernel>;
+    read: (
+      options?: PageOptions,
+      preparation?: Parameters<typeof readChatHistoryPageKernel>[1]["prepareLinkedChannelDisplay"],
+    ) => ReturnType<typeof readChatHistoryPageKernel>;
     raw: () => ReturnType<typeof readSessionMessagesAsync>;
     fail: (runId: string) => Promise<void>;
   }) => Promise<void>,
@@ -108,7 +111,7 @@ async function withTranscript(
     ]);
     await use({
       append: (id, message) => appendTranscriptMessage(scope, { eventId: id, message }),
-      read: (options = {}) =>
+      read: (options = {}, prepareLinkedChannelDisplay) =>
         readChatHistoryPageKernel(
           {
             entry,
@@ -125,7 +128,7 @@ async function withTranscript(
             messageId: undefined,
             ...options,
           },
-          { readers: anchorReader, resolveCurrentUserProfileDisplay },
+          { readers: anchorReader, resolveCurrentUserProfileDisplay, prepareLinkedChannelDisplay },
         ),
       raw: () => readSessionMessagesAsync(scope, { mode: "full", reason: "recovery immutability" }),
       fail: async (runId) => {
@@ -562,10 +565,20 @@ describe("historical page recovery context", () => {
             renderedMessages += args[0].length;
             return sanitize(...args);
           });
-          const page = await read({
-            ...(mode === "offset" ? { offset: progress.length + 1 } : { messageId: "failed" }),
-            maxHistoryBytes: 8 * 1024 * 1024,
-          });
+          const prepared: unknown[][] = [];
+          const page = await read(
+            {
+              ...(mode === "offset" ? { offset: progress.length + 1 } : { messageId: "failed" }),
+              maxHistoryBytes: 8 * 1024 * 1024,
+            },
+            async (rows) => {
+              prepared.push(rows.map(readChatHistoryMessageId));
+              return () => undefined;
+            },
+          );
+          if (mode === "anchor") {
+            expect(prepared).toEqual([["failed"]]);
+          }
 
           activityReads.mockRestore();
           expect(page.messages.map(readChatHistoryMessageId)).toEqual(

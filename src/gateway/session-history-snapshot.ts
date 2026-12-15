@@ -9,6 +9,7 @@ import {
 } from "./chat-display-projection.core.js";
 import { DEFAULT_CHAT_HISTORY_TEXT_MAX_CHARS } from "./chat-display-projection.helpers.js";
 import type { LinkedChannelSenderDisplayPreparation } from "./chat-display-projection.linked-sender-preparation.js";
+import { hasProfileDependentHistorySender } from "./chat-display-projection.linked-senders.js";
 import { getMaxChatHistoryMessagesBytes } from "./chat-history-budget.js";
 import type { CurrentUserProfileDisplayResolver } from "./current-user-profile-display.js";
 import {
@@ -52,8 +53,14 @@ export async function readSessionHistorySnapshotKernel(
       rawMessages.push(...page.messages);
       transcriptPath = page.transcriptPath;
     }
+    const beforeSeq = resolveCursorSeq(params.cursor);
+    const resolveLinkedChannelSenderDisplay = await options.prepareLinkedChannelDisplay?.(
+      beforeSeq === undefined
+        ? rawMessages
+        : rawMessages.filter((message) => (resolveMessageSeq(message) ?? 0) < beforeSeq),
+    );
     projected = projectChatDisplayMessagesWithState(rawMessages, {
-      resolveLinkedChannelSenderDisplay: await options.prepareLinkedChannelDisplay?.(rawMessages),
+      resolveLinkedChannelSenderDisplay,
       subagentCoordination: options.readers.subagentCoordination,
       includeCommentaryFallbacks: true,
       maxChars: params.maxChars ?? DEFAULT_CHAT_HISTORY_TEXT_MAX_CHARS,
@@ -97,7 +104,22 @@ export async function readSessionHistorySnapshotKernel(
       history.nextCursor = String(firstSeq);
     }
   }
+  let emittedSequences: Set<number | undefined> | undefined;
+  const hasProfileDependentSender =
+    history.messages.length > 0 &&
+    rawHistoryMessages.some((message) => {
+      if (!hasProfileDependentHistorySender(message)) {
+        return false;
+      }
+      const seq = resolveMessageSeq(message);
+      if (seq === undefined) {
+        return true;
+      }
+      emittedSequences ??= new Set(history.messages.map(resolveMessageSeq));
+      return emittedSequences.has(seq) || emittedSequences.has(undefined);
+    });
   return {
+    hasProfileDependentSender,
     history: { ...history, ...(windowReset ? { windowReset: true } : {}) },
     rawTranscriptSeq:
       totalRawMessages ?? resolveMessageSeq(rawHistoryMessages.at(-1)) ?? rawHistoryMessages.length,

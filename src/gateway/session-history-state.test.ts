@@ -121,6 +121,30 @@ describe("SessionHistorySseState", () => {
     expect(state.retainRecentMessages(2)).toBe(initialSnapshot);
   });
 
+  test("appends inline after an already displayed linked channel sender", async () => {
+    const message = userTextMessage("first", 1);
+    const previous = {
+      ...message,
+      __openclaw: {
+        ...message.__openclaw,
+        senderIdentity: {
+          type: "observation" as const,
+          id: "channel-user",
+          senderKind: "human" as const,
+          accountId: "default",
+          pluginId: "telegram",
+        },
+        senderDisplayProfileId: "linked-user",
+        senderDisplayName: "Linked user",
+      },
+    };
+    const state = newState([previous]);
+    const appended = await appendAssistantText(state, "next", 2);
+    expect(appended?.messageSeq).toBe(2);
+    expect(appended?.shouldRefresh).not.toBe(true);
+    expect(state.snapshot().messages[0]).toBe(previous);
+  });
+
   test("uses carried sequence for inline SSE appends", async () => {
     const state = newState([assistantTextMessage("initial", 2)]);
 

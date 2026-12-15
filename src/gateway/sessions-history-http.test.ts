@@ -14,6 +14,14 @@ import { emitSessionTranscriptUpdate } from "../sessions/transcript-events.js";
 import type { DB as OpenClawAgentKyselyDatabase } from "../state/openclaw-agent-db.generated.js";
 import { runOpenClawAgentWriteTransaction } from "../state/openclaw-agent-db.js";
 import { resolveIncognitoOpenClawAgentSqlitePath } from "../state/openclaw-agent-db.paths.js";
+import {
+  linkUserChannelIdentity,
+  unlinkUserChannelIdentity,
+} from "../state/user-channel-identities.js";
+import {
+  ensureCanonicalUserProfileForEmail,
+  setCanonicalUserProfileDisplayName,
+} from "../state/user-profile-writes.js";
 import * as sessionHistoryState from "./session-history-state.js";
 import {
   appendHistoryMessage,
@@ -435,6 +443,98 @@ describe("session history HTTP endpoints", () => {
           message: `${key} must be a positive integer`,
         });
       }
+    });
+  });
+
+  test("does not replay profile-independent history after an unrelated profile edit", async () => {
+    const { storePath } = await seedSession({ text: "first" });
+    await withGatewayHarness(async ({ port }) => {
+      const profile = await ensureCanonicalUserProfileForEmail("unrelated-stream@example.test");
+      await using stream = await openHistoryStream(port, SESSION_KEY);
+      await stream.expectTexts(["first"]);
+      await setCanonicalUserProfileDisplayName(profile.id, "Renamed unrelated sender");
+      const next = await appendText(storePath, "next");
+      await stream.expectMessage("next", 2, next);
+    });
+  });
+
+  test("does not replay observed senders without requester attribution on profile edits", async () => {
+    const { storePath } = await seedSession();
+    const message = {
+      role: "user",
+      content: [{ type: "text", text: "Channel observation" }],
+      __openclaw: {
+        senderIdentity: {
+          type: "observation",
+          senderKind: "human",
+          pluginId: "telegram",
+          accountId: "default",
+          id: "stream-sender",
+        },
+      },
+    };
+    await replaceHistory(storePath, [{ id: "observed", parentId: null, message }]);
+    await withGatewayHarness(async ({ port }) => {
+      const profile = await ensureCanonicalUserProfileForEmail("observer-test@example.test");
+      await using stream = await openHistoryStream(port, SESSION_KEY);
+      await stream.expectTexts(["Channel observation"]);
+      await setCanonicalUserProfileDisplayName(profile.id, "Unrelated test profile");
+      const next = await appendText(storePath, "next");
+      await stream.expectMessage("next", 2, next);
+    });
+  });
+
+  test("refreshes a linked sender on rename and closes its history stream on unlink", async () => {
+    const { storePath } = await seedSession();
+    await withGatewayHarness(async ({ port }) => {
+      const profile = await ensureCanonicalUserProfileForEmail("linked-stream@example.test");
+      const identity = { channelId: "telegram", accountId: "default", senderId: "stream-sender" };
+      linkUserChannelIdentity(profile.id, identity);
+      const senderIdentity = {
+        type: "observation",
+        senderKind: "human",
+        pluginId: identity.channelId,
+        accountId: identity.accountId,
+        id: identity.senderId,
+      };
+      await replaceHistory(storePath, [
+        {
+          id: "linked-stream-row",
+          parentId: null,
+          message: {
+            role: "user",
+            content: [{ type: "text", text: "Linked stream message" }],
+            __openclaw: {
+              senderIdentity,
+              requesterOrigin: { sessionKey: SESSION_KEY, operatorProfileId: profile.id },
+            },
+          },
+        },
+      ]);
+      await using stream = await openHistoryStream(port, SESSION_KEY);
+      expect((await stream.next()).messages?.[0]).toMatchObject({
+        __openclaw: { senderIdentity, senderDisplayProfileId: profile.id },
+      });
+      await setCanonicalUserProfileDisplayName(profile.id, "Renamed stream sender");
+      expect((await stream.next()).messages?.[0]).toMatchObject({
+        __openclaw: {
+          senderIdentity,
+          senderDisplayProfileId: profile.id,
+          senderDisplayName: "Renamed stream sender",
+        },
+      });
+      expect(unlinkUserChannelIdentity(profile.id, identity)).toBe(true);
+      expect((await stream.reader.read()).done).toBe(true);
+      await using reconnected = await openHistoryStream(port, SESSION_KEY);
+      const refreshed = await reconnected.next();
+      expect(historyTexts(refreshed)).toEqual(["Linked stream message"]);
+      const row = refreshed.messages?.[0];
+      expect(row).toMatchObject({ __openclaw: { senderIdentity } });
+      expect(row).not.toHaveProperty("__openclaw.senderDisplayProfileId");
+      expect(row).not.toHaveProperty("__openclaw.senderProfileAvatarUrl");
+      expect(row).not.toHaveProperty("__openclaw.senderDisplayName");
+      const next = await appendText(storePath, "ordinary append");
+      await reconnected.expectMessage("ordinary append", 2, next);
     });
   });
 

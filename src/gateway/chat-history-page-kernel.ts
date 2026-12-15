@@ -154,9 +154,11 @@ export async function readChatHistoryPageKernel(
       ),
       overreadContextMessage,
     );
-    const project = async (messages: unknown[]) =>
+    const resolveLinkedChannelSenderDisplay =
+      await options.prepareLinkedChannelDisplay?.(localMessages);
+    const project = (messages: unknown[]) =>
       projectChatDisplayMessagesWithState(messages, {
-        resolveLinkedChannelSenderDisplay: await options.prepareLinkedChannelDisplay?.(messages),
+        resolveLinkedChannelSenderDisplay,
         includePluginSteering: params.includePluginSteering,
         subagentCoordination: options.readers.subagentCoordination,
         includeCommentaryFallbacks: true,
@@ -168,7 +170,7 @@ export async function readChatHistoryPageKernel(
           : { resolveCurrentUserProfileDisplay: options.resolveCurrentUserProfileDisplay }),
         turnBoundaryPending: isProjectedHistoryTurnBoundaryMessage(overreadContextMessage),
       });
-    const projection = await project(localMessages);
+    const projection = project(localMessages);
     let projected = projection.messages;
     const newestPageSeq = readSequence(localMessages.at(-1));
     if (
@@ -194,7 +196,7 @@ export async function readChatHistoryPageKernel(
         sessionStartedAt: entry?.sessionStartedAt,
       });
       if (recoveryContext.length > 0) {
-        projected = (await project([...localMessages, ...recoveryContext])).messages.filter(
+        projected = project([...localMessages, ...recoveryContext]).messages.filter(
           (message) => (readSequence(message) ?? Infinity) <= newestPageSeq,
         );
       }

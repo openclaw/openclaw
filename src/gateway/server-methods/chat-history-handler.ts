@@ -511,9 +511,11 @@ export async function handleChatHistoryRequest({
           agentId: sessionAgentId,
           defaultAgentId: compatibilityOwnerAgentId,
         }) ?? embeddedRecovery;
+      const supportsDelta =
+        sessionInfo && sessionId && storePath && !resolveClaudeCliBindingSessionId(entry);
       if (deltaCursor !== undefined) {
         return async () => {
-          if (!sessionInfo || !sessionId || !storePath || resolveClaudeCliBindingSessionId(entry)) {
+          if (!supportsDelta) {
             respond(true, { kind: "reset" });
             return undefined;
           }
@@ -608,7 +610,7 @@ export async function handleChatHistoryRequest({
         ...responseFields,
         pendingInputs,
         ...(inputReceipts ? { inputReceipts, inputConsumptions } : {}),
-        ...displayCursor.write(historyPage.deltaCursor),
+        ...(supportsDelta ? displayCursor.write(historyPage.deltaCursor) : {}),
         ...(historyPage.windowReset ? { windowReset: true } : {}),
         ...(historyPage.responseOffset !== undefined ? { offset: historyPage.responseOffset } : {}),
         defaults,

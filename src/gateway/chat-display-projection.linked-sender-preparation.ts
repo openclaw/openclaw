@@ -1,8 +1,8 @@
 import { GATEWAY_OWNER_PROFILE_ID } from "../../packages/gateway-protocol/src/schema/user-profile-constants.js";
 import type { UserChannelIdentity } from "../state/user-profiles.types.js";
 import {
-  readLinkedChannelSenderCandidate,
-  requiresLinkedChannelSenderDisplayRead,
+  createPreparedLinkedChannelSenderDisplayResolver,
+  readLinkedChannelSenderCandidates,
   type LinkedChannelSenderDisplay,
   type LinkedChannelSenderDisplayResolver,
 } from "./chat-display-projection.linked-senders.js";
@@ -18,15 +18,16 @@ export type LinkedChannelSenderDisplayPreparation = (
 ) => Promise<LinkedChannelSenderDisplayResolver>;
 
 /** A page-local presentation snapshot, never requester, ownership, or tool authority. */
-export async function prepareLinkedChannelSenderDisplay(
-  messages: readonly unknown[],
+export async function prepareLinkedChannelSenderDisplaySnapshot(
+  candidates: ReturnType<typeof readLinkedChannelSenderCandidates>,
   options: {
     resolveDisplay?: CurrentUserProfileDisplayResolver;
     readLink?: (identity: UserChannelIdentity) => string | undefined | Promise<string | undefined>;
   } = {},
-): Promise<LinkedChannelSenderDisplayResolver> {
-  if (!messages.some(requiresLinkedChannelSenderDisplayRead)) {
-    return () => undefined;
+): Promise<Map<string, LinkedChannelSenderDisplay>> {
+  const displays = new Map<string, LinkedChannelSenderDisplay>();
+  if (!candidates.length) {
+    return displays;
   }
   // History kernels receive this operation from their admitted caller; channel
   // link storage is loaded only when that caller has not supplied its own reader.
@@ -37,13 +38,8 @@ export async function prepareLinkedChannelSenderDisplay(
       .readCanonicalUserChannelIdentityProfileId;
   const profiles = new Map<string, CurrentUserProfileDisplay>();
   const links = new Map<string, Promise<string | undefined>>();
-  const displays = new Map<string, LinkedChannelSenderDisplay>();
   await Promise.all(
-    messages.map(async (message) => {
-      const candidate = readLinkedChannelSenderCandidate(message);
-      if (!candidate) {
-        return;
-      }
+    candidates.map(async (candidate) => {
       let display = profiles.get(candidate.profileId);
       if (!display) {
         display = resolveDisplay(candidate.profileId);
@@ -63,8 +59,17 @@ export async function prepareLinkedChannelSenderDisplay(
       }
     }),
   );
-  return (message) => {
-    const candidate = readLinkedChannelSenderCandidate(message);
-    return candidate ? displays.get(JSON.stringify(candidate)) : undefined;
-  };
+  return displays;
+}
+
+export async function prepareLinkedChannelSenderDisplay(
+  messages: readonly unknown[],
+  options?: Parameters<typeof prepareLinkedChannelSenderDisplaySnapshot>[1],
+): Promise<LinkedChannelSenderDisplayResolver> {
+  return createPreparedLinkedChannelSenderDisplayResolver(
+    await prepareLinkedChannelSenderDisplaySnapshot(
+      readLinkedChannelSenderCandidates(messages),
+      options,
+    ),
+  );
 }

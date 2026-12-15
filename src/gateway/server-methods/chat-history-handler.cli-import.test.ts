@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { STREAM_ERROR_FALLBACK_TEXT } from "@openclaw/ai/internal/shared";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import type { ChatHistoryParams } from "../../../packages/gateway-protocol/src/schema/logs-chat.js";
 import { captureRuntimeConfigAsyncReader } from "../../config/config.js";
 import {
@@ -17,6 +17,12 @@ import { readLoggingConfig } from "../../logging/config.js";
 import { applyLoggingConfig } from "../../logging/logger.js";
 import { registerSecretValueForRedaction } from "../../logging/secret-redaction-registry.js";
 import { resetSecretRedactionRegistryForTest } from "../../logging/secret-redaction-registry.test-support.js";
+import {
+  linkUserChannelIdentity,
+  unlinkUserChannelIdentity,
+} from "../../state/user-channel-identities.js";
+import * as linkReads from "../../state/user-channel-identity-operations.js";
+import { ensureCanonicalUserProfileForEmail } from "../../state/user-profile-writes.js";
 import { withEnvAsync } from "../../test-utils/env.js";
 import {
   withOpenClawTestState,
@@ -378,6 +384,98 @@ it("shares archive visibility across CLI previews and full messages", async () =
     expect(results).toEqual(expected);
   });
 });
+
+it("does not advertise a delta cursor for local rows in a CLI-bound history", async () => {
+  await withCliHistory(async ({ scope, timestamp, append }) => {
+    const local = await append("user", "Local question before CLI history exists", timestamp);
+    const read = await historyReader(scope.sessionKey);
+    const page = await read({ limit: 10 });
+    expect(ids(page)).toContain(local.messageId);
+    expect(page).not.toHaveProperty("deltaCursor");
+  });
+});
+
+it("displays the linked local sender in process-held CLI history", async () => {
+  await withImportedHistory(
+    1,
+    "Native question",
+    async ({ append, scope, read, importedIds, timestamp }) => {
+      const profile = await ensureCanonicalUserProfileForEmail("cli-sender@example.test");
+      const identity = { channelId: "telegram", accountId: "default", senderId: "cli-sender" };
+      linkUserChannelIdentity(profile.id, identity);
+      const senderIdentity = {
+        type: "observation",
+        pluginId: identity.channelId,
+        accountId: identity.accountId,
+        id: identity.senderId,
+        senderKind: "human",
+      };
+      const local = await append("user", "Linked local message", timestamp + 4, {
+        __openclaw: {
+          senderIdentity,
+          requesterOrigin: { sessionKey: scope.sessionKey, operatorProfileId: profile.id },
+        },
+      });
+      const page = await read({ limit: 10 });
+      const shown = messageWithId(page, local.messageId);
+      expect(shown).toMatchObject({
+        __openclaw: { senderIdentity, senderDisplayProfileId: profile.id },
+      });
+      expect(shown).not.toHaveProperty("__openclaw.requesterOrigin");
+      const imported = messageWithId(page, importedIds[0]!);
+      expect(imported).toBeDefined();
+      expect(imported).not.toHaveProperty("__openclaw.senderDisplayProfileId");
+      unlinkUserChannelIdentity(profile.id, identity);
+      const refreshed = messageWithId(await read({ limit: 10 }), local.messageId);
+      expect(refreshed).toMatchObject({ __openclaw: { senderIdentity } });
+      expect(refreshed).not.toHaveProperty("__openclaw.senderDisplayProfileId");
+    },
+    true,
+  );
+});
+
+it.each([3, 80])(
+  "does not resolve off-page senders in %i-row process-held CLI history",
+  async (count) => {
+    await withImportedHistory(
+      count,
+      "Native row",
+      async ({ append, scope, read, timestamp }) => {
+        const profile = await ensureCanonicalUserProfileForEmail("off-page@example.test");
+        const identity = { channelId: "telegram", accountId: "default", senderId: "off-page" };
+        linkUserChannelIdentity(profile.id, identity);
+        const local = await append("user", "Older linked row", timestamp + 2, {
+          __openclaw: {
+            senderIdentity: {
+              type: "observation",
+              pluginId: identity.channelId,
+              accountId: identity.accountId,
+              id: identity.senderId,
+              senderKind: "human",
+            },
+            requesterOrigin: { sessionKey: scope.sessionKey, operatorProfileId: profile.id },
+          },
+        });
+        const reads = vi.spyOn(linkReads, "readCanonicalUserChannelIdentityProfileId");
+        try {
+          const latest = await read({ limit: 1 });
+          expect(latest.messages).toHaveLength(1);
+          expect(ids(latest)).not.toContain(local.messageId);
+          expect(reads).not.toHaveBeenCalledWith(identity);
+          const anchored = await read({ messageId: local.messageId, limit: 1 });
+          expect(messageWithId(anchored, local.messageId)).toHaveProperty(
+            "__openclaw.senderDisplayProfileId",
+            profile.id,
+          );
+          expect(reads).toHaveBeenCalledWith(identity);
+        } finally {
+          reads.mockRestore();
+        }
+      },
+      true,
+    );
+  },
+);
 
 it("retains metadata-only imports on anchored history reads", async () => {
   await withCliHistory(async ({ scope, cliSessionId, timestamp, append, native, write }) => {

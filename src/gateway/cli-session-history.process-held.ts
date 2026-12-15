@@ -8,6 +8,7 @@ import type {
   ChatHistoryDisplayResult,
 } from "../config/sessions/session-history-types.js";
 import { createChatHistoryRecoveryProjection } from "./chat-display-projection.core.js";
+import { prepareLinkedChannelSenderDisplaySnapshot } from "./chat-display-projection.linked-sender-preparation.js";
 import { projectChatHistoryWithReplies } from "./chat-history-reply-messages.js";
 import type { ProcessHeldCliHistoryRequest } from "./cli-session-history.process-held.worker.js";
 import { prepareSessionHistorySubagentFacts } from "./session-history-delta-visibility.js";
@@ -78,6 +79,12 @@ async function readProcessHeldCliHistoryQuery(
       assertCurrent();
       // SAFETY: The paired worker constructs this closed protocol; the host fixes and validates the source target.
       const request = value as ProcessHeldCliHistoryRequest;
+      if (request.kind === "linked-displays") {
+        const input = await prepareLinkedChannelSenderDisplaySnapshot(request.candidates);
+        requestSignal.throwIfAborted();
+        assertCurrent();
+        return { input, timeoutMs: 60_000 };
+      }
       const readResult =
         request.kind === "page"
           ? await readers.readSessionMessagesPageWithStatsAsync(

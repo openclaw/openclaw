@@ -49,6 +49,32 @@ export function readLinkedChannelSenderCandidate(value: unknown) {
   };
 }
 
+export function hasProfileDependentHistorySender(value: unknown): boolean {
+  const message = asOptionalRecord(value);
+  const metadata = asOptionalRecord(message?.["__openclaw"]);
+  const identity = asOptionalRecord(metadata?.senderIdentity);
+  if (message?.role !== "user" || !identity) {
+    return false;
+  }
+  return identity.type === "profile" || readLinkedChannelSenderCandidate(message) !== undefined;
+}
+
+export function readLinkedChannelSenderCandidates(messages: readonly unknown[]) {
+  return messages.flatMap((message) => {
+    const candidate = readLinkedChannelSenderCandidate(message);
+    return candidate ? [candidate] : [];
+  });
+}
+
+export function createPreparedLinkedChannelSenderDisplayResolver(
+  displays: ReadonlyMap<string, LinkedChannelSenderDisplay>,
+): LinkedChannelSenderDisplayResolver {
+  return (message) => {
+    const candidate = readLinkedChannelSenderCandidate(message);
+    return candidate ? displays.get(JSON.stringify(candidate)) : undefined;
+  };
+}
+
 /** Shared fanout defers this viewer-facing association to an authorized history read. */
 export function requiresLinkedChannelSenderDisplayRead(message: unknown): boolean {
   return readLinkedChannelSenderCandidate(message) !== undefined;

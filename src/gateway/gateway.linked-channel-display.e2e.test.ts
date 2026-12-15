@@ -230,6 +230,7 @@ it(
         browserProof = await startLinkedAuthorBrowserProof(profile.id, sessionKey, metadata.id);
         await browserProof.capture("linked", true);
       }
+      const other = await ensureCanonicalUserProfileForEmail("other@presentation.example.test");
       let cached = await gateway.client.request<{ deltaCursor: string }>("chat.history", {
         sessionKey,
         limit: 20,
@@ -244,7 +245,6 @@ it(
         profileId: profile.id,
         identity,
       });
-      const other = await ensureCanonicalUserProfileForEmail("other@presentation.example.test");
       for (const reassigned of [false, true]) {
         if (reassigned) {
           await gateway.client.request("users.linkChannelIdentity", {

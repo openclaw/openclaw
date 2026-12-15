@@ -41,6 +41,33 @@ function readSnapshot(params: SessionHistoryReadParams): Promise<SessionHistoryS
 }
 
 describe("session history snapshot reads", () => {
+  test("prepares sender display only before a cursor on unbounded HTTP reads", async () => {
+    await withHistoryState(async (state) => {
+      const target = historyTarget(state, "cursor-only-sender-display");
+      await replaceTranscriptEvents(target, [
+        { type: "session", version: 3, id: target.sessionId },
+        messageEvent("first", userTextMessage("First", 1)),
+        messageEvent("second", userTextMessage("Second", 2), "first"),
+      ]);
+      const prepared: unknown[] = [];
+      const read = (cursor: string) =>
+        readSessionHistorySnapshotKernel(
+          { target, cursor },
+          {
+            readers: sessionTranscriptReaders,
+            prepareLinkedChannelDisplay: async (rows) => {
+              prepared.push(...rows.map(readChatHistoryMessageId));
+              return () => undefined;
+            },
+          },
+        );
+      expect((await read("1")).history.messages).toEqual([]);
+      expect(prepared).toEqual([]);
+      expect((await read("2")).history.messages.map(readChatHistoryMessageId)).toEqual(["first"]);
+      expect(prepared).toEqual(["first"]);
+    });
+  });
+
   test("keeps commentary fallback rows reachable across SQLite cursor pages", async () => {
     await withHistoryState(async (state) => {
       const target = historyTarget(state, "history-commentary-cursor");

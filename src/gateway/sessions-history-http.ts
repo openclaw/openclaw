@@ -24,6 +24,7 @@ import {
   readSessionTranscriptUpdateVersion,
 } from "../sessions/transcript-events.js";
 import { createDeferredCore } from "../shared/deferred.js";
+import { onUserProfilesChanged, readUserProfileVersion } from "../state/user-profile-events.js";
 import { DEFAULT_CHAT_HISTORY_TEXT_MAX_CHARS } from "./chat-display-projection.js";
 import {
   sendInvalidRequest,
@@ -430,6 +431,7 @@ async function serveAuthorizedSessionHistory(
   };
 
   const snapshotVersion = readSessionTranscriptUpdateVersion();
+  const snapshotProfiles = readUserProfileVersion();
   let historySnapshot: Awaited<ReturnType<typeof readSessionHistorySnapshotAsync>>;
   try {
     historySnapshot = await readSessionHistorySnapshotAsync({
@@ -496,16 +498,19 @@ async function serveAuthorizedSessionHistory(
   });
   let streamStopped = false;
   let streamQueue = Promise.resolve();
-  let pendingRefresh: (() => Promise<void>) | undefined;
+  let pendingRefresh: { profilesOnly: boolean } | undefined;
+  let lastPresentationRestricted = true;
   const streamResources: {
     heartbeat?: ReturnType<typeof setInterval>;
     unsubscribe?: () => void;
+    unsubscribeProfiles?: () => void;
   } = {};
 
   function writeStreamHistory(
     snapshot: PaginatedSessionHistory,
     presentation: HistoryPresentation,
   ) {
+    lastPresentationRestricted = Boolean(presentation?.restrictsModels);
     sseWrite(res, "history", {
       sessionKey: target.canonicalKey,
       ...projectHistory(snapshot, presentation),
@@ -533,6 +538,7 @@ async function serveAuthorizedSessionHistory(
     streamStopped = true;
     clearInterval(streamResources.heartbeat);
     streamResources.unsubscribe?.();
+    streamResources.unsubscribeProfiles?.();
     sharing?.release();
     streamClosed.resolve();
   }
@@ -610,30 +616,40 @@ async function serveAuthorizedSessionHistory(
       });
   };
 
-  const queueStreamRefresh = () => {
+  const queueStreamRefresh = (profilesOnly = false) => {
     if (pendingRefresh) {
+      pendingRefresh.profilesOnly &&= profilesOnly;
       return;
     }
-    const refresh = async () => {
-      await publishStream(() => {
+    const refresh = { profilesOnly };
+    pendingRefresh = refresh;
+    queueStreamWork(async () => {
+      let readHistory = false;
+      await publishStream((presentation) => {
+        readHistory =
+          !refresh.profilesOnly ||
+          lastPresentationRestricted ||
+          sseState.hasProfileDependentSender ||
+          Boolean(presentation?.restrictsModels);
         // Updates after this read starts need one trailing refresh.
         if (pendingRefresh === refresh) {
           pendingRefresh = undefined;
         }
       });
-      if (!isStreamClosed()) {
+      if (readHistory && !isStreamClosed()) {
         const snapshot = await sseState.refreshAsync();
         await publishStream((presentation) => writeStreamHistory(snapshot, presentation));
       }
-    };
-    pendingRefresh = refresh;
-    queueStreamWork(refresh);
+    });
   };
 
   // The listener is installed before this queued delivery runs. Refresh once if a
   // commit crossed the initial read; subsequent updates queue behind this snapshot.
   queueStreamWork(async () => {
-    if (snapshotVersion !== readSessionTranscriptUpdateVersion()) {
+    if (
+      snapshotVersion !== readSessionTranscriptUpdateVersion() ||
+      snapshotProfiles !== readUserProfileVersion()
+    ) {
       await sseState.refreshAsync();
     }
     await publishStream((presentation) => writeStreamHistory(sseState.snapshot(), presentation));
@@ -643,6 +659,7 @@ async function serveAuthorizedSessionHistory(
     queueStreamWork(() => publishStream(() => res.write(": keepalive\n\n")));
   }, 15_000);
 
+  streamResources.unsubscribeProfiles = onUserProfilesChanged(() => queueStreamRefresh(true));
   streamResources.unsubscribe = onInternalSessionTranscriptUpdate((update) => {
     // Filter the global fan-out before retaining messages or scheduling async work.
     const updateTarget = update.target;
@@ -707,6 +724,7 @@ async function serveAuthorizedSessionHistory(
         if (refresh || nextEvent?.message === undefined) {
           return;
         }
+        lastPresentationRestricted ||= Boolean(presentation?.restrictsModels);
         sseState.retainRecentMessages(MAX_SESSION_HISTORY_LIMIT);
         sseWrite(res, "message", {
           sessionKey: target.canonicalKey,

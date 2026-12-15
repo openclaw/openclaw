@@ -20,6 +20,7 @@ import {
   createPreSessionStartAnnouncePairFilter,
 } from "./chat-display-projection.history.js";
 import type { LinkedChannelSenderDisplayPreparation } from "./chat-display-projection.linked-sender-preparation.js";
+import { requiresLinkedChannelSenderDisplayRead } from "./chat-display-projection.linked-senders.js";
 import type { CurrentUserProfileDisplayResolver } from "./current-user-profile-display.js";
 import type {
   SessionTranscriptPageReader,
@@ -454,7 +455,6 @@ async function readIncrementalChatHistoryTailAttempt(params: {
     return { filteredRawMessages, projected, projection };
   };
   const projectWindow = async () => {
-    resolveLinkedChannelSenderDisplay = await params.prepareLinkedChannelDisplay?.(rawMessages);
     const result = project();
     if (
       recoveryContext !== undefined ||
@@ -569,6 +569,20 @@ async function readIncrementalChatHistoryTailAttempt(params: {
   }
   if (projectionDirty) {
     result = await projectWindow();
+  }
+  if (params.prepareLinkedChannelDisplay) {
+    const candidates = result.filteredRawMessages.filter(requiresLinkedChannelSenderDisplayRead);
+    if (candidates.length) {
+      const keys = new Set(result.projected.map(readChatHistoryPaginationKey));
+      const selected = candidates.filter((row) => {
+        const key = readChatHistoryPaginationKey(row);
+        return key !== undefined && keys.has(key);
+      });
+      if (selected.length) {
+        resolveLinkedChannelSenderDisplay = await params.prepareLinkedChannelDisplay(selected);
+        result = project();
+      }
+    }
   }
   params.readers.subagentCoordination?.assertCurrent?.();
   return {

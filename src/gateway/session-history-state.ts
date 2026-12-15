@@ -26,6 +26,7 @@ import {
   prepareLinkedChannelSenderDisplay,
   type LinkedChannelSenderDisplayResolver,
 } from "./chat-display-projection.linked-sender-preparation.js";
+import { hasProfileDependentHistorySender } from "./chat-display-projection.linked-senders.js";
 import { resolveCurrentUserProfileDisplay } from "./current-user-profile-display.js";
 import {
   createPreparedSessionHistorySubagentProjection,
@@ -124,6 +125,7 @@ export class SessionHistorySseState {
   private readonly limit: number | undefined;
   private cursor: string | undefined;
   private sentHistory: PaginatedSessionHistory;
+  private profileDependent: boolean;
   private rawTranscriptSeq: number;
   private turnBoundaryPending: boolean;
   private assistantErrorPending: boolean;
@@ -148,6 +150,7 @@ export class SessionHistorySseState {
     const snapshot = params.snapshot;
     this.cursor = snapshot.history.windowReset ? undefined : params.cursor;
     this.sentHistory = snapshot.history;
+    this.profileDependent = snapshot.hasProfileDependentSender ?? true;
     this.rawTranscriptSeq = snapshot.rawTranscriptSeq;
     this.turnBoundaryPending = snapshot.turnBoundaryPending;
     this.assistantErrorPending = snapshot.assistantErrorPending;
@@ -156,6 +159,10 @@ export class SessionHistorySseState {
 
   snapshot(): PaginatedSessionHistory {
     return this.sentHistory;
+  }
+
+  get hasProfileDependentSender(): boolean {
+    return this.profileDependent;
   }
 
   retainRecentMessages(maxMessages: number): PaginatedSessionHistory {
@@ -259,7 +266,7 @@ export class SessionHistorySseState {
     // raw append changes multiple visible rows, callers must refresh instead of
     // emitting a misleading single SSE item.
     const projectedMessages = projectChatDisplayMessages(
-      [...this.sentHistory.messages, nextMessage],
+      [nextMessage],
       {
         includeCommentaryFallbacks: true,
         maxChars: this.maxChars,
@@ -267,6 +274,7 @@ export class SessionHistorySseState {
         resolveCronJobName,
         resolveLinkedChannelSenderDisplay,
       },
+      this.sentHistory.messages,
     );
     subagentCoordination?.assertCurrent?.();
     this.rawTranscriptSeq = messageSeq;
@@ -310,6 +318,7 @@ export class SessionHistorySseState {
           messages: [...this.sentHistory.messages, emittedMessage],
           hasMore: false,
         });
+        this.profileDependent ||= hasProfileDependentHistorySender(message);
         return { message: emittedMessage, messageSeq: resolveMessageSeq(emittedMessage) };
       }
     }
@@ -346,6 +355,7 @@ export class SessionHistorySseState {
     this.assistantErrorPending = snapshot.assistantErrorPending;
     this.transcriptPath = resolveTranscriptPathForComparison(snapshot.transcriptPath);
     this.sentHistory = snapshot.history;
+    this.profileDependent = snapshot.hasProfileDependentSender ?? true;
     return snapshot.history;
   }
 }

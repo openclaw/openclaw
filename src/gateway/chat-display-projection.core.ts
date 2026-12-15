@@ -604,13 +604,22 @@ export function projectChatDisplayMessagesWithState(
   messages: unknown[],
   options?: ChatDisplayProjectionOptions,
 ): ChatDisplayProjectionResult {
+  return projectChatDisplayBatch(messages, options, []);
+}
+
+function projectChatDisplayBatch(
+  messages: unknown[],
+  options: ChatDisplayProjectionOptions | undefined,
+  retainedPrefix: readonly Record<string, unknown>[],
+): ChatDisplayProjectionResult {
   options?.subagentCoordination?.assertCurrent?.();
   const recovery = createChatHistoryRecoveryProjection(options);
-  const catalogDisplay = messages
-    .map((message) =>
-      projectLinkedChannelSenderDisplay(message, options?.resolveLinkedChannelSenderDisplay),
-    )
-    .flatMap(projectPreservedCatalogMessageForDisplay);
+  const fresh = messages.map((message) =>
+    projectLinkedChannelSenderDisplay(message, options?.resolveLinkedChannelSenderDisplay),
+  );
+  const catalogDisplay = (retainedPrefix.length ? [...retainedPrefix, ...fresh] : fresh).flatMap(
+    projectPreservedCatalogMessageForDisplay,
+  );
   recovery.append(catalogDisplay);
   const recoveredErrors = recovery.result();
   const projectedErrors = projectEmptyAssistantErrorMessages(
@@ -693,8 +702,10 @@ export function projectChatDisplayMessagesWithState(
 export function projectChatDisplayMessages(
   messages: unknown[],
   options?: ChatDisplayProjectionOptions,
+  retainedPrefix: readonly Record<string, unknown>[] = [],
 ): Array<Record<string, unknown>> {
-  return projectChatDisplayMessagesWithState(messages, { ...options, activity: false }).messages;
+  return projectChatDisplayBatch(messages, { ...options, activity: false }, retainedPrefix)
+    .messages;
 }
 
 export function projectChatDisplayMessage(
