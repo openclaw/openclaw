@@ -303,6 +303,23 @@ export function recoverPreparationFiles(
   }
   checkCustody();
   const selected = plan.entries.map((entry) => entry.path);
+  // Replay refuses ignored, untracked files at transition paths before it updates the index.
+  const ignored = git([
+    "--literal-pathspecs",
+    "ls-files",
+    "--others",
+    "--ignored",
+    "--exclude-standard",
+    "-z",
+    "--",
+    ...selected,
+  ]);
+  if (ignored.length) {
+    throw new Error(
+      "Selected ignored file would block preparation replay: " +
+        ignored.toString("utf8").split("\0", 1)[0],
+    );
+  }
   const from = transitionTree(transition.source, selected);
   const to = transitionTree(transition.target, selected);
   const rows = plan.entries.map(({ path, workingEntry }, i) => {
@@ -324,6 +341,7 @@ export function recoverPreparationFiles(
   const dir = join(".local", "review-transition-recovery." + planSha);
   const retained = { "plan.json": bytes, "journal.before": journal, "index.before": index };
   const original = (row) => row.workingEntry !== null;
+  const stagedName = (row) => (original(row) ? row.name : row.name + ".ready");
   const parents = [...new Set(rows.flatMap((row) => row.ancestors))].toSorted();
   const emptyPaths = rows.filter(original).map((row) => row.path);
   function checkParents(row, manifest) {
@@ -371,7 +389,7 @@ export function recoverPreparationFiles(
         // A later edit through a live hard link must never change the saved bytes.
         fs.writeFileSync(join(pending, "before", row.name), "", { flag: "wx", mode: 0o600 });
       }
-      fs.writeFileSync(join(pending, "target", row.name), blobs.get(row.target.slice(7)), {
+      fs.writeFileSync(join(pending, "target", stagedName(row)), blobs.get(row.target.slice(7)), {
         flag: "wx",
         mode: 0o644,
       });
@@ -428,22 +446,27 @@ export function recoverPreparationFiles(
   git(["merge-base", "--is-ancestor", manifest.workflow, workflow]);
   function pendingRow(row) {
     checkParents(row, manifest);
-    const next = join(targetDir, row.name);
+    const next = join(targetDir, stagedName(row));
     const current = readEntry(row.path);
     const saved = join(beforeDir, row.name);
     if (original(row) && (stat(saved)?.nlink !== 1n || readEntry(saved) !== empty)) {
       throw new Error("Retained empty preimage differs: " + row.path);
     }
-    const staged = stat(next);
-    if (current === row.target && !staged) {
-      return false;
-    }
-    // A no-clobber link can succeed before its private staging name is retired.
-    if (row.workingEntry === null && current === row.target && staged?.isFile()) {
+    const linking = !original(row) && stat(join(targetDir, row.name));
+    if (linking) {
       const live = stat(row.path);
-      if (live.ino === staged.ino && live.dev === staged.dev) {
+      if (
+        current === row.target &&
+        linking.isFile() &&
+        live?.ino === linking.ino &&
+        live.dev === linking.dev
+      ) {
         return "linked";
       }
+      throw new Error("Interrupted link has no matching destination: " + row.path);
+    }
+    if (current === row.target && !stat(next)) {
+      return false;
     }
     if (current !== row.workingEntry || readEntry(next) !== row.target) {
       throw new Error("Selected preimage or replacement differs: " + row.path);
@@ -451,18 +474,17 @@ export function recoverPreparationFiles(
     checkPreimage(row, manifest);
     return true;
   }
-  const pending = rows.filter(pendingRow);
+  const pending = rows.map((row) => ({ row, state: pendingRow(row) })).filter(({ state }) => state);
   exactNames(
     targetDir,
-    pending.map((row) => row.name),
+    pending.map(({ row, state }) => (state === "linked" ? row.name : stagedName(row))),
   );
   let replaced = 0;
-  for (const row of pending) {
+  for (const { row, state } of pending) {
     backupDirs();
     backupGuard();
     checkCustody();
-    const state = pendingRow(row);
-    if (!state) {
+    if (pendingRow(row) !== state) {
       throw new Error("Replacement state changed: " + row.path);
     }
     checkCustody();
@@ -475,6 +497,9 @@ export function recoverPreparationFiles(
       fs.renameSync(next, row.path);
     } else {
       if (state !== "linked") {
+        // After this rename an absent destination could be a later deletion.
+        // Only the matching live hard link authorizes finishing this attempt.
+        fs.renameSync(join(targetDir, stagedName(row)), next);
         fs.linkSync(next, row.path);
       }
       const installed = stat(row.path);

@@ -461,9 +461,13 @@ inode and each empty file’s original identity and mode. The plan records absen
 itself is interrupted, its private `.pending-*` directory is incomplete;
 preserve it when inspecting the result.
 
-Recovery installs only the selected target bytes. After an interruption,
+Recovery refuses selected ignored, untracked files before publishing the
+backup. Recovery installs only the selected target bytes. After an interruption,
 repeat the exact sealed command. It verifies the archive and remaining
-preimages before continuing. If a guard refuses, preserve the checkout and
+preimages before continuing. Once installation of a missing file starts, a
+retry can finish it only if the destination still exists as the same hard
+link. An absent destination at this point could be a later deletion.
+If a guard refuses, preserve the checkout and
 backup and inspect the reported mismatch. After recovery succeeds, rerun
 the original bound preparation command with its original arguments to
 complete the index and branch transition and retire the journal.

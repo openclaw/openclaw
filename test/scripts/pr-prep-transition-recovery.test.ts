@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import {
+  appendFileSync,
   existsSync,
   lstatSync,
   mkdirSync,
@@ -230,6 +231,60 @@ describe.skipIf(process.platform === "win32")("sealed preparation working-file r
       expect(
         readdirSync(f.local("")).some((name) => name.startsWith("review-transition-recovery.")),
       ).toBe(false);
+      authority();
+    },
+  );
+
+  it("protects an ignored target addition before publishing the backup or replacing any file", () => {
+    const { f, missing, zero, addition, run, authority } = fixture();
+    const exclude = f.prepGit("rev-parse", "--path-format=absolute", "--git-path", "info/exclude");
+    appendFileSync(exclude, "\n/docs/added.md\n");
+    expect(
+      f.prepGit("ls-files", "--others", "--ignored", "--exclude-standard", "--", "docs/added.md"),
+    ).toBe("docs/added.md");
+    const refused = run();
+    expect(refused.status).not.toBe(0);
+    expect(refused.stderr).toContain(
+      "Selected ignored file would block preparation replay: docs/added.md",
+    );
+    expect(
+      readdirSync(f.local("")).some((name) => name.startsWith("review-transition-recovery.")),
+    ).toBe(false);
+    expect(existsSync(missing)).toBe(false);
+    expect(readFileSync(zero)).toHaveLength(0);
+    expect(readFileSync(addition)).toHaveLength(0);
+    authority();
+  });
+
+  it.each(["before link", "after deletion"])(
+    "preserves an absent destination on retry %s",
+    (phase) => {
+      const { f, missing, zero, addition, run, backup, authority } = fixture();
+      const fault = join(f.root, "stop-link.cjs");
+      const injected =
+        phase === "before link"
+          ? 'const link = fs.linkSync; fs.linkSync = function(src,dst){if(String(src).endsWith("/target/0"))throw Error("fixture link boundary");return link.call(this,src,dst)}'
+          : 'const unlink = fs.unlinkSync; fs.unlinkSync = function(path){if(String(path).endsWith("/target/0"))throw Error("fixture link boundary");return unlink.call(this,path)}';
+      writeFileSync(fault, 'const fs = require("node:fs"); ' + injected);
+      const stopped = run({ NODE_OPTIONS: "--require=" + JSON.stringify(fault) });
+      expect(stopped.status).not.toBe(0);
+      expect(stopped.stderr).toContain("fixture link boundary");
+      const staged = join(backup, "target/0");
+      const inode = lstatSync(staged).ino;
+      if (phase === "after deletion") {
+        expect(lstatSync(missing).ino).toBe(inode);
+        rmSync(missing);
+      }
+      expect(existsSync(missing)).toBe(false);
+      const refused = run();
+      expect(refused.status).not.toBe(0);
+      expect(refused.stderr).toContain(
+        "Interrupted link has no matching destination: docs/fix-0.md",
+      );
+      expect(existsSync(missing)).toBe(false);
+      expect(lstatSync(staged).ino).toBe(inode);
+      expect(readFileSync(zero)).toHaveLength(0);
+      expect(readFileSync(addition)).toHaveLength(0);
       authority();
     },
   );
