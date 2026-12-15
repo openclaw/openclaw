@@ -144,7 +144,13 @@ function pushStandaloneFileStartupDiagnostic(params: {
   }
   const normalized = normalizePluginsConfig(config.plugins);
   const { slots } = normalized;
-  const state = resolveEffectivePluginActivationState({ id, origin, config: normalized });
+  const state = resolveEffectivePluginActivationState({
+    id,
+    origin,
+    config: normalized,
+    channelIds: record.channels,
+    rootConfig: config,
+  });
   if (!state.enabled || !state.explicitlyEnabled) {
     return;
   }

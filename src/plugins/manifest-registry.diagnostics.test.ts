@@ -199,6 +199,12 @@ describe("standalone plugin file startup intent", () => {
     },
     { name: "listed in load.paths only", plugins: {}, reported: false },
     {
+      name: "enabled, its channel is switched off",
+      plugins: enabled,
+      channels: ["policy-chat"],
+      reported: false,
+    },
+    {
       name: "enabled, load.paths lists its directory",
       plugins: enabled,
       directory: true,
@@ -241,6 +247,7 @@ describe("standalone plugin file startup intent", () => {
 
     const registry = loadPluginManifestRegistryCore({
       config: {
+        channels: { "policy-chat": { enabled: false } },
         plugins: { ...plugins, load: { paths: [directory ? file.rootDir : file.source] } },
       },
       candidates: [file],
