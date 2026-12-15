@@ -105,7 +105,7 @@ it.skipIf(process.platform === "win32")(
         expect(process.kill(pid!, "SIGUSR2")).toBe(true);
         await vi.waitFor(
           () => {
-            expect(() => process.kill(selectionPid, 0)).toThrowError(
+            expect(() => process.kill(selection.pid, 0)).toThrowError(
               expect.objectContaining({ code: "ESRCH" }),
             );
           },
