@@ -49,7 +49,6 @@ import { createAgentLifecycleTerminalBackstop } from "./agent-lifecycle-terminal
 import { buildContextOverflowRecoveryText } from "./agent-runner-context-recovery.js";
 import type { AgentTurnInternalResult, AgentTurnParams } from "./agent-runner-execution.types.js";
 import {
-  isDirectConversationContext,
   isNonDirectConversationContext,
   resolveSharedProviderFailureText,
 } from "./agent-runner-failure-audience.js";
@@ -374,10 +373,7 @@ export async function handleAgentExecutionError(params: {
     attempts,
     config: params.runtimeConfig,
   });
-  const addProviderDetail = (text: string) =>
-    isDirectConversationContext(turn.sessionCtx, turn.followupRun.run)
-      ? appendProviderFailureDetail(text, failoverFacts)
-      : text;
+  const addProviderDetail = (text: string) => appendProviderFailureDetail(text, failoverFacts);
   const failoverReason = failoverFacts.reason;
   const isBilling = failureSummary?.kind === "billing";
   const isContextOverflow =
@@ -425,7 +421,7 @@ export async function handleAgentExecutionError(params: {
   });
   if (sharedText) {
     defaultRuntime.error(`Embedded agent failed before reply: ${message}`);
-    return await settleFailure({ text: sharedText });
+    return await settleFailure({ text: sharedText, sanitizedProviderErrorNotice: true });
   }
   const selectedLoginCopy =
     failoverFacts.code === "selected_auth_profile_unavailable"

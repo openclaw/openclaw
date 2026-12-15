@@ -21,7 +21,6 @@ import {
 import { resolveDeferredLifecycleTerminal } from "./agent-lifecycle-terminal.js";
 import { buildContextOverflowRecoveryText } from "./agent-runner-context-recovery.js";
 import { resolveSourceReplyPolicy } from "./agent-runner-core.js";
-import { isDirectConversationContext } from "./agent-runner-failure-audience.js";
 import { markAgentRunFailureReplyPayload } from "./agent-runner-failure-reply.js";
 import type { AgentFallbackCandidatesResult } from "./agent-runner-fallback-candidate.js";
 import type {
@@ -101,8 +100,7 @@ export async function settleAgentFallbackCycle(params: {
     terminalRunFailed &&
     (!deferredTerminal.error ||
       providerFailure?.rawError !== undefined ||
-      failedRoute?.error !== undefined) &&
-    isDirectConversationContext(turn.sessionCtx, turn.followupRun.run)
+      failedRoute?.error !== undefined)
       ? appendProviderFailureDetail(deferredTerminal.error ?? originalErrorText, {
           provider:
             providerFailure?.provider ?? errorPayload?.failure?.provider ?? fallbackProvider,

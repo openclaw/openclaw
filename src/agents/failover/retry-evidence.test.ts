@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { projectProviderError } from "../../../packages/ai/src/utils/provider-error.js";
 import { classifyFailoverSignal } from "./classify.js";
 import {
   classifyRateLimitWindow,
@@ -23,7 +24,17 @@ it.each(
     "Responses stream closed before a terminal response event",
     "Returned HTTP 200 with an empty stream",
     "Connection closed before any response event",
-  ].flatMap((message) => [message, `${message}; request ID: req_stream`]),
+  ].flatMap((message) =>
+    [
+      {},
+      { "x-request-id": "req_stream" },
+      { "retry-after": "2" },
+      { "retry-after": "2", "x-request-id": "req_stream" },
+    ].map(
+      (headers) =>
+        projectProviderError(Object.assign(new Error(message), { headers })).errorMessage,
+    ),
+  ),
 )("keeps incomplete Responses streams eligible for transient recovery: %s", (message) => {
   const signal = { message };
   const classification = classifyFailoverSignal(signal);

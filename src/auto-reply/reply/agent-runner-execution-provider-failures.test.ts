@@ -13,6 +13,8 @@ import * as profileSelection from "../../agents/model-profile-selection.js";
 import { prepareThinkingProfileFixture } from "../../agents/model-profile-thinking.test-support.js";
 import { resolveThinkingDefault } from "../../agents/model-thinking-default.js";
 import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
+import { makeCronJob } from "../../cron/delivery.test-helpers.js";
+import { TEST_SCHEDULED_TURN } from "../../cron/scheduled-occurrence.test-support.js";
 import { projectChatDisplayMessages } from "../../gateway/chat-display-projection.core.js";
 import { createAgentEventTestHarness } from "../../gateway/server-chat.agent-events.test-harness.js";
 import { seed, runId, target } from "../../gateway/session-lifecycle-run-failure.test-support.js";
@@ -140,23 +142,41 @@ function createOpenAiServiceUnavailableError() {
 }
 
 describe("executeAgentTurn: provider failures", () => {
-  it.each([{}, { Provider: "cron", Surface: "cron" }])(
-    "keeps model diagnostics private for a non-direct execution audience: %j",
-    async (sessionCtx) => {
-      state.runEmbeddedAgentMock.mockRejectedValueOnce(
-        new FailoverError("Temporarily unavailable", {
-          provider: "fixture-proxy",
-          model: "fixture",
-          reason: "server_error",
-          status: 503,
-          rawError: "503 private-diagnostic-canary",
-        }),
-      );
-      const payload = finalPayload(await executeTestTurn({ sessionCtx }));
-      expect(payload.text).not.toContain("private-diagnostic-canary");
-      expect(payload.text).not.toContain("Provider detail:");
+  it.each([
+    { label: "unknown", sessionCtx: {} },
+    {
+      label: "shared Control UI",
+      sessionCtx: { Provider: "webchat", Surface: "webchat", ChatType: "group" },
     },
-  );
+    {
+      label: "channel group",
+      sessionCtx: { Provider: "discord", Surface: "discord", ChatType: "group" },
+    },
+    { label: "cron", sessionCtx: { Provider: "cron", Surface: "cron" } },
+    { label: "subagent", sessionCtx: { SessionKey: "agent:main:subagent:fixture" } },
+  ])("shows the exact local model rejection for $label", async ({ label, sessionCtx }) => {
+    const message = "fixture does not support Ultrafast. Choose a supported speed.";
+    state.runEmbeddedAgentMock.mockRejectedValueOnce(
+      new FailoverError(message, {
+        provider: "fixture-proxy",
+        model: "fixture",
+        reason: "format",
+        code: "openclaw_unsupported_service_tier",
+        rawError: message,
+      }),
+    );
+    const followupRun = createFollowupRun({});
+    if (label === "cron") {
+      followupRun.run.scheduledAutomation = {
+        ...TEST_SCHEDULED_TURN,
+        job: makeCronJob({}),
+      };
+    }
+    const payload = finalPayload(await executeTestTurn({ sessionCtx, followupRun }));
+    expect(payload.text?.replaceAll("\\", "")).toContain("fixture-proxy/fixture");
+    expect(payload.text?.replaceAll("\\", "")).toContain(message);
+    expect(state.runEmbeddedAgentMock).toHaveBeenCalledOnce();
+  });
 
   it("keeps returned provider diagnostics when finishing already supplied generic error copy", async () => {
     const generic = "OpenClaw couldn't finish this reply";
@@ -521,11 +541,15 @@ describe("executeAgentTurn: provider failures", () => {
     );
     expect(payload).toMatchObject({
       isError: true,
-      text: PROVIDER_AUTHENTICATION_ERROR_USER_MESSAGE,
+      text: expect.stringContaining(PROVIDER_AUTHENTICATION_ERROR_USER_MESSAGE),
       failure: { provider: "openai", model: "gpt-5.5", failoverReason: "auth" },
     });
     expect(payload.text).not.toBe(SILENT_REPLY_TOKEN);
     expect(payload.text).not.toContain(rawError);
+    expect(payload.text?.split("\n\nProvider detail: ")[0]).toBe(
+      PROVIDER_AUTHENTICATION_ERROR_USER_MESSAGE,
+    );
+    expect(payload.text?.replaceAll("\\", "")).toContain("Missing bearer or basic authentication");
   });
 
   it.each(["channel", "control UI"] as const)(
@@ -1007,7 +1031,11 @@ describe("executeAgentTurn: provider failures", () => {
 
       expect(state.runEmbeddedAgentMock).toHaveBeenCalledTimes(1);
       const payload = finalPayload(result);
-      expect(payload).toMatchObject({ isError: true, text: PROVIDER_INTERNAL_ERROR_USER_MESSAGE });
+      expect(payload).toMatchObject({ isError: true });
+      expect(payload.text?.split("\n\nProvider detail: ")[0]).toBe(
+        PROVIDER_INTERNAL_ERROR_USER_MESSAGE,
+      );
+      expect(payload.text?.replaceAll("\\", "")).toContain("Service Unavailable");
       expect(payload.text).not.toBe(SILENT_REPLY_TOKEN);
       expect(payload.text).not.toContain(OPENAI_SERVICE_UNAVAILABLE_MESSAGE);
       expect(getReplyPayloadMetadata(payload)).toMatchObject({

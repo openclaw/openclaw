@@ -296,9 +296,13 @@ it("still forwards provider-authored usage-limit guidance", () => {
   ).toBe(`⚠️ ${hint}`);
 });
 describe.each(["openai", "fixture-proxy"])("%s channel failure diagnostics", (provider) => {
-  it.each(["1 day", "0.5 days", "1 msec", "Infinity milliseconds"])(
-    "does not repeat timed retry advice after recovery is disabled: %s",
-    (delay) => {
+  it.each(
+    ["1 day", "0.5 days", "1 msec", "30 seconds", "Infinity milliseconds"].flatMap((delay) =>
+      ["in", "after"].map((preposition) => ({ delay, preposition })),
+    ),
+  )(
+    "does not repeat timed retry advice after recovery is disabled: $preposition $delay",
+    ({ delay, preposition }) => {
       const payload = knownReply(
         new FailoverError("Rate-limit recovery is disabled", {
           provider,
@@ -306,7 +310,7 @@ describe.each(["openai", "fixture-proxy"])("%s channel failure diagnostics", (pr
           reason: "rate_limit",
           status: 429,
           rateLimitRetriesExhausted: 0,
-          rawError: `429 rate limit exceeded. Please retry in ${delay}.`,
+          rawError: `429 rate limit exceeded. Please try again ${preposition} ${delay}.`,
         }),
       );
       expect(payload?.text).toMatch(/rate.limit recovery is disabled|is rate-limited/iu);
@@ -315,20 +319,41 @@ describe.each(["openai", "fixture-proxy"])("%s channel failure diagnostics", (pr
     },
   );
 
-  it.each([{}, { Provider: "cron", Surface: "cron" }, { ChatType: "group" }])(
-    "does not disclose provider diagnostics without a confirmed direct audience: %j",
-    (sessionCtx) => {
-      const error = new FailoverError("Temporarily unavailable", {
+  it("keeps the blank-output cause instead of publishing an internal tool-stream limit", () => {
+    const payload = knownReply(
+      new FailoverError("The model returned only blank output in a tool call", {
         provider,
         model: "fixture",
-        reason: "server_error",
-        status: 503,
-        rawError: "503 private-diagnostic-canary",
-      });
-      expect(knownReply(error, sessionCtx)?.text).not.toContain("private-diagnostic-canary");
-      expect(knownReply(error, sessionCtx)?.text).not.toContain("Provider detail:");
-    },
-  );
+        reason: "format",
+        code: "degenerate_output",
+        rawError: "Tool-call argument stream exceeded its size limit",
+      }),
+    );
+    expect(payload?.text).toContain("returned only blank output");
+    expect(payload?.text?.replaceAll("\\", "")).toContain(`${provider}/fixture`);
+    expect(payload?.text).not.toContain("Tool-call argument stream exceeded");
+  });
+
+  it.each([
+    {},
+    { Provider: "cron", Surface: "cron" },
+    { ChatType: "group" },
+    { ChatType: "channel" },
+  ])("shows the redacted failure reason to every audience: %j", (sessionCtx) => {
+    const error = new FailoverError("Temporarily unavailable", {
+      provider,
+      model: "fixture",
+      reason: "server_error",
+      status: 503,
+      rawError:
+        "503 capacity exhausted for account_id: acct-fixture, organization org-fixture. Contact person@example.test. https://fixture.invalid/?token=private-canary",
+    });
+    const text = knownReply(error, sessionCtx)?.text?.replaceAll("\\", "");
+    expect(text).toContain(`${provider}/fixture`);
+    expect(text).toContain("HTTP 503");
+    expect(text).toContain("capacity exhausted");
+    expect(text).not.toMatch(/acct-fixture|org-fixture|person@example\.test|private-canary/u);
+  });
 
   it.each([
     ["rate_limit", 429, "rate_limit_exceeded", "Token rate limit exceeded"],
@@ -362,6 +387,24 @@ describe.each(["openai", "fixture-proxy"])("%s channel failure diagnostics", (pr
     }
     expect(text).not.toContain("private-canary");
     expect(text?.replaceAll("\\", "")).toContain("Request ID: req_channel");
+  });
+
+  it("redacts account data in format summaries without hiding the request rejection", () => {
+    const message =
+      "Request rejected for org-fixture and person@example.test: unsupported parameter temperature. See https://fixture.invalid/docs/errors";
+    const text = knownReply(
+      new FailoverError(message, {
+        provider,
+        model: "fixture",
+        reason: "format",
+        status: 400,
+        rawError: message,
+      }),
+      groupCtx,
+    )?.text?.replaceAll("\\", "");
+    expect(text).toContain("unsupported parameter temperature");
+    expect(text).toContain("https://fixture.invalid/docs/errors");
+    expect(text).not.toMatch(/org-fixture|person@example\.test/u);
   });
 });
 

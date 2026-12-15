@@ -1,4 +1,5 @@
 import { createServer } from "node:http";
+import path from "node:path";
 import { buffer } from "node:stream/consumers";
 import type { Page } from "playwright";
 import { expect, it } from "vitest";
@@ -17,6 +18,7 @@ import { callGateway, createChatGatewayInstance } from "./chat-real-gateway.test
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.js";
 
 let instance: OpenClawTestInstance;
+let upstreamBaseUrl: string;
 let upstreamRequests = 0;
 let blankToolStream = false;
 const opaqueDiagnostic = "Private provider diagnostic fixture-marker /fixture/internal";
@@ -81,6 +83,7 @@ const suite = createControlUiE2eSuite({
         }),
     });
     const baseUrl = `http://127.0.0.1:${upstream.claim.port}/v1`;
+    upstreamBaseUrl = baseUrl;
     const provider = {
       api: "openai-completions",
       apiKey: "sk-synthetic-revoked",
@@ -156,6 +159,104 @@ async function openPrivateChatDocument(page: Page, entryUrl: URL) {
 }
 
 suite.define(() => {
+  it.skipIf(!process.env.OPENCLAW_E2E_BASELINE_ENTRYPOINT)(
+    "loads a failure written before upgrading and keeps the next diagnostic",
+    async () => {
+      const entrypoint = [process.env.OPENCLAW_E2E_BASELINE_ENTRYPOINT!];
+      providerFailure = { status: 418, message: "Upgrade provider failure fixture-marker" };
+      const upgrade = await createChatGatewayInstance({
+        name: "saved-model-failure-upgrade",
+        provider: "upgrade-fixture",
+        identity: "Assistant",
+        model: "current",
+        api: "openai-completions",
+        baseUrl: upstreamBaseUrl,
+        apiKey: "fixture-key",
+        models: [{ id: "current", name: "Upgrade fixture model" }],
+        entrypoint,
+        config: { update: { checkOnStart: false }, browser: { enabled: false } },
+      });
+      try {
+        await upgrade.startGateway();
+        await suite.withPage(
+          { locale: "en-US", serviceWorkers: "block", viewport: { width: 1280, height: 900 } },
+          async ({ page }) => {
+            const key = "agent:main:upgrade-failure";
+            await callGateway(upgrade, "sessions.create", { key, agentId: "main" });
+            await pairFixture(page, upgrade);
+            const base = new URL(upgrade.url);
+            base.protocol = "http:";
+            const chatUrl = new URL(controlUiSessionUrl(base.href, key));
+            const entryUrl = new URL(buildControlUiSessionEntryUrl(chatUrl.pathname, ""), chatUrl);
+            await openPrivateChatDocument(page, entryUrl);
+            const composer = page.getByRole("textbox", { name: "Chat composer", exact: true });
+            const send = page.getByRole("button", { name: "Send message", exact: true });
+            await composer.fill("Read the saved project overview.");
+            await send.click();
+            const notices = page.locator(".chat-run-failure");
+            await expect.poll(() => notices.count(), { timeout: 90_000 }).toBe(1);
+            await openPrivateChatDocument(page, entryUrl);
+            await page.getByText("Read the saved project overview.", { exact: true }).waitFor();
+            const previousMessages: unknown = JSON.parse(
+              await callGateway(upgrade, "chat.history", { sessionKey: key }),
+            ).messages;
+            expect(Array.isArray(previousMessages)).toBe(true);
+            await expect
+              .poll(() => notices.first().locator(".chat-run-failure__title").textContent())
+              .toBe("Couldn’t finish this reply");
+            expect(await notices.first().textContent()).not.toContain(
+              "Upgrade provider failure fixture-marker",
+            );
+            const shot = process.env.OPENCLAW_E2E_SHOT;
+            if (shot) {
+              await page.screenshot({ path: `${shot}-pre-upgrade.png`, animations: "disabled" });
+            }
+            await upgrade.stopGateway();
+            entrypoint.splice(0, entrypoint.length, path.resolve("dist/index.js"));
+            await upgrade.startGateway();
+            await openPrivateChatDocument(page, entryUrl);
+            await page.getByText("Read the saved project overview.", { exact: true }).waitFor();
+            await expect
+              .poll(() => notices.first().locator(".chat-run-failure__title").textContent())
+              .toBe("Couldn’t finish this reply");
+            const upgradedMessages: unknown = JSON.parse(
+              await callGateway(upgrade, "chat.history", { sessionKey: key }),
+            ).messages;
+            expect(upgradedMessages).toEqual(previousMessages);
+            expect(await notices.first().textContent()).not.toContain(
+              "Upgrade provider failure fixture-marker",
+            );
+            if (shot) {
+              await page.screenshot({ path: `${shot}-post-upgrade.png`, animations: "disabled" });
+            }
+            await composer.fill("Read the project overview after the upgrade.");
+            await send.click();
+            await expect
+              .poll(() => notices.last().textContent(), { timeout: 90_000 })
+              .toContain("Upgrade provider failure fixture-marker");
+            expect(await notices.last().textContent()).toContain("upgrade-fixture/current");
+            await openPrivateChatDocument(page, entryUrl);
+            await page
+              .getByText("Read the project overview after the upgrade.", { exact: true })
+              .waitFor();
+            await expect
+              .poll(() => notices.last().textContent())
+              .toContain("Upgrade provider failure fixture-marker");
+            if (shot) {
+              await page.screenshot({
+                path: `${shot}-upgraded-new-error.png`,
+                animations: "disabled",
+              });
+            }
+          },
+        );
+      } finally {
+        providerFailure = undefined;
+        await upgrade.cleanup();
+      }
+    },
+  );
+
   it("keeps the blank tool call explanation in the saved chat", async () => {
     blankToolStream = true;
     try {

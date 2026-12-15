@@ -152,7 +152,7 @@ policy. OpenClaw does not retry them with thinking disabled.
     Run the winning fallback candidate without changing the session's selected provider/model.
   </Step>
   <Step title="Report failure if exhausted">
-    If every candidate fails, surface the terminal failure. Direct chats can show a short, redacted provider diagnostic, including the request ID when available. Shared channels keep account diagnostics private. Thrown exhaustion summaries include structured per-attempt details and the soonest cooldown expiry when one is known.
+    If every candidate fails, surface the terminal failure. Every audience, including shared chats, channels, scheduled runs and subagents, receives the specific failure reason with the provider/model and available HTTP status or error code. Diagnostics are bounded and redact credentials and account identifiers, not the failure reason. If the provider sends no error details, the notice says so. Request IDs are included when available. Thrown exhaustion summaries include structured per-attempt details and the soonest cooldown expiry when one is known.
   </Step>
 </Steps>
 

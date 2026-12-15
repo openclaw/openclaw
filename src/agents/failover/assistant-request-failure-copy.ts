@@ -1,4 +1,5 @@
 import { RETRY_AFTER_TEXT_RE, parseRetryAfterTextSeconds } from "@openclaw/ai/internal/retry-after";
+import { redactSensitiveUrlLikeString } from "@openclaw/net-policy/redact-sensitive-url";
 import { safeParseJsonRecord } from "@openclaw/normalization-core/json-coercion";
 import { asPositiveSafeInteger } from "@openclaw/normalization-core/number-coercion";
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
@@ -58,6 +59,19 @@ type AssistantRequestFailureCopyFacts = {
   code?: string;
 };
 
+function redactProviderFailureText(value: string): string {
+  return redactSensitiveText(
+    value.replace(/\b(?:https?|wss?):\/\/[^\s<>"']+/giu, redactSensitiveUrlLikeString),
+    { mode: "tools" },
+  )
+    .replace(/\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b/giu, "[email redacted]")
+    .replace(/\b(?:org|acct|proj)[_-][\w-]+\b/giu, "[account redacted]")
+    .replace(
+      /\b((?:account|organization|org|project)[ _-]?id\s*[:=]\s*)[\w.-]+/giu,
+      "$1[account redacted]",
+    );
+}
+
 export function appendProviderFailureDetail(
   text: string,
   facts: AssistantRequestFailureCopyFacts & { providerDiagnostic?: string },
@@ -65,7 +79,10 @@ export function appendProviderFailureDetail(
   if (!facts.provider || !facts.model || facts.providerDiagnostic === undefined) {
     return text;
   }
-  const raw = facts.providerDiagnostic.trim();
+  const raw =
+    facts.code === DEGENERATE_OUTPUT_ERROR_CODE
+      ? "The model returned only blank output in a tool call."
+      : facts.providerDiagnostic.trim();
   const suffixRequestId = /; request ID: ([\w.:-]{1,128})$/u.exec(raw)?.[1];
   const diagnostic = (
     suffixRequestId ? raw.slice(0, raw.lastIndexOf("; request ID: ")) : raw
@@ -86,24 +103,25 @@ export function appendProviderFailureDetail(
   const safe = (value: string, limit: number) =>
     escapeMarkdownText(
       truncateUtf16Safe(
-        redactSensitiveText(
-          value.replace(/\b(?:https?|wss?):\/\/[^\s<>"']+/giu, "[URL redacted]"),
-          { mode: "tools" },
-        )
+        redactProviderFailureText(value)
           .replace(/[\p{Cc}\p{Cf}\s]+/gu, " ")
           .trim(),
         limit,
       ),
     );
+  const removeTimedInstruction = (instruction: string, delay: string) =>
+    parseRetryAfterTextSeconds(delay.trim()) !== undefined ? "" : instruction;
   const message = /^(?:unknown (?:provider )?error)(?: \(no error details in response\))?$/iu.test(
     plain,
   )
     ? "Provider reported a failure without error details."
     : plain
         .replace(/^Error Code [^:]+:\s*/iu, "")
-        .replace(new RegExp(RETRY_AFTER_TEXT_RE, "gi"), (instruction, delay: string) =>
-          parseRetryAfterTextSeconds(delay.trim()) !== undefined ? "" : instruction,
+        .replace(
+          /\b(?:please\s+)?(?:try again|retry)\s+after\s+([^\r\n;]+)/giu,
+          removeTimedInstruction,
         )
+        .replace(new RegExp(RETRY_AFTER_TEXT_RE, "gi"), removeTimedInstruction)
         .trim();
   const code =
     parsed?.code ??
@@ -123,7 +141,7 @@ export function appendProviderFailureDetail(
     .filter(Boolean)
     .join(" · ");
   return detail
-    ? `${text}${PROVIDER_FAILURE_DETAIL_SEPARATOR}${safe(facts.provider, 48)}/${safe(facts.model, 96)}: ${detail}`
+    ? `${redactProviderFailureText(text)}${PROVIDER_FAILURE_DETAIL_SEPARATOR}${safe(facts.provider, 48)}/${safe(facts.model, 96)}: ${detail}`
     : text;
 }
 
@@ -400,7 +418,7 @@ export function renderFormatErrorCopy(raw: string, options?: FailureCopyOptions)
     if (options?.includeRawFormatDetails === false) {
       return PROVIDER_SCHEMA_REJECTION_USER_TEXT;
     }
-    const detail = redactSensitiveText(candidate, { mode: "tools" })
+    const detail = redactProviderFailureText(candidate)
       .replace(/[\p{Cc}\p{Cf}\s]+/gu, " ")
       .trim();
     if (!detail) {

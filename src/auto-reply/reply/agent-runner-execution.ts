@@ -519,6 +519,10 @@ async function executeAgentTurnInternalLoop(
       }
       const raw = failure.rawError ?? "";
       const error = new FailoverError(raw, {
+        provider: failure.provider,
+        model: failure.model,
+        code: failure.code,
+        rawError: failure.rawError,
         reason: failure.reason,
         rateLimitResetAt: failure.rateLimitResetAt,
         rateLimitRetriesExhausted: failure.rateLimitRetriesExhausted,

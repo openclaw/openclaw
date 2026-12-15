@@ -219,38 +219,31 @@ describe("provider failures in configured shared rooms", () => {
       }
       expect(state.runEmbeddedAgentMock).toHaveBeenCalledOnce();
       const returned = result.runResult.payloads;
-      if (ctx === dm) {
-        expect(returned).toHaveLength(siblings.length);
-        siblings.forEach((sibling, index) => expect(returned?.[index]).toBe(sibling));
-        expect(terminal.text).toBe(originalText);
-        expect(getReplyPayloadMetadata(terminal)).toBe(metadata);
-        expect(result.terminalFailurePayload).toMatchObject({ isError: true });
-        expect(result.terminalFailurePayload?.text).toContain("Provider detail: external/");
-        expect(result.terminalFailurePayload?.text).toContain("HTTP 500");
-        expect(result.terminalFailurePayload?.text?.replaceAll("\\", "")).toContain(
-          "private-account upstream failure",
-        );
-        return;
-      }
-      expect(returned).toHaveLength(siblings.length + 1);
+      expect(returned).toHaveLength(siblings.length);
       siblings.forEach((sibling, index) => expect(returned?.[index]).toBe(sibling));
       expect(warning.text).toBe("⚠️ Tool returned HTTP 503");
-      const notice = returned?.at(-1);
-      expect(notice).toBe(terminal);
+      expect(terminal.text).toBe(originalText);
       expect(getReplyPayloadMetadata(terminal)).toBe(metadata);
-      if (ctx === room) {
-        expect(notice?.text).toBe(originalText);
+      const notice = result.terminalFailurePayload;
+      expect(notice).toMatchObject({ isError: true });
+      expect(notice?.text).toContain("Provider detail: external/");
+      expect(notice?.text).toContain(overloaded ? "HTTP 503" : "HTTP 500");
+      expect(notice?.text?.replaceAll("\\", "")).toContain(
+        overloaded ? "Service Unavailable" : "private-account upstream failure",
+      );
+      if (ctx === dm || ctx === room) {
         return;
       }
       expect(notice?.text).toMatch(
         overloaded ? /AI service is busy/iu : /AI service couldn’t complete/iu,
       );
       expect(notice?.text).toMatch(/check the conversation for completed work/iu);
-      expect(notice?.text).not.toMatch(privateLabels);
+      const summary = notice?.text?.split("\n\nProvider detail: ")[0];
+      expect(summary).not.toMatch(privateLabels);
       if (ctx === owner) {
         expect(notice?.text).toMatch(/Gateway owner.*Models/u);
       } else {
-        expectMemberNotice(notice?.text);
+        expectMemberNotice(summary);
         expect(notice?.text).not.toContain("Models");
       }
       if (overloaded) {

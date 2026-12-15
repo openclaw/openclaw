@@ -78,7 +78,6 @@ import type { TemplateContext } from "../templating.js";
 import type { VerboseLevel } from "../thinking.js";
 import type { ReplyPayload } from "../types.js";
 import {
-  isDirectConversationContext,
   isNonDirectConversationContext,
   resolveSharedProviderFailureText,
   type ReplyFailureAudience,
@@ -616,9 +615,7 @@ export function buildKnownAgentRunFailureReplyPayload(params: {
           failoverFacts,
         },
       );
-  const text = isDirectConversationContext(params.sessionCtx)
-    ? appendProviderFailureDetail(externalRunFailureReply.text, failoverFacts)
-    : externalRunFailureReply.text;
+  const text = appendProviderFailureDetail(externalRunFailureReply.text, failoverFacts);
   if (externalRunFailureReply.isGenericRunnerFailure && text === externalRunFailureReply.text) {
     return undefined;
   }

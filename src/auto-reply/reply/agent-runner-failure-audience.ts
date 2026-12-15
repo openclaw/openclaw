@@ -9,6 +9,7 @@ import {
 } from "../../agents/failover-error.js";
 import {
   API_KEY_EXPIRED_ERROR_CODE,
+  appendProviderFailureDetail,
   renderSharedProviderFailureCopy,
 } from "../../agents/failover/assistant-request-failure-copy.js";
 import { CLI_LIVE_SESSION_REFUSAL_TEXT } from "../../agents/failover/error.js";
@@ -31,13 +32,6 @@ type ExternalFailureConversationContext = Pick<
 export function isNonDirectConversationContext(ctx: ExternalFailureConversationContext): boolean {
   const chatType = normalizeLowercaseStringOrEmpty(ctx.ChatType);
   return chatType === "group" || chatType === "channel";
-}
-
-export function isDirectConversationContext(
-  ctx: ExternalFailureConversationContext,
-  run?: Pick<FollowupRun["run"], "scheduledAutomation">,
-): boolean {
-  return !run?.scheduledAutomation && normalizeLowercaseStringOrEmpty(ctx.ChatType) === "direct";
 }
 
 function formatSharedRetryTime(
@@ -127,7 +121,7 @@ export function resolveSharedProviderFailureText(params: {
     reason === "rate_limit" || reason === "overloaded" || reason === "server_error"
       ? formatSharedRetryTime(providerResetAt, params.config)
       : undefined;
-  return renderSharedProviderFailureCopy({
+  const text = renderSharedProviderFailureCopy({
     reason,
     owner: audience === "owner",
     retryAt,
@@ -136,6 +130,7 @@ export function resolveSharedProviderFailureText(params: {
       (facts.rateLimitRetriesExhausted ?? 0) > 0 ||
       (facts.reason === "timeout" && reason !== "timeout"),
   });
+  return text && appendProviderFailureDetail(text, facts);
 }
 
 function resolveCredentialReason(error: unknown) {
