@@ -200,6 +200,7 @@ describe("CronService failure alerts", () => {
             '⚠️ Automation "One-time report" failed.',
             "OpenClaw didn’t have the access this automation needed.",
             "Check automation history for details.",
+            "This one-time run has ended.",
           ].join("\n"),
           expect.objectContaining({ skipRepairAfterPost: true }),
         );
@@ -255,6 +256,7 @@ describe("CronService failure alerts", () => {
               '⚠️ Automation "Private report" failed.',
               "OpenClaw didn’t have the access this automation needed.",
               "Check automation history for details.",
+              ...(oneShot ? ["This one-time run has ended."] : []),
               "Your model provider needs a new login. Send /login openai from a private chat or the OpenClaw app.",
             ].join("\n"),
             expect.objectContaining({ skipRepairAfterPost: true }),
@@ -305,6 +307,7 @@ describe("CronService failure alerts", () => {
               : '⚠️ Automation "Private report" failed.',
             "OpenClaw didn’t have the access this automation needed.",
             "Check automation history for details.",
+            ...(oneShot ? ["This one-time run has ended."] : []),
             "Check or replace the provider’s API key under Models in the OpenClaw app.",
           ].join("\n");
           if (routed) {

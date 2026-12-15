@@ -601,10 +601,7 @@ function maybeEmitFailureAlert(
   const consecutiveCount = params.streakCount ?? params.consecutiveCount;
   const terminal = params.terminalOneShot === true;
   const authRunEnded =
-    terminal &&
-    params.job.schedule.kind === "at" &&
-    isSignInFailure(params.errorReason) &&
-    params.terminalAuthRecovery !== undefined;
+    terminal && params.job.schedule.kind === "at" && isSignInFailure(params.errorReason);
   const alertConfig = params.alertConfig;
   if (!alertConfig) {
     if (

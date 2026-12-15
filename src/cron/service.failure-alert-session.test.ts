@@ -61,6 +61,39 @@ const cases = [
   { id: "aggregate_typed_key_owner", target: named, owner: true, oneShot: true, final: "key" },
   { id: "aggregate_webhook", target: named, route: webhook, final: "status" },
   { id: "revoked_owner", target: named, owner: true, final: "key", revoked: true },
+  { id: "revoked_unrouted_one_shot", target: named, oneShot: true, final: "key", revoked: true },
+  {
+    id: "revoked_owner_one_shot",
+    target: named,
+    owner: true,
+    oneShot: true,
+    final: "key",
+    revoked: true,
+  },
+  {
+    id: "revoked_routed_one_shot",
+    target: named,
+    route: sendAlert,
+    oneShot: true,
+    final: "key",
+    revoked: true,
+  },
+  {
+    id: "revoked_webhook_one_shot",
+    target: named,
+    route: webhook,
+    oneShot: true,
+    final: "key",
+    revoked: true,
+  },
+  {
+    id: "revoked_disabled_recurring",
+    target: named,
+    route: sendAlert,
+    disabled: true,
+    final: "key",
+    revoked: true,
+  },
 ] as const;
 
 type FinalAttempt = "status" | "oauth" | "unmarked" | "key";
@@ -209,7 +242,7 @@ it("keeps typed terminal auth recovery through session-bound Cron dispatches", (
         const oneShot = "oneShot" in spec;
         const job = await cron.add({
           name: spec.id,
-          enabled: true,
+          enabled: !("disabled" in spec),
           agentId: "main",
           sessionTarget: spec.target,
           schedule: oneShot
@@ -225,7 +258,8 @@ it("keeps typed terminal auth recovery through session-bound Cron dispatches", (
           ...("owner" in spec ? { owner: { agentId: "main", sessionKey: namedKey } } : {}),
           ...("route" in spec ? { failureAlert: spec.route } : {}),
         });
-        await expect(cron.run(job.id, "force")).resolves.toEqual({ ok: true, ran: true });
+        const runMode = "revoked" in spec && oneShot ? "due" : "force";
+        await expect(cron.run(job.id, runMode)).resolves.toEqual({ ok: true, ran: true });
         expect(runSessionEvent).toHaveBeenCalledOnce();
         const settled = await runSessionEvent.mock.results[0]!.value;
         const saved = expectDefined(cron.getJob(job.id), "settled Cron job");
@@ -236,6 +270,15 @@ it("keeps typed terminal auth recovery through session-bound Cron dispatches", (
           errorClassification: { kind: "reason", reason },
         });
         expect(saved.state.lastErrorReason).toBe(reason);
+        if ("revoked" in spec) {
+          expect(settled.terminalAuthRecovery, spec.id).toBeUndefined();
+          expect(saved.enabled, spec.id).toBe(!oneShot && !("disabled" in spec));
+          if (oneShot || "disabled" in spec) {
+            expect(saved.state.nextRunAtMs, spec.id).toBeUndefined();
+          } else {
+            expect(saved.state.nextRunAtMs, spec.id).toBeGreaterThan(now);
+          }
+        }
         const delivery = "route" in spec;
         let notice;
         if (delivery) {
@@ -295,7 +338,22 @@ it("keeps typed terminal auth recovery through session-bound Cron dispatches", (
         return actual === expected ? [] : [{ id: notice.id, actual, expected }];
       });
       expect(mismatches).toEqual([]);
+      const incorrectFinality = notices.flatMap((notice) => {
+        const spec = expectDefined(
+          cases.find(({ id }) => id === notice.id),
+          "notice case",
+        );
+        const isWebhook = "mode" in notice && notice.mode === "webhook";
+        const expected = !isWebhook && "oneShot" in spec ? 1 : 0;
+        const actual = notice.text?.split("This one-time run has ended.").length ?? 1;
+        return actual - 1 === expected ? [] : [{ id: notice.id, actual: actual - 1, expected }];
+      });
+      expect(incorrectFinality).toEqual([]);
       for (const notice of notices) {
+        if (notice.id.startsWith("revoked_") && !("mode" in notice && notice.mode === "webhook")) {
+          expect(notice.text).not.toMatch(/sign in|signed in|Models|login|rerun|run it again/i);
+          expect(notice.text).toContain("Check automation history for details.");
+        }
         if (notice.id === "formatted_401_routed" && "payload" in notice) {
           expect(notice.payload.presentation).toBeUndefined();
         }
