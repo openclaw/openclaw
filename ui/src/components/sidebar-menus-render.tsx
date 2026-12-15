@@ -1,6 +1,6 @@
 import { getObserver } from "@solidjs/signals";
 import { dynamic, type JSX } from "@solidjs/web";
-import { createMemo, lazy, Loading, onCleanup, Show } from "solid-js";
+import { createMemo, lazy, Loading, onSettled, Show } from "solid-js";
 import { isRailSectionPin } from "../app-navigation.ts";
 import { gatewayPresentationScope } from "../app/gateway-presentation-scope.ts";
 import { isMobileNavLayout } from "../app/mobile-nav-layout.ts";
@@ -85,8 +85,10 @@ export const SidebarAgentMenu = lazy(async () => {
 
 function AgentMenu(props: Parameters<typeof SidebarAgentMenu>[0]) {
   const renderer = createSidebarRendererLoader(SidebarAgentMenu.preload);
-  onCleanup(renderer.dispose);
-  void renderer.load().catch(() => undefined);
+  onSettled(() => {
+    void renderer.load().catch(() => undefined);
+    return renderer.dispose;
+  });
   return (
     <renderer.Boundary>
       <SidebarAgentMenu {...props} />
