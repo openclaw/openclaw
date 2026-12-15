@@ -46,7 +46,7 @@ import {
   SINGLE_VALUE_FILE_REF_ID,
   type SecretRef,
 } from "../secrets/ref-contract.js";
-import { isConfigSecretTargetPath } from "../secrets/target-registry-query.js";
+import { createConfigSecretTargetPathMatcher } from "../secrets/target-registry-query.js";
 import type { ConfigUiHint, ConfigUiHints } from "../shared/config-ui-hints-types.js";
 import {
   parseConcreteConfigPathWithProvenance,
@@ -68,6 +68,7 @@ type SystemAgentConfigRedactionMetadata = {
   sensitiveHintPaths: readonly (readonly string[])[];
   wildcardHintPaths: readonly (readonly string[])[];
   argvPaths: readonly (readonly string[])[];
+  isSecretTargetPath: (path: readonly ConcreteConfigPathSegment[]) => boolean;
   resolvePluginId: (id: string) => string;
   pluginIds: ReadonlySet<string>;
   channelIds: ReadonlySet<string>;
@@ -112,6 +113,7 @@ function getBaseConfigRedactionMetadata(): SystemAgentConfigRedactionMetadata {
     ),
     wildcardHintPaths: collectUiHintPaths(schema.uiHints, (_hint, parts) => parts.includes("*")),
     argvPaths: CORE_ARGV_PATHS,
+    isSecretTargetPath: createConfigSecretTargetPathMatcher(),
     resolvePluginId: normalizePluginId,
     pluginIds: new Set(),
     channelIds: new Set(CHANNEL_IDS),
@@ -158,6 +160,10 @@ function resolveMetadataConfigRedaction(
         ),
       ),
     ],
+    isSecretTargetPath: createConfigSecretTargetPathMatcher({
+      config,
+      manifestRegistry: snapshot.manifestRegistry,
+    }),
     resolvePluginId: (id: string) => resolveManifestPluginId(normalizePluginId(id)),
     pluginIds: new Set(
       plugins
@@ -567,10 +573,13 @@ function parseConfigReviewPath(
   });
 }
 
-function isPartialConfigSecretRefPath(tokens: readonly ConcreteConfigPathSegment[]): boolean {
+function isPartialConfigSecretRefPath(
+  tokens: readonly ConcreteConfigPathSegment[],
+  metadata: SystemAgentConfigRedactionMetadata,
+): boolean {
   return (
     CONFIG_SECRET_REF_FIELDS.includes(String(tokens.at(-1) ?? "")) &&
-    isConfigSecretTargetPath(tokens.slice(0, -1))
+    metadata.isSecretTargetPath(tokens.slice(0, -1))
   );
 }
 
@@ -589,7 +598,7 @@ export function describeSystemAgentConfigApproval(
       const tokens = parseConfigReviewPath(operation.path, metadata);
       const metadataTokens = resolveConfigMetadataPath(tokens, metadata);
       const parts = metadataTokens.map(String);
-      if (isPartialConfigSecretRefPath(metadataTokens)) {
+      if (isPartialConfigSecretRefPath(metadataTokens, metadata)) {
         return { unavailable: true, retry: "reference" };
       }
       if (hasSensitiveConfigPathData(parts, metadata)) {
@@ -657,7 +666,7 @@ export function describeSystemAgentConfigApproval(
     const recordDestination = isConfigRecordDestination(parts, metadata);
     const candidateRef = recordDestination ? null : configObjectSecretRef(value);
     const secretRef =
-      candidateRef && isConfigSecretTargetPath(metadataTokens) ? candidateRef : null;
+      candidateRef && metadata.isSecretTargetPath(metadataTokens) ? candidateRef : null;
     if (secretRef) {
       if (!isReviewableConfigSecretRef(secretRef) || hasLegacySecretRefExtraFields(value)) {
         unavailable = true;
@@ -675,7 +684,7 @@ export function describeSystemAgentConfigApproval(
       !recordDestination &&
       typeof value === "string" &&
       (value.startsWith("${") ||
-        (value.trimStart().startsWith("$") && isConfigSecretTargetPath(metadataTokens))) &&
+        (value.trimStart().startsWith("$") && metadata.isSecretTargetPath(metadataTokens))) &&
       parseEnvTemplateSecretRef(value)
     ) {
       return value;
@@ -698,7 +707,7 @@ export function describeSystemAgentConfigApproval(
       return typeof value === "string"
         ? (describeConfigStringReferences(
             value,
-            value.trimStart().startsWith("$") && isConfigSecretTargetPath(metadataTokens),
+            value.trimStart().startsWith("$") && metadata.isSecretTargetPath(metadataTokens),
           ) ?? "<redacted>")
         : "<redacted>";
     }
@@ -724,7 +733,7 @@ export function describeSystemAgentConfigApproval(
   if (contextualArgsConfigPathKind(parts, metadata) === "entry") {
     return { unavailable: true, retry: "arguments" };
   }
-  if (isPartialConfigSecretRefPath(metadataTokens)) {
+  if (isPartialConfigSecretRefPath(metadataTokens, metadata)) {
     return { unavailable: true, retry: "reference" };
   }
   if (hasSensitiveConfigPathData(parts, metadata)) {

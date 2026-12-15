@@ -464,16 +464,32 @@ export function resolveConfigSecretTargetByPath(
   );
 }
 
-export function isConfigSecretTargetPath(
-  pathTokens: readonly ConcreteConfigPathSegment[],
-): boolean {
-  const matches = (entries: readonly CompiledTargetRegistryEntry[]) =>
-    entries.some((entry) => matchPathTokens(pathTokens, entry.pathTokens) !== null);
-  return (
-    matches(getCompiledCoreSecretTargetRegistryState().openClawCompiledSecretTargets) ||
-    matches(getPluginOwnedConfigPathEntries(pathTokens)) ||
-    matches(getPluginOwnedConfigPathEntries(pathTokens, true))
-  );
+export function createConfigSecretTargetPathMatcher(params?: {
+  config?: OpenClawConfig;
+  manifestRegistry: Pick<PluginManifestRegistry, "plugins">;
+}): (pathTokens: readonly ConcreteConfigPathSegment[]) => boolean {
+  const coreEntries = getCompiledCoreSecretTargetRegistryState().openClawCompiledSecretTargets;
+  let pluginEntries: CompiledTargetRegistryEntry[] | undefined;
+  return (pathTokens) => {
+    const matches = (entries: readonly CompiledTargetRegistryEntry[]) =>
+      entries.some((entry) => matchPathTokens(pathTokens, entry.pathTokens) !== null);
+    if (matches(coreEntries)) {
+      return true;
+    }
+    if (!params || (pathTokens[0] !== "plugins" && pathTokens[0] !== "channels")) {
+      return false;
+    }
+    pluginEntries ??= buildSecretTargetRegistryFromPlugins(params.manifestRegistry.plugins, {
+      config: params.config,
+      pluginConfig: {
+        pluginIds: params.manifestRegistry.plugins.map((plugin) => plugin.id),
+        includeChannelContracts: true,
+      },
+    })
+      .filter((entry) => entry.configFile === "openclaw.json")
+      .map(compileTargetRegistryEntry);
+    return matches(pluginEntries);
+  };
 }
 
 export function discoverConfigSecretTargets(

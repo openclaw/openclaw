@@ -289,6 +289,52 @@ describe("configuration approval evidence", () => {
     }, config);
   });
 
+  it("keeps SecretRef approval contracts bound to the selected plugin snapshot", () => {
+    const ref = { source: "env", provider: "default", id: "SYNTHETIC_RELOAD_TOKEN" } as const;
+    const config: OpenClawConfig = {
+      plugins: { entries: { "reload-proof": { enabled: false, config: {} } } },
+    };
+    const makeSnapshot = (field: string) =>
+      createPluginMetadataSnapshotFixture({
+        plugins: [
+          {
+            id: "reload-proof",
+            origin: "config",
+            configSchema: {
+              type: "object",
+              properties: { oldToken: {}, newToken: {} },
+            },
+            configUiHints: { oldToken: { sensitive: true }, newToken: { sensitive: true } },
+            configContracts: { secretInputs: { paths: [{ path: field }] } },
+          },
+        ],
+      });
+    const before = makeSnapshot("oldToken");
+    const after = makeSnapshot("newToken");
+    const check = (snapshot: typeof before, present: string, absent: string) =>
+      withPluginMetadataSnapshotScope(
+        snapshot,
+        () => {
+          setRuntimeConfigSnapshot(config, config);
+          const path = `plugins.entries.reload-proof.config.${present}`;
+          expect(configSet(path, ref)).toEqual({
+            description: `set config ${path} to ${JSON.stringify(ref)}`,
+          });
+          expect(configSet(`${path}.id`, "replacement")).toEqual({
+            unavailable: true,
+            retry: "reference",
+          });
+          expect(configSet(`plugins.entries.reload-proof.config.${absent}`, ref)).toEqual({
+            unavailable: true,
+          });
+        },
+        { config, trustConfigIdentity: true },
+      );
+    check(before, "oldToken", "newToken");
+    check(after, "newToken", "oldToken");
+    check(before, "oldToken", "newToken");
+  });
+
   it("requires a complete string array for the Codex argument-string form", () =>
     pluginMetadata!.run(() => {
       const path = "plugins.entries.codex.config.appServer";

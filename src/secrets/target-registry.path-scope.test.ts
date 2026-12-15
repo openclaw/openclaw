@@ -113,26 +113,21 @@ beforeEach(async () => {
 
 describe("secret target path ownership", () => {
   it("recognizes SecretInput destinations independently of plan eligibility", () => {
+    const matches = query.createConfigSecretTargetPathMatcher();
     const tokens = ["tools", "media", "models", 0, "request", "auth", "token"];
-    expect(query.isConfigSecretTargetPath(tokens)).toBe(true);
-    expect(query.isConfigSecretTargetPath(tokens.map(String))).toBe(false);
+    expect(matches(tokens)).toBe(true);
+    expect(matches(tokens.map(String))).toBe(false);
     expect(query.resolveConfigSecretTargetByPath(tokens.map(String), tokens)).toBeNull();
-    expect(
-      query.isConfigSecretTargetPath(["memory", "search", "remote", "headers", "Authorization"]),
-    ).toBe(true);
+    expect(matches(["memory", "search", "remote", "headers", "Authorization"])).toBe(true);
     expectUndiscovered(mocks.metadata, mocks.channel, mocks.channelRecord);
-    expect(
-      query.isConfigSecretTargetPath(["plugins", "entries", "example.plugin", "config", "token"]),
-    ).toBe(true);
-    expect(
-      query.isConfigSecretTargetPath([
-        "plugins",
-        "entries",
-        "example.plugin",
-        "config",
-        "ordinary",
-      ]),
-    ).toBe(false);
+    const pluginMatches = query.createConfigSecretTargetPathMatcher({
+      manifestRegistry: { plugins: [plugin("example.plugin")] },
+    });
+    expect(pluginMatches(["plugins", "entries", "example.plugin", "config", "token"])).toBe(true);
+    expect(pluginMatches(["plugins", "entries", "example.plugin", "config", "ordinary"])).toBe(
+      false,
+    );
+    expectUndiscovered(mocks.metadata, mocks.channel, mocks.channelRecord);
   });
 
   it("retains registered sibling-reference destinations", () => {
@@ -142,13 +137,55 @@ describe("secret target path ownership", () => {
       refPathPattern: "channels.sibling.tokenRef",
     };
     mocks.channel.mockReturnValue({ secretTargetRegistryEntries: [entry] });
+    mocks.channelRecord.mockReturnValue({ secretTargetRegistryEntries: [entry] });
+    const matches = query.createConfigSecretTargetPathMatcher({
+      manifestRegistry: { plugins: [plugin("sibling", ["sibling"])] },
+    });
     const tokens = ["channels", "sibling", "token"];
-    expect(query.isConfigSecretTargetPath(tokens)).toBe(true);
+    expect(matches(tokens)).toBe(true);
     expect(query.resolveConfigSecretTargetByPath(tokens)?.refPathSegments).toEqual([
       "channels",
       "sibling",
       "tokenRef",
     ]);
+  });
+
+  it("prepares independent plugin and channel targets without process-wide discovery", () => {
+    mocks.channelRecord.mockImplementation((record: PluginManifestRecord) =>
+      contract(`channels.reload.${record.configContracts?.secretInputs?.paths[0]?.path}`),
+    );
+    const prepare = (field: string) => {
+      return query.createConfigSecretTargetPathMatcher({
+        manifestRegistry: {
+          plugins: [
+            {
+              ...plugin("reload", ["reload"]),
+              configContracts: { secretInputs: { paths: [{ path: field }] } },
+            },
+          ],
+        },
+      });
+    };
+    const before = prepare("oldToken");
+    const after = prepare("newToken");
+    expect(before(["gateway", "auth", "token"])).toBe(true);
+    expect(after(["models", "providers", "local", "baseUrl"])).toBe(false);
+    expectUndiscovered(mocks.metadata, mocks.channel, mocks.channelRecord);
+    for (const [matches, present, absent] of [
+      [before, "oldToken", "newToken"],
+      [after, "newToken", "oldToken"],
+      [before, "oldToken", "newToken"],
+    ] as const) {
+      for (const prefix of [
+        ["plugins", "entries", "reload", "config"],
+        ["channels", "reload"],
+      ]) {
+        expect(matches([...prefix, present])).toBe(true);
+        expect(matches([...prefix, absent])).toBe(false);
+      }
+    }
+    expect(mocks.channelRecord).toHaveBeenCalledTimes(2);
+    expectUndiscovered(mocks.metadata, mocks.channel);
   });
 
   it.each([
