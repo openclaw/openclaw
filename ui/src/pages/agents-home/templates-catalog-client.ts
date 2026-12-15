@@ -105,7 +105,7 @@ export async function readTemplateDetail(
 ): Promise<TemplateCatalogDetail> {
   const result = await client.request<{ detail: TemplateCatalogDetail }>(
     "templates.catalog.detail",
-    { ...source, includeScripts: true },
+    source,
   );
   const detail = result.detail;
   if (

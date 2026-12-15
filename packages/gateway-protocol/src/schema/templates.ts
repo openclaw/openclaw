@@ -120,7 +120,6 @@ const TemplatesCatalogContentsSchema = closedObject({
 
 export const TemplatesCatalogDetailParamsSchema = closedObject({
   packageName: TemplatePackageName,
-  includeScripts: Type.Optional(Type.Boolean()),
   version: Type.Optional(NonEmptyString),
 });
 export const TemplatesCatalogDetailSchema = closedObject({

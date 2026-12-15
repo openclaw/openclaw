@@ -418,7 +418,6 @@ describe("Templates discovery", () => {
     recovered.resolve(await original("templates.catalog.detail", {}));
     await waitForSolid(() => expect(find(".plugin-capabilities")).not.toBeNull());
     expect(request).toHaveBeenCalledWith("templates.catalog.detail", {
-      includeScripts: true,
       packageName: workflowOperator.packageName,
     });
   });
@@ -443,7 +442,6 @@ describe("Templates discovery", () => {
     setTemplatesEnabled(true);
     await waitForSolid(() =>
       expect(request).toHaveBeenCalledWith("templates.catalog.detail", {
-        includeScripts: true,
         packageName: workflowOperator.packageName,
       }),
     );
@@ -509,7 +507,6 @@ describe("Templates discovery", () => {
         ),
       );
       expect(request).toHaveBeenCalledWith("templates.catalog.detail", {
-        includeScripts: true,
         packageName: workflowOperator.packageName,
         ...(version ? { version } : {}),
       });

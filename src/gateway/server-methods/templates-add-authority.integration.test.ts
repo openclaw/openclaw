@@ -432,6 +432,23 @@ it.each([
           expect(retry.blockers).toEqual([]);
           options.params = { source: coordinate, agentId, planIntegrity: retry.planIntegrity };
         }
+        if (preparing) {
+          const partial = path.join(workspace, script.path);
+          await fs.cp(path.join(root, script.source), partial);
+          respond.mockClear();
+          await templatesAddHandlers["templates.add.apply"]!({
+            ...options,
+            req: { ...options.req, id: "partially-written-retry" },
+          });
+          expect(respond.mock.calls[0]?.[1]).toMatchObject({
+            status: "partial",
+            error: { message: expect.stringContaining(script.path) },
+          });
+          expect(greeting).not.toHaveBeenCalled();
+          expect(await fs.readFile(partial, "utf8")).toBe("print(1)");
+          await fs.rename(partial, state.path("saved-brief.py"));
+          await closeOpenClawStateDatabaseAsync();
+        }
         respond.mockClear();
         await templatesAddHandlers["templates.add.apply"]!({
           ...options,

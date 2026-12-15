@@ -1,4 +1,8 @@
 import {
+  GATEWAY_CLIENT_CAPS,
+  hasGatewayClientCap,
+} from "../../../packages/gateway-protocol/src/client-info.js";
+import {
   ErrorCodes,
   errorShape,
   validateAgentsFilesListParams,
@@ -151,9 +155,15 @@ export const templatesHandlers: GatewayRequestHandlers = {
   "templates.catalog.detail": defineValidatedGatewayHandler(
     "templates.catalog.detail",
     validateTemplatesCatalogDetailParams,
-    async ({ params, respond, context }) => {
+    async ({ params, respond, context, client }) => {
       assertTemplatesEnabled(context.getRuntimeConfig());
-      const detail = await readClawHubTemplateDetail(params);
+      const detail = await readClawHubTemplateDetail({
+        ...params,
+        includeScripts: hasGatewayClientCap(
+          client?.connect?.caps,
+          GATEWAY_CLIENT_CAPS.TEMPLATE_SCRIPTS,
+        ),
+      });
       assertTemplatesEnabled(context.getRuntimeConfig());
       respond(true, { detail });
     },

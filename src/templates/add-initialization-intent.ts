@@ -40,6 +40,13 @@ export async function prepareTemplateInitializationIntent(
       workspaceAdditions[parent.split(sep).join("/")] = null;
     }
   }
+  for (const [path, digest] of Object.entries(previousAdditions ?? {})) {
+    if (digest !== null && !Object.hasOwn(workspaceAdditions, path) && (await root.exists(path))) {
+      throw new Error(
+        `Setup paused. Move ${JSON.stringify(path)} out of the agent’s workspace, then retry setup. You can review optional scripts in Agent Files afterward.`,
+      );
+    }
+  }
   return {
     agentConfig: toAgentEntriesRecord([plan.agent.config])[plan.agent.finalId]!,
     planDigest: configuredPlanDigest(plan),
